@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import yaml from 'js-yaml';
 import { collectMqFailureEvidence, classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
 import { drainMqFailureRecovery } from '../drain-mq-failure-recovery.mjs';
+import { createDrainMqFailureRecoveryIo } from '../drain-mq-failure-recovery-io.mjs';
 import { classifyMqFailureIntake } from '../../conveyor/mq-failure-intake.mjs';
 
 // Load the current producer as raw fixture data through Vitest: 1.6's related walker strips
@@ -14,7 +15,7 @@ const { default: workflowSource } = await vi.importActual('../../../.github/work
 const removal = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
 const baseHead = 'c'.repeat(40), mergeHead = 'd'.repeat(40);
 const run = { id: 701, event: 'merge_group', head_branch: `gh-readonly-queue/main/pr-42-${baseHead}`, head_sha: mergeHead, conclusion: 'failure' };
-const failed = { id: 901, name: 'unit (node 22)', conclusion: 'failure' };
+const failed = { id: 901, name: 'unit (node 22)', conclusion: 'failure', run_attempt: 1 };
 const log = '\u001b[31m FAIL  scripts/lib/__tests__/widget.test.mjs > widget > preserves state\u001b[0m\nAssertionError: expected 2 to be 3\n';
 
 // IO pages explicitly carry completeness; no fixture invokes gh or reads live state.
@@ -50,7 +51,7 @@ describe('current CI aggregate messages through hasOnlyUpstreamFailure', () => {
         '##[error]Process completed with exit code 1.'];
       if (hosted) lines.unshift('##[group]Run dependency gate');
       const io = fixture();
-      io.listJobs.mockResolvedValue({ jobs: [failed, { id: 902, name: job, conclusion: 'failure' }], complete: true, nextPage: null });
+      io.listJobs.mockResolvedValue({ jobs: [failed, { id: 902, name: job, conclusion: 'failure', run_attempt: 1 }], complete: true, nextPage: null });
       io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === failed.id ? log : lines.join('\n'), complete: true }));
       expect((await collect(io)).complete, `${job}: current upstream-only transcript`).toBe(true);
     } finally {
@@ -82,8 +83,8 @@ describe('mq failure evidence', () => {
   it('paginates jobs and reads every failed job but never a successful job log', async () => {
     const io = fixture();
     io.listJobs.mockImplementation(async ({ page }) => page === 1
-      ? { jobs: [{ id: 900, name: 'lint', conclusion: 'success' }, failed], complete: true, nextPage: 2 }
-      : { jobs: [{ id: 902, name: 'browser', conclusion: 'failure' }], complete: true, nextPage: null });
+      ? { jobs: [{ id: 900, name: 'lint', conclusion: 'success', run_attempt: 1 }, failed], complete: true, nextPage: 2 }
+      : { jobs: [{ id: 902, name: 'browser', conclusion: 'failure', run_attempt: 1 }], complete: true, nextPage: null });
     io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === 901 ? log
       : 'FAIL tests/navigation.spec.ts > menu\nAssertionError: missing menu', complete: true }));
     expect(await collect(io)).toMatchObject({ failedJobs: [failed.name, 'browser'],
@@ -105,7 +106,7 @@ describe('mq failure evidence', () => {
     if (mode === 'unparseable') io.readJobLog.mockResolvedValue({ text: 'process exited 1', complete: true });
     if (mode === 'truncated') io.readJobLog.mockResolvedValue({ text: log, complete: false });
     if (mode === 'one-unreadable-job') {
-      io.listJobs.mockResolvedValue({ jobs: [failed, { ...failed, id: 902 }], complete: true, nextPage: null });
+      io.listJobs.mockResolvedValue({ jobs: [failed, { ...failed, id: 902, name: 'browser' }], complete: true, nextPage: null });
       io.readJobLog.mockImplementation(async ({ jobId }) => { if (jobId === 902) throw new Error('410'); return { text: log, complete: true }; });
     }
     const evidence = await collect(io);
@@ -263,10 +264,10 @@ describe('mq captured-output filtering', () => {
 
 
 describe('mq derived failed jobs', () => {
-  const shard = { id: 901, name: 'test-shard (5)', conclusion: 'failure' };
+  const shard = { id: 901, name: 'test-shard (5)', conclusion: 'failure', run_attempt: 1 };
   const aggregates = [
-    { id: 902, name: 'coverage-merge', conclusion: 'failure' },
-    { id: 903, name: 'test', conclusion: 'failure' },
+    { id: 902, name: 'coverage-merge', conclusion: 'failure', run_attempt: 1 },
+    { id: 903, name: 'test', conclusion: 'failure', run_attempt: 1 },
   ];
   const shardLog = 'FAIL scripts/lib/__tests__/delivery-policy.test.mjs > policy journal > serializes two child-process appends with stale lock into intact JSON lines\nAssertionError: expected +0 to be 1';
   const aggregateShellLog = [
@@ -305,14 +306,14 @@ describe('mq derived failed jobs', () => {
 
   it.each(['lint', 'build', 'unknown job', 'coverage-merge-extra', 'CI / lint (node 22)'])(
     'an unrelated unparsed failed job stays incomplete even alongside a proven shard: %s', async name => {
-      const evidence = await collect(jobsFixture([shard, ...aggregates, { id: 904, name, conclusion: 'failure' }]));
+      const evidence = await collect(jobsFixture([shard, ...aggregates, { id: 904, name, conclusion: 'failure', run_attempt: 1 }]));
       expect(evidence.complete).toBe(false);
       expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
     });
 
   it.each([{ names: ['coverage-merge'] }, { names: ['test'] }, { names: ['coverage-merge', 'test'] }])(
     'aggregate-only failed jobs cannot certify evidence: $names', async ({ names }) => {
-      const evidence = await collect(jobsFixture(names.map((name, index) => ({ id: 902 + index, name, conclusion: 'failure' }))));
+      const evidence = await collect(jobsFixture(names.map((name, index) => ({ id: 902 + index, name, conclusion: 'failure', run_attempt: 1 }))));
       expect(evidence).toMatchObject({ complete: false, testFiles: [], assertions: [] });
       expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
     });
@@ -339,7 +340,7 @@ describe('mq derived failed jobs', () => {
   });
 
   it.each(['coverage-merge', 'test'])('aggregate %s with real assertions is parsed and attributed as a normal job', async name => {
-    const io = jobsFixture([shard, { id: 902, name, conclusion: 'failure' }]);
+    const io = jobsFixture([shard, { id: 902, name, conclusion: 'failure', run_attempt: 1 }]);
     io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === shard.id ? shardLog
       : aggregateShellLog + '\nFAIL tests/aggregate.test.mjs > reports assertion\nAssertionError: expected true', complete: true }));
     const evidence = await collect(io);
@@ -359,7 +360,7 @@ describe('mq derived failed jobs', () => {
   });
 
   it('unknown lint with only the aggregate shell noise remains incomplete', async () => {
-    const io = jobsFixture([shard, ...aggregates, { id: 904, name: 'lint', conclusion: 'failure' }]);
+    const io = jobsFixture([shard, ...aggregates, { id: 904, name: 'lint', conclusion: 'failure', run_attempt: 1 }]);
     io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === shard.id ? shardLog
       : jobId === 904 ? aggregateShellLog : 'Some required jobs were not successful.', complete: true }));
     const evidence = await collect(io);
@@ -378,7 +379,7 @@ describe('mq derived failed jobs', () => {
 
   it.each(['coverage-merge', 'test'])(
     'independent aggregate error prevents refresh: %s', async name => {
-      const io = jobsFixture([shard, { id: 902, name, conclusion: 'failure' }]);
+      const io = jobsFixture([shard, { id: 902, name, conclusion: 'failure', run_attempt: 1 }]);
       io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === shard.id ? shardLog
         : 'Error: ENOENT: missing coverage artifact', complete: true }));
       const evidence = await collect(io);
@@ -425,8 +426,8 @@ describe('mq failure evidence: real #6499 log shapes', () => {
   const ghAggregate = (annotation) => ['##[group]Run if [ "failure" != "success" ]; then', 'if [ "failure" != "success" ]; then',
     `  echo "::error::${annotation}"`, '  exit 1', 'fi', '##[endgroup]', `##[error]${annotation}`,
     '##[error]Process completed with exit code 1.'].join('\n');
-  const jobs = [{ id: 901, name: 'test-shard (5)', conclusion: 'failure' },
-    { id: 902, name: 'coverage-merge', conclusion: 'failure' }, { id: 903, name: 'test', conclusion: 'failure' }];
+  const jobs = [{ id: 901, name: 'test-shard (5)', conclusion: 'failure', run_attempt: 1 },
+    { id: 902, name: 'coverage-merge', conclusion: 'failure', run_attempt: 1 }, { id: 903, name: 'test', conclusion: 'failure', run_attempt: 1 }];
   const io = (logs) => ({ ...fixture(), listJobs: vi.fn(async () => ({ jobs, complete: true, nextPage: null })),
     readJobLog: vi.fn(async ({ jobId }) => ({ text: logs[jobId], complete: true })) });
 
@@ -443,7 +444,7 @@ describe('mq failure evidence: real #6499 log shapes', () => {
     'a test aggregate failing with the CI gate wording %j is a recognized upstream outcome', async annotation => {
       const evidence = await collect({ ...fixture(),
         listJobs: vi.fn(async () => ({ complete: true, nextPage: null, jobs: [
-          { id: 911, name: 'integration', conclusion: 'failure' }, { id: 903, name: 'test', conclusion: 'failure' }] })),
+          { id: 911, name: 'integration', conclusion: 'failure', run_attempt: 1 }, { id: 903, name: 'test', conclusion: 'failure', run_attempt: 1 }] })),
         readJobLog: vi.fn(async ({ jobId }) => ({ complete: true, text: jobId === 911 ? integrationLog : ghAggregate(annotation) })) });
       expect(evidence).toMatchObject({ complete: true, failedJobs: ['integration', 'test'],
         testFiles: ['scripts/lib/__tests__/git-merge.integration.test.mjs'] });
@@ -451,7 +452,7 @@ describe('mq failure evidence: real #6499 log shapes', () => {
     });
   it('an integration-gate aggregate with no sibling assertion stays unknown', async () => {
     const evidence = await collect({ ...fixture(),
-      listJobs: vi.fn(async () => ({ complete: true, nextPage: null, jobs: [{ id: 903, name: 'test', conclusion: 'failure' }] })),
+      listJobs: vi.fn(async () => ({ complete: true, nextPage: null, jobs: [{ id: 903, name: 'test', conclusion: 'failure', run_attempt: 1 }] })),
       readJobLog: vi.fn(async () => ({ complete: true, text: ghAggregate('Integration did not succeed.') })) });
     expect(evidence.complete).toBe(false);
     expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
@@ -751,9 +752,9 @@ describe('mq cancelled rerun acceptance', () => {
         'FAIL  scripts/lib/__tests__/widget.test.mjs > widget > preserves state', 'AssertionError: expected 2 to be 3'] });
     expect(classifyMqFailureEvidence(evidence)).toBe('real');
   });
-  it('union_across_attempts', async () => {
+  it('per_job_latest_attempt_no_attempt2_row', async () => {
     const { io } = attempts();
-    // Deliberately reverse attempt order: the union is independent of timestamps/order.
+    // Reverse attempt order: shard A has no attempt-2 row and must still count.
     io.listJobs.mockResolvedValue({ jobs: [{ ...failed, id: 902, name: 'shard B', run_attempt: 2 },
       { ...failed, name: 'shard\u0001 A', run_attempt: 1 }], complete: true, nextPage: null });
     const evidence = await collect(io);
@@ -793,4 +794,75 @@ describe('mq cancelled rerun acceptance', () => {
     expect(classifyMqFailureEvidence(evidence)).toBe('unknown');
     await unpublished(evidence);
   });
+
+  it.each(['success', 'skipped', 'neutral'])(
+    'cancelled_latest_earlier_failure_latest_success (%s)', async conclusion => {
+      const { io } = attempts();
+      io.listJobs.mockResolvedValue({ jobs: [failed,
+        { ...failed, id: 902, conclusion, run_attempt: 2 }], complete: true, nextPage: null });
+      const evidence = await collect(io);
+      empty(evidence);
+      expect(io.readJobLog).not.toHaveBeenCalled();
+      await unpublished(evidence);
+    });
+
+  it.each(['success', 'skipped', 'neutral'])(
+    'stale_failure_dropped_infra_remains (%s)', async conclusion => {
+      const latest = [{ ...failed, id: 902, conclusion, run_attempt: 2 },
+        { ...failed, id: 903, name: 'B', run_attempt: 2 }];
+      const readJobLog = vi.fn(jobId => jobId === 903 ? 'The runner has lost communication with the server.' : log);
+      const exec = vi.fn((file, args) => {
+        expect(file).toBe('gh');
+        const endpoint = args.find(arg => arg.startsWith(`repos/${removal.repo}/`));
+        if (endpoint?.includes('/actions/runs?')) return JSON.stringify({ total_count: 1, workflow_runs: [run] });
+        if (endpoint?.includes('/compare/')) return JSON.stringify({ status: 'ahead', behind_by: 0 });
+        if (endpoint?.includes('/actions/runs/701/jobs?')) {
+          // GitHub defaults to the latest attempt; older rows require filter=all.
+          const query = new URLSearchParams(endpoint.split('?')[1]);
+          const jobs = (query.get('filter') === 'all' ? [failed, ...latest] : latest)
+            .map(job => ({ ...job, status: 'completed' }));
+          return JSON.stringify({ total_count: jobs.length, jobs });
+        }
+        const request = endpoint?.match(/\/actions\/jobs\/(\d+)\/logs$/);
+        if (request) return readJobLog(Number(request[1]));
+        throw new Error('Unexpected request');
+      });
+      const io = createDrainMqFailureRecoveryIo({ exec });
+      const evidence = await io.collectEvidence({ removal: { ...removal, mergeGroupHead: mergeHead } });
+      expect(evidence).toEqual({ failedJobs: ['B'], testFiles: [], assertions: ['The runner has lost communication with the server.'], complete: true });
+      expect(classifyMqFailureEvidence(evidence)).toBe('infra');
+      expect(readJobLog.mock.calls.map(([jobId]) => jobId)).toEqual([903]);
+      await unpublished(evidence);
+    });
+
+  it.each([
+    ['missing', undefined], ['string', '2'], ['float', 1.5], ['null', null], ['duplicate name', 1],
+  ].flatMap(([shape, value]) => [false, true].map(afterEvidence => ({ shape, value, afterEvidence }))))(
+    'attempt_data_malformed_fails_closed ($shape, afterEvidence=$afterEvidence)', async ({ shape, value, afterEvidence }) => {
+      const io = fixture();
+      const malformed = { ...failed, id: 903, name: 'malformed', conclusion: 'success', run_attempt: value };
+      if (shape === 'missing') delete malformed.run_attempt;
+      const rows = shape === 'duplicate name'
+        ? [failed, { ...failed, id: 902, conclusion: 'success' }] : [failed, malformed];
+      io.listRuns.mockResolvedValue({ runs: afterEvidence ? [run, { ...run, id: 702 }] : [run],
+        complete: true, nextPage: null });
+      io.listJobs.mockImplementation(async ({ runId }) => ({
+        jobs: afterEvidence && runId === 701 ? [failed] : rows, complete: true, nextPage: null }));
+      const evidence = await collect(io);
+      if (afterEvidence) expect(io.readJobLog).toHaveBeenCalledWith(expect.objectContaining({ jobId: failed.id }));
+      empty(evidence);
+      await unpublished(evidence);
+    });
+
+  it('fail_success_cancelled_gives_unknown', async () => {
+    const { io } = attempts();
+    io.listJobs.mockResolvedValue({ jobs: [
+      { ...failed, id: 903, conclusion: 'cancelled', run_attempt: 3 }, failed,
+      { ...failed, id: 902, conclusion: 'success', run_attempt: 2 }], complete: true, nextPage: null });
+    const evidence = await collect(io);
+    empty(evidence);
+    expect(io.readJobLog).not.toHaveBeenCalled();
+    await unpublished(evidence);
+  });
+
 });

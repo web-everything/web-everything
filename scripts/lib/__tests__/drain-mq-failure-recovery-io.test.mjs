@@ -70,8 +70,8 @@ function fixture(mode = 'real', jobLog = failureLog, scenario = {}) {
         head_branch: branch, conclusion: 'failure' }] });
     if (endpoint?.includes('/actions/runs/701/jobs?')) {
       const sibling = mode === 'cancelled sibling' ? 'cancelled' : mode === 'timed out sibling' ? 'timed_out' : null;
-      return JSON.stringify({ total_count: sibling ? 2 : 1, jobs: [{ id: 901, name: 'unit', status: 'completed', conclusion: 'failure' },
-        ...(sibling ? [{ id: 902, name: 'e2e', status: 'completed', conclusion: sibling }] : [])] });
+      return JSON.stringify({ total_count: sibling ? 2 : 1, jobs: [{ id: 901, name: 'unit', status: 'completed', conclusion: 'failure', run_attempt: 1 },
+        ...(sibling ? [{ id: 902, name: 'e2e', status: 'completed', conclusion: sibling, run_attempt: 1 }] : [])] });
     }
     if (endpoint?.endsWith('/actions/jobs/901/logs')) {
       if (mode === 'expired log') throw new Error('410 expired');
@@ -411,11 +411,20 @@ describe('drain all-attempt acceptance', () => {
   }
 
   it('jobs_endpoint_requests_filter_all', async () => {
-    const f = fixture(); await read(f);
-    const calls = f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/runs\/701\/jobs\?/.test(arg)));
+    // Run 47462793123's latest attempt contains all 33 jobs, including 26 non-cancelled rows.
+    const rows = [...failedNames.map((name, i) => job(1200 + i, name, 'cancelled', 2)),
+      ...Array.from({ length: 25 }, (_, i) => job(1300 + i, `passing ${i}`, 'success', 2)),
+      job(1400, 'skipped', 'skipped', 2)];
+    const f = attempts({ runs: [{ id: 47462793123, conclusion: 'cancelled' }], jobs: () => rows });
+    const evidence = await read(f);
+    expect(rows).toHaveLength(33);
+    expect(rows.filter(row => row.conclusion === 'cancelled')).toHaveLength(7);
+    expect(evidence).toEqual({ failedJobs: [], testFiles: [], assertions: [], complete: false });
+    incomplete(evidence);
+    const calls = f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/runs\/47462793123\/jobs\?/.test(arg)));
     expect(calls).toHaveLength(1);
     expect(calls[0][0]).toBe('gh');
-    expect(calls[0][1]).toEqual(['api', `repos/${identity.repo}/actions/runs/701/jobs?filter=all&per_page=100&page=1`]);
+    expect(calls[0][1]).toEqual(['api', `repos/${identity.repo}/actions/runs/47462793123/jobs?filter=all&per_page=100&page=1`]);
   });
   it('timed_out_job_keeps_page_incomplete', async () => {
     const f = fixture('timed out sibling'); incomplete(await read(f));
@@ -477,16 +486,41 @@ describe('drain all-attempt acceptance', () => {
     expect(f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/jobs\?/.test(arg))).slice(0, 2)
       .map(([, args]) => new URLSearchParams(args[1].split('?')[1]).get('page'))).toEqual(['1', '2']);
   });
-  it('failure_latest_counts_stale_attempt_failures', async () => {
+  it('stale_attempt_failure_not_counted', async () => {
     const a = job(901, 'A'), b = job(903, 'B', 'failure', 2), passedA = job(902, 'A', 'success', 2);
     const f = attempts({ runs: [{ id: 701, conclusion: 'failure' }],
       jobs: (_id, query) => query.get('filter') === 'all' ? [a, passedA, b] : [passedA, b] });
     const evidence = await read(f);
-    expect(evidence).toMatchObject({ complete: true, failedJobs: ['A', 'B'] });
+    expect(evidence).toMatchObject({ complete: true, failedJobs: ['B'], testFiles: ['tests/widget.test.mjs'], assertions: failureLog.split('\n') });
     expect(classifyMqFailureEvidence(evidence)).toBe('real');
     expect(f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/jobs\/\d+\/logs$/.test(arg)))
       .map(([, args]) => args.find(arg => /\/logs$/.test(arg)))).toEqual([
-        `repos/${identity.repo}/actions/jobs/901/logs`, `repos/${identity.repo}/actions/jobs/903/logs`]);
+        `repos/${identity.repo}/actions/jobs/903/logs`]);
+  });
+
+  function assertionThenInfra() {
+    const assertion = job(901, 'A'), infra = job(902, 'A', 'failure', 2);
+    return attempts({ runs: [{ id: 701, conclusion: 'failure' }],
+      jobs: (_id, query) => query.get('filter') === 'all' ? [assertion, infra] : [infra],
+      log: id => id === 901 ? failureLog : 'The runner has lost communication with the server.' });
+  }
+  it('assertion_then_infra_failure_gives_infra', async () => {
+    const f = assertionThenInfra();
+    const evidence = await read(f);
+    expect(evidence).toEqual({ failedJobs: ['A'], testFiles: [], assertions: ['The runner has lost communication with the server.'], complete: true });
+    expect(classifyMqFailureEvidence(evidence)).toBe('infra');
+    expect(f.exec.mock.calls.filter(([, args]) => args.some(arg => /\/actions\/jobs\/\d+\/logs$/.test(arg)))
+      .map(([, args]) => args.find(arg => /\/logs$/.test(arg)))).toEqual([
+        `repos/${identity.repo}/actions/jobs/902/logs`]);
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false });
+    expect(f.writes()).toEqual([]);
+  });
+
+  it('evidence_summary_log_line (infra)', async () => {
+    const f = assertionThenInfra();
+    expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false });
+    expect(summaryLines(f)).toEqual([expect.stringContaining('class=infra complete=true')]);
+    expect(f.writes()).toEqual([]);
   });
 
   it.each(['refused', 'won', 'none', 'unreadable'])('evidence_summary_log_line (claim=%s)', async claimState => {

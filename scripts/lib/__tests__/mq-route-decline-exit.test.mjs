@@ -145,7 +145,7 @@ async function collected(logs) {
     listRuns: async () => ({ runs: [{ id: 46803873744, event: 'merge_group', conclusion: 'failure', head_sha: M,
       head_branch: `gh-readonly-queue/main/pr-${identity.pr}-${H2}` }], complete: true, nextPage: null }),
     isAncestor: async () => true,
-    listJobs: async () => ({ jobs: logs.map((_, i) => ({ id: i + 1, name: 'unit', conclusion: 'failure' })), complete: true, nextPage: null }),
+    listJobs: async () => ({ jobs: logs.map((_, i) => ({ id: i + 1, name: 'unit', conclusion: 'failure', run_attempt: 1 })), complete: true, nextPage: null }),
     readJobLog: async ({ jobId }) => ({ text: logs[jobId - 1], complete: true }),
   } });
 }
