@@ -7,8 +7,18 @@
  * `failure`. A `cancelled` run with no failed job in any attempt is skipped; a `failure` run
  * with no failed job ends collection; at least one run must contribute. A `cancelled` latest
  * attempt (a rerun stopped after the queue branch was removed) therefore does not hide the
- * earlier attempt's failed jobs. Reading all attempts also means a job that failed in an
- * earlier attempt and passed on rerun counts as failure evidence, for `failure`-latest runs too.
+ * earlier attempt's failed jobs. Each job counts by its latest non-cancelled row only (rule
+ * F7.1): the highest `run_attempt` whose conclusion is not `cancelled` decides, and only
+ * `failure` counts. Success, skipped and neutral rows count nothing; cancelled rows never
+ * decide or count. The collector returns wholly empty evidence if any row's `run_attempt`
+ * is missing or not an integer, or a job name repeats within one attempt.
+ * Regression coverage in __tests__/mq-failure-evidence.test.mjs:
+ * - positive_cancelled_latest_attempt1_failed retains failures followed by cancellation.
+ * - cancelled_latest_earlier_failure_latest_success covers success, skipped and neutral.
+ * - fail_success_cancelled_gives_unknown checks unordered attempts for the same job.
+ * - per_job_latest_attempt_no_attempt2_row checks independent histories across jobs.
+ * - attempt_data_malformed_fails_closed checks missing/non-integer attempts and duplicate
+ *   names, including wholly empty, incomplete evidence after an earlier run contributed.
  * Every page, log and ancestry read must still be complete; any gap leaves the evidence
  * incomplete, and the class `unknown` unless the existing separate proof applies: incomplete
  * PATHS with fully read, head-bound assertions set `failureProven`, classifyMqFailureEvidence
@@ -195,7 +205,21 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
     let pathsComplete = true, contributed = false;
     for (const run of runs) {
       const jobs = await pages('listJobs', 'jobs', { runId: run.id });
-      const failed = jobs.filter(job => job.conclusion === 'failure');
+      const attemptsByName = new Map(), decidingByName = new Map();
+      for (const job of jobs) {
+        const attempts = attemptsByName.get(job?.name) ?? new Set();
+        if (!Number.isInteger(job?.run_attempt) || attempts.has(job.run_attempt)) {
+          // Malformed rows invalidate evidence from every run, including earlier ones.
+          return { failedJobs: [], testFiles: [], assertions: [], complete: false };
+        }
+        attempts.add(job.run_attempt);
+        attemptsByName.set(job.name, attempts);
+        const deciding = decidingByName.get(job.name);
+        if (job.conclusion !== 'cancelled' && (!deciding || job.run_attempt > deciding.run_attempt)) {
+          decidingByName.set(job.name, job);
+        }
+      }
+      const failed = [...decidingByName.values()].filter(job => job.conclusion === 'failure');
       if (!failed.length) {
         if (run.conclusion === 'cancelled') continue;
         return result;
