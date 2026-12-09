@@ -1,7 +1,8 @@
 /** @file Fixed-question, fail-closed audit core and standalone CLI.
  * --designed=<file>: optional prep intent, at most 8 entries / 4 KiB. Adds fenced data,
  * never a waiver. Invalid evidence refuses with exit 2 and no record. Designed runs
- * carry their list hash, have no fingerprint, and neither use nor supply a delta basis.
+ * carry their list hash and neither use nor supply a delta basis. Only negative designed
+ * verdicts carry a fingerprint, preserving their veto across equivalent patches.
  * File format: `prepSha256: <64 lowercase hex>` then ordered DC1..DC8 lines.
  * The reader verifies the prep and list against OUT/designed-extraction.json.
  */
@@ -321,8 +322,9 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
     const designedRecord = designed ? { designedSha256: designed.designedSha256, designedCount: designed.designedCount } : {};
     const result = { verdict, base, head, questionHash: QUESTION_HASH, findings, ...degradation, ...designedRecord };
     // R503: store the head's net-diff fingerprint so the audit carries across a rebase/merge-of-main; unreadable = omitted.
+    // Designed passes cannot carry, but negative evidence must still veto equivalent patches.
     let fingerprint = null;
-    try { if (!designed) fingerprint = (await deps.fingerprint?.(base, head)) || null; } catch { fingerprint = null; }
+    try { if (!designed || verdict === 'WEAKENED') fingerprint = (await deps.fingerprint?.(base, head)) || null; } catch { fingerprint = null; }
     if (pending?.check && await pending.check()) return 4;
     try {
       await deps.appendRecord({ at: deps.now(), base, head, baseRef: flags.base,

@@ -9,6 +9,7 @@ import { URL as NodeURL } from 'node:url';
 import { main, CANONICAL_QUESTION, EXHAUSTIVE_INSTRUCTION, DESIGNED_INSTRUCTION,
   DESIGNED_INSTRUCTION_HASH, QUESTION_HASH, resolveEfficiencySettings } from '../codex-audit.mjs';
 import { createAuditDeps } from '../codex-audit-io.mjs';
+import { canonicalAuditEvidence } from '../prototype-load.mjs';
 
 const settingsOverride = vi.hoisted(() => ({ text: null }));
 vi.mock('node:fs', async importOriginal => {
@@ -91,7 +92,7 @@ describe('designed audit refuses unsafe intent', () => {
     expect(deps.stderr).toHaveBeenCalledWith('usage: node scripts/operations/codex-audit.mjs --base=<ref|sha> --head=<40-hex sha> [--json] [--now] [--branch=<ref>]\n');
   });
 
-  it('D3 record_carries_list_hash and never computes a fingerprint or uses a delta basis', async () => {
+  it('D3 designed passes carry the list hash but cannot carry to another head or use a delta basis', async () => {
     enableDelta();
     const deps = fixture();
     deps.readRecords = vi.fn(() => []);
@@ -102,6 +103,47 @@ describe('designed audit refuses unsafe intent', () => {
     expect(record).not.toHaveProperty('basis');
     expect(deps.fingerprint).not.toHaveBeenCalled();
     expect(deps.readRecords).not.toHaveBeenCalled();
+    expect(canonicalAuditEvidence([record], 'c'.repeat(40), () => true, 'fp123'))
+      .toEqual({ ok: false, reason: 'no-record' });
+  });
+
+  it.each(['model', 'degraded policy'])('a newer designed negative from %s vetoes an older ordinary pass for the same patch', async source => {
+    const deps = fixture(), rebasedHead = 'c'.repeat(40), fingerprint = digest('same patch');
+    deps.fingerprint.mockReturnValue(fingerprint);
+    expect(await main(args.filter(arg => !arg.startsWith('--designed=')), deps)).toBe(0);
+    const pass = deps.appendRecord.mock.calls[0][0];
+    expect(canonicalAuditEvidence([pass], HEAD, () => true, fingerprint).ok).toBe(true);
+
+    deps.resolveSha = ref => ref === 'origin/main' ? BASE : rebasedHead;
+    deps.now = () => '2026-12-09T13:00:00.000Z';
+    if (source === 'model') deps.runCodex.mockReturnValue('WEAKENED\nsrc/example.mjs:5 removes validation');
+    else {
+      const policy = JSON.parse(realFs.readFileSync(new NodeURL('../../settings/codex-audit.json', import.meta.url), 'utf8'));
+      policy.audit.hunkContextLines = 'invalid';
+      settingsOverride.text = JSON.stringify(policy);
+    }
+    expect(await main(args.map(arg => arg === `--head=${HEAD}` ? `--head=${rebasedHead}` : arg), deps)).toBe(1);
+    const negative = deps.appendRecord.mock.calls[1][0];
+    expect(negative).toMatchObject({ head: rebasedHead, verdict: 'WEAKENED',
+      designedSha256: digest(document()), designedCount: 1 });
+    if (source === 'degraded policy') expect(negative.degraded).toBe(true);
+    expect(canonicalAuditEvidence([pass, negative], HEAD, () => true, fingerprint))
+      .toEqual({ ok: false, reason: 'weakened' });
+    expect(negative.fingerprint).toBe(fingerprint);
+    expect(deps.fingerprint).toHaveBeenLastCalledWith(BASE, rebasedHead);
+    expect(canonicalAuditEvidence([pass, negative], HEAD, () => true, digest('different patch')).ok).toBe(true);
+  });
+
+  it.each(['missing', 'empty', 'throws'])('designed negatives still veto their own head when fingerprint lookup %s', async mode => {
+    const deps = fixture();
+    deps.runCodex.mockReturnValue('WEAKENED\nsrc/example.mjs:5 removes validation');
+    if (mode === 'missing') delete deps.fingerprint;
+    if (mode === 'empty') deps.fingerprint.mockReturnValue(null);
+    if (mode === 'throws') deps.fingerprint.mockImplementation(() => { throw new Error('unreadable diff'); });
+    expect(await main(args, deps)).toBe(1);
+    const negative = deps.appendRecord.mock.calls[0][0];
+    expect(negative).not.toHaveProperty('fingerprint');
+    expect(canonicalAuditEvidence([negative], HEAD)).toEqual({ ok: false, reason: 'weakened' });
   });
 
   it('D3 a designed record cannot supply an ordinary audit delta basis even with a legacy fingerprint', async () => {
