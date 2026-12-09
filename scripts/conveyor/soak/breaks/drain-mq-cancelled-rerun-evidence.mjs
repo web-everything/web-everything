@@ -10,7 +10,7 @@ const LOG = 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected 
 // One merge-group run (latest conclusion `conclusion`) with the given all-attempt job rows.
 async function collect(sourceRoot, conclusion, rows) {
   const { collectMqFailureEvidence, classifyMqFailureEvidence } = await import(pathToFileURL(join(sourceRoot, PATHS[0])).href);
-  const removal = { repo: 'web-everything/web-everything', pr: 7747, head: HEAD, mergeGroupHead: GROUP };
+  const removal = { repo: 'owner/repo', pr: 7747, head: HEAD, mergeGroupHead: GROUP };
   const evidence = await collectMqFailureEvidence({ removal, io: {
     listRuns: async () => ({ runs: [{ id: 701, event: 'merge_group', conclusion, head_sha: GROUP,
       head_branch: `gh-readonly-queue/main/pr-7747-${'d'.repeat(40)}` }], complete: true, nextPage: null }),
