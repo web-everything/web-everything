@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
-import { collectMqFailureEvidence, classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
+import { collectMqFailureEvidence, classifyMqFailureEvidence, cancelledRerunShape } from '../mq-failure-evidence.mjs';
 import { drainMqFailureRecovery } from '../drain-mq-failure-recovery.mjs';
 import { classifyMqFailureIntake } from '../../conveyor/mq-failure-intake.mjs';
 
@@ -823,6 +823,17 @@ describe('cancelled MQ rerun evidence contract T2-T34', () => {
       if (base) { degraded(e); expect(e.failedJobs).toEqual([failed.name]); } else { emptyEvidence(e); await noPublication(e); }
       expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual(base ? [901] : []);
     });
+  it.each([1, 2].flatMap(attempt => ['success', 'skipped', 'neutral', 'cancelled'].flatMap(conclusion =>
+    [false, true].map(base => [attempt, conclusion, base]))))(
+    'T24 rejects duplicate non-failure names in either attempt: attempt=%s conclusion=%s afterEvidence=%s', async (attempt, conclusion, base) => {
+      const rows = [...pair(), attemptJob(2001, 'non-failure', conclusion, attempt),
+        attemptJob(2002, 'non-failure', conclusion, attempt)];
+      expect(cancelledRerunShape(rows)).toBe(false);
+      const io = rerunFixture(rows, { base }), e = await collect(io);
+      if (base) { degraded(e); expect(e.failedJobs).toEqual([failed.name]); }
+      else { emptyEvidence(e); await noPublication(e); }
+      expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual(base ? [901] : []);
+    });
   it('T26 fail_success_cancelled_three_attempts_adds_nothing', async () => {
     const io = rerunFixture([...pair('A', 'success'), attemptJob(1003, 'A', 'cancelled', 3)]);
     const e = await collect(io); emptyEvidence(e); await noPublication(e); expect(io.readJobLog).not.toHaveBeenCalled();
@@ -900,6 +911,7 @@ describe('cancelled MQ rerun evidence contract T2-T34', () => {
     const runs = mode.startsWith('iv ') ? Array.from({ length: 60 }, (_, i) => ({ ...rerun, id: 701 + i }))
       : mode.startsWith('i ') || mode.startsWith('v ') ? [rerun] : [rerun, { ...rerun, id: 702, head_sha: 'e'.repeat(40) }];
     const io = rerunFixture(rows, { runs });
+    io.isAncestor.mockResolvedValue(true); // Both runs are proven; case (ii) overrides this with its refusal.
     if (mode.startsWith('i ') || mode.startsWith('v ')) io.readJobLog.mockImplementation(async ({ jobId }) => {
       if (jobId === 1021) throw Error('410'); return { text: log, complete: true };
     });

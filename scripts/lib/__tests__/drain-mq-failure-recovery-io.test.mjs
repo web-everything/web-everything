@@ -490,7 +490,7 @@ describe('cancelled rerun adapter contract T1-T31', () => {
   it.each(['a failure page 2', 'b missing page 2', 'c cancelled page 2'])(
     'T15 adapter_through_collector_page_two_failure %s', async mode => {
       const cancelled = mode.startsWith('c');
-      const fillers = Array.from({ length: 100 }, (_, i) => rerunJob(3000 + i, `passing-${i}`, 'success', 2));
+      const fillers = Array.from({ length: 100 }, (_, i) => rerunJob(3000 + i, `page-padding-${i}`, 'success', 2));
       const rows = cancelled ? [...fillers, ...liveShapeRows()] : [...fillers, rerunJob(1001, 'A', 'failure', 2)];
       const f = rerunWorld({ conclusion: cancelled ? 'cancelled' : 'failure', rows });
       if (mode.startsWith('b')) f.pageFault = ({ page }) => page === 2 ? { total_count: rows.length, jobs: [] } : null;
@@ -600,7 +600,7 @@ describe('MQ evidence summary T20-T21', () => {
     expect(f.writes()).toEqual([]);
   });
   it('T20 evidence_summary_log_line two-page run appears exactly once with raw counts summed', async () => {
-    const f = rerunWorld({ claimed: true, rows: [...Array.from({ length: 100 }, (_, i) => rerunJob(3000 + i, `passing-${i}`, 'success', 2)), ...liveShapeRows()] });
+    const f = rerunWorld({ claimed: true, rows: [...Array.from({ length: 100 }, (_, i) => rerunJob(3000 + i, `page-padding-${i}`, 'success', 2)), ...liveShapeRows()] });
     await f.route(); expect(f.summaries()).toHaveLength(1);
     expect(f.summaries()[0]).toContain('failed=7 runs=701:cancelled:7 jobs=');
     expect(f.summaries()[0].match(/701:cancelled:7/g)).toHaveLength(1);

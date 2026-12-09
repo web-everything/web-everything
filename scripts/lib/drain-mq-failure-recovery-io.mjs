@@ -21,8 +21,17 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
   ledger = createMqFailureLedger(), maxCalls = 128 } = {}) {
   const limit = Number.isSafeInteger(maxCalls) && maxCalls > 0 ? Math.min(maxCalls, 128) : 128;
   const liveExec = createMqLiveReader(exec);
-  let calls = 0;
+  let calls = 0, cancelledRead = false, claimState = 'none';
+  const trace = new Map(), runConclusions = new Map();
+  // Claim provenance lives beside the evidence trace, in this adapter's per-route closure.
+  const evidenceLedger = { async claim(args) {
+    claimState = 'unreadable';
+    const result = await ledger.claim(args);
+    claimState = result?.claimed === true ? 'won' : result?.claimed === false ? 'refused' : 'unreadable';
+    return result;
+  } };
   const request = (file, args, options = {}) => {
+    if (cancelledRead && calls >= limit - 8) throw new Error('MQ phase-B evidence call bound reached; publication reserve retained; operator inspection required');
     if (++calls > limit) throw new Error('MQ evidence call bound reached; operator inspection required');
     return liveExec(file, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024,
       stdio: ['pipe', 'pipe', 'pipe'], ...options, throttle: { maxAttempts: 1 } });
@@ -48,7 +57,8 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
   const write = (endpoint, body) => JSON.parse(request('gh', ['api', '--method', 'POST', endpoint, '--input', '-'],
     { input: JSON.stringify(body) }));
   return {
-    ledger,
+    ledger: evidenceLedger,
+    evidenceTrace: () => ({ runs: [...trace.values()].map(entry => ({ ...entry })), claim: claimState }),
     forRoute: () => createDrainMqFailureRecoveryIo({ exec, ledger, maxCalls: limit }),
     readTimeline: ({ repo, pr }) => readMqTimeline({ repo, pr, exec: request }),
     readPr: ({ repo, pr }) => json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,mergeStateStatus,baseRefName,state,isDraft']),
@@ -58,24 +68,30 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
         && data.labels.every(label => typeof label?.name === 'string' && label.name.length > 0);
       return { labels: complete ? data.labels.map(label => label.name) : [], complete, head: data?.headRefOid };
     },
-    collectEvidence({ removal }) {
-      return collectMqFailureEvidence({ removal, limits: { maxLogBytes: MAX_JOB_LOG_BYTES }, io: {
+    async collectEvidence({ removal }) {
+      trace.clear(); runConclusions.clear(); claimState = 'none'; cancelledRead = false;
+      try { return await collectMqFailureEvidence({ removal, limits: { maxLogBytes: MAX_JOB_LOG_BYTES }, io: {
         listRuns({ repo, page }) {
           const result = countPage(`repos/${repo}/actions/runs?event=merge_group&head_sha=${removal.mergeGroupHead}`, 'workflow_runs', page);
+          for (const run of result.workflow_runs) runConclusions.set(run.id, run.conclusion);
           const valid = result.workflow_runs.every(run => oid(run.head_sha) && typeof run.event === 'string'
             && typeof run.head_branch === 'string' && typeof run.conclusion === 'string');
           return { runs: result.workflow_runs.filter(run => run.head_sha === removal.mergeGroupHead),
             complete: valid, nextPage: result.nextPage };
         },
-        isAncestor({ repo, ancestor, descendant }) {
+        isAncestor({ repo, ancestor, descendant, phase }) {
+          cancelledRead = phase === 'cancelled';
           if (!oid(ancestor) || !oid(descendant)) throw new Error('Unknown ancestry identity');
           // Project: the full response carries commits and patches and can pass the default read bound.
           const comparison = json(['api', `repos/${repo}/compare/${ancestor}...${descendant}`,
             '--jq', '{status: .status, behind_by: .behind_by}']);
           return ['ahead', 'identical'].includes(comparison?.status) && comparison.behind_by === 0;
         },
-        listJobs({ repo, runId, page }) {
-          const result = countPage(`repos/${repo}/actions/runs/${runId}/jobs`, 'jobs', page);
+        listJobs({ repo, runId, page, filter }) {
+          cancelledRead = filter === 'all';
+          if (!trace.has(runId)) trace.set(runId, { runId, conclusion: runConclusions.get(runId), failedCount: 0 });
+          const result = countPage(`repos/${repo}/actions/runs/${runId}/jobs${filter === 'all' ? '?filter=all' : ''}`, 'jobs', page);
+          trace.get(runId).failedCount += result.jobs.filter(job => job.conclusion === 'failure').length;
           // `cancelled` is a sibling that fail-fast or concurrency stopped after another job failed. It is
           // unambiguous, and the collector only reads jobs concluded `failure`, so it never hides evidence.
           // `timed_out` (and every other conclusion) stays incomplete: it is a failure the collector would skip.
@@ -86,7 +102,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
           const text = request('gh', ciJobLogApiArgs(`repos/${repo}/actions/jobs/${jobId}/logs`), { maxBuffer: MAX_JOB_LOG_BYTES });
           return { text, complete: typeof text === 'string' && Buffer.byteLength(text) <= MAX_JOB_LOG_BYTES };
         },
-      } });
+      } }); } finally { cancelledRead = false; }
     },
     postComment: ({ repo, pr, body }) => { request('gh', ['pr', 'comment', String(pr), '--repo', repo, '--body-file', '-'], { input: body }); return { ok: true }; },
     addLabel: ({ repo, pr, label }) => write(`repos/${repo}/issues/${pr}/labels`, { labels: [label] }),
@@ -151,12 +167,13 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
         throw new Error('Labels unreadable or blocking; operator inspection required');
     };
     let evidence, labels, claimCalled = false, claimRefused = false;
-    let evidenceState = 'throw', labelsState = 'incomplete';
+    let evidenceState = 'throw', labelsState = 'incomplete', evidenceClaim = 'none';
     const result = await drainMqFailureRecovery({ removal,
       hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
       dryRun: false, ledger: { async claim(args) {
-        claimCalled = true;
+        claimCalled = true; evidenceClaim = 'unreadable';
         const result = await active.ledger.claim(args);
+        evidenceClaim = result?.claimed === true ? 'won' : result?.claimed === false ? 'refused' : 'unreadable';
         claimRefused = result?.claimed === false;
         return result;
       } },
@@ -179,6 +196,30 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
     const outcome = finish(result.action === 'routed', result.note ?? (result.action === 'routed'
       ? 'Real MQ failure routed for recovery' : 'MQ hold retained; operator inspection required'));
     const classification = evidenceState === 'read' ? classifyMqFailureEvidence(evidence) : 'none';
+    if (evidenceState === 'read') {
+      // Trace metadata and names are observational only: formatting can never change the route outcome.
+      let summary = `evidence head=${head} class=${classification} complete=false failureProven=false claim=${evidenceClaim} failed=0 runs= jobs=`;
+      try {
+        let runs = '', failed = Array.isArray(evidence?.failedJobs) ? evidence.failedJobs.length : 0;
+        let claim = evidenceClaim;
+        try {
+          const recorded = typeof active.evidenceTrace === 'function' ? active.evidenceTrace() : null;
+          if (Array.isArray(recorded?.runs)) {
+            const entries = recorded.runs.filter(entry => Number.isSafeInteger(entry.runId) && entry.runId > 0
+              && ['failure', 'cancelled'].includes(entry.conclusion)
+              && Number.isSafeInteger(entry.failedCount) && entry.failedCount >= 0);
+            runs = entries.map(entry => `${entry.runId}:${entry.conclusion}:${entry.failedCount}`).join(',');
+            failed = entries.reduce((sum, entry) => sum + entry.failedCount, 0);
+          }
+          if (['none', 'won', 'refused', 'unreadable'].includes(recorded?.claim)) claim = recorded.claim;
+        } catch { /* Unreadable trace must not suppress the summary or interrupt the drain. */ }
+        summary = `evidence head=${head} class=${classification} complete=${evidence?.complete === true} failureProven=${evidence?.failureProven === true} claim=${claim} failed=${failed} runs=${runs} jobs=`;
+        const names = evidence.failedJobs.slice(0, 10).map(name => encodeURIComponent(
+          [...name.toWellFormed()].slice(0, 80).join(''))).join(',');
+        const extra = evidence.failedJobs.length > 10 ? `+${evidence.failedJobs.length - 10} more` : '';
+        finish(false, `${summary}${names}${extra}`);
+      } catch { finish(false, `${summary}unavailable`); }
+    }
     if (claimRefused && labelsState === 'complete' && !labels.labels.includes('mq-failure-recovery'))
       finish(false, 'route slot held by an earlier exit; real evidence not routed');
     if (outcome.routed || claimCalled) return outcome;

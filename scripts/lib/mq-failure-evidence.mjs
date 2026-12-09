@@ -1,4 +1,22 @@
-/** Bounded, head-bound merge-group evidence. All remote IO is supplied by the caller. */
+/** Bounded, head-bound merge-group evidence. All remote IO is supplied by the caller.
+ *
+ * Run admission and attempts
+ * Phase A reads merge-group runs concluded exactly `failure` as before: the default latest-attempt
+ * jobs list, every failure row, and the existing ancestry, parser and refusal rules. Phase B also
+ * reads runs concluded exactly `cancelled`, after the same head-SHA check and ancestry proof,
+ * with filter=all. Its exact shape is attempts {1, 2}, integer attempts >= 1, no attempt-2 failure,
+ * and a unique same-name counterpart for every attempt-1 failure (names counted over ALL rows).
+ * Cancelled or skipped counterparts count the earlier failure; success supersedes it; any other
+ * counterpart is a SHAPE problem. A run with no failure row is skipped; at least one run must
+ * contribute. Bad attempts, duplicate names and nameless non-failure rows are SHAPE problems too.
+ * A problem stops phase B, marks evidence incomplete and keeps everything already gathered.
+ * Counted logs in a SHAPE problem may still prove real failure. REFUSAL problems (all existing
+ * refusal rules, invalid head SHA, nameless failure, unreadable ancestry/page/log, pagination,
+ * total_count, call budget and catch) restrict failureProven to phase A's assertion snapshot.
+ * REFUSAL wins over SHAPE. Missing/unreadable logs never prove from phase-B assertions alone.
+ * Fully read assertions with incomplete paths still prove real failure, but never authorize refresh.
+ * Trace failedCount and the summary failed= sum are raw failure-row counts, not counted evidence.
+ */
 const clean = text => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 const infra = /runner has lost communication|runner.*(?:offline|disconnected)|infrastructure failure/i;
 const assertion = /^(?:FAIL\b|AssertionError\b|Error: expect\b|Expected:|Received:|❯(?=\s))/;
@@ -135,14 +153,33 @@ export function classifyMqFailureEvidence(evidence) {
   if (evidence.assertions?.some(line => assertion.test(line))) return 'real';
   return evidence.assertions?.length && evidence.assertions.every(line => infra.test(line)) ? 'infra' : 'unknown';
 }
+const validRunHead = head => typeof head === 'string' && /^[a-f0-9]{40}(?![\s\S])/.test(head);
+
+/** Structural shape only; counterpart conclusions are evaluated together before any log is read. */
+export function cancelledRerunShape(rows) {
+  if (!Array.isArray(rows) || !rows.length) return false;
+  const names = [new Map(), new Map()];
+  for (const row of rows) {
+    if (!Number.isInteger(row?.run_attempt) || ![1, 2].includes(row.run_attempt)
+      || typeof row.name !== 'string' || !row.name || (row.run_attempt === 2 && row.conclusion === 'failure')) return false;
+    const counts = names[row.run_attempt - 1];
+    counts.set(row.name, (counts.get(row.name) ?? 0) + 1);
+  }
+  return names.every(counts => counts.size > 0 && [...counts.values()].every(count => count === 1))
+    && rows.filter(row => row.run_attempt === 1 && row.conclusion === 'failure')
+    .every(row => names[0].get(row.name) === 1 && names[1].get(row.name) === 1);
+}
+
 export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
   const result = { failedJobs: [], testFiles: [], assertions: [], complete: false };
   const maxPages = Math.min(20, limits.maxPages ?? 10);
   const maxLogBytes = Math.min(2 * 1024 * 1024, limits.maxLogBytes ?? 256 * 1024);
   let calls = 0;
+  let phaseBStarted = false, phaseBRefused = false, contributed = false, pathsComplete = true;
+  let phaseAAssertions = [];
   const call = async (method, args) => {
     if (++calls > 128) throw new Error('evidence budget exceeded; operator inspection required');
-    return io[method]({ repo: removal.repo, ...args });
+    return io[method]({ repo: removal.repo, ...args, ...(phaseBStarted ? { phase: 'cancelled' } : {}) });
   };
   const pages = async (method, field, args = {}) => {
     const rows = [], seen = new Set();
@@ -164,22 +201,19 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
     // The suffix is the queue's BASE SHA, not the tested PR head. Branch naming scopes the PR;
     // only ancestry of the merge-group commit proves which PR head was actually tested.
     const branch = new RegExp(`^gh-readonly-queue/main/pr-${removal.pr}-[0-9a-f]{40}(?![\\s\\S])`);
-    const candidates = (await pages('listRuns', 'runs')).filter(run => run.event === 'merge_group'
+    const listedRuns = await pages('listRuns', 'runs');
+    const candidates = listedRuns.filter(run => run.event === 'merge_group'
       && typeof run.head_branch === 'string' && branch.test(run.head_branch) && run.conclusion === 'failure');
     const runs = [];
     // Verify all candidates before collecting any jobs: an unreadable proof leaves evidence empty.
     for (const run of candidates) {
-      if (!/^[a-f0-9]{40}(?![\s\S])/.test(run.head_sha ?? '')) return result;
+      if (!validRunHead(run.head_sha)) return result;
       const proven = await call('isAncestor', { ancestor: removal.head, descendant: run.head_sha });
       if (proven === true) runs.push(run);
       else if (proven !== false) return result;
     }
-    if (!runs.length) return result;
-    let pathsComplete = true;
-    for (const run of runs) {
-      const jobs = await pages('listJobs', 'jobs', { runId: run.id });
-      const failed = jobs.filter(job => job.conclusion === 'failure');
-      if (!failed.length) return result;
+    // The parser and its early-return sentinel are shared; phase A still returns immediately on refusal.
+    const readFailedJobs = async failed => {
       let assertionJobs = 0, derivedWithoutAssertions = 0;
       for (const job of failed) {
         if (typeof job.name !== 'string' || !job.name) return result;
@@ -271,9 +305,60 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
         if (!parsed || result.assertions.length > 100 || result.testFiles.length > 100) return result;
       }
       if (derivedWithoutAssertions && !assertionJobs) return result;
+    };
+    for (const run of runs) {
+      const jobs = await pages('listJobs', 'jobs', { runId: run.id });
+      const failed = jobs.filter(job => job.conclusion === 'failure');
+      if (!failed.length) return result;
+      if (await readFailedJobs(failed) === result) return result;
+      contributed = true;
     }
-    result.complete = pathsComplete;
-    if (!pathsComplete && result.assertions.some(line => assertion.test(line))) result.failureProven = true;
-  } catch { /* Unreadable or oversized evidence remains incomplete for fix/operator inspection. */ }
+    // Zero phase-A candidates is the sole exception to the original early returns.
+    phaseAAssertions = result.assertions.slice();
+    phaseBStarted = true;
+    const readIds = new Set(runs.map(run => run.id));
+    const cancelled = listedRuns.filter(run => run.event === 'merge_group'
+      && typeof run.head_branch === 'string' && branch.test(run.head_branch)
+      && run.conclusion === 'cancelled' && !readIds.has(run.id));
+    for (const run of cancelled) {
+      if (!validRunHead(run.head_sha)) { phaseBRefused = true; pathsComplete = false; break; }
+      const proven = await call('isAncestor', { ancestor: removal.head, descendant: run.head_sha });
+      if (proven === false) continue;
+      if (proven !== true) { phaseBRefused = true; pathsComplete = false; break; }
+      const jobs = await pages('listJobs', 'jobs', { runId: run.id, filter: 'all' });
+      const failures = jobs.filter(job => job.conclusion === 'failure');
+      if (!failures.length) continue;
+      // Refuse nameless failures BEFORE shape checks, so shape cannot mask a refusal.
+      if (failures.some(job => typeof job.name !== 'string' || !job.name)) {
+        phaseBRefused = true; pathsComplete = false; break;
+      }
+      if (!cancelledRerunShape(jobs)) { pathsComplete = false; break; }
+      // Compute every counterpart before parsing any counted log, in either row order.
+      const counterparts = new Map(jobs.filter(job => job.run_attempt === 2).map(job => [job.name, job]));
+      const failed = [];
+      let shapeProblem = false;
+      for (const job of failures) {
+        const conclusion = counterparts.get(job.name).conclusion;
+        if (conclusion === 'cancelled' || conclusion === 'skipped') failed.push(job);
+        else if (conclusion !== 'success') shapeProblem = true;
+      }
+      if (shapeProblem) pathsComplete = false;
+      if (failed.length) {
+        if (await readFailedJobs(failed) === result) { phaseBRefused = true; pathsComplete = false; break; }
+        contributed = true;
+      }
+      if (shapeProblem) break;
+    }
+  } catch {
+    // Phase A retains its original refusal behavior. Phase-B refusals keep evidence, but only
+    // phase A's fully read assertions can prove a failure after any unreadable input.
+    if (!phaseBStarted) return result;
+    phaseBRefused = true;
+    pathsComplete = false;
+  }
+  if (!contributed) return result;
+  result.complete = pathsComplete;
+  const proof = phaseBRefused ? phaseAAssertions : result.assertions;
+  if (!pathsComplete && proof.some(line => assertion.test(line))) result.failureProven = true;
   return result;
 }
