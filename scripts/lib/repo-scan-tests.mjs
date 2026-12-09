@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/conveyor/__tests__/pr-status-label-accept-supersedes.test.mjs',
+    scope: 'files',
+    why: 'pins canonical verdict-reader reuse using source imported into a temporary fixture',
+    matches: (f) => f === 'scripts/conveyor/pr-status-label.mjs',
+    inputs: ['scripts/conveyor/__tests__/pr-status-label-accept-supersedes.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',

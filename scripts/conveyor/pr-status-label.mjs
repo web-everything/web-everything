@@ -14,6 +14,9 @@ import { FALLBACK_REQUIRED_STATUS_CHECKS, withoutImpliedRequiredChecks } from '.
 import { redTeamQueueReason } from '../lib/red-team-gate.mjs';
 import { standDownComments } from './stand-down.mjs';
 import { latestUnresolvedStandDown } from './stand-down-answer-core.mjs';
+import { reviewedHeadVerdicts } from './review-churn.mjs';
+import { parseReviewedSha, acceptanceCoversHead } from '../lib/review-escalation.mjs';
+import { ACCEPT_VERDICT_PREFIX } from '../review-set-label.mjs';
 
 export const PR_STATUS_PREFIX = 'status:';
 export const PR_STATUS_STATES = Object.freeze([
@@ -128,6 +131,32 @@ export function deriveReviewBlockStatus(labels) {
   return null;
 }
 
+/** PURE: map canonical trusted verdicts to an exact-head acceptance, a blocker, or no verdict evidence. */
+export function headVerdictState({ labels, comments, head } = {}) {
+  head = typeof head === 'string' ? head.toLowerCase() : '';
+  if (head.length !== 40 || [...head].some(c => !'0123456789abcdef'.includes(c))
+    || !names(labels).includes('review:accepted')) return 'none';
+  const trusted = trustedAdvisoryComments(comments);
+  const last = reviewedHeadVerdicts(trusted).at(-1);
+  if (!last) return 'none';
+  if (!last.accept || last.head !== head) return 'block';
+  const acceptedSha = parseReviewedSha(trusted);
+  if (acceptedSha?.toLowerCase() !== head || !acceptanceCoversHead({ acceptedSha, headSha: head }).covers) return 'block';
+  const acceptIndex = trusted.findLastIndex(c => {
+    const verdict = reviewedHeadVerdicts([c]).at(-1);
+    return verdict?.accept && verdict.head === head;
+  });
+  if (!trusted[acceptIndex]?.body.startsWith(ACCEPT_VERDICT_PREFIX)) return 'block';
+  const acceptAt = timeOf(trusted[acceptIndex]);
+  const blocked = parseAdvisories(trusted).some(a => {
+    if (a.outcome === ADVISORY_OUTCOMES.ACCEPT || !advisoryCoversHead(a, head)) return false;
+    const blockingAt = timeOf(trusted[a.index]);
+    return a.index >= acceptIndex
+      || (Number.isFinite(acceptAt) && Number.isFinite(blockingAt) && blockingAt > acceptAt);
+  });
+  return blocked ? 'block' : 'accept';
+}
+
 /**
  * PURE: the ONE `status:*` state for a PR, or null when none applies.
  * @param {{pr?:object, labels?:Array, reviewStatus?:{role?:string,state?:string}|null, rows?:Array<object>, defaultBranch?:string, humanAt?:number, requiredChecks?:string[]|null, settings?:object}} o
@@ -143,32 +172,37 @@ export function derivePrStatusLabel({ pr = {}, labels, reviewStatus = null, rows
   const comments = Array.isArray(pr?.comments) ? pr.comments : [];
   // Invariant: readiness is bound to the CURRENT head. Only trusted advisories covering this head count (newest
   // first); another head's accept never clears it, and anything but an explicit accept here is not ready.
+  // Only the latest canonical trusted verdict can supersede a send-back: an exact-head accept with review:accepted
+  // and the drain's raw marker agreeing; later changes, non-accept advisories or another head retain the block.
   const headOnly = parseAdvisories(trustedAdvisoryComments(comments))
     .find((a) => advisoryCoversHead(a, String(pr?.headRefOid ?? '').toLowerCase()));
-  const reviewBlock = deriveReviewBlockStatus(l)
-    ?? (headOnly && headOnly.outcome !== ADVISORY_OUTCOMES.ACCEPT ? 'sent-back-review' : null);
   const rs = reviewStatus?.state ?? null;
   const list = Array.isArray(rows) ? rows : [];
+  const escalated = list.some((r) => (r.kind === 'cap-exhausted' && ESCALATED.has(r.takeover))
+    || r.kind === 'ruling-dispute' || r.takeoverNotConverging === true);
+  const stands = standDownComments(comments, { headRefOid: pr?.headRefOid });
+  const unresolved = latestUnresolvedStandDown([...comments].sort((a, b) => (timeOf(a) || 0) - (timeOf(b) || 0)));
+  const hv = headVerdictState({ labels: l, comments, head: pr?.headRefOid });
+  const reviewBlock = deriveReviewBlockStatus(l)
+    ?? (hv === 'block' || (headOnly && headOnly.outcome !== ADVISORY_OUTCOMES.ACCEPT && hv !== 'accept') ? 'sent-back-review' : null);
+  const accepted = !reviewBlock && l.includes('review:accepted') && !escalated && rs !== 'needs-human'
+    && !unresolved && !list.some(r => r.kind === 'stood-down');
   const subject = { ...pr, labels: l.map((name) => ({ name })) };
   if (operatorQueueNeedsYou(subject, { humanAt })) return 'needs-you';
   const liveFix = (reviewStatus?.role === 'fix' || reviewStatus?.role === 'ci-heal') && rs !== 'needs-human';
   if (requiredCiRed(subject, l, ciChecks, settings)) return liveFix ? 'fixing' : 'ci-red';
   if (subject.mergeable === 'CONFLICTING' || subject.mergeStateStatus === 'DIRTY') return liveFix ? 'fixing' : 'conflict';
-  if (!reviewBlock && l.includes('review:accepted') && !l.includes('ready-to-merge')
+  if (accepted && !l.includes('ready-to-merge')
     && reviewStatus?.role === 'review' && ['reviewing', 'review-stalled'].includes(rs)
     && settings.acceptedRedTeamStatus === 'red-team') return 'red-team';
-  if (!reviewBlock && l.includes('review:accepted')) {
+  if (accepted) {
     if (l.includes('red-team:pending')) return 'red-team';
     if (redTeamQueueReason(subject)) return 'sent-back-red-team';
     if (!requiredCiGreen(subject, requiredChecks, settings)) return 'awaiting-ci';
     return 'ready-to-merge';
   }
   if (liveFix) return takeoverUnjudged(comments) && reviewStatus.role === 'fix' ? 'takeover-running' : 'fixing';
-  const escalated = list.some((r) => (r.kind === 'cap-exhausted' && ESCALATED.has(r.takeover))
-    || r.kind === 'ruling-dispute' || r.takeoverNotConverging === true);
   if (escalated || rs === 'needs-human') return 'escalated';
-  const stands = standDownComments(comments, { headRefOid: pr?.headRefOid });
-  const unresolved = latestUnresolvedStandDown([...comments].sort((a, b) => (timeOf(a) || 0) - (timeOf(b) || 0)));
   if (stands.length && unresolved) {
     const latestAt = timeOf(unresolved);
     const answered = Number.isFinite(latestAt) && comments.some((c) => isHumanComment(c) && timeOf(c) > latestAt);
