@@ -1,4 +1,20 @@
-/** Bounded, head-bound merge-group evidence. All remote IO is supplied by the caller. */
+/** Bounded, head-bound merge-group evidence. All remote IO is supplied by the caller.
+ *
+ * Run admission and attempts
+ * A merge-group run for this PR's queue branch is evidence only when its latest conclusion
+ * is exactly `failure` or `cancelled`, its merge-group commit is proven to descend from the
+ * PR head, and the run's jobs, listed across ALL attempts, include at least one job concluded
+ * `failure`. A `cancelled` run with no failed job in any attempt is skipped; a `failure` run
+ * with no failed job ends collection; at least one run must contribute. A `cancelled` latest
+ * attempt (a rerun stopped after the queue branch was removed) therefore does not hide the
+ * earlier attempt's failed jobs. Reading all attempts also means a job that failed in an
+ * earlier attempt and passed on rerun counts as failure evidence, for `failure`-latest runs too.
+ * Every page, log and ancestry read must still be complete; any gap leaves the evidence
+ * incomplete, and the class `unknown` unless the existing separate proof applies: incomplete
+ * PATHS with fully read, head-bound assertions set `failureProven`, classifyMqFailureEvidence
+ * admits that as `real`, and drain-mq-failure-recovery.mjs may then route it for a normal fix
+ * (never a mechanical refresh). This exception is preserved unchanged.
+ */
 const clean = text => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 const infra = /runner has lost communication|runner.*(?:offline|disconnected)|infrastructure failure/i;
 const assertion = /^(?:FAIL\b|AssertionError\b|Error: expect\b|Expected:|Received:|❯(?=\s))/;
@@ -165,7 +181,8 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
     // only ancestry of the merge-group commit proves which PR head was actually tested.
     const branch = new RegExp(`^gh-readonly-queue/main/pr-${removal.pr}-[0-9a-f]{40}(?![\\s\\S])`);
     const candidates = (await pages('listRuns', 'runs')).filter(run => run.event === 'merge_group'
-      && typeof run.head_branch === 'string' && branch.test(run.head_branch) && run.conclusion === 'failure');
+      && typeof run.head_branch === 'string' && branch.test(run.head_branch)
+      && (run.conclusion === 'failure' || run.conclusion === 'cancelled'));
     const runs = [];
     // Verify all candidates before collecting any jobs: an unreadable proof leaves evidence empty.
     for (const run of candidates) {
@@ -175,11 +192,15 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
       else if (proven !== false) return result;
     }
     if (!runs.length) return result;
-    let pathsComplete = true;
+    let pathsComplete = true, contributed = false;
     for (const run of runs) {
       const jobs = await pages('listJobs', 'jobs', { runId: run.id });
       const failed = jobs.filter(job => job.conclusion === 'failure');
-      if (!failed.length) return result;
+      if (!failed.length) {
+        if (run.conclusion === 'cancelled') continue;
+        return result;
+      }
+      contributed = true;
       let assertionJobs = 0, derivedWithoutAssertions = 0;
       for (const job of failed) {
         if (typeof job.name !== 'string' || !job.name) return result;
@@ -272,6 +293,7 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
       }
       if (derivedWithoutAssertions && !assertionJobs) return result;
     }
+    if (!contributed) return result;
     result.complete = pathsComplete;
     if (!pathsComplete && result.assertions.some(line => assertion.test(line))) result.failureProven = true;
   } catch { /* Unreadable or oversized evidence remains incomplete for fix/operator inspection. */ }

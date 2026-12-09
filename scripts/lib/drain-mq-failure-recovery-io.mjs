@@ -29,6 +29,8 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
   };
   const json = args => JSON.parse(request('gh', args));
   const pageStates = new Map();
+  const runConclusions = new Map(), evidenceRuns = new Map();
+  let evidenceClaim = 'none';
   const countPage = (endpoint, field, page) => {
     if (!Number.isSafeInteger(page) || page < 1 || page > 10) throw new Error('Invalid MQ evidence page');
     const data = json(['api', `${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${page}`]);
@@ -49,6 +51,13 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
     { input: JSON.stringify(body) }));
   return {
     ledger,
+    async claimEvidenceRoute(args) {
+      evidenceClaim = 'unreadable';
+      const result = await ledger.claim(args);
+      evidenceClaim = result?.claimed === true ? 'won' : result?.claimed === false ? 'refused' : 'unreadable';
+      return result;
+    },
+    evidenceTrace: () => ({ claim: evidenceClaim, runs: [...evidenceRuns.values()].map(run => ({ ...run })) }),
     forRoute: () => createDrainMqFailureRecoveryIo({ exec, ledger, maxCalls: limit }),
     readTimeline: ({ repo, pr }) => readMqTimeline({ repo, pr, exec: request }),
     readPr: ({ repo, pr }) => json(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,mergeStateStatus,baseRefName,state,isDraft']),
@@ -59,11 +68,15 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
       return { labels: complete ? data.labels.map(label => label.name) : [], complete, head: data?.headRefOid };
     },
     collectEvidence({ removal }) {
+      runConclusions.clear();
+      evidenceRuns.clear();
+      evidenceClaim = 'none';
       return collectMqFailureEvidence({ removal, limits: { maxLogBytes: MAX_JOB_LOG_BYTES }, io: {
         listRuns({ repo, page }) {
           const result = countPage(`repos/${repo}/actions/runs?event=merge_group&head_sha=${removal.mergeGroupHead}`, 'workflow_runs', page);
           const valid = result.workflow_runs.every(run => oid(run.head_sha) && typeof run.event === 'string'
             && typeof run.head_branch === 'string' && typeof run.conclusion === 'string');
+          for (const run of result.workflow_runs) runConclusions.set(run.id, run.conclusion);
           return { runs: result.workflow_runs.filter(run => run.head_sha === removal.mergeGroupHead),
             complete: valid, nextPage: result.nextPage };
         },
@@ -75,7 +88,10 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
           return ['ahead', 'identical'].includes(comparison?.status) && comparison.behind_by === 0;
         },
         listJobs({ repo, runId, page }) {
-          const result = countPage(`repos/${repo}/actions/runs/${runId}/jobs`, 'jobs', page);
+          const trace = evidenceRuns.get(runId) ?? { runId, conclusion: runConclusions.get(runId), failedCount: 0 };
+          evidenceRuns.set(runId, trace);
+          const result = countPage(`repos/${repo}/actions/runs/${runId}/jobs?filter=all`, 'jobs', page);
+          trace.failedCount += result.jobs.filter(job => job.conclusion === 'failure').length;
           // `cancelled` is a sibling that fail-fast or concurrency stopped after another job failed. It is
           // unambiguous, and the collector only reads jobs concluded `failure`, so it never hides evidence.
           // `timed_out` (and every other conclusion) stays incomplete: it is a failure the collector would skip.
@@ -150,13 +166,16 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
         || sendBackReason(labels.labels) || redTeamLabelHoldReason(labels.labels))
         throw new Error('Labels unreadable or blocking; operator inspection required');
     };
-    let evidence, labels, claimCalled = false, claimRefused = false;
+    let evidence, labels, claimCalled = false, claimRefused = false, claimState = 'none';
     let evidenceState = 'throw', labelsState = 'incomplete';
     const result = await drainMqFailureRecovery({ removal,
       hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
       dryRun: false, ledger: { async claim(args) {
         claimCalled = true;
-        const result = await active.ledger.claim(args);
+        claimState = 'unreadable';
+        const result = await (typeof active.claimEvidenceRoute === 'function'
+          ? active.claimEvidenceRoute(args) : active.ledger.claim(args));
+        claimState = result?.claimed === true ? 'won' : result?.claimed === false ? 'refused' : 'unreadable';
         claimRefused = result?.claimed === false;
         return result;
       } },
@@ -179,6 +198,21 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
     const outcome = finish(result.action === 'routed', result.note ?? (result.action === 'routed'
       ? 'Real MQ failure routed for recovery' : 'MQ hold retained; operator inspection required'));
     const classification = evidenceState === 'read' ? classifyMqFailureEvidence(evidence) : 'none';
+    if (evidenceState === 'read') {
+      // Observability must never affect routing, claims or writes, even if formatting fails.
+      let fields = '';
+      try {
+        fields = `evidence head=${head} class=${classification}`
+          + ` complete=${evidence?.complete === true} failureProven=${evidence?.failureProven === true}`
+          + ` claim=${claimState} failed=${evidence?.failedJobs?.length ?? 0} runs=`;
+        const trace = typeof active.evidenceTrace === 'function' ? active.evidenceTrace() : null;
+        fields += (trace?.runs ?? []).map(run => `${run.runId}:${run.conclusion}:${run.failedCount}`).join(',');
+        const names = evidence?.failedJobs ?? [];
+        const jobs = names.slice(0, 10).map(name => encodeURIComponent(
+          [...name.toWellFormed()].slice(0, 80).join(''))).join(',');
+        finish(false, `${fields} jobs=${jobs}${names.length > 10 ? ` +${names.length - 10} more` : ''}`);
+      } catch { finish(false, `${fields} jobs=unavailable`); }
+    }
     if (claimRefused && labelsState === 'complete' && !labels.labels.includes('mq-failure-recovery'))
       finish(false, 'route slot held by an earlier exit; real evidence not routed');
     if (outcome.routed || claimCalled) return outcome;
