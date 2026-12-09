@@ -12,7 +12,8 @@ import { daemonAppEnv } from './daemon-app-env.mjs';
 import { completeCommentReadFixture } from './complete-comment-read-fixture.mjs';
 
 export function runFastDrainContextCli({ root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), killSwitch = false,
-  catchUp = false, scope = 'target', livePatches = {}, targetLabels = null, failDefaultBranch = false, outputAsJson = true, cachedBranch = null, liveDefaultBranch = 'main', branchAfterMembership = null, roundBranch = null, rowCount = 48, leanIncomplete = false, fullIncomplete = false, leanPageError = false, targetBaseRefName = 'main', workflowEditSetting = null } = {}) {
+  catchUp = false, staleSnapshotMs = 0, failSnapshotRefresh = false, observeOptions = false, now = null,
+  scope = 'target', livePatches = {}, targetLabels = null, failDefaultBranch = false, outputAsJson = true, cachedBranch = null, liveDefaultBranch = 'main', branchAfterMembership = null, roundBranch = null, rowCount = 48, leanIncomplete = false, fullIncomplete = false, leanPageError = false, targetBaseRefName = 'main', workflowEditSetting = null } = {}) {
   const dir = mkdtempSync(join(process.env.TMPDIR, 'fast-context-cli-'));
   try {
     const bin = join(dir, 'bin'), snapshots = join(dir, 'snapshots');
@@ -30,7 +31,7 @@ export function runFastDrainContextCli({ root = resolve(dirname(fileURLToPath(im
     });
     for (const repo of ['fixture/web-everything', 'fixture/frontierui', 'fixture/plateau-app']) {
       writeFileSync(join(snapshots, `${repo.replace('/', '__')}.json`), JSON.stringify({ v: PR_SNAPSHOT_VERSION,
-        repo, fetchedAtMs: Date.now(), fields: SNAPSHOT_FIELDS, count: repo === 'fixture/web-everything' ? rows.length : 0,
+        repo, fetchedAtMs: (now ? now() : Date.now()) - staleSnapshotMs, fields: SNAPSHOT_FIELDS, count: repo === 'fixture/web-everything' ? rows.length : 0,
         prs: repo === 'fixture/web-everything' ? rows : [] }));
     }
     const cacheEnv = { ...process.env, WE_DEFAULT_BRANCH_CACHE_DIR: join(dir, 'branch-cache') };
@@ -44,6 +45,9 @@ export function runFastDrainContextCli({ root = resolve(dirname(fileURLToPath(im
     writeFileSync(join(dir, 'calls.jsonl'), '');
     writeFileSync(join(dir, 'live-branch'), liveDefaultBranch);
     writeFileSync(join(bin, 'git'), '#!/bin/sh\nif [ "$1 $2" = "remote get-url" ]; then echo https://github.com/fixture/web-everything.git; exit 0; fi\nexit 1\n', { mode: 0o755 });
+    for (const command of ['ps', 'pgrep', 'launchctl']) {
+      writeFileSync(join(bin, command), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    }
     // The async test transport resolves gh via PATH; both that path and the binary
     // hook must reach gh-throttle before the fake serves check/status evidence.
     writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
@@ -125,6 +129,10 @@ if (a[0] === 'api' && a[1] === 'graphql' && a.some(v => v.includes('pullRequests
       pageInfo:{hasNextPage,endCursor:hasNextPage ? 'lean-'+(offset+size) : null},nodes}}}});
   }
   const fullRows = process.env.CONTEXT_FULL_INCOMPLETE === '1' ? pageRows.slice(0, -1) : pageRows;
+  if (process.env.CONTEXT_FAIL_SNAPSHOT === '1') {
+    fs.appendFileSync(process.env.CONTEXT_CALLS + '.failed-snapshot', JSON.stringify(a) + '\\n');
+    fs.writeSync(2, 'fixture snapshot page failure'); process.exit(1);
+  }
   out({data:{repository:{pullRequests:{totalCount:pageRows.length, pageInfo:{hasNextPage:false,endCursor:null},
     nodes:fullRows.map(p => ({...p, labels:{nodes:p.labels}, commits:{nodes:[{commit:{oid:p.headRefOid,
       statusCheckRollup:{contexts:{pageInfo:{hasNextPage:false},totalCount:p.statusCheckRollup.length,nodes:p.statusCheckRollup}}}}]}}))}}}});
@@ -134,9 +142,31 @@ out({});
     const args = catchUp ? fastDrainArgs({ scriptRoot: root, num: 7, listingSnapshot: roundPath })
       : [join(root, 'scripts/merge-ai-prs.mjs'), '--this-repo', '--only=7', '--from-green-event', '--label=ready-to-merge',
         ...(outputAsJson ? ['--json'] : []), ...(roundBranch ? [`--listing-snapshot=${roundPath}`] : [])];
-    const result = spawnSync(process.execPath, [...args, '--dry-run', '--no-drain-lease',
+    // Observe real CLI option plumbing at the module boundary without a production test switch.
+    const loader = join(dir, 'observe-options.mjs');
+    if (observeOptions) writeFileSync(loader, `
+import { appendFileSync } from 'node:fs';
+export async function load(url, context, next) {
+  const result = await next(url, context);
+  if (!url.endsWith('/scripts/lib/fast-drain-context.mjs')) return result;
+  let source = result.source.toString();
+  for (const name of ['readFastDrainContext', 'budgetSnapshotRefresh']) {
+    const pattern = new RegExp('export (async )?function ' + name + '[(]');
+    if (!pattern.test(source)) continue;
+    source = source.replace(pattern, (_, asyncKeyword = '') => asyncKeyword + 'function observed_' + name + '(');
+    source += String.fromCharCode(10) + 'export function ' + name + '(...args) { recordOptions(process.env.CONTEXT_OPTIONS, JSON.stringify({name:' + JSON.stringify(name) + ', options: nameOptions(args)}) + String.fromCharCode(10)); return observed_' + name + '(...args); }';
+  }
+  source += String.fromCharCode(10) + 'import {appendFileSync as recordOptions} from "node:fs"; function nameOptions(args) { const o = typeof args[0] === "function" ? args[1] : args[0]; return {targetMaxAgeMs:o.targetMaxAgeMs, stageMs:o.stageMs, cumulativeMs:o.cumulativeMs}; }';
+  return {...result, source};
+}
+`);
+    const clockFile = join(dir, 'clock.mjs');
+    if (now) writeFileSync(clockFile, `const started = performance.now();
+Date.now = () => ${JSON.stringify(now())} + Math.floor(performance.now() - started);`);
+    const result = spawnSync(process.execPath, [...(now ? ['--import', clockFile] : []),
+      ...(observeOptions ? ['--experimental-loader', loader] : []), ...args, '--dry-run', '--no-drain-lease',
       '--no-red-main-freeze', '--no-review-escalation', '--repoll-delay=0'], {
-      cwd: dir, encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
+      cwd: dir, encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, ...daemonAppEnv(dir), PATH: `${bin}:${process.env.PATH}`, WE_UNDER_TEST: '1',
         ...(workflowEditSetting ? { WE_DRAIN_WORKFLOW_EDIT_HUMAN: workflowEditSetting } : {}),
         WE_PR_SNAPSHOT: '1', WE_PR_SNAPSHOT_DIR: snapshots, WE_FAST_DRAIN_LISTING: 'snapshot',
@@ -147,10 +177,15 @@ out({});
         WE_GH_THROTTLE_COST_HEADERS: '0', WE_GH_THROTTLE_RETRY_MAX_ATTEMPTS: '1',
         CONTEXT_LEAN_INCOMPLETE: leanIncomplete ? '1' : '0', CONTEXT_FULL_INCOMPLETE: fullIncomplete ? '1' : '0',
         CONTEXT_LEAN_PAGE_ERROR: leanPageError ? '1' : '0',
+        CONTEXT_FAIL_SNAPSHOT: failSnapshotRefresh ? '1' : '0', CONTEXT_OPTIONS: join(dir, 'options.jsonl'),
         CONTEXT_CALLS: join(dir, 'calls.jsonl'), CONTEXT_ROWS: join(dir, 'rows.json') },
     });
     const calls = readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
     return { status: result.status, stdout: result.stdout, stderr: result.stderr, calls,
+      observedOptions: existsSync(join(dir, 'options.jsonl'))
+        ? readFileSync(join(dir, 'options.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) : [],
+      failedSnapshotCalls: existsSync(join(dir, 'calls.jsonl.failed-snapshot'))
+        ? readFileSync(join(dir, 'calls.jsonl.failed-snapshot'), 'utf8').trim().split('\n').map(JSON.parse) : [],
       bareCheckReads: existsSync(join(dir, 'calls.jsonl.bare-checks'))
         ? readFileSync(join(dir, 'calls.jsonl.bare-checks'), 'utf8').trim().split('\n').map(JSON.parse) : [],
       prViews: existsSync(join(dir, 'calls.jsonl.views'))

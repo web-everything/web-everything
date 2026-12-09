@@ -1,6 +1,10 @@
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, truncateSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { performance } from 'node:perf_hooks';
+import * as fastDrainContext from '../lib/fast-drain-context.mjs';
 import { readFastDrainContext, readFastDrainPassInventory, LEAN_OPEN_PR_FIELDS, readFastDrainFacts } from '../lib/fast-drain-context.mjs';
 import { readSharedOpenPrs, SNAPSHOT_FIELDS } from '../lib/pr-snapshot.mjs';
 import { snapshotPath, PR_SNAPSHOT_VERSION, markPrSnapshotDirty } from '../lib/pr-snapshot-store.mjs';
@@ -12,6 +16,36 @@ import recorded from './fixtures/fast-drain-18-prs.recorded.json';
 import { it, expect, describe } from 'vitest';
 import { classifyChildFailure } from '../lib/child-failure-class.mjs';
 import { runFastDrainContextCli } from './fixtures/fast-drain-context-cli.mjs';
+
+const unavailable = 'snapshot unavailable/disabled/stale/dirty — retry next pass';
+const incomplete = reason => `fast-drain: incomplete pass context (${reason}) — retry next pass`;
+const overBudget = kind => `snapshot refresh over budget (${kind}) — retry next pass`;
+
+it('DRAIN-SNAPSHOT T7: catch-up CLI refreshes a stale source with selfRefresh off', () => {
+  const result = runFastDrainContextCli({ catchUp: true, staleSnapshotMs: 600_000, rowCount: 18, now: () => 1_700_000_000_000 });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).not.toContain('incomplete pass context');
+  for (const name of ['web-everything', 'frontierui', 'plateau-app']) {
+    expect(result.calls.filter(a => a[0] === 'api' && a[1] === 'graphql'
+      && a.some(v => v.includes(`name:"${name}"`) && v.includes('pullRequests(states:OPEN')
+        && v.includes('statusCheckRollup'))), name).toHaveLength(1);
+  }
+});
+
+it('DRAIN-SNAPSHOT T7b: catch-up CLI with a stale source and a failing refresh holds', () => {
+  const result = runFastDrainContextCli({ catchUp: true, staleSnapshotMs: 600_000, failSnapshotRefresh: true, now: () => 1_700_000_000_000 });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain('incomplete pass context');
+  expect(result.failedSnapshotCalls.length).toBeGreaterThan(0);
+  expect(result.passSnapshotPublished).toBe(false);
+});
+
+it('DRAIN-SNAPSHOT T7c/T8: catch-up CLI passes target age and shared refresh budgets', () => {
+  const result = runFastDrainContextCli({ catchUp: true, observeOptions: true, rowCount: 18, now: () => 1_700_000_000_000 });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.observedOptions).toContainEqual({ name: 'readFastDrainContext', options: { targetMaxAgeMs: 60_000 } });
+  expect(result.observedOptions).toContainEqual({ name: 'budgetSnapshotRefresh', options: { stageMs: 45_000, cumulativeMs: 120_000 } });
+});
 
 it('negative first: catch-up retains a review:changes block under narrowed reads', () => {
   const result = runFastDrainContextCli({ catchUp: true, rowCount: 18,
@@ -138,6 +172,328 @@ function pass(extra = {}) {
     now: () => 1000, env: {}, ...extra };
   return { options, close: () => rmSync(dir, { recursive: true, force: true }) };
 }
+
+// All new pass probes use a synthetic lock, injected heads/clock/transports, and temp files.
+function refreshPass() {
+  const f = pass({ lock: async fn => ({ ok: true, value: await fn(() => true) }) });
+  const env = { VITEST: '1', WE_PR_SNAPSHOT_DIR: dirname(f.options.path), WE_PR_SNAPSHOT_TTL_MS: '75000' };
+  let clock = 20_000;
+  const sourcePath = snapshotPath(env.WE_PR_SNAPSHOT_DIR, repo);
+  // The shared snapshot projects its declared fields; membership/state and manifests come from live readers.
+  const sourceRows = rows.map(({ manifest, state, ...p }) => p);
+  const seed = (prs = sourceRows, fields = SNAPSHOT_FIELDS) => writeFileSync(sourcePath, JSON.stringify({
+    v: PR_SNAPSHOT_VERSION, repo, fetchedAtMs: clock, fields, prs, count: prs.length,
+  }));
+  const readSnapshot = () => readSharedOpenPrs({ repo, fields: SNAPSHOT_FIELDS, env, now: () => clock,
+    cacheOnly: true, smokeChild: false, exec: () => { throw Error('cache-only read fetched'); } });
+  seed();
+  Object.assign(f.options, { now: () => clock, readSnapshot });
+  const context = () => readFastDrainContext({ repos: [repo], targetRepo: repo, onlyPr: 7, failClosed: true,
+    now: () => clock, readInventory: () => readFastDrainPassInventory(f.options),
+    readFull: async (_repo, n) => rows.find(p => p.number === n), readManifest: async (_repo, p) => p.manifest });
+  return { ...f, env, sourcePath, sourceRows, seed, context, advance: ms => { clock += ms; } };
+}
+
+describe('DRAIN-SNAPSHOT strict reuse', () => {
+  for (const invalid of ['TTL expired', 'dirty', 'missing', 'missing field']) {
+    it(`T1: reuse refreshes a source that became ${invalid}`, async () => {
+      const f = refreshPass();
+      try {
+        await readFastDrainPassInventory(f.options);
+        const round = readFileSync(f.options.path, 'utf8');
+        if (invalid === 'TTL expired') { f.advance(75_000); f.options.env = { WE_FAST_DRAIN_LISTING_SNAPSHOT_TTL_SEC: '120' }; }
+        if (invalid === 'dirty') {
+          f.advance(10_000);
+          expect(markPrSnapshotDirty({ repo, env: f.env, nowMs: 30_000 })).toBe(true);
+        }
+        if (invalid === 'missing') rmSync(f.sourcePath);
+        if (invalid === 'missing field') f.seed(rows, SNAPSHOT_FIELDS.filter(field => field !== 'body'));
+        const refreshed = f.sourceRows.map(p => ({ ...p, body: `fresh ${invalid}` }));
+        let refreshes = 0;
+        f.options.refreshSnapshot = () => { refreshes++; f.seed(refreshed); return f.options.readSnapshot(); };
+        const result = await readFastDrainPassInventory(f.options);
+        expect(result.snapshots.get(repo)).toEqual(refreshed);
+        expect(refreshes).toBe(1);
+        expect(readFileSync(f.options.path, 'utf8')).toBe(round);
+      } finally { f.close(); }
+    });
+  }
+
+  for (const bad of ['null', 'non-array', 'throws']) {
+    it(`T3: reuse fails closed when refresh is ${bad}, with refresh reached`, async () => {
+      const f = refreshPass();
+      try {
+        await readFastDrainPassInventory(f.options);
+        const round = readFileSync(f.options.path, 'utf8');
+        rmSync(f.sourcePath);
+        let refreshes = 0;
+        f.options.refreshSnapshot = () => { refreshes++; if (bad === 'throws') throw Error('fixture unreadable'); return bad === 'null' ? null : {}; };
+        await expect(f.context()).rejects.toThrow(incomplete(bad === 'throws' ? 'fixture unreadable' : unavailable));
+        expect(refreshes).toBe(1);
+        expect(readFileSync(f.options.path, 'utf8')).toBe(round);
+      } finally { f.close(); }
+    });
+  }
+
+  for (const bad of [null, {}]) {
+    it(`T3b: pre-clock ${bad === null ? 'null' : 'non-array'} is discarded; the later source read decides`, async () => {
+      for (const succeeds of [true, false]) {
+        const f = refreshPass();
+        try {
+          rmSync(f.sourcePath);
+          let calls = 0;
+          f.options.refreshSnapshot = () => {
+            if (++calls === 1) return bad;
+            if (!succeeds) return null;
+            f.seed(); return f.options.readSnapshot();
+          };
+          if (succeeds) await expect(f.context()).resolves.toBeTruthy();
+          else await expect(f.context()).rejects.toThrow(incomplete(unavailable));
+          expect(calls).toBe(2);
+          expect(existsSync(f.options.path)).toBe(succeeds);
+        } finally { f.close(); }
+      }
+    });
+  }
+
+  for (const mode of ['main moving', 'round expiring']) {
+    it(`T4/T5: ${mode} during a reuse refresh refuses without rewriting the round`, async () => {
+      const f = refreshPass();
+      try {
+        await readFastDrainPassInventory(f.options);
+        const round = readFileSync(f.options.path, 'utf8');
+        rmSync(f.sourcePath);
+        let refreshes = 0, moved = false;
+        f.options.readMain = async () => moved ? { ...head, sha: 'b'.repeat(40) } : head;
+        f.options.refreshSnapshot = () => {
+          refreshes++; f.seed();
+          if (mode === 'main moving') moved = true;
+          else f.advance(90_000);
+          return rows;
+        };
+        await expect(f.context()).rejects.toThrow(mode === 'main moving' ? 'main changed' : 'expired while reading');
+        expect(refreshes).toBe(1);
+        expect(readFileSync(f.options.path, 'utf8')).toBe(round);
+      } finally { f.close(); }
+    });
+  }
+
+  for (const mode of ['build', 'reuse', 'locked reuse']) {
+    it(`T14: ${mode} refuses a source invalidated during the final head read`, async () => {
+      const f = refreshPass();
+      try {
+        let round;
+        if (mode !== 'build') { await readFastDrainPassInventory(f.options); round = readFileSync(f.options.path, 'utf8'); }
+        let mains = 0, refreshes = 0, reads = 0;
+        f.options.refreshSnapshot = () => { refreshes++; f.seed(); return rows; };
+        f.options.readMain = async () => {
+          if (++mains === (mode === 'reuse' ? 2 : 3)) rmSync(f.sourcePath);
+          return head;
+        };
+        if (mode === 'locked reuse') f.options.read = path => {
+          if (++reads === 2) throw Error('force locked reuse');
+          return JSON.parse(readFileSync(path, 'utf8'));
+        };
+        await expect(f.context()).rejects.toThrow(incomplete(unavailable));
+        expect(refreshes).toBe(0);
+        if (round) expect(readFileSync(f.options.path, 'utf8')).toBe(round);
+        else expect(existsSync(f.options.path)).toBe(false);
+      } finally { f.close(); }
+    });
+  }
+});
+
+describe('DRAIN-SNAPSHOT shared refresh budget', () => {
+  it('T8: unreadable budgets refuse before calling the transport', () => {
+    let calls = 0;
+    for (const invalid of [{ stageMs: 0 }, { stageMs: NaN }, { stageMs: Infinity },
+      { cumulativeMs: undefined }, { cumulativeMs: -1 }, { cumulativeMs: Infinity }, { now: null }]) {
+      expect(() => fastDrainContext.budgetSnapshotRefresh(() => { calls++; return rows; },
+        { stageMs: 50, cumulativeMs: 80, now: () => 0, ...invalid }))
+        .toThrow('snapshot refresh budget unreadable — retry next pass');
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('T8: unreadable or backwards clock evidence refuses without returning rows', () => {
+    for (const times of [[NaN], [10, NaN], [10, 9]]) {
+      let ticks = 0, calls = 0;
+      const refresh = fastDrainContext.budgetSnapshotRefresh(() => { calls++; return rows; },
+        { stageMs: 50, cumulativeMs: 80, now: () => times[ticks++] });
+      expect(() => refresh(repo)).toThrow('snapshot refresh clock unreadable — retry next pass');
+      expect(calls).toBe(times.length === 1 ? 0 : 1);
+    }
+  });
+
+  it('T8: cumulative time spans repos and stages, equality passes, stage wins over cumulative', () => {
+    for (const durations of [[40, 50], [51], [90]]) {
+      let clock = 0, calls = 0;
+      const observed = [];
+      const refresh = fastDrainContext.budgetSnapshotRefresh((repo, budget) => {
+        observed.push({ repo, ...budget }); clock += durations[calls++]; return rows;
+      }, { stageMs: 50, cumulativeMs: 80, now: () => clock });
+      if (durations.length === 2) expect(refresh('fixture/first')).toBe(rows);
+      expect(() => refresh('fixture/second')).toThrow(overBudget(durations.length === 2 ? 'cumulative' : 'stage'));
+      expect(calls).toBe(durations.length);
+      expect(observed.map(o => o.lockWaitMs)).toEqual(durations.length === 2 ? [50, 40] : [50]);
+    }
+  });
+
+  it('T8e: late null wins, is counted, and prevents the next invocation', () => {
+    let clock = 0, calls = 0;
+    const refresh = fastDrainContext.budgetSnapshotRefresh(() => { calls++; clock += 90; return null; },
+      { stageMs: 50, cumulativeMs: 80, now: () => clock });
+    expect(refresh(repo)).toBeNull();
+    expect(() => refresh(repo)).toThrow(overBudget('cumulative'));
+    expect(calls).toBe(1);
+  });
+
+  it('T8e: an under-budget error propagates unchanged and its time is counted', () => {
+    let clock = 0, calls = 0;
+    const error = Error('fixture transport');
+    const waits = [];
+    const refresh = fastDrainContext.budgetSnapshotRefresh((_repo, { lockWaitMs }) => {
+      waits.push(lockWaitMs); calls++; clock += 10; if (calls === 1) throw error; return rows;
+    }, { stageMs: 50, cumulativeMs: 55, now: () => clock });
+    let thrown;
+    try { refresh(repo); } catch (e) { thrown = e; }
+    expect(thrown).toBe(error);
+    expect(refresh(repo)).toBe(rows);
+    expect(waits).toEqual([50, 45]);
+  });
+
+  for (const result of ['rows', 'non-array', 'throws']) {
+    it(`T8: pre-clock ${result} beyond the stage budget refuses before later work`, async () => {
+      const f = refreshPass();
+      try {
+        rmSync(f.sourcePath);
+        let clock = 0, calls = 0;
+        f.options.refreshSnapshot = fastDrainContext.budgetSnapshotRefresh(() => {
+          calls++; clock += 51; if (result === 'throws') throw Error('late error'); return result === 'rows' ? rows : {};
+        }, { stageMs: 50, cumulativeMs: 80, now: () => clock });
+        await expect(f.context()).rejects.toThrow(incomplete(overBudget('stage')));
+        expect(calls).toBe(1);
+        expect(existsSync(f.options.path)).toBe(false);
+      } finally { f.close(); }
+    });
+  }
+
+  it('T8c: pre-clock lock-wait null is discarded, counted, and leaves a 200ms source wait', async () => {
+    const f = refreshPass();
+    try {
+      rmSync(f.sourcePath);
+      let clock = 0;
+      const seen = [];
+      f.options.refreshSnapshot = fastDrainContext.budgetSnapshotRefresh((_repo, budget) => {
+        seen.push(budget); clock += seen.length === 1 ? 300 : 200; return null;
+      }, { stageMs: 300, cumulativeMs: 500, now: () => clock });
+      await expect(f.context()).rejects.toThrow(incomplete(unavailable));
+      expect(seen).toEqual([{ remainingMs: 500, lockWaitMs: 300 }, { remainingMs: 200, lockWaitMs: 200 }]);
+      expect(existsSync(f.options.path)).toBe(false);
+    } finally { f.close(); }
+  });
+
+  for (const mode of ['cold build', 'reuse']) {
+    it(`T8d: ${mode} refuses the next invocation at exactly zero cumulative budget`, async () => {
+      const f = refreshPass();
+      try {
+        let round;
+        if (mode === 'reuse') { await readFastDrainPassInventory(f.options); round = readFileSync(f.options.path, 'utf8'); }
+        rmSync(f.sourcePath);
+        let clock = 0, calls = 0;
+        const seen = [];
+        f.options.refreshSnapshot = fastDrainContext.budgetSnapshotRefresh((_repo, budget) => {
+          calls++; seen.push(budget); clock += 300; return null;
+        }, { stageMs: 300, cumulativeMs: 300, now: () => clock });
+        if (mode === 'reuse') await expect(f.context()).rejects.toThrow(incomplete(unavailable));
+        await expect(f.context()).rejects.toThrow(incomplete(overBudget('cumulative')));
+        expect(clock).toBe(300);
+        expect(calls).toBe(1);
+        expect(seen).toEqual([{ remainingMs: 300, lockWaitMs: 300 }]);
+        if (round) expect(readFileSync(f.options.path, 'utf8')).toBe(round);
+        else expect(existsSync(f.options.path)).toBe(false);
+      } finally { f.close(); }
+    });
+  }
+
+  for (const slow of ['transport', 'hydration']) {
+    it(`T8/T9: real blocking ${slow} is included in the stage budget`, async () => {
+      const f = refreshPass();
+      try {
+        rmSync(f.sourcePath);
+        const calls = [];
+        const prs = rows.slice(0, 1);
+        const exec = (_file, argv) => {
+          calls.push(argv);
+          if ((slow === 'transport' && argv[0] === 'api') || (slow === 'hydration' && argv[0] === 'pr')) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80);
+          }
+          if (argv[0] === 'pr') return JSON.stringify({ comments: [], body: prs[0].body, files: prs[0].files });
+          expect(argv.slice(0, 2)).toEqual(['api', 'graphql']);
+          return JSON.stringify({ data: { repository: { pullRequests: { totalCount: 1,
+            pageInfo: { hasNextPage: false, endCursor: null }, nodes: prs.map(p => ({ ...p,
+              labels: { nodes: p.labels }, commits: { nodes: [] } })) } } } });
+        };
+        let stages = 0;
+        f.options.refreshSnapshot = fastDrainContext.budgetSnapshotRefresh((slug, { lockWaitMs }) => {
+          stages++;
+          return readSharedOpenPrs({ repo: slug, fields: SNAPSHOT_FIELDS, env: f.env, now: f.options.now,
+            smokeChild: false, exec, lockWaitMs,
+            paging: { pageSize: 20, pageRetries: 0, heavyMaxAgeSeconds: 600 } });
+        }, { stageMs: 30, cumulativeMs: 1000, now: () => performance.now() });
+        await expect(f.context()).rejects.toThrow(incomplete(overBudget('stage')));
+        expect(stages).toBe(1);
+        expect(calls.filter(a => a[0] === 'api')).toHaveLength(1);
+        expect(calls.filter(a => a[0] === 'pr')).toHaveLength(1);
+        expect(existsSync(f.options.path)).toBe(false);
+      } finally { f.close(); }
+    });
+  }
+
+  for (const reuse of [true, false]) {
+    it(`T8: real lock holder refuses ${reuse ? 'reuse within the requested wait' : 'cold build after pre-clock null'}`, async () => {
+      const f = refreshPass();
+      let holder;
+      try {
+        if (reuse) await readFastDrainPassInventory(f.options);
+        const round = reuse ? readFileSync(f.options.path, 'utf8') : null;
+        rmSync(f.sourcePath);
+        const lockPath = f.sourcePath.replace(/\.json$/, '.lock');
+        holder = spawn(process.execPath, ['--input-type=module', '-e', `
+          import {writeFileSync, unlinkSync} from 'node:fs';
+          writeFileSync(process.argv[1], String(process.pid), {flag:'wx'});
+          process.send('held');
+          const timer = setTimeout(() => process.exit(2), 10000);
+          process.on('message', () => { clearTimeout(timer); unlinkSync(process.argv[1]); process.exit(0); });
+        `, lockPath], { cwd: dirname(f.options.path), env: {}, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+        expect((await once(holder, 'message'))[0]).toBe('held');
+        let fetches = 0;
+        const waits = [];
+        f.options.refreshSnapshot = fastDrainContext.budgetSnapshotRefresh((slug, { lockWaitMs }) => {
+          waits.push(lockWaitMs);
+          return readSharedOpenPrs({ repo: slug, fields: SNAPSHOT_FIELDS, env: f.env, now: f.options.now,
+            smokeChild: false, lockWaitMs, exec: () => { fetches++; throw Error('must not fetch under held lock'); } });
+        }, { stageMs: 300, cumulativeMs: 1000, now: () => performance.now() });
+        const started = performance.now();
+        await expect(f.context()).rejects.toThrow(incomplete(unavailable));
+        const elapsed = performance.now() - started;
+        if (reuse) { expect(elapsed).toBeGreaterThanOrEqual(300); expect(elapsed).toBeLessThanOrEqual(500); }
+        expect(waits).toHaveLength(reuse ? 1 : 2);
+        expect(fetches).toBe(0);
+        expect(holder.exitCode).toBeNull();
+        expect(readFileSync(lockPath, 'utf8')).toBe(String(holder.pid));
+        if (round) expect(readFileSync(f.options.path, 'utf8')).toBe(round);
+        else expect(existsSync(f.options.path)).toBe(false);
+      } finally {
+        if (holder && holder.exitCode === null) {
+          const closed = once(holder, 'close'); holder.send('release');
+          expect((await closed)[0]).toBe(0);
+        }
+        f.close();
+      }
+    });
+  }
+});
 
 it('three concurrent catch-up drains share one base snapshot and revalidate lean membership per reader', async () => {
   let pages = 0, mains = 0, snapshotReads = 0;
@@ -670,29 +1026,30 @@ for (const number of [7, 8]) {
 describe('stale cache-only snapshot on the first catch-up child (drain-fastdrain-crash)', () => {
   it('builds the round by refreshing a stale source snapshot once, then serves the rest from the round', async () => {
     const f = pass();
-    let refreshes = 0;
-    const options = { ...f.options, readSnapshot: () => null,
-      refreshSnapshot: () => { refreshes++; return rows; } };
+    let refreshes = 0, stored = null;
+    const options = { ...f.options, readSnapshot: () => stored,
+      refreshSnapshot: () => { refreshes++; stored = rows; return stored; } };
     try {
       const first = await readFastDrainPassInventory(options);
       expect(first.snapshots.get(repo)).toEqual(rows);
       const built = refreshes;
       expect(built).toBeGreaterThan(0);
-      // A later child with a stale source must NOT refresh while reusing the published round.
-      await expect(readFastDrainPassInventory({ ...options, refreshSnapshot: () => { refreshes++; return rows; } })).rejects.toThrow('snapshot unavailable/disabled/stale/dirty');
-      expect(refreshes).toBe(built);
+      // T2: invalidate the stored source again; reuse must refresh exactly once.
+      stored = null;
+      await expect(readFastDrainPassInventory(options)).resolves.toBeTruthy();
+      expect(refreshes).toBe(built + 1);
     } finally { f.close(); }
   });
 
   it('a refresh slower than the pass TTL still builds a round (bound starts after it); membership read after the bound still fails closed', async () => {
     const f = pass();
-    let t = 1000;
-    const slow = { ...f.options, now: () => t, readSnapshot: () => null, refreshSnapshot: () => { if (t === 1000) t += 90_000; return rows; } };
+    let t = 1000, stored = null;
+    const slow = { ...f.options, now: () => t, readSnapshot: () => stored, refreshSnapshot: () => { if (t === 1000) t += 90_000; stored = rows; return stored; } };
     try {
       await expect(readFastDrainPassInventory(slow)).resolves.toBeTruthy();
       const late = pass();
-      let u = 1000;
-      await expect(readFastDrainPassInventory({ ...late.options, now: () => u, readSnapshot: () => null, refreshSnapshot: () => rows,
+      let u = 1000, lateStored = null;
+      await expect(readFastDrainPassInventory({ ...late.options, now: () => u, readSnapshot: () => lateStored, refreshSnapshot: () => { lateStored = rows; return lateStored; },
         listLean: async () => { u += 90_000; return inventory(rows); } })).rejects.toThrow('expired while reading');
       late.close();
     } finally { f.close(); }
@@ -700,11 +1057,11 @@ describe('stale cache-only snapshot on the first catch-up child (drain-fastdrain
 
   it('finding 1: after a refresh the source of every repo is re-read, so the published rows are the newest, not held ones', async () => {
     const f = pass();
-    let n = 0;
+    let n = 0, stored = null;
     const newest = rows.map(p => ({ ...p, body: 'newest source' }));
     try {
-      const result = await readFastDrainPassInventory({ ...f.options, readSnapshot: () => null,
-        refreshSnapshot: () => (++n >= 3 ? newest : rows) });
+      const result = await readFastDrainPassInventory({ ...f.options, readSnapshot: () => n < 3 ? null : stored,
+        refreshSnapshot: () => { stored = ++n >= 3 ? newest : rows; return stored; } });
       expect(result.snapshots.get(repo)).toEqual(newest);
       expect(JSON.parse(readFileSync(f.options.path, 'utf8')).rows).toEqual(newest);
     } finally { f.close(); }
@@ -712,10 +1069,10 @@ describe('stale cache-only snapshot on the first catch-up child (drain-fastdrain
 
   it('finding 2: writtenAt is the oldest evidence time and a refresh never renews it', async () => {
     const f = pass();
-    let t = 5000;
+    let t = 5000, n = 0, stored = null;
     try {
-      await readFastDrainPassInventory({ ...f.options, now: () => t, readSnapshot: () => null,
-        refreshSnapshot: () => { t += 10_000; return rows; } });
+      await readFastDrainPassInventory({ ...f.options, now: () => t, readSnapshot: () => n < 3 ? null : stored,
+        refreshSnapshot: () => { n++; t += 10_000; stored = rows; return stored; } });
       // The clock starts once, before main and membership are read; later refreshes advance time but not writtenAt.
       expect(JSON.parse(readFileSync(f.options.path, 'utf8')).writtenAt).toBe(15_000);
     } finally { f.close(); }
@@ -723,10 +1080,10 @@ describe('stale cache-only snapshot on the first catch-up child (drain-fastdrain
 
   it('finding 4: main moving during a source refresh is rejected as incomplete context, never rebased', async () => {
     const f = pass();
-    let calls = 0, moved = false;
+    let calls = 0, moved = false, stored = null;
     try {
-      await expect(readFastDrainPassInventory({ ...f.options, readSnapshot: () => null,
-        refreshSnapshot: () => { if (++calls >= 3) moved = true; return rows; },
+      await expect(readFastDrainPassInventory({ ...f.options, readSnapshot: () => calls < 3 ? null : stored,
+        refreshSnapshot: () => { if (++calls >= 3) moved = true; stored = rows; return stored; },
         readMain: async () => (moved ? { ...head, sha: 'd'.repeat(40) } : head) })).rejects.toThrow('main changed');
       expect(existsSync(f.options.path)).toBe(false);
     } finally { f.close(); }
@@ -768,11 +1125,11 @@ describe('stale cache-only snapshot on the first catch-up child (drain-fastdrain
     });
   }
 
-  it('selfRefresh OFF: catch-up child refuses exactly as main (classified incomplete-context)', async () => {
+  it('with no refreshSnapshot the reader refuses as before (classified incomplete-context)', async () => {
     const f = pass();
     let refreshCalls = 0;
     try {
-      // OFF means merge-ai-prs passes no refreshSnapshot (and no targetMaxAgeMs): a stale source refuses, nothing is refreshed.
+      // The library without a refresh callback still refuses a stale source.
       await expect(readFastDrainPassInventory({ ...f.options, readSnapshot: () => null })).rejects.toThrow('snapshot unavailable/disabled/stale/dirty — retry next pass');
       expect(existsSync(f.options.path)).toBe(false);
       await expect(readFastDrainContext({ repos: [repo], targetRepo: repo, onlyPr: 7, failClosed: true,
@@ -781,7 +1138,7 @@ describe('stale cache-only snapshot on the first catch-up child (drain-fastdrain
         readManifest: async (_r, p) => p.manifest })).rejects.toThrow(/incomplete pass context \(snapshot unavailable\/disabled\/stale\/dirty/);
       expect(classifyChildFailure('merge-ai-prs ✗ Error: fast-drain: incomplete pass context (snapshot unavailable/disabled/stale/dirty — retry next pass) — retry next pass'))
         .toBe('incomplete-context');
-      // A slow target read is not re-read while OFF (default bound is unlimited), as on main.
+      // The library default target-age bound remains unlimited; catch-up injects its own bound.
       let t = 0, reads = 0;
       await readFastDrainContext({ repos: [repo], targetRepo: repo, onlyPr: 7, failClosed: true, now: () => t,
         readInventory: async () => { await setImmediate(); t += 90_000; return { snapshots: new Map([[repo, rows]]) }; },
