@@ -48,7 +48,8 @@ export const REPO_SCAN_TESTS = Object.freeze([
     test: 'scripts/conveyor/__tests__/pr-status-label-accept-supersedes.test.mjs',
     scope: 'files',
     why: 'pins canonical verdict-reader reuse using source imported into a temporary fixture',
-    matches: (f) => f === 'scripts/conveyor/pr-status-label.mjs',
+    matches: (f) => ['scripts/conveyor/pr-status-label.mjs', 'scripts/review-set-label.mjs',
+      'scripts/lib/human-clearance-carry.mjs', 'scripts/lib/numbering-carry.mjs'].includes(f),
     inputs: ['scripts/conveyor/__tests__/pr-status-label-accept-supersedes.test.mjs'],
   },
   {

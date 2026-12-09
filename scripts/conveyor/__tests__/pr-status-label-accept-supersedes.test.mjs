@@ -1,9 +1,26 @@
 /** @repo-scanning-test scope=files — source is imported as data into a temporary fixture. */
+/**
+ * r9 measured baseline: origin/main 21db2a7d61's pr-status-label.mjs from git show,
+ * loaded by a scratch test/module mock under task TMPDIR; 63 matrix rows + P2 IO.
+ * A: 17 red-before / green-after (P1-P5 default, six producer outputs, P2,
+ *    N6 equal/missing/invalid blocker-before, three untrusted-appended positives).
+ * B: 10 red-before / green-after new fail-closed (plain F3/F3b, shaped F3b,
+ *    N2d plain/shaped, N2e first half, four canonical changes ordering variants,
+ *    current-head hold + later old-head hold + ACC with no planner row).
+ * C: 37 green-before / green-after (all other matrix rows).
+ * Moves from the proposed classes: F4 x3, N6 inversions x2, current-head hold,
+ * stood-down row, needs-human and cap-exhausted move B -> C; F3 replay is C.
+ * N2d plain/shaped are B; N2d replay is C. P5 advisory write-up, N2e's final
+ * accept and old-head-only hold with lapse on are C. N6 blocker-before positives
+ * and untrusted-appended positives are A. Structural/pin/parity checks are
+ * separate from these 64 derive/IO outcomes; missing helper exports never decide
+ * a matrix result. Baseline: 27 red, 37 green; final: all 64 green.
+ */
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { scanRoot, scopedScanFiles } from '../../lib/repo-scan-tests.mjs';
+import { scanRoot, scopedScanFiles, REPO_SCAN_TESTS, selectScanTests } from '../../lib/repo-scan-tests.mjs';
 import source from '../pr-status-label.mjs?raw';
 import * as land from '../../pr-land.mjs';
 import * as status from '../pr-status-label.mjs';
@@ -13,6 +30,10 @@ import * as escalation from '../../lib/review-escalation.mjs';
 import * as tagger from '../review-status-tag.mjs';
 import * as stands from '../stand-down.mjs';
 import * as answers from '../stand-down-answer-core.mjs';
+import * as mechanical from '../mechanical-round-cap.mjs';
+import { isAdvisoryMechanismStandDownSuperseded } from '../advisory-fix-mark.mjs';
+import { buildCarryRecordBody } from '../../lib/human-clearance-carry.mjs';
+import { buildNumberingRestampBody } from '../../lib/numbering-carry.mjs';
 
 // Establish every IO port before the static import graph evaluates, just as the existing callers load it.
 const io = await vi.hoisted(async () => {
@@ -165,14 +186,14 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
     fs.rmSync(io.root, { recursive: true, force: true });
   });
 
-  it('pr-status-label imports review-set-label constants without running its CLI', async () => {
+  it('import smoke: status and canonical readers load without CLI side effects', async () => {
     expect(io.writes).toEqual([]);
-    const [loaded, constants, canonical] = await Promise.all([
-      import('../pr-status-label.mjs'), import('../../review-set-label.mjs'), import('../review-churn.mjs'),
+    const [loaded, readers, canonical] = await Promise.all([
+      import('../pr-status-label.mjs'), import('../mechanical-round-cap.mjs'), import('../review-churn.mjs'),
     ]);
     expect(loaded.derivePrStatusLabel).toBe(status.derivePrStatusLabel);
-    expect(constants.CHANGES_VERDICT_PREFIX).toBe('🔁 review — changes requested');
-    expect(constants.ACCEPT_VERDICT_PREFIX).toBe('✅ review — accepted');
+    expect(readers.isReviewVerdictComment).toBeTypeOf('function');
+    expect(readers.verdictKind).toBeTypeOf('function');
     expect(canonical.reviewedHeadVerdicts).toBeTypeOf('function');
     expect(io.processes).toEqual([]);
     expect(io.writes).toEqual([]);
@@ -208,8 +229,7 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
   it('P5: the real default acceptance producer has no advisory lines and clears the stale advisory', () => {
     const body = producer.buildVerdictComment({ to: 'accepted', actor: 'fixture-reviewer', headSha: H });
     expect(derive([adv('changes'), comment(body)])).toBe('ready-to-merge');
-    expect(producer.ACCEPT_VERDICT_PREFIX).toBe('✅ review — accepted');
-    expect(body.startsWith(producer.ACCEPT_VERDICT_PREFIX)).toBe(true);
+    expect(body.split('\n')[0]).toBe('✅ review — accepted');
     expect(body).not.toMatch(/\*\*Verdict:\*\*|Net basis:/);
   });
   it('P5: an advisory-shaped caller write-up retains its already-ready behaviour', () => {
@@ -357,6 +377,138 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
     expect(derive([adv('changes'), bare(10), acc(H, 9)])).toBe('sent-back-review');
     expect(derive([adv('changes'), acc(), bare(10)])).toBe('sent-back-review');
   });
+  const producerBodies = () => [
+    ...['accepted', 'clear-human', 'restamp'].map(to => [to, producer.buildVerdictComment({
+      to, actor: 'fixture-operator', headSha: H, reason: 'Proceed',
+    })]),
+    ['carried restamp', producer.buildVerdictComment({ to: 'restamp', actor: 'fixture-operator', headSha: H,
+      humanClearance: { actor: 'fixture-operator', sha: OTHER, sourceId: 'original-clearance' } })],
+    ['human carry', buildCarryRecordBody({ fromSha: OTHER, toSha: H, fingerprint: 'c'.repeat(64),
+      actor: 'fixture-operator', headDiffText: '', sourceId: 'original-clearance' })],
+    ['numbering restamp', buildNumberingRestampBody({ fromSha: OTHER, toSha: H, human: true,
+      actor: 'fixture-operator', headDiffText: '', proofReason: 'Numbering only', writer: 'fixture' })],
+  ];
+  it('four-heading producer pin: the real producers and ACCEPT_HEADINGS are equal in both directions', () => {
+    const produced = new Set(producerBodies().map(([, body]) => body.split('\n', 1)[0]));
+    expect(produced.size).toBe(4);
+    expect(Object.isFrozen(status.ACCEPT_HEADINGS)).toBe(true);
+    expect(new Set(status.ACCEPT_HEADINGS)).toEqual(produced);
+    expect(produced).toEqual(status.ACCEPT_HEADINGS);
+  });
+
+  // Each matrix row is one independently measured derive outcome (no helper-export dependency).
+  // P2's real tagger IO assertion above is measured separately with the same baseline module mock.
+  const matrix = [
+    ['P1 replay', replay, 'ready-to-merge'],
+    ['P3 inconclusive', () => [adv('inconclusive'), acc()], 'ready-to-merge'],
+    ['P4 red-team pending', replay, 'red-team', { labels: [...LABELS, 'red-team:pending'] }],
+    ['P5 default producer', () => [adv('changes'), comment(producerBodies()[0][1])], 'ready-to-merge'],
+    ['P5 advisory write-up', () => [adv('changes'), comment(producer.buildVerdictComment({
+      to: 'accepted', actor: 'fixture', headSha: H, body: adv('accept').body,
+    }))], 'ready-to-merge'],
+    ...['accepted', 'clear-human', 'restamp', 'carried restamp', 'human carry', 'numbering restamp'].map(name =>
+      [`B1 producer ${name}`, () => [adv('changes'), comment(producerBodies().find(([kind]) => kind === name)[1])], 'ready-to-merge']),
+    ['N1 later advisory', () => [acc(), adv('changes', H, 10)], 'sent-back-review'],
+    ['N1 replay then advisory', () => [...replay(), adv('changes', H, 10)], 'sent-back-review'],
+    ['F3 replay then changes', () => [...replay(), changes()], 'sent-back-review'],
+    ['F3/F3b plain accept then changes', () => [acc(), changes()], 'sent-back-review'],
+    ['F3b advisory accept then changes', () => [adv('changes'), shapedAccept(), changes()], 'sent-back-review'],
+    ['N2 other head', () => [adv('changes'), acc(OTHER)], 'sent-back-review'],
+    ['N2b newer other head', () => [...replay(), acc(OTHER, 10)], 'sent-back-review'],
+    ['N2c prefix', () => [adv('changes'), acc(H.slice(0, 12))], 'sent-back-review'],
+    ...['replay', 'plain', 'shaped'].map(shape => [`N2d ${shape}`, () => [
+      ...(shape === 'replay' ? replay() : shape === 'plain' ? [acc()] : [shapedAccept()]),
+      comment(`\`\`\`\n${escalation.buildReviewedShaMarker(OTHER)}\n\`\`\``, 10),
+    ], 'sent-back-review']),
+    ['N2e other-head changes', () => [acc(), changes(OTHER)], 'sent-back-review'],
+    ['N2e subsequent accept', () => [acc(), changes(OTHER), acc(H, 11)], 'ready-to-merge'],
+    ['N3 stranger', () => [adv('changes'), { ...acc(), author: { login: 'stranger' } }], 'sent-back-review'],
+    ['N4 absent author', () => [adv('changes'), { body: acc().body }], 'sent-back-review'],
+    ['N5 no label', replay, 'sent-back-review', { labels: LABELS.filter(l => l !== 'review:accepted') }],
+    ['N5 missing marker', () => [adv('changes'), comment('✅ review — accepted')], 'sent-back-review'],
+    ['F1 indented', () => [adv('changes'), comment(`    ${acc().body}`)], 'sent-back-review'],
+    ['F1 negated prose', () => [adv('changes'), comment(`✅ review — accepted? No\n${escalation.buildReviewedShaMarker(H)}`)], 'sent-back-review'],
+    ...['fenced', 'inline', 'blockquote'].map(kind => [`F2 ${kind}`, () => [adv('changes'), comment(kind === 'fenced'
+      ? `✅ review — accepted\n\`\`\`\n${escalation.buildReviewedShaMarker(H)}\n\`\`\``
+      : kind === 'inline' ? `✅ review — accepted\n\`${escalation.buildReviewedShaMarker(H)}\``
+        : acc().body.split('\n').map(line => `> ${line}`).join('\n'))], 'sent-back-review']),
+    ...['no heading', 'leading space', 'leading newline'].map(kind => [`F4 ${kind}`, () => [adv('changes'), comment(
+      kind === 'no heading' ? escalation.buildReviewedShaMarker(H) : `${kind === 'leading space' ? ' ' : '\n'}${acc().body}`)], 'sent-back-review']),
+    ['N6 earlier index later time', () => [adv('changes', H, 10), acc(H, 9)], 'sent-back-review'],
+    ['N6 later index earlier time', () => [acc(H, 10), adv('changes', H, 9)], 'sent-back-review'],
+    ...['equal', 'missing', 'invalid'].flatMap(mode => [false, true].map(later => [
+      `N6 ${mode} blocker ${later ? 'after' : 'before'}`, () => (later ? [acc(), adv('changes')] : replay()).map(c =>
+        ({ ...c, createdAt: mode === 'equal' ? at(9) : mode === 'missing' ? undefined : 'invalid' })),
+      later ? 'sent-back-review' : 'ready-to-merge',
+    ])),
+    ...['leading space', 'trailing text'].flatMap(kind => [false, true].map(later => [
+      `canonical changes ${kind} later by ${later ? 'index' : 'time'}`, () => {
+        const c = comment(`${kind === 'leading space' ? ' ' : ''}${producer.CHANGES_VERDICT_PREFIX}${kind === 'trailing text' ? ' — details' : ''}\nStill blocked.`, later ? 8 : 10);
+        expect(mechanical.isReviewVerdictComment(c)).toBe(true);
+        expect(mechanical.verdictKind(c)).toBe('changes');
+        return later ? [acc(), c] : [c, acc()];
+      }, 'sent-back-review',
+    ])),
+    ['N7 changes label', replay, 'sent-back-review', { labels: [...LABELS, 'review:changes'] }],
+    ['N7 blocked label', replay, 'sent-back-red-team', { labels: [...LABELS, 'red-team:blocked'] }],
+    ...[['empty', '', 'ready-to-merge'], ['nonhex', 'not-hex', 'ready-to-merge'], ['short', H.slice(0, 12), 'sent-back-review']]
+      .map(([kind, headRefOid, expected]) => [`N8 ${kind}`, replay, expected, { headRefOid }]),
+    ['N9 single comment blocking wins', () => [comment(`${acc().body}\n${adv('changes').body}`)], 'sent-back-review'],
+    ['liveHold current head', () => [...replay(), stand()], 'stood-down'],
+    ['liveHold current then old then ACC no row', () => [stand(),
+      { id: 'old', ...comment(stands.buildStandDownComment({ reason: 'needs-judgment', detail: 'Old', head: OTHER }), 11) }, acc(H, 12)], 'stood-down', {}, {}, 'on'],
+    ['liveHold old alone then ACC lapse on', () => [
+      { id: 'old', ...comment(stands.buildStandDownComment({ reason: 'needs-judgment', detail: 'Old', head: OTHER }), 8) }, acc()], 'ready-to-merge', {}, {}, 'on'],
+    ['stood-down row', replay, 'stood-down', {}, { rows: [{ kind: 'stood-down' }] }],
+    ['needs-human', replay, 'escalated', {}, { reviewStatus: { role: 'review', state: 'needs-human' } }],
+    ['cap-exhausted', replay, 'escalated', {}, { rows: [{ kind: 'cap-exhausted', takeover: 'takeover-budget-spent' }] }],
+    ...['changes', 'accept', 'quoted marker'].map(kind => [`untrusted appended ${kind}`, () => [...replay(), {
+      ...(kind === 'changes' ? changes() : kind === 'accept' ? acc(OTHER) : comment(`\`\`\`\n${escalation.buildReviewedShaMarker(OTHER)}\n\`\`\``)),
+      author: { login: 'stranger' },
+    }], 'ready-to-merge']),
+  ];
+  it.each(matrix)('matrix: %s', (_name, fixture, expected, over = {}, options = {}, lapse = 'off') => {
+    const previous = process.env.WE_FIX_STAND_DOWN_HOLDS_ACROSS_HEADS;
+    vi.stubEnv('WE_FIX_STAND_DOWN_HOLDS_ACROSS_HEADS', lapse === 'off' ? 'true' : 'false');
+    try { expect(derive(fixture(), over, options)).toBe(expected); }
+    finally {
+      if (previous === undefined) delete process.env.WE_FIX_STAND_DOWN_HOLDS_ACROSS_HEADS;
+      else process.env.WE_FIX_STAND_DOWN_HOLDS_ACROSS_HEADS = previous;
+    }
+  });
+  it('liveHold parity: with lapse off every matrix fixture agrees with latestUnresolvedStandDown', () => {
+    vi.stubEnv('WE_FIX_STAND_DOWN_HOLDS_ACROSS_HEADS', 'true');
+    try {
+      for (const [, fixture] of matrix) {
+        const sorted = fixture().sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0));
+        const liveHold = sorted.some((c, i) => answers.isTerminalStandDown(c)
+          && !stands.isStandDownSuperseded(sorted, i) && !isAdvisoryMechanismStandDownSuperseded(sorted, i)
+          && !answers.isOperatorAnswerStandDownSuperseded(sorted, i)
+          && stands.standDownComments([c], { headRefOid: H }).length > 0);
+        expect(liveHold).toBe(answers.latestUnresolvedStandDown(sorted) !== null);
+      }
+      const hold = stand();
+      const reply = comment(answers.buildOperatorAnswer({ standDownId: hold.id, actor: 'fixture-operator',
+        channel: 'chat', reason: 'Proceed' }), 11);
+      expect(answers.latestUnresolvedStandDown([hold, reply])).toBeNull();
+      expect(derive([hold, reply, acc(H, 12)])).toBe('ready-to-merge');
+    } finally { delete process.env.WE_FIX_STAND_DOWN_HOLDS_ACROSS_HEADS; }
+  });
+  it.each(['scripts/conveyor/pr-status-label.mjs', 'scripts/review-set-label.mjs',
+    'scripts/lib/human-clearance-carry.mjs', 'scripts/lib/numbering-carry.mjs', 'scripts/unrelated.mjs'])
+  ('scopedScanFiles and registry select exactly the four producer paths: %s', file => {
+    const test = 'scripts/conveyor/__tests__/pr-status-label-accept-supersedes.test.mjs';
+    const entry = REPO_SCAN_TESTS.find(e => e.test === test);
+    const positive = file !== 'scripts/unrelated.mjs';
+    expect(entry.scope).toBe('files');
+    expect(entry.inputs).toEqual([test]);
+    expect(entry.matches(file)).toBe(positive);
+    expect(selectScanTests({ changedFiles: [file] }).scoped.includes(entry)).toBe(positive);
+    const inputs = ['scripts/conveyor/pr-status-label.mjs', 'scripts/review-set-label.mjs',
+      'scripts/lib/human-clearance-carry.mjs', 'scripts/lib/numbering-carry.mjs'];
+    expect(scopedScanFiles(inputs, { VERIFY_SCAN_FILES: JSON.stringify([file]) })).toEqual(positive ? [file] : []);
+  });
+
   it('no-new-parsing guard: maps canonical verdicts without adding comment parsers', () => {
     const file = 'scripts/conveyor/pr-status-label.mjs';
     const path = join(io.root, file);
@@ -377,6 +529,12 @@ describe('a trusted accept supersedes an earlier head advisory', () => {
       walk(helper);
       expect(nodes.filter(node => ts.isRegularExpressionLiteral(node))).toEqual([]);
       expect(nodes.some(node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'reviewedHeadVerdicts')).toBe(true);
+      const allNodes = [];
+      const collect = node => { allNodes.push(node); ts.forEachChild(node, collect); };
+      collect(sf);
+      expect(allNodes.filter(ts.isStringLiteralLike).map(node => node.text).filter(value => value.includes(' review — ')))
+        .toEqual([...status.ACCEPT_HEADINGS]);
+      expect(text).not.toContain("from '../review-set-label.mjs'");
       const strings = nodes.filter(node => ts.isStringLiteralLike(node)).map(node => node.text);
       expect(strings.filter(value => value.includes('<!--') || value.includes('✅ review'))).toEqual([]);
     }

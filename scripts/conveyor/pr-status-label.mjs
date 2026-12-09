@@ -12,11 +12,19 @@ import { takeoverEpisodes, takeoverProgress } from './takeover-budget.mjs';
 const { evaluatePr, rulingNeededRow } = await import('../operations/operator-queue.mjs');
 import { FALLBACK_REQUIRED_STATUS_CHECKS, withoutImpliedRequiredChecks } from '../lib/required-status-checks.mjs';
 import { redTeamQueueReason } from '../lib/red-team-gate.mjs';
-import { standDownComments } from './stand-down.mjs';
-import { latestUnresolvedStandDown } from './stand-down-answer-core.mjs';
+import { standDownComments, isStandDownSuperseded } from './stand-down.mjs';
+import { latestUnresolvedStandDown, isTerminalStandDown, isOperatorAnswerStandDownSuperseded } from './stand-down-answer-core.mjs';
+import { isAdvisoryMechanismStandDownSuperseded } from './advisory-fix-mark.mjs';
 import { reviewedHeadVerdicts } from './review-churn.mjs';
 import { parseReviewedSha, acceptanceCoversHead } from '../lib/review-escalation.mjs';
-import { ACCEPT_VERDICT_PREFIX, CHANGES_VERDICT_PREFIX } from '../review-set-label.mjs';
+import { isReviewVerdictComment, verdictKind } from './mechanical-round-cap.mjs';
+
+export const ACCEPT_HEADINGS = Object.freeze(new Set([
+  '✅ review — accepted',
+  '✅ review — `review:human` cleared via the sanctioned path',
+  '📌 review — acceptance re-stamped after a rebase (no new review)',
+  '📌 review — human clearance carried forward (equivalent change after a mechanical refresh, no new review)',
+]));
 
 export const PR_STATUS_PREFIX = 'status:';
 export const PR_STATUS_STATES = Object.freeze([
@@ -146,16 +154,14 @@ export function headVerdictState({ labels, comments, head } = {}) {
     const verdict = reviewedHeadVerdicts([c]).at(-1);
     return verdict?.accept && verdict.head === head;
   });
-  // Fail closed: the FIRST LINE must equal the producer's accept heading exactly (no prefix match).
-  const firstLine = (c) => String(c?.body ?? '').split('\n', 1)[0].replace('\r', '');
-  if (firstLine(trusted[acceptIndex]) !== ACCEPT_VERDICT_PREFIX) return 'block';
+  // Fail closed: the raw first line must equal one of the four producer headings.
+  const firstLine = String(trusted[acceptIndex]?.body ?? '').split('\n', 1)[0].replace('\r', '');
+  if (!ACCEPT_HEADINGS.has(firstLine)) return 'block';
   const acceptAt = timeOf(trusted[acceptIndex]);
   // Any later trusted canonical changes-requested comment blocks, with or without advisory fields.
-  const laterChanges = trusted.some((c, i) => {
-    if (firstLine(c) !== CHANGES_VERDICT_PREFIX) return false;
-    const at = timeOf(c);
-    return i > acceptIndex || (Number.isFinite(acceptAt) && Number.isFinite(at) && at > acceptAt);
-  });
+  const isChanges = c => isReviewVerdictComment(c) && verdictKind(c) === 'changes';
+  const laterChanges = trusted.some((c, i) => isChanges(c)
+    && (i > acceptIndex || (Number.isFinite(acceptAt) && Number.isFinite(timeOf(c)) && timeOf(c) > acceptAt)));
   if (laterChanges) return 'block';
   const blocked = parseAdvisories(trusted).some(a => {
     if (a.outcome === ADVISORY_OUTCOMES.ACCEPT || !advisoryCoversHead(a, head)) return false;
@@ -190,12 +196,17 @@ export function derivePrStatusLabel({ pr = {}, labels, reviewStatus = null, rows
   const escalated = list.some((r) => (r.kind === 'cap-exhausted' && ESCALATED.has(r.takeover))
     || r.kind === 'ruling-dispute' || r.takeoverNotConverging === true);
   const stands = standDownComments(comments, { headRefOid: pr?.headRefOid });
-  const unresolved = latestUnresolvedStandDown([...comments].sort((a, b) => (timeOf(a) || 0) - (timeOf(b) || 0)));
+  const sorted = [...comments].sort((a, b) => (timeOf(a) || 0) - (timeOf(b) || 0));
+  const unresolved = latestUnresolvedStandDown(sorted);
+  const liveHold = sorted.some((c, i) => isTerminalStandDown(c)
+    && !isStandDownSuperseded(sorted, i) && !isAdvisoryMechanismStandDownSuperseded(sorted, i)
+    && !isOperatorAnswerStandDownSuperseded(sorted, i)
+    && standDownComments([c], { headRefOid: pr?.headRefOid }).length > 0);
   const hv = headVerdictState({ labels: l, comments, head: pr?.headRefOid });
   const reviewBlock = deriveReviewBlockStatus(l)
     ?? (hv === 'block' || (headOnly && headOnly.outcome !== ADVISORY_OUTCOMES.ACCEPT && hv !== 'accept') ? 'sent-back-review' : null);
   const accepted = !reviewBlock && l.includes('review:accepted') && !escalated && rs !== 'needs-human'
-    && !unresolved && !list.some(r => r.kind === 'stood-down');
+    && !liveHold && !list.some(r => r.kind === 'stood-down');
   const subject = { ...pr, labels: l.map((name) => ({ name })) };
   if (operatorQueueNeedsYou(subject, { humanAt })) return 'needs-you';
   const liveFix = (reviewStatus?.role === 'fix' || reviewStatus?.role === 'ci-heal') && rs !== 'needs-human';

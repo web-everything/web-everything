@@ -106,7 +106,6 @@ import { REARM_COMMENT_MARKER } from './conveyor/rearm-review.mjs';
 import { sleepSyncMs } from './readiness/drain-lock.mjs';
 
 export const CHANGES_VERDICT_PREFIX = '🔁 review — changes requested';
-export const ACCEPT_VERDICT_PREFIX = '✅ review — accepted';
 
 // GraphQL omits the bot suffix that REST includes. Normalize only the completeness
 // comparison; marker authority is still checked against the original comments.
@@ -2645,7 +2644,7 @@ export function buildVerdictComment({
     // review of PR #1482 caught this exact defect: the ternary fell through to the BOUNCE heading, so a
     // re-stamped ACCEPTANCE would have announced itself as "changes requested".
     : to === 'restamp' ? '📌 review — acceptance re-stamped after a rebase (no new review)'
-      : to === 'accepted' ? ACCEPT_VERDICT_PREFIX : '🔁 review — changes requested';
+      : to === 'accepted' ? '✅ review — accepted' : '🔁 review — changes requested';
   // #2895 — the attribution is the point of the whole item: a raw `gh` call recorded none of this. On the
   // gate-self path it must state EXACTLY what the record proves and no more. It proves the sanctioned path was
   // followed; it does NOT prove a human followed it, because `--actor` and `--reason` are free text and nothing
