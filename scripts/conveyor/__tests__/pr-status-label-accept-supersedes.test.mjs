@@ -2,15 +2,23 @@ import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import * as status from '../pr-status-label.mjs';
-import { tagReviewStatus } from '../review-status-tag.mjs';
-import { buildVerdictComment, CHANGES_VERDICT_PREFIX } from '../../review-set-label.mjs';
-import { buildReviewedShaMarker, parseReviewedSha, acceptanceCoversHead } from '../../lib/review-escalation.mjs';
-import { trustedAdvisoryComments, parseAdvisories } from '../../lib/advisory-labels.mjs';
-import { reviewedHeadVerdicts } from '../review-churn.mjs';
-import { isAcceptedAtHead } from '../../pr-land.mjs';
-import { STAND_DOWN_MARKER } from '../stand-down.mjs';
+import * as childProcess from 'node:child_process';
 import source from '../pr-status-label.mjs?raw';
+
+const firstProducerImport = vi.hoisted(() => ({ guards: null }));
+// Observe a leaf in the producer's import graph without wrapping its cyclic CLI module.
+vi.mock('../../lib/red-team-status-label-meta.mjs', async original => {
+  const [files, promises, processes] = await Promise.all([
+    import('node:fs'), import('node:fs/promises'), import('node:child_process'),
+  ]);
+  firstProducerImport.guards = {
+    writes: vi.isMockFunction(files.writeFileSync),
+    asyncWrites: vi.isMockFunction(promises.writeFile),
+    processes: ['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync']
+      .every(method => vi.isMockFunction(processes[method])),
+  };
+  return original();
+});
 
 // The tagger's observational side channel is outside this status-label slice.
 vi.mock('../round-judge-shadow.mjs', () => ({ observeRoundCap: vi.fn() }));
@@ -19,6 +27,45 @@ vi.mock('../ci-heal-verdict-recheck.mjs', async original => ({
   resolveCiHealVerdictSettings: () => ({ recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false }),
 }));
 vi.mock('node:fs/promises', async original => ({ ...await original() }));
+
+// Install guards before the first production import, including all transitive dependencies.
+// Keep the resulting evidence for the smoke test; a later import would only inspect cached modules.
+async function guardedImport(load) {
+  const writes = [], processes = [], spies = [];
+  try {
+    for (const [module, methods, attempts, kind] of [
+      [fs, ['writeFileSync', 'appendFileSync', 'mkdirSync', 'renameSync', 'copyFileSync', 'writeFile', 'appendFile'], writes, 'write'],
+      [fsPromises, ['writeFile', 'appendFile', 'mkdir', 'rename', 'copyFile'], writes, 'write'],
+      [childProcess, ['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork'], processes, 'spawn a process'],
+    ]) {
+      for (const target of new Set([module, module.default].filter(Boolean))) {
+        for (const method of methods) spies.push(vi.spyOn(target, method).mockImplementation(() => {
+          attempts.push(method); throw new Error(`import must not ${kind}: ${method}`);
+        }));
+      }
+    }
+    return { loaded: await load(), writes, processes };
+  } finally { for (const spy of spies.reverse()) spy.mockRestore(); }
+}
+const importSmoke = await guardedImport(async () => {
+  const status = await import('../pr-status-label.mjs');
+  const tagger = await import('../review-status-tag.mjs');
+  const producer = await import('../../review-set-label.mjs');
+  const escalation = await import('../../lib/review-escalation.mjs');
+  const advisories = await import('../../lib/advisory-labels.mjs');
+  const churn = await import('../review-churn.mjs');
+  const land = await import('../../pr-land.mjs');
+  const standDown = await import('../stand-down.mjs');
+  return { status, tagger, producer, escalation, advisories, churn, land, standDown };
+});
+const { status, producer, churn, tagger, escalation, advisories, land, standDown } = importSmoke.loaded;
+const { tagReviewStatus } = tagger;
+const { buildVerdictComment, CHANGES_VERDICT_PREFIX } = producer;
+const { buildReviewedShaMarker, parseReviewedSha, acceptanceCoversHead } = escalation;
+const { trustedAdvisoryComments, parseAdvisories } = advisories;
+const { reviewedHeadVerdicts } = churn;
+const { isAcceptedAtHead } = land;
+const { STAND_DOWN_MARKER } = standDown;
 
 const NOW = Date.parse('2026-12-09T17:00:00Z');
 const H = 'a'.repeat(40);
@@ -229,25 +276,22 @@ describe('accepted head supersedes a stale advisory, using canonical readers', (
     expect(derive(thread, options)).toBe(expected);
   });
 
+  it('the first verdict-producer dependency import is covered by filesystem and process guards', () => {
+    expect(firstProducerImport.guards).toEqual({ writes: true, asyncWrites: true, processes: true });
+  });
+
   it('pr-status-label imports review-set-label constants without running its CLI', async () => {
-    const writes = [];
-    const spies = [];
-    try {
-      for (const [module, methods] of [[fs, ['writeFileSync', 'appendFileSync', 'mkdirSync', 'renameSync', 'copyFileSync', 'writeFile', 'appendFile']],
-        [fsPromises, ['writeFile', 'appendFile', 'mkdir', 'rename', 'copyFile']]]) {
-        for (const method of methods) spies.push(vi.spyOn(module, method).mockImplementation(() => {
-          writes.push(method); throw new Error(`import must not write: ${method}`);
-        }));
-      }
-      // Re-evaluate the target itself while retaining its already-imported, source-digesting dependencies.
-      const loaded = await import('../pr-status-label.mjs?import-smoke');
-      const producer = await import('../../review-set-label.mjs');
-      expect(loaded.derivePrStatusLabel).toBeTypeOf('function');
-      expect(producer.CHANGES_VERDICT_PREFIX).toBe(CHANGES_VERDICT_PREFIX);
-      expect(CHANGES_VERDICT_PREFIX).toBeTypeOf('string');
-      expect(writes).toEqual([]);
-      expect(policy.unexpected).toEqual([]); // policy fixture rejects every child-process method.
-    } finally { for (const spy of spies) spy.mockRestore(); }
+    const reloaded = await guardedImport(() => import('../pr-status-label.mjs?import-smoke'));
+    expect(reloaded.loaded.derivePrStatusLabel).toBeTypeOf('function');
+    expect(status.derivePrStatusLabel).toBeTypeOf('function');
+    expect(producer.CHANGES_VERDICT_PREFIX).toBe(CHANGES_VERDICT_PREFIX);
+    expect(CHANGES_VERDICT_PREFIX).toBeTypeOf('string');
+    expect(churn.reviewedHeadVerdicts).toBeTypeOf('function');
+    expect(importSmoke.writes).toEqual([]);
+    expect(importSmoke.processes).toEqual([]);
+    expect(reloaded.writes).toEqual([]);
+    expect(reloaded.processes).toEqual([]);
+    expect(policy.unexpected).toEqual([]); // policy fixture rejects every child-process method.
   }, 5000);
 
   it('no-new-parsing guard: canonical verdict reader owns comment classification', () => {
