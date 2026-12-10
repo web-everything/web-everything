@@ -133,20 +133,46 @@ export function createMqLiveReader(exec = execFileSyncThrottled) {
   };
 }
 
-function mqSameHeadHold({ pr, head }, reason) {
-  const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
-  return { hold: true, line: `mq-same-head-failed: #${safe(pr)} head ${safe(head)} — ${safe(reason)}` };
+const mqHoldPatterns = {
+  'head-invalid': / — missing or invalid head$/,
+  'queue-state-unreadable': / — unreadable or mismatched live merge-queue state; inspect queue before retrying$/,
+  'timeline-unreadable': / — unreadable merge-queue timeline; inspect timeline before retrying$/,
+  'timeline-truncated': / — incomplete timeline at 100-event cap; operator must inspect full history before retrying$/,
+  'event-unreadable': / — unreadable merge-queue event$/,
+  'removal-reason-unknown': / — unknown removal reason; operator must inspect history and enqueue manually$/,
+  'removal-unbound': / — no commit binding for merge-queue removal; operator must inspect history and enqueue manually$/,
+  'removal-other-failure': / — (?:ci_failure|branch_protection_failure|invalid_merge_commit)$/,
+  'cancel-bound-invalid': / — invalid cancellation retry bound; operator must inspect history and enqueue manually$/,
+  'cancel-retries-spent': / — failed_checks \(cancelled\/regroup retries already spent: \d+\/\d+\); operator must inspect history and enqueue manually$/,
+  'failed-checks-cap': / — failed_checks \(\d+ removals on this head\); operator must inspect history and enqueue manually$/,
+  'infra-retries-spent': / — failed_checks \(the two infrastructure retries were already spent\); operator must inspect history and enqueue manually$/,
+  'exact-test-missing': / — failed_checks \(exact-test proof missing, unreadable or incomplete\); operator must inspect history and enqueue manually$/,
+  'requeued-without-evidence': / — failed_checks \(re-queued after the failed removal without retry evidence\); operator must inspect history and enqueue manually$/,
+  'failed-checks': / — failed_checks$/,
+  'merge-conflict-repeated': / — repeated merge_conflict ejection \(\d+ times\); operator must inspect history and enqueue manually$/,
+  'merge-conflict-not-clean': / — merge_conflict removal and the PR is not CLEAN \(.*\); not re-enqueuing$/,
+};
+export const MQ_SAME_HEAD_HOLD_CODES = Object.freeze(Object.keys(mqHoldPatterns));
+export function mqSameHeadHoldCode(line) {
+  if (typeof line !== 'string' || !line.startsWith('mq-same-head-failed: #')) return 'unclassified';
+  const matches = MQ_SAME_HEAD_HOLD_CODES.filter(code => mqHoldPatterns[code].test(line));
+  return matches.length === 1 ? matches[0] : 'unclassified';
+}
+const mqSafe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
+function mqSameHeadHold({ pr, head }, reason, code) {
+  return Object.defineProperty({ hold: true, line: `mq-same-head-failed: #${mqSafe(pr)} head ${mqSafe(head)} — ${mqSafe(reason)}` }, 'code', { value: code });
 }
 
-/** Only the merge-group commit's second parent identifies the tested PR head. */
+/** Only the merge-group commit's second parent identifies the tested PR head (timeline or REST).
+ * Skip any removal affirmatively bound to another head; unreadable binding retains today's hold. */
 export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence } = {}) {
-  const hold = reason => mqSameHeadHold({ pr, head }, reason);
+  const hold = (reason, code) => mqSameHeadHold({ pr, head }, reason, code);
   const currentHead = mqOid(head);
-  if (!currentHead) return hold('missing or invalid head');
+  if (!currentHead) return hold('missing or invalid head', 'head-invalid');
   if (timeline?.error || !Array.isArray(timeline?.nodes) || typeof timeline.hasPreviousPage !== 'boolean')
-    return hold('unreadable merge-queue timeline; inspect timeline before retrying');
+    return hold('unreadable merge-queue timeline; inspect timeline before retrying', 'timeline-unreadable');
   if (timeline.hasPreviousPage)
-    return hold('incomplete timeline at 100-event cap; operator must inspect full history before retrying');
+    return hold('incomplete timeline at 100-event cap; operator must inspect full history before retrying', 'timeline-truncated');
   // Force-push events omit fast-forwards: a push TO this SHA can be a restoration of a failed head.
   // Neither those events nor commit dates can bind an otherwise unbound removal to an older head.
   // Retain the operator-visible hold; a live operator re-enqueue can still reach bookkeeping below.
@@ -157,9 +183,11 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     // Each retry is spent when queued after a failed removal, including manual withdrawal.
     if (event?.__typename === 'AddedToMergeQueueEvent' && failedChecksRemovals > 0) reenqueuedAfterFailure++;
     if (event?.__typename === 'AddedToMergeQueueEvent' || event?.__typename === 'HeadRefForcePushedEvent') continue;
-    if (event?.__typename !== 'RemovedFromMergeQueueEvent') return hold('unreadable merge-queue event');
+    if (event?.__typename !== 'RemovedFromMergeQueueEvent') return hold('unreadable merge-queue event', 'event-unreadable');
     const reason = mqRemovalReason(event);
     if (reason === 'manual' || reason === 'merged') continue;
+    const testedHead = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
+    if (testedHead && testedHead !== currentHead) continue;
     // A base-dependent conflict is not head-failure evidence, but only while the live PR is CLEAN (checked below).
     // A base-dependent conflict is not head-failure evidence, but only while the live PR is CLEAN (checked below).
     if (reason === 'merge_conflict') {
@@ -167,14 +195,13 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
       continue;
     }
     if (!mqFailureReasons.has(reason))
-      return hold('unknown removal reason; operator must inspect history and enqueue manually');
-    const testedHead = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
+      return hold('unknown removal reason; operator must inspect history and enqueue manually', 'removal-reason-unknown');
     if (!testedHead) {
-      return hold('no commit binding for merge-queue removal; operator must inspect history and enqueue manually');
+      return hold('no commit binding for merge-queue removal; operator must inspect history and enqueue manually', 'removal-unbound');
     }
     if (testedHead === currentHead) {
       if (reason === 'failed_checks') failedChecksRemovals++;
-      else return hold(reason || 'unknown removal reason');
+      else return hold(reason || 'unknown removal reason', 'removal-other-failure');
     }
   }
   const cancelledRegroup = retryEvidence?.infra === 'cancelled-regroup';
@@ -182,13 +209,13 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
   const cancelledRetry = cancelledRegroup && retryEvidence.mergeState === 'CLEAN'
     && Number.isSafeInteger(cancelledMax) && cancelledMax >= 1 && cancelledMax <= 2;
   if (cancelledRegroup && (!Number.isSafeInteger(cancelledMax) || cancelledMax < 1 || cancelledMax > 2))
-    return hold('invalid cancellation retry bound; operator must inspect history and enqueue manually');
+    return hold('invalid cancellation retry bound; operator must inspect history and enqueue manually', 'cancel-bound-invalid');
   if (cancelledRegroup && reenqueuedAfterFailure >= cancelledMax)
-    return hold(`failed_checks (cancelled/regroup retries already spent: ${reenqueuedAfterFailure}/${cancelledMax}); operator must inspect history and enqueue manually`);
+    return hold(`failed_checks (cancelled/regroup retries already spent: ${reenqueuedAfterFailure}/${cancelledMax}); operator must inspect history and enqueue manually`, 'cancel-retries-spent');
   if (failedChecksRemovals > 2)
-    return hold(`failed_checks (${failedChecksRemovals} removals on this head); operator must inspect history and enqueue manually`);
+    return hold(`failed_checks (${failedChecksRemovals} removals on this head); operator must inspect history and enqueue manually`, 'failed-checks-cap');
   if (!cancelledRegroup && failedChecksRemovals > 0 && reenqueuedAfterFailure >= 2)
-    return hold('failed_checks (the two infrastructure retries were already spent); operator must inspect history and enqueue manually');
+    return hold('failed_checks (the two infrastructure retries were already spent); operator must inspect history and enqueue manually', 'infra-retries-spent');
   // Every failing test is in the active red-main quarantine: a known flake, not a head failure.
   const quarantineRetry = retryEvidence?.infra === 'quarantined' && retryEvidence.mergeState === 'CLEAN';
   // Evidence-backed flake: the same failing test(s) passed on the PR head's CI and on a later main run. Once per head.
@@ -204,11 +231,12 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
       ? 'failed_checks (exact-test proof missing, unreadable or incomplete); operator must inspect history and enqueue manually'
       : reenqueuedAfterFailure > 0
       ? 'failed_checks (re-queued after the failed removal without retry evidence); operator must inspect history and enqueue manually'
-      : 'failed_checks');
+      : 'failed_checks', failedChecksRemovals === 2 && reenqueuedAfterFailure === 1
+        ? 'exact-test-missing' : reenqueuedAfterFailure > 0 ? 'requeued-without-evidence' : 'failed-checks');
   if (mergeConflictRemovals >= MQ_MERGE_CONFLICT_RETRY_CAP)
-    return hold(`repeated merge_conflict ejection (${mergeConflictRemovals} times); operator must inspect history and enqueue manually`);
+    return hold(`repeated merge_conflict ejection (${mergeConflictRemovals} times); operator must inspect history and enqueue manually`, 'merge-conflict-repeated');
   if (mergeConflictRemovals > 0 && mergeState !== 'CLEAN')
-    return hold(`merge_conflict removal and the PR is not CLEAN (${String(mergeState ?? 'unknown')}); not re-enqueuing`);
+    return hold(`merge_conflict removal and the PR is not CLEAN (${String(mergeState ?? 'unknown')}); not re-enqueuing`, 'merge-conflict-not-clean');
   const retryDetails = `${retryEvidence?.mainRunId != null ? `; main run ${retryEvidence.mainRunId}` : ''}${retryEvidence?.failedNames?.length ? `; failed check(s): ${retryEvidence.failedNames.join(', ')}` : ''}${mqDerivedDetails(retryEvidence)}${retryEvidence?.shadow ?? ''}`;
   return { hold: false, line: failedChecksRemovals > 0
     ? hold((cancelledRetry ? `failed_checks cancelled/regroup retry ${reenqueuedAfterFailure + 1}/${cancelledMax} (no failed required job; cancelled: ${retryEvidence.cancelledNames.join(', ')}; aggregate derived: ${retryEvidence.derivedNames.join(', ') || 'none'}; PR CLEAN)`
@@ -222,6 +250,24 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
 
 /** One bounded read: incomplete history is evidence to hold, never to paginate or guess. */
 export function readMqTimeline({ repo, pr, exec = execFileSync } = {}) {
+  const unreadable = () => ({ error: 'unreadable merge-queue timeline' });
+  const validate = result => {
+    const items = result?.data?.repository?.pullRequest?.timelineItems;
+    if (!Array.isArray(items?.nodes) || typeof items?.pageInfo?.hasPreviousPage !== 'boolean') return unreadable();
+    const affected = new Set();
+    if (result.errors !== undefined) {
+      if (!Array.isArray(result.errors) || result.errors.length < 1 || result.errors.length > 100) return unreadable();
+      for (const error of result.errors) {
+        const path = error?.path, i = path?.[4];
+        if (!Array.isArray(path) || !['repository', 'pullRequest', 'timelineItems', 'nodes'].every((key, n) => path[n] === key)
+          || !Number.isSafeInteger(i) || i < 0 || i >= items.nodes.length || path[5] !== 'beforeCommit'
+          || items.nodes[i]?.__typename !== 'RemovedFromMergeQueueEvent') return unreadable();
+        affected.add(i);
+      }
+    }
+    return { nodes: items.nodes.map((node, i) => affected.has(i) ? { ...node, beforeCommit: null, bindingError: true } : node),
+      hasPreviousPage: items.pageInfo.hasPreviousPage };
+  };
   try {
     const parts = typeof repo === 'string' ? repo.split('/') : [];
     if (parts.length !== 2 || parts.some(part => !part) || !Number.isSafeInteger(Number(pr)) || Number(pr) <= 0)
@@ -241,13 +287,37 @@ export function readMqTimeline({ repo, pr, exec = execFileSync } = {}) {
     const result = JSON.parse(createMqLiveReader(exec)('gh', ['api', 'graphql', '-f', `query=${query}`,
       '-f', `owner=${parts[0]}`, '-f', `name=${parts[1]}`, '-F', `number=${pr}`],
     { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
-    const items = result?.data?.repository?.pullRequest?.timelineItems;
-    if (result?.errors?.length || !Array.isArray(items?.nodes) || typeof items?.pageInfo?.hasPreviousPage !== 'boolean')
-      return { error: 'unreadable merge-queue timeline' };
-    return { nodes: items.nodes, hasPreviousPage: items.pageInfo.hasPreviousPage };
-  } catch {
-    return { error: 'unreadable merge-queue timeline' };
+    return validate(result);
+  } catch (error) {
+    const stdout = error?.stdout;
+    if (error?.status !== 1 || error.signal || !(typeof stdout === 'string' || Buffer.isBuffer(stdout)) || !stdout.length
+      || Buffer.byteLength(stdout) > 4 * 1024 * 1024) return unreadable();
+    try { return validate(JSON.parse(stdout.toString('utf8'))); } catch { return unreadable(); }
   }
+}
+
+/** Resolve missing second parents once, before any reader judges the timeline. Inconclusive reads retain holds. */
+export function bindMqTimeline({ repo, timeline, exec }) {
+  if (timeline?.error || !Array.isArray(timeline?.nodes)) return timeline;
+  const read = createMqLiveReader(exec), commits = new Map();
+  return { ...timeline, nodes: timeline.nodes.map(event => {
+    if (event?.__typename !== 'RemovedFromMergeQueueEvent' || ['manual', 'merged'].includes(mqRemovalReason(event))
+      || mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid)) return event;
+    const oid = mqOid(event.beforeCommit?.oid);
+    if (!oid || !commits.has(oid) && commits.size >= 10) return event;
+    if (!commits.has(oid)) {
+      let parents = null;
+      try {
+        const commit = JSON.parse(read('gh', ['api', `repos/${repo}/git/commits/${oid}`],
+          { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
+        if (commit?.sha === oid && Array.isArray(commit.parents) && commit.parents.length === 2
+          && commit.parents.every(parent => mqOid(parent?.sha))) parents = commit.parents.map(parent => ({ oid: mqOid(parent.sha) }));
+      } catch { /* Unreadable REST binding is not evidence of another head; preserve the event and hold. */ }
+      commits.set(oid, parents);
+    }
+    const parents = commits.get(oid);
+    return parents ? { ...event, beforeCommit: { ...event.beforeCommit, parents: { nodes: parents } }, restBound: true } : event;
+  }) };
 }
 
 export const mqSameHeadRefreshStatePath = (env = process.env) => env.WE_DRAIN_MQ_REFRESH_STATE_PATH
@@ -464,8 +534,9 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
   }
 }
 
-const timelineHasConflict = timeline => Array.isArray(timeline?.nodes)
-  && timeline.nodes.some(event => event?.__typename === 'RemovedFromMergeQueueEvent' && mqRemovalReason(event) === 'merge_conflict');
+const timelineHasConflict = (timeline, head) => Array.isArray(timeline?.nodes)
+  && timeline.nodes.some(event => event?.__typename === 'RemovedFromMergeQueueEvent' && mqRemovalReason(event) === 'merge_conflict'
+    && (!mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) || mqOid(event.beforeCommit.parents.nodes[1].oid) === head));
 
 /** Live merge state on the same head, or null (unreadable or head moved) so the conflict exemption fails closed. */
 function readMqMergeState({ repo, pr, head, exec }) {
@@ -1462,10 +1533,10 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   const currentHead = mqOid(head);
   let timeline, retryEvidence, rerunState, decision;
   if (queue.error || !currentHead || mqOid(queue.head) !== currentHead)
-    decision = mqSameHeadHold({ pr, head }, 'unreadable or mismatched live merge-queue state; inspect queue before retrying');
+    decision = mqSameHeadHold({ pr, head }, 'unreadable or mismatched live merge-queue state; inspect queue before retrying', 'queue-state-unreadable');
   else if (allowAlreadyQueued && queue.inQueue === true) decision = { hold: false, line: null };
   else {
-    timeline = readMqTimeline({ repo, pr, exec });
+    timeline = bindMqTimeline({ repo, timeline: readMqTimeline({ repo, pr, exec }), exec });
     if (timelineHasFailedChecks(timeline, currentHead)) {
       const removals = timeline.nodes.filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
         && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
@@ -1475,8 +1546,14 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
         dryRun, quarantine, now, readFreeze, retryPolicy: readDrainQueueSafety().value });
     }
     decision = decideMqSameHead({ pr, head, timeline, retryEvidence,
-      mergeState: timelineHasConflict(timeline) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
+      mergeState: timelineHasConflict(timeline, currentHead) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
   }
+  const removals = (timeline?.nodes ?? []).filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
+    && !['manual', 'merged'].includes(mqRemovalReason(event)));
+  if (removals.length) log(`mq-same-head-binding: #${mqSafe(pr)} head ${mqSafe(head)} hold=${decision.hold ? 'yes' : 'no'} code=${decision.code ?? 'none'} removals=${removals.slice(0, 20).map(event => {
+    const tested = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
+    return `${mqOid(event.beforeCommit?.oid) ?? 'none'}:${tested ?? 'unbound'}:${tested ? event.restBound ? 'rest' : 'timeline' : 'none'}:${mqSafe(mqRemovalReason(event))}`;
+  }).join(',')}${removals.length > 20 ? `,+${removals.length - 20} more` : ''}`);
   // Unknown/incomplete history cannot authorize recovery. Require a failed removal bound to H.
   const confirmed = !timeline?.error && timeline?.hasPreviousPage === false
     && Array.isArray(timeline.nodes) && timeline.nodes.every(event =>

@@ -98,6 +98,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
 import { readOverlays, readOverlayState } from './daemon-overlays.mjs';
 import { readRebuildState } from './daemon-rebuild/state.mjs';
+import { MQ_SAME_HEAD_HOLD_CODES, mqSameHeadHoldCode } from './drain-queue-safety.mjs';
 
 export const ENQUEUE_ON_EVENT_POLICY = 'mergeQueue.enqueueOnEvent';
 export const ENQUEUE_ON_EVENT_ENV = 'WE_ENQUEUE_ON_EVENT';
@@ -364,7 +365,10 @@ export function summarizeFastDrain(json, num) {
   const failed = hit(json.failed);
   if (failed) return 'failed: unknown';
   const outcome = hit(json.enqueueOutcomes);
-  if (outcome?.outcome === 'not-enqueued') return `not enqueued: ${Object.hasOwn(MISS_BACKOFF_HOLD_ELIGIBILITY, outcome.kind) ? outcome.kind : 'unknown'}:`;
+  if (outcome?.outcome === 'not-enqueued') {
+    const code = outcome.kind === 'mq-same-head-failed' ? mqSameHeadHoldCode(String(outcome.reason ?? '')) : null;
+    return `not enqueued: ${Object.hasOwn(MISS_BACKOFF_HOLD_ELIGIBILITY, outcome.kind) ? outcome.kind : 'unknown'}:${MQ_SAME_HEAD_HOLD_CODES.includes(code) || code === 'unclassified' ? ` ${code}` : ''}`;
+  }
   if (outcome?.outcome === 'enqueued') return `passed every drain gate — enqueued${outcome.already ? ' (already queued)' : ''}`;
   const deferred = hit(json.deferred);
   if (deferred && !hit(json.merged)) {
