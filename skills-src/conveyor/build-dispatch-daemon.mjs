@@ -37,7 +37,7 @@ import { planPrepareBatches, prepareAheadNums } from '../../scripts/conveyor/bui
 import { isLanePreparePrFor, isPreparePrFor, prepareLaunchRefusal, recentMergedPrepare } from '../../scripts/conveyor/prepare-pr-match.mjs';
 import { readBuilderPrCapSettings } from '../../scripts/lib/open-pr-cap-scope.mjs';
 import { readPreparePolicy } from '../../scripts/conveyor/prepare-policy-settings.mjs';
-import { readInfraStore, resolveInfraStorePath, infraRecoveryCard, runInfraBlocked } from '../../scripts/conveyor/infra-blocked.mjs';
+import { readInfraStore, resolveInfraStorePath, infraRecoveryCard, runInfraBlocked, markManualRefusalUnderLock } from '../../scripts/conveyor/infra-blocked.mjs';
 import { producerBuildContext } from '../../scripts/operations/build-pr-authorship.mjs';
 import { withRuntimeAdmission, assertRuntimeAdmitted, validRuntimeGroupMembers } from '../../scripts/lib/runtime-admission.mjs';
 import { readBuildPrioritySettings, decideRuntimeAdmission } from '../../scripts/lib/build-queue.mjs';
@@ -2200,12 +2200,26 @@ export function cliRetryInfraBlocked({
   exec = execFileSync, env = process.env, home = homedir(), timeoutMs = INFRA_RETRY_TIMEOUT_MS,
   readEntries = path => readInfraStore(path), now = () => performance.now(),
   readContext = producerBuildContext, readIdentity,
+  markRefused = markManualRefusalUnderLock, cwd = REPO_ROOT,
 } = {}) {
   const deadline = now() + timeoutMs;
   try {
     const childEnv = { ...env, ...primaryInfraStoreEnv({ env, home }) };
-    const entries = readEntries(childEnv.CONVEYOR_INFRA_FILE || resolveInfraStorePath());
+    const path = childEnv.CONVEYOR_INFRA_FILE || resolveInfraStorePath();
+    const entries = readEntries(path);
     const result = { retried: [], resumed: [], surfaced: [], waiting: [], failed: [], rearmed: [] };
+    const refuse = (entry, reason) => {
+      if (entry.origin !== 'manual' || !String(reason).startsWith('manual-origin not admitted')) {
+        result.failed.push({ num: entry.num, refused: true, reason }); return;
+      }
+      let counted;
+      try { counted = markRefused(entry.num, reason, { expect: { ref: entry.ref, sha: entry.sha }, path }); }
+      catch { counted = { reason: 'lock-unavailable' }; }
+      if (['gone', 'replaced'].includes(counted?.reason)) return;
+      const target = counted?.reason === 'marked' ? 'failed' : counted?.reason === 'capped' ? 'surfaced' : 'waiting';
+      result[target].push({ num: entry.num, refused: true,
+        reason: counted?.reason === 'capped' ? counted.decision.reason : target === 'waiting' ? counted?.reason || 'lock-unavailable' : reason });
+    };
     const deferRemaining = index => {
       // Nothing is removed from the store: deferred cards retry on the next daemon tick.
       result.timedOut = true;
@@ -2230,7 +2244,7 @@ export function cliRetryInfraBlocked({
         continue;
       }
       const admission = assertRuntimeAdmitted(entry, 'infra-recovery', { readIdentity });
-      if (!admission.admitted) { result.failed.push({ num: entry.num, refused: true, reason: admission.reason }); continue; }
+      if (!admission.admitted) { refuse(entry, admission.reason); continue; }
       const groupMembers = entry.groupMembers ?? [];
       if (groupMembers.some(member => !assertRuntimeAdmitted({ num: member }, 'infra-recovery', { readIdentity }).admitted)) {
         result.failed.push({ num: entry.num, refused: true, reason: 'runtime admission refused group' }); continue;
@@ -2240,11 +2254,11 @@ export function cliRetryInfraBlocked({
       if (remainingMs <= 0) return deferRemaining(index);
       // Scope the child to this admitted identity; an unrestricted retry can publish other cards' PRs.
       const text = withRuntimeAdmission(entry, 'infra-recovery', () => exec('node', [fileURLToPath(import.meta.url), '--infra-retry', 'retry', `--num=${entry.num}`], {
-        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, cwd: REPO_ROOT,
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, cwd,
         timeout: remainingMs, killSignal: 'SIGTERM',
         env: childEnv,
       }), { readIdentity });
-      if (text?.outcome === 'runtime-refused') { result.failed.push({ num: entry.num, refused: true, reason: text.reason }); continue; }
+      if (text?.outcome === 'runtime-refused') { refuse(entry, text.reason); continue; }
       const pass = JSON.parse(text || '{}');
       // Only collections participate in aggregation; error/deadline metadata stays separate.
       for (const key of ['retried', 'resumed', 'surfaced', 'waiting', 'failed', 'rearmed']) result[key].push(...(pass[key] ?? []));

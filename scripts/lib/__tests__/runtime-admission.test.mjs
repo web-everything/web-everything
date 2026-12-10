@@ -10,6 +10,50 @@ import * as runtime from '../runtime-admission.mjs';
 
 const admission = { assertRuntimeAdmitted, withRuntimeAdmission };
 const only = ids => ({ mode: 'only', only: true, ids });
+it('T9 non-manual admission decisions stay pinned across recovery/build/route and settings', () => {
+  for (const kind of ['infra-recovery', 'build', 'route']) {
+    for (const [settings, expected] of [[{ mode: 'lift' }, [true, 'runtime-unrestricted']],
+      [only(['12']), [true, 'runtime-listed']], [only([]), [false, 'runtime-only']],
+      [{ held: true }, [false, 'runtime-malformed']]]) {
+      expect(decideRuntimeAdmission({ num: '12' }, kind, settings)).toEqual({ admitted: expected[0], reason: expected[1] });
+    }
+  }
+});
+it('T6 gate 2 derives manual identity without a backlog read and admits unrestricted recovery', () => {
+  const root = mkdtempSync(join(tmpdir(), 'manual-identity-'));
+  try {
+    writeFileSync(join(root, 'backlog'), 'not a directory');
+    const card = runtime.readRuntimeRecoveryIdentity({ num: 'a-b', origin: 'manual', manual: false, id: 'forged', bornAs: 'xabcdef0' }, { root });
+    expect(card).toMatchObject({ manual: true, bornAs: undefined, id: undefined });
+    expect(decideRuntimeAdmission(card, 'infra-recovery', { mode: 'lift' })).toEqual({ admitted: true, reason: 'runtime-unrestricted' });
+    expect(runtime.validRuntimeGroupMembers([])).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+it.each([[{ held: true }, 'held'], [only(['a-b']), 'only'], [null, 'held'], [[], 'held'], [new Date(0), 'held'],
+  [Promise.resolve({ mode: 'lift' }), 'held']])('T7 manual recovery refuses malformed/held/only %j', (settings, mode) => {
+  expect(decideRuntimeAdmission({ num: 'a-b', manual: true }, 'infra-recovery', settings))
+    .toEqual({ admitted: false, reason: `manual-origin not admitted in ${mode}` });
+});
+it.each(['A', '-x', 'a/b', '', 'a'.repeat(81), 'a\n'])('T9 invalid manual num %j throws and holds malformed', num => {
+  const root = mkdtempSync(join(tmpdir(), 'manual-pattern-'));
+  const readIdentity = card => runtime.readRuntimeRecoveryIdentity(card, { root });
+  try {
+    const card = { num, origin: 'manual' };
+    expect(() => readIdentity(card)).toThrow('invalid recovery identity');
+    expect(assertRuntimeAdmitted(card, 'infra-recovery', { readIdentity, readSettings: () => ({ mode: 'lift' }) }).reason).toBe('runtime-malformed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+it('T9 persisted manual:true gives no exemption, and other kinds ignore it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'manual-forged-'));
+  try {
+    const restored = runtime.readRuntimeRecoveryIdentity({ num: '12', manual: true }, { root });
+    expect(restored.manual).toBeUndefined();
+    expect(decideRuntimeAdmission(restored, 'infra-recovery', only([])).reason).toBe('runtime-only');
+    expect(() => runtime.readRuntimeRecoveryIdentity({ num: 'a-b', manual: true }, { root })).toThrow('invalid recovery identity');
+    expect(decideRuntimeAdmission({ num: '12', manual: true }, 'build', only(['12'])).reason).toBe('runtime-listed');
+    expect(decideRuntimeAdmission({ num: '12', manual: true }, 'build', only([])).reason).toBe('runtime-only');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 it('production recovery payloads resolve lead and member aliases in parent and child admission', async () => {
   const root = mkdtempSync(join(tmpdir(), 'infra-alias-'));
   mkdirSync(join(root, 'backlog'));

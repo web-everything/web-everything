@@ -563,8 +563,15 @@ function clamp01(v) { return Math.max(0, Math.min(1, v)); }
 function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
 function item_dateKey(it) { return String(it.dateOpened ?? ''); }
 
-/** Pure admission: only direct card identity or a validated durable hash can authorize work. */
+/** Pure admission: manual infra recovery requires unrestricted settings; all other work uses card identity. */
 export function decideRuntimeAdmission(card, kind, settings = {}) {
+  if (kind === 'infra-recovery' && card?.manual === true) {
+    const held = !settings || typeof settings !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(settings))
+      || typeof settings.then === 'function' || settings.held;
+    return held || settings.only || settings.mode === 'only'
+      ? { admitted: false, reason: `manual-origin not admitted in ${held ? 'held' : 'only'}` }
+      : { admitted: true, reason: 'runtime-unrestricted' };
+  }
   if (!settings || settings.held) return { admitted: false, reason: 'runtime-malformed' };
   if (!settings.only && settings.mode !== 'only') return { admitted: true, reason: 'runtime-unrestricted' };
   if (!Array.isArray(settings.ids)) return { admitted: false, reason: 'runtime-malformed' };
