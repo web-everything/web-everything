@@ -1784,3 +1784,319 @@ describe('first real failure route offer', () => {
     expect(store.has).toHaveBeenCalled(); expect(allow).not.toHaveBeenCalled(); expect(claim).not.toHaveBeenCalled();
   })));
 });
+
+
+describe('MQ-CHECKS-TIMED-OUT-RETRY live guard', () => {
+  const number = 7526, entrySha = '9'.repeat(40), failedEntry = '8'.repeat(40), batchSha = '7'.repeat(40);
+  const at = Date.parse('2026-12-02T18:08:15Z');
+  const add = () => ({ __typename: 'AddedToMergeQueueEvent', createdAt: '2026-12-02T17:00:00Z' });
+  const removal = (reason = 'checks_timed_out', testedHead = head, oid = entrySha) => ({
+    __typename: 'RemovedFromMergeQueueEvent', reason, createdAt: '2026-12-02T18:08:15Z',
+    beforeCommit: { oid, parents: { nodes: [{ oid: prior }, { oid: testedHead }] } },
+  });
+  const list = rows => ({ total_count: rows.length, workflow_runs: rows });
+  const run = (conclusion = 'success', status = 'completed') => ({ id: 100, event: 'merge_group',
+    head_sha: entrySha, head_branch: `gh-readonly-queue/main/pr-${number}-${prior}`, status, conclusion });
+  const check = (conclusion = 'success', status = 'completed') => ({ id: 200, head_sha: entrySha,
+    name: 'private check name', app: { slug: 'fixture-app' }, status, conclusion });
+  const runPath = `repos/${repo}/actions/runs?event=merge_group&head_sha=${entrySha}&per_page=100`;
+  const checkPath = `repos/${repo}/commits/${entrySha}/check-runs?filter=all&per_page=100&page=1`;
+  const statusPath = `repos/${repo}/commits/${entrySha}/status?per_page=100`;
+  const windowPath = `repos/${repo}/actions/runs?event=merge_group&created=2026-12-02T17:00:00.000Z..2026-12-02T18:08:15.000Z&per_page=100`;
+  const requiredArgs = ['pr', 'checks', String(number), '--repo', repo, '--required', '--json', 'name,bucket'];
+  const actualCascade = policyCascade.cascadePolicy;
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'mq-timeout-'));
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.spyOn(Date, 'now').mockReturnValue(at + 3_600_000);
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({ drain: {} });
+    vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((policy, tool, options) =>
+      actualCascade(policy, tool, { ...options, env: {}, platform: {}, operatorOverride: {} }));
+    vi.stubEnv('WE_GH_READ_MEMO_DIR', join(root, 'memo'));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks(); vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  function setup() {
+    const f = { events: [add(), removal()], queued: false, queueHead: head, truncated: false,
+      runs: list([]), checks: { total_count: 0, check_runs: [] },
+      statuses: { sha: entrySha, state: 'pending', total_count: 0, statuses: [] },
+      window: list([]), compare: { status: 'diverged' },
+      required: [{ name: 'test', bucket: 'pass' }, { name: 'merge-gate', bucket: 'pass' }],
+      log: vi.fn(), allow: vi.fn(() => true), path: join(root, 'refresh.json'),
+      failedChecks: [{ id: 1031, name: 'test-shard (1)', head_sha: failedEntry, status: 'completed', conclusion: 'failure',
+        started_at: new Date(at - 120_000).toISOString(), completed_at: new Date(at - 60_000).toISOString(),
+        details_url: `https://github.com/${repo}/actions/runs/800/job/31`, output: { title: '', summary: '' } }],
+    };
+    const output = value => {
+      if (value instanceof Error) throw value;
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    };
+    f.exec = vi.fn((command, args) => {
+      if (command !== 'gh') throw new Error('unexpected non-GitHub IO');
+      if (args.some(a => a.includes('isInMergeQueue')))
+        return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: f.queued, headRefOid: f.queueHead } } } });
+      if (args.some(a => a.includes('timelineItems'))) return output(f.timelineOverride ?? { data: { repository: { pullRequest: {
+        timelineItems: { nodes: f.events, pageInfo: { hasPreviousPage: f.truncated } },
+      } } } });
+      if (args.includes('--required')) return output(f.required);
+      const endpoint = args.find(a => a.startsWith(`repos/${repo}/`)) ?? '';
+      if (endpoint.includes(`commits/${failedEntry}/check-runs`)) return output({ total_count: f.failedChecks.length, check_runs: f.failedChecks });
+      if (endpoint.includes('/actions/runs?event=merge_group&head_sha=')) return output(f.runs);
+      if (endpoint.includes('/check-runs?')) return output(f.checks);
+      if (endpoint.includes('/status?')) return output(f.statuses);
+      if (endpoint.includes('/actions/runs?event=merge_group&created=')) return output(f.window);
+      if (endpoint.includes('/compare/')) return output(f.compare);
+      if (endpoint === `repos/${repo}/actions/jobs/31`) return output({ name: 'test-shard (1)', head_sha: failedEntry });
+      if (endpoint === `repos/${repo}/actions/jobs/31/logs`) return 'AssertionError: fixture failure\n';
+      if (endpoint.includes('/actions/workflows/ci.yml/runs')) return output(list(endpoint.includes('created=<') ? [] : [{
+        id: 900, head_sha: batchSha, path: '.github/workflows/ci.yml', head_branch: 'main', event: 'push',
+        status: 'completed', conclusion: 'success', created_at: new Date(at + 600_000).toISOString(),
+        updated_at: new Date(at + 660_000).toISOString(),
+      }]));
+      if (args.includes('mergeStateStatus,headRefOid')) return output({ mergeStateStatus: 'CLEAN', headRefOid: head });
+      if (args.includes('mergeStateStatus,headRefOid,statusCheckRollup')) return output({ mergeStateStatus: 'UNSTABLE', headRefOid: head,
+        statusCheckRollup: f.rollup ?? [{ name: 'red-team', status: 'IN_PROGRESS' }] });
+      if (args.includes('POST') && endpoint.endsWith('/rerun-failed-jobs')) return '';
+      throw new Error(`unexpected fixture read: ${args.join(' ')}`);
+    });
+    f.guard = (options = {}) => mqSameHeadGuard({ repo, pr: number, head, exec: f.exec, log: f.log,
+      allowAlreadyQueued: false, routeFirstFailure: true, now: at + 3_600_000,
+      readFreeze: () => ({ frozen: false }), quarantine: { readList: () => ({ ok: false, error: 'fixture no quarantine' }), now: () => at },
+      refresh: { store: { has: () => false, claim: () => { writeFileSync(f.path, '{}'); return true; } }, allow: f.allow }, ...options });
+    return f;
+  }
+  const writes = f => f.exec.mock.calls.filter(([, args]) => args.includes('POST') || args.includes('PUT') || args.some(a => a.includes('rerun-failed-jobs')));
+  const gatherReads = f => f.exec.mock.calls.filter(([, args]) => args.includes('--required') || args.some(a => /actions\/runs\?|\/check-runs\?|\/status\?|\/compare\//.test(a)));
+  const heldWithoutWrites = f => {
+    const result = f.guard(); expect(result.hold).toBe(true); expect(result.cause).toBe('unknown');
+    expect(result.routeOffered).toBe(false); expect(result.refreshAfterDecline).toBeUndefined();
+    expect(writes(f)).toEqual([]); expect(readdirSync(root)).toEqual([]); expect(f.allow).not.toHaveBeenCalled();
+    return result;
+  };
+  it('T1 timed_out_guard_reads_exact_evidence through the wrapped live reader', () => {
+    const f = setup(); f.guard();
+    const calls = gatherReads(f);
+    expect(calls.map(([, args]) => args)).toEqual([
+      ['api', runPath], ['api', checkPath], ['api', statusPath], ['api', windowPath], requiredArgs,
+    ]);
+    for (const [, , opts] of calls) {
+      expect(opts.env).toBeDefined(); expect(opts.throttle.env).toBeDefined();
+      expect(opts.env.WE_GH_READ_MEMO_DIR).toBeUndefined(); expect(opts.throttle.env.WE_GH_READ_MEMO_DIR).toBeUndefined();
+      expect(opts.timeout).toBe(60_000); expect(opts.maxBuffer).toBe(4 * 1024 * 1024); expect(opts.throttle.maxAttempts).toBe(1);
+    }
+    expect(f.exec.mock.calls).toHaveLength(7);
+    expect(writes(f)).toEqual([]);
+  });
+  it.each(['pending', 'failure', 'error'])('T2 timed_out_zero_runs_retry_1_of_2 combined %s', state => {
+    const f = setup(); f.statuses.state = state;
+    const result = f.guard(); expect(result.hold).toBe(state !== 'pending');
+    if (state === 'pending') expect(result.line).toBe(`mq-same-head-retry: #${number} head ${head} — checks_timed_out infra retry 1/2 (raw reason "checks_timed_out"; removed 2026-12-02 13:08 ET; merge_group commit ${entrySha.slice(0, 12)}: runs 0; check runs 0; statuses 0; batch window runs 0; required checks: green 2/2)`);
+    else expect(result.line).toContain(`statuses 0 (combined ${state})`);
+  });
+  it.each(['failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required', 'stale', undefined, 'in_progress'])(
+    'T5 non_clean_run_hold_only; T27 no_rerun_post; T28 no_refresh_put; T29 no_route %s', conclusion => {
+      const f = setup(); f.runs = list([{ ...run(conclusion, conclusion === 'in_progress' ? 'in_progress' : 'completed'), conclusion }]);
+      const result = heldWithoutWrites(f);
+      expect(result.line).toContain('hold only, not retried'); expect(result.line).toContain('raw reason "checks_timed_out"');
+      expect(f.exec.mock.calls.some(([, args]) => args.some(a => /actions\/jobs\/|workflows\/ci.yml/.test(a)))).toBe(false);
+    });
+  it('T7a older-head-only release logs once without an infra retry', () => {
+    const f = setup(); f.events = [removal('checks_timed_out', prior)];
+    expect(f.guard().hold).toBe(false); expect(f.log).toHaveBeenCalledTimes(1);
+    expect(f.log.mock.calls[0][0]).toContain('checks_timed_out on an older head only');
+    expect(f.log.mock.calls[0][0]).not.toContain('infra retry');
+  });
+  it.each(['future_failure', ' Weird_Value ', 'ALREADY_MERGED', undefined, null, ''])(
+    'T11 unknown_reason_names_raw_reason_with_evidence %j', reason => {
+      const f = setup(); f.events[1].reason = reason;
+      const result = heldWithoutWrites(f);
+      expect(result.line).toContain('unknown removal reason'); expect(result.line).toContain('removed 2026-12-02 13:08 ET');
+      expect(result.line).toContain('runs 0'); expect(result.line).toContain('required checks: green 2/2');
+      expect(result.line).not.toContain('operator must inspect');
+    });
+  it('T12 ci_failure_bound_hold_carries_evidence', () => {
+    const f = setup(); f.events[1].reason = 'ci_failure';
+    expect(f.guard().line).toContain('— ci_failure (raw reason "ci_failure"; removed 2026-12-02 13:08 ET;');
+  });
+  it.each(['empty', 'pending', 'fail', 'cancel', 'unknown', 'throw', 'malformed'])(
+    'T13 required_not_green_holds; T15 cause_and_route %s', scenario => {
+      const f = setup();
+      f.required = scenario === 'empty' ? [] : scenario === 'throw' ? new Error('offline') : scenario === 'malformed' ? 'not json'
+        : [{ name: 'test', bucket: 'pass' }, { name: 'merge-gate', bucket: scenario }];
+      const result = heldWithoutWrites(f);
+      expect(result.line).toContain(/throw|malformed/.test(scenario) ? 'required checks unreadable' : 'required checks not green');
+      if (scenario === 'pending') expect(result.line).toContain('required checks: not green 1/2 (pending "merge-gate")');
+      if (['fail', 'cancel', 'unknown'].includes(scenario)) expect(result.line).toContain('failing "merge-gate"');
+    });
+  it('T16 admission_recheck_reads_again and rejects newly pending required checks', () => {
+    const f = setup(); expect(f.guard().hold).toBe(false);
+    f.required[1].bucket = 'pending'; expect(heldWithoutWrites(f).line).toContain('required checks not green');
+    expect(f.exec.mock.calls.filter(([, args]) => args.includes('--required'))).toHaveLength(2);
+  });
+  it('T17 queue_head_mismatch_reads_nothing', () => {
+    const f = setup(); f.queueHead = prior; heldWithoutWrites(f); expect(gatherReads(f)).toEqual([]);
+  });
+  it('T18a run_list_shape_refused_holds; T18b run_list_shape_refused_text', () => {
+    const good = run();
+    const badRuns = [{ total_count: 101, workflow_runs: [] }, { workflow_runs: [] }, { total_count: 1, workflow_runs: [] },
+      list([good, good]), ...[{ event: 'push' }, { head_sha: prior }, { head_branch: null },
+        { head_branch: `gh-readonly-queue/main/pr-75260-${prior}` }, { head_branch: `gh-readonly-queue/main/pr-42-${prior}` }].map(v => list([{ ...good, ...v }]))];
+    const badChecks = [{ total_count: 101, check_runs: [] }, { check_runs: [] }, { total_count: 1, check_runs: [] },
+      { total_count: 2, check_runs: [check(), check()] }, { total_count: 1, check_runs: [{ ...check(), head_sha: prior }] }];
+    const goodStatus = { sha: entrySha, state: 'pending', total_count: 0, statuses: [] };
+    const badStatuses = [{ ...goodStatus, total_count: 101 }, { ...goodStatus, total_count: undefined },
+      { ...goodStatus, total_count: 1 }, { ...goodStatus, sha: prior }, { ...goodStatus, state: undefined }];
+    for (const [key, values] of [['runs', badRuns], ['checks', badChecks], ['statuses', badStatuses]]) for (const value of values) {
+      const f = setup(); f[key] = value; expect(heldWithoutWrites(f).line).toContain('entry evidence unreadable');
+    }
+  });
+  it.each(['runs', 'checks', 'statuses', 'required'])('T19a gather_throws_holds; T19b gather_throws_text %s', key => {
+    const f = setup(); f[key] = new Error('fixture throw'); expect(heldWithoutWrites(f).line).toContain('unreadable');
+  });
+  it('T20 evidence_text_bounded, escaped, withheld and limited to five names', () => {
+    const f = setup(); f.events[1].reason = 'x'.repeat(30) + '\n' + 'x'.repeat(469);
+    const names = ['already spent', 'unreadable ; failed_checks', 'mq-same-head x', 'infra retry 1/2', 'checks_timed_out',
+      'a' + String.fromCodePoint(0x202e) + 'b' + String.fromCodePoint(0x200b) + 'c'];
+    f.required = [...names, ...Array.from({ length: 6 }, (_, i) => `pending-${i}`)].map(name => ({ name, bucket: 'pending' }));
+    let result = heldWithoutWrites(f), req = result.line.split('required checks:')[1];
+    expect(result.line).not.toMatch(/[\x00-\x1f\x7f-\x9f\u202e\u200b]/);
+    expect(result.line).toContain('raw reason ' + JSON.stringify(f.events[1].reason.slice(0, 64)));
+    expect(req).toContain('"<withheld: 13 chars>"'); expect(req).toContain('"<withheld: 26 chars>"'); expect(req).toContain('+7 more');
+    expect(req).not.toMatch(/already spent|unreadable|incomplete|failed_checks|mq-same-head|infra retry|checks_timed_out/i);
+    f.required = [{ name: names[5], bucket: 'pending' }]; result = f.guard();
+    expect(result.line).toContain('"a\\u202eb\\u200bc"');
+  });
+  it('T21b normalized timeout reason takes the separate branch', () => {
+    const f = setup(); f.events[1].reason = ' CHECKS_TIMED_OUT ';
+    const result = f.guard(); expect(result.hold).toBe(false); expect(result.line).toContain('raw reason " CHECKS_TIMED_OUT "');
+  });
+  it('T22a read_bound_four_holds; T22b read_bound_four_text includes unbound slots', () => {
+    const f = setup(); f.events = Array.from({ length: 6 }, () => removal());
+    const result = heldWithoutWrites(f);
+    expect(f.exec.mock.calls.filter(([, args]) => args.includes(runPath))).toHaveLength(4);
+    expect(result.line).toContain('not read (bound 4)');
+    f.exec.mockClear(); f.events.slice(2).forEach(e => { e.beforeCommit = null; });
+    heldWithoutWrites(f); expect(f.exec.mock.calls.filter(([, args]) => args.includes(runPath))).toHaveLength(0);
+  });
+  it('T25 clean_completed_runs_release', () => {
+    const f = setup(); f.runs = list(['success', 'skipped', 'neutral'].map((c, i) => ({ ...run(c), id: 100 + i })));
+    f.checks = { total_count: 2, check_runs: [check(), { ...check('neutral'), id: 201 }] };
+    f.statuses = { sha: entrySha, state: 'success', total_count: 1, statuses: [{ state: 'success', context: 'private status' }] };
+    const result = f.guard(); expect(result.hold).toBe(false); expect(result.line).toContain('runs 3 [success 1, skipped 1, neutral 1]');
+  });
+  it('T31 entry_check_runs_or_status_not_clean prints counts without names', () => {
+    for (const [kind, state] of [['check', 'in_progress'], ['check', 'failure'], ['status', 'pending'], ['status', 'failure'], ['status', 'error'], ['clean-run', 'in_progress']]) {
+      const f = setup();
+      if (kind === 'status') f.statuses = { sha: entrySha, state: 'pending', total_count: 1, statuses: [{ state, context: 'private status' }] };
+      else f.checks = { total_count: 1, check_runs: [check(state, state === 'in_progress' ? 'in_progress' : 'completed')] };
+      if (kind === 'clean-run') f.runs = list([run()]);
+      const result = heldWithoutWrites(f); expect(result.line).toContain('hold only, not retried');
+      expect(result.line).toContain(`${kind === 'status' ? 'statuses' : 'check runs'} 1 [${state} 1]`);
+      expect(result.line).not.toMatch(/private check|private status/);
+    }
+  });
+  it('T14 failed_checks_only_history_unchanged pins quarantine and decline calls and lines', () => {
+    fixture(f => {
+      const result = f.guard();
+      expect(result.hold).toBe(false);
+      const key = args => args.some(a => a.includes('isInMergeQueue')) ? 'queue'
+        : args.some(a => a.includes('timelineItems')) ? 'timeline' : args.join(' ');
+      expect(f.exec.mock.calls.map(([, args]) => key(args))).toEqual([
+        'queue', 'timeline', `api repos/${repo}/commits/${mergeCommit}/check-runs?filter=all&per_page=100&page=1`,
+        ...[31, 32, 33].flatMap(id => [`api repos/${repo}/actions/jobs/${id}`, `api --allow-escape-sequences repos/${repo}/actions/jobs/${id}/logs`]),
+        `pr view ${pr} --repo ${repo} --json mergeStateStatus,headRefOid`,
+      ]);
+      expect(f.log.mock.calls.map(([line]) => line)).toEqual([
+        `mq-same-head-retry: #${pr} head ${head} — failed_checks quarantine retry 1/1 (every failing test quarantined, PR CLEAN); failed check(s): test-shard (5), test, coverage-merge`,
+      ]);
+      f.exec.mockClear(); f.log.mockClear(); f.checks = [];
+      expect(f.guard().hold).toBe(true);
+      expect(f.exec.mock.calls.map(([, args]) => key(args))).toEqual([
+        'queue', 'timeline', `api repos/${repo}/commits/${mergeCommit}/check-runs?filter=all&per_page=100&page=1`,
+      ]);
+      expect(f.log.mock.calls.map(([line]) => line)).toEqual([
+        `mq-same-head-failed: #${pr} head ${head} — failed_checks`,
+        `mq-same-head-retry-declined: #${pr} head ${head} — retry evidence unreadable or incomplete`,
+      ]);
+    });
+  });
+  it('T30 refresh_keeps_rollup_rule with green required checks and an unfinished advisory check', () => {
+    const f = setup(); f.events = [removal('failed_checks', head, failedEntry)];
+    f.rollup = [{ name: 'unit', status: 'IN_PROGRESS' }];
+    const result = f.guard({ pr: 7527 });
+    expect(result.hold).toBe(true);
+    expect(f.log.mock.calls.some(([line]) => line.includes('skipped (checks not green)'))).toBe(true);
+    expect(f.exec.mock.calls.filter(([, args]) => args.includes('PUT'))).toEqual([]);
+    expect(readdirSync(root)).toEqual([]);
+  });
+  it('T32 mixed_history_no_evidence_read_no_post with an exercised failed_checks-only POST control', () => {
+    const control = setup(); control.events = [removal('failed_checks', head, failedEntry)]; control.guard();
+    expect(writes(control).map(([, args]) => args)).toContainEqual(['api', '-X', 'POST', `repos/${repo}/actions/runs/800/rerun-failed-jobs`]);
+    for (const scenario of ['clean', 'non-clean', 'older']) {
+      const f = setup(); f.events.push(removal('failed_checks', head, failedEntry));
+      if (scenario === 'non-clean') f.runs = list([run('failure')]);
+      if (scenario === 'older') f.events[1].beforeCommit.parents.nodes[1].oid = prior;
+      const result = heldWithoutWrites(f);
+      expect(result.reason).toContain('retry evidence not read: the history has a checks_timed_out removal (hold only)');
+      expect(f.exec.mock.calls.some(([, args]) => args.some(a => a.includes(`commits/${failedEntry}/check-runs`) || a.includes('actions/jobs/')))).toBe(false);
+    }
+  });
+  it.each(['graphql-error', 'malformed', 'throw', 'null-node'])('T33 timeline_unreadable_holds_no_throw %s', shape => {
+    const f = setup();
+    if (shape === 'null-node') f.events.unshift(null);
+    else f.timelineOverride = shape === 'graphql-error' ? { errors: [{ message: 'x' }] } : shape === 'throw' ? new Error('offline') : 'not json';
+    const result = heldWithoutWrites(f);
+    expect(result.line).toContain(shape === 'null-node' ? 'unreadable merge-queue event' : 'unreadable merge-queue timeline');
+    expect(gatherReads(f)).toEqual([]);
+  });
+  it('T34 conclusion_enum_only', () => {
+    const f = setup(); f.runs = list([run('failed_checks')]); f.checks = { total_count: 1, check_runs: [check('unreadable')] };
+    f.statuses = { sha: entrySha, state: 'pending', total_count: 1, statuses: [{ state: 'already_spent' }] };
+    const result = heldWithoutWrites(f);
+    for (const part of ['runs 1 [other 1]', 'check runs 1 [other 1]', 'statuses 1 [other 1]']) expect(result.line).toContain(part);
+  });
+  it('T35 truncated_history_no_gather', () => {
+    const f = setup(); f.truncated = true;
+    expect(heldWithoutWrites(f).line).toContain('incomplete timeline at 100-event cap'); expect(gatherReads(f)).toEqual([]);
+  });
+  it('T36 serialized_second_decision_holds for timeline, queue and both', async () => {
+    for (const mode of ['timeline', 'queue', 'both']) {
+      const f = setup(); let tail = Promise.resolve(), adds = 0;
+      const withLock = fn => { const next = tail.then(fn); tail = next; return next; };
+      const decideAndEnqueue = () => withLock(() => {
+        const result = f.guard();
+        if (!result.hold) { adds++; if (mode !== 'queue') f.events.push(add()); if (mode !== 'timeline') f.queued = true; }
+        return result;
+      });
+      const results = await Promise.all([decideAndEnqueue(), decideAndEnqueue()]);
+      expect(adds).toBe(1); expect(results[0].line).toContain('infra retry 1/2');
+      expect(results[1].hold).toBe(true); expect(results[1].line).toContain('already re-enqueued after the timed-out removal');
+    }
+  });
+  it('T37a failed_batch_zero_entry_results_holds; T37c failed_batch_coverage_text', () => {
+    for (const scenario of ['covering', 'window-throw', 'window-malformed', 'window-large', 'no-add', 'bad-add-time', 'reversed', 'compare-throw', 'compare-malformed', 'compare-unknown', 'four-runs']) {
+      const f = setup(); f.window = list([{ ...run('failure'), head_sha: batchSha, head_branch: `gh-readonly-queue/main/pr-42-${prior}` }]);
+      f.compare = { status: 'ahead' };
+      if (scenario === 'window-throw') f.window = new Error('offline');
+      if (scenario === 'window-malformed') f.window = 'not json';
+      if (scenario === 'window-large') f.window.total_count = 101;
+      if (scenario === 'no-add') f.events.shift();
+      if (scenario === 'bad-add-time') f.events[0].createdAt = 'not a date';
+      if (scenario === 'reversed') f.events[0].createdAt = '2026-12-03T00:00:00Z';
+      if (scenario === 'compare-throw') f.compare = new Error('offline');
+      if (scenario === 'compare-malformed') f.compare = 'not json';
+      if (scenario === 'compare-unknown') f.compare = { status: 'unknown' };
+      if (scenario === 'four-runs') f.window = list(Array.from({ length: 4 }, (_, i) => ({ ...run('failure'), id: 100 + i, head_sha: batchSha })));
+      const result = heldWithoutWrites(f);
+      expect(result.line).toContain(scenario === 'covering' ? 'non-clean covering merge_group batch run' : 'entry-to-batch coverage not shown');
+      expect(f.exec.mock.calls.filter(([, args]) => args.some(a => a.includes('/compare/'))).length).toBeLessThanOrEqual(3);
+    }
+  });
+  it.each(['diverged', 'behind'])('T37b unrelated_window_failure_releases %s', status => {
+    const f = setup(); f.window = list([{ ...run('failure'), head_sha: batchSha }]); f.compare = { status };
+    const result = f.guard(); expect(result.hold).toBe(false); expect(result.line).toContain('batch window runs 1 [failure 1]');
+  });
+});

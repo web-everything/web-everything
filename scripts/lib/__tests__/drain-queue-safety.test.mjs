@@ -247,7 +247,7 @@ describe('merge-queue same-head failure admission', () => {
         expect(f.requests()).toHaveLength(0);
         expect(existsSync(f.path)).toBe(false);
         expect(f.approvedHeadHold).not.toHaveBeenCalled();
-        expect(f.log).toHaveBeenCalledWith(expect.stringMatching(/operator.*inspect/i));
+        expect(f.log).toHaveBeenCalledWith(expect.stringMatching(/unknown removal reason .*raw reason .*removed 2026-11-01 07:00 ET; merge_group commit b{12}: runs .*required checks:/));
       }));
     it.each(['CI_FAILURE', 'FAILED_CHECKS', 'BRANCH_PROTECTION_FAILURE', 'INVALID_MERGE_COMMIT'])(
       'explicit failure %s bound to the current head permits one refresh', reason => fixture(f => {
@@ -2147,5 +2147,148 @@ describe('A0 exact-head red-team clearance', () => {
   it('throwing thread holds', () => {
     const comment = { get body() { throw new Error('unreadable'); }, ...bot };
     expect(hold({ scheduled: false, comments: [comment] })).toContain('unknown(missing)');
+  });
+});
+
+
+describe('MQ-CHECKS-TIMED-OUT-RETRY pure admission', () => {
+  const pr = 7526, entry = '9'.repeat(40);
+  const add = () => ({ __typename: 'AddedToMergeQueueEvent', createdAt: '2026-12-02T17:00:00Z' });
+  const removal = (reason = 'checks_timed_out', testedHead = head) => ({
+    __typename: 'RemovedFromMergeQueueEvent', reason, createdAt: '2026-12-02T18:08:15Z',
+    beforeCommit: { oid: entry, parents: { nodes: [{ oid: prior }, { oid: testedHead }] } },
+  });
+  const clean = () => ({ runs: { state: 'read', count: 0, byConclusion: {} },
+    checks: { state: 'read', checkRuns: {}, statuses: {}, combinedState: 'pending' },
+    coverage: { state: 'shown', windowRuns: 0, byConclusion: {} },
+    rawReason: 'checks_timed_out', removedEt: '2026-12-02 13:08 ET' });
+  const evidence = nodes => ({ byEvent: new Map(nodes.filter(e => e?.__typename === 'RemovedFromMergeQueueEvent')
+    .map(e => [e, { ...clean(), rawReason: e.reason }])), required: { state: 'green', passed: 2, total: 2 }, queued: false });
+  const decide = (nodes, ev = evidence(nodes), extra = {}) => decideMqSameHead({ pr, head,
+    timeline: { nodes, hasPreviousPage: false }, mergeState: 'UNSTABLE', removalEvidence: ev, ...extra });
+  const suffix = ` (raw reason "checks_timed_out"; removed 2026-12-02 13:08 ET; merge_group commit ${entry.slice(0, 12)}: runs 0; check runs 0; statuses 0; batch window runs 0; required checks: green 2/2)`;
+  const prefix = `mq-same-head-retry: #${pr} head ${head} — `;
+
+  it('T2 timed_out_zero_runs_retry_1_of_2 and combined-state veto', () => {
+    const nodes = [add(), removal()];
+    for (const state of ['pending', 'failure', 'error', undefined]) {
+      const ev = evidence(nodes); ev.byEvent.get(nodes[1]).checks.combinedState = state;
+      const result = decide(nodes, ev);
+      expect(result.hold).toBe(state !== 'pending');
+      if (state === 'pending') expect(result.line).toBe(prefix + 'checks_timed_out infra retry 1/2' + suffix);
+    }
+  });
+  it('T3 timed_out_cap counts removals and releases the second retry', () => {
+    const nodes = [add(), removal(), add(), removal()];
+    expect(decide(nodes).line).toBe(prefix + 'checks_timed_out infra retry 2/2' + suffix);
+    nodes.push(add(), removal());
+    const result = decide(nodes);
+    expect(result.hold).toBe(true);
+    expect(result.line).toBe(`mq-same-head-failed: #${pr} head ${head} — checks_timed_out (3 removals on this head; retry bound 2/2 reached)` + suffix);
+  });
+  it.each(['failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required', 'stale', 'other', 'in_progress'])(
+    'T4 non_clean_run_never_retries %s', conclusion => {
+      const nodes = [add(), removal()], ev = evidence(nodes);
+      ev.byEvent.get(nodes[1]).runs = { state: 'read', count: 1, byConclusion: { [conclusion]: 1 } };
+      expect(decide(nodes, ev).hold).toBe(true);
+    });
+  it.each([null, { parents: { nodes: [] } }, { parents: { nodes: [{ oid: head }] } }])(
+    'T6 timed_out_no_commit_binding %j', beforeCommit => {
+      const event = { ...removal(), beforeCommit };
+      expect(decide([event]).line).toMatch(/no commit binding/);
+    });
+  it('T7a timed_out_older_head_alone_released with an audit line', () => {
+    const nodes = [removal('checks_timed_out', prior), removal('manual'), removal('merged')];
+    expect(decide(nodes).hold).toBe(false);
+    expect(decide(nodes).line).toContain('checks_timed_out on an older head only; not retried, not counted (1 older-head removals)');
+    expect(decide(nodes, undefined).line).not.toContain('infra retry');
+  });
+  it('T7b older_head_timeout_with_failed_checks_holds; T7c older_head_timeout_hold_text', () => {
+    for (const reason of ['failed_checks', 'ci_failure', 'merge_conflict']) {
+      for (const infra of ['infra', 'rerun-green', 'main-red', 'quarantined', 'flaky-test', 'cancelled-regroup']) {
+        for (const reversed of [false, true]) {
+          const nodes = [removal('checks_timed_out', prior), removal(reason)];
+          if (reversed) nodes.reverse();
+          const result = decide(nodes, evidence(nodes), { retryEvidence: { infra, mainGreen: true, mergeState: 'CLEAN' } });
+          expect(result.hold).toBe(true);
+          // ci_failure can hold first in the reverse order; the older timeout still cannot release it.
+          if (!reversed || reason !== 'ci_failure') expect(result.line).toContain('checks_timed_out on an older head with other removals present; held');
+        }
+      }
+    }
+  });
+  it('T8 timed_out_without_evidence_holds including malformed Maps; T19 lost object identity', () => {
+    const nodes = [add(), removal()];
+    for (const ev of [null, {}, { byEvent: {} }, { byEvent: { get: 1 } },
+      { ...evidence(nodes), byEvent: new Map([[structuredClone(nodes[1]), clean()]]) }])
+      expect(decide(nodes, ev).hold).toBe(true);
+    for (const state of ['unreadable', 'unbound', 'not read (bound 4)']) {
+      const ev = evidence(nodes); ev.byEvent.get(nodes[1]).runs.state = state;
+      expect(decide(nodes, ev).hold).toBe(true);
+    }
+  });
+  it('T9a retries_spent_holds; T9b retries_spent_text', () => {
+    const result = decide([add(), removal(), add(), add()]);
+    expect(result.hold).toBe(true);
+    expect(result.line).toContain('the two infrastructure retries were already spent');
+    expect(result.line).toContain(suffix);
+  });
+  it('T10a mixed_with_failed_checks_holds; T10b mixed_with_failed_checks_text', () => {
+    for (const reversed of [false, true]) {
+      const nodes = [add(), removal(), removal('failed_checks')];
+      if (reversed) nodes.reverse();
+      const result = decide(nodes, evidence(nodes), { retryEvidence: { infra: 'infra', mainGreen: true, mergeState: 'CLEAN' } });
+      expect(result.hold).toBe(true);
+      expect(result.line).toContain('checks_timed_out and failed_checks removals on one head');
+    }
+  });
+  it.each(['future_failure', ' Weird_Value ', 'ALREADY_MERGED', undefined, null, '', 'checks_timed_out_x', 'timed_out', 'CHECKS_TIMEOUT'])(
+    'T11 unknown_reason_names_raw_reason_with_evidence; T21 near_miss_reasons_text %j', reason => {
+      const event = { ...removal(), reason }, result = decide([event]);
+      expect(result.hold).toBe(true);
+      expect(result.line).toContain(`unknown removal reason ${reason == null || !reason.trim() ? '"(missing)"' : JSON.stringify(reason)}`);
+      expect(result.line).toContain('removed 2026-12-02 13:08 ET');
+      expect(result.line).not.toContain('operator must inspect');
+    });
+  it('T13 required_not_green_holds', () => {
+    const nodes = [add(), removal()];
+    for (const state of ['unreadable', 'not green', undefined]) {
+      const ev = evidence(nodes); ev.required = { state, passed: 1, total: 2, pending: ['merge-gate'], failing: [] };
+      const result = decide(nodes, ev);
+      expect(result.hold).toBe(true);
+      expect(result.line).toContain(`required checks ${state ?? 'unreadable'}`);
+    }
+  });
+  it('T23 merge_conflict_rule_text survives the new branch', () => {
+    const result = decide([add(), removal(), removal('merge_conflict')]);
+    expect(result.hold).toBe(true);
+    expect(result.line).toContain('merge_conflict removal and the PR is not CLEAN (UNSTABLE); not re-enqueuing');
+  });
+  it('T25 clean_completed_runs_release', () => {
+    const nodes = [add(), removal()], ev = evidence(nodes), e = ev.byEvent.get(nodes[1]);
+    e.runs = { state: 'read', count: 3, byConclusion: { success: 1, skipped: 1, neutral: 1 } };
+    e.checks = { state: 'read', checkRuns: { success: 1, neutral: 1 }, statuses: { success: 1 }, combinedState: 'success' };
+    const result = decide(nodes, ev);
+    expect(result.hold).toBe(false);
+    expect(result.line).toContain('runs 3 [success 1, skipped 1, neutral 1]');
+  });
+  it('T26 k_from_reenqueues, including adds before the first removal', () => {
+    expect(decide([add(), removal(), add(), removal('manual')]).line).toContain('infra retry 2/2');
+    expect(decide([add(), removal(), add(), removal(), add(), removal('manual')]).line).toContain('already spent');
+    expect(decide([add(), add(), removal()]).line).toContain('infra retry 1/2');
+  });
+  it('T31 entry_check_runs_or_status_not_clean; T37 coverage is required', () => {
+    const nodes = [add(), removal()];
+    for (const [field, value] of [['checkRuns', 'in_progress'], ['checkRuns', 'failure'], ['statuses', 'pending'], ['statuses', 'failure'], ['statuses', 'error']]) {
+      const ev = evidence(nodes); ev.byEvent.get(nodes[1]).checks[field] = { [value]: 1 };
+      expect(decide(nodes, ev).hold).toBe(true);
+    }
+    for (const coverage of [undefined, { state: 'not shown' }, { state: 'covering-non-clean' }]) {
+      const ev = evidence(nodes); ev.byEvent.get(nodes[1]).coverage = coverage;
+      expect(decide(nodes, ev).hold).toBe(true);
+    }
+  });
+  it('T33 timeline_unreadable_holds_no_throw', () => {
+    expect(decideMqSameHead({ pr, head, timeline: { error: 'unreadable merge-queue timeline' }, removalEvidence: evidence([removal()]) }).hold).toBe(true);
   });
 });
