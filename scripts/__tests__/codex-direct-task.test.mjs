@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keepAliveScript } from '../lib/test-keepalive.mjs';
-import { admissionLockRoot } from '../readiness/heavy-admission.mjs';
+import { admissionLockRoot, REMOTE_FULL_WAIT_MS, runWithRemoteDecision } from '../readiness/heavy-admission.mjs';
 import { CODEX_TASK_RULES, CODEX_REVIEW_TASK_RULES } from '../lib/build-policy.mjs';
 import {
   startDetachedJob, waitForJob, waitUntilDone, readJobRecord, writeJobRecord, cliExitCode, jobIsAlive, readPidStart, readPidState,
@@ -56,7 +56,9 @@ import {
   codexDirectTask,
 } from '../codex-direct-task.mjs';
 
-const GATE_CAPABILITIES = "flags.local === true; flags['wait-ms']";
+import * as gateBudgets from '../codex-direct-task.mjs';
+
+const GATE_CAPABILITIES = "flags.local === true; flags['run-ceiling-ms']; flags['wait-ms']; WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS";
 
 const CODEX_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../codex-direct-task.mjs');
 
@@ -931,7 +933,7 @@ describe('runGate — none/standards/full, never commits', () => {
   it('standards gate goes through heavy-admission when the wrapper exists, direct when absent', () => {
     const execFn = vi.fn(() => 'ok');
     const wrapped = runGate({ dir: '/d', mode: 'standards', execFn, env: {}, existsFn: () => true, readFileFn: () => GATE_CAPABILITIES });
-    expect(wrapped.steps[0].cmd).toBe('node scripts/readiness/heavy-admission.mjs run --local --wait-ms=600000 -- npm run check:standards');
+    expect(wrapped.steps[0].cmd).toBe('node scripts/readiness/heavy-admission.mjs run --wait-ms=300000 --run-ceiling-ms=240000 -- npm run check:standards');
     const direct = runGate({ dir: '/d', mode: 'standards', execFn, env: {}, existsFn: () => false });
     expect(direct.steps[0].cmd).toBe('npm run check:standards');
     const held = runGate({ dir: '/d', mode: 'standards', execFn, env: { WE_HEAVY_ADMISSION_HELD: '1' }, existsFn: () => true });
@@ -1022,15 +1024,43 @@ describe('run-end standards evidence', () => {
   });
 
   it('gate admission wait leaves at least 15 min of the wrapper wall', () => {
-    expect(GATE_ADMISSION_WAIT_MS).toBe(600000);
+    expect(GATE_ADMISSION_WAIT_MS).toBe(300000);
     expect(GATE_ADMISSION_WAIT_MS + 15 * 60000).toBeLessThanOrEqual(DEFAULT_TIMEOUT_MS);
   });
-  it.each([undefined, '0', 'false'])('standards gate runs locally with held=%s and a bounded admission wait', held => {
+  it('standards gate worst case fits the gate wall', () => {
+    const { GATE_RUN_CEILING_MS, GATE_CANCEL_WAIT_MS } = gateBudgets;
+    expect(GATE_RUN_CEILING_MS).toBe(240000);
+    expect(GATE_CANCEL_WAIT_MS).toBe(120000);
+    expect(Math.max(REMOTE_FULL_WAIT_MS, GATE_RUN_CEILING_MS) + GATE_RUN_CEILING_MS
+      + GATE_CANCEL_WAIT_MS + GATE_ADMISSION_WAIT_MS + GATE_RUN_CEILING_MS + 600000)
+      .toBeLessThanOrEqual(DEFAULT_TIMEOUT_MS);
+    // Source mirrors of the imported function: no checkout or host IO.
+    expect(runWithRemoteDecision.toString()).toContain('waited >= timeoutMs');
+    expect(runWithRemoteDecision.toString()).toContain('WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS');
+  });
+  it.each([
+    ['⚠ heavy-command admission: run exceeded 240000ms and was stopped.', '', 'gate-timeout'],
+    ['', '⚠ heavy-command admission: run exceeded 240000ms and was stopped.', 'gate-timeout'],
+    ['', 'remote termination unconfirmed', 'gate-unconfirmed'],
+    ['⚠ heavy-command admission: run exceeded 240000ms and was stopped.', 'remote termination unconfirmed', 'gate-unconfirmed'],
+    ['unknown', '', 'gate-unconfirmed'],
+  ])('a ceiling expiry is gate-timeout, an unconfirmed remote is gate-unconfirmed: %s / %s', async (stdout, stderr, name) => {
+    for (const asyncPath of [false, true]) {
+      const exec = () => { throw Object.assign(new Error('exit 124'), { status: 124, stdout, stderr }); };
+      const result = await runGate({ ...options(), ...(asyncPath ? { asyncExecFn: exec } : { execFn: exec }) });
+      expect(result).toMatchObject({ pass: false, unavailable: name, steps: [{ output: stdout + stderr }] });
+      expect(text()).toContain(`unavailable=${name} pass=false`);
+    }
+  });
+  it.each([undefined, '0', 'false'])('standards gate routes through the remote decision with held=%s', held => {
     const execFn = vi.fn(() => 'ok');
-    const env = { WE_HEAVY_ADMISSION_HELD: held };
+    const env = { WE_HEAVY_ADMISSION_HELD: held, WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '300000' };
     runGate({ ...options(), env, execFn });
     expect(execFn.mock.calls[0].slice(0, 2)).toEqual(['node',
-      ['scripts/readiness/heavy-admission.mjs', 'run', '--local', '--wait-ms=600000', '--', 'npm', 'run', 'check:standards']]);
+      ['scripts/readiness/heavy-admission.mjs', 'run', '--wait-ms=300000', '--run-ceiling-ms=240000', '--', 'npm', 'run', 'check:standards']]);
+    expect(execFn.mock.calls[0][1]).not.toContain('--local');
+    expect(execFn.mock.calls[0][2].env.WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS).toBe('120000');
+    expect(env.WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS).toBe('300000');
   });
   it.each(['wrapped', 'held', 'direct'])('standards env strips forge dispatch on %s without mutating the caller', path => {
     const env = { WE_FORGE_GATE_DISPATCH: '1', LANE_POOL_ROOT: dir,
@@ -1042,7 +1072,10 @@ describe('run-end standards evidence', () => {
     expect(execFn.mock.calls[0][2].env.LANE_POOL_ROOT).toBe(dir);
     expect(env).toEqual(original);
   });
-  it.each(['', 'flags.local === true', "flags['wait-ms']", 'ENOENT', 'EACCES', 'unreadable'])('incomplete or unreadable wrapper %s fails closed and never runs or writes', evidence => {
+  it.each(['', 'flags.local === true', "flags['wait-ms']",
+    "flags.local === true; flags['wait-ms']",
+    "flags['run-ceiling-ms']; WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS",
+    "flags['run-ceiling-ms']; flags['wait-ms']", 'ENOENT', 'EACCES', 'unreadable'])('incomplete or unreadable wrapper %s fails closed and never runs or writes', evidence => {
     const execFn = vi.fn();
     const readFileFn = () => {
       if (['ENOENT', 'EACCES', 'unreadable'].includes(evidence)) throw Object.assign(new Error(evidence), evidence === 'unreadable' ? {} : { code: evidence });
@@ -1050,7 +1083,7 @@ describe('run-end standards evidence', () => {
     };
     const result = runGate({ ...options(), readFileFn, execFn });
     expect(result).toMatchObject({ ran: false, unavailable: 'gate-unavailable', pass: false });
-    expect(result.steps[0].output).toContain(['ENOENT', 'EACCES', 'unreadable'].includes(evidence) ? evidence : 'predates run --local/--wait-ms');
+    expect(result.steps[0].output).toContain(['ENOENT', 'EACCES', 'unreadable'].includes(evidence) ? evidence : 'predates run --run-ceiling-ms/--wait-ms');
     expect(execFn).not.toHaveBeenCalled();
     expect(() => text()).toThrow();
   });

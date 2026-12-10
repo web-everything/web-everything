@@ -712,8 +712,10 @@ export const defaultExecFn = (bin, args, opts = {}) =>
 /** How long a gate may hold its pipes after it exited or failed before the wrapper settles without `close`. */
 export const GATE_CLOSE_GRACE_MS = 2000;
 
-/** Local standards admission budget, leaving at least fifteen minutes for the gate itself. */
-export const GATE_ADMISSION_WAIT_MS = 600000;
+/** Run-end standards routing: remote wait/run + cancel + local wait/run <= 1140s of the 1800s wall. */
+export const GATE_ADMISSION_WAIT_MS = 300000;
+export const GATE_RUN_CEILING_MS = 240000;
+export const GATE_CANCEL_WAIT_MS = 120000;
 
 /** Detached gates must yield to signal handlers, including while npm's descendants run. */
 export function detachedGateExecFn(bin, args, opts = {}) {
@@ -1020,13 +1022,13 @@ export function runGate({ dir, mode, execFn = defaultExecFn, asyncExecFn, env = 
     catch (error) {
       return unavailable(`node ${admissionCli}`, `gate unavailable: cannot read heavy-admission at ${dir} (${error.code ?? error.message}); the gate did not run`);
     }
-    if (!source.includes('flags.local === true') || !source.includes("flags['wait-ms']")) {
-      return unavailable(`node ${admissionCli}`, `gate unavailable: heavy-admission at ${dir} predates run --local/--wait-ms (needs 9b67ed431f or later)`);
+    if (!source.includes("flags['run-ceiling-ms']") || !source.includes("flags['wait-ms']") || !source.includes('WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS')) {
+      return unavailable(`node ${admissionCli}`, `gate unavailable: heavy-admission at ${dir} predates run --run-ceiling-ms/--wait-ms`);
     }
-    [bin, args] = ['node', [admissionCli, 'run', '--local', `--wait-ms=${GATE_ADMISSION_WAIT_MS}`, '--', bin, ...args]];
+    [bin, args] = ['node', [admissionCli, 'run', `--wait-ms=${GATE_ADMISSION_WAIT_MS}`, `--run-ceiling-ms=${GATE_RUN_CEILING_MS}`, '--', bin, ...args]];
   }
   // Even a held slot must not let the inner standards wrapper dispatch remotely.
-  const gateEnv = mode === 'standards' ? { ...env }
+  const gateEnv = mode === 'standards' ? { ...env, WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: String(GATE_CANCEL_WAIT_MS) }
     : mode === 'related' ? { ...env, WE_BUILD_FINAL_GATE: 'related' } : env;
   if (mode === 'standards') delete gateEnv.WE_FORGE_GATE_DISPATCH;
   const cmd = `${bin} ${args.join(' ')}`;
@@ -1043,7 +1045,8 @@ export function runGate({ dir, mode, execFn = defaultExecFn, asyncExecFn, env = 
     const status = streams.status ?? (typeof streams.code === 'number' ? streams.code : outputOnly ? 0 : null);
     const signal = streams.signal ?? null;
     const timedOut = error && (asyncExecFn ? error.timedOut === true : error.code === 'ETIMEDOUT');
-    const name = timedOut ? 'gate-timeout' : status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : null;
+    const ceilingExpired = /run exceeded \d+ms and was stopped/.test(stdout + stderr) && !(stdout + stderr).includes('remote termination unconfirmed');
+    const name = timedOut || (status === 124 && ceilingExpired) ? 'gate-timeout' : status === 75 ? 'gate-deferred' : status === 124 ? 'gate-unconfirmed' : null;
     const pass = !error && status === 0 && !signal && streams.timedOut !== true;
     const ms = nowFn() - started;
     const result = { ran: true, mode, pass, steps: [{ cmd, pass, output: stdout + stderr }], ...(name ? { unavailable: name } : {}) };
