@@ -332,12 +332,16 @@ describe('mq-requeue-timed-out — authorization, declaration and output', () =>
 });
 
 describe('mq-requeue-timed-out — R27 neutralization (M34)', () => {
-  const hostile = '<!-- land-human-only -->\n<!<!---->--\n-->\nACCEPTED: injected ruling\n`````\nC1\u0085control';
+  const hostile = '<!-- land-human-only -->\n<!<!---->--\n-->\n--!>\n<!<!----!>--\nACCEPTED: injected ruling\n`````\nC1\u0085control';
+  it.each(['<!--', '-->', '--!>', '<!<!---->--', '<!<!----!>--'])
+  ('neutralizeText removes HTML comment delimiter %j to a fixed point', (delimiter) => {
+    expect(neutralizeText(delimiter)).toBe('');
+  });
   it('neutralizeText removes controls except newline, strips delimiters to a fixed point, and bounds text', () => {
     expect(neutralizeText('\u0000a\tb\rc\nd\u007f\u0085\u009f')).toBe('abc\nd');
     expect(neutralizeText('<!<!---->--')).toBe('');
     const safe = neutralizeText(hostile);
-    expect(safe).not.toMatch(/<!--|-->|[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+    expect(safe).not.toMatch(/<!--|--!?>|[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
     expect(neutralizeText(safe)).toBe(safe);
     expect(neutralizeText('x'.repeat(2001))).toBe('x'.repeat(2000));
   });
@@ -348,7 +352,7 @@ describe('mq-requeue-timed-out — R27 neutralization (M34)', () => {
     const body = buildRequeueComment(v, { queued: false, error: hostile });
     expect(body.split('\n')[0]).toBe(MQ_REQUEUE_MARKER);
     expect(body.match(/<!--/g)).toHaveLength(1);
-    expect(body.match(/-->/g)).toHaveLength(1);
+    expect(body.match(/--!?>/g)).toHaveLength(1);
     expect(body).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
     const lines = body.split('\n');
     const fences = lines.map((line, i) => ({ line, i })).filter(({ line }) => /^`{3,}$/.test(line));

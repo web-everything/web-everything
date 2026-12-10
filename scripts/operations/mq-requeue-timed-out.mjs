@@ -158,7 +158,7 @@ export function sameAuthorization(saved, fresh) {
 export function neutralizeText(value) {
   let text = String(value ?? '').replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '');
   let previous;
-  do { previous = text; text = text.replace(/<!--|-->/g, ''); } while (previous !== text);
+  do { previous = text; text = text.replace(/<!--|--!?>/g, ''); } while (previous !== text);
   return text.slice(0, 2000);
 }
 
