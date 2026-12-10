@@ -2,11 +2,12 @@ import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { takeoverReviewCap } from '../fix-takeover.mjs';
 import * as holdApi from '../review-referral-hold.mjs';
 import * as coreApi from '../reconcile-core.mjs';
+import * as ciHealVerdictApi from '../ci-heal-verdict-recheck.mjs';
 import * as reviewApi from '../../operations/review-pr.mjs';
 import * as juryApi from '../../lib/jury-core.mjs';
 import { HEAD as ESC_HEAD, NOW as ESC_NOW,
   rawRun, comment as threadComment, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
-import { afterEach, vi } from 'vitest';
+import { beforeEach, afterEach, vi } from 'vitest';
 import { HEAD, workflowRow, workflowEvidence } from '../soak/fixtures/workflow-edit-protection.mjs';
 import { excusePrMergeGateHolds, readMergeGateVerdict } from '../../lib/merge-gate-hold-class.mjs';
 /**
@@ -4157,7 +4158,7 @@ describe('xng7q1p mechanical timeout precedence', () => {
     // Bare pending reads authorize escalations only; every in-flight refusal uses the predicate.
     expect(direct.filter((l) => !l.includes('rerunInFlight')).map((l) => l.trim())).toEqual([
       'if (!budget?.pending) return false;',
-      'if (timeoutRepairOwed && pendingBudget?.pending && (pendingBudget.reason || !Number.isFinite(pendingAge) || pendingAge < 0 || !(now > 0)',
+      'if (timeoutRepairOwed && pendingBudget?.pending && (pendingBudget.reason || !Number.isFinite(pendingAge) || pendingAge < -TIMEOUT_RETRY_CLOCK_SKEW_MS || !(now > 0)',
     ]);
     expect(src.match(/rerunInFlight\(/g).length).toBeGreaterThanOrEqual(6);
   });
@@ -4176,6 +4177,83 @@ describe('xng7q1p mechanical timeout precedence', () => {
       pendingSince: new Date(NOW + 24 * 3_600_000).toISOString() } })], now: NOW });
     expect(r.dispatch).toEqual([]);
     expect(r.notes).toContainEqual(expect.objectContaining({ kind: 'timeout-retry-needs-human' }));
+  });
+  describe('clock skew', () => {
+    usePolicyFixture(NOW);
+    beforeEach(() => vi.spyOn(ciHealVerdictApi, 'resolveCiHealVerdictSettings').mockReturnValue({
+      recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false,
+    }));
+    afterEach(() => ciHealVerdictApi.resolveCiHealVerdictSettings.mockRestore());
+    const budget = (offset, extra = {}) => ({ confirmed: 0, pending: true,
+      pendingSince: new Date(NOW + offset).toISOString(), ...extra });
+    const plan = (timeoutRetryBudget, extra = {}) => planReconcile({
+      prs: [pr({ timeoutRetryBudget, ...extra })], now: NOW,
+    });
+    const expectHeld = (result) => {
+      expect(result.dispatch).toEqual([]);
+      expect(result.refusals).toEqual([expect.objectContaining({ kind: 'ci-timeout-rerun-in-flight',
+        why: expect.stringContaining('requested 0s ago') })]);
+      expect(result.refusals.some(row => row.kind === 'ci-heal-escalated')).toBe(false);
+      expect(result.notes.some(row => row.kind === 'timeout-retry-needs-human')).toBe(false);
+    };
+
+    it('a reservation 15s newer than the pass clock is held in flight', () => {
+      expectHeld(plan(budget(15_000)));
+    });
+
+    it('holds at the five-minute allowance boundary', () => {
+      expectHeld(plan(budget(300_000)));
+      expect(coreApi.TIMEOUT_RETRY_CLOCK_SKEW_MS).toBe(300_000);
+    });
+
+    it('escalates one millisecond beyond the clock allowance with a bounded-future reason', () => {
+      const result = plan(budget(300_001));
+      const why = 'request reserved 300s after the planner clock (beyond the 300s allowance)';
+      expect(result.dispatch).toEqual([]);
+      expect(result.refusals).toEqual([expect.objectContaining({ kind: 'ci-heal-escalated',
+        why: expect.stringContaining(why) })]);
+      expect(result.notes).toContainEqual(expect.objectContaining({ kind: 'timeout-retry-needs-human',
+        text: expect.stringContaining(why) }));
+    });
+
+    it('unreadable pending state still escalates before the small future stamp can hold', () => {
+      const result = plan(budget(15_000, { reason: 'timeout-state-unreadable:x' }));
+      expect(result.dispatch).toEqual([]);
+      expect(result.refusals).toEqual([expect.objectContaining({ kind: 'ci-heal-escalated',
+        why: expect.stringContaining('timeout-state-unreadable:x') })]);
+      expect(result.notes).toContainEqual(expect.objectContaining({ kind: 'timeout-retry-needs-human',
+        text: expect.stringContaining('timeout-state-unreadable:x') }));
+    });
+
+    it('credential refusal still escalates for a reservation slightly newer than the pass clock', () => {
+      const result = plan(budget(15_000, { credentialBlocked: true, credentialCallers: ['review'] }));
+      expect(result.dispatch).toEqual([]);
+      expect(result.refusals).toEqual([expect.objectContaining({ kind: 'ci-heal-escalated',
+        why: expect.stringContaining('HTTP 403') })]);
+      expect(result.notes).toContainEqual(expect.objectContaining({ kind: 'timeout-retry-needs-human',
+        text: expect.stringContaining('HTTP 403') }));
+    });
+
+    it('green required checks preserve the same handling as a recent past reservation', () => {
+      const extra = { statusCheckRollup: greenRollup };
+      const expected = plan(budget(-1000), extra);
+      const result = plan(budget(15_000), extra);
+      expect(result.dispatch.map(row => row.kind)).toEqual(expected.dispatch.map(row => row.kind));
+      expect(result.refusals.map(row => row.kind)).toEqual(expected.refusals.map(row => row.kind));
+      expect(result.refusals.some(row => row.kind === 'ci-heal-escalated')).toBe(false);
+      expect(result.notes.some(row => row.kind === 'timeout-retry-needs-human')).toBe(false);
+    });
+
+    it('#7805 replay', () => {
+      const result = planReconcile({ prs: [pr({ number: 7805,
+        timeoutRetry: { eligible: true, repo: 'web-everything/web-everything', pr: 7805, head,
+          signature: 'timeout', jobs: [{ run: 10, job: 20, attempt: 1 }] },
+        timeoutRetryBudget: { confirmed: 0, pending: true, pendingSince: '2026-12-09T17:20:54Z' },
+      })], now: Date.parse('2026-12-09T17:20:40Z') });
+      expect(result.dispatch).toEqual([]);
+      expect(result.refusals).toEqual([expect.objectContaining({ prNumber: 7805, kind: 'ci-timeout-rerun-in-flight' })]);
+      expect(result.notes.some(row => row.kind === 'timeout-retry-needs-human')).toBe(false);
+    });
   });
   it('keeps live fix ownership ahead of retries', () => {
     const result = planReconcile({ prs: [pr({ fixClaim: { who: 'fixer' } })], now: NOW });
@@ -4605,6 +4683,21 @@ describe('queued PR blocked by a cancelled newest-suite check (#4651)', () => {
     const result = plan({ timeoutRetryBudget: { pending: true, pendingSince: new Date(now - 60_000).toISOString() } });
     expect(result.dispatch).toEqual([]);
     expect(result.refusals).toContainEqual(expect.objectContaining({ kind: 'ci-timeout-rerun-in-flight', prNumber: 4651 }));
+  });
+
+  describe('clock skew', () => {
+    usePolicyFixture(now);
+    beforeEach(() => vi.spyOn(ciHealVerdictApi, 'resolveCiHealVerdictSettings').mockReturnValue({
+      recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false,
+    }));
+    afterEach(() => ciHealVerdictApi.resolveCiHealVerdictSettings.mockRestore());
+    it('holds a BLOCKED-cancelled reservation 15s newer than the pass clock', () => {
+      const result = plan({ timeoutRetryBudget: { pending: true, pendingSince: new Date(now + 15_000).toISOString() } });
+      expect(result.dispatch).toEqual([]);
+      expect(result.refusals).toEqual([expect.objectContaining({ kind: 'ci-timeout-rerun-in-flight', prNumber: 4651 })]);
+      expect(result.refusals.some(row => row.kind === 'ci-heal-escalated')).toBe(false);
+      expect(result.notes.some(row => row.kind === 'timeout-retry-needs-human')).toBe(false);
+    });
   });
 
   it('escalates an unstamped pending request instead of holding it in flight', () => {

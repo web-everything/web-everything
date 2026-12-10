@@ -581,6 +581,7 @@ export function staleRequiredBaseRepair({ pr, requiredChecks, defaultBranch }) {
 
 /** How long a requested-but-unobserved CI re-run may be held quietly before it becomes an operator escalation. */
 export const TIMEOUT_RETRY_PENDING_ESCALATE_MS = 30 * 60 * 1000;
+export const TIMEOUT_RETRY_CLOCK_SKEW_MS = 5 * 60 * 1000;
 /** A requested re-run needs this long to show up as a live run before "no live run" means the request was lost. */
 export const RERUN_START_GRACE_MS = 3 * 60 * 1000;
 /**
@@ -588,6 +589,8 @@ export const RERUN_START_GRACE_MS = 3 * 60 * 1000;
  * a lost pending marker held a PR forever). A pending re-run is in flight only while younger than the window AND, once
  * past the start grace, a run is live on the head; otherwise it is LOST and the PR re-plans (the dispatcher expires the
  * marker). An unreadable state or an unstamped marker holds (callers escalate). `liveOnly` asks just "is a run live?".
+ * When CI repair is owed (`timeoutRepairOwed`), the pass clock is valid (`now > 0`) and the pending state is readable, a reservation at most `TIMEOUT_RETRY_CLOCK_SKEW_MS` (5 minutes) newer than the pass clock is not by itself a reason to escalate; the later checks (credential-blocked escalation, then the in-flight holds through `rerunInFlight`) decide in their existing order.
+ * A reservation further in the future, an unstamped one, unreadable state or an invalid clock still escalates to a needs-human note.
  */
 export function rerunInFlight(pr, { budget, requiredChecks, now, liveOnly } = {}) {
   if (liveOnly) return hasLiveCheck(pr, { requiredChecks, now });
@@ -3247,10 +3250,11 @@ export function planReconcile({
     const pendingBudget = pr.timeoutRetryBudget;
     const pendingAge = now - Date.parse(pendingBudget?.pendingSince);
     const pendingWindow = Number(process.env.WE_TIMEOUT_RETRY_PENDING_ESCALATE_MS) || TIMEOUT_RETRY_PENDING_ESCALATE_MS;
-    if (timeoutRepairOwed && pendingBudget?.pending && (pendingBudget.reason || !Number.isFinite(pendingAge) || pendingAge < 0 || !(now > 0)
+    if (timeoutRepairOwed && pendingBudget?.pending && (pendingBudget.reason || !Number.isFinite(pendingAge) || pendingAge < -TIMEOUT_RETRY_CLOCK_SKEW_MS || !(now > 0)
         || (pendingAge >= pendingWindow && hasLiveCheck(pr, { requiredChecks, now })))) {
-      const why = `PR #${prNumber}: timeout retry needs your decision — ${pendingBudget.reason ?? (!Number.isFinite(pendingAge) || pendingAge < 0 || !(now > 0)
+      const why = `PR #${prNumber}: timeout retry needs your decision — ${pendingBudget.reason ?? (!Number.isFinite(pendingAge) || !(now > 0)
         ? 'request outcome remains unresolved without a usable timestamp'
+        : pendingAge < -TIMEOUT_RETRY_CLOCK_SKEW_MS ? `request reserved ${Math.round(-pendingAge / 1000)}s after the planner clock (beyond the 300s allowance)`
         : 'request unresolved past the pending window and the run is live or the rollup is incomplete')}; no further rerun or heal is safe`;
       refuse('ci-heal-escalated', { ...withPhase, why });
       notes.push({ kind: 'timeout-retry-needs-human', prNumber, text: why });
@@ -3582,7 +3586,7 @@ export function planReconcile({
         // the dispatcher expires it with bound job evidence before authorizing another write.
         const sinceMs = Date.parse(retryBudget.pendingSince);
         refuse('ci-timeout-rerun-in-flight', { ...withPhase,
-          why: `PR #${prNumber}: a CI re-run was requested ${Math.round((now - sinceMs) / 1000)}s ago and its result is not observed yet — waiting (treated as lost if no run starts)` });
+          why: `PR #${prNumber}: a CI re-run was requested ${Math.max(0, Math.round((now - sinceMs) / 1000))}s ago and its result is not observed yet — waiting (treated as lost if no run starts)` });
         continue;
       }
       // xng7q1p: same-head mechanical retries never consume or rewrite heal markers.
