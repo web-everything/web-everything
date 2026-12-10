@@ -79,6 +79,9 @@ describe('merge-queue same-head failure admission', () => {
       }, log: vi.fn(), approvedHeadHold: vi.fn(() => false), enqueueAllowed: vi.fn(() => true) };
       f.workflowRuns = new Map();
       f.exec = vi.fn((_command, args) => {
+        if (args.includes('baseRefName,headRefOid')) return JSON.stringify({ headRefOid: f.live.headRefOid, baseRefName: 'main' });
+        if (args.some(arg => /^repos\/[^/]+\/[^/]+\/branches\/main$/.test(arg))) return prior;
+        if (args.some(arg => /^repos\/[^/]+\/[^/]+\/compare\//.test(arg))) return JSON.stringify({ status: 'identical', behind_by: 0 });
         const runPath = args.find(arg => /^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(arg));
         if (runPath) {
           const result = f.workflowRuns.get(runPath.split('/').at(-1));

@@ -60,7 +60,7 @@ function world() {
     head: H, mergeState: 'CLEAN', evidence: unknown(), log: vi.fn(), calls: [], publications: [],
     refreshKeys: new Set(), ledger, ledgerState: () => ledgerState, refreshStates: [], posted: [],
     collectorCalls: 0, unexpected: [] };
-  f.store = { has: vi.fn(key => f.refreshKeys.has(key)), claim: vi.fn(key => {
+  f.store = { keys: () => [...f.refreshKeys], has: vi.fn(key => f.refreshKeys.has(key)), claim: vi.fn(key => {
     if (f.refreshKeys.has(key)) return false;
     f.refreshKeys.add(key); return true;
   }) };
@@ -74,6 +74,9 @@ function world() {
     if (file !== 'gh') throw new Error('Unexpected process');
     expect(options.timeout).toBeGreaterThan(0); expect(options.maxBuffer).toBeGreaterThan(0);
     const endpoint = args.find(arg => arg.startsWith(`repos/${identity.repo}/`)) ?? '';
+    if (args.includes('baseRefName,headRefOid')) return JSON.stringify({ headRefOid: f.head, baseRefName: 'main' });
+    if (endpoint === `repos/${identity.repo}/branches/main`) return M;
+    if (endpoint.includes('/compare/')) return JSON.stringify({ status: 'identical', behind_by: 0 });
     if (args.some(arg => arg.includes('isInMergeQueue'))) return JSON.stringify({ data: { repository: {
       pullRequest: { headRefOid: H, isInMergeQueue: false } } } });
     if (args.some(arg => arg.includes('timelineItems'))) return JSON.stringify({ data: { repository: {

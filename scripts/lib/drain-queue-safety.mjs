@@ -153,10 +153,18 @@ const mqHoldPatterns = {
   'merge-conflict-not-clean': / — merge_conflict removal and the PR is not CLEAN \(.*\); not re-enqueuing$/,
 };
 export const MQ_SAME_HEAD_HOLD_CODES = Object.freeze(Object.keys(mqHoldPatterns));
+/** Decode the whole hold, then its ; -bounded prefixes after the first em dash.
+ * Only one distinct prefix code is evidence; conflicting codes remain unclassified. */
 export function mqSameHeadHoldCode(line) {
   if (typeof line !== 'string' || !line.startsWith('mq-same-head-failed: #')) return 'unclassified';
-  const matches = MQ_SAME_HEAD_HOLD_CODES.filter(code => mqHoldPatterns[code].test(line));
-  return matches.length === 1 ? matches[0] : 'unclassified';
+  const decode = text => { const matches = MQ_SAME_HEAD_HOLD_CODES.filter(code => mqHoldPatterns[code].test(text));
+    return matches.length === 1 ? matches[0] : 'unclassified'; };
+  const whole = decode(line); if (whole !== 'unclassified') return whole;
+  const codes = new Set(), start = line.indexOf(' — '); if (start < 0) return 'unclassified';
+  for (let i = line.indexOf('; ', start + 3); i >= 0; i = line.indexOf('; ', i + 2)) {
+    const code = decode(line.slice(0, i)); if (code !== 'unclassified') codes.add(code);
+  }
+  return codes.size === 1 ? [...codes][0] : 'unclassified';
 }
 const mqSafe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
 function mqSameHeadHold({ pr, head }, reason, code) {
@@ -338,12 +346,15 @@ export function createMqSameHeadRefreshStore({ path = mqSameHeadRefreshStatePath
   };
   return {
     has: key => load().has(key),
-    claim(key) {
+    keys: () => [...load()],
+    claim(key, { rearm } = {}) {
       // Contention never falls back to an unlocked write. A failed request also spends its head.
       mkdirSync(dirname(path), { recursive: true });
       return withFileLock(`${path}.lock`, () => {
         const keys = load();
         if (keys.has(key)) return false;
+        if (rearm && (!keys.has(rearm.headKey) || [...keys].some(k => k.startsWith(`${rearm.headKey}^`))
+          || [...keys].filter(k => k.startsWith(rearm.prPrefix) && k.includes('^')).length >= rearm.perPr)) return 'capped';
         keys.add(key);
         writeJsonAtomic(path, [...keys], { mode: 0o600 });
         return true;
@@ -435,6 +446,9 @@ function mqRefreshChecksGreen(checks, exec, opts) {
  * start; no ceiling without a start). Unread history uses 60 minutes from the latest removal.
  * Submitted job claims also protect later guards in this process while check history is unchanged.
  * Check-phase failures spend nothing; write-phase failures retain the route slot and any refresh claim.
+ * A spent head may re-claim once at a live base tip it is behind (at most 3 re-claims per PR).
+ * Re-read head, base branch and tip before claiming; enforce both caps under the ledger lock.
+ * Only this re-claim may pass an owned decline-route slot. First-claim calls stay unchanged.
  */
 function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false,
   rerunState, now = Date.now(), phase }) {
@@ -448,20 +462,47 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     log(`${prefix}skipped (${safe(reason)})`);
   };
   const unavailable = () => skip('state unavailable; inspect shared refresh ledger and lock before retrying');
-  // The refresh ledger gates only the branch refresh. A claim spent at H (even by a failed update-branch,
-  // or before the recovery route existed) must not block the separate first-failure route, so a route
-  // candidate consults the ledger only after the route branch below has declined.
-  const spent = () => {
-    if (!store) { unavailable(); return true; }
-    try { if (store.has(key)) { skip('already requested'); return true; } } catch { unavailable(); return true; }
-    return false;
-  };
-  if (phase !== undefined && phase !== 'check' && phase !== 'write') { skip('invalid refresh phase; operator inspection required'); return; }
-  if (!routeFirstFailure && phase === undefined && spent()) return;
   exec = createMqLiveReader(exec);
   const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } };
-  let stage = 'checks unreadable';
+  let stage = 'checks unreadable', rearm;
+  const refuse = reason => { skip(reason); return null; };
+  const readBase = (second = false) => {
+    stage = 'already requested; base unreadable';
+    const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'baseRefName,headRefOid'], opts));
+    if (!mqOid(live?.headRefOid)) return refuse(stage);
+    if (mqOid(live.headRefOid) !== head) return refuse('head moved');
+    const name = live.baseRefName;
+    if (typeof name !== 'string' || !/^[A-Za-z0-9._/-]{1,200}$/.test(name) || name.includes('..') || /^[/-]/.test(name)
+      || second && name !== rearm.name) return refuse(second ? 'already requested; base changed' : stage);
+    const tip = mqOid(exec('gh', ['api', `repos/${repo}/branches/${encodeURIComponent(name)}`, '--jq', '.commit.sha'], opts).trim());
+    return tip ? { name, tip } : refuse(stage);
+  };
+  // The refresh ledger gates only the branch refresh. A claim spent at H (even by a failed update-branch,
+  // or before the recovery route existed) must not block the separate first-failure route, so a route
+  // candidate consults the ledger only after the route branch below has declined.
+  const rearmable = () => {
+    if (!store) { unavailable(); return true; }
+    try {
+      if (!store.has(key)) return false;
+      const keys = store.keys();
+      if (keys.some(k => k.startsWith(`${key}^`))) { skip('already requested'); return true; }
+      if (keys.filter(k => k.startsWith(`${repo}#${pr}@`) && k.includes('^')).length >= 3) {
+        skip('already requested; re-claim cap reached (3 per PR)'); return true;
+      }
+    } catch { unavailable(); return true; }
+    try {
+      const base = readBase(); if (!base) return true;
+      stage = 'already requested; base comparison unreadable';
+      const comparison = JSON.parse(exec('gh', ['api', `repos/${repo}/compare/${base.tip}...${head}`, '--jq', '{status: .status, behind_by: .behind_by}'], opts));
+      if (!Number.isSafeInteger(comparison?.behind_by) || comparison.behind_by < 0) { skip(stage); return true; }
+      if (comparison.behind_by === 0) { skip('already requested'); return true; }
+      rearm = base; return false;
+    } catch { skip(stage); return true; }
+  };
+  if (phase !== undefined && phase !== 'check' && phase !== 'write') { skip('invalid refresh phase; operator inspection required'); return; }
+  if (!routeFirstFailure && phase === undefined && rearmable()) return;
+  stage = 'checks unreadable';
   try {
     const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), '--repo', repo,
       '--json', 'mergeStateStatus,headRefOid,statusCheckRollup'], opts));
@@ -506,7 +547,7 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
         if (!Number.isFinite(removed) || now - removed < 3_600_000) { defer(now - removed); return; }
       } else { skip('rerun state unknown (invalid check record); refresh deferred'); return; }
     }
-    if (routeFirstFailure && spent()) return;
+    if (routeFirstFailure && rearmable()) return;
     // Unreadable enqueue or approval evidence is never permission to refresh.
     let allowed = false;
     try { allowed = allow?.() === true; } catch { /* Fail closed before labels or claim. */ }
@@ -524,17 +565,24 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     if (names.some(name => typeof name !== 'string' || !name.trim())) { skip('labels unreadable'); return; }
     if (sendBackReason(names) || redTeamLabelHoldReason(names)) { skip('blocking label'); return; }
   } catch { skip(stage); return; }
-  if (phase !== undefined && spent()) return;
-  if (phase === 'check') return 'ready';
-  try { if (store.claim(key) !== true) { skip('claim lost'); return; } }
+  if (phase !== undefined && rearmable()) return;
+  if (phase === 'check') return rearm ? 'rearm' : 'ready';
+  if (rearm) try {
+    const base = readBase(true); if (!base) return;
+    if (base.tip !== rearm.tip) { skip('already requested; base moved'); return; }
+  } catch { skip(stage); return; }
+  try {
+    const claimed = rearm ? store.claim(`${key}^${rearm.tip}`, { rearm: { headKey: key, prPrefix: `${repo}#${pr}@`, perPr: 3 } }) : store.claim(key);
+    if (claimed !== true) { skip(claimed === 'capped' ? 'already requested; re-claim cap reached' : 'claim lost'); return; }
+  }
   catch { unavailable(); return; }
   try {
     exec('gh', ['api', '-X', 'PUT', `repos/${repo}/pulls/${pr}/update-branch`,
       '-f', `expected_head_sha=${head}`], opts);
-    log(`${prefix}update-branch requested`);
+    log(`${prefix}update-branch requested${rearm ? ` (re-claim at base ${rearm.tip})` : ''}`);
   } catch (error) {
     const message = safe(String(error?.stderr || error?.message || error).split('\n')[0]).slice(0, 240);
-    log(`${prefix}update-branch refused (${message}); not retrying at this head`);
+    log(`${prefix}update-branch refused (${message}); ${rearm ? `re-claim at base ${rearm.tip} spent` : 'not retrying at this head'}`);
   }
 }
 

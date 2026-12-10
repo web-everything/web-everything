@@ -98,8 +98,8 @@ export const productionIo = createDrainMqFailureRecoveryIo();
 /** MQ-ROUTE-EXIT-1: a readable, labels-complete, non-real pre-claim DECLINE offers main's
  * refresh in this call. Check all refresh gates without writing, claim the existing route slot,
  * then recheck live gates, including OPEN, non-draft main-base eligibility, before the refresh write.
- * A route winning that same slot excludes the
- * exit. Write-phase failures spend the slot; any head move restores eligibility. Misses, claims,
+ * An owned slot excludes a first refresh; only a spent-head re-claim at a new base may pass it.
+ * Write-phase failures spend the slot; any head move restores eligibility. Misses, claims,
  * authorization refusals and throws retain the hold. Always retain the guard's enqueue hold.
  */
 export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
@@ -188,14 +188,16 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
       return outcome;
     }
     finish(false, 'route declined at this head; main refresh offered');
-    if (typeof guard.refreshAfterDecline !== 'function'
-      || await guard.refreshAfterDecline({ now, phase: 'check' }) !== 'ready') return outcome;
+    if (typeof guard.refreshAfterDecline !== 'function') return outcome;
+    const refresh = await guard.refreshAfterDecline({ now, phase: 'check' });
+    if (refresh !== 'ready' && refresh !== 'rearm') return outcome;
     try {
       const claim = await active.ledger.claim({ repo, pr, head, kind: 'route' });
-      if (claim?.claimed !== true) {
+      if (claim?.claimed !== true && !(refresh === 'rearm' && claim?.claimed === false)) {
         finish(false, claim?.claimed === false ? 'route slot already owned; no refresh' : 'route slot unreadable; hold retained');
         return outcome;
       }
+      if (refresh === 'rearm' && claim.claimed === false) finish(false, 'route slot already owned; re-claim at a new base');
     } catch { finish(false, 'route slot unreadable; hold retained'); return outcome; }
     finish(false, 'route slot claimed for main refresh');
     await currentHead({ refresh: true });
