@@ -61,7 +61,8 @@ it('T2/T2c re-records preserve provenance exactly; a manual call never converts 
   expect(updated.builderContext).toBe('new'); expect(updated).not.toHaveProperty('groupMembers');
 });
 it.each(['other', 1, null, 'Manual'])('T2d/T3b preserves invalid origin %j and refuses both paths without writes or exec', async origin => {
-  const [entry] = infra.parseInfraStore(infra.serializeInfraStore(infra.recordInfraBlock([], row({ origin, num: '12', ref: 'lane/12' }), now)));
+  // Record far enough before the injected clock for the CLI retry to reach its identity gate.
+  const [entry] = infra.parseInfraStore(infra.serializeInfraStore(infra.recordInfraBlock([], row({ origin, num: '12', ref: 'lane/12' }), now - infra.backoffMs(1) - 1)));
   expect(entry).toHaveProperty('origin', origin); save([entry]); const before = readFileSync(path, 'utf8'); const exec = vi.fn();
   expect(() => infra.infraRecoveryCard(entry)).toThrow('unproven infra recovery identity');
   expect(infra.resumeOpen(entry, ports(undefined, exec))).toMatchObject({ admission: true, reason: 'unproven infra recovery identity' });

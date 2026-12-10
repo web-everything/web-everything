@@ -265,6 +265,10 @@ export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', r
     if (sha == null || String(sha) === String(cur?.sha ?? '')) return s;
     return s.map((e) => (normNum(e?.num) === key
       ? { ...e, ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body,
+        // Known dispatch membership can grow on rebuild, but absent evidence stays unknown.
+        // A present origin owns its provenance verbatim, including malformed markers.
+        ...(!Object.hasOwn(e, 'origin') && Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
+          ? { groupMembers: [...new Set([...e.groupMembers, ...groupMembers])] } : {}),
         ...(!Object.hasOwn(e, 'origin') && typeof builderContext === 'string' ? { builderContext } : {}), refusals: 0 }
       : e));
   }
