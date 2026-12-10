@@ -186,7 +186,7 @@ describe('launcher sandbox boundary', () => {
     const { dir, root } = fixture();
     const cwd = join(dir, 'checkout'); fs.mkdirSync(cwd);
     fs.mkdirSync(join(cwd, 'scripts', 'readiness'), { recursive: true });
-    fs.writeFileSync(join(cwd, 'scripts', 'readiness', 'heavy-admission.mjs'), "flags.local === true; flags['wait-ms']");
+    fs.writeFileSync(join(cwd, 'scripts', 'readiness', 'heavy-admission.mjs'), "flags.local === true; flags['run-ceiling-ms']; flags['wait-ms']; WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS");
     const env = { LANE_POOL_ROOT: join(dir, 'pool'), CODEX_HOME: join(dir, 'codex-home'), HOME: dir, PATH: '', VITEST: 'true', WE_BUILD_SANDBOX_PREFLIGHT: 'enforce', REPAIR: repair ? '1' : '0' };
     const logs = [];
     const calls = []; let builders = 0; let probes = 0;
