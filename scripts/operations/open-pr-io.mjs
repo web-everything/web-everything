@@ -2,9 +2,9 @@
  * @file scripts/operations/open-pr-io.mjs
  * @description THE IO SHELL of the `open-pr` declaration — one spawn of `we:scripts/pr-land.mjs`.
  *
- * It validates prepare isolation before shelling the home. No `gh` call of its own, no GitHub API, no branch push: every one
- * of those already belongs to `pr-land.mjs`, and a second route to any of them is the bypass this operation
- * exists to close. If this file ever grows an `https` import, the operation has become the problem it names.
+ * It validates prepare isolation before shelling the home. Reads of its own, never writes, and only on
+ * resume of an UNKNOWN submit: the clone's repo name, one `git ls-remote`, `gh repo view` and one
+ * `gh pr list --head`. Every write stays in pr-land. No GitHub API client belongs here.
  *
  * WHEN THERE IS NO CREDENTIAL, IT FAILS AND SAYS SO. `pr-land.mjs` shells `gh`; on a host where `gh` cannot
  * authenticate the spawn returns a non-verdict and `classifySubmit` reports `unrun` — never `opened`, and
@@ -20,7 +20,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { classifySubmit } from './open-pr.mjs';
+import { classifySubmit, decideResumeProbe } from './open-pr.mjs';
+import { originSlugOf } from '../conveyor/infra-blocked.mjs';
+import { canonicalizeSlug } from '../lib/constellation-repos.mjs';
 import { checkDuplicateBornAs } from '../lib/duplicate-bornas-added.mjs';
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
@@ -149,11 +151,15 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   // a caller that injected `spawn` is a rehearsal/test and writes no shim.
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
   git: gitOpt,
+  ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, opts) : undefined,
+  gitRead = spawn === spawnSync ? (args, opts) => execFileSync('git', args, opts) : undefined,
+  repoOf = spawn === spawnSync ? dir => canonicalizeSlug(originSlugOf(dir)) : undefined,
+  now = Date.now,
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
   dupBornAs = spawn !== spawnSync ? () => [] : ({ env: execEnv, ...opts }) => checkDuplicateBornAs({ ...opts, exec: (cmd, args) => execFileSync(cmd, args, { cwd, env: execEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }) }),
 } = {}) {
   const git = gitOpt === undefined ? createGitReader(cwd) : gitOpt;
-  return ({ argv, skipPrePrReview = '', actor = '', operatorInstruction = '' }) => {
+  const runner = ({ argv, skipPrePrReview = '', actor = '', operatorInstruction = '' }) => {
     const checking = argv.includes('--check');
     if (checking) argv = argv.filter(a => a !== '--dry-run');
     const blockers = [];
@@ -258,6 +264,43 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
     }
     return child;
   };
+  runner.probeUnknown = entry => {
+    const unknown = reason => ({ status: 'unknown', reason });
+    if (typeof entry.error !== 'string' || !entry.error.trim()) return unknown('attempt not proven finished');
+    const attempted = typeof entry.lastAttemptAt === 'string' && /^\d{4}-\d\d-\d\dT/.test(entry.lastAttemptAt)
+      ? Date.parse(entry.lastAttemptAt) : NaN;
+    const age = now() - attempted;
+    if (!Number.isFinite(age) || age < 15 * 60_000) return unknown('attempt not settled');
+    const argv = entry.payload?.argv;
+    if (!Array.isArray(argv) || argv.some(a => typeof a !== 'string')) return unknown('invalid payload argv');
+    if (argv.includes('--dry-run') || argv.includes('--check')) return unknown('request never opens a PR');
+    // Bind absence evidence to the exact target replay will execute, including duplicate/bare flags.
+    const ref = entry.payload.ref;
+    const refs = argv.filter(a => a === '--ref' || a.startsWith('--ref='));
+    const shas = argv.filter(a => a === '--sha' || a.startsWith('--sha='));
+    if (refs.length !== 1 || refs[0] !== `--ref=${ref}` || shas.length !== 1 || !shas[0].startsWith('--sha=')) {
+      return unknown('ambiguous or mismatched replay target; resolve by hand');
+    }
+    const sha = shas[0].slice(6);
+    const request = decideResumeProbe({ rows: [], ref, sha });
+    if (request.status !== 'failed') return request;
+    if (![ghList, gitRead, repoOf].every(fn => typeof fn === 'function')) return unknown('no probe in rehearsal');
+    try {
+      const opts = { cwd, env: envOpt ?? resolveEnv(), timeout: 60_000, encoding: 'utf8', maxBuffer: 1024 * 1024 };
+      const tip = String(gitRead(['ls-remote', 'origin', `refs/heads/${ref}`], opts)).trim().split('\n');
+      if (tip.length !== 1 || tip[0] !== `${sha}\trefs/heads/${ref}`) return unknown('remote tip differs or is incomplete; resolve by hand');
+      const repo = repoOf(cwd);
+      if (typeof repo !== 'string' || !repo.trim()) return unknown('origin repo unavailable; resolve by hand');
+      let target;
+      try { target = String(ghList(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], opts)).trim(); }
+      catch { return unknown('gh target repo differs from origin; resolve by hand'); }
+      if (!target || canonicalizeSlug(target) !== repo) return unknown('gh target repo differs from origin; resolve by hand');
+      const rows = JSON.parse(ghList(['pr', 'list', '--repo', repo, '--head', ref, '--state', 'all', '--limit', '50',
+        '--json', 'number,state,headRefName,headRefOid,baseRefName,isCrossRepository,author,url,labels'], opts));
+      return decideResumeProbe({ rows, ref, sha });
+    } catch (e) { return unknown(String(e?.message ?? e)); }
+  };
+  return runner;
 }
 
 /**
@@ -266,7 +309,7 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
  * genuinely unusable result is an error.
  */
 export function createOpenPrSinks({ run = createPrLandRunner() } = {}) {
-  return {
+  const sinks = {
     ['open-pr.submit']: async (payload) => {
       const out = run({ argv: payload.argv, skipPrePrReview: payload.skipPrePrReview, actor: payload.actor, operatorInstruction: payload.operatorInstruction });
       // A REQUESTED `--dry-run` classifies as `unrun` too (it opens nothing, by design), but it is not the
@@ -293,4 +336,6 @@ export function createOpenPrSinks({ run = createPrLandRunner() } = {}) {
       return out;
     },
   };
+  if (typeof run.probeUnknown === 'function') sinks['open-pr.submit'].resolveUnknown = entry => run.probeUnknown(entry);
+  return sinks;
 }

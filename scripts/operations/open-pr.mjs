@@ -51,6 +51,30 @@ export const OPEN_PR_OP = 'open-pr';
 /** The one effect: hand the planned argv to the home. */
 export const SUBMIT_PR_EFFECT = 'open-pr.submit';
 
+/** UNKNOWN submit, slice .1S: only proven absence permits replay. Adoption belongs to slice .2. */
+export function decideResumeProbe({ rows, ref, sha }) {
+  const unknown = reason => ({ status: 'unknown', reason });
+  if (typeof ref !== 'string' || !ref.startsWith('lane/') || ref.endsWith('/') || ref.endsWith('.')
+    || /[\s\x00-\x1f\x7f~^:?*\[\\]|\.\.|\/\/|@\{|(?:^|\/)\.|\.lock(?:\/|$)/.test(ref)
+    || typeof sha !== 'string' || !/^[a-f0-9]{40}(?![\s\S])/.test(sha)) return unknown('invalid lane ref or full sha');
+  if (!Array.isArray(rows)) return unknown('not a listing; resolve by hand');
+  if (rows.length >= 50) return unknown('listing may be truncated; resolve by hand');
+  const plain = value => value !== null && typeof value === 'object'
+    && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+  for (const row of rows) {
+    if (!plain(row) || !Number.isInteger(row.number) || row.number <= 0
+      || !['OPEN', 'CLOSED', 'MERGED'].includes(row.state) || typeof row.headRefName !== 'string'
+      || typeof row.baseRefName !== 'string' || typeof row.headRefOid !== 'string'
+      || !/^[a-f0-9]{40}(?![\s\S])/.test(row.headRefOid) || typeof row.isCrossRepository !== 'boolean'
+      || typeof row.author?.login !== 'string' || !row.author.login.trim() || !Array.isArray(row.labels)) {
+      return unknown('malformed PR row; resolve by hand');
+    }
+  }
+  if (rows.length) return unknown(`${rows.length} PR(s): ` + rows.map(row =>
+    `#${row.number} ${row.state} ${row.author.login} ${row.headRefOid.slice(0, 7)}`).join('; ') + '; resolve by hand');
+  return { status: 'failed', note: `no PR on ${ref} in any state; replaying ${sha.slice(0, 7)}` };
+}
+
 /**
  * How the home may be asked to leave the PR. Mirrors `pr-land.mjs`'s own modes rather than inventing any:
  *   · `park`      — open WITH a review label on it and stop (`--park=`, #2622). The default here, deliberately.
