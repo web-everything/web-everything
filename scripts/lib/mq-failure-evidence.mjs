@@ -332,7 +332,9 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
       if (failures.some(job => typeof job.name !== 'string' || !job.name)) {
         phaseBRefused = true; pathsComplete = false; break;
       }
-      if (!cancelledRerunShape(jobs)) { pathsComplete = false; break; }
+      // phaseBRefused marks ANY phase-B problem (SHAPE or REFUSAL): a stop leaves later runs unread, so
+      // only the phase-A snapshot may prove (audit 6 ruling).
+      if (!cancelledRerunShape(jobs)) { phaseBRefused = true; pathsComplete = false; break; }
       // Compute every counterpart before parsing any counted log, in either row order.
       const counterparts = new Map(jobs.filter(job => job.run_attempt === 2).map(job => [job.name, job]));
       const failed = [];
@@ -342,7 +344,7 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
         if (conclusion === 'cancelled' || conclusion === 'skipped') failed.push(job);
         else if (conclusion !== 'success') shapeProblem = true;
       }
-      if (shapeProblem) pathsComplete = false;
+      if (shapeProblem) { phaseBRefused = true; pathsComplete = false; }
       if (failed.length) {
         if (await readFailedJobs(failed) === result) { phaseBRefused = true; pathsComplete = false; break; }
         contributed = true;
