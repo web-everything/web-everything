@@ -30,7 +30,9 @@
  *   - **REFUSED** otherwise — the run stops and a person decides, which is the fail-closed answer. Guessing
  *     here is how you double-post a comment or double-merge a PR.
  * A sink that KNOWS nothing landed says so by throwing an error built with {@link notApplied}; that entry is
- * marked `failed` and is retried on the next pass.
+ * marked `failed` and is retried on the next pass. On resume, a sink's optional `resolveUnknown`
+ * can prove a pending non-idempotent attempt failed (allow replay) or applied (record its result).
+ * Missing, malformed or inconclusive evidence still refuses without changing the entry.
  *
  * THE LEDGER SEAM — deliberately empty here. {@link LEDGER_EFFECT_TYPE} is the reserved effect type the
  * **verdict ledger** (#3007) lands behind: an append-only JSONL of review verdicts, keyed by repo + PR +
@@ -255,6 +257,8 @@ export async function applyPendingEffects(run, { sinks, store, stepIndex = null,
   // ── PRE-FLIGHT: refuse the whole batch before applying ANY of it ────────────────────────────────────────
   // Discovering an unknown type after effect 0 has landed is precisely the half-done state this exists to
   // prevent, so the checks run over the entire list first.
+  const probed = [];
+  const applied = [];
   for (const entry of entries) {
     if (entry.status === 'applied' || entry.status === 'refused') continue;
     // IN-FLIGHT IS RESUMABLE, NOT REFUSED — the one status a replay exists to continue from. Skipped BEFORE
@@ -289,26 +293,45 @@ export async function applyPendingEffects(run, { sinks, store, stepIndex = null,
         store.write(run);
         continue;
       }
+      let probeReason = '';
+      if (typeof sink.resolveUnknown === 'function') {
+        let answer;
+        try { answer = await sink.resolveUnknown(entry, { key: entry.key, runId: run.id, type: entry.type }); }
+        catch (e) { probeReason = String(e?.message || e); }
+        const failed = answer?.status === 'failed' && typeof answer.note === 'string' && answer.note.trim();
+        const appliedResult = answer?.status === 'applied' && answer.result &&
+          (Object.getPrototypeOf(answer.result) === Object.prototype || Object.getPrototypeOf(answer.result) === null);
+        if (failed || appliedResult) {
+          const status = failed ? 'failed' : 'applied';
+          const note = failed ? answer.note : answer.result.detail;
+          run = withEntry(run, entry.key, { status, error: failed ? `resume probe: ${note}` : null,
+            ...(failed ? {} : { result: answer.result }), resumeProbe: { status, note, at: new Date().toISOString() } });
+          store.write(run);
+          probed.push({ key: entry.key, status, note });
+          if (!failed) applied.push(entry.key);
+          continue;
+        }
+        probeReason ||= typeof answer?.reason === 'string' ? answer.reason : 'inconclusive or invalid probe answer';
+      }
       throw new Error(
         `operations: effect ${entry.key} (${entry.type}) was attempted and its outcome is UNKNOWN — it is not declared ` +
         'idempotent, so replaying it could double-apply. Refusing. Resolve it by hand (mark the entry `applied` or ' +
-        '`failed` on the run record) and re-run.',
+        '`failed` on the run record) and re-run.' + (probeReason ? ` Resume probe: ${probeReason.slice(0, 300)}.` : ''),
       );
     }
   }
 
-  const applied = [];
   const skipped = [];
   const inFlightKeys = [];
   let current = run;
 
   for (const entry of entries) {
     const live = current.effects.find((e) => e.key === entry.key);
-    if (live.status === 'applied') { skipped.push(live.key); continue; }
+    if (live.status === 'applied') { if (!applied.includes(live.key)) skipped.push(live.key); continue; }
     // Permanent refusals are settled facts. Preserve the halt for the engine to settle,
     // without requiring or invoking the sink again.
     if (live.status === 'refused') {
-      return { run: current, applied, skipped, inFlight: inFlightKeys, halted: live,
+      return { run: current, applied, skipped, probed, inFlight: inFlightKeys, halted: live,
         error: new Error(live.error || 'effect permanently refused') };
     }
     // Only an OBSERVABLE in-flight entry is reported and left alone. A handle-less one reached here because it
@@ -319,7 +342,7 @@ export async function applyPendingEffects(run, { sinks, store, stepIndex = null,
       // avoid it outright because the entry says the first attempt is still alive. Something outside this
       // executor resolves the entry to `applied` or `failed` once the work reports back.
       inFlightKeys.push(live.key);
-      return { run: current, applied, skipped, inFlight: inFlightKeys, halted: live, error: null };
+      return { run: current, applied, skipped, probed, inFlight: inFlightKeys, halted: live, error: null };
     }
 
     // MARK THE ATTEMPT BEFORE MAKING IT, and persist. Which mark depends on what the declaration says the
@@ -400,7 +423,7 @@ export async function applyPendingEffects(run, { sinks, store, stepIndex = null,
         if (!live.idempotent) throw new Error('retryable warnings require an idempotent effect');
         current = withEntry(current, live.key, { status: 'pending', result, error: null });
         store.write(current);
-        return { run: current, applied, skipped, inFlight: inFlightKeys,
+        return { run: current, applied, skipped, probed, inFlight: inFlightKeys,
           halted: current.effects.find(e => e.key === live.key), warning: result.warning, error: null };
       }
       if (isInFlightResult(result)) {
@@ -424,7 +447,7 @@ export async function applyPendingEffects(run, { sinks, store, stepIndex = null,
         // A child failure must halt the driver too, otherwise it can retry this failed effect immediately.
         const settled = current.effects.find((entry) => entry.key === live.key);
         if (settled?.status === 'applied') applied.push(live.key);
-        return { run: current, applied, skipped, inFlight: inFlightKeys, halted: settled,
+        return { run: current, applied, skipped, probed, inFlight: inFlightKeys, halted: settled,
           error: settled?.status === 'failed' ? new Error(settled.error || 'dispatch child failed') : null };
       }
       // A dispatch sink that returns an ordinary value finished synchronously after all. Recording `applied`
@@ -444,11 +467,11 @@ export async function applyPendingEffects(run, { sinks, store, stepIndex = null,
       });
       store.write(current);
       // HALT. Effect N+1 is never attempted while N has not landed — guarantee 1 in the header.
-      return { run: current, applied, skipped, inFlight: inFlightKeys, halted: current.effects.find((x) => x.key === live.key), error: e };
+      return { run: current, applied, skipped, probed, inFlight: inFlightKeys, halted: current.effects.find((x) => x.key === live.key), error: e };
     }
   }
 
-  return { run: current, applied, skipped, inFlight: inFlightKeys, halted: null, error: null };
+  return { run: current, applied, skipped, probed, inFlight: inFlightKeys, halted: null, error: null };
 }
 
 /**

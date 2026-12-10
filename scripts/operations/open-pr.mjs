@@ -441,3 +441,25 @@ export function describeSubmit(result) {
   }
   return { line: `submit: NOT RUN — ${result.reason}`, failed: true };
 }
+
+/** UNKNOWN submit evidence: this slice permits replay after absence, never adoption. */
+export function decideResumeProbe({ rows, ref, sha } = {}) {
+  const unknown = reason => ({ status: 'unknown', reason });
+  // A literal branch, never an ls-remote pattern or a malformed git ref.
+  if (typeof ref !== 'string' || !ref.startsWith('lane/') ||
+      /[\x00-\x20\x7f~^:?*\\\[]|\.\.|@\{|\/\//.test(ref) ||
+      ref.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.') || part.endsWith('.lock')) ||
+      typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) return unknown('invalid lane ref or full sha');
+  if (!Array.isArray(rows)) return unknown('not a listing');
+  if (rows.length >= 50) return unknown('listing may be truncated; resolve by hand');
+  for (const r of rows) {
+    if (!r || Object.getPrototypeOf(r) !== Object.prototype || !Number.isInteger(r.number) || r.number <= 0 ||
+        !['OPEN', 'CLOSED', 'MERGED'].includes(r.state) || typeof r.headRefName !== 'string' ||
+        typeof r.baseRefName !== 'string' || typeof r.headRefOid !== 'string' || !/^[a-f0-9]{40}$/.test(r.headRefOid) ||
+        typeof r.isCrossRepository !== 'boolean' || typeof r.author?.login !== 'string' || !r.author.login.trim() ||
+        !Array.isArray(r.labels)) return unknown('malformed PR row; resolve by hand');
+  }
+  if (rows.length) return unknown(`${rows.length} PR rows; resolve by hand: ` +
+    rows.map(r => `#${r.number} ${r.state} ${r.author.login} ${r.headRefOid.slice(0, 7)}`).join('; '));
+  return { status: 'failed', note: `no PR on ${ref} in any state; replaying ${sha.slice(0, 7)}` };
+}
