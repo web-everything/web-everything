@@ -891,13 +891,23 @@ describe('cancelled MQ rerun evidence contract T2-T34', () => {
     const io = rerunFixture(rows(), { base: true }), e = await collect(io); degraded(e);
     expect(e.failedJobs).toEqual([failed.name]); expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual([901]);
   });
-  it.each(['A first', 'B first'])('T32 mixed_counterparts_keep_valid_evidence_both_orders %s', async order => {
-    const rows = [...pair(), ...pair('B', 'neutral', 1011)];
-    const io = rerunFixture(order === 'A first' ? rows : rows.reverse(), { runs: [rerun, { ...rerun, id: 702 }] });
-    const e = await collect(io); expect(e).toMatchObject({ failedJobs: ['A'], complete: false, failureProven: true });
-    expect(classifyMqFailureEvidence(e)).toBe('real'); expect(io.listJobs.mock.calls.map(([a]) => a.runId)).toEqual([701]);
-    expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual([1001]); noRefresh(e);
-  });
+  it.each(['A first', 'B first'].flatMap(order => [false, true].map(base => [order, base])))(
+    'T32 mixed_counterparts_keep_valid_evidence_both_orders %s phase-A-evidence=%s', async (order, base) => {
+      const rows = [...pair(), ...pair('B', 'neutral', 1011)];
+      const io = rerunFixture(order === 'A first' ? rows : rows.reverse(), { base, runs: [rerun, { ...rerun, id: 702 }] });
+      const e = await collect(io);
+      expect(e).toMatchObject({ failedJobs: base ? [failed.name, 'A'] : ['A'], complete: false });
+      expect(e.assertions).toContain('AssertionError: expected 2 to be 3');
+      expect(e.testFiles).toEqual(['scripts/lib/__tests__/widget.test.mjs']);
+      expect(io.listJobs.mock.calls.map(([a]) => a.runId)).toEqual(base ? [700, 701] : [701]);
+      expect(io.readJobLog.mock.calls.map(([a]) => a.jobId)).toEqual(base ? [901, 1001] : [1001]);
+      if (base) degraded(e);
+      else {
+        expect(e.failureProven).not.toBe(true);
+        expect(classifyMqFailureEvidence(e)).toBe('unknown'); await noPublication(e);
+      }
+      noRefresh(e);
+    });
   const refusals = ['i same-run unreadable log', 'ii later ancestry', 'iii later page', 'iv call budget',
     'v shape then refusal', 'v refusal then shape', 'v prior evidence shape then refusal', 'v prior evidence refusal then shape',
     'vi empty failure name', 'vi missing failure name', 'vi non-string failure name'];
@@ -957,4 +967,72 @@ describe('cancelled MQ rerun evidence contract T2-T34', () => {
       expect(io.listJobs.mock.calls.map(([a]) => a.runId)).toEqual(base ? [700] : []);
       if (base) { degraded(e); expect(e.failedJobs).toEqual([failed.name]); } else emptyEvidence(e);
     });
+});
+
+
+// Audit 6: a stop leaves later phase-B inputs unread, so only phase A may prove after a stop.
+describe('T35 audit-6 phase-B proof boundary', () => {
+  function shapeStopFixture(counterpart, threeAttemptStop = false) {
+    const rows = [...pair(), ...pair('B', counterpart, 1011)];
+    const runs = [...(threeAttemptStop ? [{ ...rerun, id: 703 }] : []), rerun,
+      ...(threeAttemptStop ? [{ ...rerun, id: 704 }] : []), { ...rerun, id: 702 }];
+    const io = rerunFixture(rows, { runs });
+    io.listJobs.mockImplementation(async ({ runId }) => {
+      if (runId === 703) return { jobs: pair('W', 'cancelled', 1101), complete: true, nextPage: null };
+      if (runId === 701) return { jobs: rows, complete: true, nextPage: null };
+      if (runId === 704) return { jobs: [...pair('Z', 'failure', 1201), attemptJob(1203, 'Z', 'cancelled', 3)],
+        complete: true, nextPage: null };
+      if (runId === 702) throw Error('run Y page unreadable');
+      throw Error('unexpected run');
+    });
+    io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === 1101
+      ? 'FAIL tests/phase-b-w.test.mjs > W\nAssertionError: W failed' : log, complete: true }));
+    return io;
+  }
+  function keptAssertionEvidence(e, names = ['A']) {
+    expect(e.failedJobs).toEqual(names);
+    expect(e.assertions).toContain('AssertionError: expected 2 to be 3');
+    expect(e.testFiles).toContain('scripts/lib/__tests__/widget.test.mjs');
+    expect(e.complete).toBe(false);
+  }
+  async function onlyPhaseAProves(e) {
+    expect(e.failureProven).not.toBe(true);
+    expect(classifyMqFailureEvidence(e)).toBe('unknown');
+    await noPublication(e); noRefresh(e);
+  }
+  it.each([['i', 'success'], ['ii', 'neutral']])(
+    'T35 shape_stop_never_proves_from_phase_b (a)(%s) B=%s before unreadable Y', async (_case, counterpart) => {
+      const io = shapeStopFixture(counterpart), e = await collect(io);
+      keptAssertionEvidence(e);
+      expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual([1001]);
+      expect(io.listJobs.mock.calls.map(([args]) => args.runId)).toEqual(counterpart === 'success' ? [701, 702] : [701]);
+      await onlyPhaseAProves(e);
+    });
+  it('T35 shape_stop_never_proves_from_phase_b (b) contributing W and X before a three-attempt shape stop', async () => {
+    const io = shapeStopFixture('success', true), e = await collect(io);
+    keptAssertionEvidence(e, ['W', 'A']);
+    expect(e.assertions).toContain('AssertionError: W failed');
+    expect(e.testFiles).toContain('tests/phase-b-w.test.mjs');
+    expect(io.listJobs.mock.calls.map(([args]) => args.runId)).toEqual([703, 701, 704]);
+    expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual([1101, 1001]);
+    await onlyPhaseAProves(e);
+  });
+  it('T35 shape_stop_never_proves_from_phase_b (c) fully read unattributed marker still proves without a problem', async () => {
+    const io = rerunFixture(pair());
+    io.readJobLog.mockResolvedValue({ text: `${log}\nFAIL unidentified failing test\nAssertionError: unattributed detail`, complete: true });
+    const e = await collect(io); keptAssertionEvidence(e);
+    expect(e.assertions).toContain('FAIL unidentified failing test');
+    expect(e.assertions).toContain('AssertionError: unattributed detail');
+    expect(e.failureProven).toBe(true); expect(classifyMqFailureEvidence(e)).toBe('real');
+    expect(io.listJobs.mock.calls.map(([args]) => args.runId)).toEqual([701]);
+    expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual([1001]); noRefresh(e);
+  });
+  it('T35 shape_stop_never_proves_from_phase_b (d) neutral counterpart cannot strengthen the success verdict', async () => {
+    const success = await collect(shapeStopFixture('success'));
+    const neutral = await collect(shapeStopFixture('neutral'));
+    keptAssertionEvidence(success); keptAssertionEvidence(neutral);
+    const successClass = classifyMqFailureEvidence(success), neutralClass = classifyMqFailureEvidence(neutral);
+    expect(['unknown', 'real']).toContain(successClass); expect(['unknown', 'real']).toContain(neutralClass);
+    expect(neutralClass === 'real' && successClass !== 'real').toBe(false);
+  });
 });
