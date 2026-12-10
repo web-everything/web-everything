@@ -1,7 +1,8 @@
 /** unaudited-tip — real Git plans and hermetic fix-ready evidence. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs, { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import os, { tmpdir } from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { rebuildCloneAsJob } from '../daemon-rebuild/rebuild-job.mjs';
@@ -68,6 +69,71 @@ async function fixture() {
   const plan = (extra = {}) => planRebuild({ ...args, headSha: adopted.finalSha, auditedTip: makeAuditedTipGate(e.env), ...extra });
   return { ...e, root, a, b, base, adopted, plan, git };
 }
+
+describe('audited-tip gate: exact-sha decision', () => {
+  const ref = 'lane/fixture-m1', sha = 'a1b2c3d4'.repeat(5), parent = 'e5f6a7b8'.repeat(5);
+  const green = (sha) => ({ ref, sha, tests: 'green', audit: 'NOT WEAKENED', fingerprint: 'ab12'.repeat(16) });
+  let f, unexpected, readInput;
+  beforeEach(() => {
+    f = evidence();
+    unexpected = [];
+    const tool = join(f.dir, 'tool.json'), read = fs.readFileSync;
+    writeFileSync(tool, JSON.stringify({ ruledWeakened: [] }));
+    const settings = new Set([
+      new URL('../../settings/prototype-load.json', import.meta.url).href,
+      new URL('../daemon-rebuild-settings.json', import.meta.url).pathname,
+    ]);
+    readInput = (path, ...args) => {
+      const key = path instanceof URL ? path.href : String(path);
+      const target = settings.has(key) ? tool : key;
+      if (!target.startsWith(f.dir + '/')) {
+        unexpected.push(key);
+        throw new Error('unexpected gate input outside fixture');
+      }
+      return read(target, ...args);
+    };
+    vi.spyOn(os, 'homedir').mockReturnValue(f.dir);
+    vi.spyOn(process, 'cwd').mockReturnValue(f.dir);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-10T17:00:00Z'));
+    syncBuiltinESMExports();
+  });
+  const withInputs = (run) => {
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(readInput);
+    syncBuiltinESMExports();
+    try { return run(); }
+    finally { spy.mockRestore(); syncBuiltinESMExports(); }
+  };
+  const fixtureGate = () => {
+    const gate = withInputs(() => makeAuditedTipGate(f.env));
+    return (...args) => withInputs(() => gate(...args));
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    expect(unexpected).toEqual([]);
+  });
+  it('gate refuses a child sha whose parent record carries the same fingerprint', () => {
+    f.save(green(parent));
+    const gate = fixtureGate();
+    expect(gate(ref, sha)).toBe(false);
+    expect(gate(ref, parent)).toBe(true);
+  });
+  it('gate refuses when the fix-ready ledger is unreadable', () => {
+    expect(fixtureGate()(ref, sha)).toBe(false);
+    if (process.getuid?.() === 0) {
+      console.info('G2 mode 0o000 probe skipped: root can read permission-denied files');
+      return;
+    }
+    f.save(green(sha));
+    chmodSync(f.path, 0o000);
+    try { expect(fixtureGate()(ref, sha)).toBe(false); }
+    finally { chmodSync(f.path, 0o600); }
+  });
+  it('gate admits the exact sha', () => {
+    f.save(green(sha));
+    expect(fixtureGate()(ref, sha)).toBe(true);
+  });
+});
 
 describe('unaudited-tip plans', () => {
   it.each(['missing', 'held-tip-only'])('validates audited applied A while holding unaudited B after main advances; rejects %s evidence for A', async (remainingEvidence) => {
