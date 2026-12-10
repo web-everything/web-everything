@@ -77,8 +77,14 @@ describe('merge-queue same-head failure admission', () => {
         headRefOid: head, mergeStateStatus: 'CLEAN',
         statusCheckRollup: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }],
       }, log: vi.fn(), approvedHeadHold: vi.fn(() => false), enqueueAllowed: vi.fn(() => true) };
+      // Existing spent-head cases model an elapsed first claim and an up-to-date base.
+      // The per-main suite exercises real sidecar timing and the shared ledger caps.
+      store.keys = () => [`${f.guardIdentity.repo}#${f.guardIdentity.pr}@${f.guardIdentity.head}~0`];
       f.workflowRuns = new Map();
       f.exec = vi.fn((_command, args) => {
+        if (args.includes('baseRefName,headRefOid')) return JSON.stringify({ headRefOid: f.guardHead, baseRefName: 'main' });
+        if (args.some(arg => /\/branches\/main$/.test(arg))) return prior;
+        if (args.some(arg => arg.includes('/compare/'))) return JSON.stringify({ behind_by: 0 });
         const runPath = args.find(arg => /^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(arg));
         if (runPath) {
           const result = f.workflowRuns.get(runPath.split('/').at(-1));
@@ -104,6 +110,7 @@ describe('merge-queue same-head failure admission', () => {
       });
       f.run = (selectedStore = store, identity = {}) => {
         f.guardHead = identity.head ?? head;
+        f.guardIdentity = { repo, pr, head, ...identity };
         return mqSameHeadGuard({ repo, pr, head, ...identity, exec: f.exec, log: f.log,
           refresh: createMqSameHeadRefreshOptions({ store: selectedStore, approvedHeadHold: f.approvedHeadHold,
             enqueueAllowed: f.enqueueAllowed, repo, pr, head, ...identity }) });

@@ -153,10 +153,18 @@ const mqHoldPatterns = {
   'merge-conflict-not-clean': / — merge_conflict removal and the PR is not CLEAN \(.*\); not re-enqueuing$/,
 };
 export const MQ_SAME_HEAD_HOLD_CODES = Object.freeze(Object.keys(mqHoldPatterns));
+/** Decode the whole hold, then the unique code among its `; `-bounded prefixes; ambiguity is unclassified. */
 export function mqSameHeadHoldCode(line) {
   if (typeof line !== 'string' || !line.startsWith('mq-same-head-failed: #')) return 'unclassified';
-  const matches = MQ_SAME_HEAD_HOLD_CODES.filter(code => mqHoldPatterns[code].test(line));
-  return matches.length === 1 ? matches[0] : 'unclassified';
+  const decode = text => MQ_SAME_HEAD_HOLD_CODES.filter(code => mqHoldPatterns[code].test(text));
+  const matches = decode(line);
+  if (matches.length === 1) return matches[0];
+  const codes = new Set(), start = line.indexOf(' — ');
+  if (start >= 0) for (let i = line.indexOf('; ', start + 3); i !== -1; i = line.indexOf('; ', i + 2)) {
+    const prefix = decode(line.slice(0, i));
+    if (prefix.length === 1) codes.add(prefix[0]);
+  }
+  return codes.size === 1 ? [...codes][0] : 'unclassified';
 }
 const mqSafe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
 function mqSameHeadHold({ pr, head }, reason, code) {
@@ -327,27 +335,54 @@ export function bindMqTimeline({ repo, timeline, exec }) {
 export const mqSameHeadRefreshStatePath = (env = process.env) => env.WE_DRAIN_MQ_REFRESH_STATE_PATH
   || join(homedir(), '.claude', 'conveyor', 'mq-same-head-refresh-state.json');
 
-/** Append-only spent heads. All readers/writers share a lock, never a cached snapshot. */
+const mqRefreshSettling = (keys, headKey, at) => {
+  const stamps = [...keys].filter(key => key.startsWith(`${headKey}~`));
+  const minute = Number(stamps[0]?.slice(headKey.length + 1));
+  if (!Number.isSafeInteger(at) || at < 0 || stamps.length > 1 || stamps.length === 1
+    && (!/^\d+$/.test(stamps[0].slice(headKey.length + 1)) || !Number.isSafeInteger(minute))) throw new Error('invalid refresh stamp');
+  return stamps.length ? Math.floor(at / 60_000) - minute < 60 : null;
+};
+/** Append-only claims and minute sidecars. Claims and caps are re-read under the shared lock. */
 export function createMqSameHeadRefreshStore({ path = mqSameHeadRefreshStatePath() } = {}) {
   const load = () => {
     let saved;
     try { saved = JSON.parse(readFileSync(path, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return new Set(); throw error; }
     if (!Array.isArray(saved) || saved.some(key => typeof key !== 'string')) throw new Error('invalid refresh ledger');
+    if (saved.some((key, i) => key.includes('~') && saved.indexOf(key) !== i)) throw new Error('duplicate refresh stamp');
     return new Set(saved);
+  };
+  const update = action => {
+    mkdirSync(dirname(path), { recursive: true });
+    return withFileLock(`${path}.lock`, () => {
+      const keys = load(), result = action(keys);
+      if (result === true) writeJsonAtomic(path, [...keys], { mode: 0o600 });
+      return result;
+    }, { timeoutMs: 0 });
   };
   return {
     has: key => load().has(key),
-    claim(key) {
+    keys: () => [...load()],
+    stamp: (key, at) => update(keys => {
+      const settling = mqRefreshSettling(keys, key, at);
+      if (!keys.has(key)) throw new Error('missing first refresh claim');
+      if (settling !== null) return false;
+      keys.add(`${key}~${Math.floor(at / 60_000)}`); return true;
+    }),
+    claim(key, { at, rearm } = {}) {
       // Contention never falls back to an unlocked write. A failed request also spends its head.
-      mkdirSync(dirname(path), { recursive: true });
-      return withFileLock(`${path}.lock`, () => {
-        const keys = load();
+      return update(keys => {
         if (keys.has(key)) return false;
-        keys.add(key);
-        writeJsonAtomic(path, [...keys], { mode: 0o600 });
-        return true;
-      }, { timeoutMs: 0 });
+        if (rearm) {
+          if (!keys.has(rearm.headKey)) throw new Error('missing first refresh claim');
+          if ([...keys].some(k => k.startsWith(`${rearm.headKey}^`) && !k.includes('~'))
+            || [...keys].filter(k => k.startsWith(rearm.prPrefix) && k.includes('^') && !k.includes('~')).length >= rearm.perPr) return 'capped';
+          if (mqRefreshSettling(keys, rearm.headKey, at) !== false) return 'settling';
+        } else if (at !== undefined) {
+          mqRefreshSettling(keys, key, at); keys.add(`${key}~${Math.floor(at / 60_000)}`);
+        }
+        keys.add(key); return true;
+      });
     },
   };
 }
@@ -435,6 +470,9 @@ function mqRefreshChecksGreen(checks, exec, opts) {
  * start; no ceiling without a start). Unread history uses 60 minutes from the latest removal.
  * Submitted job claims also protect later guards in this process while check history is unchanged.
  * Check-phase failures spend nothing; write-phase failures retain the route slot and any refresh claim.
+ * A spent first claim settles for 60 minutes (legacy heads stamp first), then permits one re-claim
+ * at an unchanged live base tip the head is behind. Caps under lock: two claims/head, three re-claims/PR.
+ * The decline exit may reuse an owned route slot only with complete non-real evidence and no live recovery label.
  */
 function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false,
   rerunState, now = Date.now(), phase }) {
@@ -451,16 +489,47 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
   // The refresh ledger gates only the branch refresh. A claim spent at H (even by a failed update-branch,
   // or before the recovery route existed) must not block the separate first-failure route, so a route
   // candidate consults the ledger only after the route branch below has declined.
-  const spent = () => {
-    if (!store) { unavailable(); return true; }
-    try { if (store.has(key)) { skip('already requested'); return true; } } catch { unavailable(); return true; }
-    return false;
-  };
-  if (phase !== undefined && phase !== 'check' && phase !== 'write') { skip('invalid refresh phase; operator inspection required'); return; }
-  if (!routeFirstFailure && phase === undefined && spent()) return;
   exec = createMqLiveReader(exec);
   const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } };
+  let rearm;
+  const prPrefix = `${repo}#${pr}@`, capReason = 'already requested; re-claim cap reached (3 per PR)';
+  const baseTip = (second = false) => {
+    try {
+      const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'baseRefName,headRefOid'], opts));
+      if (!mqOid(live?.headRefOid)) { skip('already requested; base unreadable'); return; }
+      if (mqOid(live.headRefOid) !== head) { skip('head moved'); return; }
+      const name = live.baseRefName;
+      if (typeof name !== 'string' || !/^[A-Za-z0-9._/-]{1,200}(?![\s\S])/.test(name) || name.includes('..') || /^[/-]/.test(name)
+        || second && name !== rearm.name) { skip(`already requested; base ${second ? 'changed' : 'unreadable'}`); return; }
+      const sha = mqOid(exec('gh', ['api', `repos/${repo}/branches/${encodeURIComponent(name)}`, '--jq', '.commit.sha'], opts).trim());
+      if (!sha) { skip('already requested; base unreadable'); return; }
+      if (second && sha !== rearm.sha) { skip('already requested; base moved'); return; }
+      return { name, sha };
+    } catch { skip('already requested; base unreadable'); }
+  };
+  const spent = () => {
+    if (!store) { unavailable(); return true; }
+    try {
+      if (!store.has(key)) return false;
+      const keys = store.keys();
+      if (keys.some(k => k.startsWith(`${key}^`) && !k.includes('~'))) { skip('already requested'); return true; }
+      if (keys.filter(k => k.startsWith(prPrefix) && k.includes('^') && !k.includes('~')).length >= 3) { skip(capReason); return true; }
+      const settling = mqRefreshSettling(keys, key, now);
+      if (settling === null && ![true, false].includes(store.stamp(key, now))) throw new Error('unreadable refresh stamp result');
+      if (settling !== false) { skip('already requested; first request settling'); return true; }
+    } catch { unavailable(); return true; }
+    const base = baseTip();
+    if (!base) return true;
+    try {
+      const comparison = JSON.parse(exec('gh', ['api', `repos/${repo}/compare/${base.sha}...${head}`, '--jq', '{status: .status, behind_by: .behind_by}'], opts));
+      if (!Number.isSafeInteger(comparison?.behind_by) || comparison.behind_by < 0) throw new Error('invalid comparison');
+      if (comparison.behind_by === 0) { skip('already requested'); return true; }
+    } catch { skip('already requested; base comparison unreadable'); return true; }
+    rearm = base; return false;
+  };
+  if (phase !== undefined && phase !== 'check' && phase !== 'write') { skip('invalid refresh phase; operator inspection required'); return; }
+  if (!routeFirstFailure && phase === undefined && spent()) return;
   let stage = 'checks unreadable';
   try {
     const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), '--repo', repo,
@@ -525,16 +594,20 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     if (sendBackReason(names) || redTeamLabelHoldReason(names)) { skip('blocking label'); return; }
   } catch { skip(stage); return; }
   if (phase !== undefined && spent()) return;
-  if (phase === 'check') return 'ready';
-  try { if (store.claim(key) !== true) { skip('claim lost'); return; } }
+  if (phase === 'check') return rearm ? 'rearm' : 'ready';
+  if (rearm && !baseTip(true)) return;
+  try {
+    const claimed = store.claim(rearm ? `${key}^${rearm.sha}` : key, { at: now, ...(rearm ? { rearm: { headKey: key, prPrefix, perPr: 3 } } : {}) });
+    if (claimed !== true) { skip(claimed === 'capped' ? capReason : claimed === 'settling' ? 'already requested; first request settling' : 'claim lost'); return; }
+  }
   catch { unavailable(); return; }
   try {
     exec('gh', ['api', '-X', 'PUT', `repos/${repo}/pulls/${pr}/update-branch`,
       '-f', `expected_head_sha=${head}`], opts);
-    log(`${prefix}update-branch requested`);
+    log(`${prefix}update-branch requested${rearm ? ` (re-claim at base ${rearm.sha})` : ''}`);
   } catch (error) {
     const message = safe(String(error?.stderr || error?.message || error).split('\n')[0]).slice(0, 240);
-    log(`${prefix}update-branch refused (${message}); not retrying at this head`);
+    log(`${prefix}update-branch refused (${message}); ${rearm ? `re-claim at base ${rearm.sha} spent` : 'not retrying at this head'}`);
   }
 }
 
