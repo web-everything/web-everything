@@ -185,6 +185,8 @@ export function renderRequeueVerdict(v) {
 
 export function finishRequeueOutcome({ run, code, lines = [], json = false } = {}) {
   const result = run?.effects?.find(e => e.type === MQ_REQUEUE_EFFECT)?.result;
+  const failed = Boolean(result) && result.ok !== true;
+  code = failed ? Math.max(Number(code) || 0, 1) : code;
   if (json) return result ? { code, lines: [JSON.stringify({ ...JSON.parse(lines[0]), requeue: result }, null, 2)] } : { code, lines };
   return { code, lines: [...renderRequeueVerdict(run?.verdict), ...lines,
     ...(result ? [result.commentError ? `${outcomeWord(result)}; audit comment failed: ${neutralizeText(result.commentError)}` : outcomeWord(result)] : [])] };
