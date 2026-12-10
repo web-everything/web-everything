@@ -297,7 +297,7 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
         if (matches.length !== 1 || typeof matches[0].repo !== 'string' || !matches[0].repo.trim()
           || canonicalizeSlug(matches[0].repo) !== repo) return unknown('attempt repo not proven; resolve by hand');
       } catch (error) { return unknown(`attempt repo not proven; resolve by hand: ${String(error?.message ?? error)}`); }
-      const readGh = args => ghList ? ghList(args, io) : execFileSync('gh', args, { ...io });
+      const readGh = args => ghList ? ghList(args, io) : execFileSync('gh', args, { ...io, maxBuffer: io.maxBuffer });
       try {
         const target = readGh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']);
         if (typeof target !== 'string' || !target.trim() || canonicalizeSlug(target.trim()) !== repo) return unknown('gh target repo differs from origin; resolve by hand');
