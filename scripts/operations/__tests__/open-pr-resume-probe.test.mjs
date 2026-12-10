@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { advance, startRun } from '../engine.mjs';
@@ -9,6 +9,7 @@ import { applyPendingEffects } from '../effect-executor.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { createPrLandRunner, createOpenPrSinks } from '../open-pr-io.mjs';
 import * as openPr from '../open-pr.mjs';
+import { findRawPushes } from '../../lib/push-gate-lint.mjs';
 
 const sha = 'a'.repeat(40), ref = 'lane/x-1';
 const row = { number: 101, state: 'OPEN', headRefName: ref, headRefOid: sha, baseRefName: 'main',
@@ -41,6 +42,38 @@ async function refuses(f, reason = /Resume probe:/) {
   expect(f.store.read(f.run.id)).toEqual(before);
   expect(f.spawn).not.toHaveBeenCalled();
 }
+it('refuses unbound executed ref or repository before reading evidence or replaying', async () => {
+  const valid = [`--ref=${ref}`, `--sha=${sha}`];
+  const cases = [
+    [`--ref=lane/other`, `--sha=${sha}`],
+    [`--sha=${sha}`],
+    [...valid, '--ref=lane/other'],
+    [...valid, '--ref'],
+    [...valid, '--repo=other-checkout'],
+    [...valid, '--repo'],
+    [...valid, '--remote=other'],
+    [...valid, '--remote'],
+    [...valid, '--sha'],
+  ];
+  for (const argv of cases) {
+    const f = fixture({}, { payload: { ref, argv } });
+    await refuses(f);
+    expect(f.gitRead).not.toHaveBeenCalled();
+    expect(f.ghList).not.toHaveBeenCalled();
+    expect(f.repoOf).not.toHaveBeenCalled();
+  }
+});
+it('pins resume Git command identity and rejects same-count push substitutions', () => {
+  const file = 'scripts/operations/open-pr-io.mjs';
+  const source = readFileSync(file, 'utf8');
+  const entry = JSON.parse(readFileSync('scripts/push-gate-allowlist.json', 'utf8')).entries[file];
+  expect(findRawPushes(source, file, entry.commands)).toHaveLength(entry.sites);
+  const mutant = source.replace("['ls-remote', 'origin',", "['push', 'origin',");
+  expect(mutant).not.toBe(source);
+  expect(findRawPushes(mutant, file)).toHaveLength(entry.sites);
+  expect(() => findRawPushes(mutant, file, entry.commands)).toThrow(/command.*not pinned/);
+  expect(entry.commands).toEqual([['ls-remote']]);
+});
 it('T1 proves absence and replays exactly once, retaining the probe evidence', async () => {
   const f = fixture(); const out = await f.apply();
   expect(f.spawn).toHaveBeenCalledTimes(1);
@@ -97,7 +130,7 @@ it.each([
 it('T10 uses the clone repo, exact non-search argv, cwd and credential env', async () => {
   const f = fixture(); await f.apply();
   expect(f.repoOf).toHaveBeenCalledWith(cwd);
-  expect(f.gitRead).toHaveBeenCalledWith(['ls-remote', 'origin', `refs/heads/${ref}`], expect.objectContaining({ cwd, env: f.env }));
+  expect(f.gitRead).toHaveBeenCalledWith('git', ['ls-remote', 'origin', `refs/heads/${ref}`], expect.objectContaining({ cwd, env: f.env, timeout: 60_000, maxBuffer: 1024 * 1024 }));
   expect(f.ghList).toHaveBeenCalledWith(['pr', 'list', '--repo', 'web-everything/web-everything', '--head', ref,
     '--state', 'all', '--limit', '50', '--json', 'number,state,headRefName,headRefOid,baseRefName,isCrossRepository,author,url,labels'],
   expect.objectContaining({ cwd, env: f.env, timeout: 60_000 }));

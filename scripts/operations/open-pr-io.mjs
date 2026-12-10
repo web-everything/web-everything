@@ -152,7 +152,8 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
   git: gitOpt,
   ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, { ...opts, maxBuffer: 1024 * 1024 }) : undefined,
-  gitRead = spawn === spawnSync ? (args, opts) => execFileSync('git', args, { ...opts, maxBuffer: 1024 * 1024 }) : undefined,
+  // Keep the executable and literal argv at the call site so the push gate can pin the command.
+  gitRead = spawn === spawnSync ? execFileSync : undefined,
   repoOf = spawn === spawnSync ? c => canonicalizeSlug(originSlugOf(c)) : undefined,
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
   dupBornAs = spawn !== spawnSync ? () => [] : ({ env: execEnv, ...opts }) => checkDuplicateBornAs({ ...opts, exec: (cmd, args) => execFileSync(cmd, args, { cwd, env: execEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }) }),
@@ -269,6 +270,13 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
     const { ref, argv } = entry.payload ?? {};
     if (!Array.isArray(argv) || !argv.every(a => typeof a === 'string')) return unknown('invalid payload argv');
     if (argv.includes('--dry-run') || argv.includes('--check')) return unknown('request never opens a PR');
+    const flagsFor = name => argv.filter(a => a === `--${name}` || a.startsWith(`--${name}=`));
+    const refs = flagsFor('ref');
+    if (refs.length !== 1 || refs[0] !== `--ref=${ref}`) return unknown('payload ref is not bound to executed argv; resolve by hand');
+    // The probe reads the runner clone's origin only. Overrides require manual resolution, never
+    // evidence from a different checkout or remote. Reject even duplicate or valueless flags.
+    if (flagsFor('repo').length || flagsFor('remote').length) return unknown('repository or remote override cannot be probed; resolve by hand');
+    if (flagsFor('sha').length !== 1) return unknown('ambiguous payload sha; resolve by hand');
     const shas = argv.filter(a => a.startsWith('--sha='));
     const sha = shas.length === 1 ? shas[0].slice(6) : '';
     const shape = decideResumeProbe({ rows: [], ref, sha });
@@ -276,7 +284,9 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
     if (![ghList, gitRead, repoOf].every(f => typeof f === 'function')) return unknown('no probe in rehearsal');
     try {
       const opts = { cwd, env: envOpt ?? resolveEnv(), encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024 };
-      const tip = String(gitRead(['ls-remote', 'origin', `refs/heads/${ref}`], opts)).trim().split('\n');
+      const tip = String(gitRead('git', ['ls-remote', 'origin', `refs/heads/${ref}`], {
+        cwd: opts.cwd, env: opts.env, encoding: opts.encoding, timeout: opts.timeout, maxBuffer: opts.maxBuffer,
+      })).trim().split('\n');
       if (tip.length !== 1 || tip[0].split(/\s+/).length !== 2 ||
           tip[0].split(/\s+/)[0] !== sha || tip[0].split(/\s+/)[1] !== `refs/heads/${ref}`) return unknown('remote tip is not the payload sha and ref');
       const repo = repoOf(cwd);
