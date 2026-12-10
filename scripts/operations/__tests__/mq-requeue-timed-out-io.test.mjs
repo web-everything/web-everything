@@ -219,7 +219,7 @@ function fixture() {
     }
     if (a.includes(`/issues/${pr}/comments`)) return json(f.bad === 'comments' ? [{}] : [[]]);
     if (a.includes('/rules') || a.includes('/rulesets')) return json([[]]);
-    if (a.includes('/branches/main')) return json({ protection: { required_status_checks: { contexts: ['test'], checks: [] } } });
+    if (a.includes('/branches/main')) return json({ protected: true, protection: { required_status_checks: { contexts: ['test'], checks: [] } } });
     if (a.includes('actions/runs?branch=main')) return json({ total_count: 0, workflow_runs: [] });
     if (args.at(-1) === 'user') return json({ login: actor });
     throw new Error(`unported injected call: ${bin} ${a}`);
@@ -310,7 +310,7 @@ async function binding(f) {
   return OPERATIONS[MQ_REQUEUE_OP]();
 }
 async function declaredPlan(b, instruction = input) {
-  const steps = Object.fromEntries(b.declaration.steps.map(s => [s.name, s]));
+  const steps = Object.fromEntries(b.declaration.steps.map(s => [s.name, s.step]));
   const read = await steps.read.fn({ input: instruction });
   const verdict = await steps.plan.fn({ input: instruction, findings: { read } });
   return { verdict, effects: await steps.write.effects({ verdict }) };
