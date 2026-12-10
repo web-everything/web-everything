@@ -23,12 +23,9 @@ afterAll(() => {
   developerTools.mockRestore();
   syncBuiltinESMExports();
 });
-// This test-only seam loads temporary mutants; no production loader reads it.
-// A data URL loads the temp copy without depending on Vite's served-root paths.
-const { laneGitHardeningEnv, scrubGitLocationEnv, riskyLaneConfig } = process.env.LANE_SSH_ORIGIN_MUTANT_MODULE
-  ? await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(
-    readFileSync(process.env.LANE_SSH_ORIGIN_MUTANT_MODULE, 'utf8')).toString('base64')}`)
-  : await import('../lane-git-hardening.mjs');
+// Acceptance always exercises the repository implementation, regardless of ambient env.
+const loadHardeningUnderTest = () => import('../lane-git-hardening.mjs');
+const { laneGitHardeningEnv, scrubGitLocationEnv, riskyLaneConfig } = await loadHardeningUnderTest();
 
 describe('existing-lane SSH-origin credential boundary', () => {
   const gitBinary = '/usr/bin/git';
@@ -117,6 +114,25 @@ describe('existing-lane SSH-origin credential boundary', () => {
     } finally {
       server = undefined;
       if (root) rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('S7 ignores an ambient module override and tests only repository hardening', async () => {
+    const replacement = join(root, 'replacement.mjs');
+    writeFileSync(replacement, `import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(marker('replacement'))}, 'ran');
+      export const laneGitHardeningEnv = env => env;
+      export const scrubGitLocationEnv = env => env;
+      export const riskyLaneConfig = () => [];`);
+    vi.stubEnv('LANE_SSH_ORIGIN_MUTANT_MODULE', replacement);
+    try {
+      const loaded = await loadHardeningUnderTest();
+      expect(existsSync(marker('replacement')), 'replacement module executed').toBe(false);
+      expect(loaded.laneGitHardeningEnv).toBe(laneGitHardeningEnv);
+      expect(loaded.scrubGitLocationEnv).toBe(scrubGitLocationEnv);
+      expect(loaded.riskyLaneConfig).toBe(riskyLaneConfig);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
