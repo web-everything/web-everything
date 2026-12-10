@@ -188,14 +188,14 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     if (reason === 'manual' || reason === 'merged') continue;
     const testedHead = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
     if (testedHead && testedHead !== currentHead) continue;
-    // A base-dependent conflict is not head-failure evidence, but only while the live PR is CLEAN (checked below).
+    if (reason !== 'merge_conflict' && !mqFailureReasons.has(reason))
+      return hold('unknown removal reason; operator must inspect history and enqueue manually', 'removal-reason-unknown');
+    if (event.bindingError === true) return hold('no commit binding for merge-queue removal; operator must inspect history and enqueue manually', 'removal-unbound');
     // A base-dependent conflict is not head-failure evidence, but only while the live PR is CLEAN (checked below).
     if (reason === 'merge_conflict') {
       mergeConflictRemovals++;
       continue;
     }
-    if (!mqFailureReasons.has(reason))
-      return hold('unknown removal reason; operator must inspect history and enqueue manually', 'removal-reason-unknown');
     if (!testedHead) {
       return hold('no commit binding for merge-queue removal; operator must inspect history and enqueue manually', 'removal-unbound');
     }
@@ -292,7 +292,11 @@ export function readMqTimeline({ repo, pr, exec = execFileSync } = {}) {
     const stdout = error?.stdout;
     if (error?.status !== 1 || error.signal || !(typeof stdout === 'string' || Buffer.isBuffer(stdout)) || !stdout.length
       || Buffer.byteLength(stdout) > 4 * 1024 * 1024) return unreadable();
-    try { return validate(JSON.parse(stdout.toString('utf8'))); } catch { return unreadable(); }
+    try {
+      const parsed = JSON.parse(stdout.toString('utf8'));
+      if (!(Array.isArray(parsed?.errors) && parsed.errors.length >= 1)) return unreadable();
+      return validate(parsed);
+    } catch { return unreadable(); }
   }
 }
 

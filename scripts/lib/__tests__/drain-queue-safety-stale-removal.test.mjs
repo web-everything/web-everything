@@ -77,6 +77,26 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
     expect(f.reads()).toHaveLength(0);
     expect(f.bindings()[0]).toBe(`mq-same-head-binding: #${pr} head ${H} hold=yes code=removal-unbound removals=none:unbound:none:failed_checks`);
   });
+  it.each([
+    ['merge_conflict', 'removal-unbound', unboundText],
+    ['manual', undefined, null],
+    ['ci_setup_dead', 'removal-reason-unknown', `unknown removal reason${operator}`],
+  ])('T2a+ partial beforeCommit error preserves reason precedence for %s with a CLEAN PR', (reason, code, text) => {
+    const f = fixture([], { answer: thrown(JSON.stringify(body([removal(reason)], [{ path: bindingPath }]))), mergeState: 'CLEAN' });
+    expect(mq.readMqTimeline({ repo, pr, exec: f.exec })).toEqual(timeline({ ...removal(reason), beforeCommit: null, bindingError: true }));
+    const result = f.guard();
+    expect(result).toEqual({ hold: code !== undefined, line: text === null ? null : holdLine(text) });
+    expect(result.code).toBe(code);
+    expect(f.reads()).toHaveLength(0);
+  });
+  it.each([undefined, []])('T2b+ exit-1 timeline without nonempty GraphQL errors (%j) stays unreadable', errors => {
+    const f = fixture([], { answer: thrown(JSON.stringify(body([removal()], errors))) });
+    expect(mq.readMqTimeline({ repo, pr, exec: f.exec })).toEqual({ error: 'unreadable merge-queue timeline' });
+    const result = f.guard();
+    expect(result.line).toBe(holdLine('unreadable merge-queue timeline; inspect timeline before retrying'));
+    expect(result.code).toBe('timeline-unreadable');
+    expect(f.reads()).toHaveLength(0);
+  });
   const badAnswers = [
     body([removal()], [{ path: ['repository', 'pullRequest'] }]), body([removal()], [{}]),
     ...[5, '0', -1, 0.5].map(i => body([removal()], [{ path: [...bindingPath.slice(0, 4), i, 'beforeCommit'] }])),
