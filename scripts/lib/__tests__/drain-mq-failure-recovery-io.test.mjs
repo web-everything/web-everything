@@ -11,6 +11,7 @@ const guard = { hold: true, line: `mq-same-head-failed: #42 head ${identity.head
 const failureLog = 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected true';
 function fixture(mode = 'real', jobLog = failureLog) {
   let state = {};
+  const labels = [{ name: 'ready-to-merge' }];
   const ledger = createMqFailureLedger({ io: { atomicUpdate(update) {
     const next = update(structuredClone(state)); state = structuredClone(next.state); return next.result;
   } } });
@@ -34,12 +35,16 @@ function fixture(mode = 'real', jobLog = failureLog) {
     } } } });
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: mode === 'stale head' ? 'd'.repeat(40) : identity.head,
       mergeStateStatus: mode === 'conflict' ? 'DIRTY' : 'CLEAN', baseRefName: 'main', state: 'OPEN', isDraft: false,
-      labels: mode === 'unknown labels' ? null : [{ name: 'ready-to-merge' }] });
+      labels: mode === 'unknown labels' ? null : labels });
     const endpoint = args.find(arg => arg.startsWith(`repos/${identity.repo}/`));
     if (args[0] === 'pr' && args[1] === 'comment') { expect(typeof options.input).toBe('string'); return ''; }
     if (args.includes('POST')) {
       const payload = JSON.parse(options.input);
-      if (endpoint.endsWith('/labels')) { expect(payload.labels).toEqual(['mq-failure-recovery']); return '[]'; }
+      if (endpoint.endsWith('/labels')) {
+        expect(payload.labels).toEqual(['mq-failure-recovery']);
+        for (const name of payload.labels) if (!labels.some(label => label.name === name)) labels.push({ name });
+        return JSON.stringify(labels);
+      }
     }
     if (endpoint?.includes('/compare/')) {
       if (mode === 'ancestor lookup throws') throw new Error('compare unavailable');
@@ -79,6 +84,7 @@ function fixture(mode = 'real', jobLog = failureLog) {
 describe('drain MQ failure production adapter', () => {
   it('real failure derives the timeline removal and emits comment plus label once per head', async () => {
     const f = fixture();
+    const claim = vi.spyOn(f.options.io.ledger, 'claim');
     expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: true, reason: expect.any(String) });
     const writes = f.writes();
     expect(writes).toHaveLength(2);
@@ -90,7 +96,9 @@ describe('drain MQ failure production adapter', () => {
     expect(runCall[1].join(' ')).toContain(`head_sha=${mergeHead}`);
     expect(runCall[1].join(' ')).not.toContain('branch=');
     expect(f.exec.mock.calls.some(([, args]) => args.includes(`repos/${identity.repo}/compare/${identity.head}...${mergeHead}`))).toBe(true);
+    claim.mockClear();
     expect(await routeMqFailureOnHold(f.options)).toMatchObject({ routed: false, reason: expect.stringMatching(/already/i) });
+    expect(claim.mock.calls.map(([args]) => args.kind)).toEqual(['route']);
     expect(f.writes()).toHaveLength(2);
     expect(f.exec.mock.calls.every(([, , opts]) => Number.isFinite(opts.timeout) && Number.isFinite(opts.maxBuffer))).toBe(true);
   });

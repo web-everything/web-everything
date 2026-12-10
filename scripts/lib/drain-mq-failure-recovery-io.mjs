@@ -179,7 +179,7 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
     const outcome = finish(result.action === 'routed', result.note ?? (result.action === 'routed'
       ? 'Real MQ failure routed for recovery' : 'MQ hold retained; operator inspection required'));
     const classification = evidenceState === 'read' ? classifyMqFailureEvidence(evidence) : 'none';
-    if (claimRefused && labelsState === 'complete' && !labels.labels.includes('mq-failure-recovery'))
+    if (claimRefused && !outcome.routed && labelsState === 'complete' && !labels.labels.includes('mq-failure-recovery'))
       finish(false, 'route slot held by an earlier exit; real evidence not routed');
     if (outcome.routed || claimCalled) return outcome;
     const decline = evidenceState === 'read' && labelsState === 'complete' && classification !== 'real';

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createMqFailureLedger } from '../mq-failure-ledger.mjs';
+import { drainMqFailureRecovery } from '../drain-mq-failure-recovery.mjs';
 
 const identity = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
 // Atomic storage contract: update(state) -> {state, result}; the adapter serializes
@@ -21,8 +22,89 @@ function storage(initial = {}) {
   };
 }
 const claim = (ledger, kind = 'route', overrides = {}) => ledger.claim({ ...identity, ...overrides, kind });
+const key = kind => JSON.stringify([identity.repo, identity.pr, identity.head, kind]);
+function routeOptions(ledger, labels = []) {
+  return { removal: identity, ledger, dryRun: false,
+    hold: { reason: 'mq-same-head-failed', historyComplete: true, mergeState: 'CLEAN', retriesExhausted: false },
+    io: {
+      collectEvidence: async () => ({ failedJobs: ['unit'], testFiles: ['tests/widget.test.mjs'],
+        assertions: ['FAIL tests/widget.test.mjs > retains state'], complete: true }),
+      readLabels: async () => ({ complete: true, labels: [...labels] }),
+      postComment: vi.fn(async () => ({ id: 1 })), addLabel: vi.fn(async () => {}),
+    } };
+}
 
 describe('mq failure once-per-head ledger', () => {
+  it('route_real_is_independent_and_persisted_with_bare_true_values', async () => {
+    const io = storage(), ledger = createMqFailureLedger({ io });
+    for (const kind of ['route', 'route-real', 'refresh']) expect(await claim(ledger, kind)).toEqual({ claimed: true });
+    expect(await claim(ledger, 'route-real')).toEqual({ claimed: false, note: 'Already routed this head' });
+    expect(io.snapshot()).toEqual({ [key('route')]: true, [key('route-real')]: true, [key('refresh')]: true });
+    const reloaded = createMqFailureLedger({ io: storage(io.snapshot()) });
+    for (const kind of ['route', 'route-real', 'refresh']) expect(await claim(reloaded, kind)).toMatchObject({ claimed: false });
+  });
+
+  it.each(['unknown', '', 'fix-fallback', 'refresh-successor', 'route-real '])(
+    'claim_allowlist_rejects_without_storage: %j', async kind => {
+      const io = storage();
+      await expect(claim(createMqFailureLedger({ io }), kind)).rejects.toThrow('Unknown MQ ledger claim kind');
+      expect(io.atomicUpdate).not.toHaveBeenCalled(); expect(io.snapshot()).toEqual({});
+    });
+
+  it('route_real_requires_route_key', async () => {
+    const io = storage(), ledger = createMqFailureLedger({ io });
+    expect(await claim(ledger, 'route-real')).toEqual({ claimed: false, note: 'Route slot not claimed; route-real refused' });
+    expect(io.snapshot()).toEqual({});
+    expect(await claim(ledger)).toEqual({ claimed: true });
+    expect(await claim(ledger, 'route-real')).toEqual({ claimed: true });
+  });
+
+  it.each([{ repo: 'acme/other' }, { pr: 43 }, { head: 'b'.repeat(40) }])(
+    'route_real_requires_same_identity_route: %j', async overrides => {
+      const io = storage(), ledger = createMqFailureLedger({ io }); await claim(ledger);
+      expect(await claim(ledger, 'route-real', overrides)).toEqual({ claimed: false, note: 'Route slot not claimed; route-real refused' });
+      expect(io.snapshot()).toEqual({ [key('route')]: true });
+    });
+
+  it.each([['route-real', 'route', 'route-real', 'route'], ['route', 'route-real', 'route', 'route-real']])(
+    'route_real_precondition_is_atomic: %j %j %j %j', async (...kinds) => {
+      const io = storage(), a = createMqFailureLedger({ io }), b = createMqFailureLedger({ io });
+      await Promise.all(kinds.map((kind, index) => claim(index % 2 ? a : b, kind)));
+      expect(io.snapshot()).toEqual({ [key('route')]: true, [key('route-real')]: true });
+      expect(io.atomicUpdate).toHaveBeenCalledTimes(4);
+    });
+
+  it.each([false, true])('concurrent_claims_two_ledger_instances: route preclaimed=%s', async preclaimed => {
+    const io = storage(), a = createMqFailureLedger({ io }), b = createMqFailureLedger({ io });
+    if (preclaimed) await claim(a);
+    const options = [routeOptions(a), routeOptions(b), routeOptions(a), routeOptions(b)];
+    const results = await Promise.all(options.map(option => drainMqFailureRecovery(option)));
+    const publications = preclaimed ? 1 : 2;
+    expect(results.filter(result => result.action === 'routed')).toHaveLength(publications);
+    expect(results.filter(result => result.action === 'skip')).toEqual(Array(4 - publications).fill({ action: 'skip', note: 'Already routed this head' }));
+    expect(options.reduce((count, option) => count + option.io.postComment.mock.calls.length, 0)).toBe(publications);
+    expect(options.reduce((count, option) => count + option.io.addLabel.mock.calls.length, 0)).toBe(publications);
+    expect(io.snapshot()).toEqual({ [key('route')]: true, [key('route-real')]: true });
+  });
+
+  it('concurrent_claims_two_ledger_instances_label_visible_after_addLabel', async () => {
+    const io = storage(), a = createMqFailureLedger({ io }), b = createMqFailureLedger({ io }), labels = [];
+    const claims = [], ledgers = [a, b].map(ledger => ({ claim: args => { claims.push(args.kind); return ledger.claim(args); } }));
+    const first = routeOptions(ledgers[0], labels);
+    let release; const publishedLabel = new Promise(resolve => { release = resolve; });
+    first.io.postComment.mockImplementation(async () => { expect(labels).toEqual([]); return { id: 1 }; });
+    first.io.addLabel.mockImplementation(async () => { labels.push('mq-failure-recovery'); release(); });
+    const later = [routeOptions(ledgers[1], labels), routeOptions(ledgers[0], labels), routeOptions(ledgers[1], labels)];
+    const publishing = drainMqFailureRecovery(first);
+    const pending = later.map(async options => { await publishedLabel; await publishing; return drainMqFailureRecovery(options); });
+    expect(await publishing).toEqual({ action: 'routed' });
+    expect(await Promise.all(pending)).toEqual(Array(3).fill({ action: 'skip', note: 'Already routed this head' }));
+    expect(claims).toEqual(['route', 'route', 'route', 'route']);
+    expect(first.io.postComment).toHaveBeenCalledTimes(1); expect(first.io.addLabel).toHaveBeenCalledTimes(1);
+    for (const options of later) { expect(options.io.postComment).not.toHaveBeenCalled(); expect(options.io.addLabel).not.toHaveBeenCalled(); }
+    expect(io.snapshot()).toEqual({ [key('route')]: true });
+  });
+
   it('atomically allows only one of concurrent claims for the same repo/PR/head', async () => {
     const io = storage();
     const a = createMqFailureLedger({ io });
@@ -95,6 +177,21 @@ describe('mq failure ledger production storage (real filesystem)', () => {
   const files = root => ({ dir: join(root, 'mq-failure-recovery'), file: join(root, 'mq-failure-recovery', 'ledger.json'),
     locks: join(root, 'mq-failure-recovery', 'locks') });
   const seed = (root, bytes) => { const { dir, file } = files(root); mkdirSync(dir, { recursive: true }); writeFileSync(file, bytes); };
+
+  it('persisted_refusal_after_restart', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    try {
+      const root = freshRoot(), first = createMqFailureLedger({ io: mqFailureLedgerStorage(root) });
+      expect(await claim(first)).toEqual({ claimed: true });
+      expect(await claim(first, 'route-real')).toEqual({ claimed: true });
+      const restarted = createMqFailureLedger({ io: mqFailureLedgerStorage(root) });
+      expect(await claim(restarted, 'route-real')).toEqual({ claimed: false, note: 'Already routed this head' });
+      const options = routeOptions(restarted);
+      expect(await drainMqFailureRecovery(options)).toEqual({ action: 'skip', note: 'Already routed this head' });
+      expect(options.io.postComment).not.toHaveBeenCalled(); expect(options.io.addLabel).not.toHaveBeenCalled();
+      expect(JSON.parse(readFileSync(files(root).file, 'utf8'))).toEqual({ [key('route')]: true, [key('route-real')]: true });
+    } finally { vi.useRealTimers(); }
+  });
 
   it('persists a claim durably and refuses the same head from an independent ledger instance', async () => {
     const root = freshRoot();

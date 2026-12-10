@@ -551,7 +551,11 @@ describe('route-slot exclusion and retained claims', () => {
       ledger: f.ledger, io: { ...f.io, collectEvidence: async () => evidence }, dryRun: false });
     expect(await core(H, { ...unknown(), complete: true })).toMatchObject({ note: expect.stringContaining('Unproven') });
     expect(f.ledger.claim).not.toHaveBeenCalled();
-    expect(await core(H, real())).toMatchObject({ note: 'Already routed this head' });
+    expect(await core(H, real())).toMatchObject({ action: 'routed' });
+    expect(f.ledger.claim.mock.calls.map(([args]) => args.kind)).toEqual(['route', 'route-real']);
+    expect(f.publications).toHaveLength(2);
+    expect(await core(H, real())).toMatchObject({ action: 'skip', note: 'Already routed this head' });
+    expect(f.publications).toHaveLength(2);
     expect(await core(H2, unknown())).toMatchObject({ note: expect.stringContaining('Unproven') });
     expect(await core(H2, real())).toMatchObject({ action: 'routed' });
     f.publications = []; f.evidence = await collected([realLog]);
@@ -559,17 +563,23 @@ describe('route-slot exclusion and retained claims', () => {
     expect(f.lines()).toContain('mq-failure-recovery: #7754 route slot held by an earlier exit; real evidence not routed');
     expect(f.publications).toHaveLength(0); expect(f.puts()).toHaveLength(0);
   });
-  it('exit wins the slot: the concurrent route publishes nothing', async () => {
+  it('exit_wins_route_then_route_real_publishes_once', async () => {
     const f = world(), guard = f.guard(), claim = f.ledger.claim;
     f.ledger.claim = async args => {
       const result = await claim(args);
-      if (result.claimed) {
+      if (args.kind === 'route' && result.claimed) {
         f.evidence = real();
-        expect(await f.route(guard)).toMatchObject({ reason: 'Already routed this head' });
+        expect(await f.route(guard)).toMatchObject({ routed: true });
       }
       return result;
     };
-    await f.route(guard); expect(f.publications).toHaveLength(0); expect(f.puts()).toHaveLength(1);
+    f.moveOnPut = true;
+    await f.route(guard); expect(f.publications).toHaveLength(2); expect(f.puts()).toHaveLength(1);
+    expect(f.head).toBe(H2);
+    const parsed = parseMqFailureRoute({ comment: { body: f.publications[0].body, author: { login: 'chalbert' } }, expected: { ...identity, head: H2 } });
+    expect(admitMqFailureRoute({ ...identity, head: H2, route: parsed })).toBeNull();
+    expect(await f.route(guard)).toMatchObject({ routed: false, reason: expect.stringContaining('Live head') });
+    expect(f.publications).toHaveLength(2); expect(f.puts()).toHaveLength(1);
   });
   it('route wins the slot: no exit PUT; consumer admission at H proceeds', async () => {
     const f = world(), guard = f.guard(); f.evidence = real();
@@ -597,5 +607,57 @@ describe('route-slot exclusion and retained claims', () => {
     await f.route(guard); expect(f.head).toBe(H2);
     f.evidence = real(); expect(await f.route(guard)).toMatchObject({ reason: expect.stringContaining('Live head') });
     expect(f.publications).toHaveLength(0); expect(f.puts()).toHaveLength(1);
+  });
+});
+
+describe('route-real wrapper outcomes', () => {
+  it('io_routed_outcome_not_overwritten', async () => {
+    const f = world(), guard = f.guard();
+    await f.route(guard); // A decline-time main refresh owns route, without a comment.
+    expect(f.slot()).toBe(true); expect(f.puts()).toHaveLength(1); expect(f.publications).toHaveLength(0);
+    f.evidence = real(); f.log.mockClear();
+    expect(await f.route(guard)).toMatchObject({ routed: true });
+    expect(f.publications).toHaveLength(2);
+    expect(f.lines()).toContain('mq-failure-recovery: #7754 Real MQ failure routed for recovery');
+    expect(f.lines().some(line => line.includes('route slot held by an earlier exit'))).toBe(false);
+    f.log.mockClear();
+    expect(await f.route(guard)).toEqual({ routed: false, reason: 'Already routed this head' });
+    expect(f.lines()).toContain('mq-failure-recovery: #7754 route slot held by an earlier exit; real evidence not routed');
+    expect(f.publications).toHaveLength(2); expect(f.puts()).toHaveLength(1);
+    expect(f.ledgerState()).toEqual({
+      [JSON.stringify([identity.repo, identity.pr, H, 'route'])]: true,
+      [JSON.stringify([identity.repo, identity.pr, H, 'route-real'])]: true,
+    });
+  });
+
+  it('decline_exit_claims_route_only', async () => {
+    const f = world(), guard = f.guard(), claim = vi.spyOn(f.ledger, 'claim');
+    expect(await f.route(guard)).toMatchObject({ routed: false });
+    expect(claim.mock.calls.map(([args]) => args.kind)).toEqual(['route']);
+    expect(f.puts()).toHaveLength(1); expect(f.publications).toHaveLength(0);
+  });
+
+  it('label_added_to_exit_held_head_blocks_route_real', async () => {
+    const f = world(), guard = f.guard(); await f.route(guard);
+    expect(f.slot()).toBe(true); expect(f.puts()).toHaveLength(1); expect(f.publications).toHaveLength(0);
+    f.labels.push('mq-failure-recovery'); f.evidence = real();
+    const claim = vi.spyOn(f.ledger, 'claim');
+    expect(await f.route(guard)).toEqual({ routed: false, reason: 'Already routed this head' });
+    expect(claim.mock.calls.map(([args]) => args.kind)).toEqual(['route']);
+    expect(f.publications).toHaveLength(0); expect(f.puts()).toHaveLength(1);
+  });
+
+  it('route_real_published_then_comment_fails_wrapper_log', async () => {
+    const f = world(), guard = f.guard(); await f.route(guard);
+    f.evidence = real(); f.log.mockClear();
+    const comment = vi.fn(async () => { throw new Error('publication unavailable'); }); f.io.postComment = comment;
+    const claim = vi.spyOn(f.ledger, 'claim');
+    expect(await f.route(guard)).toMatchObject({ routed: false, reason: expect.stringContaining('Route publication incomplete') });
+    expect(claim.mock.calls.map(([args]) => args.kind)).toEqual(['route', 'route-real']);
+    expect(comment).toHaveBeenCalledTimes(1);
+    expect(f.publications).toHaveLength(0); expect(f.puts()).toHaveLength(1);
+    expect(f.lines().some(line => line.includes('route slot held by an earlier exit'))).toBe(false);
+    expect(await f.route(guard)).toEqual({ routed: false, reason: 'Already routed this head' });
+    expect(comment).toHaveBeenCalledTimes(1); expect(f.puts()).toHaveLength(1);
   });
 });

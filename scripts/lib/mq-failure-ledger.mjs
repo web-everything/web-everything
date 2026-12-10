@@ -47,8 +47,10 @@ export function createMqFailureLedger({ io = mqFailureLedgerStorage() } = {}) {
   };
   return {
     claim(identity) {
-      if (!['route', 'refresh'].includes(identity.kind)) return Promise.reject(new TypeError('Unknown MQ ledger claim kind'));
+      if (!['route', 'route-real', 'refresh'].includes(identity.kind)) return Promise.reject(new TypeError('Unknown MQ ledger claim kind'));
       return transaction(identity, state => {
+        if (identity.kind === 'route-real' && state[keyFor({ ...identity, kind: 'route' })] !== true)
+          return { state, result: { claimed: false, note: 'Route slot not claimed; route-real refused' } };
         const key = keyFor(identity);
         if (state[key]) return { state, result: { claimed: false, note: identity.kind === 'refresh'
           ? 'Already refreshed; operator inspection required' : 'Already routed this head' } };
