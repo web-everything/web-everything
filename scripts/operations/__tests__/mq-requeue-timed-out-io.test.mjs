@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 
+vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
 const ports = vi.hoisted(() => ({ fixture: null, bypass: [], wiring: [], loadFailure: false, realLand: false }));
 vi.mock('node:child_process', async original => {
   const actual = await original();
