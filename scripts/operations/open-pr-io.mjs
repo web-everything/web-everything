@@ -152,8 +152,8 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   // a caller that injected `spawn` is a rehearsal/test and writes no shim.
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
   git: gitOpt,
-  ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, opts) : undefined,
-  gitRead = spawn === spawnSync ? (args, opts) => execFileSync('git', args, opts) : undefined,
+  ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, { ...opts, maxBuffer: opts?.maxBuffer ?? 8 * 1024 * 1024 }) : undefined,
+  gitRead = spawn === spawnSync ? (args, opts) => execFileSync('git', args, { ...opts, maxBuffer: opts?.maxBuffer ?? 8 * 1024 * 1024 }) : undefined,
   repoOf = spawn === spawnSync ? dir => canonicalizeSlug(originSlugOf(dir)) : undefined,
   trusted,
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
