@@ -916,8 +916,199 @@ export function formatHuman(metrics) {
   return lines.join('\n');
 }
 
+// Supervision reads only the handoff record; it never advances the session sweep cursor.
+const etFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+const etParts = (ms) => Object.fromEntries(etFormat.formatToParts(new Date(ms)).filter(p => p.type !== 'literal').map(p => [p.type, Number(p.value)]));
+function etInstant(year, month, day, hour = 0, minute = 0) {
+  const wall = Date.UTC(year, month - 1, day, hour, minute);
+  const d = new Date(wall);
+  if (d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day || hour > 23 || minute > 59) return null;
+  // Discover both offsets around transitions. Match the wall time back exactly: gaps
+  // have no candidate, and folds take the earlier of the two candidates.
+  const candidates = [];
+  for (const delta of [-36, -12, 12, 36]) {
+    const sample = wall + delta * 3600000, p = etParts(sample);
+    const offset = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - sample;
+    const candidate = wall - offset, c = etParts(candidate);
+    if (c.year === year && c.month === month && c.day === day && c.hour === hour && c.minute === minute) candidates.push(candidate);
+  }
+  return candidates.length ? Math.min(...candidates) : null;
+}
+export function parseWorkersLine(line, { until }) {
+  const match = /^(\d{2})-(\d{2}) (\d{2}):(\d{2}) ET /.exec(line);
+  if (!match) return null;
+  const [, month, day, hour, minute] = match.map(Number);
+  let year = etParts(stamp(until)).year, at = etInstant(year, month, day, hour, minute);
+  if (at !== null && at > stamp(until) + 86400000) at = etInstant(--year, month, day, hour, minute);
+  if (at === null) return null;
+  const text = line.slice(match[0].length), observations = [];
+  for (const m of text.matchAll(/#(\d+) MERGED/g)) observations.push({ kind: 'merge', pr: Number(m[1]) });
+  if (/\bqueued\b/i.test(text)) for (const m of text.matchAll(/\b([A-Z][A-Z0-9._-]{2,79}) rank \d+/g)) observations.push({ kind: 'queued', step: m[1] });
+  for (const m of text.matchAll(/\b([A-Z][A-Z0-9._-]{2,79})(?: rank \d+)?(?: queued)? \([^)]*\b(?:needs prep|prep owed)\b/gi)) {
+    if (/^[A-Z][A-Z0-9._-]{2,79}$/.test(m[1])) observations.push({ kind: 'prep-owed', step: m[1] });
+  }
+  const owed = /Prep (?:backfill )?owed: (.*)/i.exec(text);
+  if (owed) for (const item of owed[1].split(',')) {
+    const step = /^[A-Z][A-Z0-9._-]{2,79}/.exec(item.trim().replace(/\.$/, ''))?.[0];
+    if (step) observations.push({ kind: 'prep-owed', step });
+  }
+  if (/prep author [0-9a-f]{8}\b|deep prep for/i.test(text)) {
+    const tokens = [...text.matchAll(/(?<![A-Za-z0-9._-])[A-Z][A-Z0-9._-]{2,79}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/g)].map(m => m[0].replace(/\.$/, ''));
+    observations.push({ kind: 'prep-start', tokens });
+  }
+  const dispatch = /^([A-Z0-9][A-Za-z0-9._-]{0,79}) \(([a-z0-9._-]+)\) dispatched by approve-dispatch pid (\d+)\b/.exec(text);
+  if (dispatch) observations.push({ kind: 'dispatch', step: dispatch[1], slug: dispatch[2], pid: Number(dispatch[3]) });
+  const lifecycle = /^(?:\d{2}:\d{2} ET )?(START|END|RESUME) (?:codex-handoff-build pid (\d+)|([0-9a-f]{8})) ([A-Z0-9][A-Za-z0-9._-]{0,79})(?=\s|$)(.*)/.exec(text);
+  if (lifecycle) observations.push({ kind: lifecycle[1].toLowerCase(), ...(lifecycle[2] ? { pid: Number(lifecycle[2]) } : { agent: lifecycle[3] }), step: lifecycle[4], ...(lifecycle[1] === 'END' ? { failed: /STOPPED|FAIL/.test(lifecycle[5]) } : {}) });
+  if (/\bROUND\b/.test(text)) observations.push({ kind: 'round', cap: text.match(/\bN=(\d+)/)?.[1] === undefined ? null : Number(text.match(/\bN=(\d+)/)[1]), live: text.match(/live builds? (\d+)/)?.[1] === undefined ? null : Number(text.match(/live builds? (\d+)/)[1]) });
+  return { at: new Date(at).toISOString(), observations };
+}
+export function collectSupervisionInputs(window, { env = process.env, home = homedir(), io = fs } = {}) {
+  const handoff = env.WE_CORONER_HANDOFF || join(home, 'workspace/.operations/handoff'), sources = {}, workers = [], events = [];
+  const lookbackStart = stamp(window.since) - 7 * 86400000;
+  for (const [key, name, cap, file] of [['workers', 'workers.txt', env.WE_CORONER_WORKERS_TAIL, 0], ['buildEvents', 'build-events.jsonl', env.WE_CORONER_BUILD_EVENTS_TAIL, 1]]) {
+    const data = readBounded(join(handoff, 'state', name), { io, cap: positive(cap, 8 * MiB), tailOnly: true });
+    const source = sources[key] = { found: data.found, lines: data.lines.length, truncated: data.truncated, oldestAt: null, ...(file === 0 ? { unparsed: 0, driftSuspect: 0 } : { skipped: 0 }) };
+    data.lines.forEach((line, index) => {
+      let record;
+      if (file === 0) {
+        record = parseWorkersLine(line, { until: window.until });
+        if (!record) { source.unparsed++; return; }
+        if (/dispatched by approve-dispatch| START | END | RESUME /.test(line) && !record.observations.some(o => ['dispatch', 'start', 'end', 'resume'].includes(o.kind))) source.driftSuspect++;
+      } else {
+        const row = json(line);
+        if (!row || Array.isArray(row) || typeof row !== 'object' || typeof row.step !== 'string' || !Number.isFinite(stamp(row.ts))) { source.skipped++; return; }
+        record = { at: new Date(row.ts).toISOString(), observations: [{ kind: 'build', step: row.step, slug: row.slug, exit: row.exit, verdict: row.verdict }] };
+      }
+      if (source.oldestAt === null || stamp(record.at) < stamp(source.oldestAt)) source.oldestAt = record.at;
+      (file === 0 ? workers : events).push({ ...record, file, index });
+    });
+    source.coverage = !data.truncated || (source.oldestAt !== null && stamp(source.oldestAt) <= lookbackStart) ? 'full' : 'partial';
+  }
+  return { workers, events, sources, handoff };
+}
+export function supervisionMetrics({ workers = [], events = [], window }) {
+  const start = stamp(window.since), end = stamp(window.until), lookback = start - 7 * 86400000;
+  const observations = [...workers, ...events].flatMap(r => (r.observations ?? []).map((o, order) => ({ ...o, at: r.at, file: r.file, index: r.index, order })))
+    .filter(o => stamp(o.at) >= lookback && stamp(o.at) < end)
+    .sort((a, b) => stamp(a.at) - stamp(b.at) || a.file - b.file || a.index - b.index || a.order - b.order);
+  const prep = new Map(), owner = new Map(), prepClosed = [], ownerClosed = [], pids = new Map(), attempts = new Map(), queued = new Map(), built = new Set(), merges = new Set(), dispatched = new Set(), recorded = new Set(), byExit = new Map(), steps = new Set();
+  let ok = 0, parked = 0, failed = 0, dispatches = 0, unparsed = 0, zeroCap = 0;
+  const samples = [], latestDispatch = new Map(), agentAttempts = new Map(), claimedDispatches = new Set();
+  const close = (open, closed, o) => {
+    const previous = open.get(o.step);
+    if (!previous) return;
+    if (stamp(o.at) >= start) closed.push({ step: o.step, owedAt: previous.at, startAt: o.at, minutes: minutes(stamp(o.at) - stamp(previous.at)) });
+    open.delete(o.step);
+  };
+  for (const o of observations) {
+    const inside = stamp(o.at) >= start;
+    if (o.kind === 'prep-owed' && !prep.has(o.step)) prep.set(o.step, o);
+    if (o.kind === 'prep-start') for (const step of o.tokens) {
+      const previous = prep.get(step);
+      if (previous && (previous.file !== o.file || previous.index !== o.index)) close(prep, prepClosed, { ...o, step });
+    }
+    if (o.kind === 'dispatch') { pids.set(o.pid, o.slug); latestDispatch.set(o.step, `slug:${o.slug}`); }
+    if (['dispatch', 'build', 'start', 'end', 'resume'].includes(o.kind)) {
+      let key = ['dispatch', 'build'].includes(o.kind) ? `slug:${o.slug}` : pids.has(o.pid) ? `slug:${pids.get(o.pid)}` : `pid:${o.pid}`;
+      if (o.agent) {
+        const identity = `${o.step}:${o.agent}`;
+        if (!agentAttempts.has(identity)) {
+          const dispatch = latestDispatch.get(o.step);
+          // A dispatch and its agent lifecycle are two views of one attempt.
+          // Bind once, retain the identity across resumes, and never absorb a second agent.
+          const correlated = dispatch && !claimedDispatches.has(dispatch);
+          agentAttempts.set(identity, correlated ? dispatch : `agent:${o.agent}`);
+          if (correlated) claimedDispatches.add(dispatch);
+        }
+        key = agentAttempts.get(identity);
+      }
+      if (inside) { const keys = attempts.get(o.step) ?? new Set(); keys.add(key); attempts.set(o.step, keys); }
+      if (o.kind === 'build') recorded.add(key);
+      if (o.kind === 'dispatch' && inside) { dispatches++; dispatched.add(key); }
+      if (['dispatch', 'start', 'resume'].includes(o.kind) && owner.has(o.step) && stamp(o.at) > stamp(owner.get(o.step).at)) close(owner, ownerClosed, o);
+      if (((o.kind === 'build' && o.exit !== 0 && o.verdict !== 'PARKED') || (o.kind === 'end' && o.failed)) && !owner.has(o.step)) owner.set(o.step, o);
+    }
+    if (!inside) continue;
+    if (o.kind === 'build') {
+      steps.add(o.step); add(byExit, String(o.exit));
+      if (o.verdict === 'PARKED') parked++; else if (o.exit === 0) ok++; else failed++;
+      if (o.exit === 0 && o.verdict !== 'PARKED' && queued.has(o.step) && stamp(o.at) >= stamp(queued.get(o.step))) built.add(o.step);
+    }
+    if (o.kind === 'queued' && !queued.has(o.step)) queued.set(o.step, o.at);
+    if (o.kind === 'merge') merges.add(o.pr);
+    if (o.kind === 'round') {
+      if (o.cap === 0) zeroCap++;
+      if (o.cap == null || o.live == null) unparsed++;
+      else if (o.cap > 0) samples.push({ live: o.live, pct: o.live / o.cap * 100 });
+    }
+  }
+  const waits = (open, closed) => {
+    const durations = closed.map(o => o.minutes).sort((a, b) => a - b), n = durations.length;
+    return { closed, open: [...open].map(([step, o]) => ({ step, owedAt: o.at, ageMinutes: minutes(end - stamp(o.at)) })).sort((a, b) => stamp(a.owedAt) - stamp(b.owedAt) || compare(a.step, b.step)), medianMinutes: n ? round((durations[Math.floor((n - 1) / 2)] + durations[Math.floor(n / 2)]) / 2) : null, maxMinutes: n ? durations[n - 1] : null };
+  };
+  const reworked = [...attempts.values()].filter(keys => keys.size >= 2).length;
+  return {
+    builds: { total: ok + parked + failed, ok, parked, failed, byExit: ordered(byExit), steps: steps.size, dispatches, unrecorded: [...dispatched].filter(key => !recorded.has(key)).length },
+    prepWaits: waits(prep, prepClosed), ownerWaits: waits(owner, ownerClosed),
+    rework: { steps: attempts.size, reworked, pct: attempts.size ? round(reworked / attempts.size * 100) : null },
+    capacity: { samples: samples.length, meanLivePct: samples.length ? round(sum(samples.map(s => s.pct)) / samples.length) : null, peakLive: samples.length ? Math.max(...samples.map(s => s.live)) : null, unparsed, zeroCap },
+    merges: { prs: [...merges].sort((a, b) => a - b), count: merges.size },
+    plan: { queued: [...queued.keys()].sort(), built: built.size, pct: queued.size ? round(built.size / queued.size * 100) : null },
+    forecast: { status: 'no-source' },
+  };
+}
+function supervisionDays(until) {
+  const p = etParts(stamp(until) - 1), last = Date.UTC(p.year, p.month - 1, p.day);
+  const midnight = ms => { const d = new Date(ms); return etInstant(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()); };
+  return Array.from({ length: 7 }, (_, i) => {
+    const day = last - (6 - i) * 86400000, next = midnight(day + 86400000), end = Math.min(next, stamp(until));
+    // utc-day-slice-ok: day is UTC-anchored arithmetic for an ET calendar date; midnight() converts its bounds to ET instants.
+    return { day: new Date(day).toISOString().slice(0, 10), since: new Date(midnight(day)).toISOString(), until: new Date(end).toISOString(), partial: end < next };
+  });
+}
+function formatSupervision({ mode, window, supervision: m, days, sources }) {
+  const et = value => `${etFormat.format(new Date(value))} ET`;
+  const lines = [mode === 'weekly' ? `# Coroner weekly ${days[0].day} to ${days[6].day}` : `# Coroner supervision ${et(window.since)} to ${et(window.until)}`];
+  for (const [name, source] of Object.entries(sources)) if (source.coverage === 'partial') lines.push(`WARNING: ${name} coverage is partial; increase its tail cap or inspect the source for the full lookback.`);
+  const section = (name, text) => lines.push('', `## ${name}`, '', text);
+  const detail = value => JSON.stringify(value);
+  const waitText = waits => [...waits.open.map(o => `- Open ${o.step}: owed ${o.owedAt}, age ${o.ageMinutes} min`), ...waits.closed.map(o => `- Closed ${o.step}: ${o.owedAt} to ${o.startAt}, ${o.minutes} min`), `Median: ${waits.medianMinutes ?? 'n/a'} min; max: ${waits.maxMinutes ?? 'n/a'} min`].join('\n');
+  section('Builds', `Recorded outcomes: ${m.builds.ok}/${m.builds.total} ok; parked ${m.builds.parked}; failed ${m.builds.failed}.\n${detail(m.builds)}`);
+  section('Prep waits', waitText(m.prepWaits)); section('Owner waits', waitText(m.ownerWaits));
+  section('Rework', detail(m.rework)); section('Capacity', detail(m.capacity)); section('Merges', detail(m.merges));
+  section('Plan vs actual', detail(m.plan)); section('Forecast vs actual', 'no-source');
+  if (days.length) {
+    lines.push('', '| Day | Merges | Builds ok/total | Capacity % | Prep median | Owner median | Rework % | Plan % |', '| --- | --- | --- | --- | --- | --- | --- | --- |');
+    for (const d of days) lines.push(`| ${d.day}${d.partial ? ' (partial)' : ''} | ${d.merges.count} | ${d.builds.ok}/${d.builds.total} | ${d.capacity.meanLivePct ?? 'n/a'} | ${d.prepWaits.medianMinutes ?? 'n/a'} | ${d.ownerWaits.medianMinutes ?? 'n/a'} | ${d.rework.pct ?? 'n/a'} | ${d.plan.pct ?? 'n/a'} |`);
+  }
+  section('Sources', Object.entries(sources).map(([name, source]) => `- ${name}: ${detail(source)}`).join('\n'));
+  return lines.join('\n') + '\n';
+}
+function runSupervision(values, { env, home, now, io }) {
+  if ((values.supervision && values.weekly) || (values.weekly && values.since !== undefined) || values.since === 'last') throw new Error('usage: choose --supervision [--since=ISO] or --weekly without --since');
+  const until = values.until || now;
+  if (typeof until !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(until) || !Number.isFinite(stamp(until))) throw new Error('pass valid ISO --since and --until with since <= until');
+  const mode = values.weekly ? 'weekly' : 'supervision', bounds = values.weekly ? supervisionDays(until) : [];
+  const since = values.since ?? (values.weekly ? bounds[0].since : new Date(stamp(until) - 86400000).toISOString());
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(since) || !Number.isFinite(stamp(since)) || stamp(since) > stamp(until)) throw new Error('pass valid ISO --since and --until with since <= until');
+  const window = { since: new Date(since).toISOString(), until: new Date(until).toISOString() };
+  const input = collectSupervisionInputs(window, { env, home, io });
+  const metrics = { mode, window, supervision: supervisionMetrics({ ...input, window }), days: bounds.map(day => ({ ...day, ...supervisionMetrics({ ...input, window: day }) })), sources: input.sources };
+  const markdown = formatSupervision(metrics);
+  if (!values['no-save']) {
+    const out = values.out || join(input.handoff, 'state', values.weekly ? 'coroner-weekly-latest.md' : 'coroner-extract-latest.md');
+    io.mkdirSync(dirname(out), { recursive: true });
+    const tmp = `${out}.${randomUUID()}.tmp`;
+    try { io.writeFileSync(tmp, markdown, { flag: 'wx' }); io.renameSync(tmp, out); }
+    finally { try { io.unlinkSync(tmp); } catch { /* Already renamed or not created. */ } }
+  }
+  return { metrics, output: values.json ? JSON.stringify(metrics) : markdown };
+}
+
 export function runCoroner(argv, { env = process.env, home = homedir(), now = new Date().toISOString(), io = fs, gh = null } = {}) {
-  const { values } = parseArgs({ args: argv, options: { since: { type: 'string' }, until: { type: 'string' }, json: { type: 'boolean' }, state: { type: 'string' }, 'no-save': { type: 'boolean' } } });
+  const { values } = parseArgs({ args: argv, options: { supervision: { type: 'boolean' }, weekly: { type: 'boolean' }, out: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, json: { type: 'boolean' }, state: { type: 'string' }, 'no-save': { type: 'boolean' } } });
+  if (values.supervision || values.weekly) return runSupervision(values, { env, home, now, io });
   const statePath = values.state || env.WE_CORONER_STATE || join(home, 'workspace/.operations/state/coroner-last.json');
   let since = values.since;
   if (since === 'last') {
