@@ -59,11 +59,12 @@ function world(seed = [headKey()]) {
   f.io = { ledger: f.ledger, readTimeline: async () => ({ nodes: f.events(), hasPreviousPage: false }),
     readPr: async () => ({ headRefOid: f.head, mergeStateStatus: 'CLEAN', baseRefName: 'main', state: 'OPEN', isDraft: false }),
     readLabels: async () => ({ head: f.head, complete: true, labels: f.labels }),
-    collectEvidence: async () => f.evidence ?? ({ failedJobs: [], assertions: [], testFiles: [], complete: false }),
+    collectEvidence: async () => f.evidence ?? ({ failedJobs: [], assertions: [], testFiles: [], complete: true }),
     postComment: async () => { throw new Error('Unexpected publication'); }, addLabel: async () => { throw new Error('Unexpected publication'); } };
   f.exit = guard => route({ repo, pr: f.pr, head: f.head, guard, io: f.io, authorize: () => true, dryRun: false, now, log: l => f.log.push(l) });
   f.puts = () => f.calls.filter(a => a.includes('PUT'));
-  f.keys = () => JSON.parse(readFileSync(path, 'utf8'));
+  // Rollback/cap families count claims, excluding timestamp metadata; T13 checks the raw ledger.
+  f.keys = () => JSON.parse(readFileSync(path, 'utf8')).filter(key => !key.includes('~'));
   f.refused = reason => { const before = readFileSync(path, 'utf8'); f.run(); expect(f.puts()).toEqual([]);
     expect(readFileSync(path, 'utf8')).toBe(before); expect(f.log.join('\n')).toContain(`skipped (${reason})`); expect(f.unexpected).toEqual([]); };
   return f;
@@ -88,7 +89,7 @@ describe('DRAIN-MQ-REFRESH-PER-MAIN', () => {
     f.head = 'f'.repeat(40); f.run(); expect(f.puts()).toHaveLength(4);
   });
   it('T2 a new head can first claim and then reclaim at a later base', () => {
-    const f = world(); f.run(); f.head = H2; f.run(); f.tip = M2; f.run(); expect(f.puts()).toHaveLength(3);
+    const f = world(); f.run(); f.head = H2; f.run(); f.tip = M2; f.run({ now: now + 61 * 60_000 }); expect(f.puts()).toHaveLength(3);
     expect(f.keys()).toEqual([headKey(), `${headKey()}^${M}`, headKey(H2), `${headKey(H2)}^${M2}`]);
   });
   it('T2 refused PUT spends the re-claim even when main later moves', () => {
@@ -196,6 +197,54 @@ describe('DRAIN-MQ-REFRESH-PER-MAIN', () => {
     await f.exit(guard); expect(refresh).toHaveBeenCalledTimes(1); expect(f.log.join('\n')).toContain('route slot already owned; no refresh');
     refresh.mockClear(); f.evidence = { failedJobs: ['unit'], assertions: ['FAIL tests/widget.test.mjs > retains state'], testFiles: ['tests/widget.test.mjs'], complete: true };
     await f.exit(guard); expect(refresh).not.toHaveBeenCalled(); expect(f.puts()).toEqual([]);
+  });
+  it('T11 owned rearm refuses incomplete evidence before the write phase', async () => {
+    const f = world(); f.routeMode = true; f.evidence = { complete: false };
+    await f.ledger.claim({ repo, pr, head: H, kind: 'route' });
+    const guard = f.run(), refresh = vi.fn(guard.refreshAfterDecline);
+    await f.exit({ ...guard, refreshAfterDecline: refresh });
+    expect(refresh.mock.calls.map(([args]) => args.phase)).toEqual(['check']);
+    expect(f.puts()).toEqual([]);
+    expect(f.log.join('\n')).toContain('route slot already owned; evidence incomplete; no refresh');
+  });
+  it('T11 owned rearm refuses a recovery label appearing after the route claim', async () => {
+    const f = world(); f.routeMode = true; f.evidence = { complete: true };
+    await f.ledger.claim({ repo, pr, head: H, kind: 'route' });
+    const guard = f.run(), refresh = vi.fn(guard.refreshAfterDecline), claim = f.ledger.claim;
+    f.ledger.claim = async args => { const result = await claim(args); f.labels.push('mq-failure-recovery'); return result; };
+    await f.exit({ ...guard, refreshAfterDecline: refresh });
+    expect(refresh.mock.calls.map(([args]) => args.phase)).toEqual(['check']);
+    expect(f.puts()).toEqual([]);
+    expect(f.log.join('\n')).toContain('MQ recovery evidence or IO unavailable; operator inspection required');
+  });
+  it('T13 first accepted request settles for 60 minutes before one re-claim', () => {
+    const f = world([]); f.run();
+    f.run({ now: now + 5 * 60_000 });
+    expect(f.puts()).toHaveLength(1);
+    expect(f.log.join('\n')).toContain('already requested; first request settling');
+    expect(JSON.parse(readFileSync(f.path, 'utf8'))).toEqual([headKey(), `${headKey()}~${Math.floor(now / 60_000)}`]);
+    f.run({ now: now + 61 * 60_000 }); expect(f.puts()).toHaveLength(2);
+    f.run({ now: now + 122 * 60_000 }); expect(f.puts()).toHaveLength(2);
+  });
+  it.each([['x'], ['1', '2'], ['1', '1']].map(minutes => [minutes]))('T13 malformed or duplicate first-claim sidecar %j holds', minutes => {
+    const f = world([headKey(), ...minutes.map(minute => `${headKey()}~${minute}`)]);
+    f.refused('state unavailable; inspect shared refresh ledger and lock before retrying');
+  });
+  it('T13 settling is rechecked under the claim lock', () => {
+    const f = world(), open = fs.openSync; let interleaved = false;
+    vi.spyOn(fs, 'openSync').mockImplementation((path, ...args) => {
+      if (path === `${f.path}.lock` && !interleaved) {
+        interleaved = true; writeFileSync(f.path, JSON.stringify([headKey(), `${headKey()}~${Math.floor(now / 60_000)}`]));
+      }
+      return open(path, ...args);
+    });
+    f.run(); expect(interleaved).toBe(true); expect(f.puts()).toEqual([]);
+    expect(f.log.join('\n')).toContain('already requested; first request settling');
+  });
+  it('T13 sidecars consume neither the head nor PR re-claim cap', () => {
+    const f = world([headKey(), ...[H, H2, M2, M3].map(h => `${headKey(h)}~${Math.floor(now / 60_000) - 61}`)]);
+    f.run(); expect(f.puts()).toHaveLength(1);
+    expect(JSON.parse(readFileSync(f.path, 'utf8'))).toContain(`${headKey()}^${M}`);
   });
   it('T12 first claim argv and log are byte-equivalent, without base reads', () => {
     const f = world([]); f.run();

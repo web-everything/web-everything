@@ -98,7 +98,8 @@ export const productionIo = createDrainMqFailureRecoveryIo();
 /** MQ-ROUTE-EXIT-1: a readable, labels-complete, non-real pre-claim DECLINE offers main's
  * refresh in this call. Check all refresh gates without writing, claim the existing route slot,
  * then recheck live gates, including OPEN, non-draft main-base eligibility, before the refresh write.
- * An owned slot excludes a first refresh; only a spent-head re-claim at a new base may pass it.
+ * An owned slot admits only a spent-head re-claim with complete, non-real evidence from this call;
+ * live mq-failure-recovery labels block re-claims. First claims settle 60 minutes under the refresh lock.
  * Write-phase failures spend the slot; any head move restores eligibility. Misses, claims,
  * authorization refusals and throws retain the hold. Always retain the guard's enqueue hold.
  */
@@ -137,7 +138,7 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
       || live.state !== 'OPEN' || live.isDraft !== false)
       return finish(false, 'Live head or CLEAN main-base evidence unavailable; operator inspection required');
     const removal = { ...identity, mergeGroupHead: event.beforeCommit.oid };
-    const currentHead = async ({ refresh = false } = {}) => {
+    const currentHead = async ({ refresh = false, rearm = false } = {}) => {
       if (authorize() !== true) throw new Error('Authorization refused; operator inspection required');
       const current = await active.readPr({ repo, pr });
       if (current?.headRefOid !== head || (current.mergeStateStatus !== 'CLEAN'
@@ -147,7 +148,8 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
       const labels = await active.readLabels({ repo, pr });
       if (labels?.complete !== true || labels.head !== head || !Array.isArray(labels.labels)
         || labels.labels.some(name => typeof name !== 'string' || !name.length)
-        || sendBackReason(labels.labels) || redTeamLabelHoldReason(labels.labels))
+        || sendBackReason(labels.labels) || redTeamLabelHoldReason(labels.labels)
+        || rearm && labels.labels.includes('mq-failure-recovery'))
         throw new Error('Labels unreadable or blocking; operator inspection required');
     };
     let evidence, labels, claimCalled = false, claimRefused = false;
@@ -197,10 +199,13 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
         finish(false, claim?.claimed === false ? 'route slot already owned; no refresh' : 'route slot unreadable; hold retained');
         return outcome;
       }
+      if (refresh === 'rearm' && claim.claimed === false && (evidence?.complete !== true || classification === 'real')) {
+        finish(false, 'route slot already owned; evidence incomplete; no refresh'); return outcome;
+      }
       if (refresh === 'rearm' && claim.claimed === false) finish(false, 'route slot already owned; re-claim at a new base');
     } catch { finish(false, 'route slot unreadable; hold retained'); return outcome; }
     finish(false, 'route slot claimed for main refresh');
-    await currentHead({ refresh: true });
+    await currentHead({ refresh: true, rearm: refresh === 'rearm' });
     await guard.refreshAfterDecline({ now, phase: 'write' });
     return outcome;
   } catch { return finish(false, 'MQ recovery evidence or IO unavailable; operator inspection required'); }

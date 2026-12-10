@@ -335,6 +335,15 @@ export function bindMqTimeline({ repo, timeline, exec }) {
 export const mqSameHeadRefreshStatePath = (env = process.env) => env.WE_DRAIN_MQ_REFRESH_STATE_PATH
   || join(homedir(), '.claude', 'conveyor', 'mq-same-head-refresh-state.json');
 
+const mqFirstRefreshSettling = (keys, key, at) => {
+  const sidecars = [...keys].filter(k => k.startsWith(`${key}~`));
+  if (!sidecars.length) return false; // Legacy claims have no settling timestamp.
+  const minute = sidecars[0].slice(key.length + 1);
+  if (sidecars.length !== 1 || !/^(0|[1-9]\d*)$/.test(minute) || !Number.isSafeInteger(Number(minute))
+    || !Number.isFinite(at)) throw new Error('invalid first refresh timestamp');
+  return Math.floor(at / 60_000) - Number(minute) < 60;
+};
+
 /** Append-only spent heads. All readers/writers share a lock, never a cached snapshot. */
 export function createMqSameHeadRefreshStore({ path = mqSameHeadRefreshStatePath() } = {}) {
   const load = () => {
@@ -342,20 +351,25 @@ export function createMqSameHeadRefreshStore({ path = mqSameHeadRefreshStatePath
     try { saved = JSON.parse(readFileSync(path, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return new Set(); throw error; }
     if (!Array.isArray(saved) || saved.some(key => typeof key !== 'string')) throw new Error('invalid refresh ledger');
+    const sidecars = saved.filter(key => key.includes('~'));
+    if (new Set(sidecars).size !== sidecars.length) throw new Error('duplicate first refresh timestamp');
     return new Set(saved);
   };
   return {
     has: key => load().has(key),
     keys: () => [...load()],
-    claim(key, { rearm } = {}) {
+    claim(key, { rearm, at } = {}) {
       // Contention never falls back to an unlocked write. A failed request also spends its head.
       mkdirSync(dirname(path), { recursive: true });
       return withFileLock(`${path}.lock`, () => {
         const keys = load();
         if (keys.has(key)) return false;
+        if (at !== undefined && (!Number.isFinite(at) || !Number.isSafeInteger(Math.floor(at / 60_000)) || at < 0)) throw new Error('invalid refresh clock');
         if (rearm && (!keys.has(rearm.headKey) || [...keys].some(k => k.startsWith(`${rearm.headKey}^`))
-          || [...keys].filter(k => k.startsWith(rearm.prPrefix) && k.includes('^')).length >= rearm.perPr)) return 'capped';
+          || [...keys].filter(k => k.startsWith(rearm.prPrefix) && k.includes('^') && !k.includes('~')).length >= rearm.perPr)) return 'capped';
+        if (rearm && mqFirstRefreshSettling(keys, rearm.headKey, at)) return 'settling';
         keys.add(key);
+        if (!rearm && at !== undefined) keys.add(`${key}~${Math.floor(at / 60_000)}`);
         writeJsonAtomic(path, [...keys], { mode: 0o600 });
         return true;
       }, { timeoutMs: 0 });
@@ -447,8 +461,11 @@ function mqRefreshChecksGreen(checks, exec, opts) {
  * Submitted job claims also protect later guards in this process while check history is unchanged.
  * Check-phase failures spend nothing; write-phase failures retain the route slot and any refresh claim.
  * A spent head may re-claim once at a live base tip it is behind (at most 3 re-claims per PR).
+ * First claims record a minute sidecar under the lock; re-claims wait 60 minutes (legacy heads
+ * without sidecars stay eligible). Invalid or duplicate sidecars refuse; sidecars consume no cap.
  * Re-read head, base branch and tip before claiming; enforce both caps under the ledger lock.
- * Only this re-claim may pass an owned decline-route slot. First-claim calls stay unchanged.
+ * An owned decline-route slot admits only a re-claim with complete non-real evidence and no live
+ * mq-failure-recovery label. First-claim argv and logs stay unchanged.
  */
 function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false,
   rerunState, now = Date.now(), phase }) {
@@ -487,9 +504,10 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
       if (!store.has(key)) return false;
       const keys = store.keys();
       if (keys.some(k => k.startsWith(`${key}^`))) { skip('already requested'); return true; }
-      if (keys.filter(k => k.startsWith(`${repo}#${pr}@`) && k.includes('^')).length >= 3) {
+      if (keys.filter(k => k.startsWith(`${repo}#${pr}@`) && k.includes('^') && !k.includes('~')).length >= 3) {
         skip('already requested; re-claim cap reached (3 per PR)'); return true;
       }
+      if (mqFirstRefreshSettling(keys, key, now)) { skip('already requested; first request settling'); return true; }
     } catch { unavailable(); return true; }
     try {
       const base = readBase(); if (!base) return true;
@@ -572,8 +590,8 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     if (base.tip !== rearm.tip) { skip('already requested; base moved'); return; }
   } catch { skip(stage); return; }
   try {
-    const claimed = rearm ? store.claim(`${key}^${rearm.tip}`, { rearm: { headKey: key, prPrefix: `${repo}#${pr}@`, perPr: 3 } }) : store.claim(key);
-    if (claimed !== true) { skip(claimed === 'capped' ? 'already requested; re-claim cap reached' : 'claim lost'); return; }
+    const claimed = rearm ? store.claim(`${key}^${rearm.tip}`, { at: now, rearm: { headKey: key, prPrefix: `${repo}#${pr}@`, perPr: 3 } }) : store.claim(key, { at: now });
+    if (claimed !== true) { skip(claimed === 'settling' ? 'already requested; first request settling' : claimed === 'capped' ? 'already requested; re-claim cap reached' : 'claim lost'); return; }
   }
   catch { unavailable(); return; }
   try {
