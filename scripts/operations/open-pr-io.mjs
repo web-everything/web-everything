@@ -3,8 +3,8 @@
  * @description THE IO SHELL of the `open-pr` declaration — one spawn of `we:scripts/pr-land.mjs`.
  *
  * It validates prepare isolation before shelling the home. Reads of its own, never writes, and only on resume
- * of an UNKNOWN submit: the clone's repo name from its git remote, one `git ls-remote`, the raw infra record,
- * `gh repo view` and one `gh pr list --head`. Every write stays in pr-land.
+ * of an UNKNOWN submit: the clone's repo name and fetch/push targets, one `git ls-remote`, the raw infra record,
+ * `gh repo view` for the ambient and listing targets, and one `gh pr list --head`. Every write stays in pr-land.
  *
  * WHEN THERE IS NO CREDENTIAL, IT FAILS AND SAYS SO. `pr-land.mjs` shells `gh`; on a host where `gh` cannot
  * authenticate the spawn returns a non-verdict and `classifySubmit` reports `unrun` — never `opened`, and
@@ -118,6 +118,14 @@ function bodyFilePath(path, cwd) {
 
 /** The decisions a gate may return; anything else (null, `{}`, a typo'd action) is a check error, never a pass. */
 const GATE_ACTIONS = Object.freeze(['pass', 'advise', 'refuse']);
+
+/** Preserve host identity alongside the shared canonical slug; ambiguous transports cannot prove a target. */
+function resumeTarget(url) {
+  if (typeof url !== 'string') return null;
+  const match = /^(?:https:\/\/(?:[^@/\s]+@)?|ssh:\/\/git@)([a-z0-9.-]+)\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/i.exec(url.trim())
+    ?? /^git@([a-z0-9.-]+):([\w.-]+\/[\w.-]+?)(?:\.git)?$/i.exec(url.trim());
+  return match ? { host: match[1].toLowerCase(), repo: canonicalizeSlug(match[2]) } : null;
+}
 
 /** The gate when its own check threw (or returned no usable decision): enforce fails CLOSED (refuse); advise/off
  *  proceed, loudly. If even the mode cannot be read here, that too is a refusal — this path never throws. */
@@ -267,6 +275,14 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
     if (!Array.isArray(argv) || argv.some(a => typeof a !== 'string')) return unknown('invalid payload argv');
     if (argv.includes('--dry-run') || argv.includes('--check')) return unknown('request never opens a PR');
     if (typeof entry.error !== 'string' || !entry.error.trim()) return unknown('attempt not proven finished');
+    // Only the home's terminal infra report is completion evidence. A timeout/kill (including a nested gh
+    // failure) can leave descendants or remote writes alive indefinitely; age never makes it safe to replay.
+    const report = entry.error.split('. The PR was NOT opened,')[0];
+    const finished = 'open-pr: pr-land did not report a result — blocked-on-infra';
+    if ((report !== finished && !report.startsWith(finished + ' — '))
+      || /\b(?:time[- ]?out|timed\s+out|ETIMEDOUT|SIG[A-Z0-9]+|kill(?:ed)?|terminat(?:ed|ion)|abort(?:ed)?)\b/i.test(report)) {
+      return unknown('attempt not proven finished; resolve by hand');
+    }
     const time = typeof entry.lastAttemptAt === 'string' ? Date.parse(entry.lastAttemptAt) : NaN;
     const clock = now();
     if (!Number.isFinite(time) || new Date(time).toISOString() !== entry.lastAttemptAt || !Number.isFinite(clock)
@@ -287,6 +303,19 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
       if (typeof tip !== 'string' || tip.trim() !== `${sha}\trefs/heads/${ref}`) return unknown('remote tip not proven; resolve by hand');
       const repo = repoOf ? repoOf(cwd) : canonicalizeSlug(originSlugOf(cwd));
       if (typeof repo !== 'string' || !repo.trim()) return unknown('origin repo not proven; resolve by hand');
+      const remotes = gitRead ? gitRead('git', ['remote', '-v'], {
+        cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      }) : execFileSync('git', ['remote', '-v'], {
+        cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const origins = typeof remotes === 'string' ? remotes.trim().split(/\r?\n/).filter(line => /^origin\s/.test(line)) : [];
+      const fetch = origins.filter(line => line.endsWith(' (fetch)')), push = origins.filter(line => line.endsWith(' (push)'));
+      const targetOf = line => resumeTarget(line?.match(/^origin\s+(\S+) \((?:fetch|push)\)$/)?.[1]);
+      const target = targetOf(fetch[0]), writeTarget = targetOf(push[0]);
+      if (origins.length !== 2 || fetch.length !== 1 || push.length !== 1 || !target || !writeTarget
+        || target.repo !== repo || writeTarget.repo !== repo || target.host !== writeTarget.host) {
+        return unknown('git target not proven; resolve by hand');
+      }
       try {
         const override = process.env.CONVEYOR_INFRA_FILE?.trim();
         const path = override || infraStorePath(primaryRootFromClone(cwd) ?? cwd);
@@ -302,6 +331,12 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
         const target = readGh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']);
         if (typeof target !== 'string' || !target.trim() || canonicalizeSlug(target.trim()) !== repo) return unknown('gh target repo differs from origin; resolve by hand');
       } catch (error) { return unknown(`gh target repo differs from origin; resolve by hand: ${String(error?.message ?? error)}`); }
+      try {
+        const listingTarget = resumeTarget(readGh(['repo', 'view', '--repo', repo, '--json', 'url', '-q', '.url']));
+        if (!listingTarget || listingTarget.host !== target.host || listingTarget.repo !== repo) {
+          return unknown('gh listing target not proven to match origin; resolve by hand');
+        }
+      } catch (error) { return unknown(`gh listing target not proven; resolve by hand: ${String(error?.message ?? error)}`); }
       return decideResumeProbe({ ref, sha, rows: JSON.parse(readGh(['pr', 'list', '--repo', repo, '--head', ref, '--state', 'all', '--limit', '50',
         '--json', 'number,state,headRefName,headRefOid,baseRefName,isCrossRepository,author,url,labels'])) });
     } catch (error) { return unknown(String(error?.message ?? error)); }
