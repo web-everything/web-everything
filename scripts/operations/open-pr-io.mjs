@@ -4,7 +4,7 @@
  *
  * It validates prepare isolation before shelling the home. Reads of its own, never writes, and only on
  * resume of an UNKNOWN submit: the clone's repo name from its git remote, one `git ls-remote` and one
- * `gh pr list --head`. Every write stays in pr-land. If this file ever grows an `https` import, the operation has become the problem it names.
+ * `gh repo view` followed by `gh pr list --head`. Every write stays in pr-land. If this file ever grows an `https` import, the operation has become the problem it names.
  *
  * WHEN THERE IS NO CREDENTIAL, IT FAILS AND SAYS SO. `pr-land.mjs` shells `gh`; on a host where `gh` cannot
  * authenticate the spawn returns a non-verdict and `classifySubmit` reports `unrun` — never `opened`, and
@@ -150,7 +150,7 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   // outcome before any gh call (never a crash where run.mjs builds the sinks). An explicit `env` skips resolution;
   // a caller that injected `spawn` is a rehearsal/test and writes no shim.
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
-  git: gitOpt,
+  git: gitOpt, now = Date.now,
   ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, { ...opts, maxBuffer: 1024 * 1024 }) : undefined,
   // Keep the executable and literal argv at the call site so the push gate can pin the command.
   gitRead = spawn === spawnSync ? execFileSync : undefined,
@@ -267,6 +267,11 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   runner.probeUnknown = entry => {
     const unknown = reason => ({ status: 'unknown', reason });
     if (typeof entry.error !== 'string' || !entry.error.trim()) return unknown('attempt not proven finished');
+    const attemptedAt = typeof entry.lastAttemptAt === 'string' &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(entry.lastAttemptAt)
+      ? Date.parse(entry.lastAttemptAt) : NaN;
+    const age = now() - attemptedAt;
+    if (!Number.isFinite(age) || age < 15 * 60_000) return unknown('attempt not settled');
     const { ref, argv } = entry.payload ?? {};
     if (!Array.isArray(argv) || !argv.every(a => typeof a === 'string')) return unknown('invalid payload argv');
     if (argv.includes('--dry-run') || argv.includes('--check')) return unknown('request never opens a PR');
@@ -291,6 +296,10 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
           tip[0].split(/\s+/)[0] !== sha || tip[0].split(/\s+/)[1] !== `refs/heads/${ref}`) return unknown('remote tip is not the payload sha and ref');
       const repo = repoOf(cwd);
       if (typeof repo !== 'string' || !repo.trim()) return unknown('repo unavailable');
+      let target;
+      try { target = String(ghList(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], opts)).trim(); }
+      catch { return unknown('gh target repo differs from origin; resolve by hand'); }
+      if (!target || canonicalizeSlug(target) !== repo) return unknown('gh target repo differs from origin; resolve by hand');
       const rows = JSON.parse(String(ghList(['pr', 'list', '--repo', repo, '--head', ref, '--state', 'all', '--limit', '50',
         '--json', 'number,state,headRefName,headRefOid,baseRefName,isCrossRepository,author,url,labels'], opts)));
       return decideResumeProbe({ rows, ref, sha });

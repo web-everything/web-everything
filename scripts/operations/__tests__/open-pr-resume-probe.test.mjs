@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { advance, startRun } from '../engine.mjs';
 import { createRegistry, op } from '../registry.mjs';
 import { effect } from '../step-kinds.mjs';
@@ -22,17 +23,19 @@ function fixture(options = {}, patch = {}, type = 'open-pr.submit') {
   const registry = createRegistry();
   registry.register(op('probe-fixture', { go: effect({ effects: () => [{ type, payload: { ref, argv }, idempotent: false }] }) }));
   const run = advance(startRun({ op: 'probe-fixture', id: 'probe-run', registry }), { registry });
-  Object.assign(run.effects[0], { status: 'pending', attempts: 1, error: 'HTTP 504 Gateway Timeout; lane ref is PUSHED', ...patch });
+  Object.assign(run.effects[0], { status: 'pending', attempts: 1, lastAttemptAt: '2026-12-10T16:45:00.000Z', error: 'HTTP 504 Gateway Timeout; lane ref is PUSHED', ...patch });
   const store = createMemoryRunStore(); store.write(run);
   const spawn = vi.fn(() => ({ status: 0, stdout: JSON.stringify({ reason: 'parked', pr: 777, reviewLabelApplied: true }) }));
-  const ghList = vi.fn(() => '[]');
+  const { ghList: listing = () => '[]', ...runnerOptions } = options;
+  const ghList = Object.hasOwn(options, 'ghList') && options.ghList === undefined ? undefined : vi.fn((args, opts) => args[0] === 'repo'
+    ? 'web-everything/web-everything' : listing(args, opts));
   const gitRead = vi.fn(() => `${sha}\trefs/heads/${ref}\n`);
   const repoOf = vi.fn(() => 'web-everything/web-everything');
-  const env = { PATH: 'fixture-path' };
-  const runner = createPrLandRunner({ cwd, env, spawn, ghList, gitRead, repoOf,
+  const env = { PATH: 'fixture-path', GH_REPO: 'web-everything/web-everything' };
+  const runner = createPrLandRunner({ cwd, env, spawn, ghList, gitRead, repoOf, now: () => Date.parse('2026-12-10T17:00:00Z'),
     prePrReview: ({ sha }) => ({ action: 'pass', sha }), canonicalAudit: ({ sha }) => ({ ok: true, sha }),
     loadSettings: () => ({ settings: { mode: 'enforce' } }), prepGate: () => ({ ok: true }),
-    readPrepBody: () => 'body', dupBornAs: () => [], git: () => { throw new Error('unexpected git'); }, ...options });
+    readPrepBody: () => 'body', dupBornAs: () => [], git: () => { throw new Error('unexpected git'); }, ...runnerOptions });
   return { run, store, spawn, ghList, gitRead, repoOf, env, runner,
     apply: () => applyPendingEffects(run, { store, sinks: createOpenPrSinks({ run: runner }) }) };
 }
@@ -65,8 +68,9 @@ it('refuses unbound executed ref or repository before reading evidence or replay
 });
 it('pins resume Git command identity and rejects same-count push substitutions', () => {
   const file = 'scripts/operations/open-pr-io.mjs';
-  const source = readFileSync(file, 'utf8');
-  const entry = JSON.parse(readFileSync('scripts/push-gate-allowlist.json', 'utf8')).entries[file];
+  const here = dirname(fileURLToPath(import.meta.url));
+  const source = readFileSync(join(here, '../open-pr-io.mjs'), 'utf8');
+  const entry = JSON.parse(readFileSync(join(here, '../../push-gate-allowlist.json'), 'utf8')).entries[file];
   expect(findRawPushes(source, file, entry.commands)).toHaveLength(entry.sites);
   const mutant = source.replace("['ls-remote', 'origin',", "['push', 'origin',");
   expect(mutant).not.toBe(source);
@@ -130,6 +134,8 @@ it.each([
 it('T10 uses the clone repo, exact non-search argv, cwd and credential env', async () => {
   const f = fixture(); await f.apply();
   expect(f.repoOf).toHaveBeenCalledWith(cwd);
+  expect(f.ghList).toHaveBeenNthCalledWith(1, ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'],
+    expect.objectContaining({ cwd, env: f.env, timeout: 60_000 }));
   expect(f.gitRead).toHaveBeenCalledWith('git', ['ls-remote', 'origin', `refs/heads/${ref}`], expect.objectContaining({ cwd, env: f.env, timeout: 60_000, maxBuffer: 1024 * 1024 }));
   expect(f.ghList).toHaveBeenCalledWith(['pr', 'list', '--repo', 'web-everything/web-everything', '--head', ref,
     '--state', 'all', '--limit', '50', '--json', 'number,state,headRefName,headRefOid,baseRefName,isCrossRepository,author,url,labels'],
@@ -143,11 +149,27 @@ it('T12 historical payload needs no infra store', async () => {
   const f = fixture({ gitRead: () => `${historicalSha} refs/heads/${historicalRef}` },
     { payload: { ref: historicalRef, argv: [`--ref=${historicalRef}`, `--sha=${historicalSha}`, '--base=main', '--park=review:pending', '--body-file=body.md'] } });
   const out = await f.apply(); expect(out.run.effects[0].resumeProbe.note).toContain('replaying 3eca9fe');
-  expect(f.ghList.mock.calls[0][0]).toContain(historicalRef);
+  expect(f.ghList.mock.calls.find(([args]) => args[0] === 'pr')[0]).toContain(historicalRef);
 });
 it.each([null, '', '   '])('T13 unfinished attempt %j makes zero reads', async error => {
   const f = fixture({}, { error }); await refuses(f, /attempt not proven finished/);
   expect(f.gitRead).not.toHaveBeenCalled(); expect(f.ghList).not.toHaveBeenCalled(); expect(f.repoOf).not.toHaveBeenCalled();
+});
+it.each([undefined, null, '', 'invalid', '2026-12-10', '2026-12-10T16:55:00Z', '2026-12-10T17:01:00Z'])('T13b unsettled attempt %j refuses with zero reads', async lastAttemptAt => {
+  const f = fixture({}, { lastAttemptAt });
+  await refuses(f, /attempt not settled/);
+  expect(f.gitRead).not.toHaveBeenCalled(); expect(f.ghList).not.toHaveBeenCalled(); expect(f.repoOf).not.toHaveBeenCalled();
+});
+it.each(['other/repo', '', 'throws'])('T14 gh target %j refuses before listing', async answer => {
+  const f = fixture();
+  f.ghList.mockImplementation(args => {
+    if (args[0] !== 'repo') return '[]';
+    if (answer === 'throws') throw new Error('repo view failed');
+    return answer;
+  });
+  await refuses(f, /gh target repo differs from origin; resolve by hand/);
+  expect(f.ghList).toHaveBeenCalledTimes(1);
+  expect(f.ghList.mock.calls[0][0][0]).toBe('repo');
 });
 it('pure decision exposes only absence as replayable', () => {
   expect(openPr.decideResumeProbe({ rows: [], ref, sha })).toMatchObject({ status: 'failed' });
