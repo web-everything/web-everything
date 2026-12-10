@@ -37,7 +37,7 @@ import { planPrepareBatches, prepareAheadNums } from '../../scripts/conveyor/bui
 import { isLanePreparePrFor, isPreparePrFor, prepareLaunchRefusal, recentMergedPrepare } from '../../scripts/conveyor/prepare-pr-match.mjs';
 import { readBuilderPrCapSettings } from '../../scripts/lib/open-pr-cap-scope.mjs';
 import { readPreparePolicy } from '../../scripts/conveyor/prepare-policy-settings.mjs';
-import { readInfraStore, resolveInfraStorePath, infraRecoveryCard, runInfraBlocked } from '../../scripts/conveyor/infra-blocked.mjs';
+import { readInfraStore, resolveInfraStorePath, infraRecoveryCard, runInfraBlocked, markManualRefusalUnderLock } from '../../scripts/conveyor/infra-blocked.mjs';
 import { producerBuildContext } from '../../scripts/operations/build-pr-authorship.mjs';
 import { withRuntimeAdmission, assertRuntimeAdmitted, validRuntimeGroupMembers } from '../../scripts/lib/runtime-admission.mjs';
 import { readBuildPrioritySettings, decideRuntimeAdmission } from '../../scripts/lib/build-queue.mjs';
@@ -1722,10 +1722,12 @@ export function cliPlanTick(payload, { exec = execFileSync, config = null, snaps
 
 /** The environment of this daemon's planning children (tick-core, and the round's early lane-pool read). */
 function planningChildEnv() {
-  return { ...process.env, [MAX_CONCURRENT_LANES_ENV]: BUILD_DAEMON_LANE_CAP_EXEMPT_VALUE,
+  const env = { ...process.env, [MAX_CONCURRENT_LANES_ENV]: BUILD_DAEMON_LANE_CAP_EXEMPT_VALUE,
     // Speed only (card xwn53th): this planning read re-proved every clean lane every tick (~50 s of the tick).
     // A clean lane's verdict is reused while its stat fingerprint is unchanged and the entry is young.
     [CLEAN_VERDICT_MEMO_ENV]: process.env[CLEAN_VERDICT_MEMO_ENV] ?? String(BUILD_DAEMON_CLEAN_VERDICT_MEMO_MS) };
+  delete env.WE_MANUAL_BUILD;
+  return env;
 }
 
 // #5322 — the exact read tick-core prefetches (`join(scripts/conveyor, '..', 'lane-pool.mjs')` normalises to this
@@ -2013,7 +2015,7 @@ export function cliListHolds() {
 }
 
 /** The dispatch-lane argv + env for one launch, with its bookkeeping/tick handoff files written under `dir`. */
-function prepareDispatchLaunch({ num, bookkeeping, launchKind = 'build', prepareFallback = false, lightRevalidate = false, groupMembers, batchExternalCap, tick, tickBookkeeping, tickAt }, dir) {
+function prepareDispatchLaunch({ num, bookkeeping, launchKind = 'build', prepareFallback = false, lightRevalidate = false, groupMembers, batchExternalCap, tick, tickBookkeeping, tickAt }, dir, { env: parentEnv = process.env, policyEnv = routingPolicyEnv } = {}) {
   const file = join(dir, 'bookkeeping.json');
   // dispatch-lane reuses the supplied tick, falling back to a re-read if the handoff is invalid.
   // Keep that re-read under the same lane-cap policy as cliPlanTick; otherwise a planned
@@ -2033,16 +2035,17 @@ function prepareDispatchLaunch({ num, bookkeeping, launchKind = 'build', prepare
     }), { mode: 0o600 });
     argv.push(`--tickFile=${tickFile}`);
   }
-  const env = { ...process.env, ...routingPolicyEnv(), WE_PREPARE_LIGHT_REVALIDATE_ITEM: lightRevalidate ? String(num) : '', ...(batchExternalCap != null ? { WE_BUILD_DAEMON_MAX_CONCURRENT_EXTERNAL: String(batchExternalCap) } : {}), ...(launchKind === 'prepare-item' && prepareFallback ? { WE_PROBATION_LAUNCH: 'off' } : {}), [MAX_CONCURRENT_LANES_ENV]: BUILD_DAEMON_LANE_CAP_EXEMPT_VALUE, WE_DISPATCH_RESERVE_LANE: '1' /* x87v3ed: lease the lane before the session launches */, WE_BUILD_DISPATCH_MODE: process.env.WE_BUILD_DISPATCH_MODE || 'mechanical' };
+  const env = { ...parentEnv, ...policyEnv(), WE_PREPARE_LIGHT_REVALIDATE_ITEM: lightRevalidate ? String(num) : '', ...(batchExternalCap != null ? { WE_BUILD_DAEMON_MAX_CONCURRENT_EXTERNAL: String(batchExternalCap) } : {}), ...(launchKind === 'prepare-item' && prepareFallback ? { WE_PROBATION_LAUNCH: 'off' } : {}), [MAX_CONCURRENT_LANES_ENV]: BUILD_DAEMON_LANE_CAP_EXEMPT_VALUE, WE_DISPATCH_RESERVE_LANE: '1' /* x87v3ed: lease the lane before the session launches */, WE_BUILD_DISPATCH_MODE: parentEnv.WE_BUILD_DISPATCH_MODE || 'mechanical' };
+  delete env.WE_MANUAL_BUILD;
   return { argv, env };
 }
 
-export function cliDispatch(args, { exec = execFileSync } = {}) {
+export function cliDispatch(args, { exec = execFileSync, readBase = launchBase, env, policyEnv, cwd = REPO_ROOT } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'build-dispatch-daemon-'));
-  const base = launchBase();
+  const base = readBase();
   try {
-    const { argv, env } = prepareDispatchLaunch(args, dir);
-    const text = exec('node', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, cwd: REPO_ROOT, env });
+    const launch = prepareDispatchLaunch(args, dir, { env, policyEnv });
+    const text = exec('node', launch.argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, cwd, env: launch.env });
     return { ...readDispatchOutcome(text), base };
   } catch (e) {
     if (e?.stdout) {
@@ -2199,13 +2202,25 @@ export function primaryInfraStoreEnv({ env = process.env, home = homedir() } = {
 export function cliRetryInfraBlocked({
   exec = execFileSync, env = process.env, home = homedir(), timeoutMs = INFRA_RETRY_TIMEOUT_MS,
   readEntries = path => readInfraStore(path), now = () => performance.now(),
-  readContext = producerBuildContext, readIdentity,
+  readContext = producerBuildContext, readIdentity, wallNow = Date.now, cwd = REPO_ROOT, markRefused = markManualRefusalUnderLock,
 } = {}) {
   const deadline = now() + timeoutMs;
   try {
     const childEnv = { ...env, ...primaryInfraStoreEnv({ env, home }) };
+    delete childEnv.WE_MANUAL_BUILD;
     const entries = readEntries(childEnv.CONVEYOR_INFRA_FILE || resolveInfraStorePath());
     const result = { retried: [], resumed: [], surfaced: [], waiting: [], failed: [], rearmed: [] };
+    const refused = (entry, reason) => {
+      if (entry.origin !== 'manual' || !String(reason).startsWith('manual-origin not admitted')) {
+        result.failed.push({ num: entry.num, refused: true, reason }); return;
+      }
+      let counted;
+      try { counted = markRefused(entry.num, reason, { expect: { ref: entry.ref, sha: entry.sha }, now: wallNow(), path: childEnv.CONVEYOR_INFRA_FILE || resolveInfraStorePath() }); }
+      catch (error) { counted = { status: 'lock-unavailable', reason: String(error?.message || error) }; }
+      if (counted?.status === 'marked') result.failed.push({ num: entry.num, refused: true, reason, counted });
+      else if (counted?.status === 'capped') result.surfaced.push({ num: entry.num, reason: counted.reason });
+      else if (!['gone', 'replaced'].includes(counted?.status)) result.waiting.push({ num: entry.num, waitSec: 0, reason: counted?.reason || counted?.status || 'lock-unavailable' });
+    };
     const deferRemaining = index => {
       // Nothing is removed from the store: deferred cards retry on the next daemon tick.
       result.timedOut = true;
@@ -2230,7 +2245,7 @@ export function cliRetryInfraBlocked({
         continue;
       }
       const admission = assertRuntimeAdmitted(entry, 'infra-recovery', { readIdentity });
-      if (!admission.admitted) { result.failed.push({ num: entry.num, refused: true, reason: admission.reason }); continue; }
+      if (!admission.admitted) { refused(entry, admission.reason); continue; }
       const groupMembers = entry.groupMembers ?? [];
       if (groupMembers.some(member => !assertRuntimeAdmitted({ num: member }, 'infra-recovery', { readIdentity }).admitted)) {
         result.failed.push({ num: entry.num, refused: true, reason: 'runtime admission refused group' }); continue;
@@ -2240,11 +2255,11 @@ export function cliRetryInfraBlocked({
       if (remainingMs <= 0) return deferRemaining(index);
       // Scope the child to this admitted identity; an unrestricted retry can publish other cards' PRs.
       const text = withRuntimeAdmission(entry, 'infra-recovery', () => exec('node', [fileURLToPath(import.meta.url), '--infra-retry', 'retry', `--num=${entry.num}`], {
-        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, cwd: REPO_ROOT,
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, cwd,
         timeout: remainingMs, killSignal: 'SIGTERM',
         env: childEnv,
       }), { readIdentity });
-      if (text?.outcome === 'runtime-refused') { result.failed.push({ num: entry.num, refused: true, reason: text.reason }); continue; }
+      if (text?.outcome === 'runtime-refused') { refused(entry, text.reason); continue; }
       const pass = JSON.parse(text || '{}');
       // Only collections participate in aggregation; error/deadline metadata stays separate.
       for (const key of ['retried', 'resumed', 'surfaced', 'waiting', 'failed', 'rearmed']) result[key].push(...(pass[key] ?? []));

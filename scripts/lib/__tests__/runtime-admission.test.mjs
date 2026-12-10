@@ -358,3 +358,41 @@ it.each([null, {}, '13', [null], [undefined], ['12\n'], Array(1)].map(members =>
     expect(exec.mock.calls[0][1].at(-1)).toBe('--num=13');
     expect(entries).toEqual(before);
   });
+
+// Manual provenance is derived at the recovery gate, never accepted from a payload.
+it('T9 manual recovery identity skips backlog only for a valid non-card lane slug', () => {
+  const root = mkdtempSync(join(tmpdir(), 'manual-identity-'));
+  const card = { num: 'a-b', ref: 'lane/a-b', origin: 'manual', groupMembers: [], manual: false };
+  try {
+    expect(runtime.readRuntimeRecoveryIdentity(card, { root })).toMatchObject({ manual: true, bornAs: undefined, id: undefined });
+    for (const num of ['A', '-x', 'a/b', '', 'a'.repeat(81), '1234', 'xabcdef0', 'a\\n']) {
+      expect(() => runtime.readRuntimeRecoveryIdentity({ ...card, num, ref: `lane/${num}` }, { root })).toThrow('invalid recovery identity');
+    }
+    for (const patch of [{ ref: 'lane/other' }, { builderContext: null }, { builderContext: '' },
+      { groupMembers: undefined }, { groupMembers: ['12'] }, { groupMembers: {} }]) {
+      expect(() => runtime.readRuntimeRecoveryIdentity({ ...card, ...patch }, { root })).toThrow('invalid recovery identity');
+    }
+    const payload = { num: '12', manual: true, bornAs: 'xabcdef0', id: 'xabcdef0-forged' };
+    expect(runtime.readRuntimeRecoveryIdentity(payload, { root })).toMatchObject({ manual: undefined, bornAs: undefined, id: undefined });
+    expect(() => runtime.readRuntimeRecoveryIdentity({ num: 'a-b', manual: true }, { root })).toThrow('invalid recovery identity');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+it.each([['lift', { mode: 'lift' }, true, 'runtime-unrestricted'],
+  ['held', { held: true }, false, 'manual-origin not admitted in held'],
+  ['only', { only: true, ids: ['a-b'] }, false, 'manual-origin not admitted in only'],
+  ['mode-only', { mode: 'only', ids: ['a-b'] }, false, 'manual-origin not admitted in only'],
+  ['missing', null, false, 'manual-origin not admitted in held'],
+  ['array', [], false, 'manual-origin not admitted in held'],
+  ['thenable', { then() {} }, false, 'manual-origin not admitted in held']])('T6/T7 manual settings %s', (_name, settings, admitted, reason) => {
+  expect(decideRuntimeAdmission({ num: 'a-b', manual: true }, 'infra-recovery', settings)).toEqual({ admitted, reason });
+});
+it('T9 other kinds ignore manual; non-manual admission decisions remain unchanged', () => {
+  for (const kind of ['build', 'route', 'infra-recovery']) {
+    expect(decideRuntimeAdmission({ num: '12' }, kind, { mode: 'lift' })).toEqual({ admitted: true, reason: 'runtime-unrestricted' });
+    expect(decideRuntimeAdmission({ num: '12' }, kind, { held: true })).toEqual({ admitted: false, reason: 'runtime-malformed' });
+    for (const admitted of [true, false]) expect(decideRuntimeAdmission({ num: '12' }, kind, only(admitted ? ['12'] : [])))
+      .toEqual({ admitted, reason: admitted ? 'runtime-listed' : 'runtime-only' });
+  }
+  expect(decideRuntimeAdmission({ num: '12', manual: true }, 'build', only(['12']))).toEqual({ admitted: true, reason: 'runtime-listed' });
+  expect(decideRuntimeAdmission({ num: '12', manual: true }, 'build', only([]))).toEqual({ admitted: false, reason: 'runtime-only' });
+});
