@@ -46,7 +46,7 @@ function fixture(nodes, { rest = {}, answer = body(nodes), mergeState = 'CLEAN',
     if (value instanceof Error) throw value;
     return typeof value === 'string' ? value : JSON.stringify(value);
   });
-  return { exec, log, calls, guard: () => mq.mqSameHeadGuard({ repo, pr, head, exec, log, now,
+  return { exec, log, calls, guard: () => mq.mqSameHeadGuard({ repo, pr, head, exec, log, bindingLog: log, now,
     quarantine: { readList: null }, readFreeze: () => ({ frozen: false }) }),
     reads: () => calls.filter(c => c.args[1]?.startsWith(`repos/${repo}/git/commits/`)),
     bindings: () => log.mock.calls.map(([line]) => line).filter(line => line.startsWith('mq-same-head-binding:')) };

@@ -1523,7 +1523,7 @@ function mqRetryDeclineReasonBase(evidence, holdLine) {
   return 'retry conditions not met';
 }
 
-export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, allowAlreadyQueued = true, refresh, routeFirstFailure = false, dryRun = false, now = Date.now(),
+export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, bindingLog = line => process.stderr.write(`${line}\n`), allowAlreadyQueued = true, refresh, routeFirstFailure = false, dryRun = false, now = Date.now(),
   // Hermetic under test: the live ops/quarantine branch is only consulted when a test injects a reader.
   readFreeze = readSharedFreeze,
   quarantine = { readList: process.env.VITEST || process.env.WE_UNDER_TEST ? null : () => readQuarantine() } } = {}) {
@@ -1554,7 +1554,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   }
   const removals = (timeline?.nodes ?? []).filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
     && !['manual', 'merged'].includes(mqRemovalReason(event)));
-  if (removals.length) log(`mq-same-head-binding: #${mqSafe(pr)} head ${mqSafe(head)} hold=${decision.hold ? 'yes' : 'no'} code=${decision.code ?? 'none'} removals=${removals.slice(0, 20).map(event => {
+  if (removals.length) bindingLog(`mq-same-head-binding: #${mqSafe(pr)} head ${mqSafe(head)} hold=${decision.hold ? 'yes' : 'no'} code=${decision.code ?? 'none'} removals=${removals.slice(0, 20).map(event => {
     const tested = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
     return `${mqOid(event.beforeCommit?.oid) ?? 'none'}:${tested ?? 'unbound'}:${tested ? event.restBound ? 'rest' : 'timeline' : 'none'}:${mqSafe(mqRemovalReason(event))}`;
   }).join(',')}${removals.length > 20 ? `,+${removals.length - 20} more` : ''}`);
