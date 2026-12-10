@@ -107,6 +107,12 @@ describe('mq-requeue-timed-out — S1 plan and independent gate refusals', () =>
     ['fail-closed', { gateRows: [{ id: 'ledger', status: 'fail-closed', reason: 'unreadable' }] }],
     ['unreadable', { gateRows: null, gateRowsError: 'read failed' }],
   ])('R10 drain-gates refuses %s (M17)', (_name, over) => refuses(over, 'drain-gates'));
+  it('R37 a terminal escape in a drain gate detail is stripped from the thrown refusal (M69)', () => {
+    let message = '';
+    try { plan({ gateRows: [{ id: 'ledger', status: 'hold', reason: 'bad\u001b[2Jwipe\u009b\u0007' }] }); } catch (e) { message = e.message; }
+    expect(message).toMatch(/✗ drain-gates: .*ledger hold: bad/);
+    expect(message).not.toMatch(/[\u001b\u009b\u0007]/);
+  });
   it.each([
     ['red', { names: ['test'], allowed: false, affected: [{ name: 'test', reason: 'failure' }] }],
     ['pending', { names: ['test'], allowed: false, affected: [{ name: 'test', reason: 'pending' }] }],
