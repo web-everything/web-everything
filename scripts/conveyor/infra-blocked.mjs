@@ -270,8 +270,12 @@ export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', r
     const key = normNum(num);
     const cur = s.find((e) => normNum(e?.num) === key);
     if (sha == null || String(sha) === String(cur?.sha ?? '')) return s;
+    // A rebuild cannot repair unproven manual lineage by overwriting its refusal evidence.
+    if (cur?.origin === 'manual') {
+      try { infraRecoveryCard(cur); } catch { return s; }
+    }
     return s.map((e) => (normNum(e?.num) === key
-      ? { ...Object.fromEntries(Object.entries(e).filter(([key]) => key !== 'origin' && key !== 'builderContext')),
+      ? { ...Object.fromEntries(Object.entries(e).filter(([key]) => (key !== 'origin' || e.origin !== 'manual') && key !== 'builderContext')),
         ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body,
         ...(origin === 'manual' && e.origin === 'manual' && typeof builderContext !== 'string' ? {} : { builderContext }),
         ...(e.origin === 'manual' && origin === 'manual' ? { origin } : {}),

@@ -109,6 +109,36 @@ it('T2 round trip and re-record preserve only proven manual lineage', () => {
   expect(attempted.origin).toBeUndefined();
   expect(() => identity(attempted)).toThrow('invalid recovery identity');
 });
+it('T2a SHA re-record cannot erase a manual row’s prior builder context', async () => {
+  const row = { ...manual(), builderContext: 'ctx' };
+  expect(() => infra.infraRecoveryCard(row)).toThrow('unproven infra recovery identity');
+  save([row]);
+  infra.recordInfraBlockIO({ ...manual(), sha: 'b'.repeat(40) }, { path, now: instant });
+  const [recorded] = infra.readInfraStore(path);
+  expect(() => infra.infraRecoveryCard(recorded)).toThrow('unproven infra recovery identity');
+  expect(recorded).toHaveProperty('builderContext', 'ctx');
+  const before = readFileSync(path, 'utf8'), exec = vi.fn();
+  await retry({ exec });
+  await daemon({ exec });
+  expect(exec).not.toHaveBeenCalled();
+  expect(readFileSync(path, 'utf8')).toBe(before);
+});
+
+it('T2b SHA re-record cannot turn an unknown origin into legacy recovery', async () => {
+  const row = { ...manual(), num: '12', ref: 'lane/12', origin: 'other' };
+  expect(() => infra.infraRecoveryCard(row)).toThrow('unproven infra recovery identity');
+  save([row]);
+  infra.recordInfraBlockIO({ num: row.num, ref: row.ref, sha: 'b'.repeat(40), groupMembers: [] }, { path, now: instant });
+  const [recorded] = infra.readInfraStore(path);
+  expect(() => infra.infraRecoveryCard(recorded)).toThrow('unproven infra recovery identity');
+  expect(recorded).toMatchObject({ origin: 'other', sha: 'b'.repeat(40) });
+  const before = readFileSync(path, 'utf8'), exec = vi.fn();
+  await retry({ exec });
+  await daemon({ exec });
+  expect(exec).not.toHaveBeenCalled();
+  expect(readFileSync(path, 'utf8')).toBe(before);
+});
+
 it('T3 gate 1 returns a proven manual row unchanged', () => { const row = manual(); expect(infra.infraRecoveryCard(row)).toBe(row); });
 it.each([{ builderContext: 'ctx' }, { builderContext: null }, { groupMembers: undefined }, { groupMembers: null },
   { groupMembers: ['1'] }, { groupMembers: {} }, { ref: 't-manual' }, { ref: 'lane/other' }])('T3/T4 malformed manual identity refuses both paths: %j', async patch => {
