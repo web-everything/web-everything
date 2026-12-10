@@ -151,8 +151,8 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   // a caller that injected `spawn` is a rehearsal/test and writes no shim.
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
   git: gitOpt,
-  ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, opts) : undefined,
-  gitRead = spawn === spawnSync ? (args, opts) => execFileSync('git', args, opts) : undefined,
+  ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, { ...opts, maxBuffer: 1024 * 1024 }) : undefined,
+  gitRead = spawn === spawnSync ? (args, opts) => execFileSync('git', args, { ...opts, maxBuffer: 1024 * 1024 }) : undefined,
   repoOf = spawn === spawnSync ? c => canonicalizeSlug(originSlugOf(c)) : undefined,
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
   dupBornAs = spawn !== spawnSync ? () => [] : ({ env: execEnv, ...opts }) => checkDuplicateBornAs({ ...opts, exec: (cmd, args) => execFileSync(cmd, args, { cwd, env: execEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }) }),
