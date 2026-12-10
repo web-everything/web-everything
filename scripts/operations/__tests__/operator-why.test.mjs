@@ -21,7 +21,7 @@ describe('why first-match owner rules', () => {
   const rows = [
     ['merged', { pr: { state: 'MERGED' }, standDown: { reason: 'x' } }, 'nobody', 'nothing (closed)', null],
     ['closed', { pr: { state: 'CLOSED' } }, 'nobody', 'nothing (closed)', null],
-    ['stand down', { standDown: { reason: 'judgment' } }, 'operator', 'stand-down answer (judgment)', 'stand-down-answer.mjs'],
+    ['stand down', { standDown: { reason: 'judgment' } }, 'orchestrator (R1035 stand-down)', 'stand-down answer (judgment)', 'stand-down-answer.mjs'],
     ['round cap', { pr: { labels: ['review:human'] }, logs: [{ name: 'fix', line: 'round-cap reached' }] }, 'operator', 'human review / park', 'grant-rounds'],
     ['human park', { pr: { labels: ['review:human'] } }, 'operator', 'human review / park', 'unpark'],
     ['live claim', { claims: [{ live: true, session: 'worker' }] }, 'fix daemon (worker)', 'fix round in progress', null],
@@ -85,6 +85,34 @@ describe('why first-match owner rules', () => {
     ['active PR', { card: { status: 'active' }, linkedPrs: [{ number: 7, explanation: { owner: 'drain' } }] }, 'drain', null],
     ['queued', { card: { status: 'open', queued: true }, logs: [{ name: 'builder', line: 'waiting for slot' }] }, 'builder', null],
   ]) it(name, () => { const out = explainWhy({ ...item, ...extra }); expect(out.owner).toBe(owner); if (op) expect(out.suggestedOp).toContain(op); if (name === 'active PR') expect(out.waitingFor).toContain('see why --pr=7'); });
+});
+describe('stand-down ownership', () => {
+  it.each(['judgment', 'mechanical', undefined].flatMap(reason => [[], ['review:human']].map(labels => ({ reason, labels }))))
+  ('stand-down row is owned by the orchestrator under R1035, never the operator (reason=$reason, labels=$labels)', ({ reason, labels }) => {
+    const out = explainWhy({ ...base, pr: { ...base.pr, labels }, standDown: reason === undefined ? {} : { reason } });
+    expect(out.owner).toBe('orchestrator (R1035 stand-down)');
+    expect(out.waitingFor).toBe(`stand-down answer (${reason ?? 'unknown'})`);
+    expect(out.suggestedOp).toBe('node scripts/conveyor/stand-down-answer.mjs 5017 --preview --repo=web-everything/web-everything --actor=<login> --channel=<where> --reason="<why>"');
+  });
+  it.each([false, true])('keeps human hold ownership without stand-down (delegated=%s)', humanHoldDelegated => {
+    const out = explainWhy({ ...base, pr: { ...base.pr, labels: ['review:human'] }, humanHoldDelegated });
+    expect(out.owner).toBe(humanHoldDelegated ? 'orchestrator (R1035)' : 'operator');
+  });
+  it('stand-down takes precedence over an undelegated human hold', () => {
+    const out = explainWhy({ ...base, pr: { ...base.pr, labels: ['review:human'] }, humanHoldDelegated: false, standDown: { reason: 'judgment' } });
+    expect(out.owner).toBe('orchestrator (R1035 stand-down)');
+  });
+  it('stand-down owner differs from the human hold owner and starts with orchestrator', () => {
+    const out = explainWhy({ ...base, standDown: { reason: 'judgment' } });
+    expect(out.owner).not.toBe('orchestrator (R1035)');
+    expect(out.owner.startsWith('orchestrator ')).toBe(true);
+  });
+  it('closed PR with stand-down keeps nobody ownership and no suggested operation', () => {
+    const out = explainWhy({ ...base, pr: { ...base.pr, state: 'CLOSED' }, standDown: { reason: 'x' } });
+    expect(out.owner).toBe('nobody');
+    expect(out.waitingFor).toBe('nothing (closed)');
+    expect(out.suggestedOp).toBeNull();
+  });
 });
 describe('why review:human with an operator send-back', () => {
   const sendBack = (createdAt, extra = {}) => ({ body: '🔁 review — changes requested\n\nRecorded by operator via chat.', createdAt, author: { login: 'chalbert' }, authorAssociation: 'MEMBER', ...extra });

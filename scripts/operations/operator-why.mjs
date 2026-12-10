@@ -90,7 +90,7 @@ export function explainWhy(facts) {
   const delegated = isPr && has('review:human') && f.humanHoldDelegated === true;
   const rules = [
     [isPr && /^(merged|closed)$/i.test(f.pr?.state ?? ''), () => row('nobody', 'nothing (closed)')],
-    [isPr && f.standDown, () => row('operator', `stand-down answer (${f.standDown.reason ?? 'unknown'})`, `node scripts/conveyor/stand-down-answer.mjs ${subject.id} --preview --repo=${f.repo} ${audit}`)],
+    [isPr && f.standDown, () => row('orchestrator (R1035 stand-down)', `stand-down answer (${f.standDown.reason ?? 'unknown'})`, `node scripts/conveyor/stand-down-answer.mjs ${subject.id} --preview --repo=${f.repo} ${audit}`)],
     [sentBack, () => {
       const live = f.claims?.find(c => c.live === true);
       if (live) return row(`fix daemon (${live.session ?? live.owner ?? 'unknown'})`, `fix round in progress: ${live.session ?? live.owner ?? 'unknown'}`);
