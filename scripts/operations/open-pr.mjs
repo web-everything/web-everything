@@ -407,6 +407,34 @@ export function classifySubmit({ status, signal, stdout = '', stderr = '', error
  *
  * PURE — reads the parsed payload, calls nothing, spawns nothing.
  */
+/** Pure resume evidence: absence permits replay; only one fully matching trusted open PR permits adoption. */
+export function decideResumeProbe({ rows, ref, sha, base, mode, parkLabel, trusted }) {
+  const unknown = reason => ({ status: 'unknown', reason });
+  const fullSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+  const plain = value => value !== null && typeof value === 'object'
+    && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+  if (typeof ref !== 'string' || !ref.startsWith('lane/') || !fullSha(sha)) return unknown('invalid lane ref or full sha');
+  if (!Array.isArray(rows)) return unknown('not a listing');
+  if (rows.length >= 50) return unknown('listing may be truncated; resolve by hand using the full PR history');
+  if (rows.some(r => !plain(r) || !Number.isInteger(r.number) || r.number <= 0
+    || !['OPEN', 'CLOSED', 'MERGED'].includes(r.state) || typeof r.headRefName !== 'string'
+    || typeof r.baseRefName !== 'string' || !fullSha(r.headRefOid) || typeof r.isCrossRepository !== 'boolean'
+    || !plain(r.author) || typeof r.author.login !== 'string' || !r.author.login.trim() || !Array.isArray(r.labels))) {
+    return unknown('malformed PR row');
+  }
+  const kept = rows.filter(r => r.headRefName === ref);
+  if (!kept.length) return { status: 'failed', note: `no PR on ${ref} in any state; replaying ${sha.slice(0, 7)}` };
+  const r = kept[0];
+  if (kept.length === 1 && r.headRefOid === sha && r.state === 'OPEN' && r.isCrossRepository === false
+    && r.baseRefName === base && Array.isArray(trusted) && trusted.includes(r.author.login.toLowerCase().replace(/^app\//, ''))) {
+    return { status: 'applied', result: { outcome: 'opened', reason: 'adopted-on-resume', pr: r.number, url: r.url,
+      detail: `PR #${r.number} found on resume for ${ref}@${sha.slice(0, 7)}; pr-land not re-run`,
+      ...(mode === 'park' ? (r.labels.some(label => label?.name === parkLabel) ? {} : { labelStep: 'missing', reviewLabel: parkLabel })
+        : { labelStep: 'deferred' }) } };
+  }
+  return unknown(`${kept.length} PR(s) on ${ref}: ${kept.map(r => `#${r.number} ${r.state} ${r.author.login} ${r.headRefOid.slice(0, 7)}`).join('; ')}`);
+}
+
 export function extractSubmitResult(payload) {
   const result = payload?.findings?.submit?.effects?.[0]?.result;
   if (result && typeof result === 'object') return result;
