@@ -307,6 +307,7 @@
     "scripts/operations/land-human-only-io.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":2},
     "scripts/operations/land-prevention-card.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":7},
     "scripts/operations/machine-pr-title.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":1},
+    "scripts/operations/open-pr-io.mjs": {"status":"pending-migration","reason":"Two read-only resume remote-tip call sites: injected gitRead transport and execFileSync fallback. Both pin ls-remote with literal process options; no push or ref mutation.","sites":2,"commands":[["ls-remote"]]},
     "scripts/operations/minimal-context-provider.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":2},
     "scripts/operations/operator-controls-io.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":6},
     "scripts/operations/poc-land.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":7},

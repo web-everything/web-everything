@@ -241,6 +241,7 @@ export const REPO_SCAN_TESTS = Object.freeze([
  * @type {Readonly<Record<string, string>>}
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
+  'scripts/operations/__tests__/open-pr-resume-probe.test.mjs': 'fixed-source contract test: imports open-pr-io.mjs as raw text and checks command pins in a private temporary fixture, never enumerates the repo; vitest related selects it through its imports of the implementation, allowlist and lint helpers',
   'scripts/readiness/__tests__/heavy-admission-sandbox-preflight.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only mkdtemp sandbox-preflight fixtures to assert tombstone cleanup and preservation; imports heavy-admission.mjs, so vitest related selects it when admission changes',
   'scripts/readiness/__tests__/heavy-admission.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only temporary admission lock fixtures to assert reclaim stays inside the granted pool; imports heavy-admission.mjs and file-locks.mjs, so vitest related selects it when either implementation changes',
   'scripts/__tests__/lane-pool-acquire-branch-missing.test.mjs': 'fixed-source integration test: extracts named Git wrappers, liveRemoteBranchProbe and laneVerdictFingerprint from lane-pool.mjs; directory reads and git operations use private temporary repositories, never a repo-wide rule scan; CI runs it and verify selects it when the test itself changes',

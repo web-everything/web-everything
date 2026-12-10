@@ -2,9 +2,9 @@
  * @file scripts/operations/open-pr-io.mjs
  * @description THE IO SHELL of the `open-pr` declaration — one spawn of `we:scripts/pr-land.mjs`.
  *
- * It validates prepare isolation before shelling the home. No `gh` call of its own, no GitHub API, no branch push: every one
- * of those already belongs to `pr-land.mjs`, and a second route to any of them is the bypass this operation
- * exists to close. If this file ever grows an `https` import, the operation has become the problem it names.
+ * It validates prepare isolation before shelling the home. Reads of its own, never writes, and only on resume
+ * of an UNKNOWN submit: the clone's repo name from its git remote, one `git ls-remote`, the raw infra record,
+ * `gh repo view` and one `gh pr list --head`. Every write stays in pr-land.
  *
  * WHEN THERE IS NO CREDENTIAL, IT FAILS AND SAYS SO. `pr-land.mjs` shells `gh`; on a host where `gh` cannot
  * authenticate the spawn returns a non-verdict and `classifySubmit` reports `unrun` — never `opened`, and
@@ -20,7 +20,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { classifySubmit } from './open-pr.mjs';
+import { classifySubmit, decideResumeProbe } from './open-pr.mjs';
+import { originSlugOf, infraStorePath, primaryRootFromClone } from '../conveyor/infra-blocked.mjs';
+import { canonicalizeSlug } from '../lib/constellation-repos.mjs';
 import { checkDuplicateBornAs } from '../lib/duplicate-bornas-added.mjs';
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
@@ -149,11 +151,12 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   // a caller that injected `spawn` is a rehearsal/test and writes no shim.
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
   git: gitOpt,
+  ghList, gitRead, repoOf, infraRead, now = Date.now,
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
   dupBornAs = spawn !== spawnSync ? () => [] : ({ env: execEnv, ...opts }) => checkDuplicateBornAs({ ...opts, exec: (cmd, args) => execFileSync(cmd, args, { cwd, env: execEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }) }),
 } = {}) {
   const git = gitOpt === undefined ? createGitReader(cwd) : gitOpt;
-  return ({ argv, skipPrePrReview = '', actor = '', operatorInstruction = '' }) => {
+  const runner = ({ argv, skipPrePrReview = '', actor = '', operatorInstruction = '' }) => {
     const checking = argv.includes('--check');
     if (checking) argv = argv.filter(a => a !== '--dry-run');
     const blockers = [];
@@ -258,6 +261,52 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
     }
     return child;
   };
+  runner.probeUnknown = (entry) => {
+    const unknown = reason => ({ status: 'unknown', reason });
+    const argv = entry?.payload?.argv;
+    if (!Array.isArray(argv) || argv.some(a => typeof a !== 'string')) return unknown('invalid payload argv');
+    if (argv.includes('--dry-run') || argv.includes('--check')) return unknown('request never opens a PR');
+    if (typeof entry.error !== 'string' || !entry.error.trim()) return unknown('attempt not proven finished');
+    const time = typeof entry.lastAttemptAt === 'string' ? Date.parse(entry.lastAttemptAt) : NaN;
+    const clock = now();
+    if (!Number.isFinite(time) || new Date(time).toISOString() !== entry.lastAttemptAt || !Number.isFinite(clock)
+      || clock - time < OPEN_PR_TIMEOUT_MS + 15 * 60_000) return unknown('attempt not settled');
+    const ref = entry.payload.ref, shas = argv.filter(a => a.startsWith('--sha=')), sha = shas[0]?.slice(6);
+    if (typeof ref !== 'string' || !ref.startsWith('lane/') || shas.length !== 1 || !/^[a-f0-9]{40}$/.test(sha ?? '')
+      || argv.filter(a => a.startsWith('--ref=')).length !== 1 || !argv.includes(`--ref=${ref}`)) return unknown('invalid ref or full sha');
+    if (spawn !== spawnSync && [ghList, gitRead, repoOf, infraRead].some(r => typeof r !== 'function')) return unknown('no probe in rehearsal');
+    try {
+      const env = envOpt ?? resolveEnv();
+      const io = { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] };
+      const tip = gitRead ? gitRead('git', ['ls-remote', 'origin', `refs/heads/${ref}`], {
+        cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+      })
+        : execFileSync('git', ['ls-remote', 'origin', `refs/heads/${ref}`], {
+          cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      if (typeof tip !== 'string' || tip.trim() !== `${sha}\trefs/heads/${ref}`) return unknown('remote tip not proven; resolve by hand');
+      const repo = repoOf ? repoOf(cwd) : canonicalizeSlug(originSlugOf(cwd));
+      if (typeof repo !== 'string' || !repo.trim()) return unknown('origin repo not proven; resolve by hand');
+      try {
+        const override = process.env.CONVEYOR_INFRA_FILE?.trim();
+        const path = override || infraStorePath(primaryRootFromClone(cwd) ?? cwd);
+        const raw = infraRead ? infraRead(path) : JSON.parse(readFileSync(path, 'utf8'));
+        const rows = Array.isArray(raw) ? raw : raw?.blocked;
+        if (!Array.isArray(rows) || rows.some(r => !r || typeof r !== 'object' || Array.isArray(r))) return unknown('attempt repo not proven; resolve by hand');
+        const matches = rows.filter(r => r.ref === ref && r.sha === sha);
+        if (matches.length !== 1 || typeof matches[0].repo !== 'string' || !matches[0].repo.trim()
+          || canonicalizeSlug(matches[0].repo) !== repo) return unknown('attempt repo not proven; resolve by hand');
+      } catch (error) { return unknown(`attempt repo not proven; resolve by hand: ${String(error?.message ?? error)}`); }
+      const readGh = args => ghList ? ghList(args, io) : execFileSync('gh', args, { ...io });
+      try {
+        const target = readGh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']);
+        if (typeof target !== 'string' || !target.trim() || canonicalizeSlug(target.trim()) !== repo) return unknown('gh target repo differs from origin; resolve by hand');
+      } catch (error) { return unknown(`gh target repo differs from origin; resolve by hand: ${String(error?.message ?? error)}`); }
+      return decideResumeProbe({ ref, sha, rows: JSON.parse(readGh(['pr', 'list', '--repo', repo, '--head', ref, '--state', 'all', '--limit', '50',
+        '--json', 'number,state,headRefName,headRefOid,baseRefName,isCrossRepository,author,url,labels'])) });
+    } catch (error) { return unknown(String(error?.message ?? error)); }
+  };
+  return runner;
 }
 
 /**
@@ -266,7 +315,7 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
  * genuinely unusable result is an error.
  */
 export function createOpenPrSinks({ run = createPrLandRunner() } = {}) {
-  return {
+  const sinks = {
     ['open-pr.submit']: async (payload) => {
       const out = run({ argv: payload.argv, skipPrePrReview: payload.skipPrePrReview, actor: payload.actor, operatorInstruction: payload.operatorInstruction });
       // A REQUESTED `--dry-run` classifies as `unrun` too (it opens nothing, by design), but it is not the
@@ -293,4 +342,6 @@ export function createOpenPrSinks({ run = createPrLandRunner() } = {}) {
       return out;
     },
   };
+  if (typeof run.probeUnknown === 'function') sinks['open-pr.submit'].resolveUnknown = (entry) => run.probeUnknown(entry);
+  return sinks;
 }

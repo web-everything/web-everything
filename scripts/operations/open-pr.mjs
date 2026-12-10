@@ -51,6 +51,22 @@ export const OPEN_PR_OP = 'open-pr';
 /** The one effect: hand the planned argv to the home. */
 export const SUBMIT_PR_EFFECT = 'open-pr.submit';
 
+/** Pure resume evidence: only an explicit empty, complete listing proves nothing landed (slice .1). */
+export function decideResumeProbe({ rows, ref, sha } = {}) {
+  const unknown = (reason) => ({ status: 'unknown', reason });
+  if (typeof ref !== 'string' || !ref.startsWith('lane/') || !/^[a-f0-9]{40}$/.test(sha ?? '')) return unknown('invalid ref or full sha');
+  if (!Array.isArray(rows)) return unknown('not a listing');
+  if (rows.length >= 50) return unknown('listing may be truncated; resolve by hand');
+  const plain = v => v && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+  if (rows.some(r => !plain(r) || !Number.isInteger(r.number) || r.number <= 0
+    || !['OPEN', 'CLOSED', 'MERGED'].includes(r.state) || typeof r.headRefName !== 'string'
+    || typeof r.baseRefName !== 'string' || typeof r.headRefOid !== 'string' || !/^[a-f0-9]{40}$/.test(r.headRefOid)
+    || typeof r.isCrossRepository !== 'boolean' || !plain(r.author) || typeof r.author.login !== 'string'
+    || !r.author.login.trim() || !Array.isArray(r.labels))) return unknown('malformed PR row; resolve by hand');
+  if (!rows.length) return { status: 'failed', note: `no PR on ${ref} in any state; replaying ${sha.slice(0, 7)}` };
+  return unknown(`${rows.length} PR rows; resolve by hand: ` + rows.map(r => `#${r.number} ${r.state} ${r.author.login} ${r.headRefOid.slice(0, 7)}`).join('; '));
+}
+
 /**
  * How the home may be asked to leave the PR. Mirrors `pr-land.mjs`'s own modes rather than inventing any:
  *   · `park`      — open WITH a review label on it and stop (`--park=`, #2622). The default here, deliberately.
