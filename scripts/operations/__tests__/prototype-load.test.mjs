@@ -2792,6 +2792,38 @@ describe('canonicalAuditEvidence fingerprint carry (R503)', () => {
   });
 });
 
+describe('overlay inventory cannot mark an unaudited exact SHA complete', () => {
+  const ref = 'lane/fixture-m1', sha = 'a1b2c3d4'.repeat(5), parent = 'e5f6a7b8'.repeat(5);
+  const green = (extra = {}) => ({ ref, sha, tests: 'green', audit: 'NOT WEAKENED', fingerprint: 'ab12'.repeat(16), ...extra });
+  const judge = (records, ruled = []) => prototypeLoad.readyEvidence(records, { branch: ref, sha }, ruled, null);
+  it('ready record for another sha on the same ref does not admit', () => {
+    expect(judge([green({ sha: parent })])).toBeNull();
+  });
+  it('malformed ready input admits nothing', () => {
+    expect(judge({ record: green() })).toBeNull();
+    expect(judge([green({ sha: [sha] })])).toBeNull();
+  });
+  it('missing tests field admits nothing', () => {
+    const { tests, ...missing } = green();
+    expect(judge([missing])).toBeNull();
+  });
+  it('exact-sha green NOT WEAKENED record admits', () => {
+    expect(judge([green()])).toEqual({ source: 'ready-record', record: green() });
+  });
+  it('latest record decides: green then red', () => {
+    expect(judge([green(), green({ tests: 'red' })])).toBeNull();
+  });
+  it('latest record decides: red then green', () => {
+    expect(judge([green({ tests: 'red' }), green()])).toEqual({ source: 'ready-record', record: green() });
+  });
+  it('ruled WEAKENED admits only with equal findings', () => {
+    const records = [green({ audit: 'WEAKENED', auditRuling: 'R1', auditDisclosed: ['f1'] })];
+    const entry = { ref, sha, ruling: 'R1', findings: ['f1'] };
+    expect(judge(records, [entry])).toMatchObject({ source: 'ready-record', ruledWeakened: { ruling: 'R1', findings: ['f1'] } });
+    expect(judge(records, [{ ...entry, findings: ['f2'] }])).toBeNull();
+  });
+});
+
 // R503 part 3 — ready records and ruledWeakened entries carry to the live tip when the net-diff fingerprint matches.
 describe('readyEvidence fingerprint carry (R503)', () => {
   const FP = 'e'.repeat(64), OTHER_FP = '1'.repeat(64), OLD = 'd'.repeat(40);
@@ -3777,7 +3809,7 @@ describe('default test check-run reader (production wiring)', () => {
   ])('refuses on %s', async (_, options) => { await refused(ghFixture(options), options.checks?.check_runs?.[0]?.conclusion === 'failure' ? 'ci-test-failed' : options.fail === 'runs' || options.runs ? 'ci-workflows-unreadable' : options.checks?.check_runs?.[0]?.app?.id === 1 ? 'ci-test-check-missing' : 'ci-checks-unreadable'); });
 });
 
-const shippedRuledSettings = JSON.parse(nodeFs.readFileSync('scripts/settings/prototype-load.json', 'utf8'));
+const shippedRuledSettings = JSON.parse(nodeFs.readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../settings/prototype-load.json'), 'utf8'));
 it.skipIf(!shippedRuledSettings.ruledWeakened.some((e) => e.ruling === 'R803'))('real settings #6603 R803 passes the canonical ruled gate (requires its settings entry)', async () => {
   const entry = shippedRuledSettings.ruledWeakened.find((e) => e.ruling === 'R803');
   expect(entry).toBeDefined();
