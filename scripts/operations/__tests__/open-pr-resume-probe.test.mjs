@@ -1,5 +1,6 @@
+// @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { advance, startRun } from '../engine.mjs';
@@ -9,6 +10,19 @@ import { applyPendingEffects } from '../effect-executor.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import * as pure from '../open-pr.mjs';
 import { createOpenPrSinks, createPrLandRunner } from '../open-pr-io.mjs';
+import { findRawPushes } from '../../lib/push-gate-lint.mjs';
+
+it('pins the resume Git command and rejects a same-count mutating replacement', () => {
+  const filename = 'scripts/operations/open-pr-io.mjs';
+  const source = readFileSync(new URL('../open-pr-io.mjs', import.meta.url), 'utf8');
+  const entry = JSON.parse(readFileSync(new URL('../../push-gate-allowlist.json', import.meta.url), 'utf8')).entries[filename];
+  expect(entry.commands).toEqual([['ls-remote']]);
+  expect(findRawPushes(source, filename, entry.commands)).toHaveLength(entry.sites);
+  const mutated = source.replace(/execFileSync\('git', (?:args|\['ls-remote', 'origin', args\[2\]\])/, "execFileSync('git', ['update-ref', 'refs/heads/victim', args[2]]");
+  expect(mutated).not.toBe(source);
+  expect(findRawPushes(mutated, filename)).toHaveLength(entry.sites);
+  expect(() => findRawPushes(mutated, filename, entry.commands)).toThrow(/not pinned/);
+});
 
 const sha = 'a'.repeat(40), ref = 'lane/x-1', repo = 'web-everything/web-everything';
 const now = Date.parse('2026-12-10T18:00:00.000Z');
@@ -47,6 +61,17 @@ async function refuses(f, reason = /outcome is UNKNOWN.*Resume probe:/s) {
   expect(f.run).toEqual(before); expect(f.store.read(f.run.id)).toEqual(before);
   expect(f.store.write).not.toHaveBeenCalled(); expect(f.spawn).not.toHaveBeenCalled();
 }
+it('refuses repo and remote overrides before reads, preserving UNKNOWN and the record', async () => {
+  for (const override of [['--repo=../other'], ['--repo', '../other'], ['--remote=other'], ['--remote', 'other'],
+    ['--repo='], ['--remote='], ['--repo=' + cwd], ['--remote=origin']]) {
+    const f = fixture();
+    f.run.effects[0].payload.argv.push(...override);
+    f.store.write(f.run); f.store.write.mockClear();
+    await refuses(f, /replay target override.*resolve by hand/);
+    expect(f.repoOf).not.toHaveBeenCalled(); expect(f.gitRead).not.toHaveBeenCalled();
+    expect(f.ghList).not.toHaveBeenCalled();
+  }
+});
 it('T1 replays only proven absence, retaining probe evidence and exact write argv', async () => {
   const f = fixture(), out = await f.apply(), entry = out.run.effects[0];
   expect(f.spawn).toHaveBeenCalledTimes(1);

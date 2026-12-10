@@ -152,7 +152,9 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
   git: gitOpt,
   ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, { ...opts, maxBuffer: 1024 * 1024 }) : undefined,
-  gitRead = spawn === spawnSync ? (args, opts) => execFileSync('git', args, { ...opts, maxBuffer: 1024 * 1024 }) : undefined,
+  gitRead: readRemoteTip = spawn === spawnSync ? (args, opts) => execFileSync('git', ['ls-remote', 'origin', args[2]], {
+    cwd: opts.cwd, env: opts.env, timeout: 60_000, encoding: 'utf8', maxBuffer: 1024 * 1024,
+  }) : undefined,
   repoOf = spawn === spawnSync ? dir => canonicalizeSlug(originSlugOf(dir)) : undefined,
   now = Date.now,
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
@@ -274,6 +276,10 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
     const argv = entry.payload?.argv;
     if (!Array.isArray(argv) || argv.some(a => typeof a !== 'string')) return unknown('invalid payload argv');
     if (argv.includes('--dry-run') || argv.includes('--check')) return unknown('request never opens a PR');
+    // Overrides can redirect pr-land beyond cwd/origin, so local absence cannot settle that attempt.
+    if (argv.some(a => a === '--repo' || a.startsWith('--repo=') || a === '--remote' || a.startsWith('--remote='))) {
+      return unknown('replay target override is not covered by cwd/origin evidence; resolve by hand');
+    }
     // Bind absence evidence to the exact target replay will execute, including duplicate/bare flags.
     const ref = entry.payload.ref;
     const refs = argv.filter(a => a === '--ref' || a.startsWith('--ref='));
@@ -284,10 +290,10 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
     const sha = shas[0].slice(6);
     const request = decideResumeProbe({ rows: [], ref, sha });
     if (request.status !== 'failed') return request;
-    if (![ghList, gitRead, repoOf].every(fn => typeof fn === 'function')) return unknown('no probe in rehearsal');
+    if (![ghList, readRemoteTip, repoOf].every(fn => typeof fn === 'function')) return unknown('no probe in rehearsal');
     try {
       const opts = { cwd, env: envOpt ?? resolveEnv(), timeout: 60_000, encoding: 'utf8', maxBuffer: 1024 * 1024 };
-      const tip = String(gitRead(['ls-remote', 'origin', `refs/heads/${ref}`], opts)).trim().split('\n');
+      const tip = String(readRemoteTip(['ls-remote', 'origin', `refs/heads/${ref}`], opts)).trim().split('\n');
       if (tip.length !== 1 || tip[0] !== `${sha}\trefs/heads/${ref}`) return unknown('remote tip differs or is incomplete; resolve by hand');
       const repo = repoOf(cwd);
       if (typeof repo !== 'string' || !repo.trim()) return unknown('origin repo unavailable; resolve by hand');
