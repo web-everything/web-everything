@@ -134,7 +134,7 @@ import { parseManifest, embedManifestInBody, repoKeyFromSlug, manifestBaseForRep
 import { buildDelegationMarker, DELEGATION_MARKER, DELEGATION_TASK_TYPES } from './lib/delegation-marker.mjs';
 import { currentActorId, buildAuthorActorMarker, readAuthorActorStamps } from './lib/review-independence.mjs'; // #2844 — the author stamp the self-clear refusal compares against
 import { ghStderrTail } from './lib/gh-stderr-tail.mjs'; // the real gh stderr tail (redacted, ~800 chars) in create-failure details
-import { classifyPrOpenFailure, recordInfraBlockIO, infraStorePath, primaryRootFromClone, originSlugOf, infraHas, readInfraStore } from './conveyor/infra-blocked.mjs'; // #2659 — a post-push PR-open failure on an outside dependency → the infra-blocked state (recorded for auto-retry/resume), not a hard fail
+import { classifyPrOpenFailure, recordInfraBlockIO, infraStorePath, primaryRootFromClone, originSlugOf, infraHas, readInfraStore, infraRecordOrigin } from './conveyor/infra-blocked.mjs'; // #2659 — a post-push PR-open failure on an outside dependency → the infra-blocked state (recorded for auto-retry/resume), not a hard fail
 import { decideOpenPr, countOpenPrsForRepo, isGlobalOffLive, isBranchAllowedLive } from './lib/pr-limit.mjs'; // we:xniq7xs — the open-PR backpressure limit's pre-create refusal
 import { repoKeyForSlug } from './lib/constellation-repos.mjs'; // we:xniq7xs — map this checkout's origin slug to the internal repo key the limit is keyed by
 import { join } from 'node:path';
@@ -933,7 +933,7 @@ async function runCli() {
     try {
       const root = primaryRootFromClone(REPO) || REPO;
       const path = infraStorePath(root);
-      recordInfraBlockIO({ num: itemNum, ref: REF, sha: refSha, base: BASE, repo: originSlugOf(REPO), cause, body: CREATE_BODY, builderContext: process.env.WE_BUILD_PR_CONTEXT || null }, { path });
+      recordInfraBlockIO({ num: itemNum, ref: REF, sha: refSha, base: BASE, repo: originSlugOf(REPO), cause, body: CREATE_BODY, ...infraRecordOrigin(process.env) }, { path });
       recorded = infraHas(readInfraStore(path), itemNum);
     } catch { /* best-effort */ }
     emit({

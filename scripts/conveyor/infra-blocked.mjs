@@ -30,7 +30,8 @@
  *   the /conveyor tick that runs the retry pass reads from the primary. The path resolves by SCRIPT LOCATION
  *   (never CWD) so writer and readers can't diverge; `CONVEYOR_INFRA_FILE` overrides it (tests + out-of-tree).
  *
- * SHAPE: a JSON ARRAY of entries, one per infra-blocked item:
+ * SHAPE: a JSON ARRAY of entries, one per infra-blocked item. Optional origin is preserved verbatim;
+ * only 'manual' with no builderContext, an empty group and num equal to the lane slug proves manual origin.
  *   `{ num, ref, sha, base, cause, body, attempt, firstFailedAt, lastAttemptAt, nextRetryAt }`
  *   — `num` the backlog id (numeric run or JIT hash), `ref`/`sha`/`base` the RESUMABLE handle (the pushed lane
  *   ref, its tip, and the PR base), `cause` the failure CLASS shown to the operator (e.g. "GitHub outage"),
@@ -210,6 +211,7 @@ export function parseInfraStore(text) {
     seen.add(key);
     out.push({
       num: String(e.num),
+      ...(e.origin !== undefined ? { origin: e.origin } : {}),
       ...(e.groupMembers !== undefined ? { groupMembers: e.groupMembers } : {}),
       ref: e.ref != null ? String(e.ref) : null,
       sha: e.sha != null ? String(e.sha) : null,
@@ -220,7 +222,7 @@ export function parseInfraStore(text) {
       repo: e.repo != null ? String(e.repo) : null,
       cause: e.cause != null ? String(e.cause) : 'infra',
       body: typeof e.body === 'string' ? e.body : null,
-      ...(typeof e.builderContext === 'string' ? { builderContext: e.builderContext } : {}),
+      ...((e.origin !== undefined && Object.hasOwn(e, 'builderContext')) || typeof e.builderContext === 'string' ? { builderContext: e.builderContext } : {}),
       attempt: Number.isFinite(Number(e.attempt)) ? Math.max(1, Math.floor(Number(e.attempt))) : 1,
       refusals: Number.isFinite(Number(e.refusals)) ? Math.max(0, Math.floor(Number(e.refusals))) : 0,
       // The auto re-arm budget spent so far (see `autoRearmDecision`). MUST survive a read: every retry pass and every
@@ -250,7 +252,7 @@ export function infraHas(store, num) {
  * `attempt = 1`, `firstFailedAt = lastAttemptAt = now`, `nextRetryAt = now + backoff(1)`. `now` is injected.
  * @returns {Array<object>} a NEW array (never mutates the input)
  */
-export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', repo = null, cause = 'infra', body = null, builderContext = null, groupMembers } = {}, now = Date.now(), backoff = {}) {
+export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', repo = null, cause = 'infra', body = null, builderContext = null, groupMembers, origin } = {}, now = Date.now(), backoff = {}) {
   const s = Array.isArray(store) ? store : [];
   if (normNum(num) === '' || !ref) return s;
   if (infraHas(s, num)) {
@@ -262,14 +264,14 @@ export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', r
     const cur = s.find((e) => normNum(e?.num) === key);
     if (sha == null || String(sha) === String(cur?.sha ?? '')) return s;
     return s.map((e) => (normNum(e?.num) === key
-      ? { ...e, ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body, builderContext,
-        ...(groupMembers !== undefined ? { groupMembers: Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
-          ? [...new Set([...e.groupMembers, ...groupMembers])] : groupMembers } : {}), refusals: 0 }
+      ? { ...e, ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body,
+        ...(!Object.hasOwn(e, 'origin') && typeof builderContext === 'string' ? { builderContext } : {}), refusals: 0 }
       : e));
   }
   const nowMs = toMs(now) || Number(now) || Date.now();
   const entry = {
     num: String(num),
+    ...(origin !== undefined ? { origin } : {}),
     ...(groupMembers !== undefined ? { groupMembers } : {}),
     ref: String(ref),
     sha: sha != null ? String(sha) : null,
@@ -428,6 +430,28 @@ export function autoRearmUnderLock(num, cause, { now = Date.now(), maxAttempts =
 /** Serialize the store back to `.conveyor/infra-blocked.json` text (a bare JSON array, newline-terminated). */
 export function serializeInfraStore(store) {
   return JSON.stringify(Array.isArray(store) ? store : [], null, 2) + '\n';
+}
+
+/** Count only due, unchanged manual refusals under the required store lock. Unknown evidence retains
+ * the store for operator repair; replacement, contention and caps never spend a stale snapshot's budget. */
+export function markManualRefusalUnderLock(num, reason, { expect, now = Date.now(), path = resolveInfraStorePath() } = {}) {
+  try {
+    return withInfraLock(path, () => {
+      const s = JSON.parse(readFileSync(path, 'utf8'));
+      if (!Array.isArray(s) || s.some(e => !e || typeof e !== 'object' || normNum(e.num) === '')
+        || new Set(s.map(e => normNum(e.num))).size !== s.length) throw new Error('unreadable infra store');
+      const live = s.find(e => normNum(e.num) === normNum(num));
+      if (!live) return { reason: 'gone' };
+      if (live.origin !== 'manual' || !expect || live.ref !== expect.ref || live.sha !== expect.sha) return { reason: 'replaced' };
+      if (!Number.isFinite(Date.parse(live.nextRetryAt)) || !Number.isFinite(Number(live.attempt))
+        || !Number.isFinite(Number(live.refusals)) || !Number.isFinite(now)) throw new Error('unreadable infra retry state');
+      const decision = retryDecision(live, { now });
+      if (decision.action === 'wait') return { reason: 'not-due' };
+      if (decision.action === 'surface') return { reason: 'capped', decision };
+      writeInfraStore(markRefusedAttempt(s, live.num, now, { reason }), path);
+      return { reason: 'marked' };
+    }, { requireLock: true });
+  } catch { return { reason: 'lock-unavailable' }; }
 }
 
 /**
@@ -698,8 +722,22 @@ function parseArgv(argv) {
   return { flags, pos };
 }
 
-/** Historical infra records retain the dispatch context, which owns the full group. */
+/** Explicit manual builds carry no dispatch context and an empty group. Historical records still
+ * require their dispatch identity; manual recovery additionally requires unrestricted runtime settings. */
+export function infraRecordOrigin(env) {
+  if (typeof env.WE_BUILD_PR_CONTEXT === 'string' && env.WE_BUILD_PR_CONTEXT) return { builderContext: env.WE_BUILD_PR_CONTEXT };
+  return env.WE_MANUAL_BUILD === '1' ? { origin: 'manual', groupMembers: [] } : {};
+}
+
+/** Manual records prove their own lane slug; every other present origin remains unproven.
+ * Historical infra records retain the dispatch context, which owns the full group. */
 export function infraRecoveryCard(entry, { readContext } = {}) {
+  if (Object.hasOwn(entry, 'origin')) {
+    if (entry.origin === 'manual' && !Object.hasOwn(entry, 'builderContext')
+      && Array.isArray(entry.groupMembers) && entry.groupMembers.length === 0
+      && typeof entry.ref === 'string' && entry.ref.startsWith('lane/') && entry.num === entry.ref.slice(5)) return entry;
+    throw new Error('unproven infra recovery identity');
+  }
   if (!entry.builderContext) {
     // Absence is unknown on historical records, not proof of an ungrouped dispatch.
     if (entry.groupMembers === undefined) throw new Error('unproven infra recovery identity');
@@ -938,7 +976,9 @@ export async function runInfraBlocked(argv, {
       // block for minutes on pr-land's green-wait); only the short store mutation after it takes the lock.
       const r = resumeOpen(entry, { localSlug, admission, readContext, readIdentity, exec, readSettings });
       if (r.admission) {
-        failed.push({ num: entry.num, detail: r.detail, refused: true, admission: true, reason: r.reason });
+        const counted = entry.origin === 'manual' && String(r.reason).startsWith('manual-origin not admitted')
+          ? markManualRefusalUnderLock(entry.num, r.reason, { expect: entry, now: Date.now(), path }) : undefined;
+        failed.push({ num: entry.num, detail: r.detail, refused: true, admission: true, reason: r.reason, ...(counted ? { counted } : {}) });
         log('  admission held for #' + entry.num + ': ' + r.detail + '; entry retained for next tick or operator repair');
         continue;
       }
