@@ -153,7 +153,7 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
   git: gitOpt,
   ghList = spawn === spawnSync ? (args, opts) => execFileSync('gh', args, { ...opts, maxBuffer: opts?.maxBuffer ?? 8 * 1024 * 1024 }) : undefined,
-  gitRead = spawn === spawnSync ? (args, opts) => execFileSync('git', args, { ...opts, maxBuffer: opts?.maxBuffer ?? 8 * 1024 * 1024 }) : undefined,
+  gitRead = spawn === spawnSync ? execFileSync : undefined,
   repoOf = spawn === spawnSync ? dir => canonicalizeSlug(originSlugOf(dir)) : undefined,
   trusted,
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
@@ -273,11 +273,13 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
     const arg = name => argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
     const sha = arg('sha');
     if (typeof ref !== 'string' || !ref.startsWith('lane/') || !/^[a-f0-9]{40}$/.test(sha ?? '')) return unknown('invalid lane ref or full sha');
+    if (arg('ref') !== ref) return unknown('argv ref does not match payload ref');
     if (!ghList || !gitRead || !repoOf) return unknown('no probe in rehearsal');
     try {
       const env = envOpt ?? resolveEnv();
       const opts = { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024 };
-      const tip = String(gitRead(['ls-remote', 'origin', `refs/heads/${ref}`], opts)).trim().split('\n');
+      const tip = String(gitRead('git', ['ls-remote', 'origin', `refs/heads/${ref}`],
+        { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024 })).trim().split('\n');
       if (tip.length !== 1 || tip[0].split(/\s+/).length !== 2 || tip[0].split(/\s+/)[0] !== sha
         || tip[0].split(/\s+/)[1] !== `refs/heads/${ref}`) return unknown('remote tip does not prove the payload sha');
       const repo = repoOf(cwd);

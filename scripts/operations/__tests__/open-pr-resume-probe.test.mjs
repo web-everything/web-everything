@@ -27,7 +27,7 @@ function fixture(options = {}) {
   const store = createMemoryRunStore(); store.write(run);
   const spawn = vi.fn(() => ({ status: 0, stdout: JSON.stringify({ pr: 777, parked: 'review:pending' }) }));
   const ghList = vi.fn(() => JSON.stringify(options.rows ?? []));
-  const gitRead = vi.fn(() => `${sha}\trefs/heads/${payload.ref}\n`);
+  const gitRead = vi.fn((_cmd, _args, _opts) => `${sha}\trefs/heads/${payload.ref}\n`);
   const repoOf = vi.fn(() => 'web-everything/web-everything');
   const env = { PROBE_FIXTURE: 'yes' };
   const runner = createPrLandRunner({ cwd, env, spawn, ghList, gitRead, repoOf, trusted,
@@ -97,6 +97,12 @@ it.each([{ ref: 'feature/x' }, { argv: [] }, { argv: ['--sha=aaaaaaa'] }])('T6: 
 it.each([() => { throw new Error('repo unreadable'); }, () => ''])('T6: unavailable repo refuses before gh', async repoOf => {
   const f = fixture({ io: { repoOf } }); await refused(f, /Resume probe:/); expect(f.ghList).not.toHaveBeenCalled();
 });
+it.each([`--ref=lane/other`, undefined])('T6: argv ref %s must match payload ref before any read', async refArg => {
+  const f = fixture({ rows: [row()], payload: { argv: [refArg, `--sha=${sha}`].filter(Boolean) } });
+  await refused(f, /Resume probe:.*ref/);
+  expect(f.gitRead).not.toHaveBeenCalled(); expect(f.ghList).not.toHaveBeenCalled();
+  expect(f.repoOf).not.toHaveBeenCalled();
+});
 it.each(['--dry-run', '--check'])('T6b: %s never opens a PR and must not probe', async flag => {
   const f = fixture({ rows: [row()], payload: { argv: [`--sha=${sha}`, flag] } });
   await refused(f, /request never opens a PR/); expect(f.ghList).not.toHaveBeenCalled(); expect(f.gitRead).not.toHaveBeenCalled();
@@ -116,8 +122,14 @@ it('T7: unavailable credentials refuse before reads', async () => {
 it('T10: probe scopes listing to the clone repo, head, cwd and credential env', async () => {
   const f = fixture(); await f.apply();
   expect(f.repoOf).toHaveBeenCalledWith(cwd);
-  expect(f.gitRead).toHaveBeenCalledWith(['ls-remote', 'origin', `refs/heads/${ref}`], expect.objectContaining({ cwd, env: f.env }));
+  expect(f.gitRead).toHaveBeenCalledWith('git', ['ls-remote', 'origin', `refs/heads/${ref}`], expect.objectContaining({ cwd, env: f.env }));
   expect(f.ghList).toHaveBeenCalledWith(['pr', 'list', '--repo', 'web-everything/web-everything', '--head', ref, '--state', 'all', '--limit', '50', '--json', 'number,state,headRefName,headRefOid,baseRefName,isCrossRepository,author,url,labels'], expect.objectContaining({ cwd, env: f.env, timeout: 60_000, maxBuffer: expect.any(Number) }));
+});
+it('T10b: git reader receives literal executable, argv and bounded options without a shell', async () => {
+  const f = fixture(); await f.apply();
+  expect(f.gitRead).toHaveBeenCalledTimes(1);
+  expect(f.gitRead).toHaveBeenCalledWith('git', ['ls-remote', 'origin', `refs/heads/${ref}`],
+    { cwd, env: f.env, encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
 });
 it.each([undefined, { status: 'maybe' }, { status: 'failed' }, { status: 'failed', note: '' }, { status: 'applied', result: 'x' }, { status: 'applied', result: [] }])('T11: invalid hook answer refuses without mutation: %j', async answer => {
   const f = fixture(); f.sinks['open-pr.submit'] = Object.assign(vi.fn(), { resolveUnknown: vi.fn(() => answer) });
