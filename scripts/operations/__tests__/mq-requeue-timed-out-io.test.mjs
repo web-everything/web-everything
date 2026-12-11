@@ -142,7 +142,7 @@ vi.mock('../land-human-only-io.mjs', async original => {
         options.redMainOf({ cwd, policy: { redMainFreezeBranch: 'freeze' } });
         options.mainCiOf({ repo, defaultBranch: 'main' });
         await options.gather({ repo, num: pr, cwd, defaultBranch: 'main', expectedHeadSha: f.head, exec: options.exec });
-        return { repo, number: pr, head: f.head, nodeId: 'PR_7526', defaultBranch: 'main',
+        return { repo, number: pr, head: f.head, nodeId: 'PR_7526', defaultBranch: 'defaultBranch' in f ? f.defaultBranch : 'main',
           operatorLogin: 'chalbert', inMergeQueue: false,
           queueError: f.bad === 'queue' ? 'unreadable' : null,
           pr: { state: 'OPEN', isDraft: false, baseRefName: f.base, mergeable: 'MERGEABLE', mergeStateStatus: 'UNSTABLE' },
@@ -203,14 +203,14 @@ function fixture() {
     if (isEnqueue(c)) {
       f.mutated = true;
       if (f.mutation === 'throw' || f.mutation === 'already')
-        throw new Error(f.mutation === 'already' ? 'Pull request is already in the merge queue' : 'enqueue denied');
+        throw new Error(f.mutationMessage ?? (f.mutation === 'already' ? 'Pull request is already in the merge queue' : 'enqueue denied'));
       return json(f.mutation === 'malformed' ? {} : f.mutation === 'errors' ? { errors: [{ message: 'enqueue denied' }] }
         : { data: { enqueuePullRequest: { mergeQueueEntry: { id: 'MQ_1' } } } });
     }
     if (isComment(c)) {
       const path = args[args.indexOf('--body-file') + 1];
       c.body = readFileSync(path, 'utf8'); f.commentPaths.push(path);
-      if (f.commentError) throw new Error('comment denied');
+      if (f.commentError) throw new Error(f.commentMessage ?? 'comment denied');
       return 'https://example.test/o/r/pull/7526#issuecomment-1\n';
     }
     if (a.includes('timelineItems')) {
@@ -621,6 +621,30 @@ it('I28 mixed-case --repo reads the local publication marker under the lowercase
   const f = fixture(); f.holdBySlug = { 'o/r': 'unpublished marker' }; f.checkRepo = 'O/R';
   await refused(f, async () => planMqRequeue(await reader(f)(mixed), mixedInput));
   expect(ports.wiring.filter(([k]) => k === 'localHold').map(([, a]) => a.repo)).toEqual(expect.arrayContaining(['O/R', 'o/r']));
+});
+// Audit r2 (J4): an empty or control-only error message must still read as a failure.
+it.each([['empty', ''], ['control-only', '\x1b[2J']])('I30 comment failure with an %s message is still a failure', async (_name, message) => {
+  const f = fixture(); f.commentError = true; f.commentMessage = message;
+  const { verdict, result } = await outcome(f);
+  expect(result).toMatchObject({ outcome: 'applied', ok: false, queued: true, commentError: expect.any(String) });
+  expect(result.commentError).not.toBe('');
+  expect(await finishedCode(verdict, result)).not.toBe(0);
+});
+it.each(['absent', 'queued'])('I30 enqueue failure with an empty message (queue %s) reads as failed', async verification => {
+  const f = fixture(); f.mutation = 'throw'; f.mutationMessage = ''; f.verification = verification;
+  const { verdict, result } = await outcome(f);
+  expect(result).toMatchObject({ outcome: 'failed', queued: false, error: expect.any(String) });
+  expect(result.error).not.toBe('');
+  expect(await finishedCode(verdict, result)).not.toBe(0);
+});
+it('I31 the bornAs guard reads the repository default branch, and refuses when it is unreadable', async () => {
+  const f = fixture(); f.defaultBranch = 'trunk'; f.base = 'trunk';
+  await planned(f);
+  expect(ports.wiring.filter(([k]) => k === 'bornAs').at(-1)[1].base).toBe('trunk');
+  for (const value of [null, '', '  ']) {
+    const g = fixture(); g.defaultBranch = value;
+    await refused(g, async () => planMqRequeue(await reader(g)(context), input));
+  }
 });
 const sinkRecheck = async (f, mutate) => {
   const { read, verdict } = await planned(f);

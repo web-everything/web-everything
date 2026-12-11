@@ -35,7 +35,7 @@ export const __livePlanCount = () => livePlans.size;
 export const __resetLivePlans = () => livePlans.clear();
 const terminalRequired = 'mq-requeue-timed-out requires an interactive operator terminal; run the command yourself';
 const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 64 * 1024 * 1024 };
-const errorLine = e => terminalSafe(e?.message ?? e).split('\n')[0].slice(0, 300);
+const errorLine = e => terminalSafe(e?.message ?? e).split('\n')[0].slice(0, 300) || 'error with no message';
 const jsonReader = exec => args => JSON.parse(String(exec('gh', args, options)));
 const completeLabels = (live, head) => live?.headRefOid === head && Array.isArray(live.labels)
   && live.labels.length < 100 && live.labels.every(l => typeof l?.name === 'string' && l.name.trim());
@@ -148,7 +148,8 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
         hold: cardGroupHold(readGroupState(resolveCardGroupStatePath(env)), { num: pr, repo, localSlug: repo, files }) };
     } catch { read.cardGroup = { unreadable: true }; }
     try {
-      read.bornAs = checkBornAsCollision({ exec: liveExec, headSha: head, base: 'main', cwd: captured.cwd,
+      if (typeof read.defaultBranch !== 'string' || !read.defaultBranch.trim()) throw new Error('default branch unreadable');
+      read.bornAs = checkBornAsCollision({ exec: liveExec, headSha: head, base: read.defaultBranch, cwd: captured.cwd,
         primary: null, readsSource: 'git' });
     } catch (e) { read.bornAs = { ok: false, error: errorLine(e) }; }
     const planToken = randomUUID();
