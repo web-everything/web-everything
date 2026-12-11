@@ -1297,7 +1297,8 @@ describe('push catch wiring — only already-current reaches PR discovery', () =
     ['failed', { status: null, signal: 'SIGTERM' }, refSha, false],
   ])('%s: gates PR discovery and emits push-failed for every refusal', (verdict, err, remoteSha, allowed) => {
     const result = runPush(err, `${remoteSha}\trefs/heads/${REF}\n`);
-    expect(result.tryGit).toHaveBeenCalledExactlyOnceWith(['ls-remote', 'origin', `refs/heads/${REF}`]);
+    expect(result.tryGit).toHaveBeenCalledTimes(1);
+    expect(result.tryGit).toHaveBeenCalledWith(['ls-remote', 'origin', `refs/heads/${REF}`]);
     expect(result.classify).toHaveReturnedWith(verdict);
     expect(result.reachedPrDiscovery).toBe(allowed);
     expect(result.emitted).toHaveLength(allowed ? 0 : 1);
