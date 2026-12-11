@@ -32,18 +32,21 @@ vi.mock('../../lib/marker-authorship.mjs', async original => ({
 vi.mock('../../lib/settings-files.mjs', async original => ({
   ...await original(), readSettings: () => ({}),
 }));
-vi.mock('../../merge-gate-check.mjs', () => {
+vi.mock('../../merge-gate-check.mjs', async () => {
   if (ports.loadFailure) throw new Error('merge-gate loader unavailable');
+  const { applyFreezeRecheck } = await vi.importActual('../../merge-gate-check.mjs');
   return {
+    applyFreezeRecheck,
+    isMainFixPr: (prFacts, shas) => { ports.wiring.push(['mainFix', prFacts, shas]); return ports.fixture.mainFix === true; },
     gatherPrFacts: args => {
       ports.wiring.push(['gather', args]);
       args.exec('git', ['diff', '--name-only', args.expectedHeadSha], { cwd: args.cwd });
-      return { gatePaths: ports.fixture.files === null ? null : { files: ports.fixture.files } };
+      return { gatePaths: ports.fixture.files === null ? null : { files: ports.fixture.files }, pr: { headRefName: 'fixture' } };
     },
     readMainCiFact: args => {
       ports.wiring.push(['mainCi', args]);
       args.exec('gh', ['api', 'repos/o/r/actions/runs?branch=main']);
-      return { ok: true };
+      return ports.fixture.mainCiNow ?? { ok: true };
     },
     readRedMainFact: () => { ports.bypass.push(['default redMain']); throw new Error('default redMain used'); },
   };
@@ -53,7 +56,7 @@ vi.mock('../../lib/red-main-freeze-shared.mjs', async original => ({
     ports.wiring.push(['freeze', args]);
     for (const argv of [['fetch', 'origin', args.branch], ['ls-tree', 'HEAD'], ['show', 'HEAD:freeze.json']])
       args.run(argv, { cwd: args.board });
-    return { frozen: false };
+    return ports.fixture.freezeNow ?? { frozen: false };
   },
 }));
 vi.mock('../../lib/drain-poison-guard.mjs', async original => ({
@@ -65,7 +68,10 @@ vi.mock('../../lib/drain-poison-guard.mjs', async original => ({
 }));
 vi.mock('../../lib/drain-red-team-evidence.mjs', async original => ({
   ...await original(),
-  readRedTeamPublicationHold: () => ports.fixture.publicationHold,
+  readRedTeamPublicationHold: args => {
+    ports.wiring.push(['localHold', args]);
+    return ports.fixture.holdBySlug ? ports.fixture.holdBySlug[args.repo] ?? null : ports.fixture.publicationHold;
+  },
   readDrainRedTeamEvidence: () => {
     if (ports.fixture.bad === 'evidence') throw new Error('evidence unreadable');
     return { state: 'none' };
@@ -99,7 +105,12 @@ vi.mock('../../lib/red-team-check-run.mjs', async original => {
     resolveWeAppId: args => actual.resolveWeAppId({ ...args, tool: { redTeamGate: { appId: fixtureAppId } }, platform: {} }),
     readRedTeamCheckFact: args => {
     ports.wiring.push(['redCheck', args]); return actual.readRedTeamCheckFact(args);
-  } };
+  },
+    readRedTeamPublicationHoldFact: args => {
+      ports.wiring.push(['remoteHold', args]);
+      const facts = ports.fixture.remoteHolds;
+      return facts?.length ? facts.shift() : { ok: true };
+    } };
 });
 vi.mock('../../conveyor/standing-ruling-io.mjs', async original => ({
   ...await original(), standingRulingScope: () => null,
@@ -223,9 +234,10 @@ function fixture() {
       return json(f.runList);
     }
     if (a.includes('/check-runs')) {
-      if (f.bad === 'check') throw new Error('check unreadable');
+      f.checkReads = (f.checkReads ?? 0) + 1;
+      if (f.bad === 'check' || (f.checkFailFrom && f.checkReads >= f.checkFailFrom)) throw new Error('check unreadable');
       return json({ total_count: 1, check_runs: [{ id: 10, name: 'red-team', head_sha: head,
-        external_id: `${repo}#${pr}`, app: { id: 123 }, status: 'completed', conclusion: 'success' }] });
+        external_id: `${f.checkRepo ?? repo}#${pr}`, app: { id: 123 }, status: 'completed', conclusion: 'success' }] });
     }
     if (a.includes(`/issues/${pr}/comments`)) return json(f.bad === 'comments' ? [{}] : [[]]);
     if (a.includes('/rules') || a.includes('/rulesets')) return json([[]]);
@@ -584,4 +596,57 @@ it('I26 registry import tolerates lazy merge-gate load failure; running refuses 
   const read = await freshIo.createMqRequeueReader({ exec: f.exec, env: f.env, interactive: () => true })(context);
   await expect(Promise.resolve().then(() => planMqRequeue(read, input))).rejects.toThrow(/drain-gates/);
   expect(f.calls.filter(isWrite)).toEqual([]);
+});
+
+// Audit r1 (J3): the red-team and freeze reads mirror the shared merge-gate CLI.
+it.each([
+  ['hold fact not ok after an ok check', f => { f.remoteHolds = [{ ok: false, reason: 'publication hold set' }]; }],
+  ['hold clears but the check re-read fails', f => { f.checkFailFrom = 2; }],
+  ['second hold read not ok after the check re-read', f => { f.remoteHolds = [{ ok: true }, { ok: false, reason: 'late hold' }]; }],
+])('I27 GitHub publication hold: %s refuses', async (_name, arrange) => {
+  const f = fixture(); arrange(f);
+  await refused(f, async () => planMqRequeue(await reader(f)(context), input));
+  expect(ports.wiring.some(([k]) => k === 'remoteHold')).toBe(true);
+});
+it('I27 control: a clear check and clear holds plan, reading check, hold, check, hold', async () => {
+  const f = fixture(); const before = ports.wiring.length;
+  await planned(f);
+  expect(ports.wiring.slice(before).map(([k]) => k).filter(k => k === 'redCheck' || k === 'remoteHold'))
+    .toEqual(['redCheck', 'remoteHold', 'redCheck', 'remoteHold']);
+});
+it('I28 mixed-case --repo reads the local publication marker under the lowercase slug', async () => {
+  const mixed = { repo: 'O/R', pr, actor }, mixedInput = { ...mixed, channel: 'terminal', reason: input.reason };
+  const control = fixture(); control.holdBySlug = {}; control.checkRepo = 'O/R';
+  planMqRequeue(await reader(control)(mixed), mixedInput);
+  const f = fixture(); f.holdBySlug = { 'o/r': 'unpublished marker' }; f.checkRepo = 'O/R';
+  await refused(f, async () => planMqRequeue(await reader(f)(mixed), mixedInput));
+  expect(ports.wiring.filter(([k]) => k === 'localHold').map(([, a]) => a.repo)).toEqual(expect.arrayContaining(['O/R', 'o/r']));
+});
+const sinkRecheck = async (f, mutate) => {
+  const { read, verdict } = await planned(f);
+  const fresh = vi.fn(async args => { const snapshot = await read(args); mutate(); return snapshot; });
+  return { verdict, fresh, apply: sink(f, fresh) };
+};
+it.each([
+  ['freeze published', f => { f.freezeNow = { frozen: true, kind: 'manual', reason: 'main red' }; }],
+  ['freeze unreadable', f => { f.freezeNow = { error: 'branch unreadable' }; }],
+  ['main CI turned red', f => { f.mainCiNow = { ok: true, red: true, redShas: ['a'.repeat(40)] }; }],
+  ['main CI unreadable', f => { f.mainCiNow = { error: 'runs unreadable' }; }],
+])('I29 final freeze and main CI recheck: %s throws before any write', async (_name, mutate) => {
+  const f = fixture(); const { verdict, apply } = await sinkRecheck(f, () => mutate(f));
+  await refused(f, () => apply({ verdict }));
+  expect(f.calls.some(isEnqueue)).toBe(false);
+});
+it('I29 a main-fix PR is exempt from a red main CI at the recheck and enqueues', async () => {
+  const f = fixture(); f.mainFix = true;
+  const { verdict, apply } = await sinkRecheck(f, () => { f.mainCiNow = { ok: true, red: true, redShas: ['a'.repeat(40)] }; });
+  await apply({ verdict });
+  expect(f.calls.some(isEnqueue)).toBe(true);
+  expect(ports.wiring.some(([k, , shas]) => k === 'mainFix' && shas.includes('a'.repeat(40)))).toBe(true);
+});
+it('I29 refuses without the first freeze facts, before any write', async () => {
+  const f = fixture(); const { read, verdict } = await planned(f);
+  const fresh = async args => ({ ...(await read(args)), freezeAt: undefined });
+  await refused(f, () => sink(f, fresh)({ verdict }));
+  expect(f.calls.some(isEnqueue)).toBe(false);
 });

@@ -23,7 +23,7 @@ const { createMqLiveReader: createLiveGhReader, readMqTimeline, sendBackReason, 
 const { readQueueRequiredChecks } = await import('../lib/drain-merge-strategy.mjs');
 const { getRequiredStatusChecks, readRequiredStatusChecksDetailed } = await import('../lib/required-status-checks.mjs');
 const { readSharedFreeze } = await import('../lib/red-main-freeze-shared.mjs');
-const { readRedTeamCheckFact, resolveWeAppId } = await import('../lib/red-team-check-run.mjs');
+const { readRedTeamCheckFact, readRedTeamPublicationHoldFact, resolveWeAppId } = await import('../lib/red-team-check-run.mjs');
 const { readRedTeamPublicationHold, readDrainRedTeamEvidence, settleUnknownEvidenceByComment } = await import('../lib/drain-red-team-evidence.mjs');
 const { standingRulingScope } = await import('../conveyor/standing-ruling-io.mjs');
 const { readCardGroupStateUnreadable, cardGroupHold, readGroupState, resolveCardGroupStatePath } = await import('../lib/card-group.mjs');
@@ -60,17 +60,21 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
             gh: args => String(liveExec('gh', args, options)) }) }) }),
       gather: args => {
         if (!mergeGate) throw new Error('drain-gates: merge-gate modules unavailable');
-        const facts = mergeGate.gatherPrFacts(args); captured.gatePaths = facts?.gatePaths ?? null; return facts;
+        const facts = mergeGate.gatherPrFacts(args); captured.gatePaths = facts?.gatePaths ?? null;
+        captured.prFacts = facts?.pr ?? null; return facts;
       },
       clone: repo => {
         const located = locateClone(repo, { exec: liveExec });
         captured.cwd = typeof located === 'string' ? located : located?.dir; return located;
       },
-      redMainOf: ({ cwd, policy }) => readSharedFreeze({ board: cwd, branch: policy.redMainFreezeBranch,
-        readsSource: 'git', run: (a, o) => String(liveExec('git', a, { ...options, ...o })) }),
+      redMainOf: ({ cwd, policy }) => {
+        captured.freezeAt = { board: cwd, branch: policy.redMainFreezeBranch };
+        return captured.freezeFirst = readSharedFreeze({ board: cwd, branch: policy.redMainFreezeBranch,
+          readsSource: 'git', run: (a, o) => String(liveExec('git', a, { ...options, ...o })) });
+      },
       mainCiOf: args => {
         if (!mergeGate) throw new Error('drain-gates: merge-gate modules unavailable');
-        return mergeGate.readMainCiFact({ ...args, exec: liveExec });
+        return captured.mainCiFirst = mergeGate.readMainCiFact({ ...args, exec: liveExec });
       } });
     let source;
     try {
@@ -89,6 +93,8 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
         head: readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid']).headRefOid };
     }
     read.source = source;
+    read.freezeFirst = captured.freezeFirst; read.mainCiFirst = captured.mainCiFirst;
+    read.freezeAt = captured.freezeAt; read.prFacts = captured.prFacts;
     const head = read.head;
     read.timeline = readMqTimeline({ repo, pr, exec: liveExec });
     let live;
@@ -114,10 +120,20 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
     }
     read.redTeam = {};
     try {
-      const fact = readRedTeamCheckFact({ repo, pr, headSha: head, appId: resolveWeAppId({ env }).appId,
-        gh: (args, opts) => liveExec('gh', args, opts) });
+      const gh = (args, opts) => liveExec('gh', args, opts);
+      const appId = resolveWeAppId({ env }).appId;
+      const readCheck = () => readRedTeamCheckFact({ repo, pr, headSha: head, appId, gh });
+      const readHold = () => readRedTeamPublicationHoldFact({ repo, pr, headSha: head, gh });
+      // check -> hold -> check -> hold, as the shared gatherer reads it, whatever the gate source.
+      let fact = readCheck();
+      if (fact.ok) {
+        const hold = readHold();
+        fact = hold.ok ? readCheck() : hold;
+        if (fact.ok) { const holdAfter = readHold(); if (!holdAfter.ok) fact = holdAfter; }
+      }
       read.redTeam.checkOk = fact.ok; read.redTeam.checkReason = fact.reason;
-      read.redTeam.publicationHold = readRedTeamPublicationHold({ repo, pr, head, env });
+      read.redTeam.publicationHold = [...new Set([repo, String(repo).toLowerCase()])]
+        .map(slug => readRedTeamPublicationHold({ repo: slug, pr, head, env })).find(Boolean) ?? null;
       const pages = readJson(['api', '--paginate', '--slurp', `repos/${repo}/issues/${pr}/comments`]);
       if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) throw new Error('comments unreadable');
       const comments = pages.flat(), reviews = live?.reviews;
@@ -178,6 +194,17 @@ export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = cr
     if (!cred.token || !cred.bin || login !== verdict.operatorLogin || login !== actor) throw new Error('operator credential changed; nothing written');
     const queue = readMergeQueueState({ repo, pr, readJson });
     if (queue.error || queue.head !== head || queue.inQueue !== false) throw new Error('queue state changed or unreadable; nothing written');
+    // The shared CLI's final recheck: a freeze published, or main turning red, during the reads above still holds.
+    const mergeGate = await loadMergeGate(), at = freshRead.freezeAt;
+    if (!mergeGate || !at || !freshRead.freezeFirst || freshRead.mainCiFirst === undefined)
+      throw new Error('freeze and main CI recheck unavailable; nothing written');
+    const recheck = readSharedFreeze({ board: at.board, branch: at.branch, readsSource: 'git',
+      run: (a, o) => String(liveExec('git', a, { ...options, ...o })) });
+    const mainCiRecheck = mergeGate.readMainCiFact({ repo, defaultBranch: freshRead.defaultBranch || 'main', exec: liveExec });
+    const rechecked = mergeGate.applyFreezeRecheck({ ok: true, reason: 'gates passed' }, freshRead.freezeFirst, recheck,
+      { mainCi: freshRead.mainCiFirst, mainCiRecheck,
+        exempt: mergeGate.isMainFixPr(freshRead.prFacts, mainCiRecheck?.redShas || []) });
+    if (!rechecked.ok) throw new Error(`${errorLine(rechecked.reason)}; nothing written`);
     let error = null, phase = 'enqueue failure';
     try {
       const result = requestOperatorQueueEntry({ nodeId: live.id, headSha: head, bin: cred.bin, env: operatorEnv(cred.token), exec });
