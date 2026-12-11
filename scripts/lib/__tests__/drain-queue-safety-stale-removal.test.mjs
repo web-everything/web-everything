@@ -199,10 +199,10 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
     ];
     const codes = [];
     const timedOut = (over = {}) => ({ history: { ok: true, entries: [M], adds: 0, cap: 1 },
-      runs: { ok: true, detail: `${M.slice(0, 12)}: 0 runs` }, mergeState: 'CLEAN', mainGreen: true, ...over });
+      runs: { [M]: { state: 'read', rows: [] } }, mergeState: 'CLEAN', mainGreen: true, ...over });
     for (const [code, evidence] of [
       ['timed-out-history', timedOut({ history: { ok: false, detail: 'cap reached: 2/2 re-queues on this head; operator must inspect history' } })],
-      ['timed-out-run-evidence', timedOut({ runs: { ok: false, detail: `${M.slice(0, 12)} runs unreadable` } })],
+      ['timed-out-run-evidence', timedOut({ runs: {} })],
       ['timed-out-not-clean', timedOut({ mergeState: 'UNSTABLE' })],
       ['timed-out-main-not-green', timedOut({ mainGreen: false })],
     ]) {

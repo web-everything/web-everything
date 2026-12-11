@@ -259,7 +259,7 @@ describe('same-head checks_timed_out bounded retry', () => {
         enqueueCalls.push([candidate, sha, { ...options, sameHeadAdmission: undefined }]);
         let queued = false;
         const mutationExec = vi.fn((command, args) => {
-          if (command === 'git' && args.includes('rev-parse')) return prior;
+          if (command === 'git' && args.includes('ls-remote')) return `${prior}\trefs/heads/main\n`;
           if (command !== 'gh') throw new Error('unexpected enqueue IO');
           if (args.includes('id,headRefOid,baseRefName')) return JSON.stringify({ id: 'PR_fixture', headRefOid: head, baseRefName: 'main' });
           if (args.some(a => a.includes('enqueuePullRequest'))) {
@@ -269,7 +269,7 @@ describe('same-head checks_timed_out bounded retry', () => {
           if (args.some(a => a.includes('isInMergeQueue'))) return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: queued, headRefOid: head } } } });
           throw new Error('unexpected enqueue read');
         });
-        const result = enqueuePr({ repo: candidate.repo, num: candidate.num, headSha: sha, exec: mutationExec,
+        const result = enqueuePr({ repo: candidate.repo, num: candidate.num, headSha: sha, cwd: '/tmp/fixture-checkout', exec: mutationExec,
           preparedSurface: { headSha: sha, base: 'main', baseSha: prior, files: ['backlog/123-fixture.md'] },
           sameHeadAdmission: options.sameHeadAdmission });
         return { enqueued: result.ok === true };

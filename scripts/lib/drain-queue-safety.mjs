@@ -17,10 +17,15 @@ import { redTeamForHead, isPublishableRedTeamResult, readRedTeamDisposition, rea
 import { readQuarantine } from './red-main-quarantine-io.mjs';
 import { activeEntries, parseVitestFailures, QUARANTINE_SAFETY_NET_DEFAULTS } from './red-main-quarantine.mjs';
 
+import { evaluateTimedOutHistory, evaluateTimedOutRunEvidence, MQ_REQUEUE_CAP } from './mq-timed-out-history.mjs';
+import { appendDaemonEvent } from './daemon-events.mjs';
+
+const MQ_TIMED_OUT_REASON = 'checks_timed_out', MQ_TIMED_OUT_READ_MAX = 7;
+const mqUnknownEventSeen = new Set();
 export const MQ_SAME_HEAD_CAUSES = Object.freeze(['head-failed', 'unknown']);
 
 const mqOid = value => typeof value === 'string' && /^[a-f0-9]{40}(?![\s\S])/i.test(value) ? value.toLowerCase() : null;
-// Explicit failure reasons only; future enum values require operator inspection.
+// Explicit failure reasons only; unknown enum values hold until classified.
 const MQ_MERGE_CONFLICT_RETRY_CAP = 3;
 const MQ_MAIN_GREEN_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 const MQ_INFRA_MAX_JOBS = 10;
@@ -139,7 +144,11 @@ const mqHoldPatterns = {
   'timeline-unreadable': / — unreadable merge-queue timeline; inspect timeline before retrying$/,
   'timeline-truncated': / — incomplete timeline at 100-event cap; operator must inspect full history before retrying$/,
   'event-unreadable': / — unreadable merge-queue event$/,
-  'removal-reason-unknown': / — unknown removal reason; operator must inspect history and enqueue manually$/,
+  'removal-reason-unknown': / — unknown removal reason ".*"; held until classified \(event mq-removal-reason-unknown\)$/,
+  'timed-out-history': / — checks_timed_out history: .*$/,
+  'timed-out-run-evidence': / — checks_timed_out run evidence: .*$/,
+  'timed-out-not-clean': / — checks_timed_out PR is not CLEAN$/,
+  'timed-out-main-not-green': / — checks_timed_out main is not green$/,
   'removal-unbound': / — no commit binding for merge-queue removal; operator must inspect history and enqueue manually$/,
   'removal-other-failure': / — (?:ci_failure|branch_protection_failure|invalid_merge_commit)$/,
   'cancel-bound-invalid': / — invalid cancellation retry bound; operator must inspect history and enqueue manually$/,
@@ -177,6 +186,7 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
   // Neither those events nor commit dates can bind an otherwise unbound removal to an older head.
   // Retain the operator-visible hold; a live operator re-enqueue can still reach bookkeeping below.
   let mergeConflictRemovals = 0;
+  let timedOutRemovals = 0;
   let failedChecksRemovals = 0;
   let reenqueuedAfterFailure = 0;
   for (const event of timeline.nodes) {
@@ -188,8 +198,8 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     if (reason === 'manual' || reason === 'merged') continue;
     const testedHead = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
     if (testedHead && testedHead !== currentHead) continue;
-    if (reason !== 'merge_conflict' && !mqFailureReasons.has(reason))
-      return hold('unknown removal reason; operator must inspect history and enqueue manually', 'removal-reason-unknown');
+    if (reason !== 'merge_conflict' && reason !== MQ_TIMED_OUT_REASON && !mqFailureReasons.has(reason))
+      return hold(`unknown removal reason "${mqSafe(reason).slice(0, 40)}"; held until classified (event mq-removal-reason-unknown)`, 'removal-reason-unknown');
     if (event.bindingError === true) return hold('no commit binding for merge-queue removal; operator must inspect history and enqueue manually', 'removal-unbound');
     // A base-dependent conflict is not head-failure evidence, but only while the live PR is CLEAN (checked below).
     if (reason === 'merge_conflict') {
@@ -200,9 +210,21 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
       return hold('no commit binding for merge-queue removal; operator must inspect history and enqueue manually', 'removal-unbound');
     }
     if (testedHead === currentHead) {
+      if (reason === MQ_TIMED_OUT_REASON) { timedOutRemovals++; continue; }
       if (reason === 'failed_checks') failedChecksRemovals++;
       else return hold(reason || 'unknown removal reason', 'removal-other-failure');
     }
+  }
+  if (timedOutRemovals > 0) {
+    if (mergeConflictRemovals >= MQ_MERGE_CONFLICT_RETRY_CAP)
+      return hold(`repeated merge_conflict ejection (${mergeConflictRemovals} times); operator must inspect history and enqueue manually`, 'merge-conflict-repeated');
+    const t = retryEvidence?.timedOut, h = t?.history;
+    if (h?.ok !== true) return hold(`checks_timed_out history: ${h?.detail ?? 'unreadable'}`, 'timed-out-history');
+    const runs = evaluateTimedOutRunEvidence(h.entries, t?.runs);
+    if (!runs.ok) return hold(`checks_timed_out run evidence: ${runs.detail}`, 'timed-out-run-evidence');
+    if (t?.mergeState !== 'CLEAN') return hold('checks_timed_out PR is not CLEAN', 'timed-out-not-clean');
+    if (t?.mainGreen !== true) return hold('checks_timed_out main is not green', 'timed-out-main-not-green');
+    return { hold: false, line: `mq-same-head-retry: #${mqSafe(pr)} head ${mqSafe(head)} — checks_timed_out retry ${h.adds + 1}/${MQ_REQUEUE_CAP} (${runs.detail}, main green, PR CLEAN)` };
   }
   const cancelledRegroup = retryEvidence?.infra === 'cancelled-regroup';
   const cancelledMax = retryEvidence?.mqCancelledRetryMax ?? 2;
@@ -555,6 +577,30 @@ const timelineHasFailedChecks = (timeline, head) => Array.isArray(timeline?.node
   && timeline.nodes.some(event => event?.__typename === 'RemovedFromMergeQueueEvent'
     && mqRemovalReason(event) === 'failed_checks'
     && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === head);
+
+const timelineHasTimedOut = (timeline, head) => Array.isArray(timeline?.nodes) && timeline.nodes.some(e =>
+  e?.__typename === 'RemovedFromMergeQueueEvent' && mqRemovalReason(e) === MQ_TIMED_OUT_REASON && mqOid(e.beforeCommit?.parents?.nodes?.[1]?.oid) === head);
+const mqReadJson = (repo, endpoint, exec) => JSON.parse(exec('gh', ['api', `repos/${repo}/${endpoint}`],
+  { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } }));
+export function readMqMainGreen({ repo, exec = execFileSyncThrottled, now = Date.now() } = {}) {
+  try {
+    const page = mqReadJson(repo, 'actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100', exec), rows = page?.workflow_runs;
+    const ids = new Set(), timestamp = v => typeof v === 'string' ? Date.parse(v) : NaN;
+    const completed = ['success', 'neutral', 'skipped', 'cancelled', 'timed_out', 'startup_failure', 'failure', 'action_required', 'stale'];
+    if (!Number.isSafeInteger(page?.total_count) || page.total_count < 0 || !Array.isArray(rows) || rows.length !== Math.min(page.total_count, 100)
+      || rows.some(r => !Number.isSafeInteger(r?.id) || r.id <= 0 || ids.has(r.id) || !ids.add(r.id)
+        || r.path !== '.github/workflows/ci.yml' || r.head_branch !== 'main' || r.event !== 'push'
+        || (r.status === 'completed' ? !completed.includes(r.conclusion) || !Number.isFinite(timestamp(r.updated_at))
+          : !['queued', 'in_progress', 'waiting', 'requested', 'pending'].includes(r.status) || r.conclusion !== null)
+        || !Number.isFinite(timestamp(r.created_at)))) return false;
+    rows.sort(newestRunFirst);
+    const deciding = rows.find(r => r.status === 'completed' && !['cancelled', 'startup_failure', 'stale', 'action_required'].includes(r.conclusion));
+    if (deciding?.conclusion !== 'success' || !Number.isFinite(now)) return false;
+    if (now - timestamp(deciding.updated_at) <= MQ_MAIN_GREEN_MAX_AGE_MS) return true;
+    const mainHead = mqOid(mqReadJson(repo, 'git/ref/heads/main', exec)?.object?.sha);
+    return !!mainHead && rows.find(r => mqOid(r.head_sha) === mainHead)?.id === deciding.id;
+  } catch { return false; }
+}
 
 /** Same job scoping as CI's quarantine skip: an untagged entry covers unit shards only. */
 const derivedAggregate = check => new Set(QUARANTINE_SAFETY_NET_DEFAULTS.derivedJobs).has(localJob(check.name));
@@ -1525,6 +1571,7 @@ function mqRetryDeclineReasonBase(evidence, holdLine) {
 
 export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, log = () => {}, bindingLog = line => process.stderr.write(`${line}\n`), allowAlreadyQueued = true, refresh, routeFirstFailure = false, dryRun = false, now = Date.now(),
   // Hermetic under test: the live ops/quarantine branch is only consulted when a test injects a reader.
+  appendEvent = process.env.VITEST || process.env.WE_UNDER_TEST ? null : appendDaemonEvent, eventSeen = mqUnknownEventSeen, timedOutReadMax = MQ_TIMED_OUT_READ_MAX,
   readFreeze = readSharedFreeze,
   quarantine = { readList: process.env.VITEST || process.env.WE_UNDER_TEST ? null : () => readQuarantine() } } = {}) {
   // A human's live retry must reach the strategy's already-queued path and its follow-up/ledger writes.
@@ -1541,7 +1588,35 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
   else if (allowAlreadyQueued && queue.inQueue === true) decision = { hold: false, line: null };
   else {
     timeline = bindMqTimeline({ repo, timeline: readMqTimeline({ repo, pr, exec }), exec });
-    if (timelineHasFailedChecks(timeline, currentHead)) {
+    const timedOut = timelineHasTimedOut(timeline, currentHead);
+    if (timedOut) {
+      const t = { history: evaluateTimedOutHistory({ timeline, head: currentHead }) }, runs = {};
+      retryEvidence = { timedOut: t };
+      let reads = 0;
+      const max = Number.isSafeInteger(timedOutReadMax) && timedOutReadMax >= 1 && timedOutReadMax <= MQ_TIMED_OUT_READ_MAX ? timedOutReadMax : MQ_TIMED_OUT_READ_MAX;
+      const bounded = (...args) => { if (++reads > max) throw new Error('timeout read budget exhausted'); return exec(...args); };
+      if (decideMqSameHead({ pr, head, timeline, retryEvidence }).code === 'timed-out-run-evidence') {
+        for (const entry of t.history.entries) {
+          try {
+            const page = mqReadJson(repo, `actions/runs?head_sha=${entry}&per_page=100`, bounded), rows = page?.workflow_runs, ids = new Set();
+            if (!Number.isSafeInteger(page?.total_count) || page.total_count < 0 || page.total_count > 100 || !Array.isArray(rows) || rows.length !== page.total_count
+              || rows.some(r => !Number.isSafeInteger(r?.id) || r.id <= 0 || ids.has(r.id) || !ids.add(r.id) || r.head_sha !== entry || r.event !== 'merge_group'
+                || !new RegExp(`^gh-readonly-queue/main/pr-${Number(pr)}-[0-9a-f]{40}$`).test(r.head_branch))) break;
+            const status = mqReadJson(repo, `commits/${entry}/status?per_page=100`, bounded);
+            if (!status || Array.isArray(status) || !['success', 'pending'].includes(status.state) || !Number.isSafeInteger(status.total_count)
+              || status.total_count < 0 || status.total_count > 100 || !Array.isArray(status.statuses) || status.statuses.length !== status.total_count
+              || status.state === 'pending' && status.total_count !== 0) break;
+            runs[entry] = { state: 'read', rows };
+            if (!evaluateTimedOutRunEvidence([entry], runs).ok) break;
+          } catch { break; }
+        }
+        t.runs = runs;
+        if (evaluateTimedOutRunEvidence(t.history.entries, runs).ok) {
+          t.mergeState = readMqMergeState({ repo, pr, head: currentHead, exec: bounded });
+          if (t.mergeState === 'CLEAN') t.mainGreen = readMqMainGreen({ repo, exec: bounded, now });
+        }
+      }
+    } else if (timelineHasFailedChecks(timeline, currentHead)) {
       const removals = timeline.nodes.filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
         && mqRemovalReason(event) === 'failed_checks' && mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid) === currentHead);
       rerunState = { requested: false, checksState: 'unread', inFlight: false, activeStartedAt: null,
@@ -1550,10 +1625,16 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
         dryRun, quarantine, now, readFreeze, retryPolicy: readDrainQueueSafety().value });
     }
     decision = decideMqSameHead({ pr, head, timeline, retryEvidence,
-      mergeState: timelineHasConflict(timeline, currentHead) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
+      mergeState: timedOut ? retryEvidence?.timedOut?.mergeState : timelineHasConflict(timeline, currentHead) ? readMqMergeState({ repo, pr, head: currentHead, exec }) : undefined });
   }
   const removals = (timeline?.nodes ?? []).filter(event => event?.__typename === 'RemovedFromMergeQueueEvent'
     && !['manual', 'merged'].includes(mqRemovalReason(event)));
+  if (decision.code === 'removal-reason-unknown' && appendEvent) {
+    const event = removals.find(e => (!mqOid(e.beforeCommit?.parents?.nodes?.[1]?.oid) || mqOid(e.beforeCommit.parents.nodes[1].oid) === currentHead)
+      && !['manual', 'merged', 'merge_conflict', MQ_TIMED_OUT_REASON].includes(mqRemovalReason(e)) && !mqFailureReasons.has(mqRemovalReason(e)));
+    const reason = mqSafe(mqRemovalReason(event)).slice(0, 40), key = JSON.stringify([repo, pr, head, reason]);
+    if (!eventSeen.has(key)) { eventSeen.add(key); try { Promise.resolve(appendEvent({ kind: 'mq-removal-reason-unknown', repo, pr, daemon: 'drain', detail: { head, reason, entry: mqOid(event?.beforeCommit?.oid) } })).catch(() => {}); } catch {} }
+  }
   if (removals.length) bindingLog(`mq-same-head-binding: #${mqSafe(pr)} head ${mqSafe(head)} hold=${decision.hold ? 'yes' : 'no'} code=${decision.code ?? 'none'} removals=${removals.slice(0, 20).map(event => {
     const tested = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
     return `${mqOid(event.beforeCommit?.oid) ?? 'none'}:${tested ?? 'unbound'}:${tested ? event.restBound ? 'rest' : 'timeline' : 'none'}:${mqSafe(mqRemovalReason(event))}`;
