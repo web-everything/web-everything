@@ -253,7 +253,7 @@ export function infraHas(store, num) {
  * @returns {Array<object>} a NEW array (never mutates the input)
  */
 export function recordInfraBlock(store, input = {}, now = Date.now(), backoff = {}) {
-  const { num, ref, sha = null, base = 'main', repo = null, cause = 'infra', body = null, builderContext = null, groupMembers } = input;
+  const { num, ref, sha = null, base = 'main', repo = null, cause = 'infra', body = null, groupMembers } = input;
   const s = Array.isArray(store) ? store : [];
   if (normNum(num) === '' || !ref) return s;
   if (infraHas(s, num)) {
@@ -266,9 +266,13 @@ export function recordInfraBlock(store, input = {}, now = Date.now(), backoff = 
     if (sha == null || String(sha) === String(cur?.sha ?? '')) return s;
     return s.map((e) => (normNum(e?.num) === key
       ? { ...e, ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body,
-        // A present origin owns its provenance verbatim; historical rows retain the original re-record rule.
-        ...(!Object.hasOwn(e, 'origin') ? { builderContext,
-          ...(groupMembers !== undefined ? { groupMembers: Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
+        // Explicit origins preserve provenance on both sides of a re-record. Historical calls may refresh
+        // supplied context and merge existing groups, but cannot introduce a new group identity.
+        // Keep malformed incoming evidence visible so the recovery gate still refuses it.
+        ...(!Object.hasOwn(e, 'origin') && !Object.hasOwn(input, 'origin') ? {
+          ...(Object.hasOwn(input, 'builderContext') ? { builderContext: input.builderContext } : {}),
+          ...(Object.hasOwn(input, 'groupMembers') && (!Array.isArray(groupMembers) || Array.isArray(e.groupMembers))
+            ? { groupMembers: Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
             ? [...new Set([...e.groupMembers, ...groupMembers])] : groupMembers } : {}) } : {}), refusals: 0 }
       : e));
   }
