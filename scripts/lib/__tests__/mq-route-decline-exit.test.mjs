@@ -158,11 +158,12 @@ describe('MQ-ROUTE-EXIT-1 exit and contract', () => {
     const lines = f.lines().filter(line => /^mq-(failure-recovery|same-head-refresh):/.test(line));
     expect(lines).toEqual([
       `mq-failure-recovery: #7754 Unproven or non-defect evidence; hold retained for operator inspection`,
+      `mq-failure-recovery: #7754 evidence head=${H} class=unknown complete=false failureProven=false claim=none failed=0 runs= jobs=`,
       `mq-failure-recovery: #7754 route declined at this head; main refresh offered`,
       `mq-failure-recovery: #7754 route slot claimed for main refresh`,
       `mq-same-head-refresh: #7754 head ${H} — update-branch requested`,
     ]);
-    const claim = f.lines().indexOf(lines[2]), put = f.lines().indexOf(lines[3]);
+    const claim = f.lines().indexOf(lines[3]), put = f.lines().indexOf(lines[4]);
     expect(f.lines().slice(claim + 1, put)).toEqual([
       'policy · drainWorkflowEditHuman=off (standard)', 'human-only approvalLicensesEnqueue=true (standard)',
     ]);
@@ -417,8 +418,9 @@ describe('rerun protection at every refresh path', () => {
     f.mergeState = 'CLEAN'; f.log.mockClear();
     await f.route(guard, { now: T0 + HOUR }); expect(f.puts()).toHaveLength(1);
     const lines = f.lines().filter(line => /^mq-(failure-recovery|same-head-refresh):/.test(line));
-    expect(lines[2]).toContain('rerun deferral expired at 60:00');
-    expect(lines[3]).toContain('route slot claimed'); expect(lines[4]).toContain('update-branch requested');
+    expect(lines[1]).toBe(`mq-failure-recovery: #7754 evidence head=${H} class=unknown complete=false failureProven=false claim=none failed=0 runs= jobs=`);
+    expect(lines[3]).toContain('rerun deferral expired at 60:00');
+    expect(lines[4]).toContain('route slot claimed'); expect(lines[5]).toContain('update-branch requested');
     expect(f.lines().filter(line => line.includes('rerun deferral expired'))).toHaveLength(1);
   });
   it.each([false, true])('unread history defers until 60:00 from the latest removal; two=%s', async two => {

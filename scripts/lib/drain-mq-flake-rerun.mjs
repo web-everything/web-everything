@@ -10,6 +10,7 @@
  * belong to parallel jobs, so they cannot prove that a failure was copied across reruns.
  * Ambiguous histories require operator inspection at the existing failure cap.
  */
+export const RERUN_CANCELLED_REASON = 'rerun cancelled; failure evidence goes to the recovery route';
 const claims = new WeakMap();
 const stamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
 const completed = check => check.status === 'completed' && Number.isFinite(stamp(check.completed_at));
@@ -76,7 +77,7 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
     groups.get(key).push(check);
   }
   const originals = [], candidates = [], candidateJobs = [];
-  let confirmed = true, retryFailed = false, worst = 0;
+  let confirmed = true, retryFailed = false, worst = 0, allCancelled = true;
   for (const failures of groups.values()) {
     failures.sort((a, b) => stamp(a.completed_at) - stamp(b.completed_at));
     const original = failures[0], originalJob = mqActionsJob(original, repo);
@@ -102,6 +103,8 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
     if (failures.length > 1) retryFailed = true;
     if (attempts.length !== 1 || !completed(attempts[0]) || attempts[0].conclusion !== 'success'
       || stamp(attempts[0].completed_at) < stamp(attempts[0].started_at)) confirmed = false;
+    // RC: a terminal cancelled rerun is not "pending"; every group must have exactly one completed cancelled attempt.
+    if (attempts.length !== 1 || !completed(attempts[0]) || attempts[0].conclusion !== 'cancelled') allCancelled = false;
     if (!attempts.length && failures.length === 1) {
       candidates.push(originalJob.id);
       candidateJobs.push(originalJob);
@@ -119,7 +122,9 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
     candidates: retryFailed ? [] : [...new Set(candidates)],
     candidateJobs: retryFailed ? [] : candidateJobs,
     reason: retryFailed ? `rerun failed${maxFailures > 1 ? ` ${worst}/${maxFailures}` : ''}; operator must inspect failed jobs and enqueue manually`
-      : !confirmed && !candidates.length ? 'rerun pending or incomplete; operator must inspect failed jobs before retrying' : null };
+      : !confirmed && !candidates.length ? (maxFailures === 1 && allCancelled
+        ? RERUN_CANCELLED_REASON
+        : 'rerun pending or incomplete; operator must inspect failed jobs before retrying') : null };
 }
 
 /** Injected, argv-only IO; claim before POST so ambiguous failures cannot cause repeated requests. */
