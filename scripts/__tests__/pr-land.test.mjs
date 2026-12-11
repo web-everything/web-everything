@@ -1290,7 +1290,7 @@ describe('push catch wiring — only already-current reaches PR discovery', () =
     expect(src.indexOf('forge.listOpenByHead(REF)', end)).toBeGreaterThan(end);
   });
   it.each([
-    ['already-current', { status: 128, stderr: 'Permission denied' }, refSha, true],
+    ['already-current', { status: 128, stderr: 'Permission denied' }, refSha, false],
     ['hook-refused', { status: 1, stderr: 'pre-push BLOCKED: pinned' }, refSha, false],
     ['rejected-nonff', { status: 1, stderr: '[rejected]' }, 'b'.repeat(40), false],
     ['failed', { status: 128, stderr: 'Permission denied' }, 'b'.repeat(40), false],
@@ -1324,12 +1324,23 @@ describe('push catch wiring — only already-current reaches PR discovery', () =
     expect(value.detail).not.toContain('ghs_ABC123');
     expect(value.detail.length).toBeLessThan(2000);
   });
-  it('redacts the already-current stderr skip line too', () => {
+  it('a matching remote head with no hook marker is information only: push-failed, no PR discovery, note in detail', () => {
     const result = runPush({ status: 128, stderr: 'https://x-access-token:ghs_ABC123@github.com/o/r' },
       `${refSha}\trefs/heads/${REF}\n`);
-    expect(result.reachedPrDiscovery).toBe(true);
-    expect(result.logs).toMatch(/already.current/i);
+    expect(result.reachedPrDiscovery).toBe(false);
+    expect(result.emitted).toHaveLength(1);
+    expect(result.emitted[0]).toMatchObject({ value: { reason: 'push-failed' }, code: 3 });
+    expect(result.emitted[0].value.detail).toContain(`remote ref already at ${refSha}`);
+    expect(JSON.stringify(result.emitted[0].value)).not.toContain('ghs_ABC123');
     expect(result.logs).not.toContain('ghs_ABC123');
+  });
+  it('a non-matching or unreadable remote head adds no already-at note', () => {
+    const result = runPush({ status: 128, stderr: 'Permission denied' }, `${'b'.repeat(40)}\trefs/heads/${REF}\n`);
+    expect(result.emitted[0].value.detail).not.toContain('already at');
+  });
+  it('the push catch has no fall-through path to PR discovery', () => {
+    expect(pushSection).not.toMatch(/if \(verdict === 'already-current'\)\s*\{[^}]*\}\s*else/);
+    expect(pushSection).toMatch(/emit\(/);
   });
 });
 

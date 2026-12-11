@@ -1230,13 +1230,11 @@ async function runCli() {
     const remoteSha = parseLsRemoteSha(tryGit(['ls-remote', REMOTE, `refs/heads/${REF}`]), REF);
     const verdict = classifyPushFailure({ err, remoteSha, refSha });
     const stderr = redactPushStderr(err?.stderr || err?.message || err);
-    if (verdict === 'already-current') {
-      process.stderr.write(`pr-land · push skipped: remote ref already current; ${stderr}\n`);
-    } else {
-      emit({ repo: REPO, merged: false, reason: 'push-failed',
-        detail: pushFailedDetail(err, { SRC, REF, REMOTE, sha: refSha }),
-        exitCode: typeof err?.status === 'number' ? err.status : null, stderr }, 3);
-    }
+    // Information only: a matching remote head never opens a PR after a failed push (audit.mergePathWaiver=A).
+    const note = verdict === 'already-current' ? ` — remote ref already at ${refSha}` : '';
+    emit({ repo: REPO, merged: false, reason: 'push-failed',
+      detail: pushFailedDetail(err, { SRC, REF, REMOTE, sha: refSha }) + note,
+      exitCode: typeof err?.status === 'number' ? err.status : null, stderr }, 3);
   }
 
   // 2b. (#2291 — pruned) The PRE-CHECK id-collision self-heal (#2222) that used to run here is now DEAD wiring:
