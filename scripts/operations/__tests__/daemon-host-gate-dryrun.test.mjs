@@ -244,6 +244,97 @@ describe('identity and record content', () => {
   });
 });
 describe('inventory', () => {
+  const idleLayout = (state = 'not running') => [
+    'gui/501/com.we.gate = {',
+    ...(state ? [`\tstate = ${state}`] : []),
+    '\truns = 467',
+    '\tlast exit code = 0',
+    '\tresource coalition = {',
+    '\t\tid = 123',
+    '\t\tstate = active',
+    '\t}',
+    '\tjetsam coalition = {',
+    '\t\tid = 456',
+    '\t\tstate = active',
+    '\t}',
+    '\trun interval = 1200 seconds',
+    '\tjob state = exited',
+    '\tproperties = runatload | inferred program',
+    '}',
+    '',
+  ].join('\n');
+  async function expectIdle(launchOutput) {
+    const f = fixture({ specs: [{ label: 'com.we.gate', launchOutput }] }), r = await f.run();
+    expect(r.complete).toBe(true); expect(kinds(r)).toEqual([]);
+    expect(r.gates[0]).toMatchObject({ state: 'loaded-idle', gatePid: null, childCount: null,
+      live: { main: { decision: 'standby' }, pinned: { decision: 'owner' } } });
+    expect(finishHostGateDryrun({ run: { verdict: r }, code: 0 }).code).toBe(0);
+    expect(f.calls.some(call => ['ps', 'pgrep'].includes(call.tool))).toBe(false);
+  }
+  async function expectAmbiguous(launchOutput) {
+    const r = await fixture({ specs: [{ label: 'com.we.gate', launchOutput }] }).run({ candidates: 'bindings,uuid' });
+    expect(r.complete).toBe(false);
+    expect(r.errors).toContainEqual({ kind: 'launchctl-failed', label: 'com.we.gate', detail: expect.stringContaining('inspect launchctl output manually') });
+    expect(r.gates[0]).toMatchObject({ state: 'unknown', gatePid: null, childCount: null,
+      live: { main: { decision: 'unknown' }, pinned: { decision: 'unknown' } } });
+    expect(r.gates[0].candidates).toHaveLength(2);
+    for (const candidate of r.gates[0].candidates) expect(candidate).toMatchObject({ main: { decision: 'unknown' }, pinned: { decision: 'unknown' } });
+    expect(finishHostGateDryrun({ run: { verdict: r }, code: 0 }).code).toBe(2);
+  }
+  it('a loaded periodic job with no PID, one service-level state = not running and coalition state = active lines is loaded-idle', async () => {
+    await expectIdle(idleLayout());
+  });
+  it('the same layout with service-level state = waiting is loaded-idle', async () => {
+    await expectIdle(idleLayout('waiting'));
+  });
+  it('flat output keeps its current meaning with coalition blocks and no outer service block', async () => {
+    await expectIdle(idleLayout().split('\n').slice(1, -2).join('\n') + '\n');
+  });
+  it.each(['other', 'resource coalition extra', 'jetsam coalition extra'])('a state line inside a block other than the two coalition blocks is launchctl-failed (%s)', async block => {
+    await expectAmbiguous(idleLayout().replace('resource coalition = {', `${block} = {`));
+  });
+  it('a state line nested two levels deep is launchctl-failed', async () => {
+    await expectAmbiguous(idleLayout().replace('\t\tstate = active', '\t\tjetsam coalition = {\n\t\t\tstate = active\n\t\t}'));
+  });
+  it('coalition state lines with no service-level state line are launchctl-failed', async () => {
+    await expectAmbiguous(idleLayout(''));
+  });
+  it.each(['waiting', 'not running'])('two service-level state lines with coalition blocks are launchctl-failed (%s)', async state => {
+    await expectAmbiguous(idleLayout().replace('\truns = 467', `\tstate = ${state}\n\truns = 467`));
+  });
+  it('a block-opening state field cannot bypass service-level state validation', async () => {
+    await expectAmbiguous('state = waiting\nstate = {\n}\n');
+    await expectAmbiguous(idleLayout().replace('\truns = 467', '\tstate = {\n\t}\n\truns = 467'));
+  });
+  it('unrecognized brace lines and malformed closing lines are launchctl-failed', async () => {
+    for (const launchOutput of [
+      'state = waiting\nresource coalition = {\nstate = active\n{\n}\n',
+      'state = waiting\n} garbage\n',
+      'state = waiting\nresource coalition = {\nstate = active\n} garbage\n}\n',
+      'state = waiting\nresource coalition = {\nstate = active\n{ garbage\n}\n',
+      'state = waiting\nresource coalition = {\nstate = active\n} {\n}\n',
+      'state = waiting\nresource { coalition = {\n}\n',
+      'state = waiting\nresource coalition = { trailing\n',
+      'state = waiting\nresource coalition = {{\n',
+    ]) {
+      await expectAmbiguous(launchOutput);
+      await expectAmbiguous(`gui/501/com.we.gate = {\n${launchOutput}}\n`);
+    }
+  });
+  it.each(['running', 'spawn scheduled', 'exited', 'unknown', 'waiting trailing garbage', 'not running trailing garbage'])('service-level state = %s with coalition blocks and no pid is launchctl-failed', async state => {
+    await expectAmbiguous(idleLayout(state));
+  });
+  it.each([
+    ['unclosed outer block', idleLayout().slice(0, -2)],
+    ['unclosed nested block', 'state = waiting\nresource coalition = {\n'],
+    ['extra closing brace', idleLayout() + '}\n'],
+    ['extra flat closing brace', 'state = waiting\n}\n'],
+    ['text after the outer block', idleLayout() + 'trailing text\n'],
+    ['text after a simple outer block', 'gui/501/com.we.gate = {\n\tstate = waiting\n}\ntrailing text\n'],
+    ['a second outer block', 'gui/501/com.we.gate = {\n\tstate = waiting\n}\nother = {\n}\n'],
+  ])('an unclosed block, an extra closing brace, or text after the outer block is launchctl-failed (%s)', async (_name, launchOutput) => {
+    await expectAmbiguous(launchOutput);
+  });
   it('refuses malformed launchctl output without a PID instead of predicting standby', async () => {
     for (const launchOutput of ['', 'garbage\n', 'state = running\n', 'state = unknown\n', 'state = waiting\nstate = running\n', 'state = waiting\nstate = waiting\n', 'state = waiting trailing garbage\n']) {
       const r = await fixture({ specs: [{ label: 'com.we.gate', launchOutput }] }).run({ candidates: 'bindings,uuid' });
