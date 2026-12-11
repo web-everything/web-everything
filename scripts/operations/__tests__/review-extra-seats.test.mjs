@@ -370,6 +370,15 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
       expect(out.status).toBe('not-owed'); expect(out.deferredByGuard).toBeUndefined();
       expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
     });
+    it('ruled rerun refuses a security category clipped at 600 chars', async () => {
+      const f = setup();
+      const clipped = ('x'.repeat(600) + ' security').slice(0, 600);
+      const rows = [{ ...f.priorRows[0], findings: [f.finding, { ...unconfirmed, category: clipped }] }];
+      const { out, provider, runSeat } = await guard(f, { rows });
+      expect(out).toMatchObject({ status: 'not-owed', reason: expect.stringContaining('stored evidence holds a security finding') });
+      expect(out.deferredByGuard).toBeUndefined();
+      expect(provider).not.toHaveBeenCalled(); expect(runSeat).not.toHaveBeenCalled();
+    });
     it('P9b: an unconfirmed category-security finding held only in the seat row refuses at the seat guard', async () => {
       const f = setup();
       const rows = [{ ...f.priorRows[0], findings: [f.finding, { category: 'security', confirmedByRecheck: false }] }];

@@ -188,6 +188,7 @@ function scanSecurityTests({ root, files, read = readFileSync }) {
   return errors;
 }
 
+const FIXTURE_CHECK_APP = 123;
 describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
   const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
   function witness({ security = false, two = false, extra = [] } = {}) {
@@ -219,6 +220,143 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     const f = witness();
     expect(ruledRuns.ruledRedTeamRerun?.(f)).toBe(true);
     expect(plan(f)).toMatchObject({ action: 'dispatch', mode: 'fresh', ruledRerun: f.id });
+  });
+  it('RR2-EQ: an operator-card ruling at the result time does not dispatch', () => {
+    const f = witness();
+    f.comments[2].createdAt = f.comments[0].createdAt;
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f)).toMatchObject({ action: 'skip', why: 'red-team check run failed (failure)' });
+  });
+  it('RC0: a later operator-card ruling cannot publish a result older than the failed check (R37)', () => {
+    const f = witness(), failedAt = Date.parse(f.comments[0].createdAt) + 20_000;
+    f.comments[1].createdAt = new Date(failedAt - 10_000).toISOString();
+    f.comments[2].createdAt = new Date(failedAt + 40 * 60_000).toISOString();
+    expect(plan(f)).toMatchObject({ action: 'dispatch', ruledRerun: f.id });
+    const post = vi.fn(() => '{}');
+    const gh = vi.fn((args, options) => {
+      if (args.includes('POST')) return post(args, options);
+      if (args[1] === `repos/${repo}/commits/${head}/check-runs?check_name=red-team&filter=all&per_page=100`)
+        return JSON.stringify({ total_count: 1, check_runs: [{ id: 10, name: 'red-team', head_sha: head,
+          external_id: `${repo}#${pr}`, app: { id: 123 }, status: 'completed', conclusion: 'failure',
+          completed_at: new Date(failedAt).toISOString() }] });
+      throw Error(`unexpected GitHub read: ${JSON.stringify(args)}`);
+    });
+    const out = publishRedTeamCheckFromLive({ repo, pr, headSha: head, appId: FIXTURE_CHECK_APP, gh,
+      env: { ...f.env, WE_RED_TEAM_CHECK_LOCK_DIR: join(policy.root, 'check-locks') },
+      readLive: () => ({ headRefOid: head, labels: [] }), readComments: () => f.comments,
+      readStandingRuling: () => null, holdFn: () => null });
+    expect(out).toMatchObject({ ok: false, reason: expect.stringMatching(/not demonstrably newer/) });
+    expect(post).not.toHaveBeenCalled();
+  });
+  it('RI1: ruled rerun survives restart and never repeats', () => {
+    const f = witness(), dir = mkdtempSync(join(policy.root, 'ruled-restart-'));
+    const env = { ...f.env, WE_SHARED_RUNS_DIR: join(dir, 'runs'),
+      WE_RED_TEAM_CHECK_LOCK_DIR: join(dir, 'check-locks'), WE_RED_TEAM_GATE_SOURCE: 'both' };
+    const key = { repo, pr, head, env }, readStatus = () => readRedTeamStatus(key);
+    const statusOptions = { env, host: 'fixture-host', namespace: null, readPidStart: () => 'fixture-start' };
+    const statusFile = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+    const now = Date.parse('2026-12-02T18:00:00Z');
+    const start = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    const namespace = vi.spyOn(claimPids, 'pidNamespace').mockReturnValue(null);
+    try {
+      recordRedTeamStatus({ repo, pr, loopPayload: payload(), status: 'finished', result: 'ran' }, statusOptions);
+      // The predecessor's sealed result is the admission witness; the real writer owns the retry marker.
+      writeJsonAtomic(statusFile, { ...readStatus(), ...f.status });
+      expect(plan(f, { env, readStatus, now })).toMatchObject({ action: 'dispatch', ruledRerun: f.id });
+      const dispatch = vi.fn(args => {
+        expect(args).toMatchObject({ expectedHead: head, redTeamMode: 'fresh', ruledRerun: f.id });
+        recordRedTeamStatus({ repo, pr, loopPayload: payload(), status: 'queued', retryCount: 1 }, statusOptions);
+        expect(existsSync(`${statusFile}.retry-1`)).toBe(true);
+        expect(readStatus().retryCount).toBe(1);
+        throw Error('crash after retry admission');
+      });
+      const o = runFixture({ env, readStatus, now: () => now, dispatch,
+        rawPrs: [{ number: pr, headRefOid: head, labels: [], reviews: [], comments: f.comments }],
+        readCheckFact: () => f.checkFact });
+      expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip',
+        why: 'dispatch failed; start unknown: crash after retry admission' });
+      expect(dispatch).toHaveBeenCalledOnce();
+
+      const restarted = { ...o, now: () => now + 31 * 60_000, lastDispatch: new Map(),
+        capacity: { lanes: 1, budget: { left: 1 } }, dispatch: vi.fn() };
+      expect(plan(f, { env, readStatus, now: restarted.now(), lastDispatch: restarted.lastDispatch }).action).toBe('skip');
+      expect(runRedTeamOnSkip(restarted).dispatched).toEqual([]);
+      expect(restarted.dispatch).not.toHaveBeenCalled();
+
+      // A completed rerun can still fail publication. Neither PR's remote hold may be cleared by that refusal.
+      recordRedTeamStatus({ repo, pr, loopPayload: payload(), status: 'finished', result: 'ran' }, statusOptions);
+      expect(readStatus()).toMatchObject({ status: 'finished', retryCount: 1 });
+      const comments = [{ author: f.comments[0].author, createdAt: new Date(now - 20_000).toISOString(),
+        body: renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'fixture', recheckStatus: 'ok',
+          foldedVerdict: 'accept', findings: [] }) }];
+      const holds = [{ context: `red-team/publication #${pr}`, state: 'failure' },
+        { context: `red-team/publication #${pr + 1}`, state: 'failure' }];
+      const before = structuredClone(holds), post = vi.fn((args, options) => {
+        if (args[1] === `repos/${repo}/statuses/${head}`) {
+          const body = JSON.parse(options.input);
+          const index = holds.findIndex(hold => hold.context === body.context);
+          if (index >= 0) holds[index] = body;
+          else holds.push(body);
+        }
+        return '{}';
+      });
+      const gh = vi.fn((args, options) => {
+        if (args.includes('POST')) return post(args, options);
+        if (args[1] === `repos/${repo}/commits/${head}/check-runs?check_name=red-team&filter=all&per_page=100`)
+          return JSON.stringify({ total_count: 1, check_runs: [{ id: 11, name: 'red-team', head_sha: head,
+            external_id: `${repo}#${pr}`, app: { id: 123 }, status: 'completed', conclusion: 'failure',
+            completed_at: new Date(now).toISOString() }] });
+        if (/\/status\?/.test(args[1])) return JSON.stringify({ total_count: holds.length, statuses: holds });
+        if (/\/statuses\?/.test(args[1])) return JSON.stringify(holds);
+        throw Error(`unexpected GitHub read: ${JSON.stringify(args)}`);
+      });
+      const publishCheck = vi.fn(args => publishRedTeamCheckFromLive({ ...args, appId: FIXTURE_CHECK_APP, env, gh,
+        readLive: () => ({ headRefOid: head, labels: [] }), readComments: () => comments,
+        readStandingRuling: () => null, holdFn: () => null }));
+      const completed = { ...restarted, rawPrs: [{ ...o.rawPrs[0], comments }], publishCheck,
+        readCheckFact: () => ({ ok: false, reason: 'no red-team check run on head' }) };
+      expect(runRedTeamOnSkip(completed).rows[0]).toMatchObject({ action: 'publish-result',
+        settleError: expect.stringMatching(/not demonstrably newer/) });
+      expect(publishCheck).toHaveBeenCalledOnce();
+      expect(publishCheck.mock.results[0].value).toMatchObject({ ok: false });
+      expect(post).not.toHaveBeenCalled();
+      expect(holds).toEqual(before);
+      expect(runRedTeamOnSkip({ ...completed, lastDispatch: new Map(), readCheckFact: () => f.checkFact }).dispatched).toEqual([]);
+      expect(restarted.dispatch).not.toHaveBeenCalled();
+      expect(readStatus().retryCount).toBe(1);
+    } finally {
+      start.mockRestore(); namespace.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it.each([
+    ['result', 0], ['ruling', 2],
+  ])('RR2-NaN: an unreadable %s time does not dispatch', (_name, index) => {
+    const f = witness();
+    f.comments[index].createdAt = 'unreadable';
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f)).toMatchObject({ action: 'skip', why: 'red-team check run failed (failure)' });
+  });
+  it('RR6-PR: an operator-card ruling bound to another PR does not dispatch', () => {
+    const f = witness();
+    f.comments[2].body = f.comments[2].body.replace(
+      redTeamGateMarker(pr, head, 'operator-card', f.id),
+      redTeamGateMarker(pr + 1, head, 'operator-card', f.id));
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(false);
+    expect(plan(f)).toMatchObject({ action: 'skip', why: 'red-team check run failed (failure)' });
+  });
+  it.each([
+    ['red-team:pending', ['red-team:clear', 'red-team:pending']],
+    ['red-team:blocked', ['red-team:clear', 'red-team:blocked']],
+    ['absent red-team:clear', []],
+  ])('RR8: with %s labels alone never authorise a ruled rerun: no ruling, no dispatch', (_name, labels) => {
+    // The lane gates the release on the human ruling record, not on status labels (a failed round normally carries
+    // red-team:blocked). So the refusal is pinned on the ruling: labels without it never dispatch.
+    const f = witness();
+    const noRuling = f.comments.filter((_c, i) => i !== 2);
+    const row = plan(f, { rawPrs: [{ number: pr, headRefOid: head, comments: noRuling, labels }] });
+    expect(row.action).toBe('skip');
+    expect(row.ruledRerun).toBeUndefined();
   });
   it('a human not-real ruling sanctions the same single fresh run', () => {
     const f = witness();
