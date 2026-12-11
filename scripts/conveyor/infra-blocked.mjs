@@ -252,7 +252,8 @@ export function infraHas(store, num) {
  * `attempt = 1`, `firstFailedAt = lastAttemptAt = now`, `nextRetryAt = now + backoff(1)`. `now` is injected.
  * @returns {Array<object>} a NEW array (never mutates the input)
  */
-export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', repo = null, cause = 'infra', body = null, builderContext = null, groupMembers, origin } = {}, now = Date.now(), backoff = {}) {
+export function recordInfraBlock(store, input = {}, now = Date.now(), backoff = {}) {
+  const { num, ref, sha = null, base = 'main', repo = null, cause = 'infra', body = null, builderContext = null, groupMembers } = input;
   const s = Array.isArray(store) ? store : [];
   if (normNum(num) === '' || !ref) return s;
   if (infraHas(s, num)) {
@@ -265,25 +266,24 @@ export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', r
     if (sha == null || String(sha) === String(cur?.sha ?? '')) return s;
     return s.map((e) => (normNum(e?.num) === key
       ? { ...e, ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body,
-        // Known dispatch membership can grow on rebuild, but absent evidence stays unknown.
-        // A present origin owns its provenance verbatim, including malformed markers.
-        ...(!Object.hasOwn(e, 'origin') && Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
-          ? { groupMembers: [...new Set([...e.groupMembers, ...groupMembers])] } : {}),
-        ...(!Object.hasOwn(e, 'origin') && typeof builderContext === 'string' ? { builderContext } : {}), refusals: 0 }
+        // A present origin owns its provenance verbatim; historical rows retain the original re-record rule.
+        ...(!Object.hasOwn(e, 'origin') ? { builderContext,
+          ...(groupMembers !== undefined ? { groupMembers: Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
+            ? [...new Set([...e.groupMembers, ...groupMembers])] : groupMembers } : {}) } : {}), refusals: 0 }
       : e));
   }
   const nowMs = toMs(now) || Number(now) || Date.now();
   const entry = {
     num: String(num),
-    ...(origin !== undefined ? { origin } : {}),
-    ...(groupMembers !== undefined ? { groupMembers } : {}),
+    ...(Object.hasOwn(input, 'origin') ? { origin: input.origin } : {}),
+    ...(Object.hasOwn(input, 'groupMembers') ? { groupMembers: input.groupMembers } : {}),
     ref: String(ref),
     sha: sha != null ? String(sha) : null,
     base: String(base || 'main'),
     repo: repo != null ? String(repo) : null,
     cause: String(cause || 'infra'),
     body: typeof body === 'string' ? body : null,
-    ...(typeof builderContext === 'string' ? { builderContext } : {}),
+    ...(Object.hasOwn(input, 'builderContext') ? { builderContext: input.builderContext } : {}),
     attempt: 1,
     refusals: 0,
     firstFailedAt: iso(nowMs),
@@ -438,7 +438,7 @@ export function serializeInfraStore(store) {
 
 /** Count only due, unchanged manual refusals under the required store lock. Unknown evidence retains
  * the store for operator repair; replacement, contention and caps never spend a stale snapshot's budget. */
-export function markManualRefusalUnderLock(num, reason, { expect, now = Date.now(), path = resolveInfraStorePath() } = {}) {
+export function markManualRefusalUnderLock(num, reason, { expect, now = Date.now(), path = resolveInfraStorePath(), timeoutMs = 5_000 } = {}) {
   try {
     return withInfraLock(path, () => {
       const s = JSON.parse(readFileSync(path, 'utf8'));
@@ -447,6 +447,8 @@ export function markManualRefusalUnderLock(num, reason, { expect, now = Date.now
       const live = s.find(e => normNum(e.num) === normNum(num));
       if (!live) return { reason: 'gone' };
       if (live.origin !== 'manual' || !expect || live.ref !== expect.ref || live.sha !== expect.sha) return { reason: 'replaced' };
+      try { infraRecoveryCard(live); }
+      catch { return { reason: 'replaced' }; }
       if (!Number.isFinite(Date.parse(live.nextRetryAt)) || !Number.isFinite(Number(live.attempt))
         || !Number.isFinite(Number(live.refusals)) || !Number.isFinite(now)) throw new Error('unreadable infra retry state');
       const decision = retryDecision(live, { now });
@@ -454,7 +456,7 @@ export function markManualRefusalUnderLock(num, reason, { expect, now = Date.now
       if (decision.action === 'surface') return { reason: 'capped', decision };
       writeInfraStore(markRefusedAttempt(s, live.num, now, { reason }), path);
       return { reason: 'marked' };
-    }, { requireLock: true });
+    }, { requireLock: true, timeoutMs });
   } catch { return { reason: 'lock-unavailable' }; }
 }
 

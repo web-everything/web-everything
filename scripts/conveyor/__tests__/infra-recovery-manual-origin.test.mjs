@@ -60,6 +60,35 @@ it('T2/T2c re-records preserve provenance exactly; a manual call never converts 
     { num: '12', ref: 'lane/12', sha: 'b'.repeat(40), builderContext: 'new', groupMembers: ['13'] }, now);
   expect(updated.builderContext).toBe('new'); expect(updated).not.toHaveProperty('groupMembers');
 });
+it.each([{ builderContext: 'ctx', groupMembers: null }, { builderContext: null }])('T2e historical re-records retain the incoming unproven evidence %j', incoming => {
+  const existing = { num: '12', ref: 'lane/12', sha, builderContext: 'ctx' };
+  const readContext = () => ({ entry: { payload: { num: '12' } } });
+  expect(infra.infraRecoveryCard(existing, { readContext }).num).toBe('12');
+  const [next] = infra.recordInfraBlock([existing], { num: existing.num, ref: existing.ref, sha: 'b'.repeat(40), ...incoming }, now);
+  expect(next).not.toHaveProperty('origin');
+  for (const key of Object.keys(incoming)) expect(next).toHaveProperty(key, incoming[key]);
+  expect(() => infra.infraRecoveryCard(next, { readContext })).toThrow('unproven infra recovery identity');
+});
+it.each([{ builderContext: null }, { builderContext: 5 }, { groupMembers: null }])('T2f recording preserves gate 1 refusal for raw manual evidence %j', extra => {
+  const input = row(extra);
+  expect(() => infra.infraRecoveryCard(input)).toThrow('unproven infra recovery identity');
+  const [recorded] = infra.recordInfraBlock([], input, now);
+  for (const key of ['origin', 'builderContext', 'groupMembers']) {
+    expect(Object.hasOwn(recorded, key)).toBe(Object.hasOwn(input, key));
+    expect(recorded[key]).toEqual(input[key]);
+  }
+  expect(() => infra.infraRecoveryCard(recorded)).toThrow('unproven infra recovery identity');
+  const [persisted] = infra.parseInfraStore(infra.serializeInfraStore([recorded]));
+  expect(() => infra.infraRecoveryCard(persisted)).toThrow('unproven infra recovery identity');
+});
+it('T2f preserves own undefined provenance keys and leaves omitted keys absent', () => {
+  const [explicit] = infra.recordInfraBlock([], row({ origin: undefined, builderContext: undefined, groupMembers: undefined }), now);
+  const [omitted] = infra.recordInfraBlock([], { num: '12', ref: 'lane/12', sha }, now);
+  for (const key of ['origin', 'builderContext', 'groupMembers']) {
+    expect(Object.hasOwn(explicit, key)).toBe(true); expect(explicit[key]).toBeUndefined();
+    expect(Object.hasOwn(omitted, key)).toBe(false);
+  }
+});
 it.each(['other', 1, null, 'Manual'])('T2d/T3b preserves invalid origin %j and refuses both paths without writes or exec', async origin => {
   // Record far enough before the injected clock for the CLI retry to reach its identity gate.
   const [entry] = infra.parseInfraStore(infra.serializeInfraStore(infra.recordInfraBlock([], row({ origin, num: '12', ref: 'lane/12' }), now - infra.backoffMs(1) - 1)));
@@ -108,6 +137,19 @@ it.each(['refusal-cap', 'attempt-cap'])('T7 daemon surfaces the locked cap reaso
   const report = await daemon(() => ({ held: true }), { markRefused, exec: vi.fn() });
   expect(markRefused).toHaveBeenCalledOnce(); expect(report.surfaced[0].reason).toBe(reason);
 });
+it('T7b defers a manual refusal when only four seconds remain in the pass', async () => {
+  save([row()]); const before = readFileSync(path, 'utf8');
+  let elapsed = 0;
+  const markRefused = vi.fn((num, reason, options) => infra.markManualRefusalUnderLock(num, reason, options));
+  const exec = vi.fn();
+  const report = await daemon(() => { elapsed = 56_000; return { held: true }; }, {
+    now: () => elapsed, timeoutMs: 60_000, markRefused, exec,
+  });
+  expect(markRefused).not.toHaveBeenCalled(); expect(exec).not.toHaveBeenCalled();
+  expect(report.waiting).toEqual([{ num: 't-manual', reason: 'deadline', waitSec: 0 }]);
+  expect(report.failed).toEqual([]); expect(report.surfaced).toEqual([]);
+  expect(readFileSync(path, 'utf8')).toBe(before);
+});
 it('T8 locked refusals preserve other entries, concurrent additions, due time and replaced/gone rows', () => {
   const entry = row(), options = { expect: entry, now, path }, mark = () => infra.markManualRefusalUnderLock(entry.num, 'manual-origin not admitted in held', options);
   const other = row({ num: 'other', ref: 'lane/other' }); save([entry, other]);
@@ -118,6 +160,14 @@ it('T8 locked refusals preserve other entries, concurrent additions, due time an
     expect(mark().reason).toBe('replaced'); expect(readFileSync(path, 'utf8')).toBe(before);
   }
   save([other]); expect(mark().reason).toBe('gone'); expect(load()).toEqual([other]);
+});
+it.each([{ builderContext: 'x' }, { groupMembers: null }])('T8c locked refusal rechecks live gate 1 evidence %j', changed => {
+  const snapshot = row(); save([{ ...snapshot, ...changed }]);
+  const before = readFileSync(path, 'utf8');
+  expect(infra.markManualRefusalUnderLock(snapshot.num, 'manual-origin not admitted in held', {
+    expect: snapshot, now, path,
+  })).toEqual({ reason: 'replaced' });
+  expect(load()[0].refusals).toBe(0); expect(readFileSync(path, 'utf8')).toBe(before);
 });
 it('T8 refuses lock contention and malformed store without an unlocked write; daemon reports waiting', async () => {
   save([row()]); const before = readFileSync(path, 'utf8'); writeFileSync(path + '.lock', 'fixture');

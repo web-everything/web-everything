@@ -2211,8 +2211,12 @@ export function cliRetryInfraBlocked({
     const result = { retried: [], resumed: [], surfaced: [], waiting: [], failed: [], rearmed: [] };
     const refuse = (entry, reason) => {
       if (entry.origin === 'manual' && String(reason).startsWith('manual-origin not admitted')) {
+        const remainingMs = Math.floor(deadline - now());
+        if (!Number.isFinite(remainingMs) || remainingMs < 5_000) {
+          result.waiting.push({ num: entry.num, reason: 'deadline', waitSec: 0 }); return;
+        }
         let counted;
-        try { counted = markRefused(entry.num, reason, { expect: entry, now: Date.now(), path: childEnv.CONVEYOR_INFRA_FILE || resolveInfraStorePath() }); }
+        try { counted = markRefused(entry.num, reason, { expect: entry, now: Date.now(), path: childEnv.CONVEYOR_INFRA_FILE || resolveInfraStorePath(), timeoutMs: Math.min(5_000, remainingMs) }); }
         catch { counted = { reason: 'lock-unavailable' }; }
         if (['gone', 'replaced'].includes(counted?.reason)) return;
         if (counted?.reason === 'capped') { result.surfaced.push({ num: entry.num, reason: counted.decision.reason }); return; }
