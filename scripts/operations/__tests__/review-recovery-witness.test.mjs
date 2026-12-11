@@ -540,6 +540,28 @@ it('A1b: --review-model refuses unsupported models before running the job', () =
     expect(runJob).not.toHaveBeenCalled();
   } finally { process.exitCode = previousExit; }
 });
+it.each([undefined, 'b'.repeat(64)])('A1c: --ruled-rerun round-trips only when supplied (%s)', ruledRerun => {
+  const f = fixture(), spawnJob = vi.fn(() => 123), runJob = vi.fn(() => ({}));
+  const previousExit = process.exitCode;
+  try {
+    dispatchReviewJob({ expectedHead: head, io: { liveHead: () => head }, pr, repo,
+      root: f.dir, dir: join(f.dir, 'jobs'), redTeamOnly: true, redTeamMode: 'fresh',
+      ...(ruledRerun === undefined ? {} : { ruledRerun }),
+      spawnJob, checkStaleness: () => ({ stale: false }), readCompletion: () => null,
+      resolveSettingsEnv: () => ({}), checkoutExists: () => true });
+    expect(spawnJob).toHaveBeenCalledTimes(1);
+    const argv = spawnJob.mock.calls[0][0].argv.slice(1);
+    expect(argv.filter(arg => arg.startsWith('--ruled-rerun=')))
+      .toEqual(ruledRerun === undefined ? [] : [`--ruled-rerun=${ruledRerun}`]);
+    runReviewJobCli(argv, { runJob });
+    expect(process.exitCode).toBe(0);
+    expect(runJob).toHaveBeenCalledTimes(1);
+    expect(runJob.mock.calls[0][0]).toMatchObject({ pr: String(pr), repo, expectedHead: head,
+      redTeamOnly: true, redTeamMode: 'fresh' });
+    if (ruledRerun === undefined) expect(runJob.mock.calls[0][0]).not.toHaveProperty('ruledRerun');
+    else expect(runJob.mock.calls[0][0]).toHaveProperty('ruledRerun', ruledRerun);
+  } finally { process.exitCode = previousExit; }
+});
 // Drive daemon -> job -> queued CAS -> runner -> finished status across two ticks.
 it.each([1, 2, 3, 4, 5, 6, 7, 8, 9])('A3 / matrix %s: persisted dead job settles by tick two', row => {
   const seats = [6, 7].includes(row) ? [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok', findings: [] }] : [];

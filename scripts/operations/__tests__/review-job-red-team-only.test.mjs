@@ -1,7 +1,10 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { createHash } from 'node:crypto';
+import { createRedTeamIo, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
+import { liveResultGateState, redTeamGateMarker, sealedBreakKeys } from '../../lib/red-team-gate.mjs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../../lib/red-team-carry-io.mjs';
-import { redTeamCheckRunPayload } from '../../lib/red-team-check-run.mjs';
+import { redTeamCheckRunPayload, evaluateRedTeamCheckFact } from '../../lib/red-team-check-run.mjs';
 import { readRedTeamCarry } from '../../lib/red-team-carry-machine.mjs';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -24,6 +27,7 @@ import { createExtraSeatsIo } from '../review-extra-seats.mjs';
 import { newRunRecord, writeRun } from '../run-store.mjs';
 import { OPERATOR_LOGINS } from '../../lib/marker-authorship.mjs';
 import { execFileSyncThrottled } from '../../lib/gh-throttle.mjs';
+import { ruledRedTeamRerun, sealedRedTeamRerunCandidate } from '../../lib/red-team-run-result.mjs';
 
 vi.mock('../../lib/red-team-status-labels.mjs', () => ({ syncRedTeamStatusLabels: vi.fn() }));
 const jobClaimHost = vi.hoisted(() => ({ active: false }));
@@ -198,6 +202,190 @@ function fakeIo(over = {}) {
     runRedTeam: vi.fn(() => ({ status: 'ran', findings: [], comment: { status: 'posted' } })),
     runRedTeamGate: vi.fn(() => ({ status: 'ok', outcome: 'advisory' })), redTeamStatus: vi.fn(), ...over };
 }
+
+describe('RT-RULING-REPUBLISH-CHECK admission', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  const checkApp = { id: 123 };
+  let start, namespace;
+  beforeEach(() => {
+    jobClaimHost.active = true;
+    start = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    namespace = vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+  });
+  afterEach(() => { start.mockRestore(); namespace.mockRestore(); jobClaimHost.active = false; });
+  function setup() {
+    const root = policy.root, env = { HOME: root, WE_SHARED_RUNS_DIR: join(root, 'runs') };
+    const finding = { summary: 'released break', category: 'edge-case', file: 'scripts/example.mjs', line: 3,
+      impactIfUnfixed: 'broken', confirmedByRecheck: true };
+    const result = { author: { login: 'web-everything', type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
+      body: renderRedTeamComment({ pr, rev: head, findings: [finding], recheckStatus: 'ok', foldedVerdict: 'changes' }) };
+    const id = liveResultGateState([result], pr, head).resultId;
+    const note = (outcome, body, time) => ({ author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: time,
+      body: `${redTeamGateMarker(pr, head, outcome, id)}\n${body}` });
+    const live = { head, comments: [result,
+      note('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-02T16:01:00Z'),
+      note('operator-card', '- 1 finding(s) carded by the operator to `we:backlog/8141-fixture.md` (#1).', '2026-12-02T17:00:00Z')],
+      checkFact: { ok: false, reason: 'red-team check run failed (failure)' } };
+    const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ repo, pr, head, status: 'finished', result: 'ran', sealedBreaks: sealedBreakKeys([finding]) }));
+    const readWitness = () => {
+      const bytes = readFileSync(path);
+      return { repo, pr, head, rawWriter: { parsed: JSON.parse(bytes), sha256: createHash('sha256').update(bytes).digest('hex') },
+        newest: payload(), seats: [{ status: 'ok' }], markers: { retry: existsSync(`${path}.retry-1`), redispatch: null } };
+    };
+    const input = { repo, pr, loopPayload: payload(), status: 'queued', redTeamMode: 'fresh', ruledRerun: id };
+    const options = { root, env, readWitness, readRuledEvidence: () => live, now: () => Date.parse('2026-12-02T18:00:00Z'),
+      recoveryProbe: { host: 'fixture', namespace: 'fixture', isAlive: () => false },
+      readStandingRuling: () => null, readComments: () => live.comments, readSeatRecords: () => [], log: () => {},
+      exec: () => { throw Error('unexpected external call'); },
+      writeStatus: (value, opts) => recordRedTeamStatus(value, { ...opts, host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' }) };
+    return { path, live, input, options, env, id };
+  }
+  it('ruled admission spends the marker and records retryCount 1 before provider work; a second spend refuses', () => {
+    const f = setup();
+    const admitted = productionJobIo(f.options).redTeamStatus(f.input);
+    expect(existsSync(`${f.path}.retry-1`)).toBe(true);
+    expect(admitted.redTeamAdmission).toMatchObject({ retrySpent: true, ruledResult: { id: f.id }, queued: { retryCount: 1 } });
+    expect(() => recordRedTeamStatus({ ...f.input, retryCount: 1 }, { env: f.env,
+      host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' })).toThrow(expect.objectContaining({ code: 'RED_TEAM_RETRY_ADMITTED' }));
+  });
+  it('production queued publication preserves the admitted ruled run through the seat guard', async () => {
+    const f = setup(), checks = [{ id: 1, app: checkApp, ...redTeamCheckRunPayload({ repo, pr, headSha: head,
+      status: 'finished', hold: 'confirmed break' }) }];
+    const loopPayload = f.input.loopPayload;
+    // Exercise provider selection after admission, beyond the empty-diff/card-only skips.
+    Object.assign(loopPayload.findings.read, { diffText: 'diff --git a/scripts/example.mjs b/scripts/example.mjs\n+changed',
+      netChangedFiles: ['scripts/example.mjs'] });
+    // The stored newest review must carry the same read, or admission sees changed recovery evidence.
+    const readWitness = f.options.readWitness;
+    f.options.readWitness = key => ({ ...readWitness(key), newest: structuredClone(loopPayload) });
+    const checkFact = () => evaluateRedTeamCheckFact({ repo, pr, headSha: head, appId: checkApp.id, checkRuns: checks });
+    Object.defineProperty(f.live, 'checkFact', { get: checkFact });
+    const write = f.options.writeStatus;
+    f.options.writeStatus = (value, options) => write(value, { ...options,
+      appWriterProbe: () => {}, postPublicationHold: () => ({ ok: true }),
+      postCheckRun: ({ payload }) => { checks.push({ ...payload, id: checks.length + 1, app: checkApp }); return { ok: true }; } });
+    expect(checkFact()).toEqual({ ok: false, reason: 'red-team check run failed (failure)' });
+    const admitted = productionJobIo(f.options).redTeamStatus(f.input);
+    expect(checks).toHaveLength(2);
+    expect(checkFact()).toEqual({ ok: false, reason: 'red-team check run in progress or incomplete' });
+    expect(existsSync(`${f.path}.retry-1`)).toBe(true);
+    const cliAvailable = vi.fn(() => false), runSeat = vi.fn();
+    const seatIo = { ...createExtraSeatsIo({ env: f.env }),
+      readSeatSettings: () => ({ tool: {}, platform: {} }), readHeadMessage: () => '', readAiRouting: () => ({}),
+      readRecords: () => [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok',
+        findings: [{ summary: 'released break', category: 'edge-case', file: 'scripts/example.mjs', line: 3,
+          impactIfUnfixed: 'broken', confirmedByRecheck: true }] }],
+      readRedTeamStatus: key => readRedTeamStatus({ ...key, env: f.env }),
+      readRecoveryComments: () => f.live.comments, readRecoveryHead: () => head,
+      readRecoveryCheckFact: checkFact, readStandingRuling: () => null, cliAvailable, runSeat, log: () => {} };
+    const out = await runRedTeam({ repo, pr, lanePath: policy.root, loopPayload, redTeamMode: 'fresh',
+      redTeamAdmission: admitted.redTeamAdmission, env: f.env }, seatIo);
+    expect(out).toMatchObject({ status: 'skipped', reason: expect.stringContaining('no provider available') });
+    expect(out.reason).toContain('CLI not found on PATH');
+    expect(cliAvailable).toHaveBeenCalled();
+    expect(runSeat).not.toHaveBeenCalled();
+    expect(readRedTeamStatus({ repo, pr, head, env: f.env }).retryCount).toBe(1);
+  });
+  it.each(['returned failure', 'thrown failure'])('failed running publication (%s) refunds the ruled rerun before a model launches', failure => {
+    const f = setup(), prod = productionJobIo(f.options);
+    const model = vi.fn();
+    const statuses = [];
+    const seat = createRedTeamIo({ env: f.env, recordStatus: (input, options) => {
+      statuses.push(input.status);
+      const outcome = recordRedTeamStatus(input, { ...options,
+        appWriterProbe: () => {}, postPublicationHold: () => ({ ok: true }),
+        postCheckRun: () => ({ ok: false, reason: 'publication outage' }), log: () => {} });
+      expect(readRedTeamStatus({ repo, pr, head, env: f.env }).status).toBe('running');
+      if (failure === 'thrown failure') throw Error('publication outage after persistence');
+      return outcome;
+    } });
+    const io = fakeIo({ redTeamStatus: prod.redTeamStatus, clearRedTeamQueued: prod.clearRedTeamQueued,
+      runRedTeam: input => {
+        try { seat.redTeamStatus({ ...input, status: 'running' }); }
+        catch { return { status: 'skipped', deferredByGuard: true, reason: 'publication outage' }; }
+        model();
+        return { status: 'ran', findings: [] };
+      } });
+    runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh', ruledRerun: f.id }, io);
+    expect(statuses).toEqual(['running']);
+    expect(model).not.toHaveBeenCalled();
+    const after = readRedTeamStatus({ repo, pr, head, env: f.env });
+    expect(after).toMatchObject({ status: 'finished', result: 'ran' });
+    expect(after.retryCount).toBeUndefined();
+    expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+    expect(sealedRedTeamRerunCandidate(after, head)).toBe(true);
+    expect(ruledRedTeamRerun({ comments: f.live.comments, pr, head, status: after, checkFact: f.live.checkFact,
+      repo, standingRuling: null, env: f.env })).toBe(true);
+    // The recovered publication path admits exactly one new attempt on this head.
+    expect(prod.redTeamStatus(f.input).redTeamAdmission.retrySpent).toBe(true);
+    expect(() => prod.redTeamStatus(f.input)).toThrow();
+  });
+  it.each(['published', 'drain-scan', 'replacement running', 'replacement finished', 'no queued predecessor', 'unreadable replacement'])(
+    'failed-start rollback preserves the spend or hold for %s', variant => {
+      const f = setup();
+      if (variant !== 'no queued predecessor') productionJobIo(f.options).redTeamStatus(f.input);
+      const env = { ...f.env, WE_RED_TEAM_GATE_SOURCE: variant === 'drain-scan' ? 'drain-scan' : 'both' };
+      let replacement;
+      const seat = createRedTeamIo({ env, recordStatus: (input, options) => {
+        const outcome = recordRedTeamStatus(input, { ...options,
+          appWriterProbe: () => {}, postPublicationHold: () => ({ ok: true }),
+          postCheckRun: () => ({ ok: variant === 'published', reason: 'publication outage' }), log: () => {} });
+        if (variant.startsWith('replacement ')) {
+          recordRedTeamStatus({ ...f.input, status: variant.endsWith('running') ? 'running' : 'finished',
+            result: 'failed', admissionId: 'later-writer' }, { env });
+          replacement = readFileSync(f.path, 'utf8');
+        } else if (variant === 'unreadable replacement') writeFileSync(f.path, '{unreadable');
+        return outcome;
+      } });
+      const start = () => seat.redTeamStatus({ ...f.input, status: 'running' });
+      if (['published', 'drain-scan'].includes(variant)) expect(start().published).toBe(variant === 'published');
+      else expect(start).toThrow();
+      expect(existsSync(`${f.path}.retry-1`)).toBe(variant !== 'no queued predecessor');
+      if (replacement) expect(readFileSync(f.path, 'utf8')).toBe(replacement);
+      else if (variant === 'unreadable replacement') expect(readFileSync(f.path, 'utf8')).toBe('{unreadable');
+      else expect(readRedTeamStatus({ repo, pr, head, env })).toMatchObject({ status: 'running',
+        ...(variant !== 'no queued predecessor' ? { retryCount: 1 } : {}) });
+      if (variant !== 'published') expect(existsSync(`${f.path}.unpublished`)).toBe(true);
+    });
+  it.each(['newer result', 'withdrawn release', 'head moved'])('evidence changed between plan and admission refuses: %s', change => {
+    const f = setup();
+    const write = f.options.writeStatus;
+    f.options.writeStatus = (value, options) => {
+      if (change === 'withdrawn release') f.live.comments.pop();
+      else if (change === 'head moved') f.live.head = 'b'.repeat(40);
+      else f.live.comments.push({ ...f.live.comments[0], createdAt: '2026-12-02T17:30:00Z',
+        body: f.live.comments[0].body.replace('released break', 'different break') });
+      return write(value, options);
+    };
+    expect(() => productionJobIo(f.options).redTeamStatus(f.input)).toThrow(/ruled|release|result/);
+    expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+  });
+  it.each([
+    ['disabled execution', { status: 'disabled', reason: 'kill switch thrown' }],
+    ['guard deferral', { status: 'not-owed', deferredByGuard: true, reason: 'transient read' }],
+    ['cap deferral', { status: 'skipped', deferredByCap: true, reason: 'daily cap' }],
+  ])('a ruled rerun %s before any model call refunds the marker and keeps the ruled result eligible', (kind, runnerOut) => {
+    const f = setup();
+    const prod = productionJobIo(f.options);
+    const io = fakeIo({ runRedTeam: vi.fn(input => {
+      expect(input.redTeamAdmission).toMatchObject({ retrySpent: true, ruledResult: { id: f.id } });
+      return runnerOut;
+    }) });
+    for (const method of ['redTeamStatus', 'clearRedTeamQueued', 'settleRedTeamSkip', 'restoreRedTeamAdmission']) {
+      if (prod[method]) io[method] = prod[method];
+    }
+    runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh', ruledRerun: f.id }, io);
+    const after = readRedTeamStatus({ repo, pr, head, env: f.env });
+    expect(io.runRedTeam).toHaveBeenCalledTimes(1);
+    expect(after).toMatchObject({ status: 'finished', result: 'ran' });
+    expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+    expect(sealedRedTeamRerunCandidate(after, head)).toBe(true);
+    expect(ruledRedTeamRerun({ comments: f.live.comments, pr, head, status: after, checkFact: f.live.checkFact,
+      repo, standingRuling: null, env: f.env })).toBe(true);
+  });
+});
 
 describe('trusted accept red-team-only admission', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-30T12:00:00Z')); });
