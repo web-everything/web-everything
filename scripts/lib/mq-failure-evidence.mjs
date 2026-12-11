@@ -26,7 +26,7 @@ const failureMarkers = /\b(?:FAIL|FAILED|AssertionError)\b|(?:^|[\w-]+:\s+)failu
 // "- Expected / + Received" diff body and echoed source code frames ("12|   expect(...)", "  |   ^"). They neither
 // start nor end a failure block, and their text (which may quote 'FAIL') is never scanned for markers.
 const blockNoise = line => !line || /^[-+](?:\s|$)/.test(line) || /^\d+\|/.test(line) || /^\|(?:\s|$)/.test(line);
-const derivedFailureJobs = new Set(['coverage-merge', 'test', 'daemon-soak']);
+const derivedFailureJobs = new Set(['coverage-merge', 'test']);
 const localJobName = name => clean(name).split(' / ').at(-1).trim().replace(/\s+\([^()\r\n]*\)$/, '');
 
 // Positive causality evidence, not a job-name heuristic. Only a recognized dependency gate
@@ -39,9 +39,7 @@ const upstreamFailureOutcomes = new Set(['Some required jobs were not successful
   '##[error]Coverage merge did not succeed.',
   // The required `test` job also gates on the integration, standards and host-paths jobs (ci.yml "Gate on shard
   // results"). Each of those has its own failed job and log, so the sibling's assertions still have to carry the proof.
-  '##[error]Integration did not succeed.', '##[error]Standards did not succeed.', '##[error]Host paths did not succeed.',
-  // daemon-soak's gate over the soak shards (exact match; the cancelled and skipped variants stay unknown).
-  'One or more soak shards did not succeed (soak-shard result: failure).']);
+  '##[error]Integration did not succeed.', '##[error]Standards did not succeed.', '##[error]Host paths did not succeed.']);
 const upstreamGateTranscript = new Set([
   '##[group]Run if [ "failure" != "success" ]; then',
   'if [ "failure" != "success" ]; then',
@@ -60,7 +58,7 @@ function hasOnlyUpstreamFailure(lines) {
   if (lines.some(line => line.startsWith('##[group]'))) {
     const errors = lines.filter(line => line.startsWith('##[error]'));
     // Un-annotated error text (a thrown Error, fatal:, npm ERR) is an independent failure, never boilerplate.
-    if (lines.some(line => /Error\b|Exception\b|\bE(?:NOENT|ACCES|PIPE|TIMEDOUT)\b|\bpanic\b|Traceback|^fatal:|^npm ERR|[Uu]nexpected|[Tt]erminated|[Cc]rash|[Tt]imed? ?out|[Cc]ancel|[Kk]illed|[Aa]bort|[Ss]egmentation fault/.test(line))) return false;
+    if (lines.some(line => /Error\b|Exception\b|\bE(?:NOENT|ACCES|PIPE|TIMEDOUT)\b|\bpanic\b|Traceback|^fatal:|^npm ERR|[Uu]nexpected|[Tt]erminated|[Cc]rash|[Tt]imed? ?out|[Cc]ancel|[Kk]illed|[Aa]bort/.test(line))) return false;
     return lines.some(line => upstreamFailureOutcomes.has(line))
       && errors.every(line => upstreamFailureOutcomes.has(line) || line === '##[error]Process completed with exit code 1.');
   }
