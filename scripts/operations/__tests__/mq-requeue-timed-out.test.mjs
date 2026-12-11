@@ -35,6 +35,7 @@ const read = (over = {}) => ({
     { id: 'pass-cap', status: 'enqueue', reason: 'enqueue-owned' }], gateRowsError: null,
   requiredChecks: { names: ['merge-gate', 'test'], allowed: true, affected: [] },
   timeline: timeline(removal()), runs: { [entry]: { state: 'read', rows: [] } },
+  sameHead: { hold: true, code: 'timed-out-release-held', line: 'retry gates passed; release not yet authorized' },
   redTeam: { checkOk: true, publicationHold: null, holdReason: null },
   cardGroup: { unreadable: false, hold: null }, bornAs: { ok: true }, planToken: 'process-local-token',
   ...over,
@@ -45,7 +46,7 @@ const plan = (over = {}, instruction = {}) => planMqRequeue(read(over), input(in
 const history = (...nodes) => evaluateTimedOutHistory({ timeline: timeline(...nodes), head, pr: 7526 });
 const gateIds = ['source-tree', 'operator-credential', 'merge-queue-state', 'open-on-default-branch', 'drain-gates',
   'required-checks-green', 'not-conflicting', 'no-policy-skips', 'not-human-only-surface', 'ready-to-merge-present',
-  'label-holds', 'not-queued', 'timeline', 'merge-group-runs', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
+  'label-holds', 'not-queued', 'timeline', 'drain-same-head-guard', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
 
 // Check both the row and the thrown diagnostic: forcing any individual gate ok must fail its named test.
 function refuses(over, id) {
@@ -209,39 +210,19 @@ describe('mq-requeue-timed-out — bound history', () => {
   });
 });
 
-describe('mq-requeue-timed-out — merge-group run evidence', () => {
-  // R23 wire validation is S2's job. Each rejected response reaches S1 as exactly this unreadable state.
-  it.each(['total_count mismatch', 'duplicate id', 'event: push', 'wrong head_sha', 'head_branch: pr-75260-'])
-  ('R23 merge-group-runs refuses unreadable list: %s (M26/M27 reader handoff)', () =>
-    refuses({ runs: { [entry]: { state: 'unreadable' } } }, 'merge-group-runs'));
-  it('merge-group-runs refuses a missing entry read', () => refuses({ runs: {} }, 'merge-group-runs'));
+describe('mq-requeue-timed-out — drain same-head guard (J7)', () => {
+  // The drain's guard owns the run, commit-status and check-run evidence; S1 accepts only its passing-case hold code.
   it.each([
-    ['failure', { status: 'completed', conclusion: 'failure' }],
-    ['cancelled', { status: 'completed', conclusion: 'cancelled' }],
-    ['timed_out', { status: 'completed', conclusion: 'timed_out' }],
-    ['in_progress', { status: 'in_progress', conclusion: null }],
-    ['startup_failure', { status: 'completed', conclusion: 'startup_failure' }],
-    ['action_required', { status: 'completed', conclusion: 'action_required' }],
-    ['stale', { status: 'completed', conclusion: 'stale' }],
-    ['missing conclusion', { status: 'completed' }],
-    ['running despite success conclusion', { status: 'in_progress', conclusion: 'success' }],
-  ])('R24 merge-group-runs refuses %s (M28)', (_name, row) =>
-    refuses({ runs: { [entry]: { state: 'read', rows: [row] } } }, 'merge-group-runs'));
-  it.each(['success', 'skipped', 'neutral'])('accepts completed %s', (conclusion) => {
-    expect(plan({ runs: { [entry]: { state: 'read', rows: [{ status: 'completed', conclusion }] } } }).gates.every((g) => g.ok)).toBe(true);
-  });
-  it('checks every entry instead of only the first', () => {
-    refuses({ timeline: timeline(removal(), removal('checks_timed_out', head, otherEntry)),
-      runs: { ...read().runs, [otherEntry]: { state: 'unreadable' } } }, 'merge-group-runs');
-  });
-  it('prints unknown conclusions as other rather than untrusted run text', () => {
-    const rows = evaluateRequeueGates(read({ runs: { [entry]: { state: 'read', rows: [
-      { status: 'completed', conclusion: 'UNTRUSTED_CONCLUSION' }, { status: 'completed', conclusion: 'failure' },
-    ] } } }));
-    const detail = rows.find((g) => g.id === 'merge-group-runs').detail;
-    expect(detail).toMatch(/other/);
-    expect(detail).toMatch(/failure/);
-    expect(detail).not.toContain('UNTRUSTED_CONCLUSION');
+    ['no read', undefined], ['a release (no hold)', { hold: false, code: null }],
+    ['queue state unreadable', { hold: true, code: 'queue-state-unreadable', line: 'unreadable or mismatched live merge-queue state' }],
+    ['run evidence missing', { hold: true, code: 'timed-out-run-evidence', line: 'run evidence incomplete' }],
+    ['a commit status failure', { hold: true, code: 'timed-out-run-evidence', line: 'status failure' }],
+    ['not CLEAN', { hold: true, code: 'timed-out-not-clean', line: 'PR is not CLEAN' }],
+  ])('R23 drain-same-head-guard refuses %s', (_name, sameHead) => refuses({ sameHead }, 'drain-same-head-guard'));
+  it('accepts exactly the release-held code and prints its line as safe text', () => {
+    const rows = evaluateRequeueGates(read({ sameHead: { hold: true, code: 'timed-out-release-held', line: 'ok \x1b[2J' } }));
+    const row = rows.find((g) => g.id === 'drain-same-head-guard');
+    expect(row.ok).toBe(true); expect(row.detail).not.toContain('\x1b');
   });
 });
 

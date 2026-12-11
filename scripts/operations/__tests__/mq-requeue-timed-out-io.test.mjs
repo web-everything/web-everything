@@ -59,6 +59,9 @@ vi.mock('../../lib/red-main-freeze-shared.mjs', async original => ({
     return ports.fixture.freezeNow ?? { frozen: false };
   },
 }));
+vi.mock('../../readiness/red-main-remediation.mjs', async original => ({
+  ...await original(), readFreeze: () => ports.fixture?.localFreeze ?? null,
+}));
 vi.mock('../../lib/drain-poison-guard.mjs', async original => ({
   ...await original(), checkBornAsCollision: args => {
     ports.wiring.push(['bornAs', args]);
@@ -81,6 +84,12 @@ vi.mock('../../lib/drain-red-team-evidence.mjs', async original => ({
 vi.mock('../../lib/drain-queue-safety.mjs', async original => {
   const actual = await original();
   return { ...actual,
+    // The drain's guard owns run, status, check-run, CLEAN and main-green evidence (its own tests); the io is judged by what it does with the result.
+    mqSameHeadGuard: args => {
+      ports.wiring.push(['guard', args]);
+      const queued = ports.fixture.guardResults;
+      return queued?.length ? queued.shift() : { hold: true, code: 'timed-out-release-held', line: 'retry gates passed; release not yet authorized' };
+    },
     readMqTimeline: args => { ports.wiring.push(['timeline', args]); return actual.readMqTimeline(args); },
     redTeamEnqueueHold: () => {
     if (ports.fixture.bad === 'evidence') throw new Error('evidence unreadable');
@@ -353,27 +362,7 @@ it('the reader requires the explicitly supplied actor before any read', async ()
   await expect(reader(f)({ repo, pr })).rejects.toThrow(/actor required/);
   expect(f.calls).toEqual([]);
 });
-it.each(['mismatch', 'duplicate', 'event', 'head', 'branch', 'over-limit'])
-('R23 transport refuses malformed merge-group run list: %s', async kind => {
-  const f = fixture();
-  const row = { id: 1, event: 'merge_group', head_sha: entry,
-    head_branch: `gh-readonly-queue/main/pr-${pr}-${head}`, status: 'completed', conclusion: 'success' };
-  f.runList = { total_count: 1, workflow_runs: [row] };
-  if (kind === 'mismatch') f.runList.total_count = 2;
-  if (kind === 'duplicate') { f.runList.total_count = 2; f.runList.workflow_runs.push({ ...row }); }
-  if (kind === 'event') row.event = 'push';
-  if (kind === 'head') row.head_sha = otherHead;
-  if (kind === 'branch') row.head_branch = `gh-readonly-queue/main/pr-75260-${head}`;
-  if (kind === 'over-limit') f.runList = { total_count: 101, workflow_runs: [] };
-  await expect(Promise.resolve().then(async () => planMqRequeue(await reader(f)(context), input))).rejects.toThrow(/merge-group-runs/);
-  expect(f.calls.filter(isWrite)).toEqual([]);
-});
-it('R23 a complete successful merge-group run on this PR is accepted', async () => {
-  const f = fixture();
-  f.runList = { total_count: 1, workflow_runs: [{ id: 1, event: 'merge_group', head_sha: entry,
-    head_branch: `gh-readonly-queue/main/pr-${pr}-${head}`, status: 'completed', conclusion: 'success' }] };
-  expect((await planned(f)).verdict.runs[entry].rows).toHaveLength(1);
-});
+// R23 (run-list transport) moved into the drain's same-head guard; see J7-1 and the S1 drain-same-head-guard row.
 
 async function binding(f) {
   const makeReader = io.createMqRequeueReader, makeSinks = io.createMqRequeueSinks;
@@ -422,7 +411,7 @@ it('I5 registered dry-run prints the verdict and declares zero effects, labels o
   for (const g of verdict.gates) expect(text).toContain(g.id);
   expect(text).toMatch(/nothing written/i);
 });
-it.each(['timeline', 'queue', 'required', 'labels', 'runs', 'check', 'comments', 'evidence'])
+it.each(['timeline', 'queue', 'required', 'labels', 'check', 'comments', 'evidence'])
 ('I6 unreadable %s refuses with zero writes', async bad => {
   const f = fixture(); f.bad = bad;
   await refused(f, async () => planMqRequeue(await reader(f)(context), input));
@@ -530,7 +519,8 @@ it('I18 default S2 dependency wiring forces live injected reads even with API mo
   expect(wired('bornAs')).toMatchObject({ readsSource: 'git', primary: null, cwd: f.root });
   expect(wired('freeze')).toMatchObject({ readsSource: 'git' });
   for (const verb of ['fetch', 'ls-tree', 'show']) expect(f.calls.some(c => c.bin === 'git' && c.args.includes(verb))).toBe(true);
-  for (const pattern of ['timelineItems', 'event=merge_group', 'headRefOid,labels', '/check-runs', '/branches/main'])
+  expect(wired('guard')).toMatchObject({ repo, pr, head, dryRun: true, appendEvent: null });
+  for (const pattern of ['timelineItems', 'headRefOid,labels', '/check-runs', '/branches/main'])
     expect(f.calls.some(c => c.args.join(' ').includes(pattern)), pattern).toBe(true);
   expect(readdirSync(f.env.WE_GH_ETAG_DIR)).toEqual([]); expect(readdirSync(f.env.WE_COORDINATION_ROOT)).toEqual([]);
 });
@@ -751,6 +741,41 @@ it('E4 a clone whose local config names a command, remote rewrite or filter is r
   const read = await reader(f)(context).catch(e => e);
   expect(f.calls.some(c => c.bin === 'git' && c.args.includes('--show-toplevel'))).toBe(false);
   expect(read.source?.error ?? String(read)).toMatch(/risky local git config|uploadpack/);
+});
+// S3 audit round 2 (J7): the drain's own same-head guard and freeze evaluator.
+const releaseHeld = { hold: true, code: 'timed-out-release-held', line: 'retry gates passed; release not yet authorized' };
+it.each([
+  ['a commit status failure', { hold: true, code: 'timed-out-run-evidence', line: 'status failure on the entry' }],
+  ['an in-progress check run', { hold: true, code: 'timed-out-run-evidence', line: 'check run in_progress' }],
+])('J7-1 %s refuses the plan row, and the admission hold makes zero mutations', async (_name, held) => {
+  const f = fixture(); f.guardResults = [held];
+  await refused(f, async () => planMqRequeue(await reader(f)(context), input));
+  const g = fixture(); const { verdict, apply } = await sinkRecheck(g, () => { g.guardResults = [held]; });
+  expect(await apply({ verdict })).toMatchObject({ outcome: 'failed', queued: false });
+  expect(g.calls.some(isEnqueue)).toBe(false);
+});
+it('J7-2 an unpublished local manual freeze holds both the first read and the final recheck', async () => {
+  const f = fixture(); f.localFreeze = { reason: 'operator stop', at: '2026-12-11T20:00:00Z' };
+  const read = await reader(f)(context);
+  expect(read.freezeFirst).toMatchObject({ frozen: true, kind: 'manual' });
+  const g = fixture(); const { verdict, apply } = await sinkRecheck(g, () => { g.localFreeze = { reason: 'operator stop', at: '2026-12-11T20:00:00Z' }; });
+  await refused(g, () => apply({ verdict }));
+  expect(g.calls.some(isEnqueue)).toBe(false);
+});
+it.each(['queue-state-unreadable', 'timed-out-not-clean'])('J7-3 the admission guard result %s holds before the mutation', async code => {
+  const f = fixture(); const { verdict, apply } = await sinkRecheck(f, () => { f.guardResults = [{ hold: true, code, line: code }]; });
+  expect(await apply({ verdict })).toMatchObject({ outcome: 'failed', queued: false });
+  expect(f.calls.some(isEnqueue)).toBe(false);
+});
+it('J7-4 the guard is read-only: no refresh, no daemon event, dry run, no already-queued skip', async () => {
+  const f = fixture(); await outcome(f);
+  const calls = ports.wiring.filter(([k]) => k === 'guard');
+  expect(calls.length).toBeGreaterThanOrEqual(2); // reader and the admission right before the mutation
+  for (const [, args] of calls) {
+    expect('refresh' in args).toBe(false); expect(args).toMatchObject({ appendEvent: null, dryRun: true, allowAlreadyQueued: false, repo, pr });
+    expect(args.quarantine).toEqual({ readList: null });
+  }
+  expect(releaseHeld.code).toBe('timed-out-release-held');
 });
 // S3 audit round 1 (J6 follow-up).
 it('E8 every git read runs in the history-proof form: no grafts file, no commit graph', async () => {

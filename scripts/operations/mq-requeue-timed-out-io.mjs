@@ -30,10 +30,11 @@ import { MQ_REQUEUE_EFFECT, planMqRequeue, sameAuthorization, evaluateTimedOutHi
 const { execFileSyncThrottled } = await import('../lib/gh-throttle.mjs');
 const { operatorTerminalPresent, resolveOperatorCredential, operatorEnv, locateClone,
   createLandHumanOnlyReader, readMergeQueueState, readCanonicalSlug } = await import('./land-human-only-io.mjs');
-const { createMqLiveReader: createLiveGhReader, readMqTimeline, sendBackReason, redTeamLabelHoldReason, redTeamEnqueueHold } = await import('../lib/drain-queue-safety.mjs');
+const { createMqLiveReader: createLiveGhReader, readMqTimeline, mqSameHeadGuard, sendBackReason, redTeamLabelHoldReason, redTeamEnqueueHold } = await import('../lib/drain-queue-safety.mjs');
 const { readQueueRequiredChecks } = await import('../lib/drain-merge-strategy.mjs');
 const { getRequiredStatusChecks, readRequiredStatusChecksDetailed } = await import('../lib/required-status-checks.mjs');
-const { readSharedFreeze } = await import('../lib/red-main-freeze-shared.mjs');
+const { readSharedFreeze, evaluateDrainFreeze, resolveDrainFreezeSettings } = await import('../lib/red-main-freeze-shared.mjs');
+const { readFreeze } = await import('../readiness/red-main-remediation.mjs');
 const { readRedTeamCheckFact, readRedTeamPublicationHoldFact, resolveWeAppId } = await import('../lib/red-team-check-run.mjs');
 const { readRedTeamPublicationHold, readDrainRedTeamEvidence, settleUnknownEvidenceByComment } = await import('../lib/drain-red-team-evidence.mjs');
 const { standingRulingScope, headIsCardOnly } = await import('../conveyor/standing-ruling-io.mjs');
@@ -49,7 +50,18 @@ const terminalRequired = 'mq-requeue-timed-out requires an interactive operator 
 const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 64 * 1024 * 1024 };
 const errorLine = e => terminalSafe(e?.message ?? e).split('\n')[0].slice(0, 300) || 'error with no message';
 const jsonReader = exec => args => JSON.parse(String(exec('gh', args, options)));
-const completeLabels = (live, head) => live?.headRefOid === head && Array.isArray(live.labels)
+// The drain's effective freeze (local marker plus shared doc, pure evaluator; never the publishing prepareDrainFreeze).
+const freezeStateOf = ({ board, branch, liveExec, env }) => {
+  const shared = readSharedFreeze({ board, branch, readsSource: 'git', run: (a, o) => String(liveExec('git', a, { ...options, ...o })) });
+  const state = evaluateDrainFreeze({ local: readFreeze(), shared, settings: resolveDrainFreezeSettings({ env }) });
+  if (state.error) return { source: shared.source, error: state.error };
+  return state.frozen ? { source: shared.source, frozen: true, kind: state.manual || state.refuse ? 'manual' : 'auto',
+    reason: state.reason, publishedAt: shared.publishedAt } : shared;
+};
+// The drain's same-head guard, read-only: no refresh (no dequeue or rerun), no daemon event, dry run.
+const sameHeadOf = ({ repo, pr, head, exec }) => mqSameHeadGuard({ repo, pr: Number(pr), head, exec, allowAlreadyQueued: false,
+  dryRun: true, appendEvent: null, bindingLog: () => {}, quarantine: { readList: null } });
+const completeLabels =(live, head) => live?.headRefOid === head && Array.isArray(live.labels)
   && live.labels.length < 100 && live.labels.every(l => typeof l?.name === 'string' && l.name.trim());
 // Match the land reader's lazy loading: a broken CLI dependency must not break registry import.
 let mergeGatePromise;
@@ -88,8 +100,7 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
       },
       redMainOf: ({ cwd, policy }) => {
         captured.freezeAt = { board: cwd, branch: policy.redMainFreezeBranch };
-        return captured.freezeFirst = readSharedFreeze({ board: cwd, branch: policy.redMainFreezeBranch,
-          readsSource: 'git', run: (a, o) => String(liveExec('git', a, { ...options, ...o })) });
+        return captured.freezeFirst = freezeStateOf({ ...captured.freezeAt, liveExec, env });
       },
       mainCiOf: args => {
         if (!mergeGate) throw new Error('drain-gates: merge-gate modules unavailable');
@@ -122,21 +133,9 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
       if (!completeLabels(live, head)) throw new Error('labels incomplete; inspect the PR and re-run');
       read.labels = live.labels; read.labelPresent = live.labels.some(l => l.name === 'ready-to-merge');
     } catch (e) { read.labelsError = errorLine(e); read.labelPresent = false; }
-    read.runs = {};
-    const history = evaluateTimedOutHistory({ timeline: read.timeline, head });
-    if (history.ok) for (const entry of history.entries) {
-      try {
-        const list = readJson(['api', `repos/${repo}/actions/runs?event=merge_group&head_sha=${entry}&per_page=100`]);
-        const rows = list?.workflow_runs;
-        if (!Number.isSafeInteger(list?.total_count) || list.total_count < 0 || list.total_count > 100
-          || !Array.isArray(rows) || rows.length !== list.total_count
-          || new Set(rows.map(r => r?.id)).size !== rows.length
-          || rows.some(r => !Number.isSafeInteger(r?.id) || r.id <= 0 || r.head_sha !== entry || r.event !== 'merge_group'
-            || !new RegExp(`^gh-readonly-queue/main/pr-${Number(pr)}-[0-9a-f]{40}$`).test(r.head_branch)))
-          throw new Error('run list incomplete; inspect history manually');
-        read.runs[entry] = { state: 'read', rows };
-      } catch { read.runs[entry] = { state: 'unreadable' }; }
-    }
+    // The drain's own timed-out gate set (runs, commit status, every check run, CLEAN, main green); write-free here.
+    try { read.sameHead = sameHeadOf({ repo, pr, head, exec: liveExec }); }
+    catch (e) { read.sameHead = { hold: true, code: 'error', line: errorLine(e) }; }
     read.redTeam = {};
     try {
       const gh = (args, opts) => liveExec('gh', args, opts);
@@ -191,7 +190,7 @@ export async function confirmOnStdin({ pr, head12 }) {
 
 export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = createMqRequeueReader({ exec }),
   confirm = confirmOnStdin, interactive = operatorTerminalPresent, out = process.stdout,
-  credential } = {}) {
+  credential, env = process.env } = {}) {
   const liveExec = createMqLiveReader(exec), readJson = jsonReader(liveExec);
   const credentialOf = credential ?? (() => resolveOperatorCredential({ exec: liveExec, interactive }));
   return { [MQ_REQUEUE_EFFECT]: async ({ verdict }) => {
@@ -217,8 +216,7 @@ export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = cr
     const mergeGate = await loadMergeGate(), at = freshRead.freezeAt;
     if (!mergeGate || !at || !freshRead.freezeFirst || freshRead.mainCiFirst === undefined)
       throw new Error('freeze and main CI recheck unavailable; nothing written');
-    const recheck = readSharedFreeze({ board: at.board, branch: at.branch, readsSource: 'git',
-      run: (a, o) => String(liveExec('git', a, { ...options, ...o })) });
+    const recheck = freezeStateOf({ ...at, liveExec, env });
     const mainCiRecheck = mergeGate.readMainCiFact({ repo, defaultBranch: freshRead.defaultBranch || 'main', exec: liveExec });
     const rechecked = mergeGate.applyFreezeRecheck({ ok: true, reason: 'gates passed' }, freshRead.freezeFirst, recheck,
       { mainCi: freshRead.mainCiFirst, mainCiRecheck,
@@ -230,12 +228,15 @@ export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = cr
       : liveExec(file, args, opts);
     const timedOutAdmission = () => {
       try {
+        // The drain's guard re-runs right before the mutation (an unreadable queue read holds), and the fresh history must
+        // be exactly the confirmed one: no new entry, add or removal since the plan.
+        const guard = sameHeadOf({ repo, pr, head, exec: liveExec });
         const history = evaluateTimedOutHistory({ timeline: readMqTimeline({ repo, pr, exec: liveExec }), head });
         const now = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'baseRefName,headRefOid']);
-        // The fresh history must be exactly the confirmed one: no new entry, add or removal since the plan.
-        if (history.ok && history.cap === verdict.cap && JSON.stringify(history.entries) === JSON.stringify(verdict.entries)
+        if (guard?.hold === true && guard.code === 'timed-out-release-held' && history.ok && history.cap === verdict.cap
+          && JSON.stringify(history.entries) === JSON.stringify(verdict.entries)
           && now?.baseRefName === freshRead.defaultBranch && now?.headRefOid === head) return { hold: false };
-        return { hold: true, line: `mq-same-head-failed: ${history.ok ? 'base or head changed' : history.detail}` };
+        return { hold: true, line: `mq-same-head-failed: ${guard?.code === 'timed-out-release-held' ? 'history, base or head changed' : errorLine(guard?.line ?? 'guard unread')}` };
       } catch (e) { return { hold: true, line: `mq-same-head-failed: ${errorLine(e)}` }; }
     };
     try {

@@ -50,10 +50,9 @@ export const MQ_REQUEUE_EFFECT = 'github.mq-requeue-timed-out';
 export const MQ_REQUEUE_MARKER = '<!-- mq-requeue-timed-out -->';
 export const MQ_REQUEUE_CAP = 2;
 const landIds = ['operator-credential', 'merge-queue-state', 'open-on-default-branch', 'drain-gates', 'required-checks-green', 'not-conflicting'];
-const gateIds = ['source-tree', ...landIds, 'no-policy-skips', 'not-human-only-surface', 'ready-to-merge-present', 'label-holds', 'not-queued', 'timeline', 'merge-group-runs', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
+const gateIds = ['source-tree', ...landIds, 'no-policy-skips', 'not-human-only-surface', 'ready-to-merge-present', 'label-holds', 'not-queued', 'timeline', 'drain-same-head-guard', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
 const hex = value => typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value);
 const login = value => String(value ?? '').trim().toLowerCase();
-const conclusions = ['success', 'skipped', 'neutral', 'failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required', 'stale'];
 
 export function evaluateTimedOutHistory({ timeline, head } = {}) {
   const entries = [];
@@ -88,22 +87,6 @@ export function evaluateTimedOutHistory({ timeline, head } = {}) {
   return result(true, `${entries.length} same-head checks_timed_out removals, ${adds} later adds`);
 }
 
-function runEvidence(entries, runs) {
-  let ok = entries.length > 0;
-  const details = entries.map(entry => {
-    const evidence = runs?.[entry];
-    if (evidence?.state !== 'read' || !Array.isArray(evidence.rows)) { ok = false; return `${entry.slice(0, 12)} runs unreadable`; }
-    const counts = {};
-    for (const row of evidence.rows) {
-      const key = conclusions.includes(row?.conclusion) ? row.conclusion : 'other';
-      counts[key] = (counts[key] ?? 0) + 1;
-      if (row?.status !== 'completed' || !['success', 'skipped', 'neutral'].includes(row?.conclusion)) ok = false;
-    }
-    return `${entry.slice(0, 12)}: ${evidence.rows.length} runs${Object.keys(counts).length ? ` (${Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join(', ')})` : ''}`;
-  });
-  return { ok, detail: details.join('; ') || 'no validated entries' };
-}
-
 export function evaluateRequeueGates(read) {
   const r = read ?? {};
   const land = evaluateLandGates(r);
@@ -124,8 +107,9 @@ export function evaluateRequeueGates(read) {
   add('not-queued', !r.queueError && r.inMergeQueue === false, 'PR must be readable and not queued');
   const h = evaluateTimedOutHistory({ timeline: r.timeline, head: r.head, pr: r.number });
   add('timeline', h.ok, h.detail);
-  const runs = runEvidence(h.entries, r.runs);
-  add('merge-group-runs', runs.ok, runs.detail);
+  // The drain's own timed-out gate set (runs, commit status, check runs, CLEAN, main green) ends at this hold when it passes.
+  add('drain-same-head-guard', r.sameHead?.hold === true && r.sameHead.code === 'timed-out-release-held',
+    terminalSafe(r.sameHead?.line ?? 'drain same-head guard unread'));
   const red = r.redTeam;
   add('red-team-admission', red?.checkOk === true && (red.publicationHold === null || red.publicationHold === '') && red.holdReason === null,
     red?.publicationHold || red?.holdReason || 'both red-team admission modes must be readable and clear');
