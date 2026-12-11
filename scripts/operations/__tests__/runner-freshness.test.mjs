@@ -360,6 +360,7 @@ describe('runner freshness policy', () => {
         "live-work",
         "maintenance",
         "manual-daemon-pass",
+        "mq-requeue-timed-out",
         "mutation-check",
         "open-pr",
         "operator-override-show",

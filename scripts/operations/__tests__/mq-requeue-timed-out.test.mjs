@@ -25,6 +25,7 @@ const removal = (reason = 'checks_timed_out', bound = head, oid = entry) => ({
 const add = () => ({ __typename: 'AddedToMergeQueueEvent', createdAt: '2026-12-09T20:01:00Z' });
 const timeline = (...nodes) => ({ nodes, hasPreviousPage: false });
 const read = (over = {}) => ({
+  source: { head: otherHead, dirty: false, paths: [] },
   repo, number: 7526, head, defaultBranch: 'main', nodeId: 'PR_7526',
   pr: { state: 'OPEN', isDraft: false, baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'UNSTABLE' },
   operatorLogin: 'chalbert', credentialError: null, inMergeQueue: false, queueError: null,
@@ -42,8 +43,8 @@ const input = (over = {}) => ({ repo, pr: 7526, actor: 'chalbert', channel: 'ter
   reason: 'Re-queue the timed-out entry after inspection', 'dry-run': false, ...over });
 const plan = (over = {}, instruction = {}) => planMqRequeue(read(over), input(instruction));
 const history = (...nodes) => evaluateTimedOutHistory({ timeline: timeline(...nodes), head, pr: 7526 });
-const gateIds = ['operator-credential', 'merge-queue-state', 'open-on-default-branch', 'drain-gates',
-  'required-checks-green', 'not-conflicting', 'not-human-only-surface', 'ready-to-merge-present',
+const gateIds = ['source-tree', 'operator-credential', 'merge-queue-state', 'open-on-default-branch', 'drain-gates',
+  'required-checks-green', 'not-conflicting', 'no-policy-skips', 'not-human-only-surface', 'ready-to-merge-present',
   'label-holds', 'not-queued', 'timeline', 'merge-group-runs', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
 
 // Check both the row and the thrown diagnostic: forcing any individual gate ok must fail its named test.
@@ -290,7 +291,7 @@ describe('mq-requeue-timed-out — authorization, declaration and output', () =>
     const steps = Object.fromEntries(op.steps.map(({ name, step }) => [name, step]));
     expect(steps.read.fn({ input: input() })).toEqual(read());
     expect(reader).toHaveBeenCalledTimes(1);
-    expect(reader).toHaveBeenCalledWith({ repo, pr: 7526 });
+    expect(reader).toHaveBeenCalledWith({ repo, pr: 7526, actor: 'chalbert' });
     const v = steps.plan.fn({ input: input(), findings: { read: read() } });
     expect(v).toEqual(plan());
     expect(steps.write.effects({ verdict: plan({}, { 'dry-run': true }) })).toEqual([]);
@@ -328,6 +329,50 @@ describe('mq-requeue-timed-out — authorization, declaration and output', () =>
   });
   it('REVIEW_AUTH_FLOOR protects the operation and its IO/CLI halves', () => {
     expect(REVIEW_AUTH_FLOOR).toContain('scripts/operations/mq-requeue-timed-out*');
+  });
+  it('R33 sameAuthorization binds sourceHead (M64)', () => {
+    const saved = plan();
+    expect(saved.sourceHead).toBe(otherHead);
+    expect(sameAuthorization(saved, { ...saved, sourceHead: thirdEntry })).toBe(false);
+  });
+  it.each([
+    ['dirty', { head: otherHead, dirty: true, paths: ['a.mjs'] }],
+    ['unreadable', { error: 'source tree unreadable; inspect the checkout and re-run' }],
+    ['bad head', { head: 'a'.repeat(39), dirty: false }],
+    ['uppercase head', { head: otherHead.toUpperCase(), dirty: false }],
+    ['missing', undefined],
+  ])('R34 source-tree refuses %s (M48)', (_name, source) => refuses({ source }, 'source-tree'));
+  it('R34 source-tree prints the full checkout HEAD and clean or dirty path count', () => {
+    expect(plan().gates[0]).toEqual({ id: 'source-tree', ok: true, detail: `${otherHead} clean` });
+    const source = { head: otherHead, dirty: true, paths: ['a.mjs', 'b.mjs'] };
+    expect(evaluateRequeueGates(read({ source }))[0].detail).toBe(`${otherHead} dirty (2 paths)`);
+    refuses({ source: { ...source, dirty: false, error: 'source read failed' } }, 'source-tree');
+  });
+  it('R35 no-policy-skips refuses a skipped drain gate and names it (M49)', () => {
+    const over = { gateRows: [{ id: 'ledger', status: 'skipped-by-policy', reason: 'drain-direct' }] };
+    refuses(over, 'no-policy-skips');
+    expect(evaluateRequeueGates(read(over)).find(g => g.id === 'no-policy-skips').detail).toContain('ledger');
+  });
+  it('R36 timeline refuses an uppercase entry commit (M55)', () => {
+    refuses({ timeline: timeline(removal('checks_timed_out', head, entry.toUpperCase())) }, 'timeline');
+  });
+  it.each(['\u001b[2J', '\u001b]0;title\u0007', '\u001b]0;title\u001b\\', '\u001b7', '\u009b31m', '\r', '\n  ✓ forged: pass'])
+  ('R37 terminal rendering and refusal keep each gate on one line: %j (M61/M69)', hostile => {
+    const v = plan();
+    const detail = `before${hostile}after`;
+    const rendered = renderRequeueVerdict({ ...v, reason: detail, summary: detail,
+      plan: [detail], gates: [{ id: 'ledger', ok: false, detail }] });
+    expect(rendered.every(line => !/[\u0000-\u001f\u007f-\u009f]/.test(line))).toBe(true);
+    expect(rendered.filter(line => line.startsWith('  ✗ ledger:'))).toHaveLength(1);
+    expect(rendered.join('\n')).not.toMatch(/\n\s*✓ forged/);
+    expect(rendered.join('\n')).not.toMatch(/\[2J|\]0;title|31m/);
+    let message;
+    try { plan({ gateRows: [{ id: 'ledger', status: 'hold', reason: detail }] }); } catch (e) { message = e.message; }
+    expect(message).toBeTypeOf('string');
+    expect(message).not.toMatch(/[\u001b\u009b\r\u0007]/);
+    expect(message.split('\n').filter(line => /drain-gates:/.test(line))).toHaveLength(1);
+    expect(message).not.toMatch(/\n\s*✓ forged/);
+    expect(message).not.toMatch(/\[2J|\]0;title|31m/);
   });
 });
 

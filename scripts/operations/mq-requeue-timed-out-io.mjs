@@ -1,0 +1,209 @@
+/** Live, operator-only IO for timed-out merge-queue re-entry. */
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+/** Preserve the shared live GitHub reader and isolate every nested Git read from fsmonitor and GIT_* overrides. */
+export function createMqLiveReader(exec = execFileSyncThrottled) {
+  const live = createLiveGhReader(exec);
+  return (file, args, opts = {}) => file !== 'git' ? live(file, args, { ...options, ...opts })
+    : live(file, ['-c', 'core.fsmonitor=false', ...args], { ...options, ...opts,
+      env: Object.fromEntries(Object.entries(opts.env ?? process.env).filter(([key]) => !key.startsWith('GIT_'))) });
+}
+import { MQ_REQUEUE_EFFECT, planMqRequeue, sameAuthorization, evaluateTimedOutHistory,
+  buildRequeueComment, renderRequeueVerdict, terminalSafe } from './mq-requeue-timed-out.mjs';
+
+// Load the shared IO graph in dependency order; avoid overlapping lazy loaders.
+const { execFileSyncThrottled } = await import('../lib/gh-throttle.mjs');
+const { operatorTerminalPresent, resolveOperatorCredential, operatorEnv, locateClone,
+  createLandHumanOnlyReader, readMergeQueueState } = await import('./land-human-only-io.mjs');
+const { createMqLiveReader: createLiveGhReader, readMqTimeline, sendBackReason, redTeamLabelHoldReason, redTeamEnqueueHold } = await import('../lib/drain-queue-safety.mjs');
+const { readQueueRequiredChecks } = await import('../lib/drain-merge-strategy.mjs');
+const { getRequiredStatusChecks, readRequiredStatusChecksDetailed } = await import('../lib/required-status-checks.mjs');
+const { readSharedFreeze } = await import('../lib/red-main-freeze-shared.mjs');
+const { readRedTeamCheckFact, resolveWeAppId } = await import('../lib/red-team-check-run.mjs');
+const { readRedTeamPublicationHold, readDrainRedTeamEvidence, settleUnknownEvidenceByComment } = await import('../lib/drain-red-team-evidence.mjs');
+const { standingRulingScope } = await import('../conveyor/standing-ruling-io.mjs');
+const { readCardGroupStateUnreadable, cardGroupHold, readGroupState, resolveCardGroupStatePath } = await import('../lib/card-group.mjs');
+const { checkBornAsCollision } = await import('../lib/drain-poison-guard.mjs');
+const { requestOperatorQueueEntry } = await import('../lib/merge-queue-enqueue.mjs');
+
+const livePlans = new Map();
+export const __livePlanCount = () => livePlans.size;
+export const __resetLivePlans = () => livePlans.clear();
+const terminalRequired = 'mq-requeue-timed-out requires an interactive operator terminal; run the command yourself';
+const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 64 * 1024 * 1024 };
+const errorLine = e => terminalSafe(e?.message ?? e).split('\n')[0].slice(0, 300);
+const jsonReader = exec => args => JSON.parse(String(exec('gh', args, options)));
+const completeLabels = (live, head) => live?.headRefOid === head && Array.isArray(live.labels)
+  && live.labels.length < 100 && live.labels.every(l => typeof l?.name === 'string' && l.name.trim());
+// Match the land reader's lazy loading: a broken CLI dependency must not break registry import.
+let mergeGatePromise;
+const loadMergeGate = () => mergeGatePromise ??= import('../merge-gate-check.mjs').catch(() => null);
+
+export function createMqRequeueReader({ exec = execFileSyncThrottled, env = process.env,
+  interactive = operatorTerminalPresent } = {}) {
+  const liveExec = createMqLiveReader(exec), readJson = jsonReader(liveExec);
+  return async ({ repo, pr, actor }) => {
+    if (!interactive()) throw new Error(terminalRequired);
+    if (String(env.WE_GH_READ_MEMO_DIR ?? '').trim()) throw new Error('unset WE_GH_READ_MEMO_DIR and re-run');
+    if (typeof actor !== 'string' || !actor.trim()) throw new Error('actor required before reading authorization; re-run the command');
+    const mergeGate = await loadMergeGate();
+    const captured = {};
+    const landReader = createLandHumanOnlyReader({ exec: liveExec,
+      credential: () => resolveOperatorCredential({ exec: liveExec, interactive }),
+      requiredChecks: ({ repo, branch }) => readQueueRequiredChecks({ repo, branch,
+        readRequired: o => getRequiredStatusChecks({ ...o, readOnly: true,
+          readChecks: a => readRequiredStatusChecksDetailed({ ...a, readOnly: true,
+            gh: args => String(liveExec('gh', args, options)) }) }) }),
+      gather: args => {
+        if (!mergeGate) throw new Error('drain-gates: merge-gate modules unavailable');
+        const facts = mergeGate.gatherPrFacts(args); captured.gatePaths = facts?.gatePaths ?? null; return facts;
+      },
+      clone: repo => {
+        const located = locateClone(repo, { exec: liveExec });
+        captured.cwd = typeof located === 'string' ? located : located?.dir; return located;
+      },
+      redMainOf: ({ cwd, policy }) => readSharedFreeze({ board: cwd, branch: policy.redMainFreezeBranch,
+        readsSource: 'git', run: (a, o) => String(liveExec('git', a, { ...options, ...o })) }),
+      mainCiOf: args => {
+        if (!mergeGate) throw new Error('drain-gates: merge-gate modules unavailable');
+        return mergeGate.readMainCiFact({ ...args, exec: liveExec });
+      } });
+    let source;
+    try {
+      const gitEnv = Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([k]) => !k.startsWith('GIT_')));
+      const git = (args, cwd) => String(liveExec('git', args, { ...options, cwd, env: gitEnv })).trim();
+      const root = git(['rev-parse', '--show-toplevel'], dirname(fileURLToPath(import.meta.url)));
+      const head = git(['rev-parse', 'HEAD'], root);
+      const paths = git(['status', '--porcelain', '--untracked-files=all'], root);
+      const index = git(['ls-files', '-v'], root);
+      source = { head, paths, dirty: !!paths || index.split('\n').filter(Boolean).some(line => !line.startsWith('H ')) };
+      if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('source HEAD unreadable');
+    } catch (e) { source = { error: errorLine(e) }; }
+    let read;
+    try { read = await landReader({ repo, pr }); }
+    catch (e) {
+      read = { repo, number: Number(pr), gateRowsError: `drain-gates: ${errorLine(e)}`,
+        head: readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid']).headRefOid };
+    }
+    read.source = source;
+    const head = read.head;
+    read.timeline = readMqTimeline({ repo, pr, exec: liveExec });
+    let live;
+    try {
+      live = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,labels,reviews']);
+      if (!completeLabels(live, head)) throw new Error('labels incomplete; inspect the PR and re-run');
+      read.labels = live.labels; read.labelPresent = live.labels.some(l => l.name === 'ready-to-merge');
+    } catch (e) { read.labelsError = errorLine(e); read.labelPresent = false; }
+    read.runs = {};
+    const history = evaluateTimedOutHistory({ timeline: read.timeline, head });
+    if (history.ok) for (const entry of history.entries) {
+      try {
+        const list = readJson(['api', `repos/${repo}/actions/runs?event=merge_group&head_sha=${entry}&per_page=100`]);
+        const rows = list?.workflow_runs;
+        if (!Number.isSafeInteger(list?.total_count) || list.total_count < 0 || list.total_count > 100
+          || !Array.isArray(rows) || rows.length !== list.total_count
+          || new Set(rows.map(r => r?.id)).size !== rows.length
+          || rows.some(r => !Number.isSafeInteger(r?.id) || r.id <= 0 || r.head_sha !== entry || r.event !== 'merge_group'
+            || !new RegExp(`^gh-readonly-queue/main/pr-${Number(pr)}-[0-9a-f]{40}$`).test(r.head_branch)))
+          throw new Error('run list incomplete; inspect history manually');
+        read.runs[entry] = { state: 'read', rows };
+      } catch { read.runs[entry] = { state: 'unreadable' }; }
+    }
+    read.redTeam = {};
+    try {
+      const fact = readRedTeamCheckFact({ repo, pr, headSha: head, appId: resolveWeAppId({ env }).appId,
+        gh: (args, opts) => liveExec('gh', args, opts) });
+      read.redTeam.checkOk = fact.ok; read.redTeam.checkReason = fact.reason;
+      read.redTeam.publicationHold = readRedTeamPublicationHold({ repo, pr, head, env });
+      const pages = readJson(['api', '--paginate', '--slurp', `repos/${repo}/issues/${pr}/comments`]);
+      if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) throw new Error('comments unreadable');
+      const comments = pages.flat(), reviews = live?.reviews;
+      const standingRuling = standingRulingScope({ repo, pr: { number: pr, headRefOid: head, comments } });
+      read.redTeam.holdReason = redTeamEnqueueHold({
+        ...settleUnknownEvidenceByComment(readDrainRedTeamEvidence({ repo, pr, head, env }), comments, pr, head, reviews),
+        comments, pr, head, repo, env, standingRuling });
+    } catch { read.redTeam.holdReason = undefined; }
+    try {
+      const files = captured.gatePaths?.files;
+      read.cardGroup = { unreadable: readCardGroupStateUnreadable({ env }) || !Array.isArray(files),
+        hold: cardGroupHold(readGroupState(resolveCardGroupStatePath(env)), { num: pr, repo, localSlug: repo, files }) };
+    } catch { read.cardGroup = { unreadable: true }; }
+    try {
+      read.bornAs = checkBornAsCollision({ exec: liveExec, headSha: head, base: 'main', cwd: captured.cwd,
+        primary: null, readsSource: 'git' });
+    } catch (e) { read.bornAs = { ok: false, error: errorLine(e) }; }
+    const planToken = randomUUID();
+    livePlans.set(planToken, { repo, pr: Number(pr), head, actor });
+    return { ...read, planToken };
+  };
+}
+
+export async function confirmOnStdin({ pr, head12 }) {
+  if (!operatorTerminalPresent()) throw new Error(terminalRequired);
+  const line = await new Promise(resolve => {
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    let done = false;
+    rl.once('line', value => { done = true; resolve(value); rl.close(); });
+    rl.once('close', () => { if (!done) resolve(null); });
+  });
+  if (line !== `${pr} ${head12}`) throw new Error('confirmation refused; type the exact PR and head prefix');
+  return line;
+}
+
+export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = createMqRequeueReader({ exec }),
+  confirm = confirmOnStdin, interactive = operatorTerminalPresent, out = process.stdout,
+  credential } = {}) {
+  const liveExec = createMqLiveReader(exec), readJson = jsonReader(liveExec);
+  const credentialOf = credential ?? (() => resolveOperatorCredential({ exec: liveExec, interactive }));
+  return { [MQ_REQUEUE_EFFECT]: async ({ verdict }) => {
+    if (!interactive()) throw new Error(terminalRequired);
+    const { repo, pr, head, actor, planToken } = verdict;
+    const saved = livePlans.get(planToken);
+    livePlans.delete(planToken);
+    if (!saved || !['repo', 'pr', 'head', 'actor'].every(k => saved[k] === verdict[k]))
+      throw new Error('saved plans are not applied; re-run the command');
+    out.write(renderRequeueVerdict(verdict).map(terminalSafe).join('\n') + '\n');
+    if (await confirm({ pr, head12: head.slice(0, 12) }) !== `${pr} ${head.slice(0, 12)}`) throw new Error('confirmation refused');
+    const freshRead = await reader({ repo, pr, actor });
+    livePlans.delete(freshRead.planToken);
+    const fresh = planMqRequeue(freshRead, { repo, pr, actor, channel: verdict.channel, reason: verdict.reason });
+    if (!sameAuthorization(verdict, fresh)) throw new Error('authorization changed; re-run the command');
+    const live = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'id,headRefOid,labels']);
+    if (!completeLabels(live, head) || !live.id || sendBackReason(live.labels) || redTeamLabelHoldReason(live.labels)
+      || !live.labels.some(l => l.name === 'ready-to-merge')) throw new Error('head or label authorization changed; nothing written');
+    const cred = credentialOf(), login = String(cred.login ?? '').trim().toLowerCase();
+    if (!cred.token || !cred.bin || login !== verdict.operatorLogin || login !== actor) throw new Error('operator credential changed; nothing written');
+    const queue = readMergeQueueState({ repo, pr, readJson });
+    if (queue.error || queue.head !== head || queue.inQueue !== false) throw new Error('queue state changed or unreadable; nothing written');
+    let error = null, phase = 'enqueue failure';
+    try {
+      const result = requestOperatorQueueEntry({ nodeId: live.id, headSha: head, bin: cred.bin, env: operatorEnv(cred.token), exec });
+      if (result?.errors?.length) throw new Error(result.errors.map(e => e?.message).join('; '));
+      if (typeof result?.data?.enqueuePullRequest?.mergeQueueEntry?.id !== 'string' || !result.data.enqueuePullRequest.mergeQueueEntry.id.trim())
+        throw new Error('enqueue response unreadable; inspect the queue before re-running');
+    } catch (e) { error = errorLine(e); }
+    if (!error) {
+      phase = 'not confirmed';
+      const q = readMergeQueueState({ repo, pr, readJson });
+      if (q.error || q.head !== head || q.inQueue !== true) error = q.error || 'planned head not confirmed queued';
+    }
+    const queued = !error;
+    let commentUrl = null, commentError = null;
+    let dir;
+    try {
+      dir = mkdtempSync(join(tmpdir(), 'mq-requeue-'));
+      const path = join(dir, 'body.md');
+      writeFileSync(path, buildRequeueComment(verdict, { queued, phase, error }), 'utf8');
+      commentUrl = String(exec(cred.bin, ['pr', 'comment', String(pr), '--repo', repo, '--body-file', path],
+        { ...options, env: operatorEnv(cred.token) })).trim();
+      if (!/^https:\/\/\S+$/.test(commentUrl)) throw new Error('comment URL unreadable; inspect the PR audit record');
+    } catch (e) { commentError = errorLine(e); }
+    finally { if (dir) { try { rmSync(dir, { recursive: true, force: true }); } catch (e) { commentError = `comment cleanup failed: ${errorLine(e)}`; } } }
+    return { outcome: queued ? 'applied' : 'failed', ok: queued && !commentError, queued, phase, commentUrl,
+      ...(error ? { error } : {}), ...(commentError ? { commentError } : {}) };
+  } };
+}

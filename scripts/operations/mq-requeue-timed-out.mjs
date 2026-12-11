@@ -50,7 +50,7 @@ export const MQ_REQUEUE_EFFECT = 'github.mq-requeue-timed-out';
 export const MQ_REQUEUE_MARKER = '<!-- mq-requeue-timed-out -->';
 export const MQ_REQUEUE_CAP = 2;
 const landIds = ['operator-credential', 'merge-queue-state', 'open-on-default-branch', 'drain-gates', 'required-checks-green', 'not-conflicting'];
-const gateIds = [...landIds, 'not-human-only-surface', 'ready-to-merge-present', 'label-holds', 'not-queued', 'timeline', 'merge-group-runs', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
+const gateIds = ['source-tree', ...landIds, 'no-policy-skips', 'not-human-only-surface', 'ready-to-merge-present', 'label-holds', 'not-queued', 'timeline', 'merge-group-runs', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
 const hex = value => typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value);
 const login = value => String(value ?? '').trim().toLowerCase();
 const conclusions = ['success', 'skipped', 'neutral', 'failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required', 'stale'];
@@ -77,7 +77,7 @@ export function evaluateTimedOutHistory({ timeline, head } = {}) {
     }
     if (reason === 'checks_timed_out') {
       first = true;
-      if (!hex(node.beforeCommit?.oid)) return result(false, 'entry commit unreadable; operator must inspect history');
+      if (!/^[0-9a-f]{40}$/.test(String(node.beforeCommit?.oid ?? ''))) return result(false, 'entry commit unreadable; operator must inspect history');
       entries.push(node.beforeCommit.oid.toLowerCase());
     }
   }
@@ -107,8 +107,15 @@ function runEvidence(entries, runs) {
 export function evaluateRequeueGates(read) {
   const r = read ?? {};
   const land = evaluateLandGates(r);
-  const gates = landIds.map(id => land.find(row => row.id === id));
+  const gates = [];
   const add = (id, ok, detail) => gates.push({ id, ok: !!ok, detail: String(detail) });
+  const source = r.source;
+  const paths = Array.isArray(source?.paths) ? source.paths.length : String(source?.paths ?? '').split('\n').filter(Boolean).length;
+  add('source-tree', !source?.error && /^[0-9a-f]{40}$/.test(String(source?.head ?? '')) && source?.dirty === false,
+    source?.error || `${source?.head ?? 'HEAD unreadable'} ${source?.dirty === false ? 'clean' : `dirty (${paths} paths)`}`);
+  gates.push(...landIds.map(id => land.find(row => row.id === id)));
+  const skips = Array.isArray(r.gateRows) ? r.gateRows.filter(row => row?.status === 'skipped-by-policy').map(row => row.id) : null;
+  add('no-policy-skips', Array.isArray(r.gateRows) && !skips.length, skips?.length ? `policy-skipped gates: ${skips.join(', ')}; inspect drain policy and re-run` : 'no policy-skipped drain gates');
   add('not-human-only-surface', r.surface?.hold === false, r.surface?.error || (r.surface?.hold === false ? 'no workflow or action surface' : 'use land-human-only; change list held or unreadable'));
   add('ready-to-merge-present', r.labelPresent === true, 'ready-to-merge must already be present');
   const labelsOk = !r.labelsError && Array.isArray(r.labels) && r.labels.every(l => typeof l === 'string' ? !!l.trim() : typeof l?.name === 'string' && !!l.name.trim());
@@ -138,10 +145,10 @@ export function planMqRequeue(read, input = {}) {
   const repo = String(read.repo ?? input.repo ?? DEFAULT_REPO), pr = Number(read.number ?? input.pr);
   if (!Number.isSafeInteger(pr) || pr <= 0 || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('repo and positive safe integer pr required');
   const gates = evaluateRequeueGates(read), failed = gates.filter(g => !g.ok);
-  if (failed.length) throw new Error(`${MQ_REQUEUE_OP} refuses ${repo}#${pr} at ${read.head.slice(0, 9)}:\n${failed.map(g => `  ✗ ${g.id}: ${neutralizeText(g.detail)}`).join('\n')}`);
+  if (failed.length) throw new Error(`${MQ_REQUEUE_OP} refuses ${repo}#${pr} at ${read.head.slice(0, 9)}:\n${failed.map(g => `  ✗ ${g.id}: ${terminalSafe(g.detail)}`).join('\n')}`);
   const h = evaluateTimedOutHistory({ timeline: read.timeline, head: read.head });
   return { repo, pr, head: read.head, actor, operatorLogin, channel: String(input.channel).trim(), reason: String(input.reason),
-    dryRun: input['dry-run'] === true, gates, entries: h.entries, cap: h.cap, planToken: read.planToken,
+    dryRun: input['dry-run'] === true, gates, entries: h.entries, cap: h.cap, planToken: read.planToken, sourceHead: read.source.head,
     removals: read.timeline.nodes.filter(n => n.__typename === 'RemovedFromMergeQueueEvent' && h.entries.includes(n.beforeCommit?.oid?.toLowerCase())),
     runs: read.runs,
     plan: [`confirm ${pr} ${read.head.slice(0, 12)} on the terminal`, `enqueue ${repo}#${pr} expectedHeadOid=${read.head} as ${operatorLogin}`,
@@ -150,9 +157,15 @@ export function planMqRequeue(read, input = {}) {
 }
 
 export function sameAuthorization(saved, fresh) {
-  return !!saved && !!fresh && ['repo', 'pr', 'head', 'actor', 'operatorLogin', 'cap'].every(k => saved[k] !== undefined && saved[k] === fresh[k])
+  return !!saved && !!fresh && ['repo', 'pr', 'head', 'actor', 'operatorLogin', 'cap', 'sourceHead'].every(k => saved[k] !== undefined && saved[k] === fresh[k])
     && Array.isArray(fresh.gates) && fresh.gates.length === gateIds.length
     && fresh.gates.every((g, i) => g?.id === gateIds[i] && g.ok === true);
+}
+
+export function terminalSafe(value) {
+  return String(value ?? '').replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\|$)/g, '')
+    .replace(/(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b[@-_0-9]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
 }
 
 export function neutralizeText(value) {
@@ -179,15 +192,16 @@ export function buildRequeueComment(v, outcome) {
 export function renderRequeueVerdict(v) {
   if (!Array.isArray(v?.gates)) return [];
   return [`${MQ_REQUEUE_OP} ${v.repo}#${v.pr} @ ${v.head.slice(0, 9)}`,
-    ...v.gates.map(g => `  ${g.ok ? '✓' : '✗'} ${g.id}: ${neutralizeText(g.detail)}`),
-    ...v.plan.map((s, i) => `  ${i + 1}. ${neutralizeText(s)}`), v.summary].map(neutralizeText);
+    ...v.gates.map(g => `  ${g.ok ? '✓' : '✗'} ${terminalSafe(g.id)}: ${terminalSafe(g.detail)}`),
+    ...v.plan.map((s, i) => `  ${i + 1}. ${terminalSafe(s)}`), v.summary].map(terminalSafe);
 }
 
 export function finishRequeueOutcome({ run, code, lines = [], json = false } = {}) {
   const result = run?.effects?.find(e => e.type === MQ_REQUEUE_EFFECT)?.result;
+  if (result && (result.queued !== true || result.commentError)) code = code || 1;
   if (json) return result ? { code, lines: [JSON.stringify({ ...JSON.parse(lines[0]), requeue: result }, null, 2)] } : { code, lines };
   return { code, lines: [...renderRequeueVerdict(run?.verdict), ...lines,
-    ...(result ? [result.commentError ? `${outcomeWord(result)}; audit comment failed: ${neutralizeText(result.commentError)}` : outcomeWord(result)] : [])] };
+    ...(result ? [result.commentError ? `${outcomeWord(result)}; audit comment failed: ${terminalSafe(result.commentError)}` : outcomeWord(result)] : [])] };
 }
 
 export function mqRequeueOperation({ readRequeueContext } = {}) {
@@ -196,7 +210,7 @@ export function mqRequeueOperation({ readRequeueContext } = {}) {
     input: { pr: 'number', repo: { type: 'string', required: false, default: DEFAULT_REPO }, actor: 'string', channel: 'string', reason: 'string',
       'dry-run': { type: 'boolean', required: false, default: false } },
     verdictFrom: 'plan',
-    read: compute({ reads: ['input.repo', 'input.pr'], fn: v => readRequeueContext({ repo: v.input.repo, pr: v.input.pr }) }),
+    read: compute({ reads: ['input.repo', 'input.pr', 'input.actor'], fn: v => readRequeueContext({ repo: v.input.repo, pr: v.input.pr, actor: v.input.actor }) }),
     plan: compute({ reads: ['input.repo', 'input.pr', 'input.actor', 'input.channel', 'input.reason', 'input.dry-run', 'findings.read'],
       fn: v => planMqRequeue(v.findings.read, v.input) }),
     write: effectStep({ reads: ['verdict'], effects: v => v.verdict.dryRun ? [] : [{ type: MQ_REQUEUE_EFFECT, idempotent: false, payload: { verdict: v.verdict } }] }),
