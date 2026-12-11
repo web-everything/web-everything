@@ -1,0 +1,465 @@
+﻿2026-12-05T01:40:22.1560454Z Current runner version: '2.338.2'
+2026-12-05T01:40:22.1587121Z ##[group]Runner Image Provisioner
+2026-12-05T01:40:22.1588442Z Hosted Compute Agent
+2026-12-05T01:40:22.1589206Z Version: 20261111.635
+2026-12-05T01:40:22.1589890Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-05T01:40:22.1591063Z Build Date: 2026-11-11T01:49:01Z
+2026-12-05T01:40:22.1591871Z Worker ID: {bb5e52dd-0cf4-40f8-925b-55dd1f24dafe}
+2026-12-05T01:40:22.1592613Z Region: westus
+2026-12-05T01:40:22.1593272Z Cloud: Azure
+2026-12-05T01:40:22.1593823Z ##[endgroup]
+2026-12-05T01:40:22.1595422Z ##[group]Operating System
+2026-12-05T01:40:22.1596155Z Ubuntu
+2026-12-05T01:40:22.1596691Z 26.04.1
+2026-12-05T01:40:22.1597273Z LTS
+2026-12-05T01:40:22.1598009Z ##[endgroup]
+2026-12-05T01:40:22.1598571Z ##[group]Runner Image
+2026-12-05T01:40:22.1599288Z Image: ubuntu-26.04
+2026-12-05T01:40:22.1599874Z Version: 20261129.15.1
+2026-12-05T01:40:22.1601211Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-05T01:40:22.1602755Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-05T01:40:22.1603853Z ##[endgroup]
+2026-12-05T01:40:22.1604972Z ##[group]GITHUB_TOKEN Permissions
+2026-12-05T01:40:22.1607260Z Contents: read
+2026-12-05T01:40:22.1608074Z Metadata: read
+2026-12-05T01:40:22.1608778Z ##[endgroup]
+2026-12-05T01:40:22.1611031Z Secret source: Actions
+2026-12-05T01:40:22.1612078Z Cache mode: write
+2026-12-05T01:40:22.1612869Z Prepare workflow directory
+2026-12-05T01:40:22.2732902Z Prepare all required actions
+2026-12-05T01:40:22.2843810Z Getting action download info
+2026-12-05T01:40:22.6362132Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-05T01:40:22.7334894Z Download action repository 'actions/setup-node@v4' (SHA:49933ea5288caeca8642d1e84afbd3f7d6820020)
+2026-12-05T01:40:22.7994727Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-05T01:40:23.1234326Z Complete job name: soak-shard (1)
+2026-12-05T01:40:23.2451789Z ##[group]Run echo "SHARD_START_SECONDS=$(date +%s)" >> "$GITHUB_ENV"
+2026-12-05T01:40:23.2452894Z echo "SHARD_START_SECONDS=$(date +%s)" >> "$GITHUB_ENV"
+2026-12-05T01:40:23.2491667Z shell: /usr/bin/bash -e {0}
+2026-12-05T01:40:23.2492672Z ##[endgroup]
+2026-12-05T01:40:23.4424258Z ##[group]Run actions/checkout@v4
+2026-12-05T01:40:23.4424992Z with:
+2026-12-05T01:40:23.4425446Z   fetch-depth: 50
+2026-12-05T01:40:23.4425993Z   repository: web-everything/web-everything
+2026-12-05T01:40:23.4431213Z   token: ***
+2026-12-05T01:40:23.4431702Z   ssh-strict: true
+2026-12-05T01:40:23.4432187Z   ssh-user: git
+2026-12-05T01:40:23.4432693Z   persist-credentials: true
+2026-12-05T01:40:23.4433258Z   clean: true
+2026-12-05T01:40:23.4433742Z   sparse-checkout-cone-mode: true
+2026-12-05T01:40:23.4434314Z   fetch-tags: false
+2026-12-05T01:40:23.4434803Z   show-progress: true
+2026-12-05T01:40:23.4435293Z   lfs: false
+2026-12-05T01:40:23.4435779Z   submodules: false
+2026-12-05T01:40:23.4436264Z   set-safe-directory: true
+2026-12-05T01:40:23.4436818Z   allow-unsafe-pr-checkout: false
+2026-12-05T01:40:23.4437525Z env:
+2026-12-05T01:40:23.4437978Z   SHARD_START_SECONDS: 1796434823
+2026-12-05T01:40:23.4438530Z ##[endgroup]
+2026-12-05T01:40:23.7268410Z Syncing repository: web-everything/web-everything
+2026-12-05T01:40:23.7272215Z ##[group]Getting Git version info
+2026-12-05T01:40:23.7273797Z Working directory is '/home/runner/work/web-everything/web-everything'
+2026-12-05T01:40:23.7276720Z [command]/usr/bin/git version
+2026-12-05T01:40:23.7278539Z git version 2.56.1
+2026-12-05T01:40:23.7282212Z ##[endgroup]
+2026-12-05T01:40:23.7290715Z Temporarily overriding HOME='/home/runner/work/_temp/a394b651-f325-4c84-bc54-9707566e2402' before making global git config changes
+2026-12-05T01:40:23.7294400Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-05T01:40:23.7298490Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/web-everything/web-everything
+2026-12-05T01:40:23.7373491Z Deleting the contents of '/home/runner/work/web-everything/web-everything'
+2026-12-05T01:40:23.7385205Z ##[group]Initializing the repository
+2026-12-05T01:40:23.7388083Z [command]/usr/bin/git init /home/runner/work/web-everything/web-everything
+2026-12-05T01:40:23.7498450Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-05T01:40:23.7501419Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-05T01:40:23.7503824Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-05T01:40:23.7505857Z hint: call:
+2026-12-05T01:40:23.7507742Z hint:
+2026-12-05T01:40:23.7509774Z hint: 	git config --global init.defaultBranch <name>
+2026-12-05T01:40:23.7512279Z hint:
+2026-12-05T01:40:23.7514649Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-05T01:40:23.7518863Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-05T01:40:23.7521764Z hint:
+2026-12-05T01:40:23.7522936Z hint: 	git branch -m <name>
+2026-12-05T01:40:23.7524233Z hint:
+2026-12-05T01:40:23.7525909Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-05T01:40:23.7529488Z Initialized empty Git repository in /home/runner/work/web-everything/web-everything/.git/
+2026-12-05T01:40:23.7534897Z [command]/usr/bin/git remote add origin https://github.com/web-everything/web-everything
+2026-12-05T01:40:23.7587868Z ##[endgroup]
+2026-12-05T01:40:23.7590141Z ##[group]Disabling automatic garbage collection
+2026-12-05T01:40:23.7592257Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-05T01:40:23.7661929Z ##[endgroup]
+2026-12-05T01:40:23.7664944Z ##[group]Setting up auth
+2026-12-05T01:40:23.7668670Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-05T01:40:23.7704636Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-05T01:40:23.8266456Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-05T01:40:23.8324665Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-05T01:40:23.8629201Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-05T01:40:23.8658140Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-05T01:40:23.8945541Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-05T01:40:23.8987936Z ##[endgroup]
+2026-12-05T01:40:23.8989897Z ##[group]Fetching the repository
+2026-12-05T01:40:23.9000610Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=50 origin +28ac25d926c40d17d4b419501b7e66f9e7bec755:refs/remotes/origin/gh-readonly-queue/main/pr-7747-508ab8d247eaf88d6461d57d11b7885d9bb93d22
+2026-12-05T01:40:33.5251371Z From https://github.com/web-everything/web-everything
+2026-12-05T01:40:33.5252911Z  * [new ref]           28ac25d926c40d17d4b419501b7e66f9e7bec755 -> origin/gh-readonly-queue/main/pr-7747-508ab8d247eaf88d6461d57d11b7885d9bb93d22
+2026-12-05T01:40:33.5258092Z ##[endgroup]
+2026-12-05T01:40:33.5258794Z ##[group]Determining the checkout info
+2026-12-05T01:40:33.5260879Z ##[endgroup]
+2026-12-05T01:40:33.5266957Z [command]/usr/bin/git sparse-checkout disable
+2026-12-05T01:40:33.5326764Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-05T01:40:33.5366045Z ##[group]Checking out the ref
+2026-12-05T01:40:33.5367756Z [command]/usr/bin/git checkout --progress --force -B gh-readonly-queue/main/pr-7747-508ab8d247eaf88d6461d57d11b7885d9bb93d22 refs/remotes/origin/gh-readonly-queue/main/pr-7747-508ab8d247eaf88d6461d57d11b7885d9bb93d22
+2026-12-05T01:40:34.5619958Z Updating files:  77% (13966/17983)
+2026-12-05T01:40:34.5791074Z Updating files:  78% (14027/17983)
+2026-12-05T01:40:34.5860783Z Updating files:  79% (14207/17983)
+2026-12-05T01:40:34.6069537Z Updating files:  80% (14387/17983)
+2026-12-05T01:40:34.6280614Z Updating files:  81% (14567/17983)
+2026-12-05T01:40:34.6518599Z Updating files:  82% (14747/17983)
+2026-12-05T01:40:34.6727980Z Updating files:  83% (14926/17983)
+2026-12-05T01:40:34.6957858Z Updating files:  84% (15106/17983)
+2026-12-05T01:40:34.7183383Z Updating files:  85% (15286/17983)
+2026-12-05T01:40:34.7284347Z Updating files:  86% (15466/17983)
+2026-12-05T01:40:34.7449115Z Updating files:  87% (15646/17983)
+2026-12-05T01:40:34.7644408Z Updating files:  88% (15826/17983)
+2026-12-05T01:40:34.7731946Z Updating files:  89% (16005/17983)
+2026-12-05T01:40:34.7815505Z Updating files:  90% (16185/17983)
+2026-12-05T01:40:34.7908940Z Updating files:  91% (16365/17983)
+2026-12-05T01:40:34.8010986Z Updating files:  92% (16545/17983)
+2026-12-05T01:40:34.8088376Z Updating files:  93% (16725/17983)
+2026-12-05T01:40:34.8165414Z Updating files:  94% (16905/17983)
+2026-12-05T01:40:34.8268297Z Updating files:  95% (17084/17983)
+2026-12-05T01:40:34.8403974Z Updating files:  96% (17264/17983)
+2026-12-05T01:40:34.8546549Z Updating files:  97% (17444/17983)
+2026-12-05T01:40:34.8710600Z Updating files:  98% (17624/17983)
+2026-12-05T01:40:34.8828866Z Updating files:  99% (17804/17983)
+2026-12-05T01:40:34.8829682Z Updating files: 100% (17983/17983)
+2026-12-05T01:40:34.8830276Z Updating files: 100% (17983/17983), done.
+2026-12-05T01:40:34.9019925Z Switched to a new branch 'gh-readonly-queue/main/pr-7747-508ab8d247eaf88d6461d57d11b7885d9bb93d22'
+2026-12-05T01:40:34.9024993Z branch 'gh-readonly-queue/main/pr-7747-508ab8d247eaf88d6461d57d11b7885d9bb93d22' set up to track 'origin/gh-readonly-queue/main/pr-7747-508ab8d247eaf88d6461d57d11b7885d9bb93d22'.
+2026-12-05T01:40:34.9061071Z ##[endgroup]
+2026-12-05T01:40:34.9114430Z [command]/usr/bin/git log -1 --format=%H
+2026-12-05T01:40:34.9145282Z 28ac25d926c40d17d4b419501b7e66f9e7bec755
+2026-12-05T01:40:34.9763649Z ##[group]Run sh scripts/ci/fetch-main-history.sh
+2026-12-05T01:40:34.9764099Z sh scripts/ci/fetch-main-history.sh
+2026-12-05T01:40:34.9799201Z shell: /usr/bin/bash -e {0}
+2026-12-05T01:40:34.9799475Z env:
+2026-12-05T01:40:34.9799689Z   SHARD_START_SECONDS: 1796434823
+2026-12-05T01:40:34.9799971Z ##[endgroup]
+2026-12-05T01:41:39.8257638Z From https://github.com/web-everything/web-everything
+2026-12-05T01:41:39.8258419Z  * [new branch]          main       -> origin/main
+2026-12-05T01:41:39.8644643Z ##[group]Run actions/setup-node@v4
+2026-12-05T01:41:39.8644954Z with:
+2026-12-05T01:41:39.8645159Z   node-version: 22
+2026-12-05T01:41:39.8645379Z   cache: npm
+2026-12-05T01:41:39.8645585Z   always-auth: false
+2026-12-05T01:41:39.8645807Z   check-latest: false
+2026-12-05T01:41:39.8648647Z   token: ***
+2026-12-05T01:41:39.8648860Z env:
+2026-12-05T01:41:39.8649058Z   SHARD_START_SECONDS: 1796434823
+2026-12-05T01:41:39.8649311Z ##[endgroup]
+2026-12-05T01:41:40.0208049Z Found in cache @ /opt/hostedtoolcache/node/22.23.5/x64
+2026-12-05T01:41:40.0213577Z (node:2435) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-05T01:41:40.0214857Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-05T01:41:40.0217133Z ##[group]Environment details
+2026-12-05T01:41:40.4527943Z node: v22.23.5
+2026-12-05T01:41:40.4528505Z npm: 10.9.9
+2026-12-05T01:41:40.4528912Z yarn: 1.22.22
+2026-12-05T01:41:40.4529990Z ##[endgroup]
+2026-12-05T01:41:40.4552030Z [command]/opt/hostedtoolcache/node/22.23.5/x64/bin/npm config get cache
+2026-12-05T01:41:40.5786111Z /home/runner/.npm
+2026-12-05T01:41:40.8522400Z Cache hit for: node-cache-Linux-x64-npm-59196b06c8034f7dbcbf4f9b0e3a425d516509952a9cc54cb2219ec68cfa34fc
+2026-12-05T01:41:40.8690051Z (node:2435) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-05T01:41:42.1445106Z Received 16777216 of 176978442 (9.5%), 16.0 MBs/sec
+2026-12-05T01:41:43.1446933Z Received 134217728 of 176978442 (75.8%), 63.9 MBs/sec
+2026-12-05T01:41:43.4548336Z Received 176978442 of 176978442 (100.0%), 73.0 MBs/sec
+2026-12-05T01:41:43.4550405Z Cache Size: ~169 MB (176978442 B)
+2026-12-05T01:41:43.4584949Z [command]/usr/bin/tar -xf /home/runner/work/_temp/cd85a7fa-3a9b-48a6-90ae-bbe0059f7b75/cache.tzst -P -C /home/runner/work/web-everything/web-everything --use-compress-program unzstd
+2026-12-05T01:41:43.8766638Z Cache restored successfully
+2026-12-05T01:41:43.8848172Z Cache restored from key: node-cache-Linux-x64-npm-59196b06c8034f7dbcbf4f9b0e3a425d516509952a9cc54cb2219ec68cfa34fc
+2026-12-05T01:41:43.9254418Z ##[group]Run npm ci
+2026-12-05T01:41:43.9254724Z npm ci
+2026-12-05T01:41:43.9293742Z shell: /usr/bin/bash -e {0}
+2026-12-05T01:41:43.9294022Z env:
+2026-12-05T01:41:43.9294230Z   SHARD_START_SECONDS: 1796434823
+2026-12-05T01:41:43.9294499Z ##[endgroup]
+2026-12-05T01:41:47.6415000Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+2026-12-05T01:41:47.7105975Z npm warn deprecated rimraf@2.7.1: Rimraf versions prior to v4 are no longer supported
+2026-12-05T01:41:47.8365628Z npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+2026-12-05T01:41:47.8459542Z npm warn deprecated whatwg-encoding@2.0.0: Use @exodus/bytes instead for a more spec-conformant and faster implementation
+2026-12-05T01:41:56.0074040Z 
+2026-12-05T01:41:56.0075294Z > web-everything@1.0.0 prepare
+2026-12-05T01:41:56.0075989Z > git config core.hooksPath .githooks || true
+2026-12-05T01:41:56.0076395Z 
+2026-12-05T01:41:56.0510908Z 
+2026-12-05T01:41:56.0511788Z added 549 packages, and audited 550 packages in 12s
+2026-12-05T01:41:56.0512208Z 
+2026-12-05T01:41:56.0512509Z 164 packages are looking for funding
+2026-12-05T01:41:56.0526909Z   run `npm fund` for details
+2026-12-05T01:41:56.1588914Z 
+2026-12-05T01:41:56.1589845Z 36 vulnerabilities (9 moderate, 18 high, 9 critical)
+2026-12-05T01:41:56.1590357Z 
+2026-12-05T01:41:56.1590796Z To address issues that do not require attention, run:
+2026-12-05T01:41:56.1591442Z   npm audit fix
+2026-12-05T01:41:56.1591679Z 
+2026-12-05T01:41:56.1592128Z To address all issues (including breaking changes), run:
+2026-12-05T01:41:56.1592794Z   npm audit fix --force
+2026-12-05T01:41:56.1593084Z 
+2026-12-05T01:41:56.1593321Z Run `npm audit` for details.
+2026-12-05T01:41:56.2829527Z ##[group]Run test_args=(npm run test:soak:shard -- --shard=1/8 $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (1)"))
+2026-12-05T01:41:56.2830590Z test_args=(npm run test:soak:shard -- --shard=1/8 $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (1)"))
+2026-12-05T01:41:56.2831296Z "${test_args[@]}"
+2026-12-05T01:41:56.2831673Z case " ${test_args[*]} " in
+2026-12-05T01:41:56.2832126Z   *" --exclude"*|*" --quarantined"*) ;;
+2026-12-05T01:41:56.2832587Z   *) echo "full=true" >> "${GITHUB_OUTPUT:-/dev/null}" ;;
+2026-12-05T01:41:56.2833091Z esac
+2026-12-05T01:41:56.2865226Z shell: /usr/bin/bash -e {0}
+2026-12-05T01:41:56.2865596Z env:
+2026-12-05T01:41:56.2865919Z   SHARD_START_SECONDS: 1796434823
+2026-12-05T01:41:56.2866333Z ##[endgroup]
+2026-12-05T01:41:57.5481818Z ops-fetch branch=ops/quarantine source=origin ttlMs=30000(default) never-cached
+2026-12-05T01:41:58.0830195Z red-main-quarantine skip: no live quarantine entry
+2026-12-05T01:41:58.1914304Z 
+2026-12-05T01:41:58.1914985Z > web-everything@1.0.0 test:soak:shard
+2026-12-05T01:41:58.1916017Z > node scripts/readiness/heavy-admission.mjs run -- node scripts/conveyor/soak/run-shard.mjs --shard=1/8
+2026-12-05T01:41:58.1917002Z 
+2026-12-05T01:41:58.3627034Z soak shard 1/8: running 1 file(s):
+2026-12-05T01:41:58.3628100Z   scripts/conveyor/soak/daemon-soak.soak.test.mjs
+2026-12-05T01:41:59.0385216Z The CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.
+2026-12-05T01:41:59.0721083Z 
+2026-12-05T01:41:59.0722975Z  RUN  v1.6.1 /home/runner/work/web-everything/web-everything
+2026-12-05T01:41:59.0723787Z 
+2026-12-05T01:42:13.9696262Z policy · humanClearance.mechanicalCarry=refuse (tool)
+2026-12-05T01:42:18.3714972Z stderr | scripts/conveyor/soak/daemon-soak.soak.test.mjs > oversized threads retire superseded no-code rulings and resume ordinary planning
+2026-12-05T01:42:18.3716892Z dispatch.eligibility.mode=shadow (standard)
+2026-12-05T01:42:18.3717776Z 
+2026-12-05T01:42:29.2618094Z soak "daemon-soak": 25 rounds x review+fix-dispatch, main moves every 4 rounds, seed 1; fleet: #1 pending(owes review), #2 red-no-item(owes ci-heal), #3 changes(owes fix), #4 human, #5 draft
+2026-12-05T01:42:57.8100545Z r00 review       #00 ok      clean behind=0 19652ms onTick-ok fresh dispatched=2  invariants ok
+2026-12-05T01:43:20.3266227Z r00 fix-dispatch #00 ok      clean behind=0 22241ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:43:23.5630294Z r00 sessions   review-4:acquireLane review-1:acquireLane fix-3:pushCommit
+2026-12-05T01:43:33.3056076Z r01 review       #01 ok      clean behind=0 9714ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:43:52.9715046Z r01 fix-dispatch #01 ok      clean behind=0 19638ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:43:54.6190480Z r01 sessions   review-4:postVerdict(failed: Command failed: /opt/hostedtoolcache/node/22.23.5/x64/bin/node /tmp/we-vitest-1001/2693-eSIm1F/sim-world-qteqjW/wev-daemon/scripts/review-set-label.mjs 4 --repo=web-everything/web-everything --to=accepted --actor=review-4) review-1:postVerdict fix-3:exit
+2026-12-05T01:44:07.3736086Z r02 review       #02 ok      clean behind=0 12724ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:44:27.9853513Z r02 fix-dispatch #02 ok      clean behind=0 20579ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:44:29.1447735Z r02 sessions   review-1:releaseLane review-4:writeScorecard
+2026-12-05T01:44:29.2939248Z r03 new PR #6 (changes) owes fix
+2026-12-05T01:44:40.1829697Z r03 review       #03 ok      clean behind=0 10843ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:45:02.4355142Z r03 fix-dispatch #03 ok      clean behind=0 22215ms onTick-ok fresh dispatched=3  invariants ok
+2026-12-05T01:45:04.2580558Z r03 sessions   review-4:releaseLane fix-6:pushCommit fix-1:pushCommit
+2026-12-05T01:45:04.3604089Z r04 main moved -> f3eea1c3d (soak/main-move-1.md); 1 move(s) so far
+2026-12-05T01:45:17.6446937Z r04 review       #04 ok      clean behind=0 13240ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:45:39.8785366Z r04 fix-dispatch #04 ok      clean behind=0 22184ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:45:39.9608050Z r04 sessions   review-4:exit fix-6:exit fix-1:exit
+2026-12-05T01:45:53.3460643Z r05 review       #05 ok      clean behind=0 13341ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:46:15.9326932Z r05 fix-dispatch #05 ok      clean behind=0 22534ms onTick-ok fresh dispatched=3  invariants ok
+2026-12-05T01:46:16.1040019Z r06 new PR #7 (changes) owes fix
+2026-12-05T01:46:29.0447980Z r06 review       #06 ok      clean behind=0 12891ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:46:52.4475920Z r06 fix-dispatch #06 ok      clean behind=0 23339ms onTick-ok fresh dispatched=1  VIOLATION: [owed] PR #2 owed ci-heal for 7 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]
+2026-12-05T01:46:53.2091096Z r06 sessions   fix-7:pushCommit
+2026-12-05T01:47:04.2379462Z r07 review       #07 ok      clean behind=0 10961ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:47:26.7118496Z r07 fix-dispatch #07 ok      clean behind=0 22423ms onTick-ok fresh dispatched=0  VIOLATION: [owed] PR #2 owed ci-heal for 8 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]
+2026-12-05T01:47:26.7218382Z r07 sessions   fix-7:leaveJunk
+2026-12-05T01:47:26.8386303Z r08 main moved -> bfacc8090 (scripts/conveyor/soak/fixtures/main-move-2.mjs); 2 move(s) so far
+2026-12-05T01:47:49.4336502Z r08 review       #08 ok      clean behind=0 22531ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:48:13.3667012Z r08 fix-dispatch #08 ok      clean behind=0 23866ms onTick-ok fresh dispatched=3  VIOLATION: [owed] PR #2 owed ci-heal for 9 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,1]
+2026-12-05T01:48:13.4275973Z r08 sessions   fix-7:exit
+2026-12-05T01:48:13.5804889Z r09 new PR #8 (red) owes ci-heal
+2026-12-05T01:48:27.2282887Z r09 review       #09 ok      clean behind=0 13590ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:48:53.0523965Z r09 fix-dispatch #09 ok      clean behind=0 25754ms onTick-ok fresh dispatched=1  VIOLATION: [owed] PR #2 owed ci-heal for 10 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]
+2026-12-05T01:49:05.7179651Z r10 review       #10 ok      clean behind=0 12561ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:49:30.1858970Z r10 fix-dispatch #10 ok      clean behind=0 24397ms onTick-ok fresh dispatched=0  VIOLATION: [owed] PR #2 owed ci-heal for 11 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]
+2026-12-05T01:49:45.1932526Z r11 review       #11 ok      clean behind=0 14928ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:50:11.1910723Z r11 fix-dispatch #11 ok      clean behind=0 25912ms onTick-ok fresh dispatched=3  VIOLATION: [owed] PR #2 owed ci-heal for 12 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,1]
+2026-12-05T01:50:11.3080328Z r12 main moved -> 8ad70c478 (soak/main-move-3.md); 3 move(s) so far
+2026-12-05T01:50:11.5426657Z r12 new PR #9 (conflicting)
+2026-12-05T01:50:28.1022684Z r12 review       #12 ok      clean behind=0 16464ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:50:55.7963200Z r12 fix-dispatch #12 ok      clean behind=0 27598ms onTick-ok fresh dispatched=1  VIOLATION: [owed] PR #2 owed ci-heal for 13 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]
+2026-12-05T01:51:09.2980230Z r13 review       #13 ok      clean behind=0 13393ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:51:35.6343868Z r13 fix-dispatch #13 ok      clean behind=0 26248ms onTick-ok fresh dispatched=0  VIOLATION: [owed] PR #2 owed ci-heal for 14 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]
+2026-12-05T01:51:52.4176431Z r14 review       #14 ok      clean behind=0 16685ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:52:20.1705579Z r14 fix-dispatch #14 ok      clean behind=0 27658ms onTick-ok fresh dispatched=3  VIOLATION: [owed] PR #2 owed ci-heal for 15 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,1]
+2026-12-05T01:52:20.3400667Z r15 new PR #10 (pending) owes review
+2026-12-05T01:52:37.8298994Z r15 review       #15 ok      clean behind=0 17384ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:53:06.7788601Z r15 fix-dispatch #15 ok      clean behind=0 28818ms onTick-ok fresh dispatched=1  VIOLATION: [owed] PR #2 owed ci-heal for 16 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]; [owed] PR #8 owed ci-heal for 7 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]
+2026-12-05T01:53:08.0757165Z r15 sessions   review-10:acquireLane
+2026-12-05T01:53:08.1820867Z r16 main moved -> 75e94ff97 (soak/main-move-5.md); 5 move(s) so far
+2026-12-05T01:53:24.5933805Z r16 review       #16 ok      clean behind=0 16304ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:53:52.2138583Z r16 fix-dispatch #16 ok      clean behind=0 27513ms onTick-ok fresh dispatched=0  VIOLATION: [owed] PR #2 owed ci-heal for 17 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]; [owed] PR #8 owed ci-heal for 8 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]
+2026-12-05T01:53:53.2116824Z r16 sessions   review-10:postVerdict
+2026-12-05T01:54:10.8893665Z r17 review       #17 ok      clean behind=0 17559ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:54:39.6134619Z r17 fix-dispatch #17 ok      clean behind=0 28600ms onTick-ok fresh dispatched=2  VIOLATION: [owed] PR #2 owed ci-heal for 18 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6]; [owed] PR #8 owed ci-heal for 9 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6]
+2026-12-05T01:54:40.5480921Z r17 sessions   review-10:releaseLane
+2026-12-05T01:54:40.7163731Z r18 new PR #11 (changes) owes fix
+2026-12-05T01:54:56.8509777Z r18 review       #18 ok      clean behind=0 16010ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:55:28.3278872Z r18 fix-dispatch #18 ok      clean behind=0 31358ms onTick-ok fresh dispatched=3  VIOLATION: [owed] PR #2 owed ci-heal for 19 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1,11]; [owed] PR #8 owed ci-heal for 10 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1,11]
+2026-12-05T01:55:29.3053896Z r18 sessions   fix-11:pushCommit
+2026-12-05T01:55:44.6688746Z r19 review       #19 ok      clean behind=0 15242ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:56:14.6598634Z r19 fix-dispatch #19 ok      clean behind=0 29886ms onTick-ok fresh dispatched=1  VIOLATION: [owed] PR #2 owed ci-heal for 20 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[10]; [owed] PR #8 owed ci-heal for 11 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[10]
+2026-12-05T01:56:14.7945528Z r19 sessions   fix-11:leaveJunk fix-10:crash
+2026-12-05T01:56:14.9079586Z r20 main moved -> cb0fc5081 (scripts/conveyor/soak/fixtures/main-move-6.mjs); 6 move(s) so far
+2026-12-05T01:56:41.0071047Z r20 review       #20 ok      clean behind=0 25988ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:57:12.7864439Z r20 fix-dispatch #20 ok      clean behind=0 31643ms onTick-ok fresh dispatched=3  VIOLATION: [owed] PR #2 owed ci-heal for 21 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,10]; [owed] PR #8 owed ci-heal for 12 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,10]
+2026-12-05T01:57:12.9388742Z r20 sessions   fix-11:exit
+2026-12-05T01:57:13.1106596Z r21 new PR #12 (pending) owes review
+2026-12-05T01:57:33.2451918Z r21 review       #21 ok      clean behind=0 20022ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:58:08.1598933Z r21 fix-dispatch #21 ok      clean behind=0 34791ms onTick-ok fresh dispatched=3  VIOLATION: [owed] PR #2 owed ci-heal for 22 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1,11]; [owed] PR #8 owed ci-heal for 13 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1,11]
+2026-12-05T01:58:09.3490458Z r21 sessions   review-12:acquireLane
+2026-12-05T01:58:26.0028047Z r22 review       #22 ok      clean behind=0 16534ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T01:58:57.3030919Z r22 fix-dispatch #22 ok      clean behind=0 31166ms onTick-ok fresh dispatched=0  VIOLATION: [owed] PR #2 owed ci-heal for 23 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]; [owed] PR #8 owed ci-heal for 14 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]
+2026-12-05T01:58:58.5238407Z r22 sessions   review-12:postVerdict
+2026-12-05T01:59:18.1183238Z r23 review       #23 ok      clean behind=0 19462ms onTick-ok fresh dispatched=1  invariants ok
+2026-12-05T01:59:51.2039157Z r23 fix-dispatch #23 ok      clean behind=0 32941ms onTick-ok fresh dispatched=2  VIOLATION: [owed] PR #2 owed ci-heal for 24 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6]; [owed] PR #8 owed ci-heal for 15 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6]
+2026-12-05T01:59:51.5160187Z r23 sessions   review-12:writeScorecard
+2026-12-05T01:59:51.6617013Z r24 main moved -> a66953280 (soak/main-move-7.md); 7 move(s) so far
+2026-12-05T01:59:51.8036558Z r24 new PR #13 (red) owes ci-heal
+2026-12-05T02:00:12.4932176Z r24 review       #24 ok      clean behind=0 20560ms onTick-ok fresh dispatched=0  invariants ok
+2026-12-05T02:00:48.9527233Z r24 fix-dispatch #24 ok      clean behind=0 36320ms onTick-ok fresh dispatched=2  VIOLATION: [owed] PR #2 owed ci-heal for 25 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1]; [owed] PR #8 owed ci-heal for 16 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1]
+2026-12-05T02:00:52.5195955Z soak "daemon-soak": 50 ticks checked in 1113.2s — 29 violation(s): {"owed":29}
+2026-12-05T02:00:52.5407084Z  ❯ scripts/conveyor/soak/daemon-soak.soak.test.mjs  (6 tests | 1 failed) 1118771ms
+2026-12-05T02:00:52.5409875Z    ❯ scripts/conveyor/soak/daemon-soak.soak.test.mjs > 50 real daemon ticks: every invariant holds after every tick
+2026-12-05T02:00:52.5411082Z      → expected [ …(29) ] to deeply equal []
+2026-12-05T02:00:52.7040124Z 
+2026-12-05T02:00:52.7049041Z ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+2026-12-05T02:00:52.7049942Z 
+2026-12-05T02:00:52.7059473Z  FAIL  scripts/conveyor/soak/daemon-soak.soak.test.mjs > 50 real daemon ticks: every invariant holds after every tick
+2026-12-05T02:00:52.7060782Z AssertionError: expected [ …(29) ] to deeply equal []
+2026-12-05T02:00:52.7061175Z 
+2026-12-05T02:00:52.7061345Z - Expected
+2026-12-05T02:00:52.7061582Z + Received
+2026-12-05T02:00:52.7061700Z 
+2026-12-05T02:00:52.7061793Z - Array []
+2026-12-05T02:00:52.7062064Z + Array [
+2026-12-05T02:00:52.7066769Z +   "fix-dispatch tick 6: [owed] PR #2 owed ci-heal for 7 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]",
+2026-12-05T02:00:52.7078368Z +   "fix-dispatch tick 7: [owed] PR #2 owed ci-heal for 8 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
+2026-12-05T02:00:52.7091243Z +   "fix-dispatch tick 8: [owed] PR #2 owed ci-heal for 9 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,1]",
+2026-12-05T02:00:52.7103547Z +   "fix-dispatch tick 9: [owed] PR #2 owed ci-heal for 10 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]",
+2026-12-05T02:00:52.7115693Z +   "fix-dispatch tick 10: [owed] PR #2 owed ci-heal for 11 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
+2026-12-05T02:00:52.7128278Z +   "fix-dispatch tick 11: [owed] PR #2 owed ci-heal for 12 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,1]",
+2026-12-05T02:00:52.7140195Z +   "fix-dispatch tick 12: [owed] PR #2 owed ci-heal for 13 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]",
+2026-12-05T02:00:52.7152340Z +   "fix-dispatch tick 13: [owed] PR #2 owed ci-heal for 14 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
+2026-12-05T02:00:52.7164262Z +   "fix-dispatch tick 14: [owed] PR #2 owed ci-heal for 15 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,1]",
+2026-12-05T02:00:52.7176134Z +   "fix-dispatch tick 15: [owed] PR #2 owed ci-heal for 16 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]",
+2026-12-05T02:00:52.7188457Z +   "fix-dispatch tick 15: [owed] PR #8 owed ci-heal for 7 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]",
+2026-12-05T02:00:52.7200274Z +   "fix-dispatch tick 16: [owed] PR #2 owed ci-heal for 17 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
+2026-12-05T02:00:52.7212304Z +   "fix-dispatch tick 16: [owed] PR #8 owed ci-heal for 8 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
+2026-12-05T02:00:52.7224164Z +   "fix-dispatch tick 17: [owed] PR #2 owed ci-heal for 18 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6]",
+2026-12-05T02:00:52.7236068Z +   "fix-dispatch tick 17: [owed] PR #8 owed ci-heal for 9 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6]",
+2026-12-05T02:00:52.7248595Z +   "fix-dispatch tick 18: [owed] PR #2 owed ci-heal for 19 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1,11]",
+2026-12-05T02:00:52.7260809Z +   "fix-dispatch tick 18: [owed] PR #8 owed ci-heal for 10 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1,11]",
+2026-12-05T02:00:52.7273142Z +   "fix-dispatch tick 19: [owed] PR #2 owed ci-heal for 20 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[10]",
+2026-12-05T02:00:52.7285106Z +   "fix-dispatch tick 19: [owed] PR #8 owed ci-heal for 11 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[10]",
+2026-12-05T02:00:52.7297595Z +   "fix-dispatch tick 20: [owed] PR #2 owed ci-heal for 21 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,10]",
+2026-12-05T02:00:52.7310130Z +   "fix-dispatch tick 20: [owed] PR #8 owed ci-heal for 12 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,10]",
+2026-12-05T02:00:52.7322244Z +   "fix-dispatch tick 21: [owed] PR #2 owed ci-heal for 22 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1,11]",
+2026-12-05T02:00:52.7334645Z +   "fix-dispatch tick 21: [owed] PR #8 owed ci-heal for 13 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1,11]",
+2026-12-05T02:00:52.7346936Z +   "fix-dispatch tick 22: [owed] PR #2 owed ci-heal for 23 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
+2026-12-05T02:00:52.7359254Z +   "fix-dispatch tick 22: [owed] PR #8 owed ci-heal for 14 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
+2026-12-05T02:00:52.7370636Z +   "fix-dispatch tick 23: [owed] PR #2 owed ci-heal for 24 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6]",
+2026-12-05T02:00:52.7382586Z +   "fix-dispatch tick 23: [owed] PR #8 owed ci-heal for 15 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6]",
+2026-12-05T02:00:52.7394981Z +   "fix-dispatch tick 24: [owed] PR #2 owed ci-heal for 25 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1]",
+2026-12-05T02:00:52.7406950Z +   "fix-dispatch tick 24: [owed] PR #8 owed ci-heal for 16 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #8 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #8 — PR #8's required check failed at 2026-12-05T01:48:13.579Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #8 — PR #8's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7,1]",
+2026-12-05T02:00:52.7412195Z + ]
+2026-12-05T02:00:52.7412410Z 
+2026-12-05T02:00:52.7413333Z  ❯ scripts/conveyor/soak/daemon-soak.soak.test.mjs:79:114
+2026-12-05T02:00:52.7415690Z      77|   const report = await runLongSoak({ rounds: 25, seed: 1, mainEvery: 4…
+2026-12-05T02:00:52.7418600Z      78|   expect(report.ticks.length).toBeGreaterThanOrEqual(50);
+2026-12-05T02:00:52.7420951Z      79|   expect(report.violations.map((v) => `${v.daemon ?? '-'} tick ${v.tic…
+2026-12-05T02:00:52.7422860Z        |                                                                                                                  ^
+2026-12-05T02:00:52.7423672Z      80| });
+2026-12-05T02:00:52.7424155Z      81| 
+2026-12-05T02:00:52.7424411Z 
+2026-12-05T02:00:52.7424923Z ⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+2026-12-05T02:00:52.7425321Z 
+2026-12-05T02:00:52.7425353Z 
+2026-12-05T02:00:52.7557265Z ##[error]AssertionError: expected [ …(29) ] to deeply equal []
+
+- Expected
++ Received
+
+- Array []
++ Array [
++   "fix-dispatch tick 6: [owed] PR #2 owed ci-heal for 7 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]",
++   "fix-dispatch tick 7: [owed] PR #2 owed ci-heal for 8 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
++   "fix-dispatch tick 8: [owed] PR #2 owed ci-heal for 9 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[3,6,1]",
++   "fix-dispatch tick 9: [owed] PR #2 owed ci-heal for 10 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[7]",
++   "fix-dispatch tick 10: [owed] PR #2 owed ci-heal for 11 fix-dispatch ticks with no dispatch (grace 6); daemon said: refusals: dispatch-failed | refusals: own-failure | refusals: unknown-committed-at | log: reconcile-fix-dispatch-daemon: refused dispatch-failed web-everything/web-everything PR #2 — operations: refusing to launch ci-heal: pr-unreadable | log: reconcile-fix-dispatch-daemon: refused own-failure web-everything/web-everything PR #2 — PR #2's required check failed at 2026-12-05T01:42:28.873Z, outside every red-`main` window — this is the PR's o | log: reconcile-fix-dispatch-daemon: refused unknown-committed-at web-everything/web-everything PR #2 — PR #2's head commit date could not be read — refusing to guess whether it is overdue | reviewsOwed=? dispatched=[]",
++   "fix-dispatch tick 11: [owed] PR #2 owed ci-heal for 12 fi
+2026-12-05T02:00:52.7593087Z  Test Files  1 failed (1)
+2026-12-05T02:00:52.7593831Z       Tests  1 failed | 5 passed (6)
+2026-12-05T02:00:52.7594366Z    Start at  01:41:59
+2026-12-05T02:00:52.7595151Z    Duration  1133.63s (transform 15.02s, setup 66ms, collect 14.31s, tests 1118.77s, environment 0ms, prepare 78ms)
+2026-12-05T02:00:52.7595611Z 
+2026-12-05T02:00:53.0534445Z ##[error]Process completed with exit code 1.
+2026-12-05T02:00:53.0722524Z ##[group]Run cpu_count=$(nproc) || cpu_count=null
+2026-12-05T02:00:53.0722989Z cpu_count=$(nproc) || cpu_count=null
+2026-12-05T02:00:53.0723363Z [[ "$cpu_count" =~ ^[1-9][0-9]{0,5}$ ]] || cpu_count=null
+2026-12-05T02:00:53.0723842Z # Resolve this process's cgroup, including a cgroup2 mount rooted below /.
+2026-12-05T02:00:53.0724541Z cgroup_path=$(cat /proc/self/cgroup 2>/dev/null | awk -F: '!found && $1 == "0" && $2 == "" { print $3; found=1 }') || cgroup_path=
+2026-12-05T02:00:53.0725390Z mount_fields=$(cat /proc/self/mountinfo 2>/dev/null | awk '!found && $0 ~ / - cgroup2 / { print $4 "\t" $5; found=1 }') || mount_fields=
+2026-12-05T02:00:53.0726087Z IFS=$'\t' read -r cgroup_root cgroup_mount <<< "$mount_fields" || true
+2026-12-05T02:00:53.0726513Z printf -v cgroup_root '%b' "$cgroup_root"
+2026-12-05T02:00:53.0726864Z printf -v cgroup_mount '%b' "$cgroup_mount"
+2026-12-05T02:00:53.0727241Z memory_peak=unavailable
+2026-12-05T02:00:53.0727807Z memory_file=
+2026-12-05T02:00:53.0728175Z if [[ "$cgroup_path" == /* && "$cgroup_root" == /* && "$cgroup_mount" == /* ]]; then
+2026-12-05T02:00:53.0728612Z   if [[ "$cgroup_root" == / ]]; then
+2026-12-05T02:00:53.0728993Z     memory_file="${cgroup_mount%/}${cgroup_path%/}/memory.peak"
+2026-12-05T02:00:53.0729418Z   elif [[ "$cgroup_path" == "$cgroup_root" ]]; then
+2026-12-05T02:00:53.0729795Z     memory_file="${cgroup_mount%/}/memory.peak"
+2026-12-05T02:00:53.0730169Z   elif [[ "$cgroup_path" == "$cgroup_root/"* ]]; then
+2026-12-05T02:00:53.0730614Z     memory_file="${cgroup_mount%/}${cgroup_path#"$cgroup_root"}/memory.peak"
+2026-12-05T02:00:53.0731012Z   fi
+2026-12-05T02:00:53.0731249Z   if [[ -n "$memory_file" ]]; then
+2026-12-05T02:00:53.0731656Z     memory_peak=$(cat "$memory_file" 2>/dev/null) || memory_peak=unavailable
+2026-12-05T02:00:53.0732054Z   fi
+2026-12-05T02:00:53.0732252Z fi
+2026-12-05T02:00:53.0732538Z [[ "$memory_peak" =~ ^[0-9]+$ ]] || memory_peak=unavailable
+2026-12-05T02:00:53.0732886Z now=$(date +%s) || now=
+2026-12-05T02:00:53.0733145Z wall_seconds=null
+2026-12-05T02:00:53.0733602Z if [[ "$SHARD_START_SECONDS" =~ ^[1-9][0-9]{0,9}$ && "$now" =~ ^[1-9][0-9]{0,9}$ ]] && (( now >= SHARD_START_SECONDS )); then
+2026-12-05T02:00:53.0734360Z   wall_seconds=$((now - SHARD_START_SECONDS))
+2026-12-05T02:00:53.0734662Z fi
+2026-12-05T02:00:53.0735158Z printf 'nproc: %s\nmemory.peak: %s\nwall time (seconds): %s\n' "$cpu_count" "$memory_peak" "$wall_seconds" >> "$GITHUB_STEP_SUMMARY"
+2026-12-05T02:00:53.0735991Z printf '{"nproc":%s,"memory.peak":"%s","wall_seconds":%s}\n' "$cpu_count" "$memory_peak" "$wall_seconds" > shard-resources.json
+2026-12-05T02:00:53.0768902Z shell: /usr/bin/bash -e {0}
+2026-12-05T02:00:53.0769179Z env:
+2026-12-05T02:00:53.0769389Z   SHARD_START_SECONDS: 1796434823
+2026-12-05T02:00:53.0769658Z ##[endgroup]
+2026-12-05T02:00:53.1226622Z ##[group]Run actions/upload-artifact@v4
+2026-12-05T02:00:53.1226939Z with:
+2026-12-05T02:00:53.1227165Z   name: shard-resources-soak-1
+2026-12-05T02:00:53.1227616Z   path: shard-resources.json
+2026-12-05T02:00:53.1227885Z   if-no-files-found: ignore
+2026-12-05T02:00:53.1228135Z   compression-level: 6
+2026-12-05T02:00:53.1228377Z   overwrite: false
+2026-12-05T02:00:53.1228606Z   include-hidden-files: false
+2026-12-05T02:00:53.1228853Z env:
+2026-12-05T02:00:53.1229051Z   SHARD_START_SECONDS: 1796434823
+2026-12-05T02:00:53.1229301Z ##[endgroup]
+2026-12-05T02:00:53.2978108Z (node:97775) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-05T02:00:53.2979064Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-05T02:00:53.3024963Z With the provided path, there will be 1 file uploaded
+2026-12-05T02:00:53.3058135Z Artifact name is valid!
+2026-12-05T02:00:53.3068514Z Root directory input is valid!
+2026-12-05T02:00:53.7040905Z Beginning upload of artifact content to blob storage
+2026-12-05T02:00:53.7261047Z (node:97775) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-05T02:00:53.9879149Z Uploaded bytes 215
+2026-12-05T02:00:54.0654532Z Finished uploading artifact content to blob storage!
+2026-12-05T02:00:54.0656028Z SHA256 digest of uploaded artifact zip is ea63900222082d18f5edb86563279d6eebf0012dc9bd09ddae957f9d02374636
+2026-12-05T02:00:54.0657080Z Finalizing artifact upload
+2026-12-05T02:00:54.4788643Z Artifact shard-resources-soak-1.zip successfully finalized. Artifact ID 15908905425
+2026-12-05T02:00:54.4789889Z Artifact shard-resources-soak-1 has been successfully uploaded! Final size is 215 bytes. Artifact ID is 15908905425
+2026-12-05T02:00:54.4790937Z Artifact download URL: https://github.com/web-everything/web-everything/actions/runs/47462793123/artifacts/15908905425
+2026-12-05T02:00:54.5395777Z Post job cleanup.
+2026-12-05T02:00:54.6340271Z [command]/usr/bin/git version
+2026-12-05T02:00:54.6387655Z git version 2.56.1
+2026-12-05T02:00:54.6432909Z Temporarily overriding HOME='/home/runner/work/_temp/b73ed25b-bd70-4379-8153-50b336329743' before making global git config changes
+2026-12-05T02:00:54.6434795Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-05T02:00:54.6439643Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/web-everything/web-everything
+2026-12-05T02:00:54.6489922Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-05T02:00:54.6538885Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-05T02:00:54.6911714Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-05T02:00:54.6973055Z http.https://github.com/.extraheader
+2026-12-05T02:00:54.7016244Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-05T02:00:54.7090655Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-05T02:00:54.7544504Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-05T02:00:54.7590070Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-05T02:00:54.8089384Z Cleaning up orphan processes
+2026-12-05T02:00:54.8547856Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

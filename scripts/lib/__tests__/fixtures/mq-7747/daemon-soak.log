@@ -1,0 +1,77 @@
+﻿2026-12-05T02:01:00.3871416Z Current runner version: '2.338.2'
+2026-12-05T02:01:00.3899571Z ##[group]Runner Image Provisioner
+2026-12-05T02:01:00.3900466Z Hosted Compute Agent
+2026-12-05T02:01:00.3901572Z Version: 20261111.635
+2026-12-05T02:01:00.3902287Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-05T02:01:00.3903105Z Build Date: 2026-11-11T01:49:01Z
+2026-12-05T02:01:00.3903825Z Worker ID: {5789dfa6-5d75-49cc-95bc-9534b5faa37d}
+2026-12-05T02:01:00.3904556Z Region: westus
+2026-12-05T02:01:00.3905185Z Cloud: Azure
+2026-12-05T02:01:00.3905730Z ##[endgroup]
+2026-12-05T02:01:00.3907375Z ##[group]Operating System
+2026-12-05T02:01:00.3908133Z Ubuntu
+2026-12-05T02:01:00.3908654Z 26.04.1
+2026-12-05T02:01:00.3909198Z LTS
+2026-12-05T02:01:00.3909767Z ##[endgroup]
+2026-12-05T02:01:00.3910328Z ##[group]Runner Image
+2026-12-05T02:01:00.3911332Z Image: ubuntu-26.04
+2026-12-05T02:01:00.3911953Z Version: 20261129.15.1
+2026-12-05T02:01:00.3913331Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-05T02:01:00.3914848Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-05T02:01:00.3915871Z ##[endgroup]
+2026-12-05T02:01:00.3916948Z ##[group]GITHUB_TOKEN Permissions
+2026-12-05T02:01:00.3919021Z Contents: read
+2026-12-05T02:01:00.3919653Z Metadata: read
+2026-12-05T02:01:00.3920282Z ##[endgroup]
+2026-12-05T02:01:00.3922776Z Secret source: Actions
+2026-12-05T02:01:00.3923863Z Cache mode: write
+2026-12-05T02:01:00.3924618Z Prepare workflow directory
+2026-12-05T02:01:00.5025910Z Prepare all required actions
+2026-12-05T02:01:00.5421353Z Complete job name: daemon-soak
+2026-12-05T02:01:00.7185289Z ##[group]Run # R1068: on a pull_request the soak is deferred to the merge queue (shards do not run there), so the
+2026-12-05T02:01:00.7187511Z # R1068: on a pull_request the soak is deferred to the merge queue (shards do not run there), so the
+2026-12-05T02:01:00.7189065Z # required check succeeds at once. Every other event (merge_group, push, dispatch) falls through to the
+2026-12-05T02:01:00.7190499Z # full gate below, which fails closed.
+2026-12-05T02:01:00.7191598Z if [ "merge_group" = "pull_request" ]; then
+2026-12-05T02:01:00.7192461Z   echo "soak deferred to merge queue (R1068)"
+2026-12-05T02:01:00.7193587Z   echo "### daemon-soak: soak deferred to merge queue (R1068)" >> "$GITHUB_STEP_SUMMARY"
+2026-12-05T02:01:00.7194648Z   exit 0
+2026-12-05T02:01:00.7195194Z fi
+2026-12-05T02:01:00.7196279Z # Fail CLOSED on the scope job itself: a crashed `daemon-soak-scope` leaves `outputs.run` empty, and an
+2026-12-05T02:01:00.7197963Z # empty value must never read as "no daemon code touched" (that would green the required check with the
+2026-12-05T02:01:00.7199530Z # soak never run). Only an explicit `run=false` from a SUCCESSFUL scope job skips the soak.
+2026-12-05T02:01:00.7201820Z if [ "success" != "success" ]; then
+2026-12-05T02:01:00.7203846Z   echo "daemon-soak-scope did not succeed (result: success) — cannot tell whether daemon code was touched."
+2026-12-05T02:01:00.7205441Z   exit 1
+2026-12-05T02:01:00.7206325Z fi
+2026-12-05T02:01:00.7206815Z case "true" in
+2026-12-05T02:01:00.7207780Z   true) ;;
+2026-12-05T02:01:00.7208243Z   false)
+2026-12-05T02:01:00.7209075Z     # CI-SOAK-SCOPE-MQ: only the merge queue may narrow the soak, and then shard 1 must have run and passed.
+2026-12-05T02:01:00.7211418Z     if [ "merge_group" != "merge_group" ]; then
+2026-12-05T02:01:00.7213516Z       echo "Outside a pull_request and the merge queue the soak always runs, but scope said run=false — refusing to skip it."; exit 1
+2026-12-05T02:01:00.7215057Z     fi ;;
+2026-12-05T02:01:00.7216332Z   *) echo "daemon-soak-scope emitted no usable run output (got: 'true')."; exit 1 ;;
+2026-12-05T02:01:00.7217732Z esac
+2026-12-05T02:01:00.7219319Z # The matrix comes from a separate `shards` output: it must agree with `run`, or the coverage is unproven.
+2026-12-05T02:01:00.7221101Z case "true/[1,2,3,4,5,6,7,8]" in
+2026-12-05T02:01:00.7222258Z   true/\[1,2,3,4,5,6,7,8\]|false/\[1\]) ;;
+2026-12-05T02:01:00.7223792Z   *) echo "daemon-soak-scope run/shards outputs disagree (run/shards: 'true/[1,2,3,4,5,6,7,8]')."; exit 1 ;;
+2026-12-05T02:01:00.7225285Z esac
+2026-12-05T02:01:00.7226580Z # CI-MAIN-REUSE-MQ: after the scope checks above, only an explicit reuse=true from a successful
+2026-12-05T02:01:00.7228194Z # `changes` job lets the (skipped) soak shards count as passed.
+2026-12-05T02:01:00.7229564Z if [ "success" = "success" ] && [ "false" = "true" ]; then
+2026-12-05T02:01:00.7231211Z   echo "soak reused from the merge-queue run of this exact sha"
+2026-12-05T02:01:00.7232820Z   echo "### daemon-soak: reused merge-queue result (CI-MAIN-REUSE-MQ)" >> "$GITHUB_STEP_SUMMARY"
+2026-12-05T02:01:00.7234280Z   exit 0
+2026-12-05T02:01:00.7235117Z fi
+2026-12-05T02:01:00.7235703Z if [ "failure" != "success" ]; then
+2026-12-05T02:01:00.7237112Z   echo "One or more soak shards did not succeed (soak-shard result: failure)."
+2026-12-05T02:01:00.7238418Z   exit 1
+2026-12-05T02:01:00.7239368Z fi
+2026-12-05T02:01:00.7239830Z echo "All soak shards succeeded."
+2026-12-05T02:01:00.7660826Z shell: /usr/bin/bash -e {0}
+2026-12-05T02:01:00.7661814Z ##[endgroup]
+2026-12-05T02:01:00.7859531Z One or more soak shards did not succeed (soak-shard result: failure).
+2026-12-05T02:01:00.7886972Z ##[error]Process completed with exit code 1.
+2026-12-05T02:01:00.8119064Z Cleaning up orphan processes
