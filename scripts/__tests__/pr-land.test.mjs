@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { drainScoredGit } from './fixtures/drain-scored-git.mjs';
 import * as prLand from '../pr-land.mjs';
+import { classifyPushFailure, redactPushStderr, parseLsRemoteSha } from '../pr-land.mjs';
 import { pushFailedDetail, mergeMethodFlag, buildCreateArgs, prCreateBodyGuard, liveBodyLandGuard, buildMergeArgs, buildRenumberHealArgs, buildRegenArgs, buildAddLabelArgs, classifyChecks, planPrLand, pollVerdict, isPostLandTreeDirty, postLandSkips, postLandReport, scopeHealChangedPaths, resolveProducerReviewLabel, resolveRosterReconcile, resolveParkLabel, withAuthorStamp, composePrBody, PARK_LABELS, decideHoldReadyStrip, isAcceptedAtHead, resolveDraft, isMainFixPr, decideReadyOnOpen, applyLabelWithRetry, unlabelledHandOffLabel, landTimeBodyGate } from '../pr-land.mjs';
 import { HOME_REASONS } from '../operations/pr-land-reasons.mjs';
 import { REVIEW_LABELS, REVIEW_LABEL_META, READY_TO_MERGE_LABEL, scoreEscalation } from '../lib/review-escalation.mjs';
@@ -1134,18 +1135,200 @@ describe('resolveProducerReviewLabel — the basis trust question (#3343)', () =
 });
 
 describe('#4386 push rejection guidance', () => {
-  const refs = { SRC: 'HEAD', REF: 'lane/proof-4386', REMOTE: 'origin' };
+  const refs = { SRC: 'HEAD', REF: 'lane/proof-4386', REMOTE: 'origin', sha: 'a'.repeat(40) };
   it.each(['! [rejected] HEAD -> lane/proof-4386 (non-fast-forward)',
     '! [rejected] HEAD -> lane/proof-4386 (fetch first)', 'fetch first', 'non-fast-forward', '[rejected]'])
     ('classifies full stderr before truncating: %s', (stderr) => {
-      const detail = pushFailedDetail(`Command failed: git push origin HEAD\n${stderr}`, refs);
+      const detail = pushFailedDetail({ message: 'Command failed: git push origin HEAD\n', stderr, status: 1 }, refs);
       expect(detail).toContain('not the tip of lane/proof-4386');
       expect(detail).toContain('acquire --base=<tip>');
       expect(detail).toContain('origin/lane/proof-4386');
     });
-  it('preserves unrelated failure detail', () => {
-    expect(pushFailedDetail('Command failed: git push origin HEAD\nPermission denied', refs))
-      .toBe('git push origin HEAD:refs/heads/lane/proof-4386 failed (Command failed: git push origin HEAD)');
+  it('preserves unrelated failure stderr and exit status (RED: Permission denied was discarded)', () => {
+    const detail = pushFailedDetail({ message: 'Command failed: git push origin HEAD\n',
+      stderr: 'remote: Permission denied\n', status: 128 }, refs);
+    expect(detail).toContain('exit 128');
+    expect(detail).toContain('Permission denied');
+    expect(detail).toContain(`${refs.sha}:refs/heads/${refs.REF}`);
+  });
+  it('keeps plain-string callers working', () => {
+    const detail = pushFailedDetail('Command failed: git push origin HEAD\nPermission denied', refs);
+    expect(typeof detail).toBe('string');
+    expect(detail).toContain('git push origin');
+    expect(detail).toContain('Command failed: git push origin HEAD');
+    expect(pushFailedDetail('non-fast-forward', refs)).toContain('acquire --base=<tip>');
+  });
+  it('explains hook refusal and directs the operator to a fresh build lane', () => {
+    const detail = pushFailedDetail({ status: 1,
+      stderr: '✗ pre-push BLOCKED: this pinned runner cannot push…' }, refs);
+    expect(detail).toContain('pre-push BLOCKED');
+    expect(detail).toContain('exit 1');
+    expect(detail).toMatch(/fresh build lane/i);
+  });
+  it('reports a signal without inventing an exit code', () => {
+    const detail = pushFailedDetail({ status: null, signal: 'SIGTERM', stderr: 'terminated' }, refs);
+    expect(detail).toContain('(signal SIGTERM)');
+    expect(detail).not.toContain('exit null');
+  });
+  it('bounds a 5000-character stderr detail and keeps its useful tail on one line', () => {
+    const detail = pushFailedDetail({ status: 128, stderr: `${'x'.repeat(5000)}\nPermission denied\n` }, refs);
+    expect(detail).toContain('Permission denied');
+    expect(detail.length).toBeLessThan(2000);
+    expect(detail).not.toMatch(/[\r\n]/);
+  });
+});
+
+describe('classifyPushFailure — hook, exact head, rejection, failure precedence', () => {
+  const refSha = 'a'.repeat(40);
+  const otherSha = 'b'.repeat(40);
+  const err = { status: 128, stderr: 'remote: Permission denied' };
+  it('accepts an exact full remote head after an ordinary nonzero push failure', () => {
+    expect(classifyPushFailure({ err, remoteSha: refSha, refSha })).toBe('already-current');
+  });
+  it('a hook refusal wins over an exact remote head and rejection text', () => {
+    expect(classifyPushFailure({ err: { status: 1, stderr: 'pre-push BLOCKED: pinned [rejected]' },
+      remoteSha: refSha, refSha })).toBe('hook-refused');
+  });
+  it('an exact remote head wins over a non-fast-forward diagnostic', () => {
+    expect(classifyPushFailure({ err: { status: 1, stderr: '[rejected] (non-fast-forward)' },
+      remoteSha: refSha, refSha })).toBe('already-current');
+  });
+  it('classifies a different head with rejection stderr as rejected-nonff', () => {
+    expect(classifyPushFailure({ err: { status: 1, stderr: '[rejected]' },
+      remoteSha: otherSha, refSha })).toBe('rejected-nonff');
+  });
+  it('refuses other failures at a different head', () => {
+    expect(classifyPushFailure({ err, remoteSha: otherSha, refSha })).toBe('failed');
+  });
+  it.each([null, '', refSha.slice(0, 12), refSha.toUpperCase(), 'not-a-sha'])
+    ('fails closed on absent, abbreviated, case-folded or malformed remote head: %s', (remoteSha) => {
+      expect(classifyPushFailure({ err, remoteSha, refSha })).toBe('failed');
+    });
+  it.each([null, ''])('missing remote evidence does not become a rejection verdict: %s', (remoteSha) => {
+    expect(classifyPushFailure({ err: { status: 1, stderr: '[rejected]' }, remoteSha, refSha })).toBe('failed');
+  });
+  it('a signal fails even when the full remote head matches', () => {
+    expect(classifyPushFailure({ err: { status: null, signal: 'SIGTERM' }, remoteSha: refSha, refSha }))
+      .toBe('failed');
+  });
+});
+
+describe('parseLsRemoteSha — exactly one matching full head is required', () => {
+  const sha = 'a'.repeat(40);
+  const ref = 'lane/proof-4386';
+  it('accepts exactly one matching refs/heads/REF line', () => {
+    expect(parseLsRemoteSha(`${sha}\trefs/heads/${ref}\n`, ref)).toBe(sha);
+  });
+  it.each(['', '\n', `${sha}\trefs/heads/other\n`, `${sha.slice(0, 12)}\trefs/heads/${ref}\n`,
+    `${'z'.repeat(40)}\trefs/heads/${ref}\n`, `${sha}\n`, `${sha}\trefs/heads/${ref} extra\n`,
+    `${sha}\trefs/heads/${ref}\n${sha}\trefs/heads/other\n`,
+    `${sha}\trefs/heads/${ref}\n${sha}\trefs/heads/${ref}\n`])
+    ('refuses empty, malformed, mismatched or multiple-line evidence: %j', (output) => {
+      expect(parseLsRemoteSha(output, ref)).toBeNull();
+    });
+});
+
+describe('redactPushStderr — credentials never reach output', () => {
+  const refs = { SRC: 'HEAD', REF: 'lane/redaction', REMOTE: 'origin', sha: 'a'.repeat(40) };
+  it.each(['ghp_ABC123', 'gho_ABC123', 'ghu_ABC123', 'ghs_ABC123', 'ghr_ABC123', 'github_pat_ABC123',
+    'https://x-access-token:ghs_ABC123@github.com/o/r', 'https://user:password@github.com/o/r',
+    'https://secretToken@github.com/o/r', 'x-access-token:secretValue'])
+    ('masks token or userinfo in the redactor and detail: %s', (secret) => {
+      const stderr = `remote: ${secret}\nPermission denied`;
+      const redacted = redactPushStderr(stderr);
+      const detail = pushFailedDetail({ status: 128, stderr }, refs);
+      for (const output of [redacted, detail]) {
+        expect(output).not.toContain(secret);
+        expect(output).not.toMatch(/ABC123|password|secretToken|secretValue/);
+        expect(output).toContain('Permission denied');
+      }
+      if (secret.startsWith('https://')) expect(redacted).toContain('https://***@github.com/o/r');
+    });
+});
+
+describe('push catch wiring — only already-current reaches PR discovery', () => {
+  // Run the actual push try/catch with hermetic I/O, rather than constructing an
+  // emitted object in the test. The section boundaries already exist in runCli.
+  const src = readFileSync(resolve(process.cwd(), 'scripts/pr-land.mjs'), 'utf8');
+  const start = src.indexOf("try { gitC(['push', REMOTE,");
+  const end = src.indexOf('// 2b.', start);
+  const pushSection = src.slice(start, end);
+  const refSha = 'a'.repeat(40);
+  const REF = 'lane/proof-4386';
+  function runPush(err, remoteOutput) {
+    const emitted = [];
+    const logs = [];
+    const stopped = {};
+    const gitC = vi.fn(args => {
+      if (args[0] === 'push') throw err;
+      if (args[0] === 'ls-remote') {
+        if (remoteOutput instanceof Error) throw remoteOutput;
+        return remoteOutput;
+      }
+      throw new Error(`unexpected git command: ${args[0]}`);
+    });
+    const tryGit = vi.fn(args => { try { return gitC(args); } catch { return null; } });
+    const classify = vi.fn(classifyPushFailure);
+    const deps = { gitC, tryGit, REMOTE: 'origin', refSha, REF, SRC: 'HEAD', REPO: 'fixture', AS_JSON: false,
+      emit: (value, code) => { emitted.push({ value, code }); throw stopped; },
+      process: { stderr: { write: text => logs.push(text) } },
+      pushFailedDetail, classifyPushFailure: classify, redactPushStderr, parseLsRemoteSha };
+    let reachedPrDiscovery = false;
+    try {
+      reachedPrDiscovery = new Function(...Object.keys(deps), `${pushSection}\nreturn true;`)(...Object.values(deps));
+    } catch (error) { if (error !== stopped) throw error; }
+    return { emitted, logs: logs.join(''), tryGit, classify, reachedPrDiscovery };
+  }
+  it('uses the no-throw remote probe and classifier without resolving the pinned SHA again', () => {
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    expect(src).toMatch(/const tryGit\s*=\s*\(args\)\s*=>\s*\{\s*try\s*\{\s*return gitC\(args\);?\s*\}\s*catch\s*\{\s*return null;?/);
+    expect(pushSection).toMatch(/tryGit\(\['ls-remote',\s*REMOTE,\s*`refs\/heads\/\$\{REF\}`\]\)/);
+    expect(pushSection).toMatch(/classifyPushFailure\(/);
+    expect(pushSection).toContain('already-current');
+    expect(pushSection).not.toMatch(/rev-parse|refSha\s*=(?!=)/);
+    expect(src.indexOf('forge.listOpenByHead(REF)', end)).toBeGreaterThan(end);
+  });
+  it.each([
+    ['already-current', { status: 128, stderr: 'Permission denied' }, refSha, true],
+    ['hook-refused', { status: 1, stderr: 'pre-push BLOCKED: pinned' }, refSha, false],
+    ['rejected-nonff', { status: 1, stderr: '[rejected]' }, 'b'.repeat(40), false],
+    ['failed', { status: 128, stderr: 'Permission denied' }, 'b'.repeat(40), false],
+    ['failed', { status: null, signal: 'SIGTERM' }, refSha, false],
+  ])('%s: gates PR discovery and emits push-failed for every refusal', (verdict, err, remoteSha, allowed) => {
+    const result = runPush(err, `${remoteSha}\trefs/heads/${REF}\n`);
+    expect(result.tryGit).toHaveBeenCalledExactlyOnceWith(['ls-remote', 'origin', `refs/heads/${REF}`]);
+    expect(result.classify).toHaveReturnedWith(verdict);
+    expect(result.reachedPrDiscovery).toBe(allowed);
+    expect(result.emitted).toHaveLength(allowed ? 0 : 1);
+    if (!allowed) expect(result.emitted[0]).toMatchObject({ value: { reason: 'push-failed' }, code: 3 });
+  });
+  it.each([new Error('remote unavailable'), '', 'malformed',
+    `${refSha}\trefs/heads/${REF}\n${refSha}\trefs/heads/${REF}\n`])
+    ('unreadable or incomplete remote evidence blocks PR discovery: %s', (remoteOutput) => {
+      const result = runPush({ status: 128, stderr: 'Permission denied' }, remoteOutput);
+      expect(result.classify).toHaveBeenCalledWith(expect.objectContaining({ remoteSha: null, refSha }));
+      expect(result.reachedPrDiscovery).toBe(false);
+      expect(result.emitted[0]).toMatchObject({ value: { reason: 'push-failed' }, code: 3 });
+    });
+  it('emits bounded, single-line redacted stderr and exitCode from the real catch', () => {
+    const err = { status: 128, stderr: `${'x'.repeat(5000)}\nhttps://x-access-token:ghs_ABC123@github.com/o/r\nPermission denied\n` };
+    const { emitted } = runPush(err, '');
+    const { value } = emitted[0];
+    expect(value.exitCode).toBe(128);
+    expect(typeof value.stderr).toBe('string');
+    expect(value.stderr.length).toBeLessThanOrEqual(600);
+    expect(value.stderr).not.toMatch(/[\r\n]|ghs_ABC123/);
+    expect(value.stderr).toContain('Permission denied');
+    expect(value.detail).not.toContain('ghs_ABC123');
+    expect(value.detail.length).toBeLessThan(2000);
+  });
+  it('redacts the already-current stderr skip line too', () => {
+    const result = runPush({ status: 128, stderr: 'https://x-access-token:ghs_ABC123@github.com/o/r' },
+      `${refSha}\trefs/heads/${REF}\n`);
+    expect(result.reachedPrDiscovery).toBe(true);
+    expect(result.logs).toMatch(/already.current/i);
+    expect(result.logs).not.toContain('ghs_ABC123');
   });
 });
 
