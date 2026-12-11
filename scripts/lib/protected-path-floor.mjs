@@ -105,7 +105,9 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   'scripts/lib/card-dedupe.mjs', 'scripts/lib/citation-check.mjs',
   'scripts/lib/human-clearance-mechanical-carry-setting.mjs',
   // Direct import of scripts/operations/mq-requeue-timed-out-io.mjs (the operator-only timed-out re-entry reads the shared freeze).
-  'scripts/lib/red-main-freeze-shared.mjs']);
+  'scripts/lib/red-main-freeze-shared.mjs',
+  // Direct import of the same io: the card-only judgement of a standing ruling reads the net diff through it.
+  'scripts/lib/human-surface-net-diff.mjs']);
 /**
  * JSON files the floor modules decide with (PR #6381 self-review: red-team.json was read by red-team-gate.mjs but
  * unprotected). A test reads every floor module and pins each tracked scripts/ JSON file whose NAME it quotes, in any

@@ -18,14 +18,15 @@ import { MQ_REQUEUE_EFFECT, planMqRequeue, sameAuthorization, evaluateTimedOutHi
 // Load the shared IO graph in dependency order; avoid overlapping lazy loaders.
 const { execFileSyncThrottled } = await import('../lib/gh-throttle.mjs');
 const { operatorTerminalPresent, resolveOperatorCredential, operatorEnv, locateClone,
-  createLandHumanOnlyReader, readMergeQueueState } = await import('./land-human-only-io.mjs');
+  createLandHumanOnlyReader, readMergeQueueState, readCanonicalSlug } = await import('./land-human-only-io.mjs');
 const { createMqLiveReader: createLiveGhReader, readMqTimeline, sendBackReason, redTeamLabelHoldReason, redTeamEnqueueHold } = await import('../lib/drain-queue-safety.mjs');
 const { readQueueRequiredChecks } = await import('../lib/drain-merge-strategy.mjs');
 const { getRequiredStatusChecks, readRequiredStatusChecksDetailed } = await import('../lib/required-status-checks.mjs');
 const { readSharedFreeze } = await import('../lib/red-main-freeze-shared.mjs');
 const { readRedTeamCheckFact, readRedTeamPublicationHoldFact, resolveWeAppId } = await import('../lib/red-team-check-run.mjs');
 const { readRedTeamPublicationHold, readDrainRedTeamEvidence, settleUnknownEvidenceByComment } = await import('../lib/drain-red-team-evidence.mjs');
-const { standingRulingScope } = await import('../conveyor/standing-ruling-io.mjs');
+const { standingRulingScope, headIsCardOnly } = await import('../conveyor/standing-ruling-io.mjs');
+const { readHumanSurfaceNetFiles } = await import('../lib/human-surface-net-diff.mjs');
 const { readCardGroupStateUnreadable, cardGroupHold, readGroupState, resolveCardGroupStatePath } = await import('../lib/card-group.mjs');
 const { checkBornAsCollision } = await import('../lib/drain-poison-guard.mjs');
 const { requestOperatorQueueEntry } = await import('../lib/merge-queue-enqueue.mjs');
@@ -50,6 +51,12 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
     if (!interactive()) throw new Error(terminalRequired);
     if (String(env.WE_GH_READ_MEMO_DIR ?? '').trim()) throw new Error('unset WE_GH_READ_MEMO_DIR and re-run');
     if (typeof actor !== 'string' || !actor.trim()) throw new Error('actor required before reading authorization; re-run the command');
+    // Nested readers that take no exec read git with inherited overrides, so any GIT_* variable refuses the run.
+    const gitKeys = Object.keys({ ...process.env, ...env }).filter(k => k.startsWith('GIT_')).sort();
+    if (gitKeys.length) throw new Error(`unset ${gitKeys.join(', ')} and re-run`);
+    // One canonical slug (GitHub full_name, lower case, follows renames) feeds every local-state and GitHub read.
+    const canonical = readCanonicalSlug(repo, { exec: liveExec });
+    if (!canonical || canonical !== repo) throw new Error(`use the canonical repo slug ${canonical ?? '(unreadable)'} and re-run`);
     const mergeGate = await loadMergeGate();
     const captured = {};
     const landReader = createLandHumanOnlyReader({ exec: liveExec,
@@ -132,12 +139,14 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
         if (fact.ok) { const holdAfter = readHold(); if (!holdAfter.ok) fact = holdAfter; }
       }
       read.redTeam.checkOk = fact.ok; read.redTeam.checkReason = fact.reason;
-      read.redTeam.publicationHold = [...new Set([repo, String(repo).toLowerCase()])]
-        .map(slug => readRedTeamPublicationHold({ repo: slug, pr, head, env })).find(Boolean) ?? null;
+      read.redTeam.publicationHold = readRedTeamPublicationHold({ repo, pr, head, env });
       const pages = readJson(['api', '--paginate', '--slurp', `repos/${repo}/issues/${pr}/comments`]);
       if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) throw new Error('comments unreadable');
       const comments = pages.flat(), reviews = live?.reviews;
-      const standingRuling = standingRulingScope({ repo, pr: { number: pr, headRefOid: head, comments } });
+      // The card-only judgement reads git through liveExec, in the located clone (no raw spawn, no inherited GIT_*).
+      const standingRuling = standingRulingScope({ repo, pr: { number: pr, headRefOid: head, comments } }, {
+        cardOnly: o => headIsCardOnly(o, { readNet: (a, opts) => readHumanSurfaceNetFiles(a, { ...opts,
+          git: (dir, args) => String(liveExec('git', ['-C', dir, ...args], options)), gitDirFor: () => captured.cwd }) }) });
       read.redTeam.holdReason = redTeamEnqueueHold({
         ...settleUnknownEvidenceByComment(readDrainRedTeamEvidence({ repo, pr, head, env }), comments, pr, head, reviews),
         comments, pr, head, repo, env, standingRuling });

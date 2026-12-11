@@ -113,7 +113,21 @@ vi.mock('../../lib/red-team-check-run.mjs', async original => {
     } };
 });
 vi.mock('../../conveyor/standing-ruling-io.mjs', async original => ({
-  ...await original(), standingRulingScope: () => null,
+  ...await original(),
+  standingRulingScope: (o, deps) => { ports.wiring.push(['standing', o, deps]); return null; },
+  // Keep the real card-only seam shape: only the injected net reader judges the head (the PR-membership gh read is not under test).
+  headIsCardOnly: (o, deps) => deps.readNet({ repo: o.repo, number: o.number, headRefOid: o.head }, { log: () => {} }).ok === true,
+}));
+vi.mock('../../lib/human-surface-net-diff.mjs', async original => ({
+  ...await original(),
+  readHumanSurfaceNetFiles: (a, opts) => {
+    ports.wiring.push(['net', a, opts]);
+    opts.git(opts.gitDirFor(a.repo), ['merge-base', 'origin/main', a.headRefOid]);
+    return { ok: true, files: ['cards/a.md'] };
+  },
+}));
+vi.mock('../free-scope-io.mjs', async original => ({
+  ...await original(), gitExec: () => () => { ports.bypass.push(['free-scope gitExec']); throw new Error('uninjected free-scope git'); },
 }));
 // Exercise S2's wiring into the land-reader seam without reproducing its merge-gate fixtures.
 // I18 keeps the real timeline, required-check transport and red-team check-fact adapters.
@@ -198,7 +212,7 @@ function fixture() {
       if (args.includes('ls-files')) return f.index;
       if (args.includes('get-url')) return 'https://github.com/o/r.git';
       if (args.includes('show')) return '{}';
-      if (args.includes('diff') || args.includes('fetch') || args.includes('ls-tree')) return '';
+      if (args.includes('merge-base') || args.includes('diff') || args.includes('fetch') || args.includes('ls-tree')) return '';
     }
     if (isEnqueue(c)) {
       f.mutated = true;
@@ -243,6 +257,10 @@ function fixture() {
     if (a.includes('/rules') || a.includes('/rulesets')) return json([[]]);
     if (a.includes('/branches/main')) return json({ protected: true, protection: { required_status_checks: { contexts: ['test'], checks: [] } } });
     if (a.includes('actions/runs?branch=main')) return json({ total_count: 0, workflow_runs: [] });
+    if (a.includes('.full_name')) {
+      if (f.canonicalError) throw new Error('slug unreadable');
+      return f.canonical ?? args[3].slice('repos/'.length);
+    }
     if (args.at(-1) === 'user') return json({ login: actor });
     throw new Error(`unported injected call: ${bin} ${a}`);
   });
@@ -277,6 +295,7 @@ function terminal(inputTTY = true, outputTTY = true, errorTTY = true) {
     Object.defineProperty(stream, 'isTTY', { configurable: true, value });
   }
 }
+const savedGitEnv = {};
 const agentKeys = ['CODEX_THREAD_ID', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CI'];
 beforeAll(async () => { io = await import('../mq-requeue-timed-out-io.mjs'); });
 beforeEach(() => {
@@ -285,8 +304,12 @@ beforeEach(() => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-09T20:00:00Z'));
   ports.bypass = []; ports.wiring = []; ports.loadFailure = false; ports.realLand = false;
   for (const key of [...agentKeys, 'WE_GH_READ_MEMO_DIR']) vi.stubEnv(key, '');
+  // The reader refuses any inherited GIT_* variable (I33); take them out for the run and restore them after.
+  for (const key of Object.keys(process.env).filter(k => k.startsWith('GIT_'))) { savedGitEnv[key] = process.env[key]; delete process.env[key]; }
 });
 afterEach(() => {
+  for (const key of Object.keys(process.env).filter(k => k.startsWith('GIT_'))) delete process.env[key];
+  Object.assign(process.env, savedGitEnv); for (const key of Object.keys(savedGitEnv)) delete savedGitEnv[key];
   vi.restoreAllMocks(); vi.unstubAllEnvs();
   for (const [stream, descriptor] of ttyDescriptors.reverse()) {
     if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
@@ -558,10 +581,10 @@ it('I24 redirected stderr cannot hide stdout verdict and terminal controls are s
   });
   await sink(f, read, { interactive: undefined })({ verdict }); expect(f.confirm).toHaveBeenCalledTimes(1);
 });
-it.each(['dirty', 'skip-worktree', 'fsmonitor', 'GIT_DIR'])('I25 source isolation: %s', async kind => {
+it.each(['dirty', 'skip-worktree', 'fsmonitor'])('I25 source isolation: %s', async kind => {
   const f = fixture();
   vi.spyOn(process, 'cwd').mockReturnValue(f.root);
-  if (kind === 'dirty' || kind === 'fsmonitor' || kind === 'GIT_DIR') f.porcelain = ' M a.mjs\n';
+  if (kind === 'dirty' || kind === 'fsmonitor') f.porcelain = ' M a.mjs\n';
   if (kind === 'skip-worktree') f.index = 'S a.mjs\n';
   // Model a configured fsmonitor: dropping the per-command override would invoke it.
   let hookCalls = 0;
@@ -572,7 +595,6 @@ it.each(['dirty', 'skip-worktree', 'fsmonitor', 'GIT_DIR'])('I25 source isolatio
       return exec(bin, args, opts);
     });
   }
-  if (kind === 'GIT_DIR') { vi.stubEnv('GIT_DIR', join(f.root, 'other.git')); f.env.GIT_DIR = process.env.GIT_DIR; }
   const r = await reader(f)(context);
   expect(r.source.dirty).toBe(true);
   await refused(f, () => planMqRequeue(r, input));
@@ -614,13 +636,42 @@ it('I27 control: a clear check and clear holds plan, reading check, hold, check,
   expect(ports.wiring.slice(before).map(([k]) => k).filter(k => k === 'redCheck' || k === 'remoteHold'))
     .toEqual(['redCheck', 'remoteHold', 'redCheck', 'remoteHold']);
 });
-it('I28 mixed-case --repo reads the local publication marker under the lowercase slug', async () => {
-  const mixed = { repo: 'O/R', pr, actor }, mixedInput = { ...mixed, channel: 'terminal', reason: input.reason };
-  const control = fixture(); control.holdBySlug = {}; control.checkRepo = 'O/R';
-  planMqRequeue(await reader(control)(mixed), mixedInput);
-  const f = fixture(); f.holdBySlug = { 'o/r': 'unpublished marker' }; f.checkRepo = 'O/R';
-  await refused(f, async () => planMqRequeue(await reader(f)(mixed), mixedInput));
-  expect(ports.wiring.filter(([k]) => k === 'localHold').map(([, a]) => a.repo)).toEqual(expect.arrayContaining(['O/R', 'o/r']));
+// I28 (mixed-case marker read under both slugs) is superseded by I32: the reader refuses a non-canonical slug outright.
+it.each([
+  ['wrong case', 'O/R', undefined, false],
+  ['the old name', 'chalbert/old-name', 'o/r', false],
+  ['unreadable canonical read', 'o/r', undefined, true],
+])('I32 repo slug %s refuses before any other read', async (_name, slug, canonical, unreadable) => {
+  const f = fixture(); f.canonical = canonical; f.canonicalError = unreadable;
+  await expect(reader(f)({ repo: slug, pr, actor })).rejects.toThrow(/canonical repo slug/);
+  expect(f.calls).toHaveLength(1); expect(f.calls[0].args.join(' ')).toContain('.full_name');
+  expect(f.calls.filter(isWrite)).toEqual([]);
+});
+it('I32 the canonical slug is the only slug every red-team, standing-ruling, card-group and PR read receives', async () => {
+  const f = fixture(); const { verdict } = await planned(f);
+  const slugs = ports.wiring.filter(([k]) => ['localHold', 'redCheck', 'remoteHold'].includes(k)).map(([, a]) => a.repo)
+    .concat(ports.wiring.filter(([k]) => k === 'standing').map(([, a]) => a.repo));
+  expect(slugs.length).toBeGreaterThanOrEqual(5);
+  expect(new Set(slugs)).toEqual(new Set(['o/r'])); expect(verdict.repo).toBe('o/r');
+  for (const c of f.calls.filter(c => c.bin === 'gh')) for (const a of c.args)
+    if (/^repos\/[^/]+\/[^/]+/.test(a)) expect(a.startsWith('repos/o/r')).toBe(true);
+});
+// Audit r3 (J5): git reads outside liveExec.
+it.each([['GIT_DIR', '/elsewhere.git'], ['GIT_CONFIG_COUNT', '1']])('I33 inherited %s refuses before any read', async (key, value) => {
+  const f = fixture();
+  await expect(reader(f, { env: { ...f.env, [key]: value } })(context)).rejects.toThrow(new RegExp(key));
+  vi.stubEnv(key, value);
+  await expect(reader(f)(context)).rejects.toThrow(new RegExp(key));
+  expect(f.calls).toEqual([]);
+});
+it('I33 the card-only read goes through liveExec in the located clone, never the free-scope git', async () => {
+  const f = fixture(); await planned(f);
+  const [, , deps] = ports.wiring.find(([k]) => k === 'standing');
+  expect(deps.cardOnly({ repo, number: pr, head })).toBe(true);
+  const call = f.calls.find(c => c.bin === 'git' && c.args.includes('merge-base'));
+  expect(call.args.slice(0, 4)).toEqual(['-c', 'core.fsmonitor=false', '-C', f.root]);
+  expect(Object.keys(call.opts.env ?? {}).filter(k => k.startsWith('GIT_'))).toEqual([]);
+  expect(ports.bypass).toEqual([]);
 });
 // Audit r2 (J4): an empty or control-only error message must still read as a failure.
 it.each([['empty', ''], ['control-only', '\x1b[2J']])('I30 comment failure with an %s message is still a failure', async (_name, message) => {
