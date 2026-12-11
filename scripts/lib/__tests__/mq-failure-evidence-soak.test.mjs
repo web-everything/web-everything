@@ -178,6 +178,8 @@ describe('r5 Run-block allowlist and framing', () => {
     'AssertionError: expected 1 to be 2',
     '❯ a.test.ts:3:1',
     '# AssertionError: independent failure',
+    'echo "Error: independent crash"',
+    'echo "runner: failure tests/changed.test.mjs > t"',
     'echo "FAIL tests/changed.test.mjs > t"',
     '*) echo "FAIL tests/changed.test.mjs > t"; exit 1 ;;',
   ])('FA-AL-R rejects and sees audit regression: %s', async line => {
@@ -192,6 +194,12 @@ describe('r5 Run-block allowlist and framing', () => {
     expect(collected.complete).toBe(true);
   });
 
+  it('FA-FR-0 a rejected Run header is scanned as evidence, not skipped', async () => {
+    const lines = liveTranscript().split('\n');
+    lines.splice(0, 1, '##[group]Run FAIL tests/changed.test.mjs > t');
+    const collected = await collect(aggregate(lines.join('\n')));
+    expect(collected.testFiles).toContain('tests/changed.test.mjs');
+  });
   it.each([true, false])('FA-FR-1 overlong guard precedes skip (marker=%s)', async marker => {
     const line = '# ' + 'x'.repeat(2100) + (marker ? 'FAIL a.test.ts > t' : '');
     if (marker) expect(line.indexOf('FAIL')).toBeGreaterThan(2048);

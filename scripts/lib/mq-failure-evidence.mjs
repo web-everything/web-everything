@@ -42,7 +42,7 @@ const echoedScriptShapes = [
   /^shell: \/usr\/bin\/bash -e \{0\}$/, // AL11
 ];
 // Narrows the named accepted risk: comment/echo text that carries hard test-failure evidence is never script.
-const hardEvidence = /AssertionError|\b(?:FAIL|FAILED)\b\s+\S+\.(?:test|spec)\.|\b(?:Test Files|Tests)\s+\d+ failed/;
+const hardEvidence = /AssertionError|\bError:|\b(?:FAIL|FAILED)\b\s+\S+\.(?:test|spec)\.|[\w-]+:\s+failure\s+\S+\.(?:test|spec)\.|\b(?:Test Files|Tests)\s+\d+ failed/;
 export const isEchoedScriptLine = line => !hardEvidence.test(line) && echoedScriptShapes.some(shape => shape.test(line));
 
 // Positive causality evidence, not a job-name heuristic. Only a recognized dependency gate
@@ -268,7 +268,8 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
             inRunBlock = true; firstEcho = line.slice('##[group]Run '.length);
             runArmed = !overlong && firstEcho !== shellMarker && isEchoedScriptLine(firstEcho);
             if (overlong) pathIncomplete = true;
-            causalityLines.push(line); continue;
+            // A header the allowlist rejects is evidence like any other line and falls through to the normal scan.
+            if (runArmed) { causalityLines.push(line); continue; }
           }
           // Vitest echoes passing tests' stdout/stderr verbatim. These blocks can contain fake
           // FAILs/assertions/paths; only the next blank line returns us to the runner's own output.
