@@ -17,7 +17,7 @@ import { redTeamForHead, isPublishableRedTeamResult, readRedTeamDisposition, rea
 import { readQuarantine } from './red-main-quarantine-io.mjs';
 import { activeEntries, parseVitestFailures, QUARANTINE_SAFETY_NET_DEFAULTS } from './red-main-quarantine.mjs';
 
-import { evaluateTimedOutHistory, evaluateTimedOutRunEvidence, MQ_REQUEUE_CAP } from './mq-timed-out-history.mjs';
+import { evaluateTimedOutHistory, evaluateTimedOutRunEvidence } from './mq-timed-out-history.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
 
 const MQ_TIMED_OUT_REASON = 'checks_timed_out', MQ_TIMED_OUT_READ_MAX = 9;
@@ -149,6 +149,7 @@ const mqHoldPatterns = {
   'timed-out-run-evidence': / — checks_timed_out run evidence: .*$/,
   'timed-out-not-clean': / — checks_timed_out PR is not CLEAN$/,
   'timed-out-main-not-green': / — checks_timed_out main is not green$/,
+  'timed-out-release-held': / — checks_timed_out retry gates passed; release not yet authorized$/,
   'removal-unbound': / — no commit binding for merge-queue removal; operator must inspect history and enqueue manually$/,
   'removal-other-failure': / — (?:ci_failure|branch_protection_failure|invalid_merge_commit)$/,
   'cancel-bound-invalid': / — invalid cancellation retry bound; operator must inspect history and enqueue manually$/,
@@ -224,7 +225,7 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     if (!runs.ok) return hold(`checks_timed_out run evidence: ${runs.detail}`, 'timed-out-run-evidence');
     if (t?.mergeState !== 'CLEAN') return hold('checks_timed_out PR is not CLEAN', 'timed-out-not-clean');
     if (t?.mainGreen !== true) return hold('checks_timed_out main is not green', 'timed-out-main-not-green');
-    return { hold: false, line: `mq-same-head-retry: #${mqSafe(pr)} head ${mqSafe(head)} — checks_timed_out retry ${h.adds + 1}/${MQ_REQUEUE_CAP} (${runs.detail}, main green, PR CLEAN)` };
+    return hold('checks_timed_out retry gates passed; release not yet authorized', 'timed-out-release-held');
   }
   const cancelledRegroup = retryEvidence?.infra === 'cancelled-regroup';
   const cancelledMax = retryEvidence?.mqCancelledRetryMax ?? 2;
