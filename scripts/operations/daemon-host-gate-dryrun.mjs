@@ -92,15 +92,16 @@ export async function collectHostGateDryrun(io, { candidates = 'bindings', timeo
       let valid = !outer || lines.at(-1).trim() === '}';
       for (const raw of outer ? lines.slice(1, -1) : lines) {
         if (!valid) break;
-        const line = raw.trim(), opening = /^(.*?)\s*=\s*\{$/.exec(line);
+        const line = raw.trim(), opening = /^([^{}]+?)\s*=\s*\{$/.exec(line);
+        if (/^state\b/.test(line)) {
+          if (!blocks.length) states.push(line);
+          else if (blocks.length !== 1 || !['resource coalition', 'jetsam coalition'].includes(blocks[0])) { valid = false; break; }
+        }
         if (opening) blocks.push(opening[1].trim());
         else if (line === '}') {
           if (!blocks.length) { valid = false; break; }
           blocks.pop();
-        } else if (/^state\b/.test(line)) {
-          if (!blocks.length) states.push(line);
-          else if (blocks.length !== 1 || !['resource coalition', 'jetsam coalition'].includes(blocks[0])) { valid = false; break; }
-        }
+        } else if (/[{}]/.test(line)) { valid = false; break; }
       }
       if (valid && !blocks.length && states.length === 1 && /^state = (?:waiting|not running)$/.test(states[0])) gate.state = 'loaded-idle';
       else add('launchctl-failed', label, 'unrecognized or ambiguous idle state; inspect launchctl output manually');

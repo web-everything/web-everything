@@ -302,6 +302,25 @@ describe('inventory', () => {
   it.each(['waiting', 'not running'])('two service-level state lines with coalition blocks are launchctl-failed (%s)', async state => {
     await expectAmbiguous(idleLayout().replace('\truns = 467', `\tstate = ${state}\n\truns = 467`));
   });
+  it('a block-opening state field cannot bypass service-level state validation', async () => {
+    await expectAmbiguous('state = waiting\nstate = {\n}\n');
+    await expectAmbiguous(idleLayout().replace('\truns = 467', '\tstate = {\n\t}\n\truns = 467'));
+  });
+  it('unrecognized brace lines and malformed closing lines are launchctl-failed', async () => {
+    for (const launchOutput of [
+      'state = waiting\nresource coalition = {\nstate = active\n{\n}\n',
+      'state = waiting\n} garbage\n',
+      'state = waiting\nresource coalition = {\nstate = active\n} garbage\n}\n',
+      'state = waiting\nresource coalition = {\nstate = active\n{ garbage\n}\n',
+      'state = waiting\nresource coalition = {\nstate = active\n} {\n}\n',
+      'state = waiting\nresource { coalition = {\n}\n',
+      'state = waiting\nresource coalition = { trailing\n',
+      'state = waiting\nresource coalition = {{\n',
+    ]) {
+      await expectAmbiguous(launchOutput);
+      await expectAmbiguous(`gui/501/com.we.gate = {\n${launchOutput}}\n`);
+    }
+  });
   it.each(['running', 'spawn scheduled', 'exited', 'unknown', 'waiting trailing garbage', 'not running trailing garbage'])('service-level state = %s with coalition blocks and no pid is launchctl-failed', async state => {
     await expectAmbiguous(idleLayout(state));
   });
