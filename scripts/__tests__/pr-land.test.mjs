@@ -1228,8 +1228,32 @@ describe('parseLsRemoteSha — exactly one matching full head is required', () =
     });
 });
 
+// Malformed URLs can reach git's error text without URL encoding or escaping.
+const whitespacePushUserinfo = [
+  ['space', 'user:Secret/Sp ace'],
+  ['tab', 'user:Secret\tSp ace'],
+  ['newline', 'user:Secret\nSp ace'],
+  ['CRLF', 'user:Secret\r\nSp ace'],
+  ['Unicode line separator', 'user:Secret\u2028Sp ace'],
+  ['Unicode paragraph separator', 'user:Secret\u2029Sp ace'],
+  ['non-breaking space', 'user:Secret\u00a0Sp ace'],
+  ['invisible separator', 'user:Secret\u200bSp ace'],
+  ['quotes and backtick', 'user:Secret\'"`/Sp ace'],
+  ['leading option and path', '--Secret:../Sp ace'],
+  ['embedded @', 'user:Secret@Sp ace'],
+  ['tail boundary', `user:Secret${'x'.repeat(700)}Sp ace`],
+];
+
 describe('redactPushStderr — credentials never reach output', () => {
   const refs = { SRC: 'HEAD', REF: 'lane/redaction', REMOTE: 'origin', sha: 'a'.repeat(40) };
+  it.each(whitespacePushUserinfo)('redacts malformed userinfo containing %s', (_variant, userinfo) => {
+    const stderr = `fatal: unable to access 'https://${userinfo}@127.0.0.1:invalid/o/r/': URL rejected`;
+    for (const output of [redactPushStderr(stderr), pushFailedDetail({ status: 128, stderr }, refs)]) {
+      expect(output).not.toMatch(/Secret|Sp ace|x{4,}/);
+      expect(output).toContain('https://***@127.0.0.1:invalid/o/r/');
+      expect(output).toContain('URL rejected');
+    }
+  });
   it('redacts malformed userinfo with an unescaped slash', () => {
     const stderr = "fatal: unable to access 'https://user:pA55/word@127.0.0.1:invalid/o/r/': URL rejected: Port number was not a decimal number between 0 and 65535";
     for (const output of [redactPushStderr(stderr), pushFailedDetail({ status: 128, stderr }, refs)]) {
@@ -1361,6 +1385,23 @@ describe('push catch wiring — only already-current reaches PR discovery', () =
     expect(result.emitted).toHaveLength(1);
     expect(result.emitted[0].value.reason).toBe('push-failed');
     expect(JSON.stringify({ emitted: result.emitted, logs: result.logs })).not.toMatch(secret);
+  });
+  it.each(whitespacePushUserinfo)('masks %s userinfo in push-failed detail, stderr and logs', (_variant, userinfo) => {
+    const stderr = `fatal: unable to access 'https://${userinfo}@127.0.0.1:invalid/o/r/': URL rejected`;
+    const result = runPush({ status: 128, stderr }, '');
+    expect(result.reachedPrDiscovery).toBe(false);
+    expect(result.emitted).toHaveLength(1);
+    const { value, code } = result.emitted[0];
+    expect(code).toBe(3);
+    expect(value.reason).toBe('push-failed');
+    expect(value.exitCode).toBe(128);
+    for (const output of [value.detail, value.stderr, result.logs]) {
+      expect(output).not.toMatch(/Secret|Sp ace|x{4,}/);
+    }
+    expect(value.stderr).toContain('https://***@127.0.0.1:invalid/o/r/');
+    expect(value.stderr).toContain('URL rejected');
+    expect(value.stderr.length).toBeLessThanOrEqual(600);
+    expect(value.stderr).not.toMatch(/[\r\n\u2028\u2029]/);
   });
   it('a matching remote head with no hook marker is information only: push-failed, no PR discovery, note in detail', () => {
     const result = runPush({ status: 128, stderr: 'https://x-access-token:ghs_ABC123@github.com/o/r' },
