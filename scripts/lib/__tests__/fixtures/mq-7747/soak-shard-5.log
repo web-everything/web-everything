@@ -1,4 +1,4 @@
-﻿2026-12-05T01:40:22.5795109Z Current runner version: '2.338.2'
+2026-12-05T01:40:22.5795109Z Current runner version: '2.338.2'
 2026-12-05T01:40:22.5817537Z ##[group]Runner Image Provisioner
 2026-12-05T01:40:22.5818824Z Hosted Compute Agent
 2026-12-05T01:40:22.5819420Z Version: 20261111.635
@@ -676,8 +676,8 @@
 2026-12-05T01:57:43.7820086Z soak "break:sticky-smoke-rejection": 44 ticks checked in 635.5s — 16 violation(s): {"owed":16}
 2026-12-05T01:57:43.7875224Z  ✓ scripts/conveyor/soak/breaks/sticky-smoke-rejection.soak.test.mjs  (1 test) 635462ms
 2026-12-05T01:57:51.4323339Z soak "break:gh-shim-mid-rebuild": 1 rounds x review+fix-dispatch, main moves every never rounds, seed 1; fleet: none
-2026-12-05T01:57:51.8039254Z r00 dispatcher B (/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/dispatch-site-b) resolved its gh shim PATH override: /tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/home/.claude/github-app-token/gh-shim.d/77e9253ab82f00c5:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/fake-gh/bin:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/fake-claude:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/tools
-2026-12-05T01:57:52.0923020Z r00 dispatcher A (second checkout /tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/wev-second-checkout) wrote its own gh shim: {"PATH":"/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/home/.claude/github-app-token/gh-shim.d/d17c9e9dbb93e0dc:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/fake-gh/bin:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/fake-claude:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/tools"}
+2026-12-05T01:57:51.8039254Z r00 dispatcher B (/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/dispatch-site-b) resolved its gh shim PATH override: /tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/homedir/.claude/github-app-token/gh-shim.d/77e9253ab82f00c5:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/fake-gh/bin:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/fake-claude:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/tools
+2026-12-05T01:57:52.0923020Z r00 dispatcher A (second checkout /tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/wev-second-checkout) wrote its own gh shim: {"PATH":"/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/homedir/.claude/github-app-token/gh-shim.d/d17c9e9dbb93e0dc:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/fake-gh/bin:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/fake-claude:/tmp/we-vitest-1001/2481-e3tctC/sim-world-iTXsTA/tools"}
 2026-12-05T01:57:52.1395316Z r00 dispatcher A's checkout was removed (a rebuild deleting/replacing the tree it just wrote its shim from)
 2026-12-05T01:57:52.3100084Z r00 dispatcher B's `gh pr list` (through its own already-resolved shim) exited 0 — ok
 2026-12-05T01:58:06.1968976Z r00 review       #00 ok      clean behind=0 5763ms onTick-ok fresh dispatched=0  invariants ok

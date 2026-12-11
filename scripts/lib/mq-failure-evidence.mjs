@@ -28,6 +28,20 @@ const failureMarkers = /\b(?:FAIL|FAILED|AssertionError)\b|(?:^|[\w-]+:\s+)failu
 const blockNoise = line => !line || /^[-+](?:\s|$)/.test(line) || /^\d+\|/.test(line) || /^\|(?:\s|$)/.test(line);
 const derivedFailureJobs = new Set(['coverage-merge', 'test', 'daemon-soak']);
 const localJobName = name => clean(name).split(' / ').at(-1).trim().replace(/\s+\([^()\r\n]*\)$/, '');
+const shellMarker = 'shell: /usr/bin/bash -e {0}';
+const value = String.raw`"[A-Za-z0-9_./,\[\]-]{0,64}"`;
+const testClause = String.raw`\[ ${value} (?:=|!=) ${value} \]`;
+const echoedScriptShapes = [
+  /^#(?: .*)?$/, // AL1
+  new RegExp(`^if ${testClause}(?: && ${testClause})?; then$`), // AL2
+  /^echo "[^"\r\n]*"(?: >> "\$GITHUB_STEP_SUMMARY")?(?:; exit [01])?$/, // AL3
+  /^exit [01]$/, /^fi(?: ;;)?$/, // AL4-AL5
+  /^case "[A-Za-z0-9_./,\[\]-]{0,129}" in$/, // AL6
+  /^[A-Za-z0-9_./,\\\[\]|*-]{1,128}\)(?: ;;)?$/, // AL7-AL8
+  /^\*\) echo "[^"\r\n]*"; exit 1 ;;$/, /^esac$/, // AL9-AL10
+  /^shell: \/usr\/bin\/bash -e \{0\}$/, // AL11
+];
+export const isEchoedScriptLine = line => echoedScriptShapes.some(shape => shape.test(line));
 
 // Positive causality evidence, not a job-name heuristic. Only a recognized dependency gate
 // transcript can explain a derived failure; empty, arbitrary or contradictory output stays unknown.
@@ -60,7 +74,7 @@ function hasOnlyUpstreamFailure(lines) {
   if (lines.some(line => line.startsWith('##[group]'))) {
     const errors = lines.filter(line => line.startsWith('##[error]'));
     // Un-annotated error text (a thrown Error, fatal:, npm ERR) is an independent failure, never boilerplate.
-    if (lines.some(line => /Error\b|Exception\b|\bE(?:NOENT|ACCES|PIPE|TIMEDOUT)\b|\bpanic\b|Traceback|^fatal:|^npm ERR|[Uu]nexpected|[Tt]erminated|[Cc]rash|[Tt]imed? ?out|[Cc]ancel|[Kk]illed|[Aa]bort/.test(line))) return false;
+    if (lines.some(line => /Error\b|Exception\b|\bE(?:NOENT|ACCES|PIPE|TIMEDOUT)\b|\bpanic\b|Traceback|^fatal:|^npm ERR|[Uu]nexpected|[Tt]erminated|[Cc]rash|[Tt]imed? ?out|[Cc]ancel|[Kk]illed|[Aa]bort|[Ss]egmentation fault/.test(line))) return false;
     return lines.some(line => upstreamFailureOutcomes.has(line))
       && errors.every(line => upstreamFailureOutcomes.has(line) || line === '##[error]Process completed with exit code 1.');
   }
@@ -226,24 +240,38 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
         const jobAssertions = [], jobPaths = new Set(), causalityLines = [], markerLines = [];
         let activePaths = [], capturedOutput = false, unterminatedBlock = false;
         const derivedJob = derivedFailureJobs.has(localJobName(job.name));
-        let inRunBlock = false;
+        let inRunBlock = false, runArmed = false, firstEcho = null;
         let pathIncomplete = false, blankSince = false, headlineUsed = false, unhandledErrors = false; const failHeadingFiles = new Set(); let failHeadings = 0, summaryFiles = null, summaryTests = null;
         for (const rawFull of clean(log.text).split(/\r?\n/)) {
           const overlong = rawFull.length > MAX_LINE;
           const raw = overlong ? rawFull.slice(0, MAX_LINE) : rawFull;
           const line = raw.replace(/^\d{4}-\d\d-\d\dT\S+\s+/, '').trim();
-          // Derived jobs only: the runner echoes the step script inside "##[group]Run ...##[endgroup]". Those lines are
-          // script text, not output, so neither scan reads them. The header and the endgroup stay in causalityLines;
-          // an ##[error] inside the block is still judged. An unclosed block is unread evidence (checked below).
-          // A line that looks like test failure evidence is never skipped, so a crafted block cannot hide a failure.
-          if (derivedJob && inRunBlock && line !== '##[endgroup]' && !line.startsWith('##[error]')
-            && (line.startsWith('echo "') || !/\b(?:FAIL|FAILED)\b|(?:^|[\w-]+:\s+)failure\b|Error\b|Expected:|Received:|❯|^(?:stdout|stderr)\s*\||^(?:Test Files|Tests)\s/.test(line))) continue;
-          if (derivedJob && !inRunBlock && line.startsWith('##[group]Run ')) { inRunBlock = true; causalityLines.push(line); continue; }
-          if (derivedJob && line === '##[endgroup]') inRunBlock = false;
+          // Only an allowlisted header echoed verbatim arms script skipping; AL11 ends it.
+          const overlongRunLine = inRunBlock && overlong;
+          if (derivedJob && inRunBlock) {
+            if (overlong) pathIncomplete = true;
+            if (line.startsWith('##[group]')) return result;
+            if (firstEcho !== null) {
+              runArmed = runArmed && !overlong && line === firstEcho; firstEcho = null;
+              if (runArmed) continue;
+            }
+            if (line === '##[endgroup]') {
+              if (runArmed) return result; // Armed but missing AL11: unread evidence.
+              inRunBlock = false;
+            } else if (!overlong && runArmed && !line.startsWith('##[error]') && isEchoedScriptLine(line)) {
+              if (line === shellMarker) runArmed = false;
+              continue;
+            }
+          } else if (derivedJob && line.startsWith('##[group]Run ')) {
+            inRunBlock = true; firstEcho = line.slice('##[group]Run '.length);
+            runArmed = !overlong && firstEcho !== shellMarker && isEchoedScriptLine(firstEcho);
+            if (overlong) pathIncomplete = true;
+            causalityLines.push(line); continue;
+          }
           // Vitest echoes passing tests' stdout/stderr verbatim. These blocks can contain fake
           // FAILs/assertions/paths; only the next blank line returns us to the runner's own output.
-          if (/^(?:stdout|stderr)\s*\|/.test(line)) { capturedOutput = true; activePaths = []; continue; }
-          if (capturedOutput) {
+          if (!overlongRunLine && /^(?:stdout|stderr)\s*\|/.test(line)) { capturedOutput = true; activePaths = []; continue; }
+          if (capturedOutput && !overlongRunLine) {
             // A blank line, or vitest's own failure/summary headings, ends the captured block.
             if (!line) { capturedOutput = false; continue; }
             // vitest's final summary heading inside a block means the block never ended: whatever it hid is

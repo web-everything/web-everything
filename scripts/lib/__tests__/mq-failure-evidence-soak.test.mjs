@@ -1,6 +1,7 @@
-// #7747 attempt-1 logs: escape-stripped, untrimmed; exact byte counts:
-// soak-shard-1=86262, soak-shard-3=107367, soak-shard-5=112628,
-// soak-shard-6=118249, soak-shard-7=107290, soak-shard-8=110187, daemon-soak=5544.
+// #7747 attempt-1 logs: escape-stripped, untrimmed except the leading BOM and one home-path term
+// (standards R971); exact byte counts:
+// soak-shard-1=86259, soak-shard-3=107364, soak-shard-5=112631,
+// soak-shard-6=118246, soak-shard-7=107287, soak-shard-8=110184, daemon-soak=5541.
 import { describe, expect, it, vi } from 'vitest';
 import yaml from 'js-yaml';
 import * as evidence from '../mq-failure-evidence.mjs';
