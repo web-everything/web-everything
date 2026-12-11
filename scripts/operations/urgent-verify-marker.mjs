@@ -209,12 +209,8 @@ fi
 // Pin the complete with mapping: additions, removals and option changes require a mirror review.
 const siblingActions = [
   { name: 'Checkout WE', uses: 'actions/checkout@v4', with: { path: 'web-everything', 'fetch-depth': 50 } },
-  { name: 'Mint FUI read token (GitHub App)', if: "vars.WE_APP_ID != ''", uses: 'actions/create-github-app-token@v2', with: {
-    'app-id': '${{ vars.WE_APP_ID }}', 'private-key': '${{ secrets.WE_APP_PRIVATE_KEY }}',
-    owner: 'frontier-ui', repositories: 'frontierui', 'permission-contents': 'read',
-  } },
   { name: 'Checkout FUI (sibling)', uses: 'actions/checkout@v4', with: {
-    repository: 'frontier-ui/frontierui', token: '${{ steps.fui-app-token.outputs.token || secrets.FUI_READ_TOKEN }}', path: 'frontierui',
+    repository: 'frontier-ui/frontierui', token: '${{ secrets.FUI_READ_TOKEN }}', 'persist-credentials': false, path: 'frontierui',
   } },
   { name: undefined, uses: 'actions/setup-node@v4', with: {
     'node-version': 22, cache: 'npm', 'cache-dependency-path': 'web-everything/package-lock.json\nfrontierui/package-lock.json\n',
@@ -223,14 +219,13 @@ const siblingActions = [
 const mirroredActions = {
   changes: [{ name: undefined, uses: 'actions/checkout@v4', with: { 'fetch-depth': 50 } }],
   standards: siblingActions,
-  'integration-part': [...siblingActions.map(step => ({ ...step, if: step.name === 'Mint FUI read token (GitHub App)' ? step.if : "${{ steps.gate.outputs.run == 'true' }}" })),
+  'integration-part': [...siblingActions.map(step => ({ ...step, if: "${{ steps.gate.outputs.run == 'true' }}" })),
     { name: 'Upload integration timings', if: "${{ needs.changes.outputs.light != 'true' && (always()) }}", uses: 'actions/upload-artifact@v4', with: {
       name: 'timing-integration-${{ matrix.group }}', path: 'web-everything/coverage/timing-integration-${{ matrix.group }}.json', 'if-no-files-found': 'ignore',
     } },
   ],
   integration: [],
-  'test-shard': [...siblingActions.map(step => ({ ...step, if: step.name === 'Mint FUI read token (GitHub App)'
-    ? "${{ needs.changes.outputs.light != 'true' && (vars.WE_APP_ID != '') }}" : "${{ needs.changes.outputs.light != 'true' }}" })),
+  'test-shard': [...siblingActions.map(step => ({ ...step, if: "${{ needs.changes.outputs.light != 'true' }}" })),
     { name: 'Upload shard coverage', if: "${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}", uses: 'actions/upload-artifact@v4', with: {
       name: 'coverage-shard-${{ matrix.shard }}', path: 'web-everything/coverage/coverage-final.json', 'if-no-files-found': 'error',
     } },

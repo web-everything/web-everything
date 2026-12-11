@@ -47,21 +47,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: web-everything
-      - name: Mint FUI read token (GitHub App)
-        id: fui-app-token
-        if: vars.WE_APP_ID != ''
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ vars.WE_APP_ID }}
-          private-key: ${{ secrets.WE_APP_PRIVATE_KEY }}
-          owner: frontier-ui
-          repositories: frontierui
-          permission-contents: read
       - name: Checkout FUI (sibling)
         uses: actions/checkout@v4
         with:
           repository: frontier-ui/frontierui
-          token: ${{ steps.fui-app-token.outputs.token || secrets.FUI_READ_TOKEN }}
+          token: ${{ secrets.FUI_READ_TOKEN }}
+          persist-credentials: false
           path: frontierui
 
       - uses: actions/setup-node@v4
