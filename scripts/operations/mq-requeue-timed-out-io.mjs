@@ -75,11 +75,10 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
     let source;
     try {
       const gitEnv = Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([k]) => !k.startsWith('GIT_')));
-      const git = (args, cwd) => String(liveExec('git', args, { ...options, cwd, env: gitEnv })).trim();
-      const root = git(['rev-parse', '--show-toplevel'], dirname(fileURLToPath(import.meta.url)));
-      const head = git(['rev-parse', 'HEAD'], root);
-      const paths = git(['status', '--porcelain', '--untracked-files=all'], root);
-      const index = git(['ls-files', '-v'], root);
+      const root = String(liveExec('git', ['rev-parse', '--show-toplevel'], { ...options, cwd: dirname(fileURLToPath(import.meta.url)), env: gitEnv })).trim();
+      const head = String(liveExec('git', ['rev-parse', 'HEAD'], { ...options, cwd: root, env: gitEnv })).trim();
+      const paths = String(liveExec('git', ['status', '--porcelain', '--untracked-files=all'], { ...options, cwd: root, env: gitEnv })).trim();
+      const index = String(liveExec('git', ['ls-files', '-v'], { ...options, cwd: root, env: gitEnv })).trim();
       source = { head, paths, dirty: !!paths || index.split('\n').filter(Boolean).some(line => !line.startsWith('H ')) };
       if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('source HEAD unreadable');
     } catch (e) { source = { error: errorLine(e) }; }
