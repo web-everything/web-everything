@@ -80,7 +80,7 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
   it.each([
     ['merge_conflict', 'removal-unbound', unboundText],
     ['manual', undefined, null],
-    ['ci_setup_dead', 'removal-reason-unknown', `unknown removal reason${operator}`],
+    ['ci_setup_dead', 'removal-reason-unknown', 'unknown removal reason "ci_setup_dead"; held until classified (event mq-removal-reason-unknown)'],
   ])('T2a+ partial beforeCommit error preserves reason precedence for %s with a CLEAN PR', (reason, code, text) => {
     const f = fixture([], { answer: thrown(JSON.stringify(body([removal(reason)], [{ path: bindingPath }]))), mergeState: 'CLEAN' });
     expect(mq.readMqTimeline({ repo, pr, exec: f.exec })).toEqual(timeline({ ...removal(reason), beforeCommit: null, bindingError: true }));
@@ -125,7 +125,7 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
     expect(decide([removal('ci_setup_dead', O)])).toEqual({ hold: false, line: null });
     for (const tested of [H, null]) {
       const f = fixture([removal('ci_setup_dead', tested)], { rest: { [M]: thrown() } });
-      expect(f.guard().line).toBe(holdLine('unknown removal reason; operator must inspect history and enqueue manually'));
+      expect(f.guard().line).toBe(holdLine('unknown removal reason "ci_setup_dead"; held until classified (event mq-removal-reason-unknown)'));
     }
   });
   it('T4a old conflicts neither count nor read merge state; T4b same-head conflicts still hold', () => {
@@ -178,13 +178,13 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
     expect(f.bindings()).toEqual([`mq-same-head-binding: #${pr} head ${H} hold=no code=none removals=${Array(20).fill(`${M}:${O}:timeline:ci_ dead`).join(',')},+5 more`]);
     const manual = fixture([removal('manual')]); manual.guard(); expect(manual.bindings()).toEqual([]);
   });
-  it('T12 all seventeen hold sites have distinct non-enumerable codes and unchanged decodable text', () => {
+  it('T12 all twenty-one hold sites have distinct non-enumerable codes and unchanged decodable text', () => {
     const cases = [
       ['head-invalid', 'missing or invalid head', [], { head: undefined }],
       ['timeline-unreadable', 'unreadable merge-queue timeline; inspect timeline before retrying', [], { timeline: {} }],
       ['timeline-truncated', 'incomplete timeline at 100-event cap; operator must inspect full history before retrying', [], { timeline: { nodes: [], hasPreviousPage: true } }],
       ['event-unreadable', 'unreadable merge-queue event', [null]],
-      ['removal-reason-unknown', 'unknown removal reason; operator must inspect history and enqueue manually', [removal('new')]],
+      ['removal-reason-unknown', 'unknown removal reason "new"; held until classified (event mq-removal-reason-unknown)', [removal('new')]],
       ['removal-unbound', unboundText, [removal('failed_checks', null)]],
       ['removal-other-failure', 'ci_failure', [removal('ci_failure')]],
       ['cancel-bound-invalid', `invalid cancellation retry bound${operator}`, [], { retryEvidence: { infra: 'cancelled-regroup', mqCancelledRetryMax: 3 } }],
@@ -198,6 +198,20 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
       ['merge-conflict-not-clean', 'merge_conflict removal and the PR is not CLEAN (unknown); not re-enqueuing', [removal('merge_conflict')]],
     ];
     const codes = [];
+    const timedOut = (over = {}) => ({ history: { ok: true, entries: [M], adds: 0, cap: 1 },
+      runs: { ok: true, detail: `${M.slice(0, 12)}: 0 runs` }, mergeState: 'CLEAN', mainGreen: true, ...over });
+    for (const [code, evidence] of [
+      ['timed-out-history', timedOut({ history: { ok: false, detail: 'cap reached: 2/2 re-queues on this head; operator must inspect history' } })],
+      ['timed-out-run-evidence', timedOut({ runs: { ok: false, detail: `${M.slice(0, 12)} runs unreadable` } })],
+      ['timed-out-not-clean', timedOut({ mergeState: 'UNSTABLE' })],
+      ['timed-out-main-not-green', timedOut({ mainGreen: false })],
+    ]) {
+      const result = decide([removal('checks_timed_out')], { retryEvidence: { timedOut: evidence }, mergeState: evidence.mergeState });
+      expect(result.hold).toBe(true); expect(result.code).toBe(code);
+      expect(Object.keys(result)).toEqual(['hold', 'line']);
+      expect(mq.mqSameHeadHoldCode(result.line)).toBe(code);
+      codes.push(result.code);
+    }
     for (const [code, reason, nodes, extra] of cases) {
       const result = decide(nodes, extra); codes.push(result.code);
       expect(result.line).toBe(holdLine(reason, code === 'head-invalid' ? '' : H));
@@ -207,7 +221,7 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
     const queue = fixture([], { head: 'bad' }).guard(); codes.push(queue.code);
     expect(queue.line).toBe(holdLine('unreadable or mismatched live merge-queue state; inspect queue before retrying', 'bad'));
     expect(mq.mqSameHeadHoldCode(queue.line)).toBe('queue-state-unreadable');
-    expect(new Set(codes).size).toBe(17); expect([...mq.MQ_SAME_HEAD_HOLD_CODES].sort()).toEqual(codes.sort());
+    expect(new Set(codes).size).toBe(21); expect([...mq.MQ_SAME_HEAD_HOLD_CODES].sort()).toEqual(codes.sort());
     expect(Object.isFrozen(mq.MQ_SAME_HEAD_HOLD_CODES)).toBe(true);
     for (const head of ['ab cd', 'a\u0000b', '']) {
       const result = decide([], { head });
