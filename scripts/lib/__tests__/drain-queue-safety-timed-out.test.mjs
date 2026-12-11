@@ -233,6 +233,7 @@ describe('same-head checks_timed_out bounded retry', () => {
     held(f, 'removal-reason-unknown');
     await Promise.resolve(); await Promise.resolve();
     expect(appendEvent).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     held(f, 'removal-reason-unknown');
     await Promise.resolve(); await Promise.resolve();
     expect(appendEvent).toHaveBeenCalledTimes(2);

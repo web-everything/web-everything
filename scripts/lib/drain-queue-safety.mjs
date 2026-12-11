@@ -20,7 +20,7 @@ import { activeEntries, parseVitestFailures, QUARANTINE_SAFETY_NET_DEFAULTS } fr
 import { evaluateTimedOutHistory, evaluateTimedOutRunEvidence, MQ_REQUEUE_CAP } from './mq-timed-out-history.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
 
-const MQ_TIMED_OUT_REASON = 'checks_timed_out', MQ_TIMED_OUT_READ_MAX = 7;
+const MQ_TIMED_OUT_REASON = 'checks_timed_out', MQ_TIMED_OUT_READ_MAX = 9;
 const mqUnknownEventSeen = new Set();
 export const MQ_SAME_HEAD_CAUSES = Object.freeze(['head-failed', 'unknown']);
 
@@ -1607,6 +1607,11 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
               || status.total_count < 0 || status.total_count > 100 || !Array.isArray(status.statuses) || status.statuses.length !== status.total_count
               || status.state === 'pending' && status.total_count !== 0
               || status.statuses.some(s => s?.state !== 'success')) { failed = true; break; }
+            const checks = mqReadJson(repo, `commits/${entry}/check-runs?filter=all&per_page=100`, bounded), checkIds = new Set();
+            if (!checks || typeof checks !== 'object' || Array.isArray(checks) || !Number.isSafeInteger(checks.total_count)
+              || checks.total_count < 0 || checks.total_count > 100 || !Array.isArray(checks.check_runs) || checks.check_runs.length !== checks.total_count
+              || checks.check_runs.some(r => !Number.isSafeInteger(r?.id) || r.id <= 0 || checkIds.has(r.id) || !checkIds.add(r.id)
+                || r.head_sha !== entry || r.status !== 'completed' || !['success', 'skipped', 'neutral'].includes(r.conclusion))) { failed = true; break; }
             runs[entry] = { state: 'read', rows };
             if (!evaluateTimedOutRunEvidence([entry], runs).ok) break;
           } catch { failed = true; break; }
@@ -1634,7 +1639,14 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     const event = removals.find(e => (!mqOid(e.beforeCommit?.parents?.nodes?.[1]?.oid) || mqOid(e.beforeCommit.parents.nodes[1].oid) === currentHead)
       && !['manual', 'merged', 'merge_conflict', MQ_TIMED_OUT_REASON].includes(mqRemovalReason(e)) && !mqFailureReasons.has(mqRemovalReason(e)));
     const reason = mqSafe(mqRemovalReason(event)).slice(0, 40), key = JSON.stringify([repo, pr, head, reason]);
-    if (!eventSeen.has(key)) { eventSeen.add(key); try { Promise.resolve(appendEvent({ kind: 'mq-removal-reason-unknown', repo, pr, daemon: 'drain', detail: { head, reason, entry: mqOid(event?.beforeCommit?.oid) } })).catch(() => {}); } catch {} }
+    if (!eventSeen.has(key)) {
+      eventSeen.add(key);
+      try {
+        const result = appendEvent({ kind: 'mq-removal-reason-unknown', repo, pr, daemon: 'drain', detail: { head, reason, entry: mqOid(event?.beforeCommit?.oid) } });
+        if (result && typeof result.then === 'function') result.then(ok => { if (ok !== true) eventSeen.delete(key); }, () => eventSeen.delete(key));
+        else if (result !== true) eventSeen.delete(key);
+      } catch { eventSeen.delete(key); }
+    }
   }
   if (removals.length) bindingLog(`mq-same-head-binding: #${mqSafe(pr)} head ${mqSafe(head)} hold=${decision.hold ? 'yes' : 'no'} code=${decision.code ?? 'none'} removals=${removals.slice(0, 20).map(event => {
     const tested = mqOid(event.beforeCommit?.parents?.nodes?.[1]?.oid);
