@@ -7024,7 +7024,7 @@ candidates, while pinned live still follows the matrix; (5) pinned-import → pi
 | has-children | owner (E2) | revoke-possible | owner | revoke-possible-conditional-600s if unreadable; otherwise revoke-possible-next-poll |
 | no-children / loaded-idle | owner (E2) | standby | owner | standby |
 
-Children can be read helpers: `revoke-possible` never means `revoke`. Without a PID, exactly one `state = waiting` or `state = not running` proves loaded-idle; other evidence is launchctl-failed (inspect launchctl output manually). Default: `studio` LF `studio=<host-id>` without trailing LF; `--candidates=bindings,uuid` adds bare UUID.
+Children can be read helpers: `revoke-possible` never means `revoke`. Without a PID, exactly one service-level `state = waiting` or `state = not running` proves loaded-idle; `state` lines inside a `resource coalition` or `jetsam coalition` block are ignored; any other evidence, including a `state` line in any other nested block or unbalanced blocks, is launchctl-failed (inspect launchctl output manually). Default: `studio` LF `studio=<host-id>` without trailing LF; `--candidates=bindings,uuid` adds bare UUID.
 
 | Error kinds / expected states | Complete / exit |
 |---|---|
