@@ -247,7 +247,7 @@ describe('merge-queue same-head failure admission', () => {
         expect(f.requests()).toHaveLength(0);
         expect(existsSync(f.path)).toBe(false);
         expect(f.approvedHeadHold).not.toHaveBeenCalled();
-        expect(f.log).toHaveBeenCalledWith(expect.stringMatching(/operator.*inspect/i));
+        expect(f.log).toHaveBeenCalledWith(expect.stringMatching(/held until classified/));
       }));
     it.each(['CI_FAILURE', 'FAILED_CHECKS', 'BRANCH_PROTECTION_FAILURE', 'INVALID_MERGE_COMMIT'])(
       'explicit failure %s bound to the current head permits one refresh', reason => fixture(f => {
