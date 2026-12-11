@@ -829,10 +829,50 @@ export function resolveFinishGuardVerdict({ gitDir, headSha, remote, base, runGi
   return verdict;
 }
 
+/** Redact before taking the tail so a truncated credential cannot escape masking. */
+export function redactPushStderr(text) {
+  const raw = String(text ?? '');
+  // Malformed userinfo can contain whitespace, slashes, quotes or @. Mask
+  // conservatively through the final @, even across lines, before normalization.
+  // Literal searches avoid repeated regex scans of long malformed diagnostics.
+  const start = raw.indexOf('://');
+  const end = raw.lastIndexOf('@');
+  return (start >= 0 && end >= start + 3
+    ? `${raw.slice(0, start + 3)}***${raw.slice(end)}` : raw)
+    // Tokens can be concatenated with other text, including at the tail boundary.
+    .replace(/(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, '***')
+    .replace(/x-access-token:[^\s@]+/gi, 'x-access-token:***')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+    .replace(/\s+/g, ' ').trim().slice(-600);
+}
+
+/** Only a single, complete head record is evidence of the remote tip. */
+export function parseLsRemoteSha(output, REF) {
+  if (typeof output !== 'string') return null;
+  const line = output.replace(/\r?\n$/, '');
+  const match = /^([a-fA-F0-9]{40})[\t ]+(refs\/heads\/[^\s]+)(?![\s\S])/.exec(line);
+  return match && match[2] === `refs/heads/${REF}` ? match[1] : null;
+}
+
+export function classifyPushFailure({ err, remoteSha, refSha }) {
+  const stderr = String(err?.stderr ?? '');
+  if (stderr.includes('pre-push BLOCKED')) return 'hook-refused';
+  if (typeof err?.status !== 'number' || err?.signal
+    || typeof remoteSha !== 'string' || typeof refSha !== 'string'
+    || !/^[a-f0-9]{40}(?![\s\S])/.test(remoteSha) || !/^[a-f0-9]{40}(?![\s\S])/.test(refSha)) return 'failed';
+  if (remoteSha === refSha) return 'already-current';
+  if (/non-fast-forward|\[rejected\]|fetch first/i.test(`${stderr}\n${err?.message ?? ''}`)) return 'rejected-nonff';
+  return 'failed';
+}
+
 /** Preserve the original push error while explaining a rejected lane tip. */
-export function pushFailedDetail(message, { SRC, REF, REMOTE }) {
-  const full = String(message);
-  const detail = `git push ${REMOTE} ${SRC}:refs/heads/${REF} failed (${full.split('\n')[0]})`;
+export function pushFailedDetail(err, { SRC, REF, REMOTE, sha }) {
+  const full = typeof err === 'string' ? err : `${err?.stderr ?? ''}\n${err?.message ?? ''}`;
+  const status = typeof err?.status === 'number' ? ` (exit ${err.status})`
+    : err?.status === null ? ` (signal ${redactPushStderr(err.signal || 'unknown')})` : '';
+  const tail = redactPushStderr(typeof err === 'string' ? err : err?.stderr || err?.message || '');
+  const detail = `git push ${REMOTE} ${sha ?? SRC}:refs/heads/${REF} failed${status}: ${tail}`;
+  if (String(err?.stderr ?? '').includes('pre-push BLOCKED')) return detail + ' — use a fresh build lane';
   if (!/non-fast-forward|\[rejected\]|fetch first/i.test(full)) return detail;
   return detail + ` — the lane HEAD is not the tip of ${REF} — re-acquire a fresh lane with `
     + '`node we:scripts/lane-pool.mjs acquire --base=<tip>`'
@@ -1193,7 +1233,16 @@ async function runCli() {
 
   // 2. Publish the source commit to the lane ref on origin (guard-safe: lane/*). Never force, no local branch.
   try { gitC(['push', REMOTE, `${refSha}:refs/heads/${REF}`]); }
-  catch (e) { emit({ repo: REPO, merged: false, reason: 'push-failed', detail: pushFailedDetail(e.message || e, { SRC, REF, REMOTE }) }, 3); }
+  catch (err) {
+    const remoteSha = parseLsRemoteSha(tryGit(['ls-remote', REMOTE, `refs/heads/${REF}`]), REF);
+    const verdict = classifyPushFailure({ err, remoteSha, refSha });
+    const stderr = redactPushStderr(err?.stderr || err?.message || err);
+    // Information only: a matching remote head never opens a PR after a failed push (audit.mergePathWaiver=A).
+    const note = verdict === 'already-current' ? ` — remote ref already at ${refSha}` : '';
+    emit({ repo: REPO, merged: false, reason: 'push-failed',
+      detail: pushFailedDetail(err, { SRC, REF, REMOTE, sha: refSha }) + note,
+      exitCode: typeof err?.status === 'number' ? err.status : null, stderr }, 3);
+  }
 
   // 2b. (#2291 — pruned) The PRE-CHECK id-collision self-heal (#2222) that used to run here is now DEAD wiring:
   //     under JIT numbering (#2288) a NEW backlog item is born with a collision-free hash id, never an `NNN`,
