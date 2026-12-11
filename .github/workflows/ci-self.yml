@@ -8,8 +8,12 @@ name: CI self-test
 on:
   workflow_dispatch:
 
+# Read-only, but it must cover what ci.yml's own jobs ask for (changes: pull-requests/actions read; test:
+# actions read): a called workflow cannot exceed its caller, and a shortfall is a startup_failure.
 permissions:
   contents: read
+  pull-requests: read
+  actions: read
 
 jobs:
   self:
