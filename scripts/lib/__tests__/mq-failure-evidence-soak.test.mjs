@@ -110,6 +110,13 @@ describe('MQ soak failed-attempt evidence', () => {
   it('FA-N2 an error annotation inside the script block stays unknown', async () => {
     unknown(await collect(aggregate(group(['##[error]Something else']))));
   });
+  it('FA-N8 a derived job cannot hide a failing test or assertion inside a crafted Run block', async () => {
+    const text = ['##[group]Run dependency gate', 'FAIL tests/changed.test.mjs > hidden', 'AssertionError: expected true',
+      'exit 1', '##[endgroup]', exit].join('\n');
+    const evidence = await collect(aggregate(text, { name: 'test', sibling: false }));
+    expect(evidence.testFiles).toContain('tests/changed.test.mjs');
+    expect(evidence.assertions).toContain('AssertionError: expected true');
+  });
   it.each([
     ['test', '##[error]Unit shards did not succeed.'],
     ['coverage-merge', '##[error]Unit shards did not succeed; refusing incomplete coverage.'],

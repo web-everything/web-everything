@@ -235,7 +235,9 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
           // Derived jobs only: the runner echoes the step script inside "##[group]Run ...##[endgroup]". Those lines are
           // script text, not output, so neither scan reads them. The header and the endgroup stay in causalityLines;
           // an ##[error] inside the block is still judged. An unclosed block is unread evidence (checked below).
-          if (derivedJob && inRunBlock && line !== '##[endgroup]' && !line.startsWith('##[error]')) continue;
+          // A line that looks like test failure evidence is never skipped, so a crafted block cannot hide a failure.
+          if (derivedJob && inRunBlock && line !== '##[endgroup]' && !line.startsWith('##[error]')
+            && !assertion.test(line) && !/\b(?:FAIL|FAILED|AssertionError)\b|^(?:Test Files|Tests)\s/.test(line)) continue;
           if (derivedJob && !inRunBlock && line.startsWith('##[group]Run ')) { inRunBlock = true; causalityLines.push(line); continue; }
           if (derivedJob && line === '##[endgroup]') inRunBlock = false;
           // Vitest echoes passing tests' stdout/stderr verbatim. These blocks can contain fake
