@@ -398,6 +398,16 @@ describe('entry-run transport fails closed', () => {
       [secondEntry]: page([row(secondEntry, { conclusion: 'failure' })]) } });
     held(f, 'timed-out-run-evidence');
   });
+  it('TR-8 [MP-7] a success summary containing a non-success individual status holds', () => {
+    const f = timedFixture({ statuses: { [timeoutEntry]: { state: 'success', total_count: 1, statuses: [{ state: 'failure' }] } } });
+    held(f, 'timed-out-run-evidence');
+  });
+  it('TR-9 [MP-7] a failed later read discards earlier evidence for the same entry', () => {
+    const f = timedFixture({ events: twoEntries(), runs: { [timeoutEntry]: page([]), [secondEntry]: new Error('read failed') } });
+    held(f, 'timed-out-run-evidence');
+    const g = timedFixture({ events: twoEntries(), statuses: { [timeoutEntry]: emptyStatus(), [secondEntry]: new Error('status failed') } });
+    held(g, 'timed-out-run-evidence');
+  });
 });
 
 it('TM-EQ main-green verdict equals the existing failed_checks reader on six shared fixtures', async () => {

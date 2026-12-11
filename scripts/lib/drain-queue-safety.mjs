@@ -1592,7 +1592,7 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
     if (timedOut) {
       const t = { history: evaluateTimedOutHistory({ timeline, head: currentHead }) }, runs = {};
       retryEvidence = { timedOut: t };
-      let reads = 0;
+      let reads = 0, failed = false;
       const max = Number.isSafeInteger(timedOutReadMax) && timedOutReadMax >= 1 && timedOutReadMax <= MQ_TIMED_OUT_READ_MAX ? timedOutReadMax : MQ_TIMED_OUT_READ_MAX;
       const bounded = (...args) => { if (++reads > max) throw new Error('timeout read budget exhausted'); return exec(...args); };
       if (decideMqSameHead({ pr, head, timeline, retryEvidence }).code === 'timed-out-run-evidence') {
@@ -1601,16 +1601,17 @@ export function mqSameHeadGuard({ repo, pr, head, exec = execFileSyncThrottled, 
             const page = mqReadJson(repo, `actions/runs?head_sha=${entry}&per_page=100`, bounded), rows = page?.workflow_runs, ids = new Set();
             if (!Number.isSafeInteger(page?.total_count) || page.total_count < 0 || page.total_count > 100 || !Array.isArray(rows) || rows.length !== page.total_count
               || rows.some(r => !Number.isSafeInteger(r?.id) || r.id <= 0 || ids.has(r.id) || !ids.add(r.id) || r.head_sha !== entry || r.event !== 'merge_group'
-                || !new RegExp(`^gh-readonly-queue/main/pr-${Number(pr)}-[0-9a-f]{40}$`).test(r.head_branch))) break;
+                || !new RegExp(`^gh-readonly-queue/main/pr-${Number(pr)}-[0-9a-f]{40}$`).test(r.head_branch))) { failed = true; break; }
             const status = mqReadJson(repo, `commits/${entry}/status?per_page=100`, bounded);
             if (!status || Array.isArray(status) || !['success', 'pending'].includes(status.state) || !Number.isSafeInteger(status.total_count)
               || status.total_count < 0 || status.total_count > 100 || !Array.isArray(status.statuses) || status.statuses.length !== status.total_count
-              || status.state === 'pending' && status.total_count !== 0) break;
+              || status.state === 'pending' && status.total_count !== 0
+              || status.statuses.some(s => s?.state !== 'success')) { failed = true; break; }
             runs[entry] = { state: 'read', rows };
             if (!evaluateTimedOutRunEvidence([entry], runs).ok) break;
-          } catch { break; }
+          } catch { failed = true; break; }
         }
-        t.runs = runs;
+        t.runs = failed ? {} : runs;
         if (evaluateTimedOutRunEvidence(t.history.entries, runs).ok) {
           t.mergeState = readMqMergeState({ repo, pr, head: currentHead, exec: bounded });
           if (t.mergeState === 'CLEAN') t.mainGreen = readMqMainGreen({ repo, exec: bounded, now });
