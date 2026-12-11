@@ -26,7 +26,7 @@ const failureMarkers = /\b(?:FAIL|FAILED|AssertionError)\b|(?:^|[\w-]+:\s+)failu
 // "- Expected / + Received" diff body and echoed source code frames ("12|   expect(...)", "  |   ^"). They neither
 // start nor end a failure block, and their text (which may quote 'FAIL') is never scanned for markers.
 const blockNoise = line => !line || /^[-+](?:\s|$)/.test(line) || /^\d+\|/.test(line) || /^\|(?:\s|$)/.test(line);
-const derivedFailureJobs = new Set(['coverage-merge', 'test']);
+const derivedFailureJobs = new Set(['coverage-merge', 'test', 'daemon-soak']);
 const localJobName = name => clean(name).split(' / ').at(-1).trim().replace(/\s+\([^()\r\n]*\)$/, '');
 
 // Positive causality evidence, not a job-name heuristic. Only a recognized dependency gate
@@ -39,7 +39,9 @@ const upstreamFailureOutcomes = new Set(['Some required jobs were not successful
   '##[error]Coverage merge did not succeed.',
   // The required `test` job also gates on the integration, standards and host-paths jobs (ci.yml "Gate on shard
   // results"). Each of those has its own failed job and log, so the sibling's assertions still have to carry the proof.
-  '##[error]Integration did not succeed.', '##[error]Standards did not succeed.', '##[error]Host paths did not succeed.']);
+  '##[error]Integration did not succeed.', '##[error]Standards did not succeed.', '##[error]Host paths did not succeed.',
+  // daemon-soak's gate over the soak shards (exact match; the cancelled and skipped variants stay unknown).
+  'One or more soak shards did not succeed (soak-shard result: failure).']);
 const upstreamGateTranscript = new Set([
   '##[group]Run if [ "failure" != "success" ]; then',
   'if [ "failure" != "success" ]; then',
@@ -223,11 +225,19 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
         let parsed = false, hasAssertions = false, markers = 0, attributed = 0;
         const jobAssertions = [], jobPaths = new Set(), causalityLines = [], markerLines = [];
         let activePaths = [], capturedOutput = false, unterminatedBlock = false;
+        const derivedJob = derivedFailureJobs.has(localJobName(job.name));
+        let inRunBlock = false;
         let pathIncomplete = false, blankSince = false, headlineUsed = false, unhandledErrors = false; const failHeadingFiles = new Set(); let failHeadings = 0, summaryFiles = null, summaryTests = null;
         for (const rawFull of clean(log.text).split(/\r?\n/)) {
           const overlong = rawFull.length > MAX_LINE;
           const raw = overlong ? rawFull.slice(0, MAX_LINE) : rawFull;
           const line = raw.replace(/^\d{4}-\d\d-\d\dT\S+\s+/, '').trim();
+          // Derived jobs only: the runner echoes the step script inside "##[group]Run ...##[endgroup]". Those lines are
+          // script text, not output, so neither scan reads them. The header and the endgroup stay in causalityLines;
+          // an ##[error] inside the block is still judged. An unclosed block is unread evidence (checked below).
+          if (derivedJob && inRunBlock && line !== '##[endgroup]' && !line.startsWith('##[error]')) continue;
+          if (derivedJob && !inRunBlock && line.startsWith('##[group]Run ')) { inRunBlock = true; causalityLines.push(line); continue; }
+          if (derivedJob && line === '##[endgroup]') inRunBlock = false;
           // Vitest echoes passing tests' stdout/stderr verbatim. These blocks can contain fake
           // FAILs/assertions/paths; only the next blank line returns us to the runner's own output.
           if (/^(?:stdout|stderr)\s*\|/.test(line)) { capturedOutput = true; activePaths = []; continue; }
@@ -282,6 +292,7 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
             for (const path of paths) jobPaths.add(path);
           }
         }
+        if (inRunBlock) return result;
         // Cross-check against vitest's own summary: a captured block, odd formatting or an embedded marker
         // can hide a failing test from the parser, but not from the totals the runner printed itself.
         if ((summaryFiles !== null && summaryFiles !== failHeadingFiles.size)

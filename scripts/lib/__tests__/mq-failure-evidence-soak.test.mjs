@@ -85,7 +85,9 @@ describe('MQ soak failed-attempt evidence', () => {
     const evidence = await collectMqFailureEvidence({ removal, io: ioFor(jobs, logs), limits: { maxLogBytes: 2 * 1024 * 1024 } });
     expect(classifyMqFailureEvidence(evidence)).toBe('real');
     expect(evidence.failedJobs).toEqual(names);
-    expect(evidence.assertions.some(line => line.includes('refusing to launch ci-heal: pr-unreadable'))).toBe(true);
+    // The real shard assertions are vitest AssertionError lines; the pr-unreadable text lives in the VIOLATION payload.
+    expect(evidence.assertions.some(line => /AssertionError: expected .* to deeply equal \[\]/.test(line))).toBe(true);
+    expect([...logs.values()].some(text => text.includes('refusing to launch ci-heal: pr-unreadable'))).toBe(true);
     expect(() => buildMqFailureRoute({ ...removal, ...evidence })).not.toThrow();
   });
 
@@ -99,7 +101,7 @@ describe('MQ soak failed-attempt evidence', () => {
     expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual(ids);
     expect(classifyMqFailureEvidence(evidence)).toBe('real');
     expect(evidence.failedJobs).toEqual(names);
-    expect(evidence.assertions.some(line => line.includes('refusing to launch ci-heal: pr-unreadable'))).toBe(true);
+    expect(evidence.assertions.some(line => /AssertionError: expected .* to deeply equal \[\]/.test(line))).toBe(true);
   });
 
   it('FA-N1 an unannotated crash after the closed block stays unknown', async () => {
