@@ -75,7 +75,10 @@ describe('mq-requeue-timed-out — S1 plan and independent gate refusals', () =>
   });
   it('reuses the six land-reader rows unchanged and in order', () => {
     const r = read();
-    expect(evaluateRequeueGates(r).slice(0, 6)).toEqual(gateIds.slice(0, 6)
+    expect(evaluateRequeueGates(r).slice(1, 7)).toEqual([
+      'operator-credential', 'merge-queue-state', 'open-on-default-branch',
+      'drain-gates', 'required-checks-green', 'not-conflicting',
+    ]
       .map((id) => evaluateLandGates(r).find((g) => g.id === id)));
   });
   it('R2 rejects a non-operator actor (M10)', () => {
