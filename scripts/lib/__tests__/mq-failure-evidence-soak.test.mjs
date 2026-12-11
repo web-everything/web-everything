@@ -177,6 +177,9 @@ describe('r5 Run-block allowlist and framing', () => {
     'Error: Test timed out in 5000ms.',
     'AssertionError: expected 1 to be 2',
     '❯ a.test.ts:3:1',
+    '# AssertionError: independent failure',
+    'echo "FAIL tests/changed.test.mjs > t"',
+    '*) echo "FAIL tests/changed.test.mjs > t"; exit 1 ;;',
   ])('FA-AL-R rejects and sees audit regression: %s', async line => {
     const collected = await collect(aggregate(midBlock(line)));
     // Soft assertion runs both guarantees even when the collector still skips the line.

@@ -41,7 +41,9 @@ const echoedScriptShapes = [
   /^\*\) echo "[^"\r\n]*"; exit 1 ;;$/, /^esac$/, // AL9-AL10
   /^shell: \/usr\/bin\/bash -e \{0\}$/, // AL11
 ];
-export const isEchoedScriptLine = line => echoedScriptShapes.some(shape => shape.test(line));
+// Narrows the named accepted risk: comment/echo text that carries hard test-failure evidence is never script.
+const hardEvidence = /AssertionError|\b(?:FAIL|FAILED)\b\s+\S+\.(?:test|spec)\.|\b(?:Test Files|Tests)\s+\d+ failed/;
+export const isEchoedScriptLine = line => !hardEvidence.test(line) && echoedScriptShapes.some(shape => shape.test(line));
 
 // Positive causality evidence, not a job-name heuristic. Only a recognized dependency gate
 // transcript can explain a derived failure; empty, arbitrary or contradictory output stays unknown.
