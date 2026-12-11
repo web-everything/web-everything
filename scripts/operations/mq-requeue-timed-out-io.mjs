@@ -6,21 +6,20 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { GIT_REPO_ENV_KEYS, CREDENTIAL_ROUTING_ENV_RE, LANE_CONFIG_LIST_ARGS, hardenLaneGitArgs, laneGitHardeningEnv,
-  laneFilterDrivers, riskyLaneConfig, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
+  laneFilterDrivers, laneHistoryProofEnv, riskyLaneConfig, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
 /** Preserve the shared live GitHub reader. Every Git read gets the shared lane pins (hooks, ssh, stat trust, ...) and
  *  refuses a checkout whose local config names a command, remote rewrite or filter driver. */
 export function createMqLiveReader(exec = execFileSyncThrottled) {
-  const live = createLiveGhReader(exec), checked = new Set();
-  const pinnedEnv = base => laneGitHardeningEnv(scrubGitRepoEnv(base ?? process.env), { credentialPins: false });
+  const live = createLiveGhReader(exec);
+  // History-proof form: no checkout-local grafts, replace refs or commit-graph can forge ancestry.
+  const pinnedEnv = base => laneHistoryProofEnv(scrubGitRepoEnv(base ?? process.env), { credentialPins: false });
   return (file, args, opts = {}) => {
     if (file !== 'git') return live(file, args, { ...options, ...opts });
     const c = args.indexOf('-C'), dir = opts.cwd ?? (c >= 0 ? args[c + 1] : process.cwd());
-    if (!checked.has(dir)) {
-      const list = String(live('git', [...LANE_CONFIG_LIST_ARGS], { ...options, cwd: dir, env: pinnedEnv(opts.env) }));
-      const risky = [...riskyLaneConfig(list), ...laneFilterDrivers(list)];
-      if (risky.length) throw new Error(`risky local git config in ${dir}: ${[...new Set(risky)].join(', ')}`);
-      checked.add(dir);
-    }
+    // Every call re-lists the config: a change made while the operator reads the prompt is seen.
+    const list = String(live('git', [...LANE_CONFIG_LIST_ARGS], { ...options, cwd: dir, env: pinnedEnv(opts.env) }));
+    const risky = [...riskyLaneConfig(list), ...laneFilterDrivers(list)];
+    if (risky.length) throw new Error(`risky local git config in ${dir}: ${[...new Set(risky)].join(', ')}`);
     return live(file, hardenLaneGitArgs(args), { ...options, ...opts, env: pinnedEnv(opts.env) });
   };
 }
@@ -233,7 +232,9 @@ export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = cr
       try {
         const history = evaluateTimedOutHistory({ timeline: readMqTimeline({ repo, pr, exec: liveExec }), head });
         const now = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'baseRefName,headRefOid']);
-        if (history.ok && now?.baseRefName === freshRead.defaultBranch && now?.headRefOid === head) return { hold: false };
+        // The fresh history must be exactly the confirmed one: no new entry, add or removal since the plan.
+        if (history.ok && history.cap === verdict.cap && JSON.stringify(history.entries) === JSON.stringify(verdict.entries)
+          && now?.baseRefName === freshRead.defaultBranch && now?.headRefOid === head) return { hold: false };
         return { hold: true, line: `mq-same-head-failed: ${history.ok ? 'base or head changed' : history.detail}` };
       } catch (e) { return { hold: true, line: `mq-same-head-failed: ${errorLine(e)}` }; }
     };

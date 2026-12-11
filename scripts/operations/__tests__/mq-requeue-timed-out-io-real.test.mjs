@@ -49,6 +49,18 @@ it('E4 a checkout-configured hook does not run, and a clone with a risky local c
   }
 });
 
+it('E8 a checkout-local grafts file cannot forge ancestry for the history reads', async () => {
+  await withRealRepo(async ({ root, git }) => {
+    git(['commit', '--allow-empty', '-m', 'second']);
+    const tip = String(git(['rev-parse', 'HEAD'])).trim();
+    mkdirSync(join(root, '.git', 'info'), { recursive: true });
+    writeFileSync(join(root, '.git', 'info', 'grafts'), `${tip}\n`);
+    expect(String(git(['rev-list', 'HEAD'])).trim().split('\n')).toHaveLength(1); // control: grafts hide the parent
+    const listed = String(createMqLiveReader()('git', ['rev-list', 'HEAD'], { cwd: root })).trim().split('\n');
+    expect(listed).toHaveLength(2);
+  });
+});
+
 it('E5 checkout-controlled stat trust cannot hide a same-size edit with a restored mtime', async () => {
   await withRealRepo(async ({ root, git }) => {
     git(['config', 'core.checkStat', 'minimal']); git(['config', 'core.trustctime', 'false']);

@@ -752,6 +752,32 @@ it('E4 a clone whose local config names a command, remote rewrite or filter is r
   expect(f.calls.some(c => c.bin === 'git' && c.args.includes('--show-toplevel'))).toBe(false);
   expect(read.source?.error ?? String(read)).toMatch(/risky local git config|uploadpack/);
 });
+// S3 audit round 1 (J6 follow-up).
+it('E8 every git read runs in the history-proof form: no grafts file, no commit graph', async () => {
+  const f = fixture(); await outcome(f);
+  const reads = f.calls.filter(c => c.bin === 'git' && !c.args.includes('--show-scope'));
+  expect(reads.length).toBeGreaterThan(5);
+  for (const c of reads) { expect(c.opts.env.GIT_GRAFT_FILE).toBe('/dev/null'); expect(Object.values(c.opts.env)).toContain('core.commitGraph'); }
+});
+it('E9 a config change between confirmation and reauthorization refuses the second read', async () => {
+  const f = fixture(); const read = reader(f);
+  expect((await read(context)).source.error).toBeUndefined();
+  f.configList = 'local\0filter.x.clean\ncat\0';
+  const again = await read(context); // the same reader instance: a cached clean verdict would let this through
+  expect(again.source.error).toMatch(/risky local git config/);
+  await refused(f, async () => planMqRequeue(again, input));
+});
+it.each([
+  ['an extra checks_timed_out removal', f => { f.nodes = [removal(), { ...removal(), beforeCommit: { oid: 'd'.repeat(40),
+    parents: { nodes: [{ oid: 'f'.repeat(40) }, { oid: head }] } } }]; }],
+  ['an enqueue followed by a removal', f => { f.nodes = [removal(), { __typename: 'AddedToMergeQueueEvent' }, { ...removal(), beforeCommit: { oid: entry,
+    parents: { nodes: [{ oid: 'f'.repeat(40) }, { oid: otherHead }] } } }]; }],
+])('E10 final admission must equal the confirmed history: %s refuses with no mutation', async (_name, mutate) => {
+  const f = fixture(); const { verdict, apply } = await sinkRecheck(f, () => mutate(f));
+  const result = await apply({ verdict });
+  expect(result).toMatchObject({ outcome: 'failed', queued: false });
+  expect(f.calls.some(isEnqueue)).toBe(false);
+});
 it('E7 an already-queued result is a failure that is not ours', async () => {
   const f = fixture(); f.queuedAfter = 1;
   const { verdict, result } = await outcome(f);
