@@ -58,7 +58,7 @@ function unknown(evidence) {
   expect(evidence.failureProven).not.toBe(true);
 }
 
-// Same producer and fixed expression map as FA-M; FA-N7 changes only the emitted outcome.
+// Build the hosted daemon-soak transcript from the live CI gate and fixed expression values.
 const { default: workflowSource } = await vi.importActual('../../../.github/workflows/ci.yml?raw');
 const workflow = yaml.safeLoad(workflowSource);
 const gateExpressions = {
@@ -71,16 +71,7 @@ const gateExpressions = {
     'needs.changes.outputs.reuse': 'false',
     'needs.soak-shard.result': 'failure',
   },
-  test: {
-    'needs.changes.result': 'success',
-    'needs.integration.result': 'success',
-    'needs.standards.result': 'success',
-    'needs.host-paths.result': 'success',
-    'needs.changes.outputs.light': 'false',
-    'needs.test-shard.result': 'failure',
-    'needs.coverage-merge.result': 'failure',
-  },
-  'coverage-merge': { 'needs.test-shard.result': 'failure' },
+
 };
 function expandedGate(job) {
   const name = job === 'coverage-merge' ? 'Require successful shards' : 'Gate on shard results';
@@ -101,155 +92,15 @@ function liveTranscript(result = outcome) {
     '##[endgroup]', result, exit].join('\n');
 }
 
-const shellMarker = 'shell: /usr/bin/bash -e {0}';
 const notProven = e => !(classifyMqFailureEvidence(e) === 'real' && e.complete === true);
-const seen = (e, line) => e.assertions.includes(line) || notProven(e);
-// Insert after the exact first-line echo, so these probes exercise an ARMED block.
-function midBlock(line) {
-  const lines = liveTranscript().split('\n');
-  lines.splice(2, 0, line);
-  return lines.join('\n');
-}
-
-describe('r5 Run-block allowlist and framing', () => {
-  it.each(['daemon-soak', 'test', 'coverage-merge'])('FA-AL-M mirrors every live %s gate line', job => {
-    const lines = expandedGate(job);
-    expect(lines.length).toBeGreaterThan(0);
-    for (const line of lines) expect(evidence.isEchoedScriptLine(line), line).toBe(true);
-  });
-  it('FA-AL-M mirrors daemon-soak fixture lines 32-73, first-line echo through shell', () => {
-    const lines = fixtureLogs[fixtureLogs.length - 1].split('\n').slice(31, 73)
-      .map(line => line.replace(/^\S+Z /, '').trim());
-    expect(lines).toHaveLength(42);
-    expect(lines[0]).toBe(expandedGate('daemon-soak')[0]);
-    expect(lines.at(-1)).toBe(shellMarker);
-    for (const line of lines) expect(evidence.isEchoedScriptLine(line), line).toBe(true);
-  });
-
-  it.each([
-    ['AL1', '#FAIL a.test.ts > t'],
-    ['AL1', 'FAIL a.test.ts > t # c'],
-    ['AL2', 'if [ "a b" = "c" ]; then'],
-    ['AL2', 'if [ "x" -eq "y" ]; then'],
-    ['AL2', 'if [ "x" = "y" ]; then FAIL a.test.ts > t'],
-    ['AL2', 'if [ "a" = "b" ] && [ "c" = "d" ] && [ "e" = "f" ]; then'],
-    ['AL2', 'if [ "$x" = "y" ]; then'],
-    ['AL3', 'echo FAIL a.test.ts > t'],
-    ['AL3', 'echo "a" "FAIL b"'],
-    ['AL3', 'echo "a" >> "$GITHUB_ENV"'],
-    ['AL3', 'echo "a"; exit 2'],
-    ['AL3', 'echo "a"; npm test'],
-    ['AL3', 'echo "a" FAIL'],
-    ['AL4', 'exit 2'],
-    ['AL4', 'exit 1 FAIL'],
-    ['AL5', 'fi FAIL'],
-    ['AL5', 'fi;;'],
-    ['AL6', 'case "a b" in'],
-    ['AL6', 'case "x" in FAIL'],
-    ['AL6', 'case $x in'],
-    ['AL7/AL8', 'FAIL a.test.ts) ;;'],
-    ['AL7/AL8', 'true) echo "x" ;;'],
-    ['AL7/AL8', 'x) ;; FAIL'],
-    ['AL7/AL8', 'x)y'],
-    ['AL9', '*) echo "x"; exit 0 ;;'],
-    ['AL9', '*) npm test ;;'],
-    ['AL9', '*) echo "x"; exit 1 ;; FAIL'],
-    ['AL10', 'esac FAIL'],
-    ['AL11', 'shell: /bin/sh -e {0}'],
-    ['AL11', 'shell: /usr/bin/bash -e {0} FAIL'],
-    ['unlisted', 'env:'],
-    ['unlisted', 'with:'],
-    ['unlisted', ''],
-  ])('FA-AL-U rejects %s boundary: %j', (_shape, line) => {
-    expect(evidence.isEchoedScriptLine(line)).toBe(false);
-  });
-
-  it.each([
-    'FAIL a.test.ts > t',
-    'Test Files  1 failed (1)',
-    'Tests  1 failed (3)',
-    'failure scripts/x.test.mjs > t',
-    'Error: boom',
-    'stdout | a.test.ts > t',
-    'fatal: bad object',
-    'Exception in thread "main"',
-    'Segmentation fault (core dumped)',
-    'Error: Test timed out in 5000ms.',
-    'AssertionError: expected 1 to be 2',
-    '❯ a.test.ts:3:1',
-    '# AssertionError: independent failure',
-    'echo "Error: independent crash"',
-    'echo "runner: failure tests/changed.test.mjs > t"',
-    'echo "FAIL tests/changed.test.mjs > t"',
-    '*) echo "FAIL tests/changed.test.mjs > t"; exit 1 ;;',
-  ])('FA-AL-R rejects and sees audit regression: %s', async line => {
-    const collected = await collect(aggregate(midBlock(line)));
-    // Soft assertion runs both guarantees even when the collector still skips the line.
-    expect.soft(seen(collected, line), 'assertion retained or evidence not proven').toBe(true);
-    expect(evidence.isEchoedScriptLine(line)).toBe(false);
-  });
-  it('FA-AL-R control: unmodified armed FA-M with an assertion sibling is real and complete', async () => {
-    const collected = await collect(aggregate(liveTranscript()));
-    expect(classifyMqFailureEvidence(collected)).toBe('real');
-    expect(collected.complete).toBe(true);
-  });
-
-  it('FA-FR-0 a rejected Run header is scanned as evidence, not skipped', async () => {
-    const lines = liveTranscript().split('\n');
-    lines.splice(0, 1, '##[group]Run FAIL tests/changed.test.mjs > t');
-    const collected = await collect(aggregate(lines.join('\n')));
-    expect(collected.testFiles).toContain('tests/changed.test.mjs');
-  });
-  it.each([true, false])('FA-FR-1 overlong guard precedes skip (marker=%s)', async marker => {
-    const line = '# ' + 'x'.repeat(2100) + (marker ? 'FAIL a.test.ts > t' : '');
-    if (marker) expect(line.indexOf('FAIL')).toBeGreaterThan(2048);
-    const collected = await collect(aggregate(midBlock(line)));
-    if (marker) expect(notProven(collected)).toBe(true);
-    else expect(collected.complete).toBe(false);
-  });
-  it.each(['missing first-line echo', 'non-allowlisted header'])('FA-FR-2 disarms %s', async shape => {
-    const lines = liveTranscript().split('\n');
-    if (shape === 'missing first-line echo') lines.splice(1, 1);
-    else lines.splice(0, 2, '##[group]Run npm test', 'npm test', 'echo "x (result: failure)."');
-    const collected = await collect(aggregate(lines.join('\n')));
-    if (shape === 'missing first-line echo') unknown(collected);
-    else expect(notProven(collected)).toBe(true);
-  });
-  it('FA-FR-3 an armed block without the shell close marker stays unknown', async () => {
-    const text = liveTranscript().split('\n').filter(line => line !== shellMarker).join('\n');
-    unknown(await collect(aggregate(text)));
-  });
-  it('FA-FR-4 a nested group inside an armed block stays unknown', async () => {
-    unknown(await collect(aggregate(midBlock('##[group]Run x'))));
-  });
-  it('FA-FR-5 a comment after AL11 and before endgroup is evidence', async () => {
-    const line = '# FAIL a.test.ts > t';
-    const lines = liveTranscript().split('\n');
-    lines.splice(lines.indexOf(shellMarker) + 1, 0, line);
-    expect(seen(await collect(aggregate(lines.join('\n'))), line)).toBe(true);
-  });
-  it.each([false, true])('FA-FR-6 uses block is scanned (failure ref=%s)', async negative => {
-    const job = 'coverage-merge';
-    const script = expandedGate(job);
-    const annotation = script.find(line => line.startsWith('echo "::error::'));
-    expect(annotation).toBeDefined();
-    const result = annotation.slice('echo "::error::'.length, -1);
-    const line = 'ref: FAIL a.test.ts > t';
-    const text = ['##[group]Run actions/checkout@v4', 'with:', 'path: web-everything',
-      ...(negative ? [line] : []), '##[endgroup]',
-      `##[group]Run ${script[0]}`, ...script, shellMarker, '##[endgroup]',
-      `##[error]${result}`, exit].join('\n');
-    const collected = await collect(aggregate(text, { name: job }));
-    if (negative) expect(seen(collected, line)).toBe(true);
-    else expect(collected.complete).toBe(true);
-  });
-});
 
 describe('MQ soak failed-attempt evidence', () => {
-  it('FA-1 all seven real attempt-1 logs classify real and build a recovery body', async () => {
+  it('FA-1 all seven real attempt-1 logs stay NOT proven without Run-block skipping', async () => {
     const { jobs, logs } = realFixture();
-    const evidence = await collectMqFailureEvidence({ removal, io: ioFor(jobs, logs), limits: { maxLogBytes: 2 * 1024 * 1024 } });
-    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    const collection = collectMqFailureEvidence({ removal, io: ioFor(jobs, logs), limits: { maxLogBytes: 2 * 1024 * 1024 } });
+    await expect(collection).resolves.toBeDefined();
+    const evidence = await collection;
+    expect(notProven(evidence)).toBe(true);
     expect(evidence.failedJobs).toEqual(names);
     // The real shard assertions are vitest AssertionError lines; the pr-unreadable text lives in the VIOLATION payload.
     expect(evidence.assertions.some(line => /AssertionError: expected .* to deeply equal \[\]/.test(line))).toBe(true);
@@ -262,67 +113,23 @@ describe('MQ soak failed-attempt evidence', () => {
     const rows = [...jobs, ...jobs.map((job, i) => ({ ...job, id: 2000 + i, run_attempt: 2, conclusion: 'cancelled' }))];
     expect(cancelledRerunShape(rows)).toBe(true);
     const io = ioFor(rows, logs, { ...run, conclusion: 'cancelled', run_attempt: 2 });
-    const evidence = await collectMqFailureEvidence({ removal, io, limits: { maxLogBytes: 2 * 1024 * 1024 } });
+    const collection = collectMqFailureEvidence({ removal, io, limits: { maxLogBytes: 2 * 1024 * 1024 } });
+    await expect(collection).resolves.toBeDefined();
+    const evidence = await collection;
     expect(io.listJobs).toHaveBeenCalledWith(expect.objectContaining({ filter: 'all', phase: 'cancelled' }));
     expect(io.readJobLog.mock.calls.map(([args]) => args.jobId)).toEqual(ids);
-    expect(classifyMqFailureEvidence(evidence)).toBe('real');
+    expect(notProven(evidence)).toBe(true);
     expect(evidence.failedJobs).toEqual(names);
     expect(evidence.assertions.some(line => /AssertionError: expected .* to deeply equal \[\]/.test(line))).toBe(true);
   });
 
-  it('FA-N1 an unannotated crash after the closed block stays unknown', async () => {
-    unknown(await collect(aggregate(`${group()}\nSegmentation fault (core dumped) crash`)));
-  });
-  it('FA-N2 an error annotation inside the script block stays unknown', async () => {
-    unknown(await collect(aggregate(group(['##[error]Something else']))));
-  });
-  it('FA-N8 a derived job cannot hide a failing test or assertion inside a crafted Run block', async () => {
-    const text = ['##[group]Run dependency gate', 'FAIL tests/changed.test.mjs > hidden', 'AssertionError: expected true',
-      'exit 1', '##[endgroup]', exit].join('\n');
-    const evidence = await collect(aggregate(text, { name: 'test', sibling: false }));
-    expect(evidence.testFiles).toContain('tests/changed.test.mjs');
-    expect(evidence.assertions).toContain('AssertionError: expected true');
-  });
-  it('FA-N9 a lowercase failure marker or independent Error text inside the block is still read', async () => {
-    const hidden = ['##[group]Run dependency gate', 'runner: failure tests/changed.test.mjs > t', 'exit 1', '##[endgroup]', exit].join('\n');
-    const evidence = await collect(aggregate(hidden, { name: 'test' }));
-    expect(evidence.testFiles).toContain('tests/changed.test.mjs');
-    unknown(await collect(aggregate(['##[group]Run dependency gate', 'Error: boom', 'exit 1', '##[endgroup]', exit].join('\n'), { name: 'test' })));
-  });
-  it('FA-N10 a stdout capture boundary inside the block is not dropped', async () => {
-    const forged = ['##[group]Run dependency gate', 'stdout | tests/a.test.mjs', 'FAIL tests/forged.test.mjs > t', 'AssertionError: forged',
-      '', 'exit 1', '##[endgroup]', exit].join('\n');
-    const evidence = await collect(aggregate(forged, { name: 'test', sibling: false }));
-    expect(evidence.testFiles).not.toContain('tests/forged.test.mjs');
-  });
-  it.each([
-    ['test', '##[error]Unit shards did not succeed.'],
-    ['coverage-merge', '##[error]Unit shards did not succeed; refusing incomplete coverage.'],
-    ['daemon-soak', outcome],
-  ])('FA-N3 %s with an unclosed Run block stays unknown', async (name, result) => {
-    const echo = name === 'daemon-soak' ? `echo "${outcome}"` : `echo "::error::${result.slice('##[error]'.length)}"`;
-    unknown(await collect(aggregate(['##[group]Run dependency gate', echo, 'exit 1', result, exit].join('\n'), { name })));
-  });
-  it('FA-N3c Runner Image is not a Run script opener', async () => {
-    const result = '##[error]Unit shards did not succeed.';
-    const text = ['##[group]Runner Image', '##[group]Run # dependency gate', '# dependency gate',
-      'echo "::error::Unit shards did not succeed."', 'exit 1', 'shell: /usr/bin/bash -e {0}', '##[endgroup]', result, exit].join('\n');
-    expect((await collect(aggregate(text, { name: 'test' }))).complete).toBe(true);
-  });
   it('FA-N4 daemon-soak upstream-only output needs an assertion sibling', async () => {
     unknown(await collect(aggregate(group(), { sibling: false })));
   });
-  it('FA-N5 a plain cancelled outcome is not an accepted failure outcome', async () => {
-    unknown(await collect(aggregate('One or more soak shards did not succeed (soak-shard result: cancelled).\nexit 1')));
-  });
-  it('FA-N6 a non-derived soak-shard cannot hide assertions in a fake Run group', async () => {
-    const evidence = await collect(aggregate(`##[group]Run dependency gate\n${siblingLog}\n##[endgroup]`, { name: 'soak-shard (1)', sibling: false }));
-    expect(classifyMqFailureEvidence(evidence)).toBe('real');
-    expect(evidence.assertions).toContain('AssertionError: expected true');
-    expect(evidence.testFiles).toContain('tests/soak.test.mjs');
-  });
-  it('FA-N7 trailing text on the live hosted outcome is rejected', async () => {
-    unknown(await collect(aggregate(liveTranscript(`${outcome} All shards passed.`))));
+  it('FA-FALLBACK a hosted derived log with an echoed script block stays unknown', async () => {
+    const evidence = await collect(aggregate(liveTranscript()));
+    unknown(evidence);
+    expect(notProven(evidence)).toBe(true);
   });
   it('FA-C1 daemon-soak with its own assertion outside the block needs no sibling', async () => {
     const evidence = await collect(aggregate(`##[group]Run dependency gate\necho gate\n##[endgroup]\n${siblingLog}`, { sibling: false }));

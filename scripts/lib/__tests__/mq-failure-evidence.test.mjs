@@ -48,10 +48,7 @@ describe('current CI aggregate messages through hasOnlyUpstreamFailure', () => {
       expect(echo, `${job}: shard failure echo`).not.toBeNull();
       const lines = [echo[1], 'exit 1', `##[error]${echo[2]}`,
         '##[error]Process completed with exit code 1.'];
-      if (hosted) {
-        lines.unshift(`##[group]Run ${echo[1]}`);
-        lines.splice(3, 0, 'shell: /usr/bin/bash -e {0}', '##[endgroup]');
-      }
+      if (hosted) lines.unshift('##[group]Run dependency gate');
       const io = fixture();
       io.listJobs.mockResolvedValue({ jobs: [failed, { id: 902, name: job, conclusion: 'failure' }], complete: true, nextPage: null });
       io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === failed.id ? log : lines.join('\n'), complete: true }));
@@ -59,35 +56,6 @@ describe('current CI aggregate messages through hasOnlyUpstreamFailure', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
-
-  it('FA-M accepts the live daemon-soak Gate on shard results hosted transcript', async () => {
-    const workflow = yaml.safeLoad(workflowSource);
-    const step = workflow.jobs['daemon-soak'].steps.find(step => step.name === 'Gate on shard results');
-    expect(step).toBeDefined();
-    const expressions = {
-      'github.event_name': 'merge_group',
-      'needs.daemon-soak-scope.result': 'success',
-      'needs.daemon-soak-scope.outputs.run': 'true',
-      'needs.daemon-soak-scope.outputs.shards': '[1,2,3,4,5,6,7,8]',
-      'needs.changes.result': 'success',
-      'needs.changes.outputs.reuse': 'false',
-      'needs.soak-shard.result': 'failure',
-    };
-    const script = step.run.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_match, expression) => {
-      expect(Object.hasOwn(expressions, expression), `unmapped CI expression: ${expression}`).toBe(true);
-      return expressions[expression];
-    }).trimEnd().split('\n');
-    const echo = script.join('\n').match(/^\s*echo "(One or more soak shards[^"\n]+)"$/m);
-    expect(echo, 'daemon-soak failure outcome producer').not.toBeNull();
-    expect(echo[1]).toBe('One or more soak shards did not succeed (soak-shard result: failure).');
-    const transcript = [`##[group]Run ${script[0]}`, ...script,
-      'shell: /usr/bin/bash -e {0}', '##[endgroup]', echo[1],
-      '##[error]Process completed with exit code 1.'].join('\n');
-    const io = fixture();
-    io.listJobs.mockResolvedValue({ jobs: [failed, { id: 902, name: 'daemon-soak', conclusion: 'failure' }], complete: true, nextPage: null });
-    io.readJobLog.mockImplementation(async ({ jobId }) => ({ text: jobId === failed.id ? log : transcript, complete: true }));
-    expect((await collect(io)).complete).toBe(true);
   });
 });
 
@@ -304,8 +272,7 @@ describe('mq derived failed jobs', () => {
   const aggregateShellLog = [
     '2026-11-07T22:17:17.0000000Z ##[group]Run if [ "failure" != "success" ]; then',
     '2026-11-07T22:17:17.0000001Z if [ "failure" != "success" ]; then',
-    '2026-11-07T22:17:17.0000002Z shell: /usr/bin/bash -e {0}',
-    '2026-11-07T22:17:17.0000003Z ##[endgroup]',
+    '2026-11-07T22:17:17.0000002Z ##[endgroup]',
   ].join('\n');
   function jobsFixture(jobs) {
     const io = fixture();
@@ -456,7 +423,7 @@ describe('mq failure evidence: real #6499 log shapes', () => {
     'Tests  1 failed | 7581 passed (7582)',
   ].join('\n');
   const ghAggregate = (annotation) => ['##[group]Run if [ "failure" != "success" ]; then', 'if [ "failure" != "success" ]; then',
-    `  echo "::error::${annotation}"`, '  exit 1', 'fi', 'shell: /usr/bin/bash -e {0}', '##[endgroup]', `##[error]${annotation}`,
+    `  echo "::error::${annotation}"`, '  exit 1', 'fi', '##[endgroup]', `##[error]${annotation}`,
     '##[error]Process completed with exit code 1.'].join('\n');
   const jobs = [{ id: 901, name: 'test-shard (5)', conclusion: 'failure' },
     { id: 902, name: 'coverage-merge', conclusion: 'failure' }, { id: 903, name: 'test', conclusion: 'failure' }];

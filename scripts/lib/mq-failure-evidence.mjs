@@ -28,22 +28,6 @@ const failureMarkers = /\b(?:FAIL|FAILED|AssertionError)\b|(?:^|[\w-]+:\s+)failu
 const blockNoise = line => !line || /^[-+](?:\s|$)/.test(line) || /^\d+\|/.test(line) || /^\|(?:\s|$)/.test(line);
 const derivedFailureJobs = new Set(['coverage-merge', 'test', 'daemon-soak']);
 const localJobName = name => clean(name).split(' / ').at(-1).trim().replace(/\s+\([^()\r\n]*\)$/, '');
-const shellMarker = 'shell: /usr/bin/bash -e {0}';
-const value = String.raw`"[A-Za-z0-9_./,\[\]-]{0,64}"`;
-const testClause = String.raw`\[ ${value} (?:=|!=) ${value} \]`;
-const echoedScriptShapes = [
-  /^#(?: .*)?$/, // AL1
-  new RegExp(`^if ${testClause}(?: && ${testClause})?; then$`), // AL2
-  /^echo "[^"\r\n]*"(?: >> "\$GITHUB_STEP_SUMMARY")?(?:; exit [01])?$/, // AL3
-  /^exit [01]$/, /^fi(?: ;;)?$/, // AL4-AL5
-  /^case "[A-Za-z0-9_./,\[\]-]{0,129}" in$/, // AL6
-  /^[A-Za-z0-9_./,\\\[\]|*-]{1,128}\)(?: ;;)?$/, // AL7-AL8
-  /^\*\) echo "[^"\r\n]*"; exit 1 ;;$/, /^esac$/, // AL9-AL10
-  /^shell: \/usr\/bin\/bash -e \{0\}$/, // AL11
-];
-// Narrows the named accepted risk: comment/echo text that carries hard test-failure evidence is never script.
-const hardEvidence = /AssertionError|\bError:|\b(?:FAIL|FAILED)\b\s+\S+\.(?:test|spec)\.|[\w-]+:\s+failure\s+\S+\.(?:test|spec)\.|\b(?:Test Files|Tests)\s+\d+ failed/;
-export const isEchoedScriptLine = line => !hardEvidence.test(line) && echoedScriptShapes.some(shape => shape.test(line));
 
 // Positive causality evidence, not a job-name heuristic. Only a recognized dependency gate
 // transcript can explain a derived failure; empty, arbitrary or contradictory output stays unknown.
@@ -241,40 +225,15 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
         let parsed = false, hasAssertions = false, markers = 0, attributed = 0;
         const jobAssertions = [], jobPaths = new Set(), causalityLines = [], markerLines = [];
         let activePaths = [], capturedOutput = false, unterminatedBlock = false;
-        const derivedJob = derivedFailureJobs.has(localJobName(job.name));
-        let inRunBlock = false, runArmed = false, firstEcho = null;
         let pathIncomplete = false, blankSince = false, headlineUsed = false, unhandledErrors = false; const failHeadingFiles = new Set(); let failHeadings = 0, summaryFiles = null, summaryTests = null;
         for (const rawFull of clean(log.text).split(/\r?\n/)) {
           const overlong = rawFull.length > MAX_LINE;
           const raw = overlong ? rawFull.slice(0, MAX_LINE) : rawFull;
           const line = raw.replace(/^\d{4}-\d\d-\d\dT\S+\s+/, '').trim();
-          // Only an allowlisted header echoed verbatim arms script skipping; AL11 ends it.
-          const overlongRunLine = inRunBlock && overlong;
-          if (derivedJob && inRunBlock) {
-            if (overlong) pathIncomplete = true;
-            if (line.startsWith('##[group]')) return result;
-            if (firstEcho !== null) {
-              runArmed = runArmed && !overlong && line === firstEcho; firstEcho = null;
-              if (runArmed) continue;
-            }
-            if (line === '##[endgroup]') {
-              if (runArmed) return result; // Armed but missing AL11: unread evidence.
-              inRunBlock = false;
-            } else if (!overlong && runArmed && !line.startsWith('##[error]') && isEchoedScriptLine(line)) {
-              if (line === shellMarker) runArmed = false;
-              continue;
-            }
-          } else if (derivedJob && line.startsWith('##[group]Run ')) {
-            inRunBlock = true; firstEcho = line.slice('##[group]Run '.length);
-            runArmed = !overlong && firstEcho !== shellMarker && isEchoedScriptLine(firstEcho);
-            if (overlong) pathIncomplete = true;
-            // A header the allowlist rejects is evidence like any other line and falls through to the normal scan.
-            if (runArmed) { causalityLines.push(line); continue; }
-          }
           // Vitest echoes passing tests' stdout/stderr verbatim. These blocks can contain fake
           // FAILs/assertions/paths; only the next blank line returns us to the runner's own output.
-          if (!overlongRunLine && /^(?:stdout|stderr)\s*\|/.test(line)) { capturedOutput = true; activePaths = []; continue; }
-          if (capturedOutput && !overlongRunLine) {
+          if (/^(?:stdout|stderr)\s*\|/.test(line)) { capturedOutput = true; activePaths = []; continue; }
+          if (capturedOutput) {
             // A blank line, or vitest's own failure/summary headings, ends the captured block.
             if (!line) { capturedOutput = false; continue; }
             // vitest's final summary heading inside a block means the block never ended: whatever it hid is
@@ -325,7 +284,6 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
             for (const path of paths) jobPaths.add(path);
           }
         }
-        if (inRunBlock) return result;
         // Cross-check against vitest's own summary: a captured block, odd formatting or an embedded marker
         // can hide a failing test from the parser, but not from the totals the runner printed itself.
         if ((summaryFiles !== null && summaryFiles !== failHeadingFiles.size)
