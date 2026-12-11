@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import * as mq from '../drain-queue-safety.mjs';
 import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
+import { evaluateTimedOutHistory } from '../mq-timed-out-history.mjs';
 import { enqueuePr } from '../merge-queue-enqueue.mjs';
 import * as daemonEvents from '../daemon-events.mjs';
 vi.mock('../marker-authorship.mjs', async original => ({
@@ -96,6 +97,7 @@ const checkRow = (extra = {}) => ({ id: 71, head_sha: timeoutEntry, status: 'com
 const emptyStatus = () => ({ state: 'pending', total_count: 0, statuses: [] });
 const unboundText = 'no commit binding for merge-queue removal; operator must inspect history and enqueue manually';
 const unknownText = reason => `unknown removal reason "${reason}"; held until classified (event mq-removal-reason-unknown)`;
+const releaseHeldText = 'checks_timed_out retry gates passed; release not yet authorized';
 const holdLine = text => `mq-same-head-failed: #${pr} head ${head} — ${text}`;
 
 // Extend the copied stub with explicit timeout/main transports. Unknown IO still throws.
@@ -142,10 +144,9 @@ function held(f, code) {
   expect(result.code).toBe(code);
   return result;
 }
-function retry(f, k = 1) {
-  const result = f.guard();
-  expect(result.hold).toBe(false);
-  expect(result.line).toContain(`checks_timed_out retry ${k}/2 (`);
+function releaseHeld(f) {
+  const result = held(f, 'timed-out-release-held');
+  expect(result.line).toBe(holdLine(releaseHeldText));
   return result;
 }
 const twoEntries = () => [removal(), add(), removal('checks_timed_out', head, secondEntry)];
@@ -155,9 +156,9 @@ const budgetFixture = () => timedFixture({ events: twoEntries(), main: page([sta
 beforeEach(() => { vi.stubEnv('WE_UNDER_TEST', '1'); vi.useFakeTimers(); vi.setSystemTime(NOW); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
-describe('same-head checks_timed_out bounded retry', () => {
-  it('TO-1 retries the CLEAN #7526 shape with zero runs and empty pending status', () => {
-    expect(retry(timedFixture()).line).toMatch(/checks_timed_out retry 1\/2 \(9a49e1231d49: 0 runs, main green, PR CLEAN\)/);
+describe('same-head checks_timed_out hold-only retry gates', () => {
+  it('TO-1 holds the CLEAN #7526 shape with zero runs and empty pending status', () => {
+    releaseHeld(timedFixture());
   });
   it.each(['failure', 'timed_out', 'cancelled', 'in_progress'])('TO-2 refuses entry outcome %s', outcome => {
     const r = row(timeoutEntry, outcome === 'in_progress' ? { status: outcome, conclusion: null } : { conclusion: outcome });
@@ -260,11 +261,14 @@ describe('same-head checks_timed_out bounded retry', () => {
     await Promise.resolve(); expect(spy).not.toHaveBeenCalled();
   });
   it('TO-8 every new hold line decodes to exactly its named code', () => {
+    expect(mq.MQ_SAME_HEAD_HOLD_CODES).toContain('timed-out-release-held');
+    expect(mq.mqSameHeadHoldCode(holdLine(releaseHeldText))).toBe('timed-out-release-held');
     for (const [code, f] of [
       ['timed-out-history', timedFixture({ events: [removal(), add()] })],
       ['timed-out-run-evidence', timedFixture({ runs: {} })],
       ['timed-out-not-clean', timedFixture({ live: { headRefOid: head, mergeStateStatus: 'BLOCKED' } })],
       ['timed-out-main-not-green', timedFixture({ main: page([]) })],
+      ['timed-out-release-held', timedFixture()],
       ['removal-reason-unknown', timedFixture({ events: [removal('new')] })],
     ]) {
       const result = held(f, code);
@@ -284,13 +288,14 @@ describe('same-head checks_timed_out bounded retry', () => {
     expect(held(f, 'removal-unbound').line).toBe(holdLine(unboundText));
     expect(f.toCalls()).toHaveLength(0); expect(f.appendEvent).not.toHaveBeenCalled();
   });
-  it('TO-10 timeout and failed_checks infra retries reach the same drain enqueue arguments and expectedHeadOid', () => {
+  it.each([['timeout', timedFixture], ['failed_checks infra', infraFixture]])('TO-10 %s: timeout is held without enqueue; infra preserves enqueue arguments and expectedHeadOid', (_name, makeFixture) => {
     const source = readFileSync(new URL('../../merge-ai-prs.mjs', import.meta.url), 'utf8');
     const start = source.indexOf('  function enqueueWithSameHeadGuard(');
     const end = source.indexOf('  // xym8nt4', start);
     expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
     const enqueueCalls = [], mutationCalls = [];
-    for (const f of [timedFixture(), infraFixture()]) {
+    const f = makeFixture();
+    {
       const strategy = { enqueue: vi.fn((candidate, sha, options) => {
         enqueueCalls.push([candidate, sha, { ...options, sameHeadAdmission: undefined }]);
         let queued = false;
@@ -312,14 +317,25 @@ describe('same-head checks_timed_out bounded retry', () => {
       }) };
       const deps = { assertCapability: () => null, localSlug: repo, DRY_RUN: false,
         createMqSameHeadRefreshOptions: () => undefined, mqSameHeadRefreshStore: {},
-        mqSameHeadGuard: options => f.guard(options), mergeStrategy: strategy,
+        mqSameHeadGuard: vi.fn(options => f.guard(options)), mergeStrategy: strategy,
         process: { stderr: { write: vi.fn() } } };
       const enqueue = new Function(...Object.keys(deps), source.slice(start, end) + '\nreturn enqueueWithSameHeadGuard;')(...Object.values(deps));
-      expect(enqueue({ repo, num: pr }, head, {}, () => null)).toEqual({ enqueued: true });
-      expect(strategy.enqueue).toHaveBeenCalledTimes(1);
+      const result = enqueue({ repo, num: pr }, head, {}, () => null);
+      if (f.events[0].reason === 'checks_timed_out') {
+        expect(deps.mqSameHeadGuard.mock.results[0].value.hold).toBe(true);
+        expect(deps.mqSameHeadGuard.mock.results[0].value.code).toBe('timed-out-release-held');
+        expect(result).toEqual({ enqueued: false, kind: 'mq-same-head-failed',
+          reason: holdLine(releaseHeldText), cause: 'unknown' });
+        expect(strategy.enqueue).not.toHaveBeenCalled();
+        expect(enqueueCalls).toHaveLength(0); expect(mutationCalls).toHaveLength(0);
+        return;
+      } else {
+        expect(result).toEqual({ enqueued: true });
+        expect(strategy.enqueue).toHaveBeenCalledTimes(1);
+      }
     }
-    expect(enqueueCalls).toHaveLength(2); expect(enqueueCalls[0]).toEqual(enqueueCalls[1]);
-    expect(mutationCalls).toHaveLength(2); expect(mutationCalls[0]).toEqual(mutationCalls[1]);
+    expect(enqueueCalls).toEqual([[{ repo, num: pr }, head, { sameHeadAdmission: undefined }]]);
+    expect(mutationCalls).toHaveLength(1);
     const args = mutationCalls[0][1];
     expect(args).toContain(`sha=${head}`);
     expect(args.join(' ')).toContain('expectedHeadOid:$sha');
@@ -339,9 +355,9 @@ describe('same-head checks_timed_out bounded retry', () => {
   ])('%s refuses combined status %s', (_id, _name, status) => {
     held(timedFixture({ statuses: { [timeoutEntry]: status } }), 'timed-out-run-evidence');
   });
-  it('TO-11 empty pending/0 is absence of statuses and permits retry', () => { retry(timedFixture()); });
-  it('TO-11h success with one status permits retry', () => {
-    retry(timedFixture({ statuses: { [timeoutEntry]: { state: 'success', total_count: 1, statuses: [{ state: 'success' }] } } }));
+  it('TO-11 empty pending/0 is absence of statuses and still holds after gates pass', () => { releaseHeld(timedFixture()); });
+  it('TO-11h success with one status still holds after gates pass', () => {
+    releaseHeld(timedFixture({ statuses: { [timeoutEntry]: { state: 'success', total_count: 1, statuses: [{ state: 'success' }] } } }));
   });
 
   it.each([
@@ -372,14 +388,14 @@ describe('same-head checks_timed_out bounded retry', () => {
     expect(result.hold).toBe(true);
     expect(result.code).toBe('timed-out-run-evidence');
   });
-  it('TO-CR-8 completed success and neutral check runs permit retry', () => {
+  it('TO-CR-8 completed success and neutral check runs still hold after gates pass', () => {
     const f = timedFixture({ checkRuns: { [timeoutEntry]: checkPage([checkRow(), checkRow({ id: 72, conclusion: 'neutral' })]) } });
-    retry(f);
+    releaseHeld(f);
     expect(f.toCalls().filter(([, args]) => args.includes(`repos/${repo}/commits/${timeoutEntry}/check-runs?filter=all&per_page=100`))).toHaveLength(1);
   });
 
   it('TO-RB two entries and stale-but-HEAD main use exactly nine TO reads', () => {
-    const f = budgetFixture(); retry(f, 2);
+    const f = budgetFixture(); releaseHeld(f);
     expect(f.toCalls()).toHaveLength(9);
     expect(f.exec.mock.calls).toHaveLength(11); // queue state + timeline, no REST binding
     expect(f.toCalls().filter(([, a]) => a.some(v => v.includes('/actions/runs?head_sha=')))).toHaveLength(2);
@@ -397,7 +413,7 @@ describe('same-head checks_timed_out bounded retry', () => {
   });
   it('TO-RB-c conflict plus timeout reads merge state exactly once', () => {
     const f = timedFixture({ events: [removal('merge_conflict'), removal()] });
-    retry(f); expect(f.mergeReads()).toHaveLength(1);
+    releaseHeld(f); expect(f.mergeReads()).toHaveLength(1);
   });
   it('TO-RB-d conflict plus timeout with failed run never reads merge state', () => {
     const f = timedFixture({ events: [removal('merge_conflict'), removal()], runs: { [timeoutEntry]: page([row(timeoutEntry, { conclusion: 'failure' })]) } });
@@ -413,7 +429,8 @@ describe('same-head checks_timed_out bounded retry', () => {
   it('TO-RB-e out-of-range budget cannot raise the nine-read cap', () => {
     const f = budgetFixture();
     const result = f.guard({ timedOutReadMax: 99 });
-    expect(result.hold).toBe(false); expect(result.line).toContain('checks_timed_out retry 2/2');
+    expect(result.hold).toBe(true); expect(result.code).toBe('timed-out-release-held');
+    expect(result.line).toBe(holdLine(releaseHeldText));
     expect(f.toCalls()).toHaveLength(9);
   });
   it('TO-12 three conflicts take precedence with the exact existing cap hold', () => {
@@ -422,8 +439,27 @@ describe('same-head checks_timed_out bounded retry', () => {
     expect(result.line).toBe(holdLine('repeated merge_conflict ejection (3 times); operator must inspect history and enqueue manually'));
     expect(f.toCalls()).toHaveLength(0);
   });
-  it('TO-12b two conflicts plus timeout still earn retry 1/2', () => {
-    retry(timedFixture({ events: [removal('merge_conflict'), removal('merge_conflict'), removal()] }));
+  it('TO-12b two conflicts plus timeout still hold after gates pass', () => {
+    releaseHeld(timedFixture({ events: [removal('merge_conflict'), removal('merge_conflict'), removal()] }));
+  });
+  it.each([
+    ['zero runs', () => [removal()], []],
+    ['successful run', () => [removal()], [{ status: 'completed', conclusion: 'success' }]],
+    ['neutral run', () => [removal()], [{ status: 'completed', conclusion: 'neutral' }]],
+    ['skipped run', () => [removal()], [{ status: 'completed', conclusion: 'skipped' }]],
+    ['two entries', twoEntries, []],
+    ['one conflict', () => [removal('merge_conflict'), removal()], []],
+    ['two conflicts', () => [removal('merge_conflict'), removal('merge_conflict'), removal()], []],
+  ])('NEGATIVE merge-path: no release on any TO gate pass (%s)', (_name, events, rows) => {
+    const nodes = events(), history = evaluateTimedOutHistory({ timeline: timeline(...nodes), head });
+    expect(history.ok).toBe(true);
+    const result = mq.decideMqSameHead({ pr, head, timeline: timeline(...nodes),
+      retryEvidence: { timedOut: { history,
+        runs: Object.fromEntries(history.entries.map(oid => [oid, { state: 'read', rows }])),
+        mergeState: 'CLEAN', mainGreen: true } } });
+    expect(result.hold).toBe(true);
+    expect(result.code).toBe('timed-out-release-held');
+    expect(result.line).toBe(holdLine(releaseHeldText));
   });
   it('TO-C1 existing failed_checks infra retry is unchanged', () => {
     const result = infraFixture().guard();
@@ -432,11 +468,13 @@ describe('same-head checks_timed_out bounded retry', () => {
   });
   it.each(['same', 'older', 'unbound'])('TO-C2 checks_timed_out %s never writes an unknown-reason event', binding => {
     const f = timedFixture({ events: [removal('checks_timed_out', binding === 'older' ? prior : binding === 'unbound' ? null : head)] });
-    f.guard(); expect(f.appendEvent).not.toHaveBeenCalled();
+    if (binding === 'same') releaseHeld(f);
+    else expect(f.guard().hold).toBe(binding === 'unbound');
+    expect(f.appendEvent).not.toHaveBeenCalled();
   });
-  it('TO-1 [MP-14] retry is stateless across independent passes with identical GitHub evidence', () => {
+  it('TO-1 [MP-14] release hold is stateless across independent passes with identical GitHub evidence', () => {
     const a = timedFixture(), b = timedFixture();
-    const first = retry(a), second = retry(b);
+    const first = releaseHeld(a), second = releaseHeld(b);
     expect(second).toEqual(first); expect(a.events).toEqual(b.events);
     expect(a.appendEvent).not.toHaveBeenCalled(); expect(b.appendEvent).not.toHaveBeenCalled();
   });
@@ -496,7 +534,9 @@ it('TM-EQ main-green verdict equals the existing failed_checks reader on six sha
     const a = infraFixture(main, mainHead), b = timedFixture({ main, mainHead });
     const old = a.guard(), next = b.guard();
     expect(old.line.includes('failed_checks infra retry'), name).toBe(green);
-    expect(next.line.includes('checks_timed_out retry'), name).toBe(green);
+    expect(next.hold, name).toBe(true);
+    expect(next.code, name).toBe(green ? 'timed-out-release-held' : 'timed-out-main-not-green');
+    if (green) expect(next.line, name).toBe(holdLine(releaseHeldText));
     if (!green) {
       expect(old.reason, name).toContain('main CI is not green');
       expect(next.code, name).toBe('timed-out-main-not-green');

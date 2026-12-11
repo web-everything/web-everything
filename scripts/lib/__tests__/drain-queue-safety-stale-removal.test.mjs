@@ -178,7 +178,7 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
     expect(f.bindings()).toEqual([`mq-same-head-binding: #${pr} head ${H} hold=no code=none removals=${Array(20).fill(`${M}:${O}:timeline:ci_ dead`).join(',')},+5 more`]);
     const manual = fixture([removal('manual')]); manual.guard(); expect(manual.bindings()).toEqual([]);
   });
-  it('T12 all twenty-one hold sites have distinct non-enumerable codes and unchanged decodable text', () => {
+  it('T12 all twenty-two hold sites have distinct non-enumerable codes and unchanged decodable text', () => {
     const cases = [
       ['head-invalid', 'missing or invalid head', [], { head: undefined }],
       ['timeline-unreadable', 'unreadable merge-queue timeline; inspect timeline before retrying', [], { timeline: {} }],
@@ -205,9 +205,11 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
       ['timed-out-run-evidence', timedOut({ runs: {} })],
       ['timed-out-not-clean', timedOut({ mergeState: 'UNSTABLE' })],
       ['timed-out-main-not-green', timedOut({ mainGreen: false })],
+      ['timed-out-release-held', timedOut()],
     ]) {
       const result = decide([removal('checks_timed_out')], { retryEvidence: { timedOut: evidence }, mergeState: evidence.mergeState });
       expect(result.hold).toBe(true); expect(result.code).toBe(code);
+      if (code === 'timed-out-release-held') expect(result.line).toBe(holdLine('checks_timed_out retry gates passed; release not yet authorized'));
       expect(Object.keys(result)).toEqual(['hold', 'line']);
       expect(mq.mqSameHeadHoldCode(result.line)).toBe(code);
       codes.push(result.code);
@@ -221,7 +223,7 @@ describe('same-head stale removal binding (injected GitHub and policy; memory-on
     const queue = fixture([], { head: 'bad' }).guard(); codes.push(queue.code);
     expect(queue.line).toBe(holdLine('unreadable or mismatched live merge-queue state; inspect queue before retrying', 'bad'));
     expect(mq.mqSameHeadHoldCode(queue.line)).toBe('queue-state-unreadable');
-    expect(new Set(codes).size).toBe(21); expect([...mq.MQ_SAME_HEAD_HOLD_CODES].sort()).toEqual(codes.sort());
+    expect(new Set(codes).size).toBe(22); expect([...mq.MQ_SAME_HEAD_HOLD_CODES].sort()).toEqual(codes.sort());
     expect(Object.isFrozen(mq.MQ_SAME_HEAD_HOLD_CODES)).toBe(true);
     for (const head of ['ab cd', 'a\u0000b', '']) {
       const result = decide([], { head });
