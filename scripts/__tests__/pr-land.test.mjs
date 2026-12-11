@@ -1230,6 +1230,33 @@ describe('parseLsRemoteSha — exactly one matching full head is required', () =
 
 describe('redactPushStderr — credentials never reach output', () => {
   const refs = { SRC: 'HEAD', REF: 'lane/redaction', REMOTE: 'origin', sha: 'a'.repeat(40) };
+  it('redacts malformed userinfo with an unescaped slash', () => {
+    const stderr = "fatal: unable to access 'https://user:pA55/word@127.0.0.1:invalid/o/r/': URL rejected: Port number was not a decimal number between 0 and 65535";
+    for (const output of [redactPushStderr(stderr), pushFailedDetail({ status: 128, stderr }, refs)]) {
+      expect(output).not.toContain('pA55');
+      expect(output).not.toContain('word@');
+      expect(output).toContain('://***@127.0.0.1:invalid/o/r/');
+    }
+  });
+  it('redacts userinfo with an unescaped @', () => {
+    const stderr = "fatal: unable to access 'https://user:p@ss@host/o/r/'";
+    for (const output of [redactPushStderr(stderr), pushFailedDetail({ status: 128, stderr }, refs)]) {
+      expect(output).not.toContain('p@ss');
+      expect(output).not.toContain('ss@host');
+      expect(output).toContain('://***@host');
+    }
+  });
+  it('redacts credentials spanning the stderr tail boundary', () => {
+    for (const stderr of [
+      'x'.repeat(590) + 'ghp_' + 'A'.repeat(40),
+      // Taking the tail first would discard the token prefix and expose its body.
+      'x'.repeat(590) + 'ghp_' + 'A'.repeat(600),
+    ]) {
+      for (const output of [redactPushStderr(stderr), pushFailedDetail({ status: 128, stderr }, refs)]) {
+        expect(output).not.toMatch(/A{4,}/);
+      }
+    }
+  });
   it.each(['ghp_ABC123', 'gho_ABC123', 'ghu_ABC123', 'ghs_ABC123', 'ghr_ABC123', 'github_pat_ABC123',
     'https://x-access-token:ghs_ABC123@github.com/o/r', 'https://user:password@github.com/o/r',
     'https://secretToken@github.com/o/r', 'x-access-token:secretValue'])
@@ -1323,6 +1350,17 @@ describe('push catch wiring — only already-current reaches PR discovery', () =
     expect(value.stderr).toContain('Permission denied');
     expect(value.detail).not.toContain('ghs_ABC123');
     expect(value.detail.length).toBeLessThan(2000);
+  });
+  it.each([
+    ['slash', 'https://user:pA55/word@127.0.0.1:invalid/o/r/', /pA55|word@/],
+    ['@', 'https://user:p@ss@host/o/r/', /p@ss|ss@host/],
+    ['tail boundary', 'x'.repeat(590) + 'ghp_' + 'A'.repeat(600), /A{4,}/],
+  ])('masks %s credentials across the emitted payload and logs', (_variant, stderr, secret) => {
+    const result = runPush({ status: 128, stderr }, '');
+    expect(result.reachedPrDiscovery).toBe(false);
+    expect(result.emitted).toHaveLength(1);
+    expect(result.emitted[0].value.reason).toBe('push-failed');
+    expect(JSON.stringify({ emitted: result.emitted, logs: result.logs })).not.toMatch(secret);
   });
   it('a matching remote head with no hook marker is information only: push-failed, no PR discovery, note in detail', () => {
     const result = runPush({ status: 128, stderr: 'https://x-access-token:ghs_ABC123@github.com/o/r' },

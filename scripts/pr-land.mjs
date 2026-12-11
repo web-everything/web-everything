@@ -832,8 +832,10 @@ export function resolveFinishGuardVerdict({ gitDir, headSha, remote, base, runGi
 /** Redact before taking the tail so a truncated credential cannot escape masking. */
 export function redactPushStderr(text) {
   return String(text ?? '')
-    .replace(/:\/\/[^\s/@]+@/g, '://***@')
-    .replace(/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, '***')
+    // Malformed userinfo can contain slashes or @; mask through the last @.
+    .replace(/:\/\/\S*@/g, '://***@')
+    // Tokens can be concatenated with other text, including at the tail boundary.
+    .replace(/(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, '***')
     .replace(/x-access-token:[^\s@]+/gi, 'x-access-token:***')
     .replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
     .replace(/\s+/g, ' ').trim().slice(-600);
