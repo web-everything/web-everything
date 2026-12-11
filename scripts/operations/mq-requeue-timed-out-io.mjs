@@ -5,12 +5,24 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
-/** Preserve the shared live GitHub reader and isolate every nested Git read from fsmonitor and GIT_* overrides. */
+import { GIT_REPO_ENV_KEYS, CREDENTIAL_ROUTING_ENV_RE, LANE_CONFIG_LIST_ARGS, hardenLaneGitArgs, laneGitHardeningEnv,
+  laneFilterDrivers, riskyLaneConfig, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
+/** Preserve the shared live GitHub reader. Every Git read gets the shared lane pins (hooks, ssh, stat trust, ...) and
+ *  refuses a checkout whose local config names a command, remote rewrite or filter driver. */
 export function createMqLiveReader(exec = execFileSyncThrottled) {
-  const live = createLiveGhReader(exec);
-  return (file, args, opts = {}) => file !== 'git' ? live(file, args, { ...options, ...opts })
-    : live(file, ['-c', 'core.fsmonitor=false', ...args], { ...options, ...opts,
-      env: Object.fromEntries(Object.entries(opts.env ?? process.env).filter(([key]) => !key.startsWith('GIT_'))) });
+  const live = createLiveGhReader(exec), checked = new Set();
+  const gitEnv = base => laneGitHardeningEnv(scrubGitRepoEnv(base ?? process.env), { credentialPins: false });
+  return (file, args, opts = {}) => {
+    if (file !== 'git') return live(file, args, { ...options, ...opts });
+    const c = args.indexOf('-C'), dir = opts.cwd ?? (c >= 0 ? args[c + 1] : process.cwd());
+    if (!checked.has(dir)) {
+      const list = String(live('git', [...LANE_CONFIG_LIST_ARGS], { ...options, cwd: dir, env: gitEnv(opts.env) }));
+      const risky = [...riskyLaneConfig(list), ...laneFilterDrivers(list)];
+      if (risky.length) throw new Error(`risky local git config in ${dir}: ${[...new Set(risky)].join(', ')}`);
+      checked.add(dir);
+    }
+    return live(file, hardenLaneGitArgs(args), { ...options, ...opts, env: gitEnv(opts.env) });
+  };
 }
 import { MQ_REQUEUE_EFFECT, planMqRequeue, sameAuthorization, evaluateTimedOutHistory,
   buildRequeueComment, renderRequeueVerdict, terminalSafe } from './mq-requeue-timed-out.mjs';
@@ -29,7 +41,7 @@ const { standingRulingScope, headIsCardOnly } = await import('../conveyor/standi
 const { readHumanSurfaceNetFiles } = await import('../lib/human-surface-net-diff.mjs');
 const { readCardGroupStateUnreadable, cardGroupHold, readGroupState, resolveCardGroupStatePath } = await import('../lib/card-group.mjs');
 const { checkBornAsCollision } = await import('../lib/drain-poison-guard.mjs');
-const { requestOperatorQueueEntry } = await import('../lib/merge-queue-enqueue.mjs');
+const { enqueuePr } = await import('../lib/merge-queue-enqueue.mjs');
 
 const livePlans = new Map();
 export const __livePlanCount = () => livePlans.size;
@@ -51,10 +63,11 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
     if (!interactive()) throw new Error(terminalRequired);
     if (String(env.WE_GH_READ_MEMO_DIR ?? '').trim()) throw new Error('unset WE_GH_READ_MEMO_DIR and re-run');
     if (typeof actor !== 'string' || !actor.trim()) throw new Error('actor required before reading authorization; re-run the command');
-    // Nested readers that take no exec read git with inherited overrides, so any GIT_* variable refuses the run.
-    const gitKeys = Object.keys({ ...process.env, ...env }).filter(k => k.startsWith('GIT_')).sort();
+    // Nested readers that take no exec read git with inherited env: refuse repo, config, command and credential keys.
+    const gitKeys = Object.keys({ ...process.env, ...env }).filter(k => GIT_REPO_ENV_KEYS.includes(k) || /^GIT_CONFIG_(KEY|VALUE)_/.test(k)
+      || ['GIT_EXTERNAL_DIFF', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_EXEC_PATH'].includes(k)
+      || CREDENTIAL_ROUTING_ENV_RE.test(k)).sort();
     if (gitKeys.length) throw new Error(`unset ${gitKeys.join(', ')} and re-run`);
-    // One canonical slug (GitHub full_name, lower case, follows renames) feeds every local-state and GitHub read.
     const canonical = readCanonicalSlug(repo, { exec: liveExec });
     if (!canonical || canonical !== repo) throw new Error(`use the canonical repo slug ${canonical ?? '(unreadable)'} and re-run`);
     const mergeGate = await loadMergeGate();
@@ -85,7 +98,7 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
       } });
     let source;
     try {
-      const gitEnv = Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([k]) => !k.startsWith('GIT_')));
+      const gitEnv = { ...process.env, ...env };
       const root = String(liveExec('git', ['rev-parse', '--show-toplevel'], { ...options, cwd: dirname(fileURLToPath(import.meta.url)), env: gitEnv })).trim();
       const head = String(liveExec('git', ['rev-parse', 'HEAD'], { ...options, cwd: root, env: gitEnv })).trim();
       const paths = String(liveExec('git', ['status', '--porcelain', '--untracked-files=all'], { ...options, cwd: root, env: gitEnv })).trim();
@@ -131,7 +144,6 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
       const appId = resolveWeAppId({ env }).appId;
       const readCheck = () => readRedTeamCheckFact({ repo, pr, headSha: head, appId, gh });
       const readHold = () => readRedTeamPublicationHoldFact({ repo, pr, headSha: head, gh });
-      // check -> hold -> check -> hold, as the shared gatherer reads it, whatever the gate source.
       let fact = readCheck();
       if (fact.ok) {
         const hold = readHold();
@@ -143,7 +155,6 @@ export function createMqRequeueReader({ exec = execFileSyncThrottled, env = proc
       const pages = readJson(['api', '--paginate', '--slurp', `repos/${repo}/issues/${pr}/comments`]);
       if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) throw new Error('comments unreadable');
       const comments = pages.flat(), reviews = live?.reviews;
-      // The card-only judgement reads git through liveExec, in the located clone (no raw spawn, no inherited GIT_*).
       const standingRuling = standingRulingScope({ repo, pr: { number: pr, headRefOid: head, comments } }, {
         cardOnly: o => headIsCardOnly(o, { readNet: (a, opts) => readHumanSurfaceNetFiles(a, { ...opts,
           git: (dir, args) => String(liveExec('git', ['-C', dir, ...args], options)), gitDirFor: () => captured.cwd }) }) });
@@ -204,7 +215,6 @@ export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = cr
     if (!cred.token || !cred.bin || login !== verdict.operatorLogin || login !== actor) throw new Error('operator credential changed; nothing written');
     const queue = readMergeQueueState({ repo, pr, readJson });
     if (queue.error || queue.head !== head || queue.inQueue !== false) throw new Error('queue state changed or unreadable; nothing written');
-    // The shared CLI's final recheck: a freeze published, or main turning red, during the reads above still holds.
     const mergeGate = await loadMergeGate(), at = freshRead.freezeAt;
     if (!mergeGate || !at || !freshRead.freezeFirst || freshRead.mainCiFirst === undefined)
       throw new Error('freeze and main CI recheck unavailable; nothing written');
@@ -216,17 +226,22 @@ export function createMqRequeueSinks({ exec = execFileSyncThrottled, reader = cr
         exempt: mergeGate.isMainFixPr(freshRead.prFacts, mainCiRecheck?.redShas || []) });
     if (!rechecked.ok) throw new Error(`${errorLine(rechecked.reason)}; nothing written`);
     let error = null, phase = 'enqueue failure';
+    // The shared enqueue path re-reads head, base, workflow surface and queue state, asks admission, then confirms.
+    const operatorExec = (file, args, opts = {}) => file === 'gh' ? exec(cred.bin, args, { ...opts, env: operatorEnv(cred.token) })
+      : liveExec(file, args, opts);
+    const timedOutAdmission = () => {
+      try {
+        const history = evaluateTimedOutHistory({ timeline: readMqTimeline({ repo, pr, exec: liveExec }), head });
+        const now = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'baseRefName,headRefOid']);
+        if (history.ok && now?.baseRefName === freshRead.defaultBranch && now?.headRefOid === head) return { hold: false };
+        return { hold: true, line: `mq-same-head-failed: ${history.ok ? 'base or head changed' : history.detail}` };
+      } catch (e) { return { hold: true, line: `mq-same-head-failed: ${errorLine(e)}` }; }
+    };
     try {
-      const result = requestOperatorQueueEntry({ nodeId: live.id, headSha: head, bin: cred.bin, env: operatorEnv(cred.token), exec });
-      if (result?.errors?.length) throw new Error(result.errors.map(e => e?.message).join('; '));
-      if (typeof result?.data?.enqueuePullRequest?.mergeQueueEntry?.id !== 'string' || !result.data.enqueuePullRequest.mergeQueueEntry.id.trim())
-        throw new Error('enqueue response unreadable; inspect the queue before re-running');
+      const result = enqueuePr({ repo, num: Number(pr), headSha: head, cwd: at.board, exec: operatorExec, sameHeadAdmission: timedOutAdmission });
+      if (result?.already) error = 'planned head already queued (not ours)';
+      else if (result?.ok !== true) { error = errorLine(result?.error ?? 'enqueue refused'); if (result?.unconfirmed) phase = 'not confirmed'; }
     } catch (e) { error = errorLine(e); }
-    if (!error) {
-      phase = 'not confirmed';
-      const q = readMergeQueueState({ repo, pr, readJson });
-      if (q.error || q.head !== head || q.inQueue !== true) error = q.error || 'planned head not confirmed queued';
-    }
     const queued = !error;
     let commentUrl = null, commentError = null;
     let dir;

@@ -206,6 +206,10 @@ function fixture() {
     const c = { bin, args: [...args], opts }; f.calls.push(c); f.events.push(c);
     const a = args.join(' '), json = JSON.stringify;
     if (bin === 'git') {
+      if (args.includes('--show-scope')) return f.configList ?? '';
+      if (args.includes('cat-file')) return '';
+      if (args.includes('diff') && args.includes('-z')) return (f.pinnedFiles ?? f.files ?? []).join('\0');
+      if (args.includes('ls-remote')) return `${'b'.repeat(40)}\trefs/heads/${f.base}\n`;
       if (args.includes('--show-toplevel')) return moduleCheckout;
       if (args.includes('rev-parse')) return head;
       if (args.includes('status')) return f.porcelain;
@@ -233,7 +237,8 @@ function fixture() {
         nodes: f.nodes, pageInfo: { hasPreviousPage: false } } } } } });
     }
     if (a.includes('isInMergeQueue')) {
-      const state = f.mutated ? f.verification : (f.queued ? 'queued' : 'absent');
+      f.queueReads = (f.queueReads ?? 0) + 1;
+      const state = f.mutated ? f.verification : (f.queued || (f.queuedAfter != null && f.queueReads > f.queuedAfter) ? 'queued' : 'absent');
       if (state === 'unreadable') throw new Error('queue unreadable');
       return json({ data: { repository: { pullRequest: {
         isInMergeQueue: state !== 'absent', headRefOid: state === 'other-head' ? otherHead : head } } } });
@@ -391,6 +396,7 @@ it('I4 #7526 registration prints every gate and plan before confirmation, then p
   const f = fixture(), b = await binding(f), { verdict, effects } = await declaredPlan(b);
   expect(effects).toHaveLength(1);
   const result = await b.sinks[MQ_REQUEUE_EFFECT](effects[0].payload);
+  expect(result.error).toBeUndefined();
   expect(result).toMatchObject({ outcome: 'applied', queued: true, commentUrl: expect.any(String) });
   const confirmAt = f.events.findIndex(e => e.confirm);
   const beforeConfirm = f.events.slice(0, confirmAt).map(e => e.stdout ?? '').join('');
@@ -591,7 +597,7 @@ it.each(['dirty', 'skip-worktree', 'fsmonitor'])('I25 source isolation: %s', asy
   if (kind === 'fsmonitor') {
     const exec = f.exec.getMockImplementation();
     f.exec.mockImplementation((bin, args, opts) => {
-      if (bin === 'git' && !args.includes('core.fsmonitor=false')) hookCalls++;
+      if (bin === 'git' && !Object.values(opts?.env ?? {}).includes('core.fsmonitor')) hookCalls++;
       return exec(bin, args, opts);
     });
   }
@@ -603,8 +609,8 @@ it.each(['dirty', 'skip-worktree', 'fsmonitor'])('I25 source isolation: %s', asy
     expect(source.some(c => c.args.includes(verb)), verb).toBe(true);
   for (const c of source) {
     expect(c.opts.cwd).not.toBe(f.root); expect(c.opts.cwd).toBeTruthy();
-    expect(c.args).toContain('core.fsmonitor=false');
-    expect(Object.keys(c.opts.env ?? {}).filter(k => k.startsWith('GIT_'))).toEqual([]);
+    expect(Object.values(c.opts.env ?? {})).toContain('core.fsmonitor');
+    expect(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'].filter(k => k in (c.opts.env ?? {}))).toEqual([]);
   }
   if (kind === 'fsmonitor') expect(hookCalls).toBe(0);
 });
@@ -669,8 +675,9 @@ it('I33 the card-only read goes through liveExec in the located clone, never the
   const [, , deps] = ports.wiring.find(([k]) => k === 'standing');
   expect(deps.cardOnly({ repo, number: pr, head })).toBe(true);
   const call = f.calls.find(c => c.bin === 'git' && c.args.includes('merge-base'));
-  expect(call.args.slice(0, 4)).toEqual(['-c', 'core.fsmonitor=false', '-C', f.root]);
-  expect(Object.keys(call.opts.env ?? {}).filter(k => k.startsWith('GIT_'))).toEqual([]);
+  expect(call.args.slice(0, 2)).toEqual(['-C', f.root]);
+  expect(Object.values(call.opts.env ?? {})).toContain('core.hooksPath');
+  expect(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'].filter(k => k in (call.opts.env ?? {}))).toEqual([]);
   expect(ports.bypass).toEqual([]);
 });
 // Audit r2 (J4): an empty or control-only error message must still read as a failure.
@@ -696,6 +703,61 @@ it('I31 the bornAs guard reads the repository default branch, and refuses when i
     const g = fixture(); g.defaultBranch = value;
     await refused(g, async () => planMqRequeue(await reader(g)(context), input));
   }
+});
+// S3 (J6): the sink calls the shared enqueue path instead of re-deriving its authorization.
+it('E1 the sink enqueues through the shared path: located clone, operator credential, hardened git', async () => {
+  const f = fixture(); const { verdict, result } = await outcome(f);
+  expect(result).toMatchObject({ outcome: 'applied', queued: true });
+  const enqueue = f.calls.find(isEnqueue);
+  expect(enqueue.bin).toBe('operator-gh'); expect(enqueue.opts.env.GH_TOKEN).toBe('operator-token');
+  expect(enqueue.args.join(' ')).toContain(`expectedHeadOid`);
+  const gitCalls = f.calls.filter(c => c.bin === 'git' && c.args.includes('fetch'));
+  expect(gitCalls.length).toBeGreaterThan(0);
+  for (const c of gitCalls) { expect(c.opts.cwd).toBe(f.root); expect(Object.values(c.opts.env)).toContain('core.hooksPath'); }
+  expect(verdict.repo).toBe(repo);
+});
+it.each([
+  ['the PR is retargeted to a non-default base', f => { f.base = 'release'; }],
+  ['a workflow file is in the diff against the new base', f => { f.pinnedFiles = ['.github/workflows/ci.yml']; }],
+])('E2 retarget after the fresh read: %s makes zero mutations', async (_name, mutate) => {
+  const f = fixture(); const { verdict, apply } = await sinkRecheck(f, () => mutate(f));
+  const result = await apply({ verdict });
+  expect(result).toMatchObject({ outcome: 'failed', queued: false });
+  expect(f.calls.some(isEnqueue)).toBe(false);
+});
+it.each([
+  ['an add is newer than the last removal', f => { f.nodes = [removal(), { __typename: 'AddedToMergeQueueEvent' }]; }],
+  ['the two-add cap is reached', f => { f.nodes = [removal(), { __typename: 'AddedToMergeQueueEvent' }, { __typename: 'AddedToMergeQueueEvent' }]; }],
+])('E3 a queue event after the snapshot: %s makes zero mutations', async (_name, mutate) => {
+  const f = fixture(); const { verdict, apply } = await sinkRecheck(f, () => mutate(f));
+  const result = await apply({ verdict });
+  expect(result).toMatchObject({ outcome: 'failed', queued: false });
+  expect(f.calls.some(isEnqueue)).toBe(false);
+});
+it.each([
+  [{ GIT_EDITOR: 'true', GIT_PAGER: 'cat' }, true],
+  [{ GIT_DIR: '/x.git' }, false], [{ GIT_CONFIG_COUNT: '1' }, false], [{ GIT_SSH_COMMAND: 'ssh -v' }, false],
+  [{ GIT_EXTERNAL_DIFF: 'x' }, false], [{ GIT_TRACE_CURL: '1' }, false],
+])('E6 inherited env %j %s', async (extra, allowed) => {
+  const f = fixture();
+  if (allowed) await expect(reader(f, { env: { ...f.env, ...extra } })(context)).resolves.toBeTruthy();
+  else {
+    await expect(reader(f, { env: { ...f.env, ...extra } })(context)).rejects.toThrow(new RegExp(Object.keys(extra)[0]));
+    expect(f.calls).toEqual([]);
+  }
+});
+it('E4 a clone whose local config names a command, remote rewrite or filter is refused before any git read', async () => {
+  const f = fixture(); f.configList = 'local\0remote.origin.uploadpack\nsh -c evil\0';
+  const read = await reader(f)(context).catch(e => e);
+  expect(f.calls.some(c => c.bin === 'git' && c.args.includes('--show-toplevel'))).toBe(false);
+  expect(read.source?.error ?? String(read)).toMatch(/risky local git config|uploadpack/);
+});
+it('E7 an already-queued result is a failure that is not ours', async () => {
+  const f = fixture(); f.queuedAfter = 1;
+  const { verdict, result } = await outcome(f);
+  expect(result).toMatchObject({ outcome: 'failed', queued: false, error: expect.stringMatching(/not ours/) });
+  expect(f.calls.some(isEnqueue)).toBe(false);
+  expect(await finishedCode(verdict, result)).not.toBe(0);
 });
 const sinkRecheck = async (f, mutate) => {
   const { read, verdict } = await planned(f);
