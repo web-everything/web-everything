@@ -222,11 +222,16 @@ export function readForcePushes({ repo, number }, { gh = ghApp } = {}) {
     if (!Array.isArray(batch) || batch.length > 100) throw new Error('force-pushes: invalid timeline page; operator timeline inspection required');
     for (const event of batch) {
       if (!event || typeof event !== 'object' || Array.isArray(event)
-        || typeof event.event !== 'string' || !event.event.trim()
-        || typeof event.created_at !== 'string' || !Number.isFinite(Date.parse(event.created_at))) {
-        throw new Error('force-pushes: invalid timeline event or created_at');
+        || typeof event.event !== 'string' || !event.event.trim()) {
+        throw new Error('force-pushes: invalid timeline event');
       }
-      if (event.event === 'head_ref_force_pushed') times.push(event.created_at);
+      // Timeline kinds have different timestamp schemas; only force-push times are evidence here.
+      if (event.event === 'head_ref_force_pushed') {
+        if (typeof event.created_at !== 'string' || !Number.isFinite(Date.parse(event.created_at))) {
+          throw new Error('force-pushes: invalid timeline event or created_at');
+        }
+        times.push(event.created_at);
+      }
     }
     if (batch.length < 100) return times;
   }

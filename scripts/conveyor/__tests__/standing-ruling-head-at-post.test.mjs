@@ -272,16 +272,43 @@ describe('readForcePushes', () => {
     const f = timeline([[event(), event({ event: 'commented' }), event({ created_at: stamp(90) })]]);
     expect(f.run()).toEqual([stamp(30), stamp(90)]);
   });
+  it.each([
+    ['committed', { event: 'committed', author: { date: stamp(-60) }, committer: { date: stamp(-60) } }],
+    ['reviewed', { event: 'reviewed', submitted_at: stamp(-30) }],
+    ['line-commented', { event: 'line-commented', comments: [{ created_at: stamp(-30) }] }],
+    ['commit-commented', { event: 'commit-commented', comments: [{ created_at: stamp(-30) }] }],
+    ['commented', { event: 'commented' }],
+  ])('accepts a %s timeline event without top-level created_at', (_name, unrelated) => {
+    const f = timeline([[unrelated, event({ created_at: stamp(60) })]]);
+    expect(f.run()).toEqual([stamp(60)]);
+    expect(f.gh).toHaveBeenCalledTimes(1);
+  });
+  it('never uses submitted_at as a substitute for force-push created_at', () => {
+    const f = timeline([[{ event: 'reviewed', submitted_at: stamp(30) },
+      event({ created_at: undefined, submitted_at: stamp(60) })]]);
+    expect(f.run).toThrow(/created_at/);
+  });
+  it('continues past a full page of unrelated events to force-push evidence on the next page', () => {
+    const f = timeline([Array.from({ length: 100 }, () => ({ event: 'reviewed', submitted_at: stamp(-30) })),
+      [{ event: 'committed', committer: { date: stamp(-60) } }, event()]]);
+    expect(f.run()).toEqual([stamp(30)]);
+    expect(f.gh).toHaveBeenCalledTimes(2);
+  });
   it('readForcePushes default reads issues/<n>/timeline?per_page=100', () => {
     const f = timeline([[]]); expect(f.run()).toEqual([]);
     expect(f.gh.mock.calls[0][0]).toEqual(['api', `repos/${REPO}/issues/17/timeline?per_page=100&page=1`]);
   });
   it.each([
     ['force-push event without a parseable created_at: throws', [event({ created_at: 'bad' })]],
-    ['timeline: non-force event without created_at throws', [{ event: 'commented' }]],
+    ['force-push event without created_at throws', [event({ created_at: undefined })]],
+    ['force-push event with null created_at throws', [event({ created_at: null })]],
+    ['force-push event with numeric created_at throws', [event({ created_at: 123 })]],
     ['timeline: page not an array throws', {}],
     ['timeline: page over 100 throws', Array.from({ length: 101 }, () => event())],
     ['timeline: non-object entry throws', [null]],
+    ['timeline: array entry throws', [[]]],
+    ['timeline: blank event type throws', [{ event: ' ' }]],
+    ['timeline: non-string event type throws', [{ event: 123 }]],
   ])('%s', (_name, page) => {
     const f = timeline([page]); expect(f.run).toThrow(); expect(f.gh).toHaveBeenCalledTimes(1);
   });
