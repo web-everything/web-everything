@@ -51,6 +51,8 @@ export function isSecurityFinding(f) {
     if ('reportedSecurityClass' in x) return true;
     const extras = Array.isArray(alsoClasses) ? [...alsoClasses] : [alsoClasses];
     if ([category, findingClass, ...extras].some(malformedField)) return true;
+    // F5: stored text is clipped at 600 chars (MAX_TEXT), so a class/category that long may have lost a security word.
+    if ([category, findingClass, ...extras].some(v => typeof v === 'string' && v.length >= 600)) return true;
     if (flag !== undefined && flag !== null && flag !== false) return true;
     if (typeof category === 'string' && /security|withheld/i.test(category)) return true;
     if ([findingClass, ...extras, ...allClasses(x)].some(securityClass)) return true;

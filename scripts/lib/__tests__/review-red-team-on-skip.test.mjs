@@ -560,8 +560,9 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       [{ findingClass: 'invalid', alsoClasses: ['attacker-same-user'] }, true, true],
       [{ securityReachableToday: true }, true, true], [{ category: 'failing-input' }, false, false],
       [{ category: 'edge-case', summary: token }, false, false], [{ category: 'edge-case (rare)' }, false, false],
-      [{ category: 'x'.repeat(700) }, false, false], [writerFinding, false, false],
-      [{ category: ['edge-case'] }, true, false], [{ category: 'x'.repeat(600) + 'security' }, true, false],
+      // F5: a 600+ char category may have lost a security word to the stored-text clip, so it fails closed on both paths.
+      [{ category: 'x'.repeat(700) }, true, true], [writerFinding, false, false],
+      [{ category: ['edge-case'] }, true, false], [{ category: 'x'.repeat(600) + 'security' }, true, true],
     ])('parity: the stored-finding predicate refuses everything the seal-key check refuses (%#)', (finding, expectedRow, expectedKey) => {
       const row = ruledRuns.isSecurityFinding(finding), key = keyVerdict(finding);
       expect(row).toBe(expectedRow); expect(key).toBe(expectedKey);
