@@ -91,6 +91,8 @@ const mainRun = (extra = {}) => ({ id: 102, path: '.github/workflows/ci.yml', ev
   head_branch: 'main', head_sha: mainSha, status: 'completed', conclusion: 'success',
   created_at: new Date(NOW - 60_000).toISOString(), updated_at: new Date(NOW - 30_000).toISOString(), ...extra });
 const page = rows => ({ total_count: rows.length, workflow_runs: rows });
+const checkPage = rows => ({ total_count: rows.length, check_runs: rows });
+const checkRow = (extra = {}) => ({ id: 71, head_sha: timeoutEntry, status: 'completed', conclusion: 'success', ...extra });
 const emptyStatus = () => ({ state: 'pending', total_count: 0, statuses: [] });
 const unboundText = 'no commit binding for merge-queue removal; operator must inspect history and enqueue manually';
 const unknownText = reason => `unknown removal reason "${reason}"; held until classified (event mq-removal-reason-unknown)`;
@@ -102,6 +104,8 @@ function timedFixture(over = {}) {
   fixture(value => { f = value; });
   Object.assign(f, { events: [removal()], runs: { [timeoutEntry]: page([]), [secondEntry]: page([]) },
     statuses: { [timeoutEntry]: emptyStatus(), [secondEntry]: emptyStatus() },
+    checkRuns: { [timeoutEntry]: checkPage([]), [secondEntry]: checkPage([]),
+      [mergeCommit]: checkPage(over.checks ?? f.checks) },
     main: page([mainRun()]), mainHead: mainSha, rest: {}, appendEvent: vi.fn(() => true), eventSeen: new Set(), ...over });
   const baseExec = f.exec;
   f.exec = vi.fn((command, args, opts) => {
@@ -110,9 +114,11 @@ function timedFixture(over = {}) {
     let value;
     const run = /\/actions\/runs\?head_sha=([0-9a-f]{40})/.exec(endpoint);
     const status = /\/commits\/([0-9a-f]{40})\/status(?:\?|$)/.exec(endpoint);
+    const checkRun = /\/commits\/([0-9a-f]{40})\/check-runs(?:\?|$)/.exec(endpoint);
     const rest = /\/git\/commits\/([0-9a-f]{40})$/.exec(endpoint);
     if (run) value = f.runs[run[1]];
     else if (status) value = f.statuses[status[1]];
+    else if (checkRun) value = f.checkRuns[checkRun[1]];
     else if (endpoint.includes('/actions/workflows/ci.yml/runs?')) value = f.main;
     else if (endpoint.endsWith('/git/ref/heads/main')) value = { object: { sha: f.mainHead } };
     else if (rest) value = f.rest[rest[1]];
@@ -126,7 +132,7 @@ function timedFixture(over = {}) {
     quarantine: { readList: null }, readFreeze: () => ({ frozen: false }),
     appendEvent: f.appendEvent, eventSeen: f.eventSeen, ...options });
   f.toCalls = () => f.exec.mock.calls.filter(([, args]) => args.includes('mergeStateStatus,headRefOid')
-    || args.some(a => /\/actions\/runs\?head_sha=|\/commits\/[^/]+\/status|\/actions\/workflows\/ci.yml\/runs|\/git\/ref\/heads\/main/.test(a)));
+    || args.some(a => /\/actions\/runs\?head_sha=|\/commits\/[^/]+\/(?:status|check-runs)|\/actions\/workflows\/ci.yml\/runs|\/git\/ref\/heads\/main/.test(a)));
   f.mergeReads = () => f.exec.mock.calls.filter(([, args]) => args.includes('mergeStateStatus,headRefOid'));
   return f;
 }
@@ -216,6 +222,35 @@ describe('same-head checks_timed_out bounded retry', () => {
     await Promise.resolve(); await Promise.resolve();
     expect(appendEvent).toHaveBeenCalledTimes(1);
     expect(f.guard().hold).toBe(true);
+  });
+  it.each(['false', 'reject', 'throw'])('TO-7c [MP-8] append %s retries next pass, then true suppresses later calls', async mode => {
+    const appendEvent = vi.fn().mockImplementationOnce(() => {
+      if (mode === 'reject') return Promise.reject(new Error('sink refused'));
+      if (mode === 'throw') throw new Error('sink threw');
+      return false;
+    }).mockReturnValue(true);
+    const f = timedFixture({ events: [removal('ci_setup_dead')], appendEvent, eventSeen: new Set() });
+    held(f, 'removal-reason-unknown');
+    await Promise.resolve(); await Promise.resolve();
+    expect(appendEvent).toHaveBeenCalledTimes(1);
+    held(f, 'removal-reason-unknown');
+    await Promise.resolve(); await Promise.resolve();
+    expect(appendEvent).toHaveBeenCalledTimes(2);
+    held(f, 'removal-reason-unknown');
+    await Promise.resolve(); await Promise.resolve();
+    expect(appendEvent).toHaveBeenCalledTimes(2);
+  });
+  it('TO-7c [MP-8] same-tick passes with a pending append make one call', async () => {
+    let resolveAppend;
+    const appendEvent = vi.fn(() => new Promise(resolve => { resolveAppend = resolve; }));
+    const f = timedFixture({ events: [removal('ci_setup_dead')], appendEvent, eventSeen: new Set() });
+    held(f, 'removal-reason-unknown');
+    held(f, 'removal-reason-unknown');
+    expect(appendEvent).toHaveBeenCalledTimes(1);
+    resolveAppend(true);
+    await Promise.resolve(); await Promise.resolve();
+    held(f, 'removal-reason-unknown');
+    expect(appendEvent).toHaveBeenCalledTimes(1);
   });
   it('TO-7 default writer is hermetic under test', async () => {
     const spy = vi.spyOn(daemonEvents, 'appendDaemonEvent').mockResolvedValue(true);
@@ -308,12 +343,47 @@ describe('same-head checks_timed_out bounded retry', () => {
     retry(timedFixture({ statuses: { [timeoutEntry]: { state: 'success', total_count: 1, statuses: [{ state: 'success' }] } } }));
   });
 
-  it('TO-RB two entries and stale-but-HEAD main use exactly seven TO reads', () => {
+  it.each([
+    ['TO-CR-1', 'completed/failure', checkPage([checkRow({ conclusion: 'failure' })])],
+    ['TO-CR-2', 'in_progress', checkPage([checkRow({ status: 'in_progress', conclusion: null })])],
+    ...['cancelled', 'timed_out', 'action_required', 'stale'].map(conclusion =>
+      ['TO-CR-3', conclusion, checkPage([checkRow({ conclusion })])]),
+    ['TO-CR-4', 'length mismatch', { total_count: 1, check_runs: [] }],
+    ...[101, '0', undefined].map(total_count => ['TO-CR-4', `count ${total_count}`, { total_count, check_runs: [] }]),
+    ['TO-CR-5', 'another head', checkPage([checkRow({ head_sha: prior })])],
+    ['TO-CR-5', 'duplicate ids', checkPage([checkRow(), checkRow()])],
+    ['TO-CR-6', 'read throws', new Error('check runs refused')],
+    ...['not json', '[]', 'null'].map(value => ['TO-CR-6', value, value]),
+  ])('%s refuses check runs: %s before PR state or main', (_id, _name, checks) => {
+    const f = timedFixture({ checkRuns: { [timeoutEntry]: checks } });
+    const result = f.guard();
+    expect(f.mergeReads()).toHaveLength(0);
+    expect(f.toCalls().some(([, args]) => args.some(a => /workflows|git\/ref/.test(a)))).toBe(false);
+    expect(result.hold).toBe(true);
+    expect(result.code).toBe('timed-out-run-evidence');
+  });
+  it('TO-CR-7 refuses a failing check run only on the second entry before PR state or main', () => {
+    const f = timedFixture({ events: twoEntries(), checkRuns: { [timeoutEntry]: checkPage([]),
+      [secondEntry]: checkPage([checkRow({ head_sha: secondEntry, conclusion: 'failure' })]) } });
+    const result = f.guard();
+    expect(f.mergeReads()).toHaveLength(0);
+    expect(f.toCalls().some(([, args]) => args.some(a => /workflows|git\/ref/.test(a)))).toBe(false);
+    expect(result.hold).toBe(true);
+    expect(result.code).toBe('timed-out-run-evidence');
+  });
+  it('TO-CR-8 completed success and neutral check runs permit retry', () => {
+    const f = timedFixture({ checkRuns: { [timeoutEntry]: checkPage([checkRow(), checkRow({ id: 72, conclusion: 'neutral' })]) } });
+    retry(f);
+    expect(f.toCalls().filter(([, args]) => args.includes(`repos/${repo}/commits/${timeoutEntry}/check-runs?filter=all&per_page=100`))).toHaveLength(1);
+  });
+
+  it('TO-RB two entries and stale-but-HEAD main use exactly nine TO reads', () => {
     const f = budgetFixture(); retry(f, 2);
-    expect(f.toCalls()).toHaveLength(7);
-    expect(f.exec.mock.calls).toHaveLength(9); // queue state + timeline, no REST binding
+    expect(f.toCalls()).toHaveLength(9);
+    expect(f.exec.mock.calls).toHaveLength(11); // queue state + timeline, no REST binding
     expect(f.toCalls().filter(([, a]) => a.some(v => v.includes('/actions/runs?head_sha=')))).toHaveLength(2);
     expect(f.toCalls().filter(([, a]) => a.some(v => v.includes('/status?')))).toHaveLength(2);
+    expect(f.toCalls().filter(([, a]) => a.some(v => v.includes('/check-runs?filter=all&per_page=100')))).toHaveLength(2);
     expect(f.mergeReads()).toHaveLength(1);
     expect(f.toCalls().filter(([, a]) => a.some(v => v.includes('/actions/workflows/')))).toHaveLength(1);
     expect(f.toCalls().filter(([, a]) => a.some(v => v.endsWith('/git/ref/heads/main')))).toHaveLength(1);
@@ -332,18 +402,18 @@ describe('same-head checks_timed_out bounded retry', () => {
     const f = timedFixture({ events: [removal('merge_conflict'), removal()], runs: { [timeoutEntry]: page([row(timeoutEntry, { conclusion: 'failure' })]) } });
     held(f, 'timed-out-run-evidence'); expect(f.mergeReads()).toHaveLength(0);
   });
-  it('TO-RB-e [MP-7] lower-only budget refuses the seventh read before exec', () => {
+  it('TO-RB-e [MP-7] lower-only budget refuses the ninth read before exec', () => {
     const f = budgetFixture();
-    const result = f.guard({ timedOutReadMax: 6 });
+    const result = f.guard({ timedOutReadMax: 8 });
     expect(result.hold).toBe(true); expect(result.code).toBe('timed-out-main-not-green');
-    expect(f.toCalls()).toHaveLength(6);
+    expect(f.toCalls()).toHaveLength(8);
     expect(f.exec.mock.calls.some(([, a]) => a.some(v => v.endsWith('/git/ref/heads/main')))).toBe(false);
   });
-  it('TO-RB-e out-of-range budget cannot raise the seven-read cap', () => {
+  it('TO-RB-e out-of-range budget cannot raise the nine-read cap', () => {
     const f = budgetFixture();
     const result = f.guard({ timedOutReadMax: 99 });
     expect(result.hold).toBe(false); expect(result.line).toContain('checks_timed_out retry 2/2');
-    expect(f.toCalls()).toHaveLength(7);
+    expect(f.toCalls()).toHaveLength(9);
   });
   it('TO-12 three conflicts take precedence with the exact existing cap hold', () => {
     const f = timedFixture({ events: [...Array.from({ length: 3 }, () => removal('merge_conflict')), removal()] });
