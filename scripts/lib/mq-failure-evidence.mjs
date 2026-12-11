@@ -237,7 +237,7 @@ export async function collectMqFailureEvidence({ removal, io, limits = {} }) {
           // an ##[error] inside the block is still judged. An unclosed block is unread evidence (checked below).
           // A line that looks like test failure evidence is never skipped, so a crafted block cannot hide a failure.
           if (derivedJob && inRunBlock && line !== '##[endgroup]' && !line.startsWith('##[error]')
-            && !assertion.test(line) && !/\b(?:FAIL|FAILED|AssertionError)\b|^(?:Test Files|Tests)\s/.test(line)) continue;
+            && (line.startsWith('echo "') || !/\b(?:FAIL|FAILED)\b|(?:^|[\w-]+:\s+)failure\b|Error\b|Expected:|Received:|❯|^(?:stdout|stderr)\s*\||^(?:Test Files|Tests)\s/.test(line))) continue;
           if (derivedJob && !inRunBlock && line.startsWith('##[group]Run ')) { inRunBlock = true; causalityLines.push(line); continue; }
           if (derivedJob && line === '##[endgroup]') inRunBlock = false;
           // Vitest echoes passing tests' stdout/stderr verbatim. These blocks can contain fake

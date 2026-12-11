@@ -117,6 +117,18 @@ describe('MQ soak failed-attempt evidence', () => {
     expect(evidence.testFiles).toContain('tests/changed.test.mjs');
     expect(evidence.assertions).toContain('AssertionError: expected true');
   });
+  it('FA-N9 a lowercase failure marker or independent Error text inside the block is still read', async () => {
+    const hidden = ['##[group]Run dependency gate', 'runner: failure tests/changed.test.mjs > t', 'exit 1', '##[endgroup]', exit].join('\n');
+    const evidence = await collect(aggregate(hidden, { name: 'test' }));
+    expect(evidence.testFiles).toContain('tests/changed.test.mjs');
+    unknown(await collect(aggregate(['##[group]Run dependency gate', 'Error: boom', 'exit 1', '##[endgroup]', exit].join('\n'), { name: 'test' })));
+  });
+  it('FA-N10 a stdout capture boundary inside the block is not dropped', async () => {
+    const forged = ['##[group]Run dependency gate', 'stdout | tests/a.test.mjs', 'FAIL tests/forged.test.mjs > t', 'AssertionError: forged',
+      '', 'exit 1', '##[endgroup]', exit].join('\n');
+    const evidence = await collect(aggregate(forged, { name: 'test', sibling: false }));
+    expect(evidence.testFiles).not.toContain('tests/forged.test.mjs');
+  });
   it.each([
     ['test', '##[error]Unit shards did not succeed.'],
     ['coverage-merge', '##[error]Unit shards did not succeed; refusing incomplete coverage.'],
