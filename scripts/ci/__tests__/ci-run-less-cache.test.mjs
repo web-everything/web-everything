@@ -35,8 +35,8 @@ describe('ci.yml caches beyond the npm download cache', () => {
       const build = step(name, (s) => s.name === 'Install + build FUI tools');
       const install = step(name, (s) => s.name === 'Install');
       expect(checkout.with.repository).toBe('frontier-ui/frontierui');
-      expect(checkout.with.token).toContain('steps.fui-app-token.outputs.token');
-      expect(checkout.with.token).toContain('secrets.FUI_READ_TOKEN');
+      expect(checkout.with.token).toBe('${{ secrets.FUI_READ_TOKEN }}');
+      expect(checkout.with['persist-credentials']).toBe(false);
       expect(jobs[name].steps.indexOf(build)).toBeGreaterThan(jobs[name].steps.indexOf(checkout));
       expect(jobs[name].steps.indexOf(build)).toBeLessThan(jobs[name].steps.indexOf(install));
       expect(build['working-directory']).toBe('frontierui');

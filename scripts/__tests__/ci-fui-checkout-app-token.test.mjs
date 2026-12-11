@@ -25,6 +25,20 @@ describe('FUI sibling checkout uses a GitHub App token', () => {
       expect(checkouts.length).toBeGreaterThan(0);
     });
 
+    if (f !== 'deploy.yml') {
+      // CI-FLEET-KEY-OUT-OF-PR-JOBS: PR-reachable workflows never mint with the fleet key.
+      it(`${f}: every FUI checkout uses FUI_READ_TOKEN only, not persisted, with no App mint`, () => {
+        for (const s of checkouts) {
+          expect(s).toMatch(/token:\s*\$\{\{\s*secrets\.FUI_READ_TOKEN\s*\}\}/);
+          expect(s).not.toContain('fui-app-token');
+          expect(s).toMatch(/persist-credentials:\s*false/);
+        }
+        expect(all.filter((s) => /create-github-app-token/.test(s))).toHaveLength(0);
+        expect(text).not.toContain('WE_APP_PRIVATE_KEY');
+      });
+      continue;
+    }
+
     it(`${f}: every FUI checkout prefers the app token, PAT only as fallback`, () => {
       for (const s of checkouts) {
         expect(s).toMatch(/token:\s*\$\{\{\s*steps\.fui-app-token\.outputs\.token\s*\|\|\s*secrets\.FUI_READ_TOKEN\s*\}\}/);
