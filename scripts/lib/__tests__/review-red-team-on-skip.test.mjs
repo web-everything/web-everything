@@ -460,6 +460,24 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     it('exports exactly the two refusal classes', () => {
       expect(ruledRuns.SECURITY_FINDING_CLASSES).toEqual(securityClasses);
     });
+    describe.each([
+      ['category', value => ({ category: value })],
+      ['findingClass', value => ({ findingClass: value })],
+      ['alsoClasses scalar', value => ({ alsoClasses: value })],
+      ['alsoClasses array entry', value => ({ alsoClasses: ['correctness-in-normal-use', value] })],
+    ])('F5 %s', (_field, findingWith) => {
+      it('allows non-security classification text below the clipping boundary (599 characters)', () => {
+        expect(ruledRuns.isSecurityFinding(findingWith('x'.repeat(599)))).toBe(false);
+      });
+      it.each([600, 601])('F5 refuses every classification field at the clipping boundary (%i characters)', length => {
+        expect(ruledRuns.isSecurityFinding(findingWith('x'.repeat(length)))).toBe(true);
+      });
+      it('refuses a security suffix beyond the clip and the remaining clipped classification', () => {
+        const value = `${'x'.repeat(600)}security-reachable-today`;
+        expect(ruledRuns.isSecurityFinding(findingWith(value))).toBe(true);
+        expect(ruledRuns.isSecurityFinding(findingWith(value.slice(0, 600)))).toBe(true);
+      });
+    });
     it.each([
       { securityReachableToday: true }, { securityReachableToday: 'true' },
       { securityReachableToday: 0 }, { securityReachableToday: '' },
