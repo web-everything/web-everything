@@ -10,6 +10,7 @@
  * belong to parallel jobs, so they cannot prove that a failure was copied across reruns.
  * Ambiguous histories require operator inspection at the existing failure cap.
  */
+export const RERUN_CANCELLED_REASON = 'rerun cancelled; failure evidence goes to the recovery route';
 const claims = new WeakMap();
 const stamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
 const completed = check => check.status === 'completed' && Number.isFinite(stamp(check.completed_at));
@@ -122,7 +123,7 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
     candidateJobs: retryFailed ? [] : candidateJobs,
     reason: retryFailed ? `rerun failed${maxFailures > 1 ? ` ${worst}/${maxFailures}` : ''}; operator must inspect failed jobs and enqueue manually`
       : !confirmed && !candidates.length ? (maxFailures === 1 && allCancelled
-        ? 'rerun cancelled; failure evidence goes to the recovery route'
+        ? RERUN_CANCELLED_REASON
         : 'rerun pending or incomplete; operator must inspect failed jobs before retrying') : null };
 }
 

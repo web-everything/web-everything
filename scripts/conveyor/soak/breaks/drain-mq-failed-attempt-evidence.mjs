@@ -9,7 +9,7 @@ export default {
   title: 'a rerun whose every attempt completed cancelled is reported as cancelled, not pending',
   card: 'DRAIN-MQ-FAILED-ATTEMPT-EVIDENCE',
   fixedBy: { sha: 'pending', where: 'lane/drain-mq-failed-attempt-evidence', paths: [SOURCE] },
-  fixPresent: { marker: 'rerun cancelled; failure evidence goes to the recovery route' },
+  fixPresent: { marker: 'RERUN_CANCELLED_REASON' },
   async run() {
     const root = process.env.SOAK_TREE_ROOT || ROOT;
     const { inspectMqReruns } = await import(pathToFileURL(join(root, SOURCE)).href);
