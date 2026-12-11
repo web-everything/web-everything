@@ -1,6 +1,6 @@
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { createHash } from 'node:crypto';
-import { renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
+import { createRedTeamIo, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
 import { liveResultGateState, redTeamGateMarker, sealedBreakKeys } from '../../lib/red-team-gate.mjs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { createRedTeamCarryIo } from '../../lib/red-team-carry-io.mjs';
@@ -288,6 +288,67 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
     expect(runSeat).not.toHaveBeenCalled();
     expect(readRedTeamStatus({ repo, pr, head, env: f.env }).retryCount).toBe(1);
   });
+  it.each(['returned failure', 'thrown failure'])('failed running publication (%s) refunds the ruled rerun before a model launches', failure => {
+    const f = setup(), prod = productionJobIo(f.options);
+    const model = vi.fn();
+    const statuses = [];
+    const seat = createRedTeamIo({ env: f.env, recordStatus: (input, options) => {
+      statuses.push(input.status);
+      const outcome = recordRedTeamStatus(input, { ...options,
+        appWriterProbe: () => {}, postPublicationHold: () => ({ ok: true }),
+        postCheckRun: () => ({ ok: false, reason: 'publication outage' }), log: () => {} });
+      expect(readRedTeamStatus({ repo, pr, head, env: f.env }).status).toBe('running');
+      if (failure === 'thrown failure') throw Error('publication outage after persistence');
+      return outcome;
+    } });
+    const io = fakeIo({ redTeamStatus: prod.redTeamStatus, clearRedTeamQueued: prod.clearRedTeamQueued,
+      runRedTeam: input => {
+        try { seat.redTeamStatus({ ...input, status: 'running' }); }
+        catch { return { status: 'skipped', deferredByGuard: true, reason: 'publication outage' }; }
+        model();
+        return { status: 'ran', findings: [] };
+      } });
+    runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh', ruledRerun: f.id }, io);
+    expect(statuses).toEqual(['running']);
+    expect(model).not.toHaveBeenCalled();
+    const after = readRedTeamStatus({ repo, pr, head, env: f.env });
+    expect(after).toMatchObject({ status: 'finished', result: 'ran' });
+    expect(after.retryCount).toBeUndefined();
+    expect(existsSync(`${f.path}.retry-1`)).toBe(false);
+    expect(sealedRedTeamRerunCandidate(after, head)).toBe(true);
+    expect(ruledRedTeamRerun({ comments: f.live.comments, pr, head, status: after, checkFact: f.live.checkFact,
+      repo, standingRuling: null, env: f.env })).toBe(true);
+    // The recovered publication path admits exactly one new attempt on this head.
+    expect(prod.redTeamStatus(f.input).redTeamAdmission.retrySpent).toBe(true);
+    expect(() => prod.redTeamStatus(f.input)).toThrow();
+  });
+  it.each(['published', 'drain-scan', 'replacement running', 'replacement finished', 'no queued predecessor', 'unreadable replacement'])(
+    'failed-start rollback preserves the spend or hold for %s', variant => {
+      const f = setup();
+      if (variant !== 'no queued predecessor') productionJobIo(f.options).redTeamStatus(f.input);
+      const env = { ...f.env, WE_RED_TEAM_GATE_SOURCE: variant === 'drain-scan' ? 'drain-scan' : 'both' };
+      let replacement;
+      const seat = createRedTeamIo({ env, recordStatus: (input, options) => {
+        const outcome = recordRedTeamStatus(input, { ...options,
+          appWriterProbe: () => {}, postPublicationHold: () => ({ ok: true }),
+          postCheckRun: () => ({ ok: variant === 'published', reason: 'publication outage' }), log: () => {} });
+        if (variant.startsWith('replacement ')) {
+          recordRedTeamStatus({ ...f.input, status: variant.endsWith('running') ? 'running' : 'finished',
+            result: 'failed', admissionId: 'later-writer' }, { env });
+          replacement = readFileSync(f.path, 'utf8');
+        } else if (variant === 'unreadable replacement') writeFileSync(f.path, '{unreadable');
+        return outcome;
+      } });
+      const start = () => seat.redTeamStatus({ ...f.input, status: 'running' });
+      if (['published', 'drain-scan'].includes(variant)) expect(start().published).toBe(variant === 'published');
+      else expect(start).toThrow();
+      expect(existsSync(`${f.path}.retry-1`)).toBe(variant !== 'no queued predecessor');
+      if (replacement) expect(readFileSync(f.path, 'utf8')).toBe(replacement);
+      else if (variant === 'unreadable replacement') expect(readFileSync(f.path, 'utf8')).toBe('{unreadable');
+      else expect(readRedTeamStatus({ repo, pr, head, env })).toMatchObject({ status: 'running',
+        ...(variant !== 'no queued predecessor' ? { retryCount: 1 } : {}) });
+      if (variant !== 'published') expect(existsSync(`${f.path}.unpublished`)).toBe(true);
+    });
   it.each(['newer result', 'withdrawn release', 'head moved'])('evidence changed between plan and admission refuses: %s', change => {
     const f = setup();
     const write = f.options.writeStatus;

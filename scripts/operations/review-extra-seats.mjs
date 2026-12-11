@@ -5,7 +5,8 @@ import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
 import { renderNoPromptCommandRules } from '../lib/no-prompt-command-rules.mjs';
 import { FINDING_CLASSES, classAction, stricterClass, readFindingClassPolicy, validAlsoClasses } from '../lib/finding-class-policy.mjs';
 import { decodeRecoveryAdmission } from '../lib/drain-red-team-evidence.mjs';
-import { recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir } from '../lib/drain-red-team-evidence.mjs';
+import { recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir, withRedTeamStatusClaim } from '../lib/drain-red-team-evidence.mjs';
+import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCheckRunIsEvidence, readRedTeamRecoveryFact, resolveWeAppId, withRedTeamCheckLock } from '../lib/red-team-check-run.mjs';
 import { normalizeRedTeamResult } from '../lib/review-red-team-on-skip.mjs';
@@ -2383,9 +2384,32 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
     },
     withRedTeamPublicationLock: ({ repo, pr, head }, fn) => withRedTeamCheckLock({ repo, pr, headSha: head, env }, fn),
     redTeamStatus: input => {
-      const outcome = recordStatus(input, { env, sealFinished });
-      if (input.status === 'running' && outcome?.published !== true && checkRunIsEvidence(env, base.log))
-        throw new Error(`red-team in_progress check not published: ${String(outcome?.reason ?? 'publication not confirmed').slice(0, 300)}`);
+      const guardedStart = input.status === 'running' && checkRunIsEvidence(env, base.log);
+      const startId = guardedStart ? randomUUID() : null;
+      const key = { repo: input.repo, pr: input.pr, head: input.loopPayload.findings.read.netBasis.rev, env };
+      let queued, outcome;
+      try {
+        outcome = recordStatus({ ...input, ...(guardedStart ? { admissionId: startId } : {}) }, { env, sealFinished,
+          ...(guardedStart ? { admissionGuard: () => {
+            // Capture rollback authority inside the writer claim, before running replaces queued.
+            const prior = readRedTeamStatus(key);
+            if (prior?.status === 'queued') queued = prior;
+          } } : {}) });
+        if (guardedStart && outcome?.published !== true)
+          throw new Error(`red-team in_progress check not published: ${String(outcome?.reason ?? 'publication not confirmed').slice(0, 300)}`);
+      } catch (error) {
+        if (queued) {
+          const path = join(redTeamStatusDir(env), `${encodeURIComponent(key.repo)}-${Number(key.pr)}-${key.head}.json`);
+          withRedTeamStatusClaim(path, () => {
+            const current = readRedTeamStatus(key);
+            // Publication failed before the model. Restore the exact admission so its parent can
+            // refund it; leave the retry marker and publication hold for their existing owners.
+            // A later writer always wins, even if it is another running start in this process.
+            if (current?.status === 'running' && current.admissionId === startId) writeJsonAtomic(path, queued);
+          });
+        }
+        throw error;
+      }
       try { syncRedTeamStatusLabels({ repo: input.repo, pr: input.pr, head: input.loopPayload.findings.read.netBasis.rev,
         evidence: { scheduled: true, inFlight: input.status === 'running', recorded: input.result === 'ran' }, env, log: base.log }); }
       catch (e) { base.log(`red-team status labels: ${e.message}`); }
