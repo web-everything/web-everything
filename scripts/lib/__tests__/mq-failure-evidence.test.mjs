@@ -49,8 +49,8 @@ describe('current CI aggregate messages through hasOnlyUpstreamFailure', () => {
       const lines = [echo[1], 'exit 1', `##[error]${echo[2]}`,
         '##[error]Process completed with exit code 1.'];
       if (hosted) {
-        lines.unshift('##[group]Run dependency gate');
-        lines.splice(3, 0, '##[endgroup]');
+        lines.unshift(`##[group]Run ${echo[1]}`);
+        lines.splice(3, 0, 'shell: /usr/bin/bash -e {0}', '##[endgroup]');
       }
       const io = fixture();
       io.listJobs.mockResolvedValue({ jobs: [failed, { id: 902, name: job, conclusion: 'failure' }], complete: true, nextPage: null });
@@ -81,7 +81,7 @@ describe('current CI aggregate messages through hasOnlyUpstreamFailure', () => {
     const echo = script.join('\n').match(/^\s*echo "(One or more soak shards[^"\n]+)"$/m);
     expect(echo, 'daemon-soak failure outcome producer').not.toBeNull();
     expect(echo[1]).toBe('One or more soak shards did not succeed (soak-shard result: failure).');
-    const transcript = [`##[group]Run ${script[0]}`, ...script.slice(1),
+    const transcript = [`##[group]Run ${script[0]}`, ...script,
       'shell: /usr/bin/bash -e {0}', '##[endgroup]', echo[1],
       '##[error]Process completed with exit code 1.'].join('\n');
     const io = fixture();
@@ -304,7 +304,8 @@ describe('mq derived failed jobs', () => {
   const aggregateShellLog = [
     '2026-11-07T22:17:17.0000000Z ##[group]Run if [ "failure" != "success" ]; then',
     '2026-11-07T22:17:17.0000001Z if [ "failure" != "success" ]; then',
-    '2026-11-07T22:17:17.0000002Z ##[endgroup]',
+    '2026-11-07T22:17:17.0000002Z shell: /usr/bin/bash -e {0}',
+    '2026-11-07T22:17:17.0000003Z ##[endgroup]',
   ].join('\n');
   function jobsFixture(jobs) {
     const io = fixture();
@@ -455,7 +456,7 @@ describe('mq failure evidence: real #6499 log shapes', () => {
     'Tests  1 failed | 7581 passed (7582)',
   ].join('\n');
   const ghAggregate = (annotation) => ['##[group]Run if [ "failure" != "success" ]; then', 'if [ "failure" != "success" ]; then',
-    `  echo "::error::${annotation}"`, '  exit 1', 'fi', '##[endgroup]', `##[error]${annotation}`,
+    `  echo "::error::${annotation}"`, '  exit 1', 'fi', 'shell: /usr/bin/bash -e {0}', '##[endgroup]', `##[error]${annotation}`,
     '##[error]Process completed with exit code 1.'].join('\n');
   const jobs = [{ id: 901, name: 'test-shard (5)', conclusion: 'failure' },
     { id: 902, name: 'coverage-merge', conclusion: 'failure' }, { id: 903, name: 'test', conclusion: 'failure' }];
