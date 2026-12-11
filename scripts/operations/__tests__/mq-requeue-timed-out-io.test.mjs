@@ -183,6 +183,9 @@ import '../mq-requeue-timed-out-io.mjs';
 let io;
 import { MQ_REQUEUE_OP, MQ_REQUEUE_EFFECT, MQ_REQUEUE_MARKER, planMqRequeue } from '../mq-requeue-timed-out.mjs';
 import { renderOutcome } from '../cli-adapter.mjs';
+// Collect the CLI graph before case deadlines; a timed-out import can outlive I4's
+// fixture and resume against I5's spies. Keep the real registration under test.
+import { OPERATIONS } from '../run.mjs';
 
 const repo = 'o/r', pr = 7526, actor = 'chalbert';
 const head = '65bc0560' + 'a'.repeat(32), entry = '9a49e123' + 'b'.repeat(32);
@@ -371,7 +374,6 @@ async function binding(f) {
   vi.spyOn(io, 'createMqRequeueSinks').mockImplementation(options =>
     makeSinks({ exec: f.exec, credential: f.credential, confirm: f.confirm,
       interactive: () => true, out: f.out, ...options }));
-  const { OPERATIONS } = await import('../run.mjs');
   expect(OPERATIONS[MQ_REQUEUE_OP]).toBeTypeOf('function');
   return OPERATIONS[MQ_REQUEUE_OP]();
 }
