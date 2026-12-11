@@ -264,16 +264,22 @@ export function recordInfraBlock(store, input = {}, now = Date.now(), backoff = 
     const key = normNum(num);
     const cur = s.find((e) => normNum(e?.num) === key);
     if (sha == null || String(sha) === String(cur?.sha ?? '')) return s;
+    // An origin marker cannot replace historical dispatch evidence. Keep that evidence tied to its old SHA.
+    if (!Object.hasOwn(cur, 'origin') && Object.hasOwn(input, 'origin')) return s;
     return s.map((e) => (normNum(e?.num) === key
       ? { ...e, ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body,
-        // Explicit origins preserve provenance on both sides of a re-record. Historical calls may refresh
-        // supplied context and merge existing groups, but cannot introduce a new group identity.
-        // Keep malformed incoming evidence visible so the recovery gate still refuses it.
-        ...(!Object.hasOwn(e, 'origin') && !Object.hasOwn(input, 'origin') ? {
-          ...(Object.hasOwn(input, 'builderContext') ? { builderContext: input.builderContext } : {}),
-          ...(Object.hasOwn(input, 'groupMembers') && (!Array.isArray(groupMembers) || Array.isArray(e.groupMembers))
-            ? { groupMembers: Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
-            ? [...new Set([...e.groupMembers, ...groupMembers])] : groupMembers } : {}) } : {}), refusals: 0 }
+        // A new historical SHA needs its own context; manual origins retain every contradictory key.
+        ...(!Object.hasOwn(e, 'origin') ? { builderContext: Object.hasOwn(input, 'builderContext') ? input.builderContext ?? null : null }
+          : !Object.hasOwn(e, 'builderContext') && Object.hasOwn(input, 'builderContext')
+            ? { builderContext: input.builderContext ?? null } : {}),
+        // Merge all supplied members, including the first group on a historical row. Malformed evidence
+        // remains unproven; a later valid array must not erase it. Null also survives JSON round trips.
+        ...(Object.hasOwn(input, 'groupMembers') ? {
+          groupMembers: Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
+            ? [...new Set([...e.groupMembers, ...groupMembers])]
+            : Object.hasOwn(e, 'groupMembers') && !Array.isArray(e.groupMembers)
+              ? e.groupMembers ?? null : groupMembers ?? null,
+        } : {}), refusals: 0 }
       : e));
   }
   const nowMs = toMs(now) || Number(now) || Date.now();

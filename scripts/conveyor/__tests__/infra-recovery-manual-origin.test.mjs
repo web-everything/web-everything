@@ -54,11 +54,14 @@ it('T2/T2c re-records preserve provenance exactly; a manual call never converts 
       expect(Object.hasOwn(next, key)).toBe(Object.hasOwn(existing, key)); expect(next[key]).toEqual(existing[key]);
     }
     if (existing.origin === 'manual') expect(infra.infraRecoveryCard(next)).toEqual(next);
-    if (existing.num === 'old') expect(() => readIdentity(next)).toThrow('invalid recovery identity');
+    if (existing.num === 'old') {
+      expect(next.sha).toBe(existing.sha);
+      expect(() => readIdentity(next)).toThrow('invalid recovery identity');
+    }
   }
   const [updated] = infra.recordInfraBlock([{ num: '12', ref: 'lane/12', sha, builderContext: 'old' }],
     { num: '12', ref: 'lane/12', sha: 'b'.repeat(40), builderContext: 'new', groupMembers: ['13'] }, now);
-  expect(updated.builderContext).toBe('new'); expect(updated).not.toHaveProperty('groupMembers');
+  expect(updated.builderContext).toBe('new'); expect(updated.groupMembers).toEqual(['13']);
 });
 it.each([{ builderContext: 'ctx', groupMembers: null }, { builderContext: null }])('T2e historical re-records retain the incoming unproven evidence %j', incoming => {
   const existing = { num: '12', ref: 'lane/12', sha, builderContext: 'ctx' };
@@ -68,6 +71,62 @@ it.each([{ builderContext: 'ctx', groupMembers: null }, { builderContext: null }
   expect(next).not.toHaveProperty('origin');
   for (const key of Object.keys(incoming)) expect(next).toHaveProperty(key, incoming[key]);
   expect(() => infra.infraRecoveryCard(next, { readContext })).toThrow('unproven infra recovery identity');
+});
+it('regression F1: a replacement SHA without context cannot reuse historical dispatch evidence', async () => {
+  const existing = { num: '12', ref: 'lane/12', sha, builderContext: 'old-dispatch' };
+  const readContext = vi.fn(() => ({ entry: { payload: { num: '12' } } }));
+  expect(infra.infraRecoveryCard(existing, { readContext }).num).toBe('12'); readContext.mockClear();
+  const [next] = infra.recordInfraBlock([existing], { num: '12', ref: 'lane/12', sha: 'b'.repeat(40) }, now - infra.backoffMs(1) - 1);
+  expect(next.sha).toBe('b'.repeat(40)); expect(next.builderContext).toBeNull();
+  expect(existing.builderContext).toBe('old-dispatch'); expect(existing.sha).toBe(sha);
+  const [persisted] = infra.parseInfraStore(infra.serializeInfraStore([next]));
+  save([persisted]); const before = readFileSync(path, 'utf8'), exec = vi.fn();
+  expect(infra.resumeOpen(persisted, { ...ports(undefined, exec), readContext })).toMatchObject({ refused: true, admission: true, reason: 'unproven infra recovery identity' });
+  expect((await daemon(() => ({ mode: 'lift' }), { exec, readContext })).failed[0].reason).toBe('unproven infra recovery identity');
+  expect((await retry({ exec, readContext })).failed[0].reason).toBe('unproven infra recovery identity');
+  expect(readContext).not.toHaveBeenCalled(); expect(exec).not.toHaveBeenCalled();
+  expect(readFileSync(path, 'utf8')).toBe(before);
+  const inherited = Object.assign(Object.create({ builderContext: 'old-dispatch' }), { num: '12', ref: 'lane/12', sha: next.sha });
+  const [unproven] = infra.recordInfraBlock([existing], inherited, now);
+  expect(unproven.builderContext).toBeNull();
+  expect(() => infra.infraRecoveryCard(unproven, { readContext })).toThrow('unproven infra recovery identity');
+});
+it('regression F2: newly supplied members survive historical re-records and each require admission', async () => {
+  const existing = { num: '12', ref: 'lane/12', sha, builderContext: 'dispatch' };
+  const incoming = { num: '12', ref: 'lane/12', sha: 'b'.repeat(40), builderContext: 'dispatch', groupMembers: ['13'] };
+  const [next] = infra.recordInfraBlock([existing], incoming, now - infra.backoffMs(1) - 1);
+  expect(next.groupMembers).toEqual(['13']); expect(next.sha).toBe(incoming.sha);
+  expect(existing).not.toHaveProperty('groupMembers'); expect(incoming.groupMembers).toEqual(['13']);
+  const [persisted] = infra.parseInfraStore(infra.serializeInfraStore([next]));
+  save([persisted]); const before = readFileSync(path, 'utf8'), exec = vi.fn();
+  const readContext = () => ({ entry: { payload: { num: '12' } } });
+  const readSettings = () => ({ only: true, ids: ['12'] });
+  const identity = vi.fn(readIdentity);
+  expect(infra.resumeOpen(persisted, { ...ports(readSettings, exec), readContext, readIdentity: identity }))
+    .toMatchObject({ refused: true, admission: true, reason: 'runtime admission refused group' });
+  expect((await daemon(readSettings, { exec, readContext, readIdentity: identity })).failed[0].reason).toBe('runtime admission refused group');
+  expect((await retry({ exec, readContext, readSettings, readIdentity: identity })).failed[0].reason).toBe('runtime admission refused group');
+  expect(identity.mock.calls.some(([card]) => card.num === '13')).toBe(true);
+  expect(exec).not.toHaveBeenCalled(); expect(readFileSync(path, 'utf8')).toBe(before);
+});
+it('regression F3: manual re-records retain contradictory context and membership and refuse recovery', async () => {
+  for (const incoming of [{ builderContext: 'dispatch' }, { builderContext: null }, { builderContext: undefined },
+    { groupMembers: ['13'] }, { groupMembers: null }, { builderContext: 'dispatch', groupMembers: ['13'] }]) {
+    const existing = row();
+    const [next] = infra.recordInfraBlock([existing], { num: existing.num, ref: existing.ref, sha: 'b'.repeat(40), ...incoming }, now - infra.backoffMs(1) - 1);
+    expect(next).toMatchObject({ origin: 'manual', sha: 'b'.repeat(40) });
+    if (Object.hasOwn(incoming, 'builderContext')) expect(next).toHaveProperty('builderContext');
+    if (Object.hasOwn(incoming, 'groupMembers')) expect(next.groupMembers).toEqual(incoming.groupMembers);
+    expect(existing).toEqual(row());
+    expect(() => infra.infraRecoveryCard(next)).toThrow('unproven infra recovery identity');
+    const [persisted] = infra.parseInfraStore(infra.serializeInfraStore([next]));
+    expect(() => infra.infraRecoveryCard(persisted)).toThrow('unproven infra recovery identity');
+    save([persisted]); const before = readFileSync(path, 'utf8'), exec = vi.fn();
+    expect(infra.resumeOpen(persisted, ports(undefined, exec))).toMatchObject({ refused: true, admission: true, reason: 'unproven infra recovery identity' });
+    expect((await daemon(() => ({ mode: 'lift' }), { exec })).failed[0].reason).toBe('unproven infra recovery identity');
+    expect((await retry({ exec })).failed[0].reason).toBe('unproven infra recovery identity');
+    expect(exec).not.toHaveBeenCalled(); expect(readFileSync(path, 'utf8')).toBe(before);
+  }
 });
 it.each([{ builderContext: null }, { builderContext: 5 }, { groupMembers: null }])('T2f recording preserves gate 1 refusal for raw manual evidence %j', extra => {
   const input = row(extra);
