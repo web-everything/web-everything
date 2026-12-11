@@ -10,6 +10,44 @@ import * as runtime from '../runtime-admission.mjs';
 
 const admission = { assertRuntimeAdmitted, withRuntimeAdmission };
 const only = ids => ({ mode: 'only', only: true, ids });
+it('manual recovery derives proof without a backlog read and ignores forged manual flags', () => {
+  const root = mkdtempSync(join(tmpdir(), 'manual-runtime-'));
+  const card = { num: 'manual-test', ref: 'lane/manual-test', origin: 'manual', groupMembers: [], bornAs: 'xabcdef', id: 'xabcdef-forged' };
+  try {
+    const identity = runtime.readRuntimeRecoveryIdentity(card, { root });
+    expect(identity).toMatchObject({ manual: true, bornAs: undefined, id: undefined });
+    expect(decideRuntimeAdmission(identity, 'infra-recovery', { mode: 'lift' })).toEqual({ admitted: true, reason: 'runtime-unrestricted' });
+    for (const settings of [null, [], 'lift', Promise.resolve({}), Object.create({ mode: 'lift' }), { held: true }, { only: true, ids: [card.num] }, { mode: 'only', ids: [card.num] }]) {
+      expect(decideRuntimeAdmission(identity, 'infra-recovery', settings)).toEqual({ admitted: false,
+        reason: `manual-origin not admitted in ${settings?.only || settings?.mode === 'only' ? 'only' : 'held'}` });
+    }
+    for (const num of ['A', '-x', 'a/b', '', 'a'.repeat(81), '12', 'xabcdef0', '#manual-test'])
+      expect(() => runtime.readRuntimeRecoveryIdentity({ ...card, num, ref: `lane/${num}` }, { root })).toThrow('invalid recovery identity');
+    for (const fields of [{ num: '#manual-test' }, { ref: 'lane/other' }, { builderContext: null }, { builderContext: undefined }, { groupMembers: null }, { groupMembers: undefined }, { groupMembers: ['12'] }])
+      expect(() => runtime.readRuntimeRecoveryIdentity({ ...card, ...fields }, { root })).toThrow('invalid recovery identity');
+    expect(runtime.readRuntimeRecoveryIdentity({ num: '12', manual: true }, { root }).manual).toBeUndefined();
+    expect(() => runtime.readRuntimeRecoveryIdentity({ num: card.num, manual: true }, { root })).toThrow('invalid recovery identity');
+    expect(assertRuntimeAdmitted({ num: card.num, manual: true }, 'infra-recovery', {
+      readIdentity: c => runtime.readRuntimeRecoveryIdentity(c, { root }), readSettings: () => ({ mode: 'lift' }),
+    })).toEqual({ admitted: false, reason: 'runtime-malformed' });
+    expect(assertRuntimeAdmitted(card, 'infra-recovery', { readIdentity: c => runtime.readRuntimeRecoveryIdentity(c, { root }),
+      readSettings: () => { throw Error('unreadable settings'); },
+    })).toEqual({ admitted: false, reason: 'manual-origin not admitted in held' });
+    for (const kind of ['infra-recovery', 'build', 'route']) for (const [settings, expected] of [
+      [{ mode: 'lift' }, { admitted: true, reason: 'runtime-unrestricted' }],
+      [only(['12']), { admitted: true, reason: 'runtime-listed' }],
+      [only([]), { admitted: false, reason: 'runtime-only' }],
+      [{ held: true }, { admitted: false, reason: 'runtime-malformed' }],
+    ]) expect(decideRuntimeAdmission({ num: '12' }, kind, settings)).toEqual(expected);
+    expect(decideRuntimeAdmission({ num: '12', manual: true }, 'build', only(['12'])).admitted).toBe(true);
+    expect(decideRuntimeAdmission({ num: '12', manual: true }, 'build', only([])).reason).toBe('runtime-only');
+    const exec = vi.fn();
+    expect(withRuntimeAdmission({ ...card, num: 'A' }, 'infra-recovery', exec, {
+      readIdentity: c => runtime.readRuntimeRecoveryIdentity(c, { root }), readSettings: () => ({ mode: 'lift' }),
+    })).toMatchObject({ outcome: 'runtime-refused', reason: 'runtime-malformed' });
+    expect(exec).not.toHaveBeenCalled();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 it('production recovery payloads resolve lead and member aliases in parent and child admission', async () => {
   const root = mkdtempSync(join(tmpdir(), 'infra-alias-'));
   mkdirSync(join(root, 'backlog'));

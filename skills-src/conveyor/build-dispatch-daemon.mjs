@@ -37,7 +37,7 @@ import { planPrepareBatches, prepareAheadNums } from '../../scripts/conveyor/bui
 import { isLanePreparePrFor, isPreparePrFor, prepareLaunchRefusal, recentMergedPrepare } from '../../scripts/conveyor/prepare-pr-match.mjs';
 import { readBuilderPrCapSettings } from '../../scripts/lib/open-pr-cap-scope.mjs';
 import { readPreparePolicy } from '../../scripts/conveyor/prepare-policy-settings.mjs';
-import { readInfraStore, resolveInfraStorePath, infraRecoveryCard, runInfraBlocked } from '../../scripts/conveyor/infra-blocked.mjs';
+import { readInfraStore, resolveInfraStorePath, infraRecoveryCard, markManualRefusalUnderLock, runInfraBlocked } from '../../scripts/conveyor/infra-blocked.mjs';
 import { producerBuildContext } from '../../scripts/operations/build-pr-authorship.mjs';
 import { withRuntimeAdmission, assertRuntimeAdmitted, validRuntimeGroupMembers } from '../../scripts/lib/runtime-admission.mjs';
 import { readBuildPrioritySettings, decideRuntimeAdmission } from '../../scripts/lib/build-queue.mjs';
@@ -2034,15 +2034,16 @@ function prepareDispatchLaunch({ num, bookkeeping, launchKind = 'build', prepare
     argv.push(`--tickFile=${tickFile}`);
   }
   const env = { ...process.env, ...routingPolicyEnv(), WE_PREPARE_LIGHT_REVALIDATE_ITEM: lightRevalidate ? String(num) : '', ...(batchExternalCap != null ? { WE_BUILD_DAEMON_MAX_CONCURRENT_EXTERNAL: String(batchExternalCap) } : {}), ...(launchKind === 'prepare-item' && prepareFallback ? { WE_PROBATION_LAUNCH: 'off' } : {}), [MAX_CONCURRENT_LANES_ENV]: BUILD_DAEMON_LANE_CAP_EXEMPT_VALUE, WE_DISPATCH_RESERVE_LANE: '1' /* x87v3ed: lease the lane before the session launches */, WE_BUILD_DISPATCH_MODE: process.env.WE_BUILD_DISPATCH_MODE || 'mechanical' };
+  delete env.WE_MANUAL_BUILD;
   return { argv, env };
 }
 
-export function cliDispatch(args, { exec = execFileSync } = {}) {
+export function cliDispatch(args, { exec = execFileSync, readBase = launchBase, cwd = REPO_ROOT } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'build-dispatch-daemon-'));
-  const base = launchBase();
+  const base = readBase();
   try {
     const { argv, env } = prepareDispatchLaunch(args, dir);
-    const text = exec('node', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, cwd: REPO_ROOT, env });
+    const text = exec('node', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, cwd, env });
     return { ...readDispatchOutcome(text), base };
   } catch (e) {
     if (e?.stdout) {
@@ -2200,12 +2201,27 @@ export function cliRetryInfraBlocked({
   exec = execFileSync, env = process.env, home = homedir(), timeoutMs = INFRA_RETRY_TIMEOUT_MS,
   readEntries = path => readInfraStore(path), now = () => performance.now(),
   readContext = producerBuildContext, readIdentity,
+  markRefused = markManualRefusalUnderLock,
 } = {}) {
   const deadline = now() + timeoutMs;
   try {
     const childEnv = { ...env, ...primaryInfraStoreEnv({ env, home }) };
+    delete childEnv.WE_MANUAL_BUILD;
     const entries = readEntries(childEnv.CONVEYOR_INFRA_FILE || resolveInfraStorePath());
     const result = { retried: [], resumed: [], surfaced: [], waiting: [], failed: [], rearmed: [] };
+    const refuse = (entry, reason) => {
+      if (entry.origin !== 'manual' || !String(reason).startsWith('manual-origin not admitted')) {
+        result.failed.push({ num: entry.num, refused: true, reason }); return;
+      }
+      const remaining = deadline - now();
+      if (remaining < 5000) { result.waiting.push({ num: entry.num, reason: 'deadline', waitSec: 0 }); return; }
+      let counted;
+      try { counted = markRefused(entry.num, reason, { expect: entry, path: childEnv.CONVEYOR_INFRA_FILE || resolveInfraStorePath(), timeoutMs: Math.min(5000, remaining) }); }
+      catch { counted = { status: 'lock-unavailable' }; }
+      if (counted?.status === 'marked') result.failed.push({ num: entry.num, refused: true, reason });
+      else if (counted?.status === 'capped') result.surfaced.push({ num: entry.num, reason: counted.reason });
+      else if (!['gone', 'replaced'].includes(counted?.status)) result.waiting.push({ num: entry.num, reason: counted?.status || 'lock-unavailable', waitSec: 0, ...(counted?.detail ? { detail: counted.detail } : {}) });
+    };
     const deferRemaining = index => {
       // Nothing is removed from the store: deferred cards retry on the next daemon tick.
       result.timedOut = true;
@@ -2230,7 +2246,7 @@ export function cliRetryInfraBlocked({
         continue;
       }
       const admission = assertRuntimeAdmitted(entry, 'infra-recovery', { readIdentity });
-      if (!admission.admitted) { result.failed.push({ num: entry.num, refused: true, reason: admission.reason }); continue; }
+      if (!admission.admitted) { refuse(entry, admission.reason); continue; }
       const groupMembers = entry.groupMembers ?? [];
       if (groupMembers.some(member => !assertRuntimeAdmitted({ num: member }, 'infra-recovery', { readIdentity }).admitted)) {
         result.failed.push({ num: entry.num, refused: true, reason: 'runtime admission refused group' }); continue;
@@ -2244,7 +2260,7 @@ export function cliRetryInfraBlocked({
         timeout: remainingMs, killSignal: 'SIGTERM',
         env: childEnv,
       }), { readIdentity });
-      if (text?.outcome === 'runtime-refused') { result.failed.push({ num: entry.num, refused: true, reason: text.reason }); continue; }
+      if (text?.outcome === 'runtime-refused') { refuse(entry, text.reason); continue; }
       const pass = JSON.parse(text || '{}');
       // Only collections participate in aggregation; error/deadline metadata stays separate.
       for (const key of ['retried', 'resumed', 'surfaced', 'waiting', 'failed', 'rearmed']) result[key].push(...(pass[key] ?? []));

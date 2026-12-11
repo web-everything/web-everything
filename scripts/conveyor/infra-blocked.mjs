@@ -31,7 +31,7 @@
  *   (never CWD) so writer and readers can't diverge; `CONVEYOR_INFRA_FILE` overrides it (tests + out-of-tree).
  *
  * SHAPE: a JSON ARRAY of entries, one per infra-blocked item:
- *   `{ num, ref, sha, base, cause, body, attempt, firstFailedAt, lastAttemptAt, nextRetryAt }`
+ *   `{ num, ref, sha, base, cause, body, origin?, attempt, firstFailedAt, lastAttemptAt, nextRetryAt }`
  *   — `num` the backlog id (numeric run or JIT hash), `ref`/`sha`/`base` the RESUMABLE handle (the pushed lane
  *   ref, its tip, and the PR base), `cause` the failure CLASS shown to the operator (e.g. "GitHub outage"),
  *   `body` the PR body to re-open with (so nothing is lost), `attempt` the count of open attempts that have
@@ -210,7 +210,8 @@ export function parseInfraStore(text) {
     seen.add(key);
     out.push({
       num: String(e.num),
-      ...(e.groupMembers !== undefined ? { groupMembers: e.groupMembers } : {}),
+      ...(Object.hasOwn(e, 'origin') ? { origin: e.origin } : {}),
+      ...(Object.hasOwn(e, 'groupMembers') ? { groupMembers: e.groupMembers } : {}),
       ref: e.ref != null ? String(e.ref) : null,
       sha: e.sha != null ? String(e.sha) : null,
       base: e.base != null ? String(e.base) : 'main',
@@ -220,7 +221,7 @@ export function parseInfraStore(text) {
       repo: e.repo != null ? String(e.repo) : null,
       cause: e.cause != null ? String(e.cause) : 'infra',
       body: typeof e.body === 'string' ? e.body : null,
-      ...(typeof e.builderContext === 'string' ? { builderContext: e.builderContext } : {}),
+      ...(typeof e.builderContext === 'string' || (Object.hasOwn(e, 'origin') && Object.hasOwn(e, 'builderContext')) ? { builderContext: e.builderContext } : {}),
       attempt: Number.isFinite(Number(e.attempt)) ? Math.max(1, Math.floor(Number(e.attempt))) : 1,
       refusals: Number.isFinite(Number(e.refusals)) ? Math.max(0, Math.floor(Number(e.refusals))) : 0,
       // The auto re-arm budget spent so far (see `autoRearmDecision`). MUST survive a read: every retry pass and every
@@ -250,7 +251,8 @@ export function infraHas(store, num) {
  * `attempt = 1`, `firstFailedAt = lastAttemptAt = now`, `nextRetryAt = now + backoff(1)`. `now` is injected.
  * @returns {Array<object>} a NEW array (never mutates the input)
  */
-export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', repo = null, cause = 'infra', body = null, builderContext = null, groupMembers } = {}, now = Date.now(), backoff = {}) {
+export function recordInfraBlock(store, input = {}, now = Date.now(), backoff = {}) {
+  const { num, ref, sha = null, base = 'main', repo = null, cause = 'infra', body = null, builderContext = null, groupMembers } = input;
   const s = Array.isArray(store) ? store : [];
   if (normNum(num) === '' || !ref) return s;
   if (infraHas(s, num)) {
@@ -262,22 +264,25 @@ export function recordInfraBlock(store, { num, ref, sha = null, base = 'main', r
     const cur = s.find((e) => normNum(e?.num) === key);
     if (sha == null || String(sha) === String(cur?.sha ?? '')) return s;
     return s.map((e) => (normNum(e?.num) === key
-      ? { ...e, ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body, builderContext,
+      ? { ...e, ref: String(ref), sha: String(sha), body: typeof body === 'string' ? body : e.body,
+        ...(Object.hasOwn(e, 'origin') ? { origin: input.origin === 'manual' && !Object.hasOwn(input, 'builderContext')
+          && Array.isArray(groupMembers) && groupMembers.length === 0 ? e.origin : 'superseded' } : { builderContext,
         ...(groupMembers !== undefined ? { groupMembers: Array.isArray(e.groupMembers) && Array.isArray(groupMembers)
-          ? [...new Set([...e.groupMembers, ...groupMembers])] : groupMembers } : {}), refusals: 0 }
+          ? [...new Set([...e.groupMembers, ...groupMembers])] : groupMembers } : {}) }), refusals: 0 }
       : e));
   }
   const nowMs = toMs(now) || Number(now) || Date.now();
   const entry = {
     num: String(num),
-    ...(groupMembers !== undefined ? { groupMembers } : {}),
+    ...(input.origin !== undefined ? { origin: input.origin } : {}),
+    ...(Object.hasOwn(input, 'groupMembers') ? { groupMembers: input.groupMembers ?? null } : {}),
     ref: String(ref),
     sha: sha != null ? String(sha) : null,
     base: String(base || 'main'),
     repo: repo != null ? String(repo) : null,
     cause: String(cause || 'infra'),
     body: typeof body === 'string' ? body : null,
-    ...(typeof builderContext === 'string' ? { builderContext } : {}),
+    ...(Object.hasOwn(input, 'builderContext') ? { builderContext: input.builderContext ?? null } : {}),
     attempt: 1,
     refusals: 0,
     firstFailedAt: iso(nowMs),
@@ -698,8 +703,20 @@ function parseArgv(argv) {
   return { flags, pos };
 }
 
-/** Historical infra records retain the dispatch context, which owns the full group. */
+/** Explicit manual builds carry no dispatch context and an empty group; their num must equal the lane slug.
+ * Unmarked historical records retain the original dispatch-context rules. */
+export function infraRecordOrigin(env) {
+  if (typeof env.WE_BUILD_PR_CONTEXT === 'string' && env.WE_BUILD_PR_CONTEXT) return { builderContext: env.WE_BUILD_PR_CONTEXT };
+  return env.WE_MANUAL_BUILD === '1' ? { origin: 'manual', groupMembers: [] } : {};
+}
+
 export function infraRecoveryCard(entry, { readContext } = {}) {
+  if (Object.hasOwn(entry, 'origin')) {
+    if (entry.origin === 'manual' && !Object.hasOwn(entry, 'builderContext') && Array.isArray(entry.groupMembers)
+      && entry.groupMembers.length === 0 && typeof entry.ref === 'string' && entry.ref.startsWith('lane/')
+      && entry.num === entry.ref.slice(5)) return entry;
+    throw new Error('unproven infra recovery identity');
+  }
   if (!entry.builderContext) {
     // Absence is unknown on historical records, not proof of an ungrouped dispatch.
     if (entry.groupMembers === undefined) throw new Error('unproven infra recovery identity');
@@ -714,6 +731,27 @@ export function infraRecoveryCard(entry, { readContext } = {}) {
     throw new Error('unproven infra recovery identity');
   }
   return { ...entry, ...card, groupMembers: [...new Set([...(entry.groupMembers ?? []), ...(card.groupMembers ?? [])])] };
+}
+
+/** Only the locked, live, still-due manual proof may spend its refusal budget. Unknown evidence never writes. */
+export function markManualRefusalUnderLock(num, reason, { expect, now = Date.now(), path = resolveInfraStorePath(), timeoutMs = 5000 } = {}) {
+  try {
+    return withInfraLock(path, () => {
+      if (statSync(path).size > 1024 * 1024) return { status: 'lock-unavailable', reason: 'store-oversized', detail: 'store-oversized; repair the infra store before retrying' };
+      const raw = JSON.parse(readFileSync(path, 'utf8'));
+      if (!Array.isArray(raw)) throw new Error('store-unreadable');
+      const matches = raw.filter(e => normNum(e?.num) === normNum(num));
+      if (!matches.length) return { status: 'gone' };
+      if (matches.length !== 1) throw new Error('ambiguous');
+      const live = matches[0];
+      if (live.origin !== 'manual' || !expect || live.ref !== expect.ref || live.sha !== expect.sha) return { status: 'replaced' };
+      try { infraRecoveryCard(live); } catch { return { status: 'replaced' }; }
+      const decision = retryDecision(live, { now });
+      if (decision.action !== 'retry') return { status: decision.action === 'wait' ? 'not-due' : 'capped', reason: decision.reason };
+      writeInfraStore(markRefusedAttempt(parseInfraStore(JSON.stringify(raw)), live.num, now, { reason }), path);
+      return { status: 'marked' };
+    }, { requireLock: true, timeoutMs });
+  } catch { return { status: 'lock-unavailable' }; }
 }
 
 /**
@@ -829,15 +867,15 @@ export function resumeOpen(entry, { cwd = INFRA_ROOT, localSlug = null, exec = e
 
 export async function runInfraBlocked(argv, {
   admission, readContext, readIdentity, exec, readSettings,
+  path = resolveInfraStorePath(), cwd = INFRA_ROOT, now = Date.now,
   fetchStatus = fetchGithubStatus, readLocalSlug = originSlugOf,
   writeReport = text => writeAllSync(1, text),
 } = {}) {
   const { flags, pos } = parseArgv(argv);
   const sub = pos[0] || 'list';
-  const path = resolveInfraStorePath();
   const asJson = !!flags.json;
   const maxAttempts = Number.isFinite(Number(flags['max-attempts'])) ? Number(flags['max-attempts']) : DEFAULT_MAX_ATTEMPTS;
-  const nowMs = Date.now();
+  const nowMs = now();
   const maxAutoRearms = Number.isFinite(Number(flags['max-auto-rearms'])) ? Number(flags['max-auto-rearms'])
     : Number.isFinite(Number(process.env.INFRA_MAX_AUTO_REARMS)) && process.env.INFRA_MAX_AUTO_REARMS !== '' ? Number(process.env.INFRA_MAX_AUTO_REARMS) : DEFAULT_MAX_AUTO_REARMS;
 
@@ -910,14 +948,14 @@ export async function runInfraBlocked(argv, {
       const persistCause = () => {
         if (refined !== entry.cause) mutateInfraStore((s) => updateCause(s, entry.num, refined), { path });
       };
-      let decision = retryDecision({ ...entry, cause: refined }, { now: Date.now(), maxAttempts });
+      let decision = retryDecision({ ...entry, cause: refined }, { now: now(), maxAttempts });
       // Capped by an outage that has since passed: re-arm through the same pure transform + lock as the `rearm`
       // verb (never a hand-edit), bounded by the maxAutoRearms knob. It is retried on the NEXT pass.
       if (decision.action === 'surface' && decision.reason === 'attempt-cap') {
         // The snapshot only nominates; eligibility is re-decided against the LIVE entry under the lock, and the
         // entry is reported as re-armed only if that locked re-arm actually happened.
-        if (autoRearmDecision({ ...entry, cause: refined }, { now: Date.now(), maxAttempts, maxAutoRearms }).rearm) {
-          const ar = autoRearmUnderLock(entry.num, refined, { now: Date.now(), maxAttempts, maxAutoRearms, path });
+        if (autoRearmDecision({ ...entry, cause: refined }, { now: now(), maxAttempts, maxAutoRearms }).rearm) {
+          const ar = autoRearmUnderLock(entry.num, refined, { now: now(), maxAttempts, maxAutoRearms, path });
           if (ar.rearm) {
             rearmed.push({ num: entry.num, why: ar.why });
             continue;
@@ -926,7 +964,7 @@ export async function runInfraBlocked(argv, {
           // nothing to surface; no longer capped (another pass re-armed it) or lock unavailable → try next pass.
           if (ar.reason === 'gone') continue;
           if (ar.reason === 'lock-unavailable') { waiting.push({ num: entry.num, waitSec: 0 }); continue; }
-          if (ar.live && retryDecision({ ...ar.live, cause: refined }, { now: Date.now(), maxAttempts }).action !== 'surface') {
+          if (ar.live && retryDecision({ ...ar.live, cause: refined }, { now: now(), maxAttempts }).action !== 'surface') {
             waiting.push({ num: entry.num, waitSec: 0 });
             continue;
           }
@@ -936,9 +974,11 @@ export async function runInfraBlocked(argv, {
       if (decision.action === 'wait') { persistCause(); waiting.push({ num: entry.num, waitSec: Math.round((decision.waitMs || 0) / 1000) }); continue; }
       // action === 'retry' → attempt a resume-open (never a local merge). The resume itself is UNLOCKED (it can
       // block for minutes on pr-land's green-wait); only the short store mutation after it takes the lock.
-      const r = resumeOpen(entry, { localSlug, admission, readContext, readIdentity, exec, readSettings });
+      const r = resumeOpen(entry, { cwd, localSlug, admission, readContext, readIdentity, exec, readSettings });
       if (r.admission) {
-        failed.push({ num: entry.num, detail: r.detail, refused: true, admission: true, reason: r.reason });
+        const counted = entry.origin === 'manual' && String(r.reason).startsWith('manual-origin not admitted')
+          ? { counted: markManualRefusalUnderLock(entry.num, r.reason, { expect: entry, now: now(), path }) } : {};
+        failed.push({ num: entry.num, detail: r.detail, refused: true, admission: true, reason: r.reason, ...counted });
         log('  admission held for #' + entry.num + ': ' + r.detail + '; entry retained for next tick or operator repair');
         continue;
       }
@@ -949,7 +989,7 @@ export async function runInfraBlocked(argv, {
       if (r.refused) {
         // NEVER the infra attempt/backoff budget — its OWN refusal counter + fixed interval instead (see
         // `markRefusedAttempt`); `retryDecision` surfaces it once that refusal cap is hit.
-        mutateInfraStore((s) => markRefusedAttempt(s, entry.num, Date.now(), { reason: r.reason }), { path });
+        mutateInfraStore((s) => markRefusedAttempt(s, entry.num, now(), { reason: r.reason }), { path });
         failed.push({ num: entry.num, detail: r.detail, refused: true, reason: r.reason ?? null });
         log(`  ⊘ #${entry.num} resume REFUSED (${r.detail}) — a guard answered, not an infra outage; retrying on the refusal interval, surfaced at the refusal cap`);
         continue;

@@ -1,0 +1,6 @@
+import { it, expect } from 'vitest';
+import { replay } from './infra-recovery-manual-origin.mjs';
+
+it('T13 manual-origin recovery soak has zero violations', async () => {
+  expect((await replay()).violations).toEqual([]);
+});

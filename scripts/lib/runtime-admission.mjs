@@ -11,9 +11,16 @@ const key = num => String(num ?? '').replace(/^#/, '');
 const recoveryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /** Resolve aliases from the canonical backlog, never from a persisted payload's path or alias.
+ * Manual infra proofs require a non-card lane slug, no context and an empty group; only this reader derives manual.
  * Missing cards retain their numeric identity; ambiguous/unreadable evidence refuses recovery. */
 export function readRuntimeRecoveryIdentity(card, { root = recoveryRoot } = {}) {
   const num = key(card?.num);
+  if (card?.origin === 'manual') {
+    if (!/^[a-z0-9][a-z0-9._-]{0,79}(?![\s\S])/.test(num) || /^(?:\d+|x[0-9a-z]{6,})(?![\s\S])/.test(num)
+      || card.num !== num || card.ref !== `lane/${num}` || Object.hasOwn(card, 'builderContext')
+      || !Array.isArray(card.groupMembers) || card.groupMembers.length !== 0) throw new Error('invalid recovery identity');
+    return { ...card, bornAs: undefined, id: undefined, manual: true };
+  }
   if (!/^(?:\d+|x[0-9a-z]{6,})(?![\s\S])/.test(num)) throw new Error('invalid recovery identity');
   const canonical = value => /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, '') : value;
   let names;
@@ -24,7 +31,7 @@ export function readRuntimeRecoveryIdentity(card, { root = recoveryRoot } = {}) 
     return token && canonical(token) === canonical(num);
   });
   if (matches.length > 1) throw new Error('ambiguous recovery identity');
-  const identity = { ...card, bornAs: undefined, id: undefined };
+  const identity = { ...card, bornAs: undefined, id: undefined, manual: undefined };
   if (!matches.length) return identity;
   const path = join(root, 'backlog', matches[0]);
   const stat = lstatSync(path);
@@ -44,6 +51,7 @@ export function validRuntimeGroupMembers(members) {
 export function assertRuntimeAdmitted(card, kind, { readSettings, readIdentity } = {}) {
   const tick = ticks.getStore();
   let identity = { ...tick?.cards.get(key(card?.num)), ...Object.fromEntries(Object.entries(card ?? {}).filter(([, value]) => value !== undefined)) };
+  if (kind === 'infra-recovery') identity.manual = undefined;
   let settings;
   try {
     if (kind === 'infra-recovery') identity = (readIdentity ?? tick?.readIdentity ?? readRuntimeRecoveryIdentity)(identity);
@@ -115,7 +123,7 @@ export function withRuntimeAdmission(card, kind, effect, { readSettings, readIde
   // inherit the reader and revalidate aliases along with their enclosing roster.
   const resolved = identities.map(identity => {
     try { return identity.kind === 'infra-recovery' ? { ...identity, card: identityReader(identity.card) } : identity; }
-    catch { invalid = true; return identity; }
+    catch { invalid = true; return { ...identity, card: { ...identity.card, manual: undefined } }; }
   });
   let settings;
   try { settings = reader(); }
