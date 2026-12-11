@@ -748,7 +748,8 @@ export function markManualRefusalUnderLock(num, reason, { expect, now = Date.now
       try { infraRecoveryCard(live); } catch { return { status: 'replaced' }; }
       const decision = retryDecision(live, { now });
       if (decision.action !== 'retry') return { status: decision.action === 'wait' ? 'not-due' : 'capped', reason: decision.reason };
-      writeInfraStore(markRefusedAttempt(parseInfraStore(JSON.stringify(raw)), live.num, now, { reason }), path);
+      // Preserve unrelated rows and their evidence; the tolerant parser drops duplicates and unknown fields.
+      writeInfraStore(markRefusedAttempt(raw, live.num, now, { reason }), path);
       return { status: 'marked' };
     }, { requireLock: true, timeoutMs });
   } catch { return { status: 'lock-unavailable' }; }

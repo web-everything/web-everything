@@ -197,6 +197,18 @@ it('T8 locked live eligibility counts once and preserves concurrent additions', 
   expect(infra.readInfraStore(path)[0].refusals).toBe(1);
   expect(infra.readInfraStore(path)[1]).toEqual(infra.parseInfraStore(JSON.stringify([other]))[0]);
 });
+it('T8 counting a manual refusal preserves unrelated duplicate rows and all their evidence', () => {
+  const row = manual({ refusals: 2 });
+  const first = { num: '409', ref: 'lane/409', builderContext: 'dispatch-one', groupMembers: ['409', '410'], refusals: 4, attempt: 2 };
+  const duplicate = { num: '#0409', ref: 'lane/409-other', builderContext: 'dispatch-two', groupMembers: ['411'], refusals: 9, attempt: 3, evidence: { retained: true } };
+  save([first, row, duplicate]);
+  const reason = 'manual-origin not admitted in only';
+  expect(infra.markManualRefusalUnderLock(row.num, reason, { path, now: NOW, expect: row }).status).toBe('marked');
+  expect(JSON.parse(bytes())).toEqual([first, {
+    ...row, cause: reason, refusals: 3,
+    lastAttemptAt: new Date(NOW).toISOString(), nextRetryAt: new Date(NOW + 300_000).toISOString(),
+  }, duplicate]);
+});
 it.each([{ sha: 'b'.repeat(40) }, { origin: undefined }, { builderContext: 'x' }, { groupMembers: null }])('T8/c changed live proof %j is replaced, byte unchanged', fields => {
   const row = manual(); save([manual(fields)]); const before = bytes();
   expect(infra.markManualRefusalUnderLock(row.num, 'held', { path, now: NOW, expect: row }).status).toBe('replaced');
