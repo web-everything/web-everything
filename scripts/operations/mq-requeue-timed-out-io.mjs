@@ -11,17 +11,17 @@ import { GIT_REPO_ENV_KEYS, CREDENTIAL_ROUTING_ENV_RE, LANE_CONFIG_LIST_ARGS, ha
  *  refuses a checkout whose local config names a command, remote rewrite or filter driver. */
 export function createMqLiveReader(exec = execFileSyncThrottled) {
   const live = createLiveGhReader(exec), checked = new Set();
-  const gitEnv = base => laneGitHardeningEnv(scrubGitRepoEnv(base ?? process.env), { credentialPins: false });
+  const pinnedEnv = base => laneGitHardeningEnv(scrubGitRepoEnv(base ?? process.env), { credentialPins: false });
   return (file, args, opts = {}) => {
     if (file !== 'git') return live(file, args, { ...options, ...opts });
     const c = args.indexOf('-C'), dir = opts.cwd ?? (c >= 0 ? args[c + 1] : process.cwd());
     if (!checked.has(dir)) {
-      const list = String(live('git', [...LANE_CONFIG_LIST_ARGS], { ...options, cwd: dir, env: gitEnv(opts.env) }));
+      const list = String(live('git', [...LANE_CONFIG_LIST_ARGS], { ...options, cwd: dir, env: pinnedEnv(opts.env) }));
       const risky = [...riskyLaneConfig(list), ...laneFilterDrivers(list)];
       if (risky.length) throw new Error(`risky local git config in ${dir}: ${[...new Set(risky)].join(', ')}`);
       checked.add(dir);
     }
-    return live(file, hardenLaneGitArgs(args), { ...options, ...opts, env: gitEnv(opts.env) });
+    return live(file, hardenLaneGitArgs(args), { ...options, ...opts, env: pinnedEnv(opts.env) });
   };
 }
 import { MQ_REQUEUE_EFFECT, planMqRequeue, sameAuthorization, evaluateTimedOutHistory,
