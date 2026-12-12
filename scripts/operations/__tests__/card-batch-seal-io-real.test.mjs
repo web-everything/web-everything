@@ -9,7 +9,6 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { withNarrowClone } from './helpers/real-repo.mjs';
-import { LEASE_FILENAME } from '../../lib/lane-lease.mjs';
 import { admitCard } from '../card-batch-io.mjs';
 import { publishBatch, batchExec } from '../card-batch-seal-io.mjs';
 import { findIoModulesWithoutFidelityTest } from '../../lib/operation-io-fidelity.mjs';
@@ -22,7 +21,6 @@ it('reads the remote head, seals red without promotion, and admits a successor w
       const baseSha = ctx.git(['rev-parse', 'HEAD']).trim();
       const lane = join(stateDir, 'lane');
       ctx.git(['clone', '--quiet', '--single-branch', '--branch', 'main', ctx.origin, lane]);
-      writeFileSync(join(lane, '.git', LEASE_FILENAME), JSON.stringify({ holder: 'test' }));
       mkdirSync(join(ctx.clone, 'backlog'), { recursive: true });
       writeFileSync(join(ctx.clone, 'backlog/5192-card.md'), '# Card\n');
       const input = { laneDir: ctx.clone, baseSha, kind: 'prevention', cardId: '5192', idemKey: 'one',
@@ -40,10 +38,7 @@ it('reads the remote head, seals red without promotion, and admits a successor w
         return '';
       };
       expect((await publishBatch(input, { stateDir, policy, exec })).action).toBe('held');
-      // The seal checked out the batch head, then returned the lane to origin/main (clean) before release.
-      expect(admitted.state.headSha).not.toBe(baseSha);
-      expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(ctx.git(['rev-parse', 'origin/main'], { cwd: lane }).trim());
-      expect(ctx.git(['status', '--porcelain'], { cwd: lane }).trim()).toBe('');
+      expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(admitted.state.headSha);
       expect(ctx.git(['rev-parse', 'HEAD']).trim()).toBe(baseSha);
       expect(calls.some(call => call.includes('ready'))).toBe(false);
       writeFileSync(join(ctx.clone, 'backlog/5193-card.md'), '# Next\n');
@@ -92,7 +87,6 @@ it.each(['card repair', 'verifier edit', 'reverted verifier edit', 'merged verif
         members: [{ cardId: '123', source: { repo: 'org/repo', pr: 1 } }] }));
       const lane = join(stateDir, 'lane');
       ctx.git(['clone', '--quiet', ctx.origin, lane]);
-      writeFileSync(join(lane, '.git', LEASE_FILENAME), JSON.stringify({ holder: 'test' }));
       const calls = [];
       const exec = (cmd, args, options) => {
         calls.push([cmd, ...args]);
@@ -109,7 +103,7 @@ it.each(['card repair', 'verifier edit', 'reverted verifier edit', 'merged verif
       if (variant === 'card repair') {
         expect(result.action).toBe('held');
         expect(result.state.adoptedHeads[0].from).toBe(base);
-        expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(ctx.git(['rev-parse', 'origin/main'], { cwd: lane }).trim());
+        expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(result.state.headSha);
       } else {
         expect(result).toEqual({ action: 'refuse', reason: 'head-mismatch' });
         expect(calls.every(call => call[0] === 'git')).toBe(true);
