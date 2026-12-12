@@ -14,6 +14,7 @@ import * as nativeFs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -2215,6 +2216,97 @@ describe('detached jobs', () => {
     expect(f.sleep).not.toHaveBeenCalled();
   });
 
+  const RECOVERY_MARGIN_MS = 250;
+
+  function recoveryFixture() {
+    const f = fixture();
+    let time = 0;
+    const advance = ms => { time += ms; };
+    const sleep = vi.fn(async ms => { advance(ms); });
+    const budget = 2 * PID_START_TIMEOUT_MS + RECOVERY_MARGIN_MS;
+    return { ...f, advance, sleep, budget,
+      options: { ...f.options, now: () => time, sleep, maxMs: budget } };
+  }
+
+  it('wait recovers a dead job on its first observation within the probe timeout plus margin', async () => {
+    const f = recoveryFixture();
+    const isAlive = vi.fn(() => { f.advance(2 * PID_START_TIMEOUT_MS); return false; });
+
+    expect(await waitForJob({ ...f.options, isAlive }))
+      .toEqual({ status: 'failed', exitCode: 1, code: 1, resultPath: 'test-job.result.json' });
+    expect(isAlive).toHaveBeenCalledTimes(1);
+    expect(f.sleep).not.toHaveBeenCalled();
+    expect(f.options.readRecord).toHaveBeenCalledTimes(2);
+    expect(f.options.readRecord.mock.results.map(({ value }) => value.status)).toEqual(['running', 'running']);
+    expect(f.writeRecord).toHaveBeenCalledTimes(1);
+    expect(f.writeRecord).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', exitCode: 1 }));
+    expect(f.options.now()).toBeLessThanOrEqual(f.budget);
+  });
+
+  it('wait returns 75 and writes nothing when the liveness probe overruns the probe-plus-margin budget', async () => {
+    const f = recoveryFixture();
+    const isAlive = vi.fn(() => { f.advance(f.budget + 1); return false; });
+
+    expect(await waitForJob({ ...f.options, isAlive }))
+      .toEqual({ status: 'running', exitCode: null, resultPath: 'test-job.result.json', code: 75 });
+    expect(isAlive).toHaveBeenCalledTimes(1);
+    expect(f.writeRecord).not.toHaveBeenCalled();
+    expect(f.sleep).not.toHaveBeenCalled();
+  });
+
+  it('wait returns 75 and writes nothing when the liveness probe ends exactly at the deadline', async () => {
+    const f = recoveryFixture();
+    const isAlive = vi.fn(() => { f.advance(f.budget); return false; });
+
+    expect(await waitForJob({ ...f.options, isAlive }))
+      .toEqual({ status: 'running', exitCode: null, resultPath: 'test-job.result.json', code: 75 });
+    expect(isAlive).toHaveBeenCalledTimes(1);
+    expect(f.writeRecord).not.toHaveBeenCalled();
+    expect(f.sleep).not.toHaveBeenCalled();
+  });
+
+  it('wait polls exactly once when the job dies between observations', async () => {
+    const f = recoveryFixture();
+    const isAlive = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+
+    expect(await waitForJob({ ...f.options, isAlive, pollMs: 1000, maxMs: 5000 }))
+      .toEqual({ status: 'failed', exitCode: 1, resultPath: 'test-job.result.json', code: 1 });
+    expect(isAlive).toHaveBeenCalledTimes(2);
+    expect(f.sleep).toHaveBeenCalledTimes(1);
+    expect(f.sleep).toHaveBeenCalledWith(1000);
+    expect(f.writeRecord).toHaveBeenCalledTimes(1);
+    expect(f.writeRecord).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', exitCode: 1 }));
+  });
+
+  it('wait returns wait-error code 2 when a synchronous liveness probe throws after overrunning the deadline', async () => {
+    const f = recoveryFixture();
+    const isAlive = vi.fn(() => {
+      f.advance(f.budget + 1);
+      throw new Error('probe threw');
+    });
+
+    expect(await waitForJob({ ...f.options, isAlive }))
+      .toEqual({ status: 'wait-error', exitCode: null, resultPath: 'test-job.result.json', code: 2 });
+    expect(isAlive).toHaveBeenCalledTimes(1);
+    expect(f.writeRecord).not.toHaveBeenCalled();
+    expect(f.sleep).not.toHaveBeenCalled();
+  });
+
+  it('wait returns 75 and writes nothing when an asynchronous liveness probe rejects at the deadline', async () => {
+    const f = recoveryFixture();
+    const isAlive = vi.fn(() => Promise.resolve().then(() => {
+      // Advance in a microtask so withinBudget arms its timer before the rejection.
+      f.advance(f.budget);
+      throw new Error('probe rejected');
+    }));
+
+    expect(await waitForJob({ ...f.options, isAlive }))
+      .toEqual({ status: 'running', exitCode: null, resultPath: 'test-job.result.json', code: 75 });
+    expect(isAlive).toHaveBeenCalledTimes(1);
+    expect(f.writeRecord).not.toHaveBeenCalled();
+    expect(f.sleep).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['stat=', 'ETIMEDOUT'], ['stat=', 'EPERM'],
     ['lstart=', 'ETIMEDOUT'], ['lstart=', 'EPERM'],
@@ -2248,11 +2340,12 @@ describe('detached jobs', () => {
       expect(result).toEqual({ status: 'wait-error', exitCode: null, resultPath: record.resultPath });
       worker.kill('SIGKILL');
       await exited;
-      // Real process, real fs: on a loaded coverage shard (main run 45229037519, shard 3) a 1000 ms budget
-      // was spent before the wait observed the exit and wrote the failed record, so it returned 'running'.
-      // The assertion still demands failed/exit 1; only the host-load headroom grew.
-      expect(await waitForJob({ jobId: record.id, jobsDir, maxMs: 8000 }))
+      // The 8000 ms budget provides host-load headroom for real process and record IO.
+      // Zero sleeps pins recovery on the first observation independently of wall-clock time.
+      const sleep = vi.fn(ms => delay(ms));
+      expect(await waitForJob({ jobId: record.id, jobsDir, maxMs: 8000, sleep }))
         .toMatchObject({ status: 'failed', exitCode: 1, code: 1 });
+      expect(sleep).not.toHaveBeenCalled();
       expect(readJobRecord(record.id, { jobsDir })).toMatchObject({ status: 'failed', exitCode: 1 });
     } finally {
       worker.kill('SIGKILL');
