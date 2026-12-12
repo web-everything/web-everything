@@ -26,6 +26,7 @@ const { readRaisedBy, withRaisedBy } = require('../../scripts/lib/raised-by.cjs'
 const matter = require('gray-matter');
 const { createHash } = require('node:crypto');
 const { createBacklogIndex } = require('../../scripts/lib/backlog-index.cjs');
+const { resolveBacklogDirs, listBacklogFiles } = require('../../scripts/lib/backlog-dirs.cjs');
 // The cache key covers every file whose content changes what a card loads as: this loader, the shared scope
 // glob-overlap rule normalizeScope calls (editing that rule alone must invalidate the cached index), and gray-matter.
 const LOADER_VERSION_FILES = [__filename, require.resolve('../../scripts/lib/scope-glob-overlap.cjs')];
@@ -412,11 +413,13 @@ function buildBacklog(fileNames) {
   // Eleventy, check:readiness, check:standards. We catch per-item, skip the bad file, and collect
   // it so the failure degrades to a reported warning, not a crash.
   const malformed = [];
-  const files = (Array.isArray(fileNames) ? fileNames : readdirSync(BACKLOG_DIR)).filter((f) => /^[^/\\]+\.md$/.test(f));
+  const dirs = Array.isArray(fileNames) ? [BACKLOG_DIR] : resolveBacklogDirs({ root: ROOT, primary: BACKLOG_DIR }).dirs;
+  const files = Array.isArray(fileNames) ? fileNames.filter(f => /^[^/\\]+\.md$/.test(f)) : listBacklogFiles(dirs).files;
   const index = createBacklogIndex({
     backlogDir: BACKLOG_DIR,
+    dirs,
     loaderVersion: LOADER_VERSION,
-    readCard(file, { skipCache }) {
+    readCard(file, { dir, skipCache }) {
       const id = file.replace(/\.md$/, '');
       // Filenames lead with EITHER a numeric `NNN` (a LANDED item) or a provisional `xNNNNNN` hash (an
       // in-flight item the drain has not numbered yet — #2288 JIT numbering). `num` is that leading
@@ -431,7 +434,7 @@ function buildBacklog(fileNames) {
       let data, content;
       try {
         // Explicit options bypass gray-matter's cache, which retains even failed parses.
-        ({ data, content } = matter(readFileSync(join(BACKLOG_DIR, file), 'utf8'), {}));
+        ({ data, content } = matter(readFileSync(join(dir, file), 'utf8'), {}));
       } catch (err) {
         // Skip-and-report: one malformed item is a warning, never a crash.
         malformed.push({ file, reason: err.reason || err.message });
@@ -452,6 +455,7 @@ function buildBacklog(fileNames) {
 
       const item = {
         ...data,
+        ...(dir !== dirs[0] ? { ownerDir: dir } : {}),
         id,
         num,
         slug,
@@ -478,7 +482,7 @@ function buildBacklog(fileNames) {
   });
   // Drop malformed cards (reported below) before merging independently stored raises.
   const items = index.load(files).filter(Boolean).map(({ body, item }) => {
-    item.raisedBy = readRaisedBy(item.num, ROOT, { body, bornAs: item.bornAs, backlogDir: BACKLOG_DIR });
+    item.raisedBy = readRaisedBy(item.num, ROOT, { body, bornAs: item.bornAs, backlogDir: item.ownerDir || BACKLOG_DIR });
     if (item.raisedBy.length) item.details = derive(withRaisedBy(body, item.raisedBy)).details;
     return item;
   });

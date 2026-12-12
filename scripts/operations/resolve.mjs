@@ -76,6 +76,7 @@ export function shapeResolveRead(raw, { ref } = {}) {
   }
   return {
     abs: String(raw.abs || ''),
+    ...(raw.ownerDir ? { ownerDir: String(raw.ownerDir) } : {}),
     rel: String(raw.rel || ''),
     id: String(raw.id || ''),
     kind: String(raw.kind || ''),
@@ -213,7 +214,8 @@ export function resolveOperation({ readResolveContext } = {}) {
         // IDEMPOTENT: `verdict.content` is a value `plan()` already computed in full, so a replay after a
         // crash between `pending` and `applied` writes identical bytes. Same reasoning as `claim`'s.
         idempotent: true,
-        payload: { abs: view.findings.read.abs, rel: view.findings.read.rel, content: view.verdict.content },
+        payload: { abs: view.findings.read.abs, rel: view.findings.read.rel, content: view.verdict.content,
+          ...(view.findings.read.ownerDir ? { ownerDir: String(view.findings.read.ownerDir) } : {}) },
       }],
     }),
   });
