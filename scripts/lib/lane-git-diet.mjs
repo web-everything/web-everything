@@ -51,6 +51,7 @@ export const OPS_REF_READERS = Object.freeze([
   { file: 'scripts/lib/red-main-quarantine-io.mjs', refs: 'ops/quarantine', how: 'readFromTransportBranch' },
   { file: 'scripts/lib/red-main-freeze-shared.mjs', refs: 'ops/red-main-freeze', how: 'readFromTransportBranch' },
   { file: 'scripts/merge-gate-check.mjs', refs: 'ops/red-main-freeze', how: 'readFromTransportBranch (via red-main-freeze-shared)' },
+  { file: 'scripts/operations/mq-requeue-timed-out-io.mjs', refs: 'ops/red-main-freeze', how: 'readFromTransportBranch (via red-main-freeze-shared, readsSource git)' },
 ]);
 
 /**

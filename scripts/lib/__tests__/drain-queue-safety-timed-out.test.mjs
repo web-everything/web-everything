@@ -545,7 +545,7 @@ it('TM-EQ main-green verdict equals the existing failed_checks reader on six sha
   }
 });
 
-it('TO-EQ pure history and run evidence equal the unchanged operator exports', async () => {
+it('TO-EQ shared history matches the operator and run evidence reaches its drain guard gate', async () => {
   const lib = await import('../mq-timed-out-history.mjs');
   const op = await import('../../operations/mq-requeue-timed-out.mjs');
   // Local equivalents of the operator test fixtures; its test file is never imported.
@@ -575,18 +575,27 @@ it('TO-EQ pure history and run evidence equal the unchanged operator exports', a
   const evidence = rows => ({ state: 'read', rows });
   const completed = conclusion => ({ status: 'completed', conclusion });
   const cases = [
-    [timeline(removal()), { [entry]: evidence([]) }],
-    [timeline(removal()), { [entry]: evidence(['success', 'skipped', 'neutral'].map(completed)) }],
-    ...['failure', 'cancelled', 'timed_out', undefined, 'unknown'].map(c => [timeline(removal()), { [entry]: evidence([completed(c)]) }]),
-    [timeline(removal()), { [entry]: evidence([{ status: 'in_progress', conclusion: null }]) }],
-    [timeline(removal()), { [entry]: evidence([{ status: 'in_progress', conclusion: 'success' }]) }],
-    [timeline(removal()), { [entry]: { state: 'unreadable' } }], [timeline(removal()), {}],
-    [timeline(removal(), add(), removal('checks_timed_out', head, otherEntry)), { [entry]: evidence([]), [otherEntry]: evidence([completed('failure')]) }],
+    [timeline(removal()), { [entry]: evidence([]) }, true],
+    [timeline(removal()), { [entry]: evidence(['success', 'skipped', 'neutral'].map(completed)) }, true],
+    ...['failure', 'cancelled', 'timed_out', undefined, 'unknown'].map(c => [timeline(removal()), { [entry]: evidence([completed(c)]) }, false]),
+    [timeline(removal()), { [entry]: evidence([{ status: 'in_progress', conclusion: null }]) }, false],
+    [timeline(removal()), { [entry]: evidence([{ status: 'in_progress', conclusion: 'success' }]) }, false],
+    [timeline(removal()), { [entry]: { state: 'unreadable' } }, false], [timeline(removal()), {}, false],
+    [timeline(removal(), add(), removal('checks_timed_out', head, otherEntry)), { [entry]: evidence([]), [otherEntry]: evidence([completed('failure')]) }, false],
   ];
-  for (const [t, runs] of cases) {
+  for (const [t, runs, ok] of cases) {
     const h = lib.evaluateTimedOutHistory({ timeline: t, head });
     const result = lib.evaluateTimedOutRunEvidence(h.entries, runs);
-    expect(op.evaluateRequeueGates(read({ timeline: t, runs })).find(g => g.id === 'merge-group-runs'))
-      .toEqual({ id: 'merge-group-runs', ok: result.ok, detail: String(result.detail) });
+    expect(h.ok).toBe(true);
+    expect(result.ok).toBe(ok);
+    // S3 delegates run evidence to the drain. Even passing evidence must retain
+    // the drain's release hold; only the explicit operator route accepts it.
+    const sameHead = mq.decideMqSameHead({ pr: 7526, head, timeline: t,
+      retryEvidence: { timedOut: { history: h, runs, mergeState: 'CLEAN', mainGreen: true } } });
+    expect(sameHead.hold).toBe(true);
+    expect(sameHead.code).toBe(ok ? 'timed-out-release-held' : 'timed-out-run-evidence');
+    expect(sameHead.line).toBe(`mq-same-head-failed: #7526 head ${head} — ${ok ? releaseHeldText : `checks_timed_out run evidence: ${result.detail}`}`);
+    expect(op.evaluateRequeueGates(read({ timeline: t, runs, sameHead })).find(g => g.id === 'drain-same-head-guard'))
+      .toEqual({ id: 'drain-same-head-guard', ok, detail: sameHead.line });
   }
 });

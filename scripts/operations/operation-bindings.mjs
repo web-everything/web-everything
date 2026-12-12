@@ -191,6 +191,8 @@ import { recordReferralRulingOperation, RECORD_REFERRAL_RULING_OP } from './reco
 import { createRecordReferralRulingReader, createRecordReferralRulingSinks } from './record-referral-ruling-io.mjs';
 import { landHumanOnlyOperation, LAND_HUMAN_ONLY_OP, finishLandOutcome } from './land-human-only.mjs';
 import { createLandHumanOnlyReader, createLandHumanOnlySinks } from './land-human-only-io.mjs';
+import { mqRequeueOperation, MQ_REQUEUE_OP, finishRequeueOutcome } from './mq-requeue-timed-out.mjs';
+import { createMqRequeueReader, createMqRequeueSinks } from './mq-requeue-timed-out-io.mjs';
 import { createClearStuckSessionReader, createClearStuckSessionSinks } from './clear-stuck-session-io.mjs';
 import { docketRefreshOperation, DOCKET_REFRESH_OP, finishDocketOutcome } from './docket-refresh.mjs';
 import { createDocketRefreshReader, createDocketRefreshSinks } from './docket-refresh-io.mjs';
@@ -443,6 +445,11 @@ export const OPERATIONS = Object.freeze({
     sinks: createLandHumanOnlySinks(),
     finish: finishLandOutcome,
   }),
+  [MQ_REQUEUE_OP]: () => {
+    const reader = createMqRequeueReader();
+    return { declaration: mqRequeueOperation({ readRequeueContext: reader }),
+      sinks: createMqRequeueSinks({ reader }), finish: finishRequeueOutcome };
+  },
   [CLEAR_STUCK_SESSION_OP]: () => ({
     declaration: clearStuckSessionOperation({ readStuckFacts: createClearStuckSessionReader() }),
     sinks: createClearStuckSessionSinks(),

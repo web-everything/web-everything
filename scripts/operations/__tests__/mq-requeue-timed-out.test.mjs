@@ -25,6 +25,7 @@ const removal = (reason = 'checks_timed_out', bound = head, oid = entry) => ({
 const add = () => ({ __typename: 'AddedToMergeQueueEvent', createdAt: '2026-12-09T20:01:00Z' });
 const timeline = (...nodes) => ({ nodes, hasPreviousPage: false });
 const read = (over = {}) => ({
+  source: { head: otherHead, dirty: false, paths: [] },
   repo, number: 7526, head, defaultBranch: 'main', nodeId: 'PR_7526',
   pr: { state: 'OPEN', isDraft: false, baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'UNSTABLE' },
   operatorLogin: 'chalbert', credentialError: null, inMergeQueue: false, queueError: null,
@@ -34,6 +35,7 @@ const read = (over = {}) => ({
     { id: 'pass-cap', status: 'enqueue', reason: 'enqueue-owned' }], gateRowsError: null,
   requiredChecks: { names: ['merge-gate', 'test'], allowed: true, affected: [] },
   timeline: timeline(removal()), runs: { [entry]: { state: 'read', rows: [] } },
+  sameHead: { hold: true, code: 'timed-out-release-held', line: 'retry gates passed; release not yet authorized' },
   redTeam: { checkOk: true, publicationHold: null, holdReason: null },
   cardGroup: { unreadable: false, hold: null }, bornAs: { ok: true }, planToken: 'process-local-token',
   ...over,
@@ -42,9 +44,9 @@ const input = (over = {}) => ({ repo, pr: 7526, actor: 'chalbert', channel: 'ter
   reason: 'Re-queue the timed-out entry after inspection', 'dry-run': false, ...over });
 const plan = (over = {}, instruction = {}) => planMqRequeue(read(over), input(instruction));
 const history = (...nodes) => evaluateTimedOutHistory({ timeline: timeline(...nodes), head, pr: 7526 });
-const gateIds = ['operator-credential', 'merge-queue-state', 'open-on-default-branch', 'drain-gates',
-  'required-checks-green', 'not-conflicting', 'not-human-only-surface', 'ready-to-merge-present',
-  'label-holds', 'not-queued', 'timeline', 'merge-group-runs', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
+const gateIds = ['source-tree', 'operator-credential', 'merge-queue-state', 'open-on-default-branch', 'drain-gates',
+  'required-checks-green', 'not-conflicting', 'no-policy-skips', 'not-human-only-surface', 'ready-to-merge-present',
+  'label-holds', 'not-queued', 'timeline', 'drain-same-head-guard', 'red-team-admission', 'card-group', 'bornas-identity', 'cap'];
 
 // Check both the row and the thrown diagnostic: forcing any individual gate ok must fail its named test.
 function refuses(over, id) {
@@ -74,7 +76,10 @@ describe('mq-requeue-timed-out — S1 plan and independent gate refusals', () =>
   });
   it('reuses the six land-reader rows unchanged and in order', () => {
     const r = read();
-    expect(evaluateRequeueGates(r).slice(0, 6)).toEqual(gateIds.slice(0, 6)
+    expect(evaluateRequeueGates(r).slice(1, 7)).toEqual([
+      'operator-credential', 'merge-queue-state', 'open-on-default-branch',
+      'drain-gates', 'required-checks-green', 'not-conflicting',
+    ]
       .map((id) => evaluateLandGates(r).find((g) => g.id === id)));
   });
   it('R2 rejects a non-operator actor (M10)', () => {
@@ -205,39 +210,19 @@ describe('mq-requeue-timed-out — bound history', () => {
   });
 });
 
-describe('mq-requeue-timed-out — merge-group run evidence', () => {
-  // R23 wire validation is S2's job. Each rejected response reaches S1 as exactly this unreadable state.
-  it.each(['total_count mismatch', 'duplicate id', 'event: push', 'wrong head_sha', 'head_branch: pr-75260-'])
-  ('R23 merge-group-runs refuses unreadable list: %s (M26/M27 reader handoff)', () =>
-    refuses({ runs: { [entry]: { state: 'unreadable' } } }, 'merge-group-runs'));
-  it('merge-group-runs refuses a missing entry read', () => refuses({ runs: {} }, 'merge-group-runs'));
+describe('mq-requeue-timed-out — drain same-head guard (J7)', () => {
+  // The drain's guard owns the run, commit-status and check-run evidence; S1 accepts only its passing-case hold code.
   it.each([
-    ['failure', { status: 'completed', conclusion: 'failure' }],
-    ['cancelled', { status: 'completed', conclusion: 'cancelled' }],
-    ['timed_out', { status: 'completed', conclusion: 'timed_out' }],
-    ['in_progress', { status: 'in_progress', conclusion: null }],
-    ['startup_failure', { status: 'completed', conclusion: 'startup_failure' }],
-    ['action_required', { status: 'completed', conclusion: 'action_required' }],
-    ['stale', { status: 'completed', conclusion: 'stale' }],
-    ['missing conclusion', { status: 'completed' }],
-    ['running despite success conclusion', { status: 'in_progress', conclusion: 'success' }],
-  ])('R24 merge-group-runs refuses %s (M28)', (_name, row) =>
-    refuses({ runs: { [entry]: { state: 'read', rows: [row] } } }, 'merge-group-runs'));
-  it.each(['success', 'skipped', 'neutral'])('accepts completed %s', (conclusion) => {
-    expect(plan({ runs: { [entry]: { state: 'read', rows: [{ status: 'completed', conclusion }] } } }).gates.every((g) => g.ok)).toBe(true);
-  });
-  it('checks every entry instead of only the first', () => {
-    refuses({ timeline: timeline(removal(), removal('checks_timed_out', head, otherEntry)),
-      runs: { ...read().runs, [otherEntry]: { state: 'unreadable' } } }, 'merge-group-runs');
-  });
-  it('prints unknown conclusions as other rather than untrusted run text', () => {
-    const rows = evaluateRequeueGates(read({ runs: { [entry]: { state: 'read', rows: [
-      { status: 'completed', conclusion: 'UNTRUSTED_CONCLUSION' }, { status: 'completed', conclusion: 'failure' },
-    ] } } }));
-    const detail = rows.find((g) => g.id === 'merge-group-runs').detail;
-    expect(detail).toMatch(/other/);
-    expect(detail).toMatch(/failure/);
-    expect(detail).not.toContain('UNTRUSTED_CONCLUSION');
+    ['no read', undefined], ['a release (no hold)', { hold: false, code: null }],
+    ['queue state unreadable', { hold: true, code: 'queue-state-unreadable', line: 'unreadable or mismatched live merge-queue state' }],
+    ['run evidence missing', { hold: true, code: 'timed-out-run-evidence', line: 'run evidence incomplete' }],
+    ['a commit status failure', { hold: true, code: 'timed-out-run-evidence', line: 'status failure' }],
+    ['not CLEAN', { hold: true, code: 'timed-out-not-clean', line: 'PR is not CLEAN' }],
+  ])('R23 drain-same-head-guard refuses %s', (_name, sameHead) => refuses({ sameHead }, 'drain-same-head-guard'));
+  it('accepts exactly the release-held code and prints its line as safe text', () => {
+    const rows = evaluateRequeueGates(read({ sameHead: { hold: true, code: 'timed-out-release-held', line: 'ok \x1b[2J' } }));
+    const row = rows.find((g) => g.id === 'drain-same-head-guard');
+    expect(row.ok).toBe(true); expect(row.detail).not.toContain('\x1b');
   });
 });
 
@@ -290,7 +275,7 @@ describe('mq-requeue-timed-out — authorization, declaration and output', () =>
     const steps = Object.fromEntries(op.steps.map(({ name, step }) => [name, step]));
     expect(steps.read.fn({ input: input() })).toEqual(read());
     expect(reader).toHaveBeenCalledTimes(1);
-    expect(reader).toHaveBeenCalledWith({ repo, pr: 7526 });
+    expect(reader).toHaveBeenCalledWith({ repo, pr: 7526, actor: 'chalbert' });
     const v = steps.plan.fn({ input: input(), findings: { read: read() } });
     expect(v).toEqual(plan());
     expect(steps.write.effects({ verdict: plan({}, { 'dry-run': true }) })).toEqual([]);
@@ -328,6 +313,50 @@ describe('mq-requeue-timed-out — authorization, declaration and output', () =>
   });
   it('REVIEW_AUTH_FLOOR protects the operation and its IO/CLI halves', () => {
     expect(REVIEW_AUTH_FLOOR).toContain('scripts/operations/mq-requeue-timed-out*');
+  });
+  it('R33 sameAuthorization binds sourceHead (M64)', () => {
+    const saved = plan();
+    expect(saved.sourceHead).toBe(otherHead);
+    expect(sameAuthorization(saved, { ...saved, sourceHead: thirdEntry })).toBe(false);
+  });
+  it.each([
+    ['dirty', { head: otherHead, dirty: true, paths: ['a.mjs'] }],
+    ['unreadable', { error: 'source tree unreadable; inspect the checkout and re-run' }],
+    ['bad head', { head: 'a'.repeat(39), dirty: false }],
+    ['uppercase head', { head: otherHead.toUpperCase(), dirty: false }],
+    ['missing', undefined],
+  ])('R34 source-tree refuses %s (M48)', (_name, source) => refuses({ source }, 'source-tree'));
+  it('R34 source-tree prints the full checkout HEAD and clean or dirty path count', () => {
+    expect(plan().gates[0]).toEqual({ id: 'source-tree', ok: true, detail: `${otherHead} clean` });
+    const source = { head: otherHead, dirty: true, paths: ['a.mjs', 'b.mjs'] };
+    expect(evaluateRequeueGates(read({ source }))[0].detail).toBe(`${otherHead} dirty (2 paths)`);
+    refuses({ source: { ...source, dirty: false, error: 'source read failed' } }, 'source-tree');
+  });
+  it('R35 no-policy-skips refuses a skipped drain gate and names it (M49)', () => {
+    const over = { gateRows: [{ id: 'ledger', status: 'skipped-by-policy', reason: 'drain-direct' }] };
+    refuses(over, 'no-policy-skips');
+    expect(evaluateRequeueGates(read(over)).find(g => g.id === 'no-policy-skips').detail).toContain('ledger');
+  });
+  it('R36 timeline refuses an uppercase entry commit (M55)', () => {
+    refuses({ timeline: timeline(removal('checks_timed_out', head, entry.toUpperCase())) }, 'timeline');
+  });
+  it.each(['\u001b[2J', '\u001b]0;title\u0007', '\u001b]0;title\u001b\\', '\u001b7', '\u009b31m', '\r', '\n  ✓ forged: pass'])
+  ('R37 terminal rendering and refusal keep each gate on one line: %j (M61/M69)', hostile => {
+    const v = plan();
+    const detail = `before${hostile}after`;
+    const rendered = renderRequeueVerdict({ ...v, reason: detail, summary: detail,
+      plan: [detail], gates: [{ id: 'ledger', ok: false, detail }] });
+    expect(rendered.every(line => !/[\u0000-\u001f\u007f-\u009f]/.test(line))).toBe(true);
+    expect(rendered.filter(line => line.startsWith('  ✗ ledger:'))).toHaveLength(1);
+    expect(rendered.join('\n')).not.toMatch(/\n\s*✓ forged/);
+    expect(rendered.join('\n')).not.toMatch(/\[2J|\]0;title|31m/);
+    let message;
+    try { plan({ gateRows: [{ id: 'ledger', status: 'hold', reason: detail }] }); } catch (e) { message = e.message; }
+    expect(message).toBeTypeOf('string');
+    expect(message).not.toMatch(/[\u001b\u009b\r\u0007]/);
+    expect(message.split('\n').filter(line => /drain-gates:/.test(line))).toHaveLength(1);
+    expect(message).not.toMatch(/\n\s*✓ forged/);
+    expect(message).not.toMatch(/\[2J|\]0;title|31m/);
   });
 });
 
