@@ -263,6 +263,15 @@ export async function publishBatch(input, opts = {}) {
     return { action: 'sealed', state };
   } finally {
     try {
+      // Return the lane clean and on the base branch BEFORE releasing it. The seal checks out the batch head
+      // (detached, far behind main) and verify leaves untracked files behind, so without this every run released a
+      // dirty, detached lane that no later acquire could reuse (10 lanes leaked this way, 2026-12-12). Best effort:
+      // a failed cleanup must never block the release itself.
+      if (acquired?.lane != null && acquired.path) {
+        const laneRun = (args, extra = {}) => exec('git', args, { cwd: acquired.path, timeout: 60_000, ...extra });
+        try { await laneRun(['clean', '-fd']); } catch { /* best effort */ }
+        try { await laneRun(['checkout', '--force', '--detach', `${remote}/main`], { env: { ...process.env, LANE_SESSION: acquired.holder } }); } catch { /* best effort */ }
+      }
       if (acquired?.lane != null) await exec('node', [join(root, 'scripts/lane-pool.mjs'), 'release',
         `--lane=${acquired.lane}`, `--session=${acquired.holder}`], { cwd: root, timeout: 3 * 60_000 });
     } finally {

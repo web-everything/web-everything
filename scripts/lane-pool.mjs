@@ -1157,10 +1157,25 @@ function cloneLane(repo, n) {
   if (!repo.originUrl) {
     fail(`could not determine an origin URL for pool "${repo.name}" — --pool selects an existing pool for read/release only; to clone/acquire a lane pass --repo=<checkout> or --origin=<url>`);
   }
-  const ref = cloneReferenceArgs(repo.referencePath);
+  // LANE-PROVISION-HEAL — a shared object store that was pruned under its borrowers is never borrowed from again in
+  // this process (`repo.alternatesBroken`); the lane then fetches the objects from origin instead.
+  const ref = repo.alternatesBroken ? [] : cloneReferenceArgs(repo.referencePath);
   if (ref.length) {
     log(`  clone lane-${n} ← ${repo.originUrl} (--reference ${repo.referencePath}) …`);
-    gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, repo.originUrl, dest]);
+    try {
+      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, repo.originUrl, dest]);
+    } catch (e) {
+      // git prints "Could not read <sha> / did not send all necessary objects" straight to stderr, so the thrown error
+      // may not carry that text. Retry once WITHOUT the reference: if that clone works, the shared store was the problem.
+      log(`  ⚠ lane-${n}: clone with --reference ${repo.referencePath} failed (${msgOf(e).trim().split('\n')[0].slice(0, 160)}) — retrying without the shared object store`);
+      rmSync(dest, { recursive: true, force: true }); // only the half-made clone THIS call just started
+      gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', repo.originUrl, dest]);
+      repo.alternatesBroken = true;
+      log(`  ⚠ lane-${n}: the shared object store ${repo.referencePath} is missing objects — new lanes are cloned without it`);
+    }
+  } else if (repo.alternatesBroken) {
+    log(`  clone lane-${n} ← ${repo.originUrl} (no alternates: the shared object store is missing objects) …`);
+    gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', repo.originUrl, dest]);
   } else {
     // `git clone --reference` is fatal for a shallow primary, but borrowing its objects through alternates is not:
     // init, point alternates at the primary's store, then fetch (transfers only what the primary lacks).
@@ -1205,8 +1220,26 @@ function healSharedStoreFor(repo, err) {
 }
 // A lane without alternates re-downloads the whole repository on every fetch. Add them (never remove anything) before
 // any lane fetch; best effort, a failure here never blocks the fetch itself.
+/** LANE-PROVISION-HEAL — git's wording when a fetch/clone needs an object that a (pruned) shared store no longer has. */
+function isMissingSharedObjectError(text) {
+  return /did not send all necessary objects|Could not read [0-9a-f]{7,64}|broken link from/i.test(String(text));
+}
+/** The lane's OWN alternates file is moved aside (never deleted, never the shared store itself, which other lanes use),
+ *  so the next fetch downloads what the pruned store no longer provides. Returns true when it moved a file. */
+function dropBrokenAlternates(repo, n, err) {
+  if (!isMissingSharedObjectError(msgOf(err))) return false;
+  const file = join(laneDir(repo, n), '.git', 'objects', 'info', 'alternates');
+  try {
+    if (!readFileSync(file, 'utf8').trim()) return false;
+    renameSync(file, `${file}.broken-${Date.now()}`);
+  } catch { return false; }
+  repo.alternatesBroken = true;
+  log(`  ⚠ lane-${n}: its shared object store is missing objects — alternates moved aside, fetching from origin instead`);
+  return true;
+}
 function ensureAlternatesFor(repo, n) {
   const dir = laneDir(repo, n);
+  if (repo.alternatesBroken) return { status: 'skipped', reason: 'shared object store is missing objects' };
   if (!repo.alternatesReferencePath) return { status: 'skipped', reason: 'no ownership-validated reference' }; // an explicit/inherited origin never validated the reference
   try {
     const result = ensureLaneAlternates({
@@ -1231,6 +1264,9 @@ function fetchOriginHealing(repo, n, { allowReclone = false, dietConfig } = {}) 
     // no per-lane repair can reach it: regenerate that derived cache once (locked, logged), then retry before any lane-level heal.
     if (healSharedStoreFor(repo, e)) {
       try { return fetchOriginPruneWithRetry(dir); } catch (eShared) { e = eShared; }
+    }
+    if (dropBrokenAlternates(repo, n, e)) {
+      try { return fetchOriginPruneWithRetry(dir); } catch (eAlt) { e = eAlt; }
     }
     const probe = diagnoseLane(dir);
     if (!looksLikeCorruption(msgOf(e)) && probe.ok) throw e;
@@ -1707,6 +1743,34 @@ export const HOST_WIDE_GIT_FAILURE_PATTERNS = Object.freeze([
   /cannot fork/i, /Resource temporarily unavailable/i,
 ]);
 export const isHostWideGitFailure = (text) => HOST_WIDE_GIT_FAILURE_PATTERNS.some(pattern => pattern.test(String(text)));
+
+// LANE-PROVISION-HEAL — an acquire refusal that is about ONE lane's own content (an old stash / unpushed work it must
+// not wipe, or a broken shared object store) says nothing about the rest of the pool. It is recorded per lane (with its
+// cause) so the free list / scan stops offering that lane for a while, and it never disables pool growth or auto-recovery.
+const ACQUIRE_REFUSAL_TTL_MS_DEFAULT = 30 * 60_000;
+const acquireRefusalTtlMs = () => {
+  const v = Number(process.env.LANE_POOL_ACQUIRE_REFUSAL_TTL_MS);
+  return Number.isFinite(v) && v >= 0 && process.env.LANE_POOL_ACQUIRE_REFUSAL_TTL_MS !== undefined ? v : ACQUIRE_REFUSAL_TTL_MS_DEFAULT;
+};
+const acquireRefusalPath = (repo, n) => join(repo.poolDir, '.acquire-refused', `lane-${n}.json`);
+const BROKEN_OBJECT_STORE_PATTERN = /broken link from|Could not read [0-9a-f]{7,64}|did not send all necessary objects|missing (?:blob|tree|commit) |bad object|object file .* is empty|loose object .* is corrupt|packfile .* (?:corrupt|missing)|index-pack failed|unpack-objects failed|error: unable to read|fatal: unable to read tree/i;
+/** True when a provisioning failure belongs to this one lane alone (never a pool-wide fact). */
+export function isLaneLocalRefusal(e) {
+  return Boolean(e && (e.laneLocalRefusal === true || BROKEN_OBJECT_STORE_PATTERN.test(msgOf(e))));
+}
+function recordAcquireRefusal(repo, n, cause, nowMs = Date.now()) {
+  try {
+    mkdirSync(join(repo.poolDir, '.acquire-refused'), { recursive: true });
+    writeFileSync(acquireRefusalPath(repo, n), JSON.stringify({ lane: n, cause, at: new Date(nowMs).toISOString(), atMs: nowMs }) + '\n');
+  } catch { /* advisory memo: never fail an acquire over it */ }
+}
+function activeAcquireRefusal(repo, n, nowMs = Date.now()) {
+  try {
+    const record = JSON.parse(readFileSync(acquireRefusalPath(repo, n), 'utf8'));
+    if (typeof record.atMs === 'number' && nowMs - record.atMs < acquireRefusalTtlMs()) return record;
+  } catch { /* no record */ }
+  return null;
+}
 
 const historyQuarantinePath = (repo, n) => join(repo.poolDir, '.quarantine-state', `lane-${n}.json`);
 function historyQuarantine(repo, n) {
@@ -2957,6 +3021,9 @@ async function cmdAcquire(repo) {
     // growth-on-empty design, unreviewed here). Sticky for the rest of THIS call once any provisioning failure
     // occurs, mirroring `sawScanTimeout`'s own fail-SAFE-STOP-never-fail-safe-GROW rationale just above.
     let sawProvisionFailure = false;
+    // LANE-PROVISION-HEAL — every per-lane refusal cause this call saw, repeated in the final "no free lane" error
+    // (the per-lane warnings go to stderr lines callers often drop, e.g. a `tail -1` of the acquire output).
+    const laneCauses = [];
     // #xj4tewd — a wall-clock-only proof of "no poll happened" is flaky on a busy runner: plain process/git
     // overhead alone (no polling at all) can exceed one `ACQUIRE_POLL_MS` interval under load (live-caught:
     // 1030/1011/1003ms observed against a 1000ms ceiling, PRs #2596/#2634/#2643). Count actual poll
@@ -3068,7 +3135,7 @@ async function cmdAcquire(repo) {
       }
       const pickable = candidateDirs
         .map((d) => Number(basename(d).slice(5)))
-        .filter((n) => !excluded.has(n) && !holdRefused.has(n) && n !== selfLane && !isHistoryQuarantined(repo, n))
+        .filter((n) => !excluded.has(n) && !holdRefused.has(n) && n !== selfLane && !isHistoryQuarantined(repo, n) && !activeAcquireRefusal(repo, n))
         .sort((a, b) => a - b);
       for (const pick of pickable) {
         let historyChecked = false;
@@ -3127,8 +3194,11 @@ async function cmdAcquire(repo) {
           break;
         } catch (e) {
           const failure = msgOf(e);
+          const laneLocal = !(e && e.laneHoldRefusal === true) && isLaneLocalRefusal(e);
           if (e && e.laneHoldRefusal === true) holdRefused.add(pick); // structural flag, never message text
           else sawNonHoldProvisionFailure = true;
+          laneCauses.push(`lane-${pick}: ${String(e && e.message ? e.message : e).split('\n')[0]}`);
+          if (laneLocal) recordAcquireRefusal(repo, pick, laneCauses[laneCauses.length - 1]);
           if (failure.includes('index.lock')) {
             // Log only: index.lock text must not change the structural failure classification above.
             log(`lane-${pick}: stale .git/index.lock - skipped; needs cleanup`);
@@ -3139,7 +3209,8 @@ async function cmdAcquire(repo) {
           restoreLeaseAfterRefusedClaim(laneDir(repo, pick), null);
           excluded.add(pick);
           holderSlug = null;
-          sawProvisionFailure = true;
+          // A lane-local fault (old stash / broken object store) must not stop growth or auto-recovery for the pool.
+          if (!laneLocal) sawProvisionFailure = true;
           continue;
         }
       }
@@ -3207,8 +3278,9 @@ async function cmdAcquire(repo) {
       // environmental, never a code defect. Callers (the rebuild smoke) key on this exit code, never on message text.
       const environmentalOnly = !sawNonHoldProvisionFailure && !sawScanTimeout && !sawLockContention
         && holdRefused.size > 0 && lanes.every((n) => n === selfLane || holdRefused.has(n)); // a busy/leased lane is a real "no lane free", never environmental
+      const causeSuffix = laneCauses.length ? ` | lane causes: ${laneCauses.join('; ')}` : '';
       fail(
-        sawScanTimeout
+        (sawScanTimeout
           ? `no free lane in pool "${repo.name}" — the acquirability scan itself did not finish within the ` +
               `wait window (raise --scan-timeout-ms / LANE_POOL_LIST_SCAN_TIMEOUT_MS, or investigate a hung ` +
               `git — #xn432dz); this is NOT necessarily because all ${lanes.length} lane(s) are held/dirty`
@@ -3226,7 +3298,7 @@ async function cmdAcquire(repo) {
               // blip, #2924's re-verify, a bad --base, an npm hiccup) — a different fact from "held/dirty", so
               // it gets its own message; each such lane already had its lease released (see the loop above).
               ? `no free lane in pool "${repo.name}" — every candidate this call tried was claimed but failed to provision (see the warnings above); each was released — investigate the underlying failure, or retry`
-              : `no free lane in pool "${repo.name}" (${lanes.length} all held/dirty) — release one or \`provision\` more`,
+              : `no free lane in pool "${repo.name}" (${lanes.length} all held/dirty) — release one or \`provision\` more`) + causeSuffix,
         environmentalOnly ? 75 : 1,
       );
     }
@@ -3710,7 +3782,7 @@ function acquireBlockingWork(repo, dir, remoteShas) {
 function assertReadableLaneEvidence(repo, chosen) {
   if (flags.force) return;
   const dir = laneDir(repo, chosen);
-  if (releaseGitDirRedirect(dir) || !releaseLocalWorkTips(dir)) throw new Error(`lane-${chosen} is no longer provably safe to reset: it holds unpushed work or unreadable preservation evidence — run salvage-unpushed or inspect it manually (or --force to discard)`);
+  if (releaseGitDirRedirect(dir) || !releaseLocalWorkTips(dir)) throw Object.assign(new Error(`lane-${chosen} is no longer provably safe to reset: it holds unpushed work or unreadable preservation evidence — run salvage-unpushed or inspect it manually (or --force to discard)`), { laneLocalRefusal: true });
 }
 
 /** Acquire's pre-reset refusal: all-branches/HEAD/stash tips must be provably on origin (or patch-equivalent), judged
@@ -3719,7 +3791,7 @@ function assertReadableLaneEvidence(repo, chosen) {
 function assertNoUnpushedLaneWork(repo, chosen, getRemoteShas) {
   if (flags.force) return;
   const work = acquireBlockingWork(repo, laneDir(repo, chosen), getRemoteShas());
-  if (work.commits !== '') throw new Error(`lane-${chosen} is no longer provably safe to reset: it holds unpushed work or unreadable preservation evidence — run salvage-unpushed or inspect it manually (or --force to discard)`);
+  if (work.commits !== '') throw Object.assign(new Error(`lane-${chosen} is no longer provably safe to reset: it holds unpushed work or unreadable preservation evidence — run salvage-unpushed or inspect it manually (or --force to discard)`), { laneLocalRefusal: true });
 }
 
 /** Network-free skip test for the salvage pass: true when every branch, HEAD and stash tip is already reachable from

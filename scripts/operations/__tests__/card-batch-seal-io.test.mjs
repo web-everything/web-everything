@@ -66,6 +66,28 @@ it('a remembered seal lane now leased by someone else falls back to any lane (li
   expect(acquires).toEqual([true, false]);
   expect(f.read().pr).toBe(9);
 });
+it('returns the lane clean and on the base branch BEFORE releasing it (live: 10 lanes leaked dirty on a detached batch head)', async () => {
+  const f = fixture();
+  await publishBatch(f.input, f.opts);
+  const clean = f.calls.findIndex(call => call[0] === 'git' && call[1] === 'clean');
+  const checkout = f.calls.findIndex((call, i) => i > clean && call[0] === 'git' && call[1] === 'checkout' && call.includes('origin/main'));
+  const release = f.calls.findIndex(call => call[2] === 'release');
+  expect(clean).toBeGreaterThan(-1);
+  expect(f.calls[clean]).toContain('-fd');
+  expect(checkout).toBeGreaterThan(clean);
+  expect(release).toBeGreaterThan(checkout);
+  const options = f.exec.mock.calls[clean][2];
+  expect(options.cwd).toBe(f.dir); // the lane, never the primary checkout
+});
+it('a failing lane cleanup never blocks the release', async () => {
+  const f = fixture();
+  const exec = vi.fn((cmd, args, options) => {
+    if (cmd === 'git' && (args[0] === 'clean' || (args[0] === 'checkout' && args.includes('origin/main')))) throw new Error('cleanup boom');
+    return f.exec(cmd, args, options);
+  });
+  await publishBatch(f.input, { ...f.opts, exec });
+  expect(f.calls.some(call => call[2] === 'release')).toBe(true);
+});
 it('the sealing label-on-green keeps the verify requirement (no waiver)', async () => {
   const f = fixture({ maxCards: 1 });
   expect((await publishBatch(f.input, f.opts)).action).toBe('sealed');

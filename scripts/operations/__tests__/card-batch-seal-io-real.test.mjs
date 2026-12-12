@@ -38,7 +38,10 @@ it('reads the remote head, seals red without promotion, and admits a successor w
         return '';
       };
       expect((await publishBatch(input, { stateDir, policy, exec })).action).toBe('held');
-      expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(admitted.state.headSha);
+      // The seal checked out the batch head, then returned the lane to origin/main (clean) before release.
+      expect(admitted.state.headSha).not.toBe(baseSha);
+      expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(ctx.git(['rev-parse', 'origin/main'], { cwd: lane }).trim());
+      expect(ctx.git(['status', '--porcelain'], { cwd: lane }).trim()).toBe('');
       expect(ctx.git(['rev-parse', 'HEAD']).trim()).toBe(baseSha);
       expect(calls.some(call => call.includes('ready'))).toBe(false);
       writeFileSync(join(ctx.clone, 'backlog/5193-card.md'), '# Next\n');
@@ -103,7 +106,7 @@ it.each(['card repair', 'verifier edit', 'reverted verifier edit', 'merged verif
       if (variant === 'card repair') {
         expect(result.action).toBe('held');
         expect(result.state.adoptedHeads[0].from).toBe(base);
-        expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(result.state.headSha);
+        expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(ctx.git(['rev-parse', 'origin/main'], { cwd: lane }).trim());
       } else {
         expect(result).toEqual({ action: 'refuse', reason: 'head-mismatch' });
         expect(calls.every(call => call[0] === 'git')).toBe(true);
