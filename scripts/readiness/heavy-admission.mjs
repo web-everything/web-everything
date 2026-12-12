@@ -149,14 +149,14 @@ import '../lib/tools-root-guard.mjs';
 import { DEFAULT_REMOTE_HOSTS, validRemoteHosts, pickRemoteTarget } from './remote-target.mjs';
 import { pinDeveloperDir } from '../lib/lane-git-hardening.mjs';
 pinDeveloperDir();
-import { constants, rmSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
+import { constants, rmSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, lstatSync, openSync, fstatSync, closeSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { execSync, execFile, spawn } from 'node:child_process';
 import { hostname, homedir, userInfo, loadavg, cpus, constants as osConstants } from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
+import { createRequire, Module } from 'node:module';
 import { daemonEventsPath } from '../lib/daemon-events.mjs';
 import { shadowAdmission, readSnapshot } from '../lib/resource-admission.mjs';
 import { hostLoadAdmission } from '../lib/host-load.mjs';
@@ -178,7 +178,7 @@ import {
   queueBacklog, laneProjection, slotOrderFor, DEFAULT_QUEUE_MAX_WAIT_MINUTES, QUEUE_MAX_WAIT_ENV,
   QUEUE_ADMISSION_SWITCH_ENV, DEFAULT_ARRIVAL_WINDOW_MINUTES,
 } from './heavy-queue-projection.mjs'; // card xkyw1x4 — the pure projection + fast-lane rules
-import { routeNeedsGit } from './needs-git-route.mjs';
+import { routeNeedsGit, testFilterArgs } from './needs-git-route.mjs';
 import { capabilityBundleVerdict, capabilityRecord } from './remote-git-bundle.mjs'; // R501: test files that spawn git cannot run on Forge's .git-less snapshot
 import { recordRemoteRun, recordRemoteUsage } from '../lib/forge-share.mjs'; // R501: the one durable remote-success row forgeShare reads
 import { createMarkerReaper, markerContent, recordMarkerRun, watchMarkerExit, blockedSlots, heldTombstone, runVerdict } from './forge-slot-markers.mjs';
@@ -852,8 +852,46 @@ function wholeSuiteRefused({ command, policy, env, log }) {
   return true;
 }
 
+const HANDOFF_ROUTE_POLICY = join(realHomeDir(), 'workspace/.operations/handoff/delivery/heavy-admission/remote-route-policy.cjs');
+let routePolicyCache;
+export function resetRoutePolicyCache() { routePolicyCache = undefined; }
+// Section: heavy-admission route policy
+// Rule: execute only bytes captured from an owned regular descriptor, not group/world writable, outside tests/CI; WE retains needs-git and prints the source per run.
+export function loadRoutePolicy({ env = process.env, path = HANDOFF_ROUTE_POLICY, uid = process.getuid() } = {}) {
+  if (!arguments.length) return routePolicyCache ??= loadRoutePolicy({});
+  const fallback = why => ({ source: 'in-repo', why });
+  if (isUnderTest(env) || env.NODE_TEST_CONTEXT || env.CI) return fallback('under-test');
+  let fd; try {
+    let st; try { st = lstatSync(path); } catch { return fallback('missing'); }
+    if (!st.isFile()) return fallback('not-regular');
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); st = fstatSync(fd);
+    if (!st.isFile()) return fallback('not-regular');
+    if (st.uid !== uid) return fallback('not-owner');
+    if (st.mode & 0o022) return fallback('writable');
+    path = resolve(path); const before = readFileSync(path), bytes = readFileSync(fd), after = readFileSync(path), hash = b => createHash('sha256').update(b).digest('hex');
+    if (hash(before) !== hash(bytes) || hash(bytes) !== hash(after)) return fallback('changed-during-load');
+    const loaded = new Module(path); loaded.filename = path; loaded.paths = Module._nodeModulePaths(dirname(path));
+    loaded._compile(bytes.toString('utf8'), path); const mod = loaded.exports;
+    return mod && typeof mod === 'object' && typeof mod.decideRemote === 'function'
+      ? { source: 'handoff', decide: mod.decideRemote, sha: hash(bytes).slice(0, 12) } : fallback('no-decide');
+  } catch (error) { return fallback(error?.code === 'ELOOP' ? 'not-regular' : 'load-failed'); }
+  finally { if (fd !== undefined) { try { closeSync(fd); } catch { /* cleanup must not throw */ } } }
+}
+export function decideRemote({ policy, loadPerCore, argv, cwd, runnerBundleOk = false, env = process.env, routePolicy = loadRoutePolicy(), log = console.error }) {
+  const fallback = () => decideRemoteInRepo({ policy, loadPerCore, argv, cwd, runnerBundleOk });
+  if (routePolicy.source !== 'handoff' || !policy.settings.remote.enabled) return fallback();
+  let copy, rejected;
+  try {
+    const result = routePolicy.decide({ policy, loadPerCore, argv, env, kindOf: a => classifyAdmissionCommandKind(a.map(shellQuoteWord).join(' '), env), targetsOf: testFilterArgs });
+    copy = result && typeof result === 'object' ? { remote: result.remote, reason: result.reason } : {};
+    if (typeof copy.remote !== 'boolean' || typeof copy.reason !== 'string') rejected = 'bad-shape';
+  } catch { rejected = 'throw'; }
+  if (!rejected) return withNeedsGit(copy, argv, cwd, bundleKeepsRemote(policy.settings.remote, runnerBundleOk), policy.settings.remote.manifest);
+  if (!isUnderTest(env)) log(`heavy-admission: route-policy=handoff ${routePolicy.sha} rejected (${rejected}); in-repo used`);
+  return fallback();
+}
 /** Pure remote routing decision; unreadable load keeps threshold routing local. */
-export function decideRemote({ policy, loadPerCore, argv, cwd, runnerBundleOk = false }) {
+function decideRemoteInRepo({ policy, loadPerCore, argv, cwd, runnerBundleOk = false }) {
   const remote = policy.settings.remote;
   const enabled = `remote.enabled=${remote.enabled} (${policy.sources['remote.enabled'] ?? 'standard'})`;
   if (!remote.enabled) return { remote: false, reason: enabled };
@@ -1304,12 +1342,13 @@ export async function runWithRemoteDecision({
     ? resolveFastRunTimeoutMs(env)
     : env ? resolveCeilingMs(env) : DEFAULT_ADMISSION_CEILING_MS,
   loadPerCore = () => loadavg()[0] / cpus().length,
-  remoteExec, remoteClientOverride = null, onDecision, targetExec, sshOptions, readCapability = readRunnerBundleCapability,
+  remoteExec, remoteClientOverride = null, onDecision, targetExec, sshOptions, readCapability = readRunnerBundleCapability, routePolicy = loadRoutePolicy(),
   log = (line) => process.stderr.write(line), appendEvent = appendClientOverrideEvent,
   // Under test the real host's load must not change routing; tests inject this seam.
   hostOverloaded = () => !isUnderTest(env ?? {}) && hostOverloadedForRemote(env),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
+  if (routePolicy.source === 'handoff' || routePolicy.why !== 'under-test') log(`heavy-admission: route-policy=${routePolicy.source === 'handoff' ? `handoff ${routePolicy.sha}` : `in-repo (${routePolicy.why})`}\n`);
   if (wholeSuiteRefused({ command: argv.map(shellQuoteWord).join(' '), policy, env, log })) return { handled: true, exitCode: 125 };
   if (!validRemoteHosts(policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS)) {
     log(`heavy-admission: location=local reason=invalid-remote-hosts (${policy.sources['remote.hosts'] ?? 'standard'})\n`);
@@ -1347,7 +1386,7 @@ export async function runWithRemoteDecision({
     return null;
   };
   const route = runnerBundleOk => {
-    let decision = decideRemote({policy,loadPerCore:load,argv,cwd,runnerBundleOk});
+    let decision = decideRemote({policy,loadPerCore:load,argv,cwd,runnerBundleOk,env,routePolicy,log:line=>log(line+'\n')});
     if (!decision.remote && !decision.needsGit && policy.settings.remote.enabled && policy.settings.remote.mode === 'above-threshold'
       && Number.isFinite(load) && isOverloaded()) decision = withNeedsGit({remote:true,reason:`${decision.reason}; host overloaded`},argv,cwd,bundleKeepsRemote(policy.settings.remote,runnerBundleOk),policy.settings.remote.manifest);
     return decision;
