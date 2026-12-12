@@ -32,6 +32,43 @@ describe('MQ-RERUN-3 lost rerun deadline', () => {
     expect(result.confirmed).toBe(false);
   };
 
+  it.each(['cancelled', 'timed_out', 'queued', 'in_progress'])(
+    'F1: lost %s evidence retains the reason that would otherwise hold it', kind => {
+      const checks = [original(), successor(['queued', 'in_progress'].includes(kind)
+        ? { status: kind, conclusion: null, started_at: null, completed_at: null }
+        : { conclusion: kind })];
+      const result = run(checks);
+      lost(result);
+      expect(result.heldReason).toBe(kind === 'cancelled' ? cancelledReason : pendingReason);
+      expect(result.heldReason).toBe(run(checks, { now: requested + minute }).reason);
+    });
+
+  it.each(['queued', 'in_progress'])(
+    'N17: a young null-start %s successor explicitly keeps the pending hold', status => {
+      const checks = [original(), successor({ status, conclusion: null, started_at: null, completed_at: null })];
+      const young = run(checks, { now: requested + minute });
+      expect(young.pendingNullStart).toBe(true);
+      expect(young.reason).toBe(pendingReason);
+      expect(young.lost).not.toBe(true);
+      const expired = run(checks);
+      lost(expired);
+      expect(expired).not.toHaveProperty('pendingNullStart');
+    });
+
+  it.each([
+    ['N18', '2026-11-01T12:01:30Z', '2026-11-01T12:02:30Z', false],
+    ['N18b', '2026-11-01T12:02:30Z', '2026-11-01T12:04:00Z', false],
+    ['N18c', '2026-11-01T12:03:30Z', '2026-11-01T12:04:00Z', true],
+  ])('%s: only a successor started and completed after the rerun request can be lost',
+    (_name, started_at, completed_at, isLost) => {
+      const result = run([original(), successor({ started_at, completed_at })]);
+      if (isLost) lost(result);
+      else {
+        expect(result.lost).not.toBe(true);
+        expect(result.reason).toBe(cancelledReason);
+      }
+    });
+
   it('N1/N11: cancelled at 60 min is lost; 1 ms below the deadline keeps RC', () => {
     expect(deadlineReruns.MQ_RERUN_DEADLINE_MS).toBe(3_600_000);
     lost(run());

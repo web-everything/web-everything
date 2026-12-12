@@ -1067,6 +1067,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
     // Other evidence kinds retain their historical removal and re-enqueue limits.
     if (!cancelledRegroup && (removals.length > 2 || timeline.nodes.filter(event => event?.__typename === 'AddedToMergeQueueEvent'
       && timeline.nodes.indexOf(event) > timeline.nodes.indexOf(removals[0])).length >= 2)) return null;
+    if (attempts.pendingNullStart === true) return { logReason: attempts.reason };
     const checks = attempts.checks;
     const infraConclusions = new Set(['cancelled', 'timed_out', 'startup_failure']);
     const passing = new Set(['success', 'neutral', 'skipped']);
@@ -1329,7 +1330,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
     // Evidence-backed flake: every failing test passed on the PR head's own CI AND on a main run created after
     // the ejection, the PR is CLEAN, and this is the head's first removal. One retry only (decideMqSameHead).
     let flaky = false, flakeReason = null;
-    if (!infra && !logReason && !attempts.reason && removals.length === 1 && mergeState === 'CLEAN'
+    if (attempts.lost !== true && !infra && !logReason && !attempts.reason && removals.length === 1 && mergeState === 'CLEAN'
       && deciding?.conclusion === 'success' && !stale && timestamp(deciding.created_at) > removedAt
       && failed.length <= MQ_INFRA_MAX_JOBS && budget > 4) {
       try {
@@ -1560,6 +1561,7 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
     }
     const rerunLost = attempts.lost === true && !logReason && !overlongLine && !hasAggregateCandidates
       && deciding?.conclusion === 'success' && !stale && timestamp(deciding.created_at) > removedAt;
+    if (attempts.lost === true && !rerunLost && !logReason) logReason = attempts.heldReason;
     return { mainGreen: !!deciding && !stale && deciding.conclusion === 'success' && settledGreen,
       mainRunId: deciding?.id ?? null,
       mainGreenReason: !settledGreen ? freezeMainReason
@@ -1567,7 +1569,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
         : `newest completed run ${deciding.id} ${stale ? 'stale (older than 2h); wait for fresh main CI before retrying' : `concluded ${deciding.conclusion}`}`,
       failedNames,
       derivedNames,
-      infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : rerunLost ? 'rerun-lost' : !hasAggregateCandidates && !logReason && !overlongLine && mainRed ? 'main-red' : null,
+      infra: attempts.lost === true ? (rerunLost ? 'rerun-lost' : null)
+        : blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && !overlongLine && mainRed ? 'main-red' : null,
       ...(rerunLost ? { failedChecksRemovals: removals.length,
         reenqueuedAfterFailure: timeline.nodes.slice(timeline.nodes.indexOf(removals[0]) + 1)
           .filter(event => event?.__typename === 'AddedToMergeQueueEvent').length } : {}),

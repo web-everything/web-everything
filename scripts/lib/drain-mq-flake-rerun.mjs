@@ -124,7 +124,7 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
     groups.get(key).push(check);
   }
   const originals = [], candidates = [], candidateJobs = [];
-  let confirmed = true, retryFailed = false, worst = 0, allCancelled = true, allSettled = true, sawLost = false;
+  let confirmed = true, retryFailed = false, worst = 0, allCancelled = true, allSettled = true, sawLost = false, pendingNullStart = false;
   for (const failures of groups.values()) {
     failures.sort((a, b) => stamp(a.completed_at) - stamp(b.completed_at));
     const original = failures[0], originalJob = mqActionsJob(original, repo);
@@ -143,14 +143,17 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
       continue;
     }
     const attempts = checks.filter(check => successor(check, original));
+    if (clocked && attempts.some(check => check.started_at === null)) pendingNullStart = true;
     // A second failure is head-failure evidence, even if a third attempt goes green.
     if (failures.length > 1) retryFailed = true;
     const green = attempts.length === 1 && completed(attempts[0]) && attempts[0].conclusion === 'success'
       && stamp(attempts[0].completed_at) >= stamp(attempts[0].started_at);
     if (!green) confirmed = false;
-    const tail = attempts[0];
+    const tail = attempts[0], req = requestTime(original);
     const lost = clocked && attempts.length === 1 && actions(original) && actions(tail) && tail.id > original.id
-      && now - requestTime(original) >= MQ_RERUN_DEADLINE_MS
+      && now - req >= MQ_RERUN_DEADLINE_MS
+      && (tail.started_at === null && ['queued', 'in_progress'].includes(tail.status)
+        || stamp(tail.started_at) >= req && (tail.status !== 'completed' || stamp(tail.completed_at) >= req))
       && (['queued', 'in_progress'].includes(tail.status) && tail.conclusion === null
         || completed(tail) && ['cancelled', 'timed_out', 'skipped', 'neutral', 'stale', 'action_required'].includes(tail.conclusion)
           && stamp(tail.completed_at) >= stamp(tail.started_at));
@@ -173,14 +176,16 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
       && stamp(check.started_at) > stamp(original.completed_at);
   }));
   const lost = clocked && !retryFailed && sawLost && allSettled;
+  const heldReason = retryFailed ? `rerun failed${maxFailures > 1 ? ` ${worst}/${maxFailures}` : ''}; operator must inspect failed jobs and enqueue manually`
+    : !confirmed && !candidates.length ? (maxFailures === 1 && allCancelled
+      ? RERUN_CANCELLED_REASON
+      : 'rerun pending or incomplete; operator must inspect failed jobs before retrying') : null;
   return { checks: selected, ignored, confirmed: confirmed && !retryFailed, failures: worst || undefined,
-    ...(lost ? { lost: true } : {}),
+    ...(lost ? { lost: true, heldReason } : {}),
+    ...(clocked && !lost && pendingNullStart ? { pendingNullStart: true } : {}),
     candidates: retryFailed ? [] : [...new Set(candidates)],
     candidateJobs: retryFailed ? [] : candidateJobs,
-    reason: lost ? null : retryFailed ? `rerun failed${maxFailures > 1 ? ` ${worst}/${maxFailures}` : ''}; operator must inspect failed jobs and enqueue manually`
-      : !confirmed && !candidates.length ? (maxFailures === 1 && allCancelled
-        ? RERUN_CANCELLED_REASON
-        : 'rerun pending or incomplete; operator must inspect failed jobs before retrying') : null };
+    reason: lost ? null : heldReason };
 }
 
 /** Injected, argv-only IO; claim before POST so ambiguous failures cannot cause repeated requests. */

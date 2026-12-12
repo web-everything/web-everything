@@ -150,6 +150,101 @@ describe('MQ-RERUN-3 bounded lost-rerun admission', () => {
     return result;
   };
 
+  // A proven red-main-freeze log is infrastructure evidence on the ordinary retry path.
+  const withInfraLog = f => {
+    f.checks.forEach(check => { check.name = 'merge-gate'; });
+    f.jobLog = '2026-11-07T22:21:00Z hold  red-main-freeze  main is RED (freeze: fixture)\n';
+    return f;
+  };
+  const oldGreen = f => {
+    const removalAt = Date.parse(f.events.at(-1).createdAt);
+    f.main.created_at = at(removalAt - minute);
+    return f;
+  };
+  const noFlakeReads = f => expect(f.exec.mock.calls.some(([, args]) =>
+    args.some(arg => arg.includes(`/commits/${head}/check-runs`) || arg.includes('/artifacts')))).toBe(false);
+
+  it('D10: lost evidence with an infra log gets only lost-rerun retry 1/1', () => {
+    const f = withInfraLog(setup());
+    const result = retry(f);
+    expect(result.line).not.toContain('infra retry');
+    expect(f.exec.mock.calls.some(([, args]) => args.includes(`repos/${repo}/actions/jobs/31/logs`))).toBe(true);
+    noFlakeReads(f);
+  });
+
+  it('D10b: a second lost group with an infra log holds with both counts', () => {
+    const f = withInfraLog(setup({ events: [removed(), removed()] }));
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('lost rerun held: 2 failed_checks removals, 0 re-adds on this head (retry is 1/1 only)');
+    expect(declined(f).join('\n')).toContain('lost rerun held: 2 failed_checks removals, 0 re-adds');
+    expect(f.log.mock.calls.flat().some(line => line.startsWith('mq-same-head-retry:'))).toBe(false);
+    noPosts(f);
+    noFlakeReads(f);
+  });
+
+  it('D10c: lost evidence with main red at removal and green created before it keeps RC', () => {
+    const f = oldGreen(setup());
+    const removalAt = Date.parse(f.events[0].createdAt);
+    const red = { ...f.main, id: 899, conclusion: 'failure',
+      created_at: at(removalAt - 10 * minute), updated_at: at(removalAt - 5 * minute) };
+    const baseExec = f.exec;
+    f.exec = vi.fn((command, args, options) => {
+      if (command === 'gh' && args.some(arg => arg.includes('/actions/workflows/ci.yml/runs?') && arg.includes('created=<')))
+        return JSON.stringify({ total_count: 2, workflow_runs: [f.main, red] });
+      return baseExec(command, args, options);
+    });
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun cancelled; failure evidence goes to the recovery route');
+    expect(f.log.mock.calls.flat().some(line => line.startsWith('mq-same-head-retry:'))).toBe(false);
+    noPosts(f);
+    noFlakeReads(f);
+  });
+
+  it('D10d: lost evidence with an infra log and green created before removal keeps RC', () => {
+    const f = oldGreen(withInfraLog(setup()));
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun cancelled; failure evidence goes to the recovery route');
+    expect(f.log.mock.calls.flat().some(line => line.startsWith('mq-same-head-retry:'))).toBe(false);
+    noPosts(f);
+    noFlakeReads(f);
+  });
+
+  it('D10 control: ordinary lost evidence never reads head checks or flake artifacts', () => {
+    const f = setup();
+    retry(f);
+    noFlakeReads(f);
+  });
+
+  it.each(['queued', 'in_progress'])(
+    'D11: a young null-start %s successor holds before quarantine admission', status => {
+      const f = setup({ now: requestAt + minute, jobLog: logOf([FILE, NAME]) });
+      Object.assign(f.checks[1], { status, conclusion: null, started_at: null, completed_at: null });
+      const baseExec = f.exec;
+      f.exec = vi.fn((command, args, options) => {
+        if (command === 'gh' && args.includes(`repos/${repo}/actions/jobs/${f.checks[0].id}`))
+          return JSON.stringify({ name: f.checks[0].name, head_sha: mergeCommit });
+        return baseExec(command, args, options);
+      });
+      const readList = vi.fn(() => ({ ok: true, list: { version: 1, mode: 'quarantine', entries: [
+        entry(`${FILE}::${NAME}`, { addedAt: f.now - 1000, expiresAt: f.now + 60 * minute }),
+      ] } }));
+      const enqueue = vi.fn();
+      const result = f.guard({ quarantine: { readList, now: () => f.now } });
+      if (!result.hold) enqueue();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain('rerun pending or incomplete; operator must inspect failed jobs before retrying');
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(readList).not.toHaveBeenCalled();
+      expect(f.log.mock.calls.flat().some(line => line.includes('quarantine retry'))).toBe(false);
+      noPosts(f);
+      f.now = requestAt + 61 * minute;
+      retry(f);
+      noFlakeReads(f);
+    });
+
   it('D1/E1: first bound removal with a cancelled rerun, fresh green main and CLEAN PR earns one retry', () => {
     const f = setup();
     retry(f);
