@@ -310,7 +310,7 @@ export async function run({ argv = process.argv.slice(2), now = Date.now, uid = 
     c.git = (gitArgs, deadline = Infinity) => {
       const remaining = deadline - monotonic(); if (remaining < 100) fail('recheck-timeout');
       const opts = { cwd: a.repo, timeout: Math.min(5000, Math.floor(remaining)), maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' } };
-      const r = hooks.git ? hooks.git(gitArgs, opts) : spawnSync('git', gitArgs, opts);
+      const r = hooks.git ? hooks.git(gitArgs, opts) : spawnSync('git', gitArgs, { ...opts, maxBuffer: opts.maxBuffer });
       if (!r || typeof r !== 'object') fail('unknown-git-result'); return r;
     };
     const remote = c.git(['ls-remote', 'origin']);
