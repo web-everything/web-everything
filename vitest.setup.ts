@@ -109,6 +109,7 @@ if (!hermetic) afterAll(cleanupFileTmp);
 if (process.env.WE_TEST_SANDBOX !== '0') {
   const ENV_STRIP_PREFIXES = ['WE_', 'CONVEYOR_', 'GH_', 'CLAUDE_'];
   const ENV_STRIP_ALLOWLIST = new Set([
+    'WE_FUI_ROOT', // Explicit read-only dependency source/artifact root for lane fixtures.
     'WE_TELEMETRY', // an operator's own explicit local opt-in, handled below — never ambient daemon state.
   ]);
   for (const key of Object.keys(process.env)) {
@@ -157,6 +158,8 @@ if (hermetic) {
     process.env[key] = fixtureRootValue({ inherited: process.env[key], privatePath: lazyRoot(String(name)), ctx });
     fixtureRootKeys.push(key);
   }
+  process.env.WE_TEST_ACCOUNT_HOME = TEST_HOMEDIR;
+  fixtureRootKeys.push('WE_TEST_ACCOUNT_HOME');
   process.env.NODE_OPTIONS = fenceNodeOptions(process.env.NODE_OPTIONS);
 } else {
   process.env[HERMETIC_ENV] = '0';

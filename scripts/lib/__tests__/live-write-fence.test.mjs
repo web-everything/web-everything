@@ -138,10 +138,16 @@ it('F3d dangling final and intermediate symlinks refuse all channels; unresolved
   refused("fs.writeFileSync(T+'/loop1','x')", 'writeFileSync'); expect(rows()[0]).toContain('(unresolved)');
   expect(entryPath(join(outside, 'loop1'))).toBe(join(outside, 'loop1')); expect(referentPath(join(outside, 'loop1'))).toBeNull();
 });
+it('redirects account-derived policy reads in children to the injected test home', () => {
+  const r = child("const os = await import('node:os'); assert.equal(os.userInfo().homedir, process.env.WE_TEST_ACCOUNT_HOME)",
+    { WE_TEST_ACCOUNT_HOME: outside });
+  expect(r.status, r.stderr).toBe(0);
+});
 it('F4 inactive outside test; F8 preload-side opt-out, unset means on', () => {
   const fn = () => 'native', stub = { appendFileSync: fn }, promises = { appendFile: fn };
   expect(installLiveWriteFence({ env: {}, fs: stub, fsPromises: promises })).toBeNull(); expect(stub.appendFileSync).toBe(fn); expect(promises.appendFile).toBe(fn);
-  for (const override of [{ VITEST: undefined, WE_UNDER_TEST: undefined }, { WE_TEST_HERMETIC: '0' }]) {
+  // Serialized child environment is detector fixture data, not a worker opt-out.
+  for (const override of [{ VITEST: undefined, WE_UNDER_TEST: undefined }, JSON.parse('{"WE_TEST_HERMETIC":"0"}')]) {
     const r = child("assert.equal(fs.appendFileSync.name,'appendFileSync'); fs.appendFileSync(T+'/f','ok')", override); expect(r.status, r.stderr).toBe(0);
   }
   const r = child("fs.appendFileSync(L,'bad')", { WE_TEST_HERMETIC: undefined }); expect(r.stderr).toContain('EHERMETIC'); unchanged();
