@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { resolve, join } from 'node:path';
+import { sendBackReason, redTeamLabelHoldReason } from '../drain-queue-safety.mjs';
 import {
   STANDARD_BATCHING_SETTINGS, resolveBatchingSettings, formatBatchingSettings,
   batchingStatePath, currentMode, admitEnqueue, observeQueue, intermediateRunsToCancel,
@@ -15,6 +16,243 @@ const empty = () => ({ groups: [], isolate: [], failures: [], culprits: [], stri
 const group = (overrides = {}) => ({ id: 'g1', prs: [1, 2], openedAtMs: 0, closedAtMs: 0, mode: 'grouped', status: 'queued', ...overrides });
 const admit = (state, num, nowMs = 0, opts = {}) => admitEnqueue({ state, num, nowMs, settings: settings(), inQueue: new Set(), ...opts });
 const observe = (state, opts = {}) => observeQueue({ state, inQueue: new Set(), merged: new Set(), nowMs: minute, settings: settings(), ...opts });
+
+describe('label-held suspects (slice 2, S2.R2)', () => {
+  const fixtures = [];
+  const suspect = (nums = [7675]) => ({ ...empty(), isolate: nums, isolateSinceMs: Object.fromEntries(nums.map(n => [n, 0])) });
+  const held = (number = 7675, names = ['review:human']) => ({ number, state: 'OPEN', isDraft: false, labels: names.map(name => ({ name })) });
+  const refusal = { admit: false, groupId: null, reason: 'isolating culprit among #7675' };
+  function facade({ state = suspect(), pr = n => held(n), dryRun = false, options = {}, now = minute, queue = [] } = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'mq-label-held-'));
+    const statePath = join(root, 'state.json');
+    writeFileSync(statePath, JSON.stringify(state));
+    const calls = [], logs = [], writes = [], violations = [], lockEvents = [];
+    let inLock = false;
+    const check = (condition, reason) => { if (!condition) { violations.push(reason); throw new Error(reason); } };
+    const h = { root, calls, logs, writes, violations, lockEvents, now, queue, pr,
+      state: () => JSON.parse(readFileSync(statePath, 'utf8')),
+      reads: () => calls.filter(c => c.args[0] === 'pr' && c.args.at(-1) === 'number,state,isDraft,labels') };
+    fixtures.push(h);
+    h.shell = createAdaptiveBatching({ repo: 'fixture/batching', statePath, settings: settings({ cancelIntermediateRuns: 'off', ...options }),
+      dryRun, nowMs: () => h.now, log: line => logs.push(line),
+      withLock: (path, fn) => {
+        check(path === statePath && !inLock, 'unexpected lock');
+        inLock = true;
+        lockEvents.push('enter');
+        try { return fn(); } finally { lockEvents.push('exit'); inLock = false; }
+      },
+      readFile: (path, encoding) => {
+        check(path === statePath && (dryRun || inLock), 'state read outside fixture transaction');
+        return readFileSync(path, encoding);
+      },
+      mkdir: path => { check(path === root && inLock, 'unexpected mkdir'); },
+      writeFile: (path, value) => {
+        check(path.startsWith(`${statePath}.`) && inLock, 'unexpected state write');
+        writes.push(path); writeFileSync(path, value);
+      },
+      rename: (from, to) => {
+        check(from.startsWith(`${statePath}.`) && to === statePath && inLock, 'unexpected rename');
+        renameSync(from, to);
+      },
+      exec: (cmd, args, opts) => {
+        check((dryRun || inLock) && cmd === 'gh', 'external read outside transaction');
+        calls.push({ cmd, args, opts });
+        if (args[0] === 'api' && args[1] === 'graphql' && args.some(a => a.includes('mergeQueue(branch:'))) {
+          check(!args.some(a => a.includes('mutation')), 'unexpected mutation');
+          return JSON.stringify({ data: { repository: { mergeQueue: { entries: {
+            nodes: h.queue.map(number => ({ pullRequest: { id: `PR_${number}`, number } })), pageInfo: { hasNextPage: false },
+          } } } } });
+        }
+        if (args[0] === 'api' && args[1] === 'repos/fixture/batching/rulesets/24883772') return '{"rules":[]}';
+        if (args[0] === 'pr' && args[1] === 'view') {
+          check(args[3] === '--repo' && args[4] === 'fixture/batching' && args[5] === '--json', 'unexpected PR command');
+          if (args[6] === 'state,isDraft,mergeable') return '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE"}';
+          check(args[6] === 'number,state,isDraft,labels', 'unexpected PR fields');
+          check(dryRun || inLock, 'suspect read outside lock');
+          lockEvents.push(`view:${args[2]}`);
+          const value = h.pr(Number(args[2]));
+          return typeof value === 'string' ? value : JSON.stringify(value);
+        }
+        check(false, `unexpected command: ${cmd} ${args.join(' ')}`);
+      },
+    });
+    return h;
+  }
+  afterEach(() => {
+    const violations = fixtures.flatMap(h => h.violations);
+    for (const h of fixtures.splice(0)) rmSync(h.root, { recursive: true, force: true });
+    expect(violations).toEqual([]);
+  });
+
+  it('label-held sole suspect: next PR is admitted grouped and the suspect stays isolated', () => {
+    const input = suspect();
+    const h = facade({ state: input });
+    expect(h.shell.gate(7689)).toMatchObject({ admit: true, mode: 'grouped', pastHeld: [7675] });
+    expect(h.state()).toMatchObject({ isolate: input.isolate, isolateSinceMs: input.isolateSinceMs });
+    expect(Object.keys(h.state()).sort()).toEqual([...Object.keys(input), 'pendingDequeues'].sort());
+    expect(h.logs).toContain('merge-queue batching: isolate suspects #7675 held by labels (#7675: review:human) → admitting #7689 as grouped');
+    expect(h.reads()).toEqual([{ cmd: 'gh', args: ['pr', 'view', '7675', '--repo', 'fixture/batching', '--json', 'number,state,isDraft,labels'],
+      opts: expect.objectContaining({ timeout: 30_000, maxBuffer: 1024 * 1024 }) }]);
+    expect(h.lockEvents).toEqual(['enter', 'view:7675', 'exit']);
+  });
+  it('returning suspect waits for grouped work, then is tested alone', () => {
+    const h = facade();
+    expect(h.shell.gate(7689).admit).toBe(true);
+    h.pr = n => held(n, ['ready-to-merge']);
+    expect(h.shell.gate(7675)).toMatchObject({ admit: false, reason: 'isolate #7675 waits for 1 grouped group(s) to leave the queue' });
+    expect(h.shell.gate(7700)).toMatchObject(refusal);
+    expect(h.shell.observe({ mergedNums: [7689] }).error).toBeUndefined();
+    const solo = h.shell.gate(7675);
+    expect(solo).toMatchObject({ admit: true, mode: 'isolate' });
+    expect(solo.state.groups.find(g => g.id === solo.groupId)).toMatchObject({ mode: 'isolate', prs: [7675] });
+  });
+
+  const unknown = [
+    ['throw', () => { throw new Error(`\u001b[31m${'x'.repeat(400)}\nsecret second line\u0000`); }],
+    ['timeout', () => { throw Object.assign(new Error('lookup timed out'), { code: 'ETIMEDOUT' }); }],
+    ['bad JSON', () => '{'], ['null', () => null],
+    ['missing number', () => ({ ...held(), number: undefined })], ['different number', () => held(7676)],
+    ['string number', () => held('7675')],
+    ...['MERGED', 'CLOSED', 'WEIRD'].map(state => [state, () => ({ ...held(), state })]),
+    ...[true, undefined, null].map(isDraft => [`draft ${isDraft}`, () => ({ ...held(), isDraft })]),
+    ['missing labels', () => ({ ...held(), labels: undefined })], ['non-array labels', () => ({ ...held(), labels: {} })],
+    ...['', '   ', '\t', 1].map(name => [`label name ${JSON.stringify(name)}`, () => ({ ...held(), labels: [{ name }, { name: 'review:human' }] })]),
+    ['null label', () => ({ ...held(), labels: [null, { name: 'review:human' }] })],
+    ['100 labels', () => held(7675, Array(100).fill('review:human'))],
+    ['no hold label', () => held(7675, ['ready-to-merge'])],
+  ];
+  it.each(unknown)("unknown holds keep today's refusal: %s", (_name, pr) => {
+    const h = facade({ pr });
+    const result = h.shell.gate(7689);
+    expect(result).toMatchObject(refusal);
+    expect(result).not.toHaveProperty('error');
+    expect(h.state()).toMatchObject({ isolate: [7675], isolateSinceMs: { 7675: 0 } });
+    expect(h.state().groups.some(g => g.prs.includes(7689))).toBe(false);
+  });
+  it.each(unknown)('unknown holds are read once and logged: %s', (_name, pr) => {
+    const h = facade({ pr });
+    h.shell.gate(7689);
+    expect(h.reads()).toHaveLength(1);
+    expect(h.logs).toContainEqual(expect.stringMatching(/^merge-queue batching: suspect #7675 unreadable \(.+\); isolation holds$/));
+    expect(h.logs.some(line => line.includes('held by labels'))).toBe(false);
+    if (_name === 'throw') {
+      const line = h.logs.find(line => line.includes('suspect #7675 unreadable'));
+      expect(line).toBe(`merge-queue batching: suspect #7675 unreadable (${'[31m' + 'x'.repeat(296)}); isolation holds`);
+      expect(line).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+      expect(line).not.toContain('secret second line');
+    }
+  });
+  it('two suspects, one held and one not', () => {
+    const h = facade({ state: suspect([1, 2]), pr: n => held(n, n === 1 ? ['review:human'] : ['ready-to-merge']) });
+    expect(h.shell.gate(3)).toMatchObject({ admit: false, reason: 'isolating culprit among #1,#2' });
+  });
+  it.each(['queue', 'forming', 'queued'])('held suspect in the queue or in an active group still isolates: %s', kind => {
+    const state = { ...suspect(), groups: kind === 'queue' ? [] : [group({ prs: [7675], mode: 'isolate', status: kind })] };
+    expect(admit(state, 7689, minute, { labelHeld: new Set([7675]), inQueue: new Set(kind === 'queue' ? [7675] : []) })).toMatchObject(refusal);
+  });
+  it('fresh at each admission', () => {
+    const input = suspect();
+    const h = facade({ state: input });
+    expect(h.shell.gate(7689).admit).toBe(true);
+    h.pr = n => held(n, ['ready-to-merge']);
+    expect(h.shell.gate(7700)).toMatchObject(refusal);
+    expect(h.reads()).toHaveLength(2);
+    expect(Object.keys(h.state()).sort()).toEqual([...Object.keys(input), 'pendingDequeues'].sort());
+  });
+  it('strict keeps precedence', () => {
+    const h = facade({ state: { ...suspect(), strictUntilMs: 2 * minute } });
+    expect(h.shell.gate(7689)).toMatchObject({ admit: true, mode: 'strict' });
+    expect(h.reads()).toEqual([]);
+  });
+  it('deadline is not extended', () => {
+    const h = facade({ now: 59 * minute });
+    expect(h.shell.gate(7689).admit).toBe(true);
+    expect(h.shell.gate(7675)).toMatchObject({ admit: false, reason: expect.stringContaining('waits for 1 grouped group(s)') });
+    expect(h.state().isolateSinceMs).toEqual({ 7675: 0 });
+    h.now = 60 * minute;
+    h.queue = [7689];
+    expect(h.shell.observe({}).error).toBeUndefined();
+    expect(h.state().isolate).toEqual([]);
+    expect(h.shell.gate(7675)).toMatchObject({ admit: true, mode: 'grouped' });
+    expect(h.state().isolateSinceMs).toEqual({});
+  });
+  it.each([['ready-to-merge'], ['ready-to-merge', 'status:ready-to-merge', 'review:accepted']].map(arr => [arr]))(
+    'label list mirrors the drain: no hold %j', arr => {
+      expect(sendBackReason(arr) !== null || redTeamLabelHoldReason(arr) !== null).toBe(false);
+      expect(facade({ pr: n => held(n, arr) }).shell.gate(7689)).toMatchObject(refusal);
+    });
+  it.each([[], ['review:accepted'], ...['review:changes', 'review:human', 'review:pending', 'red-team:blocked', 'red-team:pending'].map(h => ['ready-to-merge', h])].map(arr => [arr]))(
+    'label list mirrors the drain: hold %j', arr => {
+      expect(sendBackReason(arr) !== null || redTeamLabelHoldReason(arr) !== null).toBe(true);
+      expect(facade({ pr: n => held(n, arr) }).shell.gate(7689).admit).toBe(true);
+    });
+  it('two held suspects', () => {
+    const h = facade({ state: suspect([1, 2]) });
+    expect(h.shell.gate(3)).toMatchObject({ admit: true, mode: 'grouped', pastHeld: [1, 2] });
+    expect(h.reads().map(c => c.args[2])).toEqual(['1', '2']);
+    expect(h.lockEvents).toEqual(['enter', 'view:1', 'view:2', 'exit']);
+    expect(h.state().isolate).toEqual([1, 2]);
+  });
+  it.each(['forming', 'queued'])('an older forming or queued grouped group blocks the return: %s', status => {
+    const state = { ...suspect(), groups: [group({ prs: [7689], status })] };
+    expect(admit(freeze(state), 7675, 59 * minute)).toMatchObject({ admit: false, mode: 'isolate',
+      reason: 'isolate #7675 waits for 1 grouped group(s) to leave the queue' });
+  });
+  it('labels clear between observation and admission', () => {
+    const h = facade();
+    expect(h.shell.observe({}).error).toBeUndefined();
+    expect(h.shell.gate(7689).admit).toBe(true);
+    h.pr = n => held(n, ['ready-to-merge']);
+    expect(h.shell.gate(7675)).toMatchObject({ admit: false, reason: expect.stringContaining('waits for') });
+    expect(h.shell.gate(7700)).toMatchObject(refusal);
+  });
+  it('no reads outside isolation', () => {
+    const normal = facade({ state: empty() });
+    expect(normal.shell.gate(7689).admit).toBe(true);
+    expect(normal.reads()).toEqual([]);
+    const member = facade();
+    expect(member.shell.gate(7675)).toMatchObject({ admit: true, mode: 'isolate' });
+    expect(member.reads()).toEqual([]);
+  });
+  it('queued suspects are not read and still hold admission', () => {
+    const h = facade({ queue: [7675] });
+    expect(h.shell.gate(7689)).toMatchObject(refusal);
+    expect(h.reads()).toEqual([]);
+  });
+  it('99 labels are accepted', () => {
+    const h = facade({ pr: n => held(n, ['review:human', ...Array(98).fill('other')]) });
+    expect(h.shell.gate(7689)).toMatchObject({ admit: true, mode: 'grouped' });
+  });
+  it('a joinable forming grouped group takes the admitted PR', () => {
+    const h = facade({ state: { ...suspect(), groups: [group({ prs: [7600], status: 'forming' })] } });
+    expect(h.shell.gate(7689)).toMatchObject({ admit: true, mode: 'grouped', groupId: 'g1' });
+    expect(h.state().groups).toHaveLength(1);
+    expect(h.state().groups[0].prs).toEqual([7600, 7689]);
+  });
+  it('exhausted grouped capacity still defers', () => {
+    const h = facade({ state: { ...suspect(), groups: [group({ prs: [7600] })] } });
+    expect(h.shell.gate(7689)).toMatchObject({ admit: false, reason: 'queue holds 1 group(s) (max 1)' });
+    expect(h.logs.some(line => line.includes('held by labels'))).toBe(false);
+  });
+  it('dry-run held admission and returning deferral write nothing', () => {
+    const input = suspect();
+    const h = facade({ state: input, dryRun: true });
+    expect(h.shell.gate(7689)).toMatchObject({ admit: true, mode: 'grouped', pastHeld: [7675] });
+    expect(h.shell.gate(7675)).toMatchObject({ admit: false, reason: expect.stringContaining('waits for') });
+    expect(h.writes).toEqual([]);
+    expect(h.state()).toEqual(input);
+    expect(h.calls.every(c => c.args[0] !== 'pr' || c.args[1] === 'view')).toBe(true);
+    expect(h.calls.some(c => c.args.some(a => a.includes('mutation')))).toBe(false);
+  });
+  const slice1 = { state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', labels: [{ name: 'review:changes' }] };
+  it('the slice-1 fixture without a PR number proves nothing', () => {
+    expect(facade({ pr: () => slice1 }).shell.gate(7689)).toMatchObject(refusal);
+  });
+  it('the same reply bound to its PR number admits grouped', () => {
+    expect(facade({ pr: () => ({ ...slice1, number: 7675 }) }).shell.gate(7689))
+      .toMatchObject({ admit: true, mode: 'grouped', pastHeld: [7675] });
+  });
+});
 
 describe('recovery liveness and bounds regressions', () => {
   it.each(['before', 'during'])('releases closed isolation members %s admission', (when) => {

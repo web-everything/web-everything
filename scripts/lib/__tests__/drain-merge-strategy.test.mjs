@@ -1700,6 +1700,56 @@ describe('red-team wait deadline never merges without a result (redTeam.deadline
     expect(labelProvider.setLabels).toHaveBeenCalledWith(LOCAL, 5283, { add: 'red-team:clear', remove: ['red-team:pending'] });
   });
 
+  it('pre-gate red-team label hold refuses on the in-memory admission labels even when the fresh re-read shows no hold', async () => {
+    const fs = await import('node:fs');
+    const { syncBuiltinESMExports } = await import('node:module');
+    const root = mkdtempSync(join(tmpdir(), 'mq-pre-gate-hold-'));
+    const preferences = join(root, 'preferences.json');
+    const queueSettings = join(root, 'queue.json');
+    writeFileSync(preferences, '{}');
+    writeFileSync(queueSettings, '{}');
+    const fixtureSettings = readFileSync(queueSettings, 'utf8');
+    const resolveJump = enqueueReaders.resolveMainFixJump;
+    const readProbes = gateReaders.readRedTeamProbes;
+    const ports = [
+      vi.spyOn(fs.default, 'readFileSync').mockImplementation(path => {
+        if ([preferences, queueSettings, gateReaders.RED_TEAM_SETTINGS_FILE].includes(String(path))) return fixtureSettings;
+        throw Object.assign(new Error('fixture file absent'), { code: 'ENOENT' });
+      }),
+      vi.spyOn(Date, 'now').mockReturnValue(60_000),
+      vi.spyOn(enqueueReaders, 'resolveMainFixJump').mockImplementation(options => resolveJump({ ...options, settings: {}, platform: {} })),
+      vi.spyOn(gateReaders, 'readRedTeamProbes').mockImplementation(options => readProbes({ ...options, path: queueSettings })),
+      vi.spyOn(settingsReaders, 'readSettings').mockReturnValue({}),
+      vi.spyOn(settingsReaders, 'readDeclaredSettings').mockReturnValue({ settings: {}, errors: [] }),
+      vi.spyOn(policyReaders, 'platformPreference').mockReturnValue({}),
+      vi.spyOn(checkReaders, 'readRedTeamGateSource').mockReturnValue({ value: { source: 'drain-scan' } }),
+    ];
+    try {
+      syncBuiltinESMExports();
+      let liveReads = 0;
+      const labelProvider = { ensureLabel: vi.fn(), setLabels: vi.fn(() => { throw new Error('label write failed'); }) };
+      const h = harness({ strategy: 'github-merge-queue', labels: [...ACCEPTED, 'red-team:pending'],
+        liveComments: [clean], labelProvider, statePath: join(root, 'state.json'), now: () => 60_000,
+        env: { WE_PLATFORM_PREFERENCES_FILE: preferences, WE_MERGE_QUEUE_SETTINGS_FILE: queueSettings,
+          WE_COORDINATION_ROOT: root, WE_DRAIN_CARD_GROUP_STATE: join(root, 'absent-groups.json') },
+        redTeamDeadline: { value: { deadlineAction: 'requeue-then-hold' } },
+        strategyExtra: { cwd: root, primary: null, cardGroupHold: () => null, readGrantScope: () => null,
+          queueSafety: { value: { waitForRedTeamBeforeEnqueue: true, dequeueOnSendBack: true } } },
+        onView: { readLive: () => ({ headRefOid: HEAD,
+          labels: ++liveReads === 1 ? [...ACCEPTED, 'red-team:pending'] : [...ACCEPTED] }) } });
+      expect(h.s.enqueue({ num: 5283 }, HEAD, { comments: [clean] })).toMatchObject({
+        enqueued: false, deferred: true, kind: 'red-team-pending', reason: expect.stringContaining('red-team:pending'),
+      });
+      expect(labelProvider.setLabels).toHaveBeenCalled();
+      expect(liveReads).toBe(1);
+      expect(enqueuedAny(h)).toBe(false);
+    } finally {
+      ports.forEach(port => port.mockRestore());
+      syncBuiltinESMExports();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('the runner label sweep never removes a label-only red-team:pending hold, so the next enqueue still refuses', () => {
     const labels = [...ACCEPTED, 'red-team:pending'];
     const published = [];
