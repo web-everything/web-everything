@@ -83,6 +83,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/__tests__/review-set-label.accept-keeps-sendback.test.mjs', 'scripts/lib/repo-scan-tests.mjs'],
   },
   {
+    test: 'scripts/__tests__/lane-pool-launch-lane-isolation.test.mjs',
+    scope: 'files',
+    why: 'pins launch-lane isolation and command wiring with extracted functions and private CLI fixtures',
+    matches: (f) => f === 'scripts/lane-pool.mjs',
+    inputs: ['scripts/lane-pool.mjs', 'docs/lane-pool-canonical-origin-spec.md'],
+  },
+  {
     test: 'scripts/__tests__/lane-pool-renew.test.mjs',
     scope: 'full',
     why: 'fixed-source mutex assertions inspect lane-pool marker mutations; real CLI renewal and recovery races exercise the shared implementation',

@@ -1,5 +1,14 @@
 # Lane pool canonical origin
 
+## Launch from a lane
+
+An `acquire` without `--reference` or `--repo` whose checkout path or realpath has a whole `lane-N` component never borrows that lane's objects: growth and reclone use neither `--reference` nor alternates.
+It skips shared commit-graph healing (which would rewrite the launching lane), dead-lease reaping (whose evidence is lane-controlled), and pool recovery (which would pass that lane as the reference).
+An explicit `--lane` naming the launching lane refuses before any lane work; auto-pick continues to skip it.
+An acquire from a lane without an eligible canonical origin still refuses.
+Classification applies only to implicit-reference `acquire` and `release`; release and every other command retain their existing behavior.
+The port registry location is unchanged in this slice; see LANE-POOL-LAUNCH-LANE-ISOLATION.REGISTRY.
+
 ## Salvage canonical origin
 
 CLI `salvage-unpushed` requires canonical origin authority before scanning lanes,
