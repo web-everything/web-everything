@@ -149,7 +149,7 @@ import '../lib/tools-root-guard.mjs';
 import { DEFAULT_REMOTE_HOSTS, validRemoteHosts, pickRemoteTarget } from './remote-target.mjs';
 import { pinDeveloperDir } from '../lib/lane-git-hardening.mjs';
 pinDeveloperDir();
-import { constants, rmSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
+import { constants, rmSync, existsSync, mkdirSync, mkdtempSync, rmdirSync, readdirSync, readFileSync, realpathSync, statSync, lstatSync, writeFileSync, unlinkSync, appendFileSync, renameSync } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { execSync, execFile, spawn } from 'node:child_process';
 import { hostname, homedir, userInfo, loadavg, cpus, constants as osConstants } from 'node:os';
@@ -178,7 +178,7 @@ import {
   queueBacklog, laneProjection, slotOrderFor, DEFAULT_QUEUE_MAX_WAIT_MINUTES, QUEUE_MAX_WAIT_ENV,
   QUEUE_ADMISSION_SWITCH_ENV, DEFAULT_ARRIVAL_WINDOW_MINUTES,
 } from './heavy-queue-projection.mjs'; // card xkyw1x4 — the pure projection + fast-lane rules
-import { routeNeedsGit } from './needs-git-route.mjs';
+import { routeNeedsGit, testFilterArgs } from './needs-git-route.mjs';
 import { capabilityBundleVerdict, capabilityRecord } from './remote-git-bundle.mjs'; // R501: test files that spawn git cannot run on Forge's .git-less snapshot
 import { recordRemoteRun, recordRemoteUsage } from '../lib/forge-share.mjs'; // R501: the one durable remote-success row forgeShare reads
 import { createMarkerReaper, markerContent, recordMarkerRun, watchMarkerExit, blockedSlots, heldTombstone, runVerdict } from './forge-slot-markers.mjs';
@@ -852,8 +852,42 @@ function wholeSuiteRefused({ command, policy, env, log }) {
   return true;
 }
 
+// Section: heavy-admission route policy
+// Rule: trust only an owner-held regular handoff file outside tests/CI; WE retains needs-git and logs the source per run.
+const HANDOFF_ROUTE_POLICY = join(realHomeDir(), 'workspace/.operations/handoff/delivery/heavy-admission/remote-route-policy.cjs');
+const requireRoutePolicy = createRequire(import.meta.url);
+let routePolicyCache;
+export function resetRoutePolicyCache() { routePolicyCache = undefined; }
+export function loadRoutePolicy({ env = process.env, path = HANDOFF_ROUTE_POLICY, uid = process.getuid() } = {}) {
+  if (!arguments.length) return routePolicyCache ??= loadRoutePolicy({ env, path, uid });
+  const fallback = why => ({ source: 'in-repo', why });
+  if (isUnderTest(env) || env.NODE_TEST_CONTEXT || env.CI) return fallback('under-test');
+  try {
+    path = resolve(path); const st = lstatSync(path);
+    if (!st.isFile()) return fallback('not-regular');
+    if (st.uid !== uid) return fallback('not-owner');
+    if (st.mode & 0o022) return fallback('writable');
+    const key = requireRoutePolicy.resolve(path); delete requireRoutePolicy.cache[key];
+    const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+    const b1 = readFileSync(path); let mod;
+    try { mod = requireRoutePolicy(path); } finally { delete requireRoutePolicy.cache[key]; }
+    const b2 = readFileSync(path);
+    if (hash(b1) !== hash(b2)) return fallback('changed-during-load');
+    if (!mod || typeof mod !== 'object' || typeof mod.decideRemote !== 'function') return fallback('no-decide');
+    return { source: 'handoff', decide: mod.decideRemote, sha: hash(b1).slice(0, 12) };
+  } catch (error) { return fallback(error?.code === 'ENOENT' ? 'missing' : 'load-failed'); }
+}
+export function decideRemote({ policy, loadPerCore, argv, cwd, runnerBundleOk = false, env = process.env, routePolicy = loadRoutePolicy(), log = console.error }) {
+  if (routePolicy.source === 'handoff') {
+    let result, rejected = 'bad-shape';
+    try { result = routePolicy.decide({ policy, loadPerCore, argv, env, kindOf: a => classifyAdmissionCommandKind(a.map(shellQuoteWord).join(' '), env), targetsOf: testFilterArgs }); } catch { rejected = 'throw'; }
+    if (result && typeof result === 'object' && typeof result.remote === 'boolean' && typeof result.reason === 'string') return withNeedsGit(result, argv, cwd, bundleKeepsRemote(policy.settings.remote, runnerBundleOk), policy.settings.remote.manifest);
+    if (!isUnderTest(env)) log(`heavy-admission: route-policy=handoff ${routePolicy.sha} rejected (${rejected}); in-repo used\n`);
+  }
+  return decideRemoteInRepo({ policy, loadPerCore, argv, cwd, runnerBundleOk });
+}
 /** Pure remote routing decision; unreadable load keeps threshold routing local. */
-export function decideRemote({ policy, loadPerCore, argv, cwd, runnerBundleOk = false }) {
+function decideRemoteInRepo({ policy, loadPerCore, argv, cwd, runnerBundleOk = false }) {
   const remote = policy.settings.remote;
   const enabled = `remote.enabled=${remote.enabled} (${policy.sources['remote.enabled'] ?? 'standard'})`;
   if (!remote.enabled) return { remote: false, reason: enabled };
@@ -1298,7 +1332,7 @@ function resolveTimeoutCancelWaitMs(env) {
 }
 
 export async function runWithRemoteDecision({
-  argv, policy, cwd, env, host, clock = Date.now,
+  argv, policy, cwd, env, host, clock = Date.now, routePolicy = loadRoutePolicy(),
   lockRoot = admissionLockRoot(cwd, env), readTelemetry,
   timeoutMs = classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env) === 'files'
     ? resolveFastRunTimeoutMs(env)
@@ -1310,6 +1344,7 @@ export async function runWithRemoteDecision({
   hostOverloaded = () => !isUnderTest(env ?? {}) && hostOverloadedForRemote(env),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
+  if (routePolicy.source === 'handoff' || routePolicy.why !== 'under-test') log(`heavy-admission: route-policy=${routePolicy.source === 'handoff' ? `handoff ${routePolicy.sha}` : `in-repo (${routePolicy.why})`}\n`);
   if (wholeSuiteRefused({ command: argv.map(shellQuoteWord).join(' '), policy, env, log })) return { handled: true, exitCode: 125 };
   if (!validRemoteHosts(policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS)) {
     log(`heavy-admission: location=local reason=invalid-remote-hosts (${policy.sources['remote.hosts'] ?? 'standard'})\n`);
@@ -1347,7 +1382,7 @@ export async function runWithRemoteDecision({
     return null;
   };
   const route = runnerBundleOk => {
-    let decision = decideRemote({policy,loadPerCore:load,argv,cwd,runnerBundleOk});
+    let decision = decideRemote({policy,loadPerCore:load,argv,cwd,runnerBundleOk,env,routePolicy,log});
     if (!decision.remote && !decision.needsGit && policy.settings.remote.enabled && policy.settings.remote.mode === 'above-threshold'
       && Number.isFinite(load) && isOverloaded()) decision = withNeedsGit({remote:true,reason:`${decision.reason}; host overloaded`},argv,cwd,bundleKeepsRemote(policy.settings.remote,runnerBundleOk),policy.settings.remote.manifest);
     return decision;
