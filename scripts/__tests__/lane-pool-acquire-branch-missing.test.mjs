@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { laneGitHardeningEnv, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
@@ -99,8 +99,9 @@ describe('acquire with an unpinned integration branch', () => {
       expect(result.stderr.match(/origin has no branch lane\/missing/g)).toHaveLength(1);
       expect(result.stderr).toContain('git checkout -b lane/missing');
       expect(result.stderr).not.toMatch(/eligibility probe failed|--at=|grow|recover/);
-      expect(remoteCalls()).toHaveLength(1);
-      expect(remoteCalls()[0].args.at(-1)).toBe('refs/heads/lane/missing');
+      expect(remoteCalls()).toHaveLength(2);
+      expect(remoteCalls()[0].args).toContain('--get-url'); // config only, no transport
+      expect(remoteCalls()[1].args.at(-1)).toBe('refs/heads/lane/missing');
       untouched(before);
     }, 30000,
   );
@@ -139,11 +140,13 @@ describe('acquire with an unpinned integration branch', () => {
     },
   );
   it('ls-remote failure refuses with nothing touched', () => {
-    gitShim("if (args.includes('ls-remote')) process.exit(128);");
+    gitShim("if (args.includes('ls-remote') && args.includes('--heads')) process.exit(128);");
     const before = snapshot(), result = acquire([], { reap: true });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain('could not check origin for lane/missing (ls-remote failed); nothing was touched, retry');
-    expect(remoteCalls()).toHaveLength(1);
+    expect(remoteCalls()).toHaveLength(2);
+    expect(remoteCalls()[0].args).toContain('--get-url');
+    expect(remoteCalls()[1].args).toContain('--heads');
     untouched(before);
   });
   it('expect-holder mismatch keeps precedence and never probes origin', () => {
@@ -207,12 +210,12 @@ describe('branch probe isolates lane config', () => {
     const inherited = { GIT_DIR: '/fixture/lane/.git', GIT_COMMON_DIR: '/fixture/lane/.git', GIT_WORK_TREE: '/fixture/lane',
       GIT_CONFIG: '/fixture/lane/config', GIT_CONFIG_PARAMETERS: "'protocol.allow=always'", GIT_ALLOW_PROTOCOL: 'ext:file:http',
       GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'protocol.ext.allow', GIT_CONFIG_VALUE_0: 'always' };
-    const probe = new Function('tryGit', 'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv',
+    const probe = new Function('tryGit', 'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv', 'isAbsolute',
       `${source}; return liveRemoteBranchProbe;`)(
-      (...args) => { calls.push(args); if (throws) throw Error('timed out'); return output; },
+      (...args) => { calls.push(args); if (throws) throw Error('timed out'); return args[0].includes('--get-url') ? args[0].at(-1) : output; },
       () => { if (isolationFails) throw Error('unreadable temp root'); return '/fixture/probe'; },
       () => '/fixture', join, dirname, (dir, options) => removed.push([dir, options]), laneGitHardeningEnv,
-      { env: inherited, cwd: () => '/fixture/caller' }, path => resolve('/fixture/caller', path), scrubGitRepoEnv,
+      { env: inherited, cwd: () => '/fixture/caller' }, path => resolve('/fixture/caller', path), scrubGitRepoEnv, isAbsolute,
     );
     return { probe, calls, removed, inherited };
   }
@@ -220,7 +223,9 @@ describe('branch probe isolates lane config', () => {
     'pins argv, transport, scrub, timeout and cleanup for %s', originUrl => {
       const h = harness();
       expect(h.probe({ originUrl }, 'lane/target')).toEqual({ ok: true, exists: true });
-      const [args, cwd, options] = h.calls[0];
+      expect(h.calls).toHaveLength(2);
+      expect(h.calls[0][0]).toEqual(['ls-remote', '--get-url', '--', originUrl]);
+      const [args, cwd, options] = h.calls[1];
       const remote = originUrl.startsWith('.') ? '/fixture/caller/origin.git' : originUrl;
       expect(args).toEqual(['ls-remote', '--heads', '--', remote, 'refs/heads/lane/target']);
       expect(cwd).toBe('/fixture/probe'); expect(options.timeout).toBe(20000);
@@ -279,12 +284,13 @@ describe('branch probe through the production Git wrappers', () => {
     const probe = /function liveRemoteBranchProbe\([^]*?\n\}/.exec(source)?.[0];
     return new Function('readGit', 'execRead', 'laneTransportArgs', 'defaultGitTimeoutOpt', 'readOnlyGitEnv',
       'scanTimeoutOpt', 'BOUNDED_NETWORK_GIT', 'boundedGitCommand', 'BOUNDED_GIT_GRACE_MS',
-      'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv',
+      'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv', 'isAbsolute',
       `${wrappers}\n${probe}\nreturn { git, probe: liveRemoteBranchProbe };`)(
-      () => output, () => output, args => args, () => ({ timeout: 5000 }), () => ({}), () => ({}),
-      new Set(['ls-remote']), () => ({ file: 'fixture-git', args: [] }), 1000,
+      () => output, (_file, args) => args.includes('--get-url') ? args.at(-1) + '\n' : output,
+      args => args, () => ({ timeout: 5000 }), () => ({}), () => ({}),
+      new Set(['ls-remote']), args => ({ file: 'fixture-git', args }), 1000,
       () => '/fixture/probe', () => '/fixture', join, dirname, () => {}, laneGitHardeningEnv,
-      { env: {} }, resolve, scrubGitRepoEnv,
+      { env: {} }, resolve, scrubGitRepoEnv, isAbsolute,
     );
   }
   it.each(whitespace)('preserves valid trailing Unicode whitespace %j through tryGit and the remote probe', suffix => {

@@ -1,5 +1,33 @@
 # Lane pool canonical origin
 
+## Launch from a lane
+
+An `acquire` without `--reference` or `--repo` whose checkout path or realpath has a whole `lane-N` component never borrows that lane's objects: growth and reclone use neither `--reference` nor alternates.
+Explicit relative local origins resolve against the invoking cwd before being stored in a new lane, including reclone staging directories. Absolute local paths, URLs and scp-style SSH origins retain their transport meaning.
+For init/fetch clones, Git expands `url.*.insteadOf` aliases in the fresh repository before the effective origin is classified as a path or URL. This preserves Git's longest-prefix rewrite rules without reading the launching lane's configuration; effective relative paths still resolve from the invoking cwd. Aliases expanding to URLs or absolute paths remain literal in the remote configuration so fetch applies the rewrite once.
+Growth and explicit-branch live probes also expand aliases before classifying paths, in an isolated directory with scrubbed Git environment overrides. Operator aliases must be available through the normal global/system config locations; a caller's `GIT_CONFIG_GLOBAL` override does not authorize a live proof. An unreadable alias or failed transport refuses the proof. Transport restrictions apply to the expanded origin, and lane-local rewrite rules remain excluded.
+It skips shared commit-graph healing (which would rewrite the launching lane), dead-lease reaping (whose evidence is lane-controlled), and pool recovery (which would pass that lane as the reference). Tests: L9, L4, L7b.
+When recovery is enabled and a completed acquire scan finds a starved pool, skipping recovery still preserves the full-pool diagnosis and needs-you event. Test: L7c.
+An explicit `--lane` naming the launching lane refuses before any lane work; auto-pick continues to skip it.
+An acquire from a lane without an eligible canonical origin still refuses before lane work. Test: L5 (absent origin, lane-controlled remote, unrelated smoke owner, and pool selection suppressing an inherited origin).
+Classification applies only to implicit-reference `acquire` and `release`; release and every other command retain their existing behavior.
+The port registry location is unchanged in this slice; see LANE-POOL-LAUNCH-LANE-ISOLATION.REGISTRY.
+
+Launch test IDs refer to `scripts/__tests__/lane-pool-launch-lane-isolation.test.mjs`.
+Risk when guarding recovery: its branch also collects verdicts, logs a diagnosis, publishes
+operator attention, and retries reclaimed candidates. Only the recovery mutation is skipped
+for a lane caller; notification remains bounded by the existing recovery-enabled, scan-complete,
+no-contention, no-provision-failure and no-eligibility-probe-failure checks. A skipped recovery
+has no reclaimed candidates to retry. Future prep risk lists should enumerate these shared
+effects before moving a guard around the branch.
+
+Recovery skip tests must observe execution independently of the skip message: L7b,
+L7c and the starved soak replay reject `auto-recover:` output, while L7d requires
+that output from a primary caller with all lanes leased. For guards cited by this
+spec, review must check that removing the guard makes the named negative test
+fail even if the skip message remains. An unchanged snapshot alone is insufficient
+when recovery can run without reclaiming anything.
+
 ## Salvage canonical origin
 
 CLI `salvage-unpushed` requires canonical origin authority before scanning lanes,

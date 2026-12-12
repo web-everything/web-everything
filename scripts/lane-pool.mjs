@@ -96,7 +96,7 @@ import { createLaneDepsRuntime, ensureLaneDeps, depsReady as laneDepsReady, reso
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { join, basename, resolve, dirname, sep } from 'node:path';
+import { join, basename, resolve, dirname, sep, isAbsolute } from 'node:path';
 import { resolveReal } from './guard-lane.mjs';
 import { readGit, execRead } from './lib/proc-read.mjs';
 import { createBuildOutputCleaner } from './lib/lane-build-output.mjs';
@@ -588,6 +588,12 @@ const isShallowRepo = (dir) => {
   const out = tryGit(['rev-parse', '--is-shallow-repository'], dir);
   return out === null ? null : out === 'true';
 };
+
+// Classify launch paths without Git; resolveRepo retains origin/ownership rules for external worktrees.
+function launchLaneOf(repo) {
+  return [repo.referencePath, repo.registryReferencePath].filter(Boolean).some(path =>
+    [path, resolveReal(path)].some(candidate => candidate.split(sep).some(part => /^lane-\d+$/.test(part))));
+}
 
 /** #3265 — the DECISION is pure and lives in `./lib/lane-pool-paths.mjs`; this just supplies the probe. */
 const cloneReferenceArgs = (p) => referenceArgs(p, isShallowRepo(p));
@@ -1157,17 +1163,26 @@ function cloneLane(repo, n) {
   if (!repo.originUrl) {
     fail(`could not determine an origin URL for pool "${repo.name}" — --pool selects an existing pool for read/release only; to clone/acquire a lane pass --repo=<checkout> or --origin=<url>`);
   }
-  const ref = cloneReferenceArgs(repo.referencePath);
+  const ref = repo.launchLane ? [] : cloneReferenceArgs(repo.referencePath);
   if (ref.length) {
     log(`  clone lane-${n} ← ${repo.originUrl} (--reference ${repo.referencePath}) …`);
     gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, repo.originUrl, dest]);
   } else {
     // `git clone --reference` is fatal for a shallow primary, but borrowing its objects through alternates is not:
     // init, point alternates at the primary's store, then fetch (transfers only what the primary lacks).
-    log(`  clone lane-${n} ← ${repo.originUrl} (alternates → ${repo.referencePath}, primary is shallow) …`);
+    log(`  clone lane-${n} ← ${repo.originUrl} (${repo.launchLane
+      ? 'reference is a lane; no object sharing'
+      : `alternates → ${repo.referencePath}, primary is shallow`}) …`);
     mkdirSync(dest, { recursive: true });
     gitQuiet(['init', '--quiet'], dest);
-    gitQuiet(['remote', 'add', 'origin', repo.originUrl], dest);
+    // Expand Git's insteadOf rules before classifying paths. --get-url performs no transport;
+    // the fresh repository keeps caller-lane config out of this read. Any resulting local
+    // path still belongs to the invoking cwd, including when dest is reclone staging.
+    const effectiveOrigin = git(['ls-remote', '--get-url', '--', repo.originUrl], dest);
+    // Keep non-relative aliases literal so fetch applies insteadOf once, as clone does.
+    const cloneOrigin = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
+      ? repo.originUrl : resolve(effectiveOrigin);
+    gitQuiet(['remote', 'add', 'origin', cloneOrigin], dest);
     ensureAlternatesFor(repo, n);
     gitQuiet(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/*:refs/remotes/origin/*'], dest);
     tryGit(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${repo.branch}`], dest); // local only: no network outside git-bounded
@@ -1195,6 +1210,7 @@ function cloneLane(repo, n) {
 function msgOf(e) { return `${e && e.message ? e.message : e}\n${e && e.stderr ? e.stderr : ''}`; }
 // xsxu243 — heal the shared reference store's commit-graph if `err` names one. Returns true when it regenerated.
 function healSharedStoreFor(repo, err) {
+  if (repo.launchLane) return false; // Healing would rewrite the launching lane's own commit-graph.
   if (!looksLikeCommitGraphError(msgOf(err))) return false;
   try {
     return healSharedCommitGraph(repo.referencePath, { lockDir: join(repo.poolDir, '.shared-commit-graph.lock'), log }).healed;
@@ -1530,20 +1546,23 @@ function effectiveDirtyOrAhead(dir, branch, getRemoteShas) {
  */
 function liveRemoteShasProbe(repo) {
   if (!repo.originUrl) return { ok: false, shas: new Set() };
-  // Clone resolves a local path against the invoking cwd. Keep that meaning after isolation;
-  // URLs and scp-style SSH addresses contain a colon before the first slash and stay literal.
-  const remote = /^[^/]*:/.test(repo.originUrl) ? repo.originUrl : resolve(repo.originUrl);
   let probeDir;
   try {
     // No lane config, including worktree config or includes, may affect a live proof. A literal
     // URL alone is insufficient: url.*.insteadOf can rewrite it to an executable remote helper.
     probeDir = mkdtempSync(join(tmpdir(), 'lane-remote-probe-'));
     const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0', GIT_CEILING_DIRECTORIES: dirname(probeDir) }, { remoteProbe: true });
+    // Expand aliases outside the lane before deciding whether the origin is caller-relative.
+    // This read performs no transport and uses the same scrubbed config as the live proof.
+    const effectiveOrigin = tryGit(['ls-remote', '--get-url', '--', repo.originUrl], probeDir, { timeout: 20_000, env });
+    if (!effectiveOrigin) return { ok: false, shas: new Set() };
+    const remote = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
+      ? repo.originUrl : resolve(effectiveOrigin);
     // Explicit local pool origins are supported too. Permit file transport only for that canonical
     // path, in this isolated process; lane protocol settings never participate in this decision.
     // GIT_ALLOW_PROTOCOL overrides even per-protocol inherited config and a parent's wider allowlist.
     env.GIT_ALLOW_PROTOCOL = 'https:http:git:ssh';
-    if (remote.startsWith('/') || remote.startsWith('file://')) {
+    if (isAbsolute(effectiveOrigin) || !/^[^/]*:/.test(effectiveOrigin) || effectiveOrigin.startsWith('file://')) {
       env.GIT_ALLOW_PROTOCOL += ':file';
       const i = Number(env.GIT_CONFIG_COUNT);
       env[`GIT_CONFIG_KEY_${i}`] = 'protocol.file.allow';
@@ -1563,14 +1582,17 @@ function liveRemoteShasProbe(repo) {
 /** One isolated, bounded proof of an explicitly named integration branch, before acquire touches any lane. */
 function liveRemoteBranchProbe(repo, branch) {
   if (!repo.originUrl) return { ok: false, exists: false };
-  // Preserve caller-relative local origins after moving the probe outside every lane.
-  const remote = /^[^/]*:/.test(repo.originUrl) ? repo.originUrl : resolve(repo.originUrl);
   let probeDir;
   try {
     probeDir = mkdtempSync(join(tmpdir(), 'lane-remote-probe-'));
     const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0', GIT_CEILING_DIRECTORIES: dirname(probeDir) }, { remoteProbe: true });
+    // Match the growth probe: preserve a single rewrite and resolve local paths from the caller.
+    const effectiveOrigin = tryGit(['ls-remote', '--get-url', '--', repo.originUrl], probeDir, { timeout: 20_000, env });
+    if (!effectiveOrigin) return { ok: false, exists: false };
+    const remote = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
+      ? repo.originUrl : resolve(effectiveOrigin);
     env.GIT_ALLOW_PROTOCOL = 'https:http:git:ssh';
-    if (remote.startsWith('/') || remote.startsWith('file://')) {
+    if (isAbsolute(effectiveOrigin) || !/^[^/]*:/.test(effectiveOrigin) || effectiveOrigin.startsWith('file://')) {
       env.GIT_ALLOW_PROTOCOL += ':file';
       const i = Number(env.GIT_CONFIG_COUNT);
       env[`GIT_CONFIG_KEY_${i}`] = 'protocol.file.allow';
@@ -2414,6 +2436,10 @@ function deadLeasePlan(repo, nowMs, ttlMs) {
 }
 
 function reapDeadLeasesInPool(repo, nowMs, ttlMs) {
+  if (repo.launchLane) { // Reaper evidence comes from lane-controlled refs and gh run in that lane.
+    log('reaper skipped: acquire launched from a lane');
+    return [];
+  }
   if (flags['no-reap']) return [];
   const { reap } = deadLeasePlan(repo, nowMs, ttlMs);
   const reaped = [];
@@ -2704,6 +2730,10 @@ const touchFreeList = (repo, lane, free) => touchFreeLaneList({
 });
 
 async function cmdAcquire(repo) {
+  const selfLane = ownLaneNumber(resolveReal(process.cwd()), resolveReal(repo.poolDir), sep);
+  if (repo.launchLane && selfLane !== null && Number(flags.lane) === selfLane) {
+    fail(`acquire --lane=${selfLane}: lane-${selfLane} is the lane this acquire runs from`);
+  }
   const assertExpectedHolder = (dir) => {
     if (flags['expect-holder'] === undefined) return;
     const expected = flags['expect-holder'];
@@ -2913,10 +2943,9 @@ async function cmdAcquire(repo) {
     // The caller's OWN lane, if they are standing in one. Auto-pick skips it: acquiring resets the lane to
     // the integration branch, so returning the lane the caller is working in changes their checkout out from
     // under them (observed 2026-09-06 — a bare `acquire --purpose=review-juror` returned the driving lane).
-    // A preference, not a refusal, and only for auto-pick: an explicit `--lane=N` is honoured as asked.
+    // Explicit self-acquire is also refused above when the implicit reference is a launching lane.
     // Pool-SCOPED (#1961 finding 3): a lane number only counts as "mine" when the cwd is inside the pool
     // being acquired from. Pure helper so the parsing is under test, not an inline regex nothing exercises.
-    const selfLane = ownLaneNumber(resolveReal(process.cwd()), resolveReal(repo.poolDir), sep);
     // #3383 — CONCURRENCY FIX, live-caught 2026-09-24: with 5 review dispatches acquiring at once, this loop
     // used to recompute `effectiveDirtyOrAhead` (a `git status` + `rev-list` + patch-equivalence probe
     // pipeline) for EVERY unleased lane, from scratch, on EVERY `ACQUIRE_POLL_MS` tick, in EACH caller — no
@@ -3185,7 +3214,12 @@ async function cmdAcquire(repo) {
         recoveredOnce = true;
         try {
           const names = classifyLaneNames(readdirSync(repo.poolDir), acquireHardMaxFor(repo));
-          const result = await recoverRepoPool(repo, names.valid);
+          // Recovery would pass the launching lane as --repo/--reference. Keep the
+          // shared diagnosis and attention path even when those mutations are skipped.
+          if (repo.launchLane) log('recovery skipped: acquire launched from a lane');
+          const result = repo.launchLane
+            ? { reclaimed: [], skipped: names.valid.map(lane => ({ lane, reason: 'acquire launched from a lane' })) }
+            : await recoverRepoPool(repo, names.valid);
           if (result.reclaimed.length) {
             invalidateListCache(repo);
             if (flags['wait-ms'] === undefined) retryCandidateDirs = result.reclaimed.map(n => laneDir(repo, n));
@@ -6317,6 +6351,9 @@ if (checksToolCheckout) {
 }
 
 const repo = resolveRepo();
+if ((cmd === 'acquire' || cmd === 'release') && !flags.reference && !flags.repo) {
+  repo.launchLane = launchLaneOf(repo);
+}
 if (process.env.LANE_POOL_TRACE_ORIGIN === '1') {
   log(`lane-pool: bound origin ${repo.originUrl || 'none'} (from ${repo.originSource})`.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' '));
 }

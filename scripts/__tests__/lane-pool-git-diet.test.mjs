@@ -7,7 +7,7 @@
 import { it, expect, afterAll } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { runReclaimCase } from '../conveyor/soak/breaks/lane-reset-symbolic-ops-proof.mjs';
@@ -74,10 +74,11 @@ it.each([
   const calls = [], removed = [];
   const inherited = { GIT_DIR: '/lane/.git', GIT_COMMON_DIR: '/lane/.git', GIT_WORK_TREE: '/lane',
     GIT_CONFIG: '/lane/.git/config', GIT_CONFIG_PARAMETERS: "'protocol.allow=always'" };
-  const probe = new Function('tryGit', 'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv',
+  const probe = new Function('tryGit', 'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv', 'isAbsolute',
     `${source}; return liveRemoteShasProbe;`)(
     (...args) => {
       calls.push(args);
+      if (args[0].includes('--get-url')) return args[0].at(-1);
       // Model Git's final transport allowlist without network access or repository writes.
       return args[2].env.GIT_ALLOW_PROTOCOL.split(':').includes(protocol) ? 'abc refs/heads/trunk' : null;
     },
@@ -85,11 +86,13 @@ it.each([
     (dir) => removed.push(dir), laneGitHardeningEnv, { env: { ...inherited,
       GIT_ALLOW_PROTOCOL: 'ext:file:http', GIT_CONFIG_COUNT: '1',
       GIT_CONFIG_KEY_0: 'protocol.ext.allow', GIT_CONFIG_VALUE_0: 'always',
-    } }, resolve, scrubGitRepoEnv,
+    } }, resolve, scrubGitRepoEnv, isAbsolute,
   );
   const repo = { originUrl };
   expect(probe(repo)).toEqual({ ok: supported, shas: new Set(supported ? ['abc'] : []) });
-  const [args, cwd, options] = calls[0];
+  expect(calls).toHaveLength(2);
+  expect(calls[0][0]).toEqual(['ls-remote', '--get-url', '--', originUrl]);
+  const [args, cwd, options] = calls[1];
   expect(args).toEqual(['ls-remote', '--heads', '--', originUrl.startsWith('.') ? resolve(originUrl) : originUrl]);
   expect(cwd).toBe('/isolated/probe');
   expect(options.env.GIT_CEILING_DIRECTORIES).toBe('/isolated');
