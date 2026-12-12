@@ -296,7 +296,7 @@ describe('OPDW real held-draft producer CLI', () => {
     const r=fixture().run(); expect(r.status,r.stderr).toBe(0);
     expect(r.result).toMatchObject({reason:'parked',pr:7,draft:true,draftHold:true,held:true,reviewLabelApplied:true});
     expect(creates(r)).toHaveLength(1); expect(creates(r)[0]).toEqual(expect.arrayContaining(['--draft','--label',hold]));
-    const calls=ghCalls(r); expect(calls.at(-1)).toEqual(['pr','view','7','--json','isDraft,labels,comments']);
+    const calls=ghCalls(r); expect(calls.at(-1)).toEqual(['pr','view','7','--json','isDraft,labels,comments,state,headRefOid']);
     expect(calls.findIndex(a=>a[1]==='comment')).toBeLessThan(calls.findIndex(a=>a.includes('review:pending')));
     expect(calls.flat()).not.toContain('ready-to-merge');
   });
