@@ -16,16 +16,18 @@ import { redTeamSkipNeedsSettlement } from './review-red-team-on-skip.mjs';
 import { readRedTeamStatus, readCarriedCheckUnpublished } from './drain-red-team-evidence.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 import { readRedTeamRecoveryFact, resolveWeAppId } from './red-team-check-run.mjs';
-import { sealedRedTeamRerunCandidate, statusSecurityFinding } from './red-team-run-result.mjs';
+import { ruledRedTeamRerun, sealedRedTeamRerunCandidate } from './red-team-run-result.mjs';
+import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 
-// RTQ-DECIDED-RERUNNABLE: A failed red-team check is settled for the queue only when its stored status
-// cannot be released for a ruled rerun (not a sealed rerun candidate, or a security finding).
-// The ruling itself is decided by the planner, never by the queue.
+// Match recovery's result-on-head obligations. A failed check is published evidence for a blocked
+// result unless its sealed operator release sanctions one fresh run. Missing/incomplete checks
+// and policy-clear holds must also reach recovery; the planner re-proves every obligation.
 function settledResult({ repo, pr, head, comments, labels, env = process.env,
   readStatus = key => readRedTeamStatus({ ...key, env }),
   readCarry = key => readRedTeamCarry({ ...key, env }),
   readCarriedCheck = key => readCarriedCheckUnpublished({ ...key, env }),
+  readStandingRuling = standingRulingScope, releaseSetting, operatorRulings,
   readCheckFact = isUnderTest() ? null : key => {
     const app = resolveWeAppId({ env });
     return app.ok ? readRedTeamRecoveryFact({ ...key, appId: app.appId,
@@ -40,8 +42,12 @@ function settledResult({ repo, pr, head, comments, labels, env = process.env,
     if ((carry && carry.step !== 'done') || redTeamSkipNeedsSettlement(status)
       || readCarriedCheck(key) !== false || !readCheckFact) return false;
     const fact = readCheckFact({ repo, pr, headSha: head });
-    return fact?.ok === true || (fact?.ok === false && fact.reason === 'red-team check run failed (failure)'
-      && (!sealedRedTeamRerunCandidate(status, head) || statusSecurityFinding(status)));
+    if (fact?.ok === true) return true;
+    if (fact?.ok !== false || fact.reason !== 'red-team check run failed (failure)') return false;
+    if (!sealedRedTeamRerunCandidate(status, head)) return true;
+    const standingRuling = readStandingRuling({ repo, pr: { number: pr, headRefOid: head, comments } });
+    return !ruledRedTeamRerun({ ...key, comments, status, checkFact: fact, standingRuling,
+      env, setting: releaseSetting, operatorRulings });
   } catch { return false; } // Unreadable evidence keeps the recovery opportunity.
 }
 

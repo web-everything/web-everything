@@ -1,4 +1,8 @@
-
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { planRedTeamOnSkip, runRedTeamOnSkip } from '../review-red-team-on-skip.mjs';
+import { liveResultGateState, redTeamGateMarker, sealedBreakKeys } from '../red-team-gate.mjs';
+import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
+import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 const operatorFixture = await vi.hoisted(async () => {
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
@@ -1985,6 +1989,101 @@ describe('invalid probe cap', () => {
       readFile: () => JSON.stringify({ redTeam: { queue: { maxProbesPerTick: 500 } } }) });
     expect(probeTick(savedProbeQueue(), floor)).toHaveLength(6);
     expect(floor.maxProbesPerTick).toBe(6);
+  });
+});
+
+describe('ruled red-team queue admission', () => {
+  const policy = usePolicyFixture(new Date('2026-12-02T18:00:00Z'));
+  beforeEach(() => {
+    operatorFixture.file = join(policy.root, 'operator-overrides.json');
+    writeFileSync(operatorFixture.file, '{}');
+  });
+  function released() {
+    const pr = 7526, rev = head(pr);
+    const findings = [{ summary: 'released break', file: 'scripts/example.mjs', line: 3,
+      category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }];
+    const result = { author: { login: 'web-everything', type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
+      body: renderRedTeamComment({ pr, rev, provider: 'codex', model: 'fixture',
+        recheckStatus: 'ok', foldedVerdict: 'changes', findings }) };
+    const id = liveResultGateState([result], pr, rev).resultId;
+    const gate = (outcome, text, createdAt = '2026-12-02T17:00:00Z') => ({
+      author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt,
+      body: `${redTeamGateMarker(pr, rev, outcome, id)}\n${text}` });
+    const ruling = gate('operator-card', '- 1 finding(s) carded by the operator to `we:backlog/8141-fixture.md` (#1).');
+    const live = { number: pr, state: 'OPEN', headRefOid: rev, labels: ['review:accepted', 'red-team:clear'],
+      comments: [result,
+        gate('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-02T16:01:00Z'), ruling] };
+    const status = { repo, pr, head: rev, status: 'finished', result: 'ran', sealedBreaks: sealedBreakKeys(findings) };
+    const env = { HOME: policy.root, WE_SHARED_RUNS_DIR: join(policy.root, 'runs') };
+    const readers = { env, readLivePr: vi.fn(() => live), readStatus: vi.fn(() => status),
+      readCarry: () => null, readCarriedCheck: () => false,
+      readCheckFact: vi.fn(() => ({ ok: false, reason: 'red-team check run failed (failure)' })),
+      readStandingRuling: vi.fn(() => null) };
+    const file = join(policy.root, 'queue.json');
+    const open = () => createRedTeamDispatchQueue({ file, now: () => Date.now(), reprobeDir: null, ...readers });
+    const dispatch = vi.fn(() => ({ jobPid: 42 }));
+    const tick = (queue, run = runRedTeamOnSkip) => runWithRedTeamQueue({ queue, ...inputs([pr]), ...readers,
+      rawPrs: [live], cwd: policy.root, now: () => Date.now(), lastDispatch: new Map(),
+      setting: { enabled: true, retryCooldownMin: 30 },
+      readNetFiles: () => ({ ok: false }), readSkipCardOnly: () => false,
+      readEvidence: () => { throw Error('unexpected evidence fallback'); }, readSeal: () => null,
+      readReviewRuns: () => [], headNeverReviewed: () => false, readReviews: () => [],
+      readComments: () => live.comments,
+      provider: { readPrState: () => live, setLabels: vi.fn(), ensureLabel: vi.fn() },
+      dispatch, run });
+    return { pr, rev, id, live, status, gate, ruling, readers, open, dispatch, tick };
+  }
+
+  it('enqueues a released failed check and dispatches one fresh ruled red-team run', () => {
+    const f = released();
+    const out = f.tick(f.open());
+    expect(out.rows).toEqual([expect.objectContaining({ prNumber: f.pr, head: f.rev,
+      action: 'dispatch', mode: 'fresh', ruledRerun: f.id,
+      why: 'operator released the sealed result; one fresh ruled red-team rerun' })]);
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+    expect(f.dispatch).toHaveBeenCalledWith({ repo, pr: f.pr, expectedHead: f.rev,
+      redTeamOnly: true, redTeamMode: 'fresh', ruledRerun: f.id });
+    expect(f.readers.readStandingRuling).toHaveBeenCalledWith({ repo,
+      pr: { number: f.pr, headRefOid: f.rev, comments: f.live.comments } });
+    expect(f.open().entries()).toEqual([]);
+  });
+
+  it('the default standing-ruling reader admits a released result with no cited standing grant', () => {
+    const f = released();
+    delete f.readers.readStandingRuling;
+    expect(f.tick(f.open()).rows).toEqual([expect.objectContaining({ action: 'dispatch', ruledRerun: f.id })]);
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['no ruling', 'untrusted ruling', 'equal ruling time', 'unreadable ruling time',
+    'operator block', 'spent retry', 'unreadable retry', 'wrong status head', 'missing status', 'security finding'])(
+    'a failed check with %s stays settled and never dispatches', kind => {
+      const f = released();
+      if (kind === 'no ruling') f.live.comments.pop();
+      if (kind === 'untrusted ruling') f.ruling.author.login = 'mallory';
+      if (kind === 'equal ruling time') f.ruling.createdAt = f.live.comments[0].createdAt;
+      if (kind === 'unreadable ruling time') f.ruling.createdAt = 'not a timestamp';
+      if (kind === 'operator block') f.live.comments.push(f.gate('operator-block', '- 1 confirmed break(s) sent back to the fixer (#1).'));
+      if (kind === 'spent retry') f.status.retryCount = 1;
+      if (kind === 'unreadable retry') f.status.retryCount = 'unknown';
+      if (kind === 'wrong status head') f.status.head = head(1);
+      if (kind === 'missing status') f.readers.readStatus.mockReturnValue(null);
+      if (kind === 'security finding') f.status.storedFindings = [{ category: 'security' }];
+      const out = f.tick(f.open());
+      expect(out.rows).toEqual([]);
+      expect(f.dispatch).not.toHaveBeenCalled();
+      expect(f.open().entries()).toEqual([]);
+    });
+
+  it('unreadable standing-ruling evidence retains recovery but refuses dispatch with a named reason', () => {
+    const f = released();
+    f.readers.readStandingRuling.mockImplementation(() => { throw Error('standing ruling unreadable'); });
+    const out = f.tick(f.open(), options => ({ rows: planRedTeamOnSkip({ ...options,
+      refusals: options.plan.refusals, now: Date.now() }) }));
+    expect(out.rows).toEqual([expect.objectContaining({ action: 'skip',
+      why: 'ruled rerun standing ruling unreadable; inspect standing ruling before retrying' })]);
+    expect(f.dispatch).not.toHaveBeenCalled();
+    expect(f.open().entries()).toEqual([expect.objectContaining({ pr: f.pr, head: f.rev, blocked: 'planner-skip' })]);
   });
 });
 
