@@ -1,0 +1,83 @@
+/** PR #7823: a lane-launched reclone must resolve an explicit local origin from the caller. */
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
+const SOURCE = 'scripts/lane-pool.mjs';
+
+export function replayRelativeOrigin(root = ROOT) {
+  const base = mkdtempSync(join(tmpdir(), 'soak-relative-origin-'));
+  const home = join(base, 'home'), pool = join(base, 'lanes');
+  const origin = join(base, 'origin/web-everything.git');
+  const seed = join(base, 'seed'), caller = join(pool, 'web-everything/lane-3');
+  const target = join(pool, 'web-everything/lane-1'), bin = join(base, 'bin');
+  const env = {
+    PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: base, XDG_CONFIG_HOME: home,
+    ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'file',
+    GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture',
+    GIT_AUTHOR_EMAIL: 'fixture@example.com', GIT_COMMITTER_EMAIL: 'fixture@example.com',
+    VITEST: 'true', WE_UNDER_TEST: '1', WE_DELIVERY_IDENTITY: 'none', WE_TELEMETRY: '0',
+    WE_COORDINATION_ROOT: join(base, 'coord'), WE_GH_THROTTLE_LOCK_ROOT: join(base, 'gh-throttle'),
+    WE_DAEMON_STATE_DIR: join(base, 'daemon'), WE_NEEDS_YOU_FEED: join(base, 'attention.jsonl'),
+    WE_LANE_BACKUP_ROOT: join(base, 'backup'), WE_TEST_HOST_LOAD1: '0', WE_TEST_HOST_MEMORY_MB: '1000000',
+    LANE_POOL_ROOT: pool, LANE_POOL_AUTO_RECOVER: '0', LANE_POOL_FREE_LIST_FILE: join(base, 'free.json'),
+  };
+  const git = (args, cwd = base) => execFileSync('git', args, {
+    cwd, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  try {
+    for (const dir of [home, seed, bin, join(base, 'origin'), join(pool, 'web-everything')]) mkdirSync(dir, { recursive: true });
+    for (const name of ['ps', 'pgrep', 'launchctl', 'gh']) writeFileSync(join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(seed, 'seed.txt'), 'main\n');
+    writeFileSync(join(seed, '.gitignore'), '.env.local\n.claude/settings.local.json\n.claude/lane-ports.json\n');
+    git(['init', '--quiet', '--initial-branch=main'], seed);
+    git(['add', 'seed.txt', '.gitignore'], seed);
+    git(['commit', '--quiet', '-m', 'seed'], seed);
+    git(['clone', '--quiet', '--bare', seed, origin]);
+    git(['clone', '--quiet', '--no-hardlinks', origin, caller]);
+    git(['clone', '--quiet', '--no-hardlinks', origin, target]);
+    const head = git(['rev-parse', 'HEAD'], target);
+    rmSync(join(target, '.git/objects', head.slice(0, 2), head.slice(2)));
+    const preload = `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module';
+      os.homedir = () => process.env.HOME; os.userInfo = () => ({ homedir: process.env.HOME, username: 'fixture' });
+      os.loadavg = () => [0, 0, 0]; os.freemem = () => 2 ** 40; os.totalmem = () => 2 ** 40;
+      syncBuiltinESMExports();`;
+    const result = spawnSync(process.execPath, [`--import=data:text/javascript,${encodeURIComponent(preload)}`,
+      join(root, SOURCE), 'acquire', '--origin=../../../origin/web-everything.git', '--branch=main',
+      '--lane=1', '--session=relative-origin-soak', '--no-install', '--no-free-list', '--wait-ms=0', '--json'], {
+      cwd: caller, env, encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 * 1024,
+    });
+    const violations = [];
+    if (result.status !== 0) {
+      violations.push(`relative-origin acquire failed: ${String(result.error || result.stderr).slice(-2000)}`);
+    } else {
+      if (JSON.parse(result.stdout).path !== target) violations.push('acquire returned the wrong lane');
+      if (git(['remote', 'get-url', 'origin'], target) !== origin) violations.push('reclone stored an origin relative to its destination');
+      if (git(['rev-parse', 'HEAD'], target) !== head) violations.push('reclone did not restore canonical HEAD');
+      git(['fsck', '--connectivity-only'], target);
+      if (!existsSync(join(pool, 'web-everything/.quarantine'))) violations.push('acquire did not exercise corrupt-lane reclone');
+      if (existsSync(join(target, '.git/objects/info/alternates'))) violations.push('reclone borrowed objects from the caller');
+    }
+    return { violations };
+  } finally { rmSync(base, { recursive: true, force: true }); }
+}
+
+export default {
+  id: 'lane-reclone-relative-origin',
+  title: 'lane-launched corrupt-lane reclone resolves local origins from the caller',
+  card: 'we:PR#7823',
+  fixedBy: { sha: 'HEAD', where: 'lane/lane-pool-launch-lane-isolation-core-1', paths: [SOURCE] },
+  fixPresent(root) {
+    return readFileSync(join(root, SOURCE), 'utf8').includes('const cloneOrigin =');
+  },
+  async run({ root = ROOT, log } = {}) {
+    const report = replayRelativeOrigin(root);
+    log?.(`relative-origin corrupt-lane acquire: ${report.violations.length ? 'RED' : 'GREEN'}`);
+    return report;
+  },
+  judge(report) { return report.violations; },
+};

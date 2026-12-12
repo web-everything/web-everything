@@ -1173,9 +1173,11 @@ function cloneLane(repo, n) {
     log(`  clone lane-${n} ← ${repo.originUrl} (${repo.launchLane
       ? 'reference is a lane; no object sharing'
       : `alternates → ${repo.referencePath}, primary is shallow`}) …`);
+    // Fetch runs in dest (including reclone staging), but local origins belong to the invoking cwd.
+    const cloneOrigin = /^[^/]*:/.test(repo.originUrl) ? repo.originUrl : resolve(repo.originUrl);
     mkdirSync(dest, { recursive: true });
     gitQuiet(['init', '--quiet'], dest);
-    gitQuiet(['remote', 'add', 'origin', repo.originUrl], dest);
+    gitQuiet(['remote', 'add', 'origin', cloneOrigin], dest);
     ensureAlternatesFor(repo, n);
     gitQuiet(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/*:refs/remotes/origin/*'], dest);
     tryGit(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${repo.branch}`], dest); // local only: no network outside git-bounded

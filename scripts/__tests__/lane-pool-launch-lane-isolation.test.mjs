@@ -5,7 +5,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { scanRoot, scopedScanFiles } from '../lib/repo-scan-tests.mjs';
@@ -195,18 +195,31 @@ cp.spawnSync = (file, args, opts = {}) => {
 });
 afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
 
-  it('L1 growth from a lane clones with no reference to the launching lane', () => {
+  it.each(['file URL', 'relative path'])('L1 growth from a lane clones without sharing (%s)', kind => {
+    const originPath = fileURLToPath(origin);
     hold(1);
+    if (kind === 'relative path') origin = relative(lane(3), originPath);
     const before = snapshot(lane(3));
     const result = acquire(['--hard-max=4', '--growth-max-new=1']);
     expect(success(result).path).toBe(lane(2));
+    expect(git(['remote', 'get-url', 'origin'], lane(2))).toBe(kind === 'relative path' ? originPath : origin);
     independent([2]);
     expect(snapshot(lane(3))).toEqual(before);
     expect(result.stderr).toContain('reference is a lane; no object sharing');
     expectRegistryDropped(2);
   });
 
-  it('L2 reclone of a corrupt lane from a lane has no reference', () => {
+  it.each(['file URL', 'absolute path', 'relative path', 'relative special path'])
+  ('L2 reclone of a corrupt lane from a lane has no reference (%s)', kind => {
+    let originPath = fileURLToPath(origin);
+    if (kind === 'relative special path') {
+      const parent = join(base, 'origin space é \' ` $()');
+      mkdirSync(parent);
+      const renamed = join(parent, 'web-everything.git');
+      renameSync(originPath, renamed);
+      originPath = renamed;
+    }
+    if (kind !== 'file URL') origin = kind === 'absolute path' ? originPath : `./${relative(lane(3), originPath)}`;
     const head = git(['rev-parse', 'HEAD'], lane(1));
     const packs = join(lane(1), '.git/objects/pack');
     for (const name of readdirSync(packs).filter(name => name.endsWith('.pack'))) {
@@ -218,6 +231,7 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     rmSync(join(lane(1), '.git/objects', head.slice(0, 2), head.slice(2)));
     const before = snapshot(lane(3));
     expect(success(acquire(['--lane=1'])).path).toBe(lane(1));
+    expect(git(['remote', 'get-url', 'origin'], lane(1))).toBe(kind === 'file URL' ? origin : originPath);
     expect(readFileSync(join(poolDir, '.lane-journal.jsonl'), 'utf8')).toContain('quarantine-reclone');
     expect(readdirSync(join(poolDir, '.quarantine')).length).toBeGreaterThan(0);
     independent([1]);

@@ -3,6 +3,7 @@
 ## Launch from a lane
 
 An `acquire` without `--reference` or `--repo` whose checkout path or realpath has a whole `lane-N` component never borrows that lane's objects: growth and reclone use neither `--reference` nor alternates.
+Explicit relative local origins resolve against the invoking cwd before being stored in a new lane, including reclone staging directories. Absolute local paths, URLs and scp-style SSH origins retain their transport meaning.
 It skips shared commit-graph healing (which would rewrite the launching lane), dead-lease reaping (whose evidence is lane-controlled), and pool recovery (which would pass that lane as the reference).
 An explicit `--lane` naming the launching lane refuses before any lane work; auto-pick continues to skip it.
 An acquire from a lane without an eligible canonical origin still refuses.
