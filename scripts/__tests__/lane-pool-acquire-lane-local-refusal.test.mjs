@@ -21,14 +21,16 @@ const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).
 
 let base, originDir, referenceDir, poolRoot, fixtureRoot, sharedFixture;
 
-const runPool = (args, extraEnv = {}) => {
+const runPool = (args, extraEnv = {}, cwd = process.cwd()) => {
   const r = spawnSync('node', [SCRIPT, ...args], {
-    encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL',
+    cwd, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL',
     env: withGhStub({ ...process.env, LANE_POOL_NO_RECOVER: '1', LANE_POOL_ROOT: poolRoot, LANE_POOL_ACQUIRE_DEFAULT_WAIT_MS: '100', ...extraEnv }),
   });
   return { code: r.status ?? 1, out: String(r.stdout || ''), err: String(r.stderr || '') };
 };
 const REPO = () => [`--origin=${originDir}`, `--reference=${referenceDir}`, '--name=localref', '--branch=main', '--no-install'];
+// The reference is DISCOVERED from the cwd checkout (not passed with --reference), so a failing reference clone may be retried.
+const AUTO = () => [`--origin=${originDir}`, '--name=localref', '--branch=main', '--no-install'];
 const laneDir = n => join(poolRoot, 'localref', `lane-${n}`);
 
 /** lane-1 gets a stash that exists nowhere on origin: acquire must refuse to reset it. */
@@ -78,7 +80,7 @@ function installPrunedStoreShim() {
 describe('a pruned shared object store (alternates) is dropped or bypassed, never a lane failure', () => {
   it('provision clones new lanes without the broken reference store', () => {
     const shimDir = installPrunedStoreShim();
-    const r = runPool(['provision', '--count=2', ...REPO()], { PATH: `${shimDir}:${process.env.PATH}` });
+    const r = runPool(['provision', '--count=2', ...AUTO()], { PATH: `${shimDir}:${process.env.PATH}` }, referenceDir);
     expect(r.code, r.err).toBe(0);
     expect(r.err).toMatch(/retrying without the shared object store/);
     for (const n of [1, 2]) {
@@ -88,18 +90,36 @@ describe('a pruned shared object store (alternates) is dropped or bypassed, neve
   });
 
   it('a lane whose alternates store is pruned is refused (alternates untouched) and growth supplies a clean lane', () => {
-    expect(runPool(['provision', '--count=1', ...REPO()]).code).toBe(0);
+    expect(runPool(['provision', '--count=1', ...AUTO()], {}, referenceDir).code).toBe(0);
     const alt = join(laneDir(1), '.git', 'objects', 'info', 'alternates');
     mkdirSync(join(laneDir(1), '.git', 'objects', 'info'), { recursive: true });
     writeFileSync(alt, `${referenceDir}/.git/objects\n`);
     const shimDir = installPrunedStoreShim();
-    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1'], { PATH: `${shimDir}:${process.env.PATH}` });
+    const r = runPool(['acquire', ...AUTO(), '--session=picker', '--no-free-list', '--growth-max-new=1'], { PATH: `${shimDir}:${process.env.PATH}` }, referenceDir);
     expect(r.code, r.err).toBe(0);
     expect(r.out.trim()).toMatch(/lane-2$/);
     expect(existsSync(alt)).toBe(true); // an existing lane's alternates are never edited
     expect(existsSync(join(poolRoot, 'localref', '.acquire-refused', 'lane-1.json'))).toBe(true);
     expect(existsSync(join(referenceDir, '.git', 'objects'))).toBe(true); // the shared store itself is untouched
     expect(existsSync(join(laneDir(2), '.git', 'objects', 'info', 'alternates'))).toBe(false); // the new lane borrows nothing
+  });
+});
+
+describe('explicit reference and recovery guards', () => {
+  it('an explicit --reference that fails to clone is NOT silently retried without it', () => {
+    const shimDir = installPrunedStoreShim();
+    const r = runPool(['provision', '--count=1', ...REPO()], { PATH: `${shimDir}:${process.env.PATH}` });
+    expect(r.code).not.toBe(0);
+    expect(r.err).not.toMatch(/retrying without the shared object store/);
+  });
+
+  it('auto-recovery (enabled, growth off) never salvages or reclaims a lane refused for unpushed work', () => {
+    stashInLane1();
+    const before = git(['ls-remote', originDir]);
+    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list'], { LANE_POOL_NO_RECOVER: '', LANE_POOL_ACQUIRE_GROWTH_MAX_NEW: '0' });
+    expect(r.code).not.toBe(0);
+    expect(git(['stash', 'list'], laneDir(1))).toContain('old wip'); // work still there
+    expect(git(['ls-remote', originDir])).toBe(before); // nothing salvaged to origin
   });
 });
 
