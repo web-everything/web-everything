@@ -92,7 +92,7 @@ export function overdueSignals(jobs, history, now, factor) {
     return minutes > factor * median ? [{ id: job.id, job: job.name, minutes, median }] : [];
   });
 }
-const PAUSED_RUN_CAP = 3, RUN_FILES = 1000, RUN_BYTES = 16 * 1024 * 1024, RUN_AGE = 24 * 60 * minute;
+const PAUSED_RUN_CAP = 3, INFLIGHT_MINUTES = 90, RUN_FILES = 1000, RUN_BYTES = 16 * 1024 * 1024, RUN_AGE = 24 * 60 * minute;
 const DECISIVE = new Set(['accept', 'accepted', 'changes', 'needs-human']);
 let runCache = { at: 0, dir: '', rows: [] };
 /** Summaries of recent review-pr run records on disk, one scan shared by every PR in a pass (60 s cache; no GitHub reads).
@@ -106,29 +106,36 @@ export function readReviewRuns({ dir = process.env.OPERATION_RUNS_DIR?.trim() ||
     .sort((a, b) => b.t - a.t);
   if (names.length > RUN_FILES) throw Error('incomplete bounded evidence: review run file cap');
   const rows = [];
-  for (const { n } of names) {
+  for (const { n, t } of names) {
     const st = statSync(join(dir, n));
     if (!st.isFile() || st.size > RUN_BYTES) throw Error('invalid review run record');
     const r = JSON.parse(readFileSync(join(dir, n), 'utf8'));
     const read = r?.findings?.read, verdict = r?.verdict?.verdict;
     const rev = String(read?.headRefOid ?? read?.netBasis?.rev ?? '').toLowerCase();
     if (!/^[a-f0-9]{40}$/.test(rev) || typeof r?.input?.repo !== 'string' || !Number.isSafeInteger(r?.input?.pr)) continue;
-    const ask = String(r?.pending?.asks ?? '').split('\n')[0];
-    rows.push({ id: r.id, repo: r.input.repo, pr: r.input.pr, head: rev, verdict: typeof verdict === 'string' ? verdict : null,
+    const v = clean(verdict) || 'no verdict', ask = clean(String(r?.pending?.asks ?? '').split('\n')[0]);
+    rows.push({ id: r.id, repo: r.input.repo, pr: r.input.pr, head: rev, verdict: typeof verdict === 'string' ? verdict : null, open: typeof verdict !== 'string' && r.pending == null, at: t,
       recorded: r?.findings?.record?.applied === true && (r.findings.record.effects ?? []).some(e => e?.status === 'applied'
-        && (e.type === 'review.label-swap' || e.type === 'verdict-ledger.append')), reason: normalizeControl(`${verdict ?? 'no verdict'}: ${ask}`).slice(0, 240) });
+        && (e.type === 'review.label-swap' || e.type === 'verdict-ledger.append')), reason: cut(ask ? `${v}: ${ask}` : v) || 'no verdict' });
   }
   runCache = { at: now, dir, rows };
   return rows;
 }
 const normalizeControl = text => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
-/** A review is paused with no verdict when the head has >= `cap` review runs, none a recorded decisive verdict, and the
+const clean = s => normalizeControl(String(s ?? '')).replace(/[\s:]+$/u, '');
+const cut = s => clean(clean(s).slice(0, 240));
+/** A review is paused with no verdict when the head has >= `cap` counted review runs (excluding in-flight), none a recorded decisive verdict, and the
  * PR is not already accepted or waiting on an operator. PURE. */
-export function pausedReviewSignal(runs, { head, labels, cap = PAUSED_RUN_CAP }) {
+export function pausedReviewSignal(runs, { head, labels, cap = PAUSED_RUN_CAP, now, inflightMs = INFLIGHT_MINUTES * minute }) {
+  if (!Number.isFinite(inflightMs) || inflightMs <= 0 || inflightMs >= RUN_AGE) throw Error('invalid review run in-flight window');
+  if (runs.some(r => r.head === head && r.open === true && (!Number.isFinite(now) || !Number.isFinite(r.at)))) throw Error('invalid open review run time');
   if (labels.some(l => l === 'review:human' || l === 'review:accepted')) return null;
   const onHead = runs.filter(r => r.head === head);
-  if (onHead.length < cap || onHead.some(r => r.recorded && DECISIVE.has(r.verdict))) return null;
-  return { head, runs: onHead.length, reason: onHead[0].reason };
+  const counted = onHead.filter(r => !(r.open === true && now - r.at < inflightMs));
+  if (counted.length < cap || onHead.some(r => r.recorded && DECISIVE.has(r.verdict))) return null;
+  let reason = `no verdict on ${counted.length} runs`;
+  for (const row of counted) if (typeof row.reason === 'string') { const c = cut(row.reason); if (c && c !== 'no verdict') { reason = c; break; } }
+  return { head, runs: counted.length, reason };
 }
 export async function runMergeWatchSignals({ repo, pr, receipt, now, config, read, send, save, failure,
   signalLogs = readSignalLogs, reviewRuns = readReviewRuns }) {
@@ -167,7 +174,7 @@ export async function runMergeWatchSignals({ repo, pr, receipt, now, config, rea
   try {
     const runs = reviewRuns({ now }).filter(r => r.repo === repo && r.pr === pr.number);
     const detail = pausedReviewSignal(runs, { head: pr.headRefOid, labels: (pr.labels ?? []).map(l => l?.name),
-      cap: config.reviewPausedRuns ?? PAUSED_RUN_CAP });
+      cap: config.reviewPausedRuns ?? PAUSED_RUN_CAP, now, inflightMs: (config.reviewRunInflightMinutes ?? INFLIGHT_MINUTES) * minute });
     if (detail) await publish('review-paused-no-verdict', `loop:${createHash('sha256').update(`review-paused:${pr.headRefOid}`).digest('hex')}`, detail);
   } catch { failure(); }
   try {

@@ -329,7 +329,7 @@ describe('merge-watch settings resolver contract', () => {
     ['tool overrides platform', { readyNotMergingMinutes: 40 }, { readyNotMergingMinutes: 20 }, undefined, 20, 'tool'],
     ['environment overrides tool', { readyNotMergingMinutes: 40 }, { readyNotMergingMinutes: 20 }, '5', 5, 'env'],
   ])('%s and logs the effective value/source', (_name, platform, tool, env, value, source) => {
-    expect(resolve(platform, tool, env)).toEqual({ readyNotMergingMinutes: value, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24 });
+    expect(resolve(platform, tool, env)).toEqual({ readyNotMergingMinutes: value, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24, reviewRunInflightMinutes: 90 });
     expect(log).toHaveBeenCalledWith(expect.stringContaining(`readyNotMergingMinutes=${value} (${source})`));
   });
 
@@ -345,32 +345,36 @@ describe('merge-watch settings resolver contract', () => {
     ['negative environment value', {}, { readyNotMergingMinutes: 20 }, '-1', 20, 'tool'],
     ['non-finite environment value', {}, { readyNotMergingMinutes: 20 }, 'Infinity', 20, 'tool'],
   ])('ignores invalid %s, retaining and logging the lower layer', (_name, platform, tool, env, value, source) => {
-    expect(resolve(platform, tool, env)).toEqual({ readyNotMergingMinutes: value, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24 });
+    expect(resolve(platform, tool, env)).toEqual({ readyNotMergingMinutes: value, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24, reviewRunInflightMinutes: 90 });
     expect(log.mock.calls.flat().join(' ')).toContain(`readyNotMergingMinutes=${value} (${source})`);
   });
 
   it.each(['', '   '])('an empty environment override (%j) preserves tool provenance', env => {
-    expect(resolve({}, { readyNotMergingMinutes: 20 }, env)).toEqual({ readyNotMergingMinutes: 20, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24 });
+    expect(resolve({}, { readyNotMergingMinutes: 20 }, env)).toEqual({ readyNotMergingMinutes: 20, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24, reviewRunInflightMinutes: 90 });
     expect(log).toHaveBeenCalledWith(expect.stringContaining('readyNotMergingMinutes=20 (tool)'));
   });
 
   it('accepts zero as a valid environment threshold and logs env provenance', () => {
-    expect(resolve({}, { readyNotMergingMinutes: 20 }, '0')).toEqual({ readyNotMergingMinutes: 0, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24 });
+    expect(resolve({}, { readyNotMergingMinutes: 20 }, '0')).toEqual({ readyNotMergingMinutes: 0, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24, reviewRunInflightMinutes: 90 });
     expect(log).toHaveBeenCalledWith(expect.stringContaining('readyNotMergingMinutes=0 (env)'));
   });
 
   it.each([
     ['READY_STUCK_MINUTES', 'readyStuckMinutes', 200, 90, 70, 120],
     ['SELF_HEAL_STALE_HOURS', 'selfHealStaleHours', 12, 18, 20, 24],
+    ['REVIEW_RUN_INFLIGHT_MINUTES', 'reviewRunInflightMinutes', 10, 120, 70, 90],
   ])('%s overrides tool settings', (envKey, key, envValue, toolValue, platformValue, standardValue) => {
     const platformFile = join(root, 'platform.json');
     fs.writeFileSync(platformFile, JSON.stringify({ prMergeWatch: { [key]: platformValue } }));
     config.tool = { [key]: toolValue };
+    const dir = join(root, 'env-settings');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(join(dir, 'pr-merge-watch.json'), JSON.stringify({ prMergeWatch: { [key]: toolValue } }));
     const env = { WE_PLATFORM_PREFERENCES_FILE: platformFile };
-    expect(resolveMergeWatchSettings({ log, env })[key]).toBe(toolValue);
+    expect(resolveMergeWatchSettings({ log, env, settingsFiles: { dir, legacyPath: null } })[key]).toBe(toolValue);
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining(`${key}=${toolValue} (tool)`));
     env[`WE_PR_MERGE_WATCH_${envKey}`] = String(envValue);
-    expect(resolveMergeWatchSettings({ log, env })[key]).toBe(envValue);
+    expect(resolveMergeWatchSettings({ log, env, settingsFiles: { dir, legacyPath: null } })[key]).toBe(envValue);
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining(`${key}=${envValue} (env)`));
     expect(new Set([envValue, toolValue, platformValue, standardValue]).size).toBe(4);
   });
