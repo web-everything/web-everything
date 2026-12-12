@@ -1,5 +1,29 @@
 # Lane pool canonical origin
 
+## Launch from a lane
+
+For `acquire` and `release` without `--reference` or `--repo`, a checkout is a
+launch lane when its path or realpath contains a complete `lane-N` path part.
+For `release --pool=<other>`, this also checks the caller's registry checkout.
+A linked worktree outside the pool is classified only by its path and realpath;
+without a `lane-N` part, it receives none of these protections. Git ownership
+classification for external worktrees is deferred to slice B.
+
+An acquire from a launch lane with an explicit or inherited origin clones new
+and replacement lanes without `--reference` or alternates. It does not open that lane's `.claude/lane-ports.json`; it reads and writes its registry at `<pool>/.launch-registry/lane-<N>.json`, and skips the dead-lease reaper,
+pool recovery and shared commit-graph heal. Within the selected pool, auto-pick
+excludes the caller's lane and an explicit `--lane=N` naming it refuses before
+candidate work. An external worktree's owning lane is not excluded by this rule.
+A release from a launch lane does not open that lane's `.claude/lane-ports.json`; it reads and writes its registry at `<pool>/.launch-registry/lane-<N>.json`.
+
+Here `<pool>` is the selected pool. N is the launching lane's number when the cwd is inside the selected pool, and `none` otherwise, which includes every launch classified from outside the selected pool, such as `/w/lane-9/ext-wt`.
+The command refuses and exits non-zero, before it takes or releases any lease and before any registry read or write, if, when the command starts, `<pool>/.launch-registry` or that file is a symbolic link (dangling or not), or cannot be inspected for any reason other than not existing.
+A link that appears after that start check is still refused before any registry read or write, but the exit status then follows the existing error handling of the call site (advisory for acquire's item map). A link swapped in between the last check and the read or write itself is outside this promise.
+
+All other commands retain their behavior, including `list --acquirable` reaping
+and `gc` recovery and registry writes. Without an origin, acquire from a lane
+still refuses. Explicit `--reference` and `--repo` retain their existing rules.
+
 ## Salvage canonical origin
 
 CLI `salvage-unpushed` requires canonical origin authority before scanning lanes,
