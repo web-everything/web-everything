@@ -68,6 +68,9 @@ function installPrunedReferenceShim(mode = 'fail') {
     'if [ "${args[0]}" = "fsck" ] && [ "$(pwd -P)" = "$PRUNED_REFERENCE" ]; then',
     '  case "$PRUNED_MODE" in',
     '    hostwide) echo "fatal: No space left on device" >&2; exit 1 ;;',
+    '    permission) echo "error: cannot open index: Permission denied" >&2; exit 1 ;;',
+    '    casewrong) echo "Missing blob c5718122" >&2; exit 1 ;;',
+    '    stdoutmissing) echo "missing blob c5718122"; exit 1 ;;',
     '    timeout) sleep 20; exit 1 ;;',
     '    signal) kill -9 $$ ;;',
     '    *) echo "broken link from tree 0ef17bcd to blob c5718122" >&2; echo "missing blob c5718122" >&2; exit 1 ;;',
@@ -103,12 +106,21 @@ describe('implicit reference: one up-front connectivity check decides whether ne
     ['a host-wide failure', 'hostwide', {}],
     ['a timeout (shared WE_CHILD_TIMEOUT_MS ceiling)', 'timeout', { WE_CHILD_TIMEOUT_MS: '2000' }],
     ['a killed fsck (no exit status)', 'signal', {}],
+    ['a permission error (non-zero exit, no connectivity diagnostic)', 'permission', {}],
+    ['a differently-cased line (match is case-sensitive)', 'casewrong', {}],
   ])('%s is inconclusive: the reference is kept and the real clone decides', (_name, mode, extraEnv) => {
     const r = runPool(['provision', '--count=1', ...AUTO()], { ...installPrunedReferenceShim(mode), ...extraEnv }, referenceDir);
     expect(r.code, r.err).toBe(0);
     expect(r.err).toMatch(/was inconclusive/);
     expect(r.err).not.toMatch(/new lanes are cloned without it/);
     expect(hasAlternates(1)).toBe(true);
+  });
+
+  it('a "missing ..." line on STDOUT with a non-zero exit also counts as proof', () => {
+    const r = runPool(['provision', '--count=1', ...AUTO()], installPrunedReferenceShim('stdoutmissing'), referenceDir);
+    expect(r.code, r.err).toBe(0);
+    expect(r.err).toMatch(/new lanes are cloned without it/);
+    expect(hasAlternates(1)).toBe(false);
   });
 
   it('an explicit --reference is never second-guessed (no check, still borrowed)', () => {
@@ -126,6 +138,19 @@ describe('implicit reference: one up-front connectivity check decides whether ne
     expect(r.code, r.err).toBe(0);
     expect(r.out.trim()).toMatch(/lane-2$/);
     expect(hasAlternates(2)).toBe(false);
+  });
+});
+
+describe('unproven unpushed evidence stays a pool-wide failure', () => {
+  it('a failed remote-sha probe (empty set) is NOT tagged lane-local: no refusal memo, growth stays stopped', () => {
+    stashInLane1();
+    // A non-standard fetch mapping makes localRemoteShas() fail closed with an EMPTY set (its tracking refs prove nothing).
+    git(['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main'], laneDir(1));
+    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);
+    expect(r.code, r.err + r.out).not.toBe(0);
+    expect(existsSync(join(poolRoot, 'localref', '.acquire-refused', 'lane-1.json'))).toBe(false);
+    expect(r.err).toMatch(/failed to provision/);
+    expect(git(['stash', 'list'], laneDir(1))).toContain('old wip');
   });
 });
 
