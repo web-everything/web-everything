@@ -5,10 +5,11 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { scanRoot, scopedScanFiles } from '../lib/repo-scan-tests.mjs';
+import { laneGitHardeningEnv, scrubGitRepoEnv } from '../lib/lane-git-hardening.mjs';
 
 // Read code under test by module location; all operational state and CLI code live in a disposable tree.
 const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -195,19 +196,35 @@ cp.spawnSync = (file, args, opts = {}) => {
 });
 afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
 
-  it.each(['file URL', 'relative path', 'insteadOf alias'])('L1 growth from a lane clones without sharing (%s)', kind => {
+  it.each(['file URL', 'relative path', 'insteadOf alias', 'insteadOf absolute path',
+    'insteadOf relative path', 'insteadOf scp alias', 'insteadOf branch'])('L1 growth from a lane clones without sharing (%s)', kind => {
     const originPath = fileURLToPath(origin);
     hold(1);
     if (kind === 'relative path') origin = relative(lane(3), originPath);
-    if (kind === 'insteadOf alias') {
-      env.GIT_CONFIG_GLOBAL = join(base, 'gitconfig');
-      git(['config', '--global', `url.${pathToFileURL(dirname(originPath)).href}/.insteadOf`, 'mirror/']);
-      origin = 'mirror/web-everything.git';
+    if (kind.startsWith('insteadOf')) {
+      // Live proofs deliberately discard GIT_CONFIG_GLOBAL overrides. Put the fixture's
+      // operator config in its isolated HOME so clone and proof see the same rewrite.
+      env.GIT_CONFIG_GLOBAL = join(env.HOME, '.gitconfig');
+      const alias = kind === 'insteadOf scp alias' ? 'mirror:repos/' : 'mirror/';
+      const replacement = kind === 'insteadOf absolute path' ? dirname(originPath) + '/'
+        : kind === 'insteadOf relative path' ? `./${relative(lane(3), dirname(originPath))}/`
+          : pathToFileURL(dirname(originPath)).href + '/';
+      git(['config', '--global', `url.${replacement}.insteadOf`, alias]);
+      git(['config', '--global', 'url.file:///missing/.insteadOf', 'mir']);
+      if (kind === 'insteadOf alias') {
+        git(['config', '--global', 'url.file:///second-rewrite-missing/.insteadOf', replacement]);
+      }
+      origin = `${alias}web-everything.git`;
+      // A lane-owned rewrite must not affect either isolated probe or the new clone.
+      git(['config', '--local', 'url.file:///lane-controlled-missing/.insteadOf', origin], lane(3));
     }
     const before = snapshot(lane(3));
-    const result = acquire(['--hard-max=4', '--growth-max-new=1']);
+    const branch = kind === 'insteadOf branch' ? 'decoy' : 'main';
+    const result = acquire(['--hard-max=4', '--growth-max-new=1', `--branch=${branch}`]);
     expect(success(result).path).toBe(lane(2));
-    expect(git(['remote', 'get-url', 'origin'], lane(2))).toBe(kind === 'relative path' ? originPath : pathToFileURL(originPath).href);
+    expect(git(['remote', 'get-url', 'origin'], lane(2))).toBe(
+      ['relative path', 'insteadOf absolute path', 'insteadOf relative path'].includes(kind) ? originPath : pathToFileURL(originPath).href);
+    expect(git(['rev-parse', 'HEAD'], lane(2))).toBe(git(['rev-parse', `origin/${branch}`], primary));
     independent([2]);
     expect(snapshot(lane(3))).toEqual(before);
     expect(result.stderr).toContain('reference is a lane; no object sharing');
@@ -404,6 +421,69 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
 });
 
 describe.skipIf(!inScope)('launch-lane guard sinks', () => {
+  describe.each(['liveRemoteShasProbe', 'liveRemoteBranchProbe'])('%s alias proofs', name => {
+    function probeHarness(effectiveOrigin, { transportFails = false, resolutionThrows = false } = {}) {
+      const calls = [], removed = [];
+      const probe = extracted(name, {
+        tryGit: (args, cwd, options) => {
+          calls.push({ args, cwd, options: { ...options, env: { ...options.env } } });
+          if (args.includes('--get-url')) {
+            if (resolutionThrows) throw Error('unreadable config');
+            return effectiveOrigin;
+          }
+          if (transportFails || !options.env.GIT_ALLOW_PROTOCOL.split(':').includes('file')) return null;
+          return `${'a'.repeat(40)}\trefs/heads/decoy`;
+        },
+        mkdtempSync: () => '/fixture/probe', tmpdir: () => '/fixture', join, dirname, isAbsolute,
+        resolve: path => resolve('/fixture/caller', path), rmSync: path => removed.push(path),
+        laneGitHardeningEnv, scrubGitRepoEnv, process: { env: {
+          GIT_CONFIG_GLOBAL: '/lane/config', GIT_CONFIG_SYSTEM: '/lane/system', GIT_DIR: '/lane/.git',
+          GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'protocol.ext.allow', GIT_CONFIG_VALUE_0: 'always',
+          GIT_ALLOW_PROTOCOL: 'ext:file',
+        } },
+      });
+      const result = probe({ originUrl: 'mirror/web-everything.git' }, 'decoy');
+      return { result, calls, removed };
+    }
+
+    it.each([
+      ['file:///fixture/origin.git', 'mirror/web-everything.git'],
+      ['/fixture/origin.git', 'mirror/web-everything.git'],
+      ['../origin.git', '/fixture/origin.git'],
+    ])('expands %s before path classification and preserves one rewrite', (effectiveOrigin, remote) => {
+      const h = probeHarness(effectiveOrigin);
+      expect(h.result.ok).toBe(true);
+      expect(h.calls).toHaveLength(2);
+      expect(h.calls[0].args).toEqual(['ls-remote', '--get-url', '--', 'mirror/web-everything.git']);
+      expect(h.calls[1].args).toEqual(['ls-remote', '--heads', '--', remote,
+        ...(name === 'liveRemoteBranchProbe' ? ['refs/heads/decoy'] : [])]);
+      for (const call of h.calls) {
+        expect(call.cwd).toBe('/fixture/probe');
+        expect(call.options.timeout).toBe(20_000);
+        expect(call.options.env.GIT_CONFIG_GLOBAL).toBeUndefined();
+        expect(call.options.env.GIT_CONFIG_SYSTEM).toBeUndefined();
+        expect(call.options.env.GIT_DIR).toBeUndefined();
+        expect(call.options.env.GIT_CONFIG_VALUE_0).not.toBe('always');
+      }
+      expect(h.calls[1].options.env.GIT_ALLOW_PROTOCOL).toBe('https:http:git:ssh:file');
+      expect(h.removed).toEqual(['/fixture/probe']);
+    });
+
+    it.each([
+      { effectiveOrigin: null, count: 1 }, { effectiveOrigin: '', count: 1 },
+      { effectiveOrigin: '/fixture/origin.git', resolutionThrows: true, count: 1 },
+      { effectiveOrigin: '/fixture/origin.git', transportFails: true, count: 2 },
+      { effectiveOrigin: 'ext::untrusted-helper', count: 2 },
+    ])('fails closed and cleans up on $effectiveOrigin / $transportFails / $resolutionThrows', ({ effectiveOrigin, count, ...options }) => {
+      const h = probeHarness(effectiveOrigin, options);
+      expect(h.result.ok).toBe(false);
+      expect(name === 'liveRemoteBranchProbe' ? h.result.exists : h.result.shas.size).toBe(name === 'liveRemoteBranchProbe' ? false : 0);
+      expect(h.calls).toHaveLength(count);
+      if (effectiveOrigin === 'ext::untrusted-helper') expect(h.calls[1].options.env.GIT_ALLOW_PROTOCOL).toBe('https:http:git:ssh');
+      expect(h.removed).toEqual(['/fixture/probe']);
+    });
+  });
+
   it('L8 launchLaneOf classifies lexical, real and registry paths without git reads', () => {
     const tryGit = vi.fn(() => { throw Error('unexpected git read'); });
     for (const [referencePath, registryReferencePath, real, expected] of [

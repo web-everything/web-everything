@@ -1546,20 +1546,23 @@ function effectiveDirtyOrAhead(dir, branch, getRemoteShas) {
  */
 function liveRemoteShasProbe(repo) {
   if (!repo.originUrl) return { ok: false, shas: new Set() };
-  // Clone resolves a local path against the invoking cwd. Keep that meaning after isolation;
-  // URLs and scp-style SSH addresses contain a colon before the first slash and stay literal.
-  const remote = /^[^/]*:/.test(repo.originUrl) ? repo.originUrl : resolve(repo.originUrl);
   let probeDir;
   try {
     // No lane config, including worktree config or includes, may affect a live proof. A literal
     // URL alone is insufficient: url.*.insteadOf can rewrite it to an executable remote helper.
     probeDir = mkdtempSync(join(tmpdir(), 'lane-remote-probe-'));
     const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0', GIT_CEILING_DIRECTORIES: dirname(probeDir) }, { remoteProbe: true });
+    // Expand aliases outside the lane before deciding whether the origin is caller-relative.
+    // This read performs no transport and uses the same scrubbed config as the live proof.
+    const effectiveOrigin = tryGit(['ls-remote', '--get-url', '--', repo.originUrl], probeDir, { timeout: 20_000, env });
+    if (!effectiveOrigin) return { ok: false, shas: new Set() };
+    const remote = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
+      ? repo.originUrl : resolve(effectiveOrigin);
     // Explicit local pool origins are supported too. Permit file transport only for that canonical
     // path, in this isolated process; lane protocol settings never participate in this decision.
     // GIT_ALLOW_PROTOCOL overrides even per-protocol inherited config and a parent's wider allowlist.
     env.GIT_ALLOW_PROTOCOL = 'https:http:git:ssh';
-    if (remote.startsWith('/') || remote.startsWith('file://')) {
+    if (isAbsolute(effectiveOrigin) || !/^[^/]*:/.test(effectiveOrigin) || effectiveOrigin.startsWith('file://')) {
       env.GIT_ALLOW_PROTOCOL += ':file';
       const i = Number(env.GIT_CONFIG_COUNT);
       env[`GIT_CONFIG_KEY_${i}`] = 'protocol.file.allow';
@@ -1579,14 +1582,17 @@ function liveRemoteShasProbe(repo) {
 /** One isolated, bounded proof of an explicitly named integration branch, before acquire touches any lane. */
 function liveRemoteBranchProbe(repo, branch) {
   if (!repo.originUrl) return { ok: false, exists: false };
-  // Preserve caller-relative local origins after moving the probe outside every lane.
-  const remote = /^[^/]*:/.test(repo.originUrl) ? repo.originUrl : resolve(repo.originUrl);
   let probeDir;
   try {
     probeDir = mkdtempSync(join(tmpdir(), 'lane-remote-probe-'));
     const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0', GIT_CEILING_DIRECTORIES: dirname(probeDir) }, { remoteProbe: true });
+    // Match the growth probe: preserve a single rewrite and resolve local paths from the caller.
+    const effectiveOrigin = tryGit(['ls-remote', '--get-url', '--', repo.originUrl], probeDir, { timeout: 20_000, env });
+    if (!effectiveOrigin) return { ok: false, exists: false };
+    const remote = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
+      ? repo.originUrl : resolve(effectiveOrigin);
     env.GIT_ALLOW_PROTOCOL = 'https:http:git:ssh';
-    if (remote.startsWith('/') || remote.startsWith('file://')) {
+    if (isAbsolute(effectiveOrigin) || !/^[^/]*:/.test(effectiveOrigin) || effectiveOrigin.startsWith('file://')) {
       env.GIT_ALLOW_PROTOCOL += ':file';
       const i = Number(env.GIT_CONFIG_COUNT);
       env[`GIT_CONFIG_KEY_${i}`] = 'protocol.file.allow';
