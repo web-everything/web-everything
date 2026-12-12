@@ -13,10 +13,10 @@
  */
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readHumanSurfaceNetFiles } from '../lib/human-surface-net-diff.mjs';
-import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+import { OPERATOR_LOGINS, OPERATOR_LOGINS_ENV_OVERRIDDEN } from '../lib/marker-authorship.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { isCardOnlyNetDiff } from './auto-round-grant.mjs';
-import { citedGrantHeads, EXIT_CONTINUE_REPO, pickStandingRuling } from './standing-ruling-mark.mjs';
+import { citedGrantHeads, EXIT_CONTINUE_REPO, pickStandingRuling, pickPreviewDelegation } from './standing-ruling-mark.mjs';
 import { readCompletePrCommentEditHistory } from './pr-comments-complete.mjs';
 
 const slugOf = (repo) => CONSTELLATION_REPOS[repo]?.slug ?? repo;
@@ -35,7 +35,7 @@ export const ghApp = (args) => execFileSyncThrottled('gh', args, {
   encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024, throttle: { personalRoute: false },
 });
 
-const ISSUES = `query($owner:String!,$name:String!,$by:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,filterBy:{createdBy:$by,states:OPEN},orderBy:{field:CREATED_AT,direction:DESC}){nodes{number state body lastEditedAt author{login} editor{login}}pageInfo{hasNextPage endCursor}}}}`;
+const ISSUES = `query($owner:String!,$name:String!,$by:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,filterBy:{createdBy:$by,states:OPEN},orderBy:{field:CREATED_AT,direction:DESC}){nodes{number state body lastEditedAt author{login} editor{login} repository{nameWithOwner}}pageInfo{hasNextPage endCursor}}}}`;
 /** Pages read per operator login before the read fails (100 issues each): bounded, never silently truncated. */
 export const OPERATOR_ISSUE_MAX_PAGES = 50;
 
@@ -53,7 +53,7 @@ export function readOperatorIssues(repo, { gh = ghApp, maxPages = OPERATOR_ISSUE
       const raw = gh(['api', 'graphql', '-f', `query=${ISSUES}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `by=${login}`,
         ...(after ? ['-f', `after=${after}`] : [])]);
       const issues = JSON.parse(String(raw))?.data?.repository?.issues;
-      if (!issues || !Array.isArray(issues.nodes)) throw new Error(`operator issues of ${login}: unexpected response`);
+      if (!issues || !Array.isArray(issues.nodes) || typeof issues.pageInfo?.hasNextPage !== 'boolean') throw new Error(`operator issues of ${login}: unexpected response; operator inspection required`);
       nodes.push(...issues.nodes);
       if (!issues.pageInfo?.hasNextPage) return nodes;
       after = issues.pageInfo.endCursor;
@@ -67,6 +67,20 @@ export function readStandingRuling(repo, { readIssues = readOperatorIssues, log 
   const slug = slugOf(repo);
   try { return pickStandingRuling(readIssues(slug), { repo: slug }); }
   catch (e) { log(`standing-ruling: read failed for ${slug}: ${firstLine(e)}`); return null; }
+}
+
+/** Fresh, read-only preview verification. S1 deliberately has no production caller. */
+export function readPreviewDelegation(repo, { env = process.env, readIssues = readOperatorIssues, log = quietLog } = {}) {
+  try {
+    if (OPERATOR_LOGINS_ENV_OVERRIDDEN || !env || typeof env !== 'object' || Array.isArray(env) || 'WE_OPERATOR_LOGINS' in env) throw new Error('operator allowlist overridden or env unreadable');
+    if (repo !== CONSTELLATION_REPOS.we.slug) throw new Error('unsupported preview repo');
+    const ruling = pickPreviewDelegation(readIssues(repo), { repo });
+    if (!ruling) throw new Error('no valid preview record; operator must inspect or file a new ruling issue');
+    return ruling;
+  } catch (e) {
+    try { log(`preview-delegation: refused: ${firstLine(e)}`); } catch { /* diagnostics cannot grant authority */ }
+    return null;
+  }
 }
 
 /** IO: ids across the complete PR thread that GitHub shows as never edited. */

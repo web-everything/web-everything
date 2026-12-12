@@ -26,6 +26,7 @@ import { GATE_OUTCOMES, OPERATOR_RULINGS_DEFAULTS, operatorRulingsOnLiveResult, 
 import { FALSE_FINDING_CAUSES } from '../lib/false-finding-causes.mjs';
 import { sanitizeCardField } from '../lib/review-loop-policy.mjs';
 import { boundCardText, CARD_TEXT_CAPS } from './land-prevention-card.mjs';
+import { PREVIEW_DELEGATE_ACTOR } from '../conveyor/standing-ruling-mark.mjs';
 
 export const RECORD_RED_TEAM_RULING_OP = 'record-red-team-ruling';
 export const RED_TEAM_RULINGS = Object.freeze(['card', 'block', 'not-real']);
@@ -196,12 +197,22 @@ export function hasPendingCardIntent(comments, { pr, head, resultId, jobKey }) {
   });
 }
 
+// Delegated authority contract: standing-ruling-mark.mjs header; guard BEFORE every shared plan branch.
+function assertPreviewDelegation(read, input) {
+  if (input.actor !== PREVIEW_DELEGATE_ACTOR) return false;
+  if (input.preview !== true || ['fileCard', 'asJudge', 'notWorseThanMain'].some(key => input[key] !== undefined))
+    throw new Error(`delegated actor ${PREVIEW_DELEGATE_ACTOR} is preview-only`);
+  if (read?.previewDelegation?.ok !== true || !Array.isArray(read.previewDelegation.repos) || !read.previewDelegation.repos.includes(input.repo))
+    throw new Error('no recorded preview delegation');
+  return true;
+}
+
 function validateRedTeamRulingInput(read, input) {
   assertJudgeReason(input.actor, input.reason);
   assertJudgeAuthority(read, input);
   const { pr, ruling, actor, channel, reason } = input;
   if (!RED_TEAM_RULINGS.includes(ruling)) throw new Error(`--ruling must be one of ${RED_TEAM_RULINGS.join('|')}`);
-  if (actor !== JUDGE_ACTOR && !OPERATOR_LOGINS.includes(String(actor ?? '').toLowerCase())) {
+  if (actor !== PREVIEW_DELEGATE_ACTOR && actor !== JUDGE_ACTOR && !OPERATOR_LOGINS.includes(String(actor ?? '').toLowerCase())) {
     throw new Error(`--actor must be a registered operator login (${OPERATOR_LOGINS.join(', ')}); this ruling is the operator's`);
   }
   if (!String(reason ?? '').trim()) throw new Error("--reason is required: the operator's words, verbatim");
@@ -219,7 +230,7 @@ function validateRedTeamRulingInput(read, input) {
 function selectRedTeamRulingFindings(read, input) {
   const { pr, ruling, actor } = input;
   // Bind to who actually posts: the authenticated gh identity must be a human operator and equal --actor.
-  assertRulingIdentity(read.identity, actor);
+  if (!assertPreviewDelegation(read, input)) assertRulingIdentity(read.identity, actor);
   const head = String(read.head ?? '').toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('the PR head could not be read; nothing to rule on');
   const comments = operatorBoundComments(read.comments);
@@ -233,6 +244,7 @@ function selectRedTeamRulingFindings(read, input) {
 
 /** THE VERDICT. Validate, select, and describe the writes. PURE. */
 export function planRedTeamRuling(read, input) {
+  assertPreviewDelegation(read, input);
   input = withNonRegressionEvidence(read, input).input;
   validateRedTeamRulingInput(read, input);
   const { pr, ruling, actor, channel, reason } = input;
@@ -266,6 +278,7 @@ export function planRedTeamRuling(read, input) {
 }
 
 export function planRedTeamCard(read, input) {
+  assertPreviewDelegation(read, input);
   const mode = assertCardFiling(read, input);
   validateRedTeamRulingInput(read, input);
   const { selected, state } = selectRedTeamRulingFindings(read, input);
@@ -284,6 +297,11 @@ export function recordRedTeamRulingOperation({ readRulingContext, judgeConfirm }
     throw new TypeError('record-red-team-ruling: needs a `readRulingContext({repo, pr})` reader — the real binding is '
       + '`we:scripts/operations/record-red-team-ruling-io.mjs`.');
   }
+  const cardSteps = rulingCardSteps(readRulingContext, planRedTeamCard, 'github.red-team-ruling-file-card', (read, input) => {
+    validateRedTeamRulingInput(read, input);
+    const { selected, state } = selectRedTeamRulingFindings(read, input);
+    return selected.map(f => ({ ...f, runId: state.resultId, key: String(f.index) }));
+  });
   return op(RECORD_RED_TEAM_RULING_OP, {
     input: {
       ...judgeRulingInput,
@@ -303,17 +321,18 @@ export function recordRedTeamRulingOperation({ readRulingContext, judgeConfirm }
     verdictFrom: 'plan',
     read: compute({
       reads: ['input'],
-      fn: (view) => readRulingContext({ repo: view.input.repo, pr: view.input.pr, actor: view.input.actor, card: view.input.card,
+      fn: (view) => readRulingContext({ repo: view.input.repo, pr: view.input.pr, actor: view.input.actor, card: view.input.card, preview: view.input.preview,
         ...(view.input.asJudge !== undefined ? { asJudge: view.input.asJudge, evidenceFile: view.input.evidenceFile, break: view.input.break } : {}) }),
     }),
-    ...rulingCardSteps(readRulingContext, planRedTeamCard, 'github.red-team-ruling-file-card', (read, input) => {
-      validateRedTeamRulingInput(read, input);
-      const { selected, state } = selectRedTeamRulingFindings(read, input);
-      return selected.map(f => ({ ...f, runId: state.resultId, key: String(f.index) }));
-    }),
+    ...cardSteps,
+    cardPlan: compute({ reads: cardSteps.cardPlan.reads, fn: view => {
+      assertPreviewDelegation(view.findings.read, view.input);
+      return cardSteps.cardPlan.fn(view);
+    } }),
     plan: compute({
-      reads: ['input.repo', 'input.pr', 'input.break', 'input.ruling', 'input.actor', 'input.channel', 'input.reason', 'input.notWorseThanMain', 'input.card', 'input.cause', 'input.preview', 'findings.read', 'findings.reread', 'findings.cardPlan', 'findings.landCard'],
+      reads: ['input.repo', 'input.pr', 'input.break', 'input.ruling', 'input.actor', 'input.channel', 'input.reason', 'input.notWorseThanMain', 'input.card', 'input.cause', 'input.preview', 'input.fileCard', 'input.asJudge', 'findings.read', 'findings.reread', 'findings.cardPlan', 'findings.landCard'],
       fn: (view) => {
+        assertPreviewDelegation(view.findings.reread ?? view.findings.read, view.input);
         const plan = cardFilingVerdict(view) ?? planRedTeamRuling(view.findings.reread ?? view.findings.read, (landedRulingCard(view.findings)?.input ?? view.input));
         if (landedRulingCard(view.findings)?.judgeEvidence) plan.judgeEvidence = landedRulingCard(view.findings)?.judgeEvidence;
         return plan;

@@ -275,7 +275,7 @@ function resolveUnguarded({ path = AUDIT_SETTINGS_PATH, fileRead = readFileSync,
   // Malformed RAW entries in any layer (raw only: the platform-level fault above is reported once, not per key). The
   // default chain read under an override counts: a malformed chain entry fails that setting closed.
   const malformed = (key, valid) => [...chainFiles, chainPlat, plat, tool].some(layer => rawMalformed(layer, key, valid) || caseShadowed(layer, key));
-  const value = {}; const sources = {};
+  const value = {}; const sources = {}; const configured = {};
   for (const key of Object.keys(DEFAULTS)) {
     // The source names the layer the value came from: the cascade layers the file over the platform (PR #6381 send-back).
     const fromFile = ownGet(tool, key); const fromPlat = ownGet(plat, key);
@@ -327,6 +327,7 @@ function resolveUnguarded({ path = AUDIT_SETTINGS_PATH, fileRead = readFileSync,
       if (validPaths(p)) { assertConfiguredPatterns(p); envList = p; }
       else { warn(`env ${AUDIT_SETTINGS_ENV[key]} invalid; every path protected`); strictest = true; }
     }
+    configured[key] = Object.freeze(strictest ? ['**'] : [...new Set([...list, ...envList])]);
     value[key] = Object.freeze([...new Set([...(strictest ? STRICTEST_PATHS : GUARD_FLOOR), ...list, ...envList])]);
     assertConfiguredPatterns(value[key]);
     sources[key] = strictest ? 'strictest' : envList.length ? 'env' : list.length > platList.length ? 'file' : platList.length ? 'platform' : 'built-in';
@@ -348,7 +349,7 @@ function resolveUnguarded({ path = AUDIT_SETTINGS_PATH, fileRead = readFileSync,
     value.priorQuestionHashes = Object.freeze(hashes === undefined ? [] : [...hashes]);
     sources.priorQuestionHashes = hashes === undefined ? 'built-in' : 'file';
   }
-  return { value: Object.freeze(value), sources, warnings };
+  return { value: Object.freeze(value), configured: Object.freeze(configured), sources, warnings };
 }
 
 

@@ -33,6 +33,7 @@ import { buildGateComment } from './red-team-gate-apply.mjs';
 import { assertOperatorCliFresh } from '../lib/main-staleness.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
+import { PREVIEW_DELEGATE_ACTOR } from '../conveyor/standing-ruling-mark.mjs';
 import { runCardDedupe, runLandPreventionCardCli } from './land-prevention-card.mjs';
 import { planRedTeamCard, blockRulingId, assertRulingCardInputFits, CARD_PENDING_OUTCOME, OPERATOR_BLOCK_OUTCOME, OPERATOR_NOT_REAL_OUTCOME, RED_TEAM_RULING_BLOCK_EFFECT, RED_TEAM_RULING_NOT_REAL_EFFECT, conflictingPendingCardJobs, hasPendingCardIntent, OPERATOR_CARD_OUTCOME, RED_TEAM_RULING_CARD_EFFECT, buildRuleReasonComment, recordRedTeamRulingOperation, rulingCardResource, selectBreaks, rulableBreaks } from './record-red-team-ruling.mjs';
 
@@ -172,7 +173,8 @@ export function createRecordRedTeamRulingReader({ tool, log = line => console.er
           evidence: readJudgeEvidence(evidenceFile, readFile), disagreements } : {}),
         cardFileMode: readCardRulingFileMode({ env, tool, log }), cardAllowNonRegression: readCardAllowNonRegression({ env, tool, log }), labels: thread.labels ?? [], comments: thread.comments ?? [],
         standingRuling,
-        setting: readSetting().value, scope: { value: scope.value, sources: scope.sources ?? {} }, now: now(), identity: resolveIdentity(actor),
+        setting: readSetting().value, scope: { value: scope.value, sources: scope.sources ?? {} }, now: now(),
+        identity: actor === PREVIEW_DELEGATE_ACTOR ? null : resolveIdentity(actor), previewDelegation: null,
         card: card === undefined || card === '' ? null : resolveCard(card, { repo, pr, head }) };
     };
     let ledger;
@@ -238,6 +240,7 @@ export function createRecordRedTeamRulingSinks({ judgeConfirm = defaultJudgeConf
   // One judge-policy read per proof pass, under THIS sink's env — the env its recheck holds (#6494 F2/F7).
   const passPolicy = () => judgePolicyOnce(() => readJudgeActorPolicy({ env, log: warn }));
   const recheck = (p, noWrite = 'nothing written') => {
+    if (p.actor === PREVIEW_DELEGATE_ACTOR) throw new Error('delegated actor cannot write');
     assertJudgeReason(p.actor, p.reason);
     assertJudgeReason(p.actor, p.sendBackBody);
     // The SAME policy the plan held (#6494 F7): this sink's env and tool layer, narrowed by the gate-visible policy.
