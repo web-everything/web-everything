@@ -57,6 +57,7 @@ import {
 } from '../codex-direct-task.mjs';
 
 import * as gateBudgets from '../codex-direct-task.mjs';
+import { boundedSelfReviewDiff, runBuildSelfReview } from '../lib/build-self-review.mjs';
 
 const GATE_CAPABILITIES = "flags.local === true; flags['run-ceiling-ms']; flags['wait-ms']; WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS";
 
@@ -765,6 +766,152 @@ function initGitRepo(dir) {
 }
 
 describe('captureDiff — the review artifact, never a commit/push', () => {
+  describe('bounded git output', () => {
+    let dir;
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'we-capture-buffer-'));
+      for (const key of Object.keys(process.env)) {
+        if (key.startsWith('GIT_')) {
+          vi.stubEnv(key, undefined);
+          delete process.env[key];
+        }
+      }
+      vi.stubEnv('HOME', dir);
+      vi.stubEnv('XDG_CONFIG_HOME', dir);
+      vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+      vi.stubEnv('GIT_CONFIG_SYSTEM', '/dev/null');
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    function largeRepo(lines, filename) {
+      const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+      git('init', '--quiet');
+      git('config', 'user.name', 'Fixture');
+      git('config', 'user.email', ['fixture', 'example.test'].join('@'));
+      git('config', 'commit.gpgSign', 'false');
+      git('config', 'core.hooksPath', '/dev/null');
+      mkdirSync(join(dir, 'other'));
+      writeFileSync(join(dir, 'other/b.txt'), 'before\n');
+      git('add', 'other/b.txt');
+      git('commit', '--quiet', '-m', 'baseline');
+      const startSha = git('rev-parse', 'HEAD');
+      const marker = 'END-OF-LARGE-CAPTURE';
+      writeFileSync(join(dir, filename), ('x'.repeat(999) + '\n').repeat(lines - 1) + marker + '\n');
+      return { startSha, marker };
+    }
+
+    it('diff larger than 50 MiB is captured', () => {
+      const { startSha, marker } = largeRepo(60000, 'large.txt');
+      const result = captureDiff({ dir, startSha });
+      expect(result.hasChanges).toBe(true);
+      expect(result.diff.length).toBeGreaterThan(50 * 1024 * 1024);
+      expect(result.diff).toContain(marker);
+    }, 60000);
+
+    it('write outside the task area is still reported', () => {
+      const { startSha } = largeRepo(60000, 'large.txt');
+      writeFileSync(join(dir, 'other/b.txt'), 'after\n');
+      const result = captureDiff({ dir, startSha });
+      expect(result.status.split('\n')).toEqual(expect.arrayContaining(['?? large.txt', ' M other/b.txt']));
+      expect(result.diff).toContain('diff --git a/other/b.txt b/other/b.txt');
+      expect(result.diff).toContain('-before\n+after');
+    }, 60000);
+
+    const operations = ['config', 'status', 'add', 'diff', 'diff --stat', 'log'];
+    const operationOf = args => args.includes('--stat') ? 'diff --stat' : operations.find(op => args.includes(op));
+    function executor(failAt, error) {
+      return vi.fn((bin, args) => {
+        const operation = operationOf(args);
+        if (operation === failAt) throw error;
+        if (operation === 'status') return '?? new.txt\0';
+        if (operation === 'diff') return 'fixture diff';
+        return '';
+      });
+    }
+    function assertOverflow(error, cause, operation) {
+      expect(error).toBeInstanceOf(Error);
+      expect(error.code).toBe('ENOBUFS');
+      expect(error.cause).toBe(cause);
+      expect(error.message).toContain(`git ${operation.split(' ')[0]}`);
+      expect(error.message).toContain('268435456');
+      expect(error.message).toContain(dir);
+    }
+
+    it('every captureDiff git call carries the larger limit', () => {
+      expect(gateBudgets.CAPTURE_GIT_MAX_BUFFER).toBe(268435456);
+      const execFn = executor();
+      captureDiff({ dir, startSha: 'sha0', execFn });
+      expect(execFn.mock.calls.map(([, args]) => operationOf(args))).toEqual(operations);
+      for (const [bin, , opts] of execFn.mock.calls) {
+        expect(bin).toBe('git');
+        expect(opts.maxBuffer).toBe(gateBudgets.CAPTURE_GIT_MAX_BUFFER);
+      }
+    });
+
+    it.each(operations)('overflow on each operation is a named error: %s', operation => {
+      const cause = Object.assign(new Error('raw overflow'), { code: 'ENOBUFS' });
+      const execFn = executor(operation, cause);
+      let thrown;
+      try { captureDiff({ dir, startSha: 'sha0', execFn }); } catch (error) { thrown = error; }
+      assertOverflow(thrown, cause, operation);
+    });
+
+    it('overflow on intent-to-add is not swallowed', () => {
+      const cause = Object.assign(new Error('raw overflow'), { code: 'ENOBUFS' });
+      const execFn = executor('add', cause);
+      let thrown;
+      try { captureDiff({ dir, startSha: 'sha0', execFn }); } catch (error) { thrown = error; }
+      assertOverflow(thrown, cause, 'add');
+      expect(execFn.mock.calls.some(([, args]) => args.includes('diff'))).toBe(false);
+    });
+
+    it('non-overflow intent-to-add failure stays best-effort', () => {
+      const execFn = executor('add', Object.assign(new Error('denied'), { code: 'EACCES' }));
+      const result = captureDiff({ dir, startSha: 'sha0', execFn });
+      expect(result.hasChanges).toBe(true);
+      expect(result.diff).toBe('fixture diff');
+      expect(execFn.mock.calls.some(([, args]) => args.includes('log'))).toBe(true);
+    });
+
+    it('non-overflow git error propagates unwrapped', () => {
+      const cause = Object.assign(new Error('broken pipe'), { code: 'EPIPE' });
+      let thrown;
+      try { captureDiff({ dir, startSha: 'sha0', execFn: executor('diff', cause) }); } catch (error) { thrown = error; }
+      expect(thrown).toBe(cause);
+      expect(thrown.message).not.toContain('output over');
+    });
+
+    it('self-review reports too large through captureDiff', async () => {
+      const execFn = executor('diff', Object.assign(new Error('raw overflow'), { code: 'ENOBUFS' }));
+      const review = vi.fn(), fix = vi.fn(), gate = vi.fn();
+      const result = await runBuildSelfReview({
+        policy: { selfReview: { enabled: true, maxRounds: 0 } },
+        readDiff: () => boundedSelfReviewDiff(() => captureDiff({ dir, startSha: 'sha0', execFn }).diff),
+        review, fix, gate, dir, env: {},
+      });
+      expect(result.incomplete).toBe(true);
+      expect(result.notes).toEqual([expect.stringContaining('net diff exceeds the 512 KiB limit')]);
+      expect(result.notes[0]).toContain('human review of the full diff is required');
+      expect(review).not.toHaveBeenCalled();
+      expect(fix).not.toHaveBeenCalled();
+      expect(gate).not.toHaveBeenCalled();
+    });
+
+    it('output over 256 MiB through the real executor is a named error', () => {
+      const { startSha } = largeRepo(280000, 'huge.txt');
+      let result, thrown;
+      try { result = captureDiff({ dir, startSha }); } catch (error) { thrown = error; }
+      expect(result).toBeUndefined();
+      expect(thrown).toBeInstanceOf(Error);
+      expect(thrown.code).toBe('ENOBUFS');
+      expect(thrown.cause).toBeDefined();
+      expect(thrown.message).toContain('git diff');
+      expect(thrown.message).toContain('268435456');
+      expect(thrown.message).toContain(dir);
+    }, 120000);
+  });
+
   it('bounds every git read with an explicit deadline so a hung one fails the run', () => {
     const calls = [];
     captureDiff({ dir: '/scratch', startSha: 'sha0', execFn: (bin, args, opts) => { calls.push({ bin, opts }); return ''; } });

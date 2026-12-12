@@ -947,6 +947,8 @@ function finishScratchClone({
   return result;
 }
 
+export const CAPTURE_GIT_MAX_BUFFER = 256 * 1024 * 1024;
+
 /**
  * The real diff/status in `dir`, captured relative to `startSha` — NOT relative to the working tree's index,
  * because Codex ran with a real shell and COULD run `git commit` on its own despite the prompt's instruction
@@ -958,6 +960,10 @@ function finishScratchClone({
  * `--intent-to-add`, which stages a PATH with ZERO byte content, purely so a brand-new untracked file shows up
  * INSIDE `git diff`'s output instead of being invisible to it (untracked files never appear in `git diff`,
  * intent-to-add or not, except as the empty-old-side entries this trick produces).
+ * Every git call uses CAPTURE_GIT_MAX_BUFFER (256 MiB). Output overflow throws a named error
+ * retaining code ENOBUFS and the original cause, with the git subcommand, directory and byte limit.
+ * Status and diff cover the whole repo. Other errors propagate unchanged, except non-overflow add
+ * failures remain best-effort and can leave untracked content out of the diff.
  * @param {object} opts
  * @param {string} opts.dir
  * @param {string} opts.startSha
@@ -970,13 +976,23 @@ export function captureDiff({ dir, startSha, execFn = defaultExecFn }) {
 
   // Codex can write this checkout's git config: the shared lane pins apply, diff drivers and textconv stay off, and a
   // checkout that defines a filter driver (which `status`/`diff` would run on worktree content) is refused first.
-  const git = (args) => execFn('git', ['-C', dir, ...laneGitConfigArgs(), '--no-replace-objects', ...hardenLaneGitArgs(args)],
-    { env: laneGitHardeningEnv(), timeout: GIT_STEP_TIMEOUT_MS });
+  const git = (args) => {
+    try {
+      return execFn('git', ['-C', dir, ...laneGitConfigArgs(), '--no-replace-objects', ...hardenLaneGitArgs(args)],
+        { env: laneGitHardeningEnv(), timeout: GIT_STEP_TIMEOUT_MS, maxBuffer: CAPTURE_GIT_MAX_BUFFER });
+    } catch (cause) {
+      if (cause?.code !== 'ENOBUFS') throw cause;
+      throw Object.assign(new Error(`codex-direct-task: git ${args[0]} output over ${CAPTURE_GIT_MAX_BUFFER} bytes in ${dir}; clean stray intent-to-add entries (git status ' A')`),
+        { code: 'ENOBUFS', cause });
+    }
+  };
   assertNoLaneFilterDrivers(git);
   const status = git(['status', '--porcelain', '-z']);
   const untracked = status.split('\0').filter((l) => l.startsWith('?? ')).map((l) => l.slice(3));
   if (untracked.length) {
-    try { git(['add', '--intent-to-add', '--', ...untracked]); } catch { /* best-effort */ }
+    try { git(['add', '--intent-to-add', '--', ...untracked]); } catch (error) {
+      if (error?.code === 'ENOBUFS') throw error; // Other add failures stay best-effort.
+    }
   }
   const diff = git(['diff', '--text', startSha]);
   const diffStat = git(['diff', '--stat', startSha]);
