@@ -1,5 +1,6 @@
 /** Live existing-card reader, sink and CLI subset; all IO injected. */
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,9 @@ import { planRedTeamRuling, selectBreaks, recordRedTeamRulingOperation, buildRul
 import { operatorBoundComments } from '../../lib/operator-identity.mjs';
 
 import { createRecordRedTeamRulingReader, createRecordRedTeamRulingSinks } from '../record-red-team-ruling-io.mjs';
+import * as standingIO from '../../conveyor/standing-ruling-io.mjs';
+import { createRegistry } from '../registry.mjs';
+import { startRun, advanceWhileRunning } from '../engine.mjs';
 
 const repo = 'o/r';
 const PR = 5530;
@@ -30,6 +34,53 @@ const CARD = 'we:backlog/x.md';
 const card = { requested: CARD, ref: CARD, readable: true, reason: 'readable' };
 const read = (over = {}) => ({ identity: OP, card, head: HEAD, labels: [{ name: 'review:human' }], comments: thread(), setting: CONFIRMED_BREAKS_DEFAULTS, now: '2026-10-20T20:55:00-04:00', ...over });
 const input = (over = {}) => ({ repo, pr: PR, card: CARD, break: '1', ruling: 'card', actor: 'chalbert', channel: 'claude-code-chat', reason: 'card it, ship the PR', ...over });
+
+describe('delegated preview IO', () => {
+  const actor = 'orchestrator:r1035';
+  const fixture = () => {
+    const root = mkdtempSync(join(tmpdir(), 'delegated-preview-io-'));
+    const preferences = join(root, 'preferences.json'); writeFileSync(preferences, '{}');
+    const resolveIdentity = vi.fn(() => OP), post = vi.fn(), runSetLabel = vi.fn(), appendEvents = vi.fn(), readEvents = vi.fn();
+    const readOperatorIssues = vi.spyOn(standingIO, 'readOperatorIssues').mockImplementation(() => { throw new Error('unexpected issue read'); });
+    const options = { root, coordinationRoot: root, actions: {}, env: { WE_PLATFORM_PREFERENCES_FILE: preferences }, log: () => {}, warn: () => {},
+      assertFresh: () => {}, now: () => '2026-12-12T10:00:00Z', readThread: () => ({ headRefOid: HEAD, labels: [], comments: thread() }),
+      readScope: () => ({ value: { anyState: false }, sources: {} }), readSetting: () => ({ value: CONFIRMED_BREAKS_DEFAULTS }),
+      readStandingRulingScope: () => null, resolveCard: () => card, resolveIdentity, post, runSetLabel, appendEvents, readEvents };
+    return { options, resolveIdentity, post, runSetLabel, appendEvents, readEvents, readOperatorIssues,
+      close: () => { readOperatorIssues.mockRestore(); rmSync(root, { recursive: true, force: true }); } };
+  };
+  it('delegated preview: D3 recheck refuses the delegate before identity resolution', async () => {
+    const f = fixture();
+    try {
+      const sinks = createRecordRedTeamRulingSinks(f.options);
+      for (const ruling of ['card', 'block', 'not-real']) {
+        const payload = { ...planRedTeamRuling(read(), input()), actor, ruling, cause: 'other' };
+        await expect(Promise.resolve().then(() => sinks[`github.red-team-ruling-${ruling}`](payload))).rejects.toThrow('delegated actor cannot write');
+      }
+      for (const spy of [f.resolveIdentity, f.post, f.runSetLabel, f.appendEvents, f.readEvents]) expect(spy).not.toHaveBeenCalled();
+    } finally { f.close(); }
+  });
+  it('delegated preview: D12 reader resolves no identity without preview', () => {
+    const f = fixture(), delegation = standingIO.readPreviewDelegation ? vi.spyOn(standingIO, 'readPreviewDelegation').mockReturnValue(null) : vi.fn();
+    try {
+      const ask = input({ actor, preview: false }), context = createRecordRedTeamRulingReader(f.options)(ask);
+      expect(context.identity).toBeNull(); expect(f.resolveIdentity).not.toHaveBeenCalled(); expect(delegation).not.toHaveBeenCalled();
+      expect(() => planRedTeamRuling(context, ask)).toThrow('delegated actor orchestrator:r1035 is preview-only');
+    } finally { delegation.mockRestore(); f.close(); }
+  });
+  it('delegated preview: W1 real reader factory forwards preview and supplies no delegation in S1', () => {
+    const f = fixture(), delegation = standingIO.readPreviewDelegation ? vi.spyOn(standingIO, 'readPreviewDelegation').mockReturnValue(null) : vi.fn();
+    try {
+      const reader = vi.fn(createRecordRedTeamRulingReader(f.options)), registry = createRegistry();
+      const declaration = recordRedTeamRulingOperation({ readRulingContext: reader }); registry.register(declaration);
+      expect(() => advanceWhileRunning(startRun({ op: declaration.name, id: 'unwired-preview', registry,
+        input: input({ actor, preview: true }) }), { registry, maxSteps: 20 })).toThrow('no recorded preview delegation');
+      expect(reader.mock.calls[0][0]).toMatchObject({ preview: true });
+      expect(reader.mock.results[0].value).toMatchObject({ identity: null, previewDelegation: null });
+      for (const spy of [delegation, f.resolveIdentity, f.readOperatorIssues, f.post, f.runSetLabel, f.appendEvents]) expect(spy).not.toHaveBeenCalled();
+    } finally { delegation.mockRestore(); f.close(); }
+  });
+});
 
 function fake({ liveHead = HEAD, labels = [], identity = OP, author = 'chalbert', initial = thread(), failPost = 0,
   readStandingRulingScope = () => null } = {}) {

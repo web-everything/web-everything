@@ -86,6 +86,9 @@ export const AUTOMATION_LOGINS = Object.freeze(
  * via `WE_OPERATOR_LOGINS` (comma-separated); default is the repo owner observed live (`chalbert`).
  * @returns {string[]}
  */
+/** Delegation trust root: source only; even an empty override disables delegation at read time. */
+export const SOURCE_OPERATOR_LOGINS = Object.freeze(['chalbert']);
+export const OPERATOR_LOGINS_ENV_OVERRIDDEN = Object.hasOwn(process.env, 'WE_OPERATOR_LOGINS');
 export const OPERATOR_LOGINS = Object.freeze(
   readLoginList('WE_OPERATOR_LOGINS', ['chalbert']),
 );
