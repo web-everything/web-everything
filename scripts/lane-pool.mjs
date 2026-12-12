@@ -1227,11 +1227,17 @@ function implicitReferenceUnusable(repo) {
   if (flags.reference || !repo.referencePath) return false;
   if (repo.referenceConnected === undefined) {
     try {
-      git(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], repo.referencePath, { timeout: 300_000 });
+      // The shared child-timeout ceiling applies (no private timeout here).
+      git(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], repo.referencePath);
       repo.referenceConnected = true;
     } catch (e) {
-      repo.referenceConnected = false;
-      log(`  ⚠ reference repo ${repo.referencePath} failed 'git fsck --connectivity-only' (${msgOf(e).trim().split('\n')[0].slice(0, 160)}) — new lanes are cloned without it`);
+      // Only a COMPLETED non-zero fsck is proof. A timeout, a signal or spawn error, or a host-wide failure is
+      // "unknown": keep the reference and let the real clone decide, exactly as before this check existed.
+      const completedNonZero = e?.code === 'exit' && typeof e.status === 'number' && e.status !== 0 && !isHostWideGitFailure(msgOf(e));
+      repo.referenceConnected = !completedNonZero;
+      log(completedNonZero
+        ? `  ⚠ reference repo ${repo.referencePath} failed 'git fsck --connectivity-only' (${msgOf(e).trim().split('\n')[0].slice(0, 160)}) — new lanes are cloned without it`
+        : `  ⚠ reference repo ${repo.referencePath}: 'git fsck --connectivity-only' was inconclusive (${msgOf(e).trim().split('\n')[0].slice(0, 160)}) — keeping the reference`);
     }
   }
   return !repo.referenceConnected;

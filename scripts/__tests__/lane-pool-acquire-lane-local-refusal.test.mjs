@@ -58,7 +58,7 @@ beforeEach(() => { base = mkdtempSync(join(tmpdir(), 'lane-pool-localref-')); po
 afterEach(() => { rmSync(base, { recursive: true, force: true }); sharedFixture.restore(); });
 
 /** A git shim simulating a PRUNED reference store: `git fsck` run inside the reference repo exits 1. Everything else is real git. */
-function installPrunedReferenceShim() {
+function installPrunedReferenceShim(mode = 'fail') {
   const shimDir = join(base, 'shimbin');
   mkdirSync(shimDir, { recursive: true });
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
@@ -66,13 +66,18 @@ function installPrunedReferenceShim() {
     '#!/bin/bash',
     'args=("$@"); while [ "${args[0]}" = "-c" ]; do args=("${args[@]:2}"); done',
     'if [ "${args[0]}" = "fsck" ] && [ "$(pwd -P)" = "$PRUNED_REFERENCE" ]; then',
-    '  echo "broken link from tree 0ef17bcd to blob c5718122" >&2; echo "missing blob c5718122" >&2; exit 1',
+    '  case "$PRUNED_MODE" in',
+    '    hostwide) echo "fatal: No space left on device" >&2; exit 1 ;;',
+    '    timeout) sleep 20; exit 1 ;;',
+    '    signal) kill -9 $$ ;;',
+    '    *) echo "broken link from tree 0ef17bcd to blob c5718122" >&2; echo "missing blob c5718122" >&2; exit 1 ;;',
+    '  esac',
     'fi',
     `exec "${realGit}" "$@"`, '',
   ].join('\n');
   writeFileSync(join(shimDir, 'git'), script);
   chmodSync(join(shimDir, 'git'), 0o755);
-  return { PATH: `${shimDir}:${process.env.PATH}`, PRUNED_REFERENCE: realpathSync(referenceDir) };
+  return { PATH: `${shimDir}:${process.env.PATH}`, PRUNED_REFERENCE: realpathSync(referenceDir), PRUNED_MODE: mode };
 }
 const hasAlternates = n => existsSync(join(laneDir(n), '.git', 'objects', 'info', 'alternates'));
 
@@ -92,6 +97,18 @@ describe('implicit reference: one up-front connectivity check decides whether ne
       expect(hasAlternates(n)).toBe(false);
       expect(git(['rev-parse', 'origin/main'], laneDir(n))).toMatch(/^[0-9a-f]{40}$/);
     }
+  });
+
+  it.each([
+    ['a host-wide failure', 'hostwide', {}],
+    ['a timeout (shared WE_CHILD_TIMEOUT_MS ceiling)', 'timeout', { WE_CHILD_TIMEOUT_MS: '2000' }],
+    ['a killed fsck (no exit status)', 'signal', {}],
+  ])('%s is inconclusive: the reference is kept and the real clone decides', (_name, mode, extraEnv) => {
+    const r = runPool(['provision', '--count=1', ...AUTO()], { ...installPrunedReferenceShim(mode), ...extraEnv }, referenceDir);
+    expect(r.code, r.err).toBe(0);
+    expect(r.err).toMatch(/was inconclusive/);
+    expect(r.err).not.toMatch(/new lanes are cloned without it/);
+    expect(hasAlternates(1)).toBe(true);
   });
 
   it('an explicit --reference is never second-guessed (no check, still borrowed)', () => {
