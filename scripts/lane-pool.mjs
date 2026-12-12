@@ -1176,6 +1176,7 @@ function cloneLane(repo, n) {
       cloneInto(ref);
     } catch (e) {
       if (existsSync(dest)) throw e; // another provisioner owns dest: nothing to retry, nothing to delete
+      if (flags.reference) throw e; // an explicit --reference that fails is the caller's error: never silently dropped
       // Retry once WITHOUT the reference: if that clone works, the shared object store was the problem. Existing lanes
       // are never touched; only NEW lanes skip the borrowed store.
       log(`  ⚠ lane-${n}: clone with --reference ${repo.referencePath} failed (${msgOf(e).trim().split('\n')[0].slice(0, 160)}) — retrying without the shared object store`);
@@ -1279,7 +1280,8 @@ function fetchOriginHealing(repo, n, { allowReclone = false, dietConfig } = {}) 
     }
     // A fetch that fails because the lane's borrowed object store lost objects is a fault of THIS lane only. Refuse the
     // lane with a structured flag (git's own fsck exit status decides) and leave its alternates untouched.
-    const brokenStore = brokenAlternatesEvidence(repo, n);
+    // A host-wide fetch failure (disk, fds, ...) stays pool-wide whatever fsck says.
+    const brokenStore = isHostWideGitFailure(msgOf(e)) ? null : brokenAlternatesEvidence(repo, n);
     if (brokenStore) {
       repo.alternatesBroken = true; // growth clones new lanes without --reference
       throw Object.assign(new Error(`lane-${n}: its shared object store ${brokenStore} is missing objects (fsck --connectivity-only failed) — lane refused; new lanes clone without it`), { laneLocalRefusal: true, cause: e });
@@ -3275,7 +3277,8 @@ async function cmdAcquire(repo) {
         recoveredOnce = true;
         try {
           const names = classifyLaneNames(readdirSync(repo.poolDir), acquireHardMaxFor(repo));
-          const result = await recoverRepoPool(repo, names.valid);
+          // Auto-recovery must not salvage/reclaim a lane this pool just refused as lane-local (e.g. unpushed work).
+          const result = await recoverRepoPool(repo, names.valid.filter((n) => !activeAcquireRefusal(repo, n)));
           if (result.reclaimed.length) {
             invalidateListCache(repo);
             if (flags['wait-ms'] === undefined) retryCandidateDirs = result.reclaimed.map(n => laneDir(repo, n));
