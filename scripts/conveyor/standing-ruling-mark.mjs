@@ -9,10 +9,16 @@
  *   it stops counting at the next read. Bounds come from the operator's record, never from a settings file.
  *
  *   Ruling id: `<owner>/<repo>#<issue number>`.
+ *   A red-team ruling preview may use exactly `orchestrator:r1035` only without an operator-allowlist override
+ *   at module load or in the reader env, under one valid ruling-preview record in an open, never-edited issue
+ *   in web-everything/web-everything, authored by SOURCE_OPERATOR_LOGINS and covering the repo. It grants no writes.
+ *   Plans refuse `no recorded preview delegation`; missing preview or fileCard/asJudge/notWorseThanMain refuse
+ *   `delegated actor orchestrator:r1035 is preview-only` before identity, non-regression or judge checks.
+ *   Sink recheck refuses `delegated actor cannot write` before resolving any posting identity.
  */
 import { createHash } from 'node:crypto';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
-import { isTrustedMarkerAuthor, OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+import { isTrustedMarkerAuthor, OPERATOR_LOGINS, SOURCE_OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
 
 export const STANDING_RULING_MARKER = '🧭 standing ruling — automatic review round grant';
 export const STANDING_RULING_KIND = 'auto-round-grant';
@@ -21,6 +27,42 @@ export const STANDING_RULING_MAX_PER_PR = 3;
 const RECORD_RE = /^<!-- standing-ruling: (.+) -->$/gm;
 const SLUG_RE = /^[^/\s]+\/[^/\s]+$/;
 const isOperator = (login) => typeof login === 'string' && OPERATOR_LOGINS.includes(login.toLowerCase());
+
+export const PREVIEW_DELEGATE_ACTOR = 'orchestrator:r1035';
+export const PREVIEW_DELEGATION_MARKER = '🧭 standing ruling — delegated ruling preview';
+const isoUtc = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)
+  && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 19) === value.slice(0, 19);
+
+/** PURE: separate, never-edited preview authority. Oversized evidence requires operator inspection/re-filing. */
+export function verifyPreviewDelegation(issue, { repo } = {}) {
+  const refuse = why => ({ ok: false, why });
+  if (repo !== CONSTELLATION_REPOS.we.slug || !issue || typeof issue !== 'object' || Array.isArray(issue)) return refuse('bad preview repo or issue');
+  if (issue.repository?.nameWithOwner !== CONSTELLATION_REPOS.we.slug) return refuse('preview issue repository missing or mismatched');
+  if (!Number.isSafeInteger(issue.number) || issue.number <= 0 || issue.state !== 'OPEN') return refuse('preview issue missing or closed');
+  if (typeof issue.author?.login !== 'string' || !SOURCE_OPERATOR_LOGINS.includes(issue.author.login.toLowerCase())) return refuse('preview author is not a source operator');
+  if (!Object.hasOwn(issue, 'lastEditedAt') || !Object.hasOwn(issue, 'editor') || issue.lastEditedAt !== null || issue.editor !== null) return refuse('preview issue must never have been edited');
+  const body = issue.body;
+  if (typeof body !== 'string' || body.length > 65536 || !body.startsWith(PREVIEW_DELEGATION_MARKER + '\n')) return refuse('preview body missing, oversized or unmarked');
+  const matches = [...body.matchAll(RECORD_RE)];
+  if (matches.length !== 1 || body.split('<!-- standing-ruling:').length !== 2) return refuse('expected exactly one preview record');
+  let r;
+  try { r = JSON.parse(matches[0][1]); } catch { return refuse('unparseable preview record'); }
+  if (r?.version !== 1 || r.kind !== 'ruling-preview' || r.scope !== 'preview-only' || r.delegate !== 'orchestrator' || r.actor !== PREVIEW_DELEGATE_ACTOR) return refuse('invalid preview authority');
+  if (!Array.isArray(r.ops) || r.ops.length !== 1 || r.ops[0] !== 'record-red-team-ruling') return refuse('invalid preview ops');
+  if (![r.ruledAt, r.confirmedAt].every(isoUtc)) return refuse('invalid preview UTC timestamps');
+  if (!Array.isArray(r.repos) || r.repos.length !== 1 || r.repos[0] !== repo) return refuse('invalid preview repos');
+  return { ...r, ok: true, id: `${repo}#${issue.number}`, author: issue.author.login.toLowerCase() };
+}
+
+/** PURE: a newer invalid issue cannot mask an older valid ruling. */
+export function pickPreviewDelegation(issues, { repo } = {}) {
+  let picked = null, highest = 0;
+  for (const issue of Array.isArray(issues) ? issues : []) {
+    const ruling = verifyPreviewDelegation(issue, { repo });
+    if (ruling.ok && issue.number > highest) { picked = ruling; highest = issue.number; }
+  }
+  return picked;
+}
 
 /** PURE: the issue body the operator posts. Prose first, then the one machine record. */
 export function buildStandingRulingBody({ by = 1, maxPerPr = 3, repos, ruledAt, confirmedAt, words }) {

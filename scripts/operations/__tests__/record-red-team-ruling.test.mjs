@@ -18,6 +18,10 @@ import { parseAdvisories, trustedAdvisoryComments } from '../../lib/advisory-lab
 import { parseLandPreventionCardArgv, runLandPreventionCardCli } from '../land-prevention-card.mjs';
 import { parseFilingItems, planDedupe } from '../../lib/card-dedupe.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../../lib/review-escalation.mjs';
+import * as referralRuling from '../record-referral-ruling.mjs';
+import * as operatorIdentity from '../../lib/operator-identity.mjs';
+import { createRegistry } from '../registry.mjs';
+import { startRun, advanceWhileRunning, runStatus } from '../engine.mjs';
 
 const ledgerIO = (rows = []) => ({
   readEvents: async () => ({ status: 'ok', rows: [...rows] }),
@@ -41,6 +45,68 @@ const CARD = 'we:backlog/x.md';
 const card = { requested: CARD, ref: CARD, readable: true, reason: 'readable' };
 const read = (over = {}) => ({ identity: OP, card, head: HEAD, labels: [{ name: 'review:human' }], comments: thread(), setting: CONFIRMED_BREAKS_DEFAULTS, now: '2026-10-20T20:55:00-04:00', ...over });
 const input = (over = {}) => ({ repo, pr: PR, card: CARD, break: '1', ruling: 'card', actor: 'chalbert', channel: 'claude-code-chat', reason: 'card it, ship the PR', ...over });
+
+describe('delegated preview plans', () => {
+  const actor = 'orchestrator:r1035', slug = 'web-everything/web-everything';
+  const delegation = { ok: true, repos: [slug] };
+  const snapshot = (over = {}) => read({ identity: null, previewDelegation: delegation, ...over });
+  const request = (over = {}) => input({ repo: slug, actor, preview: true, ...over });
+  const execute = (context, ask, sinks = vi.fn()) => {
+    const registry = createRegistry(), declaration = recordRedTeamRulingOperation({ readRulingContext: () => context });
+    registry.register(declaration);
+    const run = advanceWhileRunning(startRun({ op: declaration.name, id: 'delegated-preview', input: ask, registry }), { registry, maxSteps: 20 });
+    // A real effect suspension would invoke the supplied sink, making accidental writes observable.
+    for (const effect of run.effects ?? []) sinks(effect);
+    expect(runStatus(run, { registry })).toBe('complete');
+    return run;
+  };
+  it('delegated preview: D1 refuses without a recorded preview delegation', () => {
+    expect(() => planRedTeamRuling(snapshot({ previewDelegation: null }), request())).toThrow('no recorded preview delegation');
+  });
+  it('delegated preview: D2 refuses the delegate without preview', () => {
+    expect(() => planRedTeamRuling(snapshot(), request({ preview: false }))).toThrow('delegated actor orchestrator:r1035 is preview-only');
+  });
+  it('delegated preview: D8 refuses a record whose repos lack the repo', () => {
+    expect(() => planRedTeamRuling(snapshot({ previewDelegation: { ok: true, repos: ['other/repo'] } }), request())).toThrow('no recorded preview delegation');
+    for (const previewDelegation of [{ ok: false, repos: [slug] }, {}, { ok: true, repos: slug }])
+      expect(() => planRedTeamRuling(snapshot({ previewDelegation }), request())).toThrow('no recorded preview delegation');
+  });
+  it('delegated preview: D10 keeps the operator-login refusal for near tokens', () => {
+    for (const near of ['steward:r1035', 'Orchestrator:R1035', 'orchestrator:r1035 ', 'agent'])
+      expect(() => planRedTeamRuling(snapshot(), request({ actor: near }))).toThrow('--actor must be a registered operator login');
+  });
+  it('delegated preview: D11 refuses forbidden options before non-regression and judge branches', () => {
+    const nonRegression = vi.spyOn(referralRuling, 'withNonRegressionEvidence'), judge = vi.spyOn(referralRuling, 'planJudgeRuling');
+    const sink = vi.fn();
+    try {
+      for (const enabled of [true, false]) for (const judgeEnabled of [true, false]) for (const preview of [true, false])
+        for (const option of [{ fileCard: true }, { fileCard: false }, { asJudge: true }, { asJudge: false }, { notWorseThanMain: 'same break on main' }, ...(preview ? [] : [{}])]) {
+          const context = snapshot({ cardAllowNonRegression: { value: enabled ? 'on' : 'off' }, judgeNotRealMode: { value: judgeEnabled ? 'open' : 'off' } });
+          const ask = request({ preview, card: undefined, ...option });
+          expect(() => execute(context, ask, sink)).toThrow('delegated actor orchestrator:r1035 is preview-only');
+          expect(() => planRedTeamRuling(context, ask)).toThrow('delegated actor orchestrator:r1035 is preview-only');
+        }
+      expect(nonRegression).not.toHaveBeenCalled(); expect(judge).not.toHaveBeenCalled(); expect(sink).not.toHaveBeenCalled();
+    } finally { nonRegression.mockRestore(); judge.mockRestore(); }
+  });
+  it('delegated preview: D14 keeps the judge card refusal', () => {
+    expect(() => planRedTeamRuling(snapshot({ judgeActorPolicy: { value: { enabled: true, actor: 'judge:r10' } } }), request({ actor: 'judge:r10' })))
+      .toThrow('judge card is refused in v1');
+  });
+  it('delegated preview: A1 plan returns with a verified delegation and calls no sink', () => {
+    const assertion = vi.spyOn(operatorIdentity, 'assertRulingIdentity'), sink = vi.fn();
+    try {
+      expect(execute(snapshot(), request(), sink).verdict).toMatchObject({ actor, cardRef: CARD });
+      expect(assertion).not.toHaveBeenCalled(); expect(sink).not.toHaveBeenCalled();
+    } finally { assertion.mockRestore(); }
+  });
+  it('delegated preview: A2 operator path unchanged', () => {
+    expect(planRedTeamRuling(read(), input())).toMatchObject({ actor: OP.login, effect: RED_TEAM_RULING_CARD_EFFECT, cardRef: CARD });
+  });
+  it('delegated preview: A4 null identity still fails the operator assertion', () => {
+    expect(() => planRedTeamRuling(read({ identity: null }), input({ preview: true }))).toThrow('not a human account');
+  });
+});
 
 describe('any-state rulings after clear-human', () => {
   it.each(['card', 'not-real'])('plans and records %s for a ceremony-cleared finding', async ruling => {
