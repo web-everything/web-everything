@@ -41,7 +41,7 @@
     }
   },
   "fixtureRootEnv": {
-    "$comment": "Roots NOT derived from the home (the lane pool and telemetry dir are found from the checkout's own location, so a test run inside a lane would otherwise read its sibling lanes). Hermetic runs point each at a private, empty per-file dir unless the launcher already set it.",
+    "$comment": "Roots NOT derived from the home (lane pool and telemetry). Hermetic runs use a private per-file dir when unset or when the inherited entry or referent is live or unresolved; deliberate outside sentinels survive. See hermetic tests: live-write fence in scripts/lib/live-write-fence.mjs.",
     "LANE_POOL_ROOT": "lanes",
     "OPERATION_TELEMETRY_DIR": "telemetry"
   },
