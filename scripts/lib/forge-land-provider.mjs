@@ -195,7 +195,8 @@ export function createGhLandProvider({
     headChecks(sha) {
       if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('headChecks needs an exact SHA');
       const read = suffix => JSON.parse(exec(['api', `repos/{owner}/{repo}/commits/${sha}/${suffix}`, '--paginate', '--slurp']));
-      const pages = read('check-runs');
+      // The default latest-only filter hides completed attempts behind queued reruns.
+      const pages = read('check-runs?filter=all');
       if (!Array.isArray(pages) || !pages.length || pages.length > 100
         || pages.some(p => !Number.isSafeInteger(p?.total_count) || p.total_count < 0 || !Array.isArray(p.check_runs))) throw new Error('incomplete check-runs');
       const checkRuns = pages.flatMap(p => p.check_runs);

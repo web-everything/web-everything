@@ -70,7 +70,8 @@ function fixture(config = {}) {
         }
         if (cfg.unpublished) record(['published-commit-read', a[1]]);
         if (cfg.checkReadFails) fail('checks unavailable');
-        return a[1].endsWith('check-runs') ? JSON.stringify([{total_count:(cfg.checks||[]).length,check_runs:cfg.checks||[]}])
+        const checks = a[1].includes('?filter=all') ? cfg.checks||[] : cfg.latestChecks||cfg.checks||[];
+        return a[1].split('?')[0].endsWith('check-runs') ? JSON.stringify([{total_count:checks.length,check_runs:checks}])
           : JSON.stringify([cfg.statuses||[]]);
       }
       if (a[1] === 'list') { if (cfg.listFails) fail('list unavailable'); return JSON.stringify(s.rows); }
@@ -228,6 +229,40 @@ const writes = r => r.calls.filter(c=>c[0]==='admission'||c[0]==='infra'||(c[0]=
 const refused = (r,reason) => {expect(r.status,r.stderr).toBe(3);expect(r.result,JSON.stringify(r.result)).toMatchObject({reason});expect(r.calls.some(c=>c[0]==='infra')).toBe(false);expect(ghCalls(r).some(a=>['ready','merge'].includes(a[1]))).toBe(false);};
 
 describe('held-draft audit regressions', () => {
+  it('OPDW35 an older completed check hidden by a queued rerun refuses before writes', () => {
+    const queued = {id:2,name:'test',status:'queued'};
+    const r=fixture({checks:[{id:1,name:'test',status:'completed',conclusion:'success'},queued],latestChecks:[queued]}).run();
+    refused(r,'draft-head-checked');
+    expect(r.result.detail).toContain(sha);
+    expect(writes(r)).toEqual([]);
+    expect(ghCalls(r)).toContainEqual(['api',`repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all`,'--paginate','--slurp']);
+  });
+  it.each([
+    ['create error',{createError:'secondary rate limit'}],
+    ['malformed output',{output:''}],
+  ])('OPDW36 %s reconciliation requires a durable builder receipt and refuses failed persistence', (_name, outcome) => {
+    const f=fixture({...outcome,builderReceipt:true}), r=f.run();
+    expect(r.status,r.stderr).toBe(0);
+    expect(r.result).toMatchObject({pr:7,draftHold:true});
+    expect(readAuthorship(join(f.dir,'build-pr-authorship'))).toEqual([expect.objectContaining({
+      repo:'web-everything/web-everything',pr:7,ref:'lane/held-fixture',runId:'dispatch-lane-held-fixture',
+      recordedAt:new Date(1800000000000).toISOString(),entry:expect.objectContaining({result:{pr:7}}),
+    })]);
+    expect(r.calls.filter(c=>c[0]==='checkpoint')).toHaveLength(1);
+    expect(creates(r)).toHaveLength(1);
+    expect(r.calls.findIndex(c=>c[0]==='checkpoint')).toBeLessThan(r.calls.findIndex(c=>c[0]==='gh' && c[1][1]==='view'));
+
+    const failed=fixture({...outcome,builderReceipt:true,receiptFails:true,missingHold:true}).run();
+    refused(failed,'draft-create-uncertain');
+    expect(failed.result).toMatchObject({pr:7,observed:{isDraft:true,holdLabel:true,marker:true}});
+    expect(failed.result.detail).toContain('builder PR receipt not written:');
+    expect(failed.result.draftHold).not.toBe(true);
+    expect(failed.calls.filter(c=>c[0]==='checkpoint')).toHaveLength(1);
+    expect(ghCalls(failed)).toContainEqual(['pr','edit','7','--add-label',hold]);
+    const checkpoint=failed.calls.findIndex(c=>c[0]==='checkpoint');
+    expect(ghCalls({...failed,calls:failed.calls.slice(checkpoint+1)}).filter(a=>a[1]==='list')).toEqual([]);
+    expect(creates(failed)).toHaveLength(1);
+  });
   it('OPDW32 a newly created held draft has exactly one durable builder PR receipt', () => {
     const f=fixture({builderReceipt:true}), r=f.run();
     expect(r.status,r.stderr).toBe(0);

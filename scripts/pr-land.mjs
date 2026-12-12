@@ -1467,13 +1467,14 @@ async function runCli() {
           const match = /^https:\/\/[^\s]+\/pull\/([1-9][0-9]*)$/.exec(out);
           if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error('create returned no valid positive PR number');
           prNum = Number(match[1]);
-          try { checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF }); }
-          catch (error) {
-            draftRepair(prNum);
-            draftRefuse('draft-create-uncertain', `builder PR receipt not written: ${error.message}`, prNum);
-          }
         } catch (error) { createError = error; }
         if (createError) prNum = draftFind('all', String(createError.message))?.number;
+        // Reconciliation observes the created PR too; it owes the same durable builder receipt.
+        try { checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF }); }
+        catch (error) {
+          draftRepair(prNum);
+          draftRefuse('draft-create-uncertain', `builder PR receipt not written: ${error.message}`, prNum);
+        }
       }
       draftRepair(prNum);
     } else {

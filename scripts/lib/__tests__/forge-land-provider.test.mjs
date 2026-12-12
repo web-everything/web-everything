@@ -219,11 +219,11 @@ describe('OPDW held-draft provider', () => {
     const sha = 'a'.repeat(40), calls = [];
     const p = createGhLandProvider({ cwd: '/fixture', exec: args => {
       calls.push(args);
-      return args[1].endsWith('check-runs') ? '[{"total_count":0,"check_runs":[]}]' : '[[]]';
+      return args[1].split('?')[0].endsWith('check-runs') ? '[{"total_count":0,"check_runs":[]}]' : '[[]]';
     } });
     expect(p.headChecks(sha)).toEqual({ checkRuns: [], statuses: [] });
     expect(calls).toEqual([
-      ['api', `repos/{owner}/{repo}/commits/${sha}/check-runs`, '--paginate', '--slurp'],
+      ['api', `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all`, '--paginate', '--slurp'],
       ['api', `repos/{owner}/{repo}/commits/${sha}/statuses`, '--paginate', '--slurp'],
     ]);
   });
