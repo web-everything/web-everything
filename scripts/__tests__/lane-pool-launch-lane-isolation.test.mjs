@@ -195,21 +195,27 @@ cp.spawnSync = (file, args, opts = {}) => {
 });
 afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
 
-  it.each(['file URL', 'relative path'])('L1 growth from a lane clones without sharing (%s)', kind => {
+  it.each(['file URL', 'relative path', 'insteadOf alias'])('L1 growth from a lane clones without sharing (%s)', kind => {
     const originPath = fileURLToPath(origin);
     hold(1);
     if (kind === 'relative path') origin = relative(lane(3), originPath);
+    if (kind === 'insteadOf alias') {
+      env.GIT_CONFIG_GLOBAL = join(base, 'gitconfig');
+      git(['config', '--global', `url.${pathToFileURL(dirname(originPath)).href}/.insteadOf`, 'mirror/']);
+      origin = 'mirror/web-everything.git';
+    }
     const before = snapshot(lane(3));
     const result = acquire(['--hard-max=4', '--growth-max-new=1']);
     expect(success(result).path).toBe(lane(2));
-    expect(git(['remote', 'get-url', 'origin'], lane(2))).toBe(kind === 'relative path' ? originPath : origin);
+    expect(git(['remote', 'get-url', 'origin'], lane(2))).toBe(kind === 'relative path' ? originPath : pathToFileURL(originPath).href);
     independent([2]);
     expect(snapshot(lane(3))).toEqual(before);
     expect(result.stderr).toContain('reference is a lane; no object sharing');
     expectRegistryDropped(2);
   });
 
-  it.each(['file URL', 'absolute path', 'relative path', 'relative special path'])
+  it.each(['file URL', 'absolute path', 'relative path', 'relative special path',
+    'insteadOf file URL', 'insteadOf absolute path', 'insteadOf relative path', 'insteadOf scp alias'])
   ('L2 reclone of a corrupt lane from a lane has no reference (%s)', kind => {
     let originPath = fileURLToPath(origin);
     if (kind === 'relative special path') {
@@ -220,6 +226,25 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
       originPath = renamed;
     }
     if (kind !== 'file URL') origin = kind === 'absolute path' ? originPath : `./${relative(lane(3), originPath)}`;
+    if (kind.startsWith('insteadOf')) {
+      env.GIT_CONFIG_GLOBAL = join(base, 'gitconfig');
+      const alias = kind === 'insteadOf scp alias' ? 'mirror:repos/' : 'mirror/';
+      const replacement = kind === 'insteadOf file URL' || kind === 'insteadOf scp alias'
+        ? pathToFileURL(dirname(originPath)).href + '/'
+        : kind === 'insteadOf absolute path' ? dirname(originPath) + '/'
+          : `./${relative(lane(3), dirname(originPath))}/`;
+      git(['config', '--global', `url.${replacement}.insteadOf`, alias]);
+      // Git must pick the longest matching prefix, rather than the first configured rule.
+      git(['config', '--global', 'url.file:///missing/.insteadOf', 'mir']);
+      if (kind === 'insteadOf file URL') {
+        // A rewrite's output must not be rewritten a second time when fetch runs.
+        git(['config', '--global', 'url.file:///second-rewrite-missing/.insteadOf', replacement]);
+      }
+      origin = `${alias}web-everything.git`;
+      expect(git(['ls-remote', '--exit-code', origin, 'refs/heads/main'], lane(3))).toContain('refs/heads/main');
+      // An agent-owned rule in the launching lane must not override the global mapping.
+      git(['config', '--local', 'url.file:///lane-controlled-missing/.insteadOf', origin], lane(3));
+    }
     const head = git(['rev-parse', 'HEAD'], lane(1));
     const packs = join(lane(1), '.git/objects/pack');
     for (const name of readdirSync(packs).filter(name => name.endsWith('.pack'))) {
@@ -231,7 +256,9 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     rmSync(join(lane(1), '.git/objects', head.slice(0, 2), head.slice(2)));
     const before = snapshot(lane(3));
     expect(success(acquire(['--lane=1'])).path).toBe(lane(1));
-    expect(git(['remote', 'get-url', 'origin'], lane(1))).toBe(kind === 'file URL' ? origin : originPath);
+    const expectedOrigin = ['file URL', 'insteadOf file URL', 'insteadOf scp alias'].includes(kind)
+      ? pathToFileURL(originPath).href : originPath;
+    expect(git(['remote', 'get-url', 'origin'], lane(1))).toBe(expectedOrigin);
     expect(readFileSync(join(poolDir, '.lane-journal.jsonl'), 'utf8')).toContain('quarantine-reclone');
     expect(readdirSync(join(poolDir, '.quarantine')).length).toBeGreaterThan(0);
     independent([1]);

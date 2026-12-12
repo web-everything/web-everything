@@ -96,7 +96,7 @@ import { createLaneDepsRuntime, ensureLaneDeps, depsReady as laneDepsReady, reso
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { join, basename, resolve, dirname, sep } from 'node:path';
+import { join, basename, resolve, dirname, sep, isAbsolute } from 'node:path';
 import { resolveReal } from './guard-lane.mjs';
 import { readGit, execRead } from './lib/proc-read.mjs';
 import { createBuildOutputCleaner } from './lib/lane-build-output.mjs';
@@ -1173,10 +1173,15 @@ function cloneLane(repo, n) {
     log(`  clone lane-${n} ← ${repo.originUrl} (${repo.launchLane
       ? 'reference is a lane; no object sharing'
       : `alternates → ${repo.referencePath}, primary is shallow`}) …`);
-    // Fetch runs in dest (including reclone staging), but local origins belong to the invoking cwd.
-    const cloneOrigin = /^[^/]*:/.test(repo.originUrl) ? repo.originUrl : resolve(repo.originUrl);
     mkdirSync(dest, { recursive: true });
     gitQuiet(['init', '--quiet'], dest);
+    // Expand Git's insteadOf rules before classifying paths. --get-url performs no transport;
+    // the fresh repository keeps caller-lane config out of this read. Any resulting local
+    // path still belongs to the invoking cwd, including when dest is reclone staging.
+    const effectiveOrigin = git(['ls-remote', '--get-url', '--', repo.originUrl], dest);
+    // Keep non-relative aliases literal so fetch applies insteadOf once, as clone does.
+    const cloneOrigin = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
+      ? repo.originUrl : resolve(effectiveOrigin);
     gitQuiet(['remote', 'add', 'origin', cloneOrigin], dest);
     ensureAlternatesFor(repo, n);
     gitQuiet(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/*:refs/remotes/origin/*'], dest);

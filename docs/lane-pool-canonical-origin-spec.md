@@ -4,6 +4,7 @@
 
 An `acquire` without `--reference` or `--repo` whose checkout path or realpath has a whole `lane-N` component never borrows that lane's objects: growth and reclone use neither `--reference` nor alternates.
 Explicit relative local origins resolve against the invoking cwd before being stored in a new lane, including reclone staging directories. Absolute local paths, URLs and scp-style SSH origins retain their transport meaning.
+For init/fetch clones, Git expands `url.*.insteadOf` aliases in the fresh repository before the effective origin is classified as a path or URL. This preserves Git's longest-prefix rewrite rules without reading the launching lane's configuration; effective relative paths still resolve from the invoking cwd. Aliases expanding to URLs or absolute paths remain literal in the remote configuration so fetch applies the rewrite once.
 It skips shared commit-graph healing (which would rewrite the launching lane), dead-lease reaping (whose evidence is lane-controlled), and pool recovery (which would pass that lane as the reference).
 An explicit `--lane` naming the launching lane refuses before any lane work; auto-pick continues to skip it.
 An acquire from a lane without an eligible canonical origin still refuses.
