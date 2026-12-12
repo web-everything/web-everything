@@ -12,7 +12,7 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { sharedRepos, withGhStub } from './fixtures/shared-git-fixture.mjs';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { writeFileSync, existsSync, mkdtempSync, rmSync, mkdirSync, chmodSync, realpathSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, mkdtempSync, rmSync, mkdirSync, chmodSync, realpathSync, symlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -123,6 +123,20 @@ describe('implicit reference: one up-front connectivity check decides whether ne
     expect(hasAlternates(1)).toBe(false);
   });
 
+  it('a rejected reference is not re-attached afterwards by the alternates repair (validated-reference path)', () => {
+    // No --origin/--reference: origin and the reference are discovered from the cwd checkout, which is the path that
+    // sets alternatesReferencePath (the alternates repair only runs for an ownership-validated reference).
+    const discovered = ['--name=localref', '--branch=main', '--no-install'];
+    const control = runPool(['provision', '--count=1', ...discovered], {}, referenceDir);
+    expect(control.code, control.err).toBe(0);
+    expect(hasAlternates(1)).toBe(true); // control: on this path lanes DO borrow from the reference
+    rmSync(join(poolRoot, 'localref'), { recursive: true, force: true });
+    const r = runPool(['provision', '--count=1', ...discovered], installPrunedReferenceShim(), referenceDir);
+    expect(r.code, r.err).toBe(0);
+    expect(r.err).toMatch(/new lanes are cloned without it/);
+    expect(hasAlternates(1)).toBe(false);
+  });
+
   it('an explicit --reference is never second-guessed (no check, still borrowed)', () => {
     const r = runPool(['provision', '--count=1', ...REPO()], installPrunedReferenceShim());
     expect(r.code, r.err).toBe(0);
@@ -138,6 +152,29 @@ describe('implicit reference: one up-front connectivity check decides whether ne
     expect(r.code, r.err).toBe(0);
     expect(r.out.trim()).toMatch(/lane-2$/);
     expect(hasAlternates(2)).toBe(false);
+  });
+});
+
+describe('the refusal memo never writes through a symlink', () => {
+  it('a symlinked memo file is replaced, never followed (the target keeps its content)', () => {
+    stashInLane1();
+    const victim = join(base, 'victim.txt');
+    writeFileSync(victim, 'precious\n');
+    mkdirSync(join(poolRoot, 'localref', '.acquire-refused'), { recursive: true });
+    symlinkSync(victim, join(poolRoot, 'localref', '.acquire-refused', 'lane-1.json'));
+    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);
+    expect(r.code, r.err).toBe(0);
+    expect(readFileSync(victim, 'utf8')).toBe('precious\n');
+  });
+
+  it('a symlinked memo DIRECTORY is not written through (nothing lands in its target)', () => {
+    stashInLane1();
+    const outside = join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(poolRoot, 'localref', '.acquire-refused'));
+    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);
+    expect(r.code, r.err).toBe(0);
+    expect(existsSync(join(outside, 'lane-1.json'))).toBe(false);
   });
 });
 

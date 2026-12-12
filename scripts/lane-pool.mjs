@@ -1255,6 +1255,8 @@ function implicitReferenceUnusable(repo) {
 // any lane fetch; best effort, a failure here never blocks the fetch itself.
 function ensureAlternatesFor(repo, n) {
   const dir = laneDir(repo, n);
+  // A reference already judged unusable in this call (implicitReferenceUnusable) is never re-attached afterwards.
+  if (repo.referenceConnected === false) return { status: 'skipped', reason: 'reference failed its connectivity check' };
   if (!repo.alternatesReferencePath) return { status: 'skipped', reason: 'no ownership-validated reference' }; // an explicit/inherited origin never validated the reference
   try {
     const result = ensureLaneAlternates({
@@ -1773,8 +1775,16 @@ export function isLaneLocalRefusal(e) {
 }
 function recordAcquireRefusal(repo, n, cause, nowMs = Date.now()) {
   try {
-    mkdirSync(join(repo.poolDir, '.acquire-refused'), { recursive: true });
-    writeFileSync(acquireRefusalPath(repo, n), JSON.stringify({ lane: n, cause, at: new Date(nowMs).toISOString(), atMs: nowMs }) + '\n');
+    const dir = join(repo.poolDir, '.acquire-refused');
+    mkdirSync(dir, { recursive: true });
+    if (!lstatSync(dir).isDirectory()) return; // lstat: a symlinked directory is refused, never written through
+    // Exclusive create of a private temp file ('wx' never follows or reuses an existing path), then rename into place:
+    // rename replaces a symlink at the destination instead of following it.
+    const tmp = join(dir, `.lane-${n}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+    const fd = openSync(tmp, 'wx', 0o600);
+    try { writeFileSync(fd, JSON.stringify({ lane: n, cause, at: new Date(nowMs).toISOString(), atMs: nowMs }) + '\n'); }
+    finally { closeSync(fd); }
+    renameSync(tmp, acquireRefusalPath(repo, n));
   } catch { /* advisory memo: never fail an acquire over it */ }
 }
 function activeAcquireRefusal(repo, n, nowMs = Date.now()) {
