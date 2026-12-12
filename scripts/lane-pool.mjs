@@ -1238,8 +1238,16 @@ function brokenAlternatesEvidence(repo, n) {
   let alternates = '';
   try { alternates = readFileSync(join(dir, '.git', 'objects', 'info', 'alternates'), 'utf8').trim(); } catch { return null; }
   if (!alternates) return null;
-  if (tryGit(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], dir, { timeout: 120_000 }) !== null) return null;
-  return alternates.split('\n')[0];
+  try {
+    git(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], dir, { timeout: 120_000 });
+    return null; // connectivity is fine: not a broken-store fault
+  } catch (e) {
+    // Proof only when git itself ran to completion and reported broken connectivity (a plain non-zero exit status).
+    // A timeout, a signal, a spawn error or a host-wide resource failure proves nothing about this lane.
+    // ProcReadError.code === 'exit' (not 'timeout' / 'output-too-large') with a numeric non-zero status is that proof.
+    const gitRanAndFailed = e?.code === 'exit' && typeof e.status === 'number' && e.status !== 0 && !isHostWideGitFailure(msgOf(e));
+    return gitRanAndFailed ? alternates.split('\n')[0] : null;
+  }
 }
 function ensureAlternatesFor(repo, n) {
   const dir = laneDir(repo, n);
@@ -3784,7 +3792,8 @@ function acquireBlockingWork(repo, dir, remoteShas) {
     if (out === null) return { commits: unproven };
     for (const sha of out.split('\n')) if (sha) real.add(sha);
   }
-  return { commits: unproven.split('\n').filter(sha => sha && real.has(sha)).join('\n') };
+  // `proven: true` marks a COMPLETE probe (every patch-equivalence read succeeded); the early returns above are not proof.
+  return { commits: unproven.split('\n').filter(sha => sha && real.has(sha)).join('\n'), proven: true };
 }
 
 /** Acquire's pre-fetch step: local-only (no network) and fails closed when the preservation evidence is UNREADABLE.
@@ -3806,7 +3815,7 @@ function assertNoUnpushedLaneWork(repo, chosen, getRemoteShas) {
   if (work.commits !== '') {
     // Tagged lane-local ONLY on the positive proof (a non-empty list of unproven commits, e.g. an old stash tip);
     // `commits === null` is unreadable evidence and stays an unclassified, pool-wide failure.
-    const provenUnpushed = typeof work.commits === 'string' && work.commits.length > 0;
+    const provenUnpushed = work.proven === true && typeof work.commits === 'string' && work.commits.length > 0;
     throw Object.assign(new Error(`lane-${chosen} is no longer provably safe to reset: it holds unpushed work or unreadable preservation evidence — run salvage-unpushed or inspect it manually (or --force to discard)`), provenUnpushed ? { laneLocalRefusal: true } : {});
   }
 }
