@@ -1108,6 +1108,13 @@ async function runCli() {
         throw new Error('incomplete comment view; operator must inspect the full thread');
       next.marker = isOperatorParked(value.comments);
     }
+    if (fields.split(',').includes('state')) {
+      next.state = value.state ?? 'unknown';
+      if (value.state !== 'OPEN') {
+        draftObserved = next;
+        throw new Error(`PR is not open (observed state: ${next.state})`);
+      }
+    }
     delete next.stale; draftObserved = next;
     return value;
   }
@@ -1150,7 +1157,8 @@ async function runCli() {
       if (gitC(['rev-parse', SRC]) !== refSha) throw new Error('source head moved');
       const claim = pushRefusal({ repo: repoKeyForCheckout(REPO, { remote: REMOTE }), branch: REF, ...callerIdentity() });
       if (claim) throw new Error(`live fix claim: ${claim.message}`);
-      const live = draftObserve(pr, 'isDraft,labels,comments,headRefOid');
+      const live = draftObserve(pr, 'isDraft,labels,comments,state,headRefOid');
+      if (live.state !== 'OPEN') throw new Error('PR is not open');
       if (live.headRefOid !== refSha) throw new Error('PR head moved');
       if (!live.isDraft) throw new Error('PR is ready');
     } catch (error) { draftRefuse('draft-hold-not-confirmed', `PR #${pr} pre-write state refused: ${error.message}`, pr); }
@@ -1459,6 +1467,11 @@ async function runCli() {
           const match = /^https:\/\/[^\s]+\/pull\/([1-9][0-9]*)$/.exec(out);
           if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error('create returned no valid positive PR number');
           prNum = Number(match[1]);
+          try { checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF }); }
+          catch (error) {
+            draftRepair(prNum);
+            draftRefuse('draft-create-uncertain', `builder PR receipt not written: ${error.message}`, prNum);
+          }
         } catch (error) { createError = error; }
         if (createError) prNum = draftFind('all', String(createError.message))?.number;
       }
@@ -1466,8 +1479,8 @@ async function runCli() {
     } else {
     try { const out = forge.create(createParams); prNum = (out.match(/\/pull\/(\d+)/) || [])[1] ?? null; }
     catch (e) { return onCreateFailed(e); }
+    if (prNum != null) checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF });
     }
-    if (prNum != null && !DRAFT_HOLD) checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF });
   } else if (LANE_MANIFEST || AUTHOR_MARKER || DELEGATION_MARKER_LINE) {
     // xnsk54v — an existing PR (a re-run, or one opened before the manifest was ready) may lack the manifest
     // block the drain reads. Best-effort embed it (idempotent — embedManifestInBody replaces in place); a gh
@@ -1733,10 +1746,13 @@ async function runCli() {
       detail: `opened self-approved PR #${prNum} for ${REF} PARKED ${parkLabel}${DRAFT ? ' as a DRAFT (promoted by the daemon once required checks are green — draft-first PRs)' : ''} (${parkApplied ? `labelled ${parkLabel}` : 'label apply FAILED — set it by hand'}) — held for review, NOT waited/labelled ready-to-merge/landed; the drain numbers any born-as-hash item at land once a human clears the review`,
     }, 0);
     if (DRAFT_HOLD) {
-      try { draftObserve(prNum, 'isDraft,labels,comments'); }
+      let live;
+      try { live = draftObserve(prNum, 'isDraft,labels,comments,state,headRefOid'); }
       catch (error) { draftRefuse('draft-hold-not-confirmed', `final state unreadable for PR #${prNum}: ${error.message}`, prNum); }
-      if (draftObserved.isDraft !== true || draftObserved.holdLabel !== true || draftObserved.marker !== true)
-        draftRefuse('draft-hold-not-confirmed', `PR #${prNum} is ${draftObserved.isDraft ? 'a draft' : 'ready'}; ${draftObserved.holdLabel ? 'hold label present' : 'UNHELD'}; marker ${draftObserved.marker}`, prNum, { observed: draftObserved });
+      if (draftObserved.isDraft !== true || draftObserved.holdLabel !== true || draftObserved.marker !== true || draftObserved.state !== 'OPEN')
+        draftRefuse('draft-hold-not-confirmed', `PR #${prNum} is ${draftObserved.isDraft ? 'a draft' : 'ready'}; ${draftObserved.holdLabel ? 'hold label present' : 'UNHELD'}; marker ${draftObserved.marker}; state ${draftObserved.state}`, prNum, { observed: draftObserved });
+      if (live.headRefOid !== refSha)
+        draftRefuse('draft-hold-not-confirmed', `PR #${prNum} head moved to ${live.headRefOid} after the last checked write; admitted head was ${refSha}`, prNum, { observed: draftObserved });
       emit({ repo: REPO, merged: false, reason: 'parked', pr: Number(prNum), ref: REF,
         draft: true, draftHold: true, observed: draftObserved, held: true, label: null, labelApplied: false,
         reviewLabel: parkLabel, reviewLabelApplied: parkApplied, detail: `PR #${prNum} is a confirmed held draft${parkApplied ? '' : '; park label missing — apply it by hand'}` }, 0);
