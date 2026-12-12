@@ -695,3 +695,23 @@ describe('ci-only opening', () => {
     expect(HOME_REASONS['ci-only-not-saturated']).toBe('refused');
   });
 });
+
+
+describe('OPDW8 draft activation and reporting', () => {
+  it('admits park-only drafts, declares the input read and emits the bare presence flag', () => {
+    const decl = ops(), plan = step(decl, 'plan');
+    expect(decl.input.draft).toMatchObject({type:'boolean',default:false});
+    expect(plan.reads).toContain('input.draft');
+    expect(plan.fn({input:good({draft:true})})).toMatchObject({draft:true,argv:expect.arrayContaining(['--draft'])});
+    expect(planOpen(good({draft:false})).argv).not.toContain('--draft');
+    for(const mode of ['land','no-wait','label-on-green']) expect(()=>planOpen(good({mode,draft:true}))).toThrow(/draft-needs-park/);
+  });
+  it.each([['parked',false],['draft-hold-not-confirmed',true]])('OPDW18/27 preserves held-draft fields for %s', (reason,applied) => {
+    const observed = {isDraft:true,holdLabel:true,marker:true};
+    expect(classifySubmit({status:reason==='parked'?0:3,stdout:JSON.stringify({reason,pr:7,reviewLabelApplied:applied,draft:true,draftHold:true,observed})}))
+      .toMatchObject({draft:true,draftHold:true,observed});
+  });
+  it('OPDW27b preserves unknown observation on refusal',()=>{
+    expect(classifySubmit({status:3,stdout:JSON.stringify({reason:'draft-create-uncertain',observed:'unknown'})})).toMatchObject({outcome:'refused',observed:'unknown'});
+  });
+});

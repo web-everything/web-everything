@@ -1,0 +1,336 @@
+// @vitest-environment node
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, resolve, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { REVIEW_POLICY } from '../lib/review-policy.mjs';
+import { initialRoutingPolicy } from '../lib/dispatch-routing-policy-source.mjs';
+import { loadCardBatchPolicy } from '../lib/card-batch-policy.mjs';
+import { WORKER_RESULT_SCHEMA } from '../operations/worker-result.mjs';
+import { classifySubmit, openPrOperation } from '../operations/open-pr.mjs';
+import { createOpenPrSinks } from '../operations/open-pr-io.mjs';
+import { createRegistry } from '../operations/registry.mjs';
+import { createMemoryRunStore } from '../operations/run-store.mjs';
+import { runOperationCli } from '../operations/cli-adapter.mjs';
+
+const scripts = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const sha = 'a'.repeat(40), hold = 'review-status:draft-withdrawn';
+const trusted = { body: '<!-- operator-park -->', author: { login: 'fixture-operator' } };
+const row = (number = 7, extra = {}) => ({ number, isDraft: true, state: 'OPEN', ...extra });
+const dirs = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+// All external evidence and writes live in this scratch tree. The CLI and provider are real;
+// admissions unrelated to draft-hold use injected ports. Verification posture is explicitly CI-gated.
+function fixture(config = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-held-')); dirs.push(dir);
+  mkdirSync(join(dir, '.git')); writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({ rows: config.rows || [], labels: config.labels || [], comments: config.comments || [], isDraft: true }));
+  const trace = join(dir, 'calls.jsonl'); writeFileSync(trace, '');
+  const transport = join(dir, 'transport.mjs');
+  writeFileSync(transport, `import fs from 'node:fs';
+    const dir = ${JSON.stringify(dir)}, hold = ${JSON.stringify(hold)};
+    const cfg = JSON.parse(fs.readFileSync(dir+'/config.json'));
+    const consumers = cfg.consumerState ? await import('./consumers.mjs') : null;
+    const record = a => fs.appendFileSync(dir+'/calls.jsonl',JSON.stringify(a)+'\\n');
+    export function gh(a) {
+      record(['gh',a]); const s = JSON.parse(fs.readFileSync(dir+'/state.json'));
+      const save = () => fs.writeFileSync(dir+'/state.json',JSON.stringify(s));
+      if(consumers && s.rows.some(r=>r.state==='OPEN')) {
+        const proof=consumers.probe(s,cfg.consumerState,dir); record(['boundary',proof]);
+        if(cfg.consumerAct && proof.some(p=>p.promoted)) {s.isDraft=false; record(['consumer-ready',['pr','ready','7']]);} save();
+      }
+      const fail = msg => { throw Object.assign(new Error(msg),{status:1,stderr:msg}); };
+      if (a[0] === 'label') {
+        if (cfg.labelUnavailable) { if (a[1] === 'create') fail('denied'); return '[]'; }
+        return a[1] === 'list' ? JSON.stringify([{name:hold}]) : '';
+      }
+      if (a[0] === 'api' && (a[1] === 'graphql' || a[1].includes('/comments?'))) {
+        if(cfg.commentsFail) fail('comments unavailable');
+        if(a[1] === 'graphql') return JSON.stringify({data:{repository:{pullRequest:{comments:{totalCount:s.comments.length}}}}});
+        return JSON.stringify(s.comments.map((c,i)=>({...c,node_id:'C_'+i})));
+      }
+      if (a[0] === 'api') {
+        if (cfg.unpublished && (!s.published || cfg.commitStillUnavailable)) {
+          record(['unpublished-commit-read', a[1]]); fail('gh: No commit found for SHA (HTTP 404)');
+        }
+        if (cfg.unpublished) record(['published-commit-read', a[1]]);
+        if (cfg.checkReadFails) fail('checks unavailable');
+        return a[1].endsWith('check-runs') ? JSON.stringify([{total_count:(cfg.checks||[]).length,check_runs:cfg.checks||[]}])
+          : JSON.stringify([cfg.statuses||[]]);
+      }
+      if (a[1] === 'list') { if (cfg.listFails) fail('list unavailable'); return JSON.stringify(s.rows); }
+      if (a[1] === 'create') {
+        if (cfg.created !== false) { s.rows = [{number:7,isDraft:true,state:cfg.closedAfterCreate?'CLOSED':'OPEN'}];
+          s.labels = cfg.missingHold ? [] : [hold]; s.isDraft = true; save(); }
+        if (cfg.createError) fail(cfg.createError);
+        return Object.hasOwn(cfg,'output') ? cfg.output : 'https://example.invalid/pull/7';
+      }
+      if (a[1] === 'view') {
+        const fields = a[a.indexOf('--json')+1];
+        if (cfg.viewFails || (cfg.finalFails && fields === 'isDraft,labels,comments') || (cfg.commentsFail && fields === 'comments')) fail('view unavailable');
+        const value = {body:'Describe the fixture change.', headRefOid:cfg.headMoved?'b'.repeat(40):${JSON.stringify(sha)}, isDraft:s.isDraft,
+          labels:s.labels.map(name=>({name})), comments:s.comments};
+        if (fields === 'isDraft,labels,comments') {
+          if (cfg.finalReady) value.isDraft = false;
+          if (cfg.finalMissingHold) value.labels = [];
+        }
+        return JSON.stringify(Object.fromEntries(fields.split(',').map(k=>[k,value[k]])));
+      }
+      if (a[1] === 'comment') {
+        if (cfg.markerFails) fail('comment denied');
+        s.comments.push({body:'<!-- operator-park -->', author:{login:cfg.untrusted?'outsider':'fixture-operator'}}); save(); return '';
+      }
+      if (a[1] === 'edit') {
+        const label = a[a.indexOf('--add-label')+1];
+        if ((cfg.holdAddFails && label === hold) || (cfg.parkFails && label === 'review:pending')) fail('label denied');
+        if (a.includes('--add-label')) { if (!s.labels.includes(label)) s.labels.push(label); save(); }
+        return '';
+      }
+      fail('unexpected gh: '+a.join(' '));
+    }
+    export function git(a) {
+      record(['git',a]);
+      while (a[0] === '-c') a = a.slice(2);
+      if (a[0] === '-C') a = a.slice(2);
+      if (a[0] === 'rev-parse') return a.includes('--absolute-git-dir') ? dir+'/.git' : a.includes('--show-toplevel') ? dir : ${JSON.stringify(sha)};
+      if (a[0] === 'remote') return 'https://github.com/web-everything/web-everything.git';
+      if (a[0] === 'merge-base') return ${JSON.stringify(sha)};
+      if (a[0] === 'log') return 'docs: fixture change';
+      if (a[0] === 'show') throw Error('fixture has no manifest');
+      if (a[0] === 'diff') return '';
+      if (a[0] === 'push') {
+        const s = JSON.parse(fs.readFileSync(dir+'/state.json')); s.published = true;
+        fs.writeFileSync(dir+'/state.json',JSON.stringify(s)); return '';
+      }
+      if (['status','ls-remote','config'].includes(a[0])) return '';
+      throw Error('unexpected git: '+a.join(' '));
+    }
+    export { record };`);
+  writeFileSync(join(dir,'consumers.mjs'), `
+    import {runDraftPromotionStep} from ${JSON.stringify(pathToFileURL(join(scripts,'conveyor/draft-promotion-loop.mjs')).href)};
+    import {runReconcilePromoteDraftDispatch} from ${JSON.stringify(pathToFileURL(join(scripts,'operations/promote-draft-pr-dispatch.mjs')).href)};
+    export function probe(s,state,root) {
+      const sha=${JSON.stringify(sha)}, repo='web-everything/web-everything';
+      const check=(name,conclusion='success',extra={})=>({name,status:'completed',conclusion,...extra});
+      const pr={number:7,state:'OPEN',isDraft:s.isDraft,headRefName:'lane/held-fixture',headRefOid:sha,baseRefName:'main',
+        labels:s.labels,comments:s.comments,body:'Fixture',isCrossRepository:false,mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',
+        statusCheckRollup: state==='red' ? [check('test'),check('review-gate','failure'),check('merge-gate','failure',{mergeGateReviewHold:{holds:['review-gate'],jobId:123}})]
+          : state==='green' ? [check('test')] : []};
+      const fresh={state,reviewHoldOnly:state==='red'}, proofs=[];
+      let loopPromoted=false;
+      const loop=runDraftPromotionStep({repos:[repo],listDrafts:()=>[pr],readHeadCheckState:()=>fresh,readPrView:()=>pr,
+        readAgents:()=>[],readClaim:()=>null,readRequiredChecks:()=>({checks:state==='red'?['test','review-gate','merge-gate']:['test']}),
+        mergeGateSetting:{value:'off'},absentNotApplicable:[],readMergeGateVerdict:()=>{throw Error('unexpected merge evidence');},
+        readFreeze:()=>{throw Error('unexpected freeze');},ready:()=>{loopPromoted=true;},clearAwaiting:()=>{},now:()=>1800000000000});
+      proofs.push({consumer:'loop',promoted:loopPromoted,rows:loop.rows});
+      let tickPromoted=false;
+      const tick=runReconcilePromoteDraftDispatch({root,repo,resolveProfile:()=>({slug:repo,capabilities:{review:true}}),
+        reconcile:()=>({dispatch:pr.isDraft?[{kind:'promote-draft',prNumber:7,headRefOid:sha}]:[],refusals:[]}),
+        checkStaleness:()=>({fresh:true,behind:0}),provider:{ready:()=>{tickPromoted=true;}},readPrLabels:()=>s.labels,
+        readComments:()=>s.comments,readHeadCheckState:()=>fresh,clearAwaitingCi:()=>{},reviewWhileBaseOpen:false,
+        now:()=>1800000000000,shouldYield:()=>false});
+      proofs.push({consumer:'tick',promoted:tickPromoted,refusals:tick.refusals});
+      return proofs;
+    }`);
+  const stubs = {
+    './operations/canonical-audit-gate.mjs': 'export const checkCanonicalAuditForOpen = () => ({ok:true});',
+    './lib/lane-verify.mjs': 'export const readVerifyMarker = () => null; export const verifyGateDecision = () => ({ok:true});',
+    './lib/verify-lane-gate.mjs': 'export const initializeVerifierIdentity = () => {}; export const verifyPolicyKey = () => null;',
+    './conveyor/fix-procedure.mjs': 'export const pushRefusal = () => null; export const repoKeyForCheckout = () => "we"; export const callerIdentity = () => ({});',
+    './lib/approval-record.mjs': 'export const readApprovalRecord = () => null;',
+    './lib/pr-size-admission.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)}; export const createSizeAdmissionRunner = () => async r => {record(['admission']); return {body:r.body,status:'small'};};`,
+    './lib/pr-limit.mjs': 'export const countOpenPrsForRepo = () => ({count:0,limit:100}); export const decideOpenPr = () => ({allowed:true}); export const isBranchAllowedLive = () => false; export const isGlobalOffLive = () => false;',
+    './lib/forge-land-provider.mjs': `import {createGhLandProvider as make} from ${JSON.stringify(pathToFileURL(join(scripts,'lib/forge-land-provider.mjs')).href)}; import {gh} from ${JSON.stringify(pathToFileURL(transport).href)}; export const createGhLandProvider = options => make({...options,cwd:${JSON.stringify(dir)},exec:gh});`,
+    './operations/build-pr-authorship.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)}; export const producerBuildContext = () => null; export const checkpointBuildPr = () => record(['checkpoint']);`,
+    './conveyor/infra-blocked.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)}; export const recordInfraBlockIO = () => record(['infra']); export const originSlugOf = () => 'web-everything/web-everything';`,
+    './conveyor/pr-live-owner-lock.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)}; export const acquireLiveOwnerWatchLock = () => { record(['lock']); return () => record(['unlock']); };`,
+  };
+  const isolated = {
+    ...Object.fromEntries(Object.entries(stubs).filter(([s]) => !['./lib/forge-land-provider.mjs', './conveyor/infra-blocked.mjs', './lib/lane-verify.mjs', './lib/verify-lane-gate.mjs'].includes(s))),
+    './lib/lane-verify.mjs': `export const readVerifyMarker=()=>null; export const verifyGateDecision=()=>({ok:true});
+      export const resolveVerifyOptions=({flags})=>({requireVerified:!flags['no-require-verified'],breakGlass:false});
+      export const readCiCheckRuns=()=>[]; export const readCiWorkflowRuns=()=>[]; export const repoSlugFromRemote=()=> 'web-everything/web-everything';`,
+    './lib/verify-lane-gate.mjs': `export const initializeVerifierIdentity=()=>{}; export const verifyPolicyKey=()=>null;
+      export const verifyPolicyInputs=()=>({}); export const verifySetting=()=>false; export const verifySettingSource=()=> 'fixture';
+      export const laneRelevantChangeSinceForRecord=()=>false;`,
+    './lane-drain.mjs': 'export const numberPendingHashes=()=>({}); export const isPostLandTreeDirty=()=>false;',
+    './merge-ai-prs.mjs': 'export const computeNetDiffSignals=()=>({}); export const recordParkVerdict=()=>({ok:true});',
+    './lib/review-core.mjs': 'export const resolveJuryPlan=()=>({lenses:[]});',
+    './readiness/heavy-admission.mjs': 'export const admittedArgv=()=>{throw Error("unexpected heavy effect");};',
+    './conveyor/infra-blocked.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)};
+      export const recordInfraBlockIO=()=>record(['infra']); export const originSlugOf=()=> 'web-everything/web-everything';
+      export const classifyPrOpenFailure=()=>({infra:true}); export const infraStorePath=()=>${JSON.stringify(join(dir,'infra.json'))};
+      export const primaryRootFromClone=()=>null; export const infraHas=()=>false; export const readInfraStore=()=>({});`,
+  };
+  const loader = join(dir,'loader.mjs'), preload = join(dir,'preload.mjs');
+  writeFileSync(loader, `const stubs=${JSON.stringify(stubs)}, isolated=${JSON.stringify(isolated)}; export async function resolve(s,c,n) {
+    if(c.parentURL===${JSON.stringify(pathToFileURL(join(scripts,'pr-land.mjs')).href)} && isolated[s]) return {url:'data:text/javascript,'+encodeURIComponent(isolated[s]),shortCircuit:true};
+    if(c.parentURL===${JSON.stringify(pathToFileURL(join(scripts,'pr-land.mjs')).href)} && stubs[s])
+      return {url:'data:text/javascript,'+encodeURIComponent('export * from '+JSON.stringify(new URL(s,c.parentURL).href)+';'+stubs[s]),shortCircuit:true};
+    return n(s,c);
+  }`);
+  writeFileSync(preload, `import fs from 'node:fs'; import os from 'node:os'; import cp from 'node:child_process';
+    import {syncBuiltinESMExports,register} from 'node:module'; let ports;
+    os.homedir = () => ${JSON.stringify(dir)}; os.hostname = () => 'fixture-host'; Date.now = () => 1800000000000;
+    const read=fs.readFileSync;
+    fs.readFileSync=(p,...a)=>String(p).endsWith('review-policy.contract.json') ? ${JSON.stringify(JSON.stringify(REVIEW_POLICY))}
+      : String(p).endsWith('worker-result.v1.json') ? ${JSON.stringify(JSON.stringify(WORKER_RESULT_SCHEMA))} : String(p).endsWith('card-batch-policy.json') ? ${JSON.stringify(JSON.stringify(loadCardBatchPolicy()))} : String(p).endsWith('provider-capacity.json') ? '{"providerCapacity":{"providers":[]}}' : String(p).endsWith('dispatch-routing-policy.json') ? ${JSON.stringify(JSON.stringify(initialRoutingPolicy))} : String(p).endsWith('.json') && !String(p).startsWith(${JSON.stringify(dir)}) ? '{}' : read(p,...a);
+    cp.execFileSync=(cmd,a)=>{if(cmd==='git')return ports.git(a); ports.record([cmd,a]); if(cmd==='node')return ''; throw Error('unexpected process '+cmd);};
+    cp.spawnSync=(cmd,a)=>{throw Error('unexpected spawn '+cmd);};
+    syncBuiltinESMExports(); register(${JSON.stringify(pathToFileURL(loader).href)}); ports=await import(${JSON.stringify(pathToFileURL(transport).href)});`);
+  const run = (flags = ['--draft','--park=review:pending']) => {
+    const args = [`--repo=${dir}`, '--ref=lane/held-fixture', `--sha=${sha}`, '--title=docs: fixture change', '--body=Describe the fixture change.', '--json', '--no-require-verified', ...flags];
+    expect(args).toContain('--no-require-verified'); // OPDW29: explicit CI-gated posture
+    const child = spawnSync(process.execPath, ['--import',preload,join(scripts,'pr-land.mjs'),...args], {
+      cwd:dir,encoding:'utf8',timeout:15000,maxBuffer:1024*1024,
+      env:{PATH:dirname(process.execPath),HOME:dir,TMPDIR:dir,WE_COORDINATION_ROOT:dir,WE_PLATFORM_PREFERENCES_FILE:join(dir,'prefs.json'),
+        WE_OPERATOR_LOGINS:'fixture-operator',WE_AUTOMATION_LOGINS:'fixture-bot',WE_POLICY_CASCADE_LOG:'0',WE_REVIEW_LEDGER_MODE:'off',WE_MERGE_BREAK_GLASS:'1'},
+    });
+    expect(child.error,child.stderr).toBeUndefined();
+    expect(child.stdout.trim(),child.stderr).not.toBe('');
+    const result=JSON.parse(child.stdout.trim().split('\n').at(-1));
+    const calls=readFileSync(trace,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+    return {status:child.status,result,calls,stdout:child.stdout,stderr:child.stderr};
+  };
+  return {run,dir};
+}
+const ghCalls = r => r.calls.filter(c=>c[0]==='gh').map(c=>c[1]);
+const creates = r => ghCalls(r).filter(a=>a[1]==='create'&&a[0]==='pr');
+const writes = r => r.calls.filter(c=>c[0]==='admission'||c[0]==='infra'||(c[0]==='git'&&c[1][0]==='push')||(c[0]==='gh'&&['edit','comment','create','ready'].includes(c[1][1])));
+const refused = (r,reason) => {expect(r.status,r.stderr).toBe(3);expect(r.result,JSON.stringify(r.result)).toMatchObject({reason});expect(r.calls.some(c=>c[0]==='infra')).toBe(false);expect(ghCalls(r).some(a=>['ready','merge'].includes(a[1]))).toBe(false);};
+
+describe('OPDW real held-draft producer CLI', () => {
+  it('OPDW1/19 requests draft + label, confirms marker then final state before success', () => {
+    const r=fixture().run(); expect(r.status,r.stderr).toBe(0);
+    expect(r.result).toMatchObject({reason:'parked',pr:7,draft:true,draftHold:true,held:true,reviewLabelApplied:true});
+    expect(creates(r)).toHaveLength(1); expect(creates(r)[0]).toEqual(expect.arrayContaining(['--draft','--label',hold]));
+    const calls=ghCalls(r); expect(calls.at(-1)).toEqual(['pr','view','7','--json','isDraft,labels,comments']);
+    expect(calls.findIndex(a=>a[1]==='comment')).toBeLessThan(calls.findIndex(a=>a.includes('review:pending')));
+    expect(calls.flat()).not.toContain('ready-to-merge');
+  });
+  it.each([[['--draft']],[['--draft','--label-on-green']],[['--draft','--no-wait']]])('OPDW6 direct non-park refused %j', flags => {
+    const r=fixture().run(flags); refused(r,'draft-needs-park');expect(writes(r)).toEqual([]);expect(ghCalls(r)).toEqual([]);
+  });
+  it('OPDW7 contradictory flags refuse before external IO',()=>{const r=fixture().run(['--draft','--no-draft','--park=review:pending']);refused(r,'draft-conflict');expect(writes(r)).toEqual([]);expect(ghCalls(r)).toEqual([]);});
+  it('OPDW2e unavailable label prevents create',()=>{const r=fixture({labelUnavailable:true}).run();refused(r,'draft-hold-label-unavailable');expect(creates(r)).toEqual([]);});
+  it.each([['markerFails','draft-park-unconfirmed'],['untrusted','draft-park-unconfirmed'],['finalFails','draft-hold-not-confirmed'],['finalReady','draft-hold-not-confirmed'],['finalMissingHold','draft-hold-not-confirmed']])('OPDW3/4/16/17 %s', (flag,reason)=>{
+    const r=fixture({[flag]:true}).run();refused(r,reason);expect(r.result.pr).toBe(7);expect(r.result.observed).toBeTypeOf('object');
+    if(flag==='finalReady')expect(r.result.observed.isDraft).toBe(false);
+    if(flag==='finalMissingHold')expect(r.result.observed.holdLabel).toBe(false);
+    if(flag==='finalFails')expect(r.result.observed.stale).toBe(true);
+  });
+  it('OPDW16b unread fields stay unknown after a labels-only read',()=>{const r=fixture({commentsFail:true}).run();refused(r,'draft-park-unconfirmed');expect(r.result.observed).toEqual({isDraft:'unknown',holdLabel:true,marker:'unknown',stale:true});});
+  it('OPDW16 no successful read reports unknown',()=>{const r=fixture({viewFails:true}).run();refused(r,'draft-hold-not-confirmed');expect(r.result.observed).toBe('unknown');});
+  it('OPDW18 park label failure still reports a confirmed held draft',()=>{const r=fixture({parkFails:true}).run();expect(r.status).toBe(0);expect(classifySubmit(r)).toMatchObject({outcome:'opened',labelStep:'missing',draft:true,draftHold:true});});
+  it('OPDW9 existing ready refuses without push, label, comment, body or admission writes',()=>{const r=fixture({rows:[row(9,{isDraft:false})]}).run();refused(r,'draft-existing-ready');expect(r.result.pr).toBe(9);expect(writes(r)).toEqual([]);});
+  it.each([row(7,{isDraft:null}),row(7,{isDraft:'false'}),{number:7,state:'OPEN'},{number:7,isDraft:true}])('OPDW9b unreadable existing row %j', entry=>{const r=fixture({rows:[entry]}).run();refused(r,'draft-existing-unreadable');expect(writes(r)).toEqual([]);});
+  it('OPDW10 existing held draft is idempotent',()=>{const r=fixture({rows:[row()],labels:[hold],comments:[trusted]}).run();expect(r.status,r.stderr).toBe(0);expect(creates(r)).toEqual([]);expect(ghCalls(r).filter(a=>a[1]==='comment')).toEqual([]);});
+  it('OPDW11 retry after a failed marker repairs without another create',()=>{
+    const f=fixture({markerFails:true});refused(f.run(),'draft-park-unconfirmed');writeFileSync(join(f.dir,'config.json'),'{}');const r=f.run();expect(r.status,r.stderr).toBe(0);expect(creates(r)).toHaveLength(1);
+  });
+  it('OPDW12/25c possible server create is reconciled once',()=>{const r=fixture({createError:'secondary rate limit'}).run();expect(r.status,r.stderr).toBe(0);expect(creates(r)).toHaveLength(1);expect(ghCalls(r)).toContainEqual(['pr','list','--head','lane/held-fixture','--state','all','--json','number,isDraft,state']);});
+  it.each(['bad request','HTTP 502 Bad Gateway','secondary rate limit'])('OPDW20/23/24 create failure is terminal with fallback armed: %s',createError=>{const r=fixture({createError,created:false}).run(['--draft','--park=review:pending','--fallback-git']);refused(r,'draft-create-failed');expect(creates(r)).toHaveLength(1);expect(r.result.resumeHandle).toBeUndefined();expect(r.calls.some(c=>c[0]==='git'&&c[1].includes('merge'))).toBe(false);});
+  it('OPDW21b server-created then closed is reported truthfully',()=>{const r=fixture({createError:'502',closedAfterCreate:true}).run();refused(r,'draft-create-failed');expect(r.result.detail).toMatch(/no open PR observed/);expect(r.result.detail).toMatch(/may have been created by this attempt/);expect(r.result.detail).toContain('7');});
+  it('OPDW22 ambiguous open PRs refuse without writes',()=>{const r=fixture({rows:[row(8),row(7)]}).run();refused(r,'draft-ambiguous');expect(writes(r)).toEqual([]);});
+  it('OPDW22b historical PRs never hide the one open PR',()=>{const r=fixture({rows:[row(8,{state:'CLOSED'}),row(9,{state:'MERGED'}),row(7)],labels:[hold],comments:[trusted]}).run();expect(r.status,r.stderr).toBe(0);expect(r.result.pr).toBe(7);expect(creates(r)).toEqual([]);});
+  it('OPDW26 missing create label is immediately repaired',()=>{const r=fixture({missingHold:true}).run();expect(r.status,r.stderr).toBe(0);expect(ghCalls(r)).toContainEqual(['pr','edit','7','--add-label',hold]);});
+  it('OPDW26b failed repair reports an unheld PR',()=>{const r=fixture({missingHold:true,holdAddFails:true}).run();refused(r,'draft-hold-not-confirmed');expect(r.result).toMatchObject({pr:7,observed:{holdLabel:false}});expect(r.result.detail).toMatch(/UNHELD/);});
+  it.each(['','garbage','https://example.invalid/pull/0','https://example.invalid/pull/abc'])('OPDW30 invalid create output %j reconciles without fallthrough',output=>{const r=fixture({output,created:false}).run();refused(r,'draft-create-failed');expect(creates(r)).toHaveLength(1);});
+  it('OPDW30b invalid output reconciles an observed server-created draft',()=>{const r=fixture({output:''}).run();expect(r.status,r.stderr).toBe(0);expect(r.result.draftHold).toBe(true);expect(creates(r)).toHaveLength(1);});
+  it.each([[[{status:'completed',conclusion:'success'}]], [[{status:'completed',conclusion:'failure'}]]])('OPDW31/31b already checked head refuses %j',checks=>{const r=fixture({checks}).run();refused(r,'draft-head-checked');expect(writes(r)).toEqual([]);});
+  it('OPDW31c failed checks read refuses before writes',()=>{const r=fixture({checkReadFails:true}).run();refused(r,'draft-head-checks-unknown');expect(writes(r)).toEqual([]);});
+  it('OPDW31d non-pending commit status refuses',()=>{const r=fixture({statuses:[{state:'success'}]}).run();refused(r,'draft-head-checked');expect(writes(r)).toEqual([]);});
+  it('OPDW31e failed existing read refuses before writes',()=>{const r=fixture({listFails:true}).run();refused(r,'draft-create-uncertain');expect(writes(r)).toEqual([]);});
+  it('OPDW14/7b ordinary park and no-draft control retain ready create behavior',()=>{const r=fixture().run(['--park=review:pending','--no-draft']);expect(r.status,r.stderr).toBe(0);expect(creates(r)[0]).not.toContain('--draft');expect(creates(r)[0]).not.toContain('--label');expect(r.result.draftHold).toBeUndefined();});
+});
+
+
+describe('OPDW8/27 CLI adapter through engine and real producer', () => {
+  it.each([['opened',{}],['object',{markerFails:true}],['unknown',{viewFails:true}]])('OPDW27/27b envelope carries %s evidence',async (kind, config)=>{
+    const f=fixture(config), bodyFile=join(f.dir,'body.md');writeFileSync(bodyFile,'Describe the fixture change.');
+    const declaration=openPrOperation({parkLabels:['review:pending']});
+    const registry=createRegistry();registry.register(declaration);
+    vi.useFakeTimers();vi.setSystemTime(1800000000000);
+    try {
+      const run=await runOperationCli({declaration,registry,store:createMemoryRunStore(),newRunId:()=> 'held-fixture-run',
+        argv:['--json','--draft','--ref=lane/held-fixture','--mode=park',`--bodyFile=${bodyFile}`,`--sha=${sha}`,'--title=docs: fixture change'],
+        sinks:createOpenPrSinks({run:({argv})=>{expect(argv).toContain('--draft');return classifySubmit(f.run(argv));}})});
+      const payload=JSON.parse(run.lines.join('\n'));
+      const result=payload.findings.submit.effects[0].result;
+      if(kind==='opened')expect(result).toMatchObject({outcome:'opened',draft:true,draftHold:true,pr:7});
+      else expect(result).toMatchObject({outcome:'refused',observed:kind==='unknown'?'unknown':expect.objectContaining({holdLabel:true})});
+    } finally {vi.useRealTimers();}
+  });
+});
+
+
+describe('OPDW5 promotion consumers at every GH boundary',()=>{
+  it.each(['unchecked','pending'])('OPDW5a %s stays draft through the unheld window and its repair',consumerState=>{
+    const r=fixture({consumerState,consumerAct:true,missingHold:true}).run();expect(r.status,r.stderr).toBe(0);
+    const boundaries=r.calls.filter(c=>c[0]==='boundary');expect(boundaries.length).toBeGreaterThan(3);
+    for(const [,proofs] of boundaries)expect(proofs.map(p=>p.promoted)).toEqual([false,false]);
+  });
+  it.each(['green','red'])('OPDW5b/c %s completing after admission exposes the accepted promotion window',consumerState=>{
+    const r=fixture({consumerState,consumerAct:true,missingHold:true}).run();refused(r,'draft-hold-not-confirmed');
+    expect(r.result.observed.isDraft).toBe(false);
+    const proofs=r.calls.filter(c=>c[0]==='boundary').flatMap(c=>c[1]);
+    expect(proofs).toContainEqual(expect.objectContaining({consumer:'loop',promoted:true}));
+    expect(proofs).toContainEqual(expect.objectContaining({consumer:'tick',promoted:true}));
+  });
+  it.each(['green','red'])('OPDW5b/c repair can win the %s window before a consumer acts',consumerState=>{
+    const r=fixture({consumerState,consumerAct:false,missingHold:true,createError:'create metadata label failed'}).run();expect(r.status,r.stderr).toBe(0);
+    expect(r.result.draftHold).toBe(true);
+    expect(r.calls.filter(c=>c[0]==='boundary').at(-1)[1].map(p=>p.promoted)).toEqual([false,false]);
+  });
+  it.each([[[hold],[]],[[],[{...trusted,viewerDidAuthor:true}]]])('OPDW13 label or marker independently stops both consumers', (labels,comments)=>{
+    const r=fixture({consumerState:'green',consumerAct:true,rows:[row()],labels,comments}).run();expect(r.status,r.stderr).toBe(0);
+    for(const [,proofs] of r.calls.filter(c=>c[0]==='boundary'))expect(proofs.map(p=>p.promoted)).toEqual([false,false]);
+  });
+});
+
+it('OPDW16 oversized comment evidence refuses with an operator fallback',()=>{
+  const comments=Array.from({length:100},(_,i)=>({body:'ordinary '+i,author:{login:'fixture-operator'}}));
+  const r=fixture({rows:[row()],labels:[hold],comments}).run();refused(r,'draft-park-unconfirmed');
+  expect(r.result.detail).toMatch(/page cap|full thread/);expect(r.result.detail).toMatch(/inspect/);
+});
+
+it('OPDW10b a moved PR head stops the marker write inside the lock',()=>{
+  const r=fixture({headMoved:true}).run();refused(r,'draft-hold-not-confirmed');
+  expect(ghCalls(r).filter(a=>a[1]==='comment')).toEqual([]);
+  expect(r.result.detail).toContain('head moved');expect(r.calls).toContainEqual(['lock']);expect(r.calls).toContainEqual(['unlock']);
+});
+it('OPDW8 dry-run reports the planned held create without claiming a hold',()=>{
+  const r=fixture().run(['--draft','--park=review:pending','--dry-run']);expect(r.status,r.stderr).toBe(0);
+  expect(r.result.plan.some(line=>line.includes('--draft --label '+hold))).toBe(true);
+  expect(r.result.draftHold).toBeUndefined();expect(writes(r)).toEqual([]);
+});
+
+
+describe('exact-head admission after publication', () => {
+  it('unpublished head is pushed before exact-head check admission', () => {
+    const r = fixture({unpublished:true}).run();
+    expect(r.status, JSON.stringify(r.result)).toBe(0);
+    expect(r.result).toMatchObject({reason:'parked',draft:true,draftHold:true,pr:7});
+    const push = r.calls.findIndex(c => c[0]==='git' && c[1][0]==='push');
+    const admission = r.calls.findIndex(c => c[0]==='admission');
+    const checked = r.calls.flatMap((c,i) => c[0]==='published-commit-read' ? [i] : []);
+    expect(push).toBeGreaterThan(-1);
+    expect(checked).toHaveLength(4); // Both endpoints after push, and both again at the create boundary.
+    expect(checked.every(i => i > push)).toBe(true);
+    expect(checked[1]).toBeLessThan(admission);
+    const create = r.calls.findIndex(c => c[0]==='gh' && c[1][0]==='pr' && c[1][1]==='create');
+    expect(checked[2]).toBeGreaterThan(admission);
+    expect(checked[3]).toBeLessThan(create);
+    expect(creates(r)).toHaveLength(1);
+    expect(ghCalls(r).filter(a => a[0]==='api' && a[1].includes('/commits/')).every(a => a[1].includes('/'+sha+'/'))).toBe(true);
+  });
+  it('an unavailable commit after publication still refuses before PR admission or creation', () => {
+    const r = fixture({unpublished:true,commitStillUnavailable:true}).run();
+    refused(r,'draft-head-checks-unknown');
+    expect(writes(r)).toEqual([['git',['push','origin',sha+':refs/heads/lane/held-fixture']]]);
+    expect(r.calls.filter(c => c[0]==='unpublished-commit-read')).toHaveLength(2);
+  });
+});

@@ -1021,3 +1021,17 @@ describe('scanGhApiFlags — exact parsed state per spelling (not just the class
     expect(scanGhApiFlags(argv)).toEqual(expected);
   });
 });
+
+
+describe('OPDW25 shim retry metadata is fail-closed',()=>{
+  it.each(['0','-1','garbage','9007199254740992'])('refuses malformed or oversized retry ceiling %s before any child',raw=>{
+    const lockRoot=mkdtempSync(join(tmpdir(),'held-cap-'));
+    const spawn=vi.fn(()=>{throw Error('must not execute');});
+    try {
+      expect(()=>runGhCliPassthrough(['pr','create'],{spawn,bin:'fixture-gh',throttle:{
+        repo:lockRoot,lockRoot,env:{WE_GH_THROTTLE_OUTER_MAX_ATTEMPTS:raw},cap:1,now:()=>1800000000000,sleep:()=>{},
+      }})).toThrow(/invalid outer gh retry ceiling/);
+      expect(spawn).not.toHaveBeenCalled();
+    }finally{rmSync(lockRoot,{recursive:true,force:true});}
+  });
+});

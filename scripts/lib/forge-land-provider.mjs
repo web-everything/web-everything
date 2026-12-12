@@ -50,8 +50,9 @@ import { assertMachineTitle } from '../operations/machine-pr-title.mjs';
  */
 
 import { runGhSync } from './gh-throttle.mjs';
+import { defaultListPrComments } from '../conveyor/pr-comments-list.mjs';
 import { isReviewHoldLabel, READY_TO_MERGE_LABEL } from './review-escalation.mjs';
-import { clampLabelDescription } from './review-label-provider.mjs';
+import { clampLabelDescription, assertCompletePrComments, GH_ARGV as COMMENT_ARGV } from './review-label-provider.mjs';
 
 /** The `gh pr merge` method flag for a merge method (default merge = --no-ff history the drain wants). */
 export function mergeMethodFlag(method) {
@@ -83,7 +84,7 @@ export function mergeMethodFlag(method) {
  *  opened ready-for-review by default; drafting is opt-in per call, never per-flag-value). See
  *  `we:scripts/pr-land.mjs`'s own `--park` block for the one call site that sets this — the daemon (never
  *  pr-land itself) is what flips it back with `gh pr ready` once required checks go green (draft-first PRs). */
-export function buildCreateArgs({ base, head, title, body, draft }) {
+export function buildCreateArgs({ base, head, title, body, draft, labels = [] }) {
   const args = ['pr', 'create', '--base', base, '--head', head];
   if (title != null) args.push('--title', assertMachineTitle(title));
   // A title with no body must still carry a body — otherwise gh prompts interactively (fails headless, #2176).
@@ -91,6 +92,7 @@ export function buildCreateArgs({ base, head, title, body, draft }) {
   else if (title != null) args.push('--body', '');
   if (title == null && body == null) args.push('--fill');
   if (draft === true) args.push('--draft');
+  for (const label of labels) args.push('--label', label);
   return args;
 }
 
@@ -143,6 +145,7 @@ export const GH_ARGV = Object.freeze({
  */
 export function createGhLandProvider({
   cwd,
+  beforeBodyWrite, onBodyError,
   // The DEFAULT `exec` now routes through `runGhSync` (#3383) rather than a bare `execFileSync` — every
   // method gets the shared concurrency cap + rate-limit retry for free, with IDENTICAL success-return shape
   // (a trimmed string) to before. `callOpts` is an optional second argument a specific METHOD (below, only
@@ -150,8 +153,9 @@ export function createGhLandProvider({
   // every other call site here still invokes `exec(args)` with no second argument, so `callOpts` defaults to
   // `{}` and those calls are unaffected beyond gaining the throttle itself.
   exec = (args, callOpts = {}) => runGhSync(args, {
-    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    throttle: { op: callOpts?.throttle?.op || null, calibrateHeaders: !!callOpts?.throttle?.calibrateHeaders },
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+    throttle: { op: callOpts?.throttle?.op || null, calibrateHeaders: !!callOpts?.throttle?.calibrateHeaders,
+      ...(callOpts?.throttle?.maxAttempts != null ? { maxAttempts: callOpts.throttle.maxAttempts } : {}) },
   }).trim(),
 } = {}) {
   return {
@@ -169,6 +173,66 @@ export function createGhLandProvider({
       return exec(buildCreateArgs(args), { throttle: { op: 'pr-create', calibrateHeaders: true } });
     },
 
+    /** Bind the held transaction's body action boundary before entering shared backfill/admission helpers. */
+    guardBodyWrites(guards) {
+      if (typeof guards?.beforeBodyWrite !== 'function' || typeof guards?.onBodyError !== 'function')
+        throw new Error('body guards require both write validation and terminal error handling');
+      beforeBodyWrite = guards.beforeBodyWrite;
+      onBodyError = guards.onBodyError;
+    },
+
+    /** A held create is non-replayable, including inside a nested gh shim. */
+    createHeld(params) {
+      return exec(buildCreateArgs(params), { throttle: { op: 'pr-create', calibrateHeaders: true, maxAttempts: 1 } });
+    },
+
+    listByHead(head, { state }) {
+      if (!['open', 'all'].includes(state)) throw new Error('invalid PR state selector');
+      return JSON.parse(exec(['pr', 'list', '--head', head, '--state', state, '--json', 'number,isDraft,state']));
+    },
+
+    /** Read every page; reject partial/malformed evidence rather than admitting an unchecked head. */
+    headChecks(sha) {
+      if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('headChecks needs an exact SHA');
+      const read = suffix => JSON.parse(exec(['api', `repos/{owner}/{repo}/commits/${sha}/${suffix}`, '--paginate', '--slurp']));
+      const pages = read('check-runs');
+      if (!Array.isArray(pages) || !pages.length || pages.length > 100
+        || pages.some(p => !Number.isSafeInteger(p?.total_count) || p.total_count < 0 || !Array.isArray(p.check_runs))) throw new Error('incomplete check-runs');
+      const checkRuns = pages.flatMap(p => p.check_runs);
+      if (pages.some(p => p.total_count !== checkRuns.length)
+        || checkRuns.some(c => !['queued', 'in_progress', 'completed', 'waiting', 'pending', 'requested'].includes(c?.status))) throw new Error('partial check-runs');
+      const statusPages = read('statuses');
+      if (!Array.isArray(statusPages) || !statusPages.length || statusPages.length > 100
+        || statusPages.some(p => !Array.isArray(p))) throw new Error('incomplete statuses');
+      const statuses = statusPages.flat();
+      if (statuses.some(s => !['pending', 'success', 'error', 'failure'].includes(s?.state))) throw new Error('unreadable status');
+      return { checkRuns, statuses };
+    },
+
+    ensureHoldLabel(name, opts) {
+      try { return exec(GH_ARGV.labelCreate(name, opts)); }
+      catch (createError) {
+        try {
+          const labels = JSON.parse(exec(['label', 'list', '--search', name, '--json', 'name']));
+          if (Array.isArray(labels) && labels.some(label => label?.name === name)) return;
+          throw new Error('label not found');
+        } catch (readError) {
+          throw Object.assign(new Error(`hold label unavailable: ${createError.message}; ${readError.message}`), { code: 'draft-hold-label-unavailable' });
+        }
+      }
+    },
+
+    readParkComments(pr, { repo, maxPages = 10 }) {
+      const gh = args => JSON.parse(exec(args));
+      const comments = defaultListPrComments({ number: pr, repo, maxPages, gh }).map(c => ({ ...c, id: c.node_id ?? c.id }));
+      assertCompletePrComments(comments, gh(COMMENT_ARGV.readCommentsTotalCount(repo, pr)));
+      return comments;
+    },
+
+    postParkMarker(pr) {
+      return exec(['pr', 'comment', String(pr), '--body', '<!-- operator-park -->\nHeld at creation; explicit operator release required.'], { throttle: { maxAttempts: 1 } });
+    },
+
     listOpenByHead(head) {
       return JSON.parse(exec(GH_ARGV.listOpenByHead(head)));
     },
@@ -176,11 +240,21 @@ export function createGhLandProvider({
     /** Returns the parsed `--json` object as-is — callers extract the field(s) they asked `fields` for,
      *  exactly as each call site did against its own `JSON.parse(ghC(...))` before. */
     viewPr(pr, fields) {
-      return JSON.parse(exec(GH_ARGV.viewPr(pr, fields)));
+      try { return JSON.parse(exec(GH_ARGV.viewPr(pr, fields))); }
+      catch (error) {
+        if (fields === 'body' && onBodyError) onBodyError(pr, error);
+        throw error;
+      }
     },
 
     editBody(pr, body) {
-      return exec(GH_ARGV.editBody(pr, body));
+      // Reused PRs can backfill through several helpers: guard the actual mutation boundary once.
+      if (beforeBodyWrite) beforeBodyWrite(pr);
+      try { return exec(GH_ARGV.editBody(pr, body)); }
+      catch (error) {
+        if (onBodyError) onBodyError(pr, error);
+        throw error;
+      }
     },
 
     /** Same (semantic-params-in, argv-built-internally) convention as every other method here. `label == null`

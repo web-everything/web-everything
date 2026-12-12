@@ -9,6 +9,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { REVIEW_POLICY } from '../review-policy.mjs';
 import { GH_ARGV, createGhLandProvider, mergeMethodFlag, buildCreateArgs, buildMergeArgs, buildAddLabelArgs } from '../forge-land-provider.mjs';
 
 describe('GH_ARGV is byte-identical to the pre-port inline calls', () => {
@@ -167,5 +173,141 @@ describe('producer review holds remove stale readiness atomically', () => {
       ['pr', 'view', '60', '--json', 'labels'],
       ['pr', 'edit', '60', '--add-label', label, '--remove-label', 'ready-to-merge'],
     ]);
+  });
+});
+
+
+describe('OPDW held-draft provider', () => {
+  const opts = { color: 'ededed', description: 'Operator promotion hold' };
+  it('OPDW1 requests the promotion hold in the create argv', () => {
+    expect(buildCreateArgs({ base: 'main', head: 'lane/held', draft: true, labels: ['review-status:draft-withdrawn'] }))
+      .toEqual(['pr', 'create', '--base', 'main', '--head', 'lane/held', '--fill', '--draft', '--label', 'review-status:draft-withdrawn']);
+  });
+  it.each(['absent', 'exists', 'concurrent'])('OPDW2a/b/c label %s can be ensured', state => {
+    const calls = [];
+    const p = createGhLandProvider({ cwd: '/fixture', exec: args => {
+      calls.push(args);
+      if (args[1] === 'create' && state !== 'absent') throw new Error('already exists');
+      return args[1] === 'list' ? '[{"name":"hold"}]' : '';
+    } });
+    expect(() => p.ensureHoldLabel('hold', opts)).not.toThrow();
+    expect(calls[0]).toEqual(['label', 'create', 'hold', '--color', 'ededed', '--description', opts.description]);
+    if (state !== 'absent') expect(calls[1]).toEqual(['label', 'list', '--search', 'hold', '--json', 'name']);
+  });
+  it.each(['[]', '[{"name":"hold-other"}]', 'null', 'garbage'])('OPDW2d unavailable label fails closed: %s', output => {
+    const p = createGhLandProvider({ cwd: '/fixture', exec: args => {
+      if (args[1] === 'create') throw new Error('denied');
+      return output;
+    } });
+    expect(() => p.ensureHoldLabel('hold', opts)).toThrowError(expect.objectContaining({ code: 'draft-hold-label-unavailable' }));
+  });
+  it('OPDW25 createHeld sets the one-attempt ceiling, ordinary create keeps its options', () => {
+    const calls = [];
+    const p = createGhLandProvider({ cwd: '/fixture', exec: (args, options) => { calls.push(options); return ''; } });
+    p.createHeld({ base: 'main', head: 'lane/held', draft: true });
+    p.create({ base: 'main', head: 'lane/control' });
+    expect(calls).toEqual([{ throttle: { op: 'pr-create', calibrateHeaders: true, maxAttempts: 1 } },
+      { throttle: { op: 'pr-create', calibrateHeaders: true } }]);
+  });
+  it.each(['open', 'all'])('OPDW28 listByHead exact argv %s', state => {
+    const calls = [];
+    const p = createGhLandProvider({ cwd: '/fixture', exec: args => { calls.push(args); return '[]'; } });
+    expect(p.listByHead('lane/held', { state })).toEqual([]);
+    expect(calls).toEqual([['pr', 'list', '--head', 'lane/held', '--state', state, '--json', 'number,isDraft,state']]);
+  });
+  it('OPDW31 reads complete check-runs and statuses for the exact head', () => {
+    const sha = 'a'.repeat(40), calls = [];
+    const p = createGhLandProvider({ cwd: '/fixture', exec: args => {
+      calls.push(args);
+      return args[1].endsWith('check-runs') ? '[{"total_count":0,"check_runs":[]}]' : '[[]]';
+    } });
+    expect(p.headChecks(sha)).toEqual({ checkRuns: [], statuses: [] });
+    expect(calls).toEqual([
+      ['api', `repos/{owner}/{repo}/commits/${sha}/check-runs`, '--paginate', '--slurp'],
+      ['api', `repos/{owner}/{repo}/commits/${sha}/statuses`, '--paginate', '--slurp'],
+    ]);
+  });
+  it.each(['[]', '[{"total_count":1,"check_runs":[]}]', '[{"total_count":0}]'])('OPDW31c partial checks refuse %s', output => {
+    const p = createGhLandProvider({ cwd: '/fixture', exec: () => output });
+    expect(() => p.headChecks('a'.repeat(40))).toThrow();
+  });
+});
+
+
+describe('OPDW25 whole provider/outer throttle/shim chain', () => {
+  it.each([['createHeld', 1], ['create', 2]])('OPDW25/25b %s executes %i underlying creates', (method, count) => {
+    const dir = mkdtempSync(join(tmpdir(), 'held-replay-'));
+    const source = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const preload = join(dir, 'preload.mjs'), binary = join(dir, 'real-gh'), shim = join(dir, 'gh');
+    writeFileSync(preload, `import fs from 'node:fs'; import os from 'node:os'; import cp from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module';
+      const read = fs.readFileSync; os.homedir = () => ${JSON.stringify(dir)};
+      fs.readFileSync = (p, ...a) => String(p).endsWith('review-policy.contract.json') ? ${JSON.stringify(JSON.stringify(REVIEW_POLICY))} : String(p).endsWith('.json') && !String(p).startsWith(${JSON.stringify(dir)}) ? '{}' : read(p, ...a);
+      Date.now = () => 1800000000000; os.hostname = () => 'fixture-host';
+      const exec = cp.execFileSync, spawn = cp.spawnSync;
+      cp.execFileSync = (cmd, args, opts) => {
+        if (cmd === 'gh') return exec(cmd,args,opts);
+        if (/ps$/.test(cmd)) return 'fixture-start';
+        throw Error('unexpected external process: '+cmd);
+      };
+      cp.spawnSync = (cmd,args,opts) => {
+        if (cmd === ${JSON.stringify(binary)} || cmd === ${JSON.stringify(process.execPath)}) return spawn(cmd,args,opts);
+        throw Error('unexpected external spawn: '+cmd);
+      };
+      syncBuiltinESMExports();`);
+    writeFileSync(binary, `#!${process.execPath}
+      const fs = require('node:fs'); const path = ${JSON.stringify(join(dir, 'calls'))};
+      const n = fs.existsSync(path) ? Number(fs.readFileSync(path)) : 0; fs.writeFileSync(path, String(n+1));
+      if (!n) { process.stderr.write('secondary rate limit'); process.exit(1); }
+      console.log('https://example.invalid/pull/7');`, { mode: 0o700 });
+    writeFileSync(shim, `#!${process.execPath}
+      require('node:child_process').spawnSync(${JSON.stringify(process.execPath)}, ['--import', ${JSON.stringify(preload)},
+      ${JSON.stringify(join(source, 'gh-throttle.mjs'))}, ...process.argv.slice(2)], {stdio:'inherit'}).status === 0 || process.exit(1);`, { mode: 0o700 });
+    const driver = join(dir, 'driver.mjs');
+    writeFileSync(driver, `import {createGhLandProvider} from ${JSON.stringify(pathToFileURL(join(source, 'forge-land-provider.mjs')).href)};
+      try { createGhLandProvider({cwd: process.cwd()})[${JSON.stringify(method)}]({base:'main',head:'lane/fixture',draft:true}); } catch(e) { console.error(e.message); }`);
+    try {
+      const child = spawnSync(process.execPath, ['--import', preload, driver], { cwd: dir, encoding: 'utf8', timeout: 15000, maxBuffer: 1024*1024,
+        env: { PATH: dir, HOME: dir, TMPDIR: dir, WE_COORDINATION_ROOT: dir, WE_PLATFORM_PREFERENCES_FILE: join(dir,'prefs.json'),
+          WE_GH_THROTTLE_GH_BIN: binary, WE_GH_THROTTLE_LOCK_ROOT: join(dir, 'locks'), WE_GH_THROTTLE_CAP: '4',
+          WE_GH_THROTTLE_POINTS_ALGORITHM: 'window', WE_GH_THROTTLE_RETRY_MAX_ATTEMPTS: '2',
+          WE_GH_THROTTLE_RETRY_BASE_MS: '1', WE_GH_THROTTLE_RETRY_CAP_MS: '1', WE_GH_THROTTLE_COST_HEADERS: '0', WE_POLICY_CASCADE_LOG: '0' } });
+      expect(child.error, child.stderr).toBeUndefined();
+      expect(child.status, child.stderr).toBe(0);
+      expect(Number(readFileSync(join(dir,'calls'), 'utf8')), child.stderr).toBe(count);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+
+describe('OPDW4 complete park-marker evidence',()=>{
+  it('reads and counts the full trusted thread through the shared paged reader',()=>{
+    const calls=[];
+    const p=createGhLandProvider({cwd:'/fixture',exec:a=>{
+      calls.push(a);
+      if(a[1]==='graphql')return JSON.stringify({data:{repository:{pullRequest:{comments:{totalCount:1}}}}});
+      return JSON.stringify([{node_id:'C_1',body:'<!-- operator-park -->',user:{login:'fixture-operator'}}]);
+    }});
+    expect(p.readParkComments(7,{repo:'fixture/repo'})).toEqual([expect.objectContaining({id:'C_1'})]);
+    expect(calls[0]).toEqual(['api','repos/fixture/repo/issues/7/comments?per_page=100&page=1']);
+    expect(calls).toHaveLength(2);
+  });
+  it('refuses a capped thread so the operator must inspect its complete evidence',()=>{
+    const p=createGhLandProvider({cwd:'/fixture',exec:()=>JSON.stringify(Array.from({length:100},(_,i)=>({node_id:'C_'+i,body:'text',user:{login:'fixture-operator'}})))});
+    expect(()=>p.readParkComments(7,{repo:'fixture/repo',maxPages:1})).toThrow(/page cap/);
+  });
+});
+
+
+describe('OPDW10 body IO uses the held-draft action boundary',()=>{
+  it('checks live state before every body edit, including backfill helpers',()=>{
+    const calls=[];
+    const p=createGhLandProvider({cwd:'/fixture',beforeBodyWrite:pr=>calls.push(['check',pr]),exec:a=>{calls.push(a);return '';}});
+    p.editBody(7,'updated');
+    expect(calls).toEqual([['check',7],['pr','edit','7','--body','updated']]);
+  });
+  it('body read failure reaches the terminal caller handler before a legacy best-effort catch',()=>{
+    const terminal=new Error('terminal refusal');
+    const p=createGhLandProvider({cwd:'/fixture',onBodyError:(pr,error)=>{expect(pr).toBe(7);expect(error.message).toBe('unreadable');throw terminal;},exec:()=>{throw Error('unreadable');}});
+    expect(()=>p.viewPr(7,'body')).toThrow(terminal);
   });
 });

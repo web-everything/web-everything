@@ -22,6 +22,16 @@
  * PR, so the merge rides GitHub's required-check gate (#2151 runs the SAME `check:standards`+suite on the
  * PR — one gate environment). Proven live by PR #4 (head `lane/fix-2165-ci-fui-checkout`, merged green).
  *
+ * Spec OPEN-PR-DRAFT-HOLD
+ * --draft is park-only: request a draft and review-status:draft-withdrawn at create, repair that label,
+ * post and read back a trusted <!-- operator-park --> marker, apply the park label, then read the final
+ * draft/label/marker state before reporting draftHold:true. Every incomplete hold refuses with exit 3
+ * and the observed state (or unknown), never infra recovery, break-glass, ready, or a blind create replay.
+ * Exact-head check admission requires no completed check-runs or non-pending statuses after publication
+ * and immediately before a new create. A pre-publication 404 defers admission; it never admits a head.
+ * The create/label window is not atomic: checks may finish and promotion may race it; final read detects it.
+ * Release is a separate operation. The handoff owns the header grammar.
+ *
  * RULES (#2138 Fork 5):
  *  - Self-approved: `gh pr create` with NO reviewer; branch protection (#2152) requires 0 approvals + the
  *    `test` check, so the author merges their own PR once CI is green. Never requests a human review.
@@ -112,6 +122,9 @@ export function buildSizeAdmissionRequest({ ref, pr, remote, base, refSha, body 
 
 import { assertMayMerge, hasNonEmptyBody } from './lib/pr-merge-gate.mjs';
 import { soakPrecheckAtOpen, soakPrecheckEnabled, parseSoakNameStatus } from './lib/soak-precheck-at-open.mjs';
+import { isOperatorParked, WITHDRAWN_LABEL, validatePrLabels } from './conveyor/draft-promotion-rule.mjs';
+import { acquireLiveOwnerWatchLock } from './conveyor/pr-live-owner-lock.mjs';
+import { createHash } from 'node:crypto';
 import { createGhLandProvider, buildCreateArgs } from './lib/forge-land-provider.mjs'; // #3585 — the forge-land port
 export { mergeMethodFlag, buildCreateArgs, buildMergeArgs, buildAddLabelArgs } from './lib/forge-land-provider.mjs'; // re-exported for backward compat — callers/tests still import these off pr-land.mjs
 import { numberPendingHashes, isPostLandTreeDirty } from './lane-drain.mjs'; // JIT numbering + dirty-probe, shared single source (#2288/#xzxc92d/#2348)
@@ -318,6 +331,7 @@ const FORCE_OPEN = !!flags['force-open'];
 const FORCE_OPEN_REASON = typeof flags.reason === 'string' ? flags.reason : null;
 // Park opens ready for review with its park label. --no-draft remains a harmless compatibility flag.
 const DRAFT_OPT_OUT = !!flags['no-draft'];
+const DRAFT_HOLD = !!flags.draft;
 
 // ── PURE helpers (unit-tested in scripts/__tests__/pr-land.test.mjs) ──────────────────────────────────
 
@@ -887,6 +901,7 @@ if (IS_CLI) runCli().catch((error) => emit({ repo: REPO, merged: false, reason: 
 async function runCli() {
   // Install the closure before setup so the entry-point catch can use the normal failure output.
   emit = emitResult;
+  let releaseDraftLock = null, draftObserved = 'unknown';
   const gitC = (args) => {
     const output = execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     return args.includes('-z') ? output : output.trim();
@@ -899,7 +914,12 @@ async function runCli() {
   const tryGit = (args) => { try { return gitC(args); } catch { return null; } };
   const blockers = [];
   const collect = (gate, reason, detail, sha) => blockers.push(blocker(gate, reason, detail, sha));
-  const forge = createGhLandProvider({ cwd: REPO }); // #3585 — every bare `gh` call below goes through this port
+  const forge = createGhLandProvider({ cwd: REPO });
+  // Activate body guards only for the held-draft transaction; ordinary callers retain their port contract.
+  if (DRAFT_HOLD) forge.guardBodyWrites({
+    beforeBodyWrite: pr => draftPreWrite(pr),
+    onBodyError: (pr, error) => draftRefuse('draft-create-uncertain', `body IO failed: ${error.message}`, pr),
+  }); // #3585 — every bare `gh` call below goes through this port
 
   // #2290 — the single-couple FAST DRAIN pr-land shells after labelling green so /pr still feels instant. The
   // drain is the sole writer to main; scoping it to this ONE PR (+ --this-repo) lands the couple immediately
@@ -920,6 +940,14 @@ async function runCli() {
   };
 
   function emitResult(result, exitCode) {
+    if (DRAFT_HOLD && exitCode !== 0 && !Object.hasOwn(result, 'observed')) {
+      result = { ...result, observed: draftObserved === 'unknown' ? 'unknown' : { ...draftObserved, stale: true } };
+    }
+    if (releaseDraftLock) {
+      const release = releaseDraftLock; releaseDraftLock = null;
+      try { release(); }
+      catch (error) { result = { ...result, draftHold: false, reason: 'draft-create-uncertain', detail: `draft lock release failed; operator must inspect: ${error.message}` }; exitCode = 3; }
+    }
     // LIVE INCIDENT 2026-10-03/04, PR #3830: a `--label-on-green` run that ends red/timeout/behind left the PR with
     // NO label of any kind; once the fix daemon healed the red the PR sat green and label-less forever.
     let handOff = null;
@@ -1002,6 +1030,9 @@ async function runCli() {
   // it too. A validated `--park` label takes precedence over wait/label-on-green (see planPrLand).
   const PLAN = planPrLand({ wait: WAIT, labelOnGreen: LABEL_ON_GREEN, park: PARK.ok ? PARK.label : null });
 
+  if (DRAFT_HOLD && DRAFT_OPT_OUT) emit({ repo: REPO, merged: false, reason: 'draft-conflict', detail: '--draft conflicts with --no-draft' }, 3);
+  if (DRAFT_HOLD && PLAN.mode !== 'park') emit({ repo: REPO, merged: false, reason: 'draft-needs-park', detail: '--draft requires --park; no write attempted' }, 3);
+
   const ciOnly = ciOnlyDecision({ verify: flags.verify, mode: PLAN.mode });
   if (ciOnly && !ciOnly.ok) emit({ repo: REPO, merged: false, reason: ciOnly.reason, detail: ciOnly.detail }, 3);
 
@@ -1049,6 +1080,98 @@ async function runCli() {
     get title() { return publicationTitle({ title: sourceTitle,
       card: titleItem ? readMainCard(titleItem, gitC) : null }); },
   };
+
+  if (DRAFT_HOLD) Object.assign(createParams, { draft: true, labels: [WITHDRAWN_LABEL] });
+
+  function draftRefuse(reason, detail, pr = null, extra = {}) {
+    emit({ repo: REPO, merged: false, reason, ...(pr != null ? { pr: Number(pr) } : {}),
+      observed: draftObserved === 'unknown' ? 'unknown' : { ...draftObserved, stale: true },
+      detail: `${detail}; inspect the PR and repair/release explicitly before retrying`, ...extra }, 3);
+  }
+  function draftObserve(pr, fields) {
+    const value = fields === 'comments'
+      ? { comments: forge.readParkComments(pr, { repo: repoSlugFromRemote(gitC(['remote', 'get-url', REMOTE])) }) }
+      : forge.viewPr(pr, fields);
+    if (!value || typeof value !== 'object') throw new Error('unreadable PR view');
+    const next = draftObserved === 'unknown' ? { isDraft: 'unknown', holdLabel: 'unknown', marker: 'unknown' } : { ...draftObserved };
+    if (fields.split(',').includes('isDraft')) {
+      if (typeof value.isDraft !== 'boolean') throw new Error('missing draft state');
+      next.isDraft = value.isDraft;
+    }
+    if (fields.split(',').includes('labels')) {
+      validatePrLabels(value.labels);
+      next.holdLabel = value.labels.some(l => (typeof l === 'string' ? l : l.name) === WITHDRAWN_LABEL);
+    }
+    if (fields.split(',').includes('comments')) {
+      if (!Array.isArray(value.comments) || (fields !== 'comments' && value.comments.length >= 100)
+        || value.comments.some(c => typeof c?.body !== 'string' || !(c.author?.login || c.user?.login)))
+        throw new Error('incomplete comment view; operator must inspect the full thread');
+      next.marker = isOperatorParked(value.comments);
+    }
+    delete next.stale; draftObserved = next;
+    return value;
+  }
+  function draftFind(state, reconciliation = false) {
+    let rows;
+    try { rows = forge.listByHead(REF, { state }); }
+    catch (error) { draftRefuse('draft-create-uncertain', `cannot prove PR state: ${error.message}`); }
+    if (!Array.isArray(rows) || rows.length >= 30 || rows.some(r => !Number.isSafeInteger(r?.number) || r.number < 1
+      || typeof r.isDraft !== 'boolean' || !['OPEN', 'CLOSED', 'MERGED'].includes(r.state))
+      || new Set(rows.map(r => r.number)).size !== rows.length)
+      draftRefuse('draft-existing-unreadable', 'PR listing incomplete, malformed or capped; inspect all PRs for this head');
+    const open = rows.filter(r => r.state === 'OPEN').sort((a,b) => a.number-b.number);
+    if (open.length > 1) draftRefuse('draft-ambiguous', `multiple open PRs: ${open.map(r => '#'+r.number).join(', ')}`);
+    if (open.length) {
+      draftObserved = { isDraft: open[0].isDraft, holdLabel: 'unknown', marker: 'unknown' };
+      if (!open[0].isDraft) draftRefuse('draft-existing-ready', `PR #${open[0].number} is ready; refusing draft reuse`, open[0].number);
+      return open[0];
+    }
+    if (reconciliation) draftRefuse('draft-create-failed', `no open PR observed; historical PRs ${rows.map(r => '#'+r.number+' '+r.state).join(', ') || 'none'} may have been created by this attempt; ${reconciliation}`);
+    return null;
+  }
+  function draftHeadAdmission({ beforePublication = false } = {}) {
+    let checks;
+    try { checks = forge.headChecks(refSha); }
+    catch (error) {
+      // Early evidence can refuse a known checked head without pushing. A 404 is inconclusive until
+      // the local commit has been published; the mandatory post-push and pre-create reads still gate creation.
+      if (beforePublication && !error.signal && Number.isInteger(error.status) && error.status > 0
+        && /\bHTTP 404\b/.test(String(error.stderr ?? ''))) {
+        process.stderr.write(`pr-land: draft-head-checks-await-publication — exact-head admission deferred until after push of ${refSha}\n`);
+        return;
+      }
+      draftRefuse('draft-head-checks-unknown', `cannot read complete checks for ${refSha}: ${error.message}`);
+    }
+    if (checks.checkRuns.some(c => c.status === 'completed') || checks.statuses.some(c => c.state !== 'pending'))
+      draftRefuse('draft-head-checked', `head ${refSha} has completed checks or non-pending statuses; use a fresh unchecked head`);
+  }
+  function draftPreWrite(pr) {
+    try {
+      if (gitC(['rev-parse', SRC]) !== refSha) throw new Error('source head moved');
+      const claim = pushRefusal({ repo: repoKeyForCheckout(REPO, { remote: REMOTE }), branch: REF, ...callerIdentity() });
+      if (claim) throw new Error(`live fix claim: ${claim.message}`);
+      const live = draftObserve(pr, 'isDraft,labels,comments,headRefOid');
+      if (live.headRefOid !== refSha) throw new Error('PR head moved');
+      if (!live.isDraft) throw new Error('PR is ready');
+    } catch (error) { draftRefuse('draft-hold-not-confirmed', `PR #${pr} pre-write state refused: ${error.message}`, pr); }
+  }
+  function draftRepair(pr) {
+    try {
+      draftObserve(pr, 'labels');
+      if (!draftObserved.holdLabel) {
+        draftPreWrite(pr);
+        forge.addLabel(pr, WITHDRAWN_LABEL);
+        draftObserve(pr, 'labels');
+        if (!draftObserved.holdLabel) throw new Error('hold write not observed');
+      }
+    } catch (error) { draftRefuse('draft-hold-not-confirmed', `PR #${pr}: ${draftObserved.holdLabel === false ? `UNHELD ${draftObserved.isDraft === true ? 'draft' : draftObserved.isDraft === false ? 'ready PR' : 'PR (draft state unknown)'}` : 'hold unknown'}; ${error.message}`, pr); }
+    try {
+      draftObserve(pr, 'comments');
+      if (!draftObserved.marker) { draftPreWrite(pr); forge.postParkMarker(pr); }
+      draftObserve(pr, 'isDraft,comments,labels');
+      if (!draftObserved.marker) throw new Error('no trusted operator-park marker read back');
+    } catch (error) { draftRefuse('draft-park-unconfirmed', `PR #${pr}: park marker unconfirmed: ${error.message}`, pr); }
+  }
 
   function soakCreatePrecheck() {
     if (!soakPrecheckEnabled()) return { ok: true, skipped: 'disabled' };
@@ -1193,9 +1316,22 @@ async function runCli() {
     if (refusal) collect('fix-claimed', 'fix-claimed', refusal.message);
   }
 
+  let draftExisting = null;
+  if (DRAFT_HOLD && !CHECK) {
+    try {
+      const draftRepo = repoSlugFromRemote(gitC(['remote', 'get-url', REMOTE]));
+      if (!draftRepo) throw new Error('unknown repository');
+      releaseDraftLock = acquireLiveOwnerWatchLock(join(resolveCoordinationRoot(), 'draft-open',
+        createHash('sha256').update(`${draftRepo}:${REF}`).digest('hex')));
+    } catch (error) { draftRefuse('draft-create-uncertain', `draft-open lock unavailable: ${error.message}`); }
+    draftExisting = draftFind('all');
+    if (!draftExisting) draftHeadAdmission({ beforePublication: true });
+  }
+
   // Create only: existing PRs use their live body; lookup failure falls toward checking.
   let existingSoakPr = null;
-  try { existingSoakPr = forge.listOpenByHead(REF)?.[0] ?? null; } catch { /* check locally */ }
+  if (DRAFT_HOLD && !CHECK) existingSoakPr = draftExisting;
+  else try { existingSoakPr = forge.listOpenByHead(REF)?.[0] ?? null; } catch { /* check locally */ }
   if (!existingSoakPr) {
     const bodyGuard = prCreateBodyGuard(BODY);
     if (!bodyGuard.ok) collect('body', bodyGuard.code, bodyGuard.reason);
@@ -1232,6 +1368,12 @@ async function runCli() {
     detail: ['all pre-push gates passed', ...info].join('\n') }, 0);
 
   // 2. Publish the source commit to the lane ref on origin (guard-safe: lane/*). Never force, no local branch.
+  if (DRAFT_HOLD) {
+    draftExisting = draftFind('all');
+    const claim = pushRefusal({ repo: repoKeyForCheckout(REPO, { remote: REMOTE }), branch: REF, ...callerIdentity() });
+    if (claim) draftRefuse('fix-claimed', claim.message);
+    if (gitC(['rev-parse', SRC]) !== refSha) draftRefuse('draft-create-uncertain', 'source head moved before push');
+  }
   try { gitC(['push', REMOTE, `${refSha}:refs/heads/${REF}`]); }
   catch (err) {
     const remoteSha = parseLsRemoteSha(tryGit(['ls-remote', REMOTE, `refs/heads/${REF}`]), REF);
@@ -1256,7 +1398,11 @@ async function runCli() {
   // 3. Find an existing open PR for this head, else create a self-approved one.
   const buildContext = producerBuildContext();
   let prNum = null;
-  try { prNum = forge.listOpenByHead(REF)?.[0]?.number ?? null; } catch { /* gh may be absent */ }
+  if (DRAFT_HOLD) {
+    prNum = draftFind('all')?.number ?? null;
+    if (prNum == null) draftHeadAdmission();
+  }
+  else try { prNum = forge.listOpenByHead(REF)?.[0]?.number ?? null; } catch { /* gh may be absent */ }
   let sizeBody = CREATE_BODY;
   let sizeBodyRead = false;
   if (prNum != null) {
@@ -1297,9 +1443,31 @@ async function runCli() {
       }
     }
 
+    if (DRAFT_HOLD) {
+      try { forge.ensureHoldLabel(WITHDRAWN_LABEL, { color: 'ededed', description: 'Explicit operator promotion hold' }); }
+      catch (error) { draftRefuse('draft-hold-label-unavailable', error.message); }
+      // Admission and body work can take time. Re-read under the same lock at the create boundary.
+      prNum = draftFind('all')?.number ?? null;
+      if (prNum == null) {
+        draftHeadAdmission();
+        const claim = pushRefusal({ repo: repoKeyForCheckout(REPO, { remote: REMOTE }), branch: REF, ...callerIdentity() });
+        if (claim) draftRefuse('fix-claimed', claim.message);
+        if (gitC(['rev-parse', SRC]) !== refSha) draftRefuse('draft-create-uncertain', 'source head moved before create');
+        let createError;
+        try {
+          const out = forge.createHeld(createParams);
+          const match = /^https:\/\/[^\s]+\/pull\/([1-9][0-9]*)$/.exec(out);
+          if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error('create returned no valid positive PR number');
+          prNum = Number(match[1]);
+        } catch (error) { createError = error; }
+        if (createError) prNum = draftFind('all', String(createError.message))?.number;
+      }
+      draftRepair(prNum);
+    } else {
     try { const out = forge.create(createParams); prNum = (out.match(/\/pull\/(\d+)/) || [])[1] ?? null; }
     catch (e) { return onCreateFailed(e); }
-    if (prNum != null) checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF });
+    }
+    if (prNum != null && !DRAFT_HOLD) checkpointBuildPr(buildContext, { repo: originSlugOf(REPO), pr: prNum, ref: REF });
   } else if (LANE_MANIFEST || AUTHOR_MARKER || DELEGATION_MARKER_LINE) {
     // xnsk54v — an existing PR (a re-run, or one opened before the manifest was ready) may lack the manifest
     // block the drain reads. Best-effort embed it (idempotent — embedManifestInBody replaces in place); a gh
@@ -1320,6 +1488,7 @@ async function runCli() {
     } catch { /* best-effort — drain ref fallback covers a miss */ }
   }
   if (prNum == null) return ghFailed('could not determine the PR number after create');
+  if (DRAFT_HOLD && draftObserved.marker !== true) draftRepair(prNum);
 
   // 3b. The producer-certified `ready-to-merge` label (#2196) is the universal signal the label lander (/drain)
   //     collects. #2199: it must mean "required checks GREEN", so it is applied ONLY after the green-wait below
@@ -1536,12 +1705,20 @@ async function runCli() {
     const parkLabel = PLAN.parkLabel;
     const meta = REVIEW_LABEL_META[parkLabel];
     let parkApplied = false;
-    try { forge.ensureLabel(parkLabel, { color: meta.color, description: meta.description }); } catch { /* already exists — fine */ }
+    let parkLabelReady = true;
+    if (DRAFT_HOLD) {
+      draftPreWrite(prNum);
+      try { forge.ensureHoldLabel(parkLabel, { color: meta.color, description: meta.description }); }
+      catch (error) { parkLabelReady = false; process.stderr.write(`pr-land: park-label-unavailable — ${error.message}; apply ${parkLabel} by hand\n`); }
+    } else try { forge.ensureLabel(parkLabel, { color: meta.color, description: meta.description }); } catch { /* already exists — fine */ }
     ledgerProducerHold(parkLabel, `producer --park ${parkLabel}`, prNum);
-    const parkTry = applyLabelWithRetry(() => forge.addLabel(prNum, parkLabel), { attempts: 3 });
+    const parkTry = parkLabelReady ? applyLabelWithRetry(() => {
+      if (DRAFT_HOLD) draftPreWrite(prNum);
+      return forge.addLabel(prNum, parkLabel);
+    }, { attempts: 3 }) : { applied: false, attempts: 0, error: 'park label unavailable' };
     parkApplied = parkTry.applied;
     if (!parkTry.applied && !AS_JSON) process.stderr.write(`pr-land [${REPO}] · could not apply park label "${parkLabel}" to #${prNum} after ${parkTry.attempts} tries (${parkTry.error}) — the PR IS open; set the label by hand\n`);
-    emit({
+    if (!DRAFT_HOLD) emit({
       repo: REPO, merged: false, reason: 'parked', pr: Number(prNum), ref: REF,
       // #984 review (R4) — a `--park` PR is HELD by definition (opened straight into a review hold, never
       // labelled ready-to-merge). Emit `held:true` — same as the escalation-verdict hold path — so the
@@ -1555,6 +1732,15 @@ async function runCli() {
       draft: DRAFT,
       detail: `opened self-approved PR #${prNum} for ${REF} PARKED ${parkLabel}${DRAFT ? ' as a DRAFT (promoted by the daemon once required checks are green — draft-first PRs)' : ''} (${parkApplied ? `labelled ${parkLabel}` : 'label apply FAILED — set it by hand'}) — held for review, NOT waited/labelled ready-to-merge/landed; the drain numbers any born-as-hash item at land once a human clears the review`,
     }, 0);
+    if (DRAFT_HOLD) {
+      try { draftObserve(prNum, 'isDraft,labels,comments'); }
+      catch (error) { draftRefuse('draft-hold-not-confirmed', `final state unreadable for PR #${prNum}: ${error.message}`, prNum); }
+      if (draftObserved.isDraft !== true || draftObserved.holdLabel !== true || draftObserved.marker !== true)
+        draftRefuse('draft-hold-not-confirmed', `PR #${prNum} is ${draftObserved.isDraft ? 'a draft' : 'ready'}; ${draftObserved.holdLabel ? 'hold label present' : 'UNHELD'}; marker ${draftObserved.marker}`, prNum, { observed: draftObserved });
+      emit({ repo: REPO, merged: false, reason: 'parked', pr: Number(prNum), ref: REF,
+        draft: true, draftHold: true, observed: draftObserved, held: true, label: null, labelApplied: false,
+        reviewLabel: parkLabel, reviewLabelApplied: parkApplied, detail: `PR #${prNum} is a confirmed held draft${parkApplied ? '' : '; park label missing — apply it by hand'}` }, 0);
+    }
   }
 
   // 4. Wait until GitHub itself says the PR is ready, then merge. We gate on the AUTHORITATIVE

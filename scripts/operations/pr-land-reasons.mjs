@@ -29,6 +29,19 @@ export const HOME_REASONS = Object.freeze({
   // same as `parked`, just not merged by this call. Missing here, they fell to `unrun` and the sink threw
   // "the PR was NOT opened" for a PR that had, in fact, opened — hit live 7 times across 2026-08-29/30.
   'preflight-unconfirmed': 'refused', 'prepare-invalid': 'refused',
+  // Spec OPEN-PR-DRAFT-HOLD: every incomplete hold is a terminal refusal.
+  'draft-needs-park': 'refused',
+  'draft-conflict': 'refused',
+  'draft-hold-label-unavailable': 'refused',
+  'draft-existing-ready': 'refused',
+  'draft-existing-unreadable': 'refused',
+  'draft-ambiguous': 'refused',
+  'draft-create-uncertain': 'refused',
+  'draft-create-failed': 'refused',
+  'draft-park-unconfirmed': 'refused',
+  'draft-hold-not-confirmed': 'refused',
+  'draft-head-checked': 'refused',
+  'draft-head-checks-unknown': 'refused',
   'check-ok': 'checked',
   opened: 'opened', parked: 'opened', 'merged-git-fallback': 'opened', enqueued: 'opened', 'labelled-on-green': 'opened',
   // a guard answered — fix the request or the lane
