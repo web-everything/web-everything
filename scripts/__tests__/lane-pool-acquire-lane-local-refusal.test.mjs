@@ -12,7 +12,7 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { sharedRepos, withGhStub } from './fixtures/shared-git-fixture.mjs';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { writeFileSync, existsSync, mkdtempSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdtempSync, rmSync, mkdirSync, chmodSync, realpathSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -57,69 +57,72 @@ afterAll(() => sharedFixture?.dispose());
 beforeEach(() => { base = mkdtempSync(join(tmpdir(), 'lane-pool-localref-')); poolRoot = join(base, 'pool'); });
 afterEach(() => { rmSync(base, { recursive: true, force: true }); sharedFixture.restore(); });
 
-/** A git shim simulating a PRUNED shared object store: any `--reference` clone, and any fetch in a lane that still
- *  borrows through alternates, fails exactly as git does ("Could not read <sha>" / "did not send all necessary objects"). */
-function installPrunedStoreShim() {
+/** A git shim simulating a PRUNED reference store: `git fsck` run inside the reference repo exits 1. Everything else is real git. */
+function installPrunedReferenceShim() {
   const shimDir = join(base, 'shimbin');
   mkdirSync(shimDir, { recursive: true });
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
   const script = [
     '#!/bin/bash',
     'args=("$@"); while [ "${args[0]}" = "-c" ]; do args=("${args[@]:2}"); done',
-    'case "${args[0]}" in',
-    '  clone) if [[ " ${args[*]} " == *" --reference"* ]]; then echo "error: Could not read 304c20cd6a2f91751e8a7cc58ed7aeb0155b311f" >&2; echo "fatal: did not send all necessary objects" >&2; exit 128; fi ;;',
-    '  fetch|fsck) if [ -s "$PWD/.git/objects/info/alternates" ]; then echo "error: Could not read 6ca7311d6a2f91751e8a7cc58ed7aeb0155b311f" >&2; echo "fatal: did not send all necessary objects" >&2; exit 128; fi ;;',
-    'esac',
+    'if [ "${args[0]}" = "fsck" ] && [ "$(pwd -P)" = "$PRUNED_REFERENCE" ]; then',
+    '  echo "broken link from tree 0ef17bcd to blob c5718122" >&2; echo "missing blob c5718122" >&2; exit 1',
+    'fi',
     `exec "${realGit}" "$@"`, '',
   ].join('\n');
   writeFileSync(join(shimDir, 'git'), script);
   chmodSync(join(shimDir, 'git'), 0o755);
-  return shimDir;
+  return { PATH: `${shimDir}:${process.env.PATH}`, PRUNED_REFERENCE: realpathSync(referenceDir) };
 }
+const hasAlternates = n => existsSync(join(laneDir(n), '.git', 'objects', 'info', 'alternates'));
 
-describe('a pruned shared object store (alternates) is dropped or bypassed, never a lane failure', () => {
-  it('provision clones new lanes without the broken reference store', () => {
-    const shimDir = installPrunedStoreShim();
-    const r = runPool(['provision', '--count=2', ...AUTO()], { PATH: `${shimDir}:${process.env.PATH}` }, referenceDir);
+describe('implicit reference: one up-front connectivity check decides whether new lanes borrow from it', () => {
+  it('control: a connected reference is borrowed, as before', () => {
+    const r = runPool(['provision', '--count=1', ...AUTO()], {}, referenceDir);
     expect(r.code, r.err).toBe(0);
-    expect(r.err).toMatch(/retrying without the shared object store/);
+    expect(hasAlternates(1)).toBe(true);
+    expect(r.err).not.toMatch(/fsck --connectivity-only/);
+  });
+
+  it('a reference that fails the check is logged once and new lanes are cloned without it', () => {
+    const r = runPool(['provision', '--count=2', ...AUTO()], installPrunedReferenceShim(), referenceDir);
+    expect(r.code, r.err).toBe(0);
+    expect(r.err.match(/failed 'git fsck --connectivity-only'/g)).toHaveLength(1);
     for (const n of [1, 2]) {
-      expect(existsSync(join(laneDir(n), '.git'))).toBe(true);
+      expect(hasAlternates(n)).toBe(false);
       expect(git(['rev-parse', 'origin/main'], laneDir(n))).toMatch(/^[0-9a-f]{40}$/);
     }
   });
 
-  it('a lane whose alternates store is pruned is refused (alternates untouched) and growth supplies a clean lane', () => {
+  it('an explicit --reference is never second-guessed (no check, still borrowed)', () => {
+    const r = runPool(['provision', '--count=1', ...REPO()], installPrunedReferenceShim());
+    expect(r.code, r.err).toBe(0);
+    expect(r.err).not.toMatch(/fsck --connectivity-only/);
+    expect(hasAlternates(1)).toBe(true);
+  });
+
+  it('growth next to a stash lane clones the new lane without a pruned reference', () => {
     expect(runPool(['provision', '--count=1', ...AUTO()], {}, referenceDir).code).toBe(0);
-    const alt = join(laneDir(1), '.git', 'objects', 'info', 'alternates');
-    mkdirSync(join(laneDir(1), '.git', 'objects', 'info'), { recursive: true });
-    writeFileSync(alt, `${referenceDir}/.git/objects\n`);
-    const shimDir = installPrunedStoreShim();
-    const r = runPool(['acquire', ...AUTO(), '--session=picker', '--no-free-list', '--growth-max-new=1'], { PATH: `${shimDir}:${process.env.PATH}` }, referenceDir);
+    writeFileSync(join(laneDir(1), 'file.txt'), 'old work\n');
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'stash', 'push', '-m', 'old wip'], laneDir(1));
+    const r = runPool(['acquire', ...AUTO(), '--session=picker', '--no-free-list', '--growth-max-new=1'], installPrunedReferenceShim(), referenceDir);
     expect(r.code, r.err).toBe(0);
     expect(r.out.trim()).toMatch(/lane-2$/);
-    expect(existsSync(alt)).toBe(true); // an existing lane's alternates are never edited
-    expect(existsSync(join(poolRoot, 'localref', '.acquire-refused', 'lane-1.json'))).toBe(true);
-    expect(existsSync(join(referenceDir, '.git', 'objects'))).toBe(true); // the shared store itself is untouched
-    expect(existsSync(join(laneDir(2), '.git', 'objects', 'info', 'alternates'))).toBe(false); // the new lane borrows nothing
+    expect(hasAlternates(2)).toBe(false);
   });
 });
 
-describe('explicit reference and recovery guards', () => {
-  it('an explicit --reference that fails to clone is NOT silently retried without it', () => {
-    const shimDir = installPrunedStoreShim();
-    const r = runPool(['provision', '--count=1', ...REPO()], { PATH: `${shimDir}:${process.env.PATH}` });
-    expect(r.code).not.toBe(0);
-    expect(r.err).not.toMatch(/retrying without the shared object store/);
-  });
-
-  it('auto-recovery (enabled, growth off) never salvages or reclaims a lane refused for unpushed work', () => {
+describe('recovery never reclaims a lane this call refused for unpushed work', () => {
+  it('a stale-leased stash lane (a recovery candidate) keeps its work and nothing is salvaged to origin', () => {
     stashInLane1();
+    writeFileSync(join(laneDir(1), '.git', '.lane-lease'), JSON.stringify({ lane: 1, holder: 'old-holder', session: 'old', ownerSession: 'old', acquiredAt: '2020-01-01T00:00:00.000Z', ttlMinutes: 1 }));
     const before = git(['ls-remote', originDir]);
     const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list'], { LANE_POOL_NO_RECOVER: '', LANE_POOL_ACQUIRE_GROWTH_MAX_NEW: '0' });
     expect(r.code).not.toBe(0);
-    expect(git(['stash', 'list'], laneDir(1))).toContain('old wip'); // work still there
-    expect(git(['ls-remote', originDir])).toBe(before); // nothing salvaged to origin
+    expect(git(['stash', 'list'], laneDir(1))).toContain('old wip');
+    expect(git(['ls-remote', originDir])).toBe(before);
+    // The refused lane is not even offered to recovery (it is not counted as kept, leased or skipped).
+    expect(r.err).toMatch(/auto-recover: reclaimed 0, kept-unpushed 0, leased 0, skipped 0, salvaged none/);
   });
 });
 
