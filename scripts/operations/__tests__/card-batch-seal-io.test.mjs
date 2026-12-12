@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { publishBatch, sealDueBatches, HOLD_LABEL, VERIFY_UNRUN_CAP, resolveAdoptDescendantHead } from '../card-batch-seal-io.mjs';
+import { LEASE_FILENAME } from '../../lib/lane-lease.mjs';
 import { loadCardBatchPolicy } from '../../lib/card-batch-policy.mjs';
 import { resolveVerifyRetryMinutes } from '../../lib/card-batch-settings.mjs';
 import { admissionLockRoot, admissionStatus, tryAcquireSlot } from '../../readiness/heavy-admission.mjs';
@@ -68,9 +69,10 @@ it('a remembered seal lane now leased by someone else falls back to any lane (li
 });
 it('returns the lane clean and on the base branch BEFORE releasing it (live: 10 lanes leaked dirty on a detached batch head)', async () => {
   const f = fixture();
+  writeFileSync(join(f.dir, '.git', LEASE_FILENAME), JSON.stringify({ holder: 'holder' }));
   await publishBatch(f.input, f.opts);
-  const clean = f.calls.findIndex(call => call[0] === 'git' && call[1] === 'clean');
-  const checkout = f.calls.findIndex((call, i) => i > clean && call[0] === 'git' && call[1] === 'checkout' && call.includes('origin/main'));
+  const clean = f.calls.findIndex(call => call[0] === 'git' && call.includes('clean'));
+  const checkout = f.calls.findIndex((call, i) => i > clean && call[0] === 'git' && call.includes('checkout') && call.includes('origin/main'));
   const release = f.calls.findIndex(call => call[2] === 'release');
   expect(clean).toBeGreaterThan(-1);
   expect(f.calls[clean]).toContain('-fd');
@@ -79,10 +81,23 @@ it('returns the lane clean and on the base branch BEFORE releasing it (live: 10 
   const options = f.exec.mock.calls[clean][2];
   expect(options.cwd).toBe(f.dir); // the lane, never the primary checkout
 });
+it('does not clean a lane whose lease no longer names this holder, or that has a tracked edit', async () => {
+  const stale = fixture();
+  writeFileSync(join(stale.dir, '.git', LEASE_FILENAME), JSON.stringify({ holder: 'someone-else' }));
+  await publishBatch(stale.input, stale.opts);
+  expect(stale.calls.some(call => call.includes('clean'))).toBe(false);
+  expect(stale.calls.some(call => call[2] === 'release')).toBe(true);
+  const edited = fixture();
+  writeFileSync(join(edited.dir, '.git', LEASE_FILENAME), JSON.stringify({ holder: 'holder' }));
+  const exec = vi.fn((cmd, args, options) => (cmd === 'git' && args.includes('status') ? ' M tracked.txt\n' : edited.exec(cmd, args, options)));
+  await publishBatch(edited.input, { ...edited.opts, exec });
+  expect(edited.calls.some(call => call.includes('clean'))).toBe(false);
+});
 it('a failing lane cleanup never blocks the release', async () => {
   const f = fixture();
+  writeFileSync(join(f.dir, '.git', LEASE_FILENAME), JSON.stringify({ holder: 'holder' }));
   const exec = vi.fn((cmd, args, options) => {
-    if (cmd === 'git' && (args[0] === 'clean' || (args[0] === 'checkout' && args.includes('origin/main')))) throw new Error('cleanup boom');
+    if (cmd === 'git' && (args.includes('clean') || (args.includes('checkout') && args.includes('origin/main')))) throw new Error('cleanup boom');
     return f.exec(cmd, args, options);
   });
   await publishBatch(f.input, { ...f.opts, exec });

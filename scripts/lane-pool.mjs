@@ -1162,9 +1162,11 @@ function cloneLane(repo, n) {
   const ref = repo.alternatesBroken ? [] : cloneReferenceArgs(repo.referencePath);
   if (ref.length) {
     log(`  clone lane-${n} ← ${repo.originUrl} (--reference ${repo.referencePath}) …`);
+    const destExistedBefore = existsSync(dest); // git refuses a non-empty dest; never delete one THIS call did not create
     try {
       gitQuiet(['clone', '--quiet', '-c', 'gc.auto=0', ...ref, repo.originUrl, dest]);
     } catch (e) {
+      if (destExistedBefore) throw e;
       // git prints "Could not read <sha> / did not send all necessary objects" straight to stderr, so the thrown error
       // may not carry that text. Retry once WITHOUT the reference: if that clone works, the shared store was the problem.
       log(`  ⚠ lane-${n}: clone with --reference ${repo.referencePath} failed (${msgOf(e).trim().split('\n')[0].slice(0, 160)}) — retrying without the shared object store`);
@@ -1265,7 +1267,8 @@ function fetchOriginHealing(repo, n, { allowReclone = false, dietConfig } = {}) 
     if (healSharedStoreFor(repo, e)) {
       try { return fetchOriginPruneWithRetry(dir); } catch (eShared) { e = eShared; }
     }
-    if (dropBrokenAlternates(repo, n, e)) {
+    // Only a caller that holds the lane's lease (allowReclone) may change its object store; the file is moved, never deleted.
+    if (allowReclone && dropBrokenAlternates(repo, n, e)) {
       try { return fetchOriginPruneWithRetry(dir); } catch (eAlt) { e = eAlt; }
     }
     const probe = diagnoseLane(dir);
@@ -1753,10 +1756,12 @@ const acquireRefusalTtlMs = () => {
   return Number.isFinite(v) && v >= 0 && process.env.LANE_POOL_ACQUIRE_REFUSAL_TTL_MS !== undefined ? v : ACQUIRE_REFUSAL_TTL_MS_DEFAULT;
 };
 const acquireRefusalPath = (repo, n) => join(repo.poolDir, '.acquire-refused', `lane-${n}.json`);
-const BROKEN_OBJECT_STORE_PATTERN = /broken link from|Could not read [0-9a-f]{7,64}|did not send all necessary objects|missing (?:blob|tree|commit) |bad object|object file .* is empty|loose object .* is corrupt|packfile .* (?:corrupt|missing)|index-pack failed|unpack-objects failed|error: unable to read|fatal: unable to read tree/i;
+const BROKEN_OBJECT_STORE_PATTERN = /broken link from|Could not read [0-9a-f]{7,64}|did not send all necessary objects|missing (?:blob|tree|commit) |bad object|object file .* is empty|loose object .* is corrupt|packfile .* (?:corrupt|missing)|error: unable to read|fatal: unable to read tree/i;
 /** True when a provisioning failure belongs to this one lane alone (never a pool-wide fact). */
 export function isLaneLocalRefusal(e) {
-  return Boolean(e && (e.laneLocalRefusal === true || BROKEN_OBJECT_STORE_PATTERN.test(msgOf(e))));
+  if (!e) return false;
+  if (isHostWideGitFailure(msgOf(e))) return false; // disk full, fd exhaustion, etc. stay pool-wide stop signals
+  return e.laneLocalRefusal === true || BROKEN_OBJECT_STORE_PATTERN.test(msgOf(e));
 }
 function recordAcquireRefusal(repo, n, cause, nowMs = Date.now()) {
   try {

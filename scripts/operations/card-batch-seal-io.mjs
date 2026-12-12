@@ -9,6 +9,7 @@ import { planPublish, planSeal, renderBatchBody } from './card-batch-seal.mjs';
 import { CARD_BATCH_KINDS } from '../lib/card-batch-policy.mjs';
 import { effectiveCardBatchPolicy, loadVerifyRetryMinutes, resolveVerifyRetryMinutes } from '../lib/card-batch-settings.mjs';
 import { readSettings } from '../lib/settings-files.mjs';
+import { LEASE_FILENAME } from '../lib/lane-lease.mjs';
 import { readVerifyMarker, VERIFY_FILENAME } from '../lib/lane-verify.mjs';
 import { extractSubmitResult } from './open-pr.mjs';
 import { parseRunJsonTail } from './land-prevention-card.mjs';
@@ -267,10 +268,20 @@ export async function publishBatch(input, opts = {}) {
       // (detached, far behind main) and verify leaves untracked files behind, so without this every run released a
       // dirty, detached lane that no later acquire could reuse (10 lanes leaked this way, 2026-12-12). Best effort:
       // a failed cleanup must never block the release itself.
+      // Guards: (1) the lane's lease must still name OUR holder (an expired/replaced lease means someone else may own
+      // it now), (2) only UNTRACKED litter may exist: a tracked edit or anything else is left for release to preserve
+      // or refuse, and (3) no hooks / fsmonitor run during the cleanup.
       if (acquired?.lane != null && acquired.path) {
-        const laneRun = (args, extra = {}) => exec('git', args, { cwd: acquired.path, timeout: 60_000, ...extra });
-        try { await laneRun(['clean', '-fd']); } catch { /* best effort */ }
-        try { await laneRun(['checkout', '--force', '--detach', `${remote}/main`], { env: { ...process.env, LANE_SESSION: acquired.holder } }); } catch { /* best effort */ }
+        const laneRun = (args, extra = {}) => exec('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
+          { cwd: acquired.path, timeout: 60_000, ...extra });
+        try {
+          const lease = JSON.parse(readFileSync(join(acquired.path, '.git', LEASE_FILENAME), 'utf8'));
+          const status = String(await laneRun(['status', '--porcelain'])).split('\n').filter(Boolean);
+          if (lease?.holder === acquired.holder && status.every(line => line.startsWith('?? '))) {
+            await laneRun(['clean', '-fd']);
+            await laneRun(['checkout', '--force', '--detach', `${remote}/main`], { env: { ...process.env, LANE_SESSION: acquired.holder } });
+          }
+        } catch { /* best effort: never block the release */ }
       }
       if (acquired?.lane != null) await exec('node', [join(root, 'scripts/lane-pool.mjs'), 'release',
         `--lane=${acquired.lane}`, `--session=${acquired.holder}`], { cwd: root, timeout: 3 * 60_000 });
