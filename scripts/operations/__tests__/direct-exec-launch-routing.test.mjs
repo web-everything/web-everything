@@ -15,7 +15,7 @@ import { effect } from '../step-kinds.mjs';
 const sessionId = '11111111-1111-4111-8111-111111111111';
 const request = { sessionId, sessionSlug: 'ci-heal-42', launchKind: 'ci-heal', repo: 'frontierui',
   pr: 42, prompt: 'Repair the failed CI', cwd: '/unused', advisorFor: () => ({ reason: 'kind-not-in-trial' }) };
-const providerWith = launchWrapped => r => defaultClaudeProvider(r, { wrapKind: () => true, launchWrapped });
+const providerWith = launchWrapped => r => defaultClaudeProvider(r, { readLivePr: () => ({ open: true }), wrapKind: () => true, launchWrapped });
 const realWrapper = launch => options => launchWrappedClaudeWorker({ ...options, launch });
 const reviewOptions = {
   pr: 42, repo: 'web-everything/web-everything', root: '/repo', expectedHead: 'a'.repeat(40),
@@ -96,6 +96,7 @@ describe('real wrapped Claude routing at dispatch boundaries', () => {
   it('the default provider resolves policy even when the request has only a model table', () => {
     const launch = vi.fn();
     expect(() => defaultClaudeProvider({ ...request, table: { model: 'sonnet' } }, {
+      readLivePr: () => ({ open: true }),
       wrapKind: () => true, launchWrapped: realWrapper(launch), resolveRoute: () => ({ provider: 'codex' }),
     })).toThrow(/route-mismatch/);
     expect(launch).not.toHaveBeenCalled();
@@ -107,6 +108,7 @@ describe('refusals are proven not started at every site', () => {
   it.each(['guard', 'smoke sentinel'])('the lane sink releases its reservation for a %s refusal', async kind => {
     const releaseLane = vi.fn();
     const sinks = createDispatchSinks({ root: '/repo', mintSessionId: () => sessionId,
+      readLivePr: () => ({ open: true }),
       reserveLane: () => ({ reserved: true, lane: 2, session: 'ci-heal-42' }), releaseLane,
       sessionCwdFor: () => '/unused', ensureSessionCwd: p => p, resolveSettingsEnv: () => null,
       resolveLaneGrant: () => ({}), grantLanePermission: vi.fn(), ensureWorktreeIsolation: vi.fn(),
