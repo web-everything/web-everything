@@ -5,7 +5,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import unreadableBreak from '../../conveyor/soak/breaks/mq-unreadable-log-single-retry.mjs';
-import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
+import { decideMqSameHead, mqSameHeadGuard } from '../drain-queue-safety.mjs';
+import * as deadlineSafety from '../drain-queue-safety.mjs';
 import * as mqReruns from '../drain-mq-flake-rerun.mjs';
 import * as policyCascade from '../policy-cascade.mjs';
 import * as settingsFiles from '../settings-files.mjs';
@@ -70,6 +71,224 @@ function fixture(test) {
 }
 
 const declined = f => f.log.mock.calls.map(([line]) => line).filter(line => /^mq-same-head-retry-declined:/.test(line));
+
+describe('MQ-RERUN-3 bounded lost-rerun admission', () => {
+  const actualCascade = policyCascade.cascadePolicy;
+  const minute = 60_000, runId = 47462793123;
+  const requestAt = Date.parse('2026-11-07T22:25:00Z');
+  const at = ms => new Date(ms).toISOString();
+  let root;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'mq-rerun-deadline-'));
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.useFakeTimers();
+    vi.setSystemTime(requestAt + 61 * minute);
+    vi.spyOn(settingsFiles, 'readSettings').mockReturnValue({ drain: {} });
+    vi.spyOn(policyCascade, 'cascadePolicy').mockImplementation((policy, tool, options) =>
+      actualCascade(policy, tool, { ...options, env: {}, platform: {}, operatorOverride: {} }));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const setup = (extra = {}) => {
+    const original = { id: 1031, name: 'test-shard (5)', status: 'completed', conclusion: 'failure',
+      head_sha: mergeCommit, app: { slug: 'github-actions', id: 15368 },
+      started_at: at(requestAt - 5 * minute), completed_at: at(requestAt - 4 * minute),
+      details_url: `https://github.com/${repo}/actions/runs/${runId}/job/31`, output: { title: '', summary: '' } };
+    const f = { checks: [original, { ...original, id: 1041, conclusion: 'cancelled',
+      started_at: at(requestAt), completed_at: at(requestAt + minute),
+      details_url: `https://github.com/${repo}/actions/runs/${runId}/job/41` }],
+      record: { id: runId, repository: { full_name: repo }, event: 'merge_group', head_sha: mergeCommit,
+        run_attempt: 2, created_at: at(requestAt - 20 * minute), run_started_at: at(requestAt) },
+      events: [removed()], liveHead: head, mergeState: 'CLEAN', now: requestAt + 61 * minute,
+      main: { id: 900, path: '.github/workflows/ci.yml', head_branch: 'main', event: 'push', head_sha: prior,
+        status: 'completed', conclusion: 'success', created_at: at(requestAt + 10 * minute), updated_at: at(requestAt + 11 * minute) },
+      log: vi.fn(), bindingLog: vi.fn(), ...extra };
+    f.exec = vi.fn((command, args) => {
+      if (command !== 'gh' || args.includes('POST')) throw new Error('unexpected write or host IO');
+      if (args.some(a => a.includes('isInMergeQueue')))
+        return JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: false, headRefOid: f.liveHead } } } });
+      if (args.some(a => a.includes('timelineItems')))
+        return JSON.stringify({ data: { repository: { pullRequest: { timelineItems: { nodes: f.events, pageInfo: { hasPreviousPage: false } } } } } });
+      if (args.includes('mergeStateStatus,headRefOid'))
+        return JSON.stringify({ mergeStateStatus: f.mergeState, headRefOid: f.liveHead });
+      const endpoint = args.find(a => a.startsWith(`repos/${repo}/`)) ?? '';
+      if (endpoint.includes(`/commits/${head}/check-runs`))
+        return JSON.stringify({ total_count: 1, check_runs: [{ id: 3000, name: 'review-gate', status: 'completed', conclusion: 'cancelled' }] });
+      if (endpoint.includes('/check-runs')) return JSON.stringify({ total_count: f.checks.length, check_runs: f.checks });
+      if (/\/actions\/runs\/[0-9]+$/.test(endpoint)) {
+        if (f.runError) throw f.runError;
+        return f.runRaw ?? JSON.stringify(f.records?.[endpoint.split('/').at(-1)] ?? f.record);
+      }
+      if (endpoint.includes('/actions/workflows/ci.yml/runs?')) {
+        const runs = endpoint.includes('created=<') ? [] : [f.main];
+        return JSON.stringify({ total_count: runs.length, workflow_runs: runs });
+      }
+      if (/\/actions\/jobs\/[0-9]+\/logs$/.test(endpoint)) {
+        if (f.logError) throw new Error('fixture unreadable log');
+        return f.jobLog ?? 'AssertionError: fixture code failure\n';
+      }
+      throw new Error(`unexpected fixture read: ${args.join(' ')}`);
+    });
+    f.guard = options => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log, bindingLog: f.bindingLog,
+      now: f.now, readFreeze: () => ({ frozen: false, source: 'fixture' }), appendEvent: null,
+      quarantine: { readList: () => ({ ok: false, error: 'fixture has no quarantine' }), now: () => f.now }, ...options });
+    return f;
+  };
+  const runReads = f => f.exec.mock.calls.filter(([, args]) => args.some(a => /\/actions\/runs\/[0-9]+$/.test(a)));
+  const noPosts = f => expect(f.exec.mock.calls.some(([, args]) => args.includes('POST'))).toBe(false);
+  const retry = f => {
+    const result = f.guard();
+    expect(result.hold).toBe(false);
+    expect(result.line).toMatch(/^mq-same-head-retry:/);
+    expect(result.line).toContain('lost-rerun retry 1/1');
+    expect(result.line).toContain('60 min after the rerun request');
+    noPosts(f);
+    return result;
+  };
+
+  it('D1/E1: first bound removal with a cancelled rerun, fresh green main and CLEAN PR earns one retry', () => {
+    const f = setup();
+    retry(f);
+    expect(runReads(f)).toHaveLength(1);
+    expect(runReads(f)[0]).toEqual(['gh', ['api', `repos/${repo}/actions/runs/${runId}`],
+      expect.objectContaining({ timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+        env: expect.not.objectContaining({ WE_GH_READ_MEMO_DIR: expect.anything() }),
+        throttle: { maxAttempts: 1, env: expect.not.objectContaining({ WE_GH_READ_MEMO_DIR: expect.anything() }) } })]);
+    expect(f.exec.mock.calls.filter(([, args]) => args.some(a => a.includes('/actions/workflows/ci.yml/runs?')))).toHaveLength(2);
+  });
+
+  it.each(['queued', 'in_progress'])('D7: null-start %s reads one record, retries after 60 min, and holds with pending text below', status => {
+    const f = setup();
+    Object.assign(f.checks[1], { status, conclusion: null, started_at: null, completed_at: null });
+    retry(f);
+    f.exec.mockClear();
+    f.now = requestAt + 59 * minute;
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun pending or incomplete; operator must inspect failed jobs before retrying');
+    expect(runReads(f)).toHaveLength(1);
+    noPosts(f);
+  });
+
+  it('D7c: unavailable clock retains null evidence for null-start histories without run GETs or POSTs', () => {
+    const f = setup({ now: null });
+    Object.assign(f.checks[1], { status: 'queued', conclusion: null, started_at: null, completed_at: null });
+    expect(f.guard().reason).toContain('retry evidence unreadable or incomplete');
+    expect(runReads(f)).toEqual([]);
+    noPosts(f);
+  });
+
+  it.each([
+    [1, 1], [2, 0], [2, 1],
+  ])('D2/D3/D6: lost evidence reports both counts: %s removals, %s re-adds', (removals, readds) => {
+    const f = setup();
+    if (readds) f.events.push(added);
+    if (removals === 2) f.events.push(removed());
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain(`lost rerun held: ${removals} failed_checks removals, ${readds} re-adds on this head (retry is 1/1 only)`);
+    expect(declined(f).join('\n')).toContain('lost rerun held:');
+    expect(f.log.mock.calls.flat().some(line => line.startsWith('mq-same-head-retry:'))).toBe(false);
+    noPosts(f);
+  });
+
+  it('D3b: latest real failure evidence supersedes the lost-rerun digest after the second removal', () => {
+    const f = setup({ events: [removed(), added, removed()] });
+    f.checks[1].conclusion = 'failure';
+    const result = f.guard();
+    expect(result.hold).toBe(true);
+    expect(result.reason).toContain('rerun failed; operator must inspect failed jobs and enqueue manually');
+    expect(result.reason).not.toContain('lost rerun held:');
+    noPosts(f);
+  });
+
+  it.each(['red main', 'BEHIND', 'other tested head'])('D4: lost class never authorizes %s', kind => {
+    const timeline = { nodes: [removed()], hasPreviousPage: false };
+    if (kind === 'other tested head') timeline.nodes[0].beforeCommit.parents.nodes[1].oid = prior;
+    const result = decideMqSameHead({ repo, pr, head, timeline,
+      retryEvidence: { infra: 'rerun-lost', mainGreen: kind !== 'red main', mergeState: kind === 'BEHIND' ? 'BEHIND' : 'CLEAN' } });
+    expect(result.line ?? '').not.toContain('lost-rerun retry');
+    if (kind !== 'other tested head') expect(result.hold).toBe(true);
+  });
+
+  it.each(['infra', 'flaky-test'])('D6 control: %s retains the existing two-removal decision', infra => {
+    const timeline = { nodes: [removed(), added, removed()], hasPreviousPage: false };
+    const result = decideMqSameHead({ pr, head, timeline, retryEvidence: { infra, mainGreen: true, mergeState: 'CLEAN' } });
+    expect(result.hold).toBe(infra === 'flaky-test');
+    expect(result.line).toBe(infra === 'infra'
+      ? `mq-same-head-retry: #${pr} head ${head} — failed_checks infra retry 2/2 (main green, PR CLEAN, infra)`
+      : `mq-same-head-failed: #${pr} head ${head} — failed_checks (exact-test proof missing, unreadable or incomplete); operator must inspect history and enqueue manually`);
+  });
+
+  it.each(['moved head', 're-add', 'second removal', 'red main', 'failed successor', 'attempt 3'])(
+    'D5: the final admission re-reads live evidence and holds after %s', change => {
+      const f = setup(), enqueue = vi.fn();
+      retry(f);
+      if (change === 'moved head') f.liveHead = prior;
+      if (change === 're-add') f.events.push(added);
+      if (change === 'second removal') f.events.push(removed());
+      if (change === 'red main') f.main.conclusion = 'failure';
+      if (change === 'failed successor') f.checks[1].conclusion = 'failure';
+      if (change === 'attempt 3') f.record.run_attempt = 3;
+      const final = f.guard({ allowAlreadyQueued: false });
+      if (!final.hold) enqueue();
+      expect(final.hold).toBe(true);
+      expect(enqueue).not.toHaveBeenCalled();
+      noPosts(f);
+    });
+
+  it.each(['throw', 'timeout', 'malformed', 'missing record', 'wrong run', 'wrong commit', 'old main', 'stale main', 'unreadable log', 'overlong log'])(
+    'D8/E2/E3: %s evidence retains the hold', kind => {
+      const f = setup();
+      if (kind === 'throw') f.runError = new Error('fixture run unavailable');
+      if (kind === 'timeout') f.runError = Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' });
+      if (kind === 'malformed') f.runRaw = '{';
+      if (kind === 'missing record') f.record = null;
+      if (kind === 'wrong run') f.record.id++;
+      if (kind === 'wrong commit') f.record.head_sha = prior;
+      if (kind === 'old main') f.main.created_at = at(requestAt - 10 * minute);
+      if (kind === 'stale main') f.now = requestAt + 5 * 60 * minute;
+      if (kind === 'unreadable log') f.logError = true;
+      if (kind === 'overlong log') f.jobLog = 'x'.repeat(513);
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      if (kind === 'unreadable log') expect(result.reason).toContain('job log evidence unreadable or incomplete');
+      noPosts(f);
+    });
+
+  it('E4: below-deadline cancelled evidence keeps RC text unchanged', () => {
+    const f = setup({ now: requestAt + 59 * minute });
+    expect(f.guard().reason).toContain('rerun cancelled; failure evidence goes to the recovery route');
+    noPosts(f);
+  });
+
+  it('D8: three qualifying runs make zero run GETs and hold', () => {
+    const f = setup();
+    f.checks = [0, 1, 2].flatMap(n => f.checks.map((c, i) => ({ ...c, id: 5000 + 10 * n + i,
+      name: `test-shard (${n + 1})`, details_url: `https://github.com/${repo}/actions/runs/${runId + n}/job/${31 + i}` })));
+    expect(f.guard().hold).toBe(true);
+    expect(runReads(f)).toEqual([]);
+    noPosts(f);
+  });
+
+  it.each([2, 3, 4])('D9: run-record reads spend only budget beyond the two main-CI calls: %s remaining', budget => {
+    const f = setup();
+    const secondRecord = { ...f.record, id: runId + 1 };
+    f.records = { [runId]: f.record, [runId + 1]: secondRecord };
+    f.checks.push(...f.checks.map((c, i) => ({ ...c, id: c.id + 100,
+      details_url: `https://github.com/${repo}/actions/runs/${runId + 1}/job/${31 + i}` })));
+    const result = deadlineSafety.readMqRerunRuns({ checks: f.checks, repo, now: f.now, exec: f.exec, budget });
+    expect(result.budget).toBe(2);
+    expect(result.rerunRuns).toEqual([f.record, secondRecord].slice(0, budget - 2));
+    expect(runReads(f)).toHaveLength(budget - 2);
+    expect(new Set(runReads(f).map(([, args]) => args.at(-1))).size).toBe(budget - 2);
+    noPosts(f);
+  });
+});
 
 describe('S1 copy histories through mqSameHeadGuard', () => {
   const actualCascade = policyCascade.cascadePolicy;

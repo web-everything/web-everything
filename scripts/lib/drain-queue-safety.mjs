@@ -1,5 +1,5 @@
 /** Queue admission and removal share this policy and head-bound red-team evidence. */
-import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
+import { inspectMqReruns, mqRerunRunIds, requestMqReruns } from './drain-mq-flake-rerun.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
@@ -174,7 +174,9 @@ function mqSameHeadHold({ pr, head }, reason, code) {
 }
 
 /** Only the merge-group commit's second parent identifies the tested PR head (timeline or REST).
- * Skip any removal affirmatively bound to another head; unreadable binding retains today's hold. */
+ * Skip any removal affirmatively bound to another head; unreadable binding retains today's hold.
+ * MQ-RERUN-3: lost-rerun evidence earns one fresh group only on the first failed_checks removal,
+ * with no re-add, CLEAN PR and green main created after removal. All global gates still apply. */
 export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence } = {}) {
   const hold = (reason, code) => mqSameHeadHold({ pr, head }, reason, code);
   const currentHead = mqOid(head);
@@ -244,9 +246,11 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
   // Evidence-backed flake: the same failing test(s) passed on the PR head's CI and on a later main run. Once per head.
   const flakeRetry = retryEvidence?.infra === 'flaky-test' && retryEvidence.mainGreen === true
     && retryEvidence.mergeState === 'CLEAN' && failedChecksRemovals === 1 && reenqueuedAfterFailure === 0;
+  const lostRetry = retryEvidence?.infra === 'rerun-lost' && retryEvidence.mainGreen === true
+    && retryEvidence.mergeState === 'CLEAN' && failedChecksRemovals === 1 && reenqueuedAfterFailure === 0;
   const exactTestRetry = retryEvidence?.infra === 'exact-test' && retryEvidence.mainGreen === true
     && retryEvidence.mergeState === 'CLEAN' && failedChecksRemovals === 2 && reenqueuedAfterFailure === 1;
-  if (failedChecksRemovals > 0 && !cancelledRetry && !quarantineRetry && !flakeRetry && !exactTestRetry && !(retryEvidence?.mainGreen === true
+  if (failedChecksRemovals > 0 && !cancelledRetry && !quarantineRetry && !flakeRetry && !lostRetry && !exactTestRetry && !(retryEvidence?.mainGreen === true
     && ['infra', 'main-red', 'rerun-green'].includes(retryEvidence.infra) && retryEvidence.mergeState === 'CLEAN'))
     // A re-entry after a failed removal never authorizes the author-recovery route (it ends differently
     // from a plain "— failed_checks" hold), so a spent first retry stays with the operator.
@@ -265,6 +269,7 @@ export function decideMqSameHead({ pr, head, timeline, mergeState, retryEvidence
     ? hold((cancelledRetry ? `failed_checks cancelled/regroup retry ${reenqueuedAfterFailure + 1}/${cancelledMax} (no failed required job; cancelled: ${retryEvidence.cancelledNames.join(', ')}; aggregate derived: ${retryEvidence.derivedNames.join(', ') || 'none'}; PR CLEAN)`
       : quarantineRetry ? 'failed_checks quarantine retry 1/1 (every failing test quarantined, PR CLEAN)'
       : flakeRetry ? 'failed_checks flake retry 1/1 (failing test(s) passed on the PR head CI and on a later main run, PR CLEAN)'
+      : lostRetry ? 'failed_checks lost-rerun retry 1/1 (rerun cancelled, ended without a verdict, or unfinished 60 min after the rerun request; main green after the ejection; PR CLEAN)'
       : exactTestRetry ? 'failed_checks exact-test retry 2/2 (sole failing test passed on the PR head CI, same head, PR CLEAN, main green)'
       : `failed_checks infra retry ${failedChecksRemovals}/2 (main green, PR CLEAN, ${retryEvidence.infra}${retryEvidence.infra === 'rerun-green' ? ' — rerun-confirmed flake' : ''})`) + retryDetails).line
       .replace(/^mq-same-head-failed:/, 'mq-same-head-retry:')
@@ -963,6 +968,23 @@ export function mqCheckHistoryState(checks, commit, now) {
   return { checksState: 'valid', inFlight, activeStartedAt: missingStart ? null : activeStartedAt };
 }
 
+/** Run-record reads share the caller's budget and never spend its two-call main-CI reserve.
+ * Return the remaining budget so later readers cannot spend these GETs a second time.
+ * Read or parse failures propagate to the evidence reader's existing fail-closed catch. */
+export function readMqRerunRuns({ checks, repo, now, exec, budget }) {
+  if (!Number.isSafeInteger(budget) || budget < 0 || budget > 30) throw new Error('invalid retry evidence budget');
+  const rerunRuns = [];
+  if (Number.isFinite(now)) for (const id of mqRerunRunIds(checks)) {
+    if (budget <= 2) break; // No request time: keep the hold for operator inspection.
+    budget--;
+    rerunRuns.push(JSON.parse(exec('gh', ['api', `repos/${repo}/actions/runs/${id}`], {
+      encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 },
+    })));
+  }
+  return { rerunRuns, budget };
+}
+
 /** At most ten failed jobs, with metadata, logs, reruns and main pages sharing a 30-call budget.
  * Incomplete evidence leaves the historical hold in place for operator inspection.
  */
@@ -1005,6 +1027,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
       throw new Error('truncated retry evidence; operator must inspect full history');
     };
     const rawChecks = readPages(`repos/${repo}/commits/${oid}/check-runs?filter=all`, 'check_runs');
+    const records = readMqRerunRuns({ checks: rawChecks, repo, now, exec, budget });
+    budget = records.budget;
     if (rerunState) Object.assign(rerunState, mqCheckHistoryState(rawChecks, oid, now));
     const cancelled = check => ['cancelled', 'startup_failure'].includes(check.conclusion);
     const passingCheck = check => ['success', 'neutral', 'skipped'].includes(check.conclusion);
@@ -1015,7 +1039,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
       && rawFailed.every(check => cancelled(check) || check.conclusion === 'failure'
         && retryPolicy.mqAggregateJobs.includes(localJob(check.name)));
     const ejectAfter = retryPolicy.mqEjectAfterFailures ?? 1;
-    const attempts = inspectMqReruns({ checks: rawChecks, repo, commit: oid, removedAt, maxFailures: ejectAfter });
+    const attempts = inspectMqReruns({ checks: rawChecks, repo, commit: oid, removedAt, maxFailures: ejectAfter,
+      now, rerunRuns: records.rerunRuns });
     if (rerunState && attempts.candidates.some(id => mqRerunSubmissions.get(rerunScope)?.has(`${repo}#${id}`)))
       rerunState.requested = true;
     // Shadow: what the validator would say at 3, so the live evidence exists before the setting is raised.
@@ -1533,6 +1558,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
           && !newest.some(run => run.status !== 'completed');
       } catch { /* Unknown evidence leaves P held, with the named and latest attempt in the decline. */ }
     }
+    const rerunLost = attempts.lost === true && !logReason && !overlongLine && !hasAggregateCandidates
+      && deciding?.conclusion === 'success' && !stale && timestamp(deciding.created_at) > removedAt;
     return { mainGreen: !!deciding && !stale && deciding.conclusion === 'success' && settledGreen,
       mainRunId: deciding?.id ?? null,
       mainGreenReason: !settledGreen ? freezeMainReason
@@ -1540,7 +1567,10 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
         : `newest completed run ${deciding.id} ${stale ? 'stale (older than 2h); wait for fresh main CI before retrying' : `concluded ${deciding.conclusion}`}`,
       failedNames,
       derivedNames,
-      infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : !hasAggregateCandidates && !logReason && !overlongLine && mainRed ? 'main-red' : null,
+      infra: blocked ? null : infra ? (attempts.confirmed ? 'rerun-green' : 'infra') : flaky ? 'flaky-test' : rerunLost ? 'rerun-lost' : !hasAggregateCandidates && !logReason && !overlongLine && mainRed ? 'main-red' : null,
+      ...(rerunLost ? { failedChecksRemovals: removals.length,
+        reenqueuedAfterFailure: timeline.nodes.slice(timeline.nodes.indexOf(removals[0]) + 1)
+          .filter(event => event?.__typename === 'AddedToMergeQueueEvent').length } : {}),
       logReason: overlongLine && !blocked && !infra && !flaky && !hasAggregateCandidates && !logReason && mainRed
         ? `non-infrastructure job log within ${MQ_INFRA_LINE_CHARS}-character line scan limit; operator must inspect failed jobs and enqueue manually`
         : logReason,
@@ -1556,6 +1586,9 @@ function mqRetryDeclineReason(evidence, holdLine) {
   return (evidence?.flakeReason ? `${base}; flake evidence: ${evidence.flakeReason}` : base) + (evidence?.shadow ?? '');
 }
 function mqRetryDeclineReasonBase(evidence, holdLine) {
+  if (evidence?.infra === 'rerun-lost' && evidence.mainGreen === true && evidence.mergeState === 'CLEAN'
+    && (evidence.failedChecksRemovals > 1 || evidence.reenqueuedAfterFailure > 0))
+    return `lost rerun held: ${evidence.failedChecksRemovals} failed_checks removals, ${evidence.reenqueuedAfterFailure} re-adds on this head (retry is 1/1 only)`;
   if (evidence?.infra === 'cancelled-regroup' && /already spent/.test(holdLine ?? ''))
     return 'cancelled/regroup retry bound reached; operator must inspect history and enqueue manually';
   if (/removals on this head|already spent/.test(holdLine ?? '')) return 'retry bound reached (this head already had its single retry)';
@@ -1564,7 +1597,7 @@ function mqRetryDeclineReasonBase(evidence, holdLine) {
   if (['quarantined', 'cancelled-regroup'].includes(evidence.infra))
     return `PR is not CLEAN (${typeof evidence.mergeState === 'string' && /^[A-Z_]{1,32}$/.test(evidence.mergeState) ? evidence.mergeState : 'unknown'})`;
   if (evidence.mainGreen !== true) return `main CI is not green (${evidence.mainGreenReason ?? 'no completed run'})`;
-  if (!['infra', 'main-red', 'flaky-test', 'exact-test'].includes(evidence.infra))
+  if (!['infra', 'main-red', 'flaky-test', 'exact-test', 'rerun-lost'].includes(evidence.infra))
     return `non-infrastructure failed check(s): ${(evidence.failedNames ?? []).join(', ') || 'unknown'}; main was not red at removal`;
   if (evidence.mergeState !== 'CLEAN') return `PR is not CLEAN (${typeof evidence.mergeState === 'string' && /^[A-Z_]{1,32}$/.test(evidence.mergeState) ? evidence.mergeState : 'unknown'})`;
   return 'retry conditions not met';

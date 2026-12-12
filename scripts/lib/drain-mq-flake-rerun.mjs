@@ -9,11 +9,19 @@
  * MQ-RERUN-2: preserve every distinct failure identity. Equal names and timestamps can
  * belong to parallel jobs, so they cannot prove that a failure was copied across reruns.
  * Ambiguous histories require operator inspection at the existing failure cap.
+ * MQ-RERUN-3: a finite clock and an Actions run record bound to this repository, merge-group
+ * commit and attempt 2 can prove a single rerun lost at 60 min after run_started_at.
+ * Cancelled, verdict-less or unfinished attempts qualify; failures never do. Only the live
+ * reader supplies these records. Without a clock the historical result is unchanged.
+ * Lost evidence buys one fresh queue group, on the first failed_checks removal with no re-add,
+ * a CLEAN PR and green main created after the ejection; it never bypasses required checks.
  */
 export const RERUN_CANCELLED_REASON = 'rerun cancelled; failure evidence goes to the recovery route';
+export const MQ_RERUN_DEADLINE_MS = 3_600_000;
 const claims = new WeakMap();
 const stamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
 const completed = check => check.status === 'completed' && Number.isFinite(stamp(check.completed_at));
+const actions = check => check.app?.slug === 'github-actions' && check.app?.id === 15368;
 
 export function mqActionsJob(check, repo) {
   try {
@@ -23,6 +31,26 @@ export function mqActionsJob(check, repo) {
       || `${match[1]}/${match[2]}` !== repo || !Number.isSafeInteger(Number(match[4]))) return null;
     return { run: match[3], id: Number(match[4]) };
   } catch { return null; }
+}
+
+/** Identity-only discovery, before attempt matching: null-start reruns still need a run read.
+ * More than two distinct runs refuses discovery; the caller retains its operator-visible hold. */
+export function mqRerunRunIds(checkRuns) {
+  const runs = new Set(), failedRuns = new Set();
+  for (const original of checkRuns.filter(c => c.conclusion === 'failure' && actions(c)).sort((a, b) => a.id - b.id)) {
+    let repo;
+    try { repo = new URL(original.details_url).pathname.split('/').slice(1, 3).join('/'); }
+    catch { continue; } // No validated Actions identity, so no run can be read.
+    const job = mqActionsJob(original, repo);
+    if (!job || !Number.isSafeInteger(Number(job.run))) continue;
+    const successors = checkRuns.filter(c => c.name === original.name && c.id > original.id
+      && actions(c) && mqActionsJob(c, repo)?.run === job.run);
+    if (successors.some(c => c.conclusion === 'failure')) failedRuns.add(Number(job.run));
+    if (!successors.some(c => !['success', 'failure'].includes(c.conclusion))) continue;
+    runs.add(Number(job.run));
+  }
+  for (const id of failedRuns) runs.delete(id);
+  return runs.size > 2 ? [] : [...runs];
 }
 
 /**
@@ -58,8 +86,27 @@ function mqChain(checks, repo, commit, original, removedAt) {
 }
 
 /** Only complete, commit-bound history can establish a flake or authorize a rerun. */
-export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, maxFailures = 1 }) {
+export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, maxFailures = 1, now, rerunRuns }) {
   const checks = rawChecks, ignored = [];
+  const clocked = maxFailures === 1 && Number.isFinite(now) && Array.isArray(rerunRuns) && rerunRuns.length > 0;
+  const requestTime = original => {
+    if (!clocked) return NaN;
+    const id = Number(mqActionsJob(original, repo)?.run);
+    if (!Number.isSafeInteger(id)) return NaN;
+    const records = rerunRuns.filter(r => r?.id === id);
+    if (records.length !== 1) return NaN;
+    const r = records[0], requested = stamp(r.run_started_at);
+    return r.repository?.full_name === repo && r.event === 'merge_group' && r.head_sha === commit
+      && r.run_attempt === 2 && requested > stamp(original.completed_at) && requested <= now ? requested : NaN;
+  };
+  // Keep the existing started-at match. Only a bound attempt-2 record can order a null start.
+  const successor = (check, original) => check.id !== original.id && check.name === original.name
+    && check.head_sha === commit && mqActionsJob(check, repo)?.run === mqActionsJob(original, repo)?.run
+    && mqActionsJob(check, repo)?.id !== mqActionsJob(original, repo)?.id
+    && (stamp(check.started_at) > stamp(original.completed_at)
+      || clocked && check.id > original.id && actions(original) && actions(check)
+        && check.started_at === null && ['queued', 'in_progress'].includes(check.status)
+        && Number.isFinite(requestTime(original)));
   const failed = checks.filter(check => check.conclusion === 'failure');
   // Beyond the single-rerun default, refused evidence must hold: a reason keeps the main-red fallback from retrying.
   const refusal = maxFailures === 1 ? undefined : 'rerun chain evidence invalid or ambiguous; operator must inspect failed jobs and enqueue manually';
@@ -77,7 +124,7 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
     groups.get(key).push(check);
   }
   const originals = [], candidates = [], candidateJobs = [];
-  let confirmed = true, retryFailed = false, worst = 0, allCancelled = true;
+  let confirmed = true, retryFailed = false, worst = 0, allCancelled = true, allSettled = true, sawLost = false;
   for (const failures of groups.values()) {
     failures.sort((a, b) => stamp(a.completed_at) - stamp(b.completed_at));
     const original = failures[0], originalJob = mqActionsJob(original, repo);
@@ -95,14 +142,20 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
       }
       continue;
     }
-    const attempts = checks.filter(check => check.id !== original.id && check.name === original.name
-      && check.head_sha === commit && mqActionsJob(check, repo)?.run === originalJob.run
-      && mqActionsJob(check, repo)?.id !== originalJob.id
-      && stamp(check.started_at) > stamp(original.completed_at));
+    const attempts = checks.filter(check => successor(check, original));
     // A second failure is head-failure evidence, even if a third attempt goes green.
     if (failures.length > 1) retryFailed = true;
-    if (attempts.length !== 1 || !completed(attempts[0]) || attempts[0].conclusion !== 'success'
-      || stamp(attempts[0].completed_at) < stamp(attempts[0].started_at)) confirmed = false;
+    const green = attempts.length === 1 && completed(attempts[0]) && attempts[0].conclusion === 'success'
+      && stamp(attempts[0].completed_at) >= stamp(attempts[0].started_at);
+    if (!green) confirmed = false;
+    const tail = attempts[0];
+    const lost = clocked && attempts.length === 1 && actions(original) && actions(tail) && tail.id > original.id
+      && now - requestTime(original) >= MQ_RERUN_DEADLINE_MS
+      && (['queued', 'in_progress'].includes(tail.status) && tail.conclusion === null
+        || completed(tail) && ['cancelled', 'timed_out', 'skipped', 'neutral', 'stale', 'action_required'].includes(tail.conclusion)
+          && stamp(tail.completed_at) >= stamp(tail.started_at));
+    if (lost) sawLost = true;
+    if (!green && !lost) allSettled = false;
     // RC: a terminal cancelled rerun is not "pending"; every group must have exactly one completed cancelled attempt.
     if (attempts.length !== 1 || !completed(attempts[0]) || attempts[0].conclusion !== 'cancelled') allCancelled = false;
     if (!attempts.length && failures.length === 1) {
@@ -114,14 +167,17 @@ export function inspectMqReruns({ checks: rawChecks, repo, commit, removedAt, ma
   // Leave unrelated unknown/in-progress checks visible to the caller's fail-closed validation.
   const selected = checks.filter(check => originalIds.has(check.id) || ![...groups.values()].some(group => {
     const original = group[0];
+    if (clocked) return successor(check, original);
     return check.name === original.name && check.head_sha === commit
       && mqActionsJob(check, repo)?.run === mqActionsJob(original, repo).run
       && stamp(check.started_at) > stamp(original.completed_at);
   }));
+  const lost = clocked && !retryFailed && sawLost && allSettled;
   return { checks: selected, ignored, confirmed: confirmed && !retryFailed, failures: worst || undefined,
+    ...(lost ? { lost: true } : {}),
     candidates: retryFailed ? [] : [...new Set(candidates)],
     candidateJobs: retryFailed ? [] : candidateJobs,
-    reason: retryFailed ? `rerun failed${maxFailures > 1 ? ` ${worst}/${maxFailures}` : ''}; operator must inspect failed jobs and enqueue manually`
+    reason: lost ? null : retryFailed ? `rerun failed${maxFailures > 1 ? ` ${worst}/${maxFailures}` : ''}; operator must inspect failed jobs and enqueue manually`
       : !confirmed && !candidates.length ? (maxFailures === 1 && allCancelled
         ? RERUN_CANCELLED_REASON
         : 'rerun pending or incomplete; operator must inspect failed jobs before retrying') : null };

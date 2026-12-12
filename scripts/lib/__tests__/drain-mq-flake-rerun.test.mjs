@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { inspectMqReruns, requestMqReruns } from '../drain-mq-flake-rerun.mjs';
+import * as deadlineReruns from '../drain-mq-flake-rerun.mjs';
 
 const repo = 'fixture/drain', commit = 'a'.repeat(40);
 const check = (id, conclusion = 'failure', start = '2026-11-01T12:00:00Z', end = '2026-11-01T12:01:00Z') => ({
@@ -9,6 +10,159 @@ const check = (id, conclusion = 'failure', start = '2026-11-01T12:00:00Z', end =
 });
 const inspect = checks => inspectMqReruns({ checks, repo, commit, removedAt: Date.parse('2026-11-01T12:02:00Z') });
 const later = (id, conclusion) => check(id, conclusion, '2026-11-01T12:03:00Z', '2026-11-01T12:04:00Z');
+
+describe('MQ-RERUN-3 lost rerun deadline', () => {
+  const minute = 60_000, requested = Date.parse('2026-11-01T12:03:00Z'), runId = 47462793123;
+  const cancelledReason = 'rerun cancelled; failure evidence goes to the recovery route';
+  const pendingReason = 'rerun pending or incomplete; operator must inspect failed jobs before retrying';
+  const original = (extra = {}) => ({ ...check(21), app: { slug: 'github-actions', id: 15368 },
+    details_url: `https://github.com/${repo}/actions/runs/${runId}/job/21`, ...extra });
+  const successor = (extra = {}) => ({ ...original(), ...later(41, 'cancelled'),
+    details_url: `https://github.com/${repo}/actions/runs/${runId}/job/41`, ...extra });
+  const record = (extra = {}) => ({ id: runId, repository: { full_name: repo }, event: 'merge_group',
+    head_sha: commit, run_attempt: 2, created_at: '2026-11-01T11:00:00Z',
+    run_started_at: new Date(requested).toISOString(), ...extra });
+  const run = (checks = [original(), successor()], extra = {}) => inspectMqReruns({ checks, repo, commit,
+    removedAt: Date.parse('2026-11-01T12:02:00Z'), now: requested + 61 * minute, rerunRuns: [record()], ...extra });
+  const lost = result => {
+    expect(result.lost).toBe(true);
+    expect(result.reason).toBeNull();
+    expect(result.candidates).toEqual([]);
+    expect(result.candidateJobs).toEqual([]);
+    expect(result.confirmed).toBe(false);
+  };
+
+  it('N1/N11: cancelled at 60 min is lost; 1 ms below the deadline keeps RC', () => {
+    expect(deadlineReruns.MQ_RERUN_DEADLINE_MS).toBe(3_600_000);
+    lost(run());
+    lost(run(undefined, { now: requested + 60 * minute }));
+    const young = run(undefined, { now: requested + 60 * minute - 1 });
+    expect(young.lost).not.toBe(true);
+    expect(young.reason).toBe(cancelledReason);
+  });
+
+  it('N2/N2b: young cancelled and started in-progress reruns keep their exact reasons', () => {
+    expect(run(undefined, { now: requested + 59 * minute }).reason).toBe(cancelledReason);
+    expect(run([original(), successor({ status: 'in_progress', conclusion: null, completed_at: null })],
+      { now: requested + 59 * minute }).reason).toBe(pendingReason);
+  });
+
+  it.each(['cancelled', 'queued', 'in_progress'])('N3/N6c/N9: unclocked %s histories deep-equal the legacy result', kind => {
+    const checks = [original(), successor(kind === 'cancelled' ? {} :
+      { status: kind, conclusion: null, started_at: null, completed_at: null })];
+    const baseline = inspect(checks);
+    for (const now of [undefined, NaN, Infinity, null]) {
+      expect(run(checks, { now, rerunRuns: undefined })).toEqual(baseline);
+      expect(run(checks, { now })).toEqual(baseline);
+    }
+    expect(run(checks, { rerunRuns: undefined })).toEqual(baseline);
+  });
+
+  it.each(['timed_out', 'skipped', 'neutral', 'stale', 'action_required'])(
+    'N5: %s is lost only past the deadline with a valid completion', conclusion => {
+      const checks = [original(), successor({ conclusion })];
+      lost(run(checks));
+      expect(run(checks, { now: requested + 59 * minute }).reason).toBe(pendingReason);
+      for (const completed_at of [undefined, null, 'bad'])
+        expect(run([original(), successor({ conclusion, completed_at })]).lost).not.toBe(true);
+    });
+
+  it.each(['queued', 'in_progress'])('N6: null-start %s reruns are pending when young and lost at the deadline', status => {
+    const checks = [original(), successor({ status, conclusion: null, started_at: null, completed_at: null })];
+    lost(run(checks));
+    const young = run(checks, { now: requested + 30 * minute });
+    expect(young.reason).toBe(pendingReason);
+    expect(young.candidates).toEqual([]);
+    expect(young.checks).toEqual([checks[0]]);
+    expect(young.lost).not.toBe(true);
+    expect(run([checks[0], { ...checks[1], id: checks[0].id - 1 }]).lost).not.toBe(true);
+  });
+
+  it.each([{ slug: 'other', id: 15368 }, { slug: 'github-actions', id: 1 }, undefined])(
+    'N7: wrong Actions identity cannot establish lost evidence: %j', app => {
+      expect(run([original(), successor({ app })]).lost).not.toBe(true);
+      expect(run([original({ app }), successor()]).lost).not.toBe(true);
+    });
+
+  it('N8/N15: every unconfirmed group must have exactly one lost successor; failure always wins', () => {
+    const second = [original({ name: 'second' }), successor({ name: 'second', conclusion: 'success' })];
+    lost(run([original(), successor(), ...second]));
+    const young = record({ id: 800, run_started_at: new Date(requested + 40 * minute).toISOString() });
+    const another = [original({ name: 'second', details_url: `https://github.com/${repo}/actions/runs/800/job/22` }),
+      successor({ name: 'second', status: 'in_progress', conclusion: null, completed_at: null,
+        details_url: `https://github.com/${repo}/actions/runs/800/job/42` })];
+    expect(run([original(), successor(), ...another], { rerunRuns: [record(), young] }).lost).not.toBe(true);
+    expect(run([original(), successor(), successor({ id: 1061,
+      details_url: `https://github.com/${repo}/actions/runs/${runId}/job/61` })]).lost).not.toBe(true);
+    for (const checks of [[original(), successor({ conclusion: 'failure' })],
+      [original(), successor(), second[0], { ...second[1], conclusion: 'failure' }]]) {
+      const result = run(checks, { now: requested + 5 * 60 * minute });
+      expect(result.reason).toMatch(/^rerun failed;/);
+      expect(result.lost).not.toBe(true);
+    }
+  });
+
+  it('N10/N14: cancelled head-only reviews and successful histories give no lost evidence', () => {
+    const reviews = Array.from({ length: 6 }, (_, i) => successor({ id: 2000 + i, name: 'review-gate', head_sha: 'f'.repeat(40) }));
+    expect(run(reviews).lost).not.toBe(true);
+    lost(run([...reviews, original(), successor()]));
+    for (const checks of [[successor({ conclusion: 'success' })], [original(), successor({ conclusion: 'success' })]])
+      expect(run(checks)).toEqual(inspect(checks));
+  });
+
+  it.each([
+    ['no record', null], ['missing request time', { run_started_at: undefined }],
+    ['null request time', { run_started_at: null }], ['bad request time', { run_started_at: 'bad' }],
+    ['future request', { run_started_at: '2027-01-01T00:00:00Z' }],
+    ['request at original completion', { run_started_at: '2026-11-01T12:01:00Z' }],
+    ['request before original completion', { run_started_at: '2026-11-01T12:00:00Z' }],
+    ['wrong run', { id: runId + 1 }], ['wrong repository', { repository: { full_name: 'other/repo' } }],
+    ['wrong commit', { head_sha: 'b'.repeat(40) }], ['wrong event', { event: 'push' }],
+    ['attempt 1', { run_attempt: 1 }], ['attempt 3', { run_attempt: 3 }],
+  ])('N12/N13: %s cannot start the lost clock', (_name, extra) => {
+    const result = run(undefined, { rerunRuns: extra ? [record(extra)] : [] });
+    expect(result.lost).not.toBe(true);
+    expect(result.reason).toBe(cancelledReason);
+  });
+
+  it('ambiguous duplicate records and a successor from another commit never establish lost evidence', () => {
+    expect(run(undefined, { rerunRuns: [record(), record()] }).lost).not.toBe(true);
+    expect(run([original(), successor({ head_sha: 'b'.repeat(40) })]).lost).not.toBe(true);
+    expect(run(undefined, { maxFailures: 3 }).lost).not.toBe(true);
+  });
+
+  const discover = checks => deadlineReruns.mqRerunRunIds(checks);
+  it.each([
+    { status: 'queued', conclusion: null, started_at: null, completed_at: null },
+    { conclusion: 'cancelled' }, { conclusion: 'timed_out' },
+  ])('N16: discovers unsettled run IDs without any timestamps: %j', extra => {
+    const checks = [original(), successor(extra)];
+    expect(discover(checks)).toEqual([runId]);
+    expect(discover(checks.map(c => ({ ...c, started_at: undefined, completed_at: undefined })))).toEqual([runId]);
+    expect(discover(checks.map(c => ({ ...c, started_at: 'bad', completed_at: '2020-01-01' })).reverse())).toEqual([runId]);
+  });
+
+  it.each([
+    { conclusion: 'failure' }, { conclusion: 'success' }, { app: { slug: 'other', id: 15368 } },
+    { app: { slug: 'github-actions', id: 1 } }, { id: 1 }, { details_url: 'bad' },
+    { details_url: `https://evil.example/${repo}/actions/runs/${runId}/job/41` },
+    { details_url: `https://github.com/other/repo/actions/runs/${runId}/job/41` },
+  ])('N16: refuses an ineligible successor: %j', extra => {
+    expect(discover([original(), successor(extra)])).toEqual([]);
+  });
+
+  it('N16: distinct discovery is ordered by original check ID, caps at two, and never hides a failure', () => {
+    const group = (id, n) => [original({ id, name: `unit-${n}`, details_url: `https://github.com/${repo}/actions/runs/${n}/job/21` }),
+      successor({ id: id + 100, name: `unit-${n}`, details_url: `https://github.com/${repo}/actions/runs/${n}/job/41` })];
+    const first = group(10, 900), second = group(20, 800);
+    expect(discover([...second, ...first].reverse())).toEqual([900, 800]);
+    expect(discover([...first, ...group(30, 900).map(c => ({ ...c, name: 'second job on the same run' }))])).toEqual([900]);
+    expect(discover([...first, ...second, ...group(30, 700)])).toEqual([]);
+    expect(discover([original()])).toEqual([]);
+    expect(discover([original(), successor(), successor({ id: 1061, conclusion: 'failure',
+      details_url: `https://github.com/${repo}/actions/runs/${runId}/job/61` })])).toEqual([]);
+  });
+});
 
 describe('one-shot MQ rerun requests', () => {
   it('confirms a later completed successful rerun on the same commit without another POST', () => {
