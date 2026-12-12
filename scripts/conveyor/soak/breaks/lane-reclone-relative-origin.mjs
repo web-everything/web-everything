@@ -1,6 +1,6 @@
 /** PR #7823: a lane-launched reclone must resolve an explicit local origin from the caller. */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,21 +26,21 @@ export function replayRelativeOrigin(root = ROOT) {
     WE_LANE_BACKUP_ROOT: join(base, 'backup'), WE_TEST_HOST_LOAD1: '0', WE_TEST_HOST_MEMORY_MB: '1000000',
     LANE_POOL_ROOT: pool, LANE_POOL_AUTO_RECOVER: '0', LANE_POOL_FREE_LIST_FILE: join(base, 'free.json'),
   };
-  const git = (args, cwd = base) => execFileSync('git', args, {
-    cwd, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+  // Keep each command literal so the push gate can pin its identity, not just its count.
+  const cwd = base, encoding = 'utf8', timeout = 10_000, maxBuffer = 1024 * 1024;
+  const stdio = ['ignore', 'pipe', 'pipe'];
   try {
     for (const dir of [home, seed, bin, join(base, 'origin'), join(pool, 'web-everything')]) mkdirSync(dir, { recursive: true });
     for (const name of ['ps', 'pgrep', 'launchctl', 'gh']) writeFileSync(join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     writeFileSync(join(seed, 'seed.txt'), 'main\n');
     writeFileSync(join(seed, '.gitignore'), '.env.local\n.claude/settings.local.json\n.claude/lane-ports.json\n');
-    git(['init', '--quiet', '--initial-branch=main'], seed);
-    git(['add', 'seed.txt', '.gitignore'], seed);
-    git(['commit', '--quiet', '-m', 'seed'], seed);
-    git(['clone', '--quiet', '--bare', seed, origin]);
-    git(['clone', '--quiet', '--no-hardlinks', origin, caller]);
-    git(['clone', '--quiet', '--no-hardlinks', origin, target]);
-    const head = git(['rev-parse', 'HEAD'], target);
+    execFileSync('git', ['-C', seed, 'init', '--quiet', '--initial-branch=main'], { cwd, env, encoding, timeout, maxBuffer, stdio });
+    execFileSync('git', ['-C', seed, 'add', 'seed.txt', '.gitignore'], { cwd, env, encoding, timeout, maxBuffer, stdio });
+    execFileSync('git', ['-C', seed, 'commit', '--quiet', '-m', 'seed'], { cwd, env, encoding, timeout, maxBuffer, stdio });
+    execFileSync('git', ['clone', '--quiet', '--bare', seed, origin], { cwd, env, encoding, timeout, maxBuffer, stdio });
+    execFileSync('git', ['clone', '--quiet', '--no-hardlinks', origin, caller], { cwd, env, encoding, timeout, maxBuffer, stdio });
+    execFileSync('git', ['clone', '--quiet', '--no-hardlinks', origin, target], { cwd, env, encoding, timeout, maxBuffer, stdio });
+    const head = execFileSync('git', ['-C', target, 'rev-parse', 'HEAD'], { cwd, env, encoding, timeout, maxBuffer, stdio }).trim();
     rmSync(join(target, '.git/objects', head.slice(0, 2), head.slice(2)));
     const preload = `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module';
       os.homedir = () => process.env.HOME; os.userInfo = () => ({ homedir: process.env.HOME, username: 'fixture' });
@@ -56,9 +56,9 @@ export function replayRelativeOrigin(root = ROOT) {
       violations.push(`relative-origin acquire failed: ${String(result.error || result.stderr).slice(-2000)}`);
     } else {
       if (JSON.parse(result.stdout).path !== target) violations.push('acquire returned the wrong lane');
-      if (git(['remote', 'get-url', 'origin'], target) !== origin) violations.push('reclone stored an origin relative to its destination');
-      if (git(['rev-parse', 'HEAD'], target) !== head) violations.push('reclone did not restore canonical HEAD');
-      git(['fsck', '--connectivity-only'], target);
+      if (execFileSync('git', ['-C', target, 'remote', 'get-url', 'origin'], { cwd, env, encoding, timeout, maxBuffer, stdio }).trim() !== origin) violations.push('reclone stored an origin relative to its destination');
+      if (execFileSync('git', ['-C', target, 'rev-parse', 'HEAD'], { cwd, env, encoding, timeout, maxBuffer, stdio }).trim() !== head) violations.push('reclone did not restore canonical HEAD');
+      execFileSync('git', ['-C', target, 'fsck', '--connectivity-only'], { cwd, env, encoding, timeout, maxBuffer, stdio });
       if (!existsSync(join(pool, 'web-everything/.quarantine'))) violations.push('acquire did not exercise corrupt-lane reclone');
       if (existsSync(join(target, '.git/objects/info/alternates'))) violations.push('reclone borrowed objects from the caller');
     }
@@ -70,10 +70,8 @@ export default {
   id: 'lane-reclone-relative-origin',
   title: 'lane-launched corrupt-lane reclone resolves local origins from the caller',
   card: 'we:PR#7823',
-  fixedBy: { sha: 'HEAD', where: 'lane/lane-pool-launch-lane-isolation-core-1', paths: [SOURCE] },
-  fixPresent(root) {
-    return readFileSync(join(root, SOURCE), 'utf8').includes('const cloneOrigin =');
-  },
+  fixedBy: { sha: '86873a80b96b52bef061228725b1caff9c819bd6', where: 'lane/lane-pool-launch-lane-isolation-core-1', paths: [SOURCE] },
+  fixPresent: { fixCommit: '86873a80b96b52bef061228725b1caff9c819bd6' },
   async run({ root = ROOT, log } = {}) {
     const report = replayRelativeOrigin(root);
     log?.(`relative-origin corrupt-lane acquire: ${report.violations.length ? 'RED' : 'GREEN'}`);
