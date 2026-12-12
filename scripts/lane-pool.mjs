@@ -1766,7 +1766,7 @@ const acquireRefusalTtlMs = () => {
   const v = Number(process.env.LANE_POOL_ACQUIRE_REFUSAL_TTL_MS);
   return Number.isFinite(v) && v >= 0 && process.env.LANE_POOL_ACQUIRE_REFUSAL_TTL_MS !== undefined ? v : ACQUIRE_REFUSAL_TTL_MS_DEFAULT;
 };
-const acquireRefusalPath = (repo, n) => join(repo.poolDir, '.acquire-refused', `lane-${n}.json`);
+const acquireRefusalPath = (repo, n) => join(repo.poolDir, `.acquire-refused-lane-${n}.json`);
 /** True only for a refusal raised by a check that PROVED a fault of this one lane: a structured flag set at the
  *  refusing check (proven unpushed commits; a failed fsck of the lane's borrowed object store). Message text is never
  *  consulted: anything unclassified stays a pool-wide provisioning failure, exactly as before. */
@@ -1775,12 +1775,10 @@ export function isLaneLocalRefusal(e) {
 }
 function recordAcquireRefusal(repo, n, cause, nowMs = Date.now()) {
   try {
-    const dir = join(repo.poolDir, '.acquire-refused');
-    mkdirSync(dir, { recursive: true });
-    if (!lstatSync(dir).isDirectory()) return; // lstat: a symlinked directory is refused, never written through
-    // Exclusive create of a private temp file ('wx' never follows or reuses an existing path), then rename into place:
-    // rename replaces a symlink at the destination instead of following it.
-    const tmp = join(dir, `.lane-${n}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+    // A flat file directly in poolDir (no subdirectory to swap). Exclusive create of a private temp file ('wx' never
+    // follows or reuses an existing path), then rename into place: rename replaces a symlink at the destination
+    // instead of following it.
+    const tmp = join(repo.poolDir, `.acquire-refused-lane-${n}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
     const fd = openSync(tmp, 'wx', 0o600);
     try { writeFileSync(fd, JSON.stringify({ lane: n, cause, at: new Date(nowMs).toISOString(), atMs: nowMs }) + '\n'); }
     finally { closeSync(fd); }

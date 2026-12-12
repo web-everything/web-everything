@@ -12,7 +12,7 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { sharedRepos, withGhStub } from './fixtures/shared-git-fixture.mjs';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { writeFileSync, readFileSync, existsSync, mkdtempSync, rmSync, mkdirSync, chmodSync, realpathSync, symlinkSync } from 'node:fs';
+import { writeFileSync, readFileSync, lstatSync, existsSync, mkdtempSync, rmSync, mkdirSync, chmodSync, realpathSync, symlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -160,21 +160,24 @@ describe('the refusal memo never writes through a symlink', () => {
     stashInLane1();
     const victim = join(base, 'victim.txt');
     writeFileSync(victim, 'precious\n');
-    mkdirSync(join(poolRoot, 'localref', '.acquire-refused'), { recursive: true });
-    symlinkSync(victim, join(poolRoot, 'localref', '.acquire-refused', 'lane-1.json'));
+    mkdirSync(join(poolRoot, 'localref'), { recursive: true });
+    symlinkSync(victim, join(poolRoot, 'localref', '.acquire-refused-lane-1.json'));
     const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);
     expect(r.code, r.err).toBe(0);
     expect(readFileSync(victim, 'utf8')).toBe('precious\n');
   });
 
-  it('a symlinked memo DIRECTORY is not written through (nothing lands in its target)', () => {
+  it('the memo is a plain file directly in the pool dir (no subdirectory to swap), replacing the symlink', () => {
     stashInLane1();
-    const outside = join(base, 'outside');
-    mkdirSync(outside, { recursive: true });
-    symlinkSync(outside, join(poolRoot, 'localref', '.acquire-refused'));
-    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);
-    expect(r.code, r.err).toBe(0);
-    expect(existsSync(join(outside, 'lane-1.json'))).toBe(false);
+    const victim = join(base, 'victim2.txt');
+    writeFileSync(victim, 'precious\n');
+    symlinkSync(victim, join(poolRoot, 'localref', '.acquire-refused-lane-1.json'));
+    expect(runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']).code).toBe(0);
+    const memo = join(poolRoot, 'localref', '.acquire-refused-lane-1.json');
+    expect(lstatSync(memo).isSymbolicLink()).toBe(false);
+    expect(lstatSync(memo).isFile()).toBe(true);
+    expect(existsSync(join(poolRoot, 'localref', '.acquire-refused'))).toBe(false);
+    expect(readFileSync(victim, 'utf8')).toBe('precious\n');
   });
 });
 
@@ -185,7 +188,7 @@ describe('unproven unpushed evidence stays a pool-wide failure', () => {
     git(['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main'], laneDir(1));
     const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);
     expect(r.code, r.err + r.out).not.toBe(0);
-    expect(existsSync(join(poolRoot, 'localref', '.acquire-refused', 'lane-1.json'))).toBe(false);
+    expect(existsSync(join(poolRoot, 'localref', '.acquire-refused-lane-1.json'))).toBe(false);
     expect(r.err).toMatch(/failed to provision/);
     expect(git(['stash', 'list'], laneDir(1))).toContain('old wip');
   });
@@ -211,7 +214,7 @@ describe('acquire: a lane-local refusal does not freeze the pool', () => {
     const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);
     expect(r.code, r.err).toBe(0);
     expect(r.out.trim()).toMatch(/lane-2$/);
-    expect(existsSync(join(poolRoot, 'localref', '.acquire-refused', 'lane-1.json'))).toBe(true);
+    expect(existsSync(join(poolRoot, 'localref', '.acquire-refused-lane-1.json'))).toBe(true);
     expect(git(['stash', 'list'], laneDir(1))).toContain('old wip'); // never deleted
   });
 
