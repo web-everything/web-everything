@@ -17,8 +17,14 @@ vi.mock('../operator-override-reader.mjs', async importOriginal => {
 // Exercise the real reader/cascade with a temporary store via its explicit file seam.
 const operatorEnv = file => { operatorFixture.file = file; return {}; };
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import { readRedTeamStatus, redTeamStatusDir } from '../drain-red-team-evidence.mjs';
+import { planRedTeamOnSkip } from '../review-red-team-on-skip.mjs';
+import { CONFIRMED_BREAKS_DEFAULTS, redTeamForHead, redTeamGateMarker, redTeamResultId, sealedBreakKeys } from '../red-team-gate.mjs';
+import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
+import { sealedRedTeamRerunCandidate, statusSecurityFinding } from '../red-team-run-result.mjs';
 import * as redTeamQueue from '../red-team-dispatch-queue.mjs';
 import { dirname, join } from 'node:path';
 import { readOperatorPolicy } from '../policy-cascade.mjs';
@@ -1992,6 +1998,197 @@ describe('decided red-team queue heads', () => {
     body: `<!-- we:red-team-advisory pr=${pr} rev=${rev} -->
 Advisory only: recorded result · recorded verdict \`${blocked ? 'changes' : 'accept'}\`.
 ${blocked ? '1. [**confirmed**] (edge-case, broken) `src/example.mjs:1` — Fix required.' : 'The red team tried to break this change and reported nothing.'}`,
+  });
+  describe('RTQDH failed heads awaiting a ruled rerun', () => {
+    const policy = usePolicyFixture(new Date('2026-12-11T22:00:00Z'));
+    const failedCheck = { ok: false, reason: 'red-team check run failed (failure)' };
+    function rerunnable(overrides = {}) {
+      operatorFixture.file = join(policy.root, 'operator-overrides.json');
+      writeFileSync(operatorFixture.file, '{}');
+      const comments = [result(1, head(1), true)];
+      comments[0].createdAt = '2026-12-11T20:00:00Z';
+      const finding = { category: 'edge-case', impactIfUnfixed: 'broken', file: 'src/example.mjs', line: 1,
+        summary: 'Fix required.', confirmedByRecheck: true };
+      const status = { repo, pr: 1, head: head(1), status: 'finished', result: 'ran',
+        sealedBreaks: sealedBreakKeys([finding]) };
+      const raw = { number: 1, state: 'OPEN', isDraft: false, headRefOid: head(1), labels: [], comments, reviews: [] };
+      const env = { HOME: policy.root, WE_SHARED_RUNS_DIR: join(policy.root, 'runs') };
+      const readStatus = vi.fn(() => status);
+      const readers = { ...published, readStatus, readCheckFact: () => failedCheck,
+        readLivePr: () => raw, ...overrides };
+      const f = fixture({ ...readers, file: join(policy.root, 'queue.json'), env, reprobeDir: null });
+      return { ...f, raw, status, finding, env, readStatus,
+        tick: (run, extra = {}) => runWithRedTeamQueue({ queue: f.queue,
+          ...inputs([1], { rawPrs: [raw] }), ...readers, env, log: f.log,
+          readNetFiles: () => ({ ok: false, reason: 'fixture code diff' }), readSkipCardOnly: () => false,
+          floor: { minConcurrent: 0, maxProbesPerTick: 6 }, run, ...extra }) };
+    }
+    const keep = options => refused(1, 'no review capacity left');
+    const skip = options => ({ rows: options.plan.refusals.map(row => ({ prNumber: row.prNumber,
+      action: 'skip', why: failedCheck.reason })) });
+    const plannerPrs = run => run.mock.calls[0][0].plan.refusals.map(row => row.prNumber);
+
+    it('RTQDH1 a failed head whose sealed status is a rerun candidate reaches the planner', () => {
+      const f = rerunnable(), run = vi.fn(keep);
+      expect(sealedRedTeamRerunCandidate(f.status, head(1))).toBe(true);
+      expect(statusSecurityFinding(f.status)).toBe(false);
+      f.tick(run);
+      expect(plannerPrs(run)).toEqual([1]);
+      expect(run.mock.calls[0][0].rawPrs).toEqual([f.raw]);
+      expect(numbers(f.open().entries())).toEqual([1]);
+      expect(f.logs.join('\n')).not.toContain(`hold ${repo}#1: not-queued`);
+      expect(f.readStatus).toHaveBeenCalledOnce();
+    });
+
+    it('RTQDH2 planner skip becomes a planner-skip block and gets a worker-free probe', () => {
+      const f = rerunnable(), run = vi.fn(skip);
+      f.tick(run);
+      expect(f.open().entries()).toMatchObject([{ pr: 1, blocked: 'planner-skip', blockedReason: failedCheck.reason }]);
+      f.tick(run, { capacity: capacity(0) });
+      expect(run.mock.calls[1][0].plan.refusals.map(row => row.prNumber)).toEqual([1]);
+      expect(f.logs.filter(line => line.includes(`probe ${repo}#1:`))).toHaveLength(1);
+      expect(f.queue.entries()[0].lastProbeTurn).toBe(2);
+    });
+
+    it('RTQDH3 ruled dispatch removes the entry', () => {
+      const f = rerunnable(), run = vi.fn(started);
+      const out = f.tick(run);
+      expect(plannerPrs(run)).toEqual([1]);
+      expect(out.dispatched).toMatchObject([{ prNumber: 1 }]);
+      expect(f.open().entries()).toEqual([]);
+      expect(f.logs.join('\n')).toContain(`remove ${repo}#1: dispatch started`);
+    });
+
+    it.each(['null status', 'spent retry', 'security finding', 'unsealed result', 'another head', 'malformed seal',
+      'unreadable findings', 'oversized findings'])('RTQDH4 still decided: %s', mode => {
+      const f = rerunnable();
+      if (mode === 'spent retry') f.status.retryCount = 1;
+      // Keep a valid non-security seal: the status-only security predicate must independently veto the rerun.
+      if (mode === 'security finding') f.status.storedFindings = [{ category: 'security', confirmedByRecheck: false }];
+      if (mode === 'unsealed result') delete f.status.sealedBreaks;
+      if (mode === 'another head') f.status.head = head(2);
+      if (mode === 'malformed seal') f.status.sealedBreaks = 'unreadable';
+      if (mode === 'unreadable findings') f.status.storedFindings = 'unreadable';
+      if (mode === 'oversized findings') f.status.storedFindings = Array(100001).fill({ category: 'edge-case' });
+      if (mode === 'null status') f.readStatus.mockReturnValue(null);
+      f.queue.sync(repo, candidates([1]));
+      const run = vi.fn(keep);
+      f.tick(run);
+      expect(plannerPrs(run)).toEqual([]);
+      expect(run.mock.calls[0][0].rawPrs).toEqual([]);
+      expect(f.open().entries()).toEqual([]);
+      expect(f.logs.join('\n')).toContain(`remove ${repo}#1: red-team result already on head`);
+    });
+
+    it('RTQDH5 unreadable status keeps the failed head available to recovery', () => {
+      const f = rerunnable({ readStatus: () => { throw Error('fixture status unreadable'); } });
+      const run = vi.fn(keep);
+      f.tick(run);
+      expect(plannerPrs(run)).toEqual([1]);
+      expect(numbers(f.open().entries())).toEqual([1]);
+    });
+
+    it.each([true, false])('RTQDH6 success still decided with readable candidate=%s', candidate => {
+      const f = rerunnable({ readCheckFact: () => ({ ok: true }) });
+      if (!candidate) f.status.retryCount = 1;
+      f.queue.sync(repo, candidates([1]));
+      const run = vi.fn(keep);
+      f.tick(run);
+      expect(plannerPrs(run)).toEqual([]);
+      expect(f.open().entries()).toEqual([]);
+    });
+
+    it.each(['pending label', 'status needs settlement', 'unreadable status', 'unfinished carry', 'unpublished check'])
+      ('RTQDH6 success still needs its prerequisites: %s', mode => {
+        const readers = { readCheckFact: () => ({ ok: true }) };
+        if (mode === 'unfinished carry') readers.readCarry = () => ({ step: 'comment' });
+        if (mode === 'unpublished check') readers.readCarriedCheck = () => true;
+        const f = rerunnable(readers);
+        if (mode === 'pending label') f.raw.labels = ['red-team:pending'];
+        if (mode === 'unreadable status') f.readStatus.mockImplementation(() => { throw Error('fixture status unreadable'); });
+        if (mode === 'status needs settlement') Object.assign(f.status, { result: 'skipped', skipCardOnly: true,
+          loopPayload: { findings: { read: { diffText: 'card diff', netChangedFiles: ['backlog/1.md'], netBasis: { rev: head(1) } } } } });
+        f.queue.sync(repo, candidates([1]));
+        const run = vi.fn(keep);
+        f.tick(run);
+        expect(plannerPrs(run)).toEqual([1]);
+        expect(numbers(f.open().entries())).toEqual([1]);
+      });
+
+    it.each([true, false])('RTQDH7 production reader folds in a surviving retry marker=%s', spent => {
+      const f = rerunnable();
+      const file = join(redTeamStatusDir(f.env), `${encodeURIComponent(repo)}-1-${head(1)}.json`);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(f.status));
+      expect(f.status).not.toHaveProperty('retryCount');
+      if (spent) writeFileSync(`${file}.retry-1`, 'spent');
+      const readStatus = key => readRedTeamStatus({ ...key, env: f.env });
+      expect(readStatus({ repo, pr: 1, head: head(1) }).retryCount).toBe(spent ? 1 : undefined);
+      f.queue.sync(repo, candidates([1]));
+      const run = vi.fn(keep);
+      f.tick(run, { readStatus });
+      expect(plannerPrs(run)).toEqual(spent ? [] : [1]);
+      expect(numbers(f.open().entries())).toEqual(spent ? [] : [1]);
+    });
+
+    it.each(['released ruling', 'no ruling', 'wrong head', 'wrong break key'])('RTQDH8 real planner: %s', mode => {
+      const f = rerunnable();
+      const id = redTeamResultId(redTeamForHead(f.raw.comments, 1, head(1)));
+      if (mode === 'wrong break key') f.status.sealedBreaks = sealedBreakKeys([{ ...f.finding, line: 2 }]);
+      const gate = (outcome, body, at, rev = head(1)) => ({ author: { login: OPERATOR_LOGINS[0], type: 'User' },
+        createdAt: at, body: `${redTeamGateMarker(1, rev, outcome, id)}\n${body}` });
+      f.raw.comments.push(gate('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-11T20:01:00Z'));
+      if (mode !== 'no ruling') f.raw.comments.push(gate('operator-card',
+        '- 1 finding(s) carded by the operator to `we:backlog/1-fixture.md` (#1).',
+        '2026-12-11T21:00:00Z', mode === 'wrong head' ? head(2) : head(1)));
+      const dispatch = vi.fn(row => ({ prNumber: row.prNumber, mode: row.mode, jobPid: 42 }));
+      const out = f.tick(options => {
+        const rows = planRedTeamOnSkip({ ...options, refusals: options.plan.refusals,
+          setting: { enabled: true, retryCooldownMin: 1 }, lastDispatch: new Map(), now: Date.now(),
+          readStandingRuling: () => null, releaseSetting: CONFIRMED_BREAKS_DEFAULTS, operatorRulings: { anyState: false },
+          readSeal: () => null, readReviewRuns: () => [], readEvidence: () => { throw Error('unexpected evidence read'); },
+          headNeverReviewed: () => false, proveMove: () => ({ ok: false }) });
+        return { rows, dispatched: rows.filter(row => row.action === 'dispatch').map(dispatch) };
+      });
+      if (mode === 'released ruling') {
+        expect(out.rows).toMatchObject([{ prNumber: 1, head: head(1), action: 'dispatch', mode: 'fresh', ruledRerun: id }]);
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(f.open().entries()).toEqual([]);
+      } else {
+        expect(out.rows).toMatchObject([{ prNumber: 1, action: 'skip', why: failedCheck.reason }]);
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(f.open().entries()).toMatchObject([{ pr: 1, blocked: 'planner-skip', blockedReason: failedCheck.reason }]);
+      }
+    });
+
+    it('RTQDH9 zero capacity queues unblocked heads, then admits and bounds worker-free probe turns', () => {
+      const f = rerunnable();
+      const prs = Array.from({ length: 8 }, (_, index) => index + 1);
+      const readLivePr = ({ pr }) => ({ ...f.raw, number: pr, headRefOid: head(pr), comments: [result(pr, head(pr), true)] });
+      const readStatus = ({ pr }) => ({ ...f.status, pr, head: head(pr) });
+      const reconcile = () => f.queue.reconcile({ readLivePr, readStatus, candidates: prs.map(pr => ({ repo, pr })) });
+      reconcile();
+      f.queue.sync(repo, candidates(prs));
+      expect(numbers(f.queue.entries())).toEqual(prs);
+      expect(f.queue.entries().every(entry => entry.blocked === undefined)).toBe(true);
+      expect(f.queue.admit(repo, 0)).toEqual([]);
+      expect(f.queue.holdCauses().has(`${repo}#1`)).toBe(false);
+      expect(f.logs.join('\n')).toContain(`hold ${repo}#1: capacity 0`);
+      expect(f.logs.join('\n')).not.toContain('not-queued');
+      expect(numbers(f.queue.admit(repo, 8))).toEqual(prs);
+      f.queue.settle(repo, { rows: prs.map(prNumber => ({ prNumber, action: 'skip', why: failedCheck.reason })) });
+      expect(f.open().entries().every(entry => entry.blocked === 'planner-skip')).toBe(true);
+      const turns = [];
+      for (let tick = 0; tick < 3; tick++) {
+        reconcile();
+        const probes = f.queue.admit(repo, 0, { maxProbes: 6 });
+        expect(probes).toHaveLength(6);
+        turns.push(numbers(probes));
+        f.queue.settle(repo, { rows: probes.map(entry => ({ prNumber: entry.pr, action: 'skip', why: failedCheck.reason })) });
+      }
+      expect(new Set(turns.flat())).toEqual(new Set(prs));
+      expect(f.queue.entries().every(entry => entry.blocked === 'planner-skip')).toBe(true);
+    });
   });
   it('forwards per-run recovery readers to reconcile so a fully settled head stays evicted', () => {
     const f = fixture({ readCheckFact: () => ({ ok: false, reason: 'unreadable' }) });
