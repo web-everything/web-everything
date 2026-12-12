@@ -3210,15 +3210,16 @@ async function cmdAcquire(repo) {
           continue;
         }
       }
-      if (repo.launchLane && !recoveredOnce) { // Recovery would pass the launching lane as --repo/--reference.
-        log('recovery skipped: acquire launched from a lane');
-        recoveredOnce = true;
-      }
       if (!recoveredOnce && recoveryEnabled() && !sawScanTimeout && !sawLockContention && !sawProvisionFailure && !laneEligibilityProbeFailed) {
         recoveredOnce = true;
         try {
           const names = classifyLaneNames(readdirSync(repo.poolDir), acquireHardMaxFor(repo));
-          const result = await recoverRepoPool(repo, names.valid);
+          // Recovery would pass the launching lane as --repo/--reference. Keep the
+          // shared diagnosis and attention path even when those mutations are skipped.
+          if (repo.launchLane) log('recovery skipped: acquire launched from a lane');
+          const result = repo.launchLane
+            ? { reclaimed: [], skipped: names.valid.map(lane => ({ lane, reason: 'acquire launched from a lane' })) }
+            : await recoverRepoPool(repo, names.valid);
           if (result.reclaimed.length) {
             invalidateListCache(repo);
             if (flags['wait-ms'] === undefined) retryCandidateDirs = result.reclaimed.map(n => laneDir(repo, n));

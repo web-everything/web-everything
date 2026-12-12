@@ -330,6 +330,25 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     expect(result.stderr).toContain('reaped lane-1 before acquire');
   });
 
+  it.each(['absent', 'lane remote', 'unrelated smoke owner', 'pool-scoped inherited origin'])
+  ('L5 implicit lane acquire refuses without eligible canonical origin (%s)', kind => {
+    if (kind === 'absent') git(['remote', 'remove', 'origin'], lane(3));
+    const extra = kind === 'unrelated smoke owner' ? { WE_SMOKE_LIVE_CLONE: primary }
+      : kind === 'pool-scoped inherited origin' ? { LANE_POOL_CANONICAL_ORIGIN: origin } : {};
+    const args = kind === 'pool-scoped inherited origin' ? ['--pool=web-everything'] : [];
+    const before = snapshot(poolDir), bytes = readFileSync(registry(lane(3)), 'utf8');
+    const result = spawnSync(process.execPath,
+      cliArgs('acquire', ['--session=launch-session', ...args]).filter(arg => !arg.startsWith('--origin=')),
+      options(lane(3), 'launch-session', extra));
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.signal, result.stderr).toBeNull();
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain('acquire requires a canonical origin outside lane config');
+    expect(result.stderr).toContain('--origin=<url> or --reference=<primary-checkout>');
+    expect(snapshot(poolDir)).toEqual(before);
+    expect(readFileSync(registry(lane(3)), 'utf8')).toBe(bytes);
+  });
+
   it('L6 existing-lane adopt from a lane', () => {
     const before = snapshot(lane(3));
     expect(success(acquire(['--lane=1', '--adopt'])).path).toBe(lane(1));
@@ -359,6 +378,21 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     expect(existsSync(join(base, 'backup')) ? readdirSync(join(base, 'backup')) : []).toEqual([]);
     expect(readFileSync(join(poolDir, '.lane-journal.jsonl'), 'utf8')).not.toMatch(/"action":"reclaim"/);
     expect(existsSync(leaseFile(3))).toBe(false);
+    expect(snapshot(lane(3))).toEqual(before);
+    expect(readFileSync(registry(lane(3)), 'utf8')).toBe(bytes);
+  });
+
+  it('L7c a lane-launched starved acquire still emits the full-pool needs-you event', () => {
+    addLane(2); hold(1); hold(2); rmSync(leaseFile(3));
+    const before = snapshot(lane(3)), bytes = readFileSync(registry(lane(3)), 'utf8');
+    const result = acquire([], lane(3), 'launch-session', { LANE_POOL_AUTO_RECOVER: '1' });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain('recovery skipped: acquire launched from a lane');
+    expect(result.stderr).toContain('Full pool:');
+    const feed = readFileSync(env.WE_NEEDS_YOU_FEED, 'utf8');
+    expect(feed).toContain('NEEDS-YOU web-everything#0 needs-you:');
+    expect(feed).toContain('lane-pool-full');
+    expect(feed).toContain('Full pool:');
     expect(snapshot(lane(3))).toEqual(before);
     expect(readFileSync(registry(lane(3)), 'utf8')).toBe(bytes);
   });
