@@ -19,6 +19,36 @@ import {
 } from '../lane-salvage.mjs';
 import { isSalvageLanded } from '../salvage-index.mjs';
 
+it('T19 producer append waits for the index rewrite lock and its row survives', async () => {
+  const { spawn } = await import('node:child_process');
+  const { updateSalvageIndex } = await import('../salvage-index.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'lsp-producer-'));
+  const attempting = join(root, 'attempting'), appended = join(root, 'appended');
+  const row = { ts: '2026-11-01T00:00:00Z', outDir: join(root, 'pool', '20261101-000000'), head: 'a'.repeat(40), snapshots: [] };
+  let child, done;
+  try {
+    updateSalvageIndex(root, () => []);
+    updateSalvageIndex(root, rows => {
+      child = spawn(process.execPath, ['--input-type=module', '-e', `import fs from 'node:fs'; import {appendSalvageIndex} from ${JSON.stringify(new URL('../lane-salvage.mjs', String(import.meta.url)).href)}; fs.writeFileSync(process.argv[2], ''); appendSalvageIndex(process.argv[1], JSON.parse(process.argv[4])); fs.writeFileSync(process.argv[3], '');`, root, attempting, appended, JSON.stringify(row)], { cwd: root, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stderr = ''; child.stderr.on('data', b => { stderr += b; });
+      done = new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', code => code === 0 ? resolve() : reject(new Error(`append child ${code}: ${stderr}`))); });
+      const deadline = Date.now() + 5000; let started;
+      while (Date.now() < deadline) {
+        if (existsSync(appended)) break;
+        if (existsSync(attempting)) { started ??= Date.now(); if (Date.now() - started >= 300) break; }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+      expect(existsSync(attempting)).toBe(true);
+      return rows;
+    });
+    await done;
+    expect(readFileSync(join(root, 'index.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)).toEqual([row]);
+  } finally {
+    if (child && child.exitCode === null) { child.kill(); await new Promise(resolve => child.once('exit', resolve)); }
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);
+
 describe('lane-salvage pure core', () => {
   it('stamps sortable UTC and names refs like the manual salvage', () => {
     expect(salvageStamp(new Date('2026-09-27T01:36:05Z'))).toBe('20260927-013605');

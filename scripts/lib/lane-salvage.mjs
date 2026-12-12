@@ -50,6 +50,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join, resolve, sep, dirname, relative } from 'node:path';
 import { LEASE_FILENAME } from './lane-lease.mjs';
 import { laneGitHardeningEnv, hardenLaneGitArgs } from './lane-git-hardening.mjs';
+import { withFileLock } from './atomic-json-file.mjs';
 
 /** Env override for where salvage lands; default `~/.claude/lane-salvage` (the operator's manual location). */
 export const SALVAGE_DIR_ENV = 'WE_LANE_SALVAGE_DIR';
@@ -708,7 +709,9 @@ export function salvageIndexPath(salvageRoot = resolveSalvageRoot()) { return jo
 
 export function appendSalvageIndex(salvageRoot, record) {
   mkdirSync(salvageRoot, { recursive: true });
-  appendFileSync(salvageIndexPath(salvageRoot), `${JSON.stringify(record)}\n`);
+  withFileLock(`${salvageIndexPath(salvageRoot)}.lock`, () => {
+    appendFileSync(salvageIndexPath(salvageRoot), `${JSON.stringify(record)}\n`);
+  });
 }
 
 /** Remove the (already-salvaged) litter worktrees properly, then prune stale worktree metadata. */
