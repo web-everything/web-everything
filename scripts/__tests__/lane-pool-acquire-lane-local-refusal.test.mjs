@@ -66,7 +66,7 @@ function installPrunedStoreShim() {
     'args=("$@"); while [ "${args[0]}" = "-c" ]; do args=("${args[@]:2}"); done',
     'case "${args[0]}" in',
     '  clone) if [[ " ${args[*]} " == *" --reference"* ]]; then echo "error: Could not read 304c20cd6a2f91751e8a7cc58ed7aeb0155b311f" >&2; echo "fatal: did not send all necessary objects" >&2; exit 128; fi ;;',
-    '  fetch) if [ -s "$PWD/.git/objects/info/alternates" ]; then echo "error: Could not read 6ca7311d6a2f91751e8a7cc58ed7aeb0155b311f" >&2; echo "fatal: did not send all necessary objects" >&2; exit 128; fi ;;',
+    '  fetch|fsck) if [ -s "$PWD/.git/objects/info/alternates" ]; then echo "error: Could not read 6ca7311d6a2f91751e8a7cc58ed7aeb0155b311f" >&2; echo "fatal: did not send all necessary objects" >&2; exit 128; fi ;;',
     'esac',
     `exec "${realGit}" "$@"`, '',
   ].join('\n');
@@ -80,24 +80,26 @@ describe('a pruned shared object store (alternates) is dropped or bypassed, neve
     const shimDir = installPrunedStoreShim();
     const r = runPool(['provision', '--count=2', ...REPO()], { PATH: `${shimDir}:${process.env.PATH}` });
     expect(r.code, r.err).toBe(0);
-    expect(r.err).toMatch(/missing objects/);
+    expect(r.err).toMatch(/retrying without the shared object store/);
     for (const n of [1, 2]) {
       expect(existsSync(join(laneDir(n), '.git'))).toBe(true);
       expect(git(['rev-parse', 'origin/main'], laneDir(n))).toMatch(/^[0-9a-f]{40}$/);
     }
   });
 
-  it('acquire of a lane whose alternates store is pruned moves the alternates aside and succeeds', () => {
+  it('a lane whose alternates store is pruned is refused (alternates untouched) and growth supplies a clean lane', () => {
     expect(runPool(['provision', '--count=1', ...REPO()]).code).toBe(0);
     const alt = join(laneDir(1), '.git', 'objects', 'info', 'alternates');
     mkdirSync(join(laneDir(1), '.git', 'objects', 'info'), { recursive: true });
     writeFileSync(alt, `${referenceDir}/.git/objects\n`);
     const shimDir = installPrunedStoreShim();
-    const r = runPool(['acquire', ...REPO(), '--session=picker', '--lane=1'], { PATH: `${shimDir}:${process.env.PATH}` });
+    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1'], { PATH: `${shimDir}:${process.env.PATH}` });
     expect(r.code, r.err).toBe(0);
-    expect(r.err).toMatch(/alternates moved aside/);
-    expect(existsSync(alt)).toBe(false); // moved, not deleted
+    expect(r.out.trim()).toMatch(/lane-2$/);
+    expect(existsSync(alt)).toBe(true); // an existing lane's alternates are never edited
+    expect(existsSync(join(poolRoot, 'localref', '.acquire-refused', 'lane-1.json'))).toBe(true);
     expect(existsSync(join(referenceDir, '.git', 'objects'))).toBe(true); // the shared store itself is untouched
+    expect(existsSync(join(laneDir(2), '.git', 'objects', 'info', 'alternates'))).toBe(false); // the new lane borrows nothing
   });
 });
 
