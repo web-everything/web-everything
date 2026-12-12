@@ -17,7 +17,7 @@ vi.mock('../operator-override-reader.mjs', async importOriginal => {
 // Exercise the real reader/cascade with a temporary store via its explicit file seam.
 const operatorEnv = file => { operatorFixture.file = file; return {}; };
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { readRedTeamStatus, redTeamStatusDir } from '../drain-red-team-evidence.mjs';
@@ -1998,6 +1998,233 @@ describe('decided red-team queue heads', () => {
     body: `<!-- we:red-team-advisory pr=${pr} rev=${rev} -->
 Advisory only: recorded result · recorded verdict \`${blocked ? 'changes' : 'accept'}\`.
 ${blocked ? '1. [**confirmed**] (edge-case, broken) `src/example.mjs:1` — Fix required.' : 'The red team tried to break this change and reported nothing.'}`,
+  });
+  describe('RQDL decided hold labels', () => {
+    const h1 = '1'.repeat(40), h2 = '2'.repeat(40), h3 = '3'.repeat(40);
+    const control = { prNumber: 99, kind: 'review-needed', headSha: head(99), metadata: { source: 'fixture', tags: ['keep'] } };
+    const controlPr = { number: 99, headRefOid: head(99), title: 'unmanaged row', labels: [{ name: 'keep' }], metadata: { order: 99 } };
+    const entry = (pr, extra = {}) => ({ key: `${repo}#${pr}`, repo, pr, head: head(pr), enqueuedAt: 100, attempts: 0, ...extra });
+    const blocked = pr => entry(pr, { blocked: 'planner-skip', blockedReason: 'fixture planner refusal', lastProbeTurn: 1 });
+    const hold = (pr, cause) => `${prefix}hold ${repo}#${pr}: ${cause}; waiting for a later tick`;
+    const decidedLine = (pr = 1, rev = head(1)) => hold(pr, `decided (red-team result on head ${rev.slice(0, 12)})`);
+    const readerNames = ['readLivePr', 'readCarry', 'readStatus', 'readCarriedCheck', 'readCheckFact',
+      'readNetFiles', 'readSkipCardOnly', 'readCpuIdlePct'];
+
+    // These two helpers are self-contained so an offline harness can copy them byte for byte.
+    function recordReaders(readers) {
+      const record = [];
+      const wrapped = Object.fromEntries(Object.entries(readers).map(([name, reader]) => [name, (...args) => {
+        const call = { name, args: structuredClone(args) };
+        record.push(call);
+        try {
+          const value = reader(...args);
+          call.value = structuredClone(value);
+          return value;
+        } catch (error) {
+          call.error = { name: error.name, message: error.message, code: error.code };
+          throw error;
+        }
+      }]));
+      return { readers: wrapped, record };
+    }
+    function replayReaders(record) {
+      const remaining = structuredClone(record), misses = [];
+      const names = ['readLivePr', 'readCarry', 'readStatus', 'readCarriedCheck', 'readCheckFact',
+        'readNetFiles', 'readSkipCardOnly', 'readCpuIdlePct'];
+      const readers = Object.fromEntries(names.map(name => [name, (...args) => {
+        const index = remaining.findIndex(call => call.name === name && JSON.stringify(call.args) === JSON.stringify(args));
+        if (index < 0) {
+          misses.push([name, structuredClone(args)]);
+          throw Object.assign(new Error(`Missing recorded evidence: ${name}`), { name: 'MissingEvidenceError' });
+        }
+        const call = remaining.splice(index, 1)[0];
+        if (call.error) throw Object.assign(new Error(call.error.message), { name: call.error.name, code: call.error.code });
+        return structuredClone(call.value);
+      }]));
+      return { readers, misses, get completeness() { return misses.length ? 'incomplete' : 'complete'; } };
+    }
+
+    function rqdlFixture(mode = 'RQDL1', { startingBytes, readers: injected } = {}) {
+      const root = mkdtempSync(join(operatorRoot, 'rqdl-'));
+      const file = join(root, 'queue.json');
+      const two = mode === 'RQDL5' || mode === 'RQDL10';
+      const initial = mode === 'RQDL5' ? [entry(1), entry(2)] : mode === 'RQDL10' ? [blocked(2)]
+        : mode === 'RQDL11' ? [blocked(1)] : mode === 'RQDL12' ? [entry(3)] : [];
+      writeFileSync(file, startingBytes ?? JSON.stringify(initial));
+      const status = { repo, pr: 1, head: head(1), status: 'finished', result: 'ran', retryCount: 1,
+        sealedBreaks: sealedBreakKeys([{ category: 'edge-case', impactIfUnfixed: 'broken', file: 'src/example.mjs',
+          line: 1, summary: 'Fix required.', confirmedByRecheck: true }]) };
+      let currentHead = mode === 'RQDL3' || mode === 'RQDL8' ? h2 : mode === 'RQDL9' ? h1 : head(1);
+      const readers = injected ?? {
+        ...published,
+        readLivePr: ({ pr }) => {
+          if (mode === 'RQDL4 live' || (mode === 'RQDL10' && pr === 2)) {
+            throw Object.assign(new Error('fixture live unreadable'), { name: 'FixtureReadError', code: 'EACCES' });
+          }
+          const rev = pr === 1 ? currentHead : head(pr);
+          return { number: pr, state: 'OPEN', isDraft: false, headRefOid: rev, labels: [],
+            comments: mode === 'RQDL4 comments' ? null
+              : mode === 'RQDL3' || mode === 'RQDL5' || (mode === 'RQDL9' && rev === h3) ? []
+                : [result(pr, rev, mode === 'RQDL6')] };
+        },
+        readStatus: () => mode === 'RQDL6' ? status : null,
+        readCheckFact: () => mode === 'RQDL6'
+          ? { ok: false, reason: 'red-team check run failed (failure)' } : { ok: true },
+        readNetFiles: () => ({ ok: false, reason: 'fixture net files unreadable' }),
+        readSkipCardOnly: () => false,
+        readCpuIdlePct: () => 0,
+      };
+      const f = fixture({ file, readFile: readFileSync, writeFile: writeFileSync, rename: renameSync, unlink: unlinkSync,
+        reprobeDir: null, env: {}, ...readers });
+      const real = f.queue;
+      // Keep a phantom blocked lookup next to the real queue's decided evidence, through exported APIs only.
+      const queue = mode === 'RQDL11' ? { ...real, entries: () => [blocked(1), ...real.entries()] } : real;
+      const raw = (two ? [1, 2] : [1]).map(number => ({ number,
+        headRefOid: number === 1 && ['RQDL8', 'RQDL9'].includes(mode) ? h1 : head(number),
+        title: `fixture PR ${number}`, labels: [], metadata: { order: number, keep: ['all', 'fields'] } }));
+      const plan = { dispatch: [], metadata: { source: 'fixture plan' }, refusals: [
+        ...raw.map(pr => ({ prNumber: pr.number, kind: 'already-reviewed-head', headSha: pr.headRefOid,
+          why: 'fixture accepted', metadata: { source: 'planner', order: pr.number } })), control,
+      ] };
+      const ticks = [];
+      function tick(overrides = {}) {
+        const begin = f.logs.length;
+        let runArgs;
+        runWithRedTeamQueue({ queue, repo, plan, rawPrs: [...raw, controlPr], ...readers, env: {},
+          capacity: capacity(mode === 'RQDL5' ? 1 : 2), floor: { minConcurrent: 0, maxProbesPerTick: 0 }, log: f.log,
+          run: options => {
+            runArgs = structuredClone({ plan: options.plan, rawPrs: options.rawPrs });
+            return { rows: options.plan.refusals.filter(row => row.kind === 'already-reviewed-head')
+              .map(row => ({ prNumber: row.prNumber, action: 'skip', why: 'no review capacity left' })) };
+          }, ...overrides });
+        const observation = { logs: f.logs.slice(begin), runArgs, queueBytes: readFileSync(file, 'utf8') };
+        ticks.push(observation);
+        return observation;
+      }
+      return { ...f, queue, file, readers, tick, ticks, initialBytes: readFileSync(file, 'utf8'), real,
+        moveHead: rev => { currentHead = rev; } };
+    }
+    const lines = (tick, pr = 1) => tick.logs.filter(line => line.startsWith(`${prefix}hold ${repo}#${pr}:`));
+    function scenarioTicks(mode) {
+      const f = rqdlFixture(mode);
+      f.tick();
+      if (mode === 'RQDL7') f.tick();
+      if (mode === 'RQDL9') { f.moveHead(h3); f.tick(); }
+      return f;
+    }
+
+    it('RQDL1 a decided head logs decided, not not-queued', () => {
+      const tick = scenarioTicks('RQDL1').ticks[0];
+      expect(lines(tick)).toEqual([decidedLine()]);
+      expect(tick.logs.join('\n')).not.toContain('#1: not-queued');
+    });
+
+    // Captured on d67b7f687b4d0f16ab19a440aebddcb61e522872 before changing the queue.
+    it.each(['RQDL1', 'RQDL3', 'RQDL4 live', 'RQDL4 comments', 'RQDL5', 'RQDL6', 'RQDL7', 'RQDL8',
+      'RQDL9', 'RQDL10', 'RQDL11', 'RQDL12'])('RQDL2 complete behaviour is identical for %s', mode => {
+      const f = scenarioTicks(mode);
+      const observations = f.ticks.map(tick => ({ refusals: tick.runArgs.plan.refusals,
+        rawPrs: tick.runArgs.rawPrs, queueBytes: tick.queueBytes }));
+      const queueBytes = mode === 'RQDL5'
+        ? '[{"key":"example/project#1","repo":"example/project","pr":1,"head":"0000000000000000000000000000000000000001","enqueuedAt":100,"attempts":0},{"key":"example/project#2","repo":"example/project","pr":2,"head":"0000000000000000000000000000000000000002","enqueuedAt":100,"attempts":0}]'
+        : mode === 'RQDL10'
+          ? '[{"key":"example/project#2","repo":"example/project","pr":2,"head":"0000000000000000000000000000000000000002","enqueuedAt":100,"attempts":0,"blocked":"planner-skip","blockedReason":"fixture planner refusal","lastProbeTurn":1}]'
+          : '[]';
+      const expected = { refusals: mode === 'RQDL5' ? [{ prNumber: 1, kind: 'already-reviewed-head',
+        headSha: '0000000000000000000000000000000000000001', why: 'fixture accepted',
+        metadata: { source: 'planner', order: 1 } }, control] : [control],
+      rawPrs: mode === 'RQDL5' ? [{ number: 1, headRefOid: '0000000000000000000000000000000000000001',
+        title: 'fixture PR 1', labels: [], metadata: { order: 1, keep: ['all', 'fields'] } }, controlPr] : [controlPr], queueBytes };
+      expect(observations).toEqual(mode === 'RQDL7' || mode === 'RQDL9' ? [expected, expected] : [expected]);
+    });
+
+    it('RQDL3 a live head without a settled result retains the base stale-head hold', () => {
+      expect(lines(scenarioTicks('RQDL3').ticks[0])).toEqual([hold(1, 'evidence-unreadable')]);
+    });
+    it.each(['live', 'comments'])('RQDL4 unreadable %s stays evidence-unreadable', source => {
+      expect(lines(scenarioTicks(`RQDL4 ${source}`).ticks[0])).toEqual([hold(1, 'evidence-unreadable')]);
+    });
+    it('RQDL5 a queued unblocked neighbour still logs bare capacity', () => {
+      expect(lines(scenarioTicks('RQDL5').ticks[0], 2)).toEqual([
+        `${prefix}hold ${repo}#2: capacity 1; head=${head(2)}`, hold(2, 'capacity'),
+      ]);
+    });
+    it('RQDL6 a decided failed head with its retry spent logs decided', () => {
+      expect(lines(scenarioTicks('RQDL6').ticks[0])).toEqual([decidedLine()]);
+    });
+    it('RQDL7 exactly one decided line per tick, repeated on the next tick', () => {
+      const f = scenarioTicks('RQDL7');
+      for (const tick of f.ticks) expect(lines(tick)).toHaveLength(1);
+      expect(f.ticks.flatMap(tick => lines(tick))).toEqual([decidedLine(), decidedLine()]);
+    });
+    it('RQDL8 the detail names the live head, never the planner head', () => {
+      expect(h1.slice(0, 12)).not.toBe(h2.slice(0, 12));
+      const tick = scenarioTicks('RQDL8').ticks[0];
+      expect(lines(tick)).toEqual([decidedLine(1, h2)]);
+      expect(lines(tick).join('\n')).not.toContain(h1.slice(0, 12));
+    });
+    it('RQDL9 decided evidence expires each tick when the live head changes', () => {
+      expect(h1.slice(0, 12)).not.toBe(h3.slice(0, 12));
+      const tick = scenarioTicks('RQDL9').ticks[1];
+      expect(lines(tick)).toEqual([hold(1, 'evidence-unreadable')]);
+    });
+    it('RQDL10 a non-decided key keeps its two independent hold lines in base order', () => {
+      const tick = scenarioTicks('RQDL10').ticks[0];
+      expect(lines(tick, 2)).toEqual([hold(2, 'planner-skip (waiting for a probe turn)'), hold(2, 'evidence-unreadable')]);
+      expect(lines(tick)).toEqual([decidedLine()]);
+    });
+    it('RQDL11 decided replaces a coexisting blocked cause on an injected real queue', () => {
+      const f = scenarioTicks('RQDL11');
+      expect(f.real.entries()).toEqual([]);
+      expect(f.queue.entries()).toMatchObject([{ blocked: 'planner-skip' }]);
+      expect(lines(f.ticks[0])).toEqual([decidedLine()]);
+    });
+    it('RQDL12 a decided persisted key outside held prints nothing', () => {
+      const f = scenarioTicks('RQDL12');
+      expect(f.real.entries()).toEqual([]);
+      expect(f.ticks[0].queueBytes).toBe('[]');
+      expect(lines(f.ticks[0], 3)).toEqual([]);
+      expect(f.ticks[0].logs).toContain(`${prefix}remove ${repo}#3: red-team result already on head ${head(3)}`);
+      expect(lines(f.ticks[0])).toHaveLength(1);
+    });
+    it('RQDL13 recorded-only replay reproduces complete inputs, logs and file bytes', () => {
+      const f = rqdlFixture();
+      const recorded = recordReaders(f.readers);
+      const before = f.tick(recorded.readers);
+      const replay = replayReaders(recorded.record);
+      const fresh = rqdlFixture('RQDL1', { startingBytes: f.initialBytes, readers: replay.readers });
+      expect(fresh.tick()).toEqual(before);
+      expect(replay.misses).toEqual([]);
+      expect(replay.completeness).toBe('complete');
+    });
+    it('RQDL13 missing check evidence marks the tick incomplete with zero live fallback calls', () => {
+      const f = rqdlFixture();
+      const spies = Object.fromEntries(readerNames.map(name => [name, vi.fn(f.readers[name])]));
+      const recorded = recordReaders(spies);
+      f.tick(recorded.readers);
+      expect(spies.readCheckFact).toHaveBeenCalledOnce();
+      Object.values(spies).forEach(spy => spy.mockClear());
+      const record = recorded.record.filter(call => call.name !== 'readCheckFact');
+      const replay = replayReaders(record);
+      rqdlFixture('RQDL1', { startingBytes: f.initialBytes, readers: replay.readers }).tick();
+      expect(replay.misses).toEqual([['readCheckFact', [{ repo, pr: 1, headSha: head(1) }]]]);
+      expect(replay.completeness).toBe('incomplete');
+      Object.values(spies).forEach(spy => expect(spy).not.toHaveBeenCalled());
+    });
+    it('RQDL13 a recorded throw replays its name, message and code and retains the unreadable hold', () => {
+      const f = rqdlFixture('RQDL4 live');
+      const recorded = recordReaders(f.readers);
+      const before = f.tick(recorded.readers);
+      expect(recorded.record[0].error).toEqual({ name: 'FixtureReadError', message: 'fixture live unreadable', code: 'EACCES' });
+      const replay = replayReaders(recorded.record);
+      const fresh = rqdlFixture('RQDL4 live', { startingBytes: f.initialBytes, readers: replay.readers });
+      expect(fresh.tick()).toEqual(before);
+      expect(lines(before)).toEqual([hold(1, 'evidence-unreadable')]);
+      expect(replay.misses).toEqual([]);
+      let thrown;
+      try { replayReaders(recorded.record).readers.readLivePr({ repo, pr: 1 }); } catch (error) { thrown = error; }
+      expect(thrown).toMatchObject({ name: 'FixtureReadError', message: 'fixture live unreadable', code: 'EACCES' });
+    });
   });
   describe('RTQDH failed heads awaiting a ruled rerun', () => {
     const policy = usePolicyFixture(new Date('2026-12-11T22:00:00Z'));

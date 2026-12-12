@@ -249,9 +249,13 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
   };
   const queue = {
     entries: () => copy(entries),
+    // Red-team queue hold cause: decided held keys print once per tick for the checked live head;
+    // decided keys outside held print nothing. Other held keys keep one line per cause.
+    // Diagnostics change no admission, refusal/run input or persisted queue byte.
     holdCauses() {
       const causes = new Map(entries.filter(entry => entry.blocked).map(entry => [entry.key, entry.blocked]));
       for (const key of waiting) causes.set(key, 'evidence-unreadable');
+      for (const key of decided) causes.set(key, `decided (red-team result on head ${live.get(key).headRefOid.slice(0, 12)})`);
       return causes;
     },
     // Incomplete discovery authorizes only a live, same-head probe of an existing blocked entry.
@@ -579,8 +583,9 @@ export function runWithRedTeamQueue({ queue, repo, plan, rawPrs, capacity: rawCa
       const key = `${repo}#${pr}`;
       const entry = queue.entries().find(entry => entry.key === key);
       // A persisted block and unreadable current evidence are independent barriers.
-      // Report both: neither the recorded block nor the failed read should hide the other.
-      const causes = new Set([entry?.blocked, queue.holdCauses().get(key)].filter(Boolean));
+      // Report both unless decided replaces all other causes for this tick's checked live head.
+      const cause = queue.holdCauses().get(key);
+      const causes = new Set((cause?.startsWith('decided (') ? [cause] : [entry?.blocked, cause]).filter(Boolean));
       if (!causes.size) causes.add(entry ? 'capacity' : 'not-queued');
       for (const cause of causes) {
         const detail = NON_RUNNABLE_REASONS.has(cause)
