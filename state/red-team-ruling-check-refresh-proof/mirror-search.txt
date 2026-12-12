@@ -1,0 +1,83 @@
+scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs:13:const JOB = ['scripts', 'operations', 'review-job.mjs'].join('/');
+scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs:41:  const needle = "const { createReviewJobIo, runReviewJob } = await load('scripts/operations/review-job.mjs');";
+scripts/conveyor/soak/__tests__/break-child-hermetic.test.mjs:93:  const needle = "const { createReviewJobIo, runReviewJob } = await load('scripts/operations/review-job.mjs');";
+scripts/conveyor/soak/__tests__/soak-scope.test.mjs:39:    for (const path of ['scripts/lib/review-red-team-on-skip.mjs',
+scripts/conveyor/soak/breaks/added-seats-concurrent-head-binding.mjs:46:  fixedBy: { sha: 'HEAD', where: 'working tree', paths: ['scripts/operations/review-job.mjs', 'scripts/operations/review-extra-seats.mjs'] },
+scripts/conveyor/soak/breaks/added-seats-concurrent-head-binding.mjs:49:      import { runReviewJob } from ${JSON.stringify(pathToFileURL(join(root, 'scripts/operations/review-job.mjs')).href)};
+scripts/conveyor/soak/breaks/added-seats-concurrent-head-binding.mjs:55:    const { runReviewJob } = await import(pathToFileURL(join(sourceRoot, 'scripts/operations/review-job.mjs')).href);
+scripts/conveyor/soak/breaks/approved-human-head-review-churn.mjs:26:      'scripts/merge-ai-prs.mjs', 'scripts/operations/review-job.mjs'],
+scripts/conveyor/soak/breaks/approved-human-head-review-churn.mjs:31:        && readFileSync(join(root, 'scripts/operations/review-job.mjs'), 'utf8').includes('decideRebaseVerdictCarry');
+scripts/conveyor/soak/breaks/approved-human-head-review-churn.mjs:49:      const { runReviewJob } = await load('scripts/operations/review-job.mjs');
+scripts/conveyor/soak/breaks/ci-held-record-effect-never-resumes.mjs:9:const RECOVERY = 'scripts/lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/needs-you-feed-card-policy.mjs:3:import { renderRedTeamComment } from '../../../operations/review-extra-seats.mjs';
+scripts/conveyor/soak/breaks/ready-red-team-blocked-pr-enqueued.mjs:40:      const { renderRedTeamComment } = await load('scripts/operations/review-extra-seats.mjs');
+scripts/conveyor/soak/breaks/red-team-bare-flag-mode-mismatch.mjs:9:const SOURCE = 'scripts/operations/review-job.mjs';
+scripts/conveyor/soak/breaks/red-team-clear-reverted-by-unfinished-review.mjs:25:      const { renderRedTeamComment } = await load('scripts/operations/review-extra-seats.mjs');
+scripts/conveyor/soak/breaks/red-team-dead-owner-behind-pending-confirm.mjs:10:    paths: ['scripts/lib/drain-red-team-evidence.mjs', 'scripts/lib/review-red-team-on-skip.mjs'] },
+scripts/conveyor/soak/breaks/red-team-dead-owner-behind-pending-confirm.mjs:11:  fixPresent: root => ['scripts/lib/drain-red-team-evidence.mjs', 'scripts/lib/review-red-team-on-skip.mjs']
+scripts/conveyor/soak/breaks/red-team-dead-owner-behind-pending-confirm.mjs:17:      const e = await load('scripts/lib/drain-red-team-evidence.mjs'), r = await load('scripts/lib/review-red-team-on-skip.mjs');
+scripts/conveyor/soak/breaks/red-team-dead-owner-behind-pending-confirm.mjs:64:      // The dispatched job's admission (scripts/operations/review-job.mjs, queued redTeamMode) re-plans recovery on the
+scripts/conveyor/soak/breaks/red-team-dead-owner-never-redispatched.mjs:10:  fixPresent: root => readFileSync(join(root, 'scripts/operations/review-job.mjs'), 'utf8').includes('planRedTeamRecovery(witness'),
+scripts/conveyor/soak/breaks/red-team-dead-owner-never-redispatched.mjs:15:      const e = await load('scripts/lib/drain-red-team-evidence.mjs'), r = await load('scripts/lib/review-red-team-on-skip.mjs');
+scripts/conveyor/soak/breaks/red-team-dead-owner-never-redispatched.mjs:16:      const j = await load('scripts/operations/review-job.mjs'), runs = await load('scripts/operations/run-store.mjs');
+scripts/conveyor/soak/breaks/red-team-label-deadlock.mjs:14:      const { renderRedTeamComment } = await load('scripts/operations/review-extra-seats.mjs');
+scripts/conveyor/soak/breaks/red-team-never-started-on-reviewed-head.mjs:18:const RECOVERY = 'scripts/lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/red-team-never-started-on-reviewed-head.mjs:31:      'scripts/operations/review-extra-seats.mjs',
+scripts/conveyor/soak/breaks/red-team-never-started-on-reviewed-head.mjs:32:      'scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/red-team-never-started-on-reviewed-head.mjs:53:      const { renderRedTeamComment, runRedTeam } = await load('scripts/operations/review-extra-seats.mjs');
+scripts/conveyor/soak/breaks/red-team-never-started-on-reviewed-head.mjs:54:      const { runReviewJob } = await load('scripts/operations/review-job.mjs');
+scripts/conveyor/soak/breaks/red-team-reservation-route-exhaustion.mjs:12:  fixedBy: { sha: 'working-tree', where: 'current tree', paths: ['scripts/operations/review-extra-seats.mjs', 'scripts/operations/review-job.mjs'] },
+scripts/conveyor/soak/breaks/red-team-reservation-route-exhaustion.mjs:23:    const { speculateRedTeam, reserveSeatCalls } = await load('scripts/operations/review-extra-seats.mjs');
+scripts/conveyor/soak/breaks/red-team-round-cap-never-rulable.mjs:38:      const { renderRedTeamComment } = await load('scripts/operations/review-extra-seats.mjs');
+scripts/conveyor/soak/breaks/red-team-same-run-notowed-after-accept.mjs:8:const SOURCE = 'scripts/lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/red-team-same-run-notowed-after-accept.mjs:16:  fixedBy: { sha: 'working-tree', where: 'current tree', paths: [SOURCE, 'scripts/operations/review-job.mjs'] },
+scripts/conveyor/soak/breaks/red-team-same-run-notowed-after-accept.soak.test.mjs:3:import '../../../lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/red-team-skip-never-settles.mjs:22:    paths: [SETTLEMENT, 'scripts/operations/review-job.mjs', 'scripts/lib/review-red-team-on-skip.mjs'],
+scripts/conveyor/soak/breaks/red-team-skip-never-settles.mjs:27:      const recovery = readFileSync(join(root, 'scripts/lib/review-red-team-on-skip.mjs'), 'utf8');
+scripts/conveyor/soak/breaks/red-team-skip-never-settles.mjs:28:      const job = readFileSync(join(root, 'scripts/operations/review-job.mjs'), 'utf8');
+scripts/conveyor/soak/breaks/red-team-skip-never-settles.mjs:47:      const { createReviewJobIo, runReviewJob } = await load('scripts/operations/review-job.mjs');
+scripts/conveyor/soak/breaks/red-team-skip-never-settles.mjs:48:      const { runRedTeam } = await load('scripts/operations/review-extra-seats.mjs');
+scripts/conveyor/soak/breaks/red-team-skip-never-settles.mjs:51:      const { redTeamSkipNeedsSettlement, runRedTeamOnSkip } = await load('scripts/lib/review-red-team-on-skip.mjs');
+scripts/conveyor/soak/breaks/red-team-skip-never-settles.soak.test.mjs:14:const recovery = 'scripts/lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/red-team-skip-never-settles.soak.test.mjs:15:const job = 'scripts/operations/review-job.mjs';
+scripts/conveyor/soak/breaks/red-team-skip-reason-drops-comment-error.mjs:10:  fixedBy: { sha: '0'.repeat(40), where: 'lane/red-team-skip-reason', paths: ['scripts/operations/review-job.mjs'] },
+scripts/conveyor/soak/breaks/red-team-skip-reason-drops-comment-error.mjs:12:    return readFileSync(join(root, 'scripts/operations/review-job.mjs'), 'utf8').includes('commentReasonSuffix(redTeam?.comment?.reason');
+scripts/conveyor/soak/breaks/red-team-skip-reason-drops-comment-error.mjs:17:    const { runReviewJob } = await import(pathToFileURL(join(root, 'scripts/operations/review-job.mjs')).href);
+scripts/conveyor/soak/breaks/red-team-speculative-discard-undefined-head.mjs:9:  fixPresent: root => fs.readFileSync(join(root, 'scripts/operations/review-job.mjs'), 'utf8').includes('discard status not written: no real head'),
+scripts/conveyor/soak/breaks/red-team-speculative-discard-undefined-head.mjs:14:      const { runReviewJob } = await load('scripts/operations/review-job.mjs');
+scripts/conveyor/soak/breaks/red-team-stale-notowed-blocks-accept.mjs:8:const SOURCE = 'scripts/lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/red-team-stale-notowed-blocks-accept.soak.test.mjs:4:import '../../../lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/red-team-stale-refusal-burns-start-slot.mjs:10:const RECOVERY = 'scripts/lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/redteam-pending-label-never-settles.mjs:10:const RECOVERY = 'scripts/lib/review-red-team-on-skip.mjs';
+scripts/conveyor/soak/breaks/redteam-pending-label-never-settles.mjs:35:      const { renderRedTeamComment } = await load('scripts/operations/review-extra-seats.mjs');
+scripts/conveyor/soak/breaks/redteam-pending-label-never-settles.soak.test.mjs:14:      writeFileSync(join(root, 'scripts/lib/review-red-team-on-skip.mjs'), '// exports deleted\n');
+scripts/conveyor/soak/breaks/refused-stage-pending-referrals-never-resume.soak.test.mjs:21:    // review-red-team-on-skip.mjs imports the new export, so the parent replay must restore its
+scripts/conveyor/soak/breaks/refused-stage-pending-referrals-never-resume.soak.test.mjs:23:    for (const path of [...b.fixedBy.paths, 'scripts/lib/review-red-team-on-skip.mjs']) {
+scripts/conveyor/soak/breaks/review-dispatch-stalls-on-unrelated-clone-lag.mjs:7: *  1. The review daemon dispatches through `review-job.mjs#dispatchReviewJob` (the default mode), which called
+scripts/conveyor/soak/breaks/review-dispatch-stalls-on-unrelated-clone-lag.mjs:34:const job = await import(pathToFileURL(join(src, 'scripts/operations/review-job.mjs')).href);
+scripts/conveyor/soak/breaks/review-dispatch-stalls-on-unrelated-clone-lag.mjs:69:    paths: ['scripts/operations/review-job.mjs', 'scripts/lib/daemon-live-smoke.mjs'],
+scripts/conveyor/soak/breaks/review-dispatch-stalls-on-unrelated-clone-lag.mjs:72:    const p = join(root, 'scripts/operations/review-job.mjs');
+scripts/conveyor/soak/breaks/review-dispatch-without-expected-head.mjs:29:const job = await import(pathToFileURL(join(src, 'scripts/operations/review-job.mjs')).href);
+scripts/conveyor/soak/breaks/review-dispatch-without-expected-head.mjs:157:    paths: ['scripts/operations/review-job.mjs', 'skills-src/conveyor/review-daemon.mjs', 'scripts/lib/review-red-team-on-skip.mjs'],
+scripts/conveyor/soak/breaks/review-hold-red-draft-deadlock.mjs:13:  'scripts/operations/review-dispatch.mjs', 'scripts/operations/review-job.mjs'];
+scripts/conveyor/soak/breaks/review-hold-red-draft-deadlock.mjs:76:    const { dispatchReviewByMode } = await import(pathToFileURL(join(sourceRoot, 'scripts/operations/review-job.mjs')).href);
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:28:      'node scripts/verify-lane.mjs run --files=scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:31:      'node scripts/verify-lane.mjs run --files=skills-src/Review Work/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:32:      'node -r ./package.json scripts/verify-lane.mjs run --files=scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:33:      'node -r ./package.json -r ./boot.cjs scripts/verify-lane.mjs run --files=scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:34:      'node -r ./package.json --no-warnings scripts/verify-lane.mjs run --files=scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:36:      'node --title worker scripts/verify-lane.mjs run --files=scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:37:      'nodejs scripts/verify-lane.mjs run --files=scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:59:      '../Review --Work/scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:62:      '../Review.cjs Work/scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:77:      '../Bun Tools/bin/bun scripts/operations/review-job.mjs',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:93:      'node /a/review-job.mjs run --pr=1',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:94:      'node /a/review-job.mjs run --pr=2',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:98:      '101 1 node /Users/user/Review Work/scripts/operations/review-job.mjs run --pr=1',
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:138:      const job = join(`${prefix} Work`, 'review-job.mjs');
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:150:        ['dash in checkout name', 'node /a/Review - Work/review-job.mjs run --pr=1', 1],
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:151:        ['equals preload', 'node --import=/a/Boot Work/boot.mjs /a/review-job.mjs', 1],
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:152:        ['extensionless tool argument', `node ${tool} inspect scripts/operations/review-job.mjs`, 0],
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:153:        ['long verifier arguments', `node ${tool} --files=${'x'.repeat(1500)} scripts/operations/review-job.mjs`, 0],
+scripts/conveyor/soak/breaks/review-live-round-cap-accounting.mjs:154:        ['many verifier arguments', `node ${tool} --files=${Array(150).fill('scripts/some-file.mjs').join(' ')} scripts/operations/review-job.mjs`, 0],
+scripts/conveyor/soak/breaks/shadow-short-thread-unknown.mjs:23:    const { renderRedTeamComment } = await load('scripts/operations/review-extra-seats.mjs');
