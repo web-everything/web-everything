@@ -34,7 +34,7 @@
  */
 
 import { planningRead } from '../lib/planning-snapshot.mjs';
-import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -189,6 +189,19 @@ export function reverseLaneItemMap(reg) {
     }
   }
   return map;
+}
+
+/** Merge pool-scoped launch maps in file order; the primary registry wins item collisions. */
+export function mergeLaneRegistries(primary, launches, repoName) {
+  const isRegistry = value => value && typeof value === 'object' && !Array.isArray(value);
+  const entries = {};
+  for (const registry of Array.isArray(launches) ? launches : []) {
+    if (!isRegistry(registry)) continue;
+    for (const [num, entry] of Object.entries(registry)) {
+      if (entry?.repo === repoName) Object.defineProperty(entries, num, { value: entry, enumerable: true, configurable: true, writable: true });
+    }
+  }
+  return { ...entries, ...(isRegistry(primary) ? primary : {}) };
 }
 
 /**
@@ -715,8 +728,28 @@ function findDaemonCli() {
  *  genuinely stalled lane. (Before #2616 nothing wrote it, so it stayed `{}`, no lane carried a num, and the scan
  *  was permanently inert — `assessHealth` always `ok`; the silent hole this closed.) The pure reverse is
  *  {@link reverseLaneItemMap}; this IO wrapper just reads + parses the registry file. */
-function laneItemMap() {
-  return reverseLaneItemMap(readJsonFile(LANE_PORTS_PATH, {}));
+export function readLaunchRegistries(poolRoot, io = { lstatSync, readdirSync, readFileSync }) {
+  if (typeof poolRoot !== 'string' || !poolRoot) return [];
+  const dir = join(poolRoot, '.launch-registry');
+  const registries = [];
+  try {
+    if (!io.lstatSync(dir).isDirectory()) return [];
+    for (const name of io.readdirSync(dir).sort()) {
+      if (!/^lane-(?:\d+|none)\.json$/.test(name)) continue;
+      try {
+        const file = join(dir, name);
+        if (!io.lstatSync(file).isFile()) continue;
+        const registry = JSON.parse(io.readFileSync(file, 'utf8'));
+        if (registry && typeof registry === 'object' && !Array.isArray(registry)) registries.push(registry);
+      } catch { /* Unreadable/malformed evidence contributes no mapping. */ }
+    }
+  } catch { /* Missing/unreadable pools retain primary-only behaviour. */ }
+  return registries;
+}
+
+function laneItemMap(poolStatus) {
+  return reverseLaneItemMap(mergeLaneRegistries(readJsonFile(LANE_PORTS_PATH, {}),
+    readLaunchRegistries(poolStatus?.root), poolStatus?.repo));
 }
 
 // ── best-effort delivery-agent transcript scan (health) — the IO half of the stall check ─────────────────────
@@ -976,7 +1009,7 @@ async function main(argv) {
   }
 
   // 6. Lane → item map + the best-effort transcript activity scan for the health verdict.
-  const laneItem = laneItemMap();
+  const laneItem = laneItemMap(poolStatus);
   const lanesForActivity = shapeLanes({ poolStatus, scopePicture, laneItem });
   const laneActivity = collectLaneActivity(lanesForActivity, nowMs);
 

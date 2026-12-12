@@ -936,10 +936,38 @@ function unmapLanes(repo, lanes) {
   // pool purely because both happen to reuse the same lane number — reproduced live via the acquire-time
   // pre-clear path in lane-pool-release-item-map.test.mjs.
   const dropped = Object.keys(entries).filter((num) => lanes.includes(entries[num].lane) && entries[num].repo === repo.name);
-  if (dropped.length === 0) return;
-  for (const num of dropped) delete entries[num];
-  writePortRegistry(repo, entries);
-  log(`  unmapped item(s) ${dropped.join(', ')} (lane ${lanes.join(', ')}) from ${registryPath(repo)}`);
+  if (dropped.length) {
+    for (const num of dropped) delete entries[num];
+    writePortRegistry(repo, entries);
+    log(`  unmapped item(s) ${dropped.join(', ')} (lane ${lanes.join(', ')}) from ${registryPath(repo)}`);
+  }
+  // Other launchers can have mapped this lane in their own pool-side registry.
+  // Sweep only regular registry files; never follow links into a launch checkout.
+  const dir = join(repo.poolDir, '.launch-registry');
+  const skipped = path => log(`launch registry sweep skipped: ${path}`);
+  let files;
+  try {
+    if (!lstatSync(dir).isDirectory()) { skipped(dir); return; }
+    files = readdirSync(dir).sort();
+  } catch (e) {
+    if (e.code !== 'ENOENT') skipped(dir);
+    return;
+  }
+  for (const name of files) {
+    if (!/^lane-(?:\d+|none)\.json$/.test(name)) continue;
+    const file = join(dir, name);
+    if (file === registryPath(repo)) continue;
+    try {
+      if (!lstatSync(file).isFile()) { skipped(file); continue; }
+      const registry = JSON.parse(readFileSync(file, 'utf8'));
+      if (!registry || typeof registry !== 'object' || Array.isArray(registry)) { skipped(file); continue; }
+      const removed = Object.keys(registry).filter(num => registry[num]?.repo === repo.name && lanes.includes(registry[num]?.lane));
+      if (!removed.length) continue;
+      for (const num of removed) delete registry[num];
+      writeFileSync(file, JSON.stringify(registry, null, 2) + '\n');
+      log(`  unmapped item(s) ${removed.join(', ')} (lane ${lanes.join(', ')}) from ${file}`);
+    } catch { skipped(file); }
+  }
 }
 
 // #2616 — the SHARED registry writer both `map` (the #2139 review-proxy) and acquire-time population use: record
@@ -4057,11 +4085,13 @@ async function cmdReleaseAllPools(repo) {
       const redirected = releaseRedirectRefuses(dir, `${name}/lane-${n}`);
       if (redirected) { kept.push({ pool: name, lane: n, ...redirected }); continue; }
       let salvage, salvageIo, laneIo, proofWhy;
-      // Other pools must resolve their own primary's origin; never reuse this pool's URL or a lane remote. The
-      // release proof needs that origin even when recovery (salvage) is off.
+      // Other pools resolve their own primary's origin, unless the operator explicitly supplied --origin.
+      // Never forward the caller's inferred/inherited URL or a lane remote as that override.
+      // The release proof needs that origin even when recovery (salvage) is off.
       try {
         salvageRepo ??= name === repo.name ? repo
-          : resolveRepo({ reference: primarySiblingPath(repo, name), pool: name });
+          : resolveRepo({ reference: primarySiblingPath(repo, name), pool: name,
+            ...(typeof flags.origin === 'string' && flags.origin ? { origin: flags.origin } : {}) });
         laneIo = realSalvageIo({ repo: salvageRepo, preflightLaneDir: dir });
       } catch (e) {
         proofWhy = `origin of pool ${name} unresolved: ${msgOf(e)}`;
@@ -4100,7 +4130,7 @@ async function cmdReleaseAllPools(repo) {
       // is the pool this iteration actually released from — round-2 review caught that `unmapLanes` matches
       // by `repo` field as well as lane number (see its own comment), so passing the wrong pool name here
       // would silently fail to clear this pool's own entries.
-      unmapLanes({ referencePath: repo.registryReferencePath || repo.referencePath, name, launchLane: repo.launchLane, poolDir: repo.poolDir, selfLane: repo.selfLane }, lanes);
+      unmapLanes({ referencePath: repo.registryReferencePath || repo.referencePath, name, launchLane: repo.launchLane, poolDir, selfLane: repo.selfLane }, lanes);
     }
   }
   if (released === 0 && kept.length === 0) log(`  no leases held by ${selectorLabel} in any pool (${pools.length} pool(s) scanned)`);

@@ -8,7 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -31,6 +31,8 @@ import {
   deriveNeedsSlice,
   deriveDecisions,
   reverseLaneItemMap,
+  mergeLaneRegistries,
+  readLaunchRegistries,
   attachLaneInfra,
   DEFAULT_STALL_MS,
 } from '../conveyor-state.mjs';
@@ -38,6 +40,76 @@ import {
 // only exercise it through well-formed lane inputs).
 import { clusterByCause } from '../../conveyor/infra-blocked.mjs';
 import { bornAsIndexFromItems, resolveBornAsRefs } from '../../conveyor/queue-store.mjs';
+
+describe('L20 launch registries contribute pool-scoped lane maps', () => {
+  function pool(test) {
+    const root = mkdtempSync(join(tmpdir(), 'conveyor-launch-'));
+    try { test(root, join(root, '.launch-registry')); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  const primary = { 7201: { lane: 2 } };
+  const entry = { 7301: { lane: 1, repo: 'web-everything' } };
+  it('merges sorted launch registries for this repo and retains the primary map', () => pool((root, dir) => {
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'lane-none.json'), JSON.stringify({
+      7302: { lane: 4, repo: 'web-everything' }, 9: { lane: 6, repo: 'other-repo' },
+    }));
+    writeFileSync(join(dir, 'lane-3.json'), JSON.stringify(entry));
+    const launches = readLaunchRegistries(root);
+    expect(launches).toEqual([entry, { 7302: { lane: 4, repo: 'web-everything' }, 9: { lane: 6, repo: 'other-repo' } }]);
+    expect(reverseLaneItemMap(mergeLaneRegistries(primary, launches, 'web-everything')))
+      .toEqual({ 1: '7301', 2: '7201', 4: '7302' });
+    expect(primary).toEqual({ 7201: { lane: 2 } });
+    expect(entry).toEqual({ 7301: { lane: 1, repo: 'web-everything' } });
+  }));
+  it('lets the primary win key collisions and later launch objects win earlier ones', () => {
+    expect(reverseLaneItemMap(mergeLaneRegistries({ 7301: { lane: 9 } }, [entry], 'web-everything')))
+      .toEqual({ 9: '7301' });
+    expect(reverseLaneItemMap(mergeLaneRegistries(null, [entry, { 7301: { lane: 4, repo: 'web-everything' } }], 'web-everything')))
+      .toEqual({ 4: '7301' });
+  });
+  it.each(['file link', 'directory link', 'directory file', 'invalid JSON', 'notes.json', 'array', 'null', 'scalar'])(
+    'ignores %s without following links or throwing', kind => pool((root, dir) => {
+      const target = join(root, 'target');
+      mkdirSync(target);
+      writeFileSync(join(target, 'lane-5.json'), JSON.stringify(entry));
+      if (kind === 'directory link') symlinkSync(target, dir);
+      else {
+        mkdirSync(dir);
+        const file = join(dir, 'lane-5.json');
+        if (kind === 'file link') symlinkSync(join(target, 'lane-5.json'), file);
+        else if (kind === 'directory file') mkdirSync(join(dir, 'lane-7.json'));
+        else writeFileSync(kind === 'notes.json' ? join(dir, kind) : file,
+          kind === 'invalid JSON' ? '{broken' : kind === 'array' ? '[]' : kind === 'null' ? 'null'
+            : kind === 'scalar' ? '42' : JSON.stringify(entry));
+      }
+      const reads = [];
+      const seams = { lstatSync, readdirSync, readFileSync: (...args) => { reads.push(args[0]); return readFileSync(...args); } };
+      expect(readLaunchRegistries(root, seams)).toEqual([]);
+      if (kind.includes('link')) expect(reads).toEqual([]);
+    }));
+  it('missing or invalid roots preserve primary-only behaviour', () => pool(root => {
+    for (const value of [undefined, null, '', 12, root]) expect(readLaunchRegistries(value)).toEqual([]);
+    expect(mergeLaneRegistries(primary, [], 'web-everything')).toEqual(primary);
+    for (const value of [undefined, null, 3, 'bad', []]) {
+      expect(mergeLaneRegistries(value, [null, 3, [], 'bad', entry], 'web-everything')).toEqual(entry);
+    }
+  }));
+  it.each(['lstat directory', 'readdir', 'lstat file', 'read file'])(
+    'unreadable launch evidence contributes nothing (%s)', failure => {
+      const denied = () => { throw Object.assign(Error('denied'), { code: 'EACCES' }); };
+      const dir = join('fixture-pool', '.launch-registry');
+      const seams = {
+        lstatSync: path => {
+          if (failure === (path === dir ? 'lstat directory' : 'lstat file')) return denied();
+          return { isDirectory: () => path === dir, isFile: () => path !== dir };
+        },
+        readdirSync: failure === 'readdir' ? denied : () => ['lane-3.json'],
+        readFileSync: failure === 'read file' ? denied : () => JSON.stringify(entry),
+      };
+      expect(readLaunchRegistries('fixture-pool', seams)).toEqual([]);
+    });
+});
 
 describe('shapeQueue — ready/queued build-queue rows → the tick queue shape', () => {
   it('passes priorityClass through only when the build queue enforces class order', () => {

@@ -346,6 +346,84 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     expect(snapshot(lane(3))).toEqual(before);
   });
 
+  it('L18 release --all-pools cleans the other pool launch file and preserves this pool map', () => {
+    hold(1, 'l18-holder');
+    const otherPool = join(dirname(poolDir), 'other-repo');
+    cpSync(lane(1), join(otherPool, 'lane-1'), { recursive: true });
+    // The other pool resolves a primary beside the launching lane, as in L16 (f).
+    git(['clone', '--quiet', origin, join(poolDir, 'other-repo')]);
+    success(run('release', ['--lane=1', '--session=l18-holder'], primary));
+    hold(1, 'l18-web-holder');
+    const otherFile = join(otherPool, '.launch-registry/lane-none.json');
+    mkdirSync(dirname(otherFile), { recursive: true });
+    writeFileSync(otherFile, JSON.stringify({ 7302: { lane: 1, repo: 'other-repo' } }) + '\n');
+    mkdirSync(dirname(poolRegistry()), { recursive: true });
+    writeFileSync(poolRegistry(), JSON.stringify({ 7303: { lane: 1, repo: 'web-everything' } }) + '\n');
+    const before = snapshot(lane(3)), marker = readFileSync(leaseFile(3), 'utf8');
+    const bytes = readFileSync(poolRegistry(), 'utf8');
+    expect(success(run('release', ['--all-pools', '--session=l18-holder'])).released).toBe(1);
+    expect(existsSync(join(otherPool, 'lane-1/.git/.lane-lease'))).toBe(false);
+    expect(JSON.parse(readFileSync(otherFile, 'utf8'))).toEqual({});
+    expect(readFileSync(poolRegistry(), 'utf8')).toBe(bytes);
+    expect(readFileSync(leaseFile(3), 'utf8')).toBe(marker);
+    expect(snapshot(lane(3))).toEqual(before);
+  });
+
+  it.each(['a primary', 'b lane-5', 'c reset'])(
+    'L19 unmap sweeps the lane-3 map from %s', kind => {
+      success(acquire(['--no-reset', '--lane=1', '--item=7301'], lane(3), 'l19-holder'));
+      expect(JSON.parse(readFileSync(poolRegistry(), 'utf8'))).toHaveProperty('7301');
+      // Match by lane AND repo in every file, and preserve unrelated entries.
+      writeFileSync(poolRegistry(), JSON.stringify({
+        ...JSON.parse(readFileSync(poolRegistry(), 'utf8')),
+        7398: { lane: 1, repo: 'other-repo' }, 7399: { lane: 2, repo: 'web-everything' },
+      }) + '\n');
+      seedRegistry(primary, { 7201: { lane: 1, repo: 'web-everything' } });
+      const before = snapshot(lane(3));
+      if (kind === 'b lane-5') addLane(5);
+      const result = kind === 'c reset'
+        ? acquire(['--lane=1', `--reference=${primary}`], primary, 'l19-holder')
+        : run('release', ['--lane=1', '--session=l19-holder', ...(kind === 'a primary' ? [`--reference=${primary}`] : [])],
+          kind === 'b lane-5' ? lane(5) : primary);
+      const value = success(result);
+      if (kind !== 'c reset') expect(value.released).toBe(1);
+      expect(JSON.parse(readFileSync(poolRegistry(), 'utf8'))).toEqual({
+        7398: { lane: 1, repo: 'other-repo' }, 7399: { lane: 2, repo: 'web-everything' },
+      });
+      expect(result.stderr).toContain(`unmapped item(s) 7301 (lane 1) from ${poolRegistry()}`);
+      if (kind !== 'b lane-5') expect(readFileSync(registry(primary), 'utf8')).toBe('{}\n');
+      expect(readdirSync(dirname(poolRegistry()))).toEqual(['lane-3.json']);
+      expect(snapshot(lane(3))).toEqual(before);
+    });
+
+  it.each(['a file link', 'b directory link', 'c malformed files', 'd absent directory'])(
+    'L19b sweep never follows links or fails release (%s)', kind => {
+      hold(1, 'l19b-holder');
+      addLane(5);
+      seedRegistry(lane(5), { 7301: { lane: 1, repo: 'web-everything' } });
+      const dir = dirname(poolRegistry()), target = join(lane(5), '.claude');
+      let skipped;
+      if (kind === 'a file link') {
+        mkdirSync(dir);
+        skipped = join(dir, 'lane-5.json');
+        symlinkSync(registry(lane(5)), skipped);
+      } else if (kind === 'b directory link') {
+        skipped = dir;
+        symlinkSync(target, dir);
+      } else if (kind === 'c malformed files') {
+        mkdirSync(join(dir, 'lane-7.json'), { recursive: true });
+        writeFileSync(join(dir, 'lane-8.json'), '{bad json\n');
+      }
+      const targetBefore = snapshot(target), before = existsSync(dir) ? snapshot(dir) : undefined;
+      const result = run('release', ['--lane=1', '--session=l19b-holder', `--reference=${primary}`], primary);
+      expect(success(result).released).toBe(1);
+      expect(existsSync(leaseFile(1))).toBe(false);
+      expect(snapshot(target)).toEqual(targetBefore);
+      if (before) expect(snapshot(dir)).toEqual(before);
+      else expect(existsSync(dir)).toBe(false);
+      if (skipped) expect(result.stderr).toContain(`launch registry sweep skipped: ${skipped}`);
+    });
+
   it.each(['a directory link', 'b file link', 'c dangling directory', 'd dangling file', 'e release', 'f all-pools'])(
     'L16 refuses a pool registry before lease mutation (%s)', kind => {
       const releasing = kind.startsWith('e') || kind.startsWith('f');
