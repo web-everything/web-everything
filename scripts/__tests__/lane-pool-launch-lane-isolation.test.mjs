@@ -375,6 +375,8 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain('no free lane');
     expect(result.stderr).toContain('recovery skipped: acquire launched from a lane');
+    // The skip message alone survives a removed guard; recovery logs even when it reclaims nothing.
+    expect(result.stderr).not.toContain('auto-recover:');
     expect(existsSync(join(base, 'backup')) ? readdirSync(join(base, 'backup')) : []).toEqual([]);
     expect(readFileSync(join(poolDir, '.lane-journal.jsonl'), 'utf8')).not.toMatch(/"action":"reclaim"/);
     expect(existsSync(leaseFile(3))).toBe(false);
@@ -388,6 +390,7 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     const result = acquire([], lane(3), 'launch-session', { LANE_POOL_AUTO_RECOVER: '1' });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain('recovery skipped: acquire launched from a lane');
+    expect(result.stderr).not.toContain('auto-recover:');
     expect(result.stderr).toContain('Full pool:');
     const feed = readFileSync(env.WE_NEEDS_YOU_FEED, 'utf8');
     expect(feed).toContain('NEEDS-YOU web-everything#0 needs-you:');
@@ -395,6 +398,15 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     expect(feed).toContain('Full pool:');
     expect(snapshot(lane(3))).toEqual(before);
     expect(readFileSync(registry(lane(3)), 'utf8')).toBe(bytes);
+  });
+
+  it('L7d a primary-launched starved acquire observably runs recovery', () => {
+    addLane(2); hold(1); hold(2);
+    const result = acquire([], primary, 'primary-session', { LANE_POOL_AUTO_RECOVER: '1' });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain('no free lane');
+    expect(result.stderr).toContain('auto-recover: reclaimed 0, kept-unpushed 0, leased 3');
+    expect(result.stderr).not.toContain('recovery skipped: acquire launched from a lane');
   });
 
   it('L10 non-lane growth keeps object sharing and the reaper', () => {

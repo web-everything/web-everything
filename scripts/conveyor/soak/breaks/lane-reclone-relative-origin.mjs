@@ -63,6 +63,7 @@ export function replayRelativeOrigin(root = ROOT, { insteadOf = false, starved =
     if (starved) {
       if (result.status !== 1 || !result.stderr.includes('no free lane')) violations.push('starved acquire did not refuse normally');
       if (!result.stderr.includes('recovery skipped: acquire launched from a lane')) violations.push('lane recovery was not skipped');
+      if (result.stderr.includes('auto-recover:')) violations.push('lane recovery ran despite the skip guard');
       if (!result.stderr.includes('Full pool:')) violations.push('starved lane acquire lost its diagnosis');
       const feed = existsSync(env.WE_NEEDS_YOU_FEED) ? readFileSync(env.WE_NEEDS_YOU_FEED, 'utf8') : '';
       if (!feed.includes('NEEDS-YOU web-everything#0 needs-you:') || !feed.includes('lane-pool-full')) violations.push('starved lane acquire lost its needs-you event');

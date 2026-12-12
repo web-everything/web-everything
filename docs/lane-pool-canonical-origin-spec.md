@@ -21,6 +21,13 @@ no-contention, no-provision-failure and no-eligibility-probe-failure checks. A s
 has no reclaimed candidates to retry. Future prep risk lists should enumerate these shared
 effects before moving a guard around the branch.
 
+Recovery skip tests must observe execution independently of the skip message: L7b,
+L7c and the starved soak replay reject `auto-recover:` output, while L7d requires
+that output from a primary caller with all lanes leased. For guards cited by this
+spec, review must check that removing the guard makes the named negative test
+fail even if the skip message remains. An unchanged snapshot alone is insufficient
+when recovery can run without reclaiming anything.
+
 ## Salvage canonical origin
 
 CLI `salvage-unpushed` requires canonical origin authority before scanning lanes,
