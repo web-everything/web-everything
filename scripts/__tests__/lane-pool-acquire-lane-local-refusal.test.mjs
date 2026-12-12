@@ -234,6 +234,51 @@ describe('acquire: a lane-local refusal does not freeze the pool', () => {
     expect(r.err).toMatch(/lane causes: lane-1: .*unpushed work/);
   });
 
+  it('a later failed acquire includes each memoized refusal cause exactly once', () => {
+    stashInLane1();
+    expect(runPool(['provision', '--count=2', ...REPO()]).code).toBe(0);
+    writeFileSync(join(laneDir(2), 'file.txt'), 'other old work\n');
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'stash', 'push', '-m', 'other old wip'], laneDir(2));
+    const args = ['acquire', ...REPO(), '--no-free-list', '--growth-max-new=0'];
+    const first = runPool([...args, '--session=first']);
+    expect(first.code).not.toBe(0);
+    expect(first.err).toMatch(/lane causes: lane-1: .*unpushed work.*; lane-2: .*unpushed work/);
+
+    const later = runPool([...args, '--session=later', '--wait-ms=1000']);
+    expect(later.code).not.toBe(0);
+    expect(later.err).not.toMatch(/claimed but failed to provision/);
+    const finalError = later.err.trim().split('\n').at(-1);
+    expect(finalError).toMatch(/lane causes: lane-1: .*unpushed work.*; lane-2: .*unpushed work/);
+    expect(finalError.match(/lane-1: /g)).toHaveLength(1);
+    expect(finalError.match(/lane-2: /g)).toHaveLength(1);
+    expect(git(['stash', 'list'], laneDir(1))).toContain('old wip');
+    expect(git(['stash', 'list'], laneDir(2))).toContain('other old wip');
+  });
+
+  it('memoized causes are bounded and stay on the final error line', () => {
+    expect(runPool(['provision', '--count=1', ...REPO()]).code).toBe(0);
+    writeFileSync(join(poolRoot, 'localref', '.acquire-refused-lane-1.json'), JSON.stringify({
+      lane: 1, atMs: Date.now(), cause: `lane-1: saved refusal\n\u001b${'x'.repeat(2500)}\ntruncated tail`,
+    }));
+    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=0']);
+    expect(r.code).not.toBe(0);
+    const finalError = r.err.trim().split('\n').at(-1);
+    expect(finalError).toContain('lane causes: lane-1: saved refusal  xxx');
+    expect(finalError).not.toContain('\u001b');
+    expect(finalError).not.toContain('truncated tail');
+    expect(finalError.length).toBeLessThan(2300);
+  });
+
+  it('an active memo with no string cause still identifies the refused lane', () => {
+    expect(runPool(['provision', '--count=1', ...REPO()]).code).toBe(0);
+    writeFileSync(join(poolRoot, 'localref', '.acquire-refused-lane-1.json'), JSON.stringify({
+      lane: 1, atMs: Date.now(), cause: null,
+    }));
+    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=0']);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toContain('lane causes: lane-1: recent acquire refusal (cause unavailable)');
+  });
+
   it('real unpushed work is still protected (nothing reset, nothing deleted)', () => {
     stashInLane1();
     runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);

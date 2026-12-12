@@ -3044,7 +3044,7 @@ async function cmdAcquire(repo) {
     let sawProvisionFailure = false;
     // LANE-PROVISION-HEAL — every per-lane refusal cause this call saw, repeated in the final "no free lane" error
     // (the per-lane warnings go to stderr lines callers often drop, e.g. a `tail -1` of the acquire output).
-    const laneCauses = [];
+    const laneCauses = new Map();
     // Lanes refused as lane-local during THIS call, held in memory too: the disk memo is best-effort (a failed write,
     // zero TTL or expiry must never let auto-recovery salvage/reclaim a lane this very call refused).
     const refusedThisCall = new Set();
@@ -3221,8 +3221,8 @@ async function cmdAcquire(repo) {
           const laneLocal = !(e && e.laneHoldRefusal === true) && isLaneLocalRefusal(e);
           if (e && e.laneHoldRefusal === true) holdRefused.add(pick); // structural flag, never message text
           else sawNonHoldProvisionFailure = true;
-          laneCauses.push(`lane-${pick}: ${String(e && e.message ? e.message : e).split('\n')[0]}`);
-          if (laneLocal) { refusedThisCall.add(pick); recordAcquireRefusal(repo, pick, laneCauses[laneCauses.length - 1]); }
+          laneCauses.set(pick, `lane-${pick}: ${String(e && e.message ? e.message : e).split('\n')[0]}`);
+          if (laneLocal) { refusedThisCall.add(pick); recordAcquireRefusal(repo, pick, laneCauses.get(pick)); }
           if (failure.includes('index.lock')) {
             // Log only: index.lock text must not change the structural failure classification above.
             log(`lane-${pick}: stale .git/index.lock - skipped; needs cleanup`);
@@ -3303,7 +3303,18 @@ async function cmdAcquire(repo) {
       // environmental, never a code defect. Callers (the rebuild smoke) key on this exit code, never on message text.
       const environmentalOnly = !sawNonHoldProvisionFailure && !sawScanTimeout && !sawLockContention
         && holdRefused.size > 0 && lanes.every((n) => n === selfLane || holdRefused.has(n)); // a busy/leased lane is a real "no lane free", never environmental
-      const causeSuffix = laneCauses.length ? ` | lane causes: ${laneCauses.join('; ')}` : '';
+      // Active memos can exclude a lane before it is offered by the scan/free list. Preserve their causes too,
+      // including when the lane is absent from candidateDirs; one entry per lane also bounds repeated poll refusals.
+      for (const n of lanes) {
+        if (laneCauses.has(n)) continue;
+        const refusal = activeAcquireRefusal(repo, n);
+        if (!refusal) continue;
+        const cause = typeof refusal.cause === 'string'
+          ? refusal.cause.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').slice(0, 2000)
+          : `lane-${n}: recent acquire refusal (cause unavailable)`;
+        laneCauses.set(n, cause);
+      }
+      const causeSuffix = laneCauses.size ? ` | lane causes: ${[...laneCauses.values()].join('; ')}` : '';
       fail(
         (sawScanTimeout
           ? `no free lane in pool "${repo.name}" — the acquirability scan itself did not finish within the ` +
