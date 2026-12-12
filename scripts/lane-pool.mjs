@@ -1227,17 +1227,26 @@ function implicitReferenceUnusable(repo) {
   if (flags.reference || !repo.referencePath) return false;
   if (repo.referenceConnected === undefined) {
     try {
-      // The shared child-timeout ceiling applies (no private timeout here).
-      git(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], repo.referencePath);
+      // The shared child-timeout ceiling applies (no private timeout here). Both streams are captured: git's own fixed
+      // fsck diagnostics are the evidence.
+      execFileSync('git', ['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], {
+        cwd: repo.referencePath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: LANE_GIT_ENV,
+        ...defaultGitTimeoutOpt(), maxBuffer: 16 * 1024 * 1024,
+      });
       repo.referenceConnected = true;
     } catch (e) {
-      // Only a COMPLETED non-zero fsck is proof. A timeout, a signal or spawn error, or a host-wide failure is
-      // "unknown": keep the reference and let the real clone decide, exactly as before this check existed.
-      const completedNonZero = e?.code === 'exit' && typeof e.status === 'number' && e.status !== 0 && !isHostWideGitFailure(msgOf(e));
-      repo.referenceConnected = !completedNonZero;
-      log(completedNonZero
-        ? `  ⚠ reference repo ${repo.referencePath} failed 'git fsck --connectivity-only' (${msgOf(e).trim().split('\n')[0].slice(0, 160)}) — new lanes are cloned without it`
-        : `  ⚠ reference repo ${repo.referencePath}: 'git fsck --connectivity-only' was inconclusive (${msgOf(e).trim().split('\n')[0].slice(0, 160)}) — keeping the reference`);
+      // Proof = fsck COMPLETED with a non-zero exit AND printed one of git's own connectivity diagnostics at the start
+      // of a line (`missing …`, `broken link …`, `dangling …`; anchored, case-sensitive). A timeout, a signal, a spawn
+      // error, a permission/I-O error or any other output is "inconclusive": keep the reference and let the real clone
+      // decide, exactly as before this check existed.
+      const output = `${e?.stdout ?? ''}\n${e?.stderr ?? ''}`;
+      const completedNonZero = typeof e?.status === 'number' && e.status !== 0 && !e.signal;
+      const proven = completedNonZero && /^(missing|broken link|dangling)/m.test(output);
+      repo.referenceConnected = !proven;
+      const first = output.trim().split('\n')[0].slice(0, 160) || String(e?.message ?? e).split('\n')[0].slice(0, 160);
+      log(proven
+        ? `  ⚠ reference repo ${repo.referencePath} failed 'git fsck --connectivity-only' (${first}) — new lanes are cloned without it`
+        : `  ⚠ reference repo ${repo.referencePath}: 'git fsck --connectivity-only' was inconclusive (${first}) — keeping the reference`);
     }
   }
   return !repo.referenceConnected;
@@ -3782,7 +3791,8 @@ function acquireBlockingWork(repo, dir, remoteShas) {
     for (const sha of out.split('\n')) if (sha) real.add(sha);
   }
   // `proven: true` marks a COMPLETE probe (every patch-equivalence read succeeded); the early returns above are not proof.
-  return { commits: unproven.split('\n').filter(sha => sha && real.has(sha)).join('\n'), proven: true };
+  // The proof also needs a successfully read, NON-EMPTY remote-sha set: an empty set (failed probe) proves nothing.
+  return { commits: unproven.split('\n').filter(sha => sha && real.has(sha)).join('\n'), proven: (remoteShas?.size ?? 0) > 0 };
 }
 
 /** Acquire's pre-fetch step: local-only (no network) and fails closed when the preservation evidence is UNREADABLE.
