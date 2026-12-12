@@ -23,7 +23,7 @@
  *
  * LOCAL POLICY (fix-3311). Shared helper/fixture inputs use the related-test graph plus literal-reference
  * discovery. Broad config/dependency/deletion changes, an unknown/empty diff, opt-out, or an oversized
- * target list need broader evidence. Broad selections on a known unsaturated host run `npx vitest run`
+ * target list need broader evidence. Broad selections require explicit offload on a known unsaturated host for `npx vitest run`
  * plus mandatory unscoped `node scripts/check-standards.mjs`, independent of checkout npm scripts.
  * Checkout-backed selection refuses a missing, empty or unreadable direct validator before running tests;
  * restore that validator, supply an explicit affected-test gate, or use CI for exhaustive verification.
@@ -88,6 +88,7 @@ import { buildReverseImportGraph, selectRelatedTests, isVitestTestFile, testDept
 import { handoffHome } from './handoff-path.mjs';
 
 const defaultFileConfig = loadVerifySettingsFile();
+const noWholeSuiteOffload = () => false;
 
 /** Share one lazy host reading (including a failed read) across a process's gate resolutions. */
 export function onceSaturation(reader = hostSaturation) {
@@ -498,7 +499,7 @@ export function phaseAdmissionKind({ phase, decision, standardsScoped, env, file
 /**
  * Decide verify-lane's DEFAULT gate command from the actual diff against `base` (default `origin/main`).
  *   - the VITEST half: graph/reference selection, including shared helpers; at most 300 targets and
- *     32000 UTF-8 bytes. Broad selections use the full suite when unsaturated; oversized targets stay blocked.
+ *     32000 UTF-8 bytes. Broad selections require an unsaturated host and explicit offload; oversized targets stay blocked.
  *   - the check:standards half: scoped to `--local --files=<changedFiles>` whenever
  *     {@link canScopeCheckStandards} allows it (#1937) — independently of the vitest half's mode, since it is a
  *     separately-safe, already-ratified mechanism, not gated behind the vitest shrink's not-yet-defaulted flag.
@@ -507,8 +508,8 @@ export function phaseAdmissionKind({ phase, decision, standardsScoped, env, file
  * @param {{base?: string, runGit: (args:string[]) => string, env?: Record<string,string|undefined>, scripts?: Iterable<string>|null, fileExists?: (repoRelativePath: string) => boolean, saturation?: () => {saturated: boolean, reason?: string}}} args
  * @returns {{ command: string, gateReasons: string[], decision: import('../readiness/test-selection.mjs').SelectionDecision & {changedFiles: string[]|null} }}
  */
-export function resolveDefaultGate({ base = 'origin/main', runGit, env = process.env, scripts, fileExists, readRepoFile, fileConfig = defaultFileConfig, allowCardOnlySkip = true, hasGreen, saturation = hostSaturation, countGit, cpus, admissionCap } = {}) {
-  const args = { runGit, env, scripts, fileExists, readRepoFile, fileConfig, allowCardOnlySkip, saturation };
+export function resolveDefaultGate({ base = 'origin/main', runGit, env = process.env, scripts, fileExists, readRepoFile, fileConfig = defaultFileConfig, allowCardOnlySkip = true, hasGreen, saturation = hostSaturation, wholeSuiteOffload = noWholeSuiteOffload, countGit, cpus, admissionCap } = {}) {
+  const args = { runGit, env, scripts, fileExists, readRepoFile, fileConfig, allowCardOnlySkip, saturation, wholeSuiteOffload };
   const withMode = (gate, selectionMode) => {
     const fullFallback = gate.decision.mode === 'full' && gate.testCommand === 'npx vitest run';
     const settings = resolveVerifySettings({ fileConfig, env });
@@ -578,7 +579,7 @@ function isKnownSiblingCheckout(runGit) {
   } catch { return false; }
 }
 
-function resolveGateFromBase({ base, runGit, env, scripts, fileExists, readRepoFile, fileConfig, allowCardOnlySkip, saturation }) {
+function resolveGateFromBase({ base, runGit, env, scripts, fileExists, readRepoFile, fileConfig, allowCardOnlySkip, saturation, wholeSuiteOffload }) {
   // xpnhz4o — the changed set is the WORKING TREE against the pinned merge-base (tracked edits, staged or not,
   // plus untracked files), not HEAD's committed diff. The gate runs against the working tree, so that is the set
   // it must key on — and a fixer runs the gate BEFORE committing, which under the old "dirty ⇒ full" rule (#3389)
@@ -644,6 +645,15 @@ function resolveGateFromBase({ base, runGit, env, scripts, fileExists, readRepoF
             'Standards validator missing or unreadable: scripts/check-standards.mjs — restore the validator or supply an explicit affected-test --gate; use CI for exhaustive verification.']);
         }
       }
+      // Section: Broad-diff fallback placement (R913)
+      // Rule: only an exact true offload verdict permits the whole-suite gate.
+      let offloaded = false;
+      try { offloaded = wholeSuiteOffload() === true; } catch { /* unreadable offload evidence refuses */ }
+      if (!offloaded) return blocked([
+        ...local.reasons.map((r) => r.replaceAll('full suite', 'broad selection')),
+        'No local full suite: supply an explicit affected-test --gate or use CI for exhaustive verification.',
+        'R913: the whole suite runs on Mesa or CI, never on this host (whole-suite-offload-unavailable).',
+      ]);
       // Legacy command-only callers: sibling repos do not contain WE's check-standards script; when the caller can
       // tell the file is absent, use the checkout's own `check:standards` script, else skip with a logged reason.
       // Callers that cannot tell (no fileExists) keep the WE-shaped mandatory command.
