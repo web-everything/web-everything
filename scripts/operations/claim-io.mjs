@@ -37,6 +37,7 @@ import { parseQueued, isQueued } from '../readiness/queued-state.mjs';
 import { parseHolds, isHeld, heldBy as heldByFn } from '../readiness/prepare-hold-state.mjs';
 import { localToday } from '../lib/local-date.mjs';
 import { CLAIM_EFFECT } from './claim.mjs';
+import { resolveMutationBacklogDirs, listBacklogEntries, checkExtraWritable } from '../lib/backlog-dirs.cjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The repo root, resolved by SCRIPT LOCATION, never CWD — same reason `run-store.mjs#RUNS_ROOT` does it. */
@@ -60,11 +61,11 @@ function readTextOrEmpty(path, readText) {
  * ambiguous ref reads as `null` here, and {@link shapeClaimRead} turns that into the operation's own refusal.
  * @returns {string|null} the matched filename, or `null`.
  */
-function resolveClaimFile(ref, root, listFiles) {
-  const idTok = idFromName(String(ref ?? ''));
+function resolveClaimFile(ref, dirs, listFiles) {
+  const idTok = idFromName(String(ref ?? '').trim().replace(/^#/, ''));
   if (!idTok) return null;
   const padded = normalizeId(idTok);
-  const matches = listFiles(backlogDir(root)).filter((f) => f.endsWith('.md') && f.startsWith(`${padded}-`));
+  const matches = listBacklogEntries(dirs, { readdir: listFiles }).filter(({ name }) => name.startsWith(`${padded}-`));
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -87,21 +88,26 @@ export function createClaimReader({
   readText = (path) => readFileSync(path, 'utf8'),
   exec = execFileSync,
   today = localToday,
+  env = process.env, config,
 } = {}) {
   return ({ ref }) => {
-    const file = resolveClaimFile(ref, root, listFiles);
-    if (!file) return { found: false };
+    const dirs = resolveMutationBacklogDirs({ root, primary: env.WE_BACKLOG_DIR || backlogDir(root), env, config });
+    const entry = resolveClaimFile(ref, dirs, listFiles);
+    if (!entry) return { found: false };
 
-    const abs = join(backlogDir(root), file);
-    const rel = `backlog/${file}`;
+    const { name: file, dir, abs } = entry;
+    const ownership = dir !== dirs[0] ? { ownerDir: dir } : {};
+    const rel = `${ownership.ownerDir ? 'extra' : 'backlog'}/${file}`;
     const content = readText(abs);
     const id = idFromName(file);
     const status = readField(content, 'status') || 'open';
 
-    const queuedState = parseQueued(readTextOrEmpty(queuedPath(root), readText));
+    // Extra backlog directories carry the sidecars of their own checkout, just as <root>/backlog does.
+    const stateRoot = ownership.ownerDir ? dirname(ownership.ownerDir) : root;
+    const queuedState = parseQueued(readTextOrEmpty(queuedPath(stateRoot), readText));
     const queued = isQueued(queuedState, id);
 
-    const holdState = parseHolds(readTextOrEmpty(prepareHoldPath(root), readText));
+    const holdState = parseHolds(readTextOrEmpty(prepareHoldPath(stateRoot), readText));
     const nowMs = Date.now();
     const held = isHeld(holdState, id, nowMs);
     const holder = held ? heldByFn(holdState, id, nowMs) : null;
@@ -110,11 +116,11 @@ export function createClaimReader({
     // `we:scripts/backlog.mjs:353-355`).
     let dirty = false;
     try {
-      const out = exec('git', ['status', '--porcelain', '--', rel], { cwd: root, encoding: 'utf8' });
+      const out = exec('git', ['status', '--porcelain', '--', ownership.ownerDir ? file : rel], { cwd: ownership.ownerDir || root, encoding: 'utf8' });
       dirty = String(out).trim().length > 0;
     } catch { /* best-effort */ }
 
-    return { found: true, abs, rel, id, status, content, queued, held, heldBy: holder, dirty, today: today() };
+    return { found: true, abs, rel, ...ownership, id, status, content, queued, held, heldBy: holder, dirty, today: today() };
   };
 }
 
@@ -128,6 +134,7 @@ export function createClaimReader({
 export function createClaimSinks({ root = REPO_ROOT } = {}) {
   return {
     [CLAIM_EFFECT]: async (payload) => {
+      if (payload.ownerDir) checkExtraWritable(payload.abs);
       writeBacklogMd(payload.abs, payload.rel, payload.content, { root });
       return { abs: payload.abs, rel: payload.rel };
     },

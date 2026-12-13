@@ -82,6 +82,7 @@ import { claimOperation } from './operations/claim.mjs';
 import { createClaimReader, createClaimSinks } from './operations/claim-io.mjs';
 import { cardIndex, closedBlockersFor, closedDuplicatesBySurvivor } from './operations/close-items.mjs';
 import { fetchFresh } from './lib/git-fetch-fresh.mjs';
+import { resolveBacklogDirs, resolveMutationBacklogDirs, listBacklogEntries, checkExtraWritable } from './lib/backlog-dirs.cjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // #3445 — `--backlog-dir=<path>` points this CLI's own file reads (and, via `WE_BACKLOG_DIR`, the
@@ -91,6 +92,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const backlogDirFlag = process.argv.slice(2).find((a) => a.startsWith('--backlog-dir='));
 const DIR = backlogDirFlag ? backlogDirFlag.slice('--backlog-dir='.length) : join(ROOT, 'backlog');
 if (backlogDirFlag) process.env.WE_BACKLOG_DIR = DIR;
+const { dirs, ...dirDiagnostics } = resolveBacklogDirs({ root: ROOT, primary: DIR });
+if (Object.values(dirDiagnostics).some(list => list.length)) console.error(`backlog-dirs: ${JSON.stringify(dirDiagnostics)}`);
 const requireCjs = createRequire(import.meta.url);
 const BUILD_QUEUE_CONFIG_PATH = join(ROOT, 'scripts', 'build-queue-config.json');
 const CAPACITY_PATH = join(ROOT, '.claude/skills/batch-backlog-items/capacity.json');
@@ -168,10 +171,10 @@ function recordCliTouch(rel) {
  * @param {string} padded  The epic's zero-padded NNN.
  * @returns {{ num: string, status: string }[]}
  */
-function openChildrenOf(padded) {
+function openChildrenOf(padded, childDirs = [DIR]) {
   const open = [];
-  for (const f of files()) {
-    const content = readFileSync(join(DIR, f), 'utf8');
+  for (const { name: f, abs } of listBacklogEntries(childDirs)) {
+    const content = readFileSync(abs, 'utf8');
     const parent = readField(content, 'parent');
     if (parent !== padded) continue;
     const status = readField(content, 'status') || 'open';
@@ -234,6 +237,19 @@ function resolveFile(ref) {
   if (matches.length > 1) die(`#${padded} is ambiguous: ${matches.join(', ')}`);
   return matches[0];
 }
+function resolveEntry(ref) {
+  let mutationDirs;
+  try { mutationDirs = resolveMutationBacklogDirs({ root: ROOT, primary: DIR }); }
+  catch (error) { die(error.message); }
+  if (!ref) die('missing <NNN> — e.g. `backlog.mjs claim 122`');
+  const id = idFromName(String(ref).trim().replace(/^#/, ''));
+  if (!id) die(`"${ref}" is not a valid item reference (NNN or xNNNNNN)`);
+  const padded = normalizeId(id);
+  const matches = listBacklogEntries(mutationDirs).filter(e => e.name.startsWith(`${padded}-`));
+  if (!matches.length) die(missingItemMessage(padded));
+  if (matches.length > 1) die(`#${padded} is ambiguous: ${matches.map(e => `${e.dir === dirs[0] ? 'backlog' : 'extra'}/${e.name}`).join(', ')}`);
+  return { file: matches[0].name, dir: matches[0].dir };
+}
 
 // ── #2803 resolve-time scope reconciliation: the two IO shells the guard in transition() reads ──────────────
 
@@ -286,9 +302,9 @@ function observedFilesForResolve() {
 }
 
 function transition(v) {
-  const file = resolveFile(positional[0]);
-  const rel = `backlog/${file}`;
-  const abs = join(DIR, file);
+  const { file, dir } = v === 'resolve' ? resolveEntry(positional[0]) : { file: resolveFile(positional[0]), dir: DIR };
+  const rel = `${dir === DIR || dir === dirs[0] ? 'backlog' : 'extra'}/${file}`;
+  const abs = join(dir, file);
   const before = readFileSync(abs, 'utf8');
   // No WHOLE-tree git/commit check here: concurrency is owned by the status transition itself — `claim`
   // only succeeds from `open`, so a second claimer hits an already-`active` item and the transition errors
@@ -325,7 +341,7 @@ function transition(v) {
   // `--force` overrides for the rare deliberate mid-re-parent case (prints what it stepped over).
   if (v === 'resolve' && readField(before, 'kind') === 'epic') {
     const padded = idFromName(file);
-    const openKids = openChildrenOf(padded);
+    const openKids = openChildrenOf(padded, dirs);
     if (openKids.length && !argv.includes('--force'))
       die(`#${padded} is an epic with ${openKids.length} open child slice(s) — resolve or re-parent them first, or pass --force:\n${openKids.map((k) => `    #${k.num} — ${k.status}`).join('\n')}`);
     if (openKids.length) console.error(`${YEL}warning:${RST} ${DIM}--force: resolving epic #${padded} over ${openKids.length} open child(ren): ${openKids.map((k) => `#${k.num}`).join(', ')}${RST}`);
@@ -374,6 +390,7 @@ function transition(v) {
   }
   const res = applyTransition(before, v, { today: today(), graduatedTo: flag('graduated-to'), codifiedTo: flag('codified-to'), reason: flag('reason'), into: flag('into'), by: flag('by') });
   if (res.error) die(`#${idFromName(file)} — ${res.error}`);
+  if (dir !== DIR && dir !== dirs[0]) { try { checkExtraWritable(abs); } catch (e) { die(e.message); } }
   writeBacklogMd(abs, rel, res.content);
   const id = file.replace(/\.md$/, '');
   if (v === 'resolve') {
@@ -418,8 +435,8 @@ function transition(v) {
  * gets the real file-backed, resumable run record, for a caller that wants it directly.
  */
 async function claimViaOperation() {
-  const file = resolveFile(positional[0]);
-  const rel = `backlog/${file}`;
+  const { file, dir } = resolveEntry(positional[0]);
+  const rel = `${dir === dirs[0] ? 'backlog' : 'extra'}/${file}`;
   const as = flag('as');
   if (as && as !== 'active' && as !== 'preparing') die(`--as="${as}" is not valid — use --as=preparing (a /prepare claim) or omit for a normal active claim`);
   const force = argv.includes('--force');
@@ -1148,7 +1165,7 @@ function buildQueue() {
   const queueFilePath = resolveQueuePath();
   const queueSrc = resolveQueueSource(queueFilePath);
   const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return 'none'; } };
-  const baseKey = cacheEnabled ? buildQueueCacheKey({ backlogDir: DIR, configPath: BUILD_QUEUE_CONFIG_PATH,
+  const baseKey = cacheEnabled ? buildQueueCacheKey({ backlogDir: DIR, dirs, configPath: BUILD_QUEUE_CONFIG_PATH,
     next: argv.includes('--next') }) : null;
   // Runtime age and its log line change on every read; only policy semantics invalidate cached output.
   const priorityKey = { ids: buildPriority.ids, mode: buildPriority.mode, only: buildPriority.only,
@@ -1161,7 +1178,7 @@ function buildQueue() {
       // The tool layer is the MERGE of dispatch-settings.json + every scripts/settings/*.json, so a later-sorting file can
       // set it too: key on the merged value itself, not only on the one file's mtime.
       JSON.stringify(readSettings().buildQueuePriority ?? null)]);
-  const file = cacheEnabled ? buildQueueCacheFile(DIR) : null;
+  const file = cacheEnabled ? buildQueueCacheFile(dirs) : null;
   const configuredAge = Number(process.env.WE_BUILD_QUEUE_CACHE_MAX_AGE_MS ?? DEFAULT_BUILD_QUEUE_CACHE_MAX_AGE_MS);
   const maxAgeMs = Number.isFinite(configuredAge) && configuredAge >= 0 ? configuredAge : DEFAULT_BUILD_QUEUE_CACHE_MAX_AGE_MS;
   let releaseLock;
@@ -1221,7 +1238,7 @@ function buildQueue() {
     // Recover the raw build-queue tier (the loader clobbers `tier` with the A/B/C leverage tier). A missing
     // file (e.g. fixture-mode dir divergence) falls back to undefined → the engine treats it as `normal`.
     let rawTier;
-    try { rawTier = readField(readFileSync(join(DIR, `${it.id}.md`), 'utf8'), 'tier') || undefined; }
+    try { rawTier = readField(readFileSync(join(it.ownerDir || DIR, `${it.id}.md`), 'utf8'), 'tier') || undefined; }
     catch { rawTier = undefined; }
     return { ...it, tier: rawTier, ...queue };
   });

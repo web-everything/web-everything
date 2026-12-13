@@ -193,6 +193,56 @@ describe('duplicateBacklogNums — the #2248 NNN-collision tripwire (pure detect
   it('items missing a num are skipped (a separate missing-prefix check owns those)', () => {
     expect(duplicateBacklogNums([{ id: 'no-num' }, { num: '005', id: 'e' }])).toEqual([]);
   });
+
+  const withShadows = (items, shadowed) => Object.defineProperty(items, 'shadowed', {
+    value: shadowed, enumerable: false,
+  });
+
+  it('T2 counts an identical-filename shadow as one repeated occurrence', () => {
+    const items = withShadows([{ id: '9001-demo', num: '9001' }], [{ id: '9001-demo', num: '9001' }]);
+    const errors = duplicateBacklogNums(items);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].startsWith('Backlog id #9001 is used by both "9001-demo" and "9001-demo"')).toBe(true);
+  });
+
+  it('T3 counts listed items before differently named shadows', () => {
+    const items = withShadows([{ id: '9001-a', num: '9001' }], [{ id: '9001-b', num: '9001' }]);
+    expect(duplicateBacklogNums(items)).toEqual([
+      expect.stringContaining('Backlog id #9001 is used by both "9001-a" and "9001-b"'),
+    ]);
+  });
+
+  it('T4 skips numberless items in both the listing and its shadows', () => {
+    const items = withShadows([{ id: 'x-a', num: undefined }], [{ id: 'x-b', num: undefined }]);
+    expect(duplicateBacklogNums(items)).toEqual([]);
+  });
+
+  it('T5 preserves plain arrays, empty shadows and an omitted argument', () => {
+    const unique = () => [{ id: '9001-a', num: '9001' }, { id: '9002-b', num: '9002' }];
+    expect(duplicateBacklogNums(unique())).toEqual([]);
+    expect(duplicateBacklogNums(withShadows(unique(), []))).toEqual([]);
+    expect(duplicateBacklogNums()).toEqual([]);
+  });
+
+  it('T6 accepts a shadow with a number absent from the listing', () => {
+    const items = withShadows([{ id: '9001-a', num: '9001' }], [{ id: '9002-b', num: '9002' }]);
+    expect(duplicateBacklogNums(items)).toEqual([]);
+  });
+
+  it('T7 preserves the complete duplicate-number message', () => {
+    const items = withShadows([{ id: '9001-demo', num: '9001' }], [{ id: '9001-demo', num: '9001' }]);
+    expect(duplicateBacklogNums(items)[0]).toBe('Backlog id #9001 is used by both "9001-demo" and "9001-demo" — ids must be unique (a duplicate NNN silently drops one item from the loader; #2248 tripwire — under JIT numbering #2288 this is unrepresentable, so a fire signals an allocation bug, not a routine heal)');
+  });
+
+  it('T8 reports every later occurrence against the first, in shadow order', () => {
+    const items = withShadows([{ id: '9001-a', num: '9001' }], [
+      { id: '9001-b', num: '9001' }, { id: '9001-c', num: '9001' },
+    ]);
+    expect(duplicateBacklogNums(items)).toEqual([
+      expect.stringContaining('Backlog id #9001 is used by both "9001-a" and "9001-b"'),
+      expect.stringContaining('Backlog id #9001 is used by both "9001-a" and "9001-c"'),
+    ]);
+  });
 });
 
 describe('strandedHashesOnMain — the #2319 hash-on-main invariant (pure detector)', () => {

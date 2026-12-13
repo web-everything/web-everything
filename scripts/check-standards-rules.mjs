@@ -3077,14 +3077,17 @@ export function classifySurfacePaths(paths) {
  * of colliding on `main` (the #2316 double-land, 2026-07-06). Pure + unit-tested (the #256 pattern), replacing
  * the previously-inline loop. Framing (#2291): once numbers are assigned just-in-time (#2288) a duplicate NNN
  * is UNREPRESENTABLE, so a fire here signals an ALLOCATION BUG to alert on — not a routine heal trigger.
+ * Rule: the duplicate backlog-number check counts every listed item and then every shadowed copy the multi-dir loader reports in `items.shadowed`,
+ * and returns one error per occurrence of a number after its first, in that order, each naming the first occurrence's id and the current id with
+ * today's message text.
  * @param {Array<{num?:string,id?:string}>} items  loaded backlog items
- * @returns {string[]} one error message per colliding NNN (empty when all unique). Items with no `num` are
+ * @returns {string[]} one error per repeated occurrence (empty when all unique). Items with no `num` are
  *   skipped here — the missing-prefix error is a separate check.
  */
 export function duplicateBacklogNums(items = []) {
   const seen = new Map();
   const errors = [];
-  for (const item of items) {
+  for (const item of [...items, ...(items?.shadowed ?? [])]) {
     if (!item || !item.num) continue;
     if (seen.has(item.num)) {
       errors.push(`Backlog id #${item.num} is used by both "${seen.get(item.num)}" and "${item.id}" — ids must be unique (a duplicate NNN silently drops one item from the loader; #2248 tripwire — under JIT numbering #2288 this is unrepresentable, so a fire signals an allocation bug, not a routine heal)`);
