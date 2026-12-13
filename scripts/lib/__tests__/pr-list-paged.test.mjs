@@ -37,6 +37,31 @@ const externalNodes = ids => ids.map(id => node(id, {
   }] } } } }] },
 }));
 
+describe('drain snapshot provenance: hydration', () => {
+  let root;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'hydration-provenance-')); vi.spyOn(Date, 'now').mockReturnValue(10000); });
+  afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
+  const head = 'a'.repeat(40);
+  const read = (listingHead, hydrated) => listOpenPrsPagedHydratedCompleteAsync({ repo, nowMs: 10000,
+    paging: { pageSize: 20, pageRetries: 0, heavyMaxAgeSeconds: 600 }, heavyFields: ['body', 'files'],
+    execOpts: { cwd: root, env: {} }, exec: (_cmd, args) => {
+      expect(args.slice(0, 3)).toEqual(['api', 'graphql', '-f']); return page([node(7, { headRefOid: listingHead })], false, null, 1);
+    }, execAsync: async () => ({ stdout: JSON.stringify({ ...heavy, ...hydrated }) }) });
+  it.each([{ number: 7, headRefOid: 'b'.repeat(40) }, { number: 8, headRefOid: head }])(
+    'R1 RED: hydrated data for a different head is refused, not stamped with the listing head (%j)', async hydrated => {
+      const attempt = read(head, hydrated);
+      await expect(attempt).rejects.toBeInstanceOf(PrListUnreadableError);
+      await expect(attempt).rejects.toThrow('7');
+    });
+  it.each(['listing', 'hydrated'].flatMap(side => [undefined, '', 'a'.repeat(7), 'a'.repeat(41), 'g'.repeat(40)].map(sha => [side, sha])))(
+    'R2 RED: a cached PR read with no head sha or a non-40-hex head is not fresh (%s: %s)', async (side, sha) => {
+      await expect(read(side === 'listing' ? sha : head, { number: 7, headRefOid: side === 'hydrated' ? sha : head })).rejects.toBeInstanceOf(PrListUnreadableError);
+    });
+  it('C2 GUARD: uppercase listing and lowercase hydrated heads are the same identity', async () => {
+    expect((await read(head.toUpperCase(), { number: 7, headRefOid: head })).rows).toMatchObject([{ number: 7, body: heavy.body, files: heavy.files }]);
+  });
+});
+
 describe('commit app lookup progress', () => {
   let dir, env;
   const sha = i => i.toString(16).padStart(40, '0');

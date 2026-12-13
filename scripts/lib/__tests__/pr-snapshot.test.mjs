@@ -18,6 +18,8 @@ import {
 } from '../pr-snapshot.mjs';
 import { PrListUnreadableError } from '../pr-list-paged.mjs';
 import { ghThrottleLogPath } from '../gh-throttle.mjs';
+import { vi } from 'vitest';
+import { symlinkSync, statSync } from 'node:fs';
 import { prSnapshotEnabled, markPrSnapshotDirty, repoFromGhArgs, snapshotPath, PR_SNAPSHOT_VERSION } from '../pr-snapshot-store.mjs';
 
 const REPO = 'web-everything/web-everything';
@@ -64,6 +66,49 @@ let dir;
 let clock;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'pr-snapshot-')); clock = Date.parse('2026-09-27T06:00:00Z'); });
 const opts = (extra = {}) => ({ repo: REPO, dir, now: () => clock, env: { VITEST: '1' }, paging: PAGING, ...extra });
+
+describe('drain snapshot provenance: store', () => {
+  const valid = { ...PRS[0], number: 7, headRefOid: 'a'.repeat(40), createdAt: '2026-12-13T00:00:00Z', updatedAt: '2026-12-13T00:00:00Z' };
+  let calls, read;
+  const seed = prs => writeFileSync(snapshotPath(dir, REPO), JSON.stringify({ v: PR_SNAPSHOT_VERSION, repo: REPO, fields: SNAPSHOT_FIELDS, fetchedAtMs: clock - 20000, prs }));
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockImplementation(() => clock); calls = []; seed([valid]);
+    read = extra => readSharedOpenPrs(opts({ fields: 'number,body', caller: 'provenance-fixture', smokeChild: false, ...extra, exec: (file, args) => {
+      expect(file).toBe('gh'); calls.push(args);
+      if (args[0] === 'api') { expect(args[1]).toBe('graphql'); return JSON.stringify({ data: { repository: { pullRequests: {
+        nodes: [{ ...valid, labels: { nodes: [] }, commits: { nodes: [] } }], totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null },
+      } } } }); }
+      expect(args.slice(0, 3)).toEqual(['pr', 'view', '7']); return JSON.stringify({ ...valid, body: 'refreshed' });
+    } }));
+  });
+  afterEach(() => { vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
+  const breakMarker = code => {
+    const marker = snapshotPath(dir, REPO).replace(/\.json$/, '.dirty');
+    if (code === 'ENOTDIR') writeFileSync(join(dir, 'plainfile'), 'regular file');
+    symlinkSync(code === 'ELOOP' ? marker : join(dir, 'plainfile', 'x'), marker);
+    expect(() => statSync(marker)).toThrowError(expect.objectContaining({ code }));
+  };
+  const refusedAndRefreshed = () => {
+    expect.soft(read({ cacheOnly: true })).toBeNull();
+    expect.soft(read({ cacheOnly: true, ignoreDirty: true })).toBeNull();
+    expect.soft(read({})).toEqual([{ number: 7, body: 'refreshed' }]);
+    expect.soft(pageCalls(calls)).toHaveLength(1); expect.soft(viewCalls(calls)).toHaveLength(1);
+  };
+  it.each(['ELOOP', 'ENOTDIR'])('R6a RED: unreadable dirty marker forces a refresh (%s)', code => {
+    breakMarker(code);
+    expect.soft(read({ cacheOnly: true })).toBeNull();
+    expect.soft(read({})).toEqual([{ number: 7, body: 'refreshed' }]);
+    expect.soft(pageCalls(calls)).toHaveLength(1); expect.soft(viewCalls(calls)).toHaveLength(1);
+  });
+  it('C6a-1 GUARD: ENOENT means no dirty marker', () => {
+    expect(read({})).toEqual([{ number: 7, body: valid.body }]); expect(calls).toEqual([]);
+  });
+  it.each(['ELOOP', 'ENOTDIR'])('C6a-2 GUARD: cache-only ignoreDirty skips a broken marker (%s)', code => {
+    breakMarker(code); expect(read({ cacheOnly: true, ignoreDirty: true })).toEqual([{ number: 7, body: valid.body }]); expect(calls).toEqual([]);
+  });
+  it.each([null, 42, 'x', [], {}, { number: '7' }, { number: 7 }, { number: 7.5, headRefOid: valid.headRefOid }, { number: 7, headRefOid: 'g'.repeat(40) }].map(p => [[p]]).concat([[[valid, null]]]))(
+    'R6b RED: a malformed prs[] row makes the snapshot not servable, not projected as an empty row (%j)', prs => { seed(prs); refusedAndRefreshed(); });
+});
 
 describe('pure helpers', () => {
   it('nextLimit sizes the page to the real open count (+headroom), never below MIN_LIMIT', () => {

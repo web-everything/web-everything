@@ -12,6 +12,9 @@ import { snapshotPath, PR_SNAPSHOT_VERSION, markPrSnapshotDirty } from '../lib/p
 import { resolveFastDrainListingSetting } from '../lib/fast-drain-scope.mjs';
 import { OPEN_PR_LIST_LIMIT } from '../lib/no-search-backed-pr-list.mjs';
 import { runFastDrainContextCli } from './fixtures/fast-drain-context-cli.mjs';
+import { readFastDrainPassInventory } from '../lib/fast-drain-context.mjs';
+import { readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 process.env.WE_UNDER_TEST = '1';
 const { planLabelDrain, revalidateForMerge, classifyPr, buildDrainVerdicts, prepareDrainVerdicts, planDrainPass } = await import('../merge-ai-prs.mjs');
@@ -27,6 +30,96 @@ const pr = (number, extra = {}) => ({
 });
 const inventory = (rows, extra = {}) => ({ rows, totalCount: rows.length, hasNextPage: false, truncated: false, ...extra });
 const lean = p => Object.fromEntries(LEAN_OPEN_PR_FIELDS.split(',').map(f => [f, p[f]]));
+
+async function provenancePass(ages, check) {
+  const root = mkdtempSync(join(tmpdir(), 'pass-provenance-'));
+  const f = { start: 1000000, now: 1000000, repos: [repo, other].slice(0, ages.length), log: [], listed: new Set() };
+  const { SWEEP_LIST_FIELDS } = await import('../merge-ai-prs.mjs');
+  f.seed = (r, stamp, title = 'original') => writeFileSync(snapshotPath(root, r), JSON.stringify({ v: PR_SNAPSHOT_VERSION, repo: r,
+    fetchedAtMs: stamp, fields: SNAPSHOT_FIELDS, prs: [pr(7, { title })] }));
+  f.repos.forEach((r, i) => f.seed(r, f.start - ages[i]));
+  const readSource = (r, cacheOnly) => {
+    const stamp = JSON.parse(readFileSync(snapshotPath(root, r), 'utf8')).fetchedAtMs;
+    const rows = readSharedOpenPrs({ repo: r, dir: root, fields: `${SWEEP_LIST_FIELDS},updatedAt,rowsHead,rowsComplete`, cacheOnly,
+      now: () => f.now, env: { VITEST: '1' }, smokeChild: false, caller: 'provenance-fixture', paging: { pageSize: 20, pageRetries: 0, heavyMaxAgeSeconds: 600 },
+      exec: () => { throw new Error('unexpected refresh: fixture source must be served without gh'); } });
+    f.log.push({ kind: f.started ? 'source' : 'preflight', r, stamp, titles: rows?.map(p => p.title) ?? null }); return rows;
+  };
+  const advance = () => { f.now = f.start + 65000; f.repos.forEach(r => f.seed(r, f.now)); };
+  f.options = { path: join(root, 'inventory.json'), repos: f.repos, targetRepo: repo, now: () => f.now,
+    env: { WE_FAST_DRAIN_LISTING_SNAPSHOT_TTL_SEC: '60' }, readSnapshot: r => readSource(r, true), refreshSnapshot: r => readSource(r, false),
+    readMain: async r => {
+      f.started = true; f.log.push({ kind: 'main', r });
+      if (f.advanceAt === 'main') { advance(); f.advanceAt = null; }
+      if (f.replace && !f.replaced && f.listed.size === f.repos.length) {
+        f.log.push({ kind: 'replacement' }); f.replaced = true; f.now = f.replace.now;
+        f.repos.forEach(r => f.seed(r, f.replace.stamp, 'replacement'));
+      }
+      return { sha: 'a'.repeat(40), defaultBranch: 'main' };
+    }, listLean: async r => {
+      f.log.push({ kind: 'lean', r }); f.listed.add(r);
+      if (f.expire) { f.now = f.start + 60000; f.repos.forEach(r => f.seed(r, f.now)); }
+      return inventory([lean(pr(7))]);
+    }, lock: async fn => { f.locks++; if (f.advanceAt === 'lock') advance(); return { ok: true, value: await fn(() => true) }; } };
+  f.record = () => JSON.parse(readFileSync(f.options.path, 'utf8'));
+  f.run = async () => {
+    f.started = false; f.replaced = false; f.listed.clear(); f.log = []; f.locks = 0;
+    try { return await readFastDrainPassInventory(f.options); }
+    finally {
+      if (f.replace) {
+        assert.equal(f.replaced, true, 'the final main read after all lean reads must reach the replacement');
+        const at = f.log.findIndex(e => e.kind === 'replacement'), before = f.log.slice(0, at).filter(e => e.kind === 'source');
+        assert.ok(before.length > 0, 'in-pass real-reader evidence must precede replacement (preflight excluded)');
+        assert.ok(before.every(e => e.stamp === f.start - ages[f.repos.indexOf(e.r)] && e.titles?.[0] === 'original'));
+        assert.ok(f.log.slice(at + 1).some(e => e.kind === 'source' && e.stamp === f.replace.stamp && e.titles?.[0] === 'replacement'));
+      }
+    }
+  };
+  try { await check(f); } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+test('R3 RED: freshness uses the oldest rows.fetchedAtMs, not observedAt', () => provenancePass([5000, 70000], async f => {
+  await assert.rejects(f.run(), /expired while reading/); assert.equal(existsSync(f.options.path), false);
+}));
+for (const stamp of [undefined, null, '123', 1060000]) test(`R4 GUARD: a cached PR read with no fetchedAtMs is not fresh (${stamp})`, () => provenancePass([0], async f => {
+  f.seed(repo, stamp); f.options.refreshSnapshot = null;
+  await assert.rejects(f.run(), /snapshot unavailable/); assert.ok(f.log.some(e => e.kind === 'source' && e.titles === null));
+  assert.equal(existsSync(f.options.path), false);
+}));
+for (const [name, age, replacementAge, reuse, advanceMs, refuse, writtenAge] of [
+  ['R5 RED: a final source replacement older than the round bound is refused', 5000, 70000, false, 0, true],
+  ['R5r RED: a final source replacement older than the round bound is refused on cached reuse', 0, 70000, true, 0, true],
+  ['C5a GUARD: a final replacement fetched before pass start but inside the bound is used', 0, 5000, false, 10000, false],
+  ['C5b RED: a final replacement exactly 60000ms old is refused', 5000, 60000, false, 0, true],
+  ['C5b GUARD: a final replacement 59999ms old is accepted', 5000, 59999, false, 0, false],
+  ['R8 RED: a newer final replacement does not renew writtenAt', 20000, 5000, false, 0, false, 20000],
+]) test(name, () => provenancePass([age], async f => {
+  if (reuse) { await f.run(); f.now += 10000; }
+  f.replace = { stamp: f.now - replacementAge, now: f.now + advanceMs };
+  if (refuse) { await assert.rejects(f.run(), /expired while reading/); if (!reuse) assert.equal(existsSync(f.options.path), false); }
+  else {
+    assert.equal((await f.run()).snapshots.get(repo)[0].title, 'replacement');
+    if (writtenAge !== undefined) assert.equal(f.record().writtenAt, f.start - writtenAge);
+  }
+  assert.equal(f.locks, reuse ? 0 : 1, 'reuse must avoid the cold-build lock');
+}));
+for (const [id, stage] of [['C5c', 'main'], ['C5d', 'lock']]) test(`${id} GUARD: ${stage}-read/wait age is kept with newly stamped sources`, () => provenancePass([0], async f => {
+  f.advanceAt = stage; await assert.rejects(f.run(), /expired while reading/);
+  assert.ok(f.log.some(e => e.kind === 'source' && e.stamp === f.start + 65000 && e.titles?.[0] === 'original'));
+  assert.equal(existsSync(f.options.path), false);
+}));
+test('R7 RED: the persisted fetchedAtMs reaches pass validation through the real reader', () => provenancePass([20000], async f => {
+  assert.equal((await f.run()).snapshots.get(repo)[0].title, 'original'); assert.equal(f.record().writtenAt, f.start - 20000);
+}));
+for (const mode of ['reuse', 'in-flight expiry', 'expired rebuild']) test(`C8 GUARD: a cached round's writtenAt is not renewed by newer sources (${mode})`, () => provenancePass([0], async f => {
+  await f.run(); f.now += mode === 'expired rebuild' ? 60000 : 50000; f.seed(repo, f.now); f.expire = mode === 'in-flight expiry';
+  if (f.expire) await assert.rejects(f.run(), /expired while reading/);
+  else {
+    const result = await f.run(); if (mode === 'reuse') assert.equal(result.writtenAt, f.start);
+    assert.equal(f.record().writtenAt, mode === 'expired rebuild' ? f.now : f.start);
+  }
+  assert.equal(f.locks, mode === 'expired rebuild' ? 1 : 0);
+}));
 
 async function run({ snapshot = [pr(7), pr(8)], live = snapshot, full = live, leanRead, snapshotRead,
   readFull, groups, setting = {}, enabled = true, repos = [repo], manifests = new Map() } = {}) {
