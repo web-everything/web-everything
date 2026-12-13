@@ -681,6 +681,30 @@ describe('status persistence and check publication share one claim', () => {
         expect(reason.length).toBeLessThanOrEqual(300);
         expect(reason).toContain('; +1199 more');
       });
+      it.each([
+        ['GitHub', 'ghp_' + 'A'.repeat(36)],
+        ['fine-grained GitHub', 'github_pat_' + 'A'.repeat(50)],
+        ['API', 'sk-' + 'a'.repeat(24)],
+        ['AWS', 'AKIA' + 'A'.repeat(16)],
+        ['Slack', 'xoxb-' + 'A'.repeat(24)],
+      ])('HT6 scrubs %s credentials from every break-location source', (_kind, token) => {
+        const file = `config/${token}.json`;
+        const raw = unreadable(setup()); raw.input.sendBack = true;
+        raw.input.result = { findings: [finding({ file })] };
+        post(raw, 'red-team round confirmed a break requiring send-back: unnamed location:42 (broken); PR thread unreadable');
+        const sealed = unreadable(setup()); sealed.input.sendBack = true;
+        seal(sealed, [finding({ file })]);
+        post(sealed, 'red-team round confirmed a break requiring send-back: unnamed location:42 (broken); PR thread unreadable');
+        const live = readable();
+        live.options.dispositionReader = () => ({ sendBack: [finding({ file })], held: [] });
+        post(live, `${BREAK}: unnamed location:42 (broken)`);
+        for (const t of [raw, sealed, live]) expect(JSON.stringify(t.checks)).not.toContain(token);
+      });
+      it('HT6 scrubs credential-shaped categories before publication', () => {
+        const t = unreadable(setup()); t.input.sendBack = true;
+        t.input.result = { findings: [finding({ category: 'sk-' + 'a'.repeat(24) })] };
+        post(t, 'red-team round confirmed a break requiring send-back: scripts/lib/x.mjs:42 (unclassified); PR thread unreadable');
+      });
       it('HT7 running checks await completion without an evidence claim', () => {
         const t = setup(); t.input.status = 'running'; post(t, 'Awaiting red-team completion', 'progress');
       });

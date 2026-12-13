@@ -3,6 +3,7 @@ import { redTeamCheckRunPayload, postRedTeamCheckRun, postRedTeamPublicationHold
 import { redTeamEnqueueHold } from './drain-queue-safety.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { isUnderTest } from './under-test.mjs';
+import { scrubPublish } from './secret-scrub.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
@@ -752,9 +753,11 @@ export function redTeamBreakLocus(items) {
   const entries = (Array.isArray(items) ? items : []).filter(x => x && typeof x === 'object' && !Array.isArray(x));
   entries.sort((a, b) => a.rank - b.rank || indexed(a.index) - indexed(b.index));
   const loci = [...new Set(entries.map(x => {
-    const file = typeof x.file === 'string' && /^[A-Za-z0-9._/@+-]{1,160}$/.test(x.file) ? x.file : 'unnamed location';
+    const file = typeof x.file === 'string' && /^[A-Za-z0-9._/@+-]{1,160}$/.test(x.file)
+      && !scrubPublish(x.file).length ? x.file : 'unnamed location';
     const line = Number.isSafeInteger(x.line) && x.line > 0 ? `:${x.line}` : '';
-    const category = typeof x.category === 'string' && /^[a-z][a-z-]{0,39}$/.test(x.category) ? x.category : 'unclassified';
+    const category = typeof x.category === 'string' && /^[a-z][a-z-]{0,39}$/.test(x.category)
+      && !scrubPublish(x.category).length ? x.category : 'unclassified';
     return `${file}${line} (${category})`;
   }))];
   return loci.length ? loci[0] + (loci.length > 1 ? `; +${loci.length - 1} more` : '') : null;
