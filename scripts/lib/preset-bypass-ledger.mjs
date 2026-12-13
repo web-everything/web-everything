@@ -126,12 +126,18 @@ export function authorizeSkip(input, options = {}) {
       reason = 'write';
       ctx.io.appendLine(ctx.path, line);
     }
+    reason = 'readback';
+    // Capture the first record before syncing; a concurrent append may have won.
+    const beforeSync = existing ?? find(read(ctx), request);
+    if (!beforeSync) return { skip: false, reason };
+    if (!validMatch(beforeSync, request)) return { skip: false, reason: 'conflict' };
     reason = 'fsync';
     sync(ctx);
     reason = 'readback';
     const record = find(read(ctx), request);
     if (!record) return { skip: false, reason };
     if (!validMatch(record, request)) return { skip: false, reason: 'conflict' };
+    if (!same(beforeSync, record)) return { skip: false, reason };
     return { skip: true, record };
   } catch { return { skip: false, reason }; }
 }

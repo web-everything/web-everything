@@ -277,6 +277,38 @@ describe('preset bypass ledger', () => {
     }
   });
 
+  it('post-sync timestamp replacement refuses new and existing authorizations and runs the gate', () => {
+    const syncPath = p => {
+      const fd = fs.openSync(p, fs.constants.O_RDONLY);
+      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    };
+    const changed = line({ at: new Date(now + 1000).toISOString() });
+    const attempt = initial => {
+      put(initial);
+      const replacement = path.join(root, 'replacement.jsonl');
+      fs.writeFileSync(replacement, changed);
+      const events = [];
+      const result = authorizeSkip(input, opts({ io: {
+        readText: p => { events.push('read'); return fs.readFileSync(p, 'utf8'); },
+        fsyncFile: p => { syncPath(p); events.push('file'); },
+        fsyncDir: p => {
+          syncPath(p);
+          events.push('dir');
+          fs.renameSync(replacement, ledger);
+          events.push('replace');
+        },
+      } }));
+      expect(events.slice(-4)).toEqual(['file', 'dir', 'replace', 'read']);
+      expect(bytes()).toBe(changed);
+      expect(result).toEqual({ skip: false, reason: 'readback' });
+      const gate = vi.fn();
+      if (result.skip !== true) gate();
+      expect(gate).toHaveBeenCalledOnce();
+    };
+    attempt('');
+    attempt(line({ at: new Date(now - 1000).toISOString() }));
+  });
+
   it('T20 line bounds refuse oversized input and require the normal gate fallback', () => {
     const baseLength = Buffer.byteLength(line());
     const exact = { ...input, repo: 'o/' + 'r'.repeat(1 + 512 - baseLength) };
