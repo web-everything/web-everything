@@ -658,19 +658,23 @@ export function refreshLiveFixDispatchClaims({
     }
     const namedRows = (Array.isArray(listed) ? listed : []).filter(a => a && String(a.name ?? '') === name);
     const workerStopped = () => {
-      if (!readableListing || !namedRows.length) return false;
+      // Exact session bindings remain worker evidence after a rename. Keep named rows too:
+      // an ambiguous/live sibling must still prevent a terminal row from proving a stop.
+      const workerRows = (Array.isArray(listed) ? listed : []).filter(a => a
+        && (String(a.name ?? '') === name || (entry.meta.sessionId && a.sessionId === entry.meta.sessionId)));
+      if (!readableListing || !workerRows.length) return false;
       // Await records deliberately outlive a terminal turn. Failed verification evidence holds too.
       if (typeof awaitingVerifyFor === 'function') {
-        for (const row of namedRows) {
+        for (const row of workerRows) {
           try { if (awaitingVerifyFor(row, { pr })?.awaiting === true) return false; }
           catch { return false; }
         }
       }
       const bound = row => entry.meta.sessionId ? row.sessionId === entry.meta.sessionId
         : Number.isFinite(claimedMs) && startedAtMs(row.startedAt) >= claimedMs;
-      if (!isClaimSessionLive({ repo, pr, kind, agentsAll: namedRows, name })
-        && namedRows.some(row => ['done', 'stopped', 'failed'].includes(row.state) && bound(row))) return true;
-      const active = namedRows.filter(row => !['done', 'stopped', 'failed'].includes(row.state));
+      if (!workerRows.some(row => !['done', 'stopped', 'failed'].includes(row.state))
+        && workerRows.some(row => ['done', 'stopped', 'failed'].includes(row.state) && bound(row))) return true;
+      const active = workerRows.filter(row => !['done', 'stopped', 'failed'].includes(row.state));
       if (!active.length || !active.every(row => bound(row) && Number.isInteger(row.pid))) return false;
       return active.every(row => {
         try { return identity(row.pid, { startedBy: holderStartedBy(row, startedAtMs) })?.alive === false; }

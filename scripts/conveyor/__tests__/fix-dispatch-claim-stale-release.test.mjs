@@ -46,6 +46,7 @@ function refresh(options = {}) {
     thisHost: 'fixture-host', hungThresholdMs: GRACE, prHeadFor: () => null,
     identity: () => ({ alive: 'unknown', reason: 'unreadable' }),
     alive: () => 'unknown', activityMsFor: () => null,
+    monotonicNow: () => 0,
     nowMs: T0 + GRACE + 1, nowIso: () => iso(T0 + GRACE + 1), ...options });
 }
 function expectRelease(result, reason) {
@@ -345,6 +346,17 @@ function siteOptions(site, k = key) {
   if (site === 'S3') return { listAgentsAll: () => [{ ...row, state: 'done', sessionId: 'historical' }] };
   return { listAgentsAll: () => [row] };
 }
+// Closure is sampled after the heartbeat pass. Model a worker stopping during
+// that read, rather than letting PR closure alone release a live worker.
+function closureOptions(site, k = key, state = 'MERGED') {
+  const options = siteOptions(site, k);
+  const rows = options.listAgentsAll();
+  if (site === 'S3') rows.push({ ...liveRows(k)[0], name: 'renamed-owner', state: 'stopped' });
+  let stopped = false;
+  return { ...options, listAgentsAll: () => rows,
+    identity: () => ({ alive: stopped ? false : 'unknown', reason: stopped ? 'not-found' : 'unreadable' }),
+    prStateFor: () => { stopped = true; return state; } };
+}
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -516,7 +528,7 @@ describe('quarantine sidecar and closed PR precedence', () => {
     'R5 releases at %s for %s on %s', (site, kind, state) => {
       const k = { ...key, kind };
       resetClaim(k);
-      const result = refresh({ ...siteOptions(site, k), prStateFor: () => state });
+      const result = refresh(closureOptions(site, k, state));
       expect(claims.readFixDispatchClaim({ ...k, lockRoot })).toBeNull();
       expect(result.released).toEqual([{ ...k, owner, reason: 'pr-closed' }]);
       expect(result.refreshed).toEqual([]);
@@ -546,7 +558,9 @@ describe('quarantine sidecar and closed PR precedence', () => {
   it.each(['MERGED', 'CLOSED', 'OPEN', null])('R5d nameless fixing on %s stays silent unless merged', state => {
     const k = { ...key, kind: 'fixing' };
     resetClaim(k);
-    const result = refresh({ prStateFor: () => state });
+    const result = refresh({ listAgentsAll: () => state === 'MERGED'
+      ? [{ ...liveRows(k)[0], name: 'renamed-owner', state: 'stopped' }] : [other],
+      prStateFor: () => state });
     if (state === 'MERGED') {
       expect(result.released).toEqual([{ ...k, owner, reason: 'pr-closed' }]);
       expect(claims.readFixDispatchClaim({ ...k, lockRoot })).toBeNull();
@@ -673,8 +687,22 @@ describe('quarantine sidecar and closed PR precedence', () => {
   it('R7b OPEN to MERGED releases an already stamped claim', async () => {
     refresh(siteOptions('S1')); await settle();
     recordEvent.mockClear();
-    expectRelease(refresh({ ...siteOptions('S1'), prStateFor: () => 'MERGED' }), 'pr-closed');
+    expectRelease(refresh(closureOptions('S1')), 'pr-closed');
   });
+  it.each(['unknown identity', 'awaiting verification', 'unbound terminal', 'live sibling'])(
+    'renamed owner closure fails closed for %s evidence', async evidence => {
+      const row = { ...liveRows()[0], name: 'renamed-owner' };
+      if (evidence === 'awaiting verification') row.state = 'stopped';
+      const rows = evidence === 'unbound terminal'
+        ? [row, { ...row, sessionId: 'historical', state: 'stopped' }]
+        : evidence === 'live sibling' ? [{ ...row, state: 'stopped' }, liveRows()[0]] : [row];
+      const result = refresh({ listAgentsAll: () => rows, prStateFor: () => 'MERGED',
+        awaitingVerifyFor: evidence === 'awaiting verification' ? () => ({ awaiting: true }) : null });
+      await settle();
+      expect(read()?.owner).toBe(owner);
+      expect(result.released).toBeUndefined();
+      expect(recordEvent.mock.calls.map(([event]) => event.kind)).toEqual(['stale-claim-quarantined']);
+    });
   it('R7c replacement during PR read is never released or recorded', () => {
     refresh({ ...siteOptions('S1'), prStateFor: () => {
       claims.releaseFixDispatchClaim({ ...key, owner, lockRoot });
@@ -835,7 +863,8 @@ describe('quarantine sidecar and closed PR precedence', () => {
     const k = { ...key, kind: 'fixing' };
     resetClaim(k);
     const at = T0 + GRACE + 1;
-    const result = refresh({ ...siteOptions('S4', k), prStateFor: () => state }); await settle();
+    const result = refresh(state === 'MERGED' ? closureOptions('S4', k, state)
+      : { ...siteOptions('S4', k), prStateFor: () => state }); await settle();
     if (state === 'CLOSED') {
       expect(claims.readFixDispatchClaim({ ...k, lockRoot }).heartbeatAt).toBe(iso(at));
       expect(sidecar(k).owner).toBe(owner);
@@ -886,7 +915,7 @@ describe('quarantine sidecar and closed PR precedence', () => {
     refresh(siteOptions('S1')); await settle();
     writeFileSync(join(directory(), 'quarantined.json.fixture.tmp'), 'partial');
     if (how === 'explicit release') claims.releaseFixDispatchClaim({ ...key, owner, lockRoot });
-    else refresh({ ...siteOptions('S1'), prStateFor: () => 'MERGED' });
+    else refresh(closureOptions('S1'));
     expect(existsSync(directory())).toBe(false);
     acquire(key, { heldBy: 'fresh-owner', at: T0 + GRACE + 2 });
     expect(read().owner).toBe('fresh-owner');
