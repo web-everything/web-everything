@@ -1028,7 +1028,7 @@ describe('OPDW25 shim retry metadata is fail-closed',()=>{
     const lockRoot=mkdtempSync(join(tmpdir(),'held-cap-'));
     const spawn=vi.fn(()=>{throw Error('must not execute');});
     try {
-      expect(()=>runGhCliPassthrough(['pr','create'],{spawn,bin:'fixture-gh',throttle:{
+      expect(()=>runGhCliPassthrough(['pr','create'],{spawn,throttle:{
         repo:lockRoot,lockRoot,env:{WE_GH_THROTTLE_OUTER_MAX_ATTEMPTS:raw},cap:1,now:()=>1800000000000,sleep:()=>{},
       }})).toThrow(/invalid outer gh retry ceiling/);
       expect(spawn).not.toHaveBeenCalled();

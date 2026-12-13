@@ -8,7 +8,8 @@
  *      pure decision functions (`decideHoldReadyStrip`, `pollVerdict`, …) — not re-asserted here.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import * as ghThrottle from '../gh-throttle.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -80,6 +81,24 @@ describe('GH_ARGV is byte-identical to the pre-port inline calls', () => {
 });
 
 describe('the gh adapter', () => {
+  it('default executor leaves timeouts to the operator hold policy for create, edit, and label calls', () => {
+    const run = vi.spyOn(ghThrottle, 'runGhSync').mockReturnValue('[]');
+    try {
+      const provider = createGhLandProvider({ cwd: '/fixture' });
+      provider.create({ base: 'main', head: 'lane/control' });
+      provider.editBody(7, 'updated');
+      provider.addLabel(7, 'fixture-label');
+      provider.ensureLabel('fixture-label', { color: 'ededed', description: 'fixture' });
+      provider.createHeld({ base: 'main', head: 'lane/held', draft: true });
+      expect(run).toHaveBeenCalledTimes(5);
+      for (const [, options] of run.mock.calls) {
+        expect(options).not.toHaveProperty('timeout');
+        expect(options).not.toHaveProperty('killSignal');
+      }
+      expect(run.mock.calls[4][1].throttle.maxAttempts).toBe(1);
+    } finally { run.mockRestore(); }
+  });
+
   it('shells the exact argv GH_ARGV builds for each named op', () => {
     const seen = [];
     const p = createGhLandProvider({ cwd: '/repo', exec: (args) => { seen.push(args); return '[]'; } });

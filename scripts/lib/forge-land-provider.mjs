@@ -153,7 +153,8 @@ export function createGhLandProvider({
   // every other call site here still invokes `exec(args)` with no second argument, so `callOpts` defaults to
   // `{}` and those calls are unaffected beyond gaining the throttle itself.
   exec = (args, callOpts = {}) => runGhSync(args, {
-    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+    // Leave timeout and killSignal to ghExecOptions and the operator's shared hold policy.
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024,
     throttle: { op: callOpts?.throttle?.op || null, calibrateHeaders: !!callOpts?.throttle?.calibrateHeaders,
       ...(callOpts?.throttle?.maxAttempts != null ? { maxAttempts: callOpts.throttle.maxAttempts } : {}),
       ...(callOpts?.throttle?.noMemo === true ? { noMemo: true } : {}) },

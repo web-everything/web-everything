@@ -23,9 +23,16 @@ const row = (number = 7, extra = {}) => ({ number, isDraft: true, state: 'OPEN',
 const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
+// Mutation probes change only a module loaded by the scratch child's loader, never the working tree.
+const sourceGuards = {
+  push: "if (gitC(['rev-parse', SRC]) !== refSha) draftRefuse('draft-create-uncertain', 'source head moved before push');",
+  create: "if (gitC(['rev-parse', SRC]) !== refSha) draftRefuse('draft-create-uncertain', 'source head moved before create');",
+  write: "if (gitC(['rev-parse', SRC]) !== refSha) throw new Error('source head moved');",
+};
+
 // All external evidence and writes live in this scratch tree. The CLI and provider are real;
 // admissions unrelated to draft-hold use injected ports. Verification posture is explicitly CI-gated.
-function fixture(config = {}) {
+function fixture(config = {}, { sourceMutation } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pr-held-')); dirs.push(dir);
   mkdirSync(join(dir, '.git')); writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
   const buildRun = newRunRecord({id:'dispatch-lane-held-fixture',op:'dispatch-lane'});
@@ -43,7 +50,12 @@ function fixture(config = {}) {
     const dir = ${JSON.stringify(dir)}, hold = ${JSON.stringify(hold)};
     const cfg = JSON.parse(fs.readFileSync(dir+'/config.json'));
     const consumers = cfg.consumerState ? await import('./consumers.mjs') : null;
-    const record = a => fs.appendFileSync(dir+'/calls.jsonl',JSON.stringify(a)+'\\n');
+    let sourceMoved = false, lists = 0;
+    const moveSource = () => { sourceMoved = true; fs.appendFileSync(dir+'/calls.jsonl',JSON.stringify(['source-moved'])+'\\n'); };
+    const record = a => {
+      fs.appendFileSync(dir+'/calls.jsonl',JSON.stringify(a)+'\\n');
+      if (a[0] === 'admission' && cfg.sourceMoves === 'write') moveSource();
+    };
     export function gh(a) {
       record(['gh',a]); const s = JSON.parse(fs.readFileSync(dir+'/state.json'));
       const save = () => fs.writeFileSync(dir+'/state.json',JSON.stringify(s));
@@ -53,6 +65,7 @@ function fixture(config = {}) {
       }
       const fail = msg => { throw Object.assign(new Error(msg),{status:1,stderr:msg}); };
       if (a[0] === 'label') {
+        if (cfg.sourceMoves === 'create' && a[1] === 'create' && a[2] === hold) moveSource();
         if (cfg.labelUnavailable) { if (a[1] === 'create') fail('denied'); return '[]'; }
         return a[1] === 'list' ? JSON.stringify([{name:hold}]) : '';
       }
@@ -74,7 +87,10 @@ function fixture(config = {}) {
         return a[1].split('?')[0].endsWith('check-runs') ? JSON.stringify([{total_count:checks.length,check_runs:checks}])
           : JSON.stringify([cfg.statuses||[]]);
       }
-      if (a[1] === 'list') { if (cfg.listFails) fail('list unavailable'); return JSON.stringify(s.rows); }
+      if (a[1] === 'list') {
+        if (cfg.sourceMoves === 'push' && ++lists === 2) moveSource();
+        if (cfg.listFails) fail('list unavailable'); return JSON.stringify(s.rows);
+      }
       if (a[1] === 'create') {
         if (cfg.created !== false) { s.rows = [{number:7,isDraft:true,state:cfg.closedAfterCreate?'CLOSED':'OPEN'}];
           s.labels = cfg.missingHold ? [] : [hold]; s.isDraft = true; save(); }
@@ -116,7 +132,8 @@ function fixture(config = {}) {
       record(['git',a]);
       while (a[0] === '-c') a = a.slice(2);
       if (a[0] === '-C') a = a.slice(2);
-      if (a[0] === 'rev-parse') return a.includes('--absolute-git-dir') ? dir+'/.git' : a.includes('--show-toplevel') ? dir : ${JSON.stringify(sha)};
+      if (a[0] === 'rev-parse') return a.includes('--absolute-git-dir') ? dir+'/.git' : a.includes('--show-toplevel') ? dir
+        : sourceMoved && a[1] === 'HEAD' ? 'b'.repeat(40) : ${JSON.stringify(sha)};
       if (a[0] === 'remote') return 'https://github.com/web-everything/web-everything.git';
       if (a[0] === 'merge-base') return ${JSON.stringify(sha)};
       if (a[0] === 'log') return 'docs: fixture change';
@@ -198,6 +215,16 @@ function fixture(config = {}) {
     if(c.parentURL===${JSON.stringify(pathToFileURL(join(scripts,'pr-land.mjs')).href)} && stubs[s])
       return {url:'data:text/javascript,'+encodeURIComponent('export * from '+JSON.stringify(new URL(s,c.parentURL).href)+';'+stubs[s]),shortCircuit:true};
     return n(s,c);
+  }
+  export async function load(url,context,next) {
+    const loaded = await next(url,context);
+    const target = ${JSON.stringify(sourceGuards[sourceMutation] || null)};
+    if (target && url === ${JSON.stringify(pathToFileURL(join(scripts,'pr-land.mjs')).href)}) {
+      const source = loaded.source.toString();
+      if (source.split(target).length !== 2) throw Error('source guard mutation target missing or ambiguous');
+      return {...loaded,source:source.replace(target,'')};
+    }
+    return loaded;
   }`);
   writeFileSync(preload, `import fs from 'node:fs'; import os from 'node:os'; import cp from 'node:child_process';
     import {syncBuiltinESMExports,register} from 'node:module'; let ports;
@@ -229,7 +256,7 @@ function fixture(config = {}) {
       WE_GH_THROTTLE_PERSONAL_ROUTE:'0',WE_GH_THROTTLE_RETRY_MAX_ATTEMPTS:'1'} : {}),
     WE_OPERATOR_LOGINS:'fixture-operator',WE_AUTOMATION_LOGINS:'fixture-bot',WE_POLICY_CASCADE_LOG:'0',WE_REVIEW_LEDGER_MODE:'off',WE_MERGE_BREAK_GLASS:'1'};
   const run = (flags = ['--draft','--park=review:pending']) => {
-    const args = [`--repo=${dir}`, '--ref=lane/held-fixture', `--sha=${sha}`, '--title=docs: fixture change', '--body=Describe the fixture change.', '--json', '--no-require-verified', ...flags];
+    const args = [`--repo=${dir}`, '--ref=lane/held-fixture', `--sha=${config.sourceMoves ? 'HEAD' : sha}`, '--title=docs: fixture change', '--body=Describe the fixture change.', '--json', '--no-require-verified', ...flags];
     expect(args).toContain('--no-require-verified'); // OPDW29: explicit CI-gated posture
     const child = spawnSync(process.execPath, ['--import',preload,join(scripts,'pr-land.mjs'),...args], {
       cwd:dir,encoding:'utf8',timeout:15000,maxBuffer:1024*1024,
@@ -262,6 +289,42 @@ const ghCalls = r => r.calls.filter(c=>c[0]==='gh').map(c=>c[1]);
 const creates = r => ghCalls(r).filter(a=>a[1]==='create'&&a[0]==='pr');
 const writes = r => r.calls.filter(c=>c[0]==='admission'||c[0]==='infra'||(c[0]==='git'&&c[1][0]==='push')||(c[0]==='gh'&&['edit','comment','create','ready'].includes(c[1][1])));
 const refused = (r,reason) => {expect(r.status,r.stderr).toBe(3);expect(r.result,JSON.stringify(r.result)).toMatchObject({reason});expect(r.calls.some(c=>c[0]==='infra')).toBe(false);expect(ghCalls(r).some(a=>['ready','merge'].includes(a[1]))).toBe(false);};
+
+describe('local source movement refuses before push, create, and reused-PR writes', () => {
+  const cases = [
+    ['push', 'draft-create-uncertain', 'source head moved before push', {}],
+    ['create', 'draft-create-uncertain', 'source head moved before create', {}],
+    ['write', 'draft-hold-not-confirmed', 'source head moved', { rows: [row()] }],
+  ];
+  const assertMovementRefused = (r, boundary, reason, detail) => {
+    refused(r, reason);
+    expect(r.result.detail).toContain(detail);
+    expect(r.result.draftHold).not.toBe(true);
+    const moved = r.calls.findIndex(c => c[0] === 'source-moved');
+    expect(moved).toBeGreaterThan(-1);
+    expect(writes({ calls: r.calls.slice(moved + 1) })).toEqual([]);
+    expect(creates(r)).toEqual([]);
+    const pushes = r.calls.filter(c => c[0] === 'git' && c[1][0] === 'push');
+    expect(pushes).toHaveLength(boundary === 'push' ? 0 : 1);
+    if (pushes.length) expect(pushes[0][1]).toEqual(['push', 'origin', sha + ':refs/heads/lane/held-fixture']);
+  };
+  it.each(cases)('source moves before %s: refuses with no subsequent guarded mutation', (boundary, reason, detail, config) => {
+    const r = fixture({ ...config, sourceMoves: boundary }).run();
+    assertMovementRefused(r, boundary, reason, detail);
+  });
+  it.each(cases)('mutation gate detects a removed %s source-head comparison', (boundary, reason, detail, config) => {
+    const r = fixture({ ...config, sourceMoves: boundary }, { sourceMutation: boundary }).run();
+    // The same contract must fail when only its corresponding source comparison is removed.
+    expect(() => assertMovementRefused(r, boundary, reason, detail)).toThrow();
+    const moved = r.calls.findIndex(c => c[0] === 'source-moved');
+    expect(moved).toBeGreaterThan(-1);
+    const after = { calls: r.calls.slice(moved + 1) };
+    // Later guards can still refuse the mutant. Pin the exact mutation this guard had to prevent.
+    if (boundary === 'push') expect(after.calls).toContainEqual(['git', ['push', 'origin', sha + ':refs/heads/lane/held-fixture']]);
+    if (boundary === 'create') expect(creates(after)).toHaveLength(1);
+    if (boundary === 'write') expect(ghCalls(after).some(a => ['edit', 'comment'].includes(a[1]))).toBe(true);
+  });
+});
 
 describe('held-draft read memo regressions', () => {
   it.each(['checks','statuses'])('OPDW32 held-draft decision reads bypass the read memo: %s complete', field => {
