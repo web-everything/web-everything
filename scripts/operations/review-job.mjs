@@ -1596,9 +1596,10 @@ function runReviewArc({
               && (c.body === ownBody || (!String(c.body ?? '').split('\n').some(isLaterVerdictBody)
                 && informationalProvenance(c.body, prior.sha, planned.pr))))
               && !isHeadBoundNote(c, { oldHead: prior.sha, pr: planned.pr, repo: planned.repo }));
-            const record = latestAcceptRecord(comments, live.reviews);
+            // A restamp is not a new review: holds between source acceptance and restamp still stand.
+            const record = latestAcceptRecord(comments, live.reviews, { sha: prior.sha });
             if (live.headSha !== expectedHead || !Array.isArray(live.comments) || !mergeOnlyCarryAllowed(live) || laterReviewHold(live.reviews)
-              || !record || ![prior.sha, expectedHead].includes(record.sha) || record.laterVerdict || record.laterBodyDerivedHold) throw Error('live carry evidence changed or holding');
+              || !record || record.sha !== prior.sha || record.laterVerdict || record.laterBodyDerivedHold) throw Error('live carry evidence changed or holding');
           };
           if (prior) {
             const priorPatchId = io.contributionPatchId({ sha: prior.sha, repo: planned.repo });

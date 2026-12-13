@@ -62,15 +62,16 @@ export function isHeadBoundNote(comment, { oldHead, pr, repo } = {}) {
   if (route && !route.stale && comment.body === buildMqFailureRoute(route)) return true;
   const fix = /^\*\*fix-run: codex repair unproductive on ([0-9a-f]{9})\*\*\n\n```text\n((?:- [^\r\n`]+: [^\r\n`]{0,200}(?:\n|(?=```)))*)```\n\nThe next repair falls back to Claude\.$/.exec(comment.body);
   if (fix && fix[1] === oldHead.slice(0, 9)) return true;
-  const login = String(comment.author?.login ?? comment.user?.login ?? '').toLowerCase();
-  return /^plateau-merger(?:\[bot\])?$/.test(login) && !comment.body.includes('<!--') && /^Removed from the merge queue: [^\r\n]{1,300}\.$(?![\s\S])/.test(comment.body);
+  // Queue-removal prose has no head binding and may restate a live review hold.
+  return false;
 }
 
 /** PURE: incomplete labels and formal-review evidence always hold the new carry path. */
 export function mergeOnlyCarryAllowed({ labels, reviews } = {}) {
   const names = Array.isArray(labels) ? labels.map(label => typeof label === 'string' ? label : label?.name) : [];
   return Array.isArray(labels) && names.every(name => typeof name === 'string') && names.includes('review:accepted') && Array.isArray(reviews)
-    && !names.some(name => ['review:human', 'review:changes', 'review:held-mechanical', 'red-team:blocked'].includes(name) || name.startsWith('hold:'));
+    && !names.some(name => (name.startsWith('review:') && name !== 'review:accepted') || name.startsWith('review-status:')
+      || (name.startsWith('red-team:') && name !== 'red-team:clear') || name.startsWith('hold:'));
 }
 
 /** IO: compare whitespace-sensitive net patches; missing objects get one fetch. Never throws. */

@@ -141,6 +141,58 @@ describe('head-bound notes and carry-only planning', () => {
   usePolicyFixture(2_000_000);
   const note = comment => carry.isHeadBoundNote(comment, { oldHead, pr, repo });
   const verdict = (comments, proof = move()) => carry.findCarriableVerdict({ comments, headSha: head, pr, repo, move: proof });
+  it.each(['state is review:changes', 'state is review:pending', 'state is review-status:blocked', 'CI FAILURE', 'unknown reason'])(
+    'audit F1 unbound queue removal (%s) remains a possible hold', reason => {
+      const removal = c(`Removed from the merge queue: ${reason}.`);
+      expect(note(removal)).toBe(false);
+      expect(verdict([...thread().slice(0, 4), removal])).toBeNull();
+    });
+  it.each(['review:pending', 'review:future-hold', 'review-status:blocked', 'review-status:future-hold', 'red-team:pending'])(
+    'audit F2 conflicting namespace %s refuses merge-only carry', label => {
+      expect(carry.mergeOnlyCarryAllowed({ labels: ['review:accepted', label], reviews: [] })).toBe(false);
+      const f = fixture();
+      f.rawPrs[0].comments = thread().slice(0, 4);
+      f.rawPrs[0].labels.push(label);
+      f.readWitness = () => ({ rawWriter: { parsed: null } });
+      f.readEvidence = () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false });
+      expect(planRedTeamOnSkip(f)[0].carryOnly).not.toBe(true);
+    });
+  function readableCarryFixture() {
+    const f = fixture();
+    f.rawPrs[0].comments = thread().slice(0, 4);
+    f.proveMergeOnlyMove = vi.fn(({ toSha }) => move(toSha));
+    f.readWitness = vi.fn(() => ({ rawWriter: { parsed: null } }));
+    f.readEvidence = vi.fn(() => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }));
+    return f;
+  }
+  it.each(['unreadable witness', 'throwing witness', 'missing witness', 'malformed witness', 'queued witness', 'running witness',
+    'unreadable evidence', 'unfinished review', 'throwing evidence', 'missing evidence', 'carry conflict', 'queued evidence', 'in-flight evidence'])(
+    'audit F3 %s is checked before any carry-only decision', kind => {
+      const f = readableCarryFixture();
+      if (kind === 'unreadable witness') f.readWitness.mockReturnValue({ ok: false, reason: 'fixture witness unreadable' });
+      if (kind === 'throwing witness') f.readWitness.mockImplementation(() => { throw Error('fixture witness failed'); });
+      if (kind === 'missing witness') f.readWitness.mockReturnValue(null);
+      if (kind === 'malformed witness') f.readWitness.mockReturnValue({ rawWriter: {} });
+      if (['queued witness', 'running witness'].includes(kind)) f.readWitness.mockReturnValue({ head,
+        rawWriter: { parsed: { status: kind.split(' ')[0] } }, newest: null });
+      if (kind === 'unreadable evidence') f.readEvidence.mockReturnValue({ ok: false, reason: 'fixture evidence unreadable' });
+      if (kind === 'unfinished review') f.readEvidence.mockReturnValue({ ok: false, reason: 'review-unfinished' });
+      if (kind === 'throwing evidence') f.readEvidence.mockImplementation(() => { throw Error('fixture evidence failed'); });
+      if (kind === 'missing evidence') f.readEvidence.mockReturnValue(null);
+      if (kind === 'carry conflict') f.readEvidence.mockReturnValue({ carryConflict: true, inFlight: false });
+      if (kind === 'queued evidence') f.readEvidence.mockReturnValue({ inFlight: false, queued: true });
+      if (kind === 'in-flight evidence') f.readEvidence.mockReturnValue({ inFlight: true, queued: false });
+      const base = planRedTeamOnSkip({ ...f, mergeOnlyCarry: { value: 'off' } });
+      expect(planRedTeamOnSkip(f)).toEqual(base);
+      expect(base[0].action).toBe('skip');
+      expect(f.proveMergeOnlyMove).not.toHaveBeenCalled();
+    });
+  it('audit F3 readable idle evidence still permits a proven carry-only decision', () => {
+    const f = readableCarryFixture();
+    expect(planRedTeamOnSkip(f)[0]).toMatchObject({ action: 'review', carryOnly: true });
+    expect(f.readWitness).toHaveBeenCalledOnce(); expect(f.readEvidence).toHaveBeenCalledOnce();
+    expect(f.readEvidence.mock.invocationCallOrder[0]).toBeLessThan(f.proveMergeOnlyMove.mock.invocationCallOrder[0]);
+  });
   it('HB1 the #7827 replay crosses only the proven move', () => {
     expect(verdict(thread().slice(0, 5))?.sha).toBe(oldHead);
   });

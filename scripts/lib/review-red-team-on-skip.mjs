@@ -815,8 +815,31 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       if (!Array.isArray(rawPr.comments)) return skip('PR comments unreadable');
       const journal = readCarry({ repo, pr, head });
       if (redTeamForHead(rawPr.comments, pr, head) && (!journal || journal.step === 'done')) return resultOnHead();
+      let witness;
+      if (readWitness) {
+        const w = witness = readWitness({ repo, pr, head });
+        if (w?.ok === false) return failedRead(w);
+        if (!w?.rawWriter || !Object.hasOwn(w.rawWriter, 'parsed')) return skip('red-team recovery witness unreadable; inspect stored evidence before retrying');
+        if (['queued', 'running'].includes(w.rawWriter.parsed?.status) || w.rawWriter.parsed?.staleAbandoned) {
+          const recovery = planRedTeamRecovery(w, { ...recoveryOptions, setting });
+          return recovery.mode === 'skip' ? { ...skip(recovery.why),
+            ...(recovery.escalate ? { escalate: true, escalationContext: recovery.escalationContext } : {}) }
+            : dispatchDecision({ action: 'dispatch', mode: recovery.mode, staleRecovery: true, why: 'dead owner recovery' });
+        }
+      }
+      const evidence = readEvidence({ repo, pr, head });
+      if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) return skip('red-team evidence unreadable; inspect stored evidence before retrying');
+      if (evidence?.ok === false) return failedRead(evidence);
+      if (evidence?.carryConflict) return skip('later review supersedes the carry');
+      const unfinishedCarry = evidence?.carry && evidence.carry.step !== 'done';
+      if (redTeamForHead(rawPr.comments, pr, head) && !unfinishedCarry) return resultOnHead();
+      const accepted = Array.isArray(rawPr.labels) && rawPr.labels.some(label => (typeof label === 'string' ? label : label?.name) === 'review:accepted');
+      if (evidence?.inFlight || evidence?.queued) return skip('red-team pass in flight');
+      // A merge proof cannot supersede recovery refusals, unfinished reviews or work already in progress.
       if (mergeOnlyCarry?.value === 'on' && carryAcrossRebase?.value === 'on' && mergeOnlyCarryAllowed(rawPr)
-        && !laterReviewHold(rawPr.reviews) && !redTeamForHead(rawPr.comments, pr, head) && !lastDispatch.has(carryOnlyKey(repo, pr, head))) {
+        && !laterReviewHold(rawPr.reviews) && !unfinishedCarry && (!journal || journal.step === 'done')
+        && evidence.inFlight === false && !redTeamForHead(rawPr.comments, pr, head) && !lastDispatch.has(carryOnlyKey(repo, pr, head))) {
+        if (!witness) return skip('red-team recovery witness unavailable; inspect stored evidence before carry');
         const accepted = latestAcceptRecord(rawPr.comments, rawPr.reviews);
         if (isRealHead(accepted?.sha) && accepted.sha !== head) {
           const move = proveMergeOnlyMove({ fromSha: accepted.sha, toSha: head });
@@ -826,24 +849,6 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
             return dispatchDecision({ action: 'review', carryOnly: true, why: `merge-only head move ${prior.sha.slice(0, 12)}→${head.slice(0, 12)}; carry-only job` });
         }
       }
-      let witness;
-      if (readWitness) {
-        const w = witness = readWitness({ repo, pr, head });
-        if (w?.ok === false) return failedRead(w);
-        if (['queued', 'running'].includes(w.rawWriter.parsed?.status) || w.rawWriter.parsed?.staleAbandoned) {
-          const recovery = planRedTeamRecovery(w, { ...recoveryOptions, setting });
-          return recovery.mode === 'skip' ? { ...skip(recovery.why),
-            ...(recovery.escalate ? { escalate: true, escalationContext: recovery.escalationContext } : {}) }
-            : dispatchDecision({ action: 'dispatch', mode: recovery.mode, staleRecovery: true, why: 'dead owner recovery' });
-        }
-      }
-      const evidence = readEvidence({ repo, pr, head });
-      if (evidence?.ok === false) return failedRead(evidence);
-      if (evidence?.carryConflict) return skip('later review supersedes the carry');
-      const unfinishedCarry = evidence?.carry && evidence.carry.step !== 'done';
-      if (redTeamForHead(rawPr.comments, pr, head) && !unfinishedCarry) return resultOnHead();
-      const accepted = Array.isArray(rawPr.labels) && rawPr.labels.some(label => (typeof label === 'string' ? label : label?.name) === 'review:accepted');
-      if (evidence?.inFlight || evidence?.queued) return skip('red-team pass in flight');
       const reviews = Array.isArray(rawPr.reviews) ? rawPr.reviews : null;
       const acceptance = accepted ? latestAcceptRecord(rawPr.comments, reviews) : null;
       if (acceptance?.sha === head

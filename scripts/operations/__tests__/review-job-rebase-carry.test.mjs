@@ -61,6 +61,43 @@ describe('merge-only carry jobs', () => {
   }
   const run = io => runReviewJob({ pr: 1, repo, expectedHead: b, carryOnly: true }, io);
   const noRound = io => { for (const key of ['acquireLane', 'runLoop', 'runExtraSeats', 'runRedTeam', 'startSpeculativeRedTeam', 'carryHumanClearance']) expect(io[key]).not.toHaveBeenCalled(); };
+  function boundNotesFixture() {
+    const io = onlyFixture(), read = io.readCarryEvidence;
+    io.readCarryEvidence = vi.fn(() => {
+      const live = read();
+      return { ...live, comments: live.comments.filter(c => !c.body.startsWith('Removed from the merge queue:')) };
+    });
+    return io;
+  }
+  it.each(['review:pending', 'review-status:blocked'])('audit F2 job refuses conflicting label %s before writes', label => {
+    const io = boundNotesFixture(), read = io.readCarryEvidence;
+    io.readCarryEvidence = () => ({ ...read(), labels: ['review:accepted', label] });
+    expect(run(io).outcome).toBe('carry-refused');
+    for (const key of ['restampVerdict', 'markCarriedCheckOwed', 'postCarryComment', 'publishCarriedCheck']) expect(io[key]).not.toHaveBeenCalled();
+    noRound(io);
+  });
+  it.each(['Do not merge', '🔁 review — changes requested', '<!-- drain-park-reason -->\nmanifest baseline mismatch'])(
+    'audit F4 a hold racing the restamp remains after the source acceptance (%s)', body => {
+      const io = boundNotesFixture(), read = io.readCarryEvidence, restamp = io.restampVerdict;
+      let hold = null;
+      io.restampVerdict = vi.fn(args => {
+        hold = { ...trusted(body), id: 'late-hold', createdAt: '2026-12-13T12:09:00Z' };
+        return restamp(args);
+      });
+      io.readCarryEvidence = () => {
+        const live = read();
+        if (hold) live.comments.splice(live.comments.findIndex(c => c.body.includes(`<!-- reviewed-sha: ${b} -->`)), 0, hold);
+        return live;
+      };
+      expect(run(io)).toMatchObject({ outcome: 'carry-refused', reason: 'live carry evidence changed or holding' });
+      expect(io.restampVerdict).toHaveBeenCalledOnce();
+      for (const key of ['markCarriedCheckOwed', 'postCarryComment', 'publishCarriedCheck']) expect(io[key]).not.toHaveBeenCalled();
+      noRound(io);
+    });
+  it('audit F4 the original acceptance remains usable through the job own restamp and envelope', () => {
+    const io = boundNotesFixture();
+    expect(run(io).outcome).toBe('carried'); expect(io.publishCarriedCheck).toHaveBeenCalledOnce(); noRound(io);
+  });
   it('RJ1 carries only the proven live merge, restamps and posts without a lane or model', () => {
     const io = onlyFixture(); expect(run(io)).toMatchObject({ outcome: 'carried', fromSha: a, headSha: b, patchId: p });
     expect(io.mergeOnlyMove).toHaveBeenCalledWith(expect.objectContaining({ fromSha: a, toSha: b }));
