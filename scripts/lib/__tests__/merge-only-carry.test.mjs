@@ -29,7 +29,8 @@ const thread = () => [c(`<!-- reviewed-sha: ${oldHead} -->`, 'chalbert'), c(resu
 const move = (toSha = head) => ({ ok: true, fromSha: oldHead, toSha, mainParent: 'c'.repeat(40), patchId: 'd'.repeat(40) });
 const fixture = () => ({ repo, env: {}, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
   rawPrs: [{ number: pr, headRefOid: head, comments: thread().slice(0, 5), reviews: [], labels: ['review:accepted'] }],
-  readSeal: () => null, readEvidence: () => ({ loopPayload: { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } } }),
+  // The merge head has no completed review: refusing the carry must retain the unfinished-review escalation.
+  readSeal: () => null, readEvidence: () => ({ ok: false, reason: 'review-unfinished' }),
   readStatus: () => null, readCarry: () => null, readWitness: null, readReviewRuns: () => [], headNeverReviewed: () => false,
   proveMergeOnlyMove: ({ toSha }) => move(toSha), mergeOnlyCarry: { value: 'on', source: 'fixture' },
   carryAcrossRebase: { value: 'on', source: 'fixture' }, now: 2_000_000,

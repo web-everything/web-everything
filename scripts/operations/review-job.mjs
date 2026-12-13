@@ -93,7 +93,8 @@ import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { laneGitHardeningEnv, laneHistoryProofEnv, scrubGitRepoEnv, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck, mergeOnlyMove, resolveMergeOnlyCarry, mergeOnlyCarryAllowed, isHeadBoundNote } from '../lib/rebase-verdict-carry.mjs';
-import { laterReviewHold, latestAcceptRecord } from '../lib/accept-carry-forward.mjs';
+import { informationalProvenance } from '../lib/carried-provenance.mjs';
+import { laterReviewHold, latestAcceptRecord, isLaterVerdictBody } from '../lib/accept-carry-forward.mjs';
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
@@ -1589,7 +1590,12 @@ function runReviewArc({
           }
           const prior = findCarriableVerdict({ ...evidence, pr: planned.pr, repo: planned.repo, move });
           const recheck = () => { if (!carryOnly) return;
-            const live = readLive(), comments = live.comments?.filter(c => !(isTrustedMarkerAuthor(c) && c.body === ownBody) && !isHeadBoundNote(c, { oldHead: prior.sha, pr: planned.pr, repo: planned.repo }));
+            // Apply the source provenance rule used by findCarriableVerdict here too. A bare
+            // card-queued gate is valid carry evidence even though the general approval guard holds it.
+            const live = readLive(), comments = live.comments?.filter(c => !(isTrustedMarkerAuthor(c)
+              && (c.body === ownBody || (!String(c.body ?? '').split('\n').some(isLaterVerdictBody)
+                && informationalProvenance(c.body, prior.sha, planned.pr))))
+              && !isHeadBoundNote(c, { oldHead: prior.sha, pr: planned.pr, repo: planned.repo }));
             const record = latestAcceptRecord(comments, live.reviews);
             if (live.headSha !== expectedHead || !Array.isArray(live.comments) || !mergeOnlyCarryAllowed(live) || laterReviewHold(live.reviews)
               || !record || ![prior.sha, expectedHead].includes(record.sha) || record.laterVerdict || record.laterBodyDerivedHold) throw Error('live carry evidence changed or holding');
