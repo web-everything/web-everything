@@ -1113,9 +1113,11 @@ Admission seam options need boundary tests with explicit values against conflict
 `dispatch-provider-pr-guard.test.mjs` covers sink `allowSentinel: false` against an environment opt-in,
 explicit true against an environment refusal, and forwarding true through the default agent. Trust
 comments must name the trusted input and its regression test: `allowSentinel` is trusted configuration,
-while a supplied real ci-heal PR still requires live validation. A soak break's `fixPresent(root)` must
-be callable; include `scripts/conveyor/soak/__tests__/breaks-index-discovery.test.mjs` when validating
-break changes, since default unit-test discovery does not execute the `.soak.test.mjs` wrappers.
+while a supplied real ci-heal PR still requires live validation. New soak breaks declare `fixPresent`
+as `{ marker: '<export>' }` or `{ fixCommit: '<sha>' }`; callable checks are limited to grandfathered IDs.
+Include `scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs` and
+`scripts/conveyor/soak/__tests__/breaks-index-discovery.test.mjs` when validating break changes, since
+default unit-test discovery does not execute the `.soak.test.mjs` wrappers.
 
 ## Wrapped worker verification waits
 
