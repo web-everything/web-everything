@@ -1795,13 +1795,17 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
 export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = process.env, post = true, record = true, resumeOnly = false, redTeamMode, redTeamAdmission } = {}, io = createRedTeamIo({ env })) {
   try {
     if (!redTeamEnabled(env)) return { status: 'disabled', reason: `${RED_TEAM_ENV}=${env?.[RED_TEAM_ENV] ?? ''} ${EXTRA_SEATS_ENV}=${env?.[EXTRA_SEATS_ENV] ?? ''}`.trim() };
-    if (!redTeamOwedFor(loopPayload)) return { status: 'not-owed', reason: notOwedReason(loopPayload) };
+    const owed = redTeamOwedFor(loopPayload);
+    const requestsRuledAdmission = redTeamMode === 'fresh' && loopPayload?.carriedFrom == null
+      && redTeamAdmission?.ruledResult != null;
+    if (!owed && !requestsRuledAdmission) return { status: 'not-owed', reason: notOwedReason(loopPayload) };
     const read = loopPayload?.findings?.read;
     let recovery;
     if (redTeamMode !== undefined) {
       recovery = redTeamRecoveryGuard({ pr, repo, head: read?.netBasis?.rev, redTeamMode, redTeamAdmission, env }, io);
       if (recovery.status) return recovery;
     }
+    if (!owed && !recovery?.ruledResult) return { status: 'not-owed', reason: notOwedReason(loopPayload) };
     const recording = record !== false && loopPayload?.replay !== true;
     const pass = await speculateRedTeam({ pr, repo, lanePath, read, claudeFindings: claudeFindingsFromLoop(loopPayload),
       ...(recovery?.ruledResult ? { ruledResult: recovery.ruledResult, ruledFindings: recovery.ruledFindings } : {}),

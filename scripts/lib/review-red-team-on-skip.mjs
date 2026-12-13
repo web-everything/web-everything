@@ -170,7 +170,11 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
   const payload = isRealHead(provenHead) && w.newest ? { ...w.newest, trustedAcceptHead: provenHead } : w.newest;
-  if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
+  // A released sealed result owes a fresh pass even when the stored panel verdict
+  // is changes. Keep this authority in the recovery proof, never in the payload.
+  const ruled = w.markers.retry === false && ruledRedTeamRerun({ comments, checkFact, pr: w.pr, head: w.head, status: raw, repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings })
+    ? releasedRuledRedTeamResult({ comments, pr: w.pr, head: w.head, sealed: sealedFromStatus(raw, w.head), repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings }) : null;
+  if ((!redTeamOwedFor(payload) && !ruled) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;
   let deathReason = 'age';
@@ -277,8 +281,7 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     if (now - Date.parse(marker.abandonedAt) < setting.retryCooldownMin * 60_000) return reject('stale re-dispatch cooldown active');
     refill = true;
   }
-  if (w.markers.retry === false && ruledRedTeamRerun({ comments, checkFact, pr: w.pr, head: w.head, status: raw, repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings })) {
-    const ruled = releasedRuledRedTeamResult({ comments, pr: w.pr, head: w.head, sealed: sealedFromStatus(raw, w.head), repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings });
+  if (ruled) {
     return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true, ruledRerun: ruled.id,
       ruledResult: { id: ruled.id, at: ruled.at } };
   }

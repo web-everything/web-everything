@@ -1234,7 +1234,11 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
   const spec = seatsBox.speculative ?? null;
   // Card xyyuvyz — EVERY head the panel accepts, a `review:human` advisory accept included (`redTeamOwedFor`); once
   // per head is the pass's own `(pr, rev)` row + comment marker.
-  const accepted = Boolean(seatsBox.input) && !seatsBox.admissionFailed && redTeamOwedFor(seatsBox.input.loopPayload);
+  const accepted = Boolean(seatsBox.input) && !seatsBox.admissionFailed
+    && (redTeamOwedFor(seatsBox.input.loopPayload)
+      || opts.redTeamOnly && seatsBox.input.redTeamMode === 'fresh'
+        && seatsBox.input.ruledRerun
+        && seatsBox.input.redTeamAdmission?.ruledResult?.id === seatsBox.input.ruledRerun);
   // Settle added evidence after the arc. Discarded calls never alter the verdict;
   // only unstarted calls may use the old sequential policy when input and live head are valid.
   const concurrentSeats = seatsBox.concurrent ?? null;
@@ -1651,7 +1655,8 @@ function runReviewArc({
       if (refusal) { classified = refusal; return result({ ...refusal, lanePath }); }
       seatsBox.laneHead = head;
       // Both modes persist and verify admission while the job claim still excludes another writer.
-      if (input && redTeamOwedFor(input.loopPayload) && (seatsBox.speculative || typeof io.runRedTeam === 'function')) {
+      if (input && (redTeamOwedFor(input.loopPayload) || redTeamOnly && input.redTeamMode === 'fresh' && input.ruledRerun)
+        && (seatsBox.speculative || typeof io.runRedTeam === 'function')) {
         try {
           const queued = io.redTeamStatus({ ...input, status: 'queued',
             ...(seatsBox.acceptedAt !== undefined ? { acceptedAt: seatsBox.acceptedAt } : {}),
@@ -1659,6 +1664,9 @@ function runReviewArc({
             ...(seatsBox.speculative ? { speculativePid: seatsBox.speculative.pid } : {}) });
           seatsBox.priorRedTeamResult = queued?.priorResult;
           if (input.redTeamMode && queued?.redTeamAdmission) input = { ...input, redTeamAdmission: queued.redTeamAdmission };
+          // The dispatch hint only requests admission; the locked writer must prove the release.
+          if (input.ruledRerun && input.redTeamAdmission?.ruledResult?.id !== input.ruledRerun)
+            throw Error('ruled rerun admission missing or result changed; inspect stored evidence before retrying');
         } catch (e) {
           if (redTeamOnly) throw e;
           seatsBox.admissionFailed = true;
@@ -1743,7 +1751,11 @@ function runReviewArc({
           io.log(`review-job ${slug}: trusted-accept evidence unreadable; keeping hold (${safeErrorText(error)})`);
         }
       }
-      if (!pinned || (!cardOnlyRecovery && (loopPayload?.carriedFrom != null || !redTeamOwedFor(loopPayload)))) {
+      // A ruled rerun can follow a changes verdict. Its release is re-proved by
+      // queued admission after fetch, without changing the stored review's verdict.
+      const requestsRuledAdmission = redTeamMode === 'fresh' && Boolean(ruledRerun);
+      if (!pinned || (!cardOnlyRecovery && (loopPayload?.carriedFrom != null
+        || !redTeamOwedFor(loopPayload) && !requestsRuledAdmission))) {
         classified = { outcome: 'red-team-not-owed', reason: pinned ? 'stored review does not owe a red team' : 'stored review does not match live head' };
         return result({ ...classified, lanePath });
       }

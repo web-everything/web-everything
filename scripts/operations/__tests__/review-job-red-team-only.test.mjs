@@ -250,6 +250,39 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
     expect(() => recordRedTeamStatus({ ...f.input, retryCount: 1 }, { env: f.env,
       host: 'fixture', namespace: 'fixture', readPidStart: () => 'fixture' })).toThrow(expect.objectContaining({ code: 'RED_TEAM_RETRY_ADMITTED' }));
   });
+  describe('ruled rerun owed test', () => {
+    function jobFixture(change = () => {}) {
+      const f = setup(), loopPayload = { ...payload(), verdict: { verdict: 'changes' } };
+      const witness = f.options.readWitness;
+      f.options.readWitness = key => ({ ...witness(key), newest: structuredClone(loopPayload) });
+      const order = [], prod = productionJobIo(f.options);
+      const io = fakeIo({ root: policy.root, acquireLane: () => ({ lanePath: join(policy.root, 'lane-1') }),
+        readRedTeamOnlyPayload: () => ({ head, loopPayload }),
+        readSourceRedTeamStatus: () => JSON.parse(readFileSync(f.path, 'utf8')),
+        readSourceRedTeamWitness: f.options.readWitness,
+        readRuledEvidence: () => f.live, readStandingRuling: () => null,
+        readRedTeamAcceptEvidence: () => ({ headSha: head, comments: [], reviews: [],
+          labels: [{ name: 'status:sent-back-review' }, { name: 'review-status:reviewing' }] }),
+        redTeamStatus: vi.fn(input => { order.push(input.status); return prod.redTeamStatus(input); }),
+        restoreRedTeamAdmission: prod.restoreRedTeamAdmission,
+        runRedTeam: vi.fn(input => { order.push('seat'); return { status: 'ran', findings: [], comment: { status: 'posted' } }; }),
+      });
+      const opts = { repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh', ruledRerun: f.id };
+      const fixture = { ...f, io, opts, order, loopPayload, prod };
+      change(fixture);
+      return fixture;
+    }
+    it('T1 ruled rerun on a released sealed changes-verdict head reaches red-team admission, not red-team-not-owed', () => {
+      const f = jobFixture();
+      const out = runReviewJob(f.opts, f.io);
+      expect(out.outcome).not.toBe('red-team-not-owed');
+      expect(f.order).toEqual(['queued', 'seat', 'finished']);
+      const admitted = f.io.runRedTeam.mock.calls[0][0].redTeamAdmission;
+      expect(admitted).toMatchObject({ ruledResult: { id: f.id }, retrySpent: true,
+        queued: { head, status: 'queued', retryCount: 1, admissionId: expect.any(String) } });
+      expect(f.loopPayload).not.toHaveProperty('ruledOwed');
+    });
+  });
   it('production queued publication preserves the admitted ruled run through the seat guard', async () => {
     const f = setup(), checks = [{ id: 1, app: checkApp, ...redTeamCheckRunPayload({ repo, pr, headSha: head,
       status: 'finished', hold: 'confirmed break' }) }];
