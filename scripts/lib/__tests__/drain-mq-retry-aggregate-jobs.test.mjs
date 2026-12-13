@@ -8,11 +8,11 @@ vi.mock('../settings-files.mjs', async importOriginal => ({
 
 const repo = 'fixture/drain', head = 'a'.repeat(40), commit = 'b'.repeat(40);
 const now = Date.parse('2026-11-01T14:00:00Z');
-const standard = ['test', 'coverage-merge'];
+const standard = ['test', 'coverage-merge', 'integration'];
 const infraLog = 'fatal: could not fetch deadbeef from promisor remote\n';
 const aggregateLog = '##[error]Unit shards did not succeed.\n##[error]Process completed with exit code 1.\n';
 // Exact dependency-only step names from .github/workflows/ci.yml; other failures are intrinsic.
-const summarySteps = new Map([['test', 'Gate on shard results'], ['coverage-merge', 'Require successful shards']]);
+const summarySteps = new Map([['test', 'Gate on shard results'], ['coverage-merge', 'Require successful shards'], ['integration', 'Gate on integration results']]);
 const check = (id, name) => ({
   id, name, status: 'completed', conclusion: 'failure', output: {},
   // Deliberately different namespaces: job reads must use the Actions ID.
