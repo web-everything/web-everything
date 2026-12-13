@@ -494,6 +494,59 @@ describe('quarantine sidecar and closed PR precedence', () => {
     expect(prStateFor).toHaveBeenCalledTimes(1);
     expect(recordEvent).toHaveBeenCalledTimes(2);
   });
+  it('audit F3 bounds slow PR reads across an oversized sweep and preserves every live lease', async () => {
+    claims.releaseFixDispatchClaim({ ...key, owner, lockRoot });
+    const keys = Array.from({ length: 24 }, (_, i) => ({ ...key, pr: key.pr + i }));
+    const at = T0 + GRACE + 1;
+    for (const k of keys) {
+      expect(claims.acquireFixDispatchClaim({ ...k, owner, sessionId: 'owner-session', lockRoot,
+        nowMs: T0, nowIso: iso(T0), host: 'fixture-host', pid: null, leaseMinutes: 1 }).ok).toBe(true);
+      const entry = claims.readFixDispatchClaim({ ...k, lockRoot });
+      heartbeat(lockRoot, claims.fixDispatchResource(k), owner, iso(at - 15_000), null, entry.meta);
+    }
+    let elapsed = 0;
+    const timeouts = [];
+    const expiredBounds = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const previousExec = execFileSyncThrottled.getMockImplementation();
+    execFileSyncThrottled.mockClear();
+    execFileSyncThrottled.mockImplementation((_file, _args, options) => {
+      // Admission consumes part of the shared budget before the child starts.
+      elapsed += 1_000;
+      const bounded = options.throttle?.execOptions(options) ?? options;
+      timeouts.push(bounded.timeout);
+      elapsed += bounded.timeout;
+      if (options.throttle) {
+        for (const probe of [() => options.throttle.execOptions(options), () => options.throttle.sleep(1)]) {
+          try { probe(); expiredBounds.push(null); }
+          catch (error) { expiredBounds.push(error.message); }
+        }
+      }
+      throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+    });
+    let result;
+    try {
+      result = refresh({ listAgentsAll: () => keys.flatMap(k => liveRows(k)),
+        prStateFor: claims.readPrState, monotonicNow: () => elapsed,
+        nowMs: at, nowIso: () => iso(at + elapsed) });
+    } finally { execFileSyncThrottled.mockImplementation(previousExec); }
+    await settle();
+    expect(timeouts).toEqual([29_000]);
+    expect(expiredBounds).toEqual(['PR-state sweep budget exhausted', 'PR-state sweep budget exhausted']);
+    expect(elapsed).toBe(30_000);
+    expect(execFileSyncThrottled).toHaveBeenCalledTimes(1);
+    expect(result.refreshed).toHaveLength(keys.length);
+    expect(result.released).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/PR-state.*budget.*exhausted.*retained.*next sweep.*operator/i));
+    expect(recordEvent).toHaveBeenCalledTimes(keys.length);
+    for (const k of keys) {
+      expect(sidecar(k).owner).toBe(owner);
+      expect(claims.acquireFixDispatchClaim({ ...k, owner: 'competitor', lockRoot, pid: null,
+        nowMs: at + elapsed, leaseMinutes: 1 }).ok).toBe(false);
+      expect(claims.readFixDispatchClaim({ ...k, lockRoot }).owner).toBe(owner);
+    }
+  });
   it('R7b OPEN to MERGED releases an already stamped claim', async () => {
     refresh(siteOptions('S1')); await settle();
     recordEvent.mockClear();
@@ -621,6 +674,38 @@ describe('quarantine sidecar and closed PR precedence', () => {
     if (outcome === 'success') expect(observedStamp).toBe(true);
     refresh(options); await settle();
     expect(recordEvent).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 2);
+  });
+  it('audit F2 retries an unsettled record after a bounded wait without clearing the newer attempt', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const first = deferred();
+    const retry = deferred();
+    recordEvent.mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
+    try {
+      refresh(siteOptions('S1')); refresh(siteOptions('S1'));
+      expect(recordEvent).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(29_999);
+      refresh(siteOptions('S1'));
+      expect(recordEvent).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      refresh(siteOptions('S1'));
+      expect(recordEvent).toHaveBeenCalledTimes(2);
+      expect(existsSync(sidecarPath())).toBe(false);
+      expect(read().owner).toBe(owner);
+      first.reject(new Error('late failure'));
+      await settle();
+      refresh(siteOptions('S1'));
+      expect(recordEvent).toHaveBeenCalledTimes(2);
+      expect(existsSync(sidecarPath())).toBe(false);
+      retry.resolve(undefined); // resolved non-false is the writer's success contract
+      await settle();
+      expect(sidecar().owner).toBe(owner);
+      refresh(siteOptions('S1'));
+      expect(recordEvent).toHaveBeenCalledTimes(2);
+    } finally {
+      first.resolve(false); retry.resolve(false);
+      await settle();
+      vi.clearAllTimers(); vi.useRealTimers();
+    }
   });
 
   it.each(['CLOSED', 'MERGED'])('R8 %s fixing preserves live-lease exclusion or releases for merged', async state => {

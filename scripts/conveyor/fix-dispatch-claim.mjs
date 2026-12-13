@@ -125,6 +125,7 @@ import { readHungInfo, readTranscriptTailActivity, resolveHungThresholdMs, PENDI
 import { isPidAlive } from '../lib/dispatch-throttle.mjs';
 import { cascadePolicy, readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
+import { sleepSyncMs } from '../readiness/drain-lock.mjs';
 import { ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { appendDaemonEvent } from '../lib/daemon-events.mjs';
 
@@ -157,11 +158,30 @@ export function readPrHead({ repo, pr }) {
   } catch { return null; }
 }
 
-export function readPrState({ repo, pr }) {
+// Closure is optional evidence: spend at most one former per-read timeout across the whole sweep.
+const PR_STATE_SWEEP_BUDGET_MS = 30_000;
+const QUARANTINE_RECORD_WAIT_MS = 30_000;
+
+export function readPrState({ repo, pr }, { remainingMs = null } = {}) {
   try {
+    const options = { encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 };
+    if (remainingMs !== null) {
+      const timeLeft = () => {
+        const left = Math.floor(remainingMs());
+        if (!Number.isFinite(left) || left <= 0) throw new Error('PR-state sweep budget exhausted');
+        return Math.min(30_000, left);
+      };
+      options.timeout = timeLeft();
+      options.throttle = {
+        acquireTimeoutMs: options.timeout,
+        // Admission, retries, diagnostic probes and nested gh shims share this deadline.
+        execOptions: current => ({ ...current, timeout: Math.min(current.timeout ?? Infinity, timeLeft()) }),
+        sleep: ms => { sleepSyncMs(Math.min(ms, timeLeft())); timeLeft(); },
+      };
+    }
     const data = JSON.parse(execFileSyncThrottled('gh', [
       'pr', 'view', String(pr), '--repo', ghRepoSlug(repo), '--json', 'state',
-    ], { encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 }));
+    ], options));
     return ['OPEN', 'CLOSED', 'MERGED'].includes(data?.state) ? data.state : null;
   } catch { return null; } // unknown closure evidence retains the claim
 }
@@ -172,8 +192,8 @@ export function recordIdleRelease(event, recordEvent = appendDaemonEvent) {
   catch { return Promise.resolve(false); } // event storage never interrupts the sweep
 }
 
-// A pending asynchronous record covers only this directory AND dispatch identity, across overlapping sweeps.
-const quarantineInFlight = new Set();
+// Overlapping sweeps share a pending record for at most 30 seconds, then retry without a success stamp.
+const quarantineInFlight = new Map();
 const quarantineIdentity = current => ({
   owner: current.owner,
   claimedAt: current.meta.claimedAt,
@@ -459,7 +479,10 @@ function listFreshClaimAgents() {
  * durable-delivery guarantee beyond recordEvent's own. `quarantined.json` never rewrites `lock.json`.
  * Failed/unknown PR reads retain the claim. A synchronous throw, rejected Promise or exactly false record
  * result leaves it unstamped; failed stamp persistence after success permits another emit next sweep.
+ * An unsettled record stops suppressing retries after 30 seconds; only recorded success earns a stamp.
  * Recording and stamping settle asynchronously; this sweep and its return value stay synchronous.
+ * PR-state reads share a 30-second sweep deadline, including throttle waits and retries. Exhaustion logs
+ * the retained-claim/operator-inspection fallback and defers remaining closure checks to the next sweep.
  * At the nameless branch, session-gone keeps precedence and its fixing exemption; only a past-grace fixing
  * claim on MERGED additionally releases as pr-closed, otherwise that branch stays silent. Integer runnerPid
  * claims remain exclusively governed by the existing runner branch (and its preceding ceiling).
@@ -490,7 +513,7 @@ function listFreshClaimAgents() {
  * @param {{lockRoot?:string, listAgentsAll?:Function, hungInfoFor?:Function, hungThresholdMs?:number,
  *   awaitingVerifyFor?:Function|null, idleRelease?:object, prHeadFor?:Function, prStateFor?:Function,
  *   recordEvent?:Function, stampFs?:object,
- *   nowMs?:number, nowIso?:()=>string}} [o]
+ *   nowMs?:number, nowIso?:()=>string, monotonicNow?:()=>number}} [o]
  * @returns {{checked:number, refreshed:Array<{repo:string, pr:number, kind:string, headSha:string|null, owner:string}>}}
  */
 export function refreshLiveFixDispatchClaims({
@@ -510,6 +533,7 @@ export function refreshLiveFixDispatchClaims({
   stampFs = { writeFileSync, renameSync, unlinkSync },
   nowIso = () => new Date().toISOString(),
   nowMs = Date.parse(nowIso()),
+  monotonicNow = () => performance.now(),
 } = {}) {
   const claims = listFixDispatchClaims(lockRoot);
   if (!claims.length) return { checked: 0, refreshed: [] };
@@ -521,14 +545,26 @@ export function refreshLiveFixDispatchClaims({
   const released = [];
   const awaiting = [];
   const prStates = new Map();
+  const prStateDeadline = monotonicNow() + PR_STATE_SWEEP_BUDGET_MS;
+  const remainingMs = () => Math.floor(prStateDeadline - monotonicNow());
+  let prStateBudgetWarned = false;
   const stateFor = (repo, pr) => {
     const key = JSON.stringify([repo, pr]);
     if (!prStates.has(key)) {
       let state = null;
       try {
-        const value = prStateFor({ repo, pr });
-        if (['OPEN', 'CLOSED', 'MERGED'].includes(value)) state = value;
+        if (remainingMs() > 0) {
+          const value = prStateFor({ repo, pr }, { remainingMs });
+          if (['OPEN', 'CLOSED', 'MERGED'].includes(value)) state = value;
+        }
       } catch { /* failed PR evidence retains ownership; operator inspection remains available */ }
+      if (!(remainingMs() > 0)) {
+        state = null;
+        if (!prStateBudgetWarned) {
+          prStateBudgetWarned = true;
+          console.warn('reconcile-fix-dispatch: PR-state sweep budget exhausted; claims retained, closure checks deferred to next sweep; operator inspection remains available');
+        }
+      }
       prStates.set(key, state);
     }
     return prStates.get(key);
@@ -566,12 +602,20 @@ export function refreshLiveFixDispatchClaims({
       } catch { /* absent/unreadable/malformed stamp is no delivery evidence: retry */ }
       const pendingKey = JSON.stringify([dir, identity.owner, identity.claimedAt, identity.runnerPid, identity.headSha]);
       if (quarantineInFlight.has(pendingKey)) return false;
-      quarantineInFlight.add(pendingKey);
+      const attempt = {};
+      quarantineInFlight.set(pendingKey, attempt);
+      const timer = setTimeout(() => {
+        if (quarantineInFlight.get(pendingKey) === attempt) quarantineInFlight.delete(pendingKey);
+      }, QUARANTINE_RECORD_WAIT_MS);
+      timer.unref?.();
       const recorded = recordIdleRelease({ kind: 'stale-claim-quarantined', repo, pr, daemon: 'reconcile-fix-dispatch',
         detail: { kind, reason: 'owner-row-retained', owner: entry.owner } }, recordEvent);
       void recorded.then(success => {
         try { if (success) writeQuarantineStamp(dir, identity, nowIso, stampFs); }
-        finally { quarantineInFlight.delete(pendingKey); }
+        finally {
+          clearTimeout(timer);
+          if (quarantineInFlight.get(pendingKey) === attempt) quarantineInFlight.delete(pendingKey);
+        }
       });
       return false;
     };
