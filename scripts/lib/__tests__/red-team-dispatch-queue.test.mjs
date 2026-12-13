@@ -571,7 +571,7 @@ describe('card-only red-team queue bypass', () => {
     expect(run.mock.calls[0][0].plan.refusals).toEqual([options.plan.refusals[0]]);
     expect(run.mock.calls[0][0].rawPrs).toEqual([options.rawPrs[0]]);
     expect(numbers(f.open().entries())).toEqual([126]);
-    expect(f.logs).toContain(`${prefix}hold ${repo}#126: capacity; waiting for a later tick`);
+    expect(f.logs).toContain(`${prefix}hold ${repo}#126: capacity (admitted 1 of 1); waiting for a later tick`);
     expect(f.logs.some(line => line.includes('bypasses red-team queue'))).toBe(false);
   });
 
@@ -607,7 +607,7 @@ describe('card-only red-team queue bypass', () => {
     expect(run.mock.calls[0][0].plan.refusals).toEqual([]);
     expect(run.mock.calls[0][0].rawPrs).toEqual([]);
     expect(numbers(f.open().entries())).toEqual([122]);
-    expect(f.logs).toContain(`${prefix}hold ${repo}#122: capacity; waiting for a later tick`);
+    expect(f.logs).toContain(`${prefix}hold ${repo}#122: capacity-unreadable; waiting for a later tick`);
     expect(f.logs.some(line => line.includes('bypasses red-team queue'))).toBe(false);
   });
 
@@ -640,7 +640,7 @@ describe('card-only red-team queue bypass', () => {
     expect(run.mock.calls[0][0].plan.refusals).toEqual([options.plan.refusals[0]]);
     expect(run.mock.calls[0][0].rawPrs).toEqual([options.rawPrs[0]]);
     expect(numbers(f.open().entries())).toEqual([103]);
-    expect(f.logs).toContain(`${prefix}hold ${repo}#103: capacity; waiting for a later tick`);
+    expect(f.logs).toContain(`${prefix}hold ${repo}#103: capacity (admitted 1 of 1); waiting for a later tick`);
     expect(f.logs.some(line => line.includes('bypasses red-team queue'))).toBe(false);
   });
 
@@ -663,7 +663,7 @@ describe('card-only red-team queue bypass', () => {
     expect(run.mock.calls[0][0].plan.refusals).toEqual([options.plan.refusals[0]]);
     expect(run.mock.calls[0][0].rawPrs).toEqual([options.rawPrs[0]]);
     expect(numbers(f.open().entries())).toEqual([first + 1]);
-    expect(f.logs).toContain(`${prefix}hold ${repo}#${first + 1}: capacity; waiting for a later tick`);
+    expect(f.logs).toContain(`${prefix}hold ${repo}#${first + 1}: capacity (admitted 1 of 1); waiting for a later tick`);
     expect(f.logs.some(line => line.includes('bypasses red-team queue'))).toBe(false);
   });
 
@@ -1372,7 +1372,7 @@ describe('FIFO red-team dispatch queue (R752/R785)', () => {
         ...[3, 4, 5].map(pr => `${prefix}hold ${repo}#${pr}: planner-skip (waiting for a probe turn)`),
         `${prefix}hold ${repo}#7: capacity 1; head=${head(7)}`,
         ...[3, 4, 5].map(pr => `${prefix}hold ${repo}#${pr}: planner-skip (waiting for a probe turn); waiting for a later tick`),
-        `${prefix}hold ${repo}#7: capacity; waiting for a later tick`,
+        `${prefix}hold ${repo}#7: capacity (admitted 1 of 1); waiting for a later tick`,
       ]);
     });
     it('the two-probe cap applies independently to each repository', () => {
@@ -2113,6 +2113,280 @@ ${blocked ? '1. [**confirmed**] (edge-case, broken) `src/example.mjs:1` — Fix 
       return f;
     }
 
+    describe('RTHR admission-held causes', () => {
+      const h4 = '4'.repeat(40);
+      const superseded = (liveHead = h2, rowHead = head(1)) =>
+        `superseded (live head ${liveHead.slice(0, 12)}, row head ${rowHead.slice(0, 12)})`;
+      const heldLines = (tick, pr = 1) => lines(tick, pr).filter(line => line.endsWith('; waiting for a later tick'));
+      const modes = ['RTHR1', 'RTHR2', 'RTHR3', 'RTHR4', 'RTHR5', 'RTHR6 live', 'RTHR6 comments',
+        'RTHR6 blocked', 'RTHR6 attempt', 'RTHR9', 'RTHR10', 'RTHR11', 'RTHR12', 'RTHR13',
+        'RTHR14', 'RTHR15', 'RTHR16', 'RTHR17'];
+
+      function rthrFixture(mode) {
+        const root = mkdtempSync(join(operatorRoot, 'rthr-')), file = join(root, 'queue.json');
+        const lifecycle = ['RTHR11', 'RTHR12', 'RTHR17'].includes(mode);
+        const prs = mode === 'RTHR14' ? [1, 2, 3, 4] : ['RTHR15', 'RTHR17'].includes(mode) ? [1, 2, 3]
+          : ['RTHR4', 'RTHR5', 'RTHR11', 'RTHR12'].includes(mode) ? [1, 2] : [1];
+        const initial = ['RTHR1', 'RTHR6 blocked'].includes(mode) ? [blocked(1)]
+          : mode === 'RTHR14' ? [blocked(1), ...prs.slice(1).map(pr => entry(pr))]
+            : ['RTHR2', 'RTHR6 live', 'RTHR6 comments', 'RTHR9', 'RTHR10', 'RTHR16'].includes(mode) ? []
+              : prs.map(pr => entry(pr));
+        writeFileSync(file, JSON.stringify(initial));
+        const raw = prs.map(number => ({ number, headRefOid: head(number), title: `fixture PR ${number}`,
+          labels: [], metadata: { order: number, keep: ['all', 'fields'] } }));
+        const plan = { dispatch: [], metadata: { source: 'fixture plan' }, refusals: [
+          ...raw.map(pr => ({ prNumber: pr.number, kind: 'already-reviewed-head', headSha: pr.headRefOid,
+            why: 'fixture accepted', metadata: { source: 'planner', order: pr.number } })), control,
+        ] };
+        const live = new Map(prs.map(pr => [pr, { number: pr, state: 'OPEN', isDraft: false,
+          headRefOid: head(pr), labels: [], comments: [] }]));
+        if (['RTHR1', 'RTHR2', 'RTHR9', 'RTHR10', 'RTHR16'].includes(mode) || lifecycle) live.get(1).headRefOid = h2;
+        if (mode === 'RTHR1') live.get(1).comments = [result(1, h2)];
+        if (mode === 'RTHR3') live.get(1).state = 'MERGED';
+        if (mode === 'RTHR13') { live.get(1).state = 'CLOSED'; delete live.get(1).headRefOid; }
+        if (['RTHR6 comments', 'RTHR6 blocked', 'RTHR16'].includes(mode) || lifecycle) live.get(1).comments = null;
+        if (mode === 'RTHR6 live') live.set(1, new Error('fixture live unreadable'));
+        const readers = { ...published, readLivePr: ({ pr }) => {
+          const value = live.get(pr);
+          if (value instanceof Error) throw value;
+          return structuredClone(value);
+        }, readNetFiles: () => ({ ok: false, reason: 'fixture net files unreadable' }),
+        readSkipCardOnly: () => false, readCpuIdlePct: () => 90 };
+        const f = fixture({ file, readFile: readFileSync, writeFile: writeFileSync, rename: renameSync,
+          unlink: unlinkSync, reprobeDir: null, env: {}, ...readers });
+        const real = f.queue;
+        const queue = mode === 'RTHR1' ? { ...real, entries: () => [blocked(1), ...real.entries()],
+          supersededHolds: () => new Map([[`${repo}#1`, superseded()]]) } : real;
+        const ticks = [];
+        function tick({ failure, ...overrides } = {}) {
+          const begin = f.logs.length;
+          let runArgs;
+          const capture = () => {
+            const observation = { logs: f.logs.slice(begin), runArgs, queueBytes: readFileSync(file, 'utf8') };
+            ticks.push(observation);
+            return observation;
+          };
+          try {
+            const outcome = runWithRedTeamQueue({ queue, repo, plan, rawPrs: [...raw, controlPr], ...readers,
+              env: {}, capacity: mode === 'RTHR5' ? null : mode === 'RTHR15'
+                ? { lanes: 6, remainingStarts: 1, budget: { left: 6 }, startsCeiling: 6 } : capacity(mode === 'RTHR14' ? 2 : 1),
+              floor: { minConcurrent: mode === 'RTHR15' ? 2 : 0, idlePct: 10,
+                maxProbesPerTick: mode === 'RTHR14' ? 1 : 0 }, log: f.log,
+              run: options => {
+                runArgs = structuredClone({ plan: options.plan, rawPrs: options.rawPrs });
+                if (failure === 'sync') throw new Error('fixture runner failed');
+                if (failure === 'async') return Promise.reject(new Error('fixture runner failed'));
+                return { rows: options.plan.refusals.filter(row => row.kind === 'already-reviewed-head')
+                  .map(row => ({ prNumber: row.prNumber, action: 'skip',
+                    why: mode === 'RTHR6 attempt' ? 'fixture planner refusal' : 'no review capacity left' })) };
+              }, ...overrides });
+            return outcome?.then ? outcome.then(capture, error => { capture(); throw error; }) : capture();
+          } catch (error) { capture(); throw error; }
+        }
+        const match = pr => {
+          const rev = live.get(pr).headRefOid;
+          raw.find(row => row.number === pr).headRefOid = rev;
+          plan.refusals.find(row => row.prNumber === pr).headSha = rev;
+        };
+        return { ...f, queue, real, ticks, live, raw, plan, tick, match };
+      }
+
+      async function scenario(mode) {
+        const f = rthrFixture(mode);
+        f.tick();
+        if (mode === 'RTHR9') { f.match(1); f.tick(); }
+        if (mode === 'RTHR10') { f.live.set(1, new Error('fixture live unreadable')); f.tick(); }
+        if (['RTHR11', 'RTHR12', 'RTHR17'].includes(mode)) {
+          f.match(1); f.live.get(1).comments = [];
+          f.live.get(2).headRefOid = h4; f.live.get(2).comments = null;
+          if (mode === 'RTHR12') await expect(f.tick({ failure: 'async' })).rejects.toThrow('fixture runner failed');
+          else expect(() => f.tick({ failure: 'sync' })).toThrow('fixture runner failed');
+          f.live.get(2).headRefOid = head(2); f.live.get(2).comments = [];
+          if (mode === 'RTHR17') f.live.get(3).headRefOid = h3;
+          f.tick();
+        }
+        return f;
+      }
+
+      it('RTHR1 guard: decided replaces blocked and superseded facts', () => {
+        expect(heldLines(rthrFixture('RTHR1').tick())).toEqual([decidedLine(1, h2)]);
+      });
+      it('RTHR2 a superseded planner row logs superseded, not evidence-unreadable', () => {
+        const f = rthrFixture('RTHR2');
+        expect(heldLines(f.tick())).toEqual([hold(1, superseded())]);
+        expect(f.queue.holdCauses()).toEqual(new Map([[`${repo}#1`, superseded()]]));
+      });
+      it('RTHR3 a merged live PR logs closed (merged)', () => {
+        const f = rthrFixture('RTHR3');
+        expect(heldLines(f.tick())).toEqual([hold(1, 'closed (merged)')]);
+        expect(f.queue.holdCauses()).toEqual(new Map([[`${repo}#1`, 'closed (merged)']]));
+      });
+      it('RTHR4 readable capacity names the runnable admissions and bound', () => {
+        expect(heldLines(rthrFixture('RTHR4').tick(), 2)).toEqual([hold(2, 'capacity (admitted 1 of 1)')]);
+      });
+      it('RTHR5 unreadable capacity admits nothing and names capacity-unreadable', () => {
+        const tick = rthrFixture('RTHR5').tick();
+        expect([1, 2].flatMap(pr => heldLines(tick, pr))).toEqual([hold(1, 'capacity-unreadable'), hold(2, 'capacity-unreadable')]);
+        expect(tick.runArgs.plan.refusals).toEqual([control]);
+        expect(tick.runArgs.rawPrs).toEqual([controlPr]);
+      });
+      it.each(['live', 'comments', 'blocked'])('RTHR6 guard: unreadable %s retains its cause and block order', source => {
+        expect(heldLines(rthrFixture(`RTHR6 ${source}`).tick())).toEqual([
+          ...(source === 'blocked' ? [hold(1, 'planner-skip (waiting for a probe turn)')] : []),
+          hold(1, 'evidence-unreadable'),
+        ]);
+      });
+
+      // Captured before implementation on 2cd609fc434d0f3acbf84207b82d87051c26a8b1.
+      // Shared literal tables retain every field and the exact persisted file bytes.
+      const rthrBaseRefusals = [
+        [{"prNumber":99,"kind":"review-needed","headSha":"0000000000000000000000000000000000000063","metadata":{"source":"fixture","tags":["keep"]}}],
+        [{"prNumber":1,"kind":"already-reviewed-head","headSha":"0000000000000000000000000000000000000001","why":"fixture accepted","metadata":{"source":"planner","order":1}},{"prNumber":99,"kind":"review-needed","headSha":"0000000000000000000000000000000000000063","metadata":{"source":"fixture","tags":["keep"]}}],
+        [{"prNumber":1,"kind":"already-reviewed-head","headSha":"2222222222222222222222222222222222222222","why":"fixture accepted","metadata":{"source":"planner","order":1}},{"prNumber":99,"kind":"review-needed","headSha":"0000000000000000000000000000000000000063","metadata":{"source":"fixture","tags":["keep"]}}],
+        [{"prNumber":2,"kind":"already-reviewed-head","headSha":"0000000000000000000000000000000000000002","why":"fixture accepted","metadata":{"source":"planner","order":2}},{"prNumber":99,"kind":"review-needed","headSha":"0000000000000000000000000000000000000063","metadata":{"source":"fixture","tags":["keep"]}}],
+        [{"prNumber":1,"kind":"already-reviewed-head","headSha":"0000000000000000000000000000000000000001","why":"fixture accepted","metadata":{"source":"planner","order":1}},{"prNumber":2,"kind":"already-reviewed-head","headSha":"0000000000000000000000000000000000000002","why":"fixture accepted","metadata":{"source":"planner","order":2}},{"prNumber":3,"kind":"already-reviewed-head","headSha":"0000000000000000000000000000000000000003","why":"fixture accepted","metadata":{"source":"planner","order":3}},{"prNumber":99,"kind":"review-needed","headSha":"0000000000000000000000000000000000000063","metadata":{"source":"fixture","tags":["keep"]}}],
+        [{"prNumber":1,"kind":"already-reviewed-head","headSha":"0000000000000000000000000000000000000001","why":"fixture accepted","metadata":{"source":"planner","order":1}},{"prNumber":2,"kind":"already-reviewed-head","headSha":"0000000000000000000000000000000000000002","why":"fixture accepted","metadata":{"source":"planner","order":2}},{"prNumber":99,"kind":"review-needed","headSha":"0000000000000000000000000000000000000063","metadata":{"source":"fixture","tags":["keep"]}}],
+      ];
+      const rthrBasePrs = [
+        [{"number":99,"headRefOid":"0000000000000000000000000000000000000063","title":"unmanaged row","labels":[{"name":"keep"}],"metadata":{"order":99}}],
+        [{"number":1,"headRefOid":"0000000000000000000000000000000000000001","title":"fixture PR 1","labels":[],"metadata":{"order":1,"keep":["all","fields"]}},{"number":99,"headRefOid":"0000000000000000000000000000000000000063","title":"unmanaged row","labels":[{"name":"keep"}],"metadata":{"order":99}}],
+        [{"number":1,"headRefOid":"2222222222222222222222222222222222222222","title":"fixture PR 1","labels":[],"metadata":{"order":1,"keep":["all","fields"]}},{"number":99,"headRefOid":"0000000000000000000000000000000000000063","title":"unmanaged row","labels":[{"name":"keep"}],"metadata":{"order":99}}],
+        [{"number":2,"headRefOid":"0000000000000000000000000000000000000002","title":"fixture PR 2","labels":[],"metadata":{"order":2,"keep":["all","fields"]}},{"number":99,"headRefOid":"0000000000000000000000000000000000000063","title":"unmanaged row","labels":[{"name":"keep"}],"metadata":{"order":99}}],
+        [{"number":1,"headRefOid":"0000000000000000000000000000000000000001","title":"fixture PR 1","labels":[],"metadata":{"order":1,"keep":["all","fields"]}},{"number":2,"headRefOid":"0000000000000000000000000000000000000002","title":"fixture PR 2","labels":[],"metadata":{"order":2,"keep":["all","fields"]}},{"number":3,"headRefOid":"0000000000000000000000000000000000000003","title":"fixture PR 3","labels":[],"metadata":{"order":3,"keep":["all","fields"]}},{"number":99,"headRefOid":"0000000000000000000000000000000000000063","title":"unmanaged row","labels":[{"name":"keep"}],"metadata":{"order":99}}],
+        [{"number":1,"headRefOid":"0000000000000000000000000000000000000001","title":"fixture PR 1","labels":[],"metadata":{"order":1,"keep":["all","fields"]}},{"number":2,"headRefOid":"0000000000000000000000000000000000000002","title":"fixture PR 2","labels":[],"metadata":{"order":2,"keep":["all","fields"]}},{"number":99,"headRefOid":"0000000000000000000000000000000000000063","title":"unmanaged row","labels":[{"name":"keep"}],"metadata":{"order":99}}],
+      ];
+      const rthrBaseBytes = [
+        "[]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"0000000000000000000000000000000000000001\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#2\",\"repo\":\"example/project\",\"pr\":2,\"head\":\"0000000000000000000000000000000000000002\",\"enqueuedAt\":100,\"attempts\":0}]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"0000000000000000000000000000000000000001\",\"enqueuedAt\":100,\"attempts\":0,\"blocked\":\"planner-skip\",\"blockedReason\":\"fixture planner refusal\",\"lastProbeTurn\":1}]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"0000000000000000000000000000000000000001\",\"enqueuedAt\":100,\"attempts\":1,\"lastProbeTurn\":1,\"blocked\":\"planner-skip\",\"blockedReason\":\"fixture planner refusal\"}]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"2222222222222222222222222222222222222222\",\"enqueuedAt\":1794225600000,\"attempts\":0}]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"2222222222222222222222222222222222222222\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#2\",\"repo\":\"example/project\",\"pr\":2,\"head\":\"0000000000000000000000000000000000000002\",\"enqueuedAt\":100,\"attempts\":0}]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"0000000000000000000000000000000000000001\",\"enqueuedAt\":100,\"attempts\":0,\"lastProbeTurn\":2},{\"key\":\"example/project#2\",\"repo\":\"example/project\",\"pr\":2,\"head\":\"0000000000000000000000000000000000000002\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#3\",\"repo\":\"example/project\",\"pr\":3,\"head\":\"0000000000000000000000000000000000000003\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#4\",\"repo\":\"example/project\",\"pr\":4,\"head\":\"0000000000000000000000000000000000000004\",\"enqueuedAt\":100,\"attempts\":0}]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"0000000000000000000000000000000000000001\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#2\",\"repo\":\"example/project\",\"pr\":2,\"head\":\"0000000000000000000000000000000000000002\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#3\",\"repo\":\"example/project\",\"pr\":3,\"head\":\"0000000000000000000000000000000000000003\",\"enqueuedAt\":100,\"attempts\":0}]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"2222222222222222222222222222222222222222\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#2\",\"repo\":\"example/project\",\"pr\":2,\"head\":\"0000000000000000000000000000000000000002\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#3\",\"repo\":\"example/project\",\"pr\":3,\"head\":\"0000000000000000000000000000000000000003\",\"enqueuedAt\":100,\"attempts\":0}]",
+        "[{\"key\":\"example/project#1\",\"repo\":\"example/project\",\"pr\":1,\"head\":\"2222222222222222222222222222222222222222\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#2\",\"repo\":\"example/project\",\"pr\":2,\"head\":\"0000000000000000000000000000000000000002\",\"enqueuedAt\":100,\"attempts\":0},{\"key\":\"example/project#3\",\"repo\":\"example/project\",\"pr\":3,\"head\":\"3333333333333333333333333333333333333333\",\"enqueuedAt\":100,\"attempts\":0}]",
+      ];
+      const rthrBaseDiagnostics = [
+        ["review-daemon: red-team queue re-key example/project#1: live head changed; position preserved","review-daemon: red-team queue remove example/project#1: red-team result already on head 2222222222222222222222222222222222222222"],
+        [],
+        ["review-daemon: red-team queue remove example/project#1: live PR merged"],
+        ["review-daemon: red-team queue admit example/project#1: capacity 1; head=0000000000000000000000000000000000000001","review-daemon: red-team queue hold example/project#2: capacity 1; head=0000000000000000000000000000000000000002"],
+        ["review-daemon: red-team queue hold example/project#1: capacity 0; head=0000000000000000000000000000000000000001","review-daemon: red-team queue hold example/project#2: capacity 0; head=0000000000000000000000000000000000000002"],
+        ["review-daemon: red-team queue keep example/project#1: live PR unreadable; admission deferred"],
+        ["review-daemon: red-team queue keep example/project#1: red-team verdict evidence unreadable; admission deferred"],
+        ["review-daemon: red-team queue admit example/project#1: capacity 1; head=0000000000000000000000000000000000000001","review-daemon: red-team queue blocked example/project#1: fixture planner refusal","review-daemon: red-team queue hold example/project#1: attempt 1/3"],
+        ["review-daemon: red-team queue admit example/project#1: capacity 1; head=2222222222222222222222222222222222222222","review-daemon: red-team queue enqueue example/project#1"],
+        ["review-daemon: red-team queue keep example/project#1: red-team verdict evidence unreadable; admission deferred","review-daemon: red-team queue admit example/project#2: capacity 1; head=0000000000000000000000000000000000000002","review-daemon: red-team queue re-key example/project#1: live head changed; position preserved"],
+        ["review-daemon: red-team queue keep example/project#2: red-team verdict evidence unreadable; admission deferred","review-daemon: red-team queue admit example/project#1: capacity 1; head=2222222222222222222222222222222222222222"],
+        ["review-daemon: red-team queue admit example/project#1: capacity 1; head=2222222222222222222222222222222222222222","review-daemon: red-team queue hold example/project#2: capacity 1; head=0000000000000000000000000000000000000002"],
+        ["review-daemon: red-team queue remove example/project#1: live PR closed"],
+        ["review-daemon: red-team queue probe example/project#1: capacity 2; head=0000000000000000000000000000000000000001","review-daemon: red-team queue admit example/project#2: capacity 2; head=0000000000000000000000000000000000000002","review-daemon: red-team queue admit example/project#3: capacity 2; head=0000000000000000000000000000000000000003","review-daemon: red-team queue hold example/project#4: capacity 2; head=0000000000000000000000000000000000000004","review-daemon: red-team queue advance probe turns for example/project","review-daemon: red-team queue unblocked example/project#1"],
+        ["review-daemon: red-team queue floor raises remainingStarts 1 -> 2: CPU idle 90% >= 10%","review-daemon: red-team queue admit example/project#1: capacity 2; head=0000000000000000000000000000000000000001","review-daemon: red-team queue admit example/project#2: capacity 2; head=0000000000000000000000000000000000000002","review-daemon: red-team queue hold example/project#3: capacity 2; head=0000000000000000000000000000000000000003"],
+        ["review-daemon: red-team queue keep example/project#1: red-team verdict evidence unreadable; admission deferred","review-daemon: red-team queue admit example/project#2: capacity 1; head=0000000000000000000000000000000000000002","review-daemon: red-team queue hold example/project#3: capacity 1; head=0000000000000000000000000000000000000003","review-daemon: red-team queue re-key example/project#1: live head changed; position preserved"],
+        ["review-daemon: red-team queue keep example/project#2: red-team verdict evidence unreadable; admission deferred","review-daemon: red-team queue admit example/project#1: capacity 1; head=2222222222222222222222222222222222222222","review-daemon: red-team queue hold example/project#3: capacity 1; head=0000000000000000000000000000000000000003"],
+        ["review-daemon: red-team queue admit example/project#1: capacity 1; head=2222222222222222222222222222222222222222","review-daemon: red-team queue hold example/project#2: capacity 1; head=0000000000000000000000000000000000000002","review-daemon: red-team queue re-key example/project#3: live head changed; position preserved"],
+      ];
+      const rthrBaseTicks = {
+        "RTHR1": [[0,0,0,0]],
+        "RTHR2": [[0,0,0,1]],
+        "RTHR3": [[0,0,0,2]],
+        "RTHR4": [[1,1,1,3]],
+        "RTHR5": [[0,0,1,4]],
+        "RTHR6 live": [[0,0,0,5]],
+        "RTHR6 comments": [[0,0,0,6]],
+        "RTHR6 blocked": [[0,0,2,6]],
+        "RTHR6 attempt": [[1,1,3,7]],
+        "RTHR9": [[0,0,0,1],[2,2,4,8]],
+        "RTHR10": [[0,0,0,1],[0,0,0,5]],
+        "RTHR11": [[3,3,5,9],[2,2,5,10],[2,2,5,11]],
+        "RTHR12": [[3,3,5,9],[2,2,5,10],[2,2,5,11]],
+        "RTHR13": [[0,0,0,12]],
+        "RTHR14": [[4,4,6,13]],
+        "RTHR15": [[5,5,7,14]],
+        "RTHR16": [[0,0,0,6]],
+        "RTHR17": [[3,3,8,15],[2,2,8,16],[2,2,9,17]],
+      };
+
+      it.each(modes)('RTHR7 complete admission inputs and persisted bytes equal the base: %s', async mode => {
+        const f = await scenario(mode);
+        expect(f.ticks.map(tick => ({ refusals: tick.runArgs.plan.refusals, rawPrs: tick.runArgs.rawPrs,
+          queueBytes: tick.queueBytes }))).toEqual(rthrBaseTicks[mode].map(([rows, prs, bytes]) => ({
+          refusals: rthrBaseRefusals[rows], rawPrs: rthrBasePrs[prs], queueBytes: rthrBaseBytes[bytes],
+        })));
+      });
+
+      it('RTHR8 admission-held lines use the closed list; other hold emitters retain their base bytes', async () => {
+        const causes = ['decided \\(red-team result on head [a-f0-9]{12}\\)', 'closed \\((?:merged|closed)\\)',
+          'superseded \\(live head [a-f0-9]{12}, row head [a-f0-9]{12}\\)', 'evidence-unreadable',
+          ...redTeamQueue.BLOCK_REASON_CODES.map(code => `${code}(?: \\((?:waiting for a probe turn|probes disabled)\\))?`),
+          'capacity \\(admitted \\d+ of \\d+\\)', 'capacity-unreadable', 'not-queued'];
+        const pattern = new RegExp(`^${prefix}hold example/project#\\d+: (?:${causes.join('|')}); waiting for a later tick$`);
+        for (const mode of modes) {
+          const f = await scenario(mode);
+          expect(f.ticks.map(tick => tick.logs.filter(line => !line.endsWith('; waiting for a later tick'))))
+            .toEqual(rthrBaseTicks[mode].map(([, , , diagnostics]) => rthrBaseDiagnostics[diagnostics]));
+          for (const tick of f.ticks) for (const line of tick.logs.filter(line => line.endsWith('; waiting for a later tick'))) {
+            expect(line).toMatch(pattern);
+          }
+        }
+      });
+      it.each(['RTHR9', 'RTHR10'])('%s RED: tick 1 names the superseded row', mode => {
+        expect(heldLines(rthrFixture(mode).tick())).toEqual([hold(1, superseded())]);
+      });
+      it('RTHR9 guard: a matching next tick equals a fresh matching tick', () => {
+        const f = rthrFixture('RTHR9'); f.tick(); f.match(1);
+        const next = f.tick();
+        const fresh = rthrFixture('RTHR9'); fresh.match(1);
+        expect(heldLines(next)).toEqual(heldLines(fresh.tick()));
+        expect(next.logs.join('\n')).not.toContain('superseded');
+      });
+      it('RTHR9 RED: a matching tick clears supersededHolds', () => {
+        const f = rthrFixture('RTHR9'); f.tick(); f.match(1); f.tick();
+        expect(f.queue.supersededHolds()).toEqual(new Map());
+      });
+      it('RTHR10 guard: an unreadable next tick forgets the superseded fact', () => {
+        const f = rthrFixture('RTHR10'); f.tick(); f.live.set(1, new Error('fixture live unreadable'));
+        expect(heldLines(f.tick())).toEqual([hold(1, 'evidence-unreadable')]);
+      });
+      it.each([['RTHR11', 'sync'], ['RTHR12', 'async']])('%s RED: %s runner abort restores both diagnostic structures immediately', async (mode, failure) => {
+        const f = rthrFixture(mode); f.tick();
+        const before = f.queue.supersededHolds(), causes = f.queue.holdCauses();
+        expect(before).toEqual(new Map([[`${repo}#1`, superseded()]]));
+        f.match(1); f.live.get(1).comments = [];
+        f.live.get(2).headRefOid = h4; f.live.get(2).comments = null;
+        if (failure === 'sync') expect(() => f.tick({ failure })).toThrow('fixture runner failed');
+        else await expect(f.tick({ failure })).rejects.toThrow('fixture runner failed');
+        expect(f.queue.supersededHolds()).toEqual(before);
+        expect(f.queue.holdCauses()).toEqual(causes);
+      });
+      it.each(['sync', 'async'])('RTHR11 RTHR12 guard: %s abort leaves no stale cause on a matching retry', async failure => {
+        const f = await scenario(failure === 'sync' ? 'RTHR11' : 'RTHR12');
+        expect(f.ticks.at(-1).logs.join('\n')).not.toContain('superseded');
+      });
+      it('RTHR13 a closed live PR without a head names its state', () => {
+        expect(heldLines(rthrFixture('RTHR13').tick())).toEqual([hold(1, 'closed (closed)')]);
+      });
+      it('RTHR14 probes take no place in admitted 2 of 2', () => {
+        const tick = rthrFixture('RTHR14').tick();
+        expect(tick.runArgs.plan.refusals.map(row => row.prNumber)).toEqual([1, 2, 3, 99]);
+        expect(heldLines(tick, 4)).toEqual([hold(4, 'capacity (admitted 2 of 2)')]);
+      });
+      it('RTHR15 capacity detail uses the floor-adjusted bound of 2', () => {
+        expect(heldLines(rthrFixture('RTHR15').tick(), 3)).toEqual([hold(3, 'capacity (admitted 2 of 2)')]);
+      });
+      it('RTHR16 mismatch and unreadable comments print superseded then evidence-unreadable', () => {
+        const f = rthrFixture('RTHR16');
+        expect(heldLines(f.tick())).toEqual([hold(1, superseded()), hold(1, 'evidence-unreadable')]);
+        expect(f.queue.holdCauses()).toEqual(new Map([[`${repo}#1`, 'evidence-unreadable']]));
+        expect(f.queue.supersededHolds()).toEqual(new Map([[`${repo}#1`, superseded()]]));
+      });
+      it('RTHR17 a committed tick after abort keeps only its own superseded fact', async () => {
+        const f = await scenario('RTHR17');
+        expect(f.queue.supersededHolds()).toEqual(new Map([[`${repo}#3`, superseded(h3, head(3))]]));
+      });
+    });
+
     it('RQDL1 a decided head logs decided, not not-queued', () => {
       const tick = scenarioTicks('RQDL1').ticks[0];
       expect(lines(tick)).toEqual([decidedLine()]);
@@ -2139,14 +2413,14 @@ ${blocked ? '1. [**confirmed**] (edge-case, broken) `src/example.mjs:1` — Fix 
     });
 
     it('RQDL3 a live head without a settled result retains the base stale-head hold', () => {
-      expect(lines(scenarioTicks('RQDL3').ticks[0])).toEqual([hold(1, 'evidence-unreadable')]);
+      expect(lines(scenarioTicks('RQDL3').ticks[0])).toEqual([hold(1, `superseded (live head ${h2.slice(0, 12)}, row head ${head(1).slice(0, 12)})`)]);
     });
     it.each(['live', 'comments'])('RQDL4 unreadable %s stays evidence-unreadable', source => {
       expect(lines(scenarioTicks(`RQDL4 ${source}`).ticks[0])).toEqual([hold(1, 'evidence-unreadable')]);
     });
     it('RQDL5 a queued unblocked neighbour still logs bare capacity', () => {
       expect(lines(scenarioTicks('RQDL5').ticks[0], 2)).toEqual([
-        `${prefix}hold ${repo}#2: capacity 1; head=${head(2)}`, hold(2, 'capacity'),
+        `${prefix}hold ${repo}#2: capacity 1; head=${head(2)}`, hold(2, 'capacity (admitted 1 of 1)'),
       ]);
     });
     it('RQDL6 a decided failed head with its retry spent logs decided', () => {
@@ -2166,7 +2440,7 @@ ${blocked ? '1. [**confirmed**] (edge-case, broken) `src/example.mjs:1` — Fix 
     it('RQDL9 decided evidence expires each tick when the live head changes', () => {
       expect(h1.slice(0, 12)).not.toBe(h3.slice(0, 12));
       const tick = scenarioTicks('RQDL9').ticks[1];
-      expect(lines(tick)).toEqual([hold(1, 'evidence-unreadable')]);
+      expect(lines(tick)).toEqual([hold(1, `superseded (live head ${h3.slice(0, 12)}, row head ${h1.slice(0, 12)})`)]);
     });
     it('RQDL10 a non-decided key keeps its two independent hold lines in base order', () => {
       const tick = scenarioTicks('RQDL10').ticks[0];
@@ -2558,7 +2832,7 @@ describe('red team keeps reserved review slots', () => {
 
 describe('REDTEAM-STUCK-PENDING', () => {
   it.each([
-    ['capacity', undefined, true, false, 'capacity'],
+    ['capacity', undefined, true, false, 'capacity (admitted 1 of 1)'],
     ['planner-skip', 'planner-skip', true, false, 'planner-skip (waiting for a probe turn)'],
     ['review-unfinished', 'review-unfinished', false, false, 'review-unfinished (probes disabled)'],
     ['evidence-unreadable', 'planner-skip', true, true, 'evidence-unreadable'],
