@@ -379,8 +379,11 @@ export async function createVitest(_mode, options) { return { globTestFiles: asy
       writeCache('{');
       expect(plan()).toMatchObject({ status: 0, stdout: baseline.stdout, stderr: line('seed', 'parse', 'ok', digest(bytes(seedDoc))) });
       writeSeed('{');
+      expect(plan()).toMatchObject({ status: 2, stdout: '', stderr: 'timings: error=seed-parse; repair the committed seed before planning\n' });
+      // Equal weights require an absent seed; corrupt committed data must refuse planning.
+      rmSync(seedPath);
       const shards = [1, 2, 3].map(i => cli(['--suite=unit', `--shard=${i}/3`]));
-      expect(shards.every(r => r.status === 0 && r.stderr === line('equal', 'parse', 'parse'))).toBe(true);
+      expect(shards.every(r => r.status === 0 && r.stderr === line('equal', 'parse', 'missing'))).toBe(true);
       expect(shards.map(r => r.stdout.trim().split('\n')).flat().sort()).toEqual(inventory);
       expect(shards.map(r => r.stdout.trim().split('\n'))).toEqual(assignByTime(inventory, {}, 3));
     });
@@ -498,7 +501,8 @@ fs.openSync = () => { process.exit(91); }; fs.readFileSync = () => { process.exi
     it.each(malformed.filter(([name]) => name.startsWith('unit key') || name.startsWith('negative') || /^(null|array|soak key|integration key)/.test(name)))('T18 malformed seed nested map: %s', (_name, doc) => {
       rmSync(cachePath);
       writeSeed(doc);
-      expect(plan()).toMatchObject({ status: 0, stderr: line('equal', 'missing', 'shape') });
+      expect(plan()).toMatchObject({ status: 2, stdout: '', stderr: 'timings: error=seed-shape; repair the committed seed before planning\n' });
+      expect(() => select()).toThrow('timings: error=seed-shape');
     });
 
     it('T19 mixed failures and seed digest', () => {
@@ -506,7 +510,7 @@ fs.openSync = () => { process.exit(91); }; fs.readFileSync = () => { process.exi
       expect(plan().stderr).toBe(line('seed', 'size', 'ok', digest(bytes(seedDoc))));
       rmSync(cachePath);
       writeSeed('{');
-      expect(plan().stderr).toBe(line('equal', 'missing', 'parse'));
+      expect(plan()).toMatchObject({ status: 2, stdout: '', stderr: 'timings: error=seed-parse; repair the committed seed before planning\n' });
     });
 
     it.each(['growth', 'read-error', 'fifo', 'fstat-error', 'success', 'close-error', 'read-and-close-error', 'open-error', 'missing'])('T20 bounded read with injected IO: %s', kind => {
