@@ -9,7 +9,8 @@ export function createGithubMergeQueueAdapter(run, { env = {}, cwd, tmpRoot = tm
   const endpoint = target => { validateTarget(target); return `repos/${target.owner}/${target.repo}/rulesets/${target.rulesetId}`; };
   async function call(args) {
     try {
-      const result = await run(args, { env, cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
+      const result = await run(args, { env: { ...env, WE_GH_JSON_RETRIES: '0', WE_GH_JSON_RETRY_BACKOFF_MS: '0' },
+        cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'], throttle: { personalRoute: false, noMemo: true, maxAttempts: 1, acquireTimeoutMs: 5000 } });
       const text = typeof result === 'string' || Buffer.isBuffer(result) ? String(result)
         : result?.status === 0 && !result.error && !result.signal ? result.stdout : null;

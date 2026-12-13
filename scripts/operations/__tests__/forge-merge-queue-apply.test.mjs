@@ -108,6 +108,22 @@ it('A8 documented limitation: an edit between re-read and PUT is overwritten und
   expect(await h.invoke(apply, auth)).toBe(0); expect(h.state.bypass_actors).toEqual(h.committed.bypass_actors);
   expect(h.output.join('\n')).toMatch(/^applied/m); expect(h.output.join('\n')).toContain('observedHash');
 });
+it('A9 baseline already at target still reports divergence', async t => {
+  const h = harness(t); h.state.enforcement = 'evaluate';
+  expect(await h.invoke(['--profile=baseline', '--apply'], auth)).toBe(0);
+  expect(puts(h)).toEqual([]);
+  expect(h.output.join('\n')).toContain('plan: no change');
+  expect(h.output.join('\n')).toContain('divergence: enforcement');
+  expect(h.output.join('\n')).not.toMatch(/^applied/m);
+});
+it('A9b baseline dry run reports divergence', async t => {
+  const h = harness(t); h.state.enforcement = 'evaluate';
+  expect(await h.invoke(['--profile=baseline'])).toBe(0);
+  expect(h.calls.map(c => c.args)).toEqual([['api', endpoint]]);
+  expect(h.output.join('\n')).toContain('plan: no change');
+  expect(h.output.join('\n')).toContain('divergence: enforcement');
+  expect(h.output.join('\n')).not.toMatch(/^applied/m);
+});
 it.each(['missing', 'malformed', 'oversized'])('unreadable %s local declaration refuses before IO with operator fallback', async (mode, t) => {
   const h = harness(t), path = join(h.root, 'scripts/rulesets/main-required-checks.merge-queue.profiles.json');
   if (mode === 'missing') rmSync(path); else writeFileSync(path, mode === 'malformed' ? '{' : ' '.repeat(1024 * 1024 + 1));

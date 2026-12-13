@@ -1,11 +1,18 @@
 // @vitest-environment node
 // @repo-scanning-test scope=files
 import { beforeAll, describe, expect, it, vi, onTestFinished } from 'vitest';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scopedScanFiles } from '../../repo-scan-tests.mjs';
+import { resolveGhJsonParseRetry } from '../../gh-throttle.mjs';
+
+// The retry resolver's operator store is host-only; keep this fixture independent of it.
+vi.mock('../../operator-override-reader.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  readOperatorOverrides: () => ({ readable: true, values: {} }),
+}));
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const sourceFiles = [
@@ -125,6 +132,28 @@ describe('forge.merge-queue', () => {
   it('T8 runner timeout refuses without retry or a write', async t => {
     const h = harness(t); h.run.mockImplementation(() => { throw Error('timed out'); });
     await expect(h.plan()).rejects.toThrow(/unknown.*operator/); expect(h.run).toHaveBeenCalledTimes(1);
+  });
+  it('merge-queue: T8b adapter disables runner transient-read retries on every call', async t => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'mq-retries-'));
+    onTestFinished(() => rmSync(tmpRoot, { recursive: true, force: true }));
+    const preferences = join(tmpRoot, 'preferences.json');
+    writeFileSync(preferences, JSON.stringify({ ghJsonParseRetry: { retries: 5, backoffMs: 60_000 } }));
+    const env = { GH_TOKEN: 'fixture-token', FIXTURE_KEY: 'preserved', WE_PLATFORM_PREFERENCES_FILE: preferences,
+      WE_GH_JSON_RETRIES: '5', WE_GH_JSON_RETRY_BACKOFF_MS: '60000' };
+    const run = vi.fn(() => ({ status: 0, stdout: JSON.stringify(live()) }));
+    const adapter = createGithubMergeQueueAdapter(run, { env, cwd: tmpRoot, tmpRoot });
+    const read = await adapter.readRuleset(profiles());
+    await adapter.writeRuleset(profiles(), read.writable);
+    expect(run.mock.calls.map(([args]) => args.includes('PUT') ? 'PUT' : 'GET')).toEqual(['GET', 'PUT', 'GET']);
+    for (const [, opts] of run.mock.calls) {
+      expect(opts.throttle.maxAttempts).toBe(1);
+      expect(resolveGhJsonParseRetry(opts.env).retries).toBe(0);
+      expect(resolveGhJsonParseRetry(opts.env).backoffMs).toBe(0);
+      expect(opts.env).toMatchObject({ GH_TOKEN: env.GH_TOKEN, FIXTURE_KEY: env.FIXTURE_KEY, WE_PLATFORM_PREFERENCES_FILE: preferences });
+      expect(opts.cwd).toBe(tmpRoot);
+    }
+    expect(env.WE_GH_JSON_RETRIES).toBe('5');
+    expect(env.WE_GH_JSON_RETRY_BACKOFF_MS).toBe('60000');
   });
   it.each([['owner', 'o;bad'], ['repo', 'x\n'], ['rulesetId', '12/3'], ['owner', ''], ['rulesetId', 123]])('T9 rejects invalid argv identity %s', async (key, value, t) => {
     const p = profiles(); p[key] = value; const h = harness(t);

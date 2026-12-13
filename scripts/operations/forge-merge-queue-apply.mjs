@@ -51,6 +51,7 @@ export async function main({ argv = process.argv.slice(2), env = process.env,
     const plan = await port.plan({ ...declarations, profile });
     stdout(`plan: ${plan.status} ${canonicalJson(plan.changes)}; profile: ${profile} (source: ${explicit ? 'flag' : 'profiles.active'})`);
     stdout(`observedHash: ${plan.observedHash}; bodyHash: ${plan.bodyHash}`);
+    let writable = plan.writable;
     if (apply && plan.status !== 'no change') {
       guard();
       if (canonicalJson(read()) !== canonicalJson(declarations)) refuse('declarations changed under lock');
@@ -59,13 +60,12 @@ export async function main({ argv = process.argv.slice(2), env = process.env,
       const readback = await adapter.writeRuleset(declarations.profiles, plan.writable);
       if (readback.bodyHash !== plan.bodyHash) refuse(`readback diff: ${rulesetDiff(plan.writable, readback.writable).join(', ')}; planned ${plan.bodyHash}, readback ${readback.bodyHash}`);
       success = `applied; observedHash: ${fresh.observedHash}; bodyHash: ${readback.bodyHash}`;
-      if (profile === 'baseline') {
-        const divergence = rulesetDiff(declarations.committed, readback.writable, true);
-        if (divergence.length) success += `\ndivergence: ${divergence.join(', ').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')}`;
-      }
+      writable = readback.writable;
     }
+    const divergence = profile === 'baseline' ? rulesetDiff(declarations.committed, writable, true) : [];
     if (lock) { rmdirSync(lock); lock = null; }
     if (success) stdout(success);
+    if (divergence.length) stdout(`divergence: ${divergence.join(', ').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')}`);
     return 0;
   } catch (error) {
     stdout(`refused: ${String(error.message).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')}; operator inspection required`);
