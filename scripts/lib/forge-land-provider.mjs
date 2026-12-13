@@ -155,7 +155,8 @@ export function createGhLandProvider({
   exec = (args, callOpts = {}) => runGhSync(args, {
     cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
     throttle: { op: callOpts?.throttle?.op || null, calibrateHeaders: !!callOpts?.throttle?.calibrateHeaders,
-      ...(callOpts?.throttle?.maxAttempts != null ? { maxAttempts: callOpts.throttle.maxAttempts } : {}) },
+      ...(callOpts?.throttle?.maxAttempts != null ? { maxAttempts: callOpts.throttle.maxAttempts } : {}),
+      ...(callOpts?.throttle?.noMemo === true ? { noMemo: true } : {}) },
   }).trim(),
 } = {}) {
   return {
@@ -188,13 +189,13 @@ export function createGhLandProvider({
 
     listByHead(head, { state }) {
       if (!['open', 'all'].includes(state)) throw new Error('invalid PR state selector');
-      return JSON.parse(exec(['pr', 'list', '--head', head, '--state', state, '--json', 'number,isDraft,state']));
+      return JSON.parse(exec(['pr', 'list', '--head', head, '--state', state, '--json', 'number,isDraft,state'], { throttle: { noMemo: true } }));
     },
 
     /** Read every page; reject partial/malformed evidence rather than admitting an unchecked head. */
     headChecks(sha) {
       if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('headChecks needs an exact SHA');
-      const read = suffix => JSON.parse(exec(['api', `repos/{owner}/{repo}/commits/${sha}/${suffix}`, '--paginate', '--slurp']));
+      const read = suffix => JSON.parse(exec(['api', `repos/{owner}/{repo}/commits/${sha}/${suffix}`, '--paginate', '--slurp'], { throttle: { noMemo: true } }));
       // The default latest-only filter hides completed attempts behind queued reruns.
       const pages = read('check-runs?filter=all');
       if (!Array.isArray(pages) || !pages.length || pages.length > 100
@@ -224,7 +225,7 @@ export function createGhLandProvider({
     },
 
     readParkComments(pr, { repo, maxPages = 10 }) {
-      const gh = args => JSON.parse(exec(args));
+      const gh = args => JSON.parse(exec(args, { throttle: { noMemo: true } }));
       const comments = defaultListPrComments({ number: pr, repo, maxPages, gh }).map(c => ({ ...c, id: c.node_id ?? c.id }));
       assertCompletePrComments(comments, gh(COMMENT_ARGV.readCommentsTotalCount(repo, pr)));
       return comments;
@@ -240,8 +241,8 @@ export function createGhLandProvider({
 
     /** Returns the parsed `--json` object as-is — callers extract the field(s) they asked `fields` for,
      *  exactly as each call site did against its own `JSON.parse(ghC(...))` before. */
-    viewPr(pr, fields) {
-      try { return JSON.parse(exec(GH_ARGV.viewPr(pr, fields))); }
+    viewPr(pr, fields, { fresh = false } = {}) {
+      try { return JSON.parse(exec(GH_ARGV.viewPr(pr, fields), ...(fresh === true ? [{ throttle: { noMemo: true } }] : []))); }
       catch (error) {
         if (fields === 'body' && onBodyError) onBodyError(pr, error);
         throw error;

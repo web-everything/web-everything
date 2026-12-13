@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -107,6 +107,7 @@ function fixture(config = {}) {
         if (a.includes('--add-label')) { if (!s.labels.includes(label)) s.labels.push(label); save(); }
         if (label === 'review:pending' && cfg.closeAfterPark) {s.rows[0].state='CLOSED'; record(['closed',7]); save();}
         if (label === 'review:pending' && cfg.moveHeadAfterPark) {s.headMoved=true; record(['head-moved',7]); save();}
+        if (label === 'review:pending' && cfg.readyAfterPark) {s.isDraft=false; record(['readied',7]); save();}
         return '';
       }
       fail('unexpected gh: '+a.join(' '));
@@ -189,6 +190,8 @@ function fixture(config = {}) {
       export const classifyPrOpenFailure=()=>({infra:true}); export const infraStorePath=()=>${JSON.stringify(join(dir,'infra.json'))};
       export const primaryRootFromClone=()=>null; export const infraHas=()=>false; export const readInfraStore=()=>({});`,
   };
+  // Exercise the default provider executor and real read memo, with only the gh binary faked.
+  if (config.readMemo) delete stubs['./lib/forge-land-provider.mjs'];
   const loader = join(dir,'loader.mjs'), preload = join(dir,'preload.mjs');
   writeFileSync(loader, `const stubs=${JSON.stringify(stubs)}, isolated=${JSON.stringify(isolated)}; export async function resolve(s,c,n) {
     if(c.parentURL===${JSON.stringify(pathToFileURL(join(scripts,'pr-land.mjs')).href)} && isolated[s]) return {url:'data:text/javascript,'+encodeURIComponent(isolated[s]),shortCircuit:true};
@@ -203,17 +206,34 @@ function fixture(config = {}) {
     const read=fs.readFileSync;
     fs.readFileSync=(p,...a)=>String(p).endsWith('review-policy.contract.json') ? ${JSON.stringify(JSON.stringify(REVIEW_POLICY))}
       : String(p).endsWith('worker-result.v1.json') ? ${JSON.stringify(JSON.stringify(WORKER_RESULT_SCHEMA))} : String(p).endsWith('card-batch-policy.json') ? ${JSON.stringify(JSON.stringify(loadCardBatchPolicy()))} : String(p).endsWith('provider-capacity.json') ? '{"providerCapacity":{"providers":[]}}' : String(p).endsWith('dispatch-routing-policy.json') ? ${JSON.stringify(JSON.stringify(initialRoutingPolicy))} : String(p).endsWith('.json') && !String(p).startsWith(${JSON.stringify(dir)}) ? '{}' : read(p,...a);
-    cp.execFileSync=(cmd,a)=>{if(cmd==='git')return ports.git(a); ports.record([cmd,a]); if(cmd==='node')return ''; throw Error('unexpected process '+cmd);};
+    const exec=cp.execFileSync;
+    cp.execFileSync=(cmd,a,o)=>{if(cmd==='git')return ports.git(a);
+      if(${!!config.readMemo} && cmd==='gh')return exec(cmd,a,o);
+      if(${!!config.readMemo} && cmd==='/bin/ps')return 'fixture-start';
+      ports.record([cmd,a]); if(cmd==='node')return ''; throw Error('unexpected process '+cmd);};
     cp.spawnSync=(cmd,a)=>{throw Error('unexpected spawn '+cmd);};
     syncBuiltinESMExports(); register(${JSON.stringify(pathToFileURL(loader).href)}); ports=await import(${JSON.stringify(pathToFileURL(transport).href)});`);
+  const memo = join(dir, 'memo');
+  if (config.readMemo) {
+    mkdirSync(memo);
+    writeFileSync(join(dir, 'gh'), `#!${process.execPath}
+      import(${JSON.stringify(pathToFileURL(transport).href)}).then(({gh}) => {
+        try { process.stdout.write(gh(process.argv.slice(2))); }
+        catch (error) { process.stderr.write(error.message); process.exitCode=1; }
+      }).catch(error => { console.error(error); process.exitCode=1; });`, {mode:0o700});
+  }
+  const env = {PATH:config.readMemo ? dir : dirname(process.execPath),HOME:dir,TMPDIR:dir,WE_COORDINATION_ROOT:dir,WE_PLATFORM_PREFERENCES_FILE:join(dir,'prefs.json'),
+    ...(config.builderReceipt ? {WE_BUILD_PR_CONTEXT:JSON.stringify({runId:buildRun.id,key:'dispatch:0:0',dir:join(dir,'runs')})} : {}),
+    ...(config.readMemo ? {WE_GH_READ_MEMO_DIR:memo,WE_GH_THROTTLE_LOCK_ROOT:join(dir,'locks'),
+      WE_GH_THROTTLE_CAP:'4',WE_GH_THROTTLE_POINTS_ALGORITHM:'window',WE_GH_THROTTLE_COST_HEADERS:'0',
+      WE_GH_THROTTLE_PERSONAL_ROUTE:'0',WE_GH_THROTTLE_RETRY_MAX_ATTEMPTS:'1'} : {}),
+    WE_OPERATOR_LOGINS:'fixture-operator',WE_AUTOMATION_LOGINS:'fixture-bot',WE_POLICY_CASCADE_LOG:'0',WE_REVIEW_LEDGER_MODE:'off',WE_MERGE_BREAK_GLASS:'1'};
   const run = (flags = ['--draft','--park=review:pending']) => {
     const args = [`--repo=${dir}`, '--ref=lane/held-fixture', `--sha=${sha}`, '--title=docs: fixture change', '--body=Describe the fixture change.', '--json', '--no-require-verified', ...flags];
     expect(args).toContain('--no-require-verified'); // OPDW29: explicit CI-gated posture
     const child = spawnSync(process.execPath, ['--import',preload,join(scripts,'pr-land.mjs'),...args], {
       cwd:dir,encoding:'utf8',timeout:15000,maxBuffer:1024*1024,
-      env:{PATH:dirname(process.execPath),HOME:dir,TMPDIR:dir,WE_COORDINATION_ROOT:dir,WE_PLATFORM_PREFERENCES_FILE:join(dir,'prefs.json'),
-        ...(config.builderReceipt ? {WE_BUILD_PR_CONTEXT:JSON.stringify({runId:buildRun.id,key:'dispatch:0:0',dir:join(dir,'runs')})} : {}),
-        WE_OPERATOR_LOGINS:'fixture-operator',WE_AUTOMATION_LOGINS:'fixture-bot',WE_POLICY_CASCADE_LOG:'0',WE_REVIEW_LEDGER_MODE:'off',WE_MERGE_BREAK_GLASS:'1'},
+      env,
     });
     expect(child.error,child.stderr).toBeUndefined();
     expect(child.stdout.trim(),child.stderr).not.toBe('');
@@ -221,12 +241,64 @@ function fixture(config = {}) {
     const calls=readFileSync(trace,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
     return {status:child.status,result,calls,stdout:child.stdout,stderr:child.stderr};
   };
-  return {run,dir};
+  const seedMemo = args => {
+    const driver = join(dir, 'seed-memo.mjs');
+    writeFileSync(driver, `import {runGhSync} from ${JSON.stringify(pathToFileURL(join(scripts,'lib/gh-throttle.mjs')).href)};
+      const args=${JSON.stringify(args)}, opts={cwd:${JSON.stringify(dir)},encoding:'utf8',
+        stdio:['ignore','pipe','pipe'],timeout:60000,maxBuffer:4*1024*1024,throttle:{op:null,calibrateHeaders:false}};
+      const first=runGhSync(args,opts), second=runGhSync(args,opts);
+      if(first!==second)throw Error('seed did not memoize');`);
+    const child=spawnSync(process.execPath,['--import',preload,driver],{cwd:dir,env,encoding:'utf8',timeout:15000,maxBuffer:1024*1024});
+    expect(child.error,child.stderr).toBeUndefined();
+    expect(child.status,child.stderr).toBe(0);
+    const entries=readdirSync(memo).map(name=>JSON.parse(readFileSync(join(memo,name),'utf8')));
+    expect(entries).toContainEqual(expect.objectContaining({args}));
+    const calls=readFileSync(trace,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+    expect(ghCalls({calls}).filter(a=>JSON.stringify(a)===JSON.stringify(args))).toHaveLength(1);
+  };
+  return {run,dir,seedMemo};
 }
 const ghCalls = r => r.calls.filter(c=>c[0]==='gh').map(c=>c[1]);
 const creates = r => ghCalls(r).filter(a=>a[1]==='create'&&a[0]==='pr');
 const writes = r => r.calls.filter(c=>c[0]==='admission'||c[0]==='infra'||(c[0]==='git'&&c[1][0]==='push')||(c[0]==='gh'&&['edit','comment','create','ready'].includes(c[1][1])));
 const refused = (r,reason) => {expect(r.status,r.stderr).toBe(3);expect(r.result,JSON.stringify(r.result)).toMatchObject({reason});expect(r.calls.some(c=>c[0]==='infra')).toBe(false);expect(ghCalls(r).some(a=>['ready','merge'].includes(a[1]))).toBe(false);};
+
+describe('held-draft read memo regressions', () => {
+  it.each(['checks','statuses'])('OPDW32 held-draft decision reads bypass the read memo: %s complete', field => {
+    const f=fixture({readMemo:true});
+    const suffix=field==='checks' ? 'check-runs?filter=all' : 'statuses';
+    f.seedMemo(['api',`repos/{owner}/{repo}/commits/${sha}/${suffix}`,'--paginate','--slurp']);
+    writeFileSync(join(f.dir,'config.json'),JSON.stringify({readMemo:true,[field]:field==='checks'
+      ? [{status:'completed',conclusion:'success'}] : [{state:'success'}]}));
+    const r=f.run();
+    refused(r,'draft-head-checked');
+    expect(writes(r)).toEqual([]);
+    expect(creates(r)).toEqual([]);
+  });
+
+  it('OPDW32 held-draft decision reads bypass the read memo: ready before final view', () => {
+    const f=fixture({readMemo:true,rows:[row()],labels:[hold],comments:[trusted],readyAfterPark:true});
+    f.seedMemo(['pr','view','7','--json','isDraft,labels,comments,state,headRefOid']);
+    const r=f.run();
+    refused(r,'draft-hold-not-confirmed');
+    expect(r.calls).toContainEqual(['readied',7]);
+    expect(r.result.observed.isDraft).toBe(false);
+    expect(r.result.draftHold).not.toBe(true);
+  });
+
+  it.each(['closed','moved to another head'])('OPDW32b D5a re-reads a PR %s after the memo seed', change => {
+    const f=fixture({readMemo:true,rows:[row(7,{isDraft:false})]});
+    f.seedMemo(['pr','list','--head','lane/held-fixture','--state','all','--json','number,isDraft,state']);
+    const state=JSON.parse(readFileSync(join(f.dir,'state.json'),'utf8'));
+    state.rows=change==='closed' ? [row(7,{isDraft:false,state:'CLOSED'})] : [];
+    writeFileSync(join(f.dir,'state.json'),JSON.stringify(state));
+    writeFileSync(join(f.dir,'config.json'),JSON.stringify({readMemo:true,checks:[{status:'completed',conclusion:'success'}]}));
+    const r=f.run();
+    refused(r,'draft-head-checked');
+    expect(writes(r)).toEqual([]);
+    expect(r.result.draftHold).not.toBe(true);
+  });
+});
 
 describe('held-draft audit regressions', () => {
   it('OPDW35 an older completed check hidden by a queued rerun refuses before writes', () => {

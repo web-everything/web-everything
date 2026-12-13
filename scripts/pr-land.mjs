@@ -1091,7 +1091,7 @@ async function runCli() {
   function draftObserve(pr, fields) {
     const value = fields === 'comments'
       ? { comments: forge.readParkComments(pr, { repo: repoSlugFromRemote(gitC(['remote', 'get-url', REMOTE])) }) }
-      : forge.viewPr(pr, fields);
+      : forge.viewPr(pr, fields, { fresh: true });
     if (!value || typeof value !== 'object') throw new Error('unreadable PR view');
     const next = draftObserved === 'unknown' ? { isDraft: 'unknown', holdLabel: 'unknown', marker: 'unknown' } : { ...draftObserved };
     if (fields.split(',').includes('isDraft')) {

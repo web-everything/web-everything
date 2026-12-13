@@ -278,6 +278,31 @@ describe('OPDW25 whole provider/outer throttle/shim chain', () => {
   });
 });
 
+it('OPDW32 held-draft reads request fresh evidence while ordinary reads keep their options', () => {
+  const calls=[];
+  const provider=createGhLandProvider({cwd:'/fixture',exec:(args,opts)=>{
+    calls.push({args,opts});
+    if(args[1]?.includes('check-runs'))return '[{"total_count":0,"check_runs":[]}]';
+    if(args[1]?.endsWith('/statuses'))return '[[]]';
+    if(args[1]==='graphql')return JSON.stringify({data:{repository:{pullRequest:{comments:{totalCount:0}}}}});
+    return '[]';
+  }});
+  provider.listByHead('lane/fixture',{state:'open'});
+  provider.listByHead('lane/fixture',{state:'all'});
+  provider.headChecks('a'.repeat(40));
+  provider.readParkComments(7,{repo:'fixture/repo'});
+  provider.viewPr(7,'labels',{fresh:true});
+  provider.viewPr(7,'isDraft,labels,comments,state,headRefOid',{fresh:true});
+  expect(calls.map(c=>c.opts)).toEqual(Array.from({length:8},()=>({throttle:{noMemo:true}})));
+  calls.length=0;
+  provider.viewPr(7,'labels');
+  provider.viewPr(7,'labels',{fresh:false});
+  provider.listOpenByHead('lane/fixture');
+  provider.requiredChecks(7);
+  provider.addLabel(7,'fixture-label');
+  expect(calls.map(c=>c.opts)).toEqual([undefined,undefined,undefined,undefined,undefined]);
+});
+
 
 describe('OPDW4 complete park-marker evidence',()=>{
   it('reads and counts the full trusted thread through the shared paged reader',()=>{
