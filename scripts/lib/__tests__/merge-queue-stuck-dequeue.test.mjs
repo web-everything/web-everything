@@ -68,6 +68,14 @@ describe('readQueueEntryStates', () => {
 describe('decideStuckDequeues', () => {
   const decide = (entries, tracker = {}, max = 3) => decideStuckDequeues({ entries, tracker, max, nowMs });
 
+  it('H1 queue age alone at five minutes thirty seconds never dequeues a healthy pending entry', () => {
+    const time = new Date(nowMs - (5 * 60 + 30) * 1000).toISOString();
+    const result = decideStuckDequeues({ entries: [entry({ enqueuedAt: time })],
+      tracker: { 5977: { enqueuedAt: time, oid, count: 0 } }, max: 3, nowMs });
+    expect(result.dequeue).toEqual([]);
+    expect(result.tracker[5977].count).toBe(0);
+  });
+
   it.each(['same', 'changed'])('resets rebuild history for a new enqueue with a %s group OID', mode => {
     let tracker = {};
     for (const group of ['a', 'b', 'c']) tracker = decide([entry({ groupOid: group.repeat(40) })], tracker).tracker;

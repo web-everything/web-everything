@@ -1,0 +1,12 @@
+{
+  "owner": "web-everything",
+  "repo": "web-everything",
+  "rulesetId": "24883772",
+  "active": "baseline",
+  "profiles": {
+    "trial": {
+      "min_entries_to_merge": 2,
+      "min_entries_to_merge_wait_minutes": 5
+    }
+  }
+}

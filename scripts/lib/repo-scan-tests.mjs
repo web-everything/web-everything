@@ -45,6 +45,14 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/lib/forge-adapter/__tests__/merge-queue.test.mjs',
+    scope: 'files',
+    why: 'pins merge-queue composition and adapter boundaries using scoped source reads',
+    matches: f => ['scripts/lib/forge-adapter/merge-queue.mjs', 'scripts/lib/forge-adapter/github/merge-queue.mjs',
+      'scripts/lib/forge-adapter/github/capabilities.mjs', 'scripts/operations/forge-merge-queue-apply.mjs'].includes(f),
+    inputs: ['scripts/lib/forge-adapter/__tests__/merge-queue.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',
