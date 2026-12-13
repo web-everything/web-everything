@@ -93,7 +93,8 @@ export function resolveRef({ ref, branch, derive = () => '' } = {}) {
   return derive();
 }
 
-export function planOpen({ ref, base, title, bodyFile, mode, parkLabel, sha = '', verify = '', requireVerified = false, dryRun = false, check = false, skipPrePrReview = '', actor = '', operatorInstruction = '' } = {}) {
+export function planOpen({ ref, base, title, bodyFile, mode, parkLabel, sha = '', verify = '', requireVerified = false, dryRun = false, draft = false, check = false, skipPrePrReview = '', actor = '', operatorInstruction = '' } = {}) {
+  if (draft === true && mode !== 'park') throw new Error('open-pr: draft-needs-park');
   const prepareItem = prepareItemFromRef(ref);
   if (prepareItem && !prepareBatchIds(title).length) title = preparePrTitle(prepareItem);
   const problems = [];
@@ -172,6 +173,7 @@ export function planOpen({ ref, base, title, bodyFile, mode, parkLabel, sha = ''
   if (requireVerified === true) argv.push('--require-verified');
   if (dryRun === true) argv.push('--dry-run');
   if (check === true) argv.push('--check');
+  if (draft === true) argv.push('--draft');
 
   return {
     ref,
@@ -186,6 +188,7 @@ export function planOpen({ ref, base, title, bodyFile, mode, parkLabel, sha = ''
     verify: verify === 'ci-only' ? verify : '',
     requireVerified: requireVerified === true,
     dryRun: dryRun === true,
+    ...(draft === true ? { draft: true } : {}),
     // Consumed by the IO shell's pre-PR review check; never forwarded to pr-land.
     skipPrePrReview: typeof skipPrePrReview === 'string' ? skipPrePrReview.trim() : '',
     actor: typeof actor === 'string' ? actor.trim() : '',
@@ -259,6 +262,7 @@ export function openPrOperation({ parkLabels, deriveRef = () => '' } = {}) {
       requireVerified: { type: 'boolean', required: false, default: false },
       // Rehearsal: the home prints the exact gh sequence and executes nothing.
       dryRun: { type: 'boolean', required: false, default: false },
+      draft: { type: 'boolean', required: false, default: false },
       check: { type: 'boolean', required: false, default: false },
       skipPrePrReview: { type: 'string', required: false, default: '' },
       // The bypass is operator-authority only: it needs both of these (see `authoriseBypass`).
@@ -273,7 +277,7 @@ export function openPrOperation({ parkLabels, deriveRef = () => '' } = {}) {
       // PR #1516's round-1 juror found in `verify`, where the io layer was tested and this layer was not.
       reads: [
         'input.ref', 'input.branch', 'input.base', 'input.title', 'input.bodyFile', 'input.mode', 'input.parkLabel',
-        'input.sha', 'input.verify', 'input.requireVerified', 'input.dryRun', 'input.check', 'input.skipPrePrReview', 'input.actor', 'input.operatorInstruction',
+        'input.sha', 'input.verify', 'input.requireVerified', 'input.dryRun', 'input.draft', 'input.check', 'input.skipPrePrReview', 'input.actor', 'input.operatorInstruction',
       ],
       fn: (view) => planOpen({
         ref: resolveRef({ ref: view.input.ref, branch: view.input.branch, derive: deriveRef }),
@@ -286,6 +290,7 @@ export function openPrOperation({ parkLabels, deriveRef = () => '' } = {}) {
         verify: view.input.verify,
         requireVerified: view.input.requireVerified,
         dryRun: view.input.dryRun,
+        draft: view.input.draft,
         check: view.input.check,
         skipPrePrReview: view.input.skipPrePrReview,
         actor: view.input.actor,
@@ -345,6 +350,7 @@ export function classifySubmit({ status, signal, stdout = '', stderr = '', error
   // REQUIRED CHECK as `opened`, which is the precise failure class this operation exists to prevent,
   // recurring inside it and in the CI-gating mode. Found by the correctness juror on PR #1500, which
   // reconstructed this function and fed it the home's actual payload.
+  const draftFields = Object.fromEntries(['draft', 'draftHold', 'observed'].filter(key => Object.hasOwn(parsed, key)).map(key => [key, parsed[key]]));
   if (parsed.reason) {
     // The home's OWN word for what happened decides, not the exit code and not the presence of a `pr`:
     // pr-land exits 3 for a guard refusal AND for an environment failure, so neither signal separates them.
@@ -362,13 +368,14 @@ export function classifySubmit({ status, signal, stdout = '', stderr = '', error
     // R502 item 2: a parked PR whose review label did not apply is opened but UNLABELLED (#6339/#6343 stalled
     // "no labels"). Say so instead of reporting a clean open.
     if (parsed.reason === 'parked' && parsed.pr && parsed.reviewLabelApplied === false) {
-      return { outcome: 'opened', reason: 'parked', labelStep: 'missing', reviewLabel: parsed.reviewLabel ?? 'review:pending',
+      return { ...draftFields, outcome: 'opened', reason: 'parked', labelStep: 'missing', reviewLabel: parsed.reviewLabel ?? 'review:pending',
         detail: parsed.detail ?? tail, pr: parsed.pr, url: parsed.url ?? null };
     }
     const known = HOME_REASONS[parsed.reason];
     const outcome = known === 'opened' ? 'opened' : (known ?? 'unrun');
     return {
       outcome,
+      ...draftFields,
       reason: parsed.reason,
       ...(parsed.blockers ? { blockers: parsed.blockers } : {}),
       ...(parsed.info ? { info: parsed.info } : {}),

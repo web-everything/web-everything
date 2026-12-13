@@ -1021,3 +1021,22 @@ describe('scanGhApiFlags — exact parsed state per spelling (not just the class
     expect(scanGhApiFlags(argv)).toEqual(expected);
   });
 });
+
+
+describe('OPDW25 shim retry metadata is fail-closed',()=>{
+  it.each(['runGhSync','runGhCliPassthrough'].flatMap(entry =>
+    ['0','-1','garbage','9007199254740992'].map(raw => [entry,raw])))('%s refuses malformed or oversized retry ceiling %s before any child',(entry,raw)=>{
+    const lockRoot=mkdtempSync(join(tmpdir(),'held-cap-'));
+    const spawn=vi.fn(()=>{throw Error('must not execute');});
+    const execFileSync=vi.fn(()=>{throw Error('must not execute');});
+    const env={WE_GH_THROTTLE_OUTER_MAX_ATTEMPTS:raw};
+    const throttle={repo:lockRoot,lockRoot,env,cap:1,maxAttempts:1,now:()=>1800000000000,sleep:()=>{}};
+    try {
+      expect(()=>entry==='runGhSync'
+        ? runGhSync(['pr','create'],{env,throttle:{...throttle,spawn,execFileSync}})
+        : runGhCliPassthrough(['pr','create'],{spawn,throttle})).toThrow(/invalid outer gh retry ceiling/);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(execFileSync).not.toHaveBeenCalled();
+    }finally{rmSync(lockRoot,{recursive:true,force:true});}
+  });
+});

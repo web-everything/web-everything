@@ -1199,6 +1199,14 @@ export function settleLikeExecFileSync(file, args, opts, ret) {
 /** Env var {@link runGhSync} sets on its real `gh` child so a nested passthrough (the gh App shim → this CLI)
  *  records `outer: <inv>` and the pair counts as ONE invocation, not two. */
 export const GH_OUTER_INV_ENV = 'WE_GH_THROTTLE_OUTER_INV';
+/** Per-call retry ceiling carried through a nested shim; this is transport metadata, not a setting. */
+export const GH_OUTER_MAX_ATTEMPTS_ENV = 'WE_GH_THROTTLE_OUTER_MAX_ATTEMPTS';
+function outerRetryCeiling(env) {
+  const raw = env[GH_OUTER_MAX_ATTEMPTS_ENV];
+  if (raw == null) return Infinity;
+  if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Error('invalid outer gh retry ceiling — refuse execution');
+  return Number(raw);
+}
 /** Env var {@link runGhSync} sets beside {@link GH_OUTER_INV_ENV}: the outer exec's EFFECTIVE timeout in ms
  *  (`0` = none). The nested passthrough applies it instead of its own default hold limit, so an explicit outer
  *  `timeout: 0` or `timeout: 300000` is not cut short by the nested 90s default (PR #5326 red team). */
@@ -2297,6 +2305,7 @@ function runGhSyncUnmemoized(args, opts = {}) {
     if (throttle.execOptions) o = throttle.execOptions(o);
     const held = ghExecOptions(o, a, ghHolderPolicy(env));
     const childOpts = { ...held, env: { ...(o.env || process.env), [GH_OUTER_INV_ENV]: inv, [GH_OUTER_TIMEOUT_ENV]: String(held.timeout ?? 0),
+      ...(throttle.maxAttempts != null ? { [GH_OUTER_MAX_ATTEMPTS_ENV]: String(Math.min(maxAttempts, outerRetryCeiling(o.env || process.env))) } : {}),
       ...(held.killSignal != null ? { [GH_OUTER_KILL_SIGNAL_ENV]: String(held.killSignal) } : {}) } };
     if (!capture) return (throttle.execFileSync || execFileSync)(bin, a, childOpts);
     lastCapture = spawnWithGhDebugCapture(bin, a, childOpts, { spawn: throttle.spawn || spawnSync, strip: !calibrateHeaders });
@@ -2610,7 +2619,7 @@ function runGhCliPassthroughUncached(argv, { throttle = {}, spawn = spawnSync, b
   const maxBuffer = throttle.maxBuffer != null ? throttle.maxBuffer : DEFAULT_GH_CLI_MAX_BUFFER;
   const acquireTimeoutMs = throttle.acquireTimeoutMs != null ? throttle.acquireTimeoutMs : resolveAcquireTimeoutMs(env);
   const pollMs = throttle.pollMs != null ? throttle.pollMs : DEFAULT_ACQUIRE_POLL_MS;
-  const maxAttempts = throttle.maxAttempts != null ? throttle.maxAttempts : resolveRetryMaxAttempts(env);
+  const maxAttempts = Math.min(throttle.maxAttempts ?? resolveRetryMaxAttempts(env), outerRetryCeiling(env));
   const retryTuning = { ...resolveRetryTuning(env), ...(throttle.retryBaseMs != null ? { baseMs: throttle.retryBaseMs } : {}), ...(throttle.retryCapMs != null ? { capMs: throttle.retryCapMs } : {}) };
   const sleep = throttle.sleep || sleepSyncMs;
   const now = throttle.now || (() => Date.now());
