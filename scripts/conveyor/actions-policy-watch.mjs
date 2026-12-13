@@ -1,4 +1,19 @@
 #!/usr/bin/env node
+// Contract: conveyor/policy-watch
+// Policy statuses: ok | drift | missing | unknown; feed statuses: ok | unknown.
+// Overall health requires both halves ok; alerts are reported separately.
+// Disabled/evaluate enforcement is drift before rule validation. Otherwise every rule
+// needs a non-blank event and an array of non-blank workflow strings; malformed rules
+// are unknown with a reason. Empty workflows are unknown only for matching events.
+// Missing policies or matching workflows are missing; extra workflows are drift.
+// The entire RSS/Atom document must close, including every item/entry and RSS channel.
+// Only whitespace/comments may follow the root; trailing processing instructions fail.
+// CDATA is opaque text, including closing-tag text; unterminated CDATA fails closed.
+// Decode the five XML named entities and decimal/hex references exactly once; zero,
+// surrogate and out-of-range references fail. Match title, summary/description and
+// Atom content/RSS content:encoded; dedupe keyword alerts by item id across fields.
+// Unreadable feeds return unknown with a reason, zero changelog items and exactly one
+// unreadable-feed alert, with no keyword alert. Policy and feed checks are read-only.
 /**
  * @file scripts/conveyor/actions-policy-watch.mjs
  * @description PRT-POLICY-WATCH: read-only daily check that org Actions policy 17152 still allows
