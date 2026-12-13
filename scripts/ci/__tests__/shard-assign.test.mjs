@@ -307,6 +307,42 @@ export async function createVitest(_mode, options) { return { globTestFiles: asy
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  describe('audit regressions', () => {
+    it.each([
+      ['parse', '{'],
+      ['shape', { ...seedDoc, unit: { '../outside.test.mjs': 1 } }],
+      ['unreadable', null],
+      ['size', ' '.repeat(limit + 1)],
+    ])('audit R1 invalid or unreadable seed refuses planning: %s', (reason, doc) => {
+      rmSync(cachePath);
+      if (doc === null) {
+        rmSync(seedPath);
+        mkdirSync(seedPath);
+      } else writeSeed(doc);
+      const result = plan();
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toBe(`timings: error=seed-${reason}; repair the committed seed before planning\n`);
+      expect(() => select()).toThrow(`timings: error=seed-${reason}`);
+    });
+
+    it('audit R2 all-zero cache leaves no shard empty in the actual CLI plan', () => {
+      writeCache({ unit: Object.fromEntries(inventory.map(file => [file, 0])) });
+      for (const group of ['', 'covered', 'nocov']) {
+        const args = ['--suite=unit', ...(group ? [`--group=${group}`] : [])];
+        expect(cli([...args, '--balance', '--total=3', '--max-ratio=3'], { flag: false }).status).toBe(0);
+        const results = [1, 2, 3].map(shard => cli([...args, `--shard=${shard}/3`]));
+        expect(results.map(result => result.status)).toEqual([0, 0, 0]);
+        const shards = results.map(result => result.stdout.trim().split('\n').filter(Boolean));
+        expect(shards.every(shard => shard.length > 0)).toBe(true);
+        const files = group === 'covered' ? inventory.slice(0, 6) : group === 'nocov' ? inventory.slice(6) : inventory;
+        expect(shards.flat().sort()).toEqual(files);
+        expect(shards).toEqual(assignByTime(files, seedDoc.unit, 3));
+        for (const result of results) expect(result.stderr).toBe(line('seed', 'empty-shard', 'ok', digest(bytes(seedDoc))));
+      }
+    });
+  });
+
   describe('existing-behavior', () => {
     it('T9 no flag: stdout unchanged and no timings line', () => {
       // Recorded on the unchanged CLI with this exact fixture inventory and seed.

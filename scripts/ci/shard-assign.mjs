@@ -25,7 +25,9 @@
  *                                    runs WITHOUT --coverage (see coverage-reach.mjs). Use --shard=1/1 for nocov.
  *   --timings-cache=<path>            unit plans only: use a regular JSON file <= 2097152 bytes with valid
  *                                    unit/soak/integration maps and >= 90% of the full non-empty unit inventory.
- *                                    Fall back to a validated seed, then equal weights; one timings: stderr line
+ *                                    Reject caches leaving avoidably empty shards (reason=empty-shard).
+ *                                    Fall back to a validated seed; only a missing seed uses equal weights.
+ *                                    Invalid or unreadable seeds refuse planning; one timings: stderr line
  *                                    names the source, cache reason, seed result and selected bytes' SHA-256 prefix.
  *                                    Rejects --update, --suite=soak and --balance before reading timing inputs.
  *   node scripts/ci/shard-assign.mjs --suite=unit|soak|integration --update=<vitest-json>[,<vitest-json>...]
@@ -97,7 +99,7 @@ function readBounded(path, limit, { open = openSync, fstat = fstatSync, read = r
 }
 
 /** Opt-in selection: cache coverage uses the whole inventory; seed coverage is deliberately unchecked. */
-export function selectTimings({ cachePath, seedPath = TIMINGS_FILE, inventory, io }) {
+export function selectTimings({ cachePath, seedPath = TIMINGS_FILE, inventory, files = inventory, total = 1, io }) {
   const checked = path => {
     const input = readBounded(path, 2097152, io);
     if (input.reason !== 'ok') return input;
@@ -108,7 +110,9 @@ export function selectTimings({ cachePath, seedPath = TIMINGS_FILE, inventory, i
   };
   const cache = checked(cachePath);
   if (cache.reason === 'ok' && (!inventory.length || inventory.filter(f => Object.hasOwn(cache.timings.unit, f)).length / inventory.length < 0.9)) cache.reason = 'coverage';
+  if (cache.reason === 'ok' && files.length >= total && assignByTime(files, cache.timings.unit, total).some(shard => !shard.length)) cache.reason = 'empty-shard';
   const seed = cache.reason === 'ok' ? { reason: 'skipped' } : checked(seedPath);
+  if (!['ok', 'missing', 'skipped'].includes(seed.reason)) throw new Error(`timings: error=seed-${seed.reason}; repair the committed seed before planning`);
   const chosen = cache.reason === 'ok' ? cache : seed.reason === 'ok' ? seed : null;
   return { timings: chosen?.timings ?? { unit: {}, soak: {}, integration: {} }, source: cache.reason === 'ok' ? 'cache' : chosen ? 'seed' : 'equal',
     reason: cache.reason, seed: seed.reason, sha256: chosen ? createHash('sha256').update(chosen.bytes).digest('hex').slice(0, 12) : 'none' };
@@ -299,8 +303,6 @@ async function main(argv) {
     return 0;
   }
   let files = await listUnitTestFiles();
-  const selected = cacheFlag ? selectTimings({ cachePath: cacheFlag.slice('--timings-cache='.length), inventory: files }) : null;
-  if (selected) process.stderr.write(`timings: source=${selected.source} reason=${selected.reason} seed=${selected.seed} sha256=${selected.sha256}\n`);
   const group = (argv.find((a) => a.startsWith('--group=')) ?? '').slice('--group='.length);
   if (group && suite !== 'unit') throw new Error('shard-assign: --group only applies to --suite=unit');
   if (group && group !== 'covered' && group !== 'nocov') throw new Error('shard-assign: --group must be covered or nocov');
@@ -310,6 +312,8 @@ async function main(argv) {
     const split = await classifyTests(files);
     files = split[group];
   }
+  const selected = cacheFlag ? selectTimings({ cachePath: cacheFlag.slice('--timings-cache='.length), inventory: universe, files, total }) : null;
+  if (selected) process.stderr.write(`timings: source=${selected.source} reason=${selected.reason} seed=${selected.seed} sha256=${selected.sha256}\n`);
   if (balance) {
     const limit = Number((argv.find(a => a.startsWith('--max-ratio=')) ?? '--max-ratio=1.2').slice(12));
     if (!Number.isFinite(limit) || limit < 1) throw new Error('--max-ratio must be finite and at least 1');
