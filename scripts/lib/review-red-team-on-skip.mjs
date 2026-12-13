@@ -3,6 +3,7 @@ import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
+import { mergeOnlyMove, findCarriableVerdict, resolveMergeOnlyCarry, resolveCarryAcrossRebase, mergeOnlyCarryAllowed } from './rebase-verdict-carry.mjs';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { assertReviewRunEvidence, readNamedCandidates } from './review-run-index.mjs';
 import { listRunIds, readRun, sharedRunsDir } from '../operations/run-store.mjs';
@@ -19,7 +20,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
-import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision } from './red-team-gate.mjs';
+import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
 import { redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -704,7 +705,8 @@ export function storedSealRefusal({ repo, pr, head, env, readSeal, readStatus, s
 export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, readStatus, now, env = process.env,
   readSeal = isUnderTest() || isUnderTest(env) ? null : readSealedStatus,
   setting, lastDispatch, readCheckFact, readStandingRuling = standingRulingScope, releaseSetting, operatorRulings, proveMove = () => ({ ok: false }), readCarry = () => null, readWitness, recoveryOptions,
-  headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false }) {
+  headNeverReviewed = headNeverReviewedFromRuns, readReviewRuns = defaultReadReviewRuns, readCarriedCheck = () => false,
+  proveMergeOnlyMove = () => ({ ok: false }), mergeOnlyCarry, carryAcrossRebase }) {
   return refusals.filter(r => r?.kind === 'already-reviewed-head').map(refusal => {
     const pr = Number(refusal.prNumber);
     const rawPr = (rawPrs ?? []).find(p => Number(p?.number) === pr);
@@ -813,6 +815,17 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       if (!Array.isArray(rawPr.comments)) return skip('PR comments unreadable');
       const journal = readCarry({ repo, pr, head });
       if (redTeamForHead(rawPr.comments, pr, head) && (!journal || journal.step === 'done')) return resultOnHead();
+      if (mergeOnlyCarry?.value === 'on' && carryAcrossRebase?.value === 'on' && mergeOnlyCarryAllowed(rawPr)
+        && !laterReviewHold(rawPr.reviews) && !redTeamForHead(rawPr.comments, pr, head) && !lastDispatch.has(carryOnlyKey(repo, pr, head))) {
+        const accepted = latestAcceptRecord(rawPr.comments, rawPr.reviews);
+        if (isRealHead(accepted?.sha) && accepted.sha !== head) {
+          const move = proveMergeOnlyMove({ fromSha: accepted.sha, toSha: head });
+          const prior = findCarriableVerdict({ comments: rawPr.comments, headSha: head, pr, repo, move });
+          if (move?.ok === true && move.fromSha === accepted.sha && move.toSha === head && prior
+            && isPublishableRedTeamResult(parseRedTeamComment(prior.advisoryBody?.replace(redTeamMarker(pr, prior.sha), redTeamMarker(pr, head)))))
+            return dispatchDecision({ action: 'review', carryOnly: true, why: `merge-only head move ${prior.sha.slice(0, 12)}→${head.slice(0, 12)}; carry-only job` });
+        }
+      }
       let witness;
       if (readWitness) {
         const w = witness = readWitness({ repo, pr, head });
@@ -1026,6 +1039,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
 }
 
 const lastDispatch = new Map();
+const carryOnlyKey = (repo, pr, head) => `carry-only:${repo}#${pr}@${head}`;
 const notedNotOwedCauses = new Set(); // Process lifetime; persisted publication receipts independently dedupe restarts.
 /** Cooldown key of a carried-check republish, separate from a round dispatch's key on the same head. */
 const carriedCheckRetryKey = (repo, pr, head) => `${repo}#${pr}@${head}#carried-check`;
@@ -1122,6 +1136,8 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     : readBacklogOnlyNetFiles(key),
   exec = execFileSync, cwd = process.cwd(), mainRef = 'origin/main',
   proveMove = move => proveCardOnlyHeadMove({ ...move, exec, cwd, mainRef }),
+  proveMergeOnlyMove = move => mergeOnlyMove({ ...move, exec: (file, args, options) => exec(file, args, { ...options, cwd, env }) }),
+  mergeOnlyCarry, carryAcrossRebase,
   readWitness = readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
     ? key => readRecoveryWitness({ ...key, env }) : null,
   headNeverReviewed = key => headNeverReviewedFromRuns({ ...key, env }),
@@ -1178,6 +1194,8 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
   try {
     const at = now();
     const resolved = setting ?? resolveReviewRedTeamOnSkip({ env, log: note }).value;
+    const mergeCarry = mergeOnlyCarry ?? resolveMergeOnlyCarry({ env }), rebaseCarry = carryAcrossRebase ?? resolveCarryAcrossRebase({ env });
+    note(`review-daemon: mergeOnlyCarry=${mergeCarry.value} (${mergeCarry.source}); carryAcrossRebase=${rebaseCarry.value} (${rebaseCarry.source})`);
     const refusals = plan?.refusals ?? [];
     // Reconcile rows omit formal reviews. Read recovery candidates, including unaccepted not-owed heads,
     // once per PR, without mutating the daemon's shared snapshot. Failed/oversized
@@ -1208,6 +1226,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     const planningOptions = { repo, refusals, rawPrs: planningPrs,
       readEvidence, readStatus, readReviewRuns, readCheckFact, readSeal, env,
       now: at, setting: resolved, lastDispatch: history, proveMove, readCarry, readWitness, headNeverReviewed, readCarriedCheck,
+      proveMergeOnlyMove, mergeOnlyCarry: mergeCarry, carryAcrossRebase: rebaseCarry,
       recoveryOptions: { now: at, probe: recoveryProbe(), deadlineMs: staleRunDeadlineMs(env), env } };
     rows.push(...planRedTeamOnSkip(planningOptions));
     const escalateRow = row => {
@@ -1411,6 +1430,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
           try {
             if (row.staleRecovery && !abandon({ repo, pr: row.prNumber, head: row.head }).ok) throw new PreStartDispatchRefusalError('stale abandonment refused');
             const result = dispatch({ pr: row.prNumber, repo,
+              ...(row.carryOnly ? { carryOnly: true } : {}),
               ...(row.head ? { expectedHead: row.head } : {}),
               ...(row.action === 'dispatch' ? { redTeamOnly: true, redTeamMode: row.mode } : {}),
               ...(row.ruledRerun ? { ruledRerun: row.ruledRerun } : {}),
@@ -1425,6 +1445,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
               if (capacity.remainingStarts != null) capacity.remainingStarts--;
               capacity.take?.();
               history.set(`${repo}#${row.prNumber}@${row.head}`, at);
+              if (row.carryOnly) history.set(carryOnlyKey(repo, row.prNumber, row.head), at);
               dispatched.push({ prNumber: row.prNumber, jobPid: result.jobPid, mode: row.mode ?? row.action });
               started = true;
             }

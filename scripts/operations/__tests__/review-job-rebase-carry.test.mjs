@@ -16,6 +16,12 @@ import { redTeamStatusDir } from '../../lib/drain-red-team-evidence.mjs';
 import * as mechanicalCarrySetting from '../../lib/human-clearance-mechanical-carry-setting.mjs';
 import { parseVerdictCarriedMarker } from '../../lib/rebase-verdict-carry.mjs';
 import { gateOutcomesForHead, parseRedTeamComment, redTeamGateMarker, redTeamResultId } from '../../lib/red-team-gate.mjs';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import * as dispatchPlanning from '../review-dispatch.mjs';
+import { buildExitRulingMark } from '../../conveyor/exit-ruling-mark.mjs';
+import { reviewRounds } from '../../conveyor/takeover-budget.mjs';
+import { planReconcile } from '../../conveyor/reconcile-core.mjs';
+vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
 const trusted = body => ({ author: { login: 'chalbert' }, body });
 // #6606: a carry needs a publishable result on the source head. This is the canonical policy-clear result, and the
@@ -34,6 +40,79 @@ function fixture() {
     runExtraSeats: vi.fn(), runRedTeam: vi.fn(), startSpeculativeRedTeam: vi.fn(), speculativeRedTeamSetting: () => ({ enabled: true }),
   };
 }
+describe('merge-only carry jobs', () => {
+  const state = usePolicyFixture(Date.parse('2026-12-13T13:00:00Z'));
+  const repo = 'web-everything/web-everything';
+  let planner;
+  beforeEach(() => { planner = vi.spyOn(dispatchPlanning, 'planReviewDispatch').mockReturnValue({ pr: 1, repo, laneRepo: state.root, sessionSlug: 'review-fixture' }); });
+  afterEach(() => planner.mockRestore());
+  function onlyFixture() {
+    const io = fixture(), comments = [trusted(`<!-- reviewed-sha: ${a} -->`), trusted(clearA), trusted(gateA),
+      trusted(buildExitRulingMark({ repo, pr: 1, head: a, fixRounds: 0, reviewRounds: 0, key: 'review.loop.exit.PR1', setAt: '2026-12-13 12:00 ET' })),
+      { author: { login: 'plateau-merger' }, body: 'Removed from the merge queue: CI FAILURE.' }];
+    comments.forEach((c, i) => { c.id = `fixture-${i}`; c.createdAt = `2026-12-13T12:0${i}:00Z`; });
+    return { ...io, root: state.root, now: () => Date.parse('2026-12-13T13:00:00Z'),
+      mergeOnlyCarrySetting: () => ({ value: 'on', source: 'fixture' }),
+      mergeOnlyMove: vi.fn(() => ({ ok: true, fromSha: a, toSha: b, patchId: p })),
+      readCarryEvidence: vi.fn(() => ({ headSha: b, comments: [...comments], labels: ['review:accepted'], reviews: [] })),
+      acquireLane: vi.fn(() => { throw Error('carry-only acquired a lane'); }), carryHumanClearance: vi.fn(),
+      restampVerdict: vi.fn(() => { comments.push({ ...trusted(`📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${b} -->`), createdAt: '2026-12-13T12:10:00Z' }); return { ok: true }; }),
+      postCarryComment: vi.fn(({ body }) => { comments.push({ ...trusted(body), createdAt: '2026-12-13T12:11:00Z' }); return { ok: true }; }) };
+  }
+  const run = io => runReviewJob({ pr: 1, repo, expectedHead: b, carryOnly: true }, io);
+  const noRound = io => { for (const key of ['acquireLane', 'runLoop', 'runExtraSeats', 'runRedTeam', 'startSpeculativeRedTeam', 'carryHumanClearance']) expect(io[key]).not.toHaveBeenCalled(); };
+  it('RJ1 carries only the proven live merge, restamps and posts without a lane or model', () => {
+    const io = onlyFixture(); expect(run(io)).toMatchObject({ outcome: 'carried', fromSha: a, headSha: b, patchId: p });
+    expect(io.mergeOnlyMove).toHaveBeenCalledWith(expect.objectContaining({ fromSha: a, toSha: b }));
+    expect(io.restampVerdict).toHaveBeenCalledOnce(); expect(io.postCarryComment).toHaveBeenCalledOnce(); noRound(io);
+  });
+  it.each(['head moved', 'refused', 'exception', 'disabled', 'rebase disabled', 'bad result', 'labels unreadable', 'reviews unreadable', 'formal hold', 'held', 'restamp failed'])('RJ2 %s refuses without comments, lane or model', mode => {
+    const io = onlyFixture();
+    if (mode === 'head moved') { const read = io.readCarryEvidence; io.readCarryEvidence = () => ({ ...read(), headSha: p }); }
+    if (mode === 'refused') io.mergeOnlyMove.mockReturnValue({ ok: false, reason: 'merge has conflicts' });
+    if (mode === 'exception') io.mergeOnlyMove.mockImplementation(() => { throw Error('proof unreadable'); });
+    if (mode === 'disabled') io.mergeOnlyCarrySetting = () => ({ value: 'off', source: 'fixture' });
+    if (mode === 'rebase disabled') io.carryAcrossRebaseSetting = () => ({ value: 'off', source: 'fixture' });
+    if (['bad result', 'labels unreadable', 'reviews unreadable', 'formal hold', 'held'].includes(mode)) {
+      const read = io.readCarryEvidence;
+      io.readCarryEvidence = () => { const e = read();
+        if (mode === 'bad result') e.comments[1] = trusted(clearA.replace('not owed (stored review)', 'not\towed'));
+        if (mode === 'labels unreadable') e.labels = null;
+        if (mode === 'reviews unreadable') e.reviews = null;
+        if (mode === 'held') e.labels.push('hold:fix');
+        if (mode === 'formal hold') e.reviews.push({ state: 'CHANGES_REQUESTED', submitted_at: '2026-12-13T12:30:00Z', user: { login: 'human' } });
+        return e; };
+    }
+    if (mode === 'restamp failed') io.restampVerdict.mockReturnValue({ ok: false, reason: 'own proof refused' });
+    expect(run(io)).toMatchObject({ outcome: 'carry-refused' }); noRound(io); expect(io.postCarryComment).not.toHaveBeenCalled();
+    expect(io.log).toHaveBeenCalledWith(expect.stringMatching(/merge-only carry refused .*fresh review and red team owed/));
+  });
+  it.each(['head', 'hold', 'unknown comment', 'reviews'])('RJ2 rechecks %s immediately before writes', kind => {
+    const io = onlyFixture(), read = io.readCarryEvidence; let reads = 0;
+    io.readCarryEvidence = () => { const e = read(); if (++reads >= 2) {
+      if (kind === 'head') e.headSha = p;
+      if (kind === 'hold') e.labels.push('review:human');
+      if (kind === 'unknown comment') e.comments.push(trusted('Do not merge'));
+      if (kind === 'reviews') e.reviews = null;
+    } return e; };
+    expect(run(io)).toMatchObject({ outcome: 'carry-refused' });
+    expect(io.restampVerdict).not.toHaveBeenCalled(); expect(io.postCarryComment).not.toHaveBeenCalled(); noRound(io);
+  });
+  it('RJ3 carry comments preserve the exit-ruling hold', () => {
+    const io = onlyFixture();
+    const holds = () => planReconcile({ repo: 'we', now: io.now(), agents: [], reviewLabelHeal: 'off',
+      verdictSettings: { recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false }, requiredChecks: ['test'], shadowDeps: {},
+      prs: [{ number: 1, state: 'OPEN', headRefName: 'lane/fixture', headRefOid: b, baseRefName: 'main', rowsHead: b, rowsComplete: true,
+        commentsComplete: true, labels: [{ name: 'review:changes' }], comments: io.readCarryEvidence().comments,
+        mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'test', status: 'completed', conclusion: 'success', head_sha: b }], files: [{ path: 'scripts/fixture.mjs' }] }],
+    }).notes.filter(n => n.kind === 'exit-ruling-hold');
+    const before = holds(); expect(before).toHaveLength(1); expect(run(io).outcome).toBe('carried'); expect(holds()).toEqual(before);
+  });
+  it('RJ4 carry comments never consume a review round', () => {
+    const io = onlyFixture(), before = reviewRounds(io.readCarryEvidence().comments);
+    expect(run(io).outcome).toBe('carried'); expect(reviewRounds(io.readCarryEvidence().comments)).toEqual(before);
+  });
+});
 describe('review job rebase carry', () => {
   it('restamps before one carry comment and starts no round or seats', () => {
     const io = fixture(); const out = runReviewJob({ pr: 1, repo: 'web-everything/web-everything' }, io);
