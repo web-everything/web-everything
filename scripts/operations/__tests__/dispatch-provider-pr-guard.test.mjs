@@ -215,7 +215,7 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
 });
 
 describe.each(['claude', 'probation', 'mechanical', 'codex fallback'])('provider-neutral repair admission: %s', route => {
-  function sink(readLivePr) {
+  function sink(readLivePr, options = {}) {
     const starts = vi.fn(() => 'pid:123');
     const selected = vi.fn(request => io.routeDispatchProvider(request, {
       agent: request => starts('claude', request), probation: request => starts('probation', request),
@@ -233,12 +233,59 @@ describe.each(['claude', 'probation', 'mechanical', 'codex fallback'])('provider
       mintSessionId: () => 'fixture', sessionCwdFor: () => scratch, ensureSessionCwd: path => path,
       resolveSettingsEnv: () => null, resolveLaneGrant: () => ({}), grantLanePermission: () => {},
       resolveWorktreeIsolation: () => ({}), ensureWorktreeIsolation: () => {},
+      ...options,
     });
     const payload = { prompt: 'Repair CI', launchKind: 'ci-heal', pr, sessionSlug: `ci-heal-${pr}`,
       ...(route === 'probation' ? { probationWorker: { id: 'fixture', taskType: 'ci-heal', provider: 'codex', model: 'gpt-5.3-codex' } } : {}),
       ...(route === 'codex fallback' ? { routing: { policyRoute: { provider: 'codex', model: 'gpt-5.3-codex', effort: 'high', fallback: [{ provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high' }] } } } : {}),
     };
     return { starts, selected, releaseLane, run: patch => sinks[DISPATCH_EFFECT]({ ...payload, ...patch }) };
+  }
+  it.each(['fix', 'ci-heal'])('explicit false at the sink refuses %s despite the environment opt-in', async launchKind => {
+    const readLivePr = vi.fn(() => ({ open: true }));
+    const resolveSmoke = vi.fn(() => ({ allowSentinel: true }));
+    const f = sink(readLivePr, {
+      allowSentinel: false, spawnEnv: { WE_SMOKE_ALLOW_REAL_WORKER: '1' }, resolveSmoke,
+    });
+    await expect(f.run({ launchKind, pr: 999998, sessionSlug: `${launchKind}-999998` }))
+      .rejects.toMatchObject({ notApplied: true, code: 'WORKER_LAUNCH_REFUSED', refusal: 'smoke-sentinel' });
+    expect(f.selected).not.toHaveBeenCalled();
+    expect(f.starts).not.toHaveBeenCalled();
+    expect(f.releaseLane).toHaveBeenCalledTimes(1);
+    expect(resolveSmoke).not.toHaveBeenCalled();
+    expect(readLivePr).not.toHaveBeenCalled();
+  });
+  it('explicit true at the sink admits a sentinel despite the environment refusal', async () => {
+    const readLivePr = vi.fn(() => ({ open: true }));
+    const resolveSmoke = vi.fn(() => ({ allowSentinel: false }));
+    const f = sink(readLivePr, {
+      allowSentinel: true, spawnEnv: { WE_SMOKE_ALLOW_REAL_WORKER: '0' }, resolveSmoke,
+    });
+    await f.run({ pr: 999998, sessionSlug: 'ci-heal-999998' });
+    expect(f.starts).toHaveBeenCalledTimes(1);
+    expect(f.releaseLane).not.toHaveBeenCalled();
+    expect(resolveSmoke).not.toHaveBeenCalled();
+    expect(readLivePr).not.toHaveBeenCalled();
+  });
+  if (route === 'claude') {
+    it.each(['fix', 'ci-heal'])('forwards explicit true through the default agent for %s despite the environment refusal', async launchKind => {
+      vi.stubEnv('WE_WORKER_WRAPPER', 'off');
+      const readLivePr = vi.fn(() => ({ open: true }));
+      const resolveSmoke = vi.fn(() => ({ allowSentinel: false }));
+      const spawnAgent = vi.fn(() => '');
+      const f = sink(readLivePr, {
+        provider: undefined, modes: { fix: 'agent', 'ci-heal': 'agent' }, probationLaunch: 'off',
+        allowSentinel: true, spawnEnv: { WE_SMOKE_ALLOW_REAL_WORKER: '0' }, resolveSmoke, spawnAgent,
+      });
+      await f.run({ launchKind, pr: 999998, sessionSlug: `${launchKind}-999998`,
+        routing: { model: 'sonnet', effort: 'high', reason: 'fixture',
+          policyRoute: { provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high', fallback: [] } },
+      });
+      expect(spawnAgent).toHaveBeenCalledTimes(1);
+      expect(f.releaseLane).not.toHaveBeenCalled();
+      expect(resolveSmoke).not.toHaveBeenCalled();
+      expect(readLivePr).not.toHaveBeenCalled();
+    });
   }
   it.each([
     ['closed PR', {}, () => ({ open: false, refusal: 'pr-not-open' }), 'pr-not-open'],

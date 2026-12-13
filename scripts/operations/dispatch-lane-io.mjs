@@ -2045,7 +2045,10 @@ export function defaultClaudeProvider(request, {
     throw notApplied('dispatch-lane: grouped requests require a group-capable worker provider');
   }
   const kind = String(request.launchKind || 'build');
-  // Keep direct provider calls guarded as well as sink dispatches; never trust a caller-supplied admission flag.
+  // Check admission on direct calls and again after sink dispatch. An explicit boolean allowSentinel
+  // is trusted configuration and overrides the env/settings cascade; it does not bypass real-PR validation.
+  // See dispatch-provider-pr-guard.test.mjs: "explicit false at the sink", "forwards explicit true",
+  // and "sentinel slug opt-in still validates real and malformed ci-heal PRs".
   allowSentinel = assertRepairPrAdmission(request, { repo: request.repo, env, allowSentinel, resolveSmoke, readLivePr });
   // #x2psfwz — a PR_KIND session name (`review-`/`fix-`/`ci-heal-`/`inspect-<PR>`) carries NO attempt suffix
   // (session-slug.mjs's `mintSessionSlug` forbids one for these kinds), so a round-2 dispatch for the SAME PR
