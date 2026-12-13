@@ -37,7 +37,7 @@ import { parseQueued, isQueued } from '../readiness/queued-state.mjs';
 import { parseHolds, isHeld, heldBy as heldByFn } from '../readiness/prepare-hold-state.mjs';
 import { localToday } from '../lib/local-date.mjs';
 import { CLAIM_EFFECT } from './claim.mjs';
-import { resolveBacklogDirs, listBacklogEntries, checkExtraWritable } from '../lib/backlog-dirs.cjs';
+import { resolveMutationBacklogDirs, listBacklogEntries, checkExtraWritable } from '../lib/backlog-dirs.cjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The repo root, resolved by SCRIPT LOCATION, never CWD — same reason `run-store.mjs#RUNS_ROOT` does it. */
@@ -91,7 +91,7 @@ export function createClaimReader({
   env = process.env, config,
 } = {}) {
   return ({ ref }) => {
-    const { dirs } = resolveBacklogDirs({ root, primary: env.WE_BACKLOG_DIR || backlogDir(root), env, config });
+    const dirs = resolveMutationBacklogDirs({ root, primary: env.WE_BACKLOG_DIR || backlogDir(root), env, config });
     const entry = resolveClaimFile(ref, dirs, listFiles);
     if (!entry) return { found: false };
 
@@ -102,10 +102,12 @@ export function createClaimReader({
     const id = idFromName(file);
     const status = readField(content, 'status') || 'open';
 
-    const queuedState = parseQueued(readTextOrEmpty(queuedPath(root), readText));
+    // Extra backlog directories carry the sidecars of their own checkout, just as <root>/backlog does.
+    const stateRoot = ownership.ownerDir ? dirname(ownership.ownerDir) : root;
+    const queuedState = parseQueued(readTextOrEmpty(queuedPath(stateRoot), readText));
     const queued = isQueued(queuedState, id);
 
-    const holdState = parseHolds(readTextOrEmpty(prepareHoldPath(root), readText));
+    const holdState = parseHolds(readTextOrEmpty(prepareHoldPath(stateRoot), readText));
     const nowMs = Date.now();
     const held = isHeld(holdState, id, nowMs);
     const holder = held ? heldByFn(holdState, id, nowMs) : null;

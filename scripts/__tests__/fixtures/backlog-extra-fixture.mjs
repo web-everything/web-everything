@@ -47,5 +47,13 @@ export function fixture() {
     if (res.status !== 0) throw new Error(res.stderr);
     return JSON.parse(res.stdout);
   }
-  return { temp, root, primary, extra, run, load, cleanup: () => rmSync(temp, { recursive: true, force: true }) };
+  function validate() {
+    const code = "import { duplicateBacklogNums } from './scripts/check-standards-rules.mjs'; import { createRequire } from 'node:module'; const items = createRequire(import.meta.url)('./src/_data/backlog.js')(); console.log(JSON.stringify(duplicateBacklogNums(items)));";
+    const res = spawnSync(process.execPath, ['--import', preload, '--input-type=module', '-e', code],
+      { cwd: root, env: { ...env, WE_BACKLOG_EXTRA_DIRS: extra }, encoding: 'utf8', timeout: 20000, maxBuffer: 1024 * 1024 });
+    if (res.error) throw res.error;
+    if (res.status !== 0) throw new Error(res.stderr);
+    return JSON.parse(res.stdout);
+  }
+  return { temp, root, primary, extra, run, load, validate, cleanup: () => rmSync(temp, { recursive: true, force: true }) };
 }

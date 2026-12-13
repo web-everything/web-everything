@@ -82,7 +82,7 @@ import { claimOperation } from './operations/claim.mjs';
 import { createClaimReader, createClaimSinks } from './operations/claim-io.mjs';
 import { cardIndex, closedBlockersFor, closedDuplicatesBySurvivor } from './operations/close-items.mjs';
 import { fetchFresh } from './lib/git-fetch-fresh.mjs';
-import { resolveBacklogDirs, listBacklogEntries, checkExtraWritable } from './lib/backlog-dirs.cjs';
+import { resolveBacklogDirs, resolveMutationBacklogDirs, listBacklogEntries, checkExtraWritable } from './lib/backlog-dirs.cjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // #3445 — `--backlog-dir=<path>` points this CLI's own file reads (and, via `WE_BACKLOG_DIR`, the
@@ -238,11 +238,14 @@ function resolveFile(ref) {
   return matches[0];
 }
 function resolveEntry(ref) {
+  let mutationDirs;
+  try { mutationDirs = resolveMutationBacklogDirs({ root: ROOT, primary: DIR }); }
+  catch (error) { die(error.message); }
   if (!ref) die('missing <NNN> — e.g. `backlog.mjs claim 122`');
   const id = idFromName(String(ref).trim().replace(/^#/, ''));
   if (!id) die(`"${ref}" is not a valid item reference (NNN or xNNNNNN)`);
   const padded = normalizeId(id);
-  const matches = listBacklogEntries(dirs).filter(e => e.name.startsWith(`${padded}-`));
+  const matches = listBacklogEntries(mutationDirs).filter(e => e.name.startsWith(`${padded}-`));
   if (!matches.length) die(missingItemMessage(padded));
   if (matches.length > 1) die(`#${padded} is ambiguous: ${matches.map(e => `${e.dir === dirs[0] ? 'backlog' : 'extra'}/${e.name}`).join(', ')}`);
   return { file: matches[0].name, dir: matches[0].dir };

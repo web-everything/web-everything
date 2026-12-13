@@ -8,6 +8,7 @@ import { buildQueueCacheFile, buildQueueCacheKey } from '../build-queue-cache.mj
 import { createClaimReader, createClaimSinks } from '../../operations/claim-io.mjs';
 import { createResolveReader, createResolveSinks } from '../../operations/resolve-io.mjs';
 import { claimOperation } from '../../operations/claim.mjs';
+import { planClaim, shapeClaimRead } from '../../operations/claim.mjs';
 import { resolveOperation, shapeResolveRead } from '../../operations/resolve.mjs';
 import { advanceWhileRunning, startRun } from '../../operations/engine.mjs';
 import { createRegistry } from '../../operations/registry.mjs';
@@ -175,4 +176,40 @@ it('T11 preserves the exact single-dir cache hash/key, and fingerprints every ex
   expect(buildQueueCacheKey(opts)).toBe(single);
   expect(buildQueueCacheKey(multi)).not.toBe(key);
   expect(buildQueueCacheKey({ ...multi, dirs: [extra, primary] })).not.toBe(buildQueueCacheKey(multi));
+});
+
+describe('S1 audit: mutation evidence must be complete', () => {
+  it.each(['claim', 'resolve'])('%s refuses missing, unreadable and invalid extras without changing the primary card', verb => {
+    const path = join(primary, '9001-demo.md');
+    writeFileSync(path, seed(verb === 'claim' ? 'open' : 'active'));
+    const before = sha(path);
+    const unreadable = join(root, 'not-a-directory'); writeFileSync(unreadable, 'file');
+    const create = verb === 'claim' ? createClaimReader : createResolveReader;
+    for (const config of [[join(root, 'missing')], [unreadable], [42], [''], 'invalid']) {
+      expect(() => create(io({ config }))({ ref: '9001' })).toThrow(/backlog-dirs-incomplete/);
+      expect(sha(path)).toBe(before);
+    }
+  });
+
+  it('resolve refuses a full slug when another directory has the same numeric ID', () => {
+    const a = join(primary, '9001-demo.md'), b = join(extra, '9001-other.md');
+    writeFileSync(a, seed('active')); writeFileSync(b, seed('active'));
+    const before = [sha(a), sha(b)];
+    expect(createResolveReader(io())({ ref: '9001-demo' })).toEqual({ found: false });
+    expect([sha(a), sha(b)]).toEqual(before);
+  });
+
+  it.each(['queued', 'prepare-held'])('claim respects the extra checkout\'s %s ownership guard', guard => {
+    const ownerRoot = join(root, 'delivery'), ownerDir = join(ownerRoot, 'backlog');
+    const stateDir = join(ownerRoot, '.claude/skills/batch-backlog-items');
+    mkdirSync(ownerDir, { recursive: true }); mkdirSync(stateDir, { recursive: true });
+    const path = join(ownerDir, '9001-demo.md'); writeFileSync(path, seed());
+    writeFileSync(join(stateDir, 'queued.json'), JSON.stringify({ queued: guard === 'queued' ? [{ num: '9001', at: '2026-12-12T12:00:00Z' }] : [] }));
+    const leaseUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(); // Relative to the frozen test clock.
+    writeFileSync(join(stateDir, 'prepare-hold.json'), JSON.stringify({ holds: guard === 'prepare-held' ? [{ num: '9001', holder: 'owner-session', leaseUntil }] : [] }));
+    const before = sha(path);
+    const raw = createClaimReader(io({ config: [ownerDir] }))({ ref: '9001' });
+    expect(() => planClaim(shapeClaimRead(raw))).toThrow(new RegExp(guard));
+    expect(sha(path)).toBe(before);
+  });
 });

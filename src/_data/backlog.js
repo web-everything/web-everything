@@ -414,7 +414,8 @@ function buildBacklog(fileNames) {
   // it so the failure degrades to a reported warning, not a crash.
   const malformed = [];
   const dirs = Array.isArray(fileNames) ? [BACKLOG_DIR] : resolveBacklogDirs({ root: ROOT, primary: BACKLOG_DIR }).dirs;
-  const files = Array.isArray(fileNames) ? fileNames.filter(f => /^[^/\\]+\.md$/.test(f)) : listBacklogFiles(dirs).files;
+  const listing = Array.isArray(fileNames) ? null : listBacklogFiles(dirs);
+  const files = listing ? listing.files : fileNames.filter(f => /^[^/\\]+\.md$/.test(f));
   const index = createBacklogIndex({
     backlogDir: BACKLOG_DIR,
     dirs,
@@ -1046,6 +1047,11 @@ function buildBacklog(fileNames) {
       + lanes.programs.length + lanes.building.length + batchItemCount,
   };
 
+  // Retain filename evidence for validation even when the shadow's YAML cannot be parsed.
+  // Non-enumerable metadata keeps listing precedence and serialized output unchanged.
+  if (listing?.shadowed.length) Object.defineProperty(items, 'shadowed', { value: listing.shadowed.map(({ name }) => ({
+    id: name.replace(/\.md$/, ''), num: (name.match(new RegExp(`^(${ID_TOKEN})-`)) || [])[1],
+  })) });
   return items;
 }
 

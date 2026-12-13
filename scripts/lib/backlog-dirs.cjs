@@ -1,5 +1,5 @@
 /** Backlog dirs resolution (BD-1).
- * The backlog is the primary directory plus the extra directories named by WE_BACKLOG_EXTRA_DIRS, else by the backlogExtraDirs setting, in that order. A listing keeps the first copy of a file name and reports the rest as shadowed. Claim and resolve look at every directory and act only when exactly one file matches the id; two matches, in one directory or in two, are refused with no write. A claim or resolve writes the file in the directory that holds it, through the guarded writer, and refuses with no write when that directory is not writable. A missing, unreadable or invalid extra directory is reported by the resolver and never throws. With no extra directory the result is the primary directory alone.
+ * The backlog is the primary directory plus the extra directories named by WE_BACKLOG_EXTRA_DIRS, else by the backlogExtraDirs setting, in that order. A listing keeps the first copy of a file name and reports the rest as shadowed. Claim and resolve look at every directory and act only when exactly one file matches the id; two matches, in one directory or in two, are refused with no write. A claim or resolve writes the file in the directory that holds it, through the guarded writer, and refuses with no write when that directory is not writable. A missing, unreadable or invalid extra directory is reported by the resolver and never throws. Mutation consumers refuse incomplete directory evidence. Canonical aliases are counted once. With no extra directory the result is the primary directory alone.
  */
 const { readFileSync, readdirSync, realpathSync, accessSync, constants } = require('node:fs');
 const { resolve, join, dirname, basename, delimiter } = require('node:path');
@@ -43,6 +43,22 @@ function resolveBacklogDirs({ root, env = process.env, primary = join(root, 'bac
   return result;
 }
 
+/** Listing can report partial evidence; a mutation must never use a reduced candidate set. */
+function resolveMutationBacklogDirs(options) {
+  const result = resolveBacklogDirs(options);
+  // A repeated spelling of an already inspected directory does not hide any candidates (BD-1 / T19).
+  const invalid = result.invalid.filter(({ code }) => code !== 'duplicate');
+  if (result.missing.length || result.unreadable.length || invalid.length) {
+    const reasons = [
+      ...(result.missing.length ? ['missing'] : []),
+      ...(result.unreadable.length ? ['unreadable'] : []),
+      ...invalid.map(({ code }) => code),
+    ];
+    throw new Error(`backlog-dirs-incomplete: ${reasons.join(', ')}; restore the configured directories or correct backlogExtraDirs before retrying.`, { cause: 'backlog-dirs-incomplete' });
+  }
+  return result.dirs;
+}
+
 function listBacklogEntries(dirs, { readdir = readdirSync } = {}) {
   return dirs.flatMap(dir => readdir(dir).filter(name => /^[^/\\]+\.md$/.test(name)).map(name => ({ name, dir, abs: join(dir, name) })));
 }
@@ -58,4 +74,4 @@ function checkExtraWritable(abs, { access = accessSync } = {}) {
   try { access(dirname(abs), constants.W_OK); }
   catch { throw new Error(`extra-dir-unwritable: refusing to write extra/${basename(abs)}; make the owning directory writable and retry.`, { cause: 'extra-dir-unwritable' }); }
 }
-module.exports = { resolveBacklogDirs, listBacklogFiles, listBacklogEntries, checkExtraWritable };
+module.exports = { resolveBacklogDirs, resolveMutationBacklogDirs, listBacklogFiles, listBacklogEntries, checkExtraWritable };

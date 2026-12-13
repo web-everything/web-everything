@@ -44,7 +44,7 @@ import { writeBacklogMd } from '../backlog/guarded-write.mjs';
 // (The scanner matches the pattern in comments too, so this note describes it rather than quoting it.)
 import { localToday } from '../lib/local-date.mjs';
 import { RESOLVE_EFFECT } from './resolve.mjs';
-import { resolveBacklogDirs, listBacklogEntries, checkExtraWritable } from '../lib/backlog-dirs.cjs';
+import { resolveMutationBacklogDirs, listBacklogEntries, checkExtraWritable } from '../lib/backlog-dirs.cjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Resolved by SCRIPT LOCATION, never cwd — same reason `run-store.mjs` does it. */
@@ -87,6 +87,8 @@ function resolveBacklogEntry(ref, root, listFiles, dirs = [backlogDir(root)]) {
   const files = listBacklogEntries(dirs, { readdir: listFiles });
   const matches = files.filter(({ name: f }) => idFromName(f) === padded || f.replace(/\.md$/, '') === padded);
   if (matches.length !== 1) return null;
+  // A slug identifies a card only if its ID is unique across the entire candidate set.
+  if (files.filter(({ name }) => idFromName(name) === idFromName(matches[0].name)).length !== 1) return null;
   return matches[0];
 }
 export function resolveBacklogFile(ref, root, listFiles) {
@@ -141,7 +143,7 @@ export function createResolveReader({
   observedFiles = observedFilesForResolve,
 } = {}) {
   return ({ ref }) => {
-    const { dirs } = resolveBacklogDirs({ root, primary: env.WE_BACKLOG_DIR || backlogDir(root), env, config });
+    const dirs = resolveMutationBacklogDirs({ root, primary: env.WE_BACKLOG_DIR || backlogDir(root), env, config });
     const entry = resolveBacklogEntry(ref, root, listFiles, dirs);
     if (!entry) return { found: false };
 

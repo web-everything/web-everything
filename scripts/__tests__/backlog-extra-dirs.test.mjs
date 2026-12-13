@@ -107,3 +107,26 @@ it('diagnostics are one stderr warning and never corrupt JSON stdout', () => {
   expect(res.code).toBe(0); expect(res.json.queue).toEqual([]);
   expect(res.stderr.split('\n').filter(line => line.startsWith('backlog-dirs:'))).toHaveLength(1);
 });
+
+it('S1 audit: the duplicate-ID gate sees identical filenames while listing keeps the primary copy', () => {
+  writeFileSync(join(f.primary, '9001-demo.md'), seed('open', '', 'Primary'));
+  writeFileSync(join(f.extra, '9001-demo.md'), seed('open', '', 'Shadow'));
+  expect(f.load().map(item => item.title)).toEqual(['Primary']);
+  expect(f.validate()).toEqual([expect.stringContaining('Backlog id #9001 is used by both')]);
+});
+
+it.each(['claim', 'resolve'])('S1 audit: CLI %s refuses an incomplete extra directory set before writing', verb => {
+  const path = join(f.primary, '9001-demo.md'); writeFileSync(path, seed(verb === 'claim' ? 'open' : 'active'));
+  const before = sha(path), unreadable = join(f.temp, 'not-a-directory'); writeFileSync(unreadable, 'file');
+  for (const extra of [unreadable, join(f.temp, 'missing')]) {
+    const res = f.run([verb, '9001'], { WE_BACKLOG_EXTRA_DIRS: extra });
+    expect(res.code).toBe(1); expect(res.json.error).toMatch(/backlog-dirs-incomplete/); expect(sha(path)).toBe(before);
+  }
+});
+
+it('S1 audit: CLI full-slug resolve refuses a cross-directory ID collision', () => {
+  const a = join(f.primary, '9001-demo.md'), b = join(f.extra, '9001-other.md');
+  writeFileSync(a, seed('active')); writeFileSync(b, seed('active')); const before = [sha(a), sha(b)];
+  const res = f.run(['resolve', '9001-demo']);
+  expect(res.code).toBe(1); expect(res.json.error).toMatch(/ambiguous/); expect([sha(a), sha(b)]).toEqual(before);
+});
