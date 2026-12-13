@@ -6,6 +6,7 @@ import { buildMqFailureRoute } from '../mq-failure-route.mjs';
 import { classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
 import { admitMqFailureRoute } from '../../conveyor/mq-failure-intake.mjs';
+import { readBoundedPrCommentBodies } from '../../conveyor/pr-comments-complete.mjs';
 
 const identity = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
 const mergeHead = 'b'.repeat(40);
@@ -13,6 +14,17 @@ const branch = `gh-readonly-queue/main/pr-${identity.pr}-${'c'.repeat(40)}`;
 const guard = { hold: true, line: `mq-same-head-failed: #42 head ${identity.head} — failed_checks` };
 const failureLog = 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected true';
 describe('cutover comment history production reader', () => {
+  it.each([0, -1, 21, Infinity, 1.5])('invalid shared-reader page bound %s fails closed before IO', maxPages => {
+    const gh = vi.fn();
+    expect(readBoundedPrCommentBodies(42, { repo: 'fixture/comments', gh, maxPages }))
+      .toEqual({ complete: false, bodies: [] });
+    expect(gh).not.toHaveBeenCalled();
+  });
+  it('missing shared-reader identity fails closed before IO', () => {
+    const gh = vi.fn();
+    expect(readBoundedPrCommentBodies(42, { gh })).toEqual({ complete: false, bodies: [] });
+    expect(gh).not.toHaveBeenCalled();
+  });
   function reader(page, maxCalls = 128) {
     const exec = vi.fn((file, args, options) => {
       expect(file).toBe('gh'); expect(options.timeout).toBe(30000); expect(options.maxBuffer).toBe(1024 * 1024);

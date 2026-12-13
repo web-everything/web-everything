@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { acquireLockDir, releaseLockDir } from '../readiness/file-locks.mjs';
+import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
 
 /** Route slots: route-pub atomically owns route + route-pub; route-real requires route,
  * no route-pub/route-real, and a completed decline or exact reviewed cutover identity.
@@ -10,7 +11,7 @@ import { acquireLockDir, releaseLockDir } from '../readiness/file-locks.mjs';
  */
 export const ROUTE_REAL_CUTOVER = Object.freeze([Object.freeze({
   // state/route-real-r1-evidence-2026-12-13.md: decline daemon.log:1289758/1289823/1289891, 12-13 ET.
-  repo: 'web-everything/web-everything', pr: 7747, head: 'cd5288873cfdd764b3d14d544aa88c0f3e375a13',
+  repo: CONSTELLATION_REPOS.we.slug, pr: 7747, head: 'cd5288873cfdd764b3d14d544aa88c0f3e375a13',
 })]);
 export const isRouteRealCutover = identity => ROUTE_REAL_CUTOVER.some(entry =>
   entry.repo === identity.repo && entry.pr === identity.pr && entry.head === identity.head);

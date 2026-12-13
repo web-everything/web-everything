@@ -5,6 +5,7 @@ import { createMqLiveReader, readMqTimeline, decideMqSameHead, sendBackReason, r
 import { collectMqFailureEvidence, classifyMqFailureEvidence } from './mq-failure-evidence.mjs';
 import { createMqFailureLedger } from './mq-failure-ledger.mjs';
 import { drainMqFailureRecovery } from './drain-mq-failure-recovery.mjs';
+import { readBoundedPrCommentBodies } from '../conveyor/pr-comments-complete.mjs';
 
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}(?![\s\S])/.test(value);
 const validIdentity = ({ repo, pr, head }) => typeof repo === 'string'
@@ -69,16 +70,7 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
       return { labels: complete ? data.labels.map(label => label.name) : [], complete, head: data?.headRefOid };
     },
     readRouteComments({ repo, pr }) {
-      const bodies = [];
-      try {
-        for (let page = 1; page <= 20; page++) {
-          const rows = json(['api', `repos/${repo}/issues/${pr}/comments?per_page=100&page=${page}`]);
-          if (!Array.isArray(rows) || rows.length > 100 || rows.some(row => typeof row?.body !== 'string')) break;
-          bodies.push(...rows.map(row => row.body));
-          if (rows.length < 100) return { complete: true, bodies };
-        }
-      } catch { /* Failed reads and the shared call bound retain the hold. */ }
-      return { complete: false, bodies };
+      return readBoundedPrCommentBodies(pr, { repo, gh: json });
     },
     async collectEvidence({ removal }) {
       trace.clear(); runConclusions.clear(); claimState = 'none'; cancelledRead = false;
