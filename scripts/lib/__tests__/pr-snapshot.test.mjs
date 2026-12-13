@@ -9,9 +9,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, chmodSync, existsSync, readFileSync, utimesSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   readSharedOpenPrs, nextLimit, isServable, projectPrs, SNAPSHOT_FIELDS, MIN_LIMIT, DIRTY_REFRESH_FLOOR_MS,
   readShaCache, writeShaCache, snapshotOpenCount,
@@ -25,7 +25,7 @@ import { prSnapshotEnabled, markPrSnapshotDirty, repoFromGhArgs, snapshotPath, P
 const REPO = 'web-everything/web-everything';
 const PRS = Array.from({ length: 14 }, (_, i) => ({
   rowsHead: null, rowsComplete: false, number: 100 + i, title: `t${i}`, body: `b${i}`, url: `u${i}`, isDraft: false, createdAt: 'c', updatedAt: 'u',
-  headRefName: `lane/x${i}`, headRefOid: `abc${i}`, baseRefName: 'main', isCrossRepository: false, reviewDecision: 'APPROVED', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+  headRefName: `lane/x${i}`, headRefOid: (100 + i).toString(16).padStart(40, '0'), baseRefName: 'main', isCrossRepository: false, reviewDecision: 'APPROVED', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
   labels: [{ name: 'ready-to-merge' }], files: [{ path: 'a.mjs' }], comments: [{ body: 'hi' }], statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED',
     startedAt: 's', completedAt: 'e', detailsUrl: 'url', workflowName: 'build', appSlug: 'github-actions', appId: 15368 }],
 }));
@@ -55,9 +55,9 @@ function fakeExec(prs = PRS) {
       return JSON.stringify({ data: { repository: { pullRequests: { nodes, totalCount: prs.length,
         pageInfo: { hasNextPage: end < prs.length, endCursor: String(end) } } } } });
     }
-    expect(argv).toEqual(['pr', 'view', argv[2], '--repo', REPO, '--json', 'comments,body,files']);
-    const { comments, body, files } = prs.find(p => p.number === Number(argv[2]));
-    return JSON.stringify({ comments, body, files });
+    expect(argv).toEqual(['pr', 'view', argv[2], '--repo', REPO, '--json', 'comments,body,files,number,headRefOid']);
+    const { number, headRefOid, comments, body, files } = prs.find(p => p.number === Number(argv[2]));
+    return JSON.stringify({ number, headRefOid, comments, body, files });
   };
   return { exec, calls };
 }
@@ -147,10 +147,10 @@ describe('pure helpers', () => {
 describe('readSharedOpenPrs — one fetch serves the fleet', () => {
   it('preserves bounded check-app lookup progress across separate snapshot refresh processes', () => {
     const script = `
-      import { readSharedOpenPrs } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'scripts/lib/pr-snapshot.mjs')).href)};
+      import { readSharedOpenPrs } from ${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../pr-snapshot.mjs')).href)};
       const [dir, count] = process.argv.slice(1);
       const ids = Array.from({ length: Number(count) }, (_, i) => 777 + i);
-      const nodes = ids.map((id, i) => ({ number: i + 1, headRefOid: 'head-' + i,
+      const nodes = ids.map((id, i) => ({ number: i + 1, headRefOid: (i + 1).toString(16).padStart(40, '0'),
         updatedAt: 'unchanged', labels: { nodes: [] }, commits: { nodes: [{ commit: {
           statusCheckRollup: { contexts: { nodes: [{ __typename: 'CheckRun', name: 'red-team',
             databaseId: id, status: 'IN_PROGRESS', checkSuite: { app: null, workflowRun: null } }] } }
@@ -160,7 +160,7 @@ describe('readSharedOpenPrs — one fetch serves the fleet', () => {
         if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequests: {
           nodes, totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }
         } } } });
-        if (args[0] === 'pr') return JSON.stringify({ comments: [], body: '', files: [] });
+        if (args[0] === 'pr') return JSON.stringify({ number: Number(args[2]), headRefOid: nodes[Number(args[2]) - 1].headRefOid, comments: [], body: '', files: [] });
         lookups++;
         return JSON.stringify({ app: { id: 5037855, slug: 'web-everything' } });
       };
@@ -493,7 +493,7 @@ it('cache-only planner reads never wait for or initiate a snapshot refresh', () 
   try {
     expect(readSharedOpenPrs({ repo: REPO, fields: 'number', dir, exec, cacheOnly: true })).toBeNull();
     expect(calls).toBe(0);
-    writeFileSync(snapshotPath(dir, REPO), JSON.stringify({ v: PR_SNAPSHOT_VERSION, repo: REPO, fields: ['number'], fetchedAtMs: Date.now(), prs: [{ number: 42 }], count: 1 }));
+    writeFileSync(snapshotPath(dir, REPO), JSON.stringify({ v: PR_SNAPSHOT_VERSION, repo: REPO, fields: ['number'], fetchedAtMs: Date.now(), prs: [{ number: 42, headRefOid: 'a'.repeat(40) }], count: 1 }));
     expect(readSharedOpenPrs({ repo: REPO, fields: 'number', dir, exec, cacheOnly: true })).toEqual([{ number: 42 }]);
     expect(calls).toBe(0);
   } finally { rmSync(dir, { recursive: true, force: true }); }

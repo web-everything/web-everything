@@ -17,7 +17,7 @@ import { withListRetryAsync } from '../gh-list-retry.mjs';
 const repo = 'owner/name';
 const node = (number, extra = {}) => ({ number, title: `PR ${number}`, url: `https://example.com/${number}`,
   isDraft: false, createdAt: '2026-10-12T00:00:00Z', updatedAt: '2026-10-13T00:00:00Z',
-  headRefName: `branch-${number}`, headRefOid: `head-${number}`, baseRefName: 'main',
+  headRefName: `branch-${number}`, headRefOid: number.toString(16).padStart(40, '0'), baseRefName: 'main',
   isCrossRepository: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: null, ...extra });
 const page = (nodes, hasNextPage = false, endCursor = null, totalCount = 45) => JSON.stringify({
   data: { repository: { pullRequests: { nodes, pageInfo: { hasNextPage, endCursor }, totalCount } } },
@@ -25,6 +25,7 @@ const page = (nodes, hasNextPage = false, endCursor = null, totalCount = 45) => 
 const failure = (stderr) => Object.assign(new Error('gh failed'), { stderr: Buffer.from(stderr) });
 const timeout = 'HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)';
 const heavy = { comments: [{ body: 'hello' }], body: 'description', files: [{ path: 'a.js' }] };
+const heavyReply = (number = 1) => JSON.stringify({ ...heavy, number, headRefOid: node(number).headRefOid });
 const row = number => mapGraphqlPr(node(number));
 const cached = (r, extra = {}) => ({ updatedAt: r.updatedAt, headRefOid: r.headRefOid,
   fetchedAtMs: 9500, ...heavy, ...extra });
@@ -508,11 +509,11 @@ describe('heavy hydration', () => {
     const before = structuredClone(rows);
     const cache = { 1: cached(rows[0], { updatedAt: 'old' }), 2: cached(rows[1], { fetchedAtMs: 8000 }),
       4: cached(rows[3], { headRefOid: 'old' }) };
-    const exec = vi.fn(() => JSON.stringify(heavy));
+    const exec = vi.fn((_cmd, args) => heavyReply(Number(args[2])));
     const result = hydrateHeavyFields({ repo, rows, exec, cache, nowMs: 10000, maxAgeMs: 1000 });
     expect(result).toMatchObject({ fetched: 4, reused: 0, rows: rows.map(r => ({ ...r, ...heavy })) });
     for (const [i, call] of exec.mock.calls.entries()) {
-      expect(call).toEqual(['gh', ['pr', 'view', String(i + 1), '--repo', repo, '--json', 'comments,body,files'], opts]);
+      expect(call).toEqual(['gh', ['pr', 'view', String(i + 1), '--repo', repo, '--json', 'comments,body,files,number,headRefOid'], opts]);
       expect(result.cache[i + 1]).toEqual(cached(rows[i], { fetchedAtMs: 10000 }));
     }
     expect(rows).toEqual(before);
@@ -612,11 +613,11 @@ describe('paged hydrated listing', () => {
     delete cache[2].files;
     const before = structuredClone(cache);
     const exec = vi.fn().mockReturnValueOnce(page([node(1), node(2)], false, null, 2))
-      .mockReturnValueOnce(JSON.stringify(heavy));
+      .mockReturnValueOnce(heavyReply());
     const result = list(exec, { cache, needsHeavy: r => r.number === 1, execOpts: { timeout: 123 } });
     expect(result.rows).toEqual([{ ...row(1), body: heavy.body, files: heavy.files }, row(2)]);
     expect(result).toMatchObject({ hydrated: 1, reused: 0 });
-    expect(exec.mock.calls[1]).toEqual(['gh', ['pr', 'view', '1', '--repo', repo, '--json', 'body,files'],
+    expect(exec.mock.calls[1]).toEqual(['gh', ['pr', 'view', '1', '--repo', repo, '--json', 'body,files,number,headRefOid'],
       { ...opts, timeout: 123 }]);
     expect(Object.keys(result.cache)).toEqual(['1', '2']);
     expect(result.cache[2]).toEqual(cache[2]);
@@ -639,7 +640,7 @@ describe('paged hydrated listing', () => {
     const seedRow = { ...row(1), ...heavy, ...extra };
     if (extra.files === undefined && Object.hasOwn(extra, 'files')) delete seedRow.files;
     const exec = vi.fn().mockReturnValueOnce(page([node(1)], false, null, 1))
-      .mockReturnValueOnce(JSON.stringify(heavy));
+      .mockReturnValueOnce(heavyReply());
     expect(list(exec, { seed: [seedRow] })).toMatchObject({ hydrated: 1, reused: 0 });
     expect(exec).toHaveBeenCalledTimes(2);
   });
@@ -670,7 +671,7 @@ describe('paged hydrated listing', () => {
     const cache = { 99: cached(row(99)) };
     const before = structuredClone(cache);
     const exec = vi.fn().mockReturnValueOnce(page([node(1), node(2)], false, null, 2))
-      .mockReturnValueOnce(JSON.stringify(heavy)).mockImplementation(() => { throw failure(timeout); });
+      .mockReturnValueOnce(heavyReply()).mockImplementation(() => { throw failure(timeout); });
     let error;
     try { list(exec, { cache }); } catch (e) { error = e; }
     expect(error).toBeInstanceOf(PrListUnreadableError);
@@ -759,7 +760,7 @@ describe('listing hydrates heavy fields with bounded concurrency', () => {
   const recorded = [page([node(1), node(2)], true, 'next', 4), page([node(3), node(4)], false, null, 4)];
   const options = { repo, paging, heavyFields: ['body', 'files'], nowMs: 10000 };
   const reader = () => vi.fn((_cmd, args) => args[0] === 'api'
-    ? recorded[args[3].includes('after:') ? 1 : 0] : JSON.stringify(heavy));
+    ? recorded[args[3].includes('after:') ? 1 : 0] : heavyReply(Number(args[2])));
 
   it.each(['cold', 'seed', 'cache', 'stale', 'selected'])('listing hydrates heavy fields with bounded concurrency: sync equivalence (%s)', async mode => {
     const cache = { 99: cached(row(99)) };
@@ -799,7 +800,7 @@ describe('listing hydrates heavy fields with bounded concurrency', () => {
         const number = Number(args[2]);
         await new Promise(resolve => setTimeout(resolve, number === 1 ? 20 : 0));
         completed.push(number); active--;
-        return { stdout: JSON.stringify({ ...heavy, body: String(number) }) };
+        return { stdout: JSON.stringify({ ...heavy, number, headRefOid: node(number).headRefOid, body: String(number) }) };
       } });
     expect(peak).toBe(6);
     expect(active).toBe(0);
@@ -833,7 +834,7 @@ describe('listing hydrates heavy fields with bounded concurrency', () => {
               }
               await outstandingReads;
             } else await Promise.resolve();
-            return { stdout: JSON.stringify(heavy) };
+            return { stdout: heavyReply(Number(args[2])) };
           } finally { active--; }
         } });
     }, { repo, backoffMs: [0], sleep: () => {}, persist: false });
@@ -863,7 +864,7 @@ describe('listing hydrates heavy fields with bounded concurrency', () => {
     const published = vi.fn();
     const result = listOpenPrsPagedHydratedCompleteAsync({ ...options, cache, exec: reader(),
       execAsync: async (_cmd, args) => {
-        if (args[2] !== '2') return { stdout: JSON.stringify(heavy) };
+        if (args[2] !== '2') return { stdout: heavyReply(Number(args[2])) };
         if (mode === 'failed') throw failure(timeout);
         return { stdout: mode === 'missing' ? JSON.stringify({ body: 'no files' })
           : mode === 'deferred' ? JSON.stringify({ outcome: 'deferred-low-budget' }) : '{' };
@@ -876,7 +877,7 @@ describe('listing hydrates heavy fields with bounded concurrency', () => {
 
   it('listing hydrates heavy fields with bounded concurrency: incomplete inventory still fails closed', async () => {
     await expect(listOpenPrsPagedHydratedCompleteAsync({ ...options,
-      exec: () => page([node(1)], false, null, 2), execAsync: async () => ({ stdout: JSON.stringify(heavy) })
+      exec: () => page([node(1)], false, null, 2), execAsync: async () => ({ stdout: heavyReply() })
     })).rejects.toBeInstanceOf(PrListUnreadableError);
   });
 });
