@@ -183,11 +183,6 @@ describe('runner freshness CLI', () => {
 
 import { FRESHNESS_CACHE, FRESHNESS_TTL } from '../runner-freshness.mjs';
 
-function treeFiles(root) {
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter(e => e.isFile()).map(e => join(e.parentPath ?? e.path, e.name)).sort();
-}
-
 function strictDescendant(parent, child) {
   const rel = relative(parent, child);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -197,26 +192,28 @@ function fixtureSnapshot(ctx, root = ctx.tmp) {
   const tmpRoot = realpathSync(tmpdir()), fixture = realpathSync(ctx.tmp), target = realpathSync(root);
   if (!strictDescendant(tmpRoot, fixture)) throw new Error(`fixture snapshot: fixture outside tmpdir: ${fixture}`);
   if (target !== fixture && !strictDescendant(fixture, target)) throw new Error(`fixture snapshot: root outside fixture: ${target}`);
-  const dependencies = [];
-  for (const entry of readdirSync(target, { recursive: true, withFileTypes: true })) {
-    if (!entry.isSymbolicLink()) continue;
-    const link = join(entry.parentPath ?? entry.path, entry.name), destination = realpathSync(link);
-    if (destination === fixture || strictDescendant(fixture, destination)) continue;
-    const parent = dirname(link);
-    if (parent.endsWith(`${sep}node_modules`) && lstatSync(parent).isDirectory()
-      && !['.vite', '.cache'].includes(entry.name) && existsSync(join(REPO, 'node_modules', entry.name))
-      && destination === realpathSync(join(REPO, 'node_modules', entry.name))) dependencies.push(destination);
-    else throw new Error(`fixture snapshot: outside link: ${link} -> ${destination}`);
-  }
-  const files = treeFiles(target);
-  for (const file of files) {
-    const destination = realpathSync(file);
-    if (destination !== fixture && !strictDescendant(fixture, destination)
-      && !dependencies.some(dependency => strictDescendant(dependency, destination))) {
-      throw new Error(`fixture snapshot: outside entry: ${file} -> ${destination}`);
+  const files = [];
+  function visit(directory) {
+    // Validate links before descending. Recursive readdir can enter shared dependency trees on CI,
+    // where .bin/acorn and other nested links are outside the fixture's dependency-link boundary.
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const file = join(directory, entry.name), destination = realpathSync(file);
+      if (entry.isSymbolicLink()) {
+        if (destination === fixture || strictDescendant(fixture, destination)) continue;
+        if (directory.endsWith(`${sep}node_modules`) && lstatSync(directory).isDirectory()
+          && !['.vite', '.cache'].includes(entry.name) && existsSync(join(REPO, 'node_modules', entry.name))
+          && destination === realpathSync(join(REPO, 'node_modules', entry.name))) continue;
+        throw new Error(`fixture snapshot: outside link: ${file} -> ${destination}`);
+      }
+      if (!strictDescendant(fixture, destination)) {
+        throw new Error(`fixture snapshot: outside entry: ${file} -> ${destination}`);
+      }
+      if (entry.isDirectory()) visit(file);
+      else if (entry.isFile()) files.push(file);
     }
   }
-  return files;
+  visit(target);
+  return files.sort();
 }
 
 describe('runner freshness real repository witnesses', () => {
@@ -231,6 +228,23 @@ describe('runner freshness real repository witnesses', () => {
       expect(existsSync(join(modules, 'vitest/package.json'))).toBe(true);
     });
   }, 120_000);
+
+  it('fixture snapshot stops at dependency links but includes fixture-local cache files', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'run-hermetic-dependencies-')));
+    const ctx = { tmp, clone: join(tmp, 'clone') };
+    try {
+      mkdirSync(ctx.clone);
+      linkDependencies(ctx.clone);
+      // Use the actual install, including npm's nested .bin links and scoped dependency trees.
+      expect(lstatSync(join(ctx.clone, 'node_modules', '.bin')).isSymbolicLink()).toBe(true);
+      expect(fixtureSnapshot(ctx)).toEqual([]);
+      const cache = join(ctx.clone, 'node_modules', '.vite');
+      mkdirSync(cache);
+      const result = join(cache, 'results.json');
+      writeFileSync(result, '{}');
+      expect(fixtureSnapshot(ctx)).toEqual([result]);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
 
   it('fresh execution, cache-hit soak, and expiry update a narrow origin ref', async () => {
     await withNarrowClone(async ctx => {
