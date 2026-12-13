@@ -1,0 +1,6 @@
+{
+  "description": "Flow host enabled switch; disabled until explicitly enabled through a reviewed change.",
+  "owner": "scripts/settings/flow-host.json",
+  "changeVia": "pr",
+  "instant": false
+}

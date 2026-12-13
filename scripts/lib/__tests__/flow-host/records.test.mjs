@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { it, expect } from 'vitest';
 import { canonicalize } from '../../flow-host/canonical.mjs';
 import { tickRecord, parityRow, stepSetText, STATEMENT_T, EVIDENCE_T } from '../../flow-host/records.mjs';

@@ -1,3 +1,4 @@
+// @vitest-environment node
 // @repo-scanning-test scope=files
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -30,6 +31,10 @@ function scan(files) {
     return text.includes('flow-host');
   }).map(({ path }) => path);
 }
+function importSpecifiers(source) {
+  // A quoted schema field named "from" is data, not an import keyword.
+  return [...source.matchAll(/(?:(?<!['"])\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]);
+}
 
 it('module-set-present-and-unimported', () => {
   for (const name of modules) expect(existsSync(join(root, prefixes[0], name)), name).toBe(true);
@@ -39,6 +44,10 @@ it('module-set-present-and-unimported', () => {
 });
 
 describe('scanner-self-test', () => {
+  it('distinguishes quoted schema fields from every supported import form', () => {
+    expect(importSpecifiers('const fields = ["from", "event"]; const shape = {"from": {"type": "string"}};')).toEqual([]);
+    expect(importSpecifiers(`import x from 'static'; export {x}from'reexport'; import 'side-effect'; import('dynamic'); require('commonjs');`)).toEqual(['static', 'reexport', 'side-effect', 'dynamic', 'commonjs']);
+  });
   it.each([
     ['tools/x.mjs', "export {readSwitch} from '../scripts/lib/flow-host/profile.mjs'"],
     ['scripts/lib/y.mjs', 'await import(`./flow-host/${n}`)'],
@@ -74,7 +83,7 @@ it('outward-isolation', () => {
   const allowed = ['node:crypto', './canonical.mjs', './profile.mjs', './records.mjs'];
   for (const name of modules) {
     const source = readFileSync(join(root, prefixes[0], name), 'utf8');
-    const imports = [...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]);
+    const imports = importSpecifiers(source);
     expect(imports.every((specifier) => allowed.includes(specifier)), name).toBe(true);
     expect(source, name).not.toMatch(/Date\.now|new Date\(\s*\)|process\.env|fetch\s*\(|node:fs|flow-engine|flow-v0-interim|review-job|daemon-rebuild|main-staleness|file-locks|scripts\/(?:conveyor|operations)\//);
   }
