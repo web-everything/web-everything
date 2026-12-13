@@ -109,7 +109,7 @@ function provePendingFreezeSummary({ check, repo, oid, read, readJobs }) {
   return cancelled;
 }
 
-const MQ_AGGREGATE_JOBS = ['test', 'coverage-merge', 'integration'];
+const MQ_AGGREGATE_JOBS = ['test', 'coverage-merge'];
 const MQ_AGGREGATE_SUMMARY_STEPS = new Map([
   ['test', 'Gate on shard results'], ['coverage-merge', 'Require successful shards'], ['integration', 'Gate on integration results'],
 ]);

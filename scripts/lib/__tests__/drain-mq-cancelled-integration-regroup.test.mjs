@@ -100,7 +100,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   vi.stubEnv('VITEST', '');
   vi.stubEnv('WE_UNDER_TEST', '');
-  settings.drain = {};
+  settings.drain = { mqAggregateJobs: ['test', 'coverage-merge', 'integration'] };
   fixtures = [];
 });
 afterEach(() => {
@@ -112,7 +112,7 @@ afterEach(() => {
 });
 
 describe('cancelled integration shard with derived integration/test aggregates', () => {
-  it('IR-1 retries the #7827 shape once with the standard aggregate list', () => {
+  it('IR-1 retries the #7827 shape once with integration explicitly configured as an aggregate', () => {
     const f = fixture(), result = f.guard();
     expect(result.hold, result.reason).toBe(false);
     expect(result.line).toBe(`mq-same-head-retry: #${pr} head ${head} — failed_checks cancelled/regroup retry 1/2 (no failed required job; cancelled: CI / integration-part (scan-chain); aggregate derived: CI / integration, CI / test; PR CLEAN); derived aggregates skipped: CI / integration, CI / test`);

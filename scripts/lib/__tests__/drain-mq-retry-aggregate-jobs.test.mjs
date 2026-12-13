@@ -5,10 +5,17 @@ const settings = vi.hoisted(() => ({ drain: {} }));
 vi.mock('../settings-files.mjs', async importOriginal => ({
   ...await importOriginal(), readSettings: vi.fn(() => ({ drain: settings.drain })),
 }));
+// Keep the real resolver, but never discover preferences on the host.
+vi.mock('../policy-cascade.mjs', async importOriginal => {
+  const actual = await importOriginal();
+  return { ...actual, cascadePolicy: (policy, tool, options) => actual.cascadePolicy(policy, tool, {
+    ...options, platform: options.platform ?? {}, operatorOverride: {},
+  }) };
+});
 
 const repo = 'fixture/drain', head = 'a'.repeat(40), commit = 'b'.repeat(40);
 const now = Date.parse('2026-11-01T14:00:00Z');
-const standard = ['test', 'coverage-merge', 'integration'];
+const standard = ['test', 'coverage-merge'];
 const infraLog = 'fatal: could not fetch deadbeef from promisor remote\n';
 const aggregateLog = '##[error]Unit shards did not succeed.\n##[error]Process completed with exit code 1.\n';
 // Exact dependency-only step names from .github/workflows/ci.yml; other failures are intrinsic.
@@ -71,6 +78,7 @@ function fixture({ checks = [shard, ...aggregates], jobData = new Map(), logs = 
   });
   return { exec, jobReads, logReads, guard: () => mqSameHeadGuard({
     repo, pr: 6215, head, now, exec, quarantine: { readList: null },
+    readFreeze: () => { throw new Error('unexpected freeze read'); },
   }) };
 }
 
