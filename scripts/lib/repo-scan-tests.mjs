@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/ci/__tests__/ci-secrets.test.mjs',
+    scope: 'files',
+    why: 'workflow credential boundaries and the closed main-only timings publisher are checked per changed workflow',
+    matches: (f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f),
+    inputs: ['scripts/ci/__tests__/ci-secrets.test.mjs', 'scripts/lib/repo-scan-tests.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',

@@ -2,17 +2,22 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import yaml from 'js-yaml';
+import { isDeepStrictEqual } from 'node:util';
 
 // CI-FLEET-KEY-OUT-OF-PR-JOBS: the fleet GitHub App key (WE_APP_PRIVATE_KEY) must never be loaded into a
 // job reachable from pull_request, merge_group, workflow_call or a branch dispatch, because those jobs run
-// PR-controlled installs, builds and tests. Frontierui checkouts use FUI_READ_TOKEN only and never persist
+// PR-controlled installs, builds and tests. Frontierui checkouts use the scoped reader App only and never persist
 // credentials into .git/config. Limit: this stops install/dependency code reaching the key; it does not stop
-// a same-repo PR that edits the YAML itself (WE-CI-SIBLING-TOKEN-EXPOSURE closes that).
+// a same-repo PR that edits the YAML itself (the main-only we-app environment closes that).
 const KEY = 'WE_APP_PRIVATE_KEY';
 const FUI = 'frontier-ui/frontierui';
-const FUI_TOKEN = '${{ secrets.FUI_READ_TOKEN }}';
+const FUI_TOKEN = '${{ steps.fui-app-token.outputs.token }}';
+const READER = {
+  'app-id': '${{ vars.FUI_CI_APP_ID }}', 'private-key': '${{ secrets.FUI_CI_READ_KEY }}',
+  owner: 'frontier-ui', repositories: 'frontierui', 'permission-contents': 'read',
+};
 // Run only from main code on a schedule or by the parent step's own controls; out of scope here.
-const EXEMPT = new Set(['ci-timings-refresh.yml', 'deploy.yml']);
+const EXEMPT = new Set(['ci-timings-refresh.yml']);
 const REACHABLE = ['pull_request', 'pull_request_target', 'merge_group', 'workflow_call', 'workflow_dispatch'];
 
 const dir = new URL('../../../.github/workflows/', import.meta.url);
@@ -34,11 +39,12 @@ export function fleetKeyViolations(doc, file = 'fixture.yml') {
   for (const [id, job] of Object.entries(doc.jobs ?? {})) {
     if (JSON.stringify(job).includes(KEY)) out.push(`${file}: job ${id} references ${KEY}`);
     for (const [i, step] of (job.steps ?? []).entries()) {
-      if (String(step.uses ?? '').startsWith('actions/create-github-app-token')) {
+      if (String(step.uses ?? '').startsWith('actions/create-github-app-token')
+        && !(step.uses === 'actions/create-github-app-token@v2' && isDeepStrictEqual(step.with, READER) && step['continue-on-error'] === undefined)) {
         out.push(`${file}: job ${id} step ${i} mints an App token`);
       }
       const fui = String(step.uses ?? '').startsWith('actions/checkout') && step.with?.repository === FUI;
-      if (fui && step.with.token !== FUI_TOKEN) out.push(`${file}: job ${id} FUI checkout token is not FUI_READ_TOKEN only`);
+      if (fui && step.with.token !== FUI_TOKEN) out.push(`${file}: job ${id} FUI checkout token is not the reader App token only`);
       if (fui && step.with['persist-credentials'] !== false) out.push(`${file}: job ${id} FUI checkout persists credentials`);
     }
   }
@@ -76,7 +82,7 @@ jobs:
 
   it('flags a frontierui checkout that falls back from or mixes in an App token', () => {
     const mixed = checkout({ token: '${{ steps.fui-app-token.outputs.token || secrets.FUI_READ_TOKEN }}' });
-    expect(fleetKeyViolations(base({ steps: [mixed] })).join('\n')).toMatch(/not FUI_READ_TOKEN only/);
+    expect(fleetKeyViolations(base({ steps: [mixed] })).join('\n')).toMatch(/not the reader App token only/);
   });
 
   it('flags ci-self style secret passing and a workflow_call declaration', () => {
@@ -107,12 +113,12 @@ describe('real workflows', () => {
     expect(files).toContain('ci-self.yml');
   });
 
-  it.each(files.filter((f) => !EXEMPT.has(f)))('%s: no fleet key, no App mint, FUI_READ_TOKEN only and not persisted', (f) => {
+  it.each(files.filter((f) => !EXEMPT.has(f)))('%s: no fleet key, only the read-only App mint and no persisted FUI token', (f) => {
     expect(fleetKeyViolations(parse(readFileSync(new URL(f, dir), 'utf8')), f)).toEqual([]);
   });
 
-  it('exempts only the two named workflows', () => {
-    expect([...EXEMPT].sort()).toEqual(['ci-timings-refresh.yml', 'deploy.yml']);
+  it('exempts only the isolated timings publisher', () => {
+    expect([...EXEMPT].sort()).toEqual(['ci-timings-refresh.yml']);
   });
 
   it('ci.yml jobs standards, test-shard, integration-part, smoke and visual have no key in them', () => {
@@ -123,8 +129,8 @@ describe('real workflows', () => {
     }
   });
 
-  it('ci-self.yml passes only FUI_READ_TOKEN to ci.yml', () => {
+  it('ci-self.yml passes only FUI_CI_READ_KEY to ci.yml', () => {
     const doc = parse(readFileSync(new URL('ci-self.yml', dir), 'utf8'));
-    expect(doc.jobs.self.secrets).toEqual({ FUI_READ_TOKEN: FUI_TOKEN });
+    expect(doc.jobs.self.secrets).toEqual({ FUI_CI_READ_KEY: '${{ secrets.FUI_CI_READ_KEY }}' });
   });
 });

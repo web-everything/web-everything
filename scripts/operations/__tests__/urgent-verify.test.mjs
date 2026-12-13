@@ -314,6 +314,38 @@ describe('real adapter contract with injected filesystem and subprocesses', () =
 
 describe('CI gate mirroring fails closed', () => {
   const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
+  it('pins the reader mint and FUI checkout credentials in standards, test-shard and integration-part', () => {
+    const readerWorkflow = yaml.safeLoad(workflow);
+    for (const job of ['standards', 'test-shard', 'integration-part']) {
+      const steps = readerWorkflow.jobs[job].steps;
+      const checkout = steps.find(s => s.with?.repository === 'frontier-ui/frontierui');
+      checkout.with.token = '${{ steps.fui-app-token.outputs.token }}';
+      if (!steps.some(s => s.id === 'fui-app-token')) steps.splice(steps.indexOf(checkout), 0, {
+        name: 'Mint FUI read token (GitHub App)', id: 'fui-app-token',
+        ...(checkout.if ? { if: checkout.if } : {}), uses: 'actions/create-github-app-token@v2', with: {
+          'app-id': '${{ vars.FUI_CI_APP_ID }}', 'private-key': '${{ secrets.FUI_CI_READ_KEY }}',
+          owner: 'frontier-ui', repositories: 'frontierui', 'permission-contents': 'read',
+        },
+      });
+    }
+    expect(() => ciGatePlan(yaml.safeDump(readerWorkflow))).not.toThrow();
+    for (const job of ['standards', 'test-shard', 'integration-part']) {
+      for (const mutate of [
+        (_mint, checkout) => { checkout.with['persist-credentials'] = true; },
+        (_mint, checkout) => { delete checkout.with['persist-credentials']; },
+        (_mint, checkout) => { checkout.with.token = '${{ secrets.FUI_READ_TOKEN }}'; },
+        (_mint, checkout) => { checkout.with.token = '${{ secrets.WE_APP_PRIVATE_KEY }}'; },
+        mint => { mint.with['private-key'] = '${{ secrets.WE_APP_PRIVATE_KEY }}'; },
+        mint => { mint.with['permission-contents'] = 'write'; },
+        mint => { mint.with.repositories = 'frontierui,web-everything'; },
+        ...(job === 'standards' ? [] : [mint => { delete mint.if; }]),
+      ]) {
+        const changed = structuredClone(readerWorkflow), steps = changed.jobs[job].steps;
+        mutate(steps.find(s => s.id === 'fui-app-token'), steps.find(s => s.with?.repository === 'frontier-ui/frontierui'));
+        expect(() => ciGatePlan(yaml.safeDump(changed)), job).toThrow('unreadable-ci-gates');
+      }
+    }
+  });
   it('accepts every run and uses step in the real CI workflow', () => {
     expect(ciGatePlan(workflow)).toMatchObject({
       fetchMain: ['sh', 'scripts/ci/fetch-main-history.sh'],
