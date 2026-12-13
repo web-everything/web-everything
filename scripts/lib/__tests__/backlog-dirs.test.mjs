@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync, statSync, utimesSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, statSync, utimesSync, chmodSync } from 'node:fs';
 import { join, delimiter, basename, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -242,8 +242,32 @@ describe('FIX-A R2: cross-checkout mutation is refused', () => {
       const exec = vi.fn((command, args, opts) => fixtureGit(opts.cwd, args));
       const { run } = await operation('claim', io({ config: [], env: { WE_BACKLOG_DIR: override }, exec }));
       expect(run.findings.read.abs).toBe(join(primary, '9001-demo.md'));
-      expect(exec).toHaveBeenCalledWith('git', ['status', '--porcelain', '--', '9001-demo.md'], { cwd: primary, encoding: 'utf8' });
+      expect(exec).toHaveBeenCalledWith('git', ['status', '--porcelain', '--', 'backlog/9001-demo.md'], { cwd: root, encoding: 'utf8' });
     }
+  });
+
+  it('FIX-B R3: the claim dirty probe holds when GIT_CEILING_DIRECTORIES names the checkout root', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'claim-ceiling-')));
+    try {
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      const cleanEnv = { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'gitconfig'),
+        GIT_AUTHOR_DATE: '2026-12-12T12:00:00Z', GIT_COMMITTER_DATE: '2026-12-12T12:00:00Z', TZ: 'UTC' };
+      for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES']) delete cleanEnv[key];
+      const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', env: cleanEnv, timeout: 10000, maxBuffer: 1024 * 1024 });
+      const card = join(root, 'backlog/9001-demo.md');
+      mkdirSync(join(root, 'backlog')); writeFileSync(card, seed());
+      for (const args of [['init', '-q'], ['config', 'user.name', ['Fix', 'ture'].join('')],
+        ['config', 'user.email', ['fixture', 'example.invalid'].join(String.fromCharCode(64))],
+        ['config', 'commit.gpgsign', 'false'], ['add', '--', 'backlog/9001-demo.md'], ['commit', '-qm', 'fixture']]) git(args);
+      writeFileSync(card, `${seed()}\nUncommitted body edit.\n`);
+      const before = sha(card);
+      const exec = (cmd, args, opts) => execFileSync(cmd, args, { ...opts,
+        env: { ...cleanEnv, GIT_CEILING_DIRECTORIES: root }, timeout: 10000, maxBuffer: 1024 * 1024 });
+      const opts = { root, env: {}, config: [], exec, today: () => '2026-12-12' };
+      expect(createClaimReader(opts)({ ref: '9001' }).dirty).toBe(true);
+      await expect(operation('claim', opts)).rejects.toThrow(/has uncommitted edits/);
+      expect(sha(card)).toBe(before);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('X4 extras are refused for claim and resolve even with allowExtras', () => {

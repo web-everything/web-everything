@@ -27,7 +27,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, lstatSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { idFromName, normalizeId } from '../backlog/id.mjs';
@@ -122,9 +122,10 @@ export function createClaimReader({
 
     // Best-effort, scoped to the one file — a git hiccup must never block a claim (mirrors
     // `we:scripts/backlog.mjs:353-355`).
+    // Start at the checkout root so GIT_CEILING_DIRECTORIES cannot stop discovery from backlog/.
     let dirty = false;
     try {
-      const out = exec('git', ['status', '--porcelain', '--', basename(abs)], { cwd: dirname(abs), encoding: 'utf8' });
+      const out = exec('git', ['status', '--porcelain', '--', rel], { cwd: root, encoding: 'utf8' });
       dirty = String(out).trim().length > 0;
     } catch { /* best-effort */ }
 
