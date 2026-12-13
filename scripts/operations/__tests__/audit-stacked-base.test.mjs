@@ -163,6 +163,14 @@ describe('resolveStackedBase snapshot contract', () => {
     const input = snapshot(); change(input);
     expect(resolveStackedBase(input)).toEqual(refuse(CAUSES.ledger));
   });
+  it('T26 a newer malformed ledger row cannot expose an older valid pass', async () => {
+    const { resolveStackedBase } = await import(RESOLVER_MODULE);
+    const input = snapshot();
+    expect(resolveStackedBase(input)).toEqual(stacked(1));
+    input.records.push({ ...input.records[0],
+      at: new Date(NOW + 1_000).toISOString(), questionHash: 'invalid' });
+    expect(resolveStackedBase(input)).toEqual(refuse(CAUSES.ledger));
+  });
   it('T26 an exact waiver without a ruling is skipped [red]', async () => {
     const { resolveStackedBase } = await import(RESOLVER_MODULE);
     const input = snapshot();
