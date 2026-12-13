@@ -57,6 +57,7 @@ import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
  * is killed.
  */
 import { enrichPrsWithStandingRulingGrants } from './standing-ruling-io.mjs';
+import { runOwedFixShadow } from './owed-fix-recovery.mjs';
 import { enrichPrsWithOwedMainRule, resolveRefreshSettings } from '../lib/renamed-pr-refresh.mjs';
 import { excusePrMergeGateHolds, annotateMergeGateAdmission as defaultAnnotateMergeGateAdmission, readMergeGateVerdict as defaultReadMergeGateVerdict } from '../lib/merge-gate-hold-class.mjs';
 import { readSharedFreeze } from '../lib/red-main-freeze-shared.mjs';
@@ -1767,7 +1768,7 @@ export function enrichPrsWithLedgerHolds(prs, { readOnly = false, repo, now = Da
  *   repo?:string|null, defaultBranch?:string}} [o]
  * @returns {{dispatch:Array<object>, refusals:Array<object>, notes:Array<object>, prs:number, agents:number}}
  */
-export function runReconcilePass({
+export function runReconcilePass({ owedFixIo,
   readOnly = false,
   readPrs = defaultReadPrs, readAgents = defaultReadAgents, enrich = enrichAgents,
   excuseMergeGateHolds = excusePrMergeGateHolds, readMergeGateVerdict = defaultReadMergeGateVerdict,
@@ -1990,6 +1991,11 @@ export function runReconcilePass({
     ...(readOnly ? { shadowDeps: { mode: 'off', appendLine: () => {}, readLocals: () => undefined } } : {}),
   };
   const plan = step('plan', () => planReconcile(plannerInput));
+  if (owedFixIo) {
+    const safeLog = s => { try { stepLog(s); } catch {} };
+    try { runOwedFixShadow(plannerInput, owedFixIo, safeLog); }
+    catch (e) { safeLog('owed-fix-shadow: error ' + String(e?.code ?? e?.name ?? 'unknown')); }
+  }
   const { prs: _prs, agents: _agents, repo: _repo, now: _now, durableCounts: _counts, ...plannerOptions } = plannerInput;
   return { ...plan, ...(readOnly ? { enrichedPrs: prs, agentList: agents, agentsIncomplete: Object.hasOwn(agents, 'incomplete'), plannerOptions } : {}), owedTriggers: hydrated.owedTriggers, notes: [...hydrated.notes, ...plan.notes], refusals: [...hydrated.refusals, ...plan.refusals], prs: rawPrs.length, agents: agents.length,
     openPrFiles: rawPrs.map((pr) => ({ pr: pr.number, files: Array.isArray(pr.files) && pr.files.length < 100
