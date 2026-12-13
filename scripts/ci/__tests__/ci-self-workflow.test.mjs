@@ -37,13 +37,13 @@ describe('ci-self.yml', () => {
     }
   });
 
-  it('grants read permissions, passes only FUI_READ_TOKEN (never inherit, never the fleet key), and is unconditional', () => {
+  it('grants read permissions, passes only FUI_CI_READ_KEY (never inherit, never the fleet key), and is unconditional', () => {
     const doc = load('ci-self.yml');
     // A called workflow cannot hold more than its caller grants: ci.yml's `changes` and `test` jobs ask for
     // pull-requests: read and actions: read, so a contents-only caller fails at startup (startup_failure).
     expect(doc.permissions).toEqual({ contents: 'read', 'pull-requests': 'read', actions: 'read' });
     expect(doc.jobs.self.secrets).toEqual({
-      FUI_READ_TOKEN: '${{ secrets.FUI_READ_TOKEN }}',
+      FUI_CI_READ_KEY: '${{ secrets.FUI_CI_READ_KEY }}',
     });
     expect(doc.jobs.self.if).toBeUndefined();
     expect(doc.jobs.self['continue-on-error']).toBeUndefined();
@@ -52,7 +52,7 @@ describe('ci-self.yml', () => {
 
   it('ci.yml declares exactly that secret as an optional workflow_call secret', () => {
     const wc = load('ci.yml').on.workflow_call;
-    expect(Object.keys(wc.secrets).sort()).toEqual(['FUI_READ_TOKEN']);
+    expect(Object.keys(wc.secrets).sort()).toEqual(['FUI_CI_READ_KEY']);
   });
 });
 

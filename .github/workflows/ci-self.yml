@@ -20,4 +20,4 @@ jobs:
     uses: ./.github/workflows/ci.yml
     # Only the one secret ci.yml reads for the private FUI checkout; never `inherit`, never the fleet App key.
     secrets:
-      FUI_READ_TOKEN: ${{ secrets.FUI_READ_TOKEN }}
+      FUI_CI_READ_KEY: ${{ secrets.FUI_CI_READ_KEY }}

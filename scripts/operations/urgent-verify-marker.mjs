@@ -209,8 +209,12 @@ fi
 // Pin the complete with mapping: additions, removals and option changes require a mirror review.
 const siblingActions = [
   { name: 'Checkout WE', uses: 'actions/checkout@v4', with: { path: 'web-everything', 'fetch-depth': 50 } },
+  { name: 'Mint FUI read token (GitHub App)', uses: 'actions/create-github-app-token@v2', with: {
+    'app-id': '${{ vars.FUI_CI_APP_ID }}', 'private-key': '${{ secrets.FUI_CI_READ_KEY }}',
+    owner: 'frontier-ui', repositories: 'frontierui', 'permission-contents': 'read',
+  } },
   { name: 'Checkout FUI (sibling)', uses: 'actions/checkout@v4', with: {
-    repository: 'frontier-ui/frontierui', token: '${{ secrets.FUI_READ_TOKEN }}', 'persist-credentials': false, path: 'frontierui',
+    repository: 'frontier-ui/frontierui', token: '${{ steps.fui-app-token.outputs.token }}', 'persist-credentials': false, path: 'frontierui',
   } },
   { name: undefined, uses: 'actions/setup-node@v4', with: {
     'node-version': 22, cache: 'npm', 'cache-dependency-path': 'web-everything/package-lock.json\nfrontierui/package-lock.json\n',
