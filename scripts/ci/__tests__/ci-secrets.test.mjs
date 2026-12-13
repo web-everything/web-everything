@@ -177,7 +177,10 @@ function issues(doc, file) {
     if (job.secrets === 'inherit') out.push('inherited-secrets');
     const environment = typeof job.environment === 'string' ? job.environment : job.environment?.name;
     if (raw.includes('WE_APP_PRIVATE_KEY') && !(file === 'ci-timings-refresh.yml' && name === 'publish' && environment === 'we-app')) out.push('unprotected-fleet-key');
-    if (raw.includes('secrets.') && !job.uses && !['ubuntu-latest', 'ubuntu-24.04', 'macos-latest'].includes(job['runs-on'])) out.push('untrusted-secret-runner');
+    // Preserve #5027's existing runner switch; no other job, workflow or expression is admitted.
+    const shardRunner = file === 'ci.yml' && name === 'test-shard' &&
+      job['runs-on'] === "${{ vars.WE_SHARD_RUNNER || 'ubuntu-latest' }}";
+    if (raw.includes('secrets.') && !job.uses && !shardRunner && !['ubuntu-latest', 'ubuntu-24.04', 'macos-latest'].includes(job['runs-on'])) out.push('untrusted-secret-runner');
     if (String(JSON.stringify(job['runs-on'])).includes('self-hosted')) out.push('self-hosted-runner');
     if (environment === 'we-app' && (file !== 'ci-timings-refresh.yml' || name !== 'publish' ||
       !isDeepStrictEqual(triggers.sort(), ['schedule', 'workflow_dispatch']) || !isDeepStrictEqual(job, expectedPublish(propose)))) out.push('unreviewed-we-app-job');
@@ -220,6 +223,32 @@ describe('CI sibling credential boundary', () => {
   it('accepts a narrowly scoped reader and refuses unreadable input', () => {
     expect(issues(base(), 'ci.yml')).toEqual([]);
     for (const doc of [null, '', {}, { on: {}, jobs: null }]) expect(issues(doc, 'ci.yml')).toContain('unreadable-workflow');
+  });
+  it('accepts the existing shard runner switch only in ci.yml test-shard', () => {
+    const doc = base();
+    doc.jobs['test-shard'] = doc.jobs.standards;
+    delete doc.jobs.standards;
+    doc.jobs['test-shard']['runs-on'] = "${{ vars.WE_SHARD_RUNNER || 'ubuntu-latest' }}";
+    expect(issues(doc, 'ci.yml')).toEqual([]);
+    const fleet = structuredClone(doc);
+    fleet.jobs['test-shard'].env = { KEY: '${{ secrets.WE_APP_PRIVATE_KEY }}' };
+    expect(issues(fleet, 'ci.yml')).toContain('unprotected-fleet-key');
+    expect(issues(doc, 'other.yml')).toContain('untrusted-secret-runner');
+    doc.jobs.standards = doc.jobs['test-shard'];
+    delete doc.jobs['test-shard'];
+    expect(issues(doc, 'ci.yml')).toContain('untrusted-secret-runner');
+  });
+  it.each([
+    "${{ vars.RUNNER || 'ubuntu-latest' }}",
+    "${{ vars.WE_SHARD_RUNNER }}",
+    "${{ vars.WE_SHARD_RUNNER || 'self-hosted' }}",
+    "${{ vars.WE_SHARD_RUNNER || 'ubuntu-latest' || vars.RUNNER }}",
+  ])('refuses an altered shard runner expression: %s', (runner) => {
+    const doc = base();
+    doc.jobs['test-shard'] = doc.jobs.standards;
+    delete doc.jobs.standards;
+    doc.jobs['test-shard']['runs-on'] = runner;
+    expect(issues(doc, 'ci.yml')).toContain('untrusted-secret-runner');
   });
   it('rejects workflow-level fleet credentials outside the protected publisher', () => {
     const doc = base();

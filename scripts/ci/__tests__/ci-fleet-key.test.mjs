@@ -8,7 +8,8 @@ import { isDeepStrictEqual } from 'node:util';
 // job reachable from pull_request, merge_group, workflow_call or a branch dispatch, because those jobs run
 // PR-controlled installs, builds and tests. Frontierui checkouts use the scoped reader App only and never persist
 // credentials into .git/config. Limit: this stops install/dependency code reaching the key; it does not stop
-// a same-repo PR that edits the YAML itself (the main-only we-app environment closes that).
+// a same-repo PR that edits the YAML itself. Environment/key restrictions are tracked separately by
+// WE-APP-ENVIRONMENT-FLEET-KEY; these tests do not verify that external configuration.
 const KEY = 'WE_APP_PRIVATE_KEY';
 const FUI = 'frontier-ui/frontierui';
 const FUI_TOKEN = '${{ steps.fui-app-token.outputs.token }}';

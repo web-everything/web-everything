@@ -1,4 +1,4 @@
-# The fleet key is admitted only by the main-only we-app environment.
+# Fleet-key environment restrictions are tracked separately by WE-APP-ENVIRONMENT-FLEET-KEY.
 # Measurement runs dependencies without that key; publish treats its output as untrusted data.
 name: Refresh CI test timings
 'on':
