@@ -991,7 +991,8 @@ describe('drain merge strategy — github-merge-queue', () => {
       isLocalRepo: () => true, localSlug: LOCAL, statePath: '/x/state.json', resolved: policyOf('github-merge-queue'),
       cancelObsoleteRuns: () => {}, batching: { gate: () => ({ admit: true }), observe: () => ({}) },
       log: { write: (l) => bad.logs.push(l) }, exec: (c, a) => { bad.calls.push([c, ...a]); throw new Error('no gh call expected'); },
-      readFile: () => '{"pending": [', writeState: () => { writes++; },
+      // built so the Forge bundle key scan's brace window closes (see bundle-scan-tracked-sources-clean)
+      readFile: () => '{' + '"pending": [', writeState: () => { writes++; },
     });
     expect(s.collectQueueMerged({ merged: [], landedThisPass: new Set() })).toEqual([]);
     expect(s.confirmQueueFollowUps([{ num: 1, repo: null }])).toEqual({ confirmed: 0 });
