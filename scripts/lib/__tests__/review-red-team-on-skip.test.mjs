@@ -884,6 +884,40 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     expect(decide({ rawPrs: [{ number: pr, headRefOid: head, comments: f.comments }], readStatus: () => f.status,
       readCheckFact: () => f.checkFact, lastDispatch: new Map([[`${repo}#${pr}@${head}`, 2_000_000]]) }).why).toBe('retry cooldown active');
   });
+  it('a released prior result cannot authorize a non-owed review except the sanctioned changes verdict', () => {
+    const f = witness();
+    const w = { repo, pr, head, rawWriter: { parsed: f.status }, newest: payload(), seats: [{ status: 'ok' }],
+      markers: { retry: false, redispatch: null } };
+    const options = { comments: f.comments, checkFact: f.checkFact, standingRuling: null, releaseSetting: f.setting,
+      operatorRulings: f.operatorRulings, now: 2_000_000, env: {}, probe: {}, setting: { retryCooldownMin: 30 } };
+    const fresh = { mode: 'fresh', retry: true, ruledRerun: f.id };
+    expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
+    expect(planRedTeamRecovery(w, options)).toMatchObject(fresh);
+    for (const [name, verdict] of [
+      ['missing verdict', undefined],
+      ['null verdict', null],
+      ['missing verdict name', {}],
+      ['unknown verdict', { verdict: 'unknown' }],
+      ['needs-human', { verdict: 'needs-human' }],
+      ['unresolved human gate', { verdict: 'needs-human', humanRequired: true }],
+      ['prevention-outstanding', { verdict: 'prevention-outstanding' }],
+      ['reject', { verdict: 'reject' }],
+    ]) {
+      w.newest = { ...payload(), verdict };
+      if (name === 'missing verdict') delete w.newest.verdict;
+      const before = structuredClone(w);
+      expect(redTeamOwedFor(w.newest), name).toBe(false);
+      expect(planRedTeamRecovery(w, options), name).toEqual({ rawWriter: w.rawWriter, executionPrior: f.status,
+        mode: 'skip', why: 'newest review does not owe a pass' });
+      expect(w, name).toEqual(before);
+    }
+    w.newest = { ...payload(), verdict: { verdict: 'changes' } };
+    expect(redTeamOwedFor(w.newest)).toBe(false);
+    expect(planRedTeamRecovery(w, options)).toMatchObject(fresh);
+    w.newest = { ...payload(), verdict: { verdict: 'prevention-outstanding' }, findings: { ...payload().findings, confirm: 'accept' } };
+    expect(redTeamOwedFor(w.newest)).toBe(true);
+    expect(planRedTeamRecovery(w, options)).toMatchObject(fresh);
+  });
   const released = f => ruledRuns.releasedRuledRedTeamResult?.({ ...f, sealed: sealedFromStatus(f.status, f.head) });
   function standingGrantFixture(shape, { trusted = true } = {}) {
     const f = witness(), grantId = 'IC_standing_grant';

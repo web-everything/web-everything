@@ -170,11 +170,12 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
   const payload = isRealHead(provenHead) && w.newest ? { ...w.newest, trustedAcceptHead: provenHead } : w.newest;
-  // A released sealed result owes a fresh pass even when the stored panel verdict
-  // is changes. Keep this authority in the recovery proof, never in the payload.
+  // A released sealed result may override only a changes panel verdict.
+  // Keep this authority in the recovery proof, never in the payload.
   const ruled = w.markers.retry === false && ruledRedTeamRerun({ comments, checkFact, pr: w.pr, head: w.head, status: raw, repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings })
     ? releasedRuledRedTeamResult({ comments, pr: w.pr, head: w.head, sealed: sealedFromStatus(raw, w.head), repo: w.repo, standingRuling, env, setting: releaseSetting, operatorRulings }) : null;
-  if ((!redTeamOwedFor(payload) && !ruled) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
+  if ((!redTeamOwedFor(payload) && (!ruled || payload?.verdict?.verdict !== VERDICTS.CHANGES))
+    || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;
   let deathReason = 'age';
