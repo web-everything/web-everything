@@ -3249,6 +3249,10 @@ describe('resetStaleVerifyMarker (#3627 attempt-5 finding — shells verify-lane
 // lanePathOverride`), and `deliverItem`'s own end-to-end wiring is covered in the final describe block below.
 // ================================================================================================
 describe('resolveDeliveryLocus (build-path-codex-isolation-locus — which repo an item\'s own scope names)', () => {
+  it('LS-GUARD resolveDeliveryLocus reports an unregistered prefix with no profile', () => {
+    expect(resolveDeliveryLocus('outside:src/a.mjs')).toEqual({ profile: null, multiRepo: false, keys: [], unknown: ['outside'] });
+  });
+
   it('defaults to `we` for an empty/no scope — byte-identical to this wrapper\'s behavior before this '
     + 'function existed', () => {
     expect(resolveDeliveryLocus('').profile.key).toBe('we');
@@ -3988,6 +3992,30 @@ describe('deliverItem (#4349 — settles its run-store effect + releases/holds t
     store.write(run);
     return store;
   }
+
+  it.each([
+    ['outside:src/a.mjs', /unregistered repo prefix \(outside\)/],
+    ['longshoreai/longshore:backlog/x.md', /longshore.*build.*none/],
+  ])('LS-GUARD deliverItem refuses %s before acquiring a lane and releases its claim', async (scope, message) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T12:00:00Z'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(lane);
+    const provider = { spawn: vi.fn() };
+    execFileSync.mockImplementation(() => { throw new Error('unexpected subprocess before locus refusal'); });
+    try {
+      const store = seedInFlightRun('unknown-locus');
+      expect(acquireBuildDispatchClaim({ num: '9001', scope: [], owner: 'fixture-owner', pid: 1234 }).ok).toBe(true);
+      await expect(deliverItem({ item: '9001', lane: 7, scope, sessionSlug: 'conveyor-9001', runId: 'unknown-locus', effectKey: 'dispatch:0:0' }, provider, { newSessionId: () => 'uuid-fixed' })).rejects.toThrow(message);
+      expect(store.read('unknown-locus').effects[0]).toMatchObject({ status: 'failed', result: { outcome: 'unsupported-locus' }, error: expect.stringMatching(message) });
+      expect(listBuildDispatchClaims()).toEqual([]);
+      expect(execFileSync).not.toHaveBeenCalled();
+      expect(provider.spawn).not.toHaveBeenCalled();
+      if (scope.startsWith('longshore')) {
+        expect(resolveDeliveryLocus(scope)).toMatchObject({ profile: { key: 'longshore' }, multiRepo: false });
+        expect(resolveDeliveryLocus(scope)).not.toHaveProperty('unknown');
+      }
+    } finally { cwd.mockRestore(); vi.useRealTimers(); }
+  });
 
   it('#4649 settles a mixed-locus preflight without acquiring or releasing any lane', async () => {
     const store = seedInFlightRun('mixed-locus');
