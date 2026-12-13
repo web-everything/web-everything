@@ -11,6 +11,7 @@ import { newRunRecord, readRun, writeRun } from '../../operations/run-store.mjs'
 import { readRedTeamPublicationHold } from '../drain-red-team-evidence.mjs';
 import { historicalCardOnlySkipCandidate, readDrainRedTeamEvidence, recordRedTeamStatus, readRedTeamStatus, redTeamStatusDir } from '../drain-red-team-evidence.mjs';
 import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
+import { sealedStatusPath } from '../red-team-sealed-status.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
 import { pidStartTime } from '../pid-alive.mjs';
@@ -578,6 +579,278 @@ describe('status persistence and check publication share one claim', () => {
       gh: () => JSON.stringify({ headRefOid: f.head, labels: ['ready-to-merge', 'review:accepted'] }),
       postCheckRun: ({ payload: check }) => { checks.push(check); return { ok: true }; }, ...extra });
     const finished = f => ({ ...f, loopPayload: payload(f.head), status: 'finished', result: 'ran' });
+
+    describe('hold text (REDTEAM-HOLD-TEXT)', () => {
+      const policy = usePolicyFixture(new Date('2026-12-12T12:00:00Z'));
+      const BREAK = 'post-accept red team confirmed a break requiring send-back';
+      const UNREADABLE = 'red-team evidence unreadable; inspect the PR thread';
+      const X = 'scripts/lib/x.mjs:42 (broken)';
+      const finding = extra => ({ category: 'broken', file: 'scripts/lib/x.mjs', line: 42,
+        summary: 'private model prose', confirmedByRecheck: true, ...extra });
+      beforeEach(() => {
+        claimHost.active = true;
+        vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+        vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+      });
+      afterEach(() => { claimHost.active = false; vi.restoreAllMocks(); });
+      function setup() {
+        const f = fixture();
+        f.runsDir = join(mkdtempSync(join(policy.root, 'hold-')), 'runs');
+        f.env = { HOME: policy.root, WE_SHARED_RUNS_DIR: f.runsDir };
+        const checks = [];
+        const options = finishOptions(f, checks, { sealFinished: () => {}, appWriterProbe: () => {},
+          publicationLock: fn => fn(), postPublicationHold: () => ({ ok: true }),
+          host: 'fixture-host', namespace: 'fixture-namespace', readPidStart: () => 'fixture-start' });
+        return { f, input: finished(f), options, checks };
+      }
+      function seal(t, findings, keys = claimGate.sealedBreakKeys(findings)) {
+        const path = sealedStatusPath(t.f, t.f.env);
+        mkdirSync(redTeamStatusDir(t.f.env), { recursive: true });
+        writeFileSync(path, JSON.stringify({ repo: t.f.repo, pr: t.f.pr, head: t.f.head,
+          status: 'finished', result: t.input.result, sealedBreaks: keys }));
+      }
+      function unreadable(t) {
+        Object.defineProperty(t.options, 'comments', { configurable: true, get() { throw Error('fixture thread unreadable'); } });
+        return t;
+      }
+      function readable() {
+        const t = setup(), findings = [finding()];
+        // Real renderer + trusted author, matching the real finish seal: no disposition mocks.
+        t.options.comments = [{ author: { login: 'web-everything' }, body: renderRedTeamComment({
+          pr: t.f.pr, rev: t.f.head, findings, provider: 'fixture', model: 'fixture',
+          recheckStatus: 'ok', foldedVerdict: 'changes' }) }];
+        t.options.sealFinished = sealAtFinish(t.f, { findings, comments: t.options.comments });
+        return t;
+      }
+      function post(t, reason, kind = 'held') {
+        expect(recordRedTeamStatus(t.input, t.options)).toEqual({ published: true });
+        expect(t.checks).toHaveLength(1);
+        const check = t.checks[0];
+        // HT10: literals from the base payload, independent of the new reason wording.
+        const base = { held: ['completed', 'failure', 'Red team held'],
+          clear: ['completed', 'success', 'Red team clear'], progress: ['in_progress', undefined, 'Red team in progress'] }[kind];
+        expect([check.status, check.conclusion, check.output.title]).toEqual(base);
+        if (kind === 'progress') expect(check).not.toHaveProperty('conclusion');
+        const prefix = `${t.f.repo}#${t.f.pr}: `;
+        expect(check.output.summary.startsWith(prefix)).toBe(true);
+        if (reason !== undefined) expect(check.output.summary).toBe(prefix + reason);
+        return check.output.summary.slice(prefix.length);
+      }
+      it('HT1 readable break names its blocking location', () => {
+        post(readable(), `${BREAK}: ${X}`);
+      });
+      it("HT2 a send-back round with an unreadable thread names the round's break, not 'evidence unreadable'", () => {
+        const t = unreadable(setup());
+        t.input.sendBack = true; t.input.result = { findings: [finding()] };
+        post(t, `red-team round confirmed a break requiring send-back: ${X}; PR thread unreadable`);
+      });
+      it('HT3 send-back without findings names the missing location', () => {
+        const t = unreadable(setup()); t.input.sendBack = true;
+        post(t, 'red-team round confirmed a break requiring send-back: break location unreadable; PR thread unreadable');
+      });
+      it('HT4 sorts blocking buckets by rank, then integer finding index', () => {
+        const t = readable();
+        t.options.dispositionReader = () => ({ sendBack: [finding({ index: 2, file: 'scripts/lib/y.mjs' }), finding({ index: 1 })],
+          held: [finding({ index: 0 })] });
+        post(t, `${BREAK}: ${X}; +1 more`);
+      });
+      it.each([[undefined, 'scripts/lib/x.mjs (broken)'], [null, 'scripts/lib/x.mjs (broken)']])(
+        'HT5 missing line %s leaves only the file', (line, locus) => {
+          const t = readable(); t.options.dispositionReader = () => ({ sendBack: [finding({ line })], held: [] });
+          post(t, `${BREAK}: ${locus}`);
+        });
+      it('HT5 null-file seal conflict is a blocking unnamed location even without confirmed', () => {
+        const t = readable();
+        t.options.dispositionReader = () => ({ sendBack: [], held: [{ index: 0, file: null, category: 'legacy-conflict' }] });
+        post(t, `${BREAK}: unnamed location (legacy-conflict)`);
+      });
+      it.each(['bad\nfile', 'bad`file', 'x'.repeat(161)])('HT6 hostile file %s and category cannot publish model prose', file => {
+        const t = unreadable(setup()); t.input.sendBack = true;
+        t.input.result = { findings: [finding({ file, category: 'Broken!', summary: 'DO NOT PRINT THIS' })] };
+        const reason = post(t, 'red-team round confirmed a break requiring send-back: unnamed location:42 (unclassified); PR thread unreadable');
+        expect(reason).not.toContain('DO NOT PRINT THIS'); expect(reason.length).toBeLessThanOrEqual(300);
+      });
+      it('HT6 permits a scoped-package path and bounds oversized distinct-locus output', () => {
+        const t = readable(), file = ['node_modules/', 'scope/x.mjs'].join('@');
+        t.options.dispositionReader = () => ({ sendBack: [finding({ file })], held: [] });
+        post(t, `${BREAK}: ${file}:42 (broken)`);
+        const many = Array.from({ length: 1200 }, (_, index) => finding({ rank: 0, index, file: 'x'.repeat(160), line: index + 1,
+          category: 'a'.repeat(40) }));
+        const u = readable(); u.options.dispositionReader = () => ({ sendBack: many, held: [] });
+        const reason = post(u);
+        expect(reason.length).toBeLessThanOrEqual(300);
+        expect(reason).toContain('; +1199 more');
+      });
+      it.each([
+        ['GitHub', 'ghp_' + 'A'.repeat(36)],
+        ['fine-grained GitHub', 'github_pat_' + 'A'.repeat(50)],
+        ['API', 'sk-' + 'a'.repeat(24)],
+        ['AWS', 'AKIA' + 'A'.repeat(16)],
+        ['Slack', 'xoxb-' + 'A'.repeat(24)],
+      ])('HT6 scrubs %s credentials from every break-location source', (_kind, token) => {
+        const file = `config/${token}.json`;
+        const raw = unreadable(setup()); raw.input.sendBack = true;
+        raw.input.result = { findings: [finding({ file })] };
+        post(raw, 'red-team round confirmed a break requiring send-back: unnamed location:42 (broken); PR thread unreadable');
+        const sealed = unreadable(setup()); sealed.input.sendBack = true;
+        seal(sealed, [finding({ file })]);
+        post(sealed, 'red-team round confirmed a break requiring send-back: unnamed location:42 (broken); PR thread unreadable');
+        const live = readable();
+        live.options.dispositionReader = () => ({ sendBack: [finding({ file })], held: [] });
+        post(live, `${BREAK}: unnamed location:42 (broken)`);
+        for (const t of [raw, sealed, live]) expect(JSON.stringify(t.checks)).not.toContain(token);
+      });
+      it('HT6 scrubs credential-shaped categories before publication', () => {
+        const t = unreadable(setup()); t.input.sendBack = true;
+        t.input.result = { findings: [finding({ category: 'sk-' + 'a'.repeat(24) })] };
+        post(t, 'red-team round confirmed a break requiring send-back: scripts/lib/x.mjs:42 (unclassified); PR thread unreadable');
+      });
+      it('HT7 running checks await completion without an evidence claim', () => {
+        const t = setup(); t.input.status = 'running'; post(t, 'Awaiting red-team completion', 'progress');
+      });
+      it('HT8 unknown evidence fails closed with the original unreadable reason', () => {
+        post(unreadable(setup()), UNREADABLE);
+      });
+      it('HT9 clear, unsealed and no-result states retain their payload outcomes', () => {
+        const t = setup(); t.options.sealFinished = sealAtFinish(t.f); post(t, 'Red team cleared this head', 'clear');
+        const u = setup();
+        expect(post(u, undefined, 'progress')).toContain(RED_TEAM_UNSEALED_HOLD_PREFIX);
+        const v = setup(); v.options.comments = []; v.options.sealFinished = sealAtFinish(v.f, { comments: [] });
+        expect(post(v, undefined, 'progress')).toContain(RED_TEAM_NO_RESULT_HOLD_PREFIX);
+      });
+      it('HT10 send-back preserves failure even when evidence is otherwise clear', () => {
+        const t = setup(); t.input.sendBack = true; t.options.sealFinished = sealAtFinish(t.f);
+        post(t, 'Red team requires send-back');
+      });
+      it('HT11 a throwing second disposition read retains the bare break reason', () => {
+        const t = readable(); t.options.dispositionReader = () => { throw Error('changed evidence'); };
+        post(t, BREAK);
+      });
+      it('HT12 an ordinary producer-shaped round recovers its sealed break on a thread failure', () => {
+        const t = unreadable(setup()); seal(t, [finding()]);
+        post(t, `red-team round recorded a confirmed break: ${X}; PR thread unreadable; send-back not verified`);
+      });
+      it.each([{ sendBack: [], held: [] }, { sendBack: [], held: [finding({ unsealed: true })] },
+        { sendBack: [null], held: [] }, {}])('HT13 second-read disagreement %j retains only the bare reason', disposition => {
+        const t = readable(); t.input.sendBack = true; t.input.result = { findings: [finding()] };
+        t.options.dispositionReader = () => disposition; post(t, BREAK);
+      });
+      it('HT14 only the current second-read blocking break is named', () => {
+        const t = readable();
+        t.options.dispositionReader = () => ({ sendBack: [finding({ file: 'scripts/lib/y.mjs', line: 7 })], held: [] });
+        post(t, `${BREAK}: scripts/lib/y.mjs:7 (broken)`);
+      });
+      it.each([true, false])('HT15 confirmed-break policy is pinned for the second read (override=%s)', override => {
+        const t = readable();
+        const expected = override ? { broken: 'send-back', degraded: 'advisory', unconfirmed: 'advisory' }
+          : claimGate.readConfirmedBreaks({ env: t.f.env }).value;
+        if (override) t.input.confirmedBreaks = expected;
+        const reader = vi.fn(args => claimGate.readRedTeamDisposition(args)); t.options.dispositionReader = reader;
+        post(t, `${BREAK}: ${X}`);
+        expect(reader).toHaveBeenCalledOnce();
+        expect(reader.mock.calls[0][0]).toMatchObject({ repo: t.f.repo, pr: t.f.pr, head: t.f.head, env: t.f.env, setting: expected });
+        expect(redTeamEnqueueHold({ ...t.input, comments: t.options.comments, confirmedBreaks: expected, scheduled: true,
+          recorded: true })).toBe(BREAK);
+      });
+      const failures = [
+        ['throw', 'live PR view unreadable', () => { throw Error('fixture view failure'); }],
+        ['non-JSON', 'live PR view unreadable', () => 'not JSON'],
+        ['null labels', 'live PR view unreadable', f => JSON.stringify({ headRefOid: f.head, labels: null })],
+        ['moved head', "live PR head differs from this round's head", () => JSON.stringify({ headRefOid: 'c'.repeat(40), labels: [] })],
+      ];
+      it.each(failures)('HT16 %s reports its source for every knowledge state', (_name, source, gh) => {
+        for (const mode of ['finding', 'no locus', 'unknown']) {
+          const t = setup(); t.options.gh = () => gh(t.f);
+          if (mode !== 'unknown') t.input.sendBack = true;
+          if (mode === 'finding') t.input.result = { findings: [finding()] };
+          post(t, mode === 'unknown' ? UNREADABLE : `red-team round confirmed a break requiring send-back: ${mode === 'finding' ? X : 'break location unreadable'}; ${source}`);
+        }
+      });
+      it('HT17 raw sources require confirmation and drop unconfirmed earlier entries', () => {
+        const t = unreadable(setup()); t.input.result = { findings: [finding({ index: 0, file: 'wrong.mjs', confirmedByRecheck: false }), finding({ index: 1 })] };
+        post(t, `red-team round recorded a confirmed break: ${X}; PR thread unreadable; send-back not verified`);
+        for (const sendBack of [false, true]) {
+          const u = unreadable(setup()); u.input.sendBack = sendBack;
+          u.input.result = { findings: [finding({ confirmedByRecheck: false })] };
+          post(u, sendBack ? 'red-team round confirmed a break requiring send-back: break location unreadable; PR thread unreadable' : UNREADABLE);
+        }
+        const v = unreadable(setup()); v.input.result = { findings: [finding({ confirmedByRecheck: false, confirmed: true })] };
+        post(v, `red-team round recorded a confirmed break: ${X}; PR thread unreadable; send-back not verified`);
+      });
+      it('HT18 normalized helper deduplicates loci and sorts indexed entries before unindexed ones', () => {
+        const locus = escalatedEvidence.redTeamBreakLocus;
+        expect(locus([finding({ rank: 0 }), finding({ rank: 0 })])).toBe(X);
+        expect(locus([finding({ rank: 0, file: 'z.mjs' }), finding({ rank: 0, index: 2 }),
+          finding({ rank: 0, index: 1, file: 'first.mjs' })])).toBe('first.mjs:42 (broken); +2 more');
+        expect(locus([finding({ rank: 1, index: 0, file: 'held.mjs' }), finding({ rank: 0 })])).toBe(`${X}; +1 more`);
+        expect(locus([finding({ rank: 0, index: '1', file: 'first.mjs' }), finding({ rank: 0, index: 1.5 })]))
+          .toBe('first.mjs:42 (broken); +1 more');
+        for (const input of [undefined, {}, [null, 3, 'x']]) expect(locus(input)).toBeNull();
+      });
+      it.each(['not JSON', '{}', '3', '[]', '["broken"]', '["broken",null,"wrong.mjs"]'])(
+        'HT18b malformed seal key %s is skipped before falling back to input findings', key => {
+          const t = unreadable(setup()); t.input.result = { findings: [finding()] }; seal(t, [], [key]);
+          post(t, `red-team round recorded a confirmed break: ${X}; PR thread unreadable; send-back not verified`);
+        });
+      it('HT18b complete seal key validates its file and seal findings use confirmation filtering', () => {
+        const t = unreadable(setup()); seal(t, [], [JSON.stringify(['broken', null, 'bad\nfile', 42])]);
+        post(t, 'red-team round recorded a confirmed break: unnamed location:42 (broken); PR thread unreadable; send-back not verified');
+        const u = unreadable(setup()); u.input.result = { status: 'ran', comment: 'posted', findings: [finding()] };
+        post(u, `red-team round recorded a confirmed break: ${X}; PR thread unreadable; send-back not verified`);
+      });
+      it.each([0, -1, 1.5, '42', NaN, 2 ** 53])('HT19 invalid line %s is never printed', line => {
+        const t = readable(); t.options.dispositionReader = () => ({ sendBack: [finding({ line })], held: [] });
+        post(t, `${BREAK}: scripts/lib/x.mjs (broken)`);
+      });
+      it.each(['queued', 'running'])('HT20 %s send-back remains in progress without an evidence claim', status => {
+        const t = setup(); Object.assign(t.input, { status, sendBack: true });
+        post(t, 'Red team requires send-back', 'progress');
+      });
+      it('HT21 a failed hold evaluation names its source and keeps unknown evidence held', () => {
+        for (const known of [true, false]) {
+          const t = setup(); t.options.enqueueHold = () => { throw Error('fixture evaluation failure'); };
+          if (known) { t.input.sendBack = true; t.input.result = { findings: [finding()] }; }
+          post(t, known ? `red-team round confirmed a break requiring send-back: ${X}; hold evaluation failed` : UNREADABLE);
+        }
+      });
+      it('HT24 a null enqueueHold seam cannot bypass confirmed-break or unsealed-evidence holds', () => {
+        const blocked = readable(), unsealed = setup();
+        for (const t of [blocked, unsealed]) {
+          t.options.enqueueHold = () => null;
+          expect(t.input.sendBack).not.toBe(true);
+          expect(recordRedTeamStatus(t.input, t.options)).toEqual({ published: true });
+          expect(t.checks).toHaveLength(1);
+        }
+        expect(blocked.checks[0]).toMatchObject({ status: 'completed', conclusion: 'failure',
+          output: { title: 'Red team held', summary: `${blocked.f.repo}#${blocked.f.pr}: ${BREAK}: ${X}` } });
+        expect(unsealed.checks[0]).toMatchObject({ status: 'in_progress',
+          output: { title: 'Red team in progress', summary: expect.stringContaining(RED_TEAM_UNSEALED_HOLD_PREFIX) } });
+        expect(unsealed.checks[0]).not.toHaveProperty('conclusion');
+        const live = readable();
+        live.options.enqueueHold = vi.fn(() => { throw Error('test-only seam invoked outside a test'); });
+        try {
+          vi.stubEnv('VITEST', ''); vi.stubEnv('WE_UNDER_TEST', '');
+          post(live, `${BREAK}: ${X}`);
+          expect(live.options.enqueueHold).not.toHaveBeenCalled();
+        } finally { vi.unstubAllEnvs(); }
+      });
+      it('HT22 sealed breaks precede different raw input findings', () => {
+        const t = unreadable(setup()); t.input.result = { findings: [finding({ file: 'scripts/lib/y.mjs', line: 7 })] };
+        seal(t, [finding()]);
+        post(t, `red-team round recorded a confirmed break: ${X}; PR thread unreadable; send-back not verified`);
+      });
+      it.each(['unsealed', 'unreadable'])('HT23 a %s sealed source falls back to the raw finding', kind => {
+        const t = unreadable(setup()); t.input.result = { findings: [finding({ file: 'scripts/lib/y.mjs', line: 7 })] };
+        const options = t.options;
+        Object.defineProperty(options, 'comments', { get() {
+          const path = sealedStatusPath(t.f, t.f.env);
+          writeFileSync(path, kind === 'unreadable' ? '{' : JSON.stringify({ repo: t.f.repo, pr: t.f.pr,
+            head: t.f.head, status: 'finished', result: 'ran' }));
+          throw Error('fixture thread failure');
+        } });
+        post(t, 'red-team round recorded a confirmed break: scripts/lib/y.mjs:7 (broken); PR thread unreadable; send-back not verified');
+      });
+    });
 
     it('a clean bare `ran` is sealed under the claim, then its check is written once as success', () => {
       const f = fixture(), checks = [], calls = [];
