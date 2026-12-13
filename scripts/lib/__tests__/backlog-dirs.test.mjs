@@ -88,6 +88,84 @@ describe('FIX-A: real Git dirty-file guard', () => {
   });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+
+describe('FIX-A audit: primary overrides use the card owning checkout', () => {
+  function checkout(status = 'open', symlink = false) {
+    const repo = join(root, 'owning-checkout'), cards = join(repo, 'cards/nested');
+    const state = join(repo, '.claude/skills/batch-backlog-items');
+    mkdirSync(cards, { recursive: true }); mkdirSync(state, { recursive: true });
+    const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: join(root, 'no-global-config'), GIT_AUTHOR_DATE: '2026-12-12T12:00:00Z',
+      GIT_COMMITTER_DATE: '2026-12-12T12:00:00Z' };
+    const exec = vi.fn((bin, args, opts) => {
+      if (bin !== 'git' || !['init', 'config', 'add', 'commit', 'rev-parse', 'status'].includes(args[0])) {
+        throw new Error('unexpected fixture command');
+      }
+      return execFileSync(bin, args, { ...opts, env, timeout: 5000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    });
+    const git = args => exec('git', args, { cwd: repo, encoding: 'utf8' });
+    git(['init', '--quiet']); git(['config', 'user.name', 'Fixture']);
+    git(['config', 'user.email', ['fixture', 'invalid.test'].join(String.fromCharCode(64))]);
+    git(['config', 'commit.gpgsign', 'false']);
+    const path = join(cards, '9001-demo.md');
+    writeFileSync(path, seed(status, 'scope:\n  - "we:allowed.js"\n'));
+    git(['add', '--', 'cards/nested/9001-demo.md']); git(['commit', '--quiet', '-m', 'fixture']);
+    writeFileSync(join(state, 'queued.json'), JSON.stringify({ queued: [] }));
+    writeFileSync(join(state, 'prepare-hold.json'), JSON.stringify({ holds: [] }));
+    const selected = symlink ? join(root, 'selected-cards') : cards;
+    if (symlink) {
+      mkdirSync(selected);
+      symlinkSync(path, join(selected, '9001-demo.md'));
+    }
+    exec.mockClear();
+    return { repo, cards, state, path, exec, opts: { root, env: { WE_BACKLOG_DIR: selected }, config: [], exec, today: () => '2026-12-12' } };
+  }
+
+  it.each(['queued', 'prepare-held'])('refuses an unforced claim of a primary override with the owner %s guard', async guard => {
+    const f = checkout(), before = sha(f.path);
+    if (guard === 'queued') writeFileSync(join(f.state, 'queued.json'), JSON.stringify({ queued: [{ num: '9001', at: '2026-12-12T12:00:00Z' }] }));
+    else writeFileSync(join(f.state, 'prepare-hold.json'), JSON.stringify({ holds: [{ num: '9001', holder: 'owner-session', leaseUntil: '2026-12-13T12:00:00Z' }] }));
+    await expect(operation('claim', f.opts)).rejects.toThrow(new RegExp(guard));
+    expect(sha(f.path)).toBe(before);
+  });
+
+  it('uses the real card target to find owner holds and to probe dirty edits', async () => {
+    const f = checkout('open', true), before = sha(f.path);
+    writeFileSync(join(f.state, 'prepare-hold.json'), JSON.stringify({ holds: [{ num: '9001', holder: 'owner-session', leaseUntil: '2026-12-13T12:00:00Z' }] }));
+    await expect(operation('claim', f.opts)).rejects.toThrow(/prepare-held/);
+    expect(sha(f.path)).toBe(before);
+    writeFileSync(join(f.state, 'prepare-hold.json'), JSON.stringify({ holds: [] }));
+    writeFileSync(f.path, readFileSync(f.path, 'utf8') + '\nEdited target.\n');
+    const dirtyBefore = sha(f.path);
+    await expect(operation('claim', f.opts)).rejects.toThrow(/has uncommitted edits/);
+    expect(sha(f.path)).toBe(dirtyBefore);
+  });
+
+  it.each([false, true])('refuses cross-checkout resolution before reconciliation (symlink=%s)', async symlink => {
+    const f = checkout('active', symlink), before = sha(f.path);
+    writeFileSync(join(f.repo, 'out-of-scope.js'), 'changed\n');
+    const observedFiles = vi.fn(({ root: observedRoot }) => readdirSync(observedRoot).includes('out-of-scope.js') ? ['we:out-of-scope.js'] : []);
+    await expect(operation('resolve', { ...f.opts, observedFiles })).rejects.toThrow(/cross-checkout-resolve/);
+    expect(observedFiles).not.toHaveBeenCalled();
+    expect(sha(f.path)).toBe(before);
+  });
+
+  it.each(['claim', 'resolve'])('%s refuses a primary override whose owning checkout cannot be determined', async verb => {
+    const path = join(extra, '9001-demo.md'); writeFileSync(path, seed(verb === 'claim' ? 'open' : 'active'));
+    const before = sha(path);
+    const exec = vi.fn(() => { throw new Error('fixture: not a git repository'); });
+    await expect(operation(verb, { root, env: { WE_BACKLOG_DIR: extra }, config: [], exec, today: () => '2026-12-12', observedFiles: () => [] }))
+      .rejects.toThrow(/not a git repository/);
+    expect(sha(path)).toBe(before);
+  });
+
+  it.each(['', 'relative-root', '/one\n/two'])('refuses ambiguous or malformed owner output %j before running claim guards', async output => {
+    const f = checkout(), before = sha(f.path), exec = vi.fn(() => output);
+    await expect(operation('claim', { ...f.opts, exec })).rejects.toThrow(/backlog-owner-unknown/);
+    expect(sha(f.path)).toBe(before);
+  });
+});
+
 const resolve = (over = {}) => resolveBacklogDirs({ root, primary, env: {}, config: [], allowExtras: true, ...over });
 const io = (over = {}) => ({ root, env: {}, config: [extra], allowExtras: true, exec: vi.fn(() => ''), today: () => '2026-12-12', ...over });
 const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');

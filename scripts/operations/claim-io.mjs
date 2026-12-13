@@ -27,7 +27,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { idFromName, normalizeId } from '../backlog/id.mjs';
@@ -89,13 +89,16 @@ export function createClaimReader({
   exec = execFileSync,
   today = localToday,
   env = process.env, config, allowExtras = false,
+  realpath = realpathSync,
 } = {}) {
   return ({ ref }) => {
     const dirs = resolveMutationBacklogDirs({ root, primary: env.WE_BACKLOG_DIR || backlogDir(root), env, config, allowExtras });
     const entry = resolveClaimFile(ref, dirs, listFiles);
     if (!entry) return { found: false };
 
-    const { name: file, dir, abs } = entry;
+    const { name: file, dir } = entry;
+    const overridePrimary = Boolean(env.WE_BACKLOG_DIR) && dir === dirs[0];
+    const abs = overridePrimary ? realpath(entry.abs) : entry.abs;
     const ownership = dir !== dirs[0] ? { ownerDir: dir } : {};
     const rel = `${ownership.ownerDir ? 'extra' : 'backlog'}/${file}`;
     const content = readText(abs);
@@ -103,7 +106,22 @@ export function createClaimReader({
     const status = readField(content, 'status') || 'open';
 
     // Resolve aliases before locating the owning checkout's sidecars; failure refuses the read.
-    const stateRoot = ownership.ownerDir ? dirname(realpathSync(ownership.ownerDir)) : root;
+    let stateRoot = ownership.ownerDir ? dirname(realpath(ownership.ownerDir)) : root;
+    if (overridePrimary) {
+      // An override is still primary, but its card and ownership sidecars may belong to another checkout.
+      // Probe from the real file, including file symlinks and directories nested below the checkout root.
+      stateRoot = String(exec('git', ['rev-parse', '--show-toplevel'], {
+        cwd: dirname(abs), encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024,
+      })).replace(/\r?\n$/, '');
+      if (!isAbsolute(stateRoot) || /[\r\n\0]/.test(stateRoot)) {
+        throw new Error('backlog-owner-unknown: refusing claim; restore the owning checkout and retry.');
+      }
+      stateRoot = realpath(stateRoot);
+      const withinOwner = relative(stateRoot, abs);
+      if (!withinOwner || withinOwner === '..' || withinOwner.startsWith(`..${sep}`) || isAbsolute(withinOwner)) {
+        throw new Error('backlog-owner-unknown: refusing claim; restore the owning checkout and retry.');
+      }
+    }
     const queuedState = parseQueued(readTextOrEmpty(queuedPath(stateRoot), readText));
     const queued = isQueued(queuedState, id);
 

@@ -24,8 +24,8 @@ import { isTerminalStatus } from '../lib/backlog-status.cjs';
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, resolve as resolvePath } from 'node:path';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createRequire } from 'node:module';
@@ -137,6 +137,7 @@ export function createResolveReader({
   exec = execFileSync,
   today = localToday,
   env = process.env, config, allowExtras = false,
+  realpath = realpathSync,
   // Injected so the declaration's scope-drift branch is reachable in a test. The real bindings are
   // `we:scripts/lib/scope-reconcile.mjs` and the observed-file walk the CLI uses.
   reconcile = reconcileScope,
@@ -148,6 +149,18 @@ export function createResolveReader({
     if (!entry) return { found: false };
 
     const { name: file, dir, abs } = entry;
+    if (env.WE_BACKLOG_DIR && dir === dirs[0]) {
+      // Until cross-checkout mutation is activated, never reconcile an override against the caller's tree.
+      const ownerRoot = String(exec('git', ['rev-parse', '--show-toplevel'], {
+        cwd: dirname(realpath(abs)), encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024,
+      })).replace(/\r?\n$/, '');
+      if (!isAbsolute(ownerRoot) || /[\r\n\0]/.test(ownerRoot)) {
+        throw new Error('backlog-owner-unknown: refusing resolve; restore the owning checkout and retry.');
+      }
+      if (realpath(ownerRoot) !== realpath(root)) {
+        throw new Error('cross-checkout-resolve: refusing resolve while extras are locked; run resolve from the owning checkout.');
+      }
+    }
     const ownership = dir !== dirs[0] ? { ownerDir: dir } : {};
     const rel = `${ownership.ownerDir ? 'extra' : 'backlog'}/${file}`;
     const content = readText(abs);
