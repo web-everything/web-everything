@@ -125,6 +125,28 @@ it('concurrent local apply refuses with a named operator action while the first 
   expect(await h.invoke(apply, auth)).toBe(0); expect(second).toBe(1); expect(puts(h)).toHaveLength(1);
   expect(h.output.join('\n')).toMatch(/lock.*operator/);
 });
+it('case variants of GitHub owner and repository refuse concurrent apply before IO and release the shared lock', async t => {
+  for (const [owner, repo] of [['FIXTURE', 'repository'], ['fixture', 'REPOSITORY'], ['FiXtUrE', 'RePoSiToRy']]) {
+    const holder = harness(t), contender = harness(t), base = holder.run.getMockImplementation();
+    contender.profiles.owner = owner; contender.profiles.repo = repo;
+    contender.write('.profiles', contender.profiles);
+    let second;
+    holder.run.mockImplementation(async (args, options) => {
+      const result = base(args, options);
+      if (holder.calls.length === 1) second = await contender.invoke(apply, { ...auth, tmpRoot: holder.root });
+      return result;
+    });
+    expect(await holder.invoke(apply, auth)).toBe(0);
+    expect(second).toBe(1); expect(contender.calls).toEqual([]);
+    expect(contender.output.join('\n')).toMatch(/lock.*operator/);
+    expect(contender.output.join('\n')).not.toMatch(/^applied/m);
+    expect(puts(holder)).toHaveLength(1);
+    expect(readdirSync(holder.root)).toEqual(['scripts']);
+    expect(await contender.invoke(apply, { ...auth, tmpRoot: holder.root })).toBe(0);
+    expect(puts(contender)).toHaveLength(1);
+    expect(readdirSync(holder.root)).toEqual(['scripts']);
+  }
+});
 it.each([403, null])('failed or ambiguous PUT result %s refuses without applied or retry', async (status, t) => {
   const h = harness(t), base = h.run.getMockImplementation();
   h.run.mockImplementation((a, o) => { const result = base(a, o); return a.includes('PUT') ? { status, stdout: '{}' } : result; });

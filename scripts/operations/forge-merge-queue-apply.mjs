@@ -39,7 +39,8 @@ export async function main({ argv = process.argv.slice(2), env = process.env,
     let declarations = read(); validateTarget(declarations.profiles);
     if (apply) {
       const { owner, repo, rulesetId } = declarations.profiles;
-      const path = join(tmpRoot, `forge-merge-queue-${rulesetHash({ owner, repo, rulesetId })}.lock`);
+      // GitHub owner and repository names identify the same target regardless of case.
+      const path = join(tmpRoot, `forge-merge-queue-${rulesetHash({ owner: owner.toLowerCase(), repo: repo.toLowerCase(), rulesetId })}.lock`);
       try { mkdirSync(path); lock = path; } catch { refuse('apply lock unavailable; operator must resolve the existing holder'); }
       declarations = read();
       if (canonicalJson({ owner, repo, rulesetId }) !== canonicalJson(Object.fromEntries(['owner', 'repo', 'rulesetId'].map(k => [k, declarations.profiles[k]])))) refuse('target changed under lock');
