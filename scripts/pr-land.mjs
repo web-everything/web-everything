@@ -28,7 +28,8 @@
  * draft/label/marker state before reporting draftHold:true. Every incomplete hold refuses with exit 3
  * and the observed state (or unknown), never infra recovery, break-glass, ready, or a blind create replay.
  * Exact-head check admission requires no completed check-runs or non-pending statuses after publication
- * and immediately before a new create. A pre-publication 404 defers admission; it never admits a head.
+ * and immediately before a new create. A pre-publication missing-commit response (404 or GitHub's
+ * 422 "No commit found for SHA") defers admission; it never admits a head.
  * The create/label window is not atomic: checks may finish and promotion may race it; final read detects it.
  * Release is a separate operation. The handoff owns the header grammar.
  *
@@ -1140,10 +1141,12 @@ async function runCli() {
     let checks;
     try { checks = forge.headChecks(refSha); }
     catch (error) {
-      // Early evidence can refuse a known checked head without pushing. A 404 is inconclusive until
+      // Early evidence can refuse a known checked head without pushing. A missing commit is inconclusive until
       // the local commit has been published; the mandatory post-push and pre-create reads still gate creation.
       if (beforePublication && !error.signal && Number.isInteger(error.status) && error.status > 0
-        && /\bHTTP 404\b/.test(String(error.stderr ?? ''))) {
+        && (/\bHTTP 404\b/.test(String(error.stderr ?? ''))
+          || (/\bHTTP 422\b/.test(String(error.stderr ?? ''))
+            && /\bNo commit found for SHA\b/.test(String(error.stderr ?? ''))))) {
         process.stderr.write(`pr-land: draft-head-checks-await-publication — exact-head admission deferred until after push of ${refSha}\n`);
         return;
       }

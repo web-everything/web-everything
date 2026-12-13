@@ -17,6 +17,9 @@ import { readAuthorship } from '../operations/build-pr-authorship.mjs';
 import { runOperationCli } from '../operations/cli-adapter.mjs';
 
 const scripts = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+// GitHub's unknown-commit response, confirmed by the PR #7843 reviewer with gh api.
+const unknownCommitResponse = readFileSync(join(scripts, '__tests__/fixtures/gh-responses/unknown-commit-check-runs.txt'), 'utf8').trim();
+const checkRunsNegativeControls = JSON.parse(readFileSync(join(scripts, '__tests__/fixtures/gh-responses/check-runs-negative-controls.json'), 'utf8'));
 const sha = 'a'.repeat(40), hold = 'review-status:draft-withdrawn';
 const trusted = { body: '<!-- operator-park -->', author: { login: 'fixture-operator' } };
 const row = (number = 7, extra = {}) => ({ number, isDraft: true, state: 'OPEN', ...extra });
@@ -59,12 +62,20 @@ function fixture(config = {}, { sourceMutation } = {}) {
     export function gh(a) {
       record(['gh',a]); const s = JSON.parse(fs.readFileSync(dir+'/state.json'));
       const save = () => fs.writeFileSync(dir+'/state.json',JSON.stringify(s));
+      const changeState = kind => {
+        if (!kind) return;
+        if (kind === 'closed') s.rows[0].state = 'CLOSED';
+        if (kind === 'ready') s.isDraft = false;
+        if (kind === 'moved') s.headMoved = true;
+        record(['state-changed',kind]); save();
+      };
       if(consumers && s.rows.some(r=>r.state==='OPEN')) {
         const proof=consumers.probe(s,cfg.consumerState,dir); record(['boundary',proof]);
         if(cfg.consumerAct && proof.some(p=>p.promoted)) {s.isDraft=false; record(['consumer-ready',['pr','ready','7']]);} save();
       }
-      const fail = msg => { throw Object.assign(new Error(msg),{status:1,stderr:msg}); };
+      const fail = (msg, details = {}) => { throw Object.assign(new Error(msg),{status:1,stderr:msg,...details}); };
       if (a[0] === 'label') {
+        if (a[1] === 'create' && a[2] === 'review:pending') changeState(cfg.afterParkEnsure);
         if (cfg.sourceMoves === 'create' && a[1] === 'create' && a[2] === hold) moveSource();
         if (cfg.labelUnavailable) { if (a[1] === 'create') fail('denied'); return '[]'; }
         return a[1] === 'list' ? JSON.stringify([{name:hold}]) : '';
@@ -79,7 +90,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
       }
       if (a[0] === 'api') {
         if (cfg.unpublished && (!s.published || cfg.commitStillUnavailable)) {
-          record(['unpublished-commit-read', a[1]]); fail('gh: No commit found for SHA (HTTP 404)');
+          record(['unpublished-commit-read', a[1]]); fail(cfg.unpublishedError || ${JSON.stringify(unknownCommitResponse)}, cfg.unpublishedFailure);
         }
         if (cfg.unpublished) record(['published-commit-read', a[1]]);
         if (cfg.checkReadFails) fail('checks unavailable');
@@ -99,6 +110,10 @@ function fixture(config = {}, { sourceMutation } = {}) {
       }
       if (a[1] === 'view') {
         const fields = a[a.indexOf('--json')+1];
+        if (fields === 'body' && cfg.bodyReadFails) fail('body view unavailable');
+        if (fields === 'body' && cfg.bodyChanges && !s.bodyRead) {
+          s.bodyRead = true; save();
+        } else if (fields === 'body' && cfg.bodyChanges) changeState(cfg.beforeBodyEdit);
         const finalView = s.parkAttempted && fields.startsWith('isDraft,labels,comments');
         if (cfg.viewFails || (cfg.finalFails && finalView) || (cfg.commentsFail && fields === 'comments')) fail('view unavailable');
         const value = {body:'Describe the fixture change.', state:s.rows.find(r=>r.number===Number(a[2]))?.state,
@@ -114,10 +129,15 @@ function fixture(config = {}, { sourceMutation } = {}) {
       }
       if (a[1] === 'comment') {
         if (cfg.markerFails) fail('comment denied');
-        s.comments.push({body:'<!-- operator-park -->', author:{login:cfg.untrusted?'outsider':'fixture-operator'}}); save(); return '';
+        s.comments.push({body:'<!-- operator-park -->', author:{login:cfg.untrusted?'outsider':'fixture-operator'}});
+        changeState(cfg.afterMarker); save(); return '';
       }
       if (a[1] === 'edit') {
+        if (a.includes('--body') && cfg.bodyEditFails) fail('body edit denied');
         const label = a[a.indexOf('--add-label')+1];
+        if (label === 'review:pending' && cfg.afterFirstParkFailure && !s.parkAttempted) {
+          s.parkAttempted=true; changeState(cfg.afterFirstParkFailure); fail('label denied');
+        }
         if (label === 'review:pending') { s.parkAttempted=true; save(); }
         if ((cfg.holdAddFails && label === hold) || (cfg.parkFails && label === 'review:pending')) fail('label denied');
         if (a.includes('--add-label')) { if (!s.labels.includes(label)) s.labels.push(label); save(); }
@@ -179,7 +199,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
     './lib/verify-lane-gate.mjs': 'export const initializeVerifierIdentity = () => {}; export const verifyPolicyKey = () => null;',
     './conveyor/fix-procedure.mjs': 'export const pushRefusal = () => null; export const repoKeyForCheckout = () => "we"; export const callerIdentity = () => ({});',
     './lib/approval-record.mjs': 'export const readApprovalRecord = () => null;',
-    './lib/pr-size-admission.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)}; export const createSizeAdmissionRunner = () => async r => {record(['admission']); return {body:r.body,status:'small'};};`,
+    './lib/pr-size-admission.mjs': `import {record} from ${JSON.stringify(pathToFileURL(transport).href)}; export const createSizeAdmissionRunner = () => async r => {record(['admission']); return {body:r.body+${JSON.stringify(config.bodyChanges ? '\nSize admission note.' : '')},status:'small'};};`,
     './lib/pr-limit.mjs': 'export const countOpenPrsForRepo = () => ({count:0,limit:100}); export const decideOpenPr = () => ({allowed:true}); export const isBranchAllowedLive = () => false; export const isGlobalOffLive = () => false;',
     './lib/forge-land-provider.mjs': `import {createGhLandProvider as make} from ${JSON.stringify(pathToFileURL(join(scripts,'lib/forge-land-provider.mjs')).href)}; import {gh} from ${JSON.stringify(pathToFileURL(transport).href)}; export const createGhLandProvider = options => make({...options,cwd:${JSON.stringify(dir)},exec:gh});`,
     './operations/build-pr-authorship.mjs': config.builderReceipt
@@ -591,5 +611,70 @@ describe('exact-head admission after publication', () => {
     refused(r,'draft-head-checks-unknown');
     expect(writes(r)).toEqual([['git',['push','origin',sha+':refs/heads/lane/held-fixture']]]);
     expect(r.calls.filter(c => c[0]==='unpublished-commit-read')).toHaveLength(2);
+  });
+  it('an unrelated 422 refuses before publication', () => {
+    const r = fixture({unpublished:true,unpublishedError:checkRunsNegativeControls.unrelatedValidation}).run();
+    refused(r,'draft-head-checks-unknown');
+    expect(writes(r)).toEqual([]);
+  });
+  it('retains the legacy pre-publication 404 deferral', () => {
+    const r = fixture({unpublished:true,unpublishedError:checkRunsNegativeControls.legacyNotFound}).run();
+    expect(r.status,r.stderr).toBe(0);
+    expect(r.result.draftHold).toBe(true);
+    expect(creates(r)).toHaveLength(1);
+  });
+  it.each([{signal:'SIGTERM'},{status:null},{status:0}])('missing-commit stderr cannot defer an interrupted or indeterminate child: %j', unpublishedFailure => {
+    const r = fixture({unpublished:true,unpublishedFailure}).run();
+    refused(r,'draft-head-checks-unknown');
+    expect(writes(r)).toEqual([]);
+  });
+});
+
+describe('held-draft body guard wiring on reused PRs', () => {
+  const reused = {rows:[row()],labels:[hold],comments:[trusted],bodyChanges:true};
+  const bodyEdits = r => ghCalls(r).filter(a => a[1] === 'edit' && a.includes('--body'));
+  it('edits a changed size-admission body while the reused draft is still valid', () => {
+    const r = fixture(reused).run();
+    expect(r.status,r.stderr).toBe(0);
+    expect(bodyEdits(r)).toHaveLength(1);
+    expect(bodyEdits(r)[0].at(-1)).toContain('Size admission note.');
+    expect(creates(r)).toEqual([]);
+  });
+  it.each(['closed','ready','moved'])('refuses a reused PR %s before the size-admission body edit', beforeBodyEdit => {
+    const r = fixture({...reused,beforeBodyEdit}).run();
+    refused(r,'draft-hold-not-confirmed');
+    expect(r.result.detail).toContain('pre-write state refused');
+    expect(r.calls).toContainEqual(['state-changed',beforeBodyEdit]);
+    expect(bodyEdits(r)).toEqual([]);
+  });
+  it.each(['bodyReadFails','bodyEditFails'])('makes %s terminal instead of swallowing body IO failure', flag => {
+    const r = fixture({...reused,[flag]:true}).run();
+    refused(r,'draft-create-uncertain');
+    expect(r.result.detail).toContain('body IO failed:');
+    expect(bodyEdits(r)).toHaveLength(flag === 'bodyReadFails' ? 0 : 1);
+    expect(ghCalls(r).filter(a => a.includes('--add-label'))).toEqual([]);
+  });
+});
+
+describe('held-draft park-label guard call sites', () => {
+  const parkAdds = r => ghCalls(r).filter(a => a[1] === 'edit' && a.includes('review:pending'));
+  it.each(['closed','ready','moved'])('refuses %s after the marker before provisioning the park label', afterMarker => {
+    const r = fixture({afterMarker}).run();
+    refused(r,'draft-hold-not-confirmed');
+    expect(r.calls).toContainEqual(['state-changed',afterMarker]);
+    expect(ghCalls(r).filter(a => a[0] === 'label' && a[2] === 'review:pending')).toEqual([]);
+    expect(parkAdds(r)).toEqual([]);
+  });
+  it.each(['closed','ready','moved'])('refuses %s during park-label provisioning before the first add', afterParkEnsure => {
+    const r = fixture({afterParkEnsure}).run();
+    refused(r,'draft-hold-not-confirmed');
+    expect(r.calls).toContainEqual(['state-changed',afterParkEnsure]);
+    expect(parkAdds(r)).toEqual([]);
+  });
+  it.each(['closed','ready','moved'])('rechecks %s after a failed park-label add before retrying', afterFirstParkFailure => {
+    const r = fixture({afterFirstParkFailure}).run();
+    refused(r,'draft-hold-not-confirmed');
+    expect(r.calls).toContainEqual(['state-changed',afterFirstParkFailure]);
+    expect(parkAdds(r)).toHaveLength(1);
   });
 });
