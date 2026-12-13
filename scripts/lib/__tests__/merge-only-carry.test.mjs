@@ -24,14 +24,14 @@ const fix = `**fix-run: codex repair unproductive on ${oldHead.slice(0, 9)}**\n\
 const result = `<!-- we:red-team-advisory pr=${pr} rev=${oldHead} -->\n\nRed team not required on this head: not owed (stored review)`;
 const thread = () => [c(`<!-- reviewed-sha: ${oldHead} -->`, 'chalbert'), c(result),
   c('<!-- we:red-team-gate pr=7827 rev=' + oldHead + ' outcome=card-queued -->'),
-  c(exit(), 'chalbert'), c('Removed from the merge queue: CI FAILURE.'),
+  c(exit(), 'chalbert'), c(route()),
   c('<!-- fix-begin: fixture -->'), c('<!-- drain-skip: fixture -->')];
 const move = (toSha = head) => ({ ok: true, fromSha: oldHead, toSha, mainParent: 'c'.repeat(40), patchId: 'd'.repeat(40) });
 const fixture = () => ({ repo, env: {}, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
   rawPrs: [{ number: pr, headRefOid: head, comments: thread().slice(0, 5), reviews: [], labels: ['review:accepted'] }],
   // The merge head has no completed review: refusing the carry must retain the unfinished-review escalation.
-  readSeal: () => null, readEvidence: () => ({ ok: false, reason: 'review-unfinished' }),
-  readStatus: () => null, readCarry: () => null, readWitness: null, readReviewRuns: () => [], headNeverReviewed: () => false,
+  readSeal: () => null, readEvidence: () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }),
+  readStatus: () => null, readCarry: () => null, readWitness: () => ({ rawWriter: { parsed: null } }), readReviewRuns: () => [], headNeverReviewed: () => false,
   proveMergeOnlyMove: ({ toSha }) => move(toSha), mergeOnlyCarry: { value: 'on', source: 'fixture' },
   carryAcrossRebase: { value: 'on', source: 'fixture' }, now: 2_000_000,
   setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map() });
@@ -207,10 +207,11 @@ describe('head-bound notes and carry-only planning', () => {
   it('HB3 modified, wrong-head, wrong-scope or non-operator exit rulings refuse', () => {
     for (const comment of [c(exit() + '\nprose', 'chalbert'), c(exit({ head }), 'chalbert'), c(exit({ pr: pr + 1 }), 'chalbert'), c(exit())]) expect(note(comment)).toBe(false);
   });
-  it('HB4 MQ removal permits only the drain and one bounded line without markup', () => {
+  it('HB4 MQ removal requires head-bound route evidence; bounded prose alone never qualifies', () => {
     for (const comment of [c('Removed from the merge queue: CI FAILURE.', 'chalbert'), c('Removed from the merge queue: CI\nFAILURE.'),
       c('Removed from the merge queue: <!-- verdict -->.'), c('Removed from the merge queue: ' + 'x'.repeat(301) + '.')]) expect(note(comment)).toBe(false);
-    expect(verdict([...thread().slice(0, 3), c('Removed from the merge queue: review — changes requested.')])).not.toBeNull();
+    expect(verdict([...thread().slice(0, 3), c(route())])).not.toBeNull();
+    expect(verdict([...thread().slice(0, 3), c('Removed from the merge queue: review — changes requested.')])).toBeNull();
   });
   it('HB5 real changes, rearm, stand-down and unknown comments still block', () => {
     for (const body of ['🔁 review — changes requested', '🔧 conveyor fix — re-armed for re-review', '🛑 conveyor fix — stood down', 'unknown hold'])

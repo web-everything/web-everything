@@ -19,6 +19,7 @@ import { gateOutcomesForHead, parseRedTeamComment, redTeamGateMarker, redTeamRes
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import * as dispatchPlanning from '../review-dispatch.mjs';
 import { buildExitRulingMark } from '../../conveyor/exit-ruling-mark.mjs';
+import { buildMqFailureRoute } from '../../lib/mq-failure-route.mjs';
 import { reviewRounds } from '../../conveyor/takeover-budget.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
@@ -49,7 +50,9 @@ describe('merge-only carry jobs', () => {
   function onlyFixture() {
     const io = fixture(), comments = [trusted(`<!-- reviewed-sha: ${a} -->`), trusted(clearA), trusted(gateA),
       trusted(buildExitRulingMark({ repo, pr: 1, head: a, fixRounds: 0, reviewRounds: 0, key: 'review.loop.exit.PR1', setAt: '2026-12-13 12:00 ET' })),
-      { author: { login: 'plateau-merger' }, body: 'Removed from the merge queue: CI FAILURE.' }];
+      // Only producer-rendered, head-bound CI evidence can cross the merge proof.
+      { author: { login: 'plateau-merger' }, body: buildMqFailureRoute({ repo, pr: 1, head: a,
+        complete: true, failureProven: true, failedJobs: ['test'], testFiles: [], assertions: [] }) }];
     comments.forEach((c, i) => { c.id = `fixture-${i}`; c.createdAt = `2026-12-13T12:0${i}:00Z`; });
     return { ...io, root: state.root, now: () => Date.parse('2026-12-13T13:00:00Z'),
       mergeOnlyCarrySetting: () => ({ value: 'on', source: 'fixture' }),
@@ -124,12 +127,13 @@ describe('merge-only carry jobs', () => {
     expect(run(io)).toMatchObject({ outcome: 'carry-refused' }); noRound(io); expect(io.postCarryComment).not.toHaveBeenCalled();
     expect(io.log).toHaveBeenCalledWith(expect.stringMatching(/merge-only carry refused .*fresh review and red team owed/));
   });
-  it.each(['head', 'hold', 'unknown comment', 'reviews'])('RJ2 rechecks %s immediately before writes', kind => {
+  it.each(['head', 'hold', 'unknown comment', 'unbound queue removal', 'reviews'])('RJ2 rechecks %s immediately before writes', kind => {
     const io = onlyFixture(), read = io.readCarryEvidence; let reads = 0;
     io.readCarryEvidence = () => { const e = read(); if (++reads >= 2) {
       if (kind === 'head') e.headSha = p;
       if (kind === 'hold') e.labels.push('review:human');
       if (kind === 'unknown comment') e.comments.push(trusted('Do not merge'));
+      if (kind === 'unbound queue removal') e.comments.push({ author: { login: 'plateau-merger' }, body: 'Removed from the merge queue: CI FAILURE.' });
       if (kind === 'reviews') e.reviews = null;
     } return e; };
     expect(run(io)).toMatchObject({ outcome: 'carry-refused' });
