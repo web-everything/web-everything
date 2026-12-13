@@ -789,6 +789,27 @@ describe('status persistence and check publication share one claim', () => {
           post(t, known ? `red-team round confirmed a break requiring send-back: ${X}; hold evaluation failed` : UNREADABLE);
         }
       });
+      it('HT24 a null enqueueHold seam cannot bypass confirmed-break or unsealed-evidence holds', () => {
+        const blocked = readable(), unsealed = setup();
+        for (const t of [blocked, unsealed]) {
+          t.options.enqueueHold = () => null;
+          expect(t.input.sendBack).not.toBe(true);
+          expect(recordRedTeamStatus(t.input, t.options)).toEqual({ published: true });
+          expect(t.checks).toHaveLength(1);
+        }
+        expect(blocked.checks[0]).toMatchObject({ status: 'completed', conclusion: 'failure',
+          output: { title: 'Red team held', summary: `${blocked.f.repo}#${blocked.f.pr}: ${BREAK}: ${X}` } });
+        expect(unsealed.checks[0]).toMatchObject({ status: 'in_progress',
+          output: { title: 'Red team in progress', summary: expect.stringContaining(RED_TEAM_UNSEALED_HOLD_PREFIX) } });
+        expect(unsealed.checks[0]).not.toHaveProperty('conclusion');
+        const live = readable();
+        live.options.enqueueHold = vi.fn(() => { throw Error('test-only seam invoked outside a test'); });
+        try {
+          vi.stubEnv('VITEST', ''); vi.stubEnv('WE_UNDER_TEST', '');
+          post(live, `${BREAK}: ${X}`);
+          expect(live.options.enqueueHold).not.toHaveBeenCalled();
+        } finally { vi.unstubAllEnvs(); }
+      });
       it('HT22 sealed breaks precede different raw input findings', () => {
         const t = unreadable(setup()); t.input.result = { findings: [finding({ file: 'scripts/lib/y.mjs', line: 7 })] };
         seal(t, [finding()]);

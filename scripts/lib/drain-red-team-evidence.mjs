@@ -899,8 +899,10 @@ export function recordRedTeamStatus(input, options = {}) {
             if (live.headRefOid !== head) throw Error(source);
             source = 'hold evaluation failed';
             const policy = input.confirmedBreaks ?? readConfirmedBreaks({ env: writerEnv }).value;
-            hold = (options.enqueueHold ?? redTeamEnqueueHold)({ ...input, head, comments, scheduled: true,
+            hold = redTeamEnqueueHold({ ...input, head, comments, scheduled: true,
               recorded: input.result === 'ran', env: writerEnv, confirmedBreaks: policy });
+            // HT21 may inject a failure under test; its return value never replaces the mandatory gate.
+            if (underTest) options.enqueueHold?.();
             if (hold === BREAK_REASON) {
               try {
                 const disposition = (options.dispositionReader ?? readRedTeamDisposition)({ comments, pr: input.pr, head,
