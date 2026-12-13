@@ -23,11 +23,11 @@ function probe(root) {
   { encoding: 'utf8', timeout: 10000, maxBuffer: 65536, cwd: root });
   return run.status === 0 ? JSON.parse(run.stdout.trim().split('\n').at(-1)) : null;
 }
-const violations = (out) => {
+export const violations = (out) => {
   if (!out) return ['probe failed (fix presence is decided by behaviour)'];
   const found = [];
-  if (out.critical.executor === 'claude') found.push('critical stronger-model repair launched Claude');
-  if (out.takeover.executor === 'claude') found.push('critical takeover launched Claude');
+  if (!['codex', 'antigravity'].includes(out.critical?.executor) || out.critical?.requiresReview !== true) found.push('critical stronger-model repair requires a direct executor and review');
+  if (!['codex', 'antigravity'].includes(out.takeover?.executor) || out.takeover?.requiresReview !== true) found.push('critical takeover requires a direct executor and review');
   if (out.exhausted.executor !== 'claude') found.push(`exhausted chain did not reach Claude last: ${out.exhausted.executor}`);
   if (out.mode !== 'direct') found.push(`default invocation mode is ${out.mode}, expected direct`);
   return found;

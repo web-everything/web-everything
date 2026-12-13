@@ -59,7 +59,7 @@ import {
   RUNNER_LOCK_ROOT, makeOwner,
   acquireRunnerLease, heartbeatRunnerLease, releaseRunnerLeaseIfOwned,
 } from './runner-lock.mjs';
-import { runReconcileFixDispatch, writePrivateBorrowedPrompt, routeFixExecutor } from '../../scripts/conveyor/reconcile-fix-dispatch.mjs';
+import { runReconcileFixDispatch, writePrivateBorrowedPrompt, fixExecutorRouteFor } from '../../scripts/conveyor/reconcile-fix-dispatch.mjs';
 import { runAwaitVerifyPassDefault, formatAwaitVerifyLines } from '../../scripts/conveyor/await-verify-pass.mjs';
 // xn025gx (fixer proposal A1 + A2 part 1, rulings P1/P2) — the fast push-on-green loop and the active-only fix slot.
 import { withCiHealCycleLock, spawnCiHealLoop, createCiHealLoopController } from '../../scripts/conveyor/ci-heal-loop.mjs';
@@ -89,7 +89,6 @@ import { defaultListBounced, runOrphanFixRoundPass } from '../../scripts/conveyo
 import { createStaleBaseGate } from '../../scripts/conveyor/stale-base-refresh.mjs';
 import { resolveRepairExecutorChains } from '../../scripts/lib/fix-executor-chain.mjs';
 import { resolveAiRouting, aiRoutingInputs, AI_ROUTING_STANDARD } from '../../scripts/lib/ai-routing.mjs';
-import { criticalWorkVerdict } from '../../scripts/lib/critical-work.mjs';
 import { createFixBorrowGate, resolveFixExecutorSetting, createRoutedCiHealDispatch } from '../../scripts/lib/fix-slot-borrow.mjs'; // card 87: borrow a free builder slot
 import { listBuildDispatchClaims } from '../../scripts/conveyor/build-dispatch-claim.mjs';
 import { fixLauncherAvailable, fixDetachedProvider } from '../../scripts/operations/dispatch-providers/fix.mjs';
@@ -1323,10 +1322,9 @@ export async function runTickAllRepos({
   }) : null;
   const executorSetting = resolveFixExecutorSetting();
   const chains = resolveRepairExecutorChains({ aiRouting: resolveFixChainInput() });
-  const fixExecutorRoute = (planned) => routeFixExecutor(planned, {
+  const fixExecutorRoute = planned => fixExecutorRouteFor({
     setting: executorSetting, chain: chains[planned.kind === 'ci-heal' ? 'ci-heal' : 'fix'], fixSettings, launcherAvailable: e => fixLauncherAvailable(e),
-    criticalFor: planned => criticalWorkVerdict({ taskType: planned.kind === 'ci-heal' ? 'ci-heal' : 'fix', filesTouched: planned.scope ?? [] }).critical,
-  });
+  })(planned);
   const routedCiHealTick = (options) => {
     let entries = [];
     return runReconcileCiHealDispatch({ ...options,

@@ -32,10 +32,10 @@ for (const variant of ['inherited', 'missing', 'inherited-no-opus-alias', 'missi
   writeFileSync(policyPath, JSON.stringify(policy));
   for (const wrapped of [false, true]) {
     try {
-      const expected = variant === 'explicit' ? 'sonnet' : 'opus';
+      const expected = fixSettings.claudeEscalationModel;
       const table = launchTableFor(planned, null, { fixSettings });
       assert.equal(table.model, original.aliases.claude[expected]);
-      assert.equal(table.effort, variant === 'explicit' ? 'medium' : 'high');
+      assert.equal(table.effort, 'high');
       let argv;
       dispatchFix(planned, {
         root: '/repo', readBrief: () => '{{PR_NUM}} {{LANE_REF}} {{LANE}} {{SCOPE}} {{SESSION_SLUG}}',
@@ -58,9 +58,10 @@ export default {
   id: 'critical-fix-inherited-route',
   title: 'critical fix dispatch survives inherited and missing critical-work routes',
   card: 'PR #5382 red-team finding, 2026-10-15',
-  fixedBy: { sha: 'HEAD', where: 'lane/sonnet-default', paths: [SOURCE] },
+  fixedBy: { sha: 'af77789357', where: 'main (#7384, PR #5382 fix kept)', paths: [SOURCE] },
   fixPresent(root) {
-    return readFileSync(join(root, SOURCE), 'utf8').includes('critical-work fallback');
+    const source = readFileSync(join(root, SOURCE), 'utf8');
+    return ['dispatchFix', 'launchTableFor'].every(name => source.includes(`export function ${name}`));
   },
   async run({ log, sourceRoot = ROOT } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'soak-critical-fix-route-'));

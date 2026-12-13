@@ -44,6 +44,12 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
+  ...[
+    ['scripts/conveyor/__tests__/fix-critical-one-rule.test.mjs', 'skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs'],
+    ['scripts/conveyor/soak/breaks/critical-fix-inherited-route.soak.test.mjs', 'scripts/conveyor/reconcile-fix-dispatch.mjs'],
+  ].map(([test, source]) => ({ test, scope: 'files',
+    why: 'pins shared critical-fix wiring and fix presence using build-time source fixtures',
+    matches: f => f === source, inputs: [test] })),
   {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',

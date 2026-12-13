@@ -165,6 +165,8 @@ const SCANNER_SHAPES = [
   /readdirSync\([^)]*\b(ROOT|root|REPO_ROOT)\b[^)]*recursive/s,
   /(?:const walk = |function walk\()/,
   /readdirSync\(\s*(?:resolve|join)\((?:ROOT|root)/,
+  // Scoped source scans can read build-time fixtures and use the live scope without walking the checkout.
+  /^(?=[\s\S]*\bscanScope\s*\(\s*\))[\s\S]*\bimport\s+\w+\s+from\s+['"][^'"\r\n]+\?raw['"]/,
 ];
 // REPO-SCAN-LIST-1: exclude a descendant of an index-mode 120000 link only when the indexed target
 // supplies the same relative test through an independently listed path with identical bytes. Unique or
@@ -505,6 +507,16 @@ describe('trackedTests (REPO-SCAN-LIST-1)', () => {
 });
 
 describe('guard: every repo-scanning test is marked or deferred with a reason', () => {
+  it('detects scoped raw-source scans without relying on their registration or tag', () => {
+    const source = "import source from '../production.mjs?raw';\nconst scope = scanScope();\nexpect(source).toContain('rule');";
+    expect(SCANNER_SHAPES.some(re => re.test(source))).toBe(true);
+  });
+
+  it('does not mistake an injected scope helper unit test for a live scoped scan', () => {
+    const source = "import source from '../production.mjs?raw';\nexpect([...scanScope(env)]).toEqual(paths);";
+    expect(SCANNER_SHAPES.some(re => re.test(source))).toBe(false);
+  });
+
   it('no detected scanner is unaccounted for', () => {
     const marked = new Set(REPO_SCAN_TESTS.map((e) => e.test));
     const unaccounted = trackedTests().filter((f) => existsSync(join(root, f))

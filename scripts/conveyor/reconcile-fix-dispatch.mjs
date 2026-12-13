@@ -1543,9 +1543,12 @@ function claudeOnlyInputs(planned, { fixSettings, loadLadder, readRouted = readR
     strongerModel: !!planned.strongerModel || !!roundEscalationFor(planned, { fixSettings, loadLadder }) };
 }
 
+/** FIX CRITICAL RULE: fix and ci-heal share review care without changing providers.
+ * The verdict (task, scope and flags) is a floor; missing/blank/invalid scope fails closed.
+ * Resolved criticalGlobs can add paths, never remove verdict-critical work. */
 function criticalFixEntry(p, globs = resolveFixCriticalGlobs()) {
-  return ((p.risk === 'high' || p.humanRequired === true || p.tags?.includes('security'))
-    && criticalWorkVerdict({ ...p, filesTouched: p.scope }).critical)
+  return criticalWorkVerdict({ taskType: p.kind === 'ci-heal' ? 'ci-heal' : 'fix',
+    filesTouched: p.scope, risk: p.risk, humanRequired: p.humanRequired, tags: p.tags }).critical
     || !Array.isArray(p.scope) || !p.scope.length || p.scope.some(path => typeof path !== 'string' || !path.trim()
     || micromatch.isMatch(path.trim().replace(/^[^/:]+:/, '').replace(/^\.\//, ''), globs, { nocase: true, dot: true }));
 }
@@ -1564,6 +1567,10 @@ export function routeFixExecutor(planned, { setting, chain, fixSettings, loadLad
     && (typeof launcherAvailable === 'function' ? launcherAvailable(executor, { ...planned, ...admission, taskKind: admission?.kind }) : executor !== 'codex' || !!launcherAvailable);
   const decision = chooseFixExecutor({ ...claudeOnlyInputs(planned, { fixSettings, loadLadder, readRouted }), setting, chain, critical, launcherAvailable: available });
   return { ...decision, ...(decision.executor === 'antigravity' ? { agyAdmission: admission } : {}) };
+}
+
+export function fixExecutorRouteFor({ criticalFor, ...opts }) {
+  return planned => routeFixExecutor(planned, opts);
 }
 
 /** Every Claude escalation uses the configured repair model, regardless of review requirements. */
