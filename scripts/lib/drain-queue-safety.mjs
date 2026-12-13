@@ -111,7 +111,7 @@ function provePendingFreezeSummary({ check, repo, oid, read, readJobs }) {
 
 const MQ_AGGREGATE_JOBS = ['test', 'coverage-merge'];
 const MQ_AGGREGATE_SUMMARY_STEPS = new Map([
-  ['test', 'Gate on shard results'], ['coverage-merge', 'Require successful shards'], ['integration', 'Gate on integration results'],
+  ['test', 'Gate on shard results'], ['coverage-merge', 'Require successful shards'],
 ]);
 const validMqAggregateJobs = value => Array.isArray(value) && value.length > 0 && value.length <= 16
   && value.every(name => typeof name === 'string' && name.length <= 80
@@ -1210,7 +1210,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
     const derivedNames = failed.filter(check => derived.has(check.id)).map(check => check.name
       .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' '));
     if (cancelledRegroup) {
-      if (logReason || intrinsic.some(check => !cancelled(check))) return null;
+      if (logReason || intrinsic.some(check => !cancelled(check)))
+        return { logReason: logReason || 'cancelled/regroup has unproven failed required jobs; operator must inspect failed jobs and enqueue manually' };
       return { infra: 'cancelled-regroup', mqCancelledRetryMax: retryPolicy.mqCancelledRetryMax,
         cancelledNames: failed.filter(cancelled).map(check => String(check.name ?? 'unnamed')
           .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ')),

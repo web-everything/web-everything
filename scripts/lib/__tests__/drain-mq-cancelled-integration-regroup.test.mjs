@@ -25,7 +25,7 @@ const removed = (createdAt = '2026-11-01T13:45:00Z', oid = commit) => ({
 });
 let root, fixtures;
 
-function fixture() {
+function fixture({ integrationConclusion = 'failure' } = {}) {
   const check = (id, name, conclusion) => ({
     id, name, status: 'completed', conclusion, output: {}, head_sha: commit,
     // Actions job IDs deliberately differ from check-run IDs.
@@ -34,12 +34,12 @@ function fixture() {
   });
   const checks = [
     check(21, 'CI / integration-part (scan-chain)', 'cancelled'),
-    check(22, 'CI / integration', 'failure'), check(23, 'CI / test', 'failure'),
+    check(22, 'CI / integration', integrationConclusion), check(23, 'CI / test', 'failure'),
     check(24, 'merge-gate', 'success'), check(25, 'visual', 'skipped'),
   ];
   const jobs = new Map([
-    [9022, { id: 9022, name: checks[1].name, head_sha: commit, status: 'completed', conclusion: 'failure',
-      steps: [step('Set up job', 'success'), step('Gate on integration results', 'failure')] }],
+    [9022, { id: 9022, name: checks[1].name, head_sha: commit, status: 'completed', conclusion: integrationConclusion,
+      steps: [step('Set up job', 'success'), step('Gate on integration results', integrationConclusion)] }],
     [9023, { id: 9023, name: checks[2].name, head_sha: commit, status: 'completed', conclusion: 'failure',
       steps: [step('Set up job', 'success'), step('Gate on shard results', 'failure')] }],
   ]);
@@ -112,12 +112,21 @@ afterEach(() => {
 });
 
 describe('cancelled integration shard with derived integration/test aggregates', () => {
-  it('IR-1 retries the #7827 shape once with integration explicitly configured as an aggregate', () => {
+  it('AUDIT-1 holds a failed integration summary even when explicitly configured as an aggregate', () => {
     const f = fixture(), result = f.guard();
+    expect(result.hold, result.reason).toBe(true);
+    expect(result.reason).toContain('operator must inspect');
+    expect(result.line).not.toContain('aggregate derived: CI / integration');
+    expect(f.log.mock.calls.flat().join('\n')).not.toContain('mq-same-head-retry:');
+    expect(f.exec.mock.calls.some(([, args]) => args.includes('POST') || args.includes('mutation'))).toBe(false);
+  });
+
+  it('IR-1 retries cancelled integration jobs with a derived test aggregate', () => {
+    const f = fixture({ integrationConclusion: 'cancelled' }), result = f.guard();
     expect(result.hold, result.reason).toBe(false);
-    expect(result.line).toBe(`mq-same-head-retry: #${pr} head ${head} — failed_checks cancelled/regroup retry 1/2 (no failed required job; cancelled: CI / integration-part (scan-chain); aggregate derived: CI / integration, CI / test; PR CLEAN); derived aggregates skipped: CI / integration, CI / test`);
+    expect(result.line).toBe(`mq-same-head-retry: #${pr} head ${head} — failed_checks cancelled/regroup retry 1/2 (no failed required job; cancelled: CI / integration-part (scan-chain), CI / integration; aggregate derived: CI / test; PR CLEAN); derived aggregates skipped: CI / test`);
     expect(f.log).toHaveBeenCalledWith(result.line);
-    expect(f.jobReads).toEqual([9022, 9023]);
+    expect(f.jobReads).toEqual([9023]);
     expect(f.logReads).toEqual([]);
     expect(f.exec.mock.calls.some(([, args]) => args.some(arg => arg.includes('/workflows/')))).toBe(false);
   });
@@ -149,7 +158,7 @@ describe('cancelled integration shard with derived integration/test aggregates',
   });
 
   it('IR-6 holds after two same-head cancelled/regroup re-enqueues', () => {
-    const f = fixture();
+    const f = fixture({ integrationConclusion: 'cancelled' });
     f.events.unshift(removed('2026-11-01T11:45:00Z', 'd'.repeat(40)),
       { __typename: 'AddedToMergeQueueEvent', createdAt: '2026-11-01T11:50:00Z' },
       removed('2026-11-01T12:45:00Z', 'e'.repeat(40)),
