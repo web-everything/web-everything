@@ -1,5 +1,5 @@
 /** PR #7747: CI-heal admission must precede probation, mechanical and policy fallback selection. */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,9 +9,7 @@ export default {
   title: 'closed and fixture repair PRs cannot launch through alternate dispatch providers',
   card: 'PR #7747',
   fixedBy: { sha: 'PR-7747-repair', where: 'lane/fixture-pr-reaches-live-dispatch-1', paths: ['scripts/operations/dispatch-lane-io.mjs'] },
-  fixPresent(root) {
-    return readFileSync(join(root, 'scripts/operations/dispatch-lane-io.mjs'), 'utf8').includes('assertRepairPrAdmission(payload');
-  },
+  fixPresent: { marker: 'assertRepairPrAdmission' },
   async run() {
     const root = process.env.SOAK_TREE_ROOT || fileURLToPath(new URL('../../../../', import.meta.url));
     const io = await import(pathToFileURL(join(root, 'scripts/operations/dispatch-lane-io.mjs')).href);

@@ -1981,7 +1981,7 @@ export function readLivePrState({ repo, pr }, {
 }
 
 /** Shared repair admission for sink dispatches and direct Claude calls. Returns the effective smoke opt-in. */
-function assertRepairPrAdmission(request, { repo: targetRepo, env, allowSentinel, resolveSmoke, readLivePr }) {
+export function assertRepairPrAdmission(request, { repo: targetRepo, env, allowSentinel, resolveSmoke, readLivePr }) {
   const kind = String(request.launchKind || 'build');
   if (kind === 'fix' || kind === 'ci-heal') {
     if (typeof allowSentinel !== 'boolean') allowSentinel = resolveSmoke({ env }).allowSentinel;
