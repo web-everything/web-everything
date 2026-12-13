@@ -352,6 +352,129 @@ const deferred = () => {
 };
 
 describe('quarantine sidecar and closed PR precedence', () => {
+  it('audit fix round 1 renews later live claims before a competitor acquires during a slow PR read', async () => {
+    claims.releaseFixDispatchClaim({ ...key, owner, lockRoot });
+    const keys = [key, { ...key, pr: key.pr + 1 }];
+    const at = T0 + GRACE + 1;
+    for (const k of keys) {
+      expect(claims.acquireFixDispatchClaim({ ...k, owner, sessionId: 'owner-session', lockRoot,
+        nowMs: T0, nowIso: iso(T0), host: 'fixture-host', pid: null, leaseMinutes: 1 }).ok).toBe(true);
+      const entry = claims.readFixDispatchClaim({ ...k, lockRoot });
+      heartbeat(lockRoot, claims.fixDispatchResource(k), owner, iso(at - 59_000), null, entry.meta);
+    }
+    let elapsed = 0;
+    let competitorKey;
+    const attempts = [];
+    const prStateFor = vi.fn(({ pr }) => {
+      if (attempts.length === 0) {
+        elapsed += 2_000;
+        const later = keys.find(k => k.pr !== pr);
+        competitorKey = later;
+        attempts.push(claims.acquireFixDispatchClaim({ ...later, owner: 'competitor', lockRoot,
+          host: 'fixture-host', pid: null, nowMs: at + elapsed, nowIso: iso(at + elapsed), leaseMinutes: 1 }));
+      }
+      return 'OPEN';
+    });
+    const result = refresh({ listAgentsAll: () => keys.flatMap(k => liveRows(k)),
+      prStateFor, monotonicNow: () => elapsed, nowMs: at, nowIso: () => iso(at + elapsed) });
+    await settle();
+    expect(attempts).toEqual([{ ok: false, reason: 'held', heldBy: owner,
+      lockRoot, resource: claims.fixDispatchResource(competitorKey) }]);
+    expect(prStateFor).toHaveBeenCalledTimes(2);
+    expect(result.refreshed).toHaveLength(2);
+    expect(result.released).toBeUndefined();
+    for (const k of keys) expect(claims.readFixDispatchClaim({ ...k, lockRoot }).owner).toBe(owner);
+  });
+
+  it.each(['fix', 'fixing'].flatMap(kind => ['CLOSED', 'MERGED'].map(state => [kind, state])))(
+    'audit fix round 1 retains live %s claims on %s PRs', async (kind, state) => {
+      const k = { ...key, kind };
+      resetClaim(k);
+      const options = { listAgentsAll: () => liveRows(k), identity: () => ({ alive: true }),
+        prStateFor: () => state, monotonicNow: () => 0 };
+      const result = refresh(options); await settle();
+      refresh(options); await settle();
+      expect(claims.readFixDispatchClaim({ ...k, lockRoot })?.owner).toBe(owner);
+      expect(result.released).toBeUndefined();
+      expect(result.refreshed).toEqual([{ ...k, headSha: null, owner }]);
+      expect(recordEvent.mock.calls.map(([event]) => event.kind)).toEqual(['stale-claim-quarantined']);
+    });
+
+  it('audit fix round 1 bounds PR execution by the shortest renewed lease', async () => {
+    claims.releaseFixDispatchClaim({ ...key, owner, lockRoot });
+    const keys = [key, { ...key, pr: key.pr + 1 }];
+    const at = T0 + GRACE + 1;
+    for (const k of keys) {
+      expect(claims.acquireFixDispatchClaim({ ...k, owner, sessionId: 'owner-session', lockRoot,
+        nowMs: T0, nowIso: iso(T0), host: 'fixture-host', pid: null, leaseMinutes: 0.1 }).ok).toBe(true);
+      const entry = claims.readFixDispatchClaim({ ...k, lockRoot });
+      heartbeat(lockRoot, claims.fixDispatchResource(k), owner, iso(at - 5_000), null, entry.meta);
+    }
+    let elapsed = 0;
+    const timeouts = [];
+    const attempts = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const previousExec = execFileSyncThrottled.getMockImplementation();
+    execFileSyncThrottled.mockImplementation((_file, _args, options) => {
+      const bounded = options.throttle.execOptions(options);
+      timeouts.push(bounded.timeout);
+      elapsed += bounded.timeout;
+      for (const k of keys) attempts.push(claims.acquireFixDispatchClaim({ ...k, owner: 'competitor', lockRoot,
+        host: 'fixture-host', pid: null, nowMs: at + elapsed, nowIso: iso(at + elapsed), leaseMinutes: 0.1 }).ok);
+      throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+    });
+    let result;
+    try {
+      result = refresh({ listAgentsAll: () => keys.flatMap(k => liveRows(k)), prStateFor: claims.readPrState,
+        monotonicNow: () => elapsed, nowMs: at, nowIso: () => iso(at + elapsed) });
+    } finally { execFileSyncThrottled.mockImplementation(previousExec); }
+    await settle();
+    expect(timeouts).toEqual([5_000]);
+    expect(attempts).toEqual([false, false]);
+    expect(result.refreshed).toHaveLength(2);
+    expect(result.released).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/PR-state.*live-lease budget exhausted.*retained.*next sweep.*operator/));
+    for (const k of keys) expect(claims.readFixDispatchClaim({ ...k, lockRoot }).owner).toBe(owner);
+  });
+
+  it.each(['fix', 'fixing'].flatMap(kind => ['CLOSED', 'MERGED'].map(state => [kind, state])))(
+    'audit fix round 1 retains awaiting-verification %s claims on %s PRs', async (kind, state) => {
+      const k = { ...key, kind };
+      resetClaim(k);
+      const identity = vi.fn(() => ({ alive: false, reason: 'not-found' }));
+      const options = { listAgentsAll: () => liveRows(k).map(row => ({ ...row, state: 'done' })),
+        awaitingVerifyFor: () => ({ awaiting: true }), identity,
+        prStateFor: () => state, monotonicNow: () => 0 };
+      const result = refresh(options); await settle();
+      refresh(options); await settle();
+      expect(claims.readFixDispatchClaim({ ...k, lockRoot })?.owner).toBe(owner);
+      expect(result.released).toBeUndefined();
+      expect(result.awaiting).toEqual([{ ...k, owner }]);
+      expect(result.refreshed).toEqual([{ ...k, headSha: null, owner }]);
+      expect(identity).not.toHaveBeenCalled();
+      expect(recordEvent.mock.calls.map(([event]) => event.kind)).toEqual(['stale-claim-quarantined']);
+    });
+
+  it.each(['terminal', 'dead identity'])(
+    'audit fix round 1 permits closure release at the ceiling only with %s worker proof', proof => {
+      const options = { ...siteOptions('S2'), listAgentsAll: () => liveRows().map(row => ({
+        ...row, state: proof === 'terminal' ? 'done' : 'working',
+      })), identity: () => ({ alive: false, reason: 'not-found' }),
+      prStateFor: () => 'MERGED', monotonicNow: () => 0 };
+      expectRelease(refresh(options), 'pr-closed');
+    });
+
+  it('audit fix round 1 holds closure when awaiting-verification evidence throws at the ceiling', async () => {
+    const options = { ...siteOptions('S2'), listAgentsAll: () => liveRows().map(row => ({ ...row, state: 'done' })),
+      awaitingVerifyFor: () => { throw new Error('verification record unreadable'); },
+      prStateFor: () => 'MERGED', monotonicNow: () => 0 };
+    const result = refresh(options); await settle();
+    expect(read()?.owner).toBe(owner);
+    expect(result.released).toBeUndefined();
+    expect(recordEvent.mock.calls.map(([event]) => event.kind)).toEqual(['stale-claim-quarantined']);
+  });
+
   it('R2 a changed claim head re-emits once without reading the live head', async () => {
     const prHeadFor = vi.fn(() => 'live-head');
     const options = { ...siteOptions('S1'), prHeadFor };
