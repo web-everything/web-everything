@@ -7,13 +7,30 @@ import { dirname, join } from 'node:path';
 export const DEFAULT_BUILD_QUEUE_CACHE_MAX_AGE_MS = 300_000;
 
 export function buildQueueCacheFile(backlogDir) {
+  if (Array.isArray(backlogDir)) backlogDir = backlogDir.join('\n');
   return join(tmpdir(), `we-build-queue-cache-${process.getuid?.() ?? 'unknown'}`,
     `${createHash('sha1').update(backlogDir).digest('hex')}.json`);
 }
 
 /** Stat-only fingerprint; null disables caching when the inputs cannot be inspected. */
-export function buildQueueCacheKey({ backlogDir, configPath, next = false }) {
+export function buildQueueCacheKey({ backlogDir, dirs = [backlogDir], configPath, next = false }) {
   try {
+    if (dirs.length > 1) {
+      const parts = dirs.map(dir => {
+        try {
+          const digest = readdirSync(dir).filter(n => n.endsWith('.md')).sort().map(name => {
+            const st = statSync(join(dir, name));
+            return `${name}\0${st.mtimeMs}\0${st.ctimeMs}\0${st.size}`;
+          }).join('\n');
+          return [dir, statSync(dir).mtimeMs, createHash('sha1').update(digest).digest('hex')];
+        } catch (error) { if (error.code === 'ENOENT') return [dir, 'missing']; throw error; }
+      });
+      let configMtime;
+      try { configMtime = statSync(configPath).mtimeMs; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; configMtime = 'none'; }
+      return JSON.stringify([...parts, configMtime, next]);
+    }
+    backlogDir = dirs[0];
     const dirMtime = statSync(backlogDir).mtimeMs;
     const files = readdirSync(backlogDir).filter(name => name.endsWith('.md'));
     let maxMtime = 0; let totalSize = 0;

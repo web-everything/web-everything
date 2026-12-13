@@ -73,6 +73,7 @@ export function shapeClaimRead(raw, { ref } = {}) {
   }
   return {
     abs: String(raw.abs || ''),
+    ...(raw.ownerDir ? { ownerDir: String(raw.ownerDir) } : {}),
     rel: String(raw.rel || ''),
     id: String(raw.id || ''),
     status: String(raw.status || ''),
@@ -193,7 +194,8 @@ export function claimOperation({ readClaimContext } = {}) {
         // identical bytes on replay (a crash between `pending` and `applied`) is safe. Same reasoning as
         // `review-pr.mjs`'s staged write-up effect.
         idempotent: true,
-        payload: { abs: view.findings.read.abs, rel: view.findings.read.rel, content: view.verdict.content },
+        payload: { abs: view.findings.read.abs, rel: view.findings.read.rel, content: view.verdict.content,
+          ...(view.findings.read.ownerDir ? { ownerDir: String(view.findings.read.ownerDir) } : {}) },
       }],
     }),
   });

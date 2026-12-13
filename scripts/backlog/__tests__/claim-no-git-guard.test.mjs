@@ -59,7 +59,7 @@ describe('backlog.mjs claim never refuses on the whole working tree (#510, recon
 
   it('the path-scoped claim-first guard (claim-io.mjs) reads ONLY the single item file being claimed, best-effort', () => {
     // scoped via `-- rel` — never the whole tree — mirroring what backlog.mjs used to do inline pre-#3034.
-    expect(IO_SRC).toMatch(/exec\('git', \['status', '--porcelain', '--', rel\]/);
+    expect(IO_SRC).toMatch(/exec\('git', \['status', '--porcelain', '--', basename\(abs\)\], \{ cwd: dirname\(abs\)/);
     // best-effort: a git/IO hiccup reads as clean, never blocks a claim.
     const tryCatches = IO_SRC.match(/try \{[\s\S]*?exec\('git'[\s\S]*?\}\s*catch/g) || [];
     expect(tryCatches.length).toBe(1);

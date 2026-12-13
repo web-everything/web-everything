@@ -45,6 +45,16 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/__tests__/backlog-extra-dirs.test.mjs',
+    scope: 'files',
+    why: 'pins the extras activation lock across the named production callers using copied temporary source fixtures',
+    matches: (f) => ['scripts/backlog.mjs', 'src/_data/backlog.js', 'scripts/operations/claim-io.mjs',
+      'scripts/operations/resolve-io.mjs', 'scripts/operations/operation-bindings.mjs',
+      'scripts/operations/operator-why-io.mjs', 'scripts/operations/stale-state-io.mjs', 'scripts/lib/pr-state-io.mjs'].includes(f),
+    inputs: ['scripts/__tests__/backlog-extra-dirs.test.mjs', 'scripts/__tests__/fixtures/backlog-extra-fixture.mjs',
+      'scripts/lib/backlog-dirs.cjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',

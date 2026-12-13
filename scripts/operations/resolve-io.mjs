@@ -24,7 +24,7 @@ import { isTerminalStatus } from '../lib/backlog-status.cjs';
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -44,6 +44,7 @@ import { writeBacklogMd } from '../backlog/guarded-write.mjs';
 // (The scanner matches the pattern in comments too, so this note describes it rather than quoting it.)
 import { localToday } from '../lib/local-date.mjs';
 import { RESOLVE_EFFECT } from './resolve.mjs';
+import { resolveMutationBacklogDirs, assertMutationHome, crossCheckoutRefusal, listBacklogEntries, checkExtraWritable } from '../lib/backlog-dirs.cjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Resolved by SCRIPT LOCATION, never cwd — same reason `run-store.mjs` does it. */
@@ -79,14 +80,19 @@ const idFromName = (file) => file.replace(/\.md$/, '').split('-')[0];
  * for one id means the caller's ref does not identify an item, and resolving the wrong card is worse than
  * refusing.
  */
-export function resolveBacklogFile(ref, root, listFiles) {
+function resolveBacklogEntry(ref, root, listFiles, dirs = [backlogDir(root)]) {
   const raw = String(ref ?? '').replace(/^#/, '').trim();
   if (!raw) return null;
   const padded = /^\d+$/.test(raw) ? raw.padStart(3, '0') : raw;
-  const files = listFiles(backlogDir(root)).filter((f) => f.endsWith('.md'));
-  const matches = files.filter((f) => idFromName(f) === padded || f.replace(/\.md$/, '') === padded);
+  const files = listBacklogEntries(dirs, { readdir: listFiles });
+  const matches = files.filter(({ name: f }) => idFromName(f) === padded || f.replace(/\.md$/, '') === padded);
   if (matches.length !== 1) return null;
+  // A slug identifies a card only if its ID is unique across the entire candidate set.
+  if (files.filter(({ name }) => idFromName(name) === idFromName(matches[0].name)).length !== 1) return null;
   return matches[0];
+}
+export function resolveBacklogFile(ref, root, listFiles) {
+  return resolveBacklogEntry(ref, root, listFiles)?.name ?? null;
 }
 
 /**
@@ -130,17 +136,30 @@ export function createResolveReader({
   readText = (path) => readFileSync(path, 'utf8'),
   exec = execFileSync,
   today = localToday,
+  env = process.env, config, allowExtras = false,
+  lstat = lstatSync,
   // Injected so the declaration's scope-drift branch is reachable in a test. The real bindings are
   // `we:scripts/lib/scope-reconcile.mjs` and the observed-file walk the CLI uses.
   reconcile = reconcileScope,
   observedFiles = observedFilesForResolve,
 } = {}) {
   return ({ ref }) => {
-    const file = resolveBacklogFile(ref, root, listFiles);
-    if (!file) return { found: false };
+    const override = env.WE_BACKLOG_DIR;
+    const primary = assertMutationHome({ root, override, verb: 'resolve' });
+    const dirs = resolveMutationBacklogDirs({ root, primary, env, config, allowExtras });
+    const entry = resolveBacklogEntry(ref, root, listFiles, dirs);
+    if (!entry) return { found: false };
 
-    const abs = join(backlogDir(root), file);
-    const rel = `backlog/${file}`;
+    const { name: file, dir, abs } = entry;
+    if (dir !== dirs[0]) throw crossCheckoutRefusal('resolve');
+    try {
+      if (lstat(abs).isSymbolicLink()) throw crossCheckoutRefusal('resolve');
+    } catch (error) {
+      if (error.cause === 'backlog-cross-checkout-locked') throw error;
+      if (error.code !== 'ENOENT') throw crossCheckoutRefusal('resolve');
+    }
+    const ownership = {};
+    const rel = `${ownership.ownerDir ? 'extra' : 'backlog'}/${file}`;
     const content = readText(abs);
     const id = idFromName(file);
     const kind = readField(content, 'kind') || '';
@@ -150,10 +169,9 @@ export function createResolveReader({
     // card to find children of a story would be pure cost for a guard that cannot fire.
     const openChildren = [];
     if (kind === 'epic') {
-      for (const f of listFiles(backlogDir(root)).filter((n) => n.endsWith('.md'))) {
-        if (f === file) continue;
-        let body;
-        try { body = readText(join(backlogDir(root), f)); } catch { continue; }
+      for (const { name: f, abs: child } of listBacklogEntries(dirs, { readdir: listFiles })) {
+        if (child === abs) continue;
+        const body = readText(child);
         const parent = readField(body, 'parent');
         if (!parent || parent.replace(/^["']|["']$/g, '') !== id) continue;
         // THE HOME'S OWN PREDICATE, not an approximation of it: `openChildrenOf` in
@@ -196,7 +214,7 @@ export function createResolveReader({
       }
     }
 
-    return { found: true, abs, rel, id, kind, status, content, openChildren, scopeDeclared, offending, today: today() };
+    return { found: true, abs, rel, ...ownership, id, kind, status, content, openChildren, scopeDeclared, offending, today: today() };
   };
 }
 
@@ -207,6 +225,7 @@ export function createResolveReader({
 export function createResolveSinks({ root = REPO_ROOT } = {}) {
   return {
     [RESOLVE_EFFECT]: async (payload) => {
+      if (payload.ownerDir) checkExtraWritable(payload.abs);
       writeBacklogMd(payload.abs, payload.rel, payload.content, { root });
       return { rel: payload.rel, written: true };
     },
