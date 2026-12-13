@@ -119,6 +119,32 @@ it('T11 preserves the exact single-dir cache hash/key, and fingerprints every ex
 });
 
 describe('S1 audit: mutation evidence must be complete', () => {
+  it('retains POSIX backslash filenames in duplicate-ID and open-child refusals without admitting path traversal', async () => {
+    const card = join(primary, '9001-demo.md');
+    const duplicateName = '9001-other\\copy.md', childName = '9002-child\\slice.md';
+    const duplicate = join(primary, duplicateName), child = join(primary, childName);
+    writeFileSync(card, seed('active')); writeFileSync(duplicate, seed('active'));
+    const before = [sha(card), sha(duplicate)];
+    const opts = io({ config: [] });
+    const names = ['9001-demo.md', duplicateName];
+    const readdir = () => [...names, '../9003-outside.md', 'nested/9004-hidden.md', 'ignore.txt', '.md'];
+    expect.soft(listBacklogEntries([primary], { readdir }).map(entry => entry.name)).toEqual(names);
+    expect.soft(listBacklogFiles([primary], { readdir }).files.map(entry => entry.name)).toEqual(names);
+    for (const create of [createClaimReader, createResolveReader]) {
+      expect.soft(create(opts)({ ref: '9001' })).toEqual({ found: false });
+    }
+    expect.soft(createResolveReader(opts)({ ref: '9001-demo' })).toEqual({ found: false });
+    expect.soft([sha(card), sha(duplicate)]).toEqual(before);
+
+    rmSync(duplicate);
+    writeFileSync(card, seed('active', 'kind: epic\n'));
+    writeFileSync(child, seed('open', 'parent: "9001"\n'));
+    const epicBefore = [sha(card), sha(child)];
+    expect.soft(createResolveReader(opts)({ ref: '9001' }).openChildren).toEqual([{ num: '9002', status: 'open' }]);
+    await expect.soft(operation('resolve', opts)).rejects.toThrow(/epic with 1 open child/);
+    expect.soft([sha(card), sha(child)]).toEqual(epicBefore);
+  });
+
   it.each(['claim', 'resolve'])('%s refuses missing, unreadable and invalid extras without changing the primary card', verb => {
     const path = join(primary, '9001-demo.md');
     writeFileSync(path, seed(verb === 'claim' ? 'open' : 'active'));

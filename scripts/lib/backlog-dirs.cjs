@@ -83,7 +83,8 @@ function resolveMutationBacklogDirs(options) {
 }
 
 function listBacklogEntries(dirs, { readdir = readdirSync } = {}) {
-  return dirs.flatMap(dir => readdir(dir).filter(name => /^[^/\\]+\.md$/.test(name)).map(name => ({ name, dir, abs: join(dir, name) })));
+  // A backslash is a valid POSIX filename character; basename rejects host path separators.
+  return dirs.flatMap(dir => readdir(dir).filter(name => /^[^/]+\.md$/.test(name) && basename(name) === name).map(name => ({ name, dir, abs: join(dir, name) })));
 }
 function listBacklogFiles(dirs, options) {
   const names = new Set(), files = [], shadowed = [];
