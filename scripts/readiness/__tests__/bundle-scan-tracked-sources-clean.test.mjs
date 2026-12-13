@@ -12,6 +12,8 @@ const FILES = [
   'skills-src/conveyor/__tests__/review-daemon.test.mjs',
   'scripts/readiness/__tests__/git-bundle-transport.test.mjs',
   'scripts/lib/__tests__/drain-queue-safety.test.mjs',
+  'scripts/lib/__tests__/drain-merge-strategy.test.mjs',
+  'scripts/lib/__tests__/daemon-rebuild-overlay-main-sync.test.mjs',
   'scripts/readiness/__tests__/heavy-admission.test.mjs',
 ];
 
