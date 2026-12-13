@@ -23,12 +23,18 @@
  *                                    card 12: `covered` = tests that can reach a coverage-counted file, balanced over
  *                                    N shards; `nocov` = the rest (scripts/** tests that never load one), which CI
  *                                    runs WITHOUT --coverage (see coverage-reach.mjs). Use --shard=1/1 for nocov.
+ *   --timings-cache=<path>            unit plans only: use a regular JSON file <= 2097152 bytes with valid
+ *                                    unit/soak/integration maps and >= 90% of the full non-empty unit inventory.
+ *                                    Fall back to a validated seed, then equal weights; one timings: stderr line
+ *                                    names the source, cache reason, seed result and selected bytes' SHA-256 prefix.
+ *                                    Rejects --update, --suite=soak and --balance before reading timing inputs.
  *   node scripts/ci/shard-assign.mjs --suite=unit|soak|integration --update=<vitest-json>[,<vitest-json>...]
  *                                    rewrite that suite's timings from vitest `--reporter=json` reports
  *                                    (the CI shards upload theirs as `timing-<suite>-<shard>` artifacts)
  */
 
-import { readFileSync, writeFileSync, existsSync, realpathSync, mkdtempSync, symlinkSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, realpathSync, mkdtempSync, symlinkSync, rmSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -53,6 +59,59 @@ export function loadTimings(file = TIMINGS_FILE) {
   const parsed = JSON.parse(readFileSync(file, 'utf8'));
   assertTimingKeys(parsed);
   return { unit: parsed.unit ?? {}, soak: parsed.soak ?? {}, integration: parsed.integration ?? {} };
+}
+
+/** Checked maps match loadTimings; metadata is string-only and unit is required. */
+export function validateTimingsDoc(doc) {
+  const object = v => v !== null && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+  if (!object(doc) || !Object.hasOwn(doc, 'unit')) return null;
+  try { if (assertTimingKeys(doc) === false) return null; } catch { return null; }
+  for (const [suite, map] of Object.entries(doc)) {
+    if (suite.startsWith('_')) { if (typeof map !== 'string') return null; continue; }
+    if (!['unit', 'soak', 'integration'].includes(suite) || !object(map)) return null;
+    for (const [key, value] of Object.entries(map)) {
+      if (!key || key.includes('\0') || key.includes('\\') || key.startsWith('/') || /^[A-Za-z]:/.test(key)
+        || key.split('/').some(p => !p || p === '.' || p === '..') || !Number.isFinite(value) || value < 0) return null;
+    }
+  }
+  return { unit: doc.unit, soak: doc.soak ?? {}, integration: doc.integration ?? {} };
+}
+
+/** One non-blocking descriptor, at most limit + 1 bytes, including files growing after fstat. */
+function readBounded(path, limit, { open = openSync, fstat = fstatSync, read = readSync, close = closeSync } = {}) {
+  let fd;
+  try {
+    fd = open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const stat = fstat(fd);
+    if (!stat.isFile()) return { reason: 'unreadable' };
+    if (stat.size > limit) return { reason: 'size' };
+    const buffer = Buffer.alloc(limit + 1);
+    let used = 0, count;
+    while (used < buffer.length && (count = read(fd, buffer, used, buffer.length - used, null)) > 0) used += count;
+    return used > limit ? { reason: 'size' } : { reason: 'ok', bytes: buffer.subarray(0, used) };
+  } catch (e) { return { reason: fd === undefined && e.code === 'ENOENT' ? 'missing' : 'unreadable' }; }
+  finally {
+    // A close failure must preserve the earlier result, with no extra diagnostic.
+    if (fd !== undefined) { try { close(fd); } catch { /* Timings never fail planning on close. */ } }
+  }
+}
+
+/** Opt-in selection: cache coverage uses the whole inventory; seed coverage is deliberately unchecked. */
+export function selectTimings({ cachePath, seedPath = TIMINGS_FILE, inventory, io }) {
+  const checked = path => {
+    const input = readBounded(path, 2097152, io);
+    if (input.reason !== 'ok') return input;
+    let doc;
+    try { doc = JSON.parse(input.bytes.toString('utf8')); } catch { return { reason: 'parse' }; }
+    const timings = validateTimingsDoc(doc);
+    return timings ? { ...input, timings } : { reason: 'shape' };
+  };
+  const cache = checked(cachePath);
+  if (cache.reason === 'ok' && (!inventory.length || inventory.filter(f => Object.hasOwn(cache.timings.unit, f)).length / inventory.length < 0.9)) cache.reason = 'coverage';
+  const seed = cache.reason === 'ok' ? { reason: 'skipped' } : checked(seedPath);
+  const chosen = cache.reason === 'ok' ? cache : seed.reason === 'ok' ? seed : null;
+  return { timings: chosen?.timings ?? { unit: {}, soak: {}, integration: {} }, source: cache.reason === 'ok' ? 'cache' : chosen ? 'seed' : 'equal',
+    reason: cache.reason, seed: seed.reason, sha256: chosen ? createHash('sha256').update(chosen.bytes).digest('hex').slice(0, 12) : 'none' };
 }
 
 export function median(values) {
@@ -195,6 +254,12 @@ export function assertTimingsWriter(env = process.env) {
 
 async function main(argv) {
   const suite = (argv.find((a) => a.startsWith('--suite=')) ?? '').slice('--suite='.length);
+  const cacheFlag = argv.find(a => a.startsWith('--timings-cache='));
+  const unsupported = argv.some(a => a.startsWith('--update=')) ? 'update' : suite === 'soak' ? 'soak' : argv.includes('--balance') ? 'balance' : null;
+  if (cacheFlag && unsupported) {
+    process.stderr.write(`timings: error=unsupported-mode mode=${unsupported}\n`);
+    return 2;
+  }
   if (!['unit', 'soak', 'integration'].includes(suite)) throw new Error('usage: shard-assign.mjs --suite=unit|soak (--shard=<i>/<N> | --update=<json,...>); --suite=integration --update=<json,...>');
 
   const update = argv.find((a) => a.startsWith('--update='));
@@ -234,6 +299,8 @@ async function main(argv) {
     return 0;
   }
   let files = await listUnitTestFiles();
+  const selected = cacheFlag ? selectTimings({ cachePath: cacheFlag.slice('--timings-cache='.length), inventory: files }) : null;
+  if (selected) process.stderr.write(`timings: source=${selected.source} reason=${selected.reason} seed=${selected.seed} sha256=${selected.sha256}\n`);
   const group = (argv.find((a) => a.startsWith('--group=')) ?? '').slice('--group='.length);
   if (group && suite !== 'unit') throw new Error('shard-assign: --group only applies to --suite=unit');
   if (group && group !== 'covered' && group !== 'nocov') throw new Error('shard-assign: --group must be covered or nocov');
@@ -257,7 +324,7 @@ async function main(argv) {
   // Keep the soak CLI and its run-shard caller on the same partition (including baseline isolation).
   const mine = suite === 'soak'
     ? (await import('../conveyor/soak/shard-files.mjs')).shardFiles({ shard, total })
-    : assignByTime(files, loadTimings()[suite], total)[shard - 1];
+    : assignByTime(files, (selected?.timings ?? loadTimings())[suite], total)[shard - 1];
   if (suite === 'unit') {
     const bad = ambiguousFilters(mine, universe);
     if (bad.length) throw new Error(`shard-assign: filter is a substring of another test path: ${bad.map(([a, b]) => `${a} in ${b}`).join('; ')}`);

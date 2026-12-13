@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT } from '../shard-assign.mjs';
+import * as planner from '../shard-assign.mjs';
 
 beforeEach(() => {
   vi.stubEnv('GITHUB_ACTIONS', 'true');
@@ -241,5 +243,300 @@ describe('shard balance metrics', () => {
     expect(() => predictedBalance(['a', 'b', 'c'], { a: 1, b: 1 }, 2)).toThrow(/measured timings/);
     const timings = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`t${i}`, i % 7 === 0 ? 90 : 1 + (i % 5)]));
     expect(predictedBalance(Object.keys(timings), timings, 9)).toBeLessThanOrEqual(1.2);
+  });
+});
+
+describe('opt-in cached timings', () => {
+  const limit = 2097152;
+  const inventory = Array.from({ length: 10 }, (_, i) => `tests/f${i}.test.mjs`);
+  const seedDoc = { unit: Object.fromEntries(inventory.map((f, i) => [f, i === 0 ? 10 : 1])), soak: {}, integration: {} };
+  const cacheDoc = { unit: Object.fromEntries(inventory.map((f, i) => [f, i === 9 ? 50 : 1])) };
+  const keys = ['', '/abs.test.mjs', 'C:/x.test.mjs', 'a//b.test.mjs', 'a/b/', 'a/../b.test.mjs', './a.test.mjs', 'a/./b.test.mjs', 'a\\b.test.mjs', `a${String.fromCharCode(0)}b.test.mjs`];
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 12);
+  let root, script, seedPath, cachePath;
+  const bytes = doc => typeof doc === 'string' ? doc : JSON.stringify(doc);
+  const snapshot = dir => Object.fromEntries(readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).map(entry =>
+    [entry.name, entry.isDirectory() ? snapshot(join(dir, entry.name)) : readFileSync(join(dir, entry.name)).toString('base64')]));
+  const writeCache = doc => writeFileSync(cachePath, bytes(doc));
+  const writeSeed = doc => writeFileSync(seedPath, bytes(doc));
+  const select = (options = {}) => planner.selectTimings({ cachePath, seedPath, inventory, ...options });
+  const cli = (args = [], { flag = true, snapshotFiles = true, preload } = {}) => {
+    const before = snapshotFiles ? snapshot(root) : null;
+    const result = spawnSync(process.execPath, [...(preload ? ['--import', preload] : []), script, ...args, ...(flag ? [`--timings-cache=${cachePath}`] : [])], {
+      cwd: root, env: { PATH: '', TMPDIR: root, GITHUB_ACTIONS: 'true', GITHUB_WORKFLOW: 'Refresh CI test timings' },
+      encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
+    });
+    expect(result.error).toBeUndefined();
+    if (snapshotFiles) expect(snapshot(root)).toEqual(before);
+    if (flag) {
+      expect(result.stderr.trim().split('\n')).toHaveLength(1);
+      expect(result.stderr).toMatch(/^timings: /);
+      expect(result.stdout).not.toContain('timings:');
+      if (!args.some(a => a.startsWith('--update='))) {
+        for (const file of result.stdout.trim().split('\n').filter(Boolean)) expect(inventory).toContain(file);
+      }
+    } else expect(result.stderr).not.toContain('timings:');
+    return result;
+  };
+  const plan = (args = [], options) => cli(['--suite=unit', '--shard=1/2', ...args], options);
+  const line = (source, reason, seed, hash = 'none') => `timings: source=${source} reason=${reason} seed=${seed} sha256=${hash}\n`;
+  const expectSelection = (result, source, reason, seed, selectedBytes) => {
+    expect(result).toMatchObject({ source, reason, seed, sha256: selectedBytes === undefined ? 'none' : digest(selectedBytes) });
+  };
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'timings-cache-'));
+    const ci = join(root, 'scripts', 'ci');
+    mkdirSync(ci, { recursive: true });
+    script = join(ci, 'shard-assign.mjs');
+    seedPath = join(ci, 'test-timings.json');
+    cachePath = join(root, 'cache.json');
+    // Copy the CLI under test; all discovery, classification and soak dependencies are fixture modules.
+    writeFileSync(script, readFileSync(new URL('../shard-assign.mjs', import.meta.url)));
+    writeFileSync(join(root, 'inventory.json'), JSON.stringify(inventory));
+    const vitest = join(root, 'node_modules', 'vitest');
+    mkdirSync(vitest, { recursive: true });
+    writeFileSync(join(vitest, 'package.json'), JSON.stringify({ type: 'module', exports: { './node': './node.mjs' } }));
+    writeFileSync(join(vitest, 'node.mjs'), `import { readFileSync } from 'node:fs'; import { join } from 'node:path';
+export async function createVitest(_mode, options) { return { globTestFiles: async () => JSON.parse(readFileSync(join(options.dir, 'inventory.json'))).map(f => [null, join(options.dir, f)]), close: async () => {} }; }`);
+    writeFileSync(join(ci, 'coverage-reach.mjs'), 'export async function classifyTests(files) { return { covered: files.slice(0, 6), nocov: files.slice(6) }; }');
+    mkdirSync(join(root, 'scripts', 'conveyor', 'soak'), { recursive: true });
+    writeFileSync(join(root, 'scripts', 'conveyor', 'soak', 'shard-files.mjs'), `export function shardFiles() { return [${JSON.stringify(inventory[9])}]; }`);
+    writeSeed(seedDoc);
+    writeCache(cacheDoc);
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  describe('existing-behavior', () => {
+    it('T9 no flag: stdout unchanged and no timings line', () => {
+      // Recorded on the unchanged CLI with this exact fixture inventory and seed.
+      for (const [args, stdout] of [
+        [[], 'tests/f0.test.mjs\n'],
+        [['--group=covered'], 'tests/f0.test.mjs\n'],
+        [['--group=nocov'], 'tests/f6.test.mjs\ntests/f8.test.mjs\n'],
+      ]) {
+        const result = plan(args, { flag: false });
+        expect(result).toMatchObject({ status: 0, stdout, stderr: '' });
+      }
+    });
+
+    it('T21 no flag: update, balance and soak modes unchanged', () => {
+      expect(cli(['--suite=unit', '--balance', '--total=2'], { flag: false })).toMatchObject({ status: 0, stdout: 'predicted slowest/average 1.05\n', stderr: '' });
+      expect(cli(['--suite=soak', '--shard=1/2'], { flag: false })).toMatchObject({ status: 0, stdout: 'tests/f9.test.mjs\n', stderr: '' });
+      const report = join(root, 'report.json');
+      writeFileSync(report, JSON.stringify({ testResults: [{ name: join(root, inventory[0]), startTime: 0, endTime: 1000 }] }));
+      expect(cli(['--suite=unit', `--update=${report}`], { flag: false, snapshotFiles: false })).toMatchObject({ status: 0, stdout: 'updated unit: 1 files\n', stderr: '' });
+      expect(loadTimings(seedPath)).toEqual({ ...seedDoc, unit: { [inventory[0]]: 1 } });
+    });
+  });
+
+  describe('new-flag', () => {
+    it('T1 cache used when valid; T10 stdout purity; T11 flag never writes', () => {
+      const result = plan();
+      expect(result).toMatchObject({ status: 0, stdout: `${inventory[9]}\n`, stderr: line('cache', 'ok', 'skipped', digest(bytes(cacheDoc))) });
+    });
+
+    it('missing or corrupt cached timings fall back to committed data then equal weights', () => {
+      const baseline = plan([], { flag: false });
+      rmSync(cachePath);
+      expect(plan()).toMatchObject({ status: 0, stdout: baseline.stdout, stderr: line('seed', 'missing', 'ok', digest(bytes(seedDoc))) });
+      writeCache('{');
+      expect(plan()).toMatchObject({ status: 0, stdout: baseline.stdout, stderr: line('seed', 'parse', 'ok', digest(bytes(seedDoc))) });
+      writeSeed('{');
+      const shards = [1, 2, 3].map(i => cli(['--suite=unit', `--shard=${i}/3`]));
+      expect(shards.every(r => r.status === 0 && r.stderr === line('equal', 'parse', 'parse'))).toBe(true);
+      expect(shards.map(r => r.stdout.trim().split('\n')).flat().sort()).toEqual(inventory);
+      expect(shards.map(r => r.stdout.trim().split('\n'))).toEqual(assignByTime(inventory, {}, 3));
+    });
+
+    const malformed = [
+      ['top-level array', []], ['top-level null', null], ['string value', { unit: { x: '1' } }],
+      ['negative value', { unit: { x: -1 } }], ['infinite value', '{"unit":{"x":1e999}}'],
+      ['null unit', { unit: null }], ['array unit', { unit: [] }], ['missing unit', {}],
+      ['unknown suite', { ...cacheDoc, extra: {} }], ['non-string metadata', { ...cacheDoc, _doc: 1 }],
+      ...['soak', 'integration'].flatMap(suite => [
+        [`null ${suite}`, { ...cacheDoc, [suite]: null }], [`array ${suite}`, { ...cacheDoc, [suite]: [] }],
+        [`negative ${suite}`, { ...cacheDoc, [suite]: { x: -1 } }],
+        ...keys.map((key, i) => [`${suite} key ${i}`, { ...cacheDoc, [suite]: { [key]: 1 } }]),
+      ]),
+      ...keys.map((key, i) => [`unit key ${i}`, { unit: { ...cacheDoc.unit, [key]: 1 } }]),
+    ];
+    it.each(malformed)('T4 wrong cache shape falls back to seed: %s', (_name, doc) => {
+      writeCache(doc);
+      expect(plan()).toMatchObject({ status: 0, stderr: line('seed', 'shape', 'ok', digest(bytes(seedDoc))) });
+    });
+
+    it('T4 string metadata and absent optional suites are accepted', () => {
+      const doc = { ...cacheDoc, _doc: 'fixture metadata' };
+      writeCache(doc);
+      expect(plan().stderr).toBe(line('cache', 'ok', 'skipped', digest(bytes(doc))));
+    });
+
+    it('T5 size bound: rejects limit + 1 and accepts exactly 2097152 bytes', () => {
+      writeCache(bytes(cacheDoc).padEnd(limit + 1));
+      expect(plan().stderr).toBe(line('seed', 'size', 'ok', digest(bytes(seedDoc))));
+      const exact = bytes(cacheDoc).padEnd(limit);
+      writeCache(exact);
+      expect(plan().stderr).toBe(line('cache', 'ok', 'skipped', digest(exact)));
+    });
+
+    it('T6 coverage boundary: rejects 89%, accepts exactly 90%, ignores stale keys', () => {
+      const all = Array.from({ length: 100 }, (_, i) => `tests/t${i}.test.mjs`);
+      writeFileSync(join(root, 'inventory.json'), JSON.stringify(all));
+      for (const count of [89, 90]) {
+        const doc = { unit: Object.fromEntries([...all.slice(0, count), 'stale.test.mjs'].map(f => [f, 1])) };
+        writeCache(doc);
+        const result = cli(['--suite=unit', '--shard=101/101']);
+        expect(result.status).toBe(0);
+        expect(result.stderr).toBe(count === 89 ? line('seed', 'coverage', 'ok', digest(bytes(seedDoc))) : line('cache', 'ok', 'skipped', digest(bytes(doc))));
+      }
+    });
+
+    it('T8 seed copy as cache equals no-flag output over covered 1..9 and nocov 1/1', () => {
+      writeCache(readFileSync(seedPath, 'utf8'));
+      const flat = [];
+      for (const [group, total] of [['covered', 9], ['nocov', 1]]) {
+        for (let shard = 1; shard <= total; shard++) {
+          const args = ['--suite=unit', `--group=${group}`, `--shard=${shard}/${total}`];
+          const baseline = cli(args, { flag: false });
+          const result = cli(args);
+          expect(result).toMatchObject({ status: baseline.status, stdout: baseline.stdout, stderr: line('cache', 'ok', 'skipped', digest(bytes(seedDoc))) });
+          flat.push(...result.stdout.trim().split('\n').filter(Boolean));
+        }
+      }
+      expect(flat.sort()).toEqual(inventory);
+    });
+
+    it.skipIf(process.getuid?.() === 0)('T12 unreadable cache (permissions case skipped as root)', () => {
+      const before = snapshot(root);
+      chmodSync(cachePath, 0o000);
+      try { expect(plan([], { snapshotFiles: false }).stderr).toBe(line('seed', 'unreadable', 'ok', digest(bytes(seedDoc)))); }
+      finally { chmodSync(cachePath, 0o600); }
+      expect(snapshot(root)).toEqual(before);
+    });
+
+    it('T13 directory at cache path', () => {
+      rmSync(cachePath);
+      mkdirSync(cachePath);
+      expect(plan().stderr).toBe(line('seed', 'unreadable', 'ok', digest(bytes(seedDoc))));
+    });
+
+    const unsupported = [
+      [['--update=absent.json'], 'update'], [['--suite=soak'], 'soak'], [['--balance'], 'balance'],
+      [['--update=absent.json', '--suite=soak'], 'update'], [['--update=absent.json', '--balance'], 'update'],
+      [['--suite=soak', '--balance'], 'soak'], [['--update=absent.json', '--suite=soak', '--balance'], 'update'],
+    ];
+    it.each(unsupported)('T14/T23 unsupported selectors rejected before I/O: %j', (selectors, mode) => {
+      const preload = join(root, 'no-open.mjs');
+      writeFileSync(preload, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+fs.openSync = () => { process.exit(91); }; fs.readFileSync = () => { process.exit(92); }; syncBuiltinESMExports();`);
+      for (const args of [selectors, [...selectors].reverse()]) {
+        const result = cli([...(selectors.includes('--suite=soak') ? [] : ['--suite=unit']), '--shard=1/2', ...args], { preload });
+        expect(result).toMatchObject({ status: 2, stdout: '', stderr: `timings: error=unsupported-mode mode=${mode}\n` });
+      }
+    });
+
+    it('T15 coverage denominator is the complete inventory for both groups and ungrouped', () => {
+      for (const [count, start, source, reason] of [[6, 0, 'seed', 'coverage'], [9, 1, 'cache', 'ok']]) {
+        const doc = { unit: Object.fromEntries(inventory.slice(start, start + count).map(f => [f, 1])) };
+        writeCache(doc);
+        for (const args of [[], ['--group=covered'], ['--group=nocov']]) {
+          expect(plan(args).stderr).toBe(line(source, reason, source === 'cache' ? 'skipped' : 'ok', digest(bytes(source === 'cache' ? doc : seedDoc))));
+        }
+      }
+    });
+
+    it('T16 missing seed gives deterministic equal weights', () => {
+      rmSync(seedPath);
+      rmSync(cachePath);
+      for (let i = 0; i < 2; i++) expect(plan()).toMatchObject({ status: 0, stdout: `${assignByTime(inventory, {}, 2)[0].join('\n')}\n`, stderr: line('equal', 'missing', 'missing') });
+    });
+
+    it('T17 seed coverage is not checked', () => {
+      rmSync(cachePath);
+      const doc = { unit: Object.fromEntries(inventory.slice(0, 5).map(f => [f, 1])) };
+      writeSeed(doc);
+      expect(plan()).toMatchObject({ status: 0, stdout: plan([], { flag: false }).stdout, stderr: line('seed', 'missing', 'ok', digest(bytes(doc))) });
+    });
+
+    it.each(malformed.filter(([name]) => name.startsWith('unit key') || name.startsWith('negative') || /^(null|array|soak key|integration key)/.test(name)))('T18 malformed seed nested map: %s', (_name, doc) => {
+      rmSync(cachePath);
+      writeSeed(doc);
+      expect(plan()).toMatchObject({ status: 0, stderr: line('equal', 'missing', 'shape') });
+    });
+
+    it('T19 mixed failures and seed digest', () => {
+      writeCache(' '.repeat(limit + 1));
+      expect(plan().stderr).toBe(line('seed', 'size', 'ok', digest(bytes(seedDoc))));
+      rmSync(cachePath);
+      writeSeed('{');
+      expect(plan().stderr).toBe(line('equal', 'missing', 'parse'));
+    });
+
+    it.each(['growth', 'read-error', 'fifo', 'fstat-error', 'success', 'close-error', 'read-and-close-error', 'open-error', 'missing'])('T20 bounded read with injected IO: %s', kind => {
+      const data = Buffer.from(bytes(cacheDoc));
+      let cursor = 0;
+      const io = {
+        open: vi.fn(() => { if (kind === 'open-error' || kind === 'missing') throw Object.assign(new Error('open'), { code: kind === 'missing' ? 'ENOENT' : 'EACCES' }); return 7; }),
+        fstat: vi.fn(() => { if (kind === 'fstat-error') throw new Error('EIO'); return { size: 10, isFile: () => kind !== 'fifo' }; }),
+        read: vi.fn((_fd, buffer, offset, length) => {
+          expect(buffer.length).toBeLessThanOrEqual(limit + 1);
+          expect(length).toBeLessThanOrEqual(buffer.length - offset);
+          if (kind.includes('read-')) throw new Error('EIO');
+          if (kind === 'growth') { buffer.fill(32, offset, offset + length); return length; }
+          const count = Math.min(7, length, data.length - cursor);
+          data.copy(buffer, offset, cursor, cursor + count);
+          cursor += count;
+          return count;
+        }),
+        close: vi.fn(() => { if (kind.includes('close-error')) throw new Error('EIO'); }),
+      };
+      // A failed cache uses a missing seed; each attempted open is independently accounted for.
+      const firstOpen = io.open;
+      io.open = vi.fn((file, flags) => { if (file === seedPath) throw Object.assign(new Error('missing'), { code: 'ENOENT' }); return firstOpen(file, flags); });
+      const result = select({ io });
+      expect(firstOpen).toHaveBeenCalledWith(cachePath, constants.O_RDONLY | constants.O_NONBLOCK);
+      expect(io.close).toHaveBeenCalledTimes(['open-error', 'missing'].includes(kind) ? 0 : 1);
+      if (io.close.mock.calls.length) expect(io.close).toHaveBeenCalledWith(7);
+      if (['fifo', 'fstat-error'].includes(kind)) expect(io.read).not.toHaveBeenCalled();
+      const success = ['success', 'close-error'].includes(kind);
+      expectSelection(result, success ? 'cache' : 'equal', success ? 'ok' : kind === 'growth' ? 'size' : kind === 'missing' ? 'missing' : 'unreadable', success ? 'skipped' : 'missing', success ? data : undefined);
+      if (success) expect(result.timings).toEqual({ ...cacheDoc, soak: {}, integration: {} });
+      const preload = join(root, 'close-error.mjs');
+      writeFileSync(preload, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+const open = fs.openSync, close = fs.closeSync, read = fs.readSync, tracked = new Set();
+fs.openSync = (file, ...args) => { const fd = open(file, ...args); if (file === ${JSON.stringify(cachePath)}) tracked.add(fd); return fd; };
+fs.readSync = (fd, ...args) => { if (${JSON.stringify(kind === 'read-and-close-error')} && tracked.has(fd)) throw new Error('EIO'); return read(fd, ...args); };
+fs.closeSync = fd => { close(fd); if (tracked.delete(fd)) throw new Error('EIO'); }; syncBuiltinESMExports();`);
+      expect(plan([], { preload })).toMatchObject({ status: 0, stderr: kind === 'read-and-close-error'
+        ? line('seed', 'unreadable', 'ok', digest(bytes(seedDoc))) : line('cache', 'ok', 'skipped', digest(data)) });
+    });
+
+    it('T22 ungrouped unit planning selects cache and preserves seed-copy output', () => {
+      expect(cli(['--suite=unit', '--shard=1/1'])).toMatchObject({ status: 0, stdout: `${inventory.join('\n')}\n`, stderr: line('cache', 'ok', 'skipped', digest(bytes(cacheDoc))) });
+      writeCache(bytes(seedDoc));
+      const args = ['--suite=unit', '--shard=1/1'];
+      expect(cli(args).stdout).toBe(cli(args, { flag: false }).stdout);
+    });
+
+    it('T24 empty inventory fails cache coverage and preserves baseline result', () => {
+      writeFileSync(join(root, 'inventory.json'), '[]');
+      const baseline = plan([], { flag: false });
+      expect(plan()).toMatchObject({ status: baseline.status, stdout: baseline.stdout, stderr: line('seed', 'coverage', 'ok', digest(bytes(seedDoc))) });
+    });
+
+    it('T25 validator and loader agree for accepted docs and reject every invalid key', () => {
+      const docs = [cacheDoc, { ...cacheDoc, _doc: 'metadata' }, bytes(cacheDoc).padEnd(limit), { unit: Object.fromEntries(inventory.slice(0, 9).map(f => [f, 1])) }, seedDoc];
+      for (const doc of docs) {
+        writeCache(doc);
+        const normalized = planner.validateTimingsDoc(JSON.parse(bytes(doc)), inventory);
+        expect(normalized).toEqual(loadTimings(cachePath));
+        expect(select().timings).toEqual(normalized);
+      }
+      for (const suite of ['unit', 'soak', 'integration']) for (const key of keys) {
+        expect(planner.validateTimingsDoc({ ...cacheDoc, [suite]: { [key]: 1 } }, inventory)).toBeNull();
+      }
+      expect(plan().stderr).toBe(line('cache', 'ok', 'skipped', digest(bytes(seedDoc))));
+    });
   });
 });
