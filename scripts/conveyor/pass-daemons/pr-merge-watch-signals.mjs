@@ -95,6 +95,11 @@ export function overdueSignals(jobs, history, now, factor) {
 const PAUSED_RUN_CAP = 3, INFLIGHT_MINUTES = 90, RUN_FILES = 1000, RUN_BYTES = 16 * 1024 * 1024, RUN_AGE = 24 * 60 * minute;
 const DECISIVE = new Set(['accept', 'accepted', 'changes', 'needs-human']);
 let runCache = { at: 0, dir: '', rows: [] };
+/** Judge/effect suspensions are still executing; only confirmation parks a verdict-less run.
+ * Stale suspensions (including juror timeouts) are counted after the in-flight window expires. */
+export function reviewRunIsOpen(run) {
+  return typeof run?.verdict?.verdict !== 'string' && run?.pending?.kind !== 'confirm';
+}
 /** Summaries of recent review-pr run records on disk, one scan shared by every PR in a pass (60 s cache; no GitHub reads).
  * Throws on an unreadable directory or record so the caller fails closed. */
 export function readReviewRuns({ dir = process.env.OPERATION_RUNS_DIR?.trim() || sharedRunsDir(), now = Date.now() } = {}) {
@@ -114,7 +119,7 @@ export function readReviewRuns({ dir = process.env.OPERATION_RUNS_DIR?.trim() ||
     const rev = String(read?.headRefOid ?? read?.netBasis?.rev ?? '').toLowerCase();
     if (!/^[a-f0-9]{40}$/.test(rev) || typeof r?.input?.repo !== 'string' || !Number.isSafeInteger(r?.input?.pr)) continue;
     const v = clean(verdict) || 'no verdict', ask = clean(String(r?.pending?.asks ?? '').split('\n')[0]);
-    rows.push({ id: r.id, repo: r.input.repo, pr: r.input.pr, head: rev, verdict: typeof verdict === 'string' ? verdict : null, open: typeof verdict !== 'string' && r.pending == null, at: t,
+    rows.push({ id: r.id, repo: r.input.repo, pr: r.input.pr, head: rev, verdict: typeof verdict === 'string' ? verdict : null, open: reviewRunIsOpen(r), at: t,
       recorded: r?.findings?.record?.applied === true && (r.findings.record.effects ?? []).some(e => e?.status === 'applied'
         && (e.type === 'review.label-swap' || e.type === 'verdict-ledger.append')), reason: cut(ask ? `${v}: ${ask}` : v) || 'no verdict' });
   }

@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pausedReviewSignal, readReviewRuns, runMergeWatchSignals } from '../../conveyor/pass-daemons/pr-merge-watch-signals.mjs';
 import { resolveMergeWatchSettings, runMergeWatch } from '../../conveyor/pass-daemons/pr-merge-watch-pass.mjs';
+import { createFileRunStore } from '../run-store.mjs';
+import { reviewSignalRun } from '../__fixtures__/review-signal-run.mjs';
 
 // Unrelated daemon paths must never discover host state or execute external IO.
 const forbidden = () => { throw Error('fixture requires injected IO'); };
-vi.mock('../run-store.mjs', () => ({ sharedRunsDir: () => { throw Error('inject runs dir'); } }));
+vi.mock('../run-store.mjs', async importOriginal => ({ ...await importOriginal(),
+  sharedRunsDir: () => { throw Error('inject runs dir'); } }));
 vi.mock('../../../skills-src/conveyor/daemon-log.mjs', () => ({ defaultLogDirs: () => { throw Error('inject logs'); } }));
 vi.mock('../../conveyor/pass-daemons/pr-ready-stuck.mjs', () => ({ runReadyStuck: () => { throw Error('unexpected ready-stuck'); } }));
 vi.mock('../../conveyor/stuck-trace.mjs', () => ({ enqueueStuckTrace: () => { throw Error('unexpected enqueue'); }, TRACE_TRIGGERS: [] }));
@@ -63,6 +66,12 @@ function record(id, extra = {}, at = now - minute) {
   utimesSync(file, at / 1000, at / 1000);
   return statSync(file).mtimeMs;
 }
+function engineRecord(stage, id = stage, at = now - minute) {
+  const run = reviewSignalRun({ id: `review-pr-${id}`, repo, pr, head, stage });
+  createFileRunStore(root).write(run);
+  utimesSync(join(root, `${run.id}.json`), at / 1000, at / 1000);
+  return run;
+}
 function resolveSettings(value, env = {}, platform) {
   const dir = join(root, 'settings');
   mkdirSync(dir, { recursive: true });
@@ -112,7 +121,7 @@ describe('paused-review in-flight signal', () => {
   it('T4 reads open state and the last-write mtime, including an empty verdict string', () => {
     const records = [
       ['running', {}, true],
-      ['parked', { pending: { kind: 'ask', step: 'review', stepIndex: 1, asks: 'guard owed' } }, false],
+      ['parked', { pending: { kind: 'confirm', step: 'review', stepIndex: 1, asks: 'guard owed' } }, false],
       ['accepted', { verdict: { verdict: 'accept' } }, false],
       ['empty', { verdict: { verdict: '' } }, false],
     ];
@@ -126,6 +135,48 @@ describe('paused-review in-flight signal', () => {
       expect(row.at).toBe(times.get(id));
     }
     expect(rows.map(r => r.id)).toEqual(records.map(([id]) => id));
+  });
+  it.each(['judge', 'judgeAdvisory', 'judgeSecurity', 'mandatoryReferrals', 'running'])(
+    'T4c persists an engine %s run as open and preserves the alert receipt until it ages out', async stage => {
+      engineRecord('finished', 'r1');
+      engineRecord('finished', 'r2');
+      const run = engineRecord(stage);
+      expect(run.verdict).toBeNull();
+      if (stage !== 'running') expect(run.pending).toMatchObject({
+        kind: stage === 'mandatoryReferrals' ? 'effect' : 'judge', step: stage,
+      });
+      const rows = readReviewRuns({ dir: root, now });
+      expect(rows.find(row => row.id === run.id)?.open).toBe(true);
+      expect(pausedReviewSignal(rows, options())).toBeNull();
+      let stamp = now;
+      const h = harness([], { reviewRuns: () => readReviewRuns({ dir: root, now: stamp }) });
+      await h.run();
+      expect(h.sent).toEqual([]);
+      expect(h.receipt).toEqual({});
+      expect(h.save).not.toHaveBeenCalled();
+      // A juror timeout leaves the same pending record; age, not pending kind, retires it.
+      stamp += 91 * minute;
+      const aged = harness([], { now: stamp, receipt: h.receipt,
+        reviewRuns: () => readReviewRuns({ dir: root, now: stamp }) });
+      await aged.run();
+      await aged.run();
+      expect(aged.sent).toHaveLength(1);
+      expect(aged.sent[0]).toMatchObject({ kind: 'review-paused-no-verdict', detail: { head, runs: 3 } });
+      expect(aged.save).toHaveBeenCalledTimes(1);
+      expect(h.failure).not.toHaveBeenCalled();
+      expect(aged.failure).not.toHaveBeenCalled();
+    });
+  it('T4d counts a fresh engine confirmation as parked', async () => {
+    engineRecord('finished', 'r1');
+    engineRecord('finished', 'r2');
+    const run = engineRecord('confirm');
+    expect(run.pending.kind).toBe('confirm');
+    const rows = readReviewRuns({ dir: root, now });
+    expect(rows.find(row => row.id === run.id)?.open).toBe(false);
+    const h = harness(rows);
+    await h.run();
+    expect(h.sent).toHaveLength(1);
+    expect(h.failure).not.toHaveBeenCalled();
   });
   it.each([
     ['control-only ask', null, '\u0007 \t', 'no verdict'],
