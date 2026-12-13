@@ -1,0 +1,136 @@
+{
+ "profileType": "https://everstandards.dev/flow/daemon-profile/v0.1",
+ "id": "https://everstandards.dev/flow/fixtures/ours/daemon-profiles/lease-reaper",
+ "daemon": "lease-reaper",
+ "engine": "FlowEngine/v0",
+ "flow": {
+  "uri": "tag:everstandards.dev,2026-11-22:flow/we/lease-reaper/v1",
+  "digest": {
+   "sha256": "fafd277d41a8c77490f4a7c6f356e4261ad2c2e5045dda395d834ed9e971494e"
+  }
+ },
+ "host": {
+  "id": "https://everstandards.dev/flow/fixtures/ours/hosts/lease-reaper",
+  "version": "0.1.0"
+ },
+ "schedule": {
+  "every": "PT5M"
+ },
+ "bindings": [
+  {
+   "state": "poll",
+   "type": "poll",
+   "plug": {
+    "uri": "https://everstandards.dev/flow/fixtures/ours/plugs/lease-reaper/poll",
+    "digest": {
+     "sha256": "dacf5883e986a525ac0d9232b74f6fa1b49a6cd68fb89ec1127fe5ffd0398cae"
+    }
+   },
+   "inputs": [
+    "projection"
+   ],
+   "outputs": [
+    "outcome"
+   ],
+   "effects": [],
+   "codePaths": [
+    "scripts/conveyor/lease-reaper.mjs"
+   ]
+  },
+  {
+   "state": "claim",
+   "type": "claim",
+   "plug": {
+    "uri": "https://everstandards.dev/flow/fixtures/ours/plugs/lease-reaper/claim",
+    "digest": {
+     "sha256": "23dea057b3b1ac58b93c0e969b3ba6850c8011e6333f416de76e8d1f7a1cde3d"
+    }
+   },
+   "inputs": [
+    "projection"
+   ],
+   "outputs": [
+    "lease",
+    "outcome"
+   ],
+   "effects": [
+    "lease-acquire"
+   ],
+   "codePaths": [
+    "scripts/conveyor/lease-reaper.mjs"
+   ]
+  },
+  {
+   "state": "act",
+   "type": "act",
+   "plug": {
+    "uri": "https://everstandards.dev/flow/fixtures/ours/plugs/lease-reaper/act",
+    "digest": {
+     "sha256": "f0127ca52a74513fb14f6371f17fa37928850357e7a8cf310e47d7ef5b38cb78"
+    }
+   },
+   "inputs": [
+    "projection",
+    "lease"
+   ],
+   "outputs": [
+    "outcome"
+   ],
+   "effects": [
+    "release-lane"
+   ],
+   "codePaths": [
+    "scripts/conveyor/lease-reaper.mjs",
+    "scripts/lane-pool.mjs"
+   ]
+  },
+  {
+   "state": "report",
+   "type": "report",
+   "plug": {
+    "uri": "https://everstandards.dev/flow/fixtures/ours/plugs/lease-reaper/report",
+    "digest": {
+     "sha256": "9470160621447a6ac32df901abe810b8797c6c906cd20e02cda9dcbc8b7f23f6"
+    }
+   },
+   "inputs": [
+    "projection"
+   ],
+   "outputs": [
+    "outcome"
+   ],
+   "effects": [
+    "append-run-index"
+   ],
+   "codePaths": [
+    "scripts/conveyor/lease-reaper.mjs"
+   ]
+  },
+  {
+   "state": "backoff",
+   "type": "wait",
+   "plug": {
+    "uri": "https://everstandards.dev/flow/fixtures/ours/plugs/lease-reaper/backoff",
+    "digest": {
+     "sha256": "608eecaebf660e4a267377630fdc62ce7c395dea9eedc9ea0d68ceea344b9713"
+    }
+   },
+   "inputs": [
+    "projection"
+   ],
+   "outputs": [
+    "outcome"
+   ],
+   "effects": [],
+   "codePaths": [
+    "scripts/conveyor/lease-reaper.mjs"
+   ]
+  }
+ ],
+ "policy": {
+  "uri": "https://everstandards.dev/flow/fixtures/ours/daemon-policy/repo",
+  "digest": {
+   "sha256": "32b938e0e53d13ce9bfcf7c72abd12c15bac86b98054bec5426aae946a9ee83a"
+  }
+ }
+}

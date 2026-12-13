@@ -44,6 +44,7 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
+  {test: 'scripts/lib/__tests__/flow-host/no-callers.test.mjs', scope: 'files', why: 'keeps the unwired flow-host library free of callers anywhere in the repository', matches: (f) => /\.(mjs|js|cjs|ts|mts|cts|jsx|tsx)$/.test(f), inputs: ['scripts/lib/__tests__/flow-host/no-callers.test.mjs', 'scripts/lib/repo-scan-tests.mjs']},
   {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',

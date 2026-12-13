@@ -1,0 +1,19 @@
+{
+ "policyType": "https://everstandards.dev/flow/daemon-policy/v0.1",
+ "id": "https://everstandards.dev/flow/fixtures/ours/daemon-policy/company",
+ "level": "company",
+ "daemons": {
+  "lease-reaper": {
+   "mode": "shadow",
+   "lease": {
+    "duration": "PT10M"
+   },
+   "parity": {
+    "minRows": 3,
+    "window": "P7D",
+    "maxDisagree": 0,
+    "minTier": "replayed"
+   }
+  }
+ }
+}

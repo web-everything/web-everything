@@ -1,0 +1,1053 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://everstandards.dev/flow/0.1.0/daemon-profile.schema.json",
+ "title": "flow/daemon-profile v0.1: a long-running daemon expressed as a flow planned by FlowEngine/v0 and performed by a host",
+ "$comment": "Shapes only. Mode, lease duration and parity thresholds are policy settings resolved through the D15 cascade; this schema carries no defaults. daemons.flowBasedDesign (2026-11-22 16:33 ET).",
+ "$defs": {
+  "absUri": {
+   "type": "string",
+   "format": "uri",
+   "pattern": "^[a-z][a-z0-9+.-]*:"
+  },
+  "slug": {
+   "type": "string",
+   "pattern": "^[a-z][a-z0-9-]*$"
+  },
+  "dateTime": {
+   "type": "string",
+   "format": "date-time",
+   "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+  },
+  "duration": {
+   "type": "string",
+   "pattern": "^P(?!$)([0-9]+D)?(T(?=[0-9])([0-9]+H)?([0-9]+M)?([0-9]+S)?)?$",
+   "description": "ISO 8601 duration, the OWS 1.1 duration form (no runtime expression)"
+  },
+  "digest": {
+   "type": "object",
+   "minProperties": 1,
+   "properties": {
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "gitCommit": {
+     "type": "string",
+     "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    }
+   },
+   "additionalProperties": false
+  },
+  "ref": {
+   "type": "object",
+   "required": [
+    "uri",
+    "digest"
+   ],
+   "properties": {
+    "uri": {
+     "$ref": "#/$defs/absUri"
+    },
+    "digest": {
+     "$ref": "#/$defs/digest"
+    }
+   },
+   "additionalProperties": false
+  },
+  "mode": {
+   "enum": [
+    "shadow",
+    "enforce"
+   ],
+   "description": "[FLOW-DMN-019]"
+  },
+  "stepType": {
+   "enum": [
+    "poll",
+    "claim",
+    "act",
+    "report",
+    "wait"
+   ],
+   "description": "[FLOW-DMN-005]"
+  },
+  "step": {
+   "description": "[FLOW-DMN-002] the FlowEngine/v0 Step, unchanged: exactly {key, from, event, guard, outcome, route, to}",
+   "type": "object",
+   "required": [
+    "key",
+    "from",
+    "event",
+    "guard",
+    "outcome",
+    "route",
+    "to"
+   ],
+   "properties": {
+    "key": {
+     "type": "string",
+     "minLength": 1
+    },
+    "from": {
+     "type": "string",
+     "minLength": 1
+    },
+    "event": {
+     "type": "string",
+     "minLength": 1
+    },
+    "guard": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "outcome": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "route": {
+     "enum": [
+      "advance",
+      "wait",
+      "retry",
+      "escalate",
+      "fail"
+     ]
+    },
+    "to": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "additionalProperties": false
+  },
+  "binding": {
+   "description": "[FLOW-DMN-005][FLOW-DMN-006][FLOW-DMN-007] one flow state bound to a host step plug",
+   "type": "object",
+   "required": [
+    "state",
+    "type",
+    "plug",
+    "inputs",
+    "outputs",
+    "effects",
+    "codePaths"
+   ],
+   "properties": {
+    "state": {
+     "type": "string",
+     "minLength": 1
+    },
+    "type": {
+     "$ref": "#/$defs/stepType"
+    },
+    "plug": {
+     "$ref": "#/$defs/ref"
+    },
+    "inputs": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "uniqueItems": true
+    },
+    "outputs": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "uniqueItems": true
+    },
+    "effects": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "uniqueItems": true
+    },
+    "codePaths": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "strict": {
+     "type": "boolean",
+     "description": "[FLOW-DMN-025] gate or trust-chain code: the whole tree is the code scope"
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "enum": [
+         "poll",
+         "wait"
+        ],
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "then": {
+      "properties": {
+       "effects": {
+        "maxItems": 0,
+        "type": "array"
+       }
+      },
+      "type": "object"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "enum": [
+         "claim",
+         "act",
+         "report"
+        ],
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "then": {
+      "properties": {
+       "effects": {
+        "minItems": 1,
+        "type": "array"
+       }
+      },
+      "type": "object"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "act",
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "then": {
+      "properties": {
+       "inputs": {
+        "contains": {
+         "const": "lease"
+        },
+        "type": "array"
+       }
+      },
+      "type": "object"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "claim",
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "then": {
+      "properties": {
+       "outputs": {
+        "contains": {
+         "const": "lease"
+        },
+        "type": "array"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "additionalProperties": false
+  },
+  "schedule": {
+   "description": "[FLOW-DMN-004] OWS 1.1 Schedule (every, cron, after, on); read is left out because event-triggered ticks arrive through the host",
+   "type": "object",
+   "minProperties": 1,
+   "maxProperties": 1,
+   "properties": {
+    "every": {
+     "$ref": "#/$defs/duration"
+    },
+    "after": {
+     "$ref": "#/$defs/duration"
+    },
+    "cron": {
+     "type": "string",
+     "minLength": 9
+    },
+    "on": {
+     "type": "object"
+    }
+   },
+   "additionalProperties": false
+  },
+  "profile": {
+   "description": "[FLOW-DMN-003] a daemon profile",
+   "type": "object",
+   "required": [
+    "profileType",
+    "id",
+    "daemon",
+    "engine",
+    "flow",
+    "host",
+    "schedule",
+    "bindings",
+    "policy"
+   ],
+   "properties": {
+    "profileType": {
+     "const": "https://everstandards.dev/flow/daemon-profile/v0.1"
+    },
+    "id": {
+     "$ref": "#/$defs/absUri"
+    },
+    "daemon": {
+     "$ref": "#/$defs/slug"
+    },
+    "engine": {
+     "const": "FlowEngine/v0",
+     "description": "[FLOW-DMN-002]"
+    },
+    "flow": {
+     "$ref": "#/$defs/ref"
+    },
+    "host": {
+     "type": "object",
+     "required": [
+      "id",
+      "version"
+     ],
+     "properties": {
+      "id": {
+       "$ref": "#/$defs/absUri"
+      },
+      "version": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "additionalProperties": false
+    },
+    "schedule": {
+     "$ref": "#/$defs/schedule"
+    },
+    "bindings": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "$ref": "#/$defs/binding"
+     }
+    },
+    "policy": {
+     "$ref": "#/$defs/ref"
+    },
+    "supersedes": {
+     "$ref": "#/$defs/ref"
+    }
+   },
+   "additionalProperties": false
+  },
+  "lease": {
+   "description": "[FLOW-DMN-009] a lease; field names follow Kubernetes coordination.k8s.io/v1 Lease where it has them",
+   "type": "object",
+   "required": [
+    "leaseType",
+    "id",
+    "subject",
+    "holderIdentity",
+    "fence",
+    "acquireTime",
+    "leaseDuration",
+    "renewals",
+    "expiresAt"
+   ],
+   "properties": {
+    "leaseType": {
+     "const": "https://everstandards.dev/flow/lease/v0.1"
+    },
+    "id": {
+     "$ref": "#/$defs/absUri"
+    },
+    "subject": {
+     "$ref": "#/$defs/absUri"
+    },
+    "holderIdentity": {
+     "$ref": "#/$defs/absUri"
+    },
+    "fence": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "acquireTime": {
+     "$ref": "#/$defs/dateTime"
+    },
+    "leaseDuration": {
+     "$ref": "#/$defs/duration"
+    },
+    "renewals": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "at",
+       "by"
+      ],
+      "properties": {
+       "at": {
+        "$ref": "#/$defs/dateTime"
+       },
+       "by": {
+        "$ref": "#/$defs/absUri"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "expiresAt": {
+     "$ref": "#/$defs/dateTime"
+    },
+    "release": {
+     "type": "object",
+     "required": [
+      "at",
+      "by",
+      "fence",
+      "reason"
+     ],
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/dateTime"
+      },
+      "by": {
+       "$ref": "#/$defs/absUri"
+      },
+      "fence": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "reason": {
+       "enum": [
+        "done",
+        "reaped",
+        "lost"
+       ]
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "actual": {
+   "description": "[FLOW-DMN-018] one step the host performed (or, in shadow, the legacy code performed) in a tick",
+   "type": "object",
+   "required": [
+    "step",
+    "type",
+    "source",
+    "startedAt",
+    "effects"
+   ],
+   "properties": {
+    "step": {
+     "$ref": "#/$defs/step"
+    },
+    "type": {
+     "$ref": "#/$defs/stepType"
+    },
+    "source": {
+     "enum": [
+      "legacy",
+      "plan"
+     ]
+    },
+    "startedAt": {
+     "$ref": "#/$defs/dateTime"
+    },
+    "endedAt": {
+     "$ref": "#/$defs/dateTime"
+    },
+    "lease": {
+     "type": "object",
+     "required": [
+      "id",
+      "fence"
+     ],
+     "properties": {
+      "id": {
+       "$ref": "#/$defs/absUri"
+      },
+      "fence": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "state": {
+       "enum": [
+        "held",
+        "unknown"
+       ]
+      }
+     },
+     "additionalProperties": false
+    },
+    "effects": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "at"
+      ],
+      "properties": {
+       "name": {
+        "type": "string",
+        "minLength": 1
+       },
+       "at": {
+        "$ref": "#/$defs/dateTime"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "reason": {
+     "enum": [
+      "missing",
+      "stale",
+      "inconclusive",
+      "not-run",
+      "unverifiable",
+      "error"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "tick": {
+   "description": "[FLOW-DMN-018] one tick of a daemon: what was planned, what was done, under which code, flow and mode",
+   "type": "object",
+   "required": [
+    "tickType",
+    "id",
+    "daemon",
+    "host",
+    "seq",
+    "tickAt",
+    "mode",
+    "profile",
+    "flow",
+    "code",
+    "projection",
+    "plan",
+    "actual",
+    "inFlight"
+   ],
+   "properties": {
+    "tickType": {
+     "const": "https://everstandards.dev/flow/daemon-tick/v0.1"
+    },
+    "id": {
+     "$ref": "#/$defs/absUri"
+    },
+    "daemon": {
+     "$ref": "#/$defs/slug"
+    },
+    "host": {
+     "$ref": "#/$defs/absUri"
+    },
+    "seq": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "tickAt": {
+     "$ref": "#/$defs/dateTime"
+    },
+    "mode": {
+     "$ref": "#/$defs/mode"
+    },
+    "profile": {
+     "$ref": "#/$defs/ref"
+    },
+    "flow": {
+     "$ref": "#/$defs/ref"
+    },
+    "policy": {
+     "$ref": "#/$defs/ref"
+    },
+    "code": {
+     "description": "[FLOW-DMN-023]",
+     "type": "object",
+     "required": [
+      "declared",
+      "running",
+      "scope"
+     ],
+     "properties": {
+      "declared": {
+       "$ref": "#/$defs/digest"
+      },
+      "running": {
+       "$ref": "#/$defs/digest"
+      },
+      "scope": {
+       "enum": [
+        "paths",
+        "tree"
+       ]
+      },
+      "outsideDrift": {
+       "type": "boolean"
+      },
+      "overlay": {
+       "type": "object",
+       "required": [
+        "ref",
+        "status"
+       ],
+       "properties": {
+        "ref": {
+         "$ref": "#/$defs/digest"
+        },
+        "status": {
+         "enum": [
+          "loaded",
+          "set-aside"
+         ]
+        },
+        "alert": {
+         "$ref": "#/$defs/absUri"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    },
+    "projection": {
+     "description": "[FLOW-DMN-002][FLOW-DMN-008] the only plan() input besides the flow digest",
+     "type": "object",
+     "required": [
+      "digest",
+      "seq",
+      "now"
+     ],
+     "properties": {
+      "uri": {
+       "$ref": "#/$defs/absUri"
+      },
+      "digest": {
+       "$ref": "#/$defs/digest"
+      },
+      "seq": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "now": {
+       "$ref": "#/$defs/dateTime"
+      }
+     },
+     "additionalProperties": false
+    },
+    "plan": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/step"
+     }
+    },
+    "actual": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/actual"
+     }
+    },
+    "refused": {
+     "type": "object",
+     "required": [
+      "reason"
+     ],
+     "properties": {
+      "reason": {
+       "enum": [
+        "stale-code",
+        "stale-flow",
+        "stale-profile",
+        "lease-unknown",
+        "policy-missing"
+       ]
+      }
+     },
+     "additionalProperties": false
+    },
+    "inFlight": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "parity": {
+     "$ref": "#/$defs/ref"
+    }
+   },
+   "if": {
+    "properties": {
+     "mode": {
+      "const": "shadow"
+     }
+    },
+    "type": "object"
+   },
+   "then": {
+    "required": [
+     "parity"
+    ],
+    "type": "object"
+   },
+   "additionalProperties": false
+  },
+  "daemonSettings": {
+   "type": "object",
+   "properties": {
+    "mode": {
+     "$ref": "#/$defs/mode"
+    },
+    "lease": {
+     "type": "object",
+     "required": [
+      "duration"
+     ],
+     "properties": {
+      "duration": {
+       "$ref": "#/$defs/duration"
+      }
+     },
+     "additionalProperties": false
+    },
+    "parity": {
+     "type": "object",
+     "required": [
+      "minRows",
+      "window",
+      "maxDisagree",
+      "minTier"
+     ],
+     "properties": {
+      "minRows": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "window": {
+       "$ref": "#/$defs/duration"
+      },
+      "maxDisagree": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "minTier": {
+       "enum": [
+        "probe",
+        "replayed",
+        "asserted"
+       ]
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "policy": {
+   "description": "[FLOW-DMN-020] daemon policy, one level of the D15 cascade",
+   "type": "object",
+   "required": [
+    "policyType",
+    "id",
+    "level"
+   ],
+   "properties": {
+    "policyType": {
+     "const": "https://everstandards.dev/flow/daemon-policy/v0.1"
+    },
+    "id": {
+     "$ref": "#/$defs/absUri"
+    },
+    "level": {
+     "enum": [
+      "company",
+      "org",
+      "team",
+      "repo"
+     ]
+    },
+    "parent": {
+     "$ref": "#/$defs/ref"
+    },
+    "daemons": {
+     "type": "object",
+     "propertyNames": {
+      "$ref": "#/$defs/slug"
+     },
+     "additionalProperties": {
+      "$ref": "#/$defs/daemonSettings"
+     }
+    },
+    "loosens": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "path",
+       "approval"
+      ],
+      "properties": {
+       "path": {
+        "type": "string",
+        "pattern": "^/"
+       },
+       "approval": {
+        "$ref": "#/$defs/ref"
+       }
+      },
+      "additionalProperties": false
+     }
+    }
+   },
+   "if": {
+    "properties": {
+     "level": {
+      "const": "company"
+     }
+    },
+    "type": "object"
+   },
+   "then": {
+    "not": {
+     "required": [
+      "parent"
+     ]
+    },
+    "type": "object"
+   },
+   "else": {
+    "required": [
+     "parent"
+    ],
+    "type": "object"
+   },
+   "additionalProperties": false
+  },
+  "parityNative": {
+   "type": "object",
+   "required": [
+    "daemon",
+    "tick",
+    "projection",
+    "flowDigest",
+    "codeDigest",
+    "plan",
+    "actual",
+    "agree"
+   ],
+   "properties": {
+    "daemon": {
+     "$ref": "#/$defs/slug"
+    },
+    "tick": {
+     "$ref": "#/$defs/absUri"
+    },
+    "projection": {
+     "type": "object",
+     "required": [
+      "digest",
+      "seq"
+     ],
+     "properties": {
+      "digest": {
+       "$ref": "#/$defs/digest"
+      },
+      "seq": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     "additionalProperties": false
+    },
+    "flowDigest": {
+     "$ref": "#/$defs/digest"
+    },
+    "codeDigest": {
+     "$ref": "#/$defs/digest"
+    },
+    "plan": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/step"
+     }
+    },
+    "actual": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/step"
+     }
+    },
+    "agree": {
+     "enum": [
+      "agree",
+      "disagree",
+      "unknown"
+     ]
+    },
+    "finding": {
+     "$ref": "#/$defs/ref"
+    }
+   },
+   "additionalProperties": false
+  },
+  "parityRow": {
+   "description": "[FLOW-DMN-030] a shadow row is a core/evidence v0.1 Statement",
+   "allOf": [
+    {
+     "$ref": "https://everstandards.dev/core/0.1.0/evidence.schema.json#/$defs/evidence"
+    }
+   ],
+   "type": "object",
+   "required": [
+    "predicate"
+   ],
+   "properties": {
+    "predicate": {
+     "type": "object",
+     "required": [
+      "kind",
+      "native"
+     ],
+     "properties": {
+      "kind": {
+       "const": "x-flow-daemon-parity",
+       "type": "string"
+      },
+      "native": {
+       "$ref": "#/$defs/parityNative"
+      }
+     }
+    }
+   }
+  },
+  "promotion": {
+   "description": "[FLOW-DMN-033] a shadow to enforce promotion",
+   "type": "object",
+   "required": [
+    "promotionType",
+    "id",
+    "daemon",
+    "from",
+    "to",
+    "at",
+    "flow",
+    "codeDigest",
+    "policy",
+    "parity",
+    "approval"
+   ],
+   "properties": {
+    "promotionType": {
+     "const": "https://everstandards.dev/flow/daemon-promotion/v0.1"
+    },
+    "id": {
+     "$ref": "#/$defs/absUri"
+    },
+    "daemon": {
+     "$ref": "#/$defs/slug"
+    },
+    "from": {
+     "const": "shadow"
+    },
+    "to": {
+     "const": "enforce"
+    },
+    "at": {
+     "$ref": "#/$defs/dateTime"
+    },
+    "flow": {
+     "$ref": "#/$defs/ref"
+    },
+    "codeDigest": {
+     "$ref": "#/$defs/digest"
+    },
+    "policy": {
+     "$ref": "#/$defs/ref"
+    },
+    "parity": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/ref"
+     }
+    },
+    "approval": {
+     "type": "object",
+     "required": [
+      "uri",
+      "digest",
+      "subjectVersion"
+     ],
+     "properties": {
+      "uri": {
+       "$ref": "#/$defs/absUri"
+      },
+      "digest": {
+       "$ref": "#/$defs/digest"
+      },
+      "subjectVersion": {
+       "type": "object",
+       "required": [
+        "flow",
+        "code"
+       ],
+       "properties": {
+        "flow": {
+         "$ref": "#/$defs/digest"
+        },
+        "code": {
+         "$ref": "#/$defs/digest"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  }
+ }
+}

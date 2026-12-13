@@ -1,0 +1,33 @@
+{
+ "flowType": "https://everstandards.dev/flow/definition/v0.1",
+ "id": "tag:everstandards.dev,2026-11-22:flow/we/lease-reaper/v1",
+ "document": { "namespace": "we", "name": "lease-reaper", "version": "0.1.0", "title": "lease-reaper daemon, one run per lane lease" },
+ "initial": "poll",
+ "keys": { "parts": {
+  "subject": { "kind": "subject", "description": "the lane lease URI" },
+  "visit": { "kind": "visit", "description": "how many times this state has been entered in this run" } } },
+ "guards": {
+  "reap-due": { "check": { "uri": "https://github.com/web-everything/web-everything/blob/4015b57a143aec5156fd1444a017a32137a3fd0f/scripts/conveyor/lease-reaper.mjs#classifyReap", "digest": { "sha256": "5d1b0c6a8f4e2d7b9a3c1e0f8d6b4a2c0e9f7d5b3a1c8e6f4d2b0a9c7e5f3d1b" } }, "outcomes": ["pass", "fail", "unknown"], "description": "the lease is reapable on one of the five axes (pr-merged/closed, session-gone, ttl-stale, pid-dead; reserved never)" },
+  "claim-held": { "check": { "uri": "https://everstandards.dev/flow/fixtures/ours/checks/claim-held", "digest": { "sha256": "8c2e4a6b0d1f3e5a7c9b2d4f6a8e0c1b3d5f7a9e2c4b6d8f0a1e3c5b7d9f2a4c" } }, "outcomes": ["pass", "fail", "unknown"], "description": "the host holds the reaper lease for this subject with a current fence" } },
+ "policies": [ { "uri": "https://everstandards.dev/flow/fixtures/ours/daemon-policy/repo", "digest": { "sha256": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0" } } ],
+ "states": {
+  "poll": { "kind": "compute", "title": "read leases and forge state", "key": "{subject}:poll:v{visit}", "invoke": { "where": "local" },
+   "on": [ { "event": "done", "guard": "reap-due", "outcome": "pass", "target": "claim", "route": "advance" },
+           { "event": "done", "guard": "reap-due", "outcome": "fail", "target": "idle", "route": "advance" },
+           { "event": "done", "guard": "reap-due", "outcome": "unknown", "target": "backoff", "route": "wait" } ] },
+  "claim": { "kind": "effect", "title": "take the reaper lease (fenced)", "key": "{subject}:claim:v{visit}", "invoke": { "where": "local" }, "compensate": "none",
+   "on": [ { "event": "done", "guard": "claim-held", "outcome": "pass", "target": "act", "route": "advance" },
+           { "event": "done", "guard": "claim-held", "outcome": "fail", "target": "idle", "route": "advance" },
+           { "event": "done", "guard": "claim-held", "outcome": "unknown", "target": "backoff", "route": "wait" } ] },
+  "act": { "kind": "effect", "title": "release the lane (lane-pool release --force)", "key": "{subject}:act", "invoke": { "where": "local" }, "compensate": "none",
+   "on": [ { "event": "done", "target": "report", "route": "advance" } ] },
+  "report": { "kind": "effect", "title": "append the run index row", "key": "{subject}:report", "invoke": { "where": "local" }, "compensate": "none",
+   "on": [ { "event": "done", "target": "reaped", "route": "advance" } ] },
+  "backoff": { "kind": "compute", "title": "yield until the next tick", "key": "{subject}:backoff:v{visit}", "invoke": { "where": "local" },
+   "timeout": { "after": "PT10M", "owner": { "uri": "https://everstandards.dev/flow/fixtures/ours/owners/orchestrator", "digest": { "sha256": "3a5c7e9b1d2f4a6c8e0b3d5f7a9c1e2b4d6f8a0c3e5b7d9f1a2c4e6b8d0f3a5c" } }, "onTimeout": { "target": "stuck", "route": "escalate" } },
+   "on": [ { "event": "done", "target": "poll", "route": "advance" } ] },
+  "stuck": { "kind": "final", "title": "unknown for a whole window: alert (health-watch)" },
+  "idle": { "kind": "final", "title": "nothing to reap" },
+  "reaped": { "kind": "final", "title": "lane released and recorded" }
+ }
+}

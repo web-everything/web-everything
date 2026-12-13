@@ -1,0 +1,27 @@
+{
+ "policyType": "https://everstandards.dev/flow/daemon-policy/v0.1",
+ "id": "https://everstandards.dev/flow/fixtures/ours/daemon-policy/repo",
+ "level": "repo",
+ "parent": {
+  "uri": "https://everstandards.dev/flow/fixtures/ours/daemon-policy/company",
+  "digest": {
+   "sha256": "912a29c3e6bb81e8fe50c5e3c036f0b7bdd4db5248c68f21a65540a0d50f90fa"
+  }
+ },
+ "daemons": {
+  "lease-reaper": {
+   "mode": "enforce"
+  }
+ },
+ "loosens": [
+  {
+   "path": "/daemons/lease-reaper/mode",
+   "approval": {
+    "uri": "https://everstandards.dev/flow/fixtures/ours/rulings/promote-lease-reaper",
+    "digest": {
+     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  }
+ ]
+}
