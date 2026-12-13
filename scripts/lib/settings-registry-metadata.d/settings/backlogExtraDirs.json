@@ -1,0 +1,1 @@
+{ "description": "Extra directories the backlog loader and operations read in addition to backlog/ (empty by default).", "instant": false, "changeVia": "pr", "owner": "scripts/settings/backlog-dirs.json" }
