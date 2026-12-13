@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { writeFileSync, readFileSync, readdirSync, rmSync, renameSync, mkdirSync, chmodSync, utimesSync } from 'node:fs';
+import { writeFileSync, readFileSync, readdirSync, rmSync, renameSync, mkdirSync, chmodSync, utimesSync, symlinkSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { fixture, seed } from './fixtures/backlog-extra-fixture.mjs';
 let f;
@@ -129,4 +130,59 @@ it('S1 audit: CLI full-slug resolve refuses a cross-directory ID collision', () 
   writeFileSync(a, seed('active')); writeFileSync(b, seed('active')); const before = [sha(a), sha(b)];
   const res = f.run(['resolve', '9001-demo']);
   expect(res.code).toBe(1); expect(res.json.error).toMatch(/ambiguous/); expect([sha(a), sha(b)]).toEqual(before);
+});
+
+it.each(['missing', 'extra'])('S1 fix: primary YAML ownerDir pointing at %s cannot bypass the never-build tier', target => {
+  const ownerDir = target === 'missing' ? join(f.temp, 'missing-owner') : f.extra;
+  writeFileSync(join(f.primary, '9001-demo.md'), seed('open', `tier: "won't"\nownerDir: ${JSON.stringify(ownerDir)}\n`));
+  if (target === 'extra') writeFileSync(join(f.extra, '9001-demo.md'), seed());
+  const res = f.run(['build-queue', `--backlog-dir=${f.primary}`]);
+  expect(res.code, JSON.stringify(res)).toBe(0);
+  expect(res.json.queue).toEqual([]);
+  expect(f.load()[0]).not.toHaveProperty('ownerDir');
+});
+
+it.each(['ENOENT', 'EACCES', 'EIO'])('S1 fix: a tier source read failure (%s) refuses the queue with a named recovery', code => {
+  const card = join(f.primary, '9001-demo.md');
+  writeFileSync(card, seed('open', 'tier: "won\'t"\n'));
+  const preload = join(f.temp, 'tier-read-failure.mjs'), marker = join(f.temp, 'tier-read-attempt');
+  // Let the real loader read the card, then fail the queue's raw-tier recovery read.
+  writeFileSync(preload, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const read = fs.readFileSync;
+let reads = 0;
+fs.readFileSync = function(path, ...args) {
+  if (String(path) === ${JSON.stringify(card)} && ++reads === 2) {
+    fs.writeFileSync(${JSON.stringify(marker)}, ${JSON.stringify(code)});
+    throw Object.assign(new Error('fixture tier read unavailable'), { code: ${JSON.stringify(code)} });
+  }
+  return read.call(this, path, ...args);
+};
+syncBuiltinESMExports();
+`);
+  const res = f.run(['build-queue', `--backlog-dir=${f.primary}`], {
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, WE_BACKLOG_INDEX: '0', WE_BUILD_QUEUE_CACHE: '0',
+  });
+  expect(readFileSync(marker, 'utf8')).toBe(code);
+  expect(res.code).toBe(1);
+  expect(res.json).toMatchObject({ ok: false, error: expect.stringMatching(/build-queue-tier-unreadable.*9001-demo.*restore.*retry/i) });
+  expect(res.json).not.toHaveProperty('queue');
+});
+
+it.each(['queued', 'prepare-held'])('S1 fix: a symlinked extra directory retains its owning checkout %s guard', guard => {
+  const owner = join(f.temp, 'owner'), backlog = join(owner, 'backlog');
+  const state = join(owner, '.claude/skills/batch-backlog-items');
+  mkdirSync(backlog, { recursive: true }); mkdirSync(state, { recursive: true });
+  const alias = join(f.temp, 'backlog-alias'); symlinkSync(backlog, alias, 'dir');
+  const card = join(backlog, '9001-demo.md'); writeFileSync(card, seed());
+  writeFileSync(join(state, 'queued.json'), JSON.stringify({ queued: guard === 'queued' ? [{ num: '9001', at: '2026-12-12T11:00:00Z', lane: 'lane-fixture' }] : [] }));
+  writeFileSync(join(state, 'prepare-hold.json'), JSON.stringify({ holds: guard === 'prepare-held' ? [{ num: '9001', holder: 'fixture-session', leaseUntil: '2026-12-12T13:00:00Z' }] : [] }));
+  // Conflicting empty sidecars beside the alias must not override the owner's evidence.
+  const aliasState = join(f.temp, '.claude/skills/batch-backlog-items'); mkdirSync(aliasState, { recursive: true });
+  writeFileSync(join(aliasState, 'queued.json'), '{"queued":[]}');
+  writeFileSync(join(aliasState, 'prepare-hold.json'), '{"holds":[]}');
+  const before = sha(card), res = f.run(['claim', '9001'], { WE_BACKLOG_EXTRA_DIRS: alias });
+  expect(res.code, JSON.stringify(res)).toBe(1);
+  expect(res.json.error).toContain(guard === 'queued' ? 'is queued' : 'is prepare-held by fixture-session');
+  expect(sha(card)).toBe(before);
 });

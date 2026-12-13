@@ -1235,11 +1235,11 @@ function buildQueue() {
     if (it.status !== 'open') return it; // only the open set is ordered; skip the re-read for the rest
     const k = normNum(it.num);
     const queue = { buildQueued: clearedAt.has(k), queuedAt: clearedAt.get(k) ?? undefined };
-    // Recover the raw build-queue tier (the loader clobbers `tier` with the A/B/C leverage tier). A missing
-    // file (e.g. fixture-mode dir divergence) falls back to undefined → the engine treats it as `normal`.
+    // Recover the raw build-queue tier (the loader clobbers `tier` with the A/B/C leverage tier).
+    // An unreadable source must refuse: defaulting to `normal` could admit a never-build card.
     let rawTier;
     try { rawTier = readField(readFileSync(join(it.ownerDir || DIR, `${it.id}.md`), 'utf8'), 'tier') || undefined; }
-    catch { rawTier = undefined; }
+    catch (error) { die(`build-queue-tier-unreadable: cannot recover tier for "${it.id}": ${error.message}; restore the card and retry.`); }
     return { ...it, tier: rawTier, ...queue };
   });
   // Platform preference → tool → env through the shared policy cascade (logs each value's source once).

@@ -454,6 +454,8 @@ function buildBacklog(fileNames) {
         ? (data.relatedReport.match(/(\d{4}-\d{2}-\d{2})/) || [])[1]
         : undefined;
 
+      // Ownership is loader metadata derived from the directory, never authored frontmatter.
+      delete data.ownerDir;
       const item = {
         ...data,
         ...(dir !== dirs[0] ? { ownerDir: dir } : {}),

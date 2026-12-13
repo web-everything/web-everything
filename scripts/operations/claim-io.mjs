@@ -26,7 +26,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -102,8 +102,8 @@ export function createClaimReader({
     const id = idFromName(file);
     const status = readField(content, 'status') || 'open';
 
-    // Extra backlog directories carry the sidecars of their own checkout, just as <root>/backlog does.
-    const stateRoot = ownership.ownerDir ? dirname(ownership.ownerDir) : root;
+    // Resolve aliases before locating the owning checkout's sidecars; failure refuses the read.
+    const stateRoot = ownership.ownerDir ? dirname(realpathSync(ownership.ownerDir)) : root;
     const queuedState = parseQueued(readTextOrEmpty(queuedPath(stateRoot), readText));
     const queued = isQueued(queuedState, id);
 
