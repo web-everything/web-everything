@@ -22,6 +22,12 @@ const shell = (parts) => String.raw(parts).replaceAll('\\${', '${');
 
 // Independent, closed list of the only shell programs allowed beside the fleet key.
 const BRANCH = shell`set -euo pipefail
+[[ "\${WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
+  checkout_sha=$(git rev-parse --verify HEAD) &&
+  [ "$checkout_sha" = "$WORKFLOW_SHA" ] || {
+  echo '::error::unbound-timings-checkout; rerun this workflow on main'
+  exit 1
+}
 refs=$(timeout 30s git ls-remote --heads origin refs/heads/ci/refresh-test-timings)
 if [ -n "$refs" ]; then
   [[ "$refs" =~ ^[0-9a-f]{40}[[:space:]]refs/heads/ci/refresh-test-timings$ ]] || { echo '::error::ambiguous-refresh-branch; inspect the remote branch'; exit 1; }
@@ -101,7 +107,7 @@ const expectedPublish = (propose) => ({
       'app-id': '${{ vars.WE_APP_ID }}', 'private-key': '${{ secrets.WE_APP_PRIVATE_KEY }}',
       owner: 'web-everything', repositories: 'web-everything', 'permission-contents': 'write', 'permission-pull-requests': 'write',
     } },
-    { name: 'Check for an existing refresh branch', id: 'branch', run: BRANCH },
+    { name: 'Check for an existing refresh branch', id: 'branch', env: { WORKFLOW_SHA: '${{ github.sha }}' }, run: BRANCH },
     { name: 'Locate same-run timings artifact', id: 'artifact', env: {
       GH_TOKEN: '${{ github.token }}', RUN_ID: '${{ github.run_id }}',
       MEASURE_EXISTS: '${{ needs.measure.outputs.exists }}', MEASURE_CHANGED: '${{ needs.measure.outputs.changed }}',

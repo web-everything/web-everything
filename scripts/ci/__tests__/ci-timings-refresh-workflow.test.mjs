@@ -30,6 +30,7 @@ function publicationProbe({ exists = false, open = false, failCreate = false, fa
     open=${Number(open)}
     git() {
       case "$1" in
+        rev-parse) [ "$*" = 'rev-parse --verify HEAD' ] || return 99; echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;;
         ls-remote) if [ "$exists" = 1 ]; then echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/ci/refresh-test-timings'; fi ;;
         diff) return 1 ;;
         status) echo ' M scripts/ci/test-timings.json' ;;
@@ -67,7 +68,7 @@ function publicationProbe({ exists = false, open = false, failCreate = false, fa
     }) : null;
     const retained = exists || Boolean(first?.stdout.includes('PUSH'));
     const check = spawnSync('bash', ['-e', '-c', `${prelude}\nexists=${Number(retained)}\n${branch.run}`], {
-      cwd: root, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, GITHUB_OUTPUT: output },
+      cwd: root, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, GITHUB_OUTPUT: output, WORKFLOW_SHA: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
     });
     expect(check.status, check.stderr).toBe(0);
     const outputs = { branch: Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('='))), timings: {} };
@@ -178,6 +179,84 @@ describe('CI timing refresh publication recovery', () => {
 });
 
 describe('CI timing refresh workflow permissions and publication', () => {
+  it('refuses timings when main moves between measurement and publication, or checkout evidence is unreadable', () => {
+    const root = mkdtempSync(join(tmpdir(), 'timings-checkout-'));
+    const output = join(root, 'output');
+    const reads = join(root, 'branch-reads');
+    const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (...args) => {
+      const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+        cwd: root, env, encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const publicationBranch = steps.find(step => step.id === 'branch');
+    const check = (step, sha, unreadable = false) => {
+      writeFileSync(output, '');
+      writeFileSync(reads, '');
+      const result = spawnSync('bash', ['-e', '-c', `
+        timeout() { shift; "$@"; }
+        git() {
+          case "$1" in
+            rev-parse) [ "$UNREADABLE" = false ] || return 1; command git "$@" ;;
+            ls-remote) echo READ >> "$BRANCH_READS" ;;
+            *) echo "Unexpected git call: $*" >&2; return 99 ;;
+          esac
+        }
+        ${step.run}
+      `], {
+        cwd: root, encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024,
+        env: { ...env, GITHUB_OUTPUT: output, WORKFLOW_SHA: sha, UNREADABLE: String(unreadable), BRANCH_READS: reads },
+      });
+      return { ...result, outputs: readFileSync(output, 'utf8'), reads: readFileSync(reads, 'utf8') };
+    };
+    try {
+      git('-c', 'init.templateDir=', 'init', '-q');
+      git('symbolic-ref', 'HEAD', 'refs/heads/main');
+      writeFileSync(join(root, 'a.test.mjs'), '// measured test');
+      git('add', 'a.test.mjs');
+      const measuredSha = git('commit-tree', git('write-tree'), '-m', 'measured main');
+      git('update-ref', 'refs/heads/main', measuredSha);
+      const measured = check(branch, measuredSha);
+      expect(measured.status, measured.stdout + measured.stderr).toBe(0);
+      expect(measured.outputs).toBe('exists=false\n');
+      const same = check(publicationBranch, measuredSha);
+      expect(same.status, same.stdout + same.stderr).toBe(0);
+      expect(same.outputs).toBe('exists=false\n');
+      expect(same.reads).toBe('READ\n');
+
+      // Moving main adds an unmeasured test, dropping the old map's current-file coverage to 50%.
+      writeFileSync(join(root, 'b.test.mjs'), '// added after measurement');
+      git('add', 'b.test.mjs');
+      const advancedSha = git('commit-tree', git('write-tree'), '-p', measuredSha, '-m', 'advanced main');
+      git('update-ref', 'refs/heads/main', advancedSha);
+      const refused = (step, sha, unreadable = false) => {
+        const result = check(step, sha, unreadable);
+        expect(result.status, result.stdout + result.stderr).not.toBe(0);
+        expect(result.stdout).toContain('::error::unbound-timings-checkout; rerun this workflow on main');
+        expect(result.outputs).toBe('');
+        expect(result.reads).toBe('');
+      };
+      refused(publicationBranch, measuredSha);
+      refused(branch, measuredSha);
+      refused(publicationBranch, '');
+      refused(publicationBranch, 'main');
+      refused(publicationBranch, advancedSha, true);
+      refused(branch, advancedSha, true);
+
+      // Both literal main checkouts must use the same trusted run context, never a measurement output.
+      expect(branch.env).toEqual({ WORKFLOW_SHA: '${{ github.sha }}' });
+      expect(publicationBranch.env).toEqual({ WORKFLOW_SHA: '${{ github.sha }}' });
+      expect(measureSteps[0].with.ref).toBe('main');
+      expect(steps[0].with.ref).toBe('main');
+      expect(measureSteps.indexOf(branch)).toBeLessThan(measureSteps.indexOf(download));
+      expect(steps.indexOf(publicationBranch)).toBeLessThan(steps.findIndex(step => step.id === 'artifact'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('grants github.token only read scopes: actions to download artifacts, contents to check out', () => {
     expect(download.env.GH_TOKEN).toBe('${{ github.token }}');
     expect(workflow.jobs.measure.permissions).toBeUndefined();
