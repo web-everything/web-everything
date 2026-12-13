@@ -413,3 +413,178 @@ describe('canonical audit before opening a PR', () => {
     expect(result.ok).toBe(false); expect(reads).toEqual([]);
   });
 });
+
+describe('stacked base', () => {
+  const CAUSES = {
+    moved: 'stacked: base ref moved', pr: 'stacked: unreadable pr',
+  };
+  const at = '2020-01-01T00:00:00Z', parentRef = 'lane/p', childRef = 'lane/c';
+  let root, repo, origin, env, git, main, parent, child;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'stacked-audit-'));
+    repo = join(root, 'work'); origin = join(root, 'origin.git');
+    env = { PATH: process.env.PATH, HOME: root, XDG_CONFIG_HOME: root, TMPDIR: root,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'gitconfig'),
+      GIT_AUTHOR_NAME: 'stack-fixture', GIT_COMMITTER_NAME: 'stack-fixture',
+      GIT_AUTHOR_EMAIL: ['t', 'example.test'].join(String.fromCharCode(64)),
+      GIT_COMMITTER_EMAIL: ['t', 'example.test'].join(String.fromCharCode(64)),
+      GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at,
+      WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json') };
+    git = (args, cwd = repo) => execFileSync('git', args, { cwd, env, encoding: 'utf8',
+      timeout: 5_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git(['init', '--bare', '--template=', '--initial-branch=main', origin], root);
+    git(['init', '--template=', '--initial-branch=main', repo], root);
+    writeFileSync(join(origin, 'objects', 'info', 'alternates'), `${join(repo, '.git', 'objects')}\n`);
+    git(['remote', 'add', 'origin', origin]);
+    commit('main', 'main.txt', 'main\n', 0); main = git(['rev-parse', 'HEAD']);
+    publish('main', main);
+    git(['checkout', '-b', parentRef]);
+    commit('parent one', 'parent.txt', 'one\n', 1);
+    commit('parent two', 'parent.txt', 'two\n', 2); parent = git(['rev-parse', 'HEAD']);
+    publish(parentRef, parent);
+    git(['checkout', '-b', childRef]);
+    commit('child', 'child.txt', 'child\n', 3); child = git(['rev-parse', 'HEAD']);
+    publish(childRef, child);
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('WE_PLATFORM_PREFERENCES_FILE', env.WE_PLATFORM_PREFERENCES_FILE);
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2020-01-02T00:00:00Z'));
+    isolatedPolicy.active = true;
+  });
+  afterEach(() => {
+    isolatedPolicy.active = false; vi.useRealTimers(); vi.unstubAllEnvs();
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+  function commit(message, file, contents, minute) {
+    const date = `2020-01-01T00:${String(minute).padStart(2, '0')}:00Z`;
+    env.GIT_AUTHOR_DATE = date; env.GIT_COMMITTER_DATE = date;
+    writeFileSync(join(repo, file), contents);
+    git(['add', '--', file]); git(['-c', 'commit.gpgSign=false', 'commit', '-m', message]);
+  }
+  function publish(branch, tip) {
+    // Model local transport by updating the bare origin and its tracking ref; no network commands.
+    git(['update-ref', `refs/heads/${branch}`, tip], origin);
+    git(['update-ref', `refs/remotes/origin/${branch}`, tip]);
+  }
+  function record(head, base, over = {}) {
+    return { ref: head === parent ? parentRef : childRef, head, base, verdict: 'NOT WEAKENED',
+      findings: [], questionHash: QUESTION_HASH, at, ...over };
+  }
+  function parentPr() {
+    return { number: 41, state: 'OPEN', headRefName: parentRef, headRefOid: parent,
+      isCrossRepository: false, baseRefName: 'main' };
+  }
+  function probe({ baseRef, records = [record(parent, main), record(child, parent)], waivers = [],
+    unreadable = false, readPrsByHead = vi.fn(() => [parentPr()]) } = {}) {
+    const readFile = path => {
+      if (path === WRITER_SETTINGS) return JSON.stringify({ auditRecordPath: join(root, 'audit.jsonl'), ruledWeakened: waivers });
+      if (path === env.WE_PLATFORM_PREFERENCES_FILE) return '{}';
+      if (path === join(root, 'audit.jsonl')) {
+        if (unreadable) throw new Error('fixture ledger unreadable');
+        return records.map(r => JSON.stringify(r)).join('\n');
+      }
+      throw Object.assign(new Error('fixture file absent'), { code: 'ENOENT' });
+    };
+    const exec = (command, args, options) => {
+      expect(command).toBe('git'); expect(args.slice(0, 2)).toEqual(['-C', repo]);
+      expect(['fetch', 'push', 'ls-remote']).not.toContain(args[2]);
+      expect(options).toMatchObject({ timeout: 30_000, maxBuffer: expect.any(Number) });
+      return execFileSync(command, args, { ...options, cwd: repo, env });
+    };
+    const ancestor = (a, b) => {
+      try { git(['merge-base', '--is-ancestor', a, b]); return true; }
+      catch (error) { if (error.status === 1 && !error.signal && !error.code) return false; throw error; }
+    };
+    const fetchMain = () => {
+      for (const branch of ['main', parentRef, childRef]) {
+        const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`], origin);
+        git(['update-ref', `refs/remotes/origin/${branch}`, tip]);
+      }
+    };
+    return { result: checkCanonicalAuditForOpen({ repo, ref: childRef, sha: child, baseRef, env,
+      exec, readFile, ancestor, fetchMain, readPrsByHead, liveFingerprint: () => null, warn: () => {} }), readPrsByHead };
+  }
+  it("a stacked PR passes on a NOT WEAKENED audit against its parent's audited head [red]", () => {
+    const records = [record(parent, main), record(child, parent)];
+    const { result } = probe({ baseRef: parentRef, records });
+    expect(result).toEqual({ ok: true, reason: null, message: '', record: records[1], sha: child });
+  });
+  it('T2 a stacked PR passes when its weakened parent has an exact ruled waiver [red]', () => {
+    const records = [record(parent, main, { verdict: 'WEAKENED', findings: ['missing guard'] }), record(child, parent)];
+    const waivers = [{ ref: parentRef, sha: parent, findings: ['missing guard'], ruling: 'R123' }];
+    const { result } = probe({ baseRef: parentRef, records, waivers });
+    expect(result).toEqual({ ok: true, reason: null, message: '', record: records[1], sha: child });
+  });
+  it('T7g refuses the live moved parent tip despite the PR reader holding its old head [red]', () => {
+    const records = [record(parent, main), record(child, parent)], stalePr = parentPr();
+    git(['checkout', parentRef]); commit('parent moved', 'parent.txt', 'three\n', 4);
+    const moved = git(['rev-parse', 'HEAD']); publish(parentRef, moved);
+    expect(git(['rev-parse', `origin/${parentRef}`])).not.toBe(stalePr.headRefOid);
+    const { result } = probe({ baseRef: parentRef, records, readPrsByHead: vi.fn(() => [stalePr]) });
+    expect(result.reason).toBe(CAUSES.moved);
+    expect(result.ok).toBe(false); expect(result.record).toBeNull(); expect(result.sha).toBe(child);
+    expect(result.message).toEqual(expect.stringMatching(/\S/));
+  });
+  it('T12g refuses a throwing PR reader with its exact unreadable cause [red]', () => {
+    const { result } = probe({ baseRef: parentRef, readPrsByHead: vi.fn(() => { throw new Error('PR read timed out'); }) });
+    expect(result.reason).toBe(CAUSES.pr);
+    expect(result.ok).toBe(false); expect(result.record).toBeNull(); expect(result.sha).toBe(child);
+    expect(result.message).toEqual(expect.stringMatching(/\S/));
+  });
+  // Frozen against production base 7637549ed77c21c765d597d23d6cf2e87e1374a5.
+  // Tips come from real rev-parse in the fixed-identity, fixed-date fixture above.
+  it.each([undefined, 'main'])('T13 uncovered parent audit with baseRef %j preserves the absent refusal [baseline]', baseRef => {
+    const { result, readPrsByHead } = probe({ baseRef, records: [record(child, parent)] });
+    expect(result).toEqual({ ok: false, reason: 'canonical-audit-missing', record: null,
+      sha: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+      message: 'no canonical codex-audit record for f972d81e9331de990ca6a5a1706359ee743a76be with coverage of origin/main. Run node scripts/operations/run.mjs codex-audit --base=origin/main --head=f972d81e9331de990ca6a5a1706359ee743a76be, then retry opening the PR.' });
+    expect(readPrsByHead).not.toHaveBeenCalled();
+  });
+  const baselineCases = [
+    { name: 'covered NOT WEAKENED', input: () => ({ records: [record(child, main)] }),
+      expected: { ok: true, reason: null, message: '', sha: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+        record: { ref: 'lane/c', head: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+          base: 'fc10817be8bb13c8de67d2d0609a996c94b52bc4', verdict: 'NOT WEAKENED', findings: [],
+          questionHash: QUESTION_HASH, at: '2020-01-01T00:00:00Z' } } },
+    { name: 'uncovered NOT WEAKENED', input: () => ({ records: [record(child, parent)] }),
+      expected: { ok: false, reason: 'canonical-audit-missing', record: null,
+        sha: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+        message: 'no canonical codex-audit record for f972d81e9331de990ca6a5a1706359ee743a76be with coverage of origin/main. Run node scripts/operations/run.mjs codex-audit --base=origin/main --head=f972d81e9331de990ca6a5a1706359ee743a76be, then retry opening the PR.' } },
+    { name: 'covered WEAKENED unwaived',
+      input: () => ({ records: [record(child, main, { verdict: 'WEAKENED', findings: ['missing guard'] })] }),
+      expected: { ok: false, reason: 'canonical-audit-weakened', record: null,
+        sha: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+        message: 'latest canonical audit for f972d81e9331de990ca6a5a1706359ee743a76be is WEAKENED and no ruledWeakened waiver matches ref+sha+findings. Run node scripts/operations/run.mjs codex-audit --base=origin/main --head=f972d81e9331de990ca6a5a1706359ee743a76be, then retry opening the PR.' } },
+    { name: 'covered WEAKENED exact waiver', input: () => ({
+      records: [record(child, main, { verdict: 'WEAKENED', findings: ['missing guard'] })],
+      waivers: [{ ref: childRef, sha: child, findings: ['missing guard'], ruling: 'R123' }] }),
+      expected: { ok: true, reason: null, message: '', sha: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+        record: { ref: 'lane/c', head: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+          base: 'fc10817be8bb13c8de67d2d0609a996c94b52bc4', verdict: 'WEAKENED', findings: ['missing guard'],
+          questionHash: QUESTION_HASH, at: '2020-01-01T00:00:00Z' } } },
+    { name: 'no record for sha', input: () => ({ records: [record(parent, main)] }),
+      expected: { ok: false, reason: 'canonical-audit-missing', record: null,
+        sha: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+        message: 'no canonical codex-audit record for f972d81e9331de990ca6a5a1706359ee743a76be with coverage of origin/main. Run node scripts/operations/run.mjs codex-audit --base=origin/main --head=f972d81e9331de990ca6a5a1706359ee743a76be, then retry opening the PR.' } },
+    { name: 'unreadable ledger', input: () => ({ unreadable: true }),
+      expected: { ok: false, reason: 'canonical-audit-missing', record: null,
+        sha: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+        message: 'no canonical codex-audit record for f972d81e9331de990ca6a5a1706359ee743a76be (audit evidence or settings unreadable). Run node scripts/operations/run.mjs codex-audit --base=origin/main --head=f972d81e9331de990ca6a5a1706359ee743a76be, then retry opening the PR.' } },
+  ];
+  // Twelve rows; each complete frozen result applies once to each non-stacked base spelling.
+  it.each(baselineCases.flatMap(row => [undefined, 'main'].map(baseRef => ({ ...row, baseRef }))))(
+    'T16 $name with baseRef $baseRef [baseline]', ({ input, baseRef, expected }) => {
+      const { result, readPrsByHead } = probe({ ...input(), baseRef });
+      expect(result).toEqual(expected); expect(readPrsByHead).not.toHaveBeenCalled();
+    });
+  it('T22 merging the parent into main preserves the full pass object without a PR read [baseline]', () => {
+    git(['checkout', 'main']); env.GIT_AUTHOR_DATE = env.GIT_COMMITTER_DATE = '2020-01-01T00:04:00Z';
+    git(['-c', 'commit.gpgSign=false', 'merge', '--no-ff', '-m', 'merge parent', parentRef]);
+    publish('main', git(['rev-parse', 'HEAD']));
+    const { result, readPrsByHead } = probe({ baseRef: 'main', records: [record(child, parent)] });
+    expect(result).toEqual({ ok: true, reason: null, message: '', sha: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+      record: { ref: 'lane/c', head: 'f972d81e9331de990ca6a5a1706359ee743a76be',
+        base: 'daee5d06285f98f864dd95acdef80923c52512cd', verdict: 'NOT WEAKENED', findings: [],
+        questionHash: QUESTION_HASH, at: '2020-01-01T00:00:00Z' } });
+    expect(readPrsByHead).not.toHaveBeenCalled();
+  });
+});
