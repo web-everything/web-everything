@@ -4,6 +4,17 @@ import { randomUUID } from 'node:crypto';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { acquireLockDir, releaseLockDir } from '../readiness/file-locks.mjs';
 
+/** Route slots: route-pub atomically owns route + route-pub; route-real requires route,
+ * no route-pub/route-real, and a completed decline or exact reviewed cutover identity.
+ * Bare legacy or in-flight decline slots hold for operator inspection. No expiry/deletion.
+ */
+export const ROUTE_REAL_CUTOVER = Object.freeze([Object.freeze({
+  // state/route-real-r1-evidence-2026-12-13.md: decline daemon.log:1289758/1289823/1289891, 12-13 ET.
+  repo: 'web-everything/web-everything', pr: 7747, head: 'cd5288873cfdd764b3d14d544aa88c0f3e375a13',
+})]);
+export const isRouteRealCutover = identity => ROUTE_REAL_CUTOVER.some(entry =>
+  entry.repo === identity.repo && entry.pr === identity.pr && entry.head === identity.head);
+
 const identityValid = ({ repo, pr, head }) => typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo)
   && Number.isInteger(pr) && pr > 0 && /^[a-f0-9]{40}$/.test(head);
 const keyFor = ({ repo, pr, head, kind }) => JSON.stringify([repo, pr, head, kind]);
@@ -47,12 +58,24 @@ export function createMqFailureLedger({ io = mqFailureLedgerStorage() } = {}) {
   };
   return {
     claim(identity) {
-      if (!['route', 'refresh'].includes(identity.kind)) return Promise.reject(new TypeError('Unknown MQ ledger claim kind'));
+      if (!['route', 'route-pub', 'route-decline', 'route-real', 'refresh'].includes(identity.kind)) return Promise.reject(new TypeError('Unknown MQ ledger claim kind'));
       return transaction(identity, state => {
         const key = keyFor(identity);
+        const has = kind => state[keyFor({ ...identity, kind })] === true;
+        const refuse = note => ({ state, result: { claimed: false, note } });
+        if (identity.kind === 'route-pub' && has('route')) return refuse('Already routed this head');
+        if (['route-real', 'route-decline'].includes(identity.kind)) {
+          if (identity.kind === 'route-real' && has('route-real')) return refuse('Already routed this head');
+          if (!has('route')) return refuse(`Route slot not claimed; ${identity.kind} refused`);
+          if (has('route-pub')) return refuse(`Route published this head; ${identity.kind} refused`);
+          if (identity.kind === 'route-decline' && has('route-decline')) return refuse('Already recorded');
+          if (identity.kind === 'route-real' && !has('route-decline') && !isRouteRealCutover(identity))
+            return refuse('Route decline not recorded; route-real refused');
+        }
         if (state[key]) return { state, result: { claimed: false, note: identity.kind === 'refresh'
           ? 'Already refreshed; operator inspection required' : 'Already routed this head' } };
-        return { state: { ...state, [key]: true }, result: { claimed: true } };
+        return { state: { ...state, ...(identity.kind === 'route-pub' ? { [keyFor({ ...identity, kind: 'route' })]: true } : {}),
+          [key]: true }, result: { claimed: true } };
       });
     },
     // Separate from attempt consumption: a failed mechanical attempt still owes an ordinary fixer.

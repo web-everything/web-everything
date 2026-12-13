@@ -461,16 +461,20 @@ function mqRefreshChecksGreen(checks, exec, opts) {
  */
 function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirstFailure = false,
   rerunState, now = Date.now(), phase }) {
+  // Write outcomes authorize decline markers under "Route slots" in mq-failure-ledger.mjs.
+  let outcome = 'blocked';
+  const result = () => phase === 'write' ? Object.freeze({ outcome }) : undefined;
   const key = `${repo}#${pr}@${head}`;
   const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
   const prefix = `mq-same-head-refresh: #${safe(pr)} head ${safe(head)} — `;
   const skip = reason => {
+    outcome = reason === 'head moved' ? 'head-mismatch' : 'blocked';
     const skipKey = JSON.stringify([repo, pr, head, reason]);
     if (mqSameHeadRefreshSkips.has(skipKey)) return;
     mqSameHeadRefreshSkips.add(skipKey);
     log(`${prefix}skipped (${safe(reason)})`);
   };
-  const unavailable = () => skip('state unavailable; inspect shared refresh ledger and lock before retrying');
+  const unavailable = () => { skip('state unavailable; inspect shared refresh ledger and lock before retrying'); outcome = 'ambiguous'; };
   // The refresh ledger gates only the branch refresh. A claim spent at H (even by a failed update-branch,
   // or before the recovery route existed) must not block the separate first-failure route, so a route
   // candidate consults the ledger only after the route branch below has declined.
@@ -479,8 +483,8 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     try { if (store.has(key)) { skip('already requested'); return true; } } catch { unavailable(); return true; }
     return false;
   };
-  if (phase !== undefined && phase !== 'check' && phase !== 'write') { skip('invalid refresh phase; operator inspection required'); return; }
-  if (!routeFirstFailure && phase === undefined && spent()) return;
+  if (phase !== undefined && phase !== 'check' && phase !== 'write') { skip('invalid refresh phase; operator inspection required'); return result(); }
+  if (!routeFirstFailure && phase === undefined && spent()) return result();
   exec = createMqLiveReader(exec);
   const opts = { encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'], throttle: { maxAttempts: 1 } };
@@ -488,11 +492,11 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
   try {
     const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), '--repo', repo,
       '--json', 'mergeStateStatus,headRefOid,statusCheckRollup'], opts));
-    if (mqOid(live?.headRefOid) !== head) { skip('head moved'); return; }
+    if (mqOid(live?.headRefOid) !== head) { skip('head moved'); return result(); }
     // UNSTABLE = GitHub says every REQUIRED check passes and only non-required checks (e.g. a stale
     // review-gate / red-team run) fail; the rollup scan would wrongly treat those as blocking (#6774).
     const unstable = live.mergeStateStatus === 'UNSTABLE';
-    if (live.mergeStateStatus !== 'CLEAN' && !unstable) { skip('not CLEAN'); return; }
+    if (live.mergeStateStatus !== 'CLEAN' && !unstable) { skip('not CLEAN'); return result(); }
     // Fail closed: UNSTABLE still needs a readable, non-empty REQUIRED-check list that is entirely passing.
     const requiredGreen = () => {
       const req = JSON.parse(exec('gh', ['pr', 'checks', String(pr), '--repo', repo, '--required', '--json', 'name,bucket'], opts));
@@ -505,7 +509,7 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     };
     let checksOk = false;
     try { checksOk = unstable ? requiredGreen() : mqRefreshChecksGreen(live.statusCheckRollup, exec, opts); } catch { checksOk = false; }
-    if (!checksOk) { skip('checks not green'); return; }
+    if (!checksOk) { skip('checks not green'); return result(); }
     // Recovery publication retains the same rollup validation as a refresh.
     if (routeFirstFailure && live.mergeStateStatus === 'CLEAN') {
       skip('first real failure offered to the recovery route');
@@ -514,51 +518,55 @@ function mqSameHeadRefresh({ repo, pr, head, exec, log, store, allow, routeFirst
     if (rerunState) {
       const { requested, checksState, inFlight, activeStartedAt, removalAt } = rerunState;
       const defer = elapsed => skip(`rerun in flight; refresh deferred ${Number.isFinite(elapsed) ? Math.max(0, Math.floor(elapsed / 60_000)) : 0} of 60 min`);
-      if (!Number.isFinite(now)) { skip('rerun clock unreadable; refresh deferred; operator inspection required'); return; }
-      if (requested) { defer(now - Date.parse(removalAt)); return; }
-      if (checksState === 'invalid') { skip('rerun state unknown (invalid check record); refresh deferred'); return; }
+      if (!Number.isFinite(now)) { skip('rerun clock unreadable; refresh deferred; operator inspection required'); return result(); }
+      if (requested) { defer(now - Date.parse(removalAt)); return result(); }
+      if (checksState === 'invalid') { skip('rerun state unknown (invalid check record); refresh deferred'); return result(); }
       if (checksState === 'valid') {
         if (inFlight) {
           if (activeStartedAt === null || !Number.isFinite(activeStartedAt) || now - activeStartedAt < 3_600_000) {
-            defer(activeStartedAt === null ? NaN : now - activeStartedAt); return;
+            defer(activeStartedAt === null ? NaN : now - activeStartedAt); return result();
           }
           if (phase !== 'write') log(`${prefix}rerun deferral expired at 60:00`);
-        } else if (inFlight !== false) { skip('rerun state unknown (invalid check record); refresh deferred'); return; }
+        } else if (inFlight !== false) { skip('rerun state unknown (invalid check record); refresh deferred'); return result(); }
       } else if (checksState === 'unread') {
         const removed = typeof removalAt === 'string' ? Date.parse(removalAt) : NaN;
-        if (!Number.isFinite(removed) || now - removed < 3_600_000) { defer(now - removed); return; }
-      } else { skip('rerun state unknown (invalid check record); refresh deferred'); return; }
+        if (!Number.isFinite(removed) || now - removed < 3_600_000) { defer(now - removed); return result(); }
+      } else { skip('rerun state unknown (invalid check record); refresh deferred'); return result(); }
     }
-    if (routeFirstFailure && spent()) return;
+    if (routeFirstFailure && spent()) return result();
     // Unreadable enqueue or approval evidence is never permission to refresh.
     let allowed = false;
     try { allowed = allow?.() === true; } catch { /* Fail closed before labels or claim. */ }
     if (!allowed) {
       skip('authorization refused or unreadable; inspect red-team evidence and workflow/human approval before retrying');
-      return;
+      return result();
     }
     // Read labels LIVE after approval and before spending the claim. Recheck the head too.
     stage = 'labels unreadable';
     const labeled = JSON.parse(exec('gh', ['pr', 'view', String(pr), '--repo', repo,
       '--json', 'labels,headRefOid'], opts));
-    if (mqOid(labeled?.headRefOid) !== head) { skip('head moved'); return; }
-    if (!Array.isArray(labeled.labels)) { skip('labels unreadable'); return; }
+    if (mqOid(labeled?.headRefOid) !== head) { skip('head moved'); return result(); }
+    if (!Array.isArray(labeled.labels)) { skip('labels unreadable'); return result(); }
     const names = queueLabels(labeled.labels);
-    if (names.some(name => typeof name !== 'string' || !name.trim())) { skip('labels unreadable'); return; }
-    if (sendBackReason(names) || redTeamLabelHoldReason(names)) { skip('blocking label'); return; }
-  } catch { skip(stage); return; }
-  if (phase !== undefined && spent()) return;
+    if (names.some(name => typeof name !== 'string' || !name.trim())) { skip('labels unreadable'); return result(); }
+    if (sendBackReason(names) || redTeamLabelHoldReason(names)) { skip('blocking label'); return result(); }
+  } catch { skip(stage); outcome = 'ambiguous'; return result(); }
+  if (phase !== undefined && spent()) return result();
   if (phase === 'check') return 'ready';
-  try { if (store.claim(key) !== true) { skip('claim lost'); return; } }
-  catch { unavailable(); return; }
+  try { if (store.claim(key) !== true) { skip('claim lost'); outcome = 'ambiguous'; return result(); } }
+  catch { unavailable(); return result(); }
   try {
     exec('gh', ['api', '-X', 'PUT', `repos/${repo}/pulls/${pr}/update-branch`,
       '-f', `expected_head_sha=${head}`], opts);
     log(`${prefix}update-branch requested`);
+    outcome = 'accepted';
   } catch (error) {
     const message = safe(String(error?.stderr || error?.message || error).split('\n')[0]).slice(0, 240);
     log(`${prefix}update-branch refused (${message}); not retrying at this head`);
+    outcome = error?.code !== 'ETIMEDOUT' && !error?.signal && typeof error?.stderr === 'string'
+      && /\(HTTP 4\d\d\)/.test(error.stderr.split('\n')[0]) ? 'rejected' : 'ambiguous';
   }
+  return result();
 }
 
 const timelineHasConflict = (timeline, head) => Array.isArray(timeline?.nodes)

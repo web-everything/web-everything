@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import * as queueSafety from '../drain-queue-safety.mjs';
+import * as refreshPolicy from '../policy-cascade.mjs';
+import * as refreshSettings from '../settings-files.mjs';
 import { assertCapability } from '../repo-profile.mjs';
 import { readDrainQueueSafety, redTeamEnqueueHold, dequeueSentBack, sendBackReason, decideMqSameHead, readMqTimeline, mqSameHeadGuard, createMqSameHeadRefreshStore, createMqSameHeadRefreshOptions, mqSameHeadRefreshStatePath } from '../drain-queue-safety.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
@@ -111,6 +113,72 @@ describe('merge-queue same-head failure admission', () => {
       f.requests = () => f.exec.mock.calls.filter(([, args]) => args.includes('PUT'));
       try { test(f); } finally { rmSync(dir, { recursive: true, force: true }); }
     }
+    function outcomeFixture(test) {
+      vi.useFakeTimers(); vi.setSystemTime(Date.parse('2026-12-01T00:00:00Z'));
+      const policy = vi.spyOn(refreshPolicy, 'cascadePolicy').mockImplementation((_name, _tool, options) =>
+        ({ value: { ...options.standard }, sources: {}, invalid: [] }));
+      const settings = vi.spyOn(refreshSettings, 'readSettings').mockReturnValue({ drain: {} });
+      let cwd;
+      try { fixture(f => {
+        cwd = vi.spyOn(process, 'cwd').mockReturnValue(join(f.path, '..'));
+        f.offered = () => mqSameHeadGuard({ repo, pr, head, exec: f.exec, log: f.log,
+          bindingLog: () => {}, now: Date.now(), routeFirstFailure: true, dryRun: false,
+          readFreeze: () => ({ frozen: false }), quarantine: { readList: () => ({ ok: false }), now: () => Date.now() },
+          refresh: { store: f.store, allow: () => true } });
+        f.write = guard => guard.refreshAfterDecline({ phase: 'write', now: Date.now() });
+        test(f);
+      }); } finally { cwd?.mockRestore(); settings.mockRestore(); policy.mockRestore(); vi.useRealTimers(); }
+    }
+    it('Q1 refresh_accepted_outcome', () => outcomeFixture(f => {
+      const result = f.write(f.offered());
+      expect(result).toEqual({ outcome: 'accepted' }); expect(Object.isFrozen(result)).toBe(true);
+      expect(f.requests()).toHaveLength(1);
+    }));
+    it('Q2 refresh_blocked_before_write_outcome', () => outcomeFixture(f => {
+      const guard = f.offered(); f.live.mergeStateStatus = 'BLOCKED';
+      const result = f.write(guard); expect(result).toEqual({ outcome: 'blocked' });
+      expect(Object.isFrozen(result)).toBe(true); expect(f.requests()).toHaveLength(0);
+    }));
+    it.each(['checks', 'labels'])('Q3 refresh_head_mismatch_outcome: %s', stage => outcomeFixture(f => {
+      const guard = f.offered();
+      if (stage === 'checks') f.live.headRefOid = prior; else f.labelHead = prior;
+      expect(f.write(guard)).toEqual({ outcome: 'head-mismatch' }); expect(f.requests()).toHaveLength(0);
+    }));
+    const putFailure = (f, error) => {
+      const original = f.exec.getMockImplementation();
+      f.exec.mockImplementation((file, args, options) => { if (args.includes('PUT')) throw error; return original(file, args, options); });
+    };
+    it('Q4 refresh_put_rejected_outcome', () => outcomeFixture(f => {
+      const guard = f.offered(); putFailure(f, Object.assign(new Error('refused'), { stderr: 'gh: Validation Failed (HTTP 422)' }));
+      expect(f.write(guard)).toEqual({ outcome: 'rejected' }); expect(f.requests()).toHaveLength(1);
+    }));
+    it.each(['transport', 'timeout', 'signal', '5xx', 'message-only 4xx', 'second-line 4xx', 'timeout with 4xx'])(
+      'Q5 refresh_put_thrown_or_5xx_ambiguous: %s', mode => outcomeFixture(f => {
+        const guard = f.offered(), error = new Error(mode);
+        if (mode === 'transport') error.stderr = 'error connecting to api.github.com';
+        if (mode === '5xx') error.stderr = 'gh: Server Error (HTTP 502)';
+        if (mode.startsWith('timeout')) error.code = 'ETIMEDOUT';
+        if (mode === 'timeout with 4xx') error.stderr = 'gh: Validation Failed (HTTP 422)';
+        if (mode === 'signal') error.signal = 'SIGTERM';
+        if (mode === 'message-only 4xx') error.message = 'gh: Validation Failed (HTTP 422)';
+        if (mode === 'second-line 4xx') error.stderr = 'transport failed\ngh: Validation Failed (HTTP 422)';
+        putFailure(f, error); const result = f.write(guard);
+        expect(result).toEqual({ outcome: 'ambiguous' }); expect(Object.isFrozen(result)).toBe(true);
+        expect(f.requests()).toHaveLength(1);
+      }));
+    it.each(['claim lost', 'store unavailable', 'guard throws'])('write ambiguity holds for %s', mode => outcomeFixture(f => {
+      const guard = f.offered();
+      if (mode === 'claim lost') f.store.claim = () => false;
+      if (mode === 'store unavailable') f.store.has = () => { throw new Error('storage unavailable'); };
+      if (mode === 'guard throws') f.exec.mockImplementation(() => { throw new Error('guard unreadable'); });
+      expect(f.write(guard)).toEqual({ outcome: 'ambiguous' }); expect(f.requests()).toHaveLength(0);
+    }));
+    it('Q6b refresh_signals_unchanged_outside_write', () => outcomeFixture(f => {
+      const guard = f.offered(); expect(guard.routeOffered).toBe(true);
+      expect(guard.refreshAfterDecline({ now: Date.now(), phase: 'check' })).toBe('ready');
+      f.live.mergeStateStatus = 'BLOCKED';
+      expect(guard.refreshAfterDecline({ now: Date.now() })).toBeUndefined(); expect(f.requests()).toHaveLength(0);
+    }));
     it.each(['unsupported repo', 'capability off repo', 'allowed', 'moved base/head', 'unreadable evidence', 'red-team hold', 'workflow hold', 'license disabled', 'approval hold'])(
       'whole production refresh path ignores seeded stale memo: %s', outcome => fixture(f => {
         // Dispatch now admits before recovery; use a real supported profile for the positive cases.

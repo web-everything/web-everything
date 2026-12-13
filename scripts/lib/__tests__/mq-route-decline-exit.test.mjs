@@ -150,6 +150,63 @@ async function collected(logs) {
   } });
 }
 
+describe('decline ownership marker outcomes', () => {
+  const state = (f, kinds) => expect(f.ledgerState()).toEqual(Object.fromEntries(kinds.map(kind =>
+    [JSON.stringify([identity.repo, identity.pr, H, kind]), true])));
+  const comments = f => f.publications.filter(value => value.body);
+  const writeGuard = (f, arrange) => {
+    const guard = f.guard();
+    return { ...guard, refreshAfterDecline: args => {
+      if (args.phase === 'write') arrange?.();
+      return guard.refreshAfterDecline(args);
+    } };
+  };
+  it('W1 decline_marker_then_real_evidence_routes_once', async () => {
+    const f = world(), guard = writeGuard(f, () => f.exec.mockImplementationOnce(() => JSON.stringify({ headRefOid: H2 })));
+    await f.route(guard); state(f, ['route', 'route-decline']);
+    f.evidence = real(); f.log.mockClear();
+    expect(await f.route(guard)).toMatchObject({ routed: true }); expect(comments(f)).toHaveLength(1);
+    expect(f.lines().some(line => line.includes('held by an earlier exit'))).toBe(false);
+    expect(await f.route(guard)).toMatchObject({ routed: false, reason: 'Already routed this head' });
+    expect(f.lines().some(line => line.includes('held by an earlier exit'))).toBe(true);
+    expect(comments(f)).toHaveLength(1);
+  });
+  it('W3 decline_put_accepted_writes_no_marker', async () => {
+    const f = world(); await f.route(f.guard()); state(f, ['route']); expect(f.puts()).toHaveLength(1);
+  });
+  it('W4 decline_route_refused_writes_no_marker', async () => {
+    const f = world(); await f.ledger.claim({ ...identity, kind: 'route' });
+    const claim = vi.spyOn(f.ledger, 'claim'); await f.route(f.guard());
+    expect(claim.mock.calls.map(([args]) => args.kind)).toEqual(['route']); state(f, ['route']);
+  });
+  it('W5 decline_marker_write_throws_fails_closed', async () => {
+    const f = world(), claim = f.ledger.claim;
+    f.ledger.claim = vi.fn(args => { if (args.kind === 'route-decline') throw new Error('fixture storage unavailable'); return claim(args); });
+    await f.route(writeGuard(f, () => f.refreshStates.push('BLOCKED')));
+    expect(f.lines().some(line => line.includes('route decline marker not written'))).toBe(true); state(f, ['route']);
+    f.evidence = real(); expect(await f.route(f.guard())).toMatchObject({ routed: false }); expect(comments(f)).toHaveLength(0);
+  });
+  it.each(['transport', '5xx', 'undefined', 'other'])('W6 decline_refresh_ambiguous_writes_no_marker: %s', async mode => {
+    const f = world(), guard = f.guard(), claim = vi.spyOn(f.ledger, 'claim');
+    if (mode === 'transport') f.putError = Object.assign(new Error('transport'), { stderr: 'error connecting to api.github.com' });
+    if (mode === '5xx') f.putError = Object.assign(new Error('server'), { stderr: 'gh: Server Error (HTTP 502)' });
+    const offered = ['undefined', 'other'].includes(mode) ? { ...guard, refreshAfterDecline: ({ phase }) =>
+      phase === 'check' ? 'ready' : mode === 'other' ? { outcome: 'other' } : undefined } : guard;
+    await f.route(offered); state(f, ['route']);
+    expect(claim.mock.calls.map(([args]) => args.kind)).toEqual(['route']);
+    expect(f.lines()).toContain('mq-failure-recovery: #7754 route decline marker not written: refresh outcome ambiguous');
+    f.evidence = real(); expect(await f.route(guard)).toMatchObject({ routed: false }); expect(comments(f)).toHaveLength(0);
+  });
+  it('W7 decline_blocked_before_write_writes_marker', async () => {
+    const f = world(); await f.route(writeGuard(f, () => f.refreshStates.push('BLOCKED')));
+    state(f, ['route', 'route-decline']); expect(f.puts()).toHaveLength(0);
+  });
+  it('W8 decline_put_rejected_writes_marker', async () => {
+    const f = world(); f.putError = Object.assign(new Error('rejected'), { stderr: 'gh: Validation Failed (HTTP 422)' });
+    await f.route(f.guard()); state(f, ['route', 'route-decline']); expect(f.puts()).toHaveLength(1);
+  });
+});
+
 describe('MQ-ROUTE-EXIT-1 exit and contract', () => {
   it('a readable incomplete unknown decline gets main refresh in the same call, with ordered logs and fresh reads', async () => {
     const f = world(), guard = f.guard(); f.log.mockClear();
@@ -553,7 +610,11 @@ describe('route-slot exclusion and retained claims', () => {
       ledger: f.ledger, io: { ...f.io, collectEvidence: async () => evidence }, dryRun: false });
     expect(await core(H, { ...unknown(), complete: true })).toMatchObject({ note: expect.stringContaining('Unproven') });
     expect(f.ledger.claim).not.toHaveBeenCalled();
+    expect(await core(H, real())).toMatchObject({ action: 'routed' });
+    expect(f.publications).toHaveLength(2);
     expect(await core(H, real())).toMatchObject({ note: 'Already routed this head' });
+    expect(f.ledger.claim.mock.calls.slice(-2).map(([args]) => args.kind)).toEqual(['route-pub', 'route-real']);
+    expect(f.publications).toHaveLength(2);
     expect(await core(H2, unknown())).toMatchObject({ note: expect.stringContaining('Unproven') });
     expect(await core(H2, real())).toMatchObject({ action: 'routed' });
     f.publications = []; f.evidence = await collected([realLog]);

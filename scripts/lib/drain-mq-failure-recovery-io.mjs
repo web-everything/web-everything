@@ -68,6 +68,18 @@ export function createDrainMqFailureRecoveryIo({ exec = execFileSyncThrottled,
         && data.labels.every(label => typeof label?.name === 'string' && label.name.length > 0);
       return { labels: complete ? data.labels.map(label => label.name) : [], complete, head: data?.headRefOid };
     },
+    readRouteComments({ repo, pr }) {
+      const bodies = [];
+      try {
+        for (let page = 1; page <= 20; page++) {
+          const rows = json(['api', `repos/${repo}/issues/${pr}/comments?per_page=100&page=${page}`]);
+          if (!Array.isArray(rows) || rows.length > 100 || rows.some(row => typeof row?.body !== 'string')) break;
+          bodies.push(...rows.map(row => row.body));
+          if (rows.length < 100) return { complete: true, bodies };
+        }
+      } catch { /* Failed reads and the shared call bound retain the hold. */ }
+      return { complete: false, bodies };
+    },
     async collectEvidence({ removal }) {
       trace.clear(); runConclusions.clear(); claimState = 'none'; cancelledRead = false;
       try { return await collectMqFailureEvidence({ removal, limits: { maxLogBytes: MAX_JOB_LOG_BYTES }, io: {
@@ -178,6 +190,7 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
         return result;
       } },
       io: {
+        readRouteComments: args => active.readRouteComments(args),
         async collectEvidence(args) {
           evidence = await active.collectEvidence(args); evidenceState = 'read'; return evidence;
         },
@@ -220,7 +233,7 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
         finish(false, `${summary}${names}${extra}`);
       } catch { finish(false, `${summary}unavailable`); }
     }
-    if (claimRefused && labelsState === 'complete' && !labels.labels.includes('mq-failure-recovery'))
+    if (claimRefused && !outcome.routed && labelsState === 'complete' && !labels.labels.includes('mq-failure-recovery'))
       finish(false, 'route slot held by an earlier exit; real evidence not routed');
     if (outcome.routed || claimCalled) return outcome;
     const decline = evidenceState === 'read' && labelsState === 'complete' && classification !== 'real';
@@ -240,7 +253,13 @@ export async function routeMqFailureOnHold({ repo, pr, head, guard, authorize,
     } catch { finish(false, 'route slot unreadable; hold retained'); return outcome; }
     finish(false, 'route slot claimed for main refresh');
     await currentHead({ refresh: true });
-    await guard.refreshAfterDecline({ now, phase: 'write' });
+    const refresh = await guard.refreshAfterDecline({ now, phase: 'write' });
+    if (['blocked', 'head-mismatch', 'rejected'].includes(refresh?.outcome)) {
+      try {
+        const marker = await active.ledger.claim({ repo, pr, head, kind: 'route-decline' });
+        if (marker?.claimed !== true) finish(false, 'route decline marker not written: ledger refused or unreadable; operator inspection required');
+      } catch { finish(false, 'route decline marker not written: ledger unreadable; operator inspection required'); }
+    } else if (refresh?.outcome !== 'accepted') finish(false, 'route decline marker not written: refresh outcome ambiguous');
     return outcome;
   } catch { return finish(false, 'MQ recovery evidence or IO unavailable; operator inspection required'); }
 }

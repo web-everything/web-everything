@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDrainMqFailureRecoveryIo, routeMqFailureOnHold, createMqFailureRouteQueue } from '../drain-mq-failure-recovery-io.mjs';
 import { createMqFailureLedger } from '../mq-failure-ledger.mjs';
+import * as ledgerModule from '../mq-failure-ledger.mjs';
+import { buildMqFailureRoute } from '../mq-failure-route.mjs';
 import { classifyMqFailureEvidence } from '../mq-failure-evidence.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
 import { admitMqFailureRoute } from '../../conveyor/mq-failure-intake.mjs';
@@ -10,6 +12,61 @@ const mergeHead = 'b'.repeat(40);
 const branch = `gh-readonly-queue/main/pr-${identity.pr}-${'c'.repeat(40)}`;
 const guard = { hold: true, line: `mq-same-head-failed: #42 head ${identity.head} — failed_checks` };
 const failureLog = 'FAIL tests/widget.test.mjs > keeps state\nAssertionError: expected true';
+describe('cutover comment history production reader', () => {
+  function reader(page, maxCalls = 128) {
+    const exec = vi.fn((file, args, options) => {
+      expect(file).toBe('gh'); expect(options.timeout).toBe(30000); expect(options.maxBuffer).toBe(1024 * 1024);
+      expect(args[0]).toBe('api'); expect(args[1]).toMatch(/^repos\/fixture\/comments\/issues\/42\/comments\?per_page=100&page=\d+$/);
+      return JSON.stringify(page(Number(new URL(`https://fixture/${args[1]}`).searchParams.get('page'))));
+    });
+    const io = createDrainMqFailureRecoveryIo({ exec, maxCalls, ledger: { claim: () => { throw new Error('unexpected claim'); } } });
+    return { io, exec, read: () => io.readRouteComments({ repo: 'fixture/comments', pr: 42 }) };
+  }
+  const full = () => Array.from({ length: 100 }, () => ({ body: 'unrelated comment' }));
+  it('clear terminal page completes the history', async () => {
+    const f = reader(() => []); expect(await f.read()).toEqual({ complete: true, bodies: [] });
+    expect(f.exec).toHaveBeenCalledTimes(1);
+  });
+  it('page-two match retains the full exact-head route body', async () => {
+    const body = buildMqFailureRoute({ ...ledgerModule.ROUTE_REAL_CUTOVER[0], complete: true, failedJobs: ['unit'],
+      testFiles: ['tests/widget.test.mjs'], assertions: [failureLog] });
+    const f = reader(page => page === 1 ? full() : [{ body }]);
+    const result = await f.read(); expect(result.complete).toBe(true); expect(result.bodies).toHaveLength(101);
+    expect(result.bodies[100]).toBe(body); expect(f.exec).toHaveBeenCalledTimes(2);
+  });
+  it.each([{}, [{ body: null }], [null], Array.from({ length: 101 }, () => ({ body: '' }))].map(page => [page]))(
+    'malformed page or non-string body fails closed: %j', async page => {
+      const f = reader(() => page); expect(await f.read()).toMatchObject({ complete: false });
+      expect(f.exec).toHaveBeenCalledTimes(1);
+    });
+  it('request errors fail closed', async () => {
+    const f = reader(() => { throw new Error('request failed'); });
+    expect(await f.read()).toMatchObject({ complete: false }); expect(f.exec).toHaveBeenCalledTimes(1);
+  });
+  it('shared call-bound throw fails closed without another external call', async () => {
+    const f = reader(full, 1); expect(await f.read()).toMatchObject({ complete: false });
+    expect(f.exec).toHaveBeenCalledTimes(1);
+  });
+  it('20 full pages hold for operator inspection instead of claiming completeness', async () => {
+    const f = reader(full); expect(await f.read()).toMatchObject({ complete: false }); expect(f.exec).toHaveBeenCalledTimes(20);
+  });
+  it('cutover wrapper forwards comment history before attempting route-real', async () => {
+    const id = ledgerModule.ROUTE_REAL_CUTOVER[0], claims = [];
+    const io = { ledger: { claim: vi.fn(async args => { claims.push(args.kind); return { claimed: false }; }) },
+      readPr: async () => ({ headRefOid: id.head, mergeStateStatus: 'CLEAN', baseRefName: 'main', state: 'OPEN', isDraft: false }),
+      readTimeline: async () => ({ hasPreviousPage: false, nodes: [{ __typename: 'RemovedFromMergeQueueEvent', reason: 'failed_checks',
+        createdAt: '2026-12-01T00:00:00Z', beforeCommit: { oid: mergeHead, parents: { nodes: [{ oid: 'f'.repeat(40) }, { oid: id.head }] } } }] }),
+      readLabels: async () => ({ complete: true, head: id.head, labels: [] }),
+      collectEvidence: async () => ({ complete: true, failedJobs: ['unit'], testFiles: ['tests/widget.test.mjs'], assertions: [failureLog] }),
+      readRouteComments: vi.fn(async () => { expect(claims).toEqual(['route-pub']); return { complete: false, bodies: [] }; }),
+      postComment: vi.fn(), addLabel: vi.fn() };
+    expect(await routeMqFailureOnHold({ ...id, io, dryRun: false, authorize: () => true, now: Date.parse('2026-12-01T00:00:00Z'),
+      guard: { hold: true, line: `mq-same-head-failed: #${id.pr} head ${id.head} — failed_checks` } }))
+      .toMatchObject({ routed: false, reason: 'Cutover refused: route comment history not clear' });
+    expect(io.readRouteComments).toHaveBeenCalledWith({ repo: id.repo, pr: id.pr });
+    expect(claims).toEqual(['route-pub']); expect(io.postComment).not.toHaveBeenCalled(); expect(io.addLabel).not.toHaveBeenCalled();
+  });
+});
 function fixture(mode = 'real', jobLog = failureLog) {
   let state = {};
   const ledger = createMqFailureLedger({ io: { atomicUpdate(update) {
@@ -473,8 +530,7 @@ describe('cancelled rerun adapter contract T1-T31', () => {
     const f = rerunWorld({ conclusion: 'failure', rows: [rerunJob(901, 'unit', 'failure', 1)], claimed: true });
     expect(classifyMqFailureEvidence(await f.collect())).toBe('real');
     expect(await f.route()).toMatchObject({ routed: false }); expect(f.writes()).toEqual([]);
-    expect(f.ledger.claim).toHaveBeenCalledTimes(1);
-    expect(f.ledger.claim).toHaveBeenCalledWith(expect.objectContaining({ ...identity, kind: 'route' }));
+    expect(f.ledger.claim.mock.calls.map(([args]) => args.kind)).toEqual(['route-pub', 'route-real']);
     expect(f.log.mock.calls.some(([line]) => line.includes('route slot held by an earlier exit; real evidence not routed'))).toBe(true);
   });
   it.each([true, false])('T14 adapter_through_collector_cancelled_latest filter honoured=%s', async filterHonoured => {
