@@ -88,6 +88,7 @@ describe('FALLBACK-LOG-NOISE host fallback log', () => {
         source: String(result.source).replaceAll('import.meta.url', JSON.stringify(${JSON.stringify(pathToFileURL(join(checkout, 'scripts/lib/remote-fallback-log.mjs')).href)})) };
       if (url === ${JSON.stringify(moduleUrl('scripts/lib/verify-lane-gate.mjs'))}) return { ...result,
         source: String(result.source).replace('export function initializeVerifierIdentity(', 'function originalInitializeVerifierIdentity(')
+          .replace('const noWholeSuiteOffload = () => false;', 'const noWholeSuiteOffload = () => true;')
           .replace('export function aliasPolicyInputs(', 'function originalAliasPolicyInputs(')
           + '\\nexport const initializeVerifierIdentity = () => ({ sha: "${'a'.repeat(40)}", scriptsClean: false }); export const aliasPolicyInputs = () => [];' };
       if (url === ${JSON.stringify(moduleUrl('scripts/lib/verify-ci-only.mjs'))}) return { ...result,
@@ -278,6 +279,7 @@ describe('PHASE-BUDGET-1 real CLI', () => {
         'export * from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; import { loadVerifySettingsFile as load } from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; export function loadVerifySettingsFile(path = ' + ${JSON.stringify(JSON.stringify(settings))} + ', options) { return load(path, options); }' };
       const result = await next(url, context);
       if (url === ${JSON.stringify(gateUrl)}) return { ...result, source: String(result.source)
+        .replace('const noWholeSuiteOffload = () => false;', 'const noWholeSuiteOffload = () => true;')
         .replace('export function initializeVerifierIdentity(', 'function originalInitializeVerifierIdentity(')
         .replace('export function aliasPolicyInputs(', 'function originalAliasPolicyInputs(')
         + '\\nexport const initializeVerifierIdentity = () => ({ sha: "' + 'a'.repeat(40) + '", scriptsClean: false }); export const aliasPolicyInputs = () => [];' };
@@ -2227,13 +2229,16 @@ describe('local timeout-only retry under admission', () => {
     expect(f.calls().at(-1).args).toEqual(['run', 'check:standards']);
   });
 
-  function idleFallbackEnv({ timeout = false, standardsExit = 0, scripts = { 'test:unit': 'true' } } = {}) {
+  function idleFallbackEnv({ timeout = false, standardsExit = 0, scripts = { 'test:unit': 'true' }, offload = true } = {}) {
     const saturationUrl = pathToFileURL(resolve(VERIFY_ROOT, 'scripts/lib/verify-ci-only.mjs')).href;
+    const gateUrl = pathToFileURL(resolve(VERIFY_ROOT, 'scripts/lib/verify-lane-gate.mjs')).href;
     const admissionUrl = pathToFileURL(resolve(VERIFY_ROOT, 'scripts/readiness/heavy-admission.mjs')).href;
     const loader = join(dir, 'fallback-loader.mjs');
     writeFileSync(loader, `
 export async function load(url, context, nextLoad) {
   const result = await nextLoad(url, context);
+  if (${offload} && url === ${JSON.stringify(gateUrl)}) return { ...result,
+    source: String(result.source).replace('const noWholeSuiteOffload = () => false;', 'const noWholeSuiteOffload = () => true;') };
   if (url === ${JSON.stringify(saturationUrl)}) return { ...result,
     source: String(result.source).replace('export function hostSaturation(', 'function originalHostSaturation(')
       + '\\nexport const hostSaturation = () => ({ saturated: false, known: true });' };
@@ -2253,6 +2258,92 @@ export async function load(url, context, nextLoad) {
     return { NODE_OPTIONS: `--import=${preload}`, WE_VERIFY_ALWAYS_RUN_TESTS: 'guard.test.mjs,excluded.test.mjs',
       WE_VERIFY_RUN_ALL_PHASES: '1' };
   }
+
+  function noOffloadFixture() {
+    const home = join(dir, 'home');
+    mkdirSync(home);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+    const f = fixture();
+    for (const [name, code] of [['gh', 99], ['pgrep', 1], ['ps', 0], ['launchctl', 1], ['lsof', 0]]) {
+      const path = join(dir, 'bin', name);
+      writeFileSync(path, `#!${process.execPath}\nprocess.exit(${code});\n`, { mode: 0o755 });
+    }
+    const settings = join(dir, 'verify-settings.json');
+    writeFileSync(settings, JSON.stringify({ selection: 'pr', alwaysRunTests: [] }));
+    writeFileSync(join(dir, 'review-policy.contract.json'), JSON.stringify(reviewPolicyContract));
+    writeFileSync(join(dir, 'dispatch-routing-policy.json'), JSON.stringify(dispatchRoutingPolicy));
+    const moduleUrl = path => pathToFileURL(resolve(VERIFY_ROOT, path)).href;
+    const settingsUrl = moduleUrl('scripts/lib/verify-settings.mjs');
+    const loader = join(dir, 'no-offload-loader.mjs');
+    writeFileSync(loader, `export async function load(url, context, next) {
+      if (url === ${JSON.stringify(moduleUrl('skills-src/conveyor/verify-daemon.mjs'))}) return {
+        format: 'module', shortCircuit: true, source: ${JSON.stringify(`export const VERIFY_DAEMON_LEASE_KEY = ${JSON.stringify(VERIFY_DAEMON_LEASE_KEY)};`)} };
+      if (url === ${JSON.stringify(settingsUrl)}) return { format: 'module', shortCircuit: true,
+        source: 'export * from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; import { loadVerifySettingsFile as load } from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; export function loadVerifySettingsFile(path = ' + ${JSON.stringify(JSON.stringify(settings))} + ', options) { return load(path, options); }' };
+      const result = await next(url, context);
+      if (url === ${JSON.stringify(moduleUrl('scripts/lib/verify-lane-gate.mjs'))}) return { ...result,
+        source: String(result.source).replace('export function initializeVerifierIdentity(', 'function originalInitializeVerifierIdentity(')
+          .replace('export function aliasPolicyInputs(', 'function originalAliasPolicyInputs(')
+          + '\\nexport const initializeVerifierIdentity = () => ({ sha: "${'a'.repeat(40)}", scriptsClean: false }); export const aliasPolicyInputs = () => [];' };
+      return result;
+    }`);
+    const preload = 'data:text/javascript,' + encodeURIComponent(`
+      import os from 'node:os'; import fs from 'node:fs'; import cp from 'node:child_process';
+      import { register, syncBuiltinESMExports } from 'node:module';
+      os.homedir = () => ${JSON.stringify(home)};
+      os.userInfo = () => ({ homedir: ${JSON.stringify(home)}, username: 'fixture', uid: 1000, gid: 1000, shell: '/bin/sh' });
+      os.hostname = () => 'fixture-host'; os.cpus = () => Array.from({ length: 8 }, () => ({}));
+      os.loadavg = () => [0, 0, 0]; os.freemem = () => 16 * 1024 ** 3; os.totalmem = () => 32 * 1024 ** 3;
+      const RealDate = Date;
+      globalThis.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [1797109200000])); } static now() { return 1797109200000; } };
+      const exec = cp.execFileSync;
+      cp.execFileSync = (command, args, options = {}) => {
+        if (command === 'git') {
+          if (args.some(arg => ['fetch', 'push', 'ls-remote'].includes(arg))) throw new Error('fixture refuses network git');
+          if (args.includes('remote')) return options.encoding ? '' : Buffer.alloc(0);
+          if (options.cwd !== ${JSON.stringify(dir)}) throw new Error('fixture refuses external git cwd');
+        }
+        return exec(command, args, { ...options, timeout: 5000, maxBuffer: 1024 * 1024 });
+      };
+      const read = fs.readFileSync;
+      fs.readFileSync = (path, ...args) => {
+        const name = path instanceof URL ? path.pathname : String(path);
+        for (const contract of ['review-policy.contract.json', 'dispatch-routing-policy.json'])
+          if (name.endsWith('/' + contract)) return read(${JSON.stringify(dir)} + '/' + contract, ...args);
+        if (!name.startsWith(${JSON.stringify(dir + '/')}) && !name.startsWith(${JSON.stringify(lockRoot + '/')})
+            && !/\\.[cm]?js$/.test(name) && !name.includes('/node_modules/'))
+          throw Object.assign(new Error('fixture refuses external data: ' + name), { code: 'ENOENT' });
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports(); register(${JSON.stringify(pathToFileURL(loader).href)});
+    `);
+    const env = idleFallbackEnv({ offload: false });
+    writeFileSync(join(dir, 'calls.jsonl'), '');
+    return { ...f, env: { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${preload}` } };
+  }
+
+  it.each([['L1', []], ['L2', ['--local']]])('%s: unavailable offload refuses before any local phase (%j)', (_name, args) => {
+    const f = noOffloadFixture();
+    const r = f.invoke(args, f.env);
+    expect(r.code, r.stderr).toBe(3);
+    expect(r.json).toMatchObject({ status: 'selection-required', reason: 'local-selection-bound' });
+    expect(r.json.detail).toContain('whole-suite-offload-unavailable');
+    expect(readFileSync(join(dir, 'calls.jsonl'), 'utf8')).toBe('');
+    const fallbackLog = join(admissionLockRoot(dir, { LANE_POOL_ROOT: join(dir, 'pool') }, { ownCheckout: dir }), 'remote-fallbacks.jsonl');
+    const rows = existsSync(fallbackLog) ? readFileSync(fallbackLog, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+    expect(rows.filter(row => row.reason === 'raw-command')).toEqual([]);
+    expect(readdirSync(join(dir, 'tmp')).filter(name => name.startsWith('verify-test-count-'))).toEqual([]);
+  });
+
+  it('L3: dispatched old fallback becomes terminal red without starting a phase', () => {
+    const f = noOffloadFixture();
+    const r = f.invoke(['--run-id=vcnr-child', '--gate=npx vitest run && node scripts/check-standards.mjs'], f.env);
+    expect(r.code, r.stderr).toBe(3);
+    expect(JSON.parse(readFileSync(marker(), 'utf8'))).toMatchObject({ status: 'red', exitCode: 3, redCause: 'refused' });
+    expect(readFileSync(join(dir, 'calls.jsonl'), 'utf8')).toBe('');
+  });
 
   it('negative: idle fallback refuses a green guard report missing a declared file', () => {
     const f = fixture({ guard: true, guardExcluded: true });

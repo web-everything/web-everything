@@ -429,8 +429,9 @@ describe('overlay main sync', () => {
       failureReason: { [ref]: 'previous failure' }, failureAlertedAt: { [ref]: started - 60_000 }, errorAt: { [ref]: started - 60_000 },
       attemptedMain: { [ref]: f.mainSha }, pushRetryMain: { [ref]: f.mainSha }, pushRetryAfter: { [ref]: started },
       retryMain: { [ref]: f.mainSha }, retryTries: { [ref]: 3 }, retryAfter: { [ref]: started + 30 * 60_000 } }));
+    // built so the Forge bundle key scan's brace window closes (see bundle-scan-tracked-sources-clean)
     const missing = vi.fn((args, opts) => args[0] === 'fetch'
-      ? { status: 128, stdout: '', stderr: `fatal: couldn't find remote ref refs/heads/${ref}\n` } : git(args, opts));
+      ? { status: 128, stdout: '', stderr: 'fatal: couldn\'t find remote ref refs/heads/' + ref + '\n' } : git(args, opts));
     f.deps.git = missing;
     f.deps.appendDaemonEvent = e => events.push(e);
     const invoke = () => entry === 'worker' ? job(f) : tick(f, { spawnFn, deps: f.deps });

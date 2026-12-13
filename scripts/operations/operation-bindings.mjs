@@ -102,6 +102,8 @@ import { hostCapacityOperation, HOST_CAPACITY_OP, finishHostCapacity } from './h
 import { collectHostCapacity } from '../readiness/host-capacity.mjs';
 import { collectHeavyQueue } from './heavy-queue-io.mjs';
 import { resourceStatusOperation, RESOURCE_STATUS_OP, finishResourceStatus } from './resource-status.mjs';
+import { resourcePoolOperation, RESOURCE_POOL_OP, finishResourcePool } from './resource-pool.mjs';
+import { collectResourcePool, appendShadowRows } from '../lib/resource-pool-io.mjs';
 import { readSnapshot, loadResourcePolicy, resourcePaths, appendResourceLog } from '../lib/resource-admission.mjs';
 import { workerCapacityOperation, finishWorkerCapacity, WORKER_CAPACITY_OP } from './worker-capacity.mjs';
 import { resolveWorkerCapacitySettings } from '../lib/worker-capacity.mjs';
@@ -571,6 +573,9 @@ export const OPERATIONS = Object.freeze({
     declaration: resourceStatusOperation({ collect: () => ({ snapshot: readSnapshot(), ...loadResourcePolicy(), nowMs: Date.now() }) }),
     sinks: {},
     finish: finishResourceStatus,
+  }),
+  [RESOURCE_POOL_OP]: ({ collect = collectResourcePool, log = appendShadowRows } = {}) => ({
+    declaration: resourcePoolOperation({ collect }), sinks: {}, finish: finishResourcePool({ log }),
   }),
   // R313/R349 — SHADOW measured worker cap beside the step rule; reads resource history, logs one jsonl row per run.
   [WORKER_CAPACITY_OP]: () => ({

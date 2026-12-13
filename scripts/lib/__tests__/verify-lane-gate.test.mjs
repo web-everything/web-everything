@@ -54,7 +54,7 @@ describe('onceSaturation', () => {
     const once = budgetGate.onceSaturation(reader);
     const env = { WE_VERIFY_SELECTION: 'pr' };
     const resolveUnder = vi.fn(env => resolveGate({
-      env, fileConfig: null, runGit: fakeGit(['package.json']), saturation: once,
+      env, fileConfig: null, runGit: fakeGit(['package.json']), saturation: once, wholeSuiteOffload: () => true,
       scripts: new Set(['test:unit', 'check:standards']), fileExists: () => true,
       readRepoFile: () => '// fixture standards validator',
       countGit: () => 'fixture.test.mjs\0', cpus: 30, admissionCap: 2,
@@ -102,7 +102,7 @@ describe('PHASE-BUDGET-1 tracked inventory', () => {
   it.each([false, true])('full fallback records its budget and keeps the exact command (unreadable=%s)', unreadable => {
     const countGit = () => { if (unreadable) throw new Error('fixture git unreadable'); return Array.from({ length: 2750 }, (_, i) => `${i}.test.mjs\0`).join(''); };
     const gate = resolveGate({ runGit: fakeGit(['package.json']), env: {}, fileConfig: { phaseTimeoutMs: 1800000 },
-      saturation: () => ({ saturated: false, known: true }), countGit, cpus: 30, admissionCap: 2,
+      saturation: () => ({ saturated: false, known: true }), wholeSuiteOffload: () => true, countGit, cpus: 30, admissionCap: 2,
       scripts: ['test:unit', 'check:standards'], fileExists: () => true, readRepoFile: () => '// fixture validator' });
     expect(gate.command).toBe('npx vitest run && node scripts/check-standards.mjs');
     expect(gate.decision.phaseBudget).toEqual(unreadable
@@ -187,7 +187,7 @@ describe('broad selection host policy', () => {
   const idle = () => ({ saturated: false, known: true, reason: 'idle host' });
   it('negative: removed standards script cannot bypass mandatory unscoped standards', () => {
     const gate = resolveDefaultGate({ fileConfig: null, env: { ...TODAY, WE_VERIFY_STANDARDS: 'ci-only' },
-      runGit: fakeGit(['package.json']), saturation: idle, scripts: ['test:unit'] });
+      runGit: fakeGit(['package.json']), saturation: idle, wholeSuiteOffload: () => true, scripts: ['test:unit'] });
     expect(gate.standardsCommand).toBe('node scripts/check-standards.mjs');
     expect(gate.decision.standards).toMatchObject({ run: true, scoped: false });
     expect(gate.command).toBe('npx vitest run && node scripts/check-standards.mjs');
@@ -196,14 +196,14 @@ describe('broad selection host policy', () => {
   it('negative: neutered or absent npm test scripts cannot bypass the repo Vitest config', () => {
     for (const scripts of [[], ['test'], ['test:unit'], ['test', 'test:unit', 'check:standards']]) {
       const gate = resolveDefaultGate({ fileConfig: null, env: TODAY,
-        runGit: fakeGit(['package.json']), saturation: idle, scripts });
+        runGit: fakeGit(['package.json']), saturation: idle, wholeSuiteOffload: () => true, scripts });
       expect(gate.testCommand).toBe('npx vitest run');
       expect(gate.command).toBe('npx vitest run && node scripts/check-standards.mjs');
     }
   });
 
   it('package.json change on an idle host selects the full suite, not a refusal', () => {
-    const gate = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json']), saturation: idle });
+    const gate = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json']), saturation: idle, wholeSuiteOffload: () => true });
     expect(gate.decision.mode).toBe('full');
     expect(gate.command).toBe(FALLBACK_GATE);
     expect(gate.testCommand).toBe('npx vitest run');
@@ -219,9 +219,26 @@ describe('broad selection host policy', () => {
     ['deletion', () => fakeGit(['scripts/gone.mjs'], { deleted: ['scripts/gone.mjs'] })],
   ];
   it.each(kinds.flatMap(([kind, git]) => [false, true].map(saturated => ({ kind, git, saturated }))))(
-    '$kind × saturated=$saturated has a runnable command or allows ci-only', ({ git, saturated }) => {
+    '$kind × saturated=$saturated has a runnable command, allows ci-only, or names an explicit affected-test gate', ({ git, saturated }) => {
       const saturation = () => ({ saturated, known: true, reason: 'test host' });
       const gate = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: git(), saturation });
+      const deferred = ciOnlyDecision({ verify: 'ci-only', mode: 'park', saturation });
+      expect(Boolean(gate.command?.trim()) || deferred.ok || gate.decision.reasons.join(' ').includes('explicit affected-test --gate')).toBe(true);
+      if (saturated && gate.decision.mode !== 'shrink') {
+        expect(gate.decision.mode).toBe('blocked');
+        expect(gate.command).toBeNull();
+        expect(deferred.ok).toBe(true);
+      }
+      if (!saturated && gate.decision.mode !== 'shrink') {
+        expect(gate.command).toBeNull();
+        expect(gate.decision.reasons.join(' ')).toContain('whole-suite-offload-unavailable');
+      }
+    });
+
+  it.each(kinds.flatMap(([kind, git]) => [false, true].map(saturated => ({ kind, git, saturated }))))(
+    '$kind × saturated=$saturated with offload has a runnable command or allows ci-only', ({ git, saturated }) => {
+      const saturation = () => ({ saturated, known: true, reason: 'test host' });
+      const gate = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: git(), saturation, wholeSuiteOffload: () => true });
       const deferred = ciOnlyDecision({ verify: 'ci-only', mode: 'park', saturation });
       expect(Boolean(gate.command?.trim()) || deferred.ok).toBe(true);
       if (saturated && gate.decision.mode !== 'shrink') {
@@ -235,19 +252,19 @@ describe('broad selection host policy', () => {
   it.each([['test'], ['test:unit'], ['test', 'test:unit', 'check:standards']])(
     'idle full fallback bypasses checkout script names %s', (...scripts) => {
       expect(resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json']),
-        saturation: idle, scripts }).command).toBe(FALLBACK_GATE);
+        saturation: idle, wholeSuiteOffload: () => true, scripts }).command).toBe(FALLBACK_GATE);
     });
 
   it('idle full fallback keeps unscoped standards even when selected policy skips them', () => {
     const gate = resolveDefaultGate({ fileConfig: null, env: { ...TODAY, WE_VERIFY_STANDARDS: 'ci-only' },
-      runGit: fakeGit(['package.json']), saturation: idle });
+      runGit: fakeGit(['package.json']), saturation: idle, wholeSuiteOffload: () => true });
     expect(gate.command).toBe(FALLBACK_GATE);
     expect(gate.decision.standards).toMatchObject({ run: true, scoped: false });
   });
 
   it('missing full test script still runs direct tests and mandatory standards', () => {
     const gate = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json']),
-      saturation: idle, scripts: ['check:standards'] });
+      saturation: idle, wholeSuiteOffload: () => true, scripts: ['check:standards'] });
     expect(gate.command).toBe(FALLBACK_GATE);
     expect(gate.decision).toMatchObject({ mode: 'full', standards: { run: true, scoped: false } });
   });
@@ -256,23 +273,23 @@ describe('broad selection host policy', () => {
     const noWe = (p) => p !== 'scripts/check-standards.mjs';
     const pa = { origin: 'git@github.com:plateauapp/plateau-app.git' };
     const own = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json'], pa),
-      saturation: idle, scripts: ['test', 'check:standards'], fileExists: noWe });
+      saturation: idle, wholeSuiteOffload: () => true, scripts: ['test', 'check:standards'], fileExists: noWe });
     expect(own.command).toBe('npx vitest run && npm run check:standards');
     // fail closed: WE (validator deleted), unknown origin, or unreadable origin never skip standards
     for (const origin of ['https://github.com/web-everything/web-everything.git', 'https://github.com/x/unknown.git', null]) {
       const closed = resolveDefaultGate({ fileConfig: null, env: { ...TODAY, WE_VERIFY_STANDARDS: 'always' },
-        runGit: fakeGit(['package.json'], { origin }), saturation: idle, scripts: ['test'], fileExists: noWe });
+        runGit: fakeGit(['package.json'], { origin }), saturation: idle, wholeSuiteOffload: () => true, scripts: ['test'], fileExists: noWe });
       expect(closed.command).toBe(FALLBACK_GATE);
     }
     const none = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json'], pa),
-      saturation: idle, scripts: ['test'], fileExists: noWe });
+      saturation: idle, wholeSuiteOffload: () => true, scripts: ['test'], fileExists: noWe });
     expect(none.command).toBe('npx vitest run');
     expect(none.command).not.toContain('check-standards.mjs');
     expect(none.standardsCommand).toBeNull();
     expect(none.decision.standards).toMatchObject({ run: false });
     expect(none.gateReasons.join(' ')).toContain('standards step SKIPPED');
     const we = resolveDefaultGate({ fileConfig: null, env: TODAY, runGit: fakeGit(['package.json']),
-      saturation: idle, scripts: ['test'], fileExists: () => true });
+      saturation: idle, wholeSuiteOffload: () => true, scripts: ['test'], fileExists: () => true });
     expect(we.command).toBe(FALLBACK_GATE);
   });
 
@@ -292,13 +309,13 @@ describe('broad selection host policy', () => {
     '  https://github.com/plateauapp/plateau-app.git/\n',
   ])('normalized sibling origin preserves its own standards script: %s', origin => {
     const gate = resolveDefaultGate({ fileConfig: null, env: TODAY,
-      runGit: fakeGit(['package.json'], { origin }), saturation: idle,
+      runGit: fakeGit(['package.json'], { origin }), saturation: idle, wholeSuiteOffload: () => true,
       scripts: ['test', 'check:standards'], fileExists: p => p !== 'scripts/check-standards.mjs' });
     expect(gate.command).toBe('npx vitest run && npm run check:standards');
     expect(gate.standardsCommand).toBe('npm run check:standards');
     expect(gate.decision.standards).toMatchObject({ run: true, scoped: false });
     const skipped = resolveDefaultGate({ fileConfig: null, env: TODAY,
-      runGit: fakeGit(['package.json'], { origin }), saturation: idle,
+      runGit: fakeGit(['package.json'], { origin }), saturation: idle, wholeSuiteOffload: () => true,
       scripts: ['test'], fileExists: p => p !== 'scripts/check-standards.mjs' });
     expect(skipped.command).toBe('npx vitest run');
     expect(skipped.standardsCommand).toBeNull();
@@ -318,7 +335,7 @@ describe('broad selection host policy', () => {
     null,
   ])('unrecognized or WE origin keeps mandatory direct standards: %s', origin => {
     const gate = resolveDefaultGate({ fileConfig: null, env: TODAY,
-      runGit: fakeGit(['package.json'], { origin }), saturation: idle,
+      runGit: fakeGit(['package.json'], { origin }), saturation: idle, wholeSuiteOffload: () => true,
       scripts: ['test', 'check:standards'], fileExists: p => p !== 'scripts/check-standards.mjs' });
     expect(gate.command).toBe(FALLBACK_GATE);
     expect(gate.standardsCommand).toBe('node scripts/check-standards.mjs');
@@ -334,7 +351,7 @@ describe('broad selection host policy', () => {
   ]))('known sibling %s keeps mandatory direct standards (%s, %s)', (_label, fileExists, origin) => {
     const gate = resolveDefaultGate({ fileConfig: null, env: { ...TODAY, WE_VERIFY_STANDARDS: 'ci-only' },
       runGit: fakeGit(['package.json'], { origin }),
-      saturation: idle, scripts: ['test', 'check:standards'], fileExists });
+      saturation: idle, wholeSuiteOffload: () => true, scripts: ['test', 'check:standards'], fileExists });
     expect(gate.command).toBe(FALLBACK_GATE);
     expect(gate.standardsCommand).toBe('node scripts/check-standards.mjs');
     expect(gate.decision.standards).toMatchObject({ run: true, scoped: false });
