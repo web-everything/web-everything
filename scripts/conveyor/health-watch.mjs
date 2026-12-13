@@ -62,7 +62,7 @@ import { fetchPrCommits } from '../lib/pr-limit.mjs';
 import { readGit } from '../lib/proc-read.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, statSync, realpathSync, writeFileSync, renameSync, openSync, readSync, closeSync, unlinkSync,
+  existsSync, mkdirSync, readFileSync, readdirSync, statSync, fstatSync, realpathSync, writeFileSync, renameSync, openSync, readSync, closeSync, unlinkSync,
 } from 'node:fs';
 import { homedir, hostname, loadavg, cpus, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -74,6 +74,8 @@ import {
 } from './health-watch-core.mjs';
 import { daemonJobsRoot } from '../operations/run-store.mjs';
 import { SMELLS } from './health-smells/index.mjs';
+import { parseLoggedSmells } from './health-smells/logged-smell-persisting.mjs';
+import { appendDaemonEvent, daemonEventsPath } from '../lib/daemon-events.mjs';
 import { parsePrepareTicks, parseDrainCatchupTicks } from './health-loop-ticks.mjs';
 import { readRecentSamples, appendSample, summarizeSample, findUngatedHeavyRuns } from './heavy-run-ungated.mjs';
 import { healthDir, healthSectionLines } from './health-watch-section.mjs';
@@ -322,6 +324,96 @@ export function probeDaemonLogs(logsDir, cursors = {}, { only = null } = {}) {
     nextCursors[name] = { ino: st.ino, size: start + consumed, rot, one };
   }
   return { samples: out, cursors: nextCursors };
+}
+
+/** Availability is checked independently of the cursor probe's missing-directory empty success. */
+export function probeLoggedSmells({ logsDir, drainLogDir, now, subjects = {}, cursors = {}, loopCursors = {}, logs, drainLogs, readLogs = probeDaemonLogs }) {
+  const sources = {}, nextCursors = { ...cursors }, nextLoopCursors = { ...loopCursors };
+  const names = new Set([...Object.keys(cursors), ...Object.values(subjects).map(s => s.source).filter(s => s !== 'drain')]);
+  let directoryReason;
+  try {
+    if (!statSync(logsDir).isDirectory()) throw new Error('not a directory');
+    for (const name of readdirSync(logsDir)) if (name.endsWith('.log')) names.add(name.slice(0, -4));
+  } catch (error) { directoryReason = error.code === 'ENOENT' ? 'missing-dir' : 'read-error'; }
+  const readSource = (source, directory, name, sample, oldCursors, next, reason) => {
+    try {
+      if (reason) { sources[source] = { ok: false, reason }; return; }
+      try {
+        if (!statSync(directory).isDirectory()) throw new Error('not a directory');
+      } catch (error) {
+        sources[source] = { ok: false, reason: error.code === 'ENOENT' ? 'missing-dir' : 'read-error' }; return;
+      }
+      try {
+        if (!statSync(join(directory, `${name}.log`)).isFile()) throw new Error('not a file');
+      } catch (error) {
+        sources[source] = { ok: false, reason: error.code === 'ENOENT' ? 'missing-file' : 'read-error' }; return;
+      }
+      if (!sample) {
+        const result = readLogs(directory, oldCursors, { only: [name] });
+        sample = result.samples.find(s => s.name === name);
+        if (!sample) throw new Error('missing cursor sample');
+        Object.assign(next, result.cursors);
+      }
+      sources[source] = { ok: true, ...parseLoggedSmells(sample.text, source, now) };
+    } catch { sources[source] = { ok: false, reason: 'read-error' }; }
+  };
+  for (const name of [...names].sort()) readSource(name, logsDir, name, logs?.samples.find(s => s.name === name), cursors, nextCursors, directoryReason);
+  readSource('drain', drainLogDir, 'daemon', drainLogs?.samples.find(s => s.name === 'daemon'), loopCursors, nextLoopCursors);
+  return { sources, cursors: { ...nextCursors, ...logs?.cursors }, loopCursors: { ...nextLoopCursors, ...drainLogs?.cursors } };
+}
+
+/** Bounded crash-recovery dedupe window; ENOENT alone is evidence that the event is absent. */
+export function loggedSmellEventInTail(path, eventId) {
+  let fd;
+  try {
+    fd = openSync(path, 'r');
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error('event log is not a file');
+    const start = Math.max(0, st.size - 1024 * 1024), length = st.size - start;
+    const bytes = Buffer.alloc(length);
+    if (length && readSync(fd, bytes, 0, length, start) !== length) throw new Error('short event-log tail read');
+    return bytes.toString('utf8').includes(`"eventId":"${eventId}"`);
+  } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** The reservation is persisted before any publication. A failed final persist deliberately propagates. */
+export async function persistLoggedSmellEvents(state, { persist, dryRun = false, fixture = false,
+  env = process.env, now = () => new Date(), scan = loggedSmellEventInTail, append, log = console.error } = {}) {
+  if (dryRun) { log('logged-smells: publication-skipped dry-run'); return; }
+  await persist(state);
+  const pending = Object.entries(state.loggedSmellOutbox ?? {}).filter(([, entry]) => entry.status === 'pending');
+  if (!pending.length) return;
+  if (fixture && !(typeof env.WE_DAEMON_EVENTS === 'string' && env.WE_DAEMON_EVENTS.trim())) {
+    log('logged-smells: publication-skipped fixture-without-event-path'); return;
+  }
+  if (pending.length > 200) { log('logged-smells: publication-held outbox-over-cap; inspect health state'); return; }
+  for (const [, entry] of pending) {
+    if (!/^[a-f0-9]{16}$/.test(entry.eventId) || !Number.isInteger(entry.attempts) || entry.attempts < 0 || entry.attempts >= 6
+      || entry.payload?.kind !== 'smell-persisting' || entry.payload?.detail?.eventId !== entry.eventId) {
+      log('logged-smells: publication-held malformed-outbox-entry; repair health state before retry'); continue;
+    }
+    let published = false, reason;
+    try {
+      const found = await scan(daemonEventsPath({ env }), entry.eventId);
+      if (typeof found !== 'boolean') throw new Error('ambiguous scan result');
+      published = found;
+    } catch { reason = 'tail-scan-read-error'; }
+    if (!reason && !published) {
+      try { published = await (append ?? appendDaemonEvent)(entry.payload, { env, now }) === true; }
+      catch { published = false; }
+      if (!published) reason = 'append-failed';
+    }
+    if (published) entry.status = 'published';
+    else {
+      entry.attempts++;
+      if (entry.attempts >= 6) {
+        entry.status = 'failed';
+        log(`logged-smells: publication-failed ${entry.eventId} after 6 attempts (${reason}); inspect HEALTH episode and event log`);
+      } else log(`logged-smells: publication-deferred ${entry.eventId} ${reason} attempt=${entry.attempts}; retry next tick`);
+    }
+  }
+  await persist(state);
 }
 
 /** Run records older than this are never read: the smells that consume them look back 6 h at most. */
@@ -1298,6 +1390,11 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
   // zero-success-alarm — per-loop success/failure records: prepare (the builder tick JSON, already read above) and
   // drain catch-up (`daemon.log` lines). The review and fix daemon logs carry no per-tick success signal: unknown, not watched.
   const drainLogs = attempt('loopTicksDrain', () => probeDaemonLogs(flags['drain-log-dir'] || join(homedir(), 'workspace', 'plateau-app', '.drain-daemon'), prev.loopCursors || {}, { only: ['daemon'] }));
+  const loggedSmells = attempt('loggedSmells', () => probeLoggedSmells({
+    logsDir, drainLogDir: flags['drain-log-dir'] || join(homedir(), 'workspace', 'plateau-app', '.drain-daemon'),
+    now, subjects: prev.loggedSmells, cursors: prev.cursors, loopCursors: prev.loopCursors, logs, drainLogs,
+  }));
+  if (loggedSmells) probes.loggedSmells = loggedSmells;
   if (builderLogs || drainLogs) {
     probes.loopTicks = { records: [...parsePrepareTicks(probes.builderLog?.text), ...parseDrainCatchupTicks(drainLogs?.samples[0]?.text)] };
   }
@@ -1557,8 +1654,8 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
   else if (prev.tmpSweep) state.tmpSweep = prev.tmpSweep;
   state.notifiedSilences = (result.state.silences || []).filter((x) => x.expiredNotified).map(silenceSig);
   delete state.silences;
-  state.cursors = logs ? { ...(prev.cursors || {}), ...logs.cursors } : prev.cursors;
-  state.loopCursors = drainLogs ? { ...(prev.loopCursors || {}), ...drainLogs.cursors } : prev.loopCursors;
+  state.cursors = loggedSmells?.cursors ?? (logs ? { ...(prev.cursors || {}), ...logs.cursors } : prev.cursors);
+  state.loopCursors = loggedSmells?.loopCursors ?? (drainLogs ? { ...(prev.loopCursors || {}), ...drainLogs.cursors } : prev.loopCursors);
   state.builderCursors = builderLogs ? { ...(prev.builderCursors || {}), ...builderLogs.cursors } : prev.builderCursors;
   state.ghCache = { at: ghCache.at ?? null };
   if (jobsState) state.jobs = jobsState;
@@ -1770,7 +1867,9 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
       const filingEntry = filingLedger?.find((e) => e.key === ep.key);
       if (filingEntry) { try { spliceFilingSection(mdPath, filingEntry); } catch { /* retried next tick */ } }
     }
-    writeJsonAtomic(statePath, state);
+    await persistLoggedSmellEvents(state, {
+      persist: () => writeJsonAtomic(statePath, state), fixture: !!flags['state-root'], ...deps.loggedSmellEvents,
+    });
     writeJsonAtomic(join(dir, 'last-tick.json'), state.lastTick);
     if (overrun) { try { unlinkSync(overrunPath); } catch { /* gone */ } }
   }
