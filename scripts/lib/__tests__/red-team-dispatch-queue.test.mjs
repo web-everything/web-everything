@@ -379,8 +379,12 @@ describe('setting-driven red-team queue floor', () => {
         floor: configured, readCpuIdlePct: () => 50, run, log: f.log });
       expect(run.mock.calls[0][0].plan.refusals.map(row => row.prNumber)).toEqual([1, 2, 3, 4, 5, 6]);
       expect(f.logs.filter(line => line.startsWith(`${prefix}admit `))).toHaveLength(6);
+      // Admission logs pin each held head; wrapper logs explain the same capacity hold.
       expect(f.logs.filter(line => line.startsWith(`${prefix}hold `) && line.includes(': capacity ')))
-        .toEqual([7, 8].map(pr => `${prefix}hold ${repo}#${pr}: capacity 6; head=${head(pr)}`));
+        .toEqual([
+          ...[7, 8].map(pr => `${prefix}hold ${repo}#${pr}: capacity 6; head=${head(pr)}`),
+          ...[7, 8].map(pr => `${prefix}hold ${repo}#${pr}: capacity (admitted 6 of 6); waiting for a later tick`),
+        ]);
     },
   );
 
@@ -405,7 +409,10 @@ describe('setting-driven red-team queue floor', () => {
       const heldPrs = [1, 2, 3].slice(admits);
       expect(heldPrs).toHaveLength(holds);
       expect(f.logs.filter(line => line.startsWith(`${prefix}hold `) && line.includes(': capacity ')))
-        .toEqual(heldPrs.map(pr => `${prefix}hold ${repo}#${pr}: capacity ${admits}; head=${head(pr)}`));
+        .toEqual([
+          ...heldPrs.map(pr => `${prefix}hold ${repo}#${pr}: capacity ${admits}; head=${head(pr)}`),
+          ...heldPrs.map(pr => `${prefix}hold ${repo}#${pr}: capacity (admitted ${admits} of ${admits}); waiting for a later tick`),
+        ]);
     },
   );
 
