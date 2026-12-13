@@ -14,6 +14,8 @@ import {
 } from './scripts/lib/test-tmp-root.mjs';
 
 export default function setup() {
+  const previousUmask = process.umask(0o022);
+  try {
   const baseTmp = tmpdir();
   sweepStaleRunRoots({ baseTmp });
   const root = createRunTmpRoot({ baseTmp });
@@ -32,6 +34,7 @@ export default function setup() {
   // One fake `gh` for the whole run (vitest.setup.ts used to write one per test file).
   process.env[FAKE_GH_DIR_ENV] = createSharedFakeGh(root);
   return function teardown() {
+    try {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -39,5 +42,12 @@ export default function setup() {
     removeSharedDir(root);
     const verdict = finishRunTmpRoot({ root, policy: resolveTmpLeakPolicy() });
     if (verdict.failed) process.exitCode = 1;
+    } finally {
+      process.umask(previousUmask);
+    }
   };
+  } catch (error) {
+    process.umask(previousUmask);
+    throw error;
+  }
 }
