@@ -75,6 +75,9 @@ import { ghOpLabel } from '../../scripts/lib/gh-throttle-holders.mjs';
 import { readStacksForPass } from '../../scripts/conveyor/pr-stack.mjs';
 import { applyNetScopeToReconcile } from '../../scripts/conveyor/net-scope.mjs';
 import { runReconcilePass, defaultReadPrs, defaultReadAgents, enrichAgents, enrichPrsWithCodeQL, PR_LIST_LIMIT } from '../../scripts/conveyor/reconcile-pass.mjs'; // #4191
+import { defaultOwedFixIo } from '../../scripts/conveyor/owed-fix-recovery.mjs';
+let owedFixIo = undefined;
+export function setOwedFixIo(io) { owedFixIo = io; }
 import { createResourceFixThrottle } from '../../scripts/lib/resource-gate.mjs'; // x6nuodj: dynamic fixer cap + host gate via admit()
 import { createDispatchSinks } from '../../scripts/operations/dispatch-lane-io.mjs';
 import { repoProfile } from '../../scripts/lib/repo-profile.mjs';
@@ -873,7 +876,7 @@ export function readPlanClaims({ readAgents = () => enrichAgents(defaultReadAgen
  * Each phase still runs its own live gates (fix claim, fresh per-sha check read, stale-main guard) on top.
  * @param {{reconcile?:Function, now?:Function, maxAgeMs?:number, readFingerprints?:Function, readClaims?:Function}} [o]
  */
-export function createReconcilePlanCache({ reconcile = (input) => runReconcilePass(input), now = Date.now,
+export function createReconcilePlanCache({ reconcile = (input) => runReconcilePass({ ...input, owedFixIo }), now = Date.now,
   maxAgeMs = RECONCILE_PLAN_MAX_AGE_MS, readFingerprints = readPlanFingerprints, readClaims = readPlanClaims,
   log = (line) => process.stderr.write(`${line}\n`) } = {}) {
   const entries = new Map();
@@ -1160,7 +1163,7 @@ export async function runTickAllRepos({
   // Default on for the real daemon; injected-tick fixtures keep their historical arguments unless they opt in.
   reuseReconcilePlan,
   // Injectable planner under the cache (tests count invocations).
-  reconcilePass = (input) => runReconcilePass(input),
+  reconcilePass = (input) => runReconcilePass({ ...input, owedFixIo }),
   // Injectable live probes behind plan reuse (default: one light PR list per repo + the live claim set).
   readPlanFingerprint = readPlanFingerprints, readPlanClaimSet = readPlanClaims,
   // Injectable clock for the per-phase timing (live 2026-10-09: an untimed 15.7-min pass delayed PR #4624's fix).
@@ -1328,7 +1331,7 @@ export async function runTickAllRepos({
     let entries = [];
     return runReconcileCiHealDispatch({ ...options,
       reconcile: (input) => {
-        const plan = planCache ? planCache.reconcile(input) : runReconcilePass(input);
+        const plan = planCache ? planCache.reconcile(input) : runReconcilePass({ ...input, owedFixIo });
         entries = plan.dispatch ?? [];
         return plan;
       },
@@ -1403,7 +1406,7 @@ export async function runTickAllRepos({
     if (!snapshot) return tick({ ...options, ...reuseOptions(step, tick) });
     const sharedRead = () => structuredClone(snapshot.rows);
     // Re-run each owner's reconciliation reads; only PR discovery is shared.
-    const reconcile = input => runReconcilePass({ ...input, readPrs: sharedRead });
+    const reconcile = input => runReconcilePass({ ...input, readPrs: sharedRead, owedFixIo });
     if (step === 'fix' && tick === runReconcileFixDispatch) {
       // Preserve reconcile's identity: fix uses it to enable net-scope and stack IO.
       return tick({ ...options, readPrs: sharedRead, ...reuseOptions(step, tick) });
@@ -2080,5 +2083,6 @@ export function fixDaemonPrEventsOptions({ handoffDir } = {}) {
 
 const IS_CLI = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (IS_CLI) {
+  setOwedFixIo(defaultOwedFixIo());
   main().catch((e) => { console.error(`reconcile-fix-dispatch-daemon: fatal: ${String((e && e.message) || e)}`); process.exit(1); });
 }
