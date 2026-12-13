@@ -61,6 +61,24 @@ describe('protectedPushLines', () => {
 });
 
 describe('daysBetween', () => {
+  it('daysBetween across a month end (2026-01-31 → 2026-02-02) is 2', () => {
+    expect(daysBetween('2026-01-31', '2026-02-02')).toBe(2);
+  });
+  it('counts one day from April to May', () => {
+    expect(daysBetween('2026-04-30', '2026-05-01')).toBe(1);
+  });
+  it.each([
+    ['2028-02-28', '2028-03-01', 2],
+    ['2027-02-28', '2027-03-01', 1],
+  ])('counts February days from %s to %s as %i', (a, b, days) => {
+    expect(daysBetween(a, b)).toBe(days);
+  });
+  it('counts days across a year end', () => {
+    expect(daysBetween('2025-12-31', '2026-01-02')).toBe(2);
+  });
+  it('counts two days within March', () => {
+    expect(daysBetween('2026-03-10', '2026-03-12')).toBe(2);
+  });
   it('counts whole calendar days forward', () => {
     expect(daysBetween('2026-09-13', '2026-09-14')).toBe(1);
     expect(daysBetween('2026-09-10', '2026-09-14')).toBe(4);
@@ -73,6 +91,29 @@ describe('daysBetween', () => {
 describe('staleTrackerPushDecision', () => {
   const matchedLines = [{ branch: 'lane/mechanical-dispatcher' }];
   const base = { matchedLines, todayDate: '2026-09-15' };
+
+  it('BLOCKS a cross-month age of two days with the correct date and override', () => {
+    const reason = staleTrackerPushDecision({ matchedLines, trackerLatestDate: '2026-01-31', todayDate: '2026-02-02', touchesTracker: false });
+    expect(reason).toMatch(/BLOCKED/);
+    expect(reason).toMatch(/2026-01-31/);
+    expect(reason).toMatch(/\(2 days old\)/);
+    expect(reason).toMatch(/PROTOTYPE_TRACKER_PUSH_OK=1/);
+  });
+  it('ALLOWS a cross-month age of exactly one day', () => {
+    expect(staleTrackerPushDecision({ matchedLines, trackerLatestDate: '2026-04-30', todayDate: '2026-05-01', touchesTracker: false })).toBeNull();
+  });
+  it('reports the corrected cross-month age in the refusal', () => {
+    expect(staleTrackerPushDecision({ matchedLines, trackerLatestDate: '2026-11-30', todayDate: '2026-12-13', touchesTracker: false })).toMatch(/\(13 days old\)/);
+  });
+  it.each([
+    ['override', { override: true }],
+    ['tracker touched', { touchesTracker: true }],
+    ['new branch', { isNewBranchPush: true }],
+    ['unprotected branch', { matchedLines: [] }],
+    ['unknown tracker date', { trackerLatestDate: null }],
+  ])('preserves the %s exemption across a month end', (_name, exemption) => {
+    expect(staleTrackerPushDecision({ matchedLines, trackerLatestDate: '2026-01-31', todayDate: '2026-02-02', touchesTracker: false, ...exemption })).toBeNull();
+  });
 
   it('ALLOWS when nothing pushed targets a protected branch', () => {
     expect(staleTrackerPushDecision({ ...base, matchedLines: [], trackerLatestDate: '2026-09-01', touchesTracker: false })).toBeNull();
