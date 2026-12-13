@@ -225,7 +225,7 @@ describe('listFixDispatchClaims / refreshLiveFixDispatchClaims — the tick-time
     // #2784's session is still live; #2783's already finished.
     const listAgentsAll = () => [{ name: 'ci-heal-2784', state: 'working' }, { name: 'ci-heal-2783', state: 'done' }];
     const refreshAt = T0 + 9 * 60_000; // just inside the original 10-minute TTL
-    const result = refreshLiveFixDispatchClaims({ lockRoot: claimRoot, listAgentsAll, nowIso: () => iso(refreshAt) });
+    const result = refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, listAgentsAll, nowIso: () => iso(refreshAt) });
     expect(result.checked).toBe(2);
     expect(result.refreshed).toHaveLength(1);
     expect(result.refreshed[0]).toMatchObject({ repo: 'we', pr: 2784, kind: 'ci-heal', owner: 'A' });
@@ -246,7 +246,7 @@ describe('listFixDispatchClaims / refreshLiveFixDispatchClaims — the tick-time
     const listAgentsAll = () => [{ name: 'ci-heal-2784', state: 'working', cwd: '/x', sessionId: 'sid' }];
     const hungInfoFor = () => ({ hung: true, reason: 'stale-transcript' });
     for (const m of [9, 18, 27]) {
-      refreshLiveFixDispatchClaims({ lockRoot: claimRoot, listAgentsAll, hungInfoFor, nowMs: T0 + m * 60_000, nowIso: () => iso(T0 + m * 60_000) });
+      refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, listAgentsAll, hungInfoFor, nowMs: T0 + m * 60_000, nowIso: () => iso(T0 + m * 60_000) });
     }
     const at = T0 + 27 * 60_000;
     expect(acquireFixDispatchClaim({ repo: 'we', pr: 2784, kind: 'ci-heal', owner: 'C', lockRoot: claimRoot, nowMs: at, nowIso: iso(at) }))
@@ -265,9 +265,9 @@ describe('listFixDispatchClaims / refreshLiveFixDispatchClaims — the tick-time
     const listAgentsAll = () => [{ name: 'ci-heal-2784', state: 'working' }];
     const hungInfoFor = () => ({ hung: false });
     const inside = T0 + MAX_FIX_DISPATCH_CLAIM_REFRESH_MS - 60_000;
-    expect(refreshLiveFixDispatchClaims({ lockRoot: claimRoot, listAgentsAll, hungInfoFor, nowMs: inside, nowIso: () => iso(inside) }).refreshed).toHaveLength(1);
+    expect(refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, listAgentsAll, hungInfoFor, nowMs: inside, nowIso: () => iso(inside) }).refreshed).toHaveLength(1);
     const past = T0 + MAX_FIX_DISPATCH_CLAIM_REFRESH_MS + 60_000;
-    expect(refreshLiveFixDispatchClaims({ lockRoot: claimRoot, listAgentsAll, hungInfoFor, nowMs: past, nowIso: () => iso(past) }).refreshed).toHaveLength(0);
+    expect(refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, listAgentsAll, hungInfoFor, nowMs: past, nowIso: () => iso(past) }).refreshed).toHaveLength(0);
   });
 
   it('claimedAt: a reentrant re-acquire of a LIVE lease keeps it; re-acquiring an EXPIRED leftover (same daemon owner) starts fresh', () => {
@@ -288,7 +288,7 @@ describe('listFixDispatchClaims / refreshLiveFixDispatchClaims — the tick-time
     expect(claimedAt).toBe(iso(T0));
     heartbeat(claimRoot, fixDispatchResource({ repo: 'we', pr: 2784, kind: 'ci-heal' }), 'A', iso(T0), null, legacyMeta);
     const listAgentsAll = () => [{ name: 'ci-heal-2784', state: 'working' }];
-    const r = refreshLiveFixDispatchClaims({ lockRoot: claimRoot, listAgentsAll, hungInfoFor: () => ({ hung: false }), nowMs: T0 + 60_000, nowIso: () => iso(T0 + 60_000) });
+    const r = refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, listAgentsAll, hungInfoFor: () => ({ hung: false }), nowMs: T0 + 60_000, nowIso: () => iso(T0 + 60_000) });
     expect(r.refreshed).toHaveLength(1);
     expect(readFixDispatchClaim({ repo: 'we', pr: 2784, kind: 'ci-heal', lockRoot: claimRoot }).meta.claimedAt).toBe(iso(T0 + 60_000));
   });
@@ -300,7 +300,7 @@ describe('listFixDispatchClaims / refreshLiveFixDispatchClaims — the tick-time
     expect(heartbeat(claimRoot, fixDispatchResource(key), entry.owner, iso(T0), entry.pid,
       { ...entry.meta, claimedAt: '' })).toBe(true);
     expect(readFixDispatchClaim(key).meta.claimedAt).toBe('');
-    const refresh = (at) => refreshLiveFixDispatchClaims({ lockRoot: claimRoot,
+    const refresh = (at) => refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot,
       listAgentsAll: () => [{ name: 'ci-heal-2784', state: 'working' }], hungInfoFor: () => ({ hung: false }),
       nowMs: at, nowIso: () => iso(at) });
     const stampedAt = T0 + 60_000;
@@ -323,7 +323,7 @@ describe('listFixDispatchClaims / refreshLiveFixDispatchClaims — the tick-time
       acquireFixDispatchClaim({ repo: 'we', pr: 2784, kind: 'ci-heal', headSha: 'sha2', owner: 'C', lockRoot: claimRoot, nowMs: T0 + 1000, nowIso: iso(T0 + 1000) });
       return [{ name: 'ci-heal-2784', state: 'working' }];
     };
-    const result = refreshLiveFixDispatchClaims({ lockRoot: claimRoot, listAgentsAll, hungInfoFor: () => ({ hung: false }), nowMs: T0 + 2000, nowIso: () => iso(T0 + 2000) });
+    const result = refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, listAgentsAll, hungInfoFor: () => ({ hung: false }), nowMs: T0 + 2000, nowIso: () => iso(T0 + 2000) });
     expect(result.refreshed).toHaveLength(0);
     expect(readFixDispatchClaim({ repo: 'we', pr: 2784, kind: 'ci-heal', lockRoot: claimRoot })).toMatchObject({ owner: 'C', meta: { headSha: 'sha2' } });
     expect(releaseFixDispatchClaim({ repo: 'we', pr: 2784, kind: 'ci-heal', owner: 'C', lockRoot: claimRoot })).toEqual({ released: true });
@@ -333,12 +333,12 @@ describe('listFixDispatchClaims / refreshLiveFixDispatchClaims — the tick-time
   // not an array), skipping every refresh. It must fail LOUDLY instead.
   it('an async (Promise-returning) listAgentsAll is refused loudly, never silently treated as an empty listing', () => {
     acquireFixDispatchClaim({ repo: 'we', pr: 2784, kind: 'ci-heal', owner: 'A', lockRoot: claimRoot, nowMs: T0, nowIso: iso(T0) });
-    expect(() => refreshLiveFixDispatchClaims({ lockRoot: claimRoot, listAgentsAll: async () => [] })).toThrow(TypeError);
+    expect(() => refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, listAgentsAll: async () => [] })).toThrow(TypeError);
   });
 
   it('a lock root with no claims at all is a no-op (never calls listAgentsAll unnecessarily)', () => {
     let called = false;
-    const result = refreshLiveFixDispatchClaims({ lockRoot: join(claimRoot, 'empty'), listAgentsAll: () => { called = true; return []; } });
+    const result = refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: join(claimRoot, 'empty'), listAgentsAll: () => { called = true; return []; } });
     expect(result).toEqual({ checked: 0, refreshed: [] });
     expect(called).toBe(false);
   });
@@ -557,7 +557,7 @@ describe('#4295 — fix claims carry scope; the list can be live-only', () => {
 describe('overlap claim settlement', () => {
   const scope = ['we:scripts/pr-land.mjs'];
   const claim = () => acquireFixDispatchClaim({ repo: 'we', pr: 3103, scope, owner: 'A', lockRoot: claimRoot, nowMs: T0 });
-  const sweep = (agents) => refreshLiveFixDispatchClaims({ lockRoot: claimRoot,
+  const sweep = (agents) => refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot,
     listAgentsAll: () => agents, hungInfoFor: () => null, nowMs: T0 + 1000, nowIso: () => iso(T0 + 1000) });
   it('releases the overlap slot on settle while the PR remains in review', () => {
     claim();
@@ -579,7 +579,7 @@ describe('overlap claim settlement', () => {
   });
   it('does not release a replacement claim from the same daemon owner', () => {
     claim();
-    refreshLiveFixDispatchClaims({ lockRoot: claimRoot, nowMs: T0 + 1000, listAgentsAll: () => {
+    refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, nowMs: T0 + 1000, listAgentsAll: () => {
       releaseFixDispatchClaim({ repo: 'we', pr: 3103, owner: 'A', lockRoot: claimRoot });
       acquireFixDispatchClaim({ repo: 'we', pr: 3103, owner: 'A', scope, lockRoot: claimRoot, nowMs: T0 + 500 });
       return [{ name: 'fix-3103', state: 'done', startedAt: T0 + 1 }];
@@ -598,7 +598,7 @@ describe('fixing claim session settlement', () => {
     expect(acquireFixClaim({ ...key, who: 'fix-3964', sessionId: 'S1', nowMs: T0 }).ok).toBe(true);
     const entry = readFixDispatchClaim(key);
     expect(entry.meta.claimedAt).toBe(iso(T0));
-    const result = refreshLiveFixDispatchClaims({
+    const result = refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
       lockRoot: claimRoot, nowMs: T0 + 1000, nowIso: () => iso(T0 + 1000), hungInfoFor: () => null,
       listAgentsAll: () => [{ name: entry.meta.who, sessionId, state, startedAt: T0 - 10_000 }],
     });
@@ -629,7 +629,7 @@ describe('awaiting-verify claim exemption (#5137)', () => {
     expect(acquireFixClaim({ ...key(), who: 'fix-4115', sessionId: 'S1', nowMs: T0 }).ok).toBe(true);
     return readFixDispatchClaim(key());
   };
-  const sweep = (awaitingVerifyFor, nowMs = T0 + 1000) => refreshLiveFixDispatchClaims({
+  const sweep = (awaitingVerifyFor, nowMs = T0 + 1000) => refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
     lockRoot: claimRoot, nowMs, nowIso: () => iso(nowMs), hungInfoFor: () => null, awaitingVerifyFor,
     listAgentsAll: () => [{ name: 'fix-4115', sessionId: 'S1', state: 'done', status: 'idle', startedAt: T0 - 1000 }],
   });
@@ -679,7 +679,7 @@ it.each([false, true])('default claim refresh keeps a live wrapped fixing claim 
       ...(awaiting ? { awaitingVerify: { sha: 'a'.repeat(40), pr: 3964, ref: 'lane/fix', requestedAt: iso(T0) } } : {}),
     });
     writeCompletion(record, completions);
-    const result = refreshLiveFixDispatchClaims({ lockRoot: claimRoot, nowMs: T0 + 1000, nowIso: () => iso(T0 + 1000), hungInfoFor: () => null, awaitingVerifyFor: () => null, prHeadFor: () => null });
+    const result = refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot: claimRoot, nowMs: T0 + 1000, nowIso: () => iso(T0 + 1000), hungInfoFor: () => null, awaitingVerifyFor: () => null, prHeadFor: () => null });
     expect(list).toHaveBeenCalledWith({ all: true, fresh: true });
     expect(result.refreshed).toHaveLength(1);
     expect(result.released ?? []).toEqual([]);
@@ -698,7 +698,7 @@ describe('idle-claim auto-release (R201)', () => {
   const IDLE_MS = 30 * 60_000;
   const liveSweepOffsets = [0, 6.85, 15.8, 23.35, 32.8, 40.1, 49.1, 57.2, 71.15];
   const acquire = (pr = 5996) => acquireFixDispatchClaim({ repo: 'we', pr, kind: 'fix', headSha: 'sha1', owner: 'A', lockRoot: claimRoot, nowMs: T0, nowIso: iso(T0), leaseMinutes: 10 });
-  const sweep = (at, { state = 'idle', head = 'sha1', events = [], extra = {} } = {}) => refreshLiveFixDispatchClaims({
+  const sweep = (at, { state = 'idle', head = 'sha1', events = [], extra = {} } = {}) => refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
     lockRoot: claimRoot, listAgentsAll: () => [{ name: 'fix-5996', startedAt: T0 + 1000, state }], hungInfoFor: () => null,
     awaitingVerifyFor: null, activityMsFor: () => 0, prHeadFor: () => head, recordEvent: (e) => events.push(e), nowIso: () => iso(at),
     idleRelease: resolveIdleClaimRelease({ env: {}, platform: null }), ...extra,
@@ -789,7 +789,7 @@ describe('idle-claim auto-release (R201)', () => {
     acquire();
     const released = [];
     for (let t = T0 + 60_000; t <= T0 + 60_000 + IDLE_MS; t += 120_000) {
-      released.push(...(refreshLiveFixDispatchClaims({
+      released.push(...(refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
         lockRoot: claimRoot, listAgentsAll: () => rows, hungInfoFor: () => null, awaitingVerifyFor: null, activityMsFor: () => 0,
         prHeadFor: () => 'sha1', recordEvent: () => {}, nowIso: () => iso(t),
         idleRelease: resolveIdleClaimRelease({ env: {}, platform: null }),
@@ -821,7 +821,7 @@ describe('idle-claim auto-release (R201)', () => {
     const rows = () => [{ name: 'fix-5996', startedAt: T0 + 1000, state: 'working', status: 'busy' }];
     let released = 0;
     for (let t = T0 + 60_000; t <= T0 + 60_000 + 2 * IDLE_MS; t += 120_000) {
-      released += (refreshLiveFixDispatchClaims({
+      released += (refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
         lockRoot: claimRoot, listAgentsAll: rows, hungInfoFor: () => null, awaitingVerifyFor: null, activityMsFor: () => 0,
         prHeadFor: () => 'sha1', recordEvent: () => {}, nowIso: () => iso(t),
         idleRelease: resolveIdleClaimRelease({ env: {}, platform: null }),
@@ -839,7 +839,7 @@ describe('idle-claim auto-release (R201)', () => {
     const rows = () => [{ name: 'fix-5996', state: 'idle', ...extraRow }];
     let released = 0;
     for (let t = T0 + 60_000; t <= T0 + 60_000 + 2 * IDLE_MS; t += 120_000) {
-      released += (refreshLiveFixDispatchClaims({
+      released += (refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
         lockRoot: claimRoot, listAgentsAll: rows, hungInfoFor: () => null, awaitingVerifyFor: null, activityMsFor: () => 0,
         prHeadFor: () => 'sha1', recordEvent: () => {}, nowIso: () => iso(t),
         idleRelease: resolveIdleClaimRelease({ env: {}, platform: null }),
@@ -864,7 +864,7 @@ describe('idle-claim auto-release (R201)', () => {
     const rows = () => [{ name: 'fix-5996', state: 'idle', ...extraRow }];
     let released = 0;
     for (let t = T0 + 60_000; t <= T0 + 60_000 + 2 * IDLE_MS; t += 120_000) {
-      released += (refreshLiveFixDispatchClaims({
+      released += (refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
         lockRoot: claimRoot, listAgentsAll: rows, hungInfoFor: () => null, awaitingVerifyFor: null, activityMsFor: () => 0,
         prHeadFor: () => 'sha1', recordEvent: () => {}, nowIso: () => iso(t),
         idleRelease: resolveIdleClaimRelease({ env: {}, platform: null }),
@@ -894,7 +894,7 @@ describe('idle-claim auto-release (R201)', () => {
       writeTranscript(lastActivityMs, content);
       const released = [];
       for (let t = firstSweep; t <= lastSweep; t += 120_000) {
-        released.push(...(refreshLiveFixDispatchClaims({
+        released.push(...(refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
           lockRoot: claimRoot, listAgentsAll: () => [row], awaitingVerifyFor: null,
           prHeadFor: () => headFor(t), recordEvent: () => {}, nowIso: () => iso(t),
           idleRelease: resolveIdleClaimRelease({ env: {}, platform: null }),
@@ -940,7 +940,7 @@ describe('idle-claim auto-release (R201)', () => {
       expect(readHungInfo({ ...other }, firstSweep, resolveHungThresholdMs())).toMatchObject({ hung: true, reason: 'stale-no-activity' });
       let released = 0;
       for (let t = firstSweep; t <= lastSweep; t += 120_000) {
-        released += (refreshLiveFixDispatchClaims({
+        released += (refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
           lockRoot: claimRoot, listAgentsAll: () => [other], awaitingVerifyFor: null,
           prHeadFor: () => 'sha1', recordEvent: () => {}, nowIso: () => iso(t),
           idleRelease: resolveIdleClaimRelease({ env: {}, platform: null }),
@@ -964,7 +964,7 @@ describe('idle-claim auto-release (R201)', () => {
     const run = ({ row, quietMs, hungInfoFor = HUNG_SILENT, sweeps = 1, head = () => 'sha1', env = {} }) => {
       const out = { released: [], refreshed: [] };
       for (let i = 0, t = T0 + MIN; i < sweeps; i += 1, t += 2 * MIN) {
-        const r = refreshLiveFixDispatchClaims({
+        const r = refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
           lockRoot: claimRoot, listAgentsAll: () => [row], hungInfoFor, awaitingVerifyFor: null,
           activityMsFor: () => t - quietMs, prHeadFor: head, recordEvent: () => {}, nowIso: () => iso(t),
           idleRelease: resolveIdleClaimRelease({ env, platform: null }),
@@ -1052,7 +1052,7 @@ describe('idle-claim auto-release (R201)', () => {
   describe('session-identity-dead check passes the row start time to identity()', () => {
     const claim = () => acquireFixDispatchClaim({ repo: 'we', pr: 5996, kind: 'fix', headSha: 'sha1', owner: 'A', sessionId: 'S1',
       lockRoot: claimRoot, nowMs: T0, nowIso: iso(T0), leaseMinutes: 10 });
-    const sweepWith = (identity, rowExtra) => refreshLiveFixDispatchClaims({
+    const sweepWith = (identity, rowExtra) => refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
       lockRoot: claimRoot, listAgentsAll: () => [{ name: 'fix-5996', sessionId: 'S1', pid: 4242, state: 'working', status: 'busy', ...rowExtra }],
       hungInfoFor: () => null, awaitingVerifyFor: null, identity, activityMsFor: () => 0,
       prHeadFor: () => 'sha1', recordEvent: () => {}, nowIso: () => iso(T0 + 60_000),
@@ -1102,7 +1102,7 @@ describe('idle-claim auto-release (R201)', () => {
     const rows = () => [{ name: 'fix-5996', state: 'idle', startedAt: T0 + 1000 }];
     let released = 0;
     for (let t = T0 + 60_000; t <= T0 + 60_000 + 2 * IDLE_MS; t += 120_000) {
-      released += (refreshLiveFixDispatchClaims({
+      released += (refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
         lockRoot: claimRoot, listAgentsAll: rows, hungInfoFor: () => null, awaitingVerifyFor: null, activityMsFor: (a) => activityMsFor(a),
         prHeadFor: () => 'sha1', recordEvent: () => {}, nowIso: () => iso(t),
         idleRelease: resolveIdleClaimRelease({ env: {}, platform: null }),

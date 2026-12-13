@@ -31,7 +31,7 @@ async function probe(root) {
         violations.push(`${name}: claim was not acquired`);
         continue;
       }
-      claims.refreshLiveFixDispatchClaims({ lockRoot, listAgentsAll: () => listing,
+      claims.refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN', lockRoot, listAgentsAll: () => listing,
         recordEvent: event => events.push(event), nowMs, nowIso: () => new Date(nowMs).toISOString(),
         awaitingVerifyFor: null, idleRelease: { enabled: false } });
       const released = claims.readFixDispatchClaim(key) === null;

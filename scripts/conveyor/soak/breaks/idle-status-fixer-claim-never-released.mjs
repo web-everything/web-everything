@@ -21,7 +21,7 @@ for (const pr of [6244, 6245, 6246]) {
 }
 const released = [];
 for (let t = T0 + 60_000; t <= T0 + 60_000 + 35 * 60_000; t += 120_000) {
-  const r = m.refreshLiveFixDispatchClaims({
+  const r = m.refreshLiveFixDispatchClaims({ prStateFor: () => 'OPEN',
     lockRoot, listAgentsAll: () => rows, awaitingVerifyFor: null,
     prHeadFor: () => 'sha1', recordEvent: () => {}, nowIso: () => iso(t),
     idleRelease: { enabled: true, idleMinutes: 30, sources: { enabled: 'soak', idleMinutes: 'soak' }, invalid: [] },

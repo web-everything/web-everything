@@ -84,7 +84,7 @@ import { pidIdentity, pidIdentityStamp, holderStartedBy } from '../lib/pid-alive
 import { makeAwaitingVerifyResolver } from './await-verify.mjs';
 import { hostname } from 'node:os';
 import {
-  reserve, readLockEntry, releaseLockDir, releaseLockDirIf, heartbeat, isLeaseExpired,
+  reserve, readLockEntry, releaseLockDir, releaseLockDirIf, heartbeat, isLeaseExpired, lockDirFor,
 } from '../readiness/file-locks.mjs';
 import {
   DEFAULT_FIX_DISPATCH_CLAIM_TTL_MINUTES, fixDispatchClaimRoot, fixDispatchResource, readFixDispatchClaim,
@@ -93,7 +93,8 @@ import {
 import { defaultListAgents } from '../operations/dispatch-lane-io.mjs';
 import { listWrappedWorkerAgents } from '../operations/worker-wrapper-launch.mjs';
 import { startedAtMs } from './reconcile-core.mjs';
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, statSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { dirname, join as joinPath, basename } from 'node:path';
 
 /** Newest activity (ms) of the holder: the SAME transcript-tail read the hung detector uses for the main transcript
@@ -156,8 +157,46 @@ export function readPrHead({ repo, pr }) {
   } catch { return null; }
 }
 
+export function readPrState({ repo, pr }) {
+  try {
+    const data = JSON.parse(execFileSyncThrottled('gh', [
+      'pr', 'view', String(pr), '--repo', ghRepoSlug(repo), '--json', 'state',
+    ], { encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 }));
+    return ['OPEN', 'CLOSED', 'MERGED'].includes(data?.state) ? data.state : null;
+  } catch { return null; } // unknown closure evidence retains the claim
+}
+
+/** Existing callers may ignore the result; quarantine waits for the writer's success contract. */
 export function recordIdleRelease(event, recordEvent = appendDaemonEvent) {
-  try { void Promise.resolve(recordEvent(event)).catch(() => {}); } catch { /* event storage never interrupts the sweep */ }
+  try { return Promise.resolve(recordEvent(event)).then(value => value !== false, () => false); }
+  catch { return Promise.resolve(false); } // event storage never interrupts the sweep
+}
+
+// A pending asynchronous record covers only this directory AND dispatch identity, across overlapping sweeps.
+const quarantineInFlight = new Set();
+const quarantineIdentity = current => ({
+  owner: current.owner,
+  claimedAt: current.meta.claimedAt,
+  runnerPid: ['number', 'string'].includes(typeof current.meta.runnerPid) ? current.meta.runnerPid : null,
+  headSha: current.meta.headSha ?? null,
+});
+function matchesQuarantineStamp(stamp, identity) {
+  return stamp !== null && typeof stamp === 'object' && !Array.isArray(stamp)
+    && typeof stamp.owner === 'string' && typeof stamp.claimedAt === 'string'
+    && (stamp.runnerPid === null || ['number', 'string'].includes(typeof stamp.runnerPid))
+    && (stamp.headSha === null || typeof stamp.headSha === 'string')
+    && Object.keys(identity).every(field => stamp[field] === identity[field]);
+}
+
+function writeQuarantineStamp(dir, identity, nowIso, stampFs) {
+  const temp = joinPath(dir, `quarantined.json.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    stampFs.writeFileSync(temp, `${JSON.stringify({ ...identity, at: nowIso() })}\n`, 'utf8');
+    stampFs.renameSync(temp, joinPath(dir, 'quarantined.json'));
+  } catch {
+    // Missing directory or failed persistence leaves no stamp: retry emission on the next sweep.
+    try { stampFs.unlinkSync(temp); } catch { /* best effort after a partial write or vanished directory */ }
+  }
 }
 
 // The light store helpers live in `fix-claim-store.mjs` (no dispatch graph — see its header); re-exported here so
@@ -413,6 +452,18 @@ function listFreshClaimAgents() {
  * fixing claims are exempt. Incomplete or unknown evidence retains the TTL/operator inspection fallback. Old terminal rows cannot release
  * a new dispatch sharing their name. PR labels/head changes alone never release a live session's claim.
  *
+ * A held claim without an integer runnerPid that reaches a quarantine site past grace is first checked for
+ * PR closure and released as `pr-closed` when its PR is MERGED, or CLOSED with a non-`fixing` kind; otherwise
+ * `stale-claim-quarantined` is recorded once per (owner, claimedAt, runnerPid, headSha) identity for as long as
+ * that identity's sidecar stamp persists, retried on later sweeps until recordEvent reports success, with no
+ * durable-delivery guarantee beyond recordEvent's own. `quarantined.json` never rewrites `lock.json`.
+ * Failed/unknown PR reads retain the claim. A synchronous throw, rejected Promise or exactly false record
+ * result leaves it unstamped; failed stamp persistence after success permits another emit next sweep.
+ * Recording and stamping settle asynchronously; this sweep and its return value stay synchronous.
+ * At the nameless branch, session-gone keeps precedence and its fixing exemption; only a past-grace fixing
+ * claim on MERGED additionally releases as pr-closed, otherwise that branch stays silent. Integer runnerPid
+ * claims remain exclusively governed by the existing runner branch (and its preceding ceiling).
+ *
  * PR #2789 review hardening:
  *  - HUNG: every candidate agent row is first run through `hung-session.mjs#readHungInfo` (injectable as
  *    `hungInfoFor`) — the SAME detector `reconcile-pass.mjs` feeds `markHungSessions` — so a session stuck at
@@ -437,7 +488,8 @@ function listFreshClaimAgents() {
  * starts a full new window. Legacy clocks without
  * `lastSeen` also restart. Runner-pid and awaiting-verify claims are exempt from idle release.
  * @param {{lockRoot?:string, listAgentsAll?:Function, hungInfoFor?:Function, hungThresholdMs?:number,
- *   awaitingVerifyFor?:Function|null, idleRelease?:object, prHeadFor?:Function, recordEvent?:Function,
+ *   awaitingVerifyFor?:Function|null, idleRelease?:object, prHeadFor?:Function, prStateFor?:Function,
+ *   recordEvent?:Function, stampFs?:object,
  *   nowMs?:number, nowIso?:()=>string}} [o]
  * @returns {{checked:number, refreshed:Array<{repo:string, pr:number, kind:string, headSha:string|null, owner:string}>}}
  */
@@ -453,7 +505,9 @@ export function refreshLiveFixDispatchClaims({
   activityMsFor = transcriptActivityMs,
   idleRelease = resolveIdleClaimRelease(),
   prHeadFor = readPrHead,
+  prStateFor = readPrState,
   recordEvent = appendDaemonEvent,
+  stampFs = { writeFileSync, renameSync, unlinkSync },
   nowIso = () => new Date().toISOString(),
   nowMs = Date.parse(nowIso()),
 } = {}) {
@@ -466,6 +520,19 @@ export function refreshLiveFixDispatchClaims({
   const refreshed = [];
   const released = [];
   const awaiting = [];
+  const prStates = new Map();
+  const stateFor = (repo, pr) => {
+    const key = JSON.stringify([repo, pr]);
+    if (!prStates.has(key)) {
+      let state = null;
+      try {
+        const value = prStateFor({ repo, pr });
+        if (['OPEN', 'CLOSED', 'MERGED'].includes(value)) state = value;
+      } catch { /* failed PR evidence retains ownership; operator inspection remains available */ }
+      prStates.set(key, state);
+    }
+    return prStates.get(key);
+  };
   // Empty or malformed listings cannot prove absence. Require actual named rows, not just array length.
   const readableListing = Array.isArray(listed) && listed.incomplete == null && listed.length > 0
     && listed.every(a => a && a.incomplete == null && typeof a.name === 'string' && a.name.trim());
@@ -483,9 +550,30 @@ export function refreshLiveFixDispatchClaims({
         detail: { kind, reason, owner: entry.owner } }, recordEvent);
     };
     const quarantine = () => {
-      if (!pastGoneGrace || !readUnchangedClaim(lockRoot, resource, entry)) return;
-      recordIdleRelease({ kind: 'stale-claim-quarantined', repo, pr, daemon: 'reconcile-fix-dispatch',
+      if (!pastGoneGrace) return false;
+      // Closure precedes dedup so an already stamped OPEN claim can still be released later.
+      const state = stateFor(repo, pr);
+      if (state === 'MERGED' || (state === 'CLOSED' && kind !== 'fixing')) {
+        releaseStale('pr-closed');
+        return true; // no fallthrough to heartbeat result arrays, even if the claim changed during the read
+      }
+      const current = readUnchangedClaim(lockRoot, resource, entry);
+      if (!current) return false;
+      const identity = quarantineIdentity(current);
+      const dir = lockDirFor(lockRoot, resource);
+      try {
+        if (matchesQuarantineStamp(JSON.parse(readFileSync(joinPath(dir, 'quarantined.json'), 'utf8')), identity)) return false;
+      } catch { /* absent/unreadable/malformed stamp is no delivery evidence: retry */ }
+      const pendingKey = JSON.stringify([dir, identity.owner, identity.claimedAt, identity.runnerPid, identity.headSha]);
+      if (quarantineInFlight.has(pendingKey)) return false;
+      quarantineInFlight.add(pendingKey);
+      const recorded = recordIdleRelease({ kind: 'stale-claim-quarantined', repo, pr, daemon: 'reconcile-fix-dispatch',
         detail: { kind, reason: 'owner-row-retained', owner: entry.owner } }, recordEvent);
+      void recorded.then(success => {
+        try { if (success) writeQuarantineStamp(dir, identity, nowIso, stampFs); }
+        finally { quarantineInFlight.delete(pendingKey); }
+      });
+      return false;
     };
     // fix-procedure (`kind:'fixing'`, `we:scripts/conveyor/fix-procedure.mjs`): the holder's session name is
     // `meta.who`, not a minted slug — minting one would THROW on the unknown kind and crash this whole sweep.
@@ -514,6 +602,7 @@ export function refreshLiveFixDispatchClaims({
     // Malformed runner metadata can still use session liveness, but never proves runner absence.
     if (!Number.isInteger(entry.meta.runnerPid) && namedRows.length === 0) {
       if (kind !== 'fixing' && entry.meta.runnerPid == null && readableListing && pastGoneGrace && staleHeartbeat) releaseStale('session-gone');
+      else if (kind === 'fixing' && pastGoneGrace && stateFor(repo, pr) === 'MERGED') releaseStale('pr-closed');
       clearClaimIdleHead(lockRoot, resource, entry);
       continue;
     }
@@ -655,7 +744,7 @@ export function refreshLiveFixDispatchClaims({
       }
     }
     if (!heartbeat(lockRoot, resource, current.owner, heartbeatAt, current.pid ?? null, meta)) continue;
-    quarantine();
+    if (quarantine()) continue;
     if (isAwaiting) awaiting.push({ repo, pr, kind, owner: entry.owner });
     refreshed.push({
       repo, pr, kind, headSha, owner: entry.owner,
