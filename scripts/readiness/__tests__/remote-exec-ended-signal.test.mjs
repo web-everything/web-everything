@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {EventEmitter, once} from 'node:events';
 import {PassThrough, Writable} from 'node:stream';
+import {keepAliveScript} from '../../lib/test-keepalive.mjs';
 import {bindingEvidence, gitArgs} from './fixtures/forge-bound-git.mjs';
 import {runRemote, defaultExec} from '../remote-exec.mjs';
 const {spawn}=vi.hoisted(()=>({spawn:vi.fn()}));
@@ -73,12 +74,11 @@ it.skipIf(process.platform==='win32')('E8 watchdog bounds an in-flight real fini
   f.finish=o=>{
     vi.useFakeTimers();
     spawn.mockImplementation((file,args,opts)=>{
-      child=realSpawn(process.execPath,['-e',`
+      child=realSpawn(process.execPath,['-e',keepAliveScript({prelude:`
         const {spawn}=require('node:child_process');
-        const descendant=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'});
+        const descendant=spawn(process.execPath,['-e',${JSON.stringify(keepAliveScript())}],{stdio:'inherit'});
         descendant.on('spawn',()=>process.stdout.write(JSON.stringify({pid:descendant.pid})+'\\n'));
-        setInterval(()=>{},1000);
-      `],opts);
+      `})],opts);
       child.stdout.once('data',chunk=>{descendant=JSON.parse(String(chunk)).pid;started();});
       return child;
     });
