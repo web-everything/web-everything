@@ -20,7 +20,7 @@ import { PROVIDER_DEFAULTS, readProviderCapacity } from '../../lib/provider-capa
  */
 
 import { renderBuildRequirements } from '../../lib/build-policy.mjs';
-import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve as resolvePath } from 'node:path';
@@ -3952,6 +3952,30 @@ vi.mock('../../lib/dispatch-provider-availability.mjs', () => ({ dispatchProvide
 
 
 describe('#4649 locus admission', () => {
+  describe('LS-GUARD admission', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(NOW)); });
+    afterEach(() => vi.useRealTimers());
+  it.each([false, true])('LS-GUARD build admission refuses an unregistered prefix before multi-repo (%s)', multiRepo => {
+    const raw = tickRead({ launchKind: 'build', repoTokens: { WE_ROOT: '/fixture/we' }, locus: { multiRepo, keys: multiRepo ? ['we', 'plateau-app'] : [], unknown: ['outside'] } });
+    const verdict = shapeDispatchRead(raw, { num: '3037' });
+    expect(verdict.dispatching).toBe(false);
+    expect(verdict.holdReason).toBe('#3037 has unsupported-locus: scope names an unregistered repo prefix (outside). Register the repo or fix the scope.');
+    expect(verdict.gates).toContainEqual({ name: 'locus', pass: false, observed: { kind: 'unsupported-locus', reason: 'unknown-prefix', unknown: ['outside'] } });
+    expect(runTo(raw).run.effects).toEqual([]);
+  });
+  it('LS-GUARD multi-repo refusal is byte-identical', () => {
+    const verdict = shapeDispatchRead(tickRead({ repoTokens: { WE_ROOT: '/fixture/we' }, locus: { multiRepo: true, keys: ['we', 'plateau-app'] } }), { num: '3037' });
+    expect(verdict.holdReason).toBe('#3037 has unsupported-locus: scope spans more than one repo (we, plateau-app). Multi-repo delivery is unsupported; see #4289.');
+    expect(verdict.gates).toContainEqual({ name: 'locus', pass: false, observed: { kind: 'unsupported-locus', keys: ['we', 'plateau-app'] } });
+  });
+  it('LS-GUARD non-build kinds ignore the locus', () => {
+    const verdict = shapeDispatchRead(tickRead({ launchKind: 'fix', briefTemplate: '{{ITEM_NUM}} {{PR_NUM}} {{LANE_REF}} {{LANE}} {{SESSION_SLUG}} {{SCOPE}} {{REPO}} {{LANE_REPO}} {{GATE_COMMAND}} {{WE_ROOT}} {{ATTRIBUTION}}', launch: { num: '3037', lane: 8, pr: 99 }, laneRef: 'lane/fix-99', repoTokens: { WE_ROOT: '/fixture/we', REPO: 'web-everything/web-everything', LANE_REPO: '/fixture/we', GATE_COMMAND: 'npm run check:standards', ATTRIBUTION: 'WE #3037' }, locus: { multiRepo: false, keys: [], unknown: ['outside'] } }), { num: '3037' });
+    expect(verdict.dispatching).toBe(true);
+    expect(verdict.gates.some(gate => gate.name === 'locus')).toBe(false);
+  });
+
+  });
+
   it('refuses mixed repositories with a typed gate and no effects', () => {
     const raw = tickRead({ locus: { multiRepo: true, keys: ['we', 'plateau-app'] } });
     const verdict = shapeDispatchRead(raw, { num: '3037' });

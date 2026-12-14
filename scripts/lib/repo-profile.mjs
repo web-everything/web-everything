@@ -239,12 +239,17 @@ export function repoKeyForScope(scope) {
   return null;
 }
 
-/** Pure delivery capability data, shared by admission and the wrapper backstop. */
+/** Pure delivery locus: registered heads resolve first; bare/empty scopes keep we. Unregistered grammar heads populate optional, sorted, unique unknown; keys keep first-seen order. */
 export function deliveryLocusForScope(scope) {
   const entries = String(scope ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
-  const keys = [...new Set(entries.map((entry) => repoKeyForScope(entry) ?? 'we'))];
-  if (!keys.length) keys.push('we');
-  return { multiRepo: keys.length > 1, keys };
+  const keys = [], unknown = new Set();
+  for (const entry of entries) {
+    const key = repoKeyForScope(entry), head = entry.slice(0, Math.max(0, entry.indexOf(':')));
+    if (key === null && /^[A-Za-z][\w-]*$/.test(head)) unknown.add(head);
+    else if (!keys.includes(key ?? 'we')) keys.push(key ?? 'we');
+  }
+  if (!keys.length && !unknown.size) keys.push('we');
+  return { multiRepo: keys.length > 1, keys, ...(unknown.size ? { unknown: [...unknown].sort((a, b) => a < b ? -1 : a > b ? 1 : 0) } : {}) };
 }
 
 /**

@@ -429,6 +429,10 @@ export async function deliverItem(launch, provider = CLAUDE_RESTRICTED_PROVIDER,
     // this can throw.
     const locus = resolveDeliveryLocus(scope);
     const implProfile = locus.profile && locus.profile.key !== 'we' ? locus.profile : null;
+    if (locus.unknown?.length) {
+      terminalOutcome = 'unsupported-locus';
+      throw new Error(`deliver-item-wrapper: scope names an unregistered repo prefix (${locus.unknown.join(', ')}). Register the repo or fix the scope.`);
+    }
     if (locus.multiRepo) {
       terminalOutcome = 'unsupported-locus';
       throw new Error(
@@ -889,7 +893,8 @@ function releaseClaimAndLane({ item, lane, sessionSlug, best_effort = false, imp
  * PURE. Resolves the item's own declared `scope:` (the wrapper's `launch.scope` — a comma-joined string of
  * repo-qualified paths, e.g. `"plateau-app:src/foo.tsx,plateau-app:src/bar.tsx"`, per
  * `dispatch-lane-io.mjs#deliverItemDetachedProvider`'s own `String(request?.scope ?? '')` join) to exactly one
- * of three answers:
+ * of these answers:
+ *   - unregistered grammar heads: `{ profile: null, multiRepo: false, keys, unknown }`; delivery refuses.
  *   - a single repo, `we` — today's only case, unchanged: `{ profile: repoProfile('we'), multiRepo: false }`.
  *   - a single NON-`we` repo (`frontierui` or `plateau-app`) — the new, single-locus case this file now
  *     handles: `{ profile: repoProfile(<key>), multiRepo: false }`.
@@ -898,15 +903,15 @@ function releaseClaimAndLane({ item, lane, sessionSlug, best_effort = false, imp
  *     order, which repo's gate governs, or whether one PR or two is correct, so `deliverItem` refuses these
  *     before acquiring anything; see its own call site. `{ profile: null, multiRepo: true, keys }`.
  *
- * An entry whose `<repo>:` prefix is unrecognized (or a scope with no entries at all — `dispatch-lane.mjs`
- * refuses to dispatch a build with no `scope:` before this ever runs, so this is a defensive default, not a
- * real path) falls back to `we`, matching this wrapper's behavior before this function existed.
+ * Registered heads (including slugs) resolve first. Unregistered `[A-Za-z][\w-]*` heads refuse;
+ * bare entries retain their per-entry `we`, and an empty scope defaults to `we` only without unknown heads.
  *
  * @param {string} scope
- * @returns {{profile: ReturnType<typeof repoProfile>|null, multiRepo: boolean, keys?: string[]}}
+ * @returns {{profile: ReturnType<typeof repoProfile>|null, multiRepo: boolean, keys?: string[], unknown?: string[]}}
  */
 export function resolveDeliveryLocus(scope) {
-  const { multiRepo, keys } = deliveryLocusForScope(scope);
+  const { multiRepo, keys, unknown } = deliveryLocusForScope(scope);
+  if (unknown?.length) return { profile: null, multiRepo: false, keys, unknown };
   if (multiRepo) return { profile: null, multiRepo, keys };
   return { profile: repoProfile(keys[0]), multiRepo: false };
 }

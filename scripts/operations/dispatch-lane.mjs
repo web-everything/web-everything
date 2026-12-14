@@ -1178,6 +1178,12 @@ export function shapeDispatchRead(raw, { num, expectedWithinMinutes, groupMember
   const repairsExistingPr = launchKind === 'fix' || launchKind === 'ci-heal';
   // Preparation/investigation lease the card itself and may be repairing its malformed scope.
   // Validate item.scope only when it supplies the lane lease and the brief's SCOPE value.
+  // Refuse unknown locus before scope normalization can turn it into an untyped read failure.
+  const unknownLocus = launchKind === 'build' && raw.locus?.unknown?.length
+    ? { kind: 'unsupported-locus', reason: 'unknown-prefix', unknown: raw.locus.unknown } : null;
+  if (unknownLocus && blocked('locus', true, unknownLocus)) {
+    return notRouted(null, `#${resolvedNum} has unsupported-locus: scope names an unregistered repo prefix (${unknownLocus.unknown.join(', ')}). Register the repo or fix the scope.`);
+  }
   const dispatchRepo = raw.repoTokens?.REPO ?? 'we';
   const itemScope = launchKind === 'build' || repairsExistingPr ? normalizeBriefScope(item?.scope, dispatchRepo) : [];
   const scope = launchKind === 'build' || repairsExistingPr ? [...itemScope] : [`we:${specPath}`];
@@ -1278,11 +1284,11 @@ export function shapeDispatchRead(raw, { num, expectedWithinMinutes, groupMember
   //   `raw.routing`, because `decideDispatchRoute` reaches `node:fs` transitively. A read that carries no
   //   routing record (every hand-built fixture) dispatches with `routing: null`: the decision is absent, and the
   //   record says so rather than inventing one.
-  const notRouted = (routing, holdReason) => ({
+  function notRouted(routing, holdReason) { return {
     ...base,
     inFlightRuns: [], agedOutRuns, dispatching: false, lane: null, sessionSlug: null, prompt: null,
     briefUnknownTokens: [], itemSpecPath: null, scope: [], dispatchedGuard: null, routing, holdReason,
-  });
+  }; }
   const unsupportedLocus = launchKind === 'build' && raw.locus?.multiRepo
     ? { kind: 'unsupported-locus', keys: raw.locus.keys } : null;
   // Preserve the supported/legacy admission trace; this capability adds a refusal only.
