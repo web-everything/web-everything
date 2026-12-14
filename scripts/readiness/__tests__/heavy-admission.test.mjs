@@ -3157,6 +3157,7 @@ describe('forge-busy wait-retry (runWithRemoteDecision)', () => {
 
   it('FULL kind keeps local fallback on remote timeout with confirmed cancellation', async () => {
     const f = await fixture({busyWaitMs:60000});
+    f.env = {WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'0', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'0'};
     f.argv = ['npx', 'vitest', 'run'];
     f.remoteExec.mockImplementation(({signal}) => new Promise(resolve => {
       signal.addEventListener('abort', () => resolve({mode:'cancelled', terminated:true}), {once:true});
@@ -3221,6 +3222,7 @@ describe('forge-busy wait-retry (runWithRemoteDecision)', () => {
   });
   it('the run timeout ends the busy wait: a timeout shorter than the busy budget falls back locally, never exit 124', async () => {
     const f = await fixture({ busyWaitMs: 600000, busyBackoffMs: 30000 });
+    f.env = {WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'0', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'0'};
     f.remoteExec.mockResolvedValue(busy);
     f.sleep = () => new Promise((resolve) => setTimeout(resolve, 150)); // outlives the 40ms run timeout below
     expect(await go(f, { timeoutMs: 40 })).toEqual({ handled: false });
