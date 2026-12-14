@@ -1233,7 +1233,7 @@ describe('reviewed audit design context (S1)', () => {
     for (const flags of [[`--design=${path}`, `--design=${path}`], ['--design='], ['--design=relative.md'], [`--design=${path}\u0001`], [`--design=${path}\n`]]) {
       const f = designFixture();
       expect(await main([...ARGS, ...flags], f.deps)).toBe(2);
-      expect(f.errors.join('')).toBe('usage: node scripts/operations/codex-audit.mjs --base=<ref|sha> --head=<40-hex sha> [--json] [--now] [--branch=<ref>]\n');
+      expect(f.errors.join('')).toBe('usage: node scripts/operations/codex-audit.mjs --base=<ref|sha> --head=<40-hex sha> [--json] [--now] [--branch=<ref>] [--fresh]\n');
       expect(f.deps.runCodex).not.toHaveBeenCalled();
     }
   });

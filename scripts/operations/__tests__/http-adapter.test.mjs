@@ -143,9 +143,9 @@ describe('codex-audit runner output', () => {
     { name: 'record write failure', answer: 'NOT WEAKENED', recordError: true, code: 3, stdout: '',
       stderr: scopeDiagnostic + 'Audit record write failed; repair the record path and retry.\n' },
     { name: 'unresolved ref', resolveError: true, code: 2, stdout: '',
-      stderr: 'Cannot resolve commits. usage: node scripts/operations/codex-audit.mjs --base=<ref|sha> --head=<40-hex sha> [--json] [--now] [--branch=<ref>]\n' },
+      stderr: 'Cannot resolve commits. usage: node scripts/operations/codex-audit.mjs --base=<ref|sha> --head=<40-hex sha> [--json] [--now] [--branch=<ref>] [--fresh]\n' },
     { name: 'invalid audit arguments', head: 'invalid', code: 2, stdout: '',
-      stderr: 'usage: node scripts/operations/codex-audit.mjs --base=<ref|sha> --head=<40-hex sha> [--json] [--now] [--branch=<ref>]\n' },
+      stderr: 'usage: node scripts/operations/codex-audit.mjs --base=<ref|sha> --head=<40-hex sha> [--json] [--now] [--branch=<ref>] [--fresh]\n' },
   ];
   for (const json of [true, false]) {
     it.each(cases)(`captures $name in ${json ? 'JSON' : 'text'} mode without leaking to process streams`, async (testCase) => {
