@@ -210,7 +210,7 @@ export function validateRunId(id) {
 
 // Captures have a hard byte limit; streamed command output is inherited verbatim.
 // @test-only-export-ok: the capture boundary suite exercises this process adapter directly.
-export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, sshOptions, env, signal, timeout }) {
+export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, sshOptions, env, signal, endedSignal, timeout }) {
   return new Promise((resolve, reject) => {
     const child = spawn(file, file === 'ssh' ? [...(sshOptions??connectionOptions()), ...args] : args, {
       cwd, env, timeout, killSignal: 'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe'],
@@ -233,7 +233,10 @@ export function defaultExec({ file, args, cwd, input, inherit = false, onOutput,
     }
     // x40a9dk: an aborted client stops the local ssh; the Forge side is then ended by the protected finish.
     const stop = () => { child.kill('SIGTERM'); };
-    if (signal) { if (signal.aborted) stop(); else { signal.addEventListener('abort', stop, { once: true }); child.once('close', () => signal.removeEventListener('abort', stop)); } }
+    for (const stoppingSignal of [signal, endedSignal]) {
+      if (stoppingSignal?.aborted) stop();
+      else if (stoppingSignal) { stoppingSignal.addEventListener('abort', stop, {once:true}); child.once('close', () => stoppingSignal.removeEventListener('abort', stop)); }
+    }
     child.on('error', reject);
     child.on('close', (code, exitSignal) => exceeded ? reject(new Error('Captured output limit exceeded'))
       : timeout && exitSignal ? reject(new Error(`Execution terminated: ${exitSignal}`))
@@ -1422,7 +1425,7 @@ export function detectTestNeedsGit({argv,cwd,route=routeNeedsGit,unproven=select
   try{return route({argv,cwd}).local===true||unproven({argv,cwd})===true;}catch{return true;}
 }
 
-async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = process.env, runId = newRunId(), host = 'forge', root = '/srv/forge-exec', exec = defaultExec, listFiles, fs = filesystem, clock, timings, begin, disableDelta=false, sshOptions, cancelSignal, onRun, slotUnits = 1, transport, manifestMode = 'legacy', shadow = false, onCapabilities, onWarning, bundleMainMaxAgeMs = 600000, log = text=>process.stderr.write(text) } = {}) {
+async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = process.env, runId = newRunId(), host = 'forge', root = '/srv/forge-exec', exec = defaultExec, listFiles, fs = filesystem, clock, timings, begin, disableDelta=false, sshOptions, cancelSignal, endedSignal, onRun, slotUnits = 1, transport, manifestMode = 'legacy', shadow = false, onCapabilities, onWarning, bundleMainMaxAgeMs = 600000, log = text=>process.stderr.write(text) } = {}) {
   let warningCount=0;
   // The credential-warn log is what a later re-tightening reads: never drop a warning silently. With no callback,
   // or when the callback throws, append it to remote-fallbacks.jsonl; a failed write is logged, never fatal.
@@ -1523,7 +1526,8 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   const ssh = (command, request, inherit = false) => exec({file:'ssh',
     args:['--',host, `sudo -n -u ops /usr/local/libexec/forge-exec-run.mjs ${command}`],
     input:JSON.stringify(request), cwd, inherit, sshOptions,
-    ...(command === 'run' ? {signal: cancel.signal} : {}),
+    ...(command === 'run' ? {signal: cancel.signal, ...(endedSignal ? {endedSignal} : {})} : {}),
+    ...(command === 'finish' && !request.cancel ? {timeout:30_000} : {}),
     ...(command === 'run' && argv[2] === 'check:standards' ? {onOutput:observeStandards} : {}),
     ...(command === 'run' && guardOutputFile ? {onOutput:collectGuard} : {})});
   let run;
@@ -1720,7 +1724,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       if(delta) {
         await finish();
         if(staging){await fs.rm(staging,{recursive:true,force:true});staging=undefined;}
-        return executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
+        return executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,endedSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
       }
       if (error.code === 'sibling-inventory-failed') return {mode:'not-started',terminated:true,reason:error.code,detail:safeFallbackDetail(error.code,error.siblingPath)};
       if (error.code === 'unsupported-sibling-dependency') return fallback(error.code);
@@ -1754,7 +1758,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
           // finish consumed protected prepared state and proved started=false.
           // A fresh full prepare is safe once; disableDelta bounds the retry.
           if(staging){await fs.rm(staging,{recursive:true,force:true});staging=undefined;}
-          const retried=await executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
+          const retried=await executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,endedSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
           for(const timing of timings)if(timing.stage==='rsync')timing.shipMode='delta-then-full';
           return retried;
         }
@@ -1764,6 +1768,13 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       // UID and removes the run), answering either a matching receipt or the null of a run killed before one.
       if(cancel.signal.aborted && !(result && verifyReceipt(text,expected,result.code,receiptCapabilities))) {
         return (reply && reply.cancelAck === true && reply.v === 1 && reply.nonce === nonce && reply.run === run) || (reply && verifyReceipt(text,expected,reply.code,receiptCapabilities)) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : {mode:'unconfirmed',reason:'ambiguous-result'};
+      }
+      // Rule: an ended stream has no exit verdict; only the protected, bound receipt can supply it.
+      if (endedSignal?.aborted && !cancel.signal.aborted) {
+        if (!verifyReceipt(text,expected,reply?.code,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};
+        if (reply.code === 0 && (argv[2] === 'check:standards' || guardOutputFile))
+          return {mode:'cancelled',terminated:true,reason:'ended-stream-output-unverified'};
+        return {mode:'remote',code:reply.code,run,endedBy:'mesa-finished'};
       }
       if(!result || !verifyReceipt(text,expected,result.code,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};
       if (argv[2] === 'check:standards') {

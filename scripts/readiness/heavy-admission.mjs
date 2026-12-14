@@ -1274,7 +1274,10 @@ export function recordLocalReason(args) { recordRemoteFallback(args); }
  * After timeout-abort, wait within a bounded cancel window for confirmed termination or (R989) a
  * verified remote result whose string run ID matches this dispatch's non-null recorded run ID.
  * Otherwise a fresh settled per-run telemetry result can confirm termination for a local rerun;
- * missing or incomplete evidence still refuses local reruns with exit 124. */
+ * missing or incomplete evidence still refuses local reruns with exit 124.
+ * The whole-life deadline starts on entry, reserving cancel and record time inside timeoutMs.
+ * Fresh Mesa completion for this dispatch ends a hung stream after grace; only a verified receipt
+ * supplies its verdict, otherwise completion confirms termination for local admission. */
 const CLIENT_SIGNAL_NUMBERS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
 /** x40a9dk: how long a killed client waits for its remote cancel to be confirmed (default 90s; the protected finish took 14s live). */
 function resolveSignalCancelWaitMs(env) {
@@ -1297,6 +1300,89 @@ function resolveTimeoutCancelWaitMs(env) {
   return Number.isInteger(n) && n >= 0 ? Math.min(n, 300000) : 180000;
 }
 
+// Rule: only fresh Mesa completion for this identified dispatch may end its local stream.
+function watchRemoteCompletion({remote, getRun, host, readTelemetry, peekTelemetry, clock, pollMs, graceMs, settleMs, signal, endedController, onFinished, log}) {
+  const stopped = new AbortController();
+  const timers = new Set();
+  const stop = () => {stopped.abort(); signal.removeEventListener('abort', abort);};
+  const abort = () => stop();
+  signal.addEventListener('abort', abort, {once:true});
+  if (signal.aborted) stop();
+  const wait = ms => new Promise(resolve => {
+    const done = () => {clearTimeout(timer); timers.delete(timer); stopped.signal.removeEventListener('abort', done); resolve();};
+    const timer = setTimeout(done, ms); timer.unref?.(); timers.add(timer);
+    stopped.signal.addEventListener('abort', done, {once:true});
+    if (stopped.signal.aborted) done();
+  });
+  // Observe identity immediately, even when prepare called onRun synchronously in dispatch().
+  let identifiedRun = getRun(), runIdentifiedAt = clock();
+  const fresh = sample => {
+    const sampledAt = Date.parse(sample?.sampledAtET), age = clock() - sampledAt;
+    return sampledAt > runIdentifiedAt && age >= -60_000 && age <= 30_000;
+  };
+  remote.then(stop, stop);
+  const promise = (async () => {
+    try {
+      while (!stopped.signal.aborted) {
+        await wait(pollMs);
+        if (stopped.signal.aborted) break;
+        const run = getRun();
+        if (typeof run !== 'string') continue;
+        if (run !== identifiedRun) {identifiedRun = run; runIdentifiedAt = clock();}
+        let telemetry;
+        try {
+          telemetry = peekTelemetry();
+          if (!fresh(telemetry)) {
+            const probe = new AbortController();
+            let probeTimer, endProbe;
+            const bounded = new Promise(resolve => {endProbe = () => {probe.abort(); resolve(null);};});
+            stopped.signal.addEventListener('abort', endProbe, {once:true});
+            probeTimer = setTimeout(endProbe,9000); probeTimer.unref?.(); timers.add(probeTimer);
+            try {
+              telemetry = await Promise.race([
+                Promise.resolve().then(async () => (readTelemetry ?? (await import('./forge-telemetry.mjs')).readForgeTelemetry)({host,signal:probe.signal})),
+                bounded,
+              ]);
+            } finally {
+              clearTimeout(probeTimer); timers.delete(probeTimer); probe.abort();
+              stopped.signal.removeEventListener('abort', endProbe);
+            }
+          }
+        } catch {continue;}
+        if (stopped.signal.aborted || getRun() !== run || !fresh(telemetry) || runVerdict(telemetry,run) !== 'finished') continue;
+        const code = telemetry.recent.find(item => item.runId === run).code;
+        onFinished({run,sampledAt:Date.parse(telemetry.sampledAtET),code});
+        await wait(graceMs);
+        if (stopped.signal.aborted) break;
+        log(`heavy-admission: remote run ${run} finished per Mesa telemetry (code ${code}); client stream still open after ${graceMs / 1000}s - ending it and fetching the receipt\n`);
+        endedController.abort();
+        const result = await Promise.race([remote,wait(settleMs).then(() => ({mode:'cancelled',terminated:true,reason:'remote-finished-client-hung'}))]);
+        if (!signal.aborted) return result;
+        break;
+      }
+      return new Promise(() => {}); // A stopped watchdog never supplies a verdict.
+    } finally {
+      stop();
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      signal.removeEventListener('abort', abort);
+    }
+  })();
+  return {promise,stop};
+}
+
+function remoteTiming(env, key, fallback) {
+  const n = Number(env?.[key]);
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+// The verify handoff carries the caller's phase budget for every command kind.
+export function resolveRemoteTimeoutMs({command,env,forgeGate=false,runCeilingMs=0,ceilingMs=DEFAULT_ADMISSION_CEILING_MS}) {
+  const chosen = runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command,env) === 'files' ? resolveFastRunTimeoutMs(env) : ceilingMs;
+  const callerBudget = Number(env?.WE_HEAVY_ADMISSION_FAST_RUN_TIMEOUT_MS);
+  return forgeGate && Number.isFinite(callerBudget) && callerBudget >= 1000 ? Math.min(chosen,resolveFastRunTimeoutMs(env)) : chosen;
+}
+
 export async function runWithRemoteDecision({
   argv, policy, cwd, env, host, clock = Date.now,
   lockRoot = admissionLockRoot(cwd, env), readTelemetry,
@@ -1310,6 +1396,18 @@ export async function runWithRemoteDecision({
   hostOverloaded = () => !isUnderTest(env ?? {}) && hostOverloadedForRemote(env),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
+  const startedAt = clock(), deadlineAt = startedAt + timeoutMs;
+  const cancelWaitMs = Math.min(resolveTimeoutCancelWaitMs(env), Math.floor(timeoutMs / 5));
+  const recordMarginMs = remoteTiming(env,'WE_HEAVY_REMOTE_RECORD_MARGIN_MS',30_000);
+  const budgetLeft = () => deadlineAt - cancelWaitMs - recordMarginMs - clock();
+  const budgetExhausted = Symbol('remote-budget-exhausted');
+  const withinBudget = async work => {
+    if (budgetLeft() <= 0) return budgetExhausted;
+    let budgetTimer;
+    try {return await Promise.race([Promise.resolve().then(work), new Promise(resolve => {
+      budgetTimer = setTimeout(() => resolve(budgetExhausted),budgetLeft());
+    })]);} finally {clearTimeout(budgetTimer);}
+  };
   if (wholeSuiteRefused({ command: argv.map(shellQuoteWord).join(' '), policy, env, log })) return { handled: true, exitCode: 125 };
   if (!validRemoteHosts(policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS)) {
     log(`heavy-admission: location=local reason=invalid-remote-hosts (${policy.sources['remote.hosts'] ?? 'standard'})\n`);
@@ -1366,11 +1464,12 @@ export async function runWithRemoteDecision({
     }
     const targetHealth = await import('./forge-remote-health.mjs');
     const targetHosts = defaultTargets ? [{...hosts[0],alias:host ?? hosts[0].alias}] : hosts;
-    const target = await pickRemoteTarget({hosts:targetHosts,exec:targetExec,cwd,sshOptions,onSkip:entry=>skipped.push(entry),
+    const target = await withinBudget(() => pickRemoteTarget({hosts:targetHosts,exec:targetExec,cwd,sshOptions,onSkip:entry=>skipped.push(entry),
       breaker:alias=>targetHealth.peekRemoteBreaker({root:remoteRoot,host:alias,clock}),
       ...(!defaultTargets ? {
         admit:({alias})=>targetHealth.checkRemoteHealth({root:remoteRoot,settings:policy.settings.remote,clock,readTelemetry,host:alias}),
-      } : {})});
+      } : {})}));
+    if (target === budgetExhausted) return localFallback('remote-budget-exhausted');
     targetMissing = !target;
     if (target) {
       host = target.alias; root = target.root;
@@ -1398,7 +1497,8 @@ export async function runWithRemoteDecision({
   // that import graph: terminating an evaluating async module can crash Node with SIGTRAP.
   const { checkRemoteHealth, recordRemoteResult, peekRemoteTelemetry } = await import('./forge-remote-health.mjs');
   const health = () => checkRemoteHealth({root:remoteRoot,settings:policy.settings.remote,clock,readTelemetry,host});
-  const healthy = await health();
+  const healthy = await withinBudget(health);
+  if (healthy === budgetExhausted) return localFallback('remote-budget-exhausted');
   if (!healthy.ok) return localFallback(healthy.reason, healthy.detail);
   const owner = `remote-${process.pid}-${randomBytes(12).toString('hex')}`;
   const cap = policy.settings.remote.maxConcurrent;
@@ -1456,13 +1556,14 @@ export async function runWithRemoteDecision({
   try {
     for (;;) {
       const nowMs = clock();
+      if (budgetLeft() <= 0) return localFallback('remote-budget-exhausted');
       // The extended overload wait never acquires a slot past the run's own timeout.
       if (overloadWaitLogged && nowMs - waitAt >= timeoutMs) return localFallback(units > 1 ? 'remote-units-unavailable' : `remote-full (host overloaded; ${Math.round((nowMs - waitAt) / 1000)}s wait exhausted)`);
       // Reap dead clients against each marker's own host, even after target selection changes.
       // Throttled; telemetry is read only when a host-bound marker has a provably dead owner.
       if(nowMs-reapedAt>=2000){
         reapedAt=nowMs;
-        await reapMarkers(nowMs).catch(()=>[]);
+        if (await withinBudget(() => reapMarkers(nowMs).catch(()=>[])) === budgetExhausted) return localFallback('remote-budget-exhausted');
       }
       // file-locks treats corrupt entries as reclaimable. Remote admission requires readable
       // evidence instead: an unknown holder could still have an outstanding Forge execution.
@@ -1489,7 +1590,7 @@ export async function runWithRemoteDecision({
         for (let n = 0; n < cap && !unreadable; n++) unreadable = slotUnreadable(n);
         if (!unreadable) break;
         if (attempt >= 4) throw new Error('Unreadable remote slot');
-        await sleep(25);
+        if (await withinBudget(() => sleep(25)) === budgetExhausted) return localFallback('remote-budget-exhausted');
       }
       const blocked=blockedSlots(remoteRoot,cap),slots=Array.from({length:cap},(_,i)=>i).filter(i=>!blocked.has(i));
       slot = tryAcquireRemoteUnits({units,slots,
@@ -1509,12 +1610,13 @@ export async function runWithRemoteDecision({
           overloadWaitLogged = true;
         }
         if (nowMs - healthAt >= 10000) {
-          const checked = await health();
+          const checked = await withinBudget(health);
+          if (checked === budgetExhausted) return localFallback('remote-budget-exhausted');
           if (!checked.ok) return localFallback(checked.reason, checked.detail);
           healthAt = clock();
         }
       }
-      await sleep(waited >= REMOTE_FULL_WAIT_MS ? 1000 : Math.min(1000, REMOTE_FULL_WAIT_MS - waited));
+      if (await withinBudget(() => sleep(waited >= REMOTE_FULL_WAIT_MS ? 1000 : Math.min(1000, REMOTE_FULL_WAIT_MS - waited))) === budgetExhausted) return localFallback('remote-budget-exhausted');
     }
   } catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
   recordAdmissionWait({ lockRoot, kind, waitMs: Math.max(0, clock() - waitAt), route: 'remote',
@@ -1542,6 +1644,9 @@ export async function runWithRemoteDecision({
   let outstanding = false;
   let terminated = false;
   let executionRun = null;
+  let finishedEvidence = null;
+  let watchdog;
+  let endedController;
   const executor = remoteExec ?? createRemoteExec({ policy, cwd, env, lockRoot, log, runOverride: remoteClientOverride });
   remoteExec = options => executor({...options,slotUnits:units,onRun:(run, metadata) => {
     try { options.onRun(run, metadata); } catch { /* advisory */ }
@@ -1565,6 +1670,11 @@ export async function runWithRemoteDecision({
   const killedExit = () => signalled ? { handled: true, exitCode: 128 + CLIENT_SIGNAL_NUMBERS[signalled], signal: signalled } : null;
   const confirmFinished = async (stopped = new Promise(() => {}), signal) => {
     if (!executionRun || signalled) return false;
+    if (finishedEvidence?.run === executionRun) {
+      terminated = true;
+      log(`heavy-admission: remote run ${executionRun} finished per fresh telemetry; termination confirmed without a verified receipt, rerunning through local admission\n`);
+      return true;
+    }
     const gaveUpAt = clock();
     let probeTimer;
     const probeController = new AbortController();
@@ -1590,7 +1700,7 @@ export async function runWithRemoteDecision({
   const timedOut = Symbol('remote-timeout');
   try {
     // Waiting for a remote slot can outlive the cached sample. Recheck before dispatch.
-    if(clock()-waitAt>=10000){const checked=await health();if(!checked.ok)return localFallback(checked.reason,checked.detail);}
+    if(clock()-waitAt>=10000){const checked=await withinBudget(health);if(checked===budgetExhausted)return localFallback('remote-budget-exhausted');if(!checked.ok)return localFallback(checked.reason,checked.detail);}
     try { resolveRemoteSlotUnits({policy,kind,telemetry:peekRemoteTelemetry({root:remoteRoot,host}),priority}); }
     catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
     // Persist dispatch intent BEFORE invoking the executor. SIGKILL bypasses
@@ -1616,23 +1726,37 @@ export async function runWithRemoteDecision({
       exitWatcher = watchMarkerExit({files:[executionMarker, ...extraMarkers], owner, clock});
     } catch { return localFallback('remote-execution-marker-unwritable'); }
     signalHandlers = Object.keys(CLIENT_SIGNAL_NUMBERS).map((name) => { const h = () => onSignal(name); process.on(name, h); return [name, h]; });
+    if (budgetLeft() <= 0) {terminated = true; return localFallback('remote-budget-exhausted');}
     const timeout = new Promise((resolve) => {
       timer = setTimeout(() => {
         resolve(timedOut);
         controller.abort();
-      }, timeoutMs);
+      }, budgetLeft());
     });
     const dispatch = () => {
       executionRun = null;
-      return Promise.resolve(remoteExec({ argv, cwd, env, host, root, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
+      finishedEvidence = null;
+      endedController = new AbortController();
+      return Promise.resolve(remoteExec({ argv, cwd, env, host, root, signal: controller.signal, cancelSignal: cancelController.signal, endedSignal: endedController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
       onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock}),
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
         if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = run;
       } }));
     };
+    const raceRemote = async remote => {
+      watchdog = env?.WE_HEAVY_REMOTE_WATCHDOG === 'off' ? null : watchRemoteCompletion({
+        remote,getRun:()=>executionRun,host,readTelemetry,peekTelemetry:()=>peekRemoteTelemetry({root:remoteRoot,host}),clock,
+        pollMs:remoteTiming(env,'WE_HEAVY_REMOTE_WATCHDOG_POLL_MS',30_000),
+        graceMs:remoteTiming(env,'WE_HEAVY_REMOTE_WATCHDOG_GRACE_MS',60_000),
+        settleMs:remoteTiming(env,'WE_HEAVY_REMOTE_WATCHDOG_SETTLE_MS',45_000),
+        signal:controller.signal,endedController,onFinished:evidence=>{finishedEvidence=evidence;},log,
+      });
+      try {return await Promise.race([remote,timeout,signalPromise,...(watchdog ? [watchdog.promise] : [])]);}
+      finally {watchdog?.stop();}
+    };
     log(`heavy-admission: location=remote host=${host}\n`);
     let remote = dispatch();
-    let result = await Promise.race([remote, timeout, signalPromise]);
+    let result = await raceRemote(remote);
     // forge-busy-wait: an explicit, confirmed non-start (never 'unconfirmed') waits and retries Forge within a total
     // budget. Only the remote slot marker is held meanwhile, no local heavy slot. A client signal ends the wait.
     const busyBudget = policy.settings.remote.busyWaitMs ?? 0;
@@ -1658,7 +1782,7 @@ export async function runWithRemoteDecision({
       if (slept !== 'slept') { result = slept; break; }
       if (signalled) { result = { clientSignal: signalled }; break; }
       remote = dispatch();
-      result = await Promise.race([remote, timeout, signalPromise]);
+      result = await raceRemote(remote);
       if (result?.mode === 'remote') log(`heavy-admission: Forge accepted the run after ${Math.round((clock() - busyStart) / 1000)}s of ${oneLine(waitReason)} waiting\n`);
     }
     const cancelOnClientSignal = async (signalName) => {
@@ -1680,7 +1804,7 @@ export async function runWithRemoteDecision({
     };
     if (typeof result?.clientSignal === 'string') return await cancelOnClientSignal(result.clientSignal);
     if (result === timedOut) {
-      const waitMs = resolveTimeoutCancelWaitMs(env);
+      const waitMs = cancelWaitMs;
       log(`heavy-admission: remote timeout; waiting up to ${waitMs}ms for confirmed cancellation (${env?.WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS'})\n`);
       const polling = new AbortController();
       let stop;
@@ -1739,6 +1863,7 @@ export async function runWithRemoteDecision({
     if (killedExit()) return killedExit();
   }
   finally {
+    watchdog?.stop();
     clearTimeout(timer); clearInterval(heartbeat);
     for (const [name, h] of signalHandlers) process.removeListener(name, h);
     if (!outstanding || terminated) {
@@ -3555,7 +3680,7 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
         argv: remoteArgv, policy, cwd: repo ?? process.cwd(),
         env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride,
         onDecision: decision => { reportLocalExecution ||= decision.remote; remoteDecided = decision.remote; localDecisionReason = decision.reason; },
-        timeoutMs: runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command, process.env) === 'files' ? resolveFastRunTimeoutMs(process.env) : ceilingMs,
+        timeoutMs: resolveRemoteTimeoutMs({command,env:process.env,forgeGate,runCeilingMs,ceilingMs}),
       });
       if (result.handled) {
         if (result.remoteResult?.mode === 'remote') recordRemoteRun({ lockRoot, ms: Date.now() - remoteStartedAt, kind: classifyAdmissionCommandKind(command, process.env),
