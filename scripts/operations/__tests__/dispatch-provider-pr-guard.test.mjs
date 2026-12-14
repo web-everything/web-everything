@@ -165,9 +165,21 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
     launched(f);
     expect(f.seams.readLivePr).toHaveBeenCalledWith({ repo, pr });
   });
-  it('PR-less main-red skips the read', () => {
-    const f = setup(wrapped, { pr: null, reason: 'main-red' });
+  it.each([null, undefined])('PR-less main-red skips the read (%s)', pr => {
+    const f = setup(wrapped, { pr, reason: 'main-red' });
     launched(f);
+    expect(f.seams.readLivePr).not.toHaveBeenCalled();
+  });
+  it.each([['OPEN', null], ['CLOSED', 'pr-not-open'], ['MERGED', 'pr-not-open']])('main-red with a supplied PR still requires admission: %s', (state, refusal) => {
+    const readLivePr = vi.fn(q => io.readLivePrState(q, { run: () => response(state) }));
+    const f = setup(wrapped, { reason: 'main-red' }, { readLivePr });
+    if (refusal) refused(f, refusal); else launched(f);
+    expect(readLivePr).toHaveBeenCalledTimes(1);
+    expect(readLivePr).toHaveBeenCalledWith({ repo, pr });
+  });
+  it.each(['', 'abc', 0, -1, NaN])('main-red with a supplied malformed PR still refuses: %s', pr => {
+    const f = setup(wrapped, { pr, reason: 'main-red' });
+    refused(f, 'pr-malformed');
     expect(f.seams.readLivePr).not.toHaveBeenCalled();
   });
   it.each([999998, pr])('a refused launch has no side effects (%s)', pr => {
@@ -305,6 +317,31 @@ describe.each(['claude', 'probation', 'mechanical', 'codex fallback'])('provider
     expect(f.selected).not.toHaveBeenCalled();
     expect(f.releaseLane).toHaveBeenCalledTimes(1);
     expect(readLivePr).toHaveBeenCalledTimes(['pr-malformed', 'smoke-sentinel'].includes(refusal) ? 0 : 1);
+  });
+  it.each([
+    ['closed PR', {}, 'pr-not-open', 1],
+    ['malformed PR', { pr: 'invalid' }, 'pr-malformed', 0],
+    ['empty PR', { pr: '' }, 'pr-malformed', 0],
+  ])('main-red with a supplied %s still requires admission', async (_name, patch, refusal, reads) => {
+    const readLivePr = vi.fn(() => ({ open: false, refusal: 'pr-not-open' })), f = sink(readLivePr);
+    await expect(f.run({ reason: 'main-red', ...patch })).rejects.toMatchObject({ notApplied: true, code: 'WORKER_LAUNCH_REFUSED', refusal });
+    expect(f.starts).not.toHaveBeenCalled();
+    expect(f.selected).not.toHaveBeenCalled();
+    expect(f.releaseLane).toHaveBeenCalledTimes(1);
+    expect(readLivePr).toHaveBeenCalledTimes(reads);
+  });
+  it('main-red with a supplied open PR reads it once before launching', async () => {
+    const readLivePr = vi.fn(() => ({ open: true })), f = sink(readLivePr);
+    await f.run({ reason: 'main-red' });
+    expect(readLivePr).toHaveBeenCalledTimes(1);
+    expect(readLivePr).toHaveBeenCalledWith({ repo, pr });
+    expect(f.starts).toHaveBeenCalledTimes(1);
+  });
+  it('PR-less main-red launches without a read', async () => {
+    const readLivePr = vi.fn(() => ({ open: true })), f = sink(readLivePr);
+    await f.run({ reason: 'main-red', pr: null, sessionSlug: 'ci-heal-main' });
+    expect(readLivePr).not.toHaveBeenCalled();
+    expect(f.starts).toHaveBeenCalledTimes(1);
   });
   it('an open PR reaches the intended route exactly once', async () => {
     const readLivePr = vi.fn(() => ({ open: true })), f = sink(readLivePr);
