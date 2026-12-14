@@ -1375,6 +1375,25 @@ describe('reviewed audit design context (S1)', () => {
     expect(f.deps.fingerprint).toHaveBeenCalledWith(BASE, HEAD);
     expect(f.deps.appendScratchRecord).not.toHaveBeenCalled();
   });
+  it('D7e delta rereads ledger evidence after debounce and observes a new veto', async () => {
+    const f = deltaFixture();
+    let clock = Date.parse(AT);
+    const original = f.deps.readRecords();
+    f.deps.readRecords.mockClear();
+    f.deps.readRecords.mockImplementation(() => clock === Date.parse(AT) ? original
+      : [...original, { ...original[0], verdict: 'WEAKENED', findings: ['scripts/a.mjs:1 regression'] }]);
+    Object.assign(f.deps, {
+      nowMs: () => clock,
+      findBranch: vi.fn(() => 'lane/fixture'),
+      branchTip: vi.fn(() => HEAD),
+      sleep: vi.fn(ms => { clock += ms; }),
+    });
+    expect(await main(ARGS, f.deps)).toBe(0);
+    expect(f.deps.sleep).toHaveBeenCalled();
+    expect(f.deps.readRecords).toHaveBeenCalledTimes(2);
+    expect(f.canonicalRecords[0]).not.toHaveProperty('basis');
+    expect(f.deps.runCodex.mock.calls[0][1].range).toBe(`${BASE}...${HEAD}`);
+  });
   it('D8 merge path and guard classification refuse before any model call', async () => {
     for (const merge of ['', 'yes', 'maybe', 'no-ish', 'no\nMerge path: adjacent']) await refused(prep(stamp(body({ merge }))));
     await refused(prep(stamp(body().replace('Merge path: adjacent\n', ''))));

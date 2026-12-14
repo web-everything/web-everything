@@ -532,7 +532,16 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
       if (!Array.isArray(files) || !files.length || Array.from(files).some(file => typeof file !== 'string' || !file.length)) return refuseDesign('changed-file evidence unavailable');
       if (!files.every(design.permits)) return refuseDesign('audited range touches a guard or disallowed lock user');
     }
-    const reused = await sameHeadReuse(deps, base, head, flags);
+    // Share ledger evidence with delta selection when reuse misses. Successful same-head
+    // reuse still performs its independent second read to detect changing evidence.
+    let ledger, ledgerRead = false;
+    const reuseDeps = deps.readRecords ? { ...deps, readRecords: async () => {
+      ledgerRead = false;
+      const records = await deps.readRecords();
+      ledger = records; ledgerRead = true;
+      return records;
+    } } : deps;
+    const reused = await sameHeadReuse(reuseDeps, base, head, flags);
     if (reused) {
       const { verdict, findings, at } = reused;
       deps.stderr(`audit reused: ${head.slice(0, 12)} already audited NOT WEAKENED at ${at} (same base and question); pass --fresh to re-audit\n`);
@@ -543,7 +552,9 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
     const settings = (deps.resolveEfficiencySettings ?? resolveEfficiencySettings)();
     const pending = await debounce(deps, flags, head, settings.minutes);
     if (pending?.superseded) return 4;
-    const basis = design ? null : designed ? null : await deltaBasis(deps, base, head, settings.maxFiles);
+    // A debounce wait may outlive the snapshot: read fresh evidence after waiting.
+    const deltaDeps = ledgerRead && !pending ? { ...deps, readRecords: () => ledger } : deps;
+    const basis = design ? null : designed ? null : await deltaBasis(deltaDeps, base, head, settings.maxFiles);
     // Recheck after reading ledger/diff evidence, immediately before starting the auditor.
     if (pending?.check && await pending.check()) return 4;
     const policyErrors = [];
