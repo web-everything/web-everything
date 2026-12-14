@@ -27,11 +27,12 @@ const thread = () => [c(`<!-- reviewed-sha: ${oldHead} -->`, 'chalbert'), c(resu
   c(exit(), 'chalbert'), c(route()),
   c('<!-- fix-begin: fixture -->'), c('<!-- drain-skip: fixture -->')];
 const move = (toSha = head) => ({ ok: true, fromSha: oldHead, toSha, mainParent: 'c'.repeat(40), patchId: 'd'.repeat(40) });
+const idleWitness = () => ({ rawWriter: { parsed: null }, seats: [], markers: { retry: false, redispatch: null } });
 const fixture = () => ({ repo, env: {}, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
   rawPrs: [{ number: pr, headRefOid: head, comments: thread().slice(0, 5), reviews: [], labels: ['review:accepted'] }],
   // The merge head has no completed review: refusing the carry must retain the unfinished-review escalation.
   readSeal: () => null, readEvidence: () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }),
-  readStatus: () => null, readCarry: () => null, readWitness: () => ({ rawWriter: { parsed: null } }), readReviewRuns: () => [], headNeverReviewed: () => false,
+  readStatus: () => null, readCarry: () => null, readWitness: idleWitness, readReviewRuns: () => [], headNeverReviewed: () => false,
   proveMergeOnlyMove: ({ toSha }) => move(toSha), mergeOnlyCarry: { value: 'on', source: 'fixture' },
   carryAcrossRebase: { value: 'on', source: 'fixture' }, now: 2_000_000,
   setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map() });
@@ -153,7 +154,7 @@ describe('head-bound notes and carry-only planning', () => {
       const f = fixture();
       f.rawPrs[0].comments = thread().slice(0, 4);
       f.rawPrs[0].labels.push(label);
-      f.readWitness = () => ({ rawWriter: { parsed: null } });
+      f.readWitness = idleWitness;
       f.readEvidence = () => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false });
       expect(planRedTeamOnSkip(f)[0].carryOnly).not.toBe(true);
     });
@@ -161,10 +162,28 @@ describe('head-bound notes and carry-only planning', () => {
     const f = fixture();
     f.rawPrs[0].comments = thread().slice(0, 4);
     f.proveMergeOnlyMove = vi.fn(({ toSha }) => move(toSha));
-    f.readWitness = vi.fn(() => ({ rawWriter: { parsed: null } }));
+    f.readWitness = vi.fn(idleWitness);
     f.readEvidence = vi.fn(() => ({ inFlight: false, queued: false, recorded: false, seatRecorded: false }));
     return f;
   }
+  it('audit carry admission preserves skips for recorded results and finished unpublished failures', () => {
+    for (const state of [
+      { recorded: true }, { seatRecorded: true }, { completedRecorded: true }, { cleanRecorded: true },
+      { status: { head, status: 'finished', result: { status: 'failed', comment: 'withheld' } } },
+      { liveStatus: { head, status: 'finished', result: { status: 'failed', comment: 'error' } } },
+      { recorded: true, seatRecorded: true, completedRecorded: true,
+        status: { head, status: 'finished', result: { status: 'failed', comment: 'withheld' } } },
+      { recorded: undefined }, { seatRecorded: undefined }, { completedRecorded: 'unknown' },
+    ]) {
+      const f = readableCarryFixture(), { liveStatus, ...evidence } = state;
+      f.readEvidence.mockReturnValue({ inFlight: false, queued: false, recorded: false, seatRecorded: false, ...evidence });
+      f.readStatus = () => liveStatus ?? null;
+      const base = planRedTeamOnSkip({ ...f, mergeOnlyCarry: { value: 'off' } });
+      expect(base[0].action, JSON.stringify(state)).toBe('skip');
+      expect(planRedTeamOnSkip(f), JSON.stringify(state)).toEqual(base);
+      expect(f.proveMergeOnlyMove).not.toHaveBeenCalled();
+    }
+  });
   it.each(['unreadable witness', 'throwing witness', 'missing witness', 'malformed witness', 'queued witness', 'running witness',
     'unreadable evidence', 'unfinished review', 'throwing evidence', 'missing evidence', 'carry conflict', 'queued evidence', 'in-flight evidence'])(
     'audit F3 %s is checked before any carry-only decision', kind => {

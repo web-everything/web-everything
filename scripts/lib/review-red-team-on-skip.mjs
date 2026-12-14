@@ -3,7 +3,7 @@ import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
-import { mergeOnlyMove, findCarriableVerdict, resolveMergeOnlyCarry, resolveCarryAcrossRebase, mergeOnlyCarryAllowed } from './rebase-verdict-carry.mjs';
+import { mergeOnlyMove, findCarriableVerdict, resolveMergeOnlyCarry, resolveCarryAcrossRebase, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal } from './rebase-verdict-carry.mjs';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { assertReviewRunEvidence, readNamedCandidates } from './review-run-index.mjs';
 import { listRunIds, readRun, sharedRunsDir } from '../operations/run-store.mjs';
@@ -841,7 +841,8 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         && evidence.inFlight === false && !redTeamForHead(rawPr.comments, pr, head) && !lastDispatch.has(carryOnlyKey(repo, pr, head))) {
         if (!witness) return skip('red-team recovery witness unavailable; inspect stored evidence before carry');
         const accepted = latestAcceptRecord(rawPr.comments, rawPr.reviews);
-        if (isRealHead(accepted?.sha) && accepted.sha !== head) {
+        if (!mergeOnlyCarryStateRefusal({ witness, evidence, journal, status: readStatus({ repo, pr, head }) })
+          && isRealHead(accepted?.sha) && accepted.sha !== head) {
           const move = proveMergeOnlyMove({ fromSha: accepted.sha, toSha: head });
           const prior = findCarriableVerdict({ comments: rawPr.comments, headSha: head, pr, repo, move });
           if (move?.ok === true && move.fromSha === accepted.sha && move.toSha === head && prior

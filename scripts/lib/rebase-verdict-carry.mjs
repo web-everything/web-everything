@@ -74,6 +74,29 @@ export function mergeOnlyCarryAllowed({ labels, reviews } = {}) {
       || (name.startsWith('red-team:') && name !== 'red-team:clear') || name.startsWith('hold:'));
 }
 
+/** PURE: a merge-only carry cannot replace a pass, recovery, recorded result or unfinished carry. */
+export function mergeOnlyCarryStateRefusal(state) {
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!object(state) || !Object.hasOwn(state, 'status') || !Object.hasOwn(state, 'journal')) return 'red-team carry state unreadable; inspect stored evidence before carry';
+  const { witness, evidence, status, journal } = state;
+  if (!object(witness) || witness.ok === false || !object(witness.rawWriter)
+    || !Object.hasOwn(witness.rawWriter, 'parsed')) return 'red-team recovery witness unreadable; inspect stored evidence before carry';
+  if (witness.rawWriter.parsed !== null) return 'red-team recovery writer already exists; recover it before carry';
+  if (!Array.isArray(witness.seats) || witness.seats.length || !object(witness.markers)
+    || witness.markers.retry !== false || !Object.hasOwn(witness.markers, 'redispatch') || witness.markers.redispatch !== null)
+    return 'red-team recovery evidence already exists or is unreadable; inspect before carry';
+  if (!object(evidence) || evidence.ok === false) return evidence?.reason ?? 'red-team run evidence unreadable; inspect before carry';
+  if (evidence.carryConflict || witness.carryEvidence?.carryConflict) return 'later review supersedes the carry';
+  if (witness.carryEvidence?.ok === false) return witness.carryEvidence.reason ?? 'red-team carry evidence unreadable';
+  if ((journal != null && (!object(journal) || journal.step !== 'done'))
+    || (evidence.carry != null && (!object(evidence.carry) || evidence.carry.step !== 'done'))) return 'unfinished carry journal; recover it before carry';
+  if (status != null || evidence.status != null) return 'red-team status already exists; recover it before carry';
+  if (evidence.inFlight !== false || evidence.recorded !== false || evidence.seatRecorded !== false
+    || ['queued', 'scheduled', 'completedRecorded', 'cleanRecorded'].some(key => evidence[key] !== undefined && evidence[key] !== false))
+    return 'red-team work already exists or is unreadable; inspect run evidence before carry';
+  return null;
+}
+
 /** IO: compare whitespace-sensitive net patches; missing objects get one fetch. Never throws. */
 export function contributionPatchId({ exec, sha, base = 'origin/main' } = {}) {
   try {

@@ -92,7 +92,8 @@ import { execRead, READ_MAX_BUFFER } from '../lib/proc-read.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { laneGitHardeningEnv, laneHistoryProofEnv, scrubGitRepoEnv, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
-import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck, mergeOnlyMove, resolveMergeOnlyCarry, mergeOnlyCarryAllowed, isHeadBoundNote } from '../lib/rebase-verdict-carry.mjs';
+import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck, mergeOnlyMove, resolveMergeOnlyCarry, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal, isHeadBoundNote } from '../lib/rebase-verdict-carry.mjs';
+import { readRedTeamCarry } from '../lib/red-team-carry-machine.mjs';
 import { informationalProvenance } from '../lib/carried-provenance.mjs';
 import { laterReviewHold, latestAcceptRecord, isLaterVerdictBody } from '../lib/accept-carry-forward.mjs';
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
@@ -478,6 +479,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   readComments: injectedReadComments, redTeamResultVisible, readRuledEvidence: injectedRuledEvidence, readStandingRuling = standingRulingScope,
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
+  readCarry = key => readRedTeamCarry({ ...key, env }),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
   now = Date.now,
   isAlive = pidAlive, readOwnershipRows = createReviewOwnershipReader({ exec, env }),
@@ -710,6 +712,10 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     carryAcrossClearedHeadSetting: () => resolveCarryAcrossClearedHead({ env, readFile }),
     readSourceRedTeamStatus: ({ repo, pr, head }) => readStatus({ repo, pr, head, env }),
     readSourceRedTeamWitness: ({ repo, pr, head }) => readWitness({ repo, pr, head, env }),
+    readMergeOnlyCarryState: ({ repo, pr, head }) => {
+      const key = { repo, pr, head, env };
+      return { witness: readWitness(key), evidence: readEvidence(key), status: readStatus(key), journal: readCarry(key) };
+    },
     readRedTeamAcceptEvidence,
     readCarryReviews: ({ repo, pr }) => readCompletePrReviews({ repo, pr, env, exec: (args, options) => exec('gh', args, { ...options, cwd: root, env }) }),
     carryHumanClearance: ({ pr, repo }) => {
@@ -731,6 +737,32 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         '--to=restamp', '--actor=review-carry', `--new-head=${newHead}`, `--reason=${reason}`],
       { cwd: planReviewDispatch({ pr, repo }).laneRepo, env, encoding: 'utf8', timeout: 180e3 });
       return { ok: r.status === 0, reason: String(r.stderr || r.stdout || r.error || `exit ${r.status}`) };
+    },
+    revokeCarryRestamp: ({ pr, repo, newHead, reason }) => {
+      const matches = comments => {
+        if (!Array.isArray(comments)) throw Error('restamp rollback comments unreadable');
+        return comments.filter(c => isTrustedMarkerAuthor(c)
+          && c.body?.startsWith('📌 review — acceptance re-stamped after a rebase (no new review)')
+          && c.body.split('\n').includes(reason) && latestAcceptRecord([c])?.sha === newHead);
+      };
+      try {
+        const stamps = matches(readComments({ repo, pr }));
+        if (!stamps.length) return { ok: true };
+        if (stamps.length !== 1) throw Error('carry restamp rollback identity ambiguous');
+        const stamp = stamps[0], body = `Merge-only carry refused; fresh review and red team owed. Revoked restamp:\n\n${stamp.body.replaceAll('<!--', '&lt;!--')}`;
+        createGhProvider({ exec: (args, options) => exec('gh', args, { ...options, cwd: root,
+          env: { ...env, GH_REPO: repo }, timeout: 60_000 }) }).editComment(repo, stamp.id, body, { pr });
+        const fresh = readComments({ repo, pr });
+        if (matches(fresh).length || !fresh.some(c => c.id === stamp.id && c.body === body)) throw Error('carry restamp revocation unconfirmed');
+        return { ok: true };
+      } catch (error) {
+        // A failed rollback must leave an independent merge hold, never a usable unverified acceptance.
+        provider.setLabels(repo, pr, { add: 'review:human' });
+        const labels = provider.readPrState(repo, pr).labels;
+        if (!Array.isArray(labels) || !labels.some(label => (typeof label === 'string' ? label : label?.name) === 'review:human'))
+          throw Error('carry restamp revocation and human hold unconfirmed — operator must inspect the PR before retrying', { cause: error });
+        throw Error('carry restamp revocation failed; review:human set — inspect the thread before clearing', { cause: error });
+      }
     },
     postCarryComment: ({ pr, repo, body }) => execRead('gh', ['pr', 'comment', String(pr), `--repo=${repo}`, '--body', body], { cwd: root, env }),
     // The outbox marker outlives a failed attempt, so the on-skip recovery pass retries the carried check (#6606). The
@@ -1567,7 +1599,7 @@ function runReviewArc({
         io.log(`review-job ${slug}: human clearance carry unavailable (${reason}) — normal review`);
       }
     }
-    let carryReason = 'no proven identical contribution to carry';
+    let carryReason = 'no proven identical contribution to carry', carryRestamp;
     if (!redTeamOnly && typeof io.carryAcrossRebaseSetting === 'function') {
       try {
         const setting = io.carryAcrossRebaseSetting();
@@ -1576,11 +1608,17 @@ function runReviewArc({
           const evidence = io.readCarryEvidence({ pr: planned.pr, repo: planned.repo });
           if (!/^[0-9a-f]{40}$/.test(evidence?.headSha ?? '') || !Array.isArray(evidence?.comments)) throw Error('carry evidence unreadable');
           const readLive = () => { const live = io.readCarryEvidence({ pr: planned.pr, repo: planned.repo });
+            if (carryOnly) {
+              const state = io.readMergeOnlyCarryState?.({ pr: planned.pr, repo: planned.repo, head: expectedHead });
+              const refusal = mergeOnlyCarryStateRefusal(state);
+              if (refusal) throw Error(refusal);
+            }
             return { ...live, reviews: typeof io.readCarryReviews === 'function' ? io.readCarryReviews({ pr: planned.pr, repo: planned.repo }) : live?.reviews }; };
           let move, ownBody;
           if (carryOnly) {
             const setting = io.mergeOnlyCarrySetting?.(); io.log(`review-job: mergeOnlyCarry=${setting?.value} (${setting?.source})`);
             if (setting?.value !== 'on') throw Error('mergeOnlyCarry is off or unreadable');
+            if (typeof io.revokeCarryRestamp !== 'function') throw Error('carry restamp revocation unavailable');
             if (expectedHead !== evidence.headSha) throw Error('head changed after planning');
             const live = readLive();
             if (live.headSha !== expectedHead || !mergeOnlyCarryAllowed(live) || laterReviewHold(live.reviews)) throw Error('live carry evidence unreadable or holding');
@@ -1612,8 +1650,11 @@ function runReviewArc({
                 ? prior.advisoryBody.replace(redTeamMarker(planned.pr, prior.sha), redTeamMarker(planned.pr, evidence.headSha)) : null;
               if (!isPublishableRedTeamResult(parseRedTeamComment(carriedAdvisory)))
                 throw Error('carried red-team result is not publishable on the new head');
-              recheck(); const stamped = io.restampVerdict({ pr: planned.pr, repo: planned.repo, newHead: evidence.headSha,
-                reason: `${decision.reason}; from ${prior.sha}; patch-id ${headPatchId}` });
+              recheck();
+              const restamp = { pr: planned.pr, repo: planned.repo, newHead: evidence.headSha,
+                reason: `${decision.reason}; from ${prior.sha}; patch-id ${headPatchId}${carryOnly ? `; carry-attempt ${randomUUID()}` : ''}` };
+              if (carryOnly) carryRestamp = restamp;
+              const stamped = io.restampVerdict(restamp);
               if (!stamped?.ok) throw Error(`restamp refused: ${stamped?.reason ?? 'unknown error'}`);
               // Carry only the gate decisions made on the result being carried, named by that result (PR #5482).
               const decided = prior.advisory ? liveResultGateState(evidence.comments, planned.pr, prior.sha) : null;
@@ -1647,6 +1688,12 @@ function runReviewArc({
           }
         }
       } catch (e) { carryReason = tail(safeErrorText(e).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300);
+        if (carryOnly && carryRestamp) {
+          try {
+            const revoked = io.revokeCarryRestamp(carryRestamp);
+            if (revoked?.ok !== true) throw Error('carry restamp revocation unconfirmed; inspect the PR before retrying');
+          } catch (error) { carryReason += `; ${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)}`; }
+        }
         if (!carryOnly) io.log(`review-job ${slug}: verdict carry unavailable (${carryReason}) — normal review`); }
     }
     if (carryOnly) { io.log(`review-job ${slug}: merge-only carry refused (${carryReason}) — fresh review and red team owed`);
