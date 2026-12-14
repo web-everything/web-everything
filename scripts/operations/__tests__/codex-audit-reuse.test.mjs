@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as audit from '../codex-audit.mjs';
 import { wellFormedAudit } from '../canonical-audit-gate.mjs';
+import { canonicalAuditEvidence } from '../prototype-load.mjs';
+import { resolveHunkContextSettings } from '../../lib/audit-settings.mjs';
 
 const { main, QUESTION_HASH } = audit;
 const BASE = 'a'.repeat(40), HEAD = 'b'.repeat(40), NEXT = 'c'.repeat(40), OTHER = 'd'.repeat(40);
@@ -349,5 +351,76 @@ describe('same-head canonical audit reuse', () => {
     expect(await audit.sameHeadReuse(f.deps, BASE, HEAD, {})).toEqual(pass());
     expect(row.head).toBe(HEAD.toUpperCase());
     expect(f.deps.readRecords).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['unreadable', 'malformed', 'invalid', 'missing', 'timed-out'])(
+    'fix 1 current %s hunk-context policy degrades a stored pass to WEAKENED', async kind => {
+      const readFile = vi.fn(() => {
+        if (kind === 'unreadable' || kind === 'timed-out') throw Object.assign(new Error(kind),
+          { code: kind === 'timed-out' ? 'ETIMEDOUT' : 'EACCES' });
+        return kind === 'malformed' ? '{' : JSON.stringify(kind === 'missing' ? {} : { audit: { hunkContextLines: -1 } });
+      });
+      const f = fixture([pass()], { resolveHunkContextSettings: vi.fn(options => resolveHunkContextSettings({
+        ...options, readFile, platform: null, env: {},
+      })) });
+      expect(await main([...ARGS, '--json'], f.deps)).toBe(1);
+      expect(readFile).toHaveBeenCalledOnce();
+      expect(f.deps.runCodex).toHaveBeenCalledOnce();
+      expect(f.deps.appendRecord).toHaveBeenCalledOnce();
+      expect(JSON.parse(f.output.join(''))).toMatchObject({ verdict: 'WEAKENED', degraded: true,
+        policyErrors: [expect.stringContaining('Hunk-context policy error')] });
+      expect(f.records[0]).toMatchObject({ verdict: 'WEAKENED', degraded: true });
+      expect(f.errors.join('')).not.toContain('audit reused');
+    });
+
+  it.each(['during discovery', 'before publication'])(
+    'fix 2 automatic branch movement %s supersedes a stored pass', async when => {
+      const overrides = advancing();
+      overrides.branchTip = when === 'during discovery' ? vi.fn(() => NEXT)
+        : vi.fn().mockReturnValueOnce(HEAD).mockReturnValue(NEXT);
+      const f = fixture([pass()], overrides);
+      expect(await main(ARGS, f.deps)).toBe(4);
+      expect(overrides.findBranch).toHaveBeenCalledWith(HEAD);
+      expect(overrides.branchTip).toHaveBeenCalledWith('lane/fixture');
+      expect(f.deps.runCodex).not.toHaveBeenCalled();
+      expect(f.deps.appendRecord).not.toHaveBeenCalled();
+      expect(f.output.join('')).toBe(`SUPERSEDED: branch moved to ${NEXT}; audit only the newest head\n`);
+      expect(f.errors.join('')).not.toContain('audit reused');
+    });
+
+  it('fix 3 equivalent-patch WEAKENED vetoes a stored pass with either fingerprint casing', async () => {
+    for (const [candidateFp, vetoFp] of [[F, F.toUpperCase()], [F.toUpperCase(), F]]) {
+      const ledger = [pass({ fingerprint: candidateFp }), pass({ head: OTHER, base: NEXT, fingerprint: vetoFp,
+        verdict: 'WEAKENED', findings: ['x:1 y'], at: new Date(NOW).toISOString() })];
+      expect(canonicalAuditEvidence(ledger, HEAD, () => true, F, { priorQuestionHashes: [], now: NOW }))
+        .toMatchObject({ ok: false, reason: 'weakened' });
+      await fullAudit(ledger);
+    }
+  });
+
+  it('fix 4 later unfingerprinted WEAKENED on an equivalent-patch head vetoes reuse', async () => {
+    const ledger = [pass(), pass({ head: OTHER }), bare({ head: OTHER, base: NEXT,
+      verdict: 'WEAKENED', findings: ['x:1 y'], at: new Date(NOW).toISOString() })];
+    expect(canonicalAuditEvidence(ledger, HEAD, () => true, F, { priorQuestionHashes: [], now: NOW }))
+      .toMatchObject({ ok: false, reason: 'weakened' });
+    await fullAudit(ledger);
+  });
+
+  it('fix 5 delta re-reads negative evidence appended during branch discovery returning no branch', async () => {
+    const ledger = [pass({ head: OTHER, fingerprint: G })];
+    const overrides = { ...advancing(), readRecords: vi.fn(() => [...ledger]),
+      findBranch: vi.fn(() => {
+        ledger.push(bare({ verdict: 'WEAKENED', findings: ['x:1 y'] }));
+        return null;
+      }), resolveEfficiencySettings: vi.fn(() => ({ minutes: 5, maxFiles: 5 })) };
+    const f = fixture(undefined, overrides);
+    expect(await main(ARGS, f.deps)).toBe(0);
+    expect(f.deps.runCodex).toHaveBeenCalledOnce();
+    expect(f.deps.runCodex.mock.calls[0][1].range).toBe(`${BASE}...${HEAD}`);
+    expect(f.deps.appendRecord).toHaveBeenCalledOnce();
+    expect(f.records[0]).not.toHaveProperty('basis');
+    expect(overrides.readRecords.mock.invocationCallOrder.at(-1))
+      .toBeGreaterThan(overrides.findBranch.mock.invocationCallOrder.at(-1));
+    expect(f.errors.join('')).not.toContain('audit reused');
   });
 });
