@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
-const preferences = vi.hoisted(() => ({ prefs: {}, errors: [] }));
+const preferences = vi.hoisted(() => ({ prefs: {}, errors: [], operatorRoot: '' }));
+vi.mock('../../lib/handoff-path.mjs', () => ({ handoffHome: () => preferences.operatorRoot }));
 vi.mock('../../lib/policy-cascade.mjs', async importOriginal => {
   const actual = await importOriginal();
   return { ...actual, readPlatformPreferences: () => structuredClone(preferences),
@@ -37,7 +38,8 @@ const gate = (over = {}) => ({ repo, pr, head, body: authorBody, stampPolicy: 's
 function fixture({ finding = {}, env: envOver = {}, input: inputOver = {}, verdict = 'agree', reviewerRulings = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bound-referral-'));
   dirs.push(root);
-  const env = { CLAUDE_CODE_SESSION_ID: 'judge-session', WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json'), ...envOver };
+  const env = { CLAUDE_CODE_SESSION_ID: 'judge-session', WE_PLATFORM_PREFERENCES_FILE: join(root, 'preferences.json'),
+    WE_OPERATOR_SETTINGS: join(preferences.operatorRoot, 'operator-settings.json'), ...envOver };
   writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
   const f = { file: 'scripts/lib/review-red-team-on-skip.mjs', line: 7, summary: 'failure on the live path',
     verdict: 'CONFIRMED', impactIfUnfixed: 'broken', category: 'correctness', ...finding };
@@ -104,10 +106,111 @@ const payload = r => ({ repo: r.repo, pr: r.pr, head: r.head, actor: r.actor, ch
   rulings: r.rulings.map(({ runId, key, result, supersedes }) => ({ runId, key, result,
     ...(supersedes?.length ? { supersedes: [...supersedes] } : {}) })), body: core.buildOperatorRulingComment(r) });
 
-beforeEach(() => { preferences.prefs = {}; preferences.errors = []; });
+const operatorSetting = value => ({ delivery: { judgeNotRealMode: { value, quote: 'Enable the bound evidence route', setAt: at } } });
+beforeEach(() => {
+  preferences.prefs = {}; preferences.errors = [];
+  preferences.operatorRoot = mkdtempSync(join(tmpdir(), 'judge-operator-'));
+  dirs.push(preferences.operatorRoot);
+  writeFileSync(join(preferences.operatorRoot, 'operator-settings.json'), JSON.stringify(operatorSetting('evidence-required')));
+});
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.unstubAllEnvs(); });
 
 describe('S2.0 bound acting judge not-real', () => {
+  it.each(['absent', 'missing file', 'malformed', 'off'])('AUDIT-1 requires recorded operator opt-in: %s', async state => {
+    const h = fixture(), file = h.env.WE_OPERATOR_SETTINGS;
+    if (state === 'missing file') rmSync(file);
+    else writeFileSync(file, state === 'malformed' ? '{' : JSON.stringify(state === 'off' ? operatorSetting('off') : {}));
+    preferences.prefs.judgeNotReal = { judgeNotRealMode: 'evidence-required' };
+    let mode;
+    try { mode = marker.readJudgeNotRealGateMode({ env: { ...h.env, WE_JUDGE_NOT_REAL_MODE: 'evidence-required' }, log: h.log }); }
+    catch (error) { expect(error.message).toMatch(/operator|opt-in/); }
+    expect(mode).not.toBe('evidence-required');
+    await expect(h.run()).rejects.toThrow(/operator|opt-in|evidence-required/);
+    expect(h.confirm).not.toHaveBeenCalled(); expect(h.events).toEqual([]); expect(h.posted).toEqual([]);
+  });
+  it.each(['agree', 'disagree', 'unsure', 'error'])('AUDIT-2 direct post verifies a real confirmation: %s', async verdict => {
+    const h = fixture({ verdict });
+    if (verdict === 'error') h.confirm.mockRejectedValue(new Error('confirm failed'));
+    const action = h.sinks[writer.OPERATOR_RULING_POST_EFFECT](payload(boundRecord(h)));
+    if (verdict === 'agree') await expect(action).resolves.toMatchObject({ posted: true });
+    else {
+      await expect(action).rejects.toThrow(/confirmation did not agree/);
+      expect(h.events).toEqual([]); expect(h.posted).toEqual([]);
+    }
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { category: 'security/injection' }, { findingClass: 'security' }, { alsoClasses: ['security'] },
+    { seat: 'judgeSecurity' }, { file: 'scripts/lib/protected-path-floor.mjs' },
+    { file: 'we:scripts/lib/jury-core.mjs' }, { file: '/checkout/scripts/lib/protected-path-floor.mjs' },
+    { category: '' }, { findingClass: 'coverage' }, { securityReachableToday: true },
+  ])('AUDIT-3 gate checks the referral despite a correctness ruling lens: %j', finding => {
+    const h = fixture({ finding }), r = boundRecord(h);
+    const operatorRulings = core.readOperatorRulings([comment(core.buildOperatorRulingComment(r))], gate()).rulings;
+    const state = core.referralRecordState(h.record, { ...gate(), operatorRulings });
+    expect(state.pending).toContain(h.subject.key); expect(state.rulings).toEqual([]);
+    expect(core.mandatoryReferralState([...h.thread.comments, comment(core.buildOperatorRulingComment(r))], gate()).pendingFindings).not.toEqual([]);
+  });
+  it.each(['file', 'line'])('AUDIT-4 gate binds evidence %s to the actual referral', coordinate => {
+    const h = fixture(), r = boundRecord(h);
+    r.judgeEvidence.findings[0][coordinate] = coordinate === 'file' ? 'scripts/other.mjs' : 99;
+    const operatorRulings = core.readOperatorRulings([comment(core.buildOperatorRulingComment(r))], gate()).rulings;
+    expect(core.referralRecordState(h.record, { ...gate(), operatorRulings }).pending).toContain(h.subject.key);
+  });
+  it.each(['', '<!-- authored-by-actor: judge-session -->', undefined])('AUDIT-5 gate uses live author body %s over saved stamp', body => {
+    const h = fixture(), r = boundRecord(h);
+    const operatorRulings = core.readOperatorRulings([comment(core.buildOperatorRulingComment(r))], gate()).rulings;
+    expect(core.referralRecordState(h.record, { ...gate({ body }), operatorRulings }).pending).toContain(h.subject.key);
+    expect(core.mandatoryReferralState([...h.thread.comments, comment(core.buildOperatorRulingComment(r))], gate({ body })).pendingFindings).not.toEqual([]);
+  });
+  it.each(['all', 'one'])('AUDIT-6 refuses %s unidentified builder commits', async which => {
+    const h = fixture();
+    if (which === 'all') h.binding.commits = [{ messageBody: 'no session' }];
+    else h.binding.commits.push({ messageBody: 'no session' });
+    await expect(h.run()).rejects.toThrow(/builder session|binding/);
+    expect(h.confirm).not.toHaveBeenCalled(); expect(h.events).toEqual([]); expect(h.posted).toEqual([]);
+  });
+  it.each(['/checkout/scripts/lib/protected-path-floor.mjs', 'we:scripts/lib/jury-core.mjs',
+    'we:scripts/lib/settings-registry-metadata.d/floor.mjs'])('AUDIT-7 normalizes protected citation %s', async file => {
+    const h = fixture({ finding: { file } });
+    await expect(h.run()).rejects.toThrow(/excluded|protected/);
+    expect(h.confirm).not.toHaveBeenCalled(); expect(h.events).toEqual([]);
+  });
+  it.each(['scripts/lib/judge-spawn.mjs', 'scripts/lib/policy-cascade.mjs'])('AUDIT-8 refuses self-route dependency %s', async path => {
+    const h = fixture(); h.binding.files.push({ path });
+    await expect(h.run()).rejects.toThrow(/own route/);
+    expect(h.confirm).not.toHaveBeenCalled(); expect(h.events).toEqual([]);
+  });
+  it('AUDIT-9 judge evidence cannot back an operator superseded advisory referral', () => {
+    const h = fixture(), r = boundRecord(h), source = h.record.referrals[0];
+    const f = { ...source.original, summary: 'additional advisory outside evidence' };
+    const key = core.referralFindingKey(source.seat, f);
+    const other = { ...h.record, referrals: [{ ...source, key, original: f, finding: core.normalizeFinding(f) }],
+      superseded: [{ key, by: { operator: true, runId: h.record.runId, key: source.key }, reason: core.REFERRAL_SUPERSEDE_REASON }] };
+    expect(core.validateReferralRecord(other)).toBe(true);
+    const operatorRulings = core.readOperatorRulings([comment(core.buildOperatorRulingComment(r))], gate()).rulings;
+    expect(core.referralRecordState(other, { ...gate(), operatorRulings }).pending).toContain(key);
+  });
+  it.each(['invalid-mode', '', 'OPEN'])('AUDIT-10 invalid environment mode refuses: %s', value => {
+    const h = fixture();
+    expect(() => marker.readJudgeNotRealGateMode({ env: { ...h.env, WE_JUDGE_NOT_REAL_MODE: value }, log: h.log })).toThrow(/invalid/);
+  });
+  it('AUDIT-2 confirmation receipt cannot be replayed on another PR with identical head and findings', async () => {
+    const h = fixture(), read = h.reader(h.input);
+    const plan = writer.planJudgeRuling(read, h.input, r => r.open);
+    await h.sinks['github.referral-ruling-file-card-judge']({ ...plan, repo, pr });
+    h.confirm.mockResolvedValue({ verdict: 'disagree' });
+    const record = boundRecord(h); record.pr++; record.judgeEvidence.pr++;
+    h.thread.comments = [comment(core.renderReferralRecord({ ...h.record, pr: record.pr }))];
+    await expect(h.sinks[writer.OPERATOR_RULING_POST_EFFECT](payload(record))).rejects.toThrow(/confirmation did not agree/);
+    expect(h.confirm).toHaveBeenCalledTimes(2); expect(h.events).toEqual([]); expect(h.posted).toEqual([]);
+  });
+  it('AUDIT-1 oversized operator settings refuse with record-decision fallback', async () => {
+    const h = fixture();
+    writeFileSync(h.env.WE_OPERATOR_SETTINGS, ' '.repeat(4 * 1024 * 1024 + 1));
+    await expect(h.run()).rejects.toThrow(/oversized operator settings; use record-decision/);
+    expect(h.confirm).not.toHaveBeenCalled(); expect(h.events).toEqual([]);
+  });
   it('JN1 a bound judge not-real on a correctness referral is recorded and counted by the gate', async () => {
     const h = fixture();
     const plan = await h.run();

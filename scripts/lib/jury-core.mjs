@@ -46,7 +46,7 @@ import { deriveSessionId, sessionSeed } from './judge-spawn.mjs';
 import { decideClearerIndependence, INDEPENDENCE, parseAuthorActorId } from './review-independence.mjs';
 import { CARE_LEVELS } from './review-escalation.mjs';
 import { AUTOMATION_LOGINS, OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, isTrustedMarkerAuthor,
-  readJudgeActorPolicy, readJudgeNotRealGateMode, isSecurityClass } from './marker-authorship.mjs';
+  readJudgeActorPolicy, readJudgeNotRealGateMode, isSecurityClass, judgeNotRealFindingRefusal } from './marker-authorship.mjs';
 // #2438's labelled data fence (#2967 moved it to a leaf so this module can reach it — `review-core.mjs`,
 // where it used to live, imports THIS module, so importing back would be a cycle).
 import { FENCED_DATA_RULE, fenceUntrusted } from './mandate-fence.mjs';
@@ -3615,9 +3615,13 @@ export function referralRecordState(record, options = {}) {
     // head (or an unreadable card) leaves the finding pending exactly like a reviewer ruling would.
     let onSubject = (Array.isArray(operatorRulings) ? operatorRulings : []).filter(o => sameOwnerRuling(o, record.repo)
       && o.pr === record.pr && o.head === record.head && o.runId === record.runId && o.key === f.key);
-    const author = parseAuthorActorId(record.authorBody);
+    // Judge release authority uses only the LIVE body supplied by the caller, never the saved authorBody fallback.
+    const author = parseAuthorActorId(options.body);
+    const subject = { ...f.finding, ...f.original, key: f.key, seat: f.seat };
     onSubject = onSubject.filter(o => !isJudgeClearingRow(o) || (onSubject.length === 1 && author
-      && o.judgeEvidence?.judgeRunId !== author));
+      && o.judgeEvidence?.judgeRunId !== author && !judgeNotRealFindingRefusal(subject)
+      && o.judgeEvidence?.findings?.some(e => e.runId === record.runId && e.key === f.key
+        && e.file === f.finding.file && Number.isInteger(f.finding.line) && e.line === f.finding.line)));
     // A legacy-owner block stays invisible as a ruling (it holds the finding PENDING, never cleared), so one written
     // after a clearance spelled as the record withdraws that clearance instead of being skipped by the spelling filter.
     const operator = onSubject.filter(o => !isLegacyOwnerBlock(o, record.repo)).at(-1);
@@ -3664,7 +3668,7 @@ export function referralRecordState(record, options = {}) {
       const { by } = superseded;
       const sameSubject = r => r.runId === by.runId && r.repo === record.repo && r.pr === record.pr && r.head === record.head;
       const backed = by.operator
-        ? operatorRulings.some(r => sameSubject(r) && r.key === by.key && r.result === 'not-real')
+        ? operatorRulings.some(r => !isJudgeClearingRow(r) && sameSubject(r) && r.key === by.key && r.result === 'not-real')
         : records.some(r => sameSubject(r) && r.rulings.some(x => x.id === by.rulingId && x.key === by.key && x.result === 'not-real'));
       if (head !== record.head || !backed) pending.push(f.key);
       continue;

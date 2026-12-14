@@ -58,6 +58,9 @@
  */
 import { cascadePolicy, readPlatformPreferences } from './policy-cascade.mjs';
 import { readBotLogins } from './github-app-identity.mjs';
+import { readFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { handoffHome } from './handoff-path.mjs';
 
 /**
  * we:scripts/lib/marker-authorship.mjs#AUTOMATION_LOGINS — the GitHub login(s) this repo's own conveyor
@@ -195,16 +198,30 @@ export function readJudgeActorPolicy({ env = process.env, platform, tool, log = 
   return r;
 }
 
-/** Gate policy has no tool override; environment may only disable the opening. */
-export function readJudgeNotRealGateMode({ env = process.env, log = console.error } = {}) {
+/** Default OFF. Only record-decision's delivery.judgeNotRealMode may opt in; lower layers may only narrow it. */
+export function readJudgeNotRealGateMode({ env = process.env, log = console.error, readFile = readFileSync } = {}) {
+  if (env.WE_JUDGE_NOT_REAL_MODE !== undefined && !['off', 'evidence-required', 'open'].includes(env.WE_JUDGE_NOT_REAL_MODE))
+    throw new Error('invalid judge not-real environment mode; finding stays held');
+  let setting;
+  try {
+    const raw = readFile(env.WE_OPERATOR_SETTINGS ?? join(handoffHome(), 'operator-settings.json'), 'utf8');
+    if (Buffer.byteLength(raw) > 4 * 1024 * 1024) throw new Error('oversized operator settings; use record-decision to repair');
+    const doc = JSON.parse(raw);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('invalid operator settings');
+    setting = doc.delivery?.judgeNotRealMode;
+    if (setting !== undefined && (!setting || !['off', 'evidence-required'].includes(setting.value)
+      || typeof setting.quote !== 'string' || !setting.quote.trim() || typeof setting.setAt !== 'string' || !setting.setAt.trim()))
+      throw new Error('invalid recorded opt-in; use record-decision');
+  } catch (error) { throw new Error(`unreadable judge not-real operator opt-in; finding stays held: ${error.message}`); }
   const { prefs, errors } = readPlatformPreferences({ env });
   if (errors.length) throw new Error('unreadable judge not-real gate mode; finding stays held');
   const platform = prefs.judgeNotReal;
   if (platform !== undefined && (!platform || typeof platform !== 'object' || Array.isArray(platform)
     || Object.keys(platform).some(k => k !== 'judgeNotRealMode') || !['off', 'evidence-required', 'open'].includes(platform.judgeNotRealMode)))
     throw new Error('invalid judge not-real gate mode; finding stays held');
-  const value = env.WE_JUDGE_NOT_REAL_MODE === 'off' ? 'off' : platform?.judgeNotRealMode ?? 'evidence-required';
-  const source = env.WE_JUDGE_NOT_REAL_MODE === 'off' ? 'env' : platform ? 'platform' : 'standard';
+  const value = setting?.value !== 'evidence-required' || env.WE_JUDGE_NOT_REAL_MODE === 'off' ? 'off' : platform?.judgeNotRealMode ?? 'evidence-required';
+  const source = setting?.value !== 'evidence-required' ? 'operator opt-in absent/off; standard off'
+    : env.WE_JUDGE_NOT_REAL_MODE === 'off' ? 'env' : platform ? 'platform' : 'operator-settings (record-decision)';
   const line = `judgeNotReal gate=${value} (${source})`;
   const seen = judgePolicyLogged.get(log) ?? new Set();
   if (!seen.has(line)) { seen.add(line); judgePolicyLogged.set(log, seen); log(line); }
@@ -226,6 +243,30 @@ export function readJudgeWriterPolicy({ env = process.env, tool, log = console.e
 }
 export function isSecurityClass(value) {
   return /^security(?:[-/]|$)/i.test(String(value ?? ''));
+}
+
+/** The writer and the gate share the same protected surface, including confirmation and policy dependencies. */
+export const JUDGE_NOT_REAL_ROUTE = /^scripts\/(?:operations\/record-referral-ruling[^/]*\.mjs|lib\/(?:jury-core|marker-authorship|ruling-ledger|verdict-ledger|review-independence|operator-identity|codex-judge-spawn|judge-spawn|policy-cascade|handoff-path)\.mjs)$/i;
+export const JUDGE_NOT_REAL_EXCLUDED = /^(?:scripts\/lib\/(?:protected-path-floor\.mjs|guard-path-floor\.mjs|settings-registry[^/]*\.mjs|settings-registry-metadata\.d\/.*|delivery-platform-preferences\.json)|scripts\/settings\/.*)$|\.plist$/i;
+export function judgeNotRealPath(value) {
+  if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f]|\.\./.test(value)) return null;
+  const file = posix.normalize(value.replaceAll('\\', '/').replace(/^we:/i, ''));
+  if (!file.startsWith('/')) return file;
+  const parts = file.split('/scripts/');
+  return parts.length === 2 ? `scripts/${parts[1]}` : null;
+}
+export function judgeNotRealFindingRefusal(f) {
+  if (f.alsoClasses !== undefined && !Array.isArray(f.alsoClasses)) return 'conflicting or missing classification';
+  const classes = [f.findingClass, ...(f.alsoClasses ?? []), f.category].filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().toLowerCase());
+  if (new Set(classes).size !== 1) return 'conflicting or missing classification';
+  if (classes.some(isSecurityClass) || f.securityReachableToday === true) return 'protected or security finding is operator-only';
+  let lens;
+  try { lens = JSON.parse(f.key)[0]; } catch { return 'unreadable finding lens'; }
+  const file = judgeNotRealPath(f.file);
+  if (!file || typeof lens !== 'string' || !lens || typeof f.seat !== 'string' || !f.seat
+    || [f.seat, lens].some(x => /security/i.test(x)) || /guard|security|launchd|drain|merge|firewall|codex-shim/i.test(file)
+    || JUDGE_NOT_REAL_EXCLUDED.test(file) || JUDGE_NOT_REAL_ROUTE.test(file)) return 'excluded file or security lens; finding stays held';
+  return null;
 }
 
 /** R671 v1 only adds holds; every releasing action remains operator-only. */

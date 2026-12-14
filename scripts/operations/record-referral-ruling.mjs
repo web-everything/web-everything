@@ -44,6 +44,9 @@ import { assertRulingIdentity } from '../lib/operator-identity.mjs';
  * Set `--sendBack=false` or `WE_REFERRAL_RULING_FOLLOW_UP=0` to disable this follow-up (enabled by default).
  *
  * PURE. The reader and the sink live in `./record-referral-ruling-io.mjs`.
+ * Acting-judge not-real defaults OFF. An operator must opt in through record-decision at
+ * delivery.judgeNotRealMode=evidence-required. The writer and gate re-check that recorded setting;
+ * platform, tool and environment settings cannot supply the opt-in. Other actors retain their existing authority.
  */
 
 import { boundCardText, CARD_TEXT_CAPS } from './land-prevention-card.mjs';
@@ -59,8 +62,8 @@ import {
   validateOperatorRuling, OPERATOR_RULING_RESULTS, AUTO_POLICY_ACTOR, operatorRulingId, sameFindingForClearing,
   readReferralRecords, readOperatorRulings, carriedBackingHolds, sameReferralForPolicy, referralRecheck,
 } from '../lib/jury-core.mjs';
-import { OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, assertJudgeAuthority, isSecurityClass } from '../lib/marker-authorship.mjs';
-import { posix } from 'node:path';
+import { OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, assertJudgeAuthority, isSecurityClass,
+  JUDGE_NOT_REAL_ROUTE, judgeNotRealPath, judgeNotRealFindingRefusal } from '../lib/marker-authorship.mjs';
 import { canonicalRepoSlug } from '../lib/repo-slug.mjs';
 import { ignoredRulings } from '../lib/ruling-ledger.mjs';
 
@@ -608,8 +611,7 @@ export const judgeRulingInput = {
 /** S2.0: only mandatory referrals have this bound, evidence-required judge opening.
  * Session ids are an audit trail, not cryptographic identity. No carry, duplicate retirement or block retirement.
  */
-const JUDGE_NOT_REAL_ROUTE = /^scripts\/(?:operations\/record-referral-ruling[^/]*\.mjs|lib\/(?:jury-core|marker-authorship|ruling-ledger|verdict-ledger|review-independence|operator-identity|codex-judge-spawn)\.mjs)$/;
-export const JUDGE_NOT_REAL_EXCLUDED = /^(?:scripts\/lib\/(?:protected-path-floor\.mjs|guard-path-floor\.mjs|settings-registry[^/]*\.mjs|settings-registry-metadata\.d\/.*|delivery-platform-preferences\.json)|scripts\/settings\/.*)$|\.plist$/i;
+export { JUDGE_NOT_REAL_EXCLUDED } from '../lib/marker-authorship.mjs';
 const EVIDENCE_KEYS = ['command', 'output', 'headSha', 'handler', 'provingTest', 'repo', 'pr', 'judgeRunId', 'findings'];
 export function planJudgeNotRealBinding(read, input) {
   const e = read.evidence, b = read.judgeBinding;
@@ -617,10 +619,10 @@ export function planJudgeNotRealBinding(read, input) {
   if (canonicalRepoSlug(e.repo) !== canonicalRepoSlug(input.repo) || e.pr !== Number(input.pr)) throw new Error('judge evidence repo or pr mismatch');
   if (typeof e.judgeRunId !== 'string' || !e.judgeRunId.trim() || /[\r\n]/.test(e.judgeRunId) || e.judgeRunId.length > 200
     || e.judgeRunId !== read.clearerId || !b?.authorId || e.judgeRunId === b.authorId
-    || !Array.isArray(b.commitSessions) || b.commitSessions.includes(e.judgeRunId) || !Array.isArray(b.files))
+    || !Array.isArray(b.commitSessions) || !b.commitSessions.length || b.commitSessions.includes(e.judgeRunId) || !Array.isArray(b.files))
     throw new Error('judge session is unbound or not independent; finding stays held');
   if (read.judgeNotRealMode?.value !== 'evidence-required' || b.mode !== 'evidence-required') throw new Error('judge route requires evidence-required in writer and gate');
-  if (b.files.some(f => JUDGE_NOT_REAL_ROUTE.test(posix.normalize(f.replaceAll('\\', '/'))))) throw new Error('judge cannot rule on a PR changing its own route');
+  if (b.files.some(f => !judgeNotRealPath(f) || JUDGE_NOT_REAL_ROUTE.test(judgeNotRealPath(f)))) throw new Error('judge cannot rule on a PR changing its own route');
   const findings = read.judgeFindings ?? selectOperatorRulingFindings(read, input).selected;
   if (!Array.isArray(e.findings) || !e.findings.length || e.findings.length > 20 || findings.length !== e.findings.length
     || new Set(e.findings.map(f => JSON.stringify([f.runId, f.key]))).size !== e.findings.length) throw new Error('judge evidence finding set mismatch');
@@ -628,13 +630,8 @@ export function planJudgeNotRealBinding(read, input) {
     const match = e.findings.find(x => x.runId === f.runId && x.key === f.key);
     if (!match || Object.keys(match).sort().join() !== 'file,key,line,runId' || !Number.isInteger(f.line) || match.line !== f.line || match.file !== f.file)
       throw new Error('judge evidence finding identity or file:line mismatch');
-    const classes = [f.findingClass, ...(f.alsoClasses ?? []), f.category].filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().toLowerCase());
-    if (new Set(classes).size !== 1) throw new Error('conflicting or missing classification');
-    if (classes.some(isSecurityClass)) throw new Error('protected or security finding is operator-only');
-    let lens;
-    try { lens = JSON.parse(f.key)[0]; } catch { throw new Error('unreadable finding lens'); }
-    if ([f.seat, lens].some(x => isSecurityClass(x) || /security/i.test(x)) || JUDGE_NOT_REAL_EXCLUDED.test(posix.normalize(f.file.replaceAll('\\', '/'))) || JUDGE_NOT_REAL_ROUTE.test(posix.normalize(f.file.replaceAll('\\', '/'))))
-      throw new Error('excluded file or security lens; finding stays held');
+    const refusal = judgeNotRealFindingRefusal(f);
+    if (refusal) throw new Error(refusal);
   }
   const bounded = planJudgeNotReal({ mode: 'evidence-required', evidence: e, liveHead: read.head, findings,
     disagreements: read.disagreements, confirm: { verdict: 'agree' } }).evidence;

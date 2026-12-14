@@ -411,8 +411,10 @@ function readJudgeBinding(repo, pr, thread, { readJson, env, log }) {
   if (!v || !Array.isArray(v.commits) || !v.commits.length || v.commits.length >= 100 || !Array.isArray(v.files) || !v.files.length || v.files.length >= 100
     || !v.commits.every(c => typeof c?.messageBody === 'string') || !v.files.every(f => typeof f?.path === 'string' && f.path.trim()))
     throw new Error('unreadable or capped judge binding; finding stays held; require complete commit and file evidence');
-  const trailers = v.commits.flatMap(c => [...[`${c.messageHeadline ?? ''}\n${c.messageBody}`].join('').matchAll(/^Claude-Session:[ \t]*(.*)$/gim)].map(m => m[1].trim()));
-  if (trailers.some(x => !x)) throw new Error('malformed builder session trailer; finding stays held');
+  const sessions = v.commits.map(c => [...`${c.messageHeadline ?? ''}\n${c.messageBody}`.matchAll(/^Claude-Session:[ \t]*(.*)$/gim)].map(m => m[1].trim()));
+  if (sessions.some(rows => !rows.length || rows.some(x => !x || x.length > 200)))
+    throw new Error('missing or malformed builder session trailer; finding stays held');
+  const trailers = sessions.flat();
   return { authorId: parseAuthorActorId(thread.body), commitSessions: trailers, files: v.files.map(f => f.path),
     mode: readJudgeNotRealGateMode({ env, log }) };
 }
@@ -487,9 +489,22 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, ...posterCredential(repo) }),
   // The complete, count-proved thread (paginated REST); `gh pr view --json comments` stops at one page of 100.
   readAllComments = (repo, pr) => readCompletePrComments(Number(pr), { repo }) } = {}) {
+  // One bounded, process-local receipt. Caller-supplied confirm strings never establish confirmation.
+  let confirmedJudgeRequest = null;
   return {
     ['github.referral-ruling-file-card']: rulingCardFilingSink(landCard),
-    ['github.referral-ruling-file-card-judge']: judgeRulingSink({ confirm, land: landCard, planCard: planReferralCard }),
+    ['github.referral-ruling-file-card-judge']: async payload => {
+      confirmedJudgeRequest = null;
+      let confirmed;
+      const outcome = await judgeRulingSink({ confirm: async request => {
+        const result = await confirm(request);
+        if (result?.verdict === 'agree') confirmed = { request: JSON.stringify(request), at: Date.parse(now()) };
+        return result;
+      }, land: landCard, planCard: planReferralCard })(payload);
+      if (confirmed && payload.input.actor === JUDGE_ACTOR && outcome.input.ruling === 'not-real')
+        confirmedJudgeRequest = { ...confirmed, repo: payload.repo, pr: payload.pr, evidence: JSON.stringify(outcome.judgeEvidence) };
+      return outcome;
+    },
     [OPERATOR_RULING_FOLLOW_UP_EFFECT]: async ({ repo, pr, head, action, body, actor, channel, remaining = [] }) => {
       assertJudgeReason(actor, body);
       const before = await readPr(repo, pr);
@@ -556,6 +571,7 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
         if (!judgeRecord) return;
         const live = readPrThread(repo, pr, { readJson });
         if (live.headRefOid !== head) throw new Error('judge ruling head moved before write; finding stays held');
+        assertRulingIdentity(readPosterIdentity(readJson, repo), actor);
         const open = readProtectionContext(live, { repo, pr, readJson, env, log: warn, changedLines, cardReadable: ref => readable(ref, root) });
         const selected = judgeRecord.judgeEvidence.findings.map(f => open.open.find(o => o.runId === f.runId && o.key === f.key));
         if (open.malformed || open.protectionMalformed || selected.some(f => !f)) throw new Error('recorded judge finding is not open on the live head; nothing written');
@@ -565,6 +581,8 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
           judgeBinding: readJudgeBinding(repo, pr, live, { readJson, env, log: warn }), judgeNotRealMode: readJudgeNotRealMode({ env, tool, log: warn }),
           disagreements: referralDisagreements(live.comments, { ...open, open: selected }, { repo, pr, finding: 'all-open' }) };
         for (const row of rulings) assertReferralJudgeAuthority(read, { actor, ruling: row.result, asJudge: true, supersedes: row.supersedes, repo, pr });
+        return { findings: selected, evidence: planJudgeNotReal({ mode, evidence, liveHead: head, findings: selected,
+          disagreements: read.disagreements, confirm: { verdict: 'agree' } }).evidence, head };
       };
       if (actor === AUTO_POLICY_ACTOR) {
         const fresh = readProtectionContext(before, { repo, pr, readJson, changedLines, env, log: warn, cardReadable: (ref) => readable(ref, root) });
@@ -588,7 +606,20 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
       const lease = judgeRecord ? acquireJudgeLease({ repo, pr }) : null;
       if (judgeRecord && lease?.ok !== true) throw new Error('judge ruling lock busy or unreadable; retry after the owner releases it; nothing written');
       try {
-      recheckJudge();
+      const request = recheckJudge();
+      if (judgeRecord) {
+        const receipt = confirmedJudgeRequest;
+        confirmedJudgeRequest = null;
+        const age = Date.parse(now()) - (receipt?.at ?? NaN);
+        if (!receipt || receipt.repo !== repo || receipt.pr !== pr || receipt.evidence !== JSON.stringify(judgeRecord.judgeEvidence)
+          || receipt.request !== JSON.stringify(request) || !Number.isFinite(age) || age < 0 || age > 120000) {
+          let result;
+          try { result = await confirm(request); }
+          catch (error) { throw new Error(`judge confirmation did not agree; the finding stays held; no card filed: ${error.message}`); }
+          if (result?.verdict !== 'agree') throw new Error('judge confirmation did not agree; the finding stays held; no card filed');
+        }
+        recheckJudge();
+      }
       const events = rulings.map((r) => buildLedgerEvent({ type: EVENT_TYPES.RULING, repo, pr, at: now(),
         // Hash the FULL key, the form the referral row names (`review-pr-io`); a raw key never closes its referral.
         source: 'record-referral-ruling', declaredActor: actor, ...(judgeRecord ? { session: judgeRecord.judgeEvidence.judgeRunId } : {}),
