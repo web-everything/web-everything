@@ -348,11 +348,13 @@ describe('head-bound notes and carry-only planning', () => {
     f.rawPrs[0].headRefOid = 'e'.repeat(40); f.refusals[0].headSha = f.rawPrs[0].headRefOid;
     expect(run().rows[0]).toMatchObject({ carryOnly: true }); expect(dispatch).toHaveBeenCalledTimes(2);
   });
-  it('merge-only setting resolves env, settings and closed defaults', () => {
-    const readFile = () => '{"mergeOnlyCarry":"on"}';
-    expect(carry.resolveMergeOnlyCarry({ env: {}, readFile })).toEqual({ value: 'on', source: 'settings' });
-    expect(carry.resolveMergeOnlyCarry({ env: { WE_REVIEW_MERGE_ONLY_CARRY: 'off' }, readFile })).toEqual({ value: 'off', source: 'env' });
-    expect(carry.resolveMergeOnlyCarry({ env: {}, readFile: () => { throw Error('missing'); } })).toEqual({ value: 'off', source: 'default' });
-    expect(carry.resolveMergeOnlyCarry({ env: { WE_REVIEW_MERGE_ONLY_CARRY: 'invalid' }, readFile })).toMatchObject({ value: 'off' });
+  it.each([
+    ['on', 'off', 'on', 'env'], ['on', undefined, 'on', 'env'],
+    ['off', 'on', 'off', 'env'], ['invalid', 'on', 'off', 'env'],
+    [undefined, 'on', 'on', 'settings'], [undefined, 'off', 'off', 'settings'],
+    [undefined, 'invalid', 'off', 'default'], [undefined, undefined, 'off', 'default'],
+  ])('merge-only setting resolves env, settings and closed defaults (%s over %s)', (override, setting, value, source) => {
+    const readFile = () => { if (setting === undefined) throw Error('missing'); return JSON.stringify({ mergeOnlyCarry: setting }); };
+    expect(carry.resolveMergeOnlyCarry({ env: override === undefined ? {} : { WE_REVIEW_MERGE_ONLY_CARRY: override }, readFile })).toEqual({ value, source });
   });
 });

@@ -738,22 +738,28 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       { cwd: planReviewDispatch({ pr, repo }).laneRepo, env, encoding: 'utf8', timeout: 180e3 });
       return { ok: r.status === 0, reason: String(r.stderr || r.stdout || r.error || `exit ${r.status}`) };
     },
-    revokeCarryRestamp: ({ pr, repo, newHead, reason }) => {
+    revokeCarryRestamp: ({ pr, repo, newHead, reason, ownBody }) => {
+      const isStamp = c => c.body?.startsWith('📌 review — acceptance re-stamped after a rebase (no new review)')
+        && c.body.split('\n').includes(reason) && latestAcceptRecord([c])?.sha === newHead;
+      const isEnvelope = c => typeof ownBody === 'string' && c.body === ownBody;
       const matches = comments => {
         if (!Array.isArray(comments)) throw Error('restamp rollback comments unreadable');
-        return comments.filter(c => isTrustedMarkerAuthor(c)
-          && c.body?.startsWith('📌 review — acceptance re-stamped after a rebase (no new review)')
-          && c.body.split('\n').includes(reason) && latestAcceptRecord([c])?.sha === newHead);
+        return comments.filter(c => isTrustedMarkerAuthor(c) && (isStamp(c) || isEnvelope(c)));
       };
       try {
         const stamps = matches(readComments({ repo, pr }));
         if (!stamps.length) return { ok: true };
-        if (stamps.length !== 1) throw Error('carry restamp rollback identity ambiguous');
-        const stamp = stamps[0], body = `Merge-only carry refused; fresh review and red team owed. Revoked restamp:\n\n${stamp.body.replaceAll('<!--', '&lt;!--')}`;
-        createGhProvider({ exec: (args, options) => exec('gh', args, { ...options, cwd: root,
-          env: { ...env, GH_REPO: repo }, timeout: 60_000 }) }).editComment(repo, stamp.id, body, { pr });
+        if (stamps.filter(isStamp).length > 1 || stamps.filter(isEnvelope).length > 1) throw Error('carry restamp rollback identity ambiguous');
+        const edits = stamps.map(stamp => ({ id: stamp.id,
+          body: `Merge-only carry refused; fresh review and red team owed. Revoked carry evidence:\n\n${stamp.body.replaceAll('<!--', '&lt;!--')}` }));
+        for (const edit of edits) {
+          createGhProvider({ exec: (args, options) => exec('gh', args, { ...options, cwd: root,
+            env: { ...env, GH_REPO: repo }, timeout: 60_000 }) }).editComment(repo, edit.id, edit.body, { pr });
+        }
         const fresh = readComments({ repo, pr });
-        if (matches(fresh).length || !fresh.some(c => c.id === stamp.id && c.body === body)) throw Error('carry restamp revocation unconfirmed');
+        if (matches(fresh).length || edits.some(edit => !fresh.some(c => c.id === edit.id && c.body === edit.body))) throw Error('carry restamp revocation unconfirmed');
+        // The outbox alone cannot authorize a retry: both the planner and publisher require a live result.
+        // Keep its lock/attempt ownership intact; revoking the envelope invalidates this attempt's retry evidence.
         return { ok: true };
       } catch (error) {
         // A failed rollback must leave an independent merge hold, never a usable unverified acceptance.
@@ -1663,12 +1669,15 @@ function runReviewArc({
                   : [...decided.outcomes].map(outcome => redTeamGateMarker(planned.pr, evidence.headSha, outcome, decided.resultId));
               const body = [...gate, buildVerdictCarriedMarker({ fromSha: prior.sha, toSha: evidence.headSha, patchId: headPatchId }),
                 'Review verdict carried across an identical contribution.',
+                ...(carryOnly ? [restamp.reason] : []), // Unique attempt identity for rollback, including a lost post response.
                 carriedAdvisory].join('\n');
               // #6606: mark the check owed BEFORE the comment. Recovery skips a head whose result is on it, so a crash
               // between the comment and the publication must still leave a marker for the retry to find.
               recheck(); try { io.markCarriedCheckOwed?.({ pr: planned.pr, repo: planned.repo, headSha: evidence.headSha }); }
               catch (error) { if (carryOnly) throw error; io.log(`review-job ${slug}: carried-check retry marker not written (${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)})`); }
-              recheck(); ownBody = body; const posted = io.postCarryComment({ pr: planned.pr, repo: planned.repo, body });
+              recheck(); ownBody = body;
+              if (carryOnly) carryRestamp.ownBody = body;
+              const posted = io.postCarryComment({ pr: planned.pr, repo: planned.repo, body });
               if (carryOnly && posted?.ok === false) throw Error('carry comment refused');
               recheck();
               let checkPublished = false;
