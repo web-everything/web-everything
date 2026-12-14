@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { buildCarryRecordBody } from '../../lib/human-clearance-carry.mjs';
 import { normalizeDiffFingerprint, parseLatestHumanClearedSha } from '../../lib/review-escalation.mjs';
 import { latestAcceptRecord } from '../../lib/accept-carry-forward.mjs';
-import { redTeamResultCommentForHead } from '../../lib/red-team-gate.mjs';
+import { redTeamForHead, redTeamResultCommentForHead } from '../../lib/red-team-gate.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { planRedTeamOnSkip } from '../../lib/review-red-team-on-skip.mjs';
 import { resolveCarryAcrossClearedHead } from '../../lib/rebase-verdict-carry.mjs';
@@ -289,6 +289,18 @@ describe('merge-only carry jobs', () => {
     const io = onlyFixture(); expect(run(io)).toMatchObject({ outcome: 'carried', fromSha: a, headSha: b, patchId: p });
     expect(io.mergeOnlyMove).toHaveBeenCalledWith(expect.objectContaining({ fromSha: a, toSha: b }));
     expect(io.restampVerdict).toHaveBeenCalledOnce(); expect(io.postCarryComment).toHaveBeenCalledOnce(); noRound(io);
+  });
+  it('RJ1 restamp with a reason round-trips the carry through redTeamForHead', () => {
+    const io = onlyFixture();
+    expect(run(io).outcome).toBe('carried');
+    const { reason } = io.restampVerdict.mock.calls[0][0];
+    expect(reason).toContain('carry-attempt ');
+    const body = io.postCarryComment.mock.calls[0][0].body;
+    expect(body.split('\n')).toContain(reason);
+    const { comments } = io.readCarryEvidence();
+    expect(redTeamForHead(comments, 1, b)).toMatchObject({ pr: 1, rev: b, findings: [] });
+    expect(redTeamResultCommentForHead(comments, 1, b)).toMatchObject({ carriedFrom: a });
+    expect(parseVerdictCarriedMarker(body)).toMatchObject({ fromSha: a, toSha: b, patchId: p });
   });
   it.each(['head moved', 'refused', 'exception', 'disabled', 'rebase disabled', 'bad result', 'labels unreadable', 'reviews unreadable', 'formal hold', 'held', 'restamp failed'])('RJ2 %s refuses without comments, lane or model', mode => {
     const io = onlyFixture();
