@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -15,7 +16,7 @@ vi.mock('../../lib/review-timing-settings.mjs', async () => {
 
 import { ESCALATED_MODEL, ESCALATION_ENV, escalationEnabled, isOpusFamily, seatTimeoutEscalation } from '../review-seat-timeout-escalation.mjs';
 import { classifyReviewLoopOutcome, dispatchReviewJob, runReviewJob } from '../review-job.mjs';
-import { diagnosticPath, writeJobRecord } from '../review-job-store.mjs';
+import { diagnosticPath, readJobRecord, writeJobRecord } from '../review-job-store.mjs';
 import { ACTOR_ENV } from '../../lib/review-independence.mjs';
 
 const HEAD = 'a'.repeat(40), OLD_HEAD = '1e99f181'.padEnd(40, '0');
@@ -201,6 +202,25 @@ describe('dispatch: durable once-only consumption and independent fresh jobs', (
     expect(f.dispatch().escalation.runKey).toBe(runId); expect(f.consumed().runKey).toBe(runId);
     expect(f.dispatch().escalation).toBeNull(); expect(flags(f)).toEqual(today);
   });
+  it('records the spawned child before refusing a lost lease so the next dispatch skips the live job', () => {
+    let held = true;
+    const f = fixture({ leaseHeld: () => held });
+    const spawnJob = vi.fn(input => { const pid = f.opts.spawnJob(input); held = false; return pid; });
+    expect(() => f.dispatch({ spawnJob })).toThrow('dispatch lease lost');
+    expect(spawnJob).toHaveBeenCalledTimes(1);
+    expect(flags(f).filter(flag => flag === '--review-model=opus')).toHaveLength(1);
+    expect(readJobRecord('review-7855', f.dir)).toMatchObject({ slug: 'review-7855', pid: 4242,
+      pr: 7855, repo: f.opts.repo, cwd: root, startedAt: new Date(NOW).toISOString() });
+    // Lease loss still refuses diagnostic updates and success logs; the timeout remains spent.
+    expect(f.writes).toHaveLength(1); expect(f.consumed()).toMatchObject({ runKey: timeout().runId, jobPid: null });
+    expect(f.logs).toEqual([]);
+    const nextSpawn = vi.fn(() => 4343), readEnded = vi.fn(() => timeout());
+    const isAlive = vi.fn(pid => pid === 4242);
+    expect(f.dispatch({ leaseHeld: () => true, isAlive, spawnJob: nextSpawn, readEnded }))
+      .toMatchObject({ skipped: 'live-job', jobPid: 4242 });
+    expect(isAlive).toHaveBeenCalledWith(4242);
+    expect(nextSpawn).not.toHaveBeenCalled(); expect(readEnded).not.toHaveBeenCalled();
+  });
 });
 
 describe('default persistence in a private fixture directory', () => {
@@ -209,6 +229,31 @@ describe('default persistence in a private fixture directory', () => {
     mkdirSync(join(f.dir, 'diagnostics'), { recursive: true }); writeFileSync(path, JSON.stringify(ended));
     return { ...f, endedPath: path, consumptionPath: diagnosticPath('review-7855', f.dir, 'escalation') };
   }
+  it('rejects diagnostic FIFOs without writers using nonblocking opens and preserves the evidence', () => {
+    const f = diskFixture();
+    const refuseFifo = kind => {
+      const path = diagnosticPath('review-7855', f.dir, kind);
+      rmSync(path, { force: true });
+      execFileSync('mkfifo', [path], { timeout: 5000, maxBuffer: 4096 });
+      const openDiagnostic = vi.fn((file, flags, ...args) => {
+        // Fail safely on the old code instead of hanging this test inside openSync.
+        if (typeof flags !== 'number' || !(flags & constants.O_NONBLOCK)) throw Error('blocking diagnostic open');
+        return openSync(file, flags, ...args);
+      });
+      const readDiagnostic = vi.fn(readSync), closeDiagnostic = vi.fn(closeSync), writeEscalation = vi.fn();
+      const out = f.dispatch({ writeEscalation, diagnosticIo: { ...f.opts.diagnosticIo,
+        openSync: openDiagnostic, readSync: readDiagnostic, closeSync: closeDiagnostic } });
+      expect(out.escalation).toBeNull(); expect(flags(f)).toEqual(today);
+      expect(openDiagnostic).toHaveBeenCalledWith(path, expect.any(Number));
+      expect(openDiagnostic.mock.calls[0][1] & constants.O_NONBLOCK).toBeTruthy();
+      expect(closeDiagnostic).toHaveBeenCalledTimes(1); expect(readDiagnostic).not.toHaveBeenCalled();
+      expect(writeEscalation).not.toHaveBeenCalled(); expect(lstatSync(path).isFIFO()).toBe(true);
+      if (kind === 'escalation') expect(f.logs.join('\n')).toContain('consumption record unreadable');
+      rmSync(path);
+    };
+    refuseFifo('escalation');
+    refuseFifo('ended');
+  });
   it('T24a ENOENT escalates, atomically persists the raw key and pid, and appends one history row', () => {
     const f = diskFixture(timeout({ runId: 'r'.repeat(120) }));
     expect(f.dispatch().escalation.result).toBe('escalated');

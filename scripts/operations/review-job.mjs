@@ -111,7 +111,7 @@ import { RED_TEAM_STATUS_LABEL_META } from '../lib/red-team-status-label-meta.mj
 import { publishAttention } from './needs-you-feed.mjs';
 
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1968,7 +1968,8 @@ function runReviewArc({
 function readSeatTimeoutRecord(slug, dir, kind, fs) {
   let fd;
   try {
-    fd = fs.openSync(diagnosticPath(slug, dir, kind), 'r');
+    // A FIFO must not block before fstat can reject the opened descriptor.
+    fd = fs.openSync(diagnosticPath(slug, dir, kind), constants.O_RDONLY | constants.O_NONBLOCK);
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > 64 * 1024) throw Error('diagnostic record is not a bounded regular file');
     const bytes = Buffer.alloc(64 * 1024 + 1);
@@ -2113,6 +2114,11 @@ export function dispatchReviewJob({
     }
     throw error;
   }
+  // Record a spawned child before any post-spawn lease refusal or diagnostic update: even a dispatcher
+  // that has lost its lease must leave the live child visible to the next dispatch's deduplication check.
+  if (Number.isInteger(jobPid)) {
+    writeJobRecord({ slug, pr: planned.pr, repo: planned.repo, pid: jobPid, startedAt: new Date(now).toISOString(), cwd: root }, dir);
+  }
   if (consumption) {
     const spawned = Number.isInteger(jobPid) && jobPid > 0;
     if (leaseHeld() !== true) throw Error('dispatch lease lost');
@@ -2122,11 +2128,6 @@ export function dispatchReviewJob({
     else if (decision.result === 'escalated') io.log(`review-job ${slug}: seat-timeout escalation — prior run ${decision.fromRunId} (${decision.lens} ${decision.fromModel} timed out at ${decision.timeoutMs}ms on ${decision.fromHead}) → --review-model=opus, pinned head ${expectedHead}`);
     else if (decision.result === 'exhausted') io.log(`review-job ${slug}: seat-timeout escalation exhausted — prior run ${decision.fromRunId} was already opus (${decision.lens}, ${decision.fromHead}); dispatching unchanged`);
     else io.log(`review-job ${slug}: seat-timeout retry consumed: ${decision.result}; ${ESCALATION_ENV}=${decision.result === 'disabled' ? 'disabled' : 'enabled'} (${env[ESCALATION_ENV] === undefined ? 'standard default' : 'environment'}); dispatching unchanged`);
-  }
-  // Claim the slot for the child NOW, so the very next reader (a tick 120s later, or a status tag this same
-  // tick) sees it — the child's own claim then finds its own pid already recorded and proceeds.
-  if (Number.isInteger(jobPid)) {
-    writeJobRecord({ slug, pr: planned.pr, repo: planned.repo, pid: jobPid, startedAt: new Date(now).toISOString(), cwd: root }, dir);
   }
   if (floored && Number.isInteger(jobPid)) writeLineSync(2, `review-floor: ${planned.repo}#${planned.pr} requires-review → tier ${tier} (job pid ${jobPid})`);
   return { ...base, jobPid: Number.isInteger(jobPid) ? jobPid : null, escalation: decision };
