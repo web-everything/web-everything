@@ -243,6 +243,14 @@ describe('head-bound notes and carry-only planning', () => {
   it('HB2 malformed routes and modified fix-run renderings refuse', () => {
     for (const comment of [c(route().replace(oldHead, head)), c(route() + '\nextra'), c(fix.replace(oldHead.slice(0, 9), head.slice(0, 9))), c(fix + '\nextra'), c(fix, 'chalbert')]) expect(note(comment)).toBe(false);
   });
+  it('HB2 fix-run rows are judged per row, without backtracking across rows', () => {
+    const rows = text => c(fix.replace('- unproductive: unchanged\n', text));
+    expect(note(rows('- a: b: c\n- d: e\n'))).toBe(true);
+    expect(note(rows('- a: b\n\n'))).toBe(false);
+    const started = Date.now();
+    expect(note(rows(`${'- _: : : : \n'.repeat(60)}not a row\n`))).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
   it('PL1 #7827 replay dispatches a carry-only job', () => {
     expect(planRedTeamOnSkip(fixture())[0]).toMatchObject({ action: 'review', carryOnly: true });
   });

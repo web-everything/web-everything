@@ -60,8 +60,10 @@ export function isHeadBoundNote(comment, { oldHead, pr, repo } = {}) {
   if (!isAutomationAuthored(comment) || isOperatorAuthored(comment)) return false;
   const route = parseMqFailureRoute({ comment, expected: { repo, pr, head: oldHead } });
   if (route && !route.stale && comment.body === buildMqFailureRoute(route)) return true;
-  const fix = /^\*\*fix-run: codex repair unproductive on ([0-9a-f]{9})\*\*\n\n```text\n((?:- [^\r\n`]+: [^\r\n`]{0,200}(?:\n|(?=```)))*)```\n\nThe next repair falls back to Claude\.$/.exec(comment.body);
-  if (fix && fix[1] === oldHead.slice(0, 9)) return true;
+  const fix = /^\*\*fix-run: codex repair unproductive on ([0-9a-f]{9})\*\*\n\n```text\n([^\r`]*)```\n\nThe next repair falls back to Claude\.$/.exec(comment.body);
+  // Rows are checked one at a time: a repeated group over rows with several ": " backtracks exponentially.
+  if (fix && fix[1] === oldHead.slice(0, 9)
+    && (!fix[2] || fix[2].replace(/\n$/, '').split('\n').every(row => /^- [^\n]+: [^\n]{0,200}$/.test(row)))) return true;
   // Queue-removal prose has no head binding and may restate a live review hold.
   return false;
 }
