@@ -67,6 +67,64 @@ describe('merge-only topology and contribution proof', () => {
     expect(carry.mergeOnlyMove(f)).toMatchObject({ ok: true, fromSha: f.fromSha, toSha: f.toSha, mainParent: f.p2,
       patchId: carry.contributionPatchId({ exec: f.exec, sha: f.fromSha }) });
   });
+  it('MO14 merge proof bounds every Git invocation and fetches once', () => {
+    const f = gitFixture(), exec = vi.fn(f.exec);
+    expect(carry.mergeOnlyMove({ ...f, exec }).ok).toBe(true);
+    expect(exec.mock.calls.filter(([, args]) => args[0] === 'fetch')).toHaveLength(1);
+    expect(new Set(exec.mock.calls.map(([, args]) => args[0]))).toEqual(new Set([
+      'fetch', 'rev-list', 'merge-base', 'merge-tree', 'rev-parse', 'cat-file', 'diff', 'patch-id',
+    ]));
+    // Inspect outside the executor: the proof catches executor exceptions and could swallow assertions.
+    for (const [file, , options] of exec.mock.calls) {
+      expect(file).toBe('git');
+      expect(options.timeout).toBe(60_000);
+      expect(options.maxBuffer).toBe(64 * 1024 * 1024);
+    }
+  });
+  it('MO15 gitReader bounds output and refuses overflow', () => {
+    const f = gitFixture();
+    let overflow;
+    const exec = vi.fn((file, args, options) => {
+      if (args[0] !== 'diff' || !args.includes('--raw')) return f.exec(file, args, options);
+      // Use the reader's real options with a local child, never a network fetch. Emit one byte over the cap.
+      try {
+        return execFileSync(process.execPath, ['-e',
+          'process.stdout.write(Buffer.alloc(64 * 1024 * 1024 + 1, 120))'],
+        { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+      } catch (error) { overflow = error; throw error; }
+    });
+    expect(carry.mergeOnlyMove({ ...f, exec })).toMatchObject({ ok: false });
+    expect(overflow?.code).toBe('ENOBUFS');
+    expect(Buffer.byteLength(overflow?.stdout ?? '')).toBeGreaterThan(64 * 1024 * 1024);
+    expect(exec.mock.calls.filter(([, args]) => args[0] === 'diff' && args.includes('--raw'))).toHaveLength(1);
+    expect(exec.mock.calls.filter(([, args]) => args[0] === 'fetch')).toHaveLength(1);
+  });
+  it('MO16 unreadable contribution objects refuse without fetching a second time', () => {
+    const f = gitFixture();
+    const exec = vi.fn((file, args, options) => {
+      if (args[0] === 'cat-file') throw Error('unreadable contribution object');
+      return f.exec(file, args, options);
+    });
+    expect(carry.mergeOnlyMove({ ...f, exec }).ok).toBe(false);
+    expect(exec.mock.calls.some(([, args]) => args[0] === 'cat-file')).toBe(true);
+    expect(exec.mock.calls.filter(([, args]) => args[0] === 'fetch')).toHaveLength(1);
+  });
+  it('MO17 standalone contribution retry bounds the fetch and readability recheck', () => {
+    const f = gitFixture();
+    let missing = true;
+    const exec = vi.fn((file, args, options) => {
+      if (args[0] === 'cat-file' && missing) throw Error('object not yet fetched');
+      if (args[0] === 'fetch') { missing = false; return ''; }
+      return f.exec(file, args, options);
+    });
+    expect(carry.contributionPatchId({ exec, sha: f.fromSha })).toMatch(/^[0-9a-f]{40}$/);
+    expect(exec.mock.calls.filter(([, args]) => args[0] === 'fetch').map(([, args]) => args))
+      .toEqual([['fetch', '--no-tags', '-q', 'origin', f.fromSha]]);
+    for (const [, , options] of exec.mock.calls) {
+      expect(options.timeout).toBe(60_000);
+      expect(options.maxBuffer).toBe(64 * 1024 * 1024);
+    }
+  });
   it('MO13 the server-style clean merge has exactly the merge-tree tree', () => {
     const f = gitFixture();
     expect(f.git('merge-tree', '--write-tree', f.fromSha, f.p2)).toBe(f.git('rev-parse', `${f.toSha}^{tree}`));
@@ -216,8 +274,11 @@ describe('head-bound notes and carry-only planning', () => {
     expect(verdict(thread().slice(0, 5))?.sha).toBe(oldHead);
   });
   it('HB1 guard missing or mismatched move never crosses the notes', () => {
-    for (const proof of [undefined, { ok: false }, { ...move(), fromSha: head }, { ...move(), toSha: oldHead }])
-      expect(carry.findCarriableVerdict({ comments: thread(), headSha: head, pr, repo, move: proof })).toBeNull();
+    const input = { comments: thread().slice(0, 5), headSha: head, pr, repo };
+    expect(carry.findCarriableVerdict({ ...input, move: move() })?.sha).toBe(oldHead);
+    for (const proof of [undefined, { ok: false }, { ...move(), ok: 'true' },
+      { ...move(), fromSha: head }, { ...move(), toSha: oldHead }])
+      expect(carry.findCarriableVerdict({ ...input, move: proof })).toBeNull();
   });
   it('HB2 the #7841 producer shapes cross the proven move', () => {
     expect(verdict([...thread().slice(0, 3), c(route()), c(fix)])?.sha).toBe(oldHead);

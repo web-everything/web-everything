@@ -47,7 +47,11 @@ export function mergeOnlyMove({ exec, fromSha, toSha } = {}) {
     try { tree = git(['merge-tree', '--write-tree', fromSha, mainParent]).trim(); }
     catch (error) { return refuse(error?.status === 1 ? 'merge has conflicts' : error?.status === 129 ? 'git too old' : 'merge tree unreadable'); }
     if (!HEX.test(tree) || tree !== git(['rev-parse', `${toSha}^{tree}`]).trim()) return refuse('merge tree differs from clean merge');
-    const contribution = sameContribution({ exec, fromSha, toSha });
+    // The move already fetched main. Missing contribution objects must refuse rather than fetch again.
+    const contribution = sameContribution({ exec: (file, args, options) => {
+      if (args[0] === 'fetch') throw Error('merge-only move already fetched');
+      return exec(file, args, options);
+    }, fromSha, toSha });
     return contribution.ok ? { ...contribution, reason: 'proven merge-only head move', fromSha, toSha, mainParent } : refuse(contribution.reason);
   } catch { return refuse('merge-only evidence unreadable; fresh review and red team owed'); }
 }
@@ -102,8 +106,8 @@ export function mergeOnlyCarryStateRefusal(state) {
 /** IO: compare whitespace-sensitive net patches; missing objects get one fetch. Never throws. */
 export function contributionPatchId({ exec, sha, base = 'origin/main' } = {}) {
   try {
-    if (!ensureCommitReadable({ exec, sha }).ok || !ensureCommitReadable({ exec, sha: base }).ok) return null;
-    const git = (args, input) => String(exec('git', args, { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 }));
+    const git = gitReader(exec), boundedExec = (_file, args) => git(args);
+    if (!ensureCommitReadable({ exec: boundedExec, sha }).ok || !ensureCommitReadable({ exec: boundedExec, sha: base }).ok) return null;
     const mb = git(['merge-base', base, sha]).trim();
     if (!HEX.test(mb)) return null;
     const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--binary', mb, sha, '--', '.', ':(exclude).lane-manifest.json']);
