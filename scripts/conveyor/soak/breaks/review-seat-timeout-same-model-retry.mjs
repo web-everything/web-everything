@@ -17,7 +17,7 @@ export default {
     const violations = [], argv = [], head = 'a'.repeat(40);
     let consumed = null;
     try {
-      const options = { pr: 7855, repo: 'web-everything/web-everything', root, home: root, dir: join(root, 'jobs'),
+      const options = { pr: 7855, repo: 'fixture/review-timeout', root, home: root, dir: join(root, 'jobs'),
         now: Date.parse('2026-12-14T14:00:00Z'), env: {}, expectedHead: head,
         io: { liveHead: () => head, readPrThread: () => [], log: () => {} },
         checkoutExists: () => true, checkStaleness: () => ({ fresh: true, behind: 0 }),
