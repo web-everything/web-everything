@@ -1,0 +1,6 @@
+{
+  "description": "Carry review state across proven clean merges of main when rebase carry is enabled.",
+  "owner": "scripts/settings/review.json",
+  "changeVia": "pr",
+  "instant": false
+}
