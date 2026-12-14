@@ -288,6 +288,67 @@ describe('stranded accepted swaps', () => {
   });
 });
 
+describe('audit regressions', () => {
+  it.each(['zero unknown attempts', 'no accepted swap', 'in-flight effect'])('an active same-head peer with %s holds the update', shape => {
+    put();
+    const peer = clone(); peer.id = peer.id.replace('b1811bd4', 'f1811bd4');
+    if (shape === 'zero unknown attempts') peer.effects[0].unknownAttempts = 0;
+    if (shape === 'no accepted swap') { peer.pending.step = 'judge'; peer.effects = []; peer.verdict = null; }
+    if (shape === 'in-flight effect') { peer.pending = null; peer.effects[0].status = 'in-flight'; }
+    put(peer);
+    expect(api.findStrandedSwaps([clone(), peer], { now, quietMs: hour })).toEqual([]);
+    const out = cli(['--apply']);
+    expect(out.summary.acted).toBe(0); expect(out.run).not.toHaveBeenCalled();
+  });
+  it('a terminal peer does not hold an abandoned strand', () => {
+    put(); const peer = clone(); peer.id = peer.id.replace('b1811bd4', 'f1811bd4');
+    peer.pending = null; peer.effects = []; put(peer);
+    expect(cli(['--apply']).run).toHaveBeenCalledOnce();
+  });
+  it.each(['head', 'repo', 'pr'])('an active peer on a different %s does not hold the strand', field => {
+    put(); const peer = clone(); peer.id = peer.id.replace('b1811bd4', 'f1811bd4');
+    peer.effects[0].unknownAttempts = 0;
+    if (field === 'head') { peer.findings.read.netBasis.rev = H2; peer.effects[0].payload.reviewedHead = H2; }
+    if (field === 'repo') { peer.input.repo = 'fixture/other'; peer.effects[0].payload.repo = peer.input.repo; }
+    if (field === 'pr') { peer.input.pr = 9; peer.effects[0].payload.pr = 9; }
+    put(peer); expect(cli(['--apply']).run).toHaveBeenCalledOnce();
+  });
+  it.each(['recent', 'malformed', 'null'])('a %s resume timestamp refuses abandonment despite an old attempt', shape => {
+    const run = clone();
+    run.resumedAt = shape === 'recent' ? new Date(now - hour + 1).toISOString() : shape === 'null' ? null : 'garbage';
+    put(run);
+    expect(api.findStrandedSwaps([run], { now, quietMs: hour })).toEqual([]);
+    const out = cli(['--apply']); expect(out.summary.acted).toBe(0); expect(out.run).not.toHaveBeenCalled();
+  });
+  it('quietness starts at the later of resume and attempt, including the exact boundary', () => {
+    const run = clone(); run.resumedAt = new Date(now - hour).toISOString();
+    expect(api.findStrandedSwaps([run], { now, quietMs: hour })).toHaveLength(1);
+    expect(api.findStrandedSwaps([run], { now: now - 1, quietMs: hour })).toEqual([]);
+    run.resumedAt = new Date(now - 3 * hour).toISOString();
+    expect(api.findStrandedSwaps([run], { now, quietMs: 2 * hour })).toHaveLength(1);
+  });
+  it('a later record write holds the update despite old attempt and resume timestamps', () => {
+    const run = clone(); run.resumedAt = new Date(now - 3 * hour).toISOString(); put(run);
+    fs.utimesSync(join(runsDir, run.id + '.json'), new Date(now - 1), new Date(now - 1));
+    const out = cli(['--apply']); expect(out.summary.acted).toBe(0); expect(out.run).not.toHaveBeenCalled();
+  });
+  it.each(['truncated', 'empty', 'corrupt shape'])('a %s same-head record without prefilter tokens blocks apply', shape => {
+    put(); const peer = clone(); peer.id = peer.id.replace('b1811bd4', 'f1811bd4');
+    const prefix = JSON.stringify({ v: 1, id: peer.id, op: peer.op, input: peer.input, findings: peer.findings });
+    fs.writeFileSync(join(runsDir, peer.id + '.json'), shape === 'empty' ? '' : shape === 'truncated' ? prefix.slice(0, -1) : prefix);
+    const out = cli(['--apply']);
+    expect(out.exitCode).toBe(1); expect(out.summary).toMatchObject({ unreadable: 1, acted: 0 });
+    expect(out.summary.reason).toMatch(/discovery-incomplete/);
+    expect(out.rows).toContainEqual(expect.objectContaining({ file: peer.id + '.json', live: 'unreadable', action: 'hold' }));
+    expect(out.gh).not.toHaveBeenCalled(); expect(out.run).not.toHaveBeenCalled();
+  });
+  it.each(['repo', 'pr'])('an effect whose %s differs from run.input is refused', field => {
+    const run = clone(); run.effects[0].payload[field] = field === 'repo' ? 'fixture/other' : 9; put(run);
+    expect(api.findStrandedSwaps([run], { now, quietMs: hour })).toEqual([]);
+    const out = cli(['--apply']); expect(out.summary.acted).toBe(0); expect(out.run).not.toHaveBeenCalled();
+  });
+});
+
 // Serialized production result shapes from the prep's daemon-events.jsonl references.
 const RESULTS = {
   updated: { ok: true, pr: 6949, actor: 'fixture-operator', reason: 'live proof of update-branch op: behind main by 2', beforeHead: 'f24b6d9812ca368b095554748707a4962d60a281', afterHead: 'ff384314b5bdfb148013544b2c35ebc6c85ee09a', behindBefore: 3, behindAfter: 0, status: 'updated' },

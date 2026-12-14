@@ -3,7 +3,7 @@
  *
  * Rule:
  * - **Recovery.** A `review-pr` run that the gate reads as accepted (the gate's exported `verdictOf === 'accept'`) and that is stranded is recovered only by the existing head-locked `update-branch` operation, on that exact head in lower case. At most 3 are recovered per invocation, after at most 25 live reads.
- * - **Stranded.** The run has exactly one pending, non-idempotent `review.label-swap` to `accepted`, with `unknownAttempts ≥ 1`, bound to `netBasis.rev`, whatever its recorded `error`. It has been quiet for `quietMs` across its whole `(repo, pr, head)` group.
+ * - **Stranded.** The run has exactly one pending, non-idempotent `review.label-swap` to `accepted`, with `unknownAttempts ≥ 1`, bound to `run.input` repo/PR and `netBasis.rev`, whatever its recorded `error`. Every non-terminal peer on that `(repo, pr, head)` must also be a strand, quiet for `quietMs` after its latest attempt, resume or record write. Every discovered review record is parsed and validated; unreadable evidence holds apply.
  * - **Results.** They are classified by the operation's own `ok`, `refused`, `status` and `pr` fields:
  *   - `updated` with a new head and `already-up-to-date` (`ok: true`) are ok;
  *   - `head-moved` and `not-open` (`ok: false, refused: true`) continue;
@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { sharedRunsDir, runFileEntries, tryReadRun } from './run-store.mjs';
+import { sharedRunsDir, runFileEntries, tryReadRun, isRunRecordTerminal } from './run-store.mjs';
 import { resolveLoopTimeoutMs } from './review-job.mjs';
 import { ABANDONED_REVIEW_AFTER_MS, verdictOf } from '../lib/drain-red-team-evidence.mjs';
 import { readOnlyGhRequest } from './label-swap-reconcile.mjs';
@@ -36,10 +36,10 @@ const WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const summaryText = error => error == null ? '' : String(error.message ?? error).slice(0, 200);
 
-/** Pure: records passing every structural check group before the quiet-period check. */
-export function findStrandedSwaps(runs, { now, quietMs } = {}) {
+/** Pure: group eligible strands, then hold for every other non-terminal same-head peer. */
+export function findStrandedSwaps(runs, { now, quietMs, writeTimes = new Map() } = {}) {
   if (!Array.isArray(runs) || !Number.isFinite(now) || !Number.isFinite(quietMs) || quietMs < 0) return [];
-  const groups = new Map();
+  const groups = new Map(), strands = new Set();
   for (const run of runs) {
     if (!run || run.op !== 'review-pr' || run.resumeOf != null || run.settled != null
       || verdictOf(run) !== 'accept' || run.pending?.kind !== 'effect' || run.pending.step !== 'record'
@@ -50,31 +50,45 @@ export function findStrandedSwaps(runs, { now, quietMs } = {}) {
     if (entry.idempotent === true || !Number.isSafeInteger(entry.unknownAttempts) || entry.unknownAttempts < 1
       || p?.to !== 'accepted' || !Number.isSafeInteger(p.pr) || p.pr < 1
       || typeof p.repo !== 'string' || !REPO.test(p.repo) || ['.', '..'].includes(p.repo.split('/')[1])
+      || p.repo !== run.input?.repo || p.pr !== run.input?.pr
       || typeof p.reviewedHead !== 'string' || !SHA.test(p.reviewedHead)
       || typeof run.findings?.read?.netBasis?.rev !== 'string'
       || p.reviewedHead.toLowerCase() !== run.findings.read.netBasis.rev.toLowerCase()
       || typeof entry.key !== 'string' || !entry.key || /[\x00-\x1f\x7f]/u.test(entry.key)
       || typeof entry.lastAttemptAt !== 'string') continue;
     const at = Date.parse(entry.lastAttemptAt);
-    if (!Number.isFinite(at)) continue;
+    const resumedAt = Object.hasOwn(run, 'resumedAt')
+      ? typeof run.resumedAt === 'string' ? Date.parse(run.resumedAt) : NaN : at;
+    const writtenAt = writeTimes.has(run.id) ? writeTimes.get(run.id) : at;
+    if (![at, resumedAt, writtenAt].every(Number.isFinite)) continue;
+    const activityAt = Math.max(at, resumedAt, writtenAt);
+    strands.add(run);
     const head = p.reviewedHead.toLowerCase();
     const candidate = { runId: run.id, repo: p.repo, pr: p.pr, head, entryKey: entry.key,
       lastAttemptAt: entry.lastAttemptAt, errorSummary: summaryText(entry.error) };
     const key = JSON.stringify([p.repo, p.pr, head]), group = groups.get(key);
-    if (!group) groups.set(key, { representative: candidate, latest: at, lastAttemptAt: entry.lastAttemptAt });
+    if (!group) groups.set(key, { representative: candidate, latest: at, activityAt, lastAttemptAt: entry.lastAttemptAt });
     else {
       if (compare(run.id, group.representative.runId) < 0) group.representative = candidate;
       if (at > group.latest) { group.latest = at; group.lastAttemptAt = entry.lastAttemptAt; }
+      group.activityAt = Math.max(group.activityAt, activityAt);
     }
   }
-  return [...groups.values()].filter(group => now - group.latest >= quietMs)
+  for (const run of runs) {
+    if (run?.op !== 'review-pr' || strands.has(run) || isRunRecordTerminal(run)) continue;
+    const head = run.findings?.read?.netBasis?.rev;
+    if (typeof head !== 'string') continue;
+    const group = groups.get(JSON.stringify([run.input?.repo, run.input?.pr, head.toLowerCase()]));
+    if (group) group.blocked = true;
+  }
+  return [...groups.values()].filter(group => !group.blocked && now - group.activityAt >= quietMs)
     .map(group => ({ ...group.representative, lastAttemptAt: group.lastAttemptAt }))
     .sort((a, b) => compare(a.runId, b.runId));
 }
 
 /** Bounded per-record discovery. Any unreadable evidence holds apply for this invocation. */
 export function readStrandedCandidates({ runsDir, now, quietMs }) {
-  const runs = [], unreadable = [];
+  const runs = [], unreadable = [], writeTimes = new Map();
   let files;
   try {
     if (!lstatSync(runsDir).isDirectory()) throw Error('runs path is not a directory');
@@ -89,13 +103,14 @@ export function readStrandedCandidates({ runsDir, now, quietMs }) {
       if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) throw Error('record exceeds 8 MB or is not a regular file; inspect the record before retrying');
       const text = readFileSync(path, 'utf8');
       if (Buffer.byteLength(text) > MAX_RECORD_BYTES) throw Error('record grew beyond 8 MB; inspect the record before retrying');
-      if (!text.includes('"review.label-swap"') || !text.includes('"pending"')) continue;
       const run = tryReadRun(file.slice(0, -5), runsDir);
       if (!run || run.id !== file.slice(0, -5)) throw Error('record missing or filename disagrees; inspect the record before retrying');
+      if (!Number.isFinite(stat.mtimeMs)) throw Error('record write time unreadable; inspect the record before retrying');
+      writeTimes.set(run.id, stat.mtimeMs);
       runs.push(run);
     } catch (error) { unreadable.push({ file, reason: `unreadable: ${summaryText(error)}; inspect the record before retrying` }); }
   }
-  return { candidates: findStrandedSwaps(runs, { now, quietMs }), unreadable };
+  return { candidates: findStrandedSwaps(runs, { now, quietMs, writeTimes }), unreadable };
 }
 
 /** The live read only skips; update-branch's expected_head_sha remains the write authority. */
