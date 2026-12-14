@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as fs from 'node:fs';
+import { ghWriteBudgetStatePath } from './gh-throttle.window-fixture.mjs';
 import * as childProcess from 'node:child_process';
 import { join, basename } from 'node:path';
 import {
@@ -963,6 +964,119 @@ describe('runGhCliPassthrough — write budget + caller attribution (#gh-write-b
     expect(sleepCalls.length).toBe(0);
     runGhCliPassthrough(['pr', 'edit', '2'], { throttle: common, spawn });
     expect(sleepCalls.length).toBeGreaterThan(0);
+  });
+});
+
+describe('throttle admission', () => {
+  describe('unreadable budget state dispatches no GitHub call', () => {
+    const args = ['pr', 'edit', '1', '--add-label', 'x'];
+    const call = (f, exec) => runGhSync(args, { env: f.throttle.env, throttle: { ...f.throttle, exec } });
+    const ledger = f => ghWriteBudgetStatePath(f.throttle.lockRoot);
+    const rows = f => readJsonl(ghThrottleLogPath(f.throttle.lockRoot));
+    const expectRefusal = (f, exec) => {
+      let error;
+      try { call(f, exec); } catch (e) { error = e; }
+      expect(exec).not.toHaveBeenCalled();
+      expect(error).toMatchObject({ status: 1, ghThrottled: expect.any(Object) });
+      expect(error.stderr).toContain('retry next tick');
+    };
+    const expectReset = (f, startedAt, reason) => {
+      expect(JSON.parse(readFileSync(ledger(f), 'utf8'))).toEqual({ windowStartMs: startedAt, spent: 1 });
+      const resets = rows(f).filter(row => row.outcome === 'write_state_reset');
+      expect(resets).toEqual([expect.objectContaining({ op: 'write-budget', reason })]);
+      expect(rows(f).filter(row => row.outcome === 'slot_throttled')).toEqual([expect.objectContaining({ w: true })]);
+    };
+
+    it.each([
+      ['T1a malformed JSON', '{'],
+      ['T1b invalid fields', '{"windowStartMs":"x","spent":null}'],
+      ['null ledger', 'null'],
+      ['non-object ledger', '1'],
+      ['negative window', '{"windowStartMs":-1,"spent":0}'],
+      ['negative spend', '{"windowStartMs":0,"spent":-1}'],
+    ])('%s refuses and persists one full window', (_name, content) => {
+      const f = writeTimeoutFixture();
+      const exec = vi.fn(() => 'ok');
+      try {
+        fs.writeFileSync(ledger(f), content);
+        const startedAt = f.throttle.now();
+        expectRefusal(f, exec);
+        expectReset(f, startedAt, 'invalid');
+      } finally { f.cleanup(); }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('T1c permission-denied ledger refuses (requires non-root permissions)', () => {
+      const f = writeTimeoutFixture();
+      const exec = vi.fn(() => 'ok');
+      try {
+        fs.writeFileSync(ledger(f), '{}', { mode: 0o000 });
+        const startedAt = f.throttle.now();
+        expectRefusal(f, exec);
+        expectReset(f, startedAt, 'EACCES');
+      } finally { fs.chmodSync(ledger(f), 0o600); f.cleanup(); }
+    });
+
+    it('T1d unwritable reset refuses immediately without throwing into failOpenGate', () => {
+      const f = writeTimeoutFixture();
+      const exec = vi.fn(() => 'ok');
+      f.throttle.sleep = vi.fn(f.throttle.sleep);
+      try {
+        fs.mkdirSync(ledger(f));
+        fs.writeFileSync(join(ledger(f), 'keep'), 'unchanged');
+        expectRefusal(f, exec);
+        expect(f.throttle.sleep).not.toHaveBeenCalled();
+        expect(fs.readdirSync(ledger(f))).toEqual(['keep']);
+        expect(readFileSync(join(ledger(f), 'keep'), 'utf8')).toBe('unchanged');
+        expect(rows(f).filter(row => row.outcome === 'write_state_reset')).toEqual([
+          expect.objectContaining({ op: 'write-budget', reason: 'EISDIR' }),
+        ]);
+      } finally { f.cleanup(); }
+    });
+
+    it('T1e absent ledger admits the first mutation', () => {
+      const f = writeTimeoutFixture();
+      const exec = vi.fn(() => 'ok');
+      try {
+        expect(call(f, exec)).toBe('ok');
+        expect(exec).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(readFileSync(ledger(f), 'utf8'))).toEqual({ windowStartMs: 0, spent: 1 });
+      } finally { f.cleanup(); }
+    });
+
+    it('T1f passthrough refuses without spawning', () => {
+      const f = writeTimeoutFixture();
+      const spawn = vi.fn(() => ({ status: 0 }));
+      try {
+        fs.writeFileSync(ledger(f), '{');
+        expect(runGhCliPassthrough(['pr', 'edit', '1'], { throttle: f.throttle, spawn })).toMatchObject({ status: 1, throttled: true });
+        expect(spawn).not.toHaveBeenCalled();
+      } finally { f.cleanup(); }
+    });
+
+    it('T1g ungated opt-out executes once and logs slot_timeout', () => {
+      const f = writeTimeoutFixture();
+      const exec = vi.fn(() => 'ok');
+      try {
+        fs.writeFileSync(ledger(f), '{');
+        f.throttle.env = { ...f.throttle.env, WE_GH_THROTTLE_ON_SLOT_TIMEOUT: 'ungated' };
+        expect(call(f, exec)).toBe('ok');
+        expect(exec).toHaveBeenCalledTimes(1);
+        expect(rows(f)).toContainEqual(expect.objectContaining({ outcome: 'slot_timeout', w: true }));
+      } finally { f.cleanup(); }
+    });
+
+    it('T1h a reset ledger self-heals after one window', () => {
+      const f = writeTimeoutFixture();
+      const exec = vi.fn(() => 'ok');
+      try {
+        fs.writeFileSync(ledger(f), '{');
+        expectRefusal(f, exec);
+        f.throttle.sleep(f.throttle.pointsWindowMs);
+        expect(call(f, exec)).toBe('ok');
+        expect(exec).toHaveBeenCalledTimes(1);
+        expect(rows(f).filter(row => row.outcome === 'write_state_reset')).toHaveLength(1);
+      } finally { f.cleanup(); }
+    });
   });
 });
 

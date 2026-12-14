@@ -1617,11 +1617,11 @@ export function ghWriteBudgetStatePath(lockRoot) {
 function readGhWriteBudgetState(lockRoot) {
   try {
     const parsed = JSON.parse(readFileSync(ghWriteBudgetStatePath(lockRoot), 'utf8'));
-    if (Number.isFinite(parsed.windowStartMs) && Number.isFinite(parsed.spent)) return parsed;
-  } catch {
-    /* absent or corrupt — decideGhPointsSpend treats a null state as a fresh window */
+    if (parsed && typeof parsed === 'object' && Number.isFinite(parsed.windowStartMs) && parsed.windowStartMs >= 0 && Number.isFinite(parsed.spent) && parsed.spent >= 0) return { state: parsed };
+  } catch (error) {
+    return error.code === 'ENOENT' ? { state: null } : { unreadable: error.code || 'invalid' };
   }
-  return null;
+  return { unreadable: 'invalid' };
 }
 
 function writeGhWriteBudgetState(lockRoot, state) {
@@ -1637,6 +1637,8 @@ function writeGhWriteBudgetState(lockRoot, state) {
  * a write past budget waits for the window instead of hammering GitHub. A timed-out write is throttled
  * by default (card 308), unless the caller explicitly opts into ungated execution. Cost is always 1 per call (write calls are not weighted by REST points —
  * unlike the points budget, this ledger counts MUTATIONS, not spend).
+ * Only valid state or ENOENT admits writes. Bad state persists a full window; an unwritable reset
+ * returns throttled without throwing. Retry after the window, or explicitly opt into ungated execution.
  */
 export function acquireGhWriteBudgetSync({
   lockRoot, budgetPerMin, owner, pid = process.pid,
@@ -1652,7 +1654,14 @@ export function acquireGhWriteBudgetSync({
     let decision = null;
     if (locked.ok) {
       try {
-        decision = decideGhPointsSpend({ state: readGhWriteBudgetState(lockRoot), points: 1, nowMs, budgetPerMin, windowMs });
+        let { state, unreadable } = readGhWriteBudgetState(lockRoot);
+        if (unreadable) {
+          recordGhCallLogEntry(ghThrottleLogPath(lockRoot), { op: 'write-budget', outcome: 'write_state_reset', reason: unreadable });
+          state = { windowStartMs: nowMs, spent: budgetPerMin };
+          try { writeGhPointsAtomic(ghWriteBudgetStatePath(lockRoot), state); }
+          catch { return { ok: false, timedOut: true, waitedMs: nowMs - startedAt, reason: 'write-state-unwritable' }; }
+        }
+        decision = decideGhPointsSpend({ state, points: 1, nowMs, budgetPerMin, windowMs });
         if (decision.allowed) writeGhWriteBudgetState(lockRoot, decision.nextState);
       } finally {
         releaseLockDir(lockRoot, WRITE_BUDGET_LOCK_KEY);
