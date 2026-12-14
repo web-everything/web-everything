@@ -1621,6 +1621,8 @@ describe('red-team-only review job', () => {
         plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }] },
         rawPrs: [{ number: pr, headRefOid: head, comments: [], reviews: [], labels: ['review:accepted'] }],
         readEvidence: evidence, readStatus: read, readCarry: () => null,
+        // Exercise failed-retry recovery independently of merge-only carry admission.
+        mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'on', source: 'fixture' },
         setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: history, now: () => at,
         capacity: { lanes: 1 }, dispatch: options => { job = runReviewJob(options, io); return { jobPid: 42 }; },
       });
@@ -2206,6 +2208,8 @@ describe('accepted head-move full review dispatch', () => {
           { body: `${redTeamMarker(pr, old)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything' } },
         ] }],
         readEvidence: () => ({ inFlight: false, recorded: false, seatRecorded: false }), readStatus: () => null,
+        // This fixture covers ordinary full review; merge-only carry has its own witness fixtures.
+        mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'on', source: 'fixture' },
         setting: { enabled: true, retryCooldownMin: 30 }, lastDispatch: new Map(),
         capacity: { lanes: 1, budget: { left: 1 } },
         dispatch: options => dispatchReviewJob({ ...options, ...headFixture(), root: '/daemon', dir,
@@ -2215,6 +2219,7 @@ describe('accepted head-move full review dispatch', () => {
       expect(result.rows[0].action).toBe('review');
       expect(spawnJob).toHaveBeenCalledTimes(1);
       expect(spawnJob.mock.calls[0][0].argv).not.toEqual(expect.arrayContaining([expect.stringContaining('--red-team-only')]));
+      expect(spawnJob.mock.calls[0][0].argv).not.toContain('--carry-only');
       expect(io.runLoop).toHaveBeenCalledTimes(1);
       expect(io.runRedTeam).toHaveBeenCalledTimes(1);
       expect(io.readRedTeamOnlyPayload).not.toHaveBeenCalled();
