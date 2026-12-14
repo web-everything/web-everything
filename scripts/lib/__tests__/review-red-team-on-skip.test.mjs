@@ -2605,6 +2605,9 @@ describe('settings cascade', () => {
 function runFixture(over = {}) {
   const f = fixture();
   return { repo, plan: { refusals: f.refusals }, rawPrs: f.rawPrs, setting: f.setting,
+    // Historical recovery/settlement fixtures have no merge-only witness or topology proof.
+    // Pin their policy; merge-only-carry.test.mjs exercises the enabled path and its refusals.
+    mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'on', source: 'fixture' },
     readEvidence: f.readEvidence, readStatus: f.readStatus, now: () => f.now, lastDispatch: f.lastDispatch,
     syncLabels: vi.fn(), capacity: { lanes: 1, budget: { left: 1 } }, dispatch: vi.fn(() => ({ jobPid: 42 })), ...over };
 }
@@ -3020,7 +3023,9 @@ describe('runRedTeamOnSkip', () => {
     expect(o.dispatch).toHaveBeenCalledWith({ pr, repo, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh', preferLane: 7 });
     expect(out.dispatched).toEqual([{ prNumber: pr, jobPid: 42, mode: 'fresh' }]);
     expect(o.capacity).toEqual({ lanes: 0, budget: { left: 0 } }); expect(o.lastDispatch.size).toBe(1);
-    expect(log).toHaveBeenCalledTimes(1); expect(log.mock.calls[0][0]).toContain('dispatched (fresh)');
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenNthCalledWith(1, 'review-daemon: mergeOnlyCarry=off (fixture); carryAcrossRebase=on (fixture)');
+    expect(log.mock.calls[1][0]).toContain('dispatched (fresh)');
   });
   it('a skipped dispatch retains no cooldown and refunds capacity', () => {
     const o = runFixture({ dispatch: () => ({ skipped: 'lane-cooloff' }) });
@@ -3062,7 +3067,9 @@ describe('runRedTeamOnSkip', () => {
     expect(out.rows[0].why).toMatch(/^dispatch refused before start: .*behind origin\/main/);
     expect(o.capacity).toEqual({ lanes: 2, budget: { left: 2 }, remainingStarts: 1, take });
     expect(take).not.toHaveBeenCalled(); expect(o.lastDispatch.size).toBe(0);
-    expect(log.mock.calls[0][0]).toContain('red-team dispatch threw: review-dispatch:');
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenNthCalledWith(1, 'review-daemon: mergeOnlyCarry=off (fixture); carryAcrossRebase=on (fixture)');
+    expect(log.mock.calls[1][0]).toContain('red-team dispatch threw: review-dispatch:');
   });
   it('an unclassified dispatch error logs boom and retains all start reservations', () => {
     const take = vi.fn(), log = vi.fn();
