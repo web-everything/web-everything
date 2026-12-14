@@ -102,6 +102,6 @@ it('two overlapping owner dispatches and an unrelated observer call in between: 
 
 it('a dispatch that passes no spawnEnv keeps the dispatcher role on every channel (other kinds unchanged)', async () => {
   const { io, sinkOptions, seen } = await plumbing();
-  await io.createDispatchSinks(sinkOptions)[DISPATCH_EFFECT]({ launchKind: 'ci-heal', prompt: 'p', sessionSlug: 'ci-heal-main', scope: [], repo: 'we' });
+  await io.createDispatchSinks(sinkOptions)[DISPATCH_EFFECT]({ launchKind: 'ci-heal', prompt: 'p', sessionSlug: 'ci-heal-main', scope: [], repo: 'we', pr: null, reason: 'main-red' });
   expect(seen).toEqual({ settingsFile: ['observer'], argvSettings: ['observer'], execEnv: ['observer'], wrapperEnv: [] });
 });

@@ -68,6 +68,7 @@ describe('(a) every dispatch path isolates its session through the shared helper
     let seen = null;
     const sinks = createDispatchSinks({
       root: '/repo', modes: {}, mintSessionId: () => 'sid-ciheal',
+      readLivePr: () => ({ open: true }),
       sessionCwdFor: () => cwd, ensureSessionCwd: (d) => d,
       grantLanePermission: () => {}, resolveSettingsEnv: () => null,
       spawnAgent: (argv) => { seen = argv; return 'backgrounded · 2be0905c · ci-heal-743\n'; },
