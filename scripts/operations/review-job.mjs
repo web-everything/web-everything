@@ -1669,8 +1669,7 @@ function runReviewArc({
                   : [...decided.outcomes].map(outcome => redTeamGateMarker(planned.pr, evidence.headSha, outcome, decided.resultId));
               const body = [...gate, buildVerdictCarriedMarker({ fromSha: prior.sha, toSha: evidence.headSha, patchId: headPatchId }),
                 'Review verdict carried across an identical contribution.',
-                carriedAdvisory,
-                ...(carryOnly ? [restamp.reason] : [])].join('\n'); // Unique attempt identity for rollback, including a lost post response.
+                carriedAdvisory].join('\n'); // Keep the reason in the separate restamp comment; the envelope must remain exact.
               // #6606: mark the check owed BEFORE the comment. Recovery skips a head whose result is on it, so a crash
               // between the comment and the publication must still leave a marker for the retry to find.
               recheck(); try { io.markCarriedCheckOwed?.({ pr: planned.pr, repo: planned.repo, headSha: evidence.headSha }); }

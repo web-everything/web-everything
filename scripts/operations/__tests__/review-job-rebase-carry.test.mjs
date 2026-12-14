@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { buildCarryRecordBody } from '../../lib/human-clearance-carry.mjs';
 import { normalizeDiffFingerprint, parseLatestHumanClearedSha } from '../../lib/review-escalation.mjs';
 import { latestAcceptRecord } from '../../lib/accept-carry-forward.mjs';
-import { redTeamForHead, redTeamResultCommentForHead } from '../../lib/red-team-gate.mjs';
+import { redTeamForHead, redTeamResultCommentForHead, isPublishableRedTeamResult } from '../../lib/red-team-gate.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { planRedTeamOnSkip } from '../../lib/review-red-team-on-skip.mjs';
 import { resolveCarryAcrossClearedHead } from '../../lib/rebase-verdict-carry.mjs';
@@ -51,12 +51,13 @@ describe('merge-only carry jobs', () => {
   let planner;
   beforeEach(() => { planner = vi.spyOn(dispatchPlanning, 'planReviewDispatch').mockReturnValue({ pr: 1, repo, laneRepo: state.root, sessionSlug: 'review-fixture' }); });
   afterEach(() => planner.mockRestore());
-  function onlyFixture() {
+  function onlyFixture(withHeadBoundNotes = true) {
     const io = fixture(), comments = [trusted(`<!-- reviewed-sha: ${a} -->`), trusted(clearA), trusted(gateA),
       trusted(buildExitRulingMark({ repo, pr: 1, head: a, fixRounds: 0, reviewRounds: 0, key: 'review.loop.exit.PR1', setAt: '2026-12-13 12:00 ET' })),
       // Only producer-rendered, head-bound CI evidence can cross the merge proof.
       { author: { login: 'plateau-merger' }, body: buildMqFailureRoute({ repo, pr: 1, head: a,
-        complete: true, failureProven: true, failedJobs: ['test'], testFiles: [], assertions: [] }) }];
+        complete: true, failureProven: true, failedJobs: ['test'], testFiles: [], assertions: [] }) }]
+      .filter((_, index) => withHeadBoundNotes || index < 3);
     comments.forEach((c, i) => { c.id = `fixture-${i}`; c.createdAt = `2026-12-13T12:0${i}:00Z`; });
     return { ...io, root: state.root, now: () => Date.parse('2026-12-13T13:00:00Z'),
       mergeOnlyCarrySetting: () => ({ value: 'on', source: 'fixture' }),
@@ -290,17 +291,38 @@ describe('merge-only carry jobs', () => {
     expect(io.mergeOnlyMove).toHaveBeenCalledWith(expect.objectContaining({ fromSha: a, toSha: b }));
     expect(io.restampVerdict).toHaveBeenCalledOnce(); expect(io.postCarryComment).toHaveBeenCalledOnce(); noRound(io);
   });
-  it('RJ1 restamp with a reason round-trips the carry through redTeamForHead', () => {
-    const io = onlyFixture();
-    expect(run(io).outcome).toBe('carried');
+  it.each([true, false])('RJ1 producer envelope round-trips with carry-attempt reason %s', carryOnly => {
+    const io = onlyFixture(carryOnly);
+    expect(runReviewJob({ pr: 1, repo, expectedHead: b, carryOnly }, io).outcome).toBe('carried');
     const { reason } = io.restampVerdict.mock.calls[0][0];
-    expect(reason).toContain('carry-attempt ');
+    expect(reason.includes('carry-attempt ')).toBe(carryOnly);
     const body = io.postCarryComment.mock.calls[0][0].body;
-    expect(body.split('\n')).toContain(reason);
     const { comments } = io.readCarryEvidence();
+    expect(comments.find(c => c.id === 'IC_carry_attempt').body.split('\n')).toContain(reason);
     expect(redTeamForHead(comments, 1, b)).toMatchObject({ pr: 1, rev: b, findings: [] });
+    expect(isPublishableRedTeamResult(redTeamForHead(comments, 1, b))).toBe(true);
+    expect(body).toBe([
+      redTeamGateMarker(1, b, 'card-queued', redTeamResultId(parseRedTeamComment(clearA))),
+      `<!-- review-verdict-carried from=${a} to=${b} patch-id=${p} -->`,
+      'Review verdict carried across an identical contribution.',
+      clearA.replace(a, b),
+    ].join('\n'));
     expect(redTeamResultCommentForHead(comments, 1, b)).toMatchObject({ carriedFrom: a });
     expect(parseVerdictCarriedMarker(body)).toMatchObject({ fromSha: a, toSha: b, patchId: p });
+  });
+  it.each([true, false])('RJ1 producer advisory retains laterVerdict false with carry-attempt reason %s', carryOnly => {
+    const io = onlyFixture(carryOnly);
+    const source = renderRedTeamComment({ pr: 1, rev: a, provider: 'codex', model: 'fixture',
+      findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' });
+    const original = io.readCarryEvidence().comments;
+    original[1].body = source;
+    original[2].body = redTeamGateMarker(1, a, 'card-queued', redTeamResultId(parseRedTeamComment(source)));
+    expect(runReviewJob({ pr: 1, repo, expectedHead: b, carryOnly }, io).outcome).toBe('carried');
+    const { comments } = io.readCarryEvidence();
+    expect(latestAcceptRecord(comments)).toMatchObject({ sha: b, laterVerdict: false, laterBodyDerivedHold: false });
+    expect(isPublishableRedTeamResult(redTeamForHead(comments, 1, b))).toBe(true);
+    const body = io.postCarryComment.mock.calls[0][0].body;
+    expect(body.slice(body.indexOf('<!-- we:red-team-advisory'))).toBe(source.replace(a, b));
   });
   it.each(['head moved', 'refused', 'exception', 'disabled', 'rebase disabled', 'bad result', 'labels unreadable', 'reviews unreadable', 'formal hold', 'held', 'restamp failed'])('RJ2 %s refuses without comments, lane or model', mode => {
     const io = onlyFixture();
