@@ -87,6 +87,7 @@ import { readReviewCiGate, formatReviewCiSkip } from '../lib/review-ci-gate-io.m
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { writeEndedJobDiagnosis } from './review-job-end-diagnosis.mjs';
+import { ESCALATION_ENV, seatTimeoutEscalation } from './review-seat-timeout-escalation.mjs';
 import { heapCapArgs } from '../lib/node-heap-cap.mjs';
 import { execRead, READ_MAX_BUFFER } from '../lib/proc-read.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
@@ -110,7 +111,7 @@ import { RED_TEAM_STATUS_LABEL_META } from '../lib/red-team-status-label-meta.mj
 import { publishAttention } from './needs-you-feed.mjs';
 
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1944,7 +1945,7 @@ function runReviewArc({
   } finally {
     const done = classified ?? { outcome: BLOCKED_ON_INFRA, label: 'review-job exited without an outcome' };
     if (done.reason === 'juror-timeout') {
-      try { io.writeEnded({ slug, pid }, done); }
+      try { io.writeEnded({ slug, pid }, { ...done, reviewModel: reviewModel ?? null }); }
       catch (e) { io.log(`review-job ${slug}: FAILED to write timeout ended record — ${tail(e?.message ?? e, 200)}`); }
     }
     try {
@@ -1962,6 +1963,37 @@ function runReviewArc({
 }
 
 // ── THE DISPATCH (what the daemon calls) ───────────────────────────────────────────────────────────────────────
+
+/** Bounded diagnostic evidence. Only ENOENT proves absence; other failures retain the evidence. */
+function readSeatTimeoutRecord(slug, dir, kind, fs) {
+  let fd;
+  try {
+    fd = fs.openSync(diagnosticPath(slug, dir, kind), 'r');
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 64 * 1024) throw Error('diagnostic record is not a bounded regular file');
+    const bytes = Buffer.alloc(64 * 1024 + 1);
+    const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    if (count > 64 * 1024 || count !== stat.size) throw Error('diagnostic record oversized or changed while reading');
+    const record = JSON.parse(bytes.subarray(0, count).toString('utf8'));
+    if (!record || typeof record !== 'object' || Array.isArray(record)
+      || kind === 'escalation' && typeof record.runKey !== 'string') throw Error('malformed diagnostic record');
+    return { state: 'ok', record };
+  } catch (error) {
+    return error.code === 'ENOENT' ? { state: 'absent' } : { state: 'read-failed', reason: 'diagnostic record unreadable or malformed' };
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+function writeSeatTimeoutEscalation(slug, dir, record, { final = false } = {}) {
+  const path = diagnosticPath(slug, dir, 'escalation');
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+    renameSync(tmp, path);
+  } finally { rmSync(tmp, { force: true }); }
+  // Exactly one history row per attempt, after the pid is known (or a failed spawn is established).
+  if (final) appendFileSync(join(dirname(path), 'seat-timeout-escalations.jsonl'), `${JSON.stringify(record)}\n`);
+}
 
 /**
  * Start ONE review job for `repo#pr`, detached, and return at once — the daemon never waits on a review. Same
@@ -1981,6 +2013,10 @@ export function dispatchReviewJob({
   dir = reviewJobsDir(env, root),
   spawnJob = defaultSpawnJob,
   readCompletion = (slug) => { try { return tryReadCompletion(slug); } catch { return null; } },
+  diagnosticIo = { openSync, fstatSync, readSync, closeSync },
+  readEnded = (slug) => { const read = readSeatTimeoutRecord(slug, dir, 'ended', diagnosticIo); return read.state === 'ok' ? read.record : null; },
+  readEscalation = (slug) => readSeatTimeoutRecord(slug, dir, 'escalation', diagnosticIo),
+  writeEscalation = (slug, record, options) => writeSeatTimeoutEscalation(slug, dir, record, options),
   resolveSettingsEnv = () => resolveGhShimSettingsEnv(undefined, { env }),
   isAlive = pidAlive,
   checkoutExists = existsSync, home = homedir(), expectedHead, ruledRerun, io = createReviewJobIo({ root, env }),
@@ -2025,22 +2061,73 @@ export function dispatchReviewJob({
   delete childEnv[ACTOR_ENV];
   mkdirSync(dir, { recursive: true });
   if (leaseHeld() !== true) throw Error('dispatch lease lost');
-  const jobPid = spawnJob({
+  let decision = null, consumption = null;
+  if (!redTeamOnly) {
+    let consumed;
+    try { consumed = readEscalation(slug); }
+    catch { consumed = { state: 'read-failed' }; }
+    if (consumed?.state !== 'absent' && !(consumed?.state === 'ok' && consumed.record
+      && typeof consumed.record === 'object' && !Array.isArray(consumed.record) && typeof consumed.record.runKey === 'string')) {
+      io.log(`review-job ${slug}: seat-timeout escalation skipped: consumption record unreadable; dispatching unchanged; operator must inspect the diagnostic`);
+    } else {
+      let ended;
+      try { ended = readEnded(slug); }
+      catch { io.log(`review-job ${slug}: seat-timeout escalation skipped: timeout record unreadable; dispatching unchanged; operator must inspect the diagnostic`); }
+      decision = seatTimeoutEscalation({ ended, consumed: consumed.state === 'ok' ? consumed.record : null, tier, env });
+      if (decision) {
+        // The daemon's dispatch lease owns this read/consume/spawn transaction. Recheck after every injected read.
+        if (leaseHeld() !== true) throw Error('dispatch lease lost');
+        const liveRefusal = expectedHeadRefusal(expectedHead, { pr, repo }, io, { required: true });
+        if (liveRefusal) return { pr, repo, ...liveRefusal };
+        consumption = { runKey: decision.runKey, fromRunId: decision.fromRunId, result: decision.result,
+          at: new Date(now).toISOString(), pinnedHead: expectedHead ?? null, jobPid: null };
+        try { writeEscalation(slug, consumption); }
+        catch {
+          decision = null; consumption = null;
+          io.log(`review-job ${slug}: seat-timeout escalation skipped: consumption record unwritable; dispatching unchanged; operator must repair the diagnostic store`);
+        }
+      }
+    }
+  }
+  let jobPid;
+  try {
+    if (leaseHeld() !== true) throw Error('dispatch lease lost');
+    jobPid = spawnJob({
     argv: [THIS_FILE, 'run', `--pr=${planned.pr}`, `--repo=${planned.repo}`,
-      ...(tier === 'opus' ? ['--review-model=opus'] : []),
+      ...(tier === 'opus' || decision?.model ? ['--review-model=opus'] : []),
       ...(redTeamOnly ? [`--red-team-only=${redTeamMode}`] : []),
       ...(carryOnly ? ['--carry-only'] : []),
       ...(ruledRerun ? [`--ruled-rerun=${ruledRerun}`] : []),
       ...(expectedHead === undefined ? [] : [`--expected-head=${expectedHead}`]),
       ...(Number.isInteger(preferLane) && preferLane > 0 ? [`--prefer-lane=${preferLane}`] : [])], cwd: root, env: childEnv, logPath,
-  });
+    });
+  } catch (error) {
+    if (consumption) {
+      io.log(`review-job ${slug}: escalation spent; spawn failed; dispatch will not retry this timeout id`);
+      if (leaseHeld() === true) {
+        try { writeEscalation(slug, consumption, { final: true }); }
+        catch { io.log(`review-job ${slug}: escalation history unwritable; operator must inspect the consumed timeout record`); }
+      }
+    }
+    throw error;
+  }
+  if (consumption) {
+    const spawned = Number.isInteger(jobPid) && jobPid > 0;
+    if (leaseHeld() !== true) throw Error('dispatch lease lost');
+    try { writeEscalation(slug, { ...consumption, jobPid: spawned ? jobPid : null }, { final: true }); }
+    catch { io.log(`review-job ${slug}: escalation pid/history unwritable; consumption remains spent; operator must inspect the job and diagnostic store`); }
+    if (!spawned) io.log(`review-job ${slug}: escalation spent; spawn failed to return a pid; dispatch will not retry this timeout id`);
+    else if (decision.result === 'escalated') io.log(`review-job ${slug}: seat-timeout escalation — prior run ${decision.fromRunId} (${decision.lens} ${decision.fromModel} timed out at ${decision.timeoutMs}ms on ${decision.fromHead}) → --review-model=opus, pinned head ${expectedHead}`);
+    else if (decision.result === 'exhausted') io.log(`review-job ${slug}: seat-timeout escalation exhausted — prior run ${decision.fromRunId} was already opus (${decision.lens}, ${decision.fromHead}); dispatching unchanged`);
+    else io.log(`review-job ${slug}: seat-timeout retry consumed: ${decision.result}; ${ESCALATION_ENV}=${decision.result === 'disabled' ? 'disabled' : 'enabled'} (${env[ESCALATION_ENV] === undefined ? 'standard default' : 'environment'}); dispatching unchanged`);
+  }
   // Claim the slot for the child NOW, so the very next reader (a tick 120s later, or a status tag this same
   // tick) sees it — the child's own claim then finds its own pid already recorded and proceeds.
   if (Number.isInteger(jobPid)) {
     writeJobRecord({ slug, pr: planned.pr, repo: planned.repo, pid: jobPid, startedAt: new Date(now).toISOString(), cwd: root }, dir);
   }
   if (floored && Number.isInteger(jobPid)) writeLineSync(2, `review-floor: ${planned.repo}#${planned.pr} requires-review → tier ${tier} (job pid ${jobPid})`);
-  return { ...base, jobPid: Number.isInteger(jobPid) ? jobPid : null };
+  return { ...base, jobPid: Number.isInteger(jobPid) ? jobPid : null, escalation: decision };
 }
 
 /** The real detached spawn: stdout/stderr appended to the job's own log, the child unref'd so the daemon's
