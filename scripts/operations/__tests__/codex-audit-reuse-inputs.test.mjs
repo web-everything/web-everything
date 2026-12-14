@@ -114,6 +114,24 @@ describe('AUDIT-DEBOUNCE.R2 fix-round input parity', () => {
     expect(f.errors.join('')).not.toContain('audit reused');
   });
 
+  it('F5 cached timestamps strip terminal controls without changing ledger evidence', async () => {
+    const f = fixture(); await f.seed();
+    const raw = 'Mon, 14 Dec 2026 12:00:00 GMT (\u001b[31mcached\u001b[0m\u0007\u009b2J)';
+    expect(Date.parse(raw)).toBe(Date.parse(AT));
+    f.rows[0].at = raw;
+    expect(await main([...ARGS, '--now'], f.deps)).toBe(0);
+    expect(f.deps.readRecords).toHaveBeenCalledTimes(2);
+    expect(f.deps.runCodex).not.toHaveBeenCalled();
+    expect(f.deps.appendRecord).not.toHaveBeenCalled();
+    expect(f.output).toEqual(['NOT WEAKENED\n']);
+    expect(f.errors).toEqual([
+      `audit reused: ${HEAD.slice(0, 12)} already audited NOT WEAKENED at Mon, 14 Dec 2026 12:00:00 GMT (cached) (same base and question); pass --fresh to re-audit\n`,
+    ]);
+    expect(f.errors.join('')).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+    expect(f.rows).toHaveLength(1);
+    expect(f.rows[0].at).toBe(raw);
+  });
+
   it.each([false, true])('F4 cached findings use the fresh-answer sanitizer (json=%s)', async json => {
     const f = fixture(), raw = '\u001b[31mnote\u001b[0m\u0007\u009b2J';
     f.deps.runCodex.mockReturnValue(`NOT WEAKENED\n${raw}`);

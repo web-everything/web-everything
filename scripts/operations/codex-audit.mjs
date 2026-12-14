@@ -547,7 +547,7 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
       if (cached) {
         if (pending?.check && await pending.check()) return 4;
         const { verdict } = cached, findings = cached.findings.filter(line => line.trim()).map(clean);
-        deps.stderr(`audit reused: ${head.slice(0, 12)} already audited NOT WEAKENED at ${cached.at} (same base and question); pass --fresh to re-audit\n`);
+        deps.stderr(`audit reused: ${head.slice(0, 12)} already audited NOT WEAKENED at ${clean(cached.at)} (same base and question); pass --fresh to re-audit\n`);
         deps.stdout(flags.json ? `${JSON.stringify({ verdict, base, head, questionHash: QUESTION_HASH, findings })}\n` : `${[verdict, ...findings].join('\n')}\n`);
         return 0;
       }
