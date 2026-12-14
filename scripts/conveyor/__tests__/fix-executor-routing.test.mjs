@@ -15,12 +15,155 @@ vi.mock('../../lib/settings-files.mjs', async importOriginal => {
       capacity: { ...declared.settings.routing?.capacity, enabled: false } } } };
   } };
 });
-import { resolveFixExecutorSetting, chooseFixExecutor, formatFixExecutorLog } from '../../lib/fix-slot-borrow.mjs';
+import { resolveFixExecutorSetting, chooseFixExecutor, formatFixExecutorLog, createRoutedCiHealDispatch } from '../../lib/fix-slot-borrow.mjs';
 import { fixDetachedProvider, fixLauncherAvailable } from '../../operations/dispatch-providers/fix.mjs';
 import { dispatchFix, launchTableFor, roundEscalationFor, routeFixExecutor } from '../reconcile-fix-dispatch.mjs';
 import { launchWrappedClaudeWorker } from '../../operations/worker-wrapper-launch.mjs';
 
 const setting = { value: 'codex-first', source: 'default' };
+describe('chain rung selection (explicit chain)', () => {
+  const full = ['codex', 'codex-alt', 'argon', 'claude'];
+  const choose = (entry = {}, value = full, launcherAvailable = () => true) => chooseFixExecutor({
+    chain: { value, source: 'test', mode: 'direct' }, launcherAvailable, ...entry,
+  });
+  it.each([
+    ['ordinary', {}, 'codex-first ordinary repair', 'codex', 'codex'],
+    ['critical', { critical: true }, 'codex-first ordinary repair', 'codex', 'codex'],
+    ['takeover', { takeover: true }, 'takeover round', 'codex', 'codex-alt'],
+    ['ruling-not-addressed', { rulingNotAddressed: true }, 'ruling-not-addressed send-back', 'codex', 'codex-alt'],
+    ['stronger-model', { strongerModel: true }, 'stronger-model rung', 'codex', 'codex-alt'],
+    ['round three', { round: 3 }, 'stronger-model rung', 'codex', 'codex-alt'],
+    ['main-fix', { mainFix: true }, 'main-fix', 'claude', 'claude'],
+    ['main-fix takeover', { mainFix: true, takeover: true }, 'takeover round', 'claude', 'claude'],
+    ['main-fix round three', { mainFix: true, round: 3 }, 'main-fix', 'claude', 'claude'],
+  ])('%s keeps executor, rung, review requirement and reason distinct', (_name, entry, reason, executor, rung) => {
+    const decision = choose(entry);
+    expect(decision).toMatchObject({ executor, rung, requiresReview: !!entry.critical });
+    expect(decision.reason).toContain(reason);
+    if (executor !== 'claude') expect(decision.reason).toContain(`chain rung ${rung === 'codex' ? 1 : 2}/4 ${rung}`);
+  });
+  it.each(['claude', 'provider-routing'])('executor-settings override beats the chain: %s', value => {
+    expect(choose({ setting: { value, source: 'repo' } })).toMatchObject({
+      executor: 'claude', rung: 'claude', source: 'repo',
+      reason: value === 'claude' ? 'fix.executor=claude' : 'existing provider routing',
+    });
+  });
+  it.each([[1, 'codex', 'codex'], [2, 'codex', 'codex-alt'], [3, 'antigravity', 'argon']])(
+    'failure history advances the chain at %i unproductive runs', (codexUnproductive, executor, rung) => {
+      const decision = choose({ codexUnproductive });
+      expect(decision).toMatchObject({ executor, rung });
+      expect(decision.reason).toContain(`chain rung ${codexUnproductive === 1 ? 1 : codexUnproductive}/4 ${rung}`);
+      if (codexUnproductive >= 2) expect(decision.reason).toContain(`codex unproductive on this head (${codexUnproductive} unproductive runs)`);
+    });
+  it('unavailable launcher is skipped', () => {
+    const decision = choose({}, full, executor => executor !== 'codex');
+    expect(decision).toMatchObject({ executor: 'antigravity', rung: 'argon' });
+    expect(decision.reason).toContain('codex launcher unavailable, fallback');
+    expect(decision.reason).toContain('chain rung 3/4 argon');
+  });
+  it.each([
+    [['codex', 'codex-alt'], () => true],
+    [full, executor => executor !== 'claude'],
+  ])('held main-fix with chain %j', (value, available) => {
+    expect(choose({ mainFix: true }, value, available)).toMatchObject({ executor: null, rung: null, source: 'test',
+      reason: expect.stringContaining('main-fix requires Claude; no eligible capacity or launcher') });
+  });
+  it.each(['claude', 'provider-routing'])('held main-fix does not apply under an override: %s', value => {
+    expect(choose({ mainFix: true, setting: { value, source: 'repo' } },
+      value === 'claude' ? ['codex', 'codex-alt'] : full, executor => executor !== 'claude')).toMatchObject({
+      executor: 'claude', reason: value === 'claude' ? 'fix.executor=claude' : 'existing provider routing',
+    });
+  });
+  it('observed at b95ba8a47c, not a design claim: capacity-filtered chain', () => {
+    expect(choose({}, ['codex-alt', 'claude'])).toMatchObject({ executor: 'codex', rung: 'codex-alt',
+      reason: expect.stringContaining('chain rung 1/2 codex-alt') });
+    expect(choose({ strongerModel: true }, ['codex-alt', 'claude'])).toMatchObject({ executor: 'claude', rung: 'claude',
+      reason: expect.stringContaining('stronger-model rung → falls back to Claude (chain exhausted)') });
+    for (const entry of [{}, { takeover: true }, { rulingNotAddressed: true }, { strongerModel: true }, { round: 3 }]) {
+      expect(choose(entry, ['codex'])).toMatchObject({ executor: 'codex', rung: 'codex',
+        reason: expect.stringContaining('chain rung 1/1 codex') });
+    }
+    expect(choose({ codexUnproductive: 2 }, ['codex'])).toMatchObject({ executor: null,
+      reason: expect.stringContaining('unproductive escalation requires Claude; Claude filtered out') });
+  });
+});
+
+describe('createRoutedCiHealDispatch hands the decision to the sinks', () => {
+  const full = ['codex', 'codex-alt', 'argon', 'claude'];
+  const fixture = ({ entry = {}, value = full, mode = 'direct', route, staleBaseGate } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'pin-ci-heal-'));
+    const planned = { pr: 42, scope: ['we:docs/x.md'], laneRef: 'lane/pin-fixture', headRefOid: 'a'.repeat(40), ...entry };
+    const launchCodex = vi.fn(() => 'pid:123'), stampExecutor = vi.fn();
+    const existing = vi.fn(async () => ({ launched: true }));
+    const createSinks = vi.fn(({ provider }) => ({ launch: provider ?? existing }));
+    const dispatch = vi.fn(async () => ({ dispatched: true }));
+    const choose = route ?? vi.fn(req => chooseFixExecutor({ chain: { value, source: 'test', mode }, launcherAvailable: () => true, ...req }));
+    const run = createRoutedCiHealDispatch({ dispatch, route: choose, createSinks, launchCodex,
+      writePrompt: () => join(root, 'prompt.md'), removePrompt: vi.fn(), stampExecutor,
+      profileFor: () => ({ slug: 'fixture/repo' }), staleBaseGate });
+    return { planned, root, run: () => run(planned, { root, repo: 'we' }), dispatch, choose, createSinks, launchCodex, stampExecutor, existing,
+      cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  };
+  it.each([false, true])('direct non-Claude seam (strongerModel=%s)', async strongerModel => {
+    const f = fixture({ entry: { strongerModel } });
+    try {
+      await f.run();
+      expect(f.createSinks.mock.calls[0][0].provider).toBeTypeOf('function');
+      const [planned, options] = f.dispatch.mock.calls[0];
+      expect(planned.strongerModel).toBe(false);
+      expect(options.routeHeal()).toBeNull();
+      await options.sinks.launch({ sessionSlug: 'fixture', prompt: 'P', claimOwner: 'owner' });
+      expect(f.launchCodex).toHaveBeenCalledOnce();
+      expect(f.launchCodex).toHaveBeenCalledWith(expect.objectContaining({ repairKind: 'ci-heal', cwd: f.root,
+        policyRoute: expect.objectContaining(strongerModel ? { provider: 'codex', model: 'gpt-6-astra' } : { provider: 'codex' }) }));
+      expect(f.stampExecutor).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ci-heal',
+        decision: expect.objectContaining({ rung: strongerModel ? 'codex-alt' : 'codex' }) }));
+    } finally { f.cleanup(); }
+  });
+  it.each([
+    ['Claude', ['claude'], {}],
+    ['observed at b95ba8a47c, not a design claim: suffix chain', ['codex-alt', 'claude'], { strongerModel: true }],
+  ])('%s preserves the existing provider and stamps its sink', async (_name, value, entry) => {
+    const f = fixture({ value, entry });
+    try {
+      await f.run();
+      expect(f.createSinks.mock.calls[0][0]).not.toHaveProperty('provider');
+      const [planned, options] = f.dispatch.mock.calls[0];
+      expect(planned).toBe(f.planned);
+      expect(options).not.toHaveProperty('routeHeal');
+      await options.sinks.launch({ claimOwner: 'owner' });
+      expect(f.existing).toHaveBeenCalledOnce();
+      expect(f.stampExecutor).toHaveBeenCalledWith(expect.objectContaining({ decision: expect.objectContaining({ executor: 'claude' }) }));
+      expect(f.launchCodex).not.toHaveBeenCalled();
+    } finally { f.cleanup(); }
+  });
+  it('holds a null executor before creating sinks or dispatching', async () => {
+    const f = fixture({ route: () => ({ executor: null, reason: 'no capacity' }) });
+    try {
+      expect(await f.run()).toEqual({ held: true, reason: 'no capacity' });
+      expect(f.createSinks).not.toHaveBeenCalled();
+      expect(f.dispatch).not.toHaveBeenCalled();
+    } finally { f.cleanup(); }
+  });
+  it('wrapped Codex rung preserves the planned entry', async () => {
+    const f = fixture({ mode: 'wrapped', entry: { strongerModel: true } });
+    try {
+      await f.run();
+      expect(f.dispatch.mock.calls[0][0]).toBe(f.planned);
+      expect(f.dispatch.mock.calls[0][1]).not.toHaveProperty('routeHeal');
+      expect(f.createSinks.mock.calls[0][0]).not.toHaveProperty('provider');
+    } finally { f.cleanup(); }
+  });
+  it('stale-base hold returns before routing', async () => {
+    const f = fixture({ staleBaseGate: async () => ({ held: true, reason: 'stale base' }) });
+    try {
+      expect(await f.run()).toEqual({ held: true, reason: 'stale base' });
+      expect(f.choose).not.toHaveBeenCalled();
+      expect(f.dispatch).not.toHaveBeenCalled();
+    } finally { f.cleanup(); }
+  });
+});
+
 describe('configured capacity candidates reach the fix launcher', () => {
   const now = Date.parse('2026-11-20T15:00:00Z');
   const custom = { id: 'codex-custom', launcher: 'codex', model: 'gpt-6.1-sol', tier: 3,

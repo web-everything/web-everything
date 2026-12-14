@@ -6534,6 +6534,57 @@ care/escalation or statute-tier paths. The review daemon forwards the PR snapsho
 escalation reasons and touched paths to the session launcher; CLI defaults never
 choose the session's tier. The existing review care classifier interprets reasons.
 
+#### Repair executor routing and Claude model tier are separate
+
+The executor decision, escalation rung, review requirement, Claude model tier and
+launch wrapper are separate outputs. An executor named `claude` is not itself an
+Opus selection. A critical repair sets `requiresReview`; it does not by itself move
+an explicit repair chain to Claude.
+
+The following records implementation behavior observed at `b95ba8a47c`, rather
+than ratifying a new routing policy. The executable pins are in
+`scripts/conveyor/__tests__/fix-executor-routing.test.mjs` and
+`scripts/operations/__tests__/ci-heal-pr-dispatch.test.mjs`.
+
+For `fix.executor=codex-first` with the explicit chain
+`codex → codex-alt → argon → claude`, ordinary and critical repairs start on
+`codex`. Takeover, ruling-not-addressed, stronger-model and round-three-or-later
+repairs advance to `codex-alt` (still the Codex executor, with its alternate model).
+Two unproductive runs on the same head select `codex-alt`; three select `argon`
+(the Antigravity executor). Trigger progress and failure progress take their
+maximum, rather than adding together. Unavailable launchers are skipped. Reasons
+record the trigger, selected rung and any launcher fallback.
+
+`main-fix` selects Claude independently of chain progress. If Claude is absent
+from the eligible chain or its launcher is unavailable, the decision is held:
+wait for quota reset or clear the provider hold. The explicit executor overrides
+`fix.executor=claude` and `provider-routing` take precedence over that chain
+check, returning `fix.executor=claude` and `existing provider routing` respectively.
+
+Chain positions are relative to the eligible chain passed to the selector. For
+example, with the capacity-filtered suffix `codex-alt → claude`, ordinary work
+starts on `codex-alt`, while stronger-model work reaches Claude. A singleton
+`codex` chain keeps trigger-only work on Codex; two unproductive runs instead
+hold because escalation requires Claude and Claude was filtered out. That hold
+also directs the operator to wait for quota reset or clear the provider hold.
+
+At the CI-heal seam (`createRoutedCiHealDispatch`), a direct non-Claude decision
+replaces the provider sink, passes the selected policy route to the launcher,
+clears `strongerModel` on the dispatched copy and bypasses the existing heal
+router. A Claude decision preserves the planned entry and existing provider/heal
+routing; the eventual provider may still be selected there. A wrapped decision
+also preserves that routing. Executor stamps record the selected decision;
+they alone do not prove which provider ultimately launched. A null executor
+holds before sink creation, and a stale-base hold returns before routing.
+
+The observed Claude tier table assigns CI-heal scopes under `docs/agent/`
+(including this file) to Opus, while `AGENTS.md` and `CLAUDE.md` alone resolve to
+Sonnet. This describes the tier table, not external-provider eligibility.
+Separately, the CI-heal launch wrapper defaults on outside tests;
+`WE_WORKER_WRAPPER=on|off` overrides it, and an unset knob under Vitest leaves the
+wrapper off for test isolation. These wrapper defaults do not select a chain rung
+or a Claude model.
+
 ### When the cross-provider review seat cannot sit, wait then park; the stand-in is a configurable dimension {#cross-provider-seat-fallback}
 
 Operator ruling, 2026-10-03 (decision 4772): "Ok to wait, make it a configurable dimension". The
