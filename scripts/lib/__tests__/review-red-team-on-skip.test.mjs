@@ -3067,9 +3067,11 @@ describe('runRedTeamOnSkip', () => {
     expect(out.rows[0].why).toMatch(/^dispatch refused before start: .*behind origin\/main/);
     expect(o.capacity).toEqual({ lanes: 2, budget: { left: 2 }, remainingStarts: 1, take });
     expect(take).not.toHaveBeenCalled(); expect(o.lastDispatch.size).toBe(0);
-    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledTimes(3);
     expect(log).toHaveBeenNthCalledWith(1, 'review-daemon: mergeOnlyCarry=off (fixture); carryAcrossRebase=on (fixture)');
     expect(log.mock.calls[1][0]).toContain('red-team dispatch threw: review-dispatch:');
+    expect(log).toHaveBeenNthCalledWith(3,
+      `review-daemon: ${repo}#${pr} already-reviewed-head — red team not dispatched for head ${head.slice(0, 12)}: ${out.rows[0].why}`);
   });
   it('an unclassified dispatch error logs boom and retains all start reservations', () => {
     const take = vi.fn(), log = vi.fn();
