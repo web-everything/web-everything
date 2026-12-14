@@ -87,7 +87,7 @@ import { readReviewCiGate, formatReviewCiSkip } from '../lib/review-ci-gate-io.m
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { writeEndedJobDiagnosis } from './review-job-end-diagnosis.mjs';
-import { ESCALATION_ENV, seatTimeoutEscalation } from './review-seat-timeout-escalation.mjs';
+import { ESCALATION_ENV, MAX_CONSUMED_RUN_KEYS, consumedRunKeys, seatTimeoutEscalation } from './review-seat-timeout-escalation.mjs';
 import { heapCapArgs } from '../lib/node-heap-cap.mjs';
 import { execRead, READ_MAX_BUFFER } from '../lib/proc-read.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
@@ -1976,7 +1976,7 @@ function readSeatTimeoutRecord(slug, dir, kind, fs) {
     if (count > 64 * 1024 || count !== stat.size) throw Error('diagnostic record oversized or changed while reading');
     const record = JSON.parse(bytes.subarray(0, count).toString('utf8'));
     if (!record || typeof record !== 'object' || Array.isArray(record)
-      || kind === 'escalation' && typeof record.runKey !== 'string') throw Error('malformed diagnostic record');
+      || kind === 'escalation' && consumedRunKeys(record) === null) throw Error('malformed diagnostic record');
     return { state: 'ok', record };
   } catch (error) {
     return error.code === 'ENOENT' ? { state: 'absent' } : { state: 'read-failed', reason: 'diagnostic record unreadable or malformed' };
@@ -2062,13 +2062,15 @@ export function dispatchReviewJob({
   mkdirSync(dir, { recursive: true });
   if (leaseHeld() !== true) throw Error('dispatch lease lost');
   let decision = null, consumption = null;
-  if (!redTeamOnly) {
+  if (!redTeamOnly && !carryOnly) {
     let consumed;
     try { consumed = readEscalation(slug); }
     catch { consumed = { state: 'read-failed' }; }
-    if (consumed?.state !== 'absent' && !(consumed?.state === 'ok' && consumed.record
-      && typeof consumed.record === 'object' && !Array.isArray(consumed.record) && typeof consumed.record.runKey === 'string')) {
+    const runKeys = consumed?.state === 'absent' ? [] : consumed?.state === 'ok' ? consumedRunKeys(consumed.record) : null;
+    if (runKeys === null) {
       io.log(`review-job ${slug}: seat-timeout escalation skipped: consumption record unreadable; dispatching unchanged; operator must inspect the diagnostic`);
+    } else if (runKeys.length >= MAX_CONSUMED_RUN_KEYS) {
+      io.log(`review-job ${slug}: seat-timeout escalation skipped: consumption history full; dispatching unchanged without evicting keys; operator must investigate recurring timeouts`);
     } else {
       let ended;
       try { ended = readEnded(slug); }
@@ -2079,7 +2081,7 @@ export function dispatchReviewJob({
         if (leaseHeld() !== true) throw Error('dispatch lease lost');
         const liveRefusal = expectedHeadRefusal(expectedHead, { pr, repo }, io, { required: true });
         if (liveRefusal) return { pr, repo, ...liveRefusal };
-        consumption = { runKey: decision.runKey, fromRunId: decision.fromRunId, result: decision.result,
+        consumption = { runKey: decision.runKey, runKeys: [...runKeys, decision.runKey], fromRunId: decision.fromRunId, result: decision.result,
           at: new Date(now).toISOString(), pinnedHead: expectedHead ?? null, jobPid: null };
         try { writeEscalation(slug, consumption); }
         catch {

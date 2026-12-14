@@ -8,6 +8,10 @@ vi.mock('../../lib/settings-files.mjs', async original => ({ ...await original()
   readSettings: () => ({}), readDeclaredSettings: () => ({ settings: {}, sources: {} }),
 }));
 vi.mock('../telemetry-store.mjs', () => ({ recorderFor: () => null, setActiveRecorder: () => {} }));
+vi.mock('../../lib/review-timing-settings.mjs', async () => {
+  const { REVIEW_TIMING_DEFAULTS, FIX_TIMING_DEFAULTS } = await import('../../lib/review-timing.mjs');
+  return { resolveTimingPolicy: () => ({ review: REVIEW_TIMING_DEFAULTS, fix: FIX_TIMING_DEFAULTS }) };
+});
 
 import { ESCALATED_MODEL, ESCALATION_ENV, escalationEnabled, isOpusFamily, seatTimeoutEscalation } from '../review-seat-timeout-escalation.mjs';
 import { classifyReviewLoopOutcome, dispatchReviewJob, runReviewJob } from '../review-job.mjs';
@@ -68,6 +72,9 @@ describe('seatTimeoutEscalation: the pure first-match rules', () => {
     expect(decide(timeout(), { consumed: { runKey: timeout().runId } })).toBeNull();
     expect(decide(timeout(), { consumed: { runKey: 'older' } })).toHaveProperty('model', 'opus');
   });
+  it.each(['', 'a/b', 'a\n', 'x'.repeat(201)])('invalid consumed key %j refuses in the pure decider', runKey => {
+    expect(decide(timeout(), { consumed: { runKey } })).toBeNull();
+  });
   it.each(['codex', 'agy', undefined])('T5 provider %s cannot escalate', provider => expect(decide(timeout({ provider }))).toBeNull());
   it.each([null, undefined, false, 7, [], 'timeout', {}, { reason: 'crash' }, timeout({ model: null }), timeout({ lens: {} })])(
     'T6 malformed evidence never throws or escalates: %j', ended => expect(decide(ended)).toBeNull());
@@ -100,6 +107,16 @@ describe('seatTimeoutEscalation: the pure first-match rules', () => {
 });
 
 describe('dispatch: durable once-only consumption and independent fresh jobs', () => {
+  it('carry-only after a timeout leaves escalation available for the next full review', () => {
+    const readEnded = vi.fn(() => timeout()), readEscalation = vi.fn(() => ({ state: 'absent' }));
+    const f = fixture();
+    expect(f.dispatch({ carryOnly: true, readEnded, readEscalation }).escalation).toBeNull();
+    expect(flags(f)).toEqual([...today.slice(0, -1), '--carry-only', today.at(-1)]);
+    expect(readEnded).not.toHaveBeenCalled(); expect(readEscalation).not.toHaveBeenCalled();
+    expect(f.writes).toEqual([]); expect(f.logs).toEqual([]);
+    expect(f.dispatch().escalation.result).toBe('escalated');
+    expect(flags(f).filter(flag => flag === '--review-model=opus')).toHaveLength(1);
+  });
   it('T10 consumes before spawn, logs after pid, pins the head and drops the author actor', () => {
     const f = fixture(); const out = f.dispatch();
     expect(out.escalation.fromRunId).toBe(timeout().runId);
@@ -199,6 +216,48 @@ describe('default persistence in a private fixture directory', () => {
     expect(record).toMatchObject({ runKey: 'r'.repeat(120), jobPid: 4242, result: 'escalated' });
     expect(readFileSync(join(f.dir, 'diagnostics', 'seat-timeout-escalations.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)).toEqual([record]);
     expect(f.dispatch().escalation).toBeNull(); expect(flags(f)).toEqual(today);
+  });
+  it('A -> B -> A replay retains every consumed key across persisted dispatches', () => {
+    const f = diskFixture(timeout({ runId: 'run-A' }));
+    expect(f.dispatch().escalation).toMatchObject({ result: 'escalated', runKey: 'run-A' });
+    writeFileSync(f.endedPath, JSON.stringify(timeout({ runId: 'run-B' })));
+    expect(f.dispatch().escalation).toMatchObject({ result: 'escalated', runKey: 'run-B' });
+    writeFileSync(f.endedPath, JSON.stringify(timeout({ runId: 'run-A' })));
+    expect(f.dispatch().escalation).toBeNull(); expect(flags(f)).toEqual(today);
+    expect(f.spawns.filter(spawn => spawn.argv.includes('--review-model=opus'))).toHaveLength(2);
+  });
+  it('legacy consumption survives migration to a history of consumed keys', () => {
+    const f = diskFixture(timeout({ runId: 'run-B' }));
+    writeFileSync(f.consumptionPath, JSON.stringify({ runKey: 'run-A' }));
+    expect(f.dispatch().escalation.result).toBe('escalated');
+    writeFileSync(f.endedPath, JSON.stringify(timeout({ runId: 'run-A' })));
+    expect(f.dispatch().escalation).toBeNull(); expect(flags(f)).toEqual(today);
+  });
+  it.each(['', 'a/b', 'a\n', 'x'.repeat(201)])('invalid consumed key %j dispatches unchanged and preserves bytes', runKey => {
+    const f = diskFixture(), raw = JSON.stringify({ runKey });
+    writeFileSync(f.consumptionPath, raw);
+    const writeEscalation = vi.fn();
+    expect(f.dispatch({ writeEscalation }).escalation).toBeNull(); expect(flags(f)).toEqual(today);
+    expect(writeEscalation).not.toHaveBeenCalled(); expect(readFileSync(f.consumptionPath, 'utf8')).toBe(raw);
+    expect(f.logs.join('\n')).toContain('consumption record unreadable');
+  });
+  it.each([[], ['run-A', 'bad/key'], ['other'], Array.from({ length: 129 }, (_, i) => `run-${i}`)].map(runKeys => ({ runKeys })))(
+    'invalid consumed history %j refuses escalation and preserves bytes', ({ runKeys }) => {
+      const f = diskFixture(), raw = JSON.stringify({ runKey: 'run-A', runKeys });
+      writeFileSync(f.consumptionPath, raw);
+      const writeEscalation = vi.fn();
+      expect(f.dispatch({ writeEscalation }).escalation).toBeNull(); expect(flags(f)).toEqual(today);
+      expect(writeEscalation).not.toHaveBeenCalled(); expect(readFileSync(f.consumptionPath, 'utf8')).toBe(raw);
+      expect(f.logs.join('\n')).toContain('consumption record unreadable');
+    });
+  it('full consumed history refuses new escalations without evicting old keys', () => {
+    const f = diskFixture(), runKeys = Array.from({ length: 128 }, (_, i) => `run-${i}`);
+    const raw = JSON.stringify({ runKey: runKeys.at(-1), runKeys });
+    writeFileSync(f.consumptionPath, raw);
+    const writeEscalation = vi.fn();
+    expect(f.dispatch({ writeEscalation }).escalation).toBeNull(); expect(flags(f)).toEqual(today);
+    expect(writeEscalation).not.toHaveBeenCalled(); expect(readFileSync(f.consumptionPath, 'utf8')).toBe(raw);
+    expect(f.logs.join('\n')).toContain('consumption history full');
   });
   it.each(['EACCES', 'bad-json', 'overflow', 'bad-shape'])('T24b-e %s refuses escalation and preserves file bytes', mode => {
     const f = diskFixture(); const raw = mode === 'bad-json' ? '{' : mode === 'overflow' ? ' '.repeat(65537) : mode === 'bad-shape' ? '{"runKey":7}' : '{"runKey":"older"}';
