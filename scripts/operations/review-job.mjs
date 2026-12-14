@@ -708,7 +708,10 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     // The carry's own resolver is its only source (logged with that source); no timing setting governs it.
     carryAcrossRebaseSetting: () => resolveCarryAcrossRebase({ env, readFile }),
     mergeOnlyCarrySetting: () => resolveMergeOnlyCarry({ env, readFile }),
-    mergeOnlyMove: move => mergeOnlyMove({ ...move, exec: (file, args, options) => execRead(file, args, { ...options, cwd: root, env }) }),
+    mergeOnlyMove: move => mergeOnlyMove({ ...move, exec: (file, args, options) => {
+      const targetCwd = planReviewDispatch({ pr: 1, repo: move.repo, home: env.HOME }).laneRepo;
+      return exec(file, args, { ...options, cwd: targetCwd, env });
+    } }),
     carryAcrossClearedHeadSetting: () => resolveCarryAcrossClearedHead({ env, readFile }),
     readSourceRedTeamStatus: ({ repo, pr, head }) => readStatus({ repo, pr, head, env }),
     readSourceRedTeamWitness: ({ repo, pr, head }) => readWitness({ repo, pr, head, env }),

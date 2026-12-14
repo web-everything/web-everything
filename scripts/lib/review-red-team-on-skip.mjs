@@ -10,6 +10,7 @@ import { listRunIds, readRun, sharedRunsDir } from '../operations/run-store.mjs'
 import { assertRunRecord, isValidRunId } from '../operations/run-record.mjs';
 import { resolveRunScanSettings } from './stream-filter-runs.mjs';
 import { runBacklogOnlyPrep, readBacklogOnlyNetFiles } from './red-team-backlog-only.mjs';
+import { defaultGitDirFor } from '../operations/free-scope-io.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { isUnderTest } from './under-test.mjs';
 import { createHash } from 'node:crypto';
@@ -1142,7 +1143,11 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     : readBacklogOnlyNetFiles(key),
   exec = execFileSync, cwd = process.cwd(), mainRef = 'origin/main',
   proveMove = move => proveCardOnlyHeadMove({ ...move, exec, cwd, mainRef }),
-  proveMergeOnlyMove = move => mergeOnlyMove({ ...move, exec: (file, args, options) => exec(file, args, { ...options, cwd, env }) }),
+  proveMergeOnlyMove = move => mergeOnlyMove({ ...move, exec: (file, args, options) => {
+    const targetCwd = defaultGitDirFor(repo, { env });
+    if (!targetCwd) throw Error('merge-only target repository checkout unavailable');
+    return exec(file, args, { ...options, cwd: targetCwd, env });
+  } }),
   mergeOnlyCarry, carryAcrossRebase,
   readWitness = readEvidence === readDrainRedTeamEvidence && readStatus === readRedTeamStatus
     ? key => readRecoveryWitness({ ...key, env }) : null,

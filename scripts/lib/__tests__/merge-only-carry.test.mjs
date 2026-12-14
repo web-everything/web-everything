@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as carry from '../rebase-verdict-carry.mjs';
 import { planRedTeamOnSkip, runRedTeamOnSkip } from '../review-red-team-on-skip.mjs';
+import { createReviewJobIo } from '../../operations/review-job.mjs';
 import { buildExitRulingMark } from '../../conveyor/exit-ruling-mark.mjs';
 import { buildMqFailureRoute } from '../mq-failure-route.mjs';
 import { isKnownMachineBody } from '../accept-carry-forward.mjs';
@@ -39,8 +40,8 @@ const fixture = () => ({ repo, env: {}, refusals: [{ kind: 'already-reviewed-hea
 
 describe('merge-only topology and contribution proof', () => {
   const state = usePolicyFixture(2_000_000);
-  function gitFixture(kind = 'clean') {
-    const cwd = join(state.root, 'repo'); mkdirSync(cwd);
+  function gitFixture(kind = 'clean', directory = 'repo') {
+    const cwd = join(state.root, directory); mkdirSync(cwd, { recursive: true });
     const env = { PATH: process.env.PATH, HOME: state.root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture',
       GIT_AUTHOR_DATE: '2026-12-13T12:00:00Z', GIT_COMMITTER_DATE: '2026-12-13T12:00:00Z' };
@@ -60,8 +61,59 @@ describe('merge-only topology and contribution proof', () => {
       if (args[0] === 'fetch') { expect(args).toEqual(['fetch', 'origin', 'main']); return ''; }
       return execFileSync(file, args, { ...options, cwd, env, timeout: 10_000, stdio: ['pipe', 'pipe', 'pipe'] });
     };
-    return { cwd, git, write, commit, exec, fromSha, toSha, base, p2 };
+    return { cwd, env, git, write, commit, exec, fromSha, toSha, base, p2 };
   }
+  function siblingFixture() {
+    const target = gitFixture('clean', 'workspace/frontierui');
+    const caller = join(state.root, 'we'); mkdirSync(caller);
+    execFileSync('git', ['init', '-q', '-b', 'main', caller], { env: target.env });
+    expect(() => execFileSync('git', ['cat-file', '-e', target.toSha],
+      { cwd: caller, env: target.env, stdio: 'pipe' })).toThrow();
+    const f = fixture();
+    f.repo = 'frontier-ui/frontierui'; f.env = target.env;
+    f.refusals[0].headSha = target.toSha;
+    f.rawPrs[0].headRefOid = target.toSha;
+    f.rawPrs[0].comments = thread().slice(0, 4).map(comment => ({ ...comment,
+      body: comment.body.replaceAll(oldHead, target.fromSha).replaceAll(repo, f.repo) }));
+    delete f.proveMergeOnlyMove;
+    const exec = vi.fn((file, args, options) => {
+      // Only transport is stubbed: all object/topology reads honor the adapter's cwd.
+      if (file === 'git' && args[0] === 'fetch') return '';
+      return execFileSync(file, args, { ...options, stdio: 'pipe' });
+    });
+    return { target, caller, f, exec };
+  }
+  function siblingPlan(adapter, { f, caller, exec }) {
+    if (adapter === 'review job') {
+      const io = createReviewJobIo({ root: caller, env: f.env, exec });
+      return planRedTeamOnSkip({ ...f, proveMergeOnlyMove: move => io.mergeOnlyMove({ ...move, repo: f.repo }) })[0];
+    }
+    return runRedTeamOnSkip({ ...f, cwd: caller, exec, now: () => f.now,
+      plan: { refusals: f.refusals }, capacity: { lanes: 1, live: 0, max: 8, remainingStarts: 1 },
+      dispatch: () => ({ jobPid: 42 }), provider: { readPrState: () => f.rawPrs[0] },
+      readComments: () => f.rawPrs[0].comments, readReviews: () => [], readCompleteReviews: () => [],
+      readHeadFiles: () => ({ ok: false }), readCarriedCheck: () => false,
+      publishCarriedCheck: null, publishCheck: null, settle: vi.fn(), syncLabels: vi.fn(), escalate: vi.fn(), log: vi.fn(),
+    }).rows[0];
+  }
+  it.each(['recovery planner', 'review job'])('MO18 %s proves a sibling PR using objects only in its target checkout', adapter => {
+    const f = siblingFixture();
+    expect(siblingPlan(adapter, f)).toMatchObject({ action: 'review', carryOnly: true });
+    expect(f.exec).toHaveBeenCalled();
+    expect(f.exec.mock.calls.every(([file, , options]) => file === 'git' && options.cwd === f.target.cwd)).toBe(true);
+    expect(f.exec.mock.calls.filter(([, args]) => args[0] === 'fetch')).toHaveLength(1);
+  });
+  it.each(['recovery planner', 'review job'])('MO19 %s refuses an unavailable target checkout without caller Git', adapter => {
+    const f = siblingFixture();
+    f.f.env = { ...f.f.env, HOME: join(state.root, 'missing-home') };
+    expect(siblingPlan(adapter, f).carryOnly).not.toBe(true);
+    expect(f.exec).not.toHaveBeenCalled();
+  });
+  it.each(['recovery planner', 'review job'])('MO20 %s refuses an unknown repository without caller Git', adapter => {
+    const f = siblingFixture(); f.f.repo = 'unknown/project';
+    expect(siblingPlan(adapter, f).carryOnly).not.toBe(true);
+    expect(f.exec).not.toHaveBeenCalled();
+  });
   it('MO1 a server-style clean merge carries the identical contribution', () => {
     const f = gitFixture();
     expect(carry.mergeOnlyMove(f)).toMatchObject({ ok: true, fromSha: f.fromSha, toSha: f.toSha, mainParent: f.p2,
