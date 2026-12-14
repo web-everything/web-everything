@@ -1338,6 +1338,7 @@ export function shapeDispatchRead(raw, { num, expectedWithinMinutes, groupMember
     // THE PR THIS DISPATCH REPAIRS, and (CI-heal only) WHY — riding the `read` finding so the effect payload
     // (`dispatchLaneOperation`'s `dispatch` step) can carry them without re-deriving them from `launch` a
     // second time. `null` for build/prepare/prepare-decision, which never have a `launch.pr` to report.
+    repo: repairsExistingPr ? dispatchRepo : null,
     pr: launch.pr != null ? Number(launch.pr) : null,
     reason: launch.reason != null ? String(launch.reason) : null,
     // #3168 — see `KIND_DECLARES_OCCUPANCY_ON_DISPATCH`'s docblock for why this is a STATIC per-kind fact, not
@@ -1496,6 +1497,7 @@ export function dispatchLaneOperation({ readTick } = {}) {
             // and, for CI-heal, the reason it fired — so a run record read after a restart (or the durable
             // comment the fix briefs post) can say which PR this dispatch was FOR without re-deriving it from
             // the tick. `null` for build/prepare/prepare-decision, same as on `read`.
+            repo: read.repo ?? null,
             pr: read.pr,
             reason: read.reason,
             // #3168 — carried onto the EFFECT PAYLOAD too, not just `read`/`verdict`: the payload is what the
