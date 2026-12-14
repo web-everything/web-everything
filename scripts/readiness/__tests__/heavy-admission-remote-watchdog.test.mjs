@@ -166,6 +166,25 @@ it('W14 keeps first finished evidence when subsequent telemetry fails',async()=>
   f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(resolve=>o.endedSignal?.addEventListener('abort',()=>resolve({mode:'unconfirmed',reason:'ambiguous-result'})));});
   expect(await run(f)).toEqual({handled:false});expect(existsSync(marker(f))).toBe(false);
 });
+it('W14 deadline during grace keeps the marker when telemetry goes offline and the executor never settles',async()=>{
+  const f=fixture(),read=f.readTelemetry;
+  f.timeoutMs=2000;
+  Object.assign(f.env,{WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'100',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'200',WE_HEAVY_REMOTE_WATCHDOG_GRACE_MS:'60000'});
+  let accepted=false;
+  f.readTelemetry=vi.fn(()=>{
+    if(!f.options)return read();
+    if(accepted)throw new Error('offline');
+    accepted=true;return f.sample();
+  });
+  f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(()=>{});});
+  const start=performance.now();
+  expect(await run(f)).toEqual({handled:true,exitCode:124});
+  expect(accepted).toBe(true);expect(f.readTelemetry.mock.calls.length).toBeGreaterThanOrEqual(3);
+  expect(f.settledAt-start).toBe(1900); // Deadline at 1700 ms, then the 200 ms cancel wait, inside the 60 s grace.
+  expect(existsSync(marker(f))).toBe(true);
+  expect(f.options.signal.aborted).toBe(true);expect(f.options.endedSignal.aborted).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
 it('W14 finished evidence for an earlier run cannot confirm a newly identified run',async()=>{
   const f=fixture(),first='r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',second='r-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   f.remoteExec=vi.fn(o=>{

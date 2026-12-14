@@ -1681,7 +1681,7 @@ export async function runWithRemoteDecision({
   const confirmFinished = async (stopped = new Promise(() => {}), signal) => {
     if (!executionRun || signalled) return false;
     if (endedController?.signal.aborted && !remoteSettled) return false;
-    if (finishedEvidence?.run === executionRun) {
+    if (remoteSettled && finishedEvidence?.run === executionRun) {
       terminated = true;
       log(`heavy-admission: remote run ${executionRun} finished per fresh telemetry; termination confirmed without a verified receipt, rerunning through local admission\n`);
       return true;
