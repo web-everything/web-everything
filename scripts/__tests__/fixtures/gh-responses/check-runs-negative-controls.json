@@ -1,0 +1,5 @@
+{
+  "description": "Synthetic negative controls; only unknown-commit-check-runs.txt is the reviewer-confirmed live response.",
+  "legacyNotFound": "gh: Not Found (HTTP 404)",
+  "unrelatedValidation": "gh: Validation Failed (HTTP 422)"
+}

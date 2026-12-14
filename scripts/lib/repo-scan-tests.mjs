@@ -52,6 +52,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/ci/__tests__/ci-secrets.test.mjs', 'scripts/lib/repo-scan-tests.mjs'],
   },
   {
+    test: 'scripts/__tests__/verify-lane.test.mjs', scope: 'files',
+    why: 'pins unknown-subcommand refusal before target repository resolution',
+    matches: (f) => f === 'scripts/verify-lane.mjs',
+    inputs: ['scripts/__tests__/verify-lane.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',

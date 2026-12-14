@@ -3,6 +3,7 @@ import { redTeamCheckRunPayload, postRedTeamCheckRun, postRedTeamPublicationHold
 import { redTeamEnqueueHold } from './drain-queue-safety.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { isUnderTest } from './under-test.mjs';
+import { scrubPublish } from './secret-scrub.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
@@ -29,7 +30,8 @@ export function pidExistence(pid, kill = (p, s) => process.kill(p, s)) {
   }
 }
 import { redTeamEnabled, redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
-import { readRedTeamProbes, redTeamForHead, redTeamResultCommentForHead } from './red-team-gate.mjs';
+import { readRedTeamProbes, redTeamForHead, redTeamResultCommentForHead, readConfirmedBreaks, readRedTeamDisposition, redTeamHoldPendingOnly } from './red-team-gate.mjs';
+import { readSealedStatus } from './red-team-sealed-status.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
 import { completedRedTeamSeat } from './red-team-run-result.mjs';
 import { latestAcceptRecord } from './accept-carry-forward.mjs';
@@ -745,6 +747,22 @@ export function withRedTeamStatusClaim(path, write, { readPidStart = pidStartTim
   }
 }
 
+/** Pure display of normalized blocking loci; finding prose never reaches a check summary. */
+export function redTeamBreakLocus(items) {
+  const indexed = value => Number.isInteger(value) ? value : Infinity;
+  const entries = (Array.isArray(items) ? items : []).filter(x => x && typeof x === 'object' && !Array.isArray(x));
+  entries.sort((a, b) => a.rank - b.rank || indexed(a.index) - indexed(b.index));
+  const loci = [...new Set(entries.map(x => {
+    const file = typeof x.file === 'string' && /^[A-Za-z0-9._/@+-]{1,160}$/.test(x.file)
+      && !scrubPublish(x.file).length ? x.file : 'unnamed location';
+    const line = Number.isSafeInteger(x.line) && x.line > 0 ? `:${x.line}` : '';
+    const category = typeof x.category === 'string' && /^[a-z][a-z-]{0,39}$/.test(x.category)
+      && !scrubPublish(x.category).length ? x.category : 'unclassified';
+    return `${file}${line} (${category})`;
+  }))];
+  return loci.length ? loci[0] + (loci.length > 1 ? `; +${loci.length - 1} more` : '') : null;
+}
+
 /** CAS and atomic rename share a reclaimable recovery claim; a loser never rolls back the winner. */
 export function recordRedTeamStatus(input, options = {}) {
   const underTest = isUnderTest(options.env) || isUnderTest();
@@ -850,7 +868,9 @@ export function recordRedTeamStatus(input, options = {}) {
           return report({ published: false, refused: true, reason: safeReason(appWriter.reason) });
         }
         if (!remoteHold) preHold = setRemoteHold(`${input.status} round publication in progress`);
-        let hold = 'red-team evidence unreadable; inspect the PR thread';
+        // Red-team check hold text: readable blocking disposition wins; failed reads name known head-bound breaks.
+        const BREAK_REASON = 'post-accept red team confirmed a break requiring send-back';
+        let hold = null;
         let sendBack = input.sendBack === true;
         let checkStatus = input.status;
         if (input.status === 'finished') {
@@ -864,15 +884,48 @@ export function recordRedTeamStatus(input, options = {}) {
               catch { /* logging cannot fail the persisted local write */ }
             }
           }
+          const findingsLocus = findings => redTeamBreakLocus((Array.isArray(findings) ? findings : [])
+            .filter(f => f && (f.confirmedByRecheck === true || f.confirmed === true)).map(f => ({ ...f, rank: 0 })));
+          const sealedLocus = sealed => Array.isArray(sealed?.breaks) ? redTeamBreakLocus(sealed.breaks.flatMap(key => {
+            try { const k = JSON.parse(key); return Array.isArray(k) && k.length >= 4
+              ? [{ rank: 0, category: k[0], file: k[2], line: k[3] }] : []; } catch { return []; }
+          })) : findingsLocus(sealed?.findings);
+          let source = 'PR thread unreadable';
           try {
             const comments = options.comments ?? readCompletePrComments(input.pr, { repo: input.repo,
               exec: (_file, args, opts) => gh(args, opts) });
+            source = 'live PR view unreadable';
             const live = JSON.parse(gh(['pr', 'view', String(input.pr), '--repo', input.repo, '--json', 'headRefOid,labels'],
               { encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
-            if (live?.headRefOid !== head || !Array.isArray(live.labels)) throw Error('red-team live head or labels unreadable');
+            if (!Array.isArray(live?.labels)) throw Error(source);
+            source = "live PR head differs from this round's head";
+            if (live.headRefOid !== head) throw Error(source);
+            source = 'hold evaluation failed';
+            const policy = input.confirmedBreaks ?? readConfirmedBreaks({ env: writerEnv }).value;
             hold = redTeamEnqueueHold({ ...input, head, comments, scheduled: true,
-              recorded: input.result === 'ran', env: options.env ?? process.env });
-          } catch { /* unreadable evidence retains the hold */ }
+              recorded: input.result === 'ran', env: writerEnv, confirmedBreaks: policy });
+            // HT21 may inject a failure under test; its return value never replaces the mandatory gate.
+            if (underTest) options.enqueueHold?.();
+            if (hold === BREAK_REASON) {
+              try {
+                const disposition = (options.dispositionReader ?? readRedTeamDisposition)({ comments, pr: input.pr, head,
+                  env: writerEnv, repo: input.repo, setting: policy, standingRuling: input.standingRuling });
+                const entries = [disposition?.sendBack, disposition?.held].flatMap((bucket, rank) =>
+                  (Array.isArray(bucket) ? bucket : []).filter(f => f && typeof f === 'object' && !Array.isArray(f) && f.unsealed !== true)
+                    .map(f => ({ ...f, rank })));
+                const locus = !redTeamHoldPendingOnly(disposition) && redTeamBreakLocus(entries);
+                if (locus) hold = safeReason(`${BREAK_REASON}: ${locus}`);
+              } catch { /* A changed or unreadable second disposition never replaces the blocking reason. */ }
+            }
+          } catch {
+            let locus = null;
+            try { locus = sealedLocus(readSealedStatus({ repo: input.repo, pr: input.pr, head, env: writerEnv })); }
+            catch { /* No sealed location proved; continue to this round's confirmed findings. */ }
+            locus ??= findingsLocus(typeof input.result === 'object' ? input.result?.findings : null);
+            hold = sendBack ? safeReason(`red-team round confirmed a break requiring send-back: ${locus ?? 'break location unreadable'}; ${source}`)
+              : locus ? safeReason(`red-team round recorded a confirmed break: ${locus}; ${source}; send-back not verified`)
+                : 'red-team evidence unreadable; inspect the PR thread';
+          }
           // A result not yet sealed or not yet posted (the sealer failed, none was given, or its post failed) is no break:
           // it must not publish FAILURE (R907). It publishes the check as in progress, which still holds merge-gate
           // (fail closed) without naming a break. A confirmed break or unknown evidence keeps its failure.
