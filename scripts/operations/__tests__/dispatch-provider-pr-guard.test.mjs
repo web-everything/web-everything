@@ -273,13 +273,19 @@ describe.each(['claude', 'probation', 'mechanical', 'codex fallback'])('provider
       const readLivePr = vi.fn(() => ({ open: true }));
       const resolveSmoke = vi.fn(() => ({ allowSentinel: false }));
       const spawnAgent = vi.fn(() => '');
+      // The stubbed launcher is available regardless of host binaries or quota records.
+      const providerAvailable = vi.fn(provider => provider === 'claude');
       const f = sink(readLivePr, {
         provider: undefined, modes: { fix: 'agent', 'ci-heal': 'agent' }, probationLaunch: 'off',
-        allowSentinel: true, spawnEnv: { WE_SMOKE_ALLOW_REAL_WORKER: '0' }, resolveSmoke, spawnAgent,
+        allowSentinel: true, spawnEnv: { WE_SMOKE_ALLOW_REAL_WORKER: '0' }, resolveSmoke, spawnAgent, providerAvailable,
       });
       await f.run({ launchKind, pr: 999998, sessionSlug: `${launchKind}-999998`,
         routing: { model: 'sonnet', effort: 'high', reason: 'fixture',
           policyRoute: { provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high', fallback: [] } },
+      });
+      expect(providerAvailable).toHaveBeenCalledTimes(1);
+      expect(providerAvailable).toHaveBeenCalledWith('claude', {
+        provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high', fallback: [],
       });
       expect(spawnAgent).toHaveBeenCalledTimes(1);
       expect(f.releaseLane).not.toHaveBeenCalled();
