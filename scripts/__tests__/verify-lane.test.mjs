@@ -3058,6 +3058,140 @@ describe('item 98 — --help prints usage without running the gate', () => {
   }
 });
 
+describe('status leaves markers and registrations byte-identical', () => {
+  let createHash;
+  let env;
+  beforeEach(async () => {
+    ({ createHash } = await import('node:crypto'));
+    for (const name of ['green', 'coord', 'bin']) mkdirSync(join(lockRoot, name));
+    for (const name of ['npx', 'vitest']) {
+      const shim = join(lockRoot, 'bin', name);
+      writeFileSync(shim, `#!${process.execPath}\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(lockRoot, 'shim.log'))}, JSON.stringify(process.argv) + '\\n');\nprocess.exit(1);\n`);
+      chmodSync(shim, 0o755);
+    }
+    env = {
+      ...gateScrubbedEnv(),
+      WE_TOOLS_ROOT_REEXEC: VERIFY_ROOT,
+      WE_VERIFY_GREEN_LEDGER_DIR: join(lockRoot, 'green'),
+      WE_COORDINATION_ROOT: join(lockRoot, 'coord'),
+      PATH: join(lockRoot, 'bin') + ':' + process.env.PATH,
+    };
+  });
+
+  function snap() {
+    const paths = {};
+    function walk(root) {
+      paths[root] = 'directory';
+      for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const path = join(root, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else {
+          expect(entry.isFile(), path).toBe(true);
+          paths[path] = createHash('sha256').update(readFileSync(path)).digest('hex');
+        }
+      }
+    }
+    walk(dir);
+    walk(lockRoot);
+    return paths;
+  }
+  function seedRed() {
+    writeFileSync(marker(), JSON.stringify({ sha: headSha(), status: 'red', startedAt: 'x', finishedAt: 'y', suites: 'gate', exitCode: 1 }) + '\n');
+  }
+  function invoke(args) {
+    const before = snap();
+    const result = spawnSync('node', [VERIFY_LANE, ...args], { cwd: dir, encoding: 'utf8', env, timeout: 20000 });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.signal, result.stderr).toBeNull();
+    expect(result.stderr).not.toContain('⏱ gate execution starting');
+    expect(snap()).toEqual(before);
+    return result;
+  }
+  const lastLine = result => result.stdout.trim().split('\n').pop();
+  const json = result => JSON.parse(lastLine(result));
+
+  it.each([
+    [false, false], [false, true], [true, false], [true, true],
+  ])('T1a: status matches check (red marker=%s, require verified=%s)', (red, required) => {
+    if (red) seedRed();
+    const args = ['--gate=true', '--json', ...(required ? ['--require-verified'] : [])];
+    const check = invoke(['check', ...args]);
+    expect(check.status).toBe(2);
+    expect(json(check)).toMatchObject({ ok: false, status: red ? 'red' : 'absent', reason: red ? 'verify-red' : 'unverified' });
+    const status = invoke(['status', ...args]);
+    expect(status.status).toBe(check.status);
+    expect(lastLine(status)).toBe(lastLine(check));
+  });
+
+  it('T1a: plain status --json matches check without starting a gate', () => {
+    const check = invoke(['check', '--json']);
+    expect(check.status).toBe(2);
+    expect(json(check)).toMatchObject({ status: 'absent', reason: 'unverified' });
+    const status = invoke(['status', '--json']);
+    expect(status.status).toBe(check.status);
+    expect(lastLine(status)).toBe(lastLine(check));
+  });
+
+  it.each([false, true])('T1b: bounded wait matches check apart from elapsed timing (red marker=%s)', red => {
+    if (red) seedRed();
+    const args = ['--gate=true', '--wait=50', '--json'];
+    const check = invoke(['check', ...args]);
+    const status = invoke(['status', ...args]);
+    expect(status.status).toBe(check.status);
+    const { waited: checkWaited, ...checkVerdict } = json(check);
+    const { waited: statusWaited, ...statusVerdict } = json(status);
+    expect(checkWaited).toBeDefined();
+    expect(statusWaited).toBeDefined();
+    expect(statusVerdict).toEqual(checkVerdict);
+  });
+
+  it.each(['--wait', '--wait=abc'])('T1b: invalid wait %s matches check and refuses', wait => {
+    const check = invoke(['check', '--gate=true', wait, '--json']);
+    expect(check.status).toBe(3);
+    expect(json(check)).toMatchObject({ status: 'error', reason: 'bad-wait' });
+    const status = invoke(['status', '--gate=true', wait, '--json']);
+    expect(status.status).toBe(check.status);
+    expect(lastLine(status)).toBe(lastLine(check));
+  });
+
+  it.each([false, true])('T1c: unknown verbs refuse before any write, including dry-run (red marker=%s)', red => {
+    if (red) seedRed();
+    const expected = {
+      status: 'error', reason: 'unknown-subcommand',
+      detail: 'unknown subcommand "bogus"; use check (or status) for a read-only verdict',
+    };
+    for (const args of [['bogus', '--json'], ['bogus', '--dry-run', '--json']]) {
+      const result = invoke(args);
+      expect(result.status).toBe(3);
+      expect(json(result)).toEqual(expected);
+    }
+    const plain = invoke(['bogus']);
+    expect(plain.status).toBe(3);
+    expect(plain.stdout).toBe('');
+    expect(plain.stderr.trim().split('\n').pop()).toBe(`verify-lane: ${expected.detail}`);
+  });
+
+  it('T1d: unknown verb refuses before reading even a nonexistent target repository', () => {
+    const result = invoke(['bogus', '--json', `--repo=${join(dir, 'does-not-exist')}`]);
+    expect(result.status).toBe(3);
+    expect(json(result)).toMatchObject({ status: 'error', reason: 'unknown-subcommand' });
+  });
+
+  it.each(['--help', '-h'])('T1e: %s wins over an unknown verb without writes', flag => {
+    const result = invoke(['bogus', flag]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('check|status');
+  });
+
+  it('status --dry-run retains the check gate-plan precedence without writes', () => {
+    const check = invoke(['check', '--dry-run', '--json']);
+    const status = invoke(['status', '--dry-run', '--json']);
+    expect(check.status).toBe(0);
+    expect(status.status).toBe(check.status);
+    expect(lastLine(status)).toBe(lastLine(check));
+  });
+});
+
 describe('build finalGateStandards preview', () => {
   beforeEach(() => {
     const preferences = join(dir, '.git', 'platform-preferences.json');
