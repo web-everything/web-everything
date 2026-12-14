@@ -1962,7 +1962,8 @@ export function readLivePrState({ repo, pr }, {
   const refuse = (refusal) => ({ open: false, refusal });
   try {
     const result = JSON.parse(run([
-      'pr', 'view', String(pr), '--repo', `github.com/${repo}`, '--json', 'number,state,url',
+      // Bare owner/name, the shape every other caller uses; GH_HOST below pins the host and the URL check verifies it.
+      'pr', 'view', String(pr), '--repo', repo, '--json', 'number,state,url',
     ], {
       encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024,
       env: { ...process.env, GH_HOST: 'github.com' }, throttle: { noMemo: true },

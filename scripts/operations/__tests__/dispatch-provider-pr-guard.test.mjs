@@ -88,7 +88,7 @@ describe.each([false, true])('provider guard wrapped=%s', wrapped => {
     expect(githubRun).toHaveBeenCalledTimes(1);
     expect(githubRun.mock.calls[0][0]).toBe('gh');
     expect(githubRun.mock.calls[0][1]).toEqual([
-      'pr', 'view', String(pr), '--repo', `github.com/${repo}`, '--json', 'number,state,url',
+      'pr', 'view', String(pr), '--repo', repo, '--json', 'number,state,url',
     ]);
   });
   it('effective env opt-in admits the deliberate smoke without a PR read', () => {
@@ -329,7 +329,7 @@ describe('readLivePrState', () => {
     const run = vi.fn(() => response());
     expect(io.readLivePrState({ repo, pr }, { run })).toEqual({ open: true });
     expect(run).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenCalledWith(['pr', 'view', String(pr), '--repo', `github.com/${repo}`, '--json', 'number,state,url'], {
+    expect(run).toHaveBeenCalledWith(['pr', 'view', String(pr), '--repo', repo, '--json', 'number,state,url'], {
       encoding: 'utf8', timeout: 30_000, maxBuffer: 1048576,
       env: { ...process.env, GH_HOST: 'github.com' }, throttle: { noMemo: true },
     });
