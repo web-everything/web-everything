@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { afterEach, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newReviewRunId, newRunRecord, readRun, writeRun } from '../../operations/run-store.mjs';
@@ -874,3 +875,175 @@ it.each(journalReaders.flatMap(reader => [0, 5000].map(gapMs => ({ ...reader, ga
     expect(result.loopPayload ?? result.newest).toEqual(rejection);
   },
 );
+
+describe('oversized or legacy incomplete index cannot prove absence', () => {
+  const fullMaxBytes = 4 * 1024 * 1024;
+  const now = () => 10_000;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now());
+  });
+  afterEach(() => vi.useRealTimers());
+
+  // Snapshot the entire fixture, including directories, dot-files and poison markers.
+  function snapshot(root) {
+    const files = {};
+    function visit(dir, prefix = '') {
+      for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const name = `${prefix}${entry.name}`, path = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files[`${name}/`] = null;
+          visit(path, `${name}/`);
+        } else {
+          expect(entry.isFile()).toBe(true);
+          files[name] = createHash('sha256').update(readFileSync(path)).digest('hex');
+        }
+      }
+    }
+    visit(root);
+    return files;
+  }
+
+  function fill(f, maxParsesPerCall = 300) {
+    const before = snapshot(f.root), warn = vi.fn();
+    const result = backfillAllReviewRuns({ runsDir: f.runsDir, maxParsesPerCall, now, warn });
+    const after = snapshot(f.root);
+    // No lock, atomic temporary, open-plane backfill or poison path may be left behind.
+    const { 'runs-review-index.json': oldIndex, ...otherBefore } = before;
+    const { 'runs-review-index.json': newIndex, ...otherAfter } = after;
+    expect(newIndex).toBeTypeOf('string');
+    expect(otherAfter).toEqual(otherBefore);
+    expect(warn).not.toHaveBeenCalled();
+    return result;
+  }
+
+  function readUnchanged(f) {
+    const before = snapshot(f.root), read = vi.fn(id => readRun(id, f.runsDir));
+    const result = readCompleteReviewRunsForPr(f.runsDir, f.repo, f.pr, { read });
+    expect(snapshot(f.root)).toEqual(before);
+    expect(read).not.toHaveBeenCalled(); // Full mode validates identities without parsing payloads.
+    return result;
+  }
+
+  function base(complete = true) {
+    const root = mkdtempSync(join(tmpdir(), 'rel-resource-')); roots.push(root);
+    const runsDir = join(root, 'runs'); mkdirSync(runsDir);
+    writeFileSync(join(root, '.fixture-note'), 'reader and writer write-set control');
+    const f = { root, runsDir, repo: 'o/r', pr: 7, ids: ['review-pr-b', 'review-pr-a'] };
+    f.run = newRunRecord({ id: 'review-pr-a', op: 'review-pr', input: { repo: f.repo, pr: f.pr } });
+    f.run.verdict = { verdict: 'accept' };
+    journalPayload(f, f.run, 2);
+    journalPayload(f, { ...f.run, id: 'review-pr-b' }, 3);
+    journalPayload(f, { ...f.run, id: 'review-pr-other', input: { repo: f.repo, pr: 8 } }, 4);
+    if (complete) {
+      expect(fill(f)).toEqual({ complete: true, parsed: 3 });
+      expect(readUnchanged(f)).toEqual(f.ids); // T2: every mutated B0 starts with a usable proof.
+    }
+    return f;
+  }
+
+  it.each([
+    { label: 'T1a refuses one byte above', bytes: fullMaxBytes + 1, refused: true },
+    { label: 'T1b accepts exactly', bytes: fullMaxBytes, refused: false },
+  ])('$label the 4 MiB full-index limit', ({ bytes, refused }) => {
+    const f = base(), path = reviewRunIndexPath(f.runsDir), text = readFileSync(path, 'utf8');
+    const padded = text + ' '.repeat(bytes - Buffer.byteLength(text));
+    expect(JSON.parse(padded)).toEqual(JSON.parse(text)); // Whitespace preserves the entries digest.
+    writeFileSync(path, padded);
+    expect(statSync(path).size).toBe(bytes);
+    expect(readUnchanged(f)).toEqual(refused ? null : f.ids);
+  });
+
+  it.each(['bare legacy entries', 'complete open plane'])('T1c refuses %s without a full-store proof', kind => {
+    const f = base(), path = reviewRunIndexPath(f.runsDir);
+    if (kind === 'bare legacy entries') {
+      const index = JSON.parse(readFileSync(path, 'utf8'));
+      writeFileSync(path, JSON.stringify(index.fullReviewRuns.entries));
+    } else {
+      const warn = vi.fn();
+      expect(backfillReviewRunIndex({ runsDir: f.runsDir, repo: f.repo, openPrs: new Set([7, 8]), maxParses: 300, now, warn }).complete).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+      const index = JSON.parse(readFileSync(path, 'utf8'));
+      delete index.fullReviewRuns;
+      writeFileSync(path, JSON.stringify(index));
+      expect(readReviewRunIndex(f.runsDir, f.repo, f.pr)).toEqual(f.ids);
+    }
+    expect(readUnchanged(f)).toBeNull();
+  });
+
+  // Missing and malformed JSON are already pinned by "missing/corrupt index proof
+  // does not control the independent named-candidate proof" above.
+  it('T1d refuses an unreadable index', context => {
+    if (process.getuid?.() === 0) {
+      console.warn('T1d unreadable index skipped: root can read chmod 000 files');
+      context.skip();
+    }
+    const f = base(), path = reviewRunIndexPath(f.runsDir);
+    const before = snapshot(f.root), mode = statSync(path).mode & 0o777;
+    chmodSync(path, 0o000);
+    try {
+      expect(readCompleteReviewRunsForPr(f.runsDir, f.repo, f.pr)).toBeNull();
+    } finally { chmodSync(path, mode); }
+    expect(snapshot(f.root)).toEqual(before);
+  });
+
+  it('T1e refuses a complete index truncated mid-record', () => {
+    const f = base(), path = reviewRunIndexPath(f.runsDir), text = readFileSync(path, 'utf8');
+    writeFileSync(path, text.slice(0, Math.floor(text.length / 2)));
+    expect(readUnchanged(f)).toBeNull();
+  });
+
+  it.each([
+    { label: 'T1f(i)', field: 'all', value: false },
+    { label: 'T1f(ii)', field: 'validationVersion', value: 0 },
+  ])('$label refuses completeness with $field=$value', ({ field, value }) => {
+    const f = base(), path = reviewRunIndexPath(f.runsDir), index = JSON.parse(readFileSync(path, 'utf8'));
+    index.fullReviewRuns.completeness[field] = value;
+    writeFileSync(path, JSON.stringify(index));
+    expect(readUnchanged(f)).toBeNull();
+  });
+
+  // T1f(iii): "full proof refuses missing row and the next backfill repairs it".
+  // T1f(iv): "full backfill eviction refuses index absence while an independent complete scan can prove it".
+  it('T1f(v) refuses the real backfill overflow sentinel at 33 runs', () => {
+    const f = base(false);
+    for (let i = 0; i < 31; i++) journalPayload(f, { ...f.run, id: `review-pr-overflow-${i}` }, 5 + i);
+    expect(fill(f)).toEqual({ complete: true, parsed: 34 }); // 33 for N, one for N2.
+    const full = JSON.parse(readFileSync(reviewRunIndexPath(f.runsDir), 'utf8')).fullReviewRuns;
+    expect(full.entries[`${f.repo}#${f.pr}`]).toEqual([]);
+    expect(full.completeness.all).toBe(true);
+    expect(full.evicted).toEqual([]);
+    expect(readUnchanged(f)).toBeNull();
+  });
+
+  it.each(['unrelated addition', 'queried-PR addition', 'rewritten queried-PR identity'])('T1g refuses %s without reading payloads', kind => {
+    const f = base();
+    if (kind === 'rewritten queried-PR identity') {
+      const path = join(f.runsDir, `${f.run.id}.json`);
+      writeJsonAtomic(path, { ...f.run, verdict: { verdict: 'changes' } });
+      utimesSync(path, 2, 2); // Same mtime: the recorded file identity must detect replacement.
+    } else {
+      journalPayload(f, { ...f.run, id: 'review-pr-added', input: { repo: f.repo, pr: kind === 'unrelated addition' ? 8 : f.pr } }, 1);
+    }
+    expect(readUnchanged(f)).toBeNull();
+  });
+
+  // T1h: "poisoned index proof does not control the independent named-candidate proof".
+  it('T1i/T1j writes only the index across a budget cut and resumed complete pass', () => {
+    const f = base(false), path = reviewRunIndexPath(f.runsDir);
+    expect(fill(f, 1)).toEqual({ complete: false, parsed: 1 });
+    expect(JSON.parse(readFileSync(path, 'utf8')).fullReviewRuns).not.toHaveProperty('completeness');
+    expect(readUnchanged(f)).toBeNull();
+    expect(fill(f)).toEqual({ complete: true, parsed: 2 });
+    expect(readUnchanged(f)).toEqual(f.ids);
+  });
+
+  it('T2 accepts a complete store with a poison marker recorded before backfill', () => {
+    const f = base(false), path = reviewRunIndexPath(f.runsDir);
+    mkdirSync(`${path}.poison`);
+    writeFileSync(join(`${path}.poison`, '.preexisting'), 'recorded failure');
+    expect(fill(f)).toEqual({ complete: true, parsed: 3 });
+    expect(JSON.parse(readFileSync(path, 'utf8')).fullReviewRuns.completeness.poisons).toEqual(['.preexisting']);
+    expect(readUnchanged(f)).toEqual(f.ids);
+  });
+});
