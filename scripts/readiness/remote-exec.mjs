@@ -210,11 +210,29 @@ export function validateRunId(id) {
 
 // Captures have a hard byte limit; streamed command output is inherited verbatim.
 // @test-only-export-ok: the capture boundary suite exercises this process adapter directly.
-export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, sshOptions, env, signal, endedSignal, timeout }) {
+export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, sshOptions, env, signal, endedSignal, timeout, timeoutSignal }) {
   return new Promise((resolve, reject) => {
+    // A finish can already be running when the watchdog ends the stream. Its
+    // deadline starts at that signal, leaving ordinary protected cleanup unbounded.
+    const grouped = !!timeoutSignal && process.platform !== 'win32';
     const child = spawn(file, file === 'ssh' ? [...(sshOptions??connectionOptions()), ...args] : args, {
-      cwd, env, timeout, killSignal: 'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe'],
+      cwd, env, timeout:timeoutSignal ? undefined : timeout, ...(grouped ? {detached:true} : {}), killSignal: 'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe'],
     });
+    const kill = exitSignal => {
+      if (grouped && child.pid) {
+        try {process.kill(-child.pid,exitSignal);return;} catch { /* Already gone, or fall back to the child handle. */ }
+      }
+      child.kill(exitSignal);
+    };
+    let deadline, timedOut = false;
+    const armDeadline = () => {
+      deadline = setTimeout(() => {timedOut = true;kill('SIGKILL');}, timeout);
+    };
+    const cleanupDeadline = () => {clearTimeout(deadline);timeoutSignal?.removeEventListener('abort',armDeadline);};
+    child.once('close',cleanupDeadline);
+    child.once('error',cleanupDeadline);
+    if (timeoutSignal?.aborted) armDeadline();
+    else timeoutSignal?.addEventListener('abort',armDeadline,{once:true});
     const stdout = [];
     let bytes = 0;
     let exceeded = false;
@@ -227,19 +245,19 @@ export function defaultExec({ file, args, cwd, input, inherit = false, onOutput,
           return;
         }
         bytes += chunk.length;
-        if (bytes > LIMIT) { exceeded = true; child.kill('SIGKILL'); return; }
+        if (bytes > LIMIT) { exceeded = true; kill('SIGKILL'); return; }
         if (stream === child.stdout) stdout.push(chunk);
       });
     }
     // x40a9dk: an aborted client stops the local ssh; the Forge side is then ended by the protected finish.
-    const stop = () => { child.kill('SIGTERM'); };
+    const stop = () => { kill('SIGTERM'); };
     for (const stoppingSignal of [signal, endedSignal]) {
       if (stoppingSignal?.aborted) stop();
       else if (stoppingSignal) { stoppingSignal.addEventListener('abort', stop, {once:true}); child.once('close', () => stoppingSignal.removeEventListener('abort', stop)); }
     }
     child.on('error', reject);
     child.on('close', (code, exitSignal) => exceeded ? reject(new Error('Captured output limit exceeded'))
-      : timeout && exitSignal ? reject(new Error(`Execution terminated: ${exitSignal}`))
+      : timedOut || timeout && exitSignal ? reject(new Error(`Execution terminated: ${exitSignal ?? 'timeout'}`))
       : resolve({ code: code ?? 1, stdout: Buffer.concat(stdout) }));
     if (input !== undefined) {
       child.stdin.on('error', () => {}); // A failed SSH may close stdin before reading.
@@ -1568,7 +1586,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
     args:['--',host, `sudo -n -u ops /usr/local/libexec/forge-exec-run.mjs ${command}`],
     input:JSON.stringify(request), cwd, inherit, sshOptions,
     ...(command === 'run' ? {signal: cancel.signal, ...(endedSignal ? {endedSignal} : {})} : {}),
-    ...(command === 'finish' && !request.cancel && endedSignal?.aborted ? {timeout:30_000} : {}),
+    ...(command === 'finish' && !request.cancel && endedSignal ? {timeout:30_000,timeoutSignal:endedSignal} : {}),
     ...(command === 'run' && argv[2] === 'check:standards' ? {onOutput:observeStandards} : {}),
     ...(command === 'run' && guardOutputFile ? {onOutput:collectGuard} : {})});
   let run;

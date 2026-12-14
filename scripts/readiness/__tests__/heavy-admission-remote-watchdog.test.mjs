@@ -48,10 +48,10 @@ it.each([0,1])('W1/W1b hung stream keeps receipt verdict %i and releases marker'
   expect(f.settledAt-start).toBe(70);expect(existsSync(marker(f))).toBe(false);
   expect(f.log.mock.calls.flat().filter(s=>s.includes('client stream still open'))).toHaveLength(1);
 });
-it('W2 ignored ended signal has a settle bound and confirmed local fallback',async()=>{
+it('W2 ignored ended signal has a settle bound and retains the marker until transport settles',async()=>{
   const f=fixture();f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(()=>{});});
-  expect(await run(f)).toEqual({handled:false});expect(existsSync(marker(f))).toBe(false);
-  expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain('remote-finished-client-hung');
+  expect(await run(f)).toEqual({handled:true,exitCode:124});expect(existsSync(marker(f))).toBe(true);
+  expect(f.log.mock.calls.flat().join('')).toContain('termination unconfirmed');
 });
 it('W3 missing telemetry falls back to whole-life deadline',async()=>{
   const f=fixture(),read=f.readTelemetry;f.readTelemetry=vi.fn(()=>f.options?Promise.reject(new Error('offline')):read());

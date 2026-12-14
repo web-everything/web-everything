@@ -1358,7 +1358,9 @@ function watchRemoteCompletion({remote, getRun, host, readTelemetry, peekTelemet
         if (stopped.signal.aborted) break;
         log(`heavy-admission: remote run ${run} finished per Mesa telemetry (code ${code}); client stream still open after ${graceMs / 1000}s - ending it and fetching the receipt\n`);
         endedController.abort();
-        const result = await Promise.race([remote,wait(settleMs).then(() => ({mode:'cancelled',terminated:true,reason:'remote-finished-client-hung'}))]);
+        // Telemetry proves the worker ended, but the local finish transport may
+        // still be running. Only executor settlement proves its cleanup completed.
+        const result = await Promise.race([remote,wait(settleMs).then(() => ({mode:'unconfirmed',reason:'remote-finished-client-hung'}))]);
         if (!signal.aborted) return result;
         break;
       }
@@ -1647,6 +1649,7 @@ export async function runWithRemoteDecision({
   let outstanding = false;
   let terminated = false;
   let executionRun = null;
+  let remoteSettled = false;
   let finishedEvidence = null;
   let watchdog;
   let endedController;
@@ -1673,6 +1676,7 @@ export async function runWithRemoteDecision({
   const killedExit = () => signalled ? { handled: true, exitCode: 128 + CLIENT_SIGNAL_NUMBERS[signalled], signal: signalled } : null;
   const confirmFinished = async (stopped = new Promise(() => {}), signal) => {
     if (!executionRun || signalled) return false;
+    if (endedController?.signal.aborted && !remoteSettled) return false;
     if (finishedEvidence?.run === executionRun) {
       terminated = true;
       log(`heavy-admission: remote run ${executionRun} finished per fresh telemetry; termination confirmed without a verified receipt, rerunning through local admission\n`);
@@ -1739,13 +1743,14 @@ export async function runWithRemoteDecision({
     });
     const dispatch = () => {
       executionRun = null;
+      remoteSettled = false;
       finishedEvidence = null;
       endedController = new AbortController();
       return Promise.resolve(remoteExec({ argv, cwd, env, host, root, signal: controller.signal, cancelSignal: cancelController.signal, endedSignal: endedController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
       onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock}),
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
         if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = run;
-      } }));
+      } })).then(result=>{remoteSettled=true;return result;},error=>{remoteSettled=true;throw error;});
     };
     const raceRemote = async remote => {
       watchdog = env?.WE_HEAVY_REMOTE_WATCHDOG === 'off' ? null : watchRemoteCompletion({

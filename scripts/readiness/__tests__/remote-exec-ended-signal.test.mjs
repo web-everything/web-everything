@@ -3,7 +3,7 @@ import {it, expect, vi, afterEach} from 'vitest';
 import {mkdtempSync, writeFileSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {EventEmitter} from 'node:events';
+import {EventEmitter, once} from 'node:events';
 import {PassThrough, Writable} from 'node:stream';
 import {bindingEvidence, gitArgs} from './fixtures/forge-bound-git.mjs';
 import {runRemote, defaultExec} from '../remote-exec.mjs';
@@ -64,6 +64,65 @@ it('E3 finish after an ended stream has a 30 second process bound',async()=>{
   const result=runRemote(f);await ready;await vi.advanceTimersByTimeAsync(30000);
   expect(child.kill).toHaveBeenCalledWith('SIGKILL');expect(await result).toMatchObject({mode:'unconfirmed'});
 });
+it.skipIf(process.platform==='win32')('E8 watchdog bounds an in-flight real finish and kills its process group before reporting',async()=>{
+  const f=fixture({ended:false});f.endedSignal=f.controller.signal;
+  const {spawn:realSpawn}=await vi.importActual('node:child_process');
+  const kill=vi.spyOn(process,'kill');
+  let child,descendant,started,settled=false;
+  const ready=new Promise(resolve=>started=resolve);
+  f.finish=o=>{
+    vi.useFakeTimers();
+    spawn.mockImplementation((file,args,opts)=>{
+      child=realSpawn(process.execPath,['-e',`
+        const {spawn}=require('node:child_process');
+        const descendant=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'});
+        descendant.on('spawn',()=>process.stdout.write(JSON.stringify({pid:descendant.pid})+'\\n'));
+        setInterval(()=>{},1000);
+      `],opts);
+      child.stdout.once('data',chunk=>{descendant=JSON.parse(String(chunk)).pid;started();});
+      return child;
+    });
+    return defaultExec(o);
+  };
+  const result=runRemote(f).then(value=>{settled=true;return value;});
+  try {
+    await ready;
+    await vi.advanceTimersByTimeAsync(40000);
+    expect(settled).toBe(false); // A normal finish has no new lifetime limit.
+    f.controller.abort();
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(settled).toBe(false);expect(()=>process.kill(child.pid,0)).not.toThrow();
+    const closed=once(child,'close');
+    await vi.advanceTimersByTimeAsync(1);
+    // Assert before awaiting close so the broken implementation fails without hanging.
+    expect(kill).toHaveBeenCalledWith(-child.pid,'SIGKILL');
+    await closed;
+    expect(await result).toMatchObject({mode:'unconfirmed',reason:'ambiguous-result'});
+    expect(()=>process.kill(child.pid,0)).toThrow();
+    // close waits for the inherited stdout/stderr pipes held by the descendant.
+    expect(child.stdout.readableEnded).toBe(true);
+  } finally {
+    if(child){try{process.kill(-child.pid,'SIGKILL');}catch{}child.kill('SIGKILL');}
+    if(descendant){try{process.kill(descendant,'SIGKILL');}catch{}}
+    kill.mockRestore();
+  }
+});
+it.each([false,true])('E9 finish waits for close after the watchdog kill, already ended=%s',async ended=>{
+  const f=fixture({ended});f.endedSignal=f.controller.signal;
+  let child,started,settled=false;
+  const ready=new Promise(resolve=>started=resolve);
+  f.finish=o=>{
+    vi.useFakeTimers();
+    spawn.mockImplementation(()=>{child=childProcess();child.kill=vi.fn();return child;});
+    const pending=defaultExec(o);started();return pending;
+  };
+  const result=runRemote(f).then(value=>{settled=true;return value;});
+  await ready;f.controller.abort();await vi.advanceTimersByTimeAsync(30000);
+  expect(child.kill).toHaveBeenCalledWith('SIGKILL');expect(settled).toBe(false);
+  child.emit('close',null,'SIGKILL');
+  expect(await result).toMatchObject({mode:'unconfirmed',reason:'ambiguous-result'});
+  expect(vi.getTimerCount()).toBe(0);
+});
 it('E4 absent ended signal keeps run and finish protocol payloads',async()=>{
   const f=fixture({ended:false});expect(await runRemote(f)).toMatchObject({mode:'remote',code:0});
   const calls=f.exec.mock.calls.map(([o])=>o),run=calls.find(o=>command(o)==='run'),finish=calls.find(o=>command(o)==='finish');
@@ -87,6 +146,8 @@ it.each([false,true])('E7 slow normal finish preserves the verdict with ended si
   };
   const result=runRemote(f);await ready;await vi.advanceTimersByTimeAsync(40000);
   expect(await result).toMatchObject({mode:'remote',code:0});expect(child.kill).not.toHaveBeenCalled();
+  f.controller.abort();await vi.advanceTimersByTimeAsync(30000);
+  expect(child.kill).not.toHaveBeenCalled();expect(vi.getTimerCount()).toBe(0);
 });
 it.each(['standards','guard'].flatMap(kind=>[0,1].map(code=>[kind,code])))('E5 %s ended output code %i cannot provide an unverified green',async(kind,code)=>{
   expect(await runRemote(fixture({kind,code}))).toMatchObject(code===0?{mode:'cancelled',terminated:true,reason:'ended-stream-output-unverified'}:{mode:'remote',code:1});
