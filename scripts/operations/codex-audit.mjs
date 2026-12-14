@@ -327,10 +327,10 @@ export function findAudit(records, { head, base, questionHash, priorQuestionHash
   return sawCurrent ? latest : prior;
 }
 
-/** Canonical reuse: two gate-shaped reads, exact triple, full pass, and head/equivalent-patch vetoes. */
-export const REUSE_KEYS = Object.freeze(['at', 'base', 'head', 'baseRef', 'questionHash', 'verdict', 'findings', 'fingerprint']);
-export async function sameHeadReuse(deps, base, head, flags) {
-  if (flags.fresh || flags.branch || flags.design || flags.designed || !deps.readRecords) return null;
+/** Canonical reuse binds settings after debounce; legacy rows require a fresh audit. */
+export const REUSE_KEYS = Object.freeze(['at', 'base', 'head', 'baseRef', 'questionHash', 'verdict', 'findings', 'fingerprint', 'auditInputs']);
+export async function sameHeadReuse(deps, base, head, flags, auditInputs) {
+  if (flags.fresh || flags.branch || flags.design || flags.designed || !deps.readRecords || !auditInputs) return null;
   try {
     const now = deps.nowMs ? deps.nowMs() : Date.parse(deps.now());
     if (!Number.isFinite(now)) return null;
@@ -347,6 +347,7 @@ export async function sameHeadReuse(deps, base, head, flags) {
     };
     const eligible = r => REUSE_KEYS.every(k => k === 'fingerprint' || Object.hasOwn(r, k))
       && Object.keys(r).every(k => REUSE_KEYS.includes(k)) && Date.parse(r.at) <= now && typeof r.baseRef === 'string'
+      && JSON.stringify(r.auditInputs) === JSON.stringify(auditInputs)
       && r.questionHash === QUESTION_HASH && r.verdict === 'NOT WEAKENED' && !hasConflictingVerdict(r.verdict, r.findings);
     const decide = async () => {
       const raw = await deps.readRecords();
@@ -527,40 +528,30 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
       if (!Array.isArray(files) || !files.length || Array.from(files).some(file => typeof file !== 'string' || !file.length)) return refuseDesign('changed-file evidence unavailable');
       if (!files.every(design.permits)) return refuseDesign('audited range touches a guard or disallowed lock user');
     }
+    const settings = (deps.resolveEfficiencySettings ?? resolveEfficiencySettings)();
+    const pending = await debounce(deps, flags, head, settings.minutes);
+    if (pending?.superseded) return 4;
     const policyErrors = [];
     const hunkContextLines = (deps.resolveHunkContextSettings ?? resolveHunkContextSettings)({
       log: text => deps.stderr(`${text}\n`), onPolicyError: error => policyErrors.push(error),
     });
     let canReuse = !policyErrors.length && !flags.fresh && !flags.branch && !flags.design && !flags.designed && !!deps.readRecords;
-    let reuseBranch;
-    if (canReuse && !flags.now && deps.branchTip && deps.sleep && deps.nowMs) {
-      try { reuseBranch = await deps.findBranch?.(head); } catch { reuseBranch = null; }
-      if (typeof reuseBranch !== 'string' || !reuseBranch) {
-        canReuse = false;
-        deps.stderr('audit reuse deferred: branch discovery unavailable; running fresh audit\n');
-      }
+    const auditInputs = { hunkContextLines, debounceMinutes: settings.minutes, deltaMaxFiles: settings.maxFiles };
+    if (canReuse && !flags.now && deps.branchTip && deps.sleep && deps.nowMs && !pending?.check) {
+      canReuse = false;
+      deps.stderr('audit reuse deferred: branch discovery unavailable; running fresh audit\n');
     }
-    const reuseTipMoved = async () => {
-      if (!reuseBranch) return false;
-      const tip = await deps.branchTip(reuseBranch);
-      if (typeof tip !== 'string' || !SHA.test(tip)) throw new Error('unreadable branch tip');
-      if (tip === head) return false;
-      deps.stdout(`SUPERSEDED: branch moved to ${tip}; audit only the newest head\n`); return true;
-    };
     if (canReuse) {
-      if (await reuseTipMoved()) return 4;
-      const cached = await sameHeadReuse(deps, base, head, flags);
+      if (pending?.check && await pending.check()) return 4;
+      const cached = await sameHeadReuse(deps, base, head, flags, auditInputs);
       if (cached) {
-        if (await reuseTipMoved()) return 4;
-        const { verdict, findings } = cached;
+        if (pending?.check && await pending.check()) return 4;
+        const { verdict } = cached, findings = cached.findings.filter(line => line.trim()).map(clean);
         deps.stderr(`audit reused: ${head.slice(0, 12)} already audited NOT WEAKENED at ${cached.at} (same base and question); pass --fresh to re-audit\n`);
         deps.stdout(flags.json ? `${JSON.stringify({ verdict, base, head, questionHash: QUESTION_HASH, findings })}\n` : `${[verdict, ...findings].join('\n')}\n`);
         return 0;
       }
     }
-    const settings = (deps.resolveEfficiencySettings ?? resolveEfficiencySettings)();
-    const pending = await debounce(deps, flags, head, settings.minutes);
-    if (pending?.superseded) return 4;
     const basis = design ? null : designed ? null : await deltaBasis(deps, base, head, settings.maxFiles);
     // Recheck after reading ledger/diff evidence, immediately before starting the auditor.
     if (pending?.check && await pending.check()) return 4;
@@ -599,7 +590,7 @@ export async function main(argv, deps, { loadDeps = async () => (await import('.
     try {
       if (design) await deps.appendScratchRecord({ at: deps.now(), baseRef: flags.base, ...result });
       else await deps.appendRecord({ at: deps.now(), base, head, baseRef: flags.base,
-        questionHash: QUESTION_HASH, verdict, findings, ...degradation, ...designedRecord, ...(fingerprint ? { fingerprint } : {}), ...(basis ? { basis } : {}) });
+        questionHash: QUESTION_HASH, verdict, findings, ...degradation, ...designedRecord, ...(fingerprint ? { fingerprint, auditInputs } : {}), ...(basis ? { basis } : {}) });
     } catch {
       deps.stderr(design ? 'Design scratch record write failed; repair the scratch path and retry.\n' : 'Audit record write failed; repair the record path and retry.\n');
       return 3;
