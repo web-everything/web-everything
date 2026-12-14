@@ -297,7 +297,7 @@ const supersededUnfinished = (run, head) => {
 // "needs a human" hold awaiting its confirm, and no label effect still pending or in flight. A run that already
 // recorded any other verdict (a rejection above all) is only waiting on its effects: a clean result comment that
 // is newer than its start must not release it, because those effects can still apply a send-back.
-const verdictOf = run => (typeof run.verdict === 'string' ? run.verdict : run.verdict?.verdict);
+export const verdictOf = run => (typeof run.verdict === 'string' ? run.verdict : run.verdict?.verdict);
 // A verdict is PRESENT when it is anything but undefined or null: false, 0 and '' are malformed present verdicts, not absent ones.
 const hasVerdict = run => run.verdict !== undefined && run.verdict !== null;
 const abandonableReview = run => !hasVerdict(run) && run.resumeOf == null && run.resumedAt == null && isRunRecordTerminal(run);
