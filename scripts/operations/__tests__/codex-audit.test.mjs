@@ -1350,7 +1350,12 @@ describe('reviewed audit design context (S1)', () => {
     const efficiency = resolveEfficiencySettings({ readFile: () => settingsOverride.text, platform: null, env: {}, log: () => {} });
     expect(efficiency.maxFiles).toBe(5);
     const prior = 'c'.repeat(40);
-    const f = designFixture('NOT WEAKENED', { resolveEfficiencySettings: () => efficiency });
+    const f = designFixture('NOT WEAKENED', {
+      resolveEfficiencySettings: () => efficiency,
+      // No discoverable branch: defer same-head reuse and exercise only delta selection.
+      // Explicit ports keep the no-flag path independent of the host's branch and clock.
+      findBranch: vi.fn(() => null), branchTip: vi.fn(), sleep: vi.fn(),
+    });
     f.deps.readRecords = vi.fn(() => [{ at: AT, base: BASE, head: prior, questionHash: QUESTION_HASH,
       verdict: 'NOT WEAKENED', findings: [], ...(withDesignKey ? { designSha256: zero } : {}) }]);
     f.deps.isAncestor = vi.fn((p, h) => p === prior && h === HEAD);
@@ -1369,6 +1374,9 @@ describe('reviewed audit design context (S1)', () => {
     const f = deltaFixture(key);
     expect(await main(ARGS, f.deps)).toBe(0);
     expect(f.deps.readRecords).toHaveBeenCalledOnce();
+    expect(f.deps.findBranch).toHaveBeenCalledWith(HEAD);
+    expect(f.deps.branchTip).not.toHaveBeenCalled();
+    expect(f.deps.sleep).not.toHaveBeenCalled();
     expect(f.canonicalRecords[0]).toHaveProperty('basis');
     expect(f.canonicalRecords[0].basis).toBe(f.prior);
     expect(f.deps.runCodex.mock.calls[0][1].range).toBe(`${f.prior}..${HEAD}`);
