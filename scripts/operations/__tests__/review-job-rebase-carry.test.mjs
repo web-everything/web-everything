@@ -26,6 +26,7 @@ import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
 const { readFileSync: readRollbackBody } = await vi.importActual('node:fs');
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
+const checkApp = { id: 1 };
 const trusted = body => ({ author: { login: 'chalbert' }, body });
 const idleWitness = () => ({ rawWriter: { parsed: null }, seats: [], markers: { retry: false, redispatch: null } });
 // #6606: a carry needs a publishable result on the source head. This is the canonical policy-clear result, and the
@@ -102,7 +103,7 @@ describe('merge-only carry jobs', () => {
       const gh = vi.fn(() => { throw Error('unexpected publication'); });
       const clearHold = vi.fn();
       const publish = createCarriedCheckPublisher({ env, writer: {
-        publish: options => publishRedTeamCheckFromLive({ ...options, env, appId: 1, gh,
+        publish: options => publishRedTeamCheckFromLive({ ...options, env, appId: checkApp.id, gh,
           readLive: () => ({ headRefOid: b, labels: ['review:accepted'] }), readComments: () => comments,
           readStandingRuling: () => null }), clearHold,
       } });
@@ -118,6 +119,26 @@ describe('merge-only carry jobs', () => {
     });
     return io;
   }
+  it.each(['restamp', 'envelope'])('rollback preserves an untrusted matching %s', artifact => {
+    const reason = 'carry-attempt fixture-authorship';
+    const body = artifact === 'restamp'
+      ? `📌 review — acceptance re-stamped after a rebase (no new review)\n\n${reason}\n<!-- reviewed-sha: ${b} -->`
+      : `${reason}\n${clearA.replace(a, b)}`;
+    const comments = [{ ...trusted(body), id: 'IC_trusted' },
+      { author: { login: 'untrusted-fixture' }, body, id: 'IC_untrusted' }];
+    const exec = vi.fn((file, args) => {
+      expect(file).toBe('gh'); expect(args).toContain('graphql');
+      const id = args.find(arg => arg.startsWith('id=')).slice(3);
+      comments.find(c => c.id === id).body = readRollbackBody(args.find(arg => arg.startsWith('body=@')).slice(6), 'utf8');
+      return JSON.stringify({ data: { updateIssueComment: { issueComment: { id } } } });
+    });
+    const io = createReviewJobIo({ root: state.root, env: {}, exec, readComments: () => comments });
+    expect(io.revokeCarryRestamp({ repo, pr: 1, newHead: b, reason,
+      ...(artifact === 'envelope' ? { ownBody: body } : {}) })).toEqual({ ok: true });
+    expect(comments[0].body).toContain('Merge-only carry refused');
+    expect(comments[1].body).toBe(body);
+    expect(exec).toHaveBeenCalledOnce();
+  });
   it('audit a hold racing the restamp remains visible to the shared latest acceptance reader', async () => {
     const { readFileSync } = await vi.importActual('node:fs');
     for (const body of ['Do not merge', '🔁 review — changes requested', '<!-- drain-park-reason -->\nmanifest baseline mismatch']) {

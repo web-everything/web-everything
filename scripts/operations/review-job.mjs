@@ -744,7 +744,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       const isEnvelope = c => typeof ownBody === 'string' && c.body === ownBody;
       const matches = comments => {
         if (!Array.isArray(comments)) throw Error('restamp rollback comments unreadable');
-        return comments.filter(c => isTrustedMarkerAuthor(c) && (isStamp(c) || isEnvelope(c)));
+        return comments.filter(isTrustedMarkerAuthor).filter(c => isStamp(c) || isEnvelope(c));
       };
       try {
         const stamps = matches(readComments({ repo, pr }));
