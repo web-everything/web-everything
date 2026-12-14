@@ -1,6 +1,10 @@
-import { assertJudgeReason } from './record-referral-ruling.mjs';
+import { createHash } from 'node:crypto';
+import { tryLease } from './coordination-lock.mjs';
+import { resolveCoordinationRoot } from './coordination-root.mjs';
+import { canonicalRepoSlug } from '../lib/repo-slug.mjs';
+import { assertJudgeReason, assertReferralJudgeAuthority } from './record-referral-ruling.mjs';
 import { assertRulingIdentity } from '../lib/operator-identity.mjs';
-import { JUDGE_ACTOR, JUDGE_ATTRIBUTION, readJudgeActorPolicy, readJudgeWriterPolicy, assertJudgeAuthority } from '../lib/marker-authorship.mjs';
+import { JUDGE_ACTOR, JUDGE_ATTRIBUTION, readJudgeActorPolicy, readJudgeWriterPolicy, readJudgeNotRealGateMode } from '../lib/marker-authorship.mjs';
 import { cascadePolicy, readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { readFindingClassPolicy } from '../lib/finding-class-policy.mjs';
 import { landPreventionCard as defaultLandPreventionCard, runCardDedupe } from './land-prevention-card.mjs';
@@ -24,8 +28,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
-import { readReferralRecords, operatorRulingId, readOperatorRulings, AUTO_POLICY_ACTOR, exactCitedPath } from '../lib/jury-core.mjs';
-import { currentActorId } from '../lib/review-independence.mjs';
+import { readReferralRecords, operatorRulingId, readOperatorRulings, AUTO_POLICY_ACTOR, exactCitedPath, decodeOperatorRulingTrailer, buildOperatorRulingComment, validateOperatorRuling, validJudgeNotRealEvidence } from '../lib/jury-core.mjs';
+import { currentActorId, parseAuthorActorId } from '../lib/review-independence.mjs';
 import { referralCardReadable } from '../review-set-label.mjs';
 import { CARD_REF_RE } from '../lib/referral-card-readable.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
@@ -192,13 +196,14 @@ export function readJudgeNotRealMode({ env = process.env, tool, log = line => co
   return { value, source };
 }
 
-export function readJudgeEvidence(evidenceFile, readFile = readFileSync) {
+export function readJudgeEvidence(evidenceFile, readFile = readFileSync, withHash = false) {
   if (evidenceFile === undefined) return undefined;
   if (typeof evidenceFile !== 'string' || !evidenceFile.trim()) throw new Error('invalid evidenceFile; provide a readable JSON evidence file');
   try {
     const text = readFile(evidenceFile, 'utf8');
     if (Buffer.byteLength(text) > 65536) throw new Error('oversized evidence file; ask the operator to review the full file');
-    return JSON.parse(text);
+    const evidence = JSON.parse(text);
+    return withHash ? { evidence, evidenceSha256: createHash('sha256').update(text).digest('hex') } : evidence;
   } catch (e) { throw new Error(`unreadable evidence file; no ruling recorded: ${e.message}`); }
 }
 
@@ -358,7 +363,7 @@ export const rulingCardFilingSink = land => async ({ cardInput, repo, pr }) => {
 
 /** The single confirmation effect, followed by the existing filing helper only on uncertainty. */
 export const judgeRulingSink = ({ confirm = judgeConfirm, land, planCard }) => async ({ policy, input, read, repo, pr }) => {
-  assertJudgeAuthority(read, input);
+  assertReferralJudgeAuthority(read, input);
   planJudgeNotReal({ ...policy, confirm: { verdict: 'agree' } });
   // Check the comment bound before spending a model call as well as afterwards.
   finishJudgeRuling(policy, input, { verdict: 'unsure' });
@@ -367,6 +372,7 @@ export const judgeRulingSink = ({ confirm = judgeConfirm, land, planCard }) => a
     try { result = await confirm({ findings: policy.findings, evidence: policy.evidence, head: policy.liveHead }); }
     catch { result = null; }
   }
+  if (input.actor === JUDGE_ACTOR && result?.verdict !== 'agree') throw new Error('judge confirmation did not agree; the finding stays held; no card filed');
   const outcome = finishJudgeRuling(policy, input, result);
   if (outcome.input.ruling === 'not-real') return outcome;
   const card = planCard({ ...read, cardFileMode: { value: 'one-call' } }, outcome.input);
@@ -399,6 +405,18 @@ function referralDisagreements(comments, open, { repo, pr, finding }) {
   }));
 }
 
+/** Read builder sessions and changed paths together; a capped or malformed response establishes nothing. */
+function readJudgeBinding(repo, pr, thread, { readJson, env, log }) {
+  const v = readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'commits,files']);
+  if (!v || !Array.isArray(v.commits) || !v.commits.length || v.commits.length >= 100 || !Array.isArray(v.files) || !v.files.length || v.files.length >= 100
+    || !v.commits.every(c => typeof c?.messageBody === 'string') || !v.files.every(f => typeof f?.path === 'string' && f.path.trim()))
+    throw new Error('unreadable or capped judge binding; finding stays held; require complete commit and file evidence');
+  const trailers = v.commits.flatMap(c => [...[`${c.messageHeadline ?? ''}\n${c.messageBody}`].join('').matchAll(/^Claude-Session:[ \t]*(.*)$/gim)].map(m => m[1].trim()));
+  if (trailers.some(x => !x)) throw new Error('malformed builder session trailer; finding stays held');
+  return { authorId: parseAuthorActorId(thread.body), commitSessions: trailers, files: v.files.map(f => f.path),
+    mode: readJudgeNotRealGateMode({ env, log }) };
+}
+
 export function createRecordReferralRulingReader({ root = REPO_ROOT, readJson = ghJson, now = () => new Date().toISOString(),
   env = process.env, tool, readFile = readFileSync, readable = referralCardReadable, openPrHead = openPrHeadBacklog, changedLines, log = (m) => process.stderr.write(`${m}\n`),
   // Item 113 — the ruling is judged with THIS checkout's code; refuse from a stale one (see `assertOperatorCliFresh`).
@@ -413,7 +431,8 @@ export function createRecordReferralRulingReader({ root = REPO_ROOT, readJson = 
       ...(actor === JUDGE_ACTOR ? { judgeActorPolicy: readJudgeWriterPolicy({ env, tool: tool?.judgeActor, log }) } : {}),
       ...(actor !== AUTO_POLICY_ACTOR ? { identity: readPosterIdentity(readJson, repo) } : {}),
       ...(asJudge ? { judgeNotRealMode: readJudgeNotRealMode({ env, tool, log }),
-        evidence: readJudgeEvidence(evidenceFile, readFile),
+        ...readJudgeEvidence(evidenceFile, readFile, true),
+        ...(actor === JUDGE_ACTOR ? { judgeBinding: readJudgeBinding(repo, pr, thread, { readJson, env, log }) } : {}),
         disagreements: referralDisagreements(thread.comments, open, { repo, pr, finding }) } : {}),
       cardFileMode: readCardRulingFileMode({ env, tool, log }), cardAllowNonRegression: readCardAllowNonRegression({ env, tool, log }),
       findingClassPolicy: readFindingClassPolicy({ env, log }),
@@ -457,6 +476,8 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
   appendEvents = appendLedgerEvents,
   warn = (m) => process.stderr.write(`${m}\n`),
   now = () => new Date().toISOString(),
+  acquireJudgeLease = ({ repo, pr }) => tryLease({ path: join(resolveCoordinationRoot({ env }), 'referral-ruling-locks',
+    createHash('sha256').update(JSON.stringify([canonicalRepoSlug(repo), pr])).digest('hex')), owner: { pid: process.pid }, now: () => Date.parse(now()), staleMs: Infinity }),
   readPr = (repo, pr) => readJson(['pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,labels']),
   runSetLabel = execFileSync,
   post = (repo, pr, body) => execFileSyncThrottled('gh',
@@ -514,15 +535,37 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
     },
     [OPERATOR_RULING_POST_EFFECT]: async ({ repo, pr, head, body, rulings = [], actor = '', channel = '', skipped = [], protectionSnapshot }) => {
       assertJudgeReason(actor, body);
+      let judgeRecord;
       if (actor === JUDGE_ACTOR) {
         if (!rulings.length) throw new Error('judge empty ruling is refused in v1; operator-only');
         // The SAME policy the plan held (#6494 F7): this sink's env and tool layer, narrowed by the gate-visible policy.
         const judgeActorPolicy = readJudgeWriterPolicy({ env, tool: tool?.judgeActor, log: warn });
-        for (const row of rulings) assertJudgeAuthority({ judgeActorPolicy }, { actor, ruling: row.result, supersedes: row.supersedes });
+        for (const row of rulings) if (row.result !== 'not-real') assertReferralJudgeAuthority({ judgeActorPolicy }, { actor, ruling: row.result, supersedes: row.supersedes });
+        if (rulings.some(row => row.result === 'not-real')) {
+          judgeRecord = decodeOperatorRulingTrailer(body);
+          if (body.length > 60000 || !validateOperatorRuling(judgeRecord) || !validJudgeNotRealEvidence(judgeRecord) || buildOperatorRulingComment(judgeRecord) !== body
+            || judgeRecord.actor !== actor || judgeRecord.repo !== repo || judgeRecord.pr !== pr || judgeRecord.head !== head
+            || JSON.stringify(judgeRecord.rulings.map(({ runId, key, result, supersedes }) => ({ runId, key, result, ...(supersedes ? { supersedes } : {}) }))) !== JSON.stringify(rulings))
+            throw new Error('invalid or mismatched recorded judge evidence; nothing written');
+        }
       }
       const checkedLogin = actor !== AUTO_POLICY_ACTOR ? assertRulingIdentity(readPosterIdentity(readJson, repo), actor) : null;
       const before = readPrThread(repo, pr, { readJson });
       if (before.headRefOid !== head) throw new Error(`PR #${pr}'s head moved to ${before.headRefOid} since the plan (${head}); nothing posted — re-run against the new head`);
+      const recheckJudge = () => {
+        if (!judgeRecord) return;
+        const live = readPrThread(repo, pr, { readJson });
+        if (live.headRefOid !== head) throw new Error('judge ruling head moved before write; finding stays held');
+        const open = readProtectionContext(live, { repo, pr, readJson, env, log: warn, changedLines, cardReadable: ref => readable(ref, root) });
+        const selected = judgeRecord.judgeEvidence.findings.map(f => open.open.find(o => o.runId === f.runId && o.key === f.key));
+        if (open.malformed || open.protectionMalformed || selected.some(f => !f)) throw new Error('recorded judge finding is not open on the live head; nothing written');
+        const { mode, confirm, evidenceSha256, delegation, ...evidence } = judgeRecord.judgeEvidence;
+        const read = { ...open, head: live.headRefOid, clearerId: currentActorId(env), evidence, evidenceSha256,
+          judgeFindings: selected, judgeActorPolicy: readJudgeWriterPolicy({ env, tool: tool?.judgeActor, log: warn }),
+          judgeBinding: readJudgeBinding(repo, pr, live, { readJson, env, log: warn }), judgeNotRealMode: readJudgeNotRealMode({ env, tool, log: warn }),
+          disagreements: referralDisagreements(live.comments, { ...open, open: selected }, { repo, pr, finding: 'all-open' }) };
+        for (const row of rulings) assertReferralJudgeAuthority(read, { actor, ruling: row.result, asJudge: true, supersedes: row.supersedes, repo, pr });
+      };
       if (actor === AUTO_POLICY_ACTOR) {
         const fresh = readProtectionContext(before, { repo, pr, readJson, changedLines, env, log: warn, cardReadable: (ref) => readable(ref, root) });
         if (fresh.malformed || fresh.protectionMalformed) throw new Error('automatic policy refuses malformed referral history before writing');
@@ -542,10 +585,15 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
           }
         }
       }
+      const lease = judgeRecord ? acquireJudgeLease({ repo, pr }) : null;
+      if (judgeRecord && lease?.ok !== true) throw new Error('judge ruling lock busy or unreadable; retry after the owner releases it; nothing written');
+      try {
+      recheckJudge();
       const events = rulings.map((r) => buildLedgerEvent({ type: EVENT_TYPES.RULING, repo, pr, at: now(),
         // Hash the FULL key, the form the referral row names (`review-pr-io`); a raw key never closes its referral.
-        source: 'record-referral-ruling', declaredActor: actor, channel: actor === JUDGE_ACTOR ? `${channel}; ${JUDGE_ATTRIBUTION}` : channel, findingKey: ledgerFindingKey(r.key), ruling: r.result }));
-      const tryAppend = async (list) => { try { await appendEvents(list); return null; } catch (e) { return String(e?.message ?? e); } };
+        source: 'record-referral-ruling', declaredActor: actor, ...(judgeRecord ? { session: judgeRecord.judgeEvidence.judgeRunId } : {}),
+        channel: judgeRecord ? `delegated:delivery.redTeamRulingDelegation evidence:${judgeRecord.judgeEvidence.evidenceSha256.slice(0, 12)}; ${JUDGE_ATTRIBUTION}; ${channel}` : actor === JUDGE_ACTOR ? `${channel}; ${JUDGE_ATTRIBUTION}` : channel, findingKey: ledgerFindingKey(r.key), ruling: r.result }));
+      const tryAppend = async (list) => { try { if (list.some(e => clearsHold(e.ruling))) recheckJudge(); await appendEvents(list); return null; } catch (e) { return String(e?.message ?? e); } };
       // F4: a CLEARING ruling (card / not-real) that cannot be recorded does not clear: nothing is posted, the
       // operation stays resumable. A HOLDING ruling (block) is still posted and raises ledger-write-miss.
       const clearing = events.filter((e) => clearsHold(e.ruling));
@@ -630,8 +678,10 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
       // copy keeps its block rows), so the ledger must hold too. A failed post records nothing (E1 wiring).
       let strayLanded = false;
       try {
+        recheckJudge();
         if (!already) post(repo, pr, body);
         const after = readPrThread(repo, pr, { readJson });
+        if (judgeRecord && after.headRefOid !== head) throw new Error('judge ruling head moved during post; finding stays held');
         seen = after.comments.filter(sameBody);
         const strays = strayOf(seen);
         if (strays.length) {
@@ -640,7 +690,7 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
         }
         // A judge row is read back through the gate-visible policy under this sink's env, as the gate will read it.
         const counted = readOperatorRulings(actor === JUDGE_ACTOR ? after.comments : seen,
-          { head, ...(actor === JUDGE_ACTOR ? { judgePolicy: () => readJudgeActorPolicy({ env, log: warn }).value } : {}) }).rulings;
+          { head, ...(actor === JUDGE_ACTOR ? { judgePolicy: () => readJudgeActorPolicy({ env, log: warn }).value, judgeNotRealGate: () => readJudgeNotRealGateMode({ env, log: warn }) } : {}) }).rulings;
         if (!seen.length || !(actor === JUDGE_ACTOR ? rulings.length && rulings.every(x => counted.some(r =>
           r.actor === actor && r.head === head && x.runId === r.runId && x.key === r.key && x.result === r.result)) : counted.length)) {
           throw new Error('the ruling comment is not readable by the gate after posting (untrusted author or altered body); the hold remains — inspect the thread before retrying');
@@ -663,6 +713,7 @@ export function createRecordReferralRulingSinks({ judgeConfirm: confirm = judgeC
       const holdMiss = holding.length ? await tryAppend(holding) : null;
       if (holdMiss) warn(`ledger-write-miss: block ruling on ${repo}#${pr} was posted but not recorded in the verdict ledger: ${holdMiss}`);
       return { posted: !already, head, url: seen.at(-1)?.url ?? null, ...(holdMiss ? { ledgerWriteMiss: true } : {}) };
+      } finally { if (lease && lease.handle.release() !== true) throw new Error('judge ruling lock release failed; inspect the ruling and lock before retrying'); }
     },
   };
 }

@@ -60,6 +60,8 @@ import {
   readReferralRecords, readOperatorRulings, carriedBackingHolds, sameReferralForPolicy, referralRecheck,
 } from '../lib/jury-core.mjs';
 import { OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, assertJudgeAuthority, isSecurityClass } from '../lib/marker-authorship.mjs';
+import { posix } from 'node:path';
+import { canonicalRepoSlug } from '../lib/repo-slug.mjs';
 import { ignoredRulings } from '../lib/ruling-ledger.mjs';
 
 export const RECORD_REFERRAL_RULING_OP = 'record-referral-ruling';
@@ -105,7 +107,7 @@ export function openReferralFindings({ comments, repo, pr, head, body = '', crea
         const standing = standingRulings(f, record, state);
         if (standing.length) ruled.push({ runId: record.runId, key: f.key, seat: f.seat, file: f.finding?.file ?? '',
           line: Number.isInteger(f.finding?.line) ? f.finding.line : null, summary: f.finding?.summary ?? '',
-          findingClass: f.finding?.findingClass, alsoClasses: f.finding?.alsoClasses,
+          category: f.finding?.category, class: f.finding?.category, findingClass: f.original?.findingClass ?? f.finding?.findingClass, alsoClasses: f.original?.alsoClasses ?? f.finding?.alsoClasses,
           classBasis: f.finding?.classBasis, securityReachableToday: f.finding?.securityReachableToday,
           state: 'ruled', rulingIds: standing.map((x) => x.id), standing });
       }
@@ -115,7 +117,7 @@ export function openReferralFindings({ comments, repo, pr, head, body = '', crea
         open.push({ index: open.length + 1, runId: record.runId, key: f.key, seat: f.seat,
           file: f.finding?.file ?? '', line: Number.isInteger(f.finding?.line) ? f.finding.line : null,
           summary: f.finding?.summary ?? '',
-          findingClass: f.finding?.findingClass, alsoClasses: f.finding?.alsoClasses,
+          category: f.finding?.category, class: f.finding?.category, findingClass: f.original?.findingClass ?? f.finding?.findingClass, alsoClasses: f.original?.alsoClasses ?? f.finding?.alsoClasses,
           classBasis: f.finding?.classBasis, securityReachableToday: f.finding?.securityReachableToday,
           state: blocked ? OPEN_FINDING_STATES.BLOCKED : recheck ? OPEN_FINDING_STATES.NEEDS_RECHECK : OPEN_FINDING_STATES.PENDING,
           rationale: blocked ? (effective?.rationale ?? effective?.reason ?? '') : '' });
@@ -385,7 +387,7 @@ export function assertJudgeReason(actor, reason) {
 export function planOperatorRuling(read, input) {
   input = withNonRegressionEvidence(read, input).input;
   assertJudgeReason(input.actor, input.reason);
-  assertJudgeAuthority(read, input);
+  assertReferralJudgeAuthority(read, input);
   validateReferralRulingInput(input);
   const { repo, pr, ruling, actor, channel, reason } = input;
   const byPolicy = String(actor ?? '').toLowerCase() === AUTO_POLICY_ACTOR;
@@ -398,7 +400,7 @@ export function planOperatorRuling(read, input) {
   const { selected, skipped, supersedesFor } = selection;
   if (actor === JUDGE_ACTOR) {
     // The selection may DERIVE supersession (a disputed finding with no --supersedes): refuse it like an explicit one.
-    for (const o of selected) assertJudgeAuthority(read, { actor, ruling, supersedes: supersedesFor(o) });
+    for (const o of selected) assertReferralJudgeAuthority(read, { ...input, ruling, supersedes: supersedesFor(o) });
   }
   const checkedPoster = byPolicy ? null : assertRulingIdentity(read.identity, actor);
   const record = {
@@ -408,6 +410,7 @@ export function planOperatorRuling(read, input) {
       ...(supersedesFor(o).length ? { supersedes: supersedesFor(o) } : {}) })),
     actor: String(actor).toLowerCase(), channel: String(channel).trim(), reason: actor === JUDGE_ACTOR ? `${JUDGE_ATTRIBUTION}\n${reason}` : String(reason), at: read.now,
     clearerId: read.clearerId,
+    ...(input.judgeEvidence ? { judgeEvidence: input.judgeEvidence } : {}),
     // PR #6529: bind the comment to the login the identity check passed, so the gate reader refuses any other author
     // (an App copy left by a credential split). A judge row is automation-authored and is checked by its own branch.
     ...(checkedPoster && actor !== JUDGE_ACTOR ? { poster: checkedPoster } : {}),
@@ -416,6 +419,7 @@ export function planOperatorRuling(read, input) {
   const followUp = planRulingFollowUp({ open: [...read.open, ...selected.filter((o) => !read.open.some((p) => p.runId === o.runId && p.key === o.key))], selected, ruling, reason, head: read.head, actor: String(actor).toLowerCase(),
     enabled: input.sendBack !== false && read.followUpEnabled !== false });
   const body = buildOperatorRulingComment(record);
+  if (actor === JUDGE_ACTOR && ruling === 'not-real' && body.length > 60000) throw new Error('judge ruling exceeds 60000 characters; select fewer findings');
   // The rendered body (finding text, channel) must be token-free too: refuse at plan time, not after approval.
   assertJudgeReason(actor, body);
   return { record, body, selected, skipped,
@@ -516,7 +520,7 @@ export function rulingCardSteps(readRulingContext, planCard, type, selectJudge) 
       if (judge && !v.input.preview && !landed?.judgeEvidence) throw new Error('missing judge confirmation result; ask the operator');
       if (judge && landed?.input?.ruling === 'not-real') {
         let fresh;
-        try { fresh = readRulingContext({ repo: v.input.repo, pr: v.input.pr, card: v.input.card, asJudge: v.input.asJudge, evidenceFile: v.input.evidenceFile, disagreements: v.input.disagreements, finding: v.input.finding, break: v.input.break }); }
+        try { fresh = readRulingContext({ ...v.input }); }
         catch { throw new Error('disagreement history unreadable after judge confirmation; operator-only; no ruling recorded'); }
         if (!Number.isInteger(fresh?.disagreements) || fresh.disagreements < 0
           || fresh.disagreements >= 2 || fresh.disagreements > v.findings.read.disagreements)
@@ -532,6 +536,7 @@ export function rulingCardSteps(readRulingContext, planCard, type, selectJudge) 
           }))].sort());
           if (identities(selected) !== identities(v.findings.cardPlan.policy.findings))
             throw new Error('selected finding identities changed during judge confirmation');
+          assertReferralJudgeAuthority(fresh, v.input);
           planJudgeNotReal({ ...v.findings.cardPlan.policy, findings: selected, liveHead: fresh.head,
             disagreements: fresh.disagreements, confirm: { verdict: landed.judgeEvidence.confirm } });
         } catch (error) {
@@ -600,9 +605,53 @@ export const judgeRulingInput = {
   disagreements: { type: 'number', required: false },
 };
 
+/** S2.0: only mandatory referrals have this bound, evidence-required judge opening.
+ * Session ids are an audit trail, not cryptographic identity. No carry, duplicate retirement or block retirement.
+ */
+const JUDGE_NOT_REAL_ROUTE = /^scripts\/(?:operations\/record-referral-ruling[^/]*\.mjs|lib\/(?:jury-core|marker-authorship|ruling-ledger|verdict-ledger|review-independence|operator-identity|codex-judge-spawn)\.mjs)$/;
+export const JUDGE_NOT_REAL_EXCLUDED = /^(?:scripts\/lib\/(?:protected-path-floor\.mjs|guard-path-floor\.mjs|settings-registry[^/]*\.mjs|settings-registry-metadata\.d\/.*|delivery-platform-preferences\.json)|scripts\/settings\/.*)$|\.plist$/i;
+const EVIDENCE_KEYS = ['command', 'output', 'headSha', 'handler', 'provingTest', 'repo', 'pr', 'judgeRunId', 'findings'];
+export function planJudgeNotRealBinding(read, input) {
+  const e = read.evidence, b = read.judgeBinding;
+  if (!e || Object.keys(e).sort().join() !== [...EVIDENCE_KEYS].sort().join()) throw new Error('judge not-real evidence is not bound');
+  if (canonicalRepoSlug(e.repo) !== canonicalRepoSlug(input.repo) || e.pr !== Number(input.pr)) throw new Error('judge evidence repo or pr mismatch');
+  if (typeof e.judgeRunId !== 'string' || !e.judgeRunId.trim() || /[\r\n]/.test(e.judgeRunId) || e.judgeRunId.length > 200
+    || e.judgeRunId !== read.clearerId || !b?.authorId || e.judgeRunId === b.authorId
+    || !Array.isArray(b.commitSessions) || b.commitSessions.includes(e.judgeRunId) || !Array.isArray(b.files))
+    throw new Error('judge session is unbound or not independent; finding stays held');
+  if (read.judgeNotRealMode?.value !== 'evidence-required' || b.mode !== 'evidence-required') throw new Error('judge route requires evidence-required in writer and gate');
+  if (b.files.some(f => JUDGE_NOT_REAL_ROUTE.test(posix.normalize(f.replaceAll('\\', '/'))))) throw new Error('judge cannot rule on a PR changing its own route');
+  const findings = read.judgeFindings ?? selectOperatorRulingFindings(read, input).selected;
+  if (!Array.isArray(e.findings) || !e.findings.length || e.findings.length > 20 || findings.length !== e.findings.length
+    || new Set(e.findings.map(f => JSON.stringify([f.runId, f.key]))).size !== e.findings.length) throw new Error('judge evidence finding set mismatch');
+  for (const f of findings) {
+    const match = e.findings.find(x => x.runId === f.runId && x.key === f.key);
+    if (!match || Object.keys(match).sort().join() !== 'file,key,line,runId' || !Number.isInteger(f.line) || match.line !== f.line || match.file !== f.file)
+      throw new Error('judge evidence finding identity or file:line mismatch');
+    const classes = [f.findingClass, ...(f.alsoClasses ?? []), f.category].filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().toLowerCase());
+    if (new Set(classes).size !== 1) throw new Error('conflicting or missing classification');
+    if (classes.some(isSecurityClass)) throw new Error('protected or security finding is operator-only');
+    let lens;
+    try { lens = JSON.parse(f.key)[0]; } catch { throw new Error('unreadable finding lens'); }
+    if ([f.seat, lens].some(x => isSecurityClass(x) || /security/i.test(x)) || JUDGE_NOT_REAL_EXCLUDED.test(posix.normalize(f.file.replaceAll('\\', '/'))) || JUDGE_NOT_REAL_ROUTE.test(posix.normalize(f.file.replaceAll('\\', '/'))))
+      throw new Error('excluded file or security lens; finding stays held');
+  }
+  const bounded = planJudgeNotReal({ mode: 'evidence-required', evidence: e, liveHead: read.head, findings,
+    disagreements: read.disagreements, confirm: { verdict: 'agree' } }).evidence;
+  if (!/^[a-f0-9]{64}$/.test(read.evidenceSha256 ?? '')) throw new Error('missing evidence digest; finding stays held');
+  return { ...bounded, repo: e.repo, pr: e.pr, judgeRunId: e.judgeRunId, findings: e.findings,
+    evidenceSha256: read.evidenceSha256, delegation: 'delivery.redTeamRulingDelegation', mode: 'evidence-required', confirm: 'agree' };
+}
+export function assertReferralJudgeAuthority(read, input) {
+  if (input.actor !== JUDGE_ACTOR || input.ruling !== 'not-real' || input.asJudge !== true || !read.judgeBinding)
+    return assertJudgeAuthority(read, input);
+  assertJudgeAuthority(read, { ...input, ruling: 'block' });
+  return planJudgeNotRealBinding(read, input);
+}
+
 /** Pure preflight; confirmation and any filing belong to the effect sink. */
 export function planJudgeRuling(read, input, select) {
-  if (input.actor === JUDGE_ACTOR) assertJudgeAuthority(read, input);
+  const bound = input.actor === JUDGE_ACTOR ? assertReferralJudgeAuthority(read, input) : undefined;
   if (input.asJudge !== undefined && typeof input.asJudge !== 'boolean') throw new Error('asJudge must be boolean');
   if (!input.asJudge) return null;
   if (input.ruling !== 'not-real') throw new Error('asJudge applies only to not-real');
@@ -614,17 +663,18 @@ export function planJudgeRuling(read, input, select) {
     liveHead: read.head, findings: select(read, input),
     disagreements: input.disagreements === undefined ? read.disagreements : Math.max(input.disagreements, read.disagreements) };
   const preflight = planJudgeNotReal({ ...policy, confirm: { verdict: 'agree' } });
-  return { mode: 'judge', policy: { ...policy, evidence: preflight.evidence }, input, read };
+  if (bound) planOperatorRuling(read, finishJudgeRuling({ ...policy, binding: bound }, input, { verdict: 'agree' }).input);
+  return { mode: 'judge', policy: { ...policy, evidence: preflight.evidence, ...(bound ? { binding: bound } : {}) }, input, read };
 }
 
 /** Canonical comment body and structured evidence share the exact same bounded observation. */
 export function finishJudgeRuling(policy, input, confirm) {
   const plan = planJudgeNotReal({ ...policy, confirm });
-  const judgeEvidence = { ...plan.evidence, mode: policy.mode,
+  const judgeEvidence = { ...plan.evidence, ...(policy.binding ?? {}), mode: policy.mode,
     confirm: ['agree', 'disagree', 'unsure'].includes(confirm?.verdict) ? confirm.verdict : (policy.mode === 'open' ? 'skipped' : 'unreadable') };
   const reason = String(input.reason) + judgeEvidenceComment(judgeEvidence);
   if (reason.length > 4000) throw new Error('evidence exceeds ruling comment bound; select less evidence or ask the operator to review the full evidence');
-  return { input: { ...input, reason, ruling: plan.ruling,
+  return { input: { ...input, reason, ruling: plan.ruling, ...(policy.binding ? { judgeEvidence } : {}),
     ...(plan.ruling === 'card' ? { fileCard: true, cause: undefined } : {}) }, judgeEvidence };
 }
 
@@ -672,7 +722,7 @@ export function recordReferralRulingOperation({ readRulingContext, judgeConfirm 
     }),
     plan: compute({
       reads: ['input.repo', 'input.pr', 'input.finding', 'input.ruling', 'input.actor', 'input.channel',
-        'input.reason', 'input.notWorseThanMain', 'input.cause', 'input.sendBack', 'input.supersedes', 'input.preview', 'findings.read', 'findings.reread', 'findings.cardPlan', 'findings.landCard'],
+        'input.reason', 'input.asJudge', 'input.evidenceFile', 'input.notWorseThanMain', 'input.cause', 'input.sendBack', 'input.supersedes', 'input.preview', 'findings.read', 'findings.reread', 'findings.cardPlan', 'findings.landCard'],
       fn: (view) => {
         const plan = cardFilingVerdict(view) ?? planOperatorRuling(view.findings.reread ?? view.findings.read, (landedRulingCard(view.findings)?.input ?? view.input));
         if (landedRulingCard(view.findings)?.judgeEvidence && plan.record) {

@@ -195,6 +195,22 @@ export function readJudgeActorPolicy({ env = process.env, platform, tool, log = 
   return r;
 }
 
+/** Gate policy has no tool override; environment may only disable the opening. */
+export function readJudgeNotRealGateMode({ env = process.env, log = console.error } = {}) {
+  const { prefs, errors } = readPlatformPreferences({ env });
+  if (errors.length) throw new Error('unreadable judge not-real gate mode; finding stays held');
+  const platform = prefs.judgeNotReal;
+  if (platform !== undefined && (!platform || typeof platform !== 'object' || Array.isArray(platform)
+    || Object.keys(platform).some(k => k !== 'judgeNotRealMode') || !['off', 'evidence-required', 'open'].includes(platform.judgeNotRealMode)))
+    throw new Error('invalid judge not-real gate mode; finding stays held');
+  const value = env.WE_JUDGE_NOT_REAL_MODE === 'off' ? 'off' : platform?.judgeNotRealMode ?? 'evidence-required';
+  const source = env.WE_JUDGE_NOT_REAL_MODE === 'off' ? 'env' : platform ? 'platform' : 'standard';
+  const line = `judgeNotReal gate=${value} (${source})`;
+  const seen = judgePolicyLogged.get(log) ?? new Set();
+  if (!seen.has(line)) { seen.add(line); judgePolicyLogged.set(log, seen); log(line); }
+  return value;
+}
+
 /**
  * The policy a judge WRITER must hold (#6494 F7). Every gate reader resolves the judge policy without a tool layer
  * (standard → platform → env), so a tool block may only narrow it: when the gate-visible policy is disabled the

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { readGhJson } from '../lib/proc-read.mjs';
-import { readOperatorRulings, readReferralRecords } from '../lib/jury-core.mjs';
+import { readOperatorRulings, readReferralRecords, isJudgeClearingRow } from '../lib/jury-core.mjs';
 import { normalizeComment } from './coroner-rounds.mjs';
 import { readShadowRows, resolveShadowAgreementPath } from '../lib/review-shadow-agreement.mjs';
 import { FALSE_FINDING_CAUSES } from '../lib/false-finding-causes.mjs';
@@ -47,7 +47,7 @@ export function falseFindingsForPr({ repo, pr, prType = 'unknown', comments, win
     const policyOverNotReal = rulings.some(o => o.actor === 'auto-policy' && o.result === 'block' && same(o.key)
       && Date.parse(o.at) < Date.parse(window.until)
       && [r.at, ...reviewerNotReal].some(t => Date.parse(t) < Date.parse(o.at)));
-    out.push({ source: 'operator', repo, pr, prType, at: r.at, lens: r.lens ?? lens ?? 'unknown', seat: r.seat ?? lens ?? 'unknown', file, line, claim, reason: r.reason, cause: r.cause, stale: rulings.some(o => o.result === 'not-real' && o.head !== r.head && Date.parse(o.at) < Date.parse(r.at) && same(o.key)), policyOverNotReal });
+    out.push({ source: isJudgeClearingRow(r) ? 'judge' : 'operator', repo, pr, prType, at: r.at, lens: r.lens ?? lens ?? 'unknown', seat: r.seat ?? lens ?? 'unknown', file, line, claim, reason: r.reason, cause: r.cause, stale: rulings.some(o => o.result === 'not-real' && o.head !== r.head && Date.parse(o.at) < Date.parse(r.at) && same(o.key)), policyOverNotReal });
   }
   for (const c of normalized) {
     const n = normalizeComment(c);

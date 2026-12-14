@@ -46,7 +46,7 @@ import { deriveSessionId, sessionSeed } from './judge-spawn.mjs';
 import { decideClearerIndependence, INDEPENDENCE, parseAuthorActorId } from './review-independence.mjs';
 import { CARE_LEVELS } from './review-escalation.mjs';
 import { AUTOMATION_LOGINS, OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, isTrustedMarkerAuthor,
-  readJudgeActorPolicy } from './marker-authorship.mjs';
+  readJudgeActorPolicy, readJudgeNotRealGateMode, isSecurityClass } from './marker-authorship.mjs';
 // #2438's labelled data fence (#2967 moved it to a leaf so this module can reach it — `review-core.mjs`,
 // where it used to live, imports THIS module, so importing back would be a cycle).
 import { FENCED_DATA_RULE, fenceUntrusted } from './mandate-fence.mjs';
@@ -3130,7 +3130,7 @@ export function findSupersedingNotReal(referral, { records = [], operatorRulings
     }
   }
   for (const ruling of operatorRulings) {
-    if (ruling.result !== 'not-real' || ruling.head !== head || ruling.repo !== repo || ruling.pr !== pr) continue;
+    if (isJudgeClearingRow(ruling) || ruling.result !== 'not-real' || ruling.head !== head || ruling.repo !== repo || ruling.pr !== pr) continue;
     const record = records.find(r => r.runId === ruling.runId && r.head === head && r.repo === repo && r.pr === pr);
     if (record && matches(record, ruling.key)) return { runId: ruling.runId, key: ruling.key, operator: true };
   }
@@ -3147,7 +3147,7 @@ export const CARRY_SEVERITY_FIELDS = Object.freeze(['verdict', 'impactIfUnfixed'
  * ignored-ruling ledger (`ruling-ledger.mjs#ignoredRulings`), so they cannot disagree on whether a carry stands.
  */
 export function carriedBackingHolds(carried, { repo, pr, operatorRulings = [] }) {
-  const backing = operatorRulings.filter(o => sameOwnerRuling(o, repo) && o.pr === pr
+  const backing = operatorRulings.filter(o => !isJudgeClearingRow(o) && sameOwnerRuling(o, repo) && o.pr === pr
     && o.head === carried.from.head && o.runId === carried.from.runId && o.key === carried.from.key).at(-1);
   return backing && backing.result === carried.result && backing.card === carried.card ? backing : null;
 }
@@ -3214,6 +3214,7 @@ const sameOwnerRuling = (o, repo) => o.repo === repo || isLegacyOwnerBlock(o, re
 export function findCarriedOperatorRuling(referral, { records = [], operatorRulings = [], head, repo, pr }) {
   const target = referral.finding;
   for (const o of [...operatorRulings].reverse()) {
+    if (isJudgeClearingRow(o)) continue;
     // A block written under the repo's legacy owner stays under that spelling (see `readOperatorRulings`), so it is
     // matched by canonical repo: it must end this search exactly like a block spelled as the records are.
     const legacyBlock = isLegacyOwnerBlock(o, repo);
@@ -3366,6 +3367,7 @@ export function findSameHeadSiblingRuling(referral, { records = [], operatorRuli
   }
   const seen = new Set();
   for (const o of [...operatorRulings].reverse()) {
+    if (isJudgeClearingRow(o)) continue;
     if (!o || o.head !== head || o.repo !== repo || o.pr !== pr || !o.runId || !o.key) continue;
     const identity = JSON.stringify([o.head, o.runId, o.key]);
     if (seen.has(identity)) continue;
@@ -3464,7 +3466,7 @@ export function reviewerCarryBacking(carried, { records = [], operatorRulings = 
   }
   // An operator ruling is decided by the LATEST one on its (head, run, finding): a block the operator later re-ruled
   // is no longer standing (the same rule `carriedBackingHolds` applies to an operator carry).
-  const ops = (Array.isArray(operatorRulings) ? operatorRulings : []).filter(o => sameOwnerRuling(o, repo) && o.pr === pr);
+  const ops = (Array.isArray(operatorRulings) ? operatorRulings : []).filter(o => !isJudgeClearingRow(o) && sameOwnerRuling(o, repo) && o.pr === pr);
   if (ops.some(o => o.result === 'block' && sameId(o.head, o.runId, o.key)
     && ops.filter(p => p.head === o.head && p.runId === o.runId && p.key === o.key).at(-1) === o)) return null;
   return ruling;
@@ -3611,8 +3613,11 @@ export function referralRecordState(record, options = {}) {
     // #4979 — the operator's ruling on THIS exact (repo, PR, head, run, finding) is the explicit, authorized
     // supersession: the latest one decides, over the reviewer's. It is pinned to the record's head, so a new
     // head (or an unreadable card) leaves the finding pending exactly like a reviewer ruling would.
-    const onSubject = (Array.isArray(operatorRulings) ? operatorRulings : []).filter(o => sameOwnerRuling(o, record.repo)
+    let onSubject = (Array.isArray(operatorRulings) ? operatorRulings : []).filter(o => sameOwnerRuling(o, record.repo)
       && o.pr === record.pr && o.head === record.head && o.runId === record.runId && o.key === f.key);
+    const author = parseAuthorActorId(record.authorBody);
+    onSubject = onSubject.filter(o => !isJudgeClearingRow(o) || (onSubject.length === 1 && author
+      && o.judgeEvidence?.judgeRunId !== author));
     // A legacy-owner block stays invisible as a ruling (it holds the finding PENDING, never cleared), so one written
     // after a clearance spelled as the record withdraws that clearance instead of being skipped by the spelling filter.
     const operator = onSubject.filter(o => !isLegacyOwnerBlock(o, record.repo)).at(-1);
@@ -3739,9 +3744,10 @@ export const REFERRAL_RECORD_MARKER = 'mandatory-referrals-v1';
  */
 export function carriedActor(carried, { operatorRulings = [] } = {}) {
   if (carried.from.rulingId !== undefined) return 'reviewer';
-  if (carried.result !== 'block') return 'operator'; // the automatic policy can only ever rule `block`
   const backing = (Array.isArray(operatorRulings) ? operatorRulings : []).filter(o => o.head === carried.from.head
     && o.runId === carried.from.runId && o.key === carried.from.key).at(-1);
+  if (isJudgeClearingRow(backing)) return 'earlier';
+  if (carried.result !== 'block') return 'operator';
   if (!backing) return 'earlier';
   return String(backing.actor ?? '').toLowerCase() === AUTO_POLICY_ACTOR ? 'automatic policy' : 'operator';
 }
@@ -3859,6 +3865,28 @@ export const AUTO_POLICY_ACTOR = 'auto-policy';
 const OPERATOR_RULING_OPENER = /^[ \t]*<!-- mandatory-referral-operator-ruling-v1:/m;
 const inertProse = s => String(s).replace(/<!--/g, '&lt;!--').replace(/-->/g, '--&gt;');
 
+export const isJudgeClearingRow = o => o?.actor === JUDGE_ACTOR && o.result !== 'block';
+const exactKeys = (o, keys) => o && typeof o === 'object' && !Array.isArray(o)
+  && Object.keys(o).sort().join(',') === keys.split(' ').sort().join(',');
+/** The gate accepts only this bounded, subject-bound delegation record. Pure; never throws. */
+export function validJudgeNotRealEvidence(r) {
+  try {
+    const e = r.judgeEvidence;
+    if (!exactKeys(e, 'command output headSha handler provingTest repo pr judgeRunId findings mode confirm evidenceSha256 delegation')
+      || e.mode !== 'evidence-required' || e.confirm !== 'agree' || e.headSha !== r.head || e.pr !== r.pr
+      || canonicalRepoSlug(e.repo) !== canonicalRepoSlug(r.repo) || !/^[^/\s]+\/[^/\s]+$/.test(e.repo)
+      || typeof e.judgeRunId !== 'string' || !e.judgeRunId.trim() || e.judgeRunId.length > 200 || /[\r\n]/.test(e.judgeRunId)
+      || e.judgeRunId !== r.clearerId || e.delegation !== 'delivery.redTeamRulingDelegation' || !/^[a-f0-9]{64}$/.test(e.evidenceSha256)) return false;
+    if (!['command', 'output', 'handler', 'provingTest'].every(k => typeof e[k] === 'string' && e[k].trim() && e[k].length <= 4000)
+      || !/^[^\r\n]+:[1-9][0-9]*$/.test(e.handler) || !Array.isArray(e.findings) || !e.findings.length || e.findings.length > 20) return false;
+    if (!e.findings.every(f => exactKeys(f, 'runId key file line') && typeof f.runId === 'string' && f.runId.trim()
+      && typeof f.key === 'string' && f.key.trim() && typeof f.file === 'string' && f.file.trim() && Number.isInteger(f.line))) return false;
+    const ids = rows => rows.map(x => JSON.stringify([x.runId, x.key])).sort();
+    return new Set(ids(e.findings)).size === e.findings.length && JSON.stringify(ids(e.findings)) === JSON.stringify(ids(r.rulings))
+      && r.poster === undefined && r.rulings.every(x => x.result === 'not-real' && x.supersedes === undefined && x.card === undefined && x.poster === undefined);
+  } catch { return false; }
+}
+
 /** Strict shape of one operator ruling record. Pure; never throws. */
 export function validateOperatorRuling(r) {
   try {
@@ -3867,7 +3895,7 @@ export function validateOperatorRuling(r) {
     if (typeof r.actor !== 'string' || !(/^[\w-]+$/.test(r.actor) || r.actor === JUDGE_ACTOR)) return false;
     // `auto-policy` (review.referralDefault=auto-block) is NOT an operator. It may only HOLD: every ruling is `block`.
     if (r.actor.toLowerCase() === AUTO_POLICY_ACTOR) { if (!Array.isArray(r.rulings) || r.rulings.some(x => x?.result !== 'block')) return false; }
-    else if (r.actor === JUDGE_ACTOR) { if (!Array.isArray(r.rulings) || r.rulings.some(x => x?.result !== 'block')) return false; }
+    else if (r.actor === JUDGE_ACTOR) { if (!Array.isArray(r.rulings) || (r.rulings.some(x => x?.result !== 'block') && !validJudgeNotRealEvidence(r))) return false; }
     else if (!OPERATOR_LOGINS.includes(r.actor.toLowerCase())) return false;
     // PR #6529: the optional `poster` binds who may author the comment. Only an operator ruling carries it, and it can
     // only name that same operator (lower-case, as the identity check returns it).
@@ -3941,18 +3969,20 @@ function commentPredatesPosterStamp(comment) {
  * Read one comment: `null` when it is not an operator-ruling comment, `{record}` when it is a valid one from a
  * trusted principal, `{malformed: true, head?}` otherwise (an outsider's copy, a hand-edit, a truncated write).
  */
+export function decodeOperatorRulingTrailer(body) {
+  const match = new RegExp(`\\n<!-- ${OPERATOR_RULING_MARKER}: ([A-Za-z0-9+/=]+) -->$`).exec(body);
+  try { return match ? JSON.parse(Buffer.from(match[1], 'base64').toString('utf8')) : null; } catch { return null; }
+}
 export function parseOperatorRulingComment(comment) {
   const body = typeof comment === 'string' ? comment : comment?.body ?? '';
   if (typeof body !== 'string' || !OPERATOR_RULING_OPENER.test(body)) return null;
   const login = typeof comment === 'object' && comment ? String(comment.author?.login ?? '').toLowerCase() : '';
   const trusted = login && [...AUTOMATION_LOGINS, ...OPERATOR_LOGINS].includes(login);
   const normalized = body.replace(/\r\n/g, '\n').trimEnd();
-  const match = new RegExp(`\\n<!-- ${OPERATOR_RULING_MARKER}: ([A-Za-z0-9+/=]+) -->$`).exec(normalized);
-  let record = null;
-  try { record = match ? JSON.parse(Buffer.from(match[1], 'base64').toString('utf8')) : null; } catch { record = null; }
+  const record = decodeOperatorRulingTrailer(normalized);
   const head = typeof record?.head === 'string' && /^[a-f0-9]{40}$/.test(record.head) ? record.head : undefined;
   if (record?.actor === JUDGE_ACTOR && (!AUTOMATION_LOGINS.includes(login)
-    || !Array.isArray(record.rulings) || record.rulings.some(x => x?.result !== 'block'))) return null;
+    || !Array.isArray(record.rulings) || (record.rulings.some(x => x?.result !== 'block') && !validJudgeNotRealEvidence(record)))) return null;
   if (!trusted || !record || !validateOperatorRuling(record)) return { malformed: true, head };
   try { if (buildOperatorRulingComment(record) !== normalized) return { malformed: true, head }; }
   catch { return { malformed: true, head }; }
@@ -3971,7 +4001,8 @@ export function parseOperatorRulingComment(comment) {
   // automation (PR #5925: operator rulings posted under the App before the stamp existed) keeps it ONLY when GitHub
   // dated the comment, and its last edit, before poster stamping shipped. Omitting `poster` is otherwise a bypass (PR
   // #6529 red team, result 5acf690a8e9b87a6): a missing, unparseable or later date reads exactly like a poster mismatch.
-  const legacyAutomation = record.poster === undefined && !OPERATOR_LOGINS.includes(login)
+  const boundJudge = record.actor === JUDGE_ACTOR && AUTOMATION_LOGINS.includes(login) && validJudgeNotRealEvidence(record);
+  const legacyAutomation = !boundJudge && record.poster === undefined && !OPERATOR_LOGINS.includes(login)
     && !commentPredatesPosterStamp(comment);
   if (legacyAutomation || (record.poster !== undefined && login !== record.poster)) {
     const holds = record.rulings.filter(x => x.result === 'block');
@@ -3990,7 +4021,7 @@ export function operatorRulingId(o) {
 }
 
 /** Every valid operator ruling in thread order, flattened to one entry per (run, finding). */
-export function readOperatorRulings(comments, { head, judgePolicy = () => readJudgeActorPolicy().value } = {}) {
+export function readOperatorRulings(comments, { head, judgePolicy = () => readJudgeActorPolicy().value, judgeNotRealGate = readJudgeNotRealGateMode } = {}) {
   const rulings = [];
   let malformed = false;
   const current = /^[a-f0-9]{40}$/.test(head ?? '') ? head : null;
@@ -3999,7 +4030,7 @@ export function readOperatorRulings(comments, { head, judgePolicy = () => readJu
   // (pr, head, run) and alias-equal repo, so every later exact comparison against that record still holds and nothing
   // else about the match loosens. No such record: the ruling keeps the spelling it was written with.
   let recordRepos, blockRepos;
-  let judge; // the judge policy, read once per call and only when a judge record is met
+  let judge, notRealMode; // the judge policy, read once per call and only when a judge record is met
   const blockSubject = (repo, pr, head, runId, key) => JSON.stringify([canonicalRepoSlug(repo), pr, head, runId, key]);
   const spellingOf = (repo, pr, head, runId, key, result) => {
     // A `block` never adopts: only a clearing ruling is made MORE visible, so a spelling mismatch can never hide a hold.
@@ -4037,14 +4068,17 @@ export function readOperatorRulings(comments, { head, judgePolicy = () => readJu
     const r = parsed.record;
     for (const x of r.rulings) {
       if (r.actor === JUDGE_ACTOR) {
-        if (x.result !== 'block') continue;
         // An unreadable policy refuses every judge row (fail closed) and is not re-read per row.
         if (judge === undefined) { try { judge = judgePolicy() ?? null; } catch { judge = null; } }
         if (judge?.enabled !== true || judge.actor !== JUDGE_ACTOR) continue;
+        if (x.result !== 'block') {
+          if (notRealMode === undefined) { try { notRealMode = judgeNotRealGate() ?? null; } catch { notRealMode = null; console.error('judge not-real gate unreadable; judge clearing rows skipped; findings stay held'); } }
+          if (notRealMode !== 'evidence-required' || !x.lens || isSecurityClass(x.lens) || /security/i.test(x.lens)) continue;
+        }
       }
       rulings.push(Object.freeze({ operator: true, repo: spellingOf(r.repo, r.pr, r.head, x.runId, x.key, x.result), pr: r.pr, head: r.head, runId: x.runId, key: x.key,
         result: x.result, ...(x.cause ? { cause: x.cause } : {}), ...(x.lens ? { lens: x.lens } : {}), ...(x.card ? { card: x.card } : {}), ...(x.supersedes ? { supersedes: [...x.supersedes] } : {}), actor: r.actor, channel: r.channel, reason: r.reason,
-        at: r.at, clearerId: r.clearerId }));
+        at: r.at, clearerId: r.clearerId, ...(r.judgeEvidence ? { judgeEvidence: r.judgeEvidence } : {}) }));
     }
   }
   return { rulings, malformed };

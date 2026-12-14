@@ -7,7 +7,7 @@ import { advisoryLabelOutcome } from '../lib/review-advisory-outcome.mjs';
 export { advisoryLabelOutcome, deriveAdvisoryOutcome } from '../lib/review-advisory-outcome.mjs';
 import { openOperatorSendBacks, renderOperatorSendBackReviewBlock, operatorSendBackVerdict } from '../lib/operator-send-backs.mjs';
 import { requiresMandatoryReferral, classifyReferralsByRound, laterRoundAdvisoryScopeFromEnv, classifyLaterRoundAdvisory, explainPanelOutcome, foldUntrusted,
-  referralKeyFinding, referralFindingKey, findingIdentityEntry, bindFindingIds, readReferralRecords, findingIdentityTable, openReferralHeads, readOperatorRulings,
+  referralKeyFinding, referralFindingKey, findingIdentityEntry, bindFindingIds, readReferralRecords, findingIdentityTable, openReferralHeads, readOperatorRulings, isJudgeClearingRow,
   seatNeedsToolVerification, knownVerifications, verificationCandidates, settleVerification, applyVerification, verificationsToPersist,
   uncorroboratedRetirements, knownVerificationReasons, foldVerifyReason, activeReferrals } from '../lib/jury-core.mjs';
 // Card 84 — the per-seat provider directive (`review.seatProvider.<lens>`). PURE; the settings are read by the caller.
@@ -1392,7 +1392,7 @@ export function shapeReadFinding(raw, { pr, repo, careLevel } = {}) {
       .map(({ findingId, path, lens, normSummary, anchor, forms, heads, activeHeads, activeInstances, rulings, keys }) => ({ findingId, path, lens, normSummary, anchor, forms, heads, activeHeads, activeInstances,
         rulings: (rulings ?? []).map(({ head, result }) => ({ head, result })),
         operatorRulings: operatorRulings
-          .filter((o) => (keys ?? []).some((k) => k.head === o.head && k.runId === o.runId && k.key === o.key))
+          .filter((o) => !isJudgeClearingRow(o) && (keys ?? []).some((k) => k.head === o.head && k.runId === o.runId && k.key === o.key))
           .map(({ head, result }) => ({ head, result })) }));
   } catch { findingIdentity = []; }
   // Card xq1xbsl — the heads whose referral round never finished (a partial persistence, a crash before the attempt):
