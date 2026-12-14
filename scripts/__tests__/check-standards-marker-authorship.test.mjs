@@ -72,6 +72,7 @@ it.each([
   'scripts/conveyor/round-extension-mark.mjs',
   'scripts/conveyor/standing-ruling-mark.mjs',
   'scripts/lib/operator-send-backs.mjs',
+  'scripts/operations/review-job.mjs',
 ])('accepts reviewed readers in %s while still rejecting a new unauthenticated parser', file => {
   const content = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../..', file), 'utf8');
   expect(scanUnauthenticatedCommentMarkerParsers([{ file, content }])).toEqual([]);

@@ -27,6 +27,8 @@ export const REVIEW_AUTH_FLOOR = Object.freeze([
   // Landed on main since: the mixed numbering+merge chain prover (imported by numbering-carry) and the carried-acceptance
   // provenance note (imported by rebase-verdict-carry) — direct imports of the review authorization family.
   'scripts/lib/carry-chain.mjs', 'scripts/lib/carried-provenance.mjs',
+  // PR #7848: merge-only carry reads exit-ruling marks to tell which head-bound notes it may cross.
+  'scripts/conveyor/exit-ruling-mark.mjs',
   // PR #6713: the producer shapes of the trusted-author refresh and manual R247 notes (imported by accept-carry-forward): they decide
   // which operator notes the accept carry-forward ignores, so weakening them weakens the carry.
   'scripts/operations/operator-action-shape.mjs',
