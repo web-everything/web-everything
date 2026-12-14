@@ -48,6 +48,11 @@ export function rebuildStatePath(root, env = process.env) {
   return join(stateDir(env), `${cloneKey(root)}.rebuild.json`);
 }
 
+/** Omission evidence, separate from the legacy rebuild state and keyed to the same clone. */
+export function omissionLedgerPath(root, env = process.env) {
+  return join(stateDir(env), `${cloneKey(root)}.omission-ledger.json`);
+}
+
 export function alertsFilePath(root, env = process.env) {
   return join(stateDir(env), `${cloneKey(root)}.alerts.jsonl`);
 }
