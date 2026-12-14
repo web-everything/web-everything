@@ -853,7 +853,7 @@ describe('remote client override', () => {
     let result;
     // Scale the record reserve with this 1s fixture so the deadline reaches the client.
     const pending = runWithRemoteDecision({targetExec:async()=>({code:0}), argv: ['npm', 'run', 'build'], cwd: f.root,
-      env: {WE_HEAVY_REMOTE_RECORD_MARGIN_MS: '100', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '200'},
+      env: {WE_FORGE_GATE_DISPATCH: '1', WE_HEAVY_REMOTE_RECORD_MARGIN_MS: '100', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '200'},
       ...f.admission, policy: f.policy, timeoutMs: 1000, loadPerCore: () => 0, log: f.seams.log,
       remoteExec: createRemoteExec({ ...f.seams, provenanceFs, ...extra, provenanceBudgetMs: 100,
         importClient: async () => ({ runRemote }) }),

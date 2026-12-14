@@ -57,7 +57,7 @@ it.each([0,3])('E1 stops local ssh without cancel and accepts verified receipt c
   const finish=f.exec.mock.calls.map(([o])=>o).find(o=>command(o)==='finish');expect(JSON.parse(finish.input)).not.toHaveProperty('cancel');expect(finish.timeout).toBe(30000);
 });
 it.each(['nonce','run'])('E2 refuses mismatching receipt %s',async bad=>{expect(await runRemote(fixture({bad}))).toMatchObject({mode:'unconfirmed',reason:'ambiguous-result'});});
-it('E3 non-cancel finish has a 30 second process bound',async()=>{
+it('E3 finish after an ended stream has a 30 second process bound',async()=>{
   const f=fixture();let child,started;
   const ready=new Promise(resolve=>started=resolve);
   f.finish=o=>{vi.useFakeTimers();spawn.mockImplementation((file,args,opts)=>child=childProcess(opts.timeout));const result=defaultExec(o);started();return result;};
@@ -70,6 +70,23 @@ it('E4 absent ended signal keeps run and finish protocol payloads',async()=>{
   const payload=JSON.parse(run.input);expect(Object.keys(payload).sort()).toEqual(['argv','argvDigest','env','inputDigest','lock','manifest','manifestDigest','nonce','run','v']);
   expect(run.args).toEqual(['--','forge','sudo -n -u ops /usr/local/libexec/forge-exec-run.mjs run']);
   expect(finish.input).toBe(JSON.stringify({nonce:payload.nonce,run:payload.run}));expect(run.endedSignal).toBeUndefined();
+});
+it.each([false,true])('E7 slow normal finish preserves the verdict with ended signal present=%s',async present=>{
+  const f=fixture({ended:false});
+  if(present)f.endedSignal=f.controller.signal;
+  let started;const ready=new Promise(resolve=>started=resolve);
+  const finish=f.finish;let child;
+  f.finish=o=>{
+    vi.useFakeTimers();
+    spawn.mockImplementation((file,args,opts)=>{
+      child=childProcess(opts.timeout);
+      setTimeout(async()=>{child.stdout.end((await finish(o)).stdout);child.emit('close',0,null);},40000);
+      return child;
+    });
+    const pending=defaultExec(o);started();return pending;
+  };
+  const result=runRemote(f);await ready;await vi.advanceTimersByTimeAsync(40000);
+  expect(await result).toMatchObject({mode:'remote',code:0});expect(child.kill).not.toHaveBeenCalled();
 });
 it.each(['standards','guard'].flatMap(kind=>[0,1].map(code=>[kind,code])))('E5 %s ended output code %i cannot provide an unverified green',async(kind,code)=>{
   expect(await runRemote(fixture({kind,code}))).toMatchObject(code===0?{mode:'cancelled',terminated:true,reason:'ended-stream-output-unverified'}:{mode:'remote',code:1});

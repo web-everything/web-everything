@@ -2119,8 +2119,8 @@ describe('explicit remote CLI decision', () => {
       const pending = runRemoteCli({argv,cwd,lockRoot:join(cwd,'heavy'), timeoutMs:1000,
         env:{WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'100',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'200'}, remoteExec, local, log:vi.fn()});
       await vi.dynamicImportSettled();
-      // 700ms active + 200ms cancellation; the 100ms recording reserve stays inside the total.
-      await vi.advanceTimersByTimeAsync(1000);
+      // An ordinary remote CLI caller retains 1000ms active plus 200ms cancellation.
+      await vi.advanceTimersByTimeAsync(1200);
       expect(await pending).toBe(124);
       expect(remoteExec).toHaveBeenCalledTimes(1);
       expect(local).not.toHaveBeenCalled();

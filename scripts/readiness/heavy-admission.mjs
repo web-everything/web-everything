@@ -1275,7 +1275,9 @@ export function recordLocalReason(args) { recordRemoteFallback(args); }
  * verified remote result whose string run ID matches this dispatch's non-null recorded run ID.
  * Otherwise a fresh settled per-run telemetry result can confirm termination for a local rerun;
  * missing or incomplete evidence still refuses local reruns with exit 124.
- * The whole-life deadline starts on entry, reserving cancel and record time inside timeoutMs.
+ * Verify handoffs start a whole-life deadline on entry, reserving cancel and record time inside
+ * timeoutMs. Ordinary callers retain timeoutMs of active execution from the first dispatch,
+ * followed by their configured cancellation allowance; admission waits are separately bounded.
  * Fresh Mesa completion for this dispatch ends a hung stream after grace; only a verified receipt
  * supplies its verdict, otherwise completion confirms termination for local admission. */
 const CLIENT_SIGNAL_NUMBERS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
@@ -1385,6 +1387,7 @@ export function resolveRemoteTimeoutMs({command,env,forgeGate=false,runCeilingMs
 
 export async function runWithRemoteDecision({
   argv, policy, cwd, env, host, clock = Date.now,
+  forgeGate = env?.WE_FORGE_GATE_DISPATCH === '1',
   lockRoot = admissionLockRoot(cwd, env), readTelemetry,
   timeoutMs = classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env) === 'files'
     ? resolveFastRunTimeoutMs(env)
@@ -1396,10 +1399,10 @@ export async function runWithRemoteDecision({
   hostOverloaded = () => !isUnderTest(env ?? {}) && hostOverloadedForRemote(env),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
-  const startedAt = clock(), deadlineAt = startedAt + timeoutMs;
-  const cancelWaitMs = Math.min(resolveTimeoutCancelWaitMs(env), Math.floor(timeoutMs / 5));
-  const recordMarginMs = remoteTiming(env,'WE_HEAVY_REMOTE_RECORD_MARGIN_MS',30_000);
-  const budgetLeft = () => deadlineAt - cancelWaitMs - recordMarginMs - clock();
+  let deadlineAt = clock() + timeoutMs;
+  const cancelWaitMs = forgeGate ? Math.min(resolveTimeoutCancelWaitMs(env), Math.floor(timeoutMs / 5)) : resolveTimeoutCancelWaitMs(env);
+  const recordMarginMs = forgeGate ? remoteTiming(env,'WE_HEAVY_REMOTE_RECORD_MARGIN_MS',30_000) : 0;
+  const budgetLeft = () => deadlineAt - (forgeGate ? cancelWaitMs : 0) - recordMarginMs - clock();
   const budgetExhausted = Symbol('remote-budget-exhausted');
   const withinBudget = async work => {
     if (budgetLeft() <= 0) return budgetExhausted;
@@ -1727,6 +1730,7 @@ export async function runWithRemoteDecision({
     } catch { return localFallback('remote-execution-marker-unwritable'); }
     signalHandlers = Object.keys(CLIENT_SIGNAL_NUMBERS).map((name) => { const h = () => onSignal(name); process.on(name, h); return [name, h]; });
     if (budgetLeft() <= 0) {terminated = true; return localFallback('remote-budget-exhausted');}
+    if (!forgeGate) deadlineAt = clock() + timeoutMs;
     const timeout = new Promise((resolve) => {
       timer = setTimeout(() => {
         resolve(timedOut);
@@ -3678,7 +3682,7 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
       const remoteStartedAt = Date.now();
       const result = await runWithRemoteDecision({
         argv: remoteArgv, policy, cwd: repo ?? process.cwd(),
-        env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride,
+        env: process.env, forgeGate, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride,
         onDecision: decision => { reportLocalExecution ||= decision.remote; remoteDecided = decision.remote; localDecisionReason = decision.reason; },
         timeoutMs: resolveRemoteTimeoutMs({command,env:process.env,forgeGate,runCeilingMs,ceilingMs}),
       });

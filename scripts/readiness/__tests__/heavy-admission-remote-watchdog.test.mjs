@@ -1,15 +1,24 @@
 // @vitest-environment node
-import {it, expect, vi, afterEach} from 'vitest';
+import {it, expect, vi, beforeEach, afterEach} from 'vitest';
 import {mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync, unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import * as admission from '../heavy-admission.mjs';
 import {createMarkerReaper} from '../forge-slot-markers.mjs';
 import {easternTimestamp, formatTelemetry, parseTelemetry} from '../forge-exec-run.mjs';
+// Load the lazy admission dependency before starting virtual deadlines.
+import '../forge-remote-health.mjs';
 vi.mock('../forge-slot-markers.mjs', async original => ({...await original(), createMarkerReaper:vi.fn(()=>({step:async()=>[]}))}));
 vi.mock('../forge-run-finish.mjs',()=>({createRunFinisher:()=>vi.fn()}));
 const roots=[];
-afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});vi.restoreAllMocks();createMarkerReaper.mockImplementation(()=>({step:async()=>[]}));});
+beforeEach(()=>vi.useFakeTimers({toFake:['Date','performance','setTimeout','clearTimeout','setInterval','clearInterval']}));
+afterEach(()=>{vi.useRealTimers();for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});vi.restoreAllMocks();createMarkerReaper.mockImplementation(()=>({step:async()=>[]}));});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function run(f, advanceMs=f.timeoutMs) {
+  const pending=admission.runWithRemoteDecision(f).then(result=>{f.settledAt=performance.now();return result;});
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(advanceMs);
+  return pending;
+}
 function fixture() {
   const cwd=mkdtempSync(join(process.env.TMPDIR,'watchdog-')); roots.push(cwd);
   writeFileSync(join(cwd,'a.test.mjs'),'export {};');
@@ -21,36 +30,55 @@ function fixture() {
     formatTelemetry(data);return parseTelemetry(JSON.stringify(data));
   };
   const f={sshOptions:[],cwd,lockRoot:join(cwd,'heavy'),clock,sample,host:'forge',
-    env:{NODE_ENV:'test',WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'30',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'30',
+    env:{NODE_ENV:'test',WE_FORGE_GATE_DISPATCH:'1',WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'30',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'30',
       WE_HEAVY_REMOTE_WATCHDOG_POLL_MS:'20',WE_HEAVY_REMOTE_WATCHDOG_GRACE_MS:'50',WE_HEAVY_REMOTE_WATCHDOG_SETTLE_MS:'100'},
     argv:['npm','run','test:unit','--','a.test.mjs'],timeoutMs:450,
     policy:admission.resolveAdmissionPolicy({platform:{remote:{enabled:true,mode:'always',manifest:'legacy',maxConcurrent:1}}}),
     loadPerCore:()=>1,hostOverloaded:()=>false,readCapability:()=>true,targetExec:vi.fn(async()=>({code:0})),log:vi.fn()};
   f.readTelemetry=vi.fn(async()=>f.options?sample():{...sample(),recent:[]});
-  f.remoteExec=vi.fn(options=>{f.options=options;options.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',{nonce:'a'.repeat(32)});
+  f.remoteExec=vi.fn(options=>{f.options=options;f.identifiedAt=clock();options.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',{nonce:'a'.repeat(32)});
     return new Promise(resolve=>options.endedSignal?.addEventListener('abort',()=>resolve({mode:'remote',code:0,run:'r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}),{once:true}));});
   return f;
 }
 const marker=f=>join(f.cwd,'remote','slot-0.unconfirmed');
-const noEnd=async f=>{expect(await admission.runWithRemoteDecision(f)).toEqual({handled:true,exitCode:124});expect(f.options?.endedSignal?.aborted).not.toBe(true);};
+const noEnd=async f=>{expect(await run(f)).toEqual({handled:true,exitCode:124});expect(f.options?.endedSignal?.aborted).not.toBe(true);expect(vi.getTimerCount()).toBe(0);};
 it.each([0,1])('W1/W1b hung stream keeps receipt verdict %i and releases marker',async code=>{
   const f=fixture();f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',{nonce:'a'.repeat(32)});return new Promise(resolve=>o.endedSignal?.addEventListener('abort',()=>resolve({mode:'remote',code,run:'r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'})));});
-  const start=performance.now();expect(await admission.runWithRemoteDecision(f)).toMatchObject({handled:true,exitCode:code});
-  expect(performance.now()-start).toBeLessThan(370);expect(existsSync(marker(f))).toBe(false);
+  const start=performance.now();expect(await run(f)).toMatchObject({handled:true,exitCode:code});
+  expect(f.settledAt-start).toBe(70);expect(existsSync(marker(f))).toBe(false);
   expect(f.log.mock.calls.flat().filter(s=>s.includes('client stream still open'))).toHaveLength(1);
 });
 it('W2 ignored ended signal has a settle bound and confirmed local fallback',async()=>{
   const f=fixture();f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(()=>{});});
-  expect(await admission.runWithRemoteDecision(f)).toEqual({handled:false});expect(existsSync(marker(f))).toBe(false);
+  expect(await run(f)).toEqual({handled:false});expect(existsSync(marker(f))).toBe(false);
   expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain('remote-finished-client-hung');
 });
 it('W3 missing telemetry falls back to whole-life deadline',async()=>{
   const f=fixture(),read=f.readTelemetry;f.readTelemetry=vi.fn(()=>f.options?Promise.reject(new Error('offline')):read());
-  const start=performance.now();await noEnd(f);expect(performance.now()-start).toBeLessThan(f.timeoutMs);
+  const start=performance.now();await noEnd(f);expect(f.settledAt-start).toBe(420);
 });
-it.each(['before-identification','old','future'])('W4 ignores %s telemetry',async scenario=>{
+it.each(['before-identification','at-identification','old','future'])('W4 ignores %s telemetry',async scenario=>{
+  const f=fixture(),read=f.readTelemetry,observed=[];
+  // The stale sample must be AFTER identification so only the age bound rejects it.
+  if(scenario==='old'){f.timeoutMs=120000;f.env.WE_HEAVY_REMOTE_WATCHDOG_POLL_MS='40000';}
+  f.readTelemetry=vi.fn(()=>{
+    if(!f.options)return read();
+    const age=scenario==='old'?31000:scenario==='future'?-61000:scenario==='at-identification'?f.clock()-f.identifiedAt:500;
+    const telemetry=f.sample('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',0,age);
+    observed.push({sampledAt:Date.parse(telemetry.sampledAtET),at:f.clock()});
+    return telemetry;
+  });await noEnd(f);
+  if(scenario==='old'){
+    expect(observed.length).toBeGreaterThan(0);
+    for(const sample of observed){expect(sample.sampledAt).toBeGreaterThan(f.identifiedAt);expect(sample.at-sample.sampledAt).toBe(31000);}
+  }
+});
+it.each([30000,-60000])('W4 accepts the inclusive freshness boundary age=%i',async age=>{
   const f=fixture(),read=f.readTelemetry;
-  f.readTelemetry=vi.fn(()=>f.options?f.sample('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',0,scenario==='old'?31000:scenario==='future'?-61000:500):read());await noEnd(f);
+  f.timeoutMs=120000;f.env.WE_HEAVY_REMOTE_WATCHDOG_POLL_MS='40000';
+  f.readTelemetry=vi.fn(()=>f.options?f.sample('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',0,age):read());
+  expect(await run(f)).toMatchObject({handled:true,exitCode:0});
+  expect(f.options.endedSignal.aborted).toBe(true);expect(existsSync(marker(f))).toBe(false);
 });
 it('W5 never polls without an identified run',async()=>{
   const f=fixture();f.remoteExec=vi.fn(o=>{f.options=o;return new Promise(()=>{});});await noEnd(f);
@@ -63,29 +91,45 @@ it.each(['other-run','inflight','idle','unknown'])('W6/W7 ignores %s evidence',a
 });
 it('W8 settling inside grace stops polling and clears timers',async()=>{
   const f=fixture();f.remoteExec=vi.fn(async o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');await pause(40);return {mode:'remote',code:0};});
-  expect(await admission.runWithRemoteDecision(f)).toMatchObject({exitCode:0});expect(f.options.endedSignal?.aborted).not.toBe(true);
-  const calls=f.readTelemetry.mock.calls.length;await pause(80);expect(f.readTelemetry).toHaveBeenCalledTimes(calls);
+  expect(await run(f)).toMatchObject({exitCode:0});expect(f.options.endedSignal?.aborted).not.toBe(true);
+  const calls=f.readTelemetry.mock.calls.length;await vi.advanceTimersByTimeAsync(80);expect(f.readTelemetry).toHaveBeenCalledTimes(calls);expect(vi.getTimerCount()).toBe(0);
 });
 function hold(f){mkdirSync(join(f.cwd,'remote'),{recursive:true});writeFileSync(marker(f),JSON.stringify({owner:'fake-live-owner',pid:123,host:'forge'}));}
 it('W9 slot wait spends the entry budget, not a new dispatch budget',async()=>{
   const f=fixture();f.timeoutMs=2000;Object.assign(f.env,{WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'100',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'200',WE_HEAVY_REMOTE_WATCHDOG:'off'});hold(f);
   f.sleep=async()=>{await pause(600);unlinkSync(marker(f));};const start=performance.now();await noEnd(f);
-  expect(performance.now()-start).toBeGreaterThan(1650);expect(performance.now()-start).toBeLessThan(2000);
+  expect(f.settledAt-start).toBe(1900);
+});
+it('ordinary slot wait preserves 480s from dispatch and the full 180s cancellation allowance',async()=>{
+  const f=fixture();f.timeoutMs=480000;delete f.env.WE_FORGE_GATE_DISPATCH;delete f.env.WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS;
+  f.env.WE_HEAVY_REMOTE_WATCHDOG='off';hold(f);
+  f.sleep=async()=>{await pause(600);unlinkSync(marker(f));};
+  f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(()=>{});});
+  let settled=false;
+  const pending=admission.runWithRemoteDecision(f).then(result=>{settled=true;return result;});
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(600);
+  expect(f.remoteExec).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(479999);expect(f.options.signal.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);expect(f.options.signal.aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(179999);expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await pending).toEqual({handled:true,exitCode:124});expect(existsSync(marker(f))).toBe(true);expect(vi.getTimerCount()).toBe(0);
 });
 it.each(['held','reaper-hung','sleep-hung','health-hung'])('W13 %s exhausts budget without dispatch',async scenario=>{
   const f=fixture();f.timeoutMs=500;hold(f);
   if(scenario==='reaper-hung')createMarkerReaper.mockImplementation(()=>({step:()=>new Promise(()=>{})}));
   if(scenario==='sleep-hung')f.sleep=()=>new Promise(()=>{});
   if(scenario==='health-hung')f.readTelemetry=()=>new Promise(()=>{});
-  const start=performance.now();expect(await admission.runWithRemoteDecision(f)).toEqual({handled:false});
-  expect(performance.now()-start).toBeLessThan(500);expect(f.remoteExec).not.toHaveBeenCalled();
+  const start=performance.now();expect(await run(f)).toEqual({handled:false});
+  expect(f.settledAt-start).toBe(440);expect(f.remoteExec).not.toHaveBeenCalled();
   expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain('remote-budget-exhausted');
 });
 it('W9 a slot wait longer than the remaining budget never dispatches',async()=>{
   const f=fixture();f.timeoutMs=2000;
   Object.assign(f.env,{WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'100',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'200'});hold(f);
   f.sleep=async()=>{await pause(1800);if(existsSync(marker(f)))unlinkSync(marker(f));};
-  expect(await admission.runWithRemoteDecision(f)).toEqual({handled:false});expect(f.remoteExec).not.toHaveBeenCalled();
+  expect(await run(f)).toEqual({handled:false});expect(f.remoteExec).not.toHaveBeenCalled();
   expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain('remote-budget-exhausted');
 });
 it('W12 verify handoff caps every kind with the caller budget',()=>{
@@ -97,11 +141,11 @@ it('W14 keeps first finished evidence when subsequent telemetry fails',async()=>
   const f=fixture();let accepted=false;const read=f.readTelemetry;
   f.readTelemetry=vi.fn(()=>{if(!f.options)return read();if(accepted)throw new Error('offline');accepted=true;return f.sample();});
   f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(resolve=>o.endedSignal?.addEventListener('abort',()=>resolve({mode:'unconfirmed',reason:'ambiguous-result'})));});
-  expect(await admission.runWithRemoteDecision(f)).toEqual({handled:false});expect(existsSync(marker(f))).toBe(false);
+  expect(await run(f)).toEqual({handled:false});expect(existsSync(marker(f))).toBe(false);
 });
 it('W10 client signal during grace cancels normally and stops polling',async()=>{
   const f=fixture();f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');setTimeout(()=>process.emit('SIGTERM'),40);return new Promise(resolve=>o.cancelSignal.addEventListener('abort',()=>resolve({mode:'cancelled',terminated:true})));});
-  expect(await admission.runWithRemoteDecision(f)).toMatchObject({exitCode:143});expect(f.options.endedSignal?.aborted).not.toBe(true);
-  const calls=f.readTelemetry.mock.calls.length;await pause(80);expect(f.readTelemetry).toHaveBeenCalledTimes(calls);
+  expect(await run(f)).toMatchObject({exitCode:143});expect(f.options.endedSignal?.aborted).not.toBe(true);
+  const calls=f.readTelemetry.mock.calls.length;await vi.advanceTimersByTimeAsync(80);expect(f.readTelemetry).toHaveBeenCalledTimes(calls);expect(vi.getTimerCount()).toBe(0);
 });
 it('W11 watchdog off retains the deadline fallback',async()=>{const f=fixture();f.env.WE_HEAVY_REMOTE_WATCHDOG='off';await noEnd(f);});

@@ -1568,7 +1568,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
     args:['--',host, `sudo -n -u ops /usr/local/libexec/forge-exec-run.mjs ${command}`],
     input:JSON.stringify(request), cwd, inherit, sshOptions,
     ...(command === 'run' ? {signal: cancel.signal, ...(endedSignal ? {endedSignal} : {})} : {}),
-    ...(command === 'finish' && !request.cancel ? {timeout:30_000} : {}),
+    ...(command === 'finish' && !request.cancel && endedSignal?.aborted ? {timeout:30_000} : {}),
     ...(command === 'run' && argv[2] === 'check:standards' ? {onOutput:observeStandards} : {}),
     ...(command === 'run' && guardOutputFile ? {onOutput:collectGuard} : {})});
   let run;
