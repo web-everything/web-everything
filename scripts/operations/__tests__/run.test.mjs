@@ -188,8 +188,12 @@ function strictDescendant(parent, child) {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-function fixtureSnapshot(ctx, root = ctx.tmp) {
-  const tmpRoot = realpathSync(tmpdir()), fixture = realpathSync(ctx.tmp), target = realpathSync(root);
+function fixtureSnapshot(ctx, root = ctx.tmp, { tmpRoot: tmpBase = tmpdir(), comparisonBase = tmpdir() } = {}) {
+  const tmpRoot = realpathSync(tmpBase), actualTmpRoot = realpathSync(tmpdir());
+  const boundary = realpathSync(comparisonBase);
+  if (boundary !== actualTmpRoot && !strictDescendant(actualTmpRoot, boundary)) throw new Error(`fixture snapshot: comparison base outside tmpdir: ${boundary}`);
+  if (tmpRoot !== boundary && !strictDescendant(boundary, tmpRoot)) throw new Error(`fixture snapshot: temp root outside tmpdir: ${tmpRoot}`);
+  const fixture = realpathSync(ctx.tmp), target = realpathSync(root);
   if (!strictDescendant(tmpRoot, fixture)) throw new Error(`fixture snapshot: fixture outside tmpdir: ${fixture}`);
   if (target !== fixture && !strictDescendant(fixture, target)) throw new Error(`fixture snapshot: root outside fixture: ${target}`);
   const files = [];
@@ -350,14 +354,54 @@ describe('runner freshness real repository witnesses', () => {
         symlinkSync(sibling, cacheLink);
         expect(() => fixtureSnapshot(ctx)).toThrow();
         rmSync(cacheLink);
-        const forged = { tmp: join(REPO, 'scripts/operations/__tests__/helpers') };
-        expect(() => fixtureSnapshot(forged, forged.tmp)).toThrow();
       } finally {
         for (const link of [rootLink, outsideLink, cacheLink]) rmSync(link, { force: true });
         for (const dir of [prefix, sibling]) rmSync(dir, { recursive: true, force: true });
       }
     });
   }, 120_000);
+
+  it('fixture snapshot refuses a forged fixture outside an injected temp root', () => {
+    const a = realpathSync(mkdtempSync(join(tmpdir(), 'run-forged-root-')));
+    const b = realpathSync(mkdtempSync(join(dirname(a), 'run-forged-fix-')));
+    try {
+      writeFileSync(join(b, 'x'), 'x');
+      expect(b).not.toBe(a); expect(strictDescendant(a, b)).toBe(false);
+      expect(() => fixtureSnapshot({ tmp: b }, b, { tmpRoot: a })).toThrow();
+    } finally { for (const dir of [b, a]) rmSync(dir, { recursive: true, force: true }); }
+    for (const dir of [a, b]) expect(existsSync(dir)).toBe(false);
+  });
+
+  it('fixture snapshot accepts a fixture inside an injected temp root', () => {
+    const a = realpathSync(mkdtempSync(join(tmpdir(), 'run-forged-root-')));
+    const c = mkdtempSync(join(a, 'f-'));
+    try {
+      writeFileSync(join(c, 'x'), 'x');
+      expect(fixtureSnapshot({ tmp: c }, c, { tmpRoot: a, comparisonBase: a })).toEqual([join(c, 'x')]);
+    } finally { for (const dir of [c, a]) rmSync(dir, { recursive: true, force: true }); }
+    for (const dir of [a, c]) expect(existsSync(dir)).toBe(false);
+  });
+
+  it('fixture snapshot refuses temp roots and comparison bases outside os.tmpdir()', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'run-forged-fix-')));
+    try {
+      expect(() => fixtureSnapshot({ tmp }, tmp, { tmpRoot: dirname(realpathSync(tmpdir())) })).toThrow();
+      expect(() => fixtureSnapshot({ tmp }, tmp, { comparisonBase: dirname(realpathSync(tmpdir())) })).toThrow();
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+    expect(existsSync(tmp)).toBe(false);
+  });
+
+  it('fixture snapshot refuses a temp-root override that only string-prefixes its comparison base', () => {
+    const t = realpathSync(mkdtempSync(join(tmpdir(), 'run-forged-root-')));
+    const p = mkdtempSync(t + '-prefix-');
+    const d = mkdtempSync(join(p, 'f-'));
+    try {
+      writeFileSync(join(d, 'x'), 'x');
+      expect(p.startsWith(t)).toBe(true); expect(relative(t, p).startsWith('..')).toBe(true);
+      expect(() => fixtureSnapshot({ tmp: d }, d, { tmpRoot: p, comparisonBase: t })).toThrow();
+    } finally { for (const dir of [d, p, t]) rmSync(dir, { recursive: true, force: true }); }
+    for (const dir of [p, d, t]) expect(existsSync(dir)).toBe(false);
+  });
 
   it('ahead-only passes; divergent and detached HEAD count all remote commits', async () => {
     await withBareOrigin(async ctx => {

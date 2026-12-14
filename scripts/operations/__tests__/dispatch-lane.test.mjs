@@ -2956,8 +2956,12 @@ describe('#3332: the planner\'s fix and CI-heal lists reach the spawner', () => 
     const outcome = await applyPendingEffects(run, {
       sinks: createDispatchSinks({
         root: PRIMARY,
-        spawnAgent: (argv, opts) => { spawned.push({ argv, opts }); return ''; },
+        provider: request => defaultClaudeProvider(request, {
+          readLivePr: () => ({ open: true }),
+          spawnAgent: (argv, opts) => { spawned.push({ argv, opts }); return ''; },
+        }),
         mintSessionId: () => 'sess-3332',
+        readLivePr: () => ({ open: true }),
         now: () => new Date(NOW),
       }),
       store: createMemoryRunStore(),
@@ -3019,6 +3023,7 @@ describe('#3332: the planner\'s fix and CI-heal lists reach the spawner', () => 
       num: '2638', tick: tickWith('spawnCiHeals', { pr: 743, num: '2638', lane: 6, reason }), items: [CI_SCOPED],
     });
     expect(spawned).toHaveLength(1);
+    expect(run.effects[0].payload.repo).toBe(WE_TOKENS('2638').REPO);
     expect(run.verdict).toMatchObject({ dispatching: true, launchKind: 'ci-heal', lane: 6, sessionSlug: 'ci-heal-743' });
     expect(run.findings.read.routing).toMatchObject({ outcome: 'routed', executed: 'claude' });
     const prompt = spawned[0].argv[spawned[0].argv.length - 1];

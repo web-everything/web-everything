@@ -32,6 +32,26 @@ import { enrichPrsWithTimeoutEvidence } from '../../conveyor/reconcile-pass.mjs'
 import { readTimeoutBudget, timeoutKey } from '../../conveyor/timeout-retry-state.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 import { allocateCardNumber } from '../../lib/card-number-allocator.mjs';
+import { workerTierFor } from '../../lib/provider-routing.mjs';
+import { workerWrapperEnabledFor, WRAPPED_ROLES_DEFAULT_ON } from '../worker-wrapper-launch.mjs';
+
+describe('observed at b95ba8a47c, not a design claim: statute tier and wrapper default', () => {
+  it.each([
+    ['docs/agent/platform-decisions.md', 'opus'],
+    ['docs/agent/other.md', 'opus'],
+    ['AGENTS.md', 'sonnet'],
+    ['CLAUDE.md', 'sonnet'],
+  ])('ci-heal scope %s selects %s', (path, tier) => {
+    expect(workerTierFor({ kind: 'ci-heal', scopePaths: [path] }).tier).toBe(tier);
+  });
+  it('ci-heal wrapper defaults on outside tests and respects explicit overrides and test isolation', () => {
+    expect(workerWrapperEnabledFor('ci-heal', { WE_WORKER_WRAPPER: 'on' })).toBe(true);
+    expect(workerWrapperEnabledFor('ci-heal', { WE_WORKER_WRAPPER: 'off' })).toBe(false);
+    expect(workerWrapperEnabledFor('ci-heal', {})).toBe(true);
+    expect(workerWrapperEnabledFor('ci-heal', { VITEST: '1' })).toBe(false);
+    expect(WRAPPED_ROLES_DEFAULT_ON).toContain('ci-heal');
+  });
+});
 // These tests describe codex-first routing; the shipped routing.builder=claude is covered in routing-settings.test.mjs.
 process.env.WE_ROUTING_BUILDER = 'codex';
 
@@ -86,6 +106,19 @@ afterAll(() => {
 beforeEach(() => resetCiHealFlushDeadlineState());
 
 const FRESH = () => ({ fresh: true, behind: 0 });
+
+// These pass-composition fixtures exercise admission/dispatch, not host recovery. Keep every
+// unrelated guard explicit: in particular, salvage scans the REAL lane pool unless injected.
+const isolatedPassGuards = (dir = isolatedLockRoot) => ({
+  root: dir, unsupportedPath: join(dir, 'unsupported.json'),
+  now: () => Date.parse('2026-10-01T10:00:00Z'),
+  readLiveRunner: () => null,
+  flushOwed: () => ({}), pollAttempts: () => [], flushTimeouts: async () => [],
+  timeoutHold: args => readTimeoutHold({ ...args, dir: join(dir, 'ci-timeout-reruns') }),
+  salvage: async () => null, currentBuild: () => null,
+  fixLoop: { killed: () => false, readRows: () => [], append: async () => {} },
+  fixConfig: { maxSessions: 3, windowHours: 6, hold: true },
+});
 
 describe('oldest owed CI-heal first', () => {
   const timed = (prNumber, completedAt) => ({ prNumber,
@@ -455,7 +488,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
     it(`#3967 — REAL profile, ${key}: a red-CI PR is dispatched \`ci-heal\` into ${key}'s OWN lane pool, never refused unsupported-repo`, async () => {
       const dispatchCalls = [];
       const result = await runReconcileCiHealDispatch({
-        root: '/repo', repo: slug,
+        ...isolatedPassGuards(), repo: slug,
         reconcile: () => ({
           dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 202, headRefName: 'lane/some-branch', attempts: 0 }],
           refusals: [],
@@ -483,7 +516,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
 
   it('a `held` dispatch answer is reported as a `held` refusal, not thrown or silently dropped', async () => {
     const result = await runReconcileCiHealDispatch({
-      root: '/repo', repo: 'plateauapp/plateau-app',
+      ...isolatedPassGuards(), repo: 'plateauapp/plateau-app',
       reconcile: () => ({ dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 50, headRefName: 'lane/x' }], refusals: [] }),
       resolveWorkUnit: () => ({ itemNum: null, scope: [] }),
       pickFreeLanes: () => [3],
@@ -496,7 +529,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
 
   it('a thrown dispatch is caught per-entry as `dispatch-failed`, never aborting the whole pass', async () => {
     const result = await runReconcileCiHealDispatch({
-      root: '/repo', repo: 'plateauapp/plateau-app',
+      ...isolatedPassGuards(), repo: 'plateauapp/plateau-app',
       reconcile: () => ({
         dispatch: [
           { kind: 'ci-heal', admission: { admitted: true }, prNumber: 50, headRefName: 'lane/x' },
@@ -519,7 +552,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
   it('no free lane refuses `no-lane` for the entries beyond the pool, never a partial dispatch attempt', async () => {
     const dispatchCalls = [];
     const result = await runReconcileCiHealDispatch({
-      root: '/repo', repo: 'plateauapp/plateau-app',
+      ...isolatedPassGuards(), repo: 'plateauapp/plateau-app',
       reconcile: () => ({
         dispatch: [{ kind: 'ci-heal', admission: { admitted: true }, prNumber: 50, headRefName: 'lane/x' }],
         refusals: [],
@@ -1077,10 +1110,8 @@ describe('xng7q1p retry reservation and restart soak', () => {
       const prs = enrichPrsWithTimeoutEvidence([pr], { repo: e.repo, enabled: true, read: () => next,
         readBudget: (identity) => readTimeoutBudget({ ...identity, dir }) });
       lastPlan = planReconcile({ prs, requiredChecks: ['test'] });
-      await runReconcileCiHealDispatch({ checkStaleness: FRESH, reconcile: () => lastPlan,
-        flushOwed: () => ({}), flushTimeouts: async () => [], pickFreeLanes: () => [],
-        resolveWorkUnit: () => ({ itemNum: null, scope: [] }), // hermetic: no live `gh pr diff` for the work unit
-        unsupportedPath: join(dir, 'unsupported'), retryTimeout: (entry) => dispatchTimeoutRetry(entry, opts),
+      await healPass(dir, e, { reconcile: () => lastPlan, pickFreeLanes: () => [],
+        retryTimeout: (entry) => dispatchTimeoutRetry(entry, opts),
         dispatch: () => { throw new Error('no lane available'); } });
     }
     expect(requests).toBe(status === 'confirmed' ? 2 : 1);
@@ -1548,7 +1579,7 @@ it('xxh4zw8 replay soak reaches one exact-head heal sink, holds subsequent ticks
     for (let tick = 0; tick < 25; tick++) {
       const plan = reconcile(() => rows);
       expect(plan.dispatch.map(d => d.kind)).toEqual(['ci-heal']);
-      const result = await runReconcileCiHealDispatch({ root: '/repo', repo: 'we', reconcile: () => plan,
+      const result = await runReconcileCiHealDispatch({ ...isolatedPassGuards(dir), repo: 'we', reconcile: () => plan,
         unsupportedPath: join(dir, 'unsupported.json'), flushOwed: () => ({}), checkStaleness: FRESH,
         pickFreeLanes: () => [7], resolveWorkUnit: () => ({ itemNum: null, scope: [] }),
         dispatch: (planned, opts) => {

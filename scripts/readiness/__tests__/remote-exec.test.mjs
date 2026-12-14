@@ -3266,6 +3266,38 @@ describe('allowlisted sibling snapshots', { timeout: 30_000 }, () => {
     expect(manifest).not.toHaveProperty('siblings');
   });
 
+  it.each([
+    ['git status', 'status', 128, 'check:git-status:exit-128:msg-git-failed'],
+    ['ls-files', 'ls-files', 1, 'ls-files:git-ls-files:exit-1:msg-ls-files-failed'],
+  ])('sibling cause: %s failure names the subcommand and exit', async (_label, sub, code, cause) => {
+    const f = siblingsFixture(), original = f.exec;
+    f.clock = () => 1000;
+    f.exec = vi.fn(async call => call.file === 'git' && call.cwd === sibling && gitArgs(call)[0] === sub
+      ? {code, stdout:Buffer.alloc(0)} : original(call));
+    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true, reason:'sibling-inventory-failed', detail:`cause=${cause}`});
+    expect(callsOf(f.exec).some(call => call.file === 'rsync' || isPrepare(call) || isRun(call))).toBe(false);
+  });
+
+  it('sibling cause: lstat errno is kept without the path', async () => {
+    const f = siblingsFixture();
+    const lstat = async (path, ...args) => {
+      if (path.toString() === sibling) throw Object.assign(new Error(`EACCES: permission denied, lstat '${sibling}/private project'`),
+        {code:'EACCES', syscall:'lstat', path:sibling});
+      return filesystem.lstat(path, ...args);
+    };
+    await expect(remoteManifestAPI.buildManifest({...f, trackedOnly:false, fs:{...filesystem,lstat}}))
+      .rejects.toMatchObject({code:'sibling-inventory-failed', siblingCause:'lstat:msg-other:code-EACCES:syscall-lstat'});
+  });
+
+  it('sibling cause: dirty sibling is named', async () => {
+    const f = siblingsFixture();
+    f.clock = () => 1000;
+    writeFileSync(join(sibling, 'plugs/index.js'), 'dirty');
+    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true, reason:'sibling-inventory-failed',
+      detail:'cause=check:msg-dirty-sibling-worktree'});
+    expect(callsOf(f.exec).some(call => call.file === 'rsync' || isPrepare(call) || isRun(call))).toBe(false);
+  });
+
   it.each(['ls-files', 'rev-parse', 'dirty'])('full manifest fails closed on existing shipped sibling with %s failure', async fault => {
     const f = siblingsFixture();
     if (fault === 'dirty') writeFileSync(join(sibling, 'plugs/index.js'), 'dirty');
@@ -3484,7 +3516,7 @@ node -e "const fs=require('fs'); for(const name of ['plugs','webtheme']) {if(!fs
     const f=siblingsFixture(), fake=f.exec;
     f.exec=vi.fn(async call => call.file==='git' && call.cwd===sibling && gitArgs(call)[0]==='ls-files' && call.args.includes('--')
       ? {code:0,stdout:Buffer.alloc(4*1024*1024+1,97)} : fake(call));
-    expect(await runRemote(f)).toEqual({mode:'not-started',terminated:true,reason:'sibling-inventory-failed',detail:'unavailable'});
+    expect(await runRemote(f)).toEqual({mode:'not-started',terminated:true,reason:'sibling-inventory-failed',detail:'cause=prefix:msg-inventory-framing'});
     expect(callsOf(f.exec).some(call=>call.file==='rsync' || isPrepare(call) || isRun(call))).toBe(false);
   });
   it('falls back locally as not-started when the installed Forge runner lacks sibling capability', async () => {
@@ -3634,6 +3666,73 @@ describe('optional task-pressure receipt fields',()=>{
   });
 });
 
+describe('sibling cause labels', () => {
+  it('sibling cause: hostile message and code yield no path or key', () => {
+    const cause = remoteManifestAPI.siblingCause;
+    for (const message of ["lstat '/Users/me/my secret dir/x'", 'token hunter2 leaked', 'a1'.repeat(20), 'key=abc', 'Dirty sibling worktree ']) {
+      expect(cause('check', {message, code:'EACCES; rm', syscall:'Lstat', name:'Evil'})).toBe('check:msg-other:class-other');
+    }
+    expect(cause('check', null)).toBe('check');
+    expect(cause('check', 'secret')).toBe('check');
+    expect(cause('bogus', {})).toBe('unknown:msg-other');
+    expect(cause('check', {code:'a'.repeat(33)})).toBe('check');
+    expect(cause('check', {get message() {throw new Error('secret');}})).toBe('check');
+    expect(cause('check', {message:'Execution terminated: SIGTERM'})).toBe('check:msg-terminated-SIGTERM');
+    expect(cause('check', {message:'Execution terminated: secret'})).toBe('check:msg-terminated');
+    for (const name of ['TypeError','RangeError','SyntaxError','ReferenceError','AggregateError'])
+      expect(cause('snapshot', {name})).toBe(`snapshot:msg-other:class-${name}`);
+    expect(cause('check', {siblingGit:'fetch', gitExit:256, code:'A', syscall:'x', name:'Error'})).toBe('check:msg-other');
+    expect(cause('check', {gitExit:1.5})).toBe('check:msg-other');
+    expect(cause('check\n', {})).toBe('unknown:msg-other');
+    expect(cause('check', {code:'EACCES\n', syscall:'lstat\n'})).toBe('check:msg-other');
+    expect(cause('check', {message:'Execution terminated: SIGTERM\n'})).toBe('check:msg-terminated');
+    expect(cause('snapshot', {message:'Unsupported sibling dependency', siblingGit:'rev-parse', gitExit:255,
+      code:'ab-'.repeat(13)+'ab', syscall:'a'.repeat(16), name:'AggregateError'})).toBe('snapshot');
+
+    expect(cause('check', {code:'x'.repeat(41), syscall:'a'.repeat(16), name:'AggregateError'})).toBe('check');
+  });
+
+  it.each([
+    ['Config changed during inventory','config-changed'],
+    ['Unsupported sibling dependency','unsupported-dependency'],
+    ['Sibling inventory unavailable','ls-files-failed'],
+    ['Unsupported sibling inventory','unsupported-inventory'],
+    ['Sibling HEAD changed','head-changed'],
+    ['Unsafe or missing sibling directory','unsafe-dir'],
+    ['Sibling Git evidence unavailable','git-failed'],
+    ['Unresolvable sibling worktree','toplevel-mismatch'],
+    ['Invalid sibling HEAD','bad-head'],
+    ['Dirty sibling worktree','dirty-sibling-worktree'],
+    ['unbound-worktree: use local fallback','unbound-worktree'],
+    ['Invalid protocol output','protocol-output'],
+    ['Invalid protocol UTF-8','protocol-utf8'],
+    ['Captured output limit exceeded','output-cap'],
+    ['Invalid manifest inventory framing','inventory-framing'],
+    ['Unsafe manifest path','unsafe-path'],
+    ['Unsafe manifest path component','unsafe-path-component'],
+    ['Invalid git tree','git-tree'],
+    ['Unsupported git tree mode','git-tree-mode'],
+    ['Invalid git blob size','git-blob-size'],
+    ['Invalid git status','git-status-parse'],
+  ])('sibling cause: maps exact message %s', (message, label) => {
+    expect(remoteManifestAPI.siblingCause('snapshot', {message})).toBe(`snapshot:msg-${label}`);
+  });
+
+  it('sibling cause: detail keeps the safe path and the cause', () => {
+    const detail = remoteManifestAPI.safeFallbackDetail;
+    expect(detail('sibling-inventory-failed','plugs/index.js','check:msg-x')).toBe('plugs/index.js cause=check:msg-x');
+    expect(detail('sibling-inventory-failed','/srv/host/x','check:msg-x')).toBe('cause=check:msg-x');
+    const longPath = 'plugs/' + 'segment/'.repeat(23) + 'index.js';
+    expect(detail('sibling-inventory-failed',longPath,'check:msg-dirty-sibling-worktree')).toBe('cause=check:msg-dirty-sibling-worktree');
+    for (const cause of ['bogus:msg-x','check:msg-x\n','check:'+'a'.repeat(33),'check:'+ 'msg-x:'.repeat(30),undefined,42]) {
+      expect(detail('sibling-inventory-failed','plugs/index.js',cause)).toBe('plugs/index.js');
+      expect(detail('sibling-inventory-failed',undefined,cause)).toBe('unavailable');
+    }
+    for (const raw of ['backlog/1-x.md: credential-named-not-identical-to-main','/srv/host/x'])
+      expect(detail('excluded-source-file',raw,'check:msg-x')).toBe(detail('excluded-source-file',raw));
+  });
+});
+
 describe('safeFallbackDetail', () => {
   it('passes path: finding for a bundle credential hit', () => {
     expect(remoteManifestAPI.safeFallbackDetail('bundle-credential-hit','src/app/.env.local: high-entropy-GITHUB_TOKEN')).toBe('src/app/.env.local: high-entropy-GITHUB_TOKEN');
@@ -3654,7 +3753,7 @@ describe('safeFallbackDetail', () => {
   });
   it('sibling detail is a safe relative path or unavailable', () => {
     expect(remoteManifestAPI.safeFallbackDetail('sibling-inventory-failed','plugs/index.js')).toBe('plugs/index.js');
-    expect(remoteManifestAPI.safeFallbackDetail('sibling-inventory-failed','/Users/me/x')).toBe('unavailable');
+    expect(remoteManifestAPI.safeFallbackDetail('sibling-inventory-failed','/srv/host/x')).toBe('unavailable');
     expect(remoteManifestAPI.safeFallbackDetail('sibling-inventory-failed','a\u0000b')).toBe('unavailable');
   });
   it('command detail is the first argv token from the allow-list, else other', () => {

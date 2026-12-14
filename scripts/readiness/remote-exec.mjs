@@ -911,6 +911,7 @@ async function buildManifestInventory({cwd = process.cwd(), exec = defaultExec, 
   walkDone(); // Includes hashing; the separate hashing counter identifies its share.
   let siblings;
   if (!trackedOnly && entries.some(entry => entry.path.equals(Buffer.from('vitest.shared.ts')))) {
+    let siblingStage = 'config';
     try {
       const config = await fs.readFile(join(cwd,'vitest.shared.ts'),'utf8');
       if (createHash('sha256').update(config).digest('hex') !== entries.find(entry => entry.path.equals(Buffer.from('vitest.shared.ts'))).sha256)
@@ -921,6 +922,7 @@ async function buildManifestInventory({cwd = process.cwd(), exec = defaultExec, 
         throw Object.assign(new Error('Unsupported sibling dependency'),{code:'unsupported-sibling-dependency'});
       const siblingRoot = resolve(cwd,'../frontierui');
       // An absent optional sibling is empty; every other inventory failure stays closed.
+      siblingStage = 'lstat';
       const present = dependencies.length && await fs.lstat(siblingRoot).then(() => true, error => {
         if (error.code === 'ENOENT') return false;
         throw error;
@@ -928,20 +930,26 @@ async function buildManifestInventory({cwd = process.cwd(), exec = defaultExec, 
       if (present) {
         // Tracked validation reports HEAD byte/mode mismatches as dirty before
         // the final status check; legacy retains its original early status check.
+        siblingStage = 'check';
         const checked = await checkSibling(siblingRoot,exec,fs,{checkClean:manifestMode !== 'tracked'});
+        siblingStage = 'ls-files';
         const result = await exec({file:'git',args:['ls-files','-z','--',...Object.values(SIBLING_PATHS).map(path => path.slice('../frontierui/'.length))],cwd:siblingRoot});
-        if (result.code !== 0) throw new Error('Sibling inventory unavailable');
+        if (result.code !== 0) throw Object.assign(new Error('Sibling inventory unavailable'),{siblingGit:'ls-files',gitExit:result.code});
+        siblingStage = 'prefix';
         const files = splitPaths(result.stdout);
         const prefixes = Object.values(SIBLING_PATHS).map(path => Buffer.from(path.slice('../frontierui/'.length)+'/'));
         if (files.some(path => !prefixes.some(prefix => path.subarray(0,prefix.length).equals(prefix)))) throw new Error('Unsupported sibling inventory');
         const siblingDone=beginSub('sibling-inventory');
+        siblingStage = 'snapshot';
         const snapshot = await buildManifest({cwd:siblingRoot,exec,fs,listFiles:async()=>files,trackedOnly:true,onWarning,
           ...(manifestMode === 'tracked' ? {manifestMode,env,sizeExceptions,totalCap,byteBudget,head:checked.sha} : {})});
         siblingDone();
+        siblingStage = 'recheck';
         if (!sameSiblingEvidence(await checkSibling(siblingRoot,exec,fs),checked)) throw new Error('Sibling HEAD changed');
         siblings = {frontierui:{sha:checked.sha,roots:checked.roots,entries:snapshot.entries,excluded:snapshot.excluded}};
       }
     } catch (error) {
+      error.siblingCause = siblingCause(siblingStage, error);
       if(typeof error.path==='string'){const rel=relative(resolve(cwd,'../frontierui'),Buffer.isBuffer(error.path)?error.path.toString('utf8'):error.path);if(rel&&!rel.startsWith('..'))error.siblingPath=rel;}
       error.code = ['unsupported-sibling-dependency','excluded-source-file','ignored-test-file',
         ...(manifestMode === 'tracked' ? ['dirty','oversize','total-oversize','binary-type'] : [])].includes(error.code) ? error.code : 'sibling-inventory-failed';
@@ -1136,7 +1144,7 @@ async function checkSibling(root, exec, fs, {checkClean = true} = {}) {
   }
   const git = async args => {
     const result = await exec({file:'git',args,cwd:root});
-    if (result.code !== 0) throw new Error('Sibling Git evidence unavailable');
+    if (result.code !== 0) throw Object.assign(new Error('Sibling Git evidence unavailable'),{siblingGit:args[0],gitExit:result.code});
     return protocolText(result.stdout,LIMIT);
   };
   if (await fs.realpath(root) !== (await git(['rev-parse','--show-toplevel'])).trim()) throw new Error('Unresolvable sibling worktree');
@@ -1395,19 +1403,52 @@ export async function runRemote(options={}) {
 
 
 const DETAIL_MAX=200, DETAIL_PATH=/^[A-Za-z0-9._@+\-\/]+$/, DETAIL_FINDING=/^[A-Za-z0-9_-]+$/, TOKENISH=/[A-Za-z0-9]{32,}/;
+const SIBLING_STAGE=/^(config|lstat|check|ls-files|prefix|snapshot|recheck|unknown)(?![\s\S])/;
+const validSiblingCause=value=>typeof value==='string'&&value.length<=150&&/^(config|lstat|check|ls-files|prefix|snapshot|recheck|unknown)(:[A-Za-z0-9-]+)*(?![\s\S])/.test(value)&&!TOKENISH.test(value);
+const SIBLING_MESSAGES=new Map([
+  ['Config changed during inventory','config-changed'], ['Unsupported sibling dependency','unsupported-dependency'],
+  ['Sibling inventory unavailable','ls-files-failed'], ['Unsupported sibling inventory','unsupported-inventory'],
+  ['Sibling HEAD changed','head-changed'], ['Unsafe or missing sibling directory','unsafe-dir'],
+  ['Sibling Git evidence unavailable','git-failed'], ['Unresolvable sibling worktree','toplevel-mismatch'],
+  ['Invalid sibling HEAD','bad-head'], ['Dirty sibling worktree','dirty-sibling-worktree'],
+  ['unbound-worktree: use local fallback','unbound-worktree'], ['Invalid protocol output','protocol-output'],
+  ['Invalid protocol UTF-8','protocol-utf8'], ['Captured output limit exceeded','output-cap'],
+  ['Invalid manifest inventory framing','inventory-framing'], ['Unsafe manifest path','unsafe-path'],
+  ['Unsafe manifest path component','unsafe-path-component'], ['Invalid git tree','git-tree'],
+  ['Unsupported git tree mode','git-tree-mode'], ['Invalid git blob size','git-blob-size'], ['Invalid git status','git-status-parse'],
+]);
+export function siblingCause(stage,error){
+  stage=typeof stage==='string'&&SIBLING_STAGE.test(stage)?stage:'unknown';
+  try{
+    if(!error||typeof error!=='object')return stage;
+    const parts=[stage], {siblingGit,gitExit,message,code,syscall,name}=error;
+    if(['rev-parse','status','ls-files'].includes(siblingGit))parts.push(`git-${siblingGit}`);
+    if(Number.isInteger(gitExit)&&gitExit>=0&&gitExit<=255)parts.push(`exit-${gitExit}`);
+    const signal=typeof message==='string'&&message.startsWith('Execution terminated: ')?message.slice(22):undefined;
+    parts.push('msg-'+(SIBLING_MESSAGES.get(message)??(signal!==undefined?(/^SIG[A-Z0-9]{1,10}(?![\s\S])/.test(signal)?`terminated-${signal}`:'terminated'):'other')));
+    if(typeof code==='string'&&/^(E[A-Z0-9]{1,20}|[a-z][a-z0-9-]{1,40})(?![\s\S])/.test(code))parts.push(`code-${code}`);
+    if(typeof syscall==='string'&&/^[a-z]{2,16}(?![\s\S])/.test(syscall))parts.push(`syscall-${syscall}`);
+    if(name!==undefined&&name!=='Error')parts.push('class-'+(['TypeError','RangeError','SyntaxError','ReferenceError','AggregateError'].includes(name)?name:'other'));
+    const label=parts.join(':');
+    return validSiblingCause(label)?label:stage;
+  }catch{return stage;}
+}
 const DETAIL_BINARIES=new Set(['npm','npx','node','git','vitest','tsc','sh','bash','rsync','ssh','curl','python','python3']);
 function safePathDetail(path){
   if(typeof path!=='string'||!path||path.length>DETAIL_MAX||!DETAIL_PATH.test(path)||path.startsWith('/')||path.split('/').some(seg=>seg===''||seg==='..')||TOKENISH.test(path))return undefined;
   return path;
 }
 /** Safe fallback detail: repo-relative path (+ finding name) or a fixed binary name only; never content or a matched value. */
-export function safeFallbackDetail(kind,raw){
+export function safeFallbackDetail(kind,raw,cause){
   let out;
   if(kind==='bundle-credential-hit'){
     const at=typeof raw==='string'?raw.lastIndexOf(': '):-1;
     const path=at>0?safePathDetail(raw.slice(0,at)):undefined, finding=at>0?raw.slice(at+2):'';
     if(path&&DETAIL_FINDING.test(finding)&&finding.length<=60&&!TOKENISH.test(finding))out=`${path}: ${finding}`;
-  }else if(kind==='sibling-inventory-failed')out=safePathDetail(raw);
+  }else if(kind==='sibling-inventory-failed'){
+    out=safePathDetail(raw);
+    if(validSiblingCause(cause))return out&&out.length+7+cause.length<=DETAIL_MAX?`${out} cause=${cause}`:`cause=${cause}`;
+  }
   else if(kind==='excluded-source-file'){
     const at=typeof raw==='string'?raw.lastIndexOf(': '):-1;
     const path=at>0?safePathDetail(raw.slice(0,at)):undefined, rule=at>0?raw.slice(at+2):'';
@@ -1726,7 +1767,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         if(staging){await fs.rm(staging,{recursive:true,force:true});staging=undefined;}
         return executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,endedSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
       }
-      if (error.code === 'sibling-inventory-failed') return {mode:'not-started',terminated:true,reason:error.code,detail:safeFallbackDetail(error.code,error.siblingPath)};
+      if (error.code === 'sibling-inventory-failed') return {mode:'not-started',terminated:true,reason:error.code,detail:safeFallbackDetail(error.code,error.siblingPath,error.siblingCause)};
       if (error.code === 'unsupported-sibling-dependency') return fallback(error.code);
       if (error.code === 'git-bundle-failed') return fallback(error.code,error.detail);
       if (['coverage-report-not-portable','diff-coverage-base-unavailable'].includes(error.code)) return fallback(error.code);
