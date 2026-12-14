@@ -176,10 +176,61 @@ it('W14 finished evidence for an earlier run cannot confirm a newly identified r
   });
   const start=performance.now();
   expect(await run(f)).toEqual({handled:true,exitCode:124});
-  expect(f.options.endedSignal.aborted).toBe(true);expect(f.settledAt-start).toBe(80);
+  expect(f.options.endedSignal.aborted).toBe(false);expect(f.settledAt-start).toBe(80);
   expect(existsSync(marker(f))).toBe(true);
   expect(JSON.parse(readFileSync(marker(f)+'.run','utf8')).run).toBe(second);
   expect(f.log.mock.calls.flat().join('')).not.toContain('termination confirmed without a verified receipt');
+});
+it('W14 a run change during the probe discards evidence immediately and keeps polling',async()=>{
+  const f=fixture(),first='r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',second='r-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const read=f.readTelemetry;let probed=false;
+  f.readTelemetry=vi.fn(async()=>{
+    if(!f.options)return read();
+    if(!probed){probed=true;await pause(20);}
+    return f.sample(first);
+  });
+  f.remoteExec=vi.fn(o=>{
+    f.options=o;o.onRun(first);
+    setTimeout(()=>o.onRun(second),30);
+    return new Promise(()=>{});
+  });
+  const pending=admission.runWithRemoteDecision(f);
+  await vi.dynamicImportSettled();await vi.advanceTimersByTimeAsync(60);
+  // Admission + old-run probe (20–40 ms) + new-run poll (60 ms).
+  // Reject at the probe boundary, without spending grace on invalid evidence.
+  expect(f.readTelemetry).toHaveBeenCalledTimes(3);
+  expect(f.options.endedSignal.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(f.timeoutMs);
+  expect(await pending).toEqual({handled:true,exitCode:124});
+  expect(f.options.endedSignal.aborted).toBe(false);expect(existsSync(marker(f))).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('W14 a run change during grace can still finish from its own fresh evidence',async()=>{
+  const f=fixture(),first='r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',second='r-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const read=f.readTelemetry;
+  f.readTelemetry=vi.fn(()=>f.options?f.sample(f.clock()-f.identifiedAt<90?first:second):read());
+  f.remoteExec=vi.fn(o=>{
+    f.options=o;f.identifiedAt=f.clock();o.onRun(first);
+    setTimeout(()=>o.onRun(second),40);
+    return new Promise(resolve=>o.endedSignal.addEventListener('abort',()=>resolve({mode:'remote',code:3,run:second})));
+  });
+  const start=performance.now();
+  expect(await run(f)).toMatchObject({handled:true,exitCode:3});
+  expect(f.settledAt-start).toBe(160); // Identity observed at 90; fresh sample at 110 + 50 grace.
+  expect(f.log.mock.calls.flat().join('')).not.toContain(`remote run ${first} finished per Mesa`);
+  expect(existsSync(marker(f))).toBe(false);expect(vi.getTimerCount()).toBe(0);
+});
+it('W14 a run change during settlement cannot inherit the earlier run settle deadline',async()=>{
+  const f=fixture(),first='r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',second='r-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  f.remoteExec=vi.fn(o=>{
+    f.options=o;o.onRun(first);
+    setTimeout(()=>o.onRun(second),90);
+    return new Promise(resolve=>setTimeout(()=>resolve({mode:'remote',code:3,run:second}),250));
+  });
+  const start=performance.now();
+  expect(await run(f)).toMatchObject({handled:true,exitCode:3});
+  expect(f.settledAt-start).toBe(250);expect(existsSync(marker(f))).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
 });
 it('W10 client signal during grace cancels normally and stops polling',async()=>{
   const f=fixture();f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');setTimeout(()=>process.emit('SIGTERM'),40);return new Promise(resolve=>o.cancelSignal.addEventListener('abort',()=>resolve({mode:'cancelled',terminated:true})));});

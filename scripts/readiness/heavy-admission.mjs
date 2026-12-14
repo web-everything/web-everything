@@ -1303,6 +1303,8 @@ function resolveTimeoutCancelWaitMs(env) {
 }
 
 // Rule: only fresh Mesa completion for this identified dispatch may end its local stream.
+// Defended by W4 and W14 in heavy-admission-remote-watchdog.test.mjs.
+// Revalidate the evidence's run key after each await before acting on it.
 function watchRemoteCompletion({remote, getRun, host, readTelemetry, peekTelemetry, clock, pollMs, graceMs, settleMs, signal, endedController, onFinished, log}) {
   const stopped = new AbortController();
   const timers = new Set();
@@ -1356,11 +1358,13 @@ function watchRemoteCompletion({remote, getRun, host, readTelemetry, peekTelemet
         onFinished({run,sampledAt:Date.parse(telemetry.sampledAtET),code});
         await wait(graceMs);
         if (stopped.signal.aborted) break;
+        if (getRun() !== run) continue;
         log(`heavy-admission: remote run ${run} finished per Mesa telemetry (code ${code}); client stream still open after ${graceMs / 1000}s - ending it and fetching the receipt\n`);
         endedController.abort();
         // Telemetry proves the worker ended, but the local finish transport may
         // still be running. Only executor settlement proves its cleanup completed.
         const result = await Promise.race([remote,wait(settleMs).then(() => ({mode:'unconfirmed',reason:'remote-finished-client-hung'}))]);
+        if (getRun() !== run) continue;
         if (!signal.aborted) return result;
         break;
       }

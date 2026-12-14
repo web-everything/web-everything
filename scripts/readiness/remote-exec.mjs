@@ -1829,6 +1829,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         return (reply && reply.cancelAck === true && reply.v === 1 && reply.nonce === nonce && reply.run === run) || (reply && verifyReceipt(text,expected,reply.code,receiptCapabilities)) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : {mode:'unconfirmed',reason:'ambiguous-result'};
       }
       // Rule: an ended stream has no exit verdict; only the protected, bound receipt can supply it.
+      // Defended by E1/E2/E5/E6 in remote-exec-ended-signal.test.mjs.
       const streamEnded = endedSignal?.aborted && !cancel.signal.aborted;
       const verdictCode = streamEnded ? reply?.code : result?.code;
       if ((!streamEnded && !result) || !verifyReceipt(text,expected,verdictCode,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};

@@ -7,7 +7,8 @@ import {EventEmitter, once} from 'node:events';
 import {PassThrough, Writable} from 'node:stream';
 import {keepAliveScript} from '../../lib/test-keepalive.mjs';
 import {bindingEvidence, gitArgs} from './fixtures/forge-bound-git.mjs';
-import {runRemote, defaultExec} from '../remote-exec.mjs';
+import {runRemote, defaultExec, buildManifest} from '../remote-exec.mjs';
+import {manifestWire, digestManifest} from '../forge-exec-run.mjs';
 const {spawn}=vi.hoisted(()=>({spawn:vi.fn()}));
 vi.mock('node:child_process',async original=>({...await original(),spawn}));
 const roots=[];
@@ -58,6 +59,65 @@ it.each([0,3])('E1 stops local ssh without cancel and accepts verified receipt c
   const finish=f.exec.mock.calls.map(([o])=>o).find(o=>command(o)==='finish');expect(JSON.parse(finish.input)).not.toHaveProperty('cancel');expect(finish.timeout).toBe(30000);
 });
 it.each(['nonce','run'])('E2 refuses mismatching receipt %s',async bad=>{expect(await runRemote(fixture({bad}))).toMatchObject({mode:'unconfirmed',reason:'ambiguous-result'});});
+it.each(['prepare-base-changed','protected-rejection'])('E10 %s retry forwards ended signal to the full-run SSH',async fault=>{
+  const f=fixture({code:3});f.disableDelta=false;
+  const wire=manifestWire(await buildManifest({cwd:f.cwd,exec:f.exec,listFiles:f.listFiles}));
+  const base={sha:'a'.repeat(40),manifestDigest:digestManifest(wire)};
+  const names=['package-lock.json','a.test.mjs'];
+  const blobs=names.map(name=>{
+    const content=readFileSync(join(f.cwd,name));
+    return {name,content,oid:createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex')};
+  });
+  const exec=f.exec,finish=f.finish,prepares=[],runs=[],finishes=[];
+  f.onRun=vi.fn();
+  f.exec=vi.fn(async o=>{
+    if(o.file==='git'){
+      const args=gitArgs(o);
+      if(args[0]==='config')return {code:1,stdout:Buffer.alloc(0)};
+      if(['diff','status','check-attr'].includes(args[0]))return {code:0,stdout:Buffer.alloc(0)};
+      if(args[0]==='rev-list')return {code:0,stdout:Buffer.from('0\n')};
+      if(args[0]==='ls-tree')return {code:0,stdout:Buffer.from(blobs.map(b=>`100644 blob ${b.oid}${args.includes('-l')?' '+b.content.length:''}\t${b.name}\0`).join(''))};
+      if(args[0]==='ls-files'&&args.includes('-v'))return {code:0,stdout:Buffer.from(names.map(name=>`H ${name}\0`).join(''))};
+      if(args[0]==='cat-file'&&args[1]==='blob')return {code:0,stdout:blobs.find(b=>b.oid===args[2]).content};
+    }
+    if(command(o)==='bases')return {code:0,stdout:JSON.stringify({delta:1,bases:[base]})};
+    if(command(o)==='base-manifest')return {code:0,stdout:JSON.stringify(wire)};
+    if(command(o)==='prepare'){
+      prepares.push(JSON.parse(o.input));
+      const result=await exec(o),reply=JSON.parse(result.stdout);
+      if(fault==='protected-rejection')Object.assign(reply.capabilities,{delta:1,bases:[base]});
+      return {...result,stdout:JSON.stringify(reply)};
+    }
+    return exec(o);
+  });
+  let child,started;const ready=new Promise(resolve=>started=resolve);
+  spawn.mockImplementation(()=>child=childProcess());
+  f.run=o=>{
+    runs.push(JSON.parse(o.input));
+    if(runs.at(-1).baseSha)return Promise.resolve({code:1,stdout:''});
+    const pending=defaultExec(o);started();return pending;
+  };
+  f.finish=o=>{
+    const request=JSON.parse(o.input);finishes.push(request);
+    if(prepares.length===1)return Promise.resolve({code:0,stdout:JSON.stringify({v:1,...request,phase:'rejected',reason:'snapshot-rejected',siblings:false,delta:true,started:false})});
+    return finish(o);
+  };
+  const pending=runRemote(f);
+  try {
+    expect(await Promise.race([ready.then(()=>true),pending.then(()=>false)])).toBe(true);
+    expect(prepares).toHaveLength(2);expect(prepares[0].baseSha).toBe(base.sha);expect(prepares[1].baseSha).toBeUndefined();
+    expect(f.onRun.mock.calls.map(([run])=>run)).toEqual(prepares.map(p=>'r-'+p.nonce));
+    expect(runs).toHaveLength(fault==='protected-rejection'?2:1);
+    expect(runs.at(-1).baseSha).toBeUndefined();
+    f.controller.abort();
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(await pending).toMatchObject({mode:'remote',code:3,endedBy:'mesa-finished'});
+    expect(finishes).toHaveLength(2);expect(finishes.every(request=>!request.cancel)).toBe(true);
+  } finally {
+    // Also settle the fake transport if signal forwarding regresses.
+    child?.emit('close',143,null);await pending;
+  }
+});
 it('E3 finish after an ended stream has a 30 second process bound',async()=>{
   const f=fixture();let child,started;
   const ready=new Promise(resolve=>started=resolve);
