@@ -152,10 +152,25 @@ it.each([false,true])('E7 slow normal finish preserves the verdict with ended si
 it.each(['standards','guard'].flatMap(kind=>[0,1].map(code=>[kind,code])))('E5 %s ended output code %i cannot provide an unverified green',async(kind,code)=>{
   expect(await runRemote(fixture({kind,code}))).toMatchObject(code===0?{mode:'cancelled',terminated:true,reason:'ended-stream-output-unverified'}:{mode:'remote',code:1});
 });
+it.each(['ENOENT: missing inputs','checker skipped: missing inputs'].flatMap(line=>
+  ['stdout','stderr','both'].flatMap(stream=>[false,true].map(newline=>[line,stream,newline]))
+))('E5 ended red standards reruns incomplete output: %s, %s, newline=%s',async(line,stream,newline)=>{
+  const f=fixture({kind:'standards',code:1});
+  f.run=async o=>{
+    if(stream!=='stderr')o.onOutput(line+(newline?'\n':''),'stdout');
+    if(stream!=='stdout')o.onOutput(line+(newline?'\n':''),'stderr');
+    f.controller.abort();
+    return {code:143,stdout:''};
+  };
+  expect(await runRemote(f)).toMatchObject({mode:'cancelled',terminated:true,code:1,reason:'incomplete-standards-inputs',detail:line});
+});
 it('E6 cancellation finish is unbounded by the new finish timeout',async()=>{
-  const f=fixture({ended:false});const cancel=new AbortController();f.cancelSignal=cancel.signal;
-  f.run=async()=>{cancel.abort();return {code:143,stdout:''};};
-  let started;const ready=new Promise(resolve=>started=resolve);
-  const finish=f.finish;f.finish=o=>{expect(JSON.parse(o.input).cancel).toBe(true);expect(o.timeout).toBeUndefined();vi.useFakeTimers();started();return new Promise(resolve=>setTimeout(async()=>resolve(await finish(o)),40000));};
-  const result=runRemote(f);await ready;await vi.advanceTimersByTimeAsync(40000);expect(await result).toMatchObject({mode:'cancelled',terminated:true});
+  const f=fixture();const cancel=new AbortController();f.cancelSignal=cancel.signal;
+  f.run=async()=>{f.controller.abort();cancel.abort();return {code:143,stdout:''};};
+  let started,finishOptions;const ready=new Promise(resolve=>started=resolve);
+  const finish=f.finish;f.finish=o=>{finishOptions=o;vi.useFakeTimers();started();return new Promise(resolve=>setTimeout(async()=>resolve(await finish(o)),40000));};
+  const result=runRemote(f);await ready;
+  expect(f.endedSignal.aborted).toBe(true);expect(JSON.parse(finishOptions.input).cancel).toBe(true);
+  expect(finishOptions.timeout).toBeUndefined();expect(finishOptions.timeoutSignal).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(40000);expect(await result).toMatchObject({mode:'cancelled',terminated:true});
 });

@@ -1829,23 +1829,27 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         return (reply && reply.cancelAck === true && reply.v === 1 && reply.nonce === nonce && reply.run === run) || (reply && verifyReceipt(text,expected,reply.code,receiptCapabilities)) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : {mode:'unconfirmed',reason:'ambiguous-result'};
       }
       // Rule: an ended stream has no exit verdict; only the protected, bound receipt can supply it.
-      if (endedSignal?.aborted && !cancel.signal.aborted) {
-        if (!verifyReceipt(text,expected,reply?.code,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};
-        if (reply.code === 0 && (argv[2] === 'check:standards' || guardOutputFile))
-          return {mode:'cancelled',terminated:true,reason:'ended-stream-output-unverified'};
-        return {mode:'remote',code:reply.code,run,endedBy:'mesa-finished'};
-      }
-      if(!result || !verifyReceipt(text,expected,result.code,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};
+      const streamEnded = endedSignal?.aborted && !cancel.signal.aborted;
+      const verdictCode = streamEnded ? reply?.code : result?.code;
+      if ((!streamEnded && !result) || !verifyReceipt(text,expected,verdictCode,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};
       if (argv[2] === 'check:standards') {
         for (const stream of ['stdout', 'stderr']) {
           inspectStandardsLine(tails[stream]);
           tails[stream] = '';
         }
-        observeStandards(result.stdout ?? '', 'stdout');
-        observeStandards(result.stderr ?? '', 'stderr');
+        observeStandards(result?.stdout ?? '', 'stdout');
+        observeStandards(result?.stderr ?? '', 'stderr');
         for (const stream of ['stdout', 'stderr']) inspectStandardsLine(tails[stream]);
         // Only a matching protected receipt proves it is safe to rerun locally.
         if (incompleteStandards !== undefined) return {mode:'cancelled',terminated:true,code:1,reason:'incomplete-standards-inputs',detail:incompleteStandards};
+      }
+      if (streamEnded) {
+        // Standards completeness above applies to both paths. This early return skips
+        // guard-report finalization (green requires a local rerun; red keeps its verdict)
+        // and the receipt timing/resource diagnostics below.
+        if (verdictCode === 0 && (argv[2] === 'check:standards' || guardOutputFile))
+          return {mode:'cancelled',terminated:true,reason:'ended-stream-output-unverified'};
+        return {mode:'remote',code:verdictCode,run,endedBy:'mesa-finished'};
       }
       // A verified receipt proves it ran remotely. Without a usable report on a green run, rerun locally;
       // a red run keeps its verdict (verify-lane treats a missing report as unavailable, never green).

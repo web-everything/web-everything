@@ -50,7 +50,9 @@ it.each([0,1])('W1/W1b hung stream keeps receipt verdict %i and releases marker'
 });
 it('W2 ignored ended signal has a settle bound and retains the marker until transport settles',async()=>{
   const f=fixture();f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(()=>{});});
+  const start=performance.now();
   expect(await run(f)).toEqual({handled:true,exitCode:124});expect(existsSync(marker(f))).toBe(true);
+  expect(f.settledAt-start).toBe(170); // 20 ms poll + 50 ms grace + 100 ms settle.
   expect(f.log.mock.calls.flat().join('')).toContain('termination unconfirmed');
 });
 it('W3 missing telemetry falls back to whole-life deadline',async()=>{
@@ -132,6 +134,27 @@ it('W9 a slot wait longer than the remaining budget never dispatches',async()=>{
   expect(await run(f)).toEqual({handled:false});expect(f.remoteExec).not.toHaveBeenCalled();
   expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain('remote-budget-exhausted');
 });
+it('W9 health recheck resolving at the budget edge never dispatches and releases its marker',async()=>{
+  const f=fixture();f.timeoutMs=12000;hold(f);
+  const clock=f.clock,start=clock();let elapsedDuringHealth=0;
+  f.clock=()=>clock()+elapsedDuringHealth;
+  f.sleep=async()=>{await pause(10000);unlinkSync(marker(f));};
+  const read=f.readTelemetry;
+  f.readTelemetry=vi.fn(()=>{
+    if(f.readTelemetry.mock.calls.length===2){
+      // Synchronous health work reaches the deadline before its budget timer gets a turn.
+      elapsedDuringHealth=1940;
+      expect(f.clock()-start).toBe(11940); // 12000 - 30 cancellation - 30 recording.
+    }
+    return read();
+  });
+  expect(await run(f)).toEqual({handled:false});
+  expect(f.readTelemetry).toHaveBeenCalledTimes(2);
+  expect(f.remoteExec).not.toHaveBeenCalled();expect(existsSync(marker(f))).toBe(false);
+  expect(admission.heldSlots({lockRoot:join(f.cwd,'remote'),cap:1})).toHaveLength(0);
+  expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain('remote-budget-exhausted');
+  expect(vi.getTimerCount()).toBe(0);
+});
 it('W12 verify handoff caps every kind with the caller budget',()=>{
   const env={WE_HEAVY_ADMISSION_FAST_RUN_TIMEOUT_MS:'3000'};
   expect(admission.resolveRemoteTimeoutMs({command:'npm run check:standards',env,forgeGate:true,ceilingMs:7200000})).toBe(3000);
@@ -142,6 +165,21 @@ it('W14 keeps first finished evidence when subsequent telemetry fails',async()=>
   f.readTelemetry=vi.fn(()=>{if(!f.options)return read();if(accepted)throw new Error('offline');accepted=true;return f.sample();});
   f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(resolve=>o.endedSignal?.addEventListener('abort',()=>resolve({mode:'unconfirmed',reason:'ambiguous-result'})));});
   expect(await run(f)).toEqual({handled:false});expect(existsSync(marker(f))).toBe(false);
+});
+it('W14 finished evidence for an earlier run cannot confirm a newly identified run',async()=>{
+  const f=fixture(),first='r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',second='r-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  f.remoteExec=vi.fn(o=>{
+    f.options=o;o.onRun(first);
+    // First-run evidence is accepted at 20 ms, then the client identifies a different run during grace.
+    setTimeout(()=>o.onRun(second),40);
+    return new Promise(resolve=>setTimeout(()=>resolve({mode:'unconfirmed',reason:'ambiguous-result'}),80));
+  });
+  const start=performance.now();
+  expect(await run(f)).toEqual({handled:true,exitCode:124});
+  expect(f.options.endedSignal.aborted).toBe(true);expect(f.settledAt-start).toBe(80);
+  expect(existsSync(marker(f))).toBe(true);
+  expect(JSON.parse(readFileSync(marker(f)+'.run','utf8')).run).toBe(second);
+  expect(f.log.mock.calls.flat().join('')).not.toContain('termination confirmed without a verified receipt');
 });
 it('W10 client signal during grace cancels normally and stops polling',async()=>{
   const f=fixture();f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');setTimeout(()=>process.emit('SIGTERM'),40);return new Promise(resolve=>o.cancelSignal.addEventListener('abort',()=>resolve({mode:'cancelled',terminated:true})));});
