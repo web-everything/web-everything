@@ -191,6 +191,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
   ...recoveryReaders } = {}) {
   let entries = [];
   let live = new Map(), waiting = new Set(), decided = new Set();
+  let unreadable = new Set(), superseded = new Map();
   let pending = null;
   const consumedPending = []; // inbox requests consumed inside a staged tick: finalized only when the tick commits
   let stale = false; // true after a failed persist, until a later write succeeds
@@ -249,12 +250,20 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
   };
   const queue = {
     entries: () => copy(entries),
-    // Red-team queue hold cause: decided held keys print once per tick for the checked live head;
-    // decided keys outside held print nothing. Other held keys keep one line per cause.
+    // Red-team queue hold cause (admission-held lines ending "; waiting for a later tick"):
+    // decided replaces all; otherwise blocked, closed, superseded, evidence-unreadable, once each.
+    // With no cause: queued entries name capacity (admitted A of B) or capacity-unreadable;
+    // absent entries name not-queued. A counts runnable admissions; B is the normalized, floored bound.
     // Diagnostics change no admission, refusal/run input or persisted queue byte.
+    supersededHolds() {
+      return new Map([...superseded].map(([key, { liveHead, rowHead }]) =>
+        [key, `superseded (live head ${liveHead.slice(0, 12)}, row head ${rowHead.slice(0, 12)})`]));
+    },
     holdCauses() {
       const causes = new Map(entries.filter(entry => entry.blocked).map(entry => [entry.key, entry.blocked]));
-      for (const key of waiting) causes.set(key, 'evidence-unreadable');
+      for (const [key, cause] of queue.supersededHolds()) causes.set(key, cause);
+      for (const key of unreadable) causes.set(key, 'evidence-unreadable');
+      for (const [key, pr] of live) if (pr && pr.state !== 'OPEN') causes.set(key, `closed (${pr.state.toLowerCase()})`);
       for (const key of decided) causes.set(key, `decided (red-team result on head ${live.get(key).headRefOid.slice(0, 12)})`);
       return causes;
     },
@@ -273,6 +282,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
     // Each PR is read once per reconciliation; the daemon reader shares evidence across the tick.
     reconcile({ readLivePr: read = readLivePr, candidates = [], ...recovery } = {}) {
       live = new Map(); waiting = new Set(); decided = new Set();
+      unreadable = new Set(); superseded = new Map();
       const persisted = new Set(entries);
       const subjects = new Map(entries.map(entry => [entry.key, entry]));
       for (const { repo, pr } of candidates) {
@@ -283,7 +293,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
         let pr;
         try { pr = read({ repo: entry.repo, pr: entry.pr }); } catch { /* Unknown is retained below. */ }
         if (!pr || !['OPEN', 'CLOSED', 'MERGED'].includes(pr.state) || (pr.state === 'OPEN' && !isRealHead(pr.headRefOid))) {
-          live.set(entry.key, null); waiting.add(entry.key);
+          live.set(entry.key, null); waiting.add(entry.key); unreadable.add(entry.key);
           note(log, `keep ${entry.key}: live PR unreadable; admission deferred`);
           continue;
         }
@@ -300,6 +310,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
         }
         if (!Array.isArray(pr.comments)) {
           waiting.add(entry.key);
+          unreadable.add(entry.key);
           note(log, `keep ${entry.key}: red-team verdict evidence unreadable; admission deferred`);
           continue;
         }
@@ -329,6 +340,8 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
       candidates = candidates.filter(candidate => {
         const key = `${repo}#${Number(candidate.pr)}`, pr = live.get(key);
         if (decided.has(key) || (pr && pr.state !== 'OPEN')) return false;
+        if (pr?.state === 'OPEN' && pr.headRefOid !== candidate.head)
+          superseded.set(key, { liveHead: pr.headRefOid, rowHead: candidate.head });
         if (waiting.has(key)) return false;
         if (live.has(key) && (!pr || pr.headRefOid !== candidate.head)) { waiting.add(key); return false; }
         return true;
@@ -437,6 +450,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
   transactions.set(queue, () => {
     const before = copy(entries), previousAdmissions = new Map(admissions);
     const previousLive = live, previousWaiting = new Set(waiting), previousDecided = new Set(decided);
+    const previousUnreadable = new Set(unreadable), previousSuperseded = new Map(superseded);
     pending = [];
     return {
       commit() {
@@ -459,6 +473,7 @@ export function createRedTeamDispatchQueue({ file = defaultQueueFile(), readFile
         consumedPending.length = 0;
         entries = before;
         live = previousLive; waiting = previousWaiting; decided = previousDecided;
+        unreadable = previousUnreadable; superseded = previousSuperseded;
         admissions.clear();
         for (const [repo, admitted] of previousAdmissions) admissions.set(repo, admitted);
         pending = null;
@@ -575,6 +590,7 @@ export function runWithRedTeamQueue({ queue, repo, plan, rawPrs, capacity: rawCa
       && (capacity.remainingStarts == null || finite(capacity.remainingStarts))
       && (capacity.budget == null || finite(capacity.budget.left));
     const admitted = queue.admit(repo, exhausted ? Infinity : bound, { allowProbes: readableCapacity(capacity), maxProbes: floor?.maxProbesPerTick });
+    const runnableAdmissions = admitted.filter(entry => !NON_RUNNABLE_REASONS.has(entry.blocked)).length;
     const allowed = new Set(admitted.map(entry => entry.pr));
     const held = new Set((plan?.refusals ?? []).filter(row => row.kind === 'already-reviewed-head'
       && (managed.has(Number(row.prNumber)) || isRealHead(row.headSha ?? rawPrs?.find(pr => Number(pr.number) === Number(row.prNumber))?.headRefOid))
@@ -585,8 +601,10 @@ export function runWithRedTeamQueue({ queue, repo, plan, rawPrs, capacity: rawCa
       // A persisted block and unreadable current evidence are independent barriers.
       // Report both unless decided replaces all other causes for this tick's checked live head.
       const cause = queue.holdCauses().get(key);
-      const causes = new Set((cause?.startsWith('decided (') ? [cause] : [entry?.blocked, cause]).filter(Boolean));
-      if (!causes.size) causes.add(entry ? 'capacity' : 'not-queued');
+      const causes = new Set((cause?.startsWith('decided (') ? [cause]
+        : [entry?.blocked, cause?.startsWith('closed (') ? cause : null, queue.supersededHolds?.().get(key), cause]).filter(Boolean));
+      if (!causes.size) causes.add(!entry ? 'not-queued' : readableCapacity(capacity)
+        ? `capacity (admitted ${runnableAdmissions} of ${bound})` : 'capacity-unreadable');
       for (const cause of causes) {
         const detail = NON_RUNNABLE_REASONS.has(cause)
           ? ` (${readableCapacity(capacity) ? 'waiting for a probe turn' : 'probes disabled'})` : '';
