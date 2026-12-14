@@ -32,6 +32,26 @@ import { enrichPrsWithTimeoutEvidence } from '../../conveyor/reconcile-pass.mjs'
 import { readTimeoutBudget, timeoutKey } from '../../conveyor/timeout-retry-state.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 import { allocateCardNumber } from '../../lib/card-number-allocator.mjs';
+import { workerTierFor } from '../../lib/provider-routing.mjs';
+import { workerWrapperEnabledFor, WRAPPED_ROLES_DEFAULT_ON } from '../worker-wrapper-launch.mjs';
+
+describe('observed at b95ba8a47c, not a design claim: statute tier and wrapper default', () => {
+  it.each([
+    ['docs/agent/platform-decisions.md', 'opus'],
+    ['docs/agent/other.md', 'opus'],
+    ['AGENTS.md', 'sonnet'],
+    ['CLAUDE.md', 'sonnet'],
+  ])('ci-heal scope %s selects %s', (path, tier) => {
+    expect(workerTierFor({ kind: 'ci-heal', scopePaths: [path] }).tier).toBe(tier);
+  });
+  it('ci-heal wrapper defaults on outside tests and respects explicit overrides and test isolation', () => {
+    expect(workerWrapperEnabledFor('ci-heal', { WE_WORKER_WRAPPER: 'on' })).toBe(true);
+    expect(workerWrapperEnabledFor('ci-heal', { WE_WORKER_WRAPPER: 'off' })).toBe(false);
+    expect(workerWrapperEnabledFor('ci-heal', {})).toBe(true);
+    expect(workerWrapperEnabledFor('ci-heal', { VITEST: '1' })).toBe(false);
+    expect(WRAPPED_ROLES_DEFAULT_ON).toContain('ci-heal');
+  });
+});
 // These tests describe codex-first routing; the shipped routing.builder=claude is covered in routing-settings.test.mjs.
 process.env.WE_ROUTING_BUILDER = 'codex';
 
