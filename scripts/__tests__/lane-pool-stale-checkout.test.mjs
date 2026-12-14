@@ -4,6 +4,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
+import { lockDirFor } from '../readiness/file-locks.mjs';
+import { lockRootFor } from '../readiness/with-lock.mjs';
 
 // Runtime sources are copied as fixture inputs, never scanned for assertions. All execution, refs,
 // process evidence, remote IO, clocks, home directories and pool state belong to this scratch tree.
@@ -73,7 +75,7 @@ if (args.some(a => ['fetch', 'ls-remote', 'clone'].includes(a))) {
 const result = cp.spawnSync('/usr/bin/git', args, { stdio: 'inherit', timeout: 15000 });
 if (result.error) { process.stderr.write(result.error.message); process.exit(99); }
 process.exit(result.status ?? 1);\n`, { mode: 0o755 });
-  reference = join(root, 'reference'); origin = join(root, 'origin.git'); code = join(root, 'code');
+  reference = join(root, 'reference'); origin = join(root, 'web-everything.git'); code = join(root, 'code');
   mkdirSync(reference);
   git(['init', '--quiet', '--initial-branch=main'], reference);
   writeFileSync(join(reference, 'file.txt'), 'initial\n');
@@ -97,7 +99,7 @@ beforeEach(() => {
   lane = join(pool, 'web-everything', 'lane-1'); trace = join(scratch, 'git.jsonl');
   mkdirSync(dirname(lane), { recursive: true });
   git(['clone', '--quiet', origin, lane], scratch);
-  env = { ...sharedEnv, LANE_POOL_ROOT: pool, LANE_POOL_AUTO_RECOVER: '0',
+  env = { ...sharedEnv, LANE_POOL_ROOT: pool, LANE_POOL_AUTO_RECOVER: '0', LANE_POOL_ACQUIRE_DEFAULT_WAIT_MS: '0',
     WE_COORDINATION_ROOT: join(scratch, 'coord'), WE_DAEMON_STATE_DIR: join(scratch, 'daemon'),
     WE_GH_THROTTLE_LOCK_ROOT: join(scratch, 'gh'), WE_AWAIT_VERIFY_STORE: join(scratch, 'await'),
     WE_LANE_SALVAGE_DIR: join(scratch, 'salvage'), FIXTURE_TRACE: trace, FIXTURE_CODE: code,
@@ -105,13 +107,15 @@ beforeEach(() => {
 });
 afterEach(() => { if (scratch) rmSync(scratch, { recursive: true, force: true }); });
 
-const argsForPool = () => [`--origin=${origin}`, `--reference=${reference}`, '--name=web-everything', '--branch=main'];
-function run(args, { checkout = code, cwd = reference, extraEnv = {} } = {}) {
-  const child = spawnSync(process.execPath, [join(checkout, 'scripts/lane-pool.mjs'), ...args, ...argsForPool()], {
+const argsForPool = (args, { implicitBranch = true } = {}) => [...args,
+  `--origin=${origin}`, `--reference=${reference}`, '--name=web-everything', ...(implicitBranch ? ['--branch=main'] : [])];
+function run(args, { checkout = code, cwd = reference, extraEnv = {}, implicitBranch = true } = {}) {
+  const argv = [join(checkout, 'scripts/lane-pool.mjs'), ...argsForPool(args, { implicitBranch })];
+  const child = spawnSync(process.execPath, argv, {
     cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 20_000, maxBuffer: 2 * 1024 * 1024,
   });
   expect(child.error).toBeUndefined();
-  return { code: child.status, out: child.stdout, err: child.stderr };
+  return { code: child.status, out: child.stdout, err: child.stderr, argv };
 }
 const leasePath = () => join(lane, '.git', '.lane-lease');
 function lease(extra = {}) {
@@ -131,15 +135,150 @@ function bytes(dir) {
   return entries;
 }
 
+const acquireTail = ['--session=owner', '--no-install', '--no-reap', '--json'];
+const guardedShapes = () => [
+  ['lane', ['--purpose=operator-cli-fresh', '--lane=1']],
+  ['pin', ['--purpose=operator-cli-fresh', `--at=${baseSha}`, '--branch=lane/test']],
+  ...['--branch=lane/test', '--base=main', '--no-reset', '--reserve', '--reserve=', '--no-reset=1']
+    .map(flag => [flag, ['--purpose=operator-cli-fresh', flag]]),
+  ['bare purpose', ['--purpose']], ['empty purpose', ['--purpose=']],
+  ['repeated purpose', ['--purpose=operator-cli-fresh', '--purpose=operator-cli-fresh']],
+  ['distinct purposes', ['--purpose=operator-cli-fresh', '--purpose=run-fresh-land-human-only']],
+  ['purpose suffix', ['--purpose=operator-cli-fresh-x']],
+  ...['--branch', '--branch=', '--base', '--base='].map(flag => [flag, ['--purpose=operator-cli-fresh', flag]]),
+];
+const validationShapes = [
+  ...['--at=x', '--at', '--at='].map(flag => [flag, ['--purpose=operator-cli-fresh', flag], '--at requires acquire and a full 40-hex sha']),
+  ...['--lane', '--lane='].map(flag => [flag, ['--purpose=operator-cli-fresh', flag], '--lane requires a lane number']),
+  ['two-token purpose', ['--purpose', 'operator-cli-fresh'], 'unexpected extra argument(s) after "acquire": operator-cli-fresh — every lane-pool.mjs argument past the command is a --flag'],
+];
+function expectArgv(r, args) {
+  expect(r.argv).toEqual([join(code, 'scripts/lane-pool.mjs'), ...args,
+    `--origin=${origin}`, `--reference=${reference}`, '--name=web-everything']);
+}
+function expectNoResolution(cwd = reference) {
+  // One cwd discovery precedes the guard. resolveRepo adds a SECOND reference-root probe and,
+  // when no --branch was supplied, a symbolic-ref probe. Both must remain absent on refusal.
+  const probes = traced().filter(p => p.cwd === cwd);
+  expect(probes.filter(p => p.args.includes('--show-toplevel'))).toHaveLength(cwd === code ? 2 : 1);
+  expect(probes.some(p => p.args.includes('symbolic-ref'))).toBe(false);
+  expect(probes.some(p => p.args.includes('--git-common-dir') || p.args.includes('get-url'))).toBe(false);
+}
+function expectRefusal(r, before, cwd = reference) {
+  expect(existsSync(leasePath()), 'no lease marker').toBe(false);
+  expect(bytes(pool)).toEqual(before);
+  expectNoResolution(cwd);
+  expectWarning(r, 'acquire'); expect(r.out).toBe(''); expect(r.code, r.err).toBe(3);
+}
+
 describe('lane-pool stale checkout guard', () => {
-  it.each(['proof', 'operator-cli-fresh', 'run-fresh-land-human-only'])(
-    "L1' stale acquire warns and leases (%s)", purpose => {
-      const r = run(['acquire', `--purpose=${purpose}`, '--session=owner', '--lane=1', '--no-install', '--no-reap', '--json']);
+  it('L1 stale acquire refuses and leases nothing', () => {
+    const args = ['acquire', '--purpose=proof', '--session=owner', '--lane=1', '--no-install', '--no-reap', '--json'];
+    const snapshot = join(scratch, 'fresh-control'); cpSync(pool, snapshot, { recursive: true });
+    const fresh = run(args, { checkout: reference });
+    expect(fresh.code, fresh.err).toBe(0);
+    expect(traced().filter(p => p.cwd === reference && p.args.includes('--show-toplevel')).length).toBeGreaterThan(1);
+    rmSync(pool, { recursive: true }); cpSync(snapshot, pool, { recursive: true }); writeFileSync(trace, '');
+    const before = bytes(pool);
+    const r = run(args);
+    expectRefusal(r, before);
+  });
+  it.each(['operator-cli-fresh', 'run-fresh-land-human-only'])(
+    'L2 exact launcher warns and leases (%s)', purpose => {
+      const args = ['acquire', `--purpose=${purpose}`, ...acquireTail];
+      const r = run(args, { implicitBranch: false });
+      expectArgv(r, args);
       expect(r.code, r.err).toBe(0);
       expect(JSON.parse(readFileSync(leasePath(), 'utf8')).session).toBe('owner');
       expect(JSON.parse(r.out).path).toBe(lane);
       expectWarning(r, 'acquire');
     });
+  it.each([
+    ['other launcher', ['--purpose=run-fresh-other']],
+    ['launcher no-reset', ['--purpose=operator-cli-fresh', '--no-reset']],
+  ])('L2 refuses %s', (_name, shape) => {
+    const args = ['acquire', ...shape, ...acquireTail], before = bytes(pool);
+    const r = run(args, { implicitBranch: false });
+    expectArgv(r, args); expectRefusal(r, before);
+  });
+  // Resolve baseSha inside the test, after the fixture repository is built.
+  it.each(guardedShapes().map(([name], i) => [name, i]))('L2b exact launcher shape %s refuses before resolution', (_label, i) => {
+    const [name, shape] = guardedShapes()[i];
+    const args = ['acquire', ...shape, ...acquireTail], before = bytes(pool);
+    const r = run(args, { implicitBranch: false });
+    expectArgv(r, args); expect(r.err, name).toContain('STALE CHECKOUT'); expectRefusal(r, before);
+  });
+  it.each(validationShapes)('L2c pre-guard validation is unchanged: %s', (_name, shape, message) => {
+    const args = ['acquire', ...shape, ...acquireTail], before = bytes(pool);
+    const r = run(args, { implicitBranch: false });
+    expectArgv(r, args);
+    expect(r.code).toBe(1); expect(r.err).toBe(`✗ ${message}\n`);
+    expect(r.err).not.toContain('STALE CHECKOUT'); expect(bytes(pool)).toEqual(before);
+  });
+  it('L2 shape classification pins guard reach and records baseline evidence', () => {
+    for (const [name, shape, message] of [...guardedShapes(), ...validationShapes]) {
+      const args = ['acquire', ...shape, ...acquireTail];
+      const r = run(args, { implicitBranch: false });
+      expectArgv(r, args);
+      console.log(JSON.stringify({ name, argv: r.argv, status: r.code, first: r.err.split('\n')[0], stale: r.err.includes('STALE CHECKOUT') }));
+      expect(r.err.includes('STALE CHECKOUT'), name).toBe(message === undefined);
+      // Each probe starts with the identical pool, even when the baseline acquired successfully.
+      rmSync(pool, { recursive: true }); mkdirSync(dirname(lane), { recursive: true });
+      git(['clone', '--quiet', origin, lane], scratch);
+    }
+  }, 60_000);
+  it('L11 held-cards file from a stale checkout', () => {
+    const list = join(scratch, 'cards.md'), state = join(scratch, 'state.json'), ghLog = join(scratch, 'gh-calls');
+    const text = '1. **Fixture card.** A valid held card\n';
+    writeFileSync(list, text);
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FIXTURE_GH_LOG"\nexit 1\n', { mode: 0o755 });
+    const childEnv = { ...env, WE_HELD_CARDS_PATH: list, WE_HELD_CARDS_STATE: state, FIXTURE_GH_LOG: ghLog };
+    // These are the exact argv built by held-cards-io, with the injected clock's Eastern timestamp.
+    const acquire = [join(code, 'scripts/lane-pool.mjs'), 'acquire', '--purpose=held-cards-20261205-1100', '--adopt', '--json'];
+    const snapshot = join(scratch, 'pool-snapshot'); cpSync(pool, snapshot, { recursive: true });
+    const before = bytes(pool);
+    const r = spawnSync(process.execPath, [join(code, 'scripts/held-cards-io.mjs'), 'file', '--blocking'], {
+      cwd: reference, env: childEnv, encoding: 'utf8', timeout: 20_000, maxBuffer: 2 * 1024 * 1024,
+    });
+    expect(r.error).toBeUndefined();
+    expect(r.stderr).toContain(warning('acquire'));
+    console.log(JSON.stringify({ heldCardsStatus: r.status, stderr: r.stderr, lease: existsSync(leasePath()), poolChanged: JSON.stringify(bytes(pool)) !== JSON.stringify(before) }));
+    expect(existsSync(leasePath()), 'no lease marker').toBe(false);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`Command failed: node ${acquire.join(' ')}`);
+    expect(readFileSync(list, 'utf8')).toBe(text); expect(bytes(pool)).toEqual(before);
+    expect(existsSync(lockDirFor(lockRootFor(`${list}.filing`), resolve(`${list}.filing`)))).toBe(false);
+    expect(existsSync(ghLog)).toBe(false);
+    rmSync(pool, { recursive: true }); cpSync(snapshot, pool, { recursive: true });
+    writeFileSync(trace, '');
+    const direct = spawnSync(process.execPath, acquire, { cwd: code, env: childEnv,
+      encoding: 'utf8', timeout: 20_000, maxBuffer: 2 * 1024 * 1024 });
+    expect(direct.error).toBeUndefined();
+    expectRefusal({ code: direct.status, out: direct.stdout, err: direct.stderr }, before, code);
+  });
+  it.each(['dispatch', 'converge'])('live proof: %s stops at the real stale acquire', caller => {
+    const marker = join(scratch, 'claude-marker'), logs = join(scratch, 'logs'); mkdirSync(logs);
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\nprintf spawned > "$FIXTURE_CLAUDE_MARKER"\nexit 0\n', { mode: 0o755 });
+    const before = bytes(pool), tag = 'proof-stale';
+    const childEnv = { ...env, WE_REPO: code, WE_LANES: dirname(lane), FIXTURE_CLAUDE_MARKER: marker };
+    const nodeScript = `import { runAgent } from ${JSON.stringify('file://' + join(code, 'scripts/operator/dispatch.mjs'))};
+      await runAgent({ prompt: 'fixture', lane: 1, tag: ${JSON.stringify(tag)}, repo: ${JSON.stringify(code)},
+        lanesDir: ${JSON.stringify(dirname(lane))}, scratchDir: ${JSON.stringify(logs)}, disallowedTools: ['Bash(gh pr merge:*)'] });`;
+    const pythonScript = `import sys\nsys.dont_write_bytecode = True\nsys.path.insert(0, ${JSON.stringify(join(code, 'scripts/operator'))})\nimport converge\nconverge.SCRATCH = ${JSON.stringify(logs)}\nconverge.time.time = lambda: ${NOW / 1000}\nconverge.run_agent('fixture', 1, '${tag}', timeout=1)\n`;
+    const r = spawnSync(caller === 'dispatch' ? process.execPath : '/usr/bin/python3',
+      caller === 'dispatch' ? ['--input-type=module', '-e', nodeScript] : ['-I', '-c', pythonScript], {
+        cwd: code, env: childEnv, encoding: 'utf8', timeout: 20_000, maxBuffer: 2 * 1024 * 1024,
+      });
+    expect(r.error).toBeUndefined();
+    console.log(JSON.stringify({ caller, argv: caller === 'dispatch' ? nodeScript : pythonScript, status: r.status, stdout: r.stdout, stderr: r.stderr, spawned: existsSync(marker) }));
+    expect(existsSync(marker), 'no claude marker').toBe(false);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('STALE CHECKOUT');
+    expect(r.stderr).toContain(caller === 'dispatch' ? 'lane-pool acquire refused (exit 3' : 'RuntimeError:');
+    if (caller === 'converge') expect(r.stdout).toContain('acquire refused (stale checkout), stopping');
+    expect(readdirSync(logs)).toEqual([]); expect(existsSync(leasePath())).toBe(false);
+    expect(bytes(pool)).toEqual(before);
+  });
   it('L3 stale own-lease release warns and releases', () => {
     lease();
     const r = run(['release', '--lane=1', '--session=owner', '--json']);

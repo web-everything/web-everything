@@ -30,6 +30,27 @@ describe('parseHolderSlug (converge.py:91-110 — lease() stderr parse)', () => 
 });
 
 describe('leaseLane / unleaseLane', () => {
+  it.each(['', 'holder slug: lane-5/x\n'])('D1/D1b stale refusal throws before parsing a holder (%j)', holder => {
+    const reports = [];
+    const scratch = mkdtempSync(join(tmpdir(), 'stale-dispatch-'));
+    try {
+      expect(() => leaseLane({ lane: 5, purpose: 'x', repo: scratch,
+        exec: () => ({ status: 3, stdout: holder, stderr: `STALE CHECKOUT: fixture\n${holder}` }),
+        onUnleased: m => reports.push(m),
+      })).toThrow('lane-5: lane-pool acquire refused (exit 3, stale checkout): STALE CHECKOUT: fixture');
+      expect(reports).toEqual([]);
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
+  it('D2 ordinary exit 1 still reports UNLEASED', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'ordinary-dispatch-')), reports = [];
+    try {
+      expect(leaseLane({ lane: 5, purpose: 'x', repo: scratch,
+        exec: () => ({ status: 1, stderr: 'lane-5 is contested\n' }),
+        onUnleased: m => reports.push(m),
+      })).toBeNull();
+      expect(reports).toEqual(['lane-5: acquire failed, working UNLEASED — lane-5 is contested']);
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
   it('leaseLane returns the parsed slug on success', () => {
     const calls = [];
     const exec = (cmd, argv, opts) => {
@@ -127,6 +148,30 @@ describe('runAgent (converge.py run_agent, ported)', () => {
     if (cmd === 'git') return {};
     return { stdout: '' };
   };
+
+  it('D3 stale acquire stops before spawn, log, claim and release', async () => {
+    const calls = [], spawns = [];
+    const outcome = await runAgent({ prompt: 'fixture', lane: 5, tag: '42-stale', repo: scratch,
+      lanesDir: scratch, scratchDir: scratch, disallowedTools: ['Bash(gh pr merge:*)'],
+      emit: () => {},
+      execFn: (cmd, argv) => {
+        calls.push({ cmd, argv });
+        if (cmd === 'gh') return { status: 0, stdout: 'OPEN\n' };
+        if (argv[1] === 'acquire') return { status: 3, stderr: 'STALE CHECKOUT: fixture\n' };
+        throw new Error(`unexpected external call: ${cmd} ${argv.join(' ')}`);
+      },
+      spawnFn: (...args) => {
+        spawns.push(args); const child = fakeChild(); queueMicrotask(() => child.emit('close', 0)); return child;
+      },
+    }).then(value => ({ value }), error => ({ error }));
+    expect(calls.some(c => c.argv[1] === 'acquire')).toBe(true);
+    console.log(JSON.stringify({ staleDispatchCalls: calls, spawns: spawns.length }));
+    expect(spawns).toEqual([]);
+    expect(outcome.error?.message).toContain('lane-pool acquire refused (exit 3');
+    expect(existsSync(join(scratch, 'conv-42-stale.log'))).toBe(false);
+    expect(existsSync(join(scratch, '.worker-lane-5.json'))).toBe(false);
+    expect(calls.some(c => c.argv[1] === 'release')).toBe(false);
+  });
 
   it('skips dispatch when the PR is already MERGED/CLOSED, without leasing a lane', () => {
     const leaseCalls = [];

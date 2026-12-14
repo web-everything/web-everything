@@ -470,8 +470,9 @@ function laneItemPrompt(it, laneDirs) {
     lines.push(`   • ${r} lane-${laneNumFromDir(laneDirs[r])}: \`LANE_SESSION=${laneSlug} node scripts/lane-pool.mjs acquire --lane=${laneNumFromDir(laneDirs[r])} --purpose=workflow-lane --ttl-minutes=90 --repo=${REPOS[r].path} --json\`.`);
   }
   lines.push(
-    `   If the WE acquire HARD-FAILS (the lane is held LIVE by another session — a coupling race), STOP: report`,
-    `   status:"carried" drop:"lane-taken", open NO PR, and do NOT --force. (Deps are installed by acquire; only`,
+    `   If ANY acquire above exits non-zero, STOP: open NO PR, do NOT --force, and do NOT work in any clone whose`,
+    `   acquire did not succeed. Report status:"carried" drop:"lane-taken" if the lane is held LIVE by another`,
+    `   session (a coupling race), or drop:"stale-checkout" if it exits 3 after a STALE CHECKOUT line. (Deps are installed by acquire; only`,
     `   if a clone's node_modules is somehow missing run \`npm ci\` there.)`,
     ``,
     seed

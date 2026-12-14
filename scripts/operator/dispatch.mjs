@@ -86,7 +86,7 @@ export function parseHolderSlug(stderrText) {
 /**
  * A REAL `lane-pool.mjs acquire` lease before working in a lane — see `converge.py`'s `lease()` docstring for
  * why this must never be skipped (a workaround that outlived its reason once cost a live lane collision).
- * Best-effort: a failed acquire returns `null` and the caller proceeds unleased, reported via `onUnleased`
+ * Except stale-checkout exit 3 (which throws), a failed acquire returns `null` and proceeds unleased via `onUnleased`
  * rather than thrown — refusing to dispatch is worse than dispatching unleased, but the hole must be visible.
  * @param {{lane:number|string, purpose:string, repo?:string, exec?:Function, onUnleased?:(msg:string)=>void}} o
  * @returns {string|null} the holder slug, or null.
@@ -94,6 +94,9 @@ export function parseHolderSlug(stderrText) {
 export function leaseLane({ lane, purpose, repo = REPO, exec = spawnSync, onUnleased }) {
   const r = exec('node', ['scripts/lane-pool.mjs', 'acquire', `--lane=${lane}`, `--purpose=${purpose}`, '--no-reset'],
     { cwd: repo, encoding: 'utf8' });
+  if (r.status === 3) {
+    throw new Error(`lane-${lane}: lane-pool acquire refused (exit 3, stale checkout): ${String(r.stderr || '').split('\n')[0]}`);
+  }
   const slug = parseHolderSlug(r.stderr || '');
   if (slug) return slug;
   if (onUnleased) onUnleased(`lane-${lane}: acquire failed, working UNLEASED — ${String(r.stderr || '').trim().slice(0, 90)}`);

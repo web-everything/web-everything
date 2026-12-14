@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/__tests__/parallel-execute-workflow.test.mjs',
+    scope: 'files',
+    why: 'pins the parallel workflow prompt and its acquire refusal rule against its single source input',
+    matches: (f) => f === 'skills-src/batch-backlog-items/parallel-execute.workflow.js',
+    inputs: ['scripts/__tests__/parallel-execute-workflow.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',

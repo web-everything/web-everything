@@ -31,7 +31,10 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  * Other commands ignore that env value and reject --max-behind. Exact real pool lanes (any pool name),
  * WE_DAEMON_MANAGED_CLONE=1 and a set VITEST are exempt. Otherwise three local Git reads measure the SCRIPT's
  * checkout against its own refs/remotes/origin/main, without fetching, each capped at min(WE_CHILD_TIMEOUT_MS,
- * 15s). Over the limit, one STALE CHECKOUT stderr line precedes dispatch: acquire and status warn and continue;
+ * 15s). Over the limit, status warns and continues; acquire exits 3 before repo resolution unless it has exactly
+ * one --purpose=operator-cli-fresh or --purpose=run-fresh-land-human-only and no --lane/--at/--branch/--base/
+ * --no-reset/--reserve token (bare or = forms), which warns and continues. Top-level validation errors come first;
+ * refused stale acquires never reach cmdAcquire validation. One STALE CHECKOUT stderr line precedes dispatch;
  * release continues only with exactly one nonempty --lane=N and --session=slug, without --force, --discard,
  * --release-reserved, --all, --all-pools or --item (including bare/empty/repeated forms). Other stale releases
  * exit 3 before repo resolution or mutation. Existing release safety checks still apply. Unreadable, timed-out
@@ -6405,7 +6408,7 @@ if (flags.lane !== undefined && (
   fail(cmd === 'renew' ? RENEW_USAGE : '--lane requires a lane number');
 }
 
-// S1a: acquisition remains warn-only. Refuse only stale releases outside the exact own-lease shape,
+// Refuse stale acquires outside the exact launcher shape and releases outside the own-lease shape,
 // before resolving a repo or entering any command's mutation path. Do not alter lease/lock primitives.
 const checksToolCheckout = ['acquire', 'release', 'status'].includes(cmd);
 if (!checksToolCheckout && flags['max-behind'] !== undefined) {
@@ -6428,7 +6431,12 @@ if (checksToolCheckout) {
       && rest.some(a => a.startsWith('--session=') && a.length > '--session='.length)
       && !['--force', '--discard', '--release-reserved', '--all', '--all-pools', '--item']
         .some(flag => rest.some(a => a === flag || a.startsWith(`${flag}=`)));
+    const launcherAcquire = rest.filter(a => a === '--purpose' || a.startsWith('--purpose=')).length === 1
+      && rest.some(a => a === '--purpose=operator-cli-fresh' || a === '--purpose=run-fresh-land-human-only')
+      && !['--lane', '--at', '--branch', '--base', '--no-reset', '--reserve']
+        .some(flag => rest.some(a => a === flag || a.startsWith(`${flag}=`)));
     if (cmd === 'release' && !ownLeaseRelease) process.exit(3);
+    if (cmd === 'acquire' && !launcherAcquire) process.exit(3);
   }
 }
 

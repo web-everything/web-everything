@@ -1,7 +1,8 @@
 /**
  * @file scripts/__tests__/parallel-execute-workflow.test.mjs
+ * @repo-scanning-test scope=files
  * @description Structural-invariant guard for the parallel /workflow orchestrator
- *   (`.claude/skills/batch-backlog-items/parallel-execute.workflow.js`). The script runs in the Workflow JS
+ *   (`skills-src/batch-backlog-items/parallel-execute.workflow.js`). The script runs in the Workflow JS
  *   sandbox (top-level `await`/`return`, injected `agent`/`parallel`/`phase`/`log` globals), so it is NOT an
  *   importable module — these assertions read its SOURCE TEXT and lock the #2215 invariant in place: the
  *   producer publishes NEW items via an IN-LANE scaffold that rides the lane's PR, never a scaffold+direct-push
@@ -12,12 +13,18 @@ import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SRC = readFileSync(
-  resolve(dirname(fileURLToPath(import.meta.url)), '../../.claude/skills/batch-backlog-items/parallel-execute.workflow.js'),
-  'utf8',
-);
+import { scopedScanFiles, scanRoot } from '../lib/repo-scan-tests.mjs';
 
-describe('parallel-execute workflow — relayed-operator-message guard (live wf_988f1485-8fe, 2026-09-25)', () => {
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+// This scanner walks a fixed, single-source set; honour verify's changed-file scope before reading it.
+function walk() {
+  return scopedScanFiles(['skills-src/batch-backlog-items/parallel-execute.workflow.js']);
+}
+const files = walk();
+const SRC = files.length ? readFileSync(resolve(scanRoot(root), files[0]), 'utf8') : '';
+const describeSource = describe.skipIf(files.length === 0);
+
+describeSource('parallel-execute workflow — relayed-operator-message guard (live wf_988f1485-8fe, 2026-09-25)', () => {
   // Live failure: the operator asked the ORCHESTRATING session a status question mid-run; the harness relayed
   // it into all three running lane agents, and each one decided the relayed message overrode its computed task,
   // answered the status question instead of working, and returned carried/not-batchable / no-we-pr. Every
@@ -47,7 +54,16 @@ describe('parallel-execute workflow — relayed-operator-message guard (live wf_
   });
 });
 
-describe('parallel-execute workflow — #2215 in-lane new-item scaffold', () => {
+describeSource('parallel-execute workflow — #2215 in-lane new-item scaffold', () => {
+  it('W1 a failed or stale acquire stops the lane item', () => {
+    const lines = SRC.split('\n');
+    for (const line of [
+      '    `   If ANY acquire above exits non-zero, STOP: open NO PR, do NOT --force, and do NOT work in any clone whose`,',
+      '    `   acquire did not succeed. Report status:"carried" drop:"lane-taken" if the lane is held LIVE by another`,',
+      '    `   session (a coupling race), or drop:"stale-checkout" if it exits 3 after a STALE CHECKOUT line. (Deps are installed by acquire; only`,',
+    ]) expect(lines).toContain(line);
+    expect(SRC).not.toContain('If the WE acquire HARD-FAILS');
+  });
   it('has a SCAFFOLD-IN-LANE path that scaffolds a seeded item in its own clone (born active+owned)', () => {
     expect(SRC).toMatch(/SCAFFOLD-IN-LANE/);
     // #xzitlr9 — the dispatcher instructs the DECLARED operation, not the raw home. A generated
@@ -103,7 +119,7 @@ describe('parallel-execute workflow — #2215 in-lane new-item scaffold', () => 
   });
 });
 
-describe('parallel-execute workflow — #2429 self-excluding pr-land wait', () => {
+describeSource('parallel-execute workflow — #2429 self-excluding pr-land wait', () => {
   it('prescribes a FOREGROUND pr-land bounded under the Bash ceiling, never a background run + poll (#x36vidg)', () => {
     expect(SRC).toMatch(/#2429/);
     // #x36vidg superseded #2429's "background it and wait for the notification": that advice is what produced
@@ -127,7 +143,7 @@ describe('parallel-execute workflow — #2429 self-excluding pr-land wait', () =
   });
 });
 
-describe('parallel-execute workflow — #2478/#2216 Finalize label reconcile', () => {
+describeSource('parallel-execute workflow — #2478/#2216 Finalize label reconcile', () => {
   it('collects every OPEN PR a lane left labelled:false into a reconcile set', () => {
     expect(SRC).toMatch(/#2478/);
     expect(SRC).toMatch(/#2216/);
@@ -174,7 +190,7 @@ describe('parallel-execute workflow — #2478/#2216 Finalize label reconcile', (
   });
 });
 
-describe('parallel-execute workflow — xpnhz4o LANE GATE is diff-selected, never a hand-run full suite', () => {
+describeSource('parallel-execute workflow — xpnhz4o LANE GATE is diff-selected, never a hand-run full suite', () => {
   // dd4beb5e5 (2026-09-25) made the LOCAL gate diff-selected everywhere in this repo and the Bash guard now
   // DENIES a bare full-suite unit run (`npm test` / `npm run test:unit` / a bare `vitest`/`vitest run`, raw or
   // wrapped through heavy-admission) from an agent session. The lane gate must use the SAME sanctioned call the
@@ -213,7 +229,7 @@ describe('parallel-execute workflow — xpnhz4o LANE GATE is diff-selected, neve
   });
 });
 
-describe('parallel-execute workflow — dd4beb5e5 lanes never spawn a subagent or another session', () => {
+describeSource('parallel-execute workflow — dd4beb5e5 lanes never spawn a subagent or another session', () => {
   // The #2170 pre-PR independent-review step used to spawn a Task-tool subagent over the lane's own diff before
   // opening its PR. Operator policy (2026-09-25): the review daemon reviews every PR once it is open, so a lane
   // spawning its own reviewer is a second, un-independent actor — and a nested Agent/Task call inside a
@@ -263,7 +279,7 @@ describe('parallel-execute workflow — dd4beb5e5 lanes never spawn a subagent o
   });
 });
 
-describe('parallel-execute workflow — #3892/#3916/#3917 queue over free lanes instead of dropping items', () => {
+describeSource('parallel-execute workflow — #3892/#3916/#3917 queue over free lanes instead of dropping items', () => {
   // The workflow script runs in the Workflow JS sandbox (top-level await/return, injected globals) so it is NOT
   // an importable module. To exercise the ACTUAL shipped scheduling algorithm (not a hand-reimplementation that
   // could silently drift from it), extract the exact function/const text for the pieces `buildLaneSchedule`

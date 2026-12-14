@@ -102,12 +102,15 @@ def lease(lane, purpose):
     nothing to contest. A lease is only a guarantee if EVERY consumer participates; one that opts out makes
     the guard structurally unable to protect anyone.
 
-    Best-effort: a failed acquire returns None and the caller proceeds, because refusing to dispatch is worse
+    Except stale-checkout exit 3 (which raises), a failed acquire returns None; refusing to dispatch is worse
     than dispatching unleased — but it is REPORTED, so the hole is visible rather than silent.
     """
     r = subprocess.run(["node", "scripts/lane-pool.mjs", "acquire", f"--lane={lane}",
                         f"--purpose={purpose}", "--no-reset"],
                        capture_output=True, text=True, cwd=REPO)
+    if r.returncode == 3:
+        emit(f"  lane-{lane}: acquire refused (stale checkout), stopping — {r.stderr.strip()[:90]}")
+        raise RuntimeError(f"lane-{lane}: acquire refused (stale checkout)")
     for line in r.stderr.splitlines():
         if "holder slug:" in line:
             return line.split("holder slug:")[1].split("—")[0].strip()
