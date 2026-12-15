@@ -32,16 +32,45 @@ export function planBatches(fragments, maxLines = 140) {
   return batches;
 }
 
+/** Spec TESTING-NOTES-FENCE-STATE
+ * Heading boundaries after offset 0 occur only outside fences. Markers use at
+ * least three backticks or tildes with at most three spaces of indentation.
+ * Closers match the opening character and minimum length, with no info string.
+ * Scan bytes only; ignore a first-line BOM and one trailing CR for recognition.
+ */
+function scanFence(bytes, start, end, fence) {
+  if (bytes[end - 1] === 10) end--;
+  if (bytes[end - 1] === 13) end--;
+  if (start === 0 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) start += 3;
+  let pos = start;
+  while (pos < end && bytes[pos] === 32) pos++;
+  if (pos - start > 3) return fence;
+  const char = bytes[pos], markerStart = pos;
+  if (char !== 96 && char !== 126) return fence;
+  while (pos < end && bytes[pos] === char) pos++;
+  const length = pos - markerStart;
+  if (length < 3) return fence;
+  if (fence) {
+    if (char !== fence.char || length < fence.length) return fence;
+    for (; pos < end; pos++) if (bytes[pos] !== 32 && bytes[pos] !== 9) return fence;
+    return null;
+  }
+  if (char === 96) {
+    for (; pos < end; pos++) if (bytes[pos] === 96) return null;
+  }
+  return { char, length };
+}
+
 /** Only heading labels are decoded; source content always remains bytes. */
 export function planSplit(bytes, { maxLines = 140 } = {}) {
   bound(maxLines);
   if (!Buffer.isBuffer(bytes)) refuse('manifest', 'source must be a Buffer');
   const sections = [{ start: 0, slug: 'preamble' }], fragments = [];
-  let fenced = false;
+  let fence = null;
   for (let start = 0; start < bytes.length;) {
     const lf = bytes.indexOf(10, start), end = lf < 0 ? bytes.length : lf + 1;
-    if (bytes[start] === 96 && bytes[start + 1] === 96 && bytes[start + 2] === 96) fenced = !fenced;
-    else if (start > 0 && !fenced && bytes[start] === 35 && bytes[start + 1] === 35 && bytes[start + 2] === 32) {
+    fence = scanFence(bytes, start, end, fence);
+    if (start > 0 && !fence && bytes[start] === 35 && bytes[start + 1] === 35 && bytes[start + 2] === 32) {
       const slug = (bytes.subarray(start + 3, end).toString('latin1').toLowerCase().match(/[a-z0-9]+/g) || []).join('-').slice(0, 48).replace(/-$/, '') || 'section';
       sections.push({ start, slug });
     }
