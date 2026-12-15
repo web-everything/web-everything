@@ -160,11 +160,11 @@ it('W12 verify handoff caps every kind with the caller budget',()=>{
   expect(admission.resolveRemoteTimeoutMs({command:'npm run check:standards',env,forgeGate:true,ceilingMs:7200000})).toBe(3000);
   expect(admission.resolveRemoteTimeoutMs({command:'npm run check:standards',env,forgeGate:false,ceilingMs:7200000})).toBe(7200000);
 });
-it('W14 keeps first finished evidence when subsequent telemetry fails',async()=>{
+it('W14 keeps the marker when only pre-failure finished evidence exists and subsequent telemetry fails',async()=>{
   const f=fixture();let accepted=false;const read=f.readTelemetry;
   f.readTelemetry=vi.fn(()=>{if(!f.options)return read();if(accepted)throw new Error('offline');accepted=true;return f.sample();});
   f.remoteExec=vi.fn(o=>{f.options=o;o.onRun('r-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');return new Promise(resolve=>o.endedSignal?.addEventListener('abort',()=>resolve({mode:'unconfirmed',reason:'ambiguous-result'})));});
-  expect(await run(f)).toEqual({handled:false});expect(existsSync(marker(f))).toBe(false);
+  expect(await run(f)).toEqual({handled:true,exitCode:124});expect(existsSync(marker(f))).toBe(true);
 });
 it('W14 deadline during grace keeps the marker when telemetry goes offline and the executor never settles',async()=>{
   const f=fixture(),read=f.readTelemetry;

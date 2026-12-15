@@ -1654,7 +1654,6 @@ export async function runWithRemoteDecision({
   let terminated = false;
   let executionRun = null;
   let remoteSettled = false;
-  let finishedEvidence = null;
   let watchdog;
   let endedController;
   const executor = remoteExec ?? createRemoteExec({ policy, cwd, env, lockRoot, log, runOverride: remoteClientOverride });
@@ -1681,11 +1680,6 @@ export async function runWithRemoteDecision({
   const confirmFinished = async (stopped = new Promise(() => {}), signal) => {
     if (!executionRun || signalled) return false;
     if (endedController?.signal.aborted && !remoteSettled) return false;
-    if (remoteSettled && finishedEvidence?.run === executionRun) {
-      terminated = true;
-      log(`heavy-admission: remote run ${executionRun} finished per fresh telemetry; termination confirmed without a verified receipt, rerunning through local admission\n`);
-      return true;
-    }
     const gaveUpAt = clock();
     let probeTimer;
     const probeController = new AbortController();
@@ -1748,7 +1742,6 @@ export async function runWithRemoteDecision({
     const dispatch = () => {
       executionRun = null;
       remoteSettled = false;
-      finishedEvidence = null;
       endedController = new AbortController();
       return Promise.resolve(remoteExec({ argv, cwd, env, host, root, signal: controller.signal, cancelSignal: cancelController.signal, endedSignal: endedController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
       onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock}),
@@ -1762,7 +1755,7 @@ export async function runWithRemoteDecision({
         pollMs:remoteTiming(env,'WE_HEAVY_REMOTE_WATCHDOG_POLL_MS',30_000),
         graceMs:remoteTiming(env,'WE_HEAVY_REMOTE_WATCHDOG_GRACE_MS',60_000),
         settleMs:remoteTiming(env,'WE_HEAVY_REMOTE_WATCHDOG_SETTLE_MS',45_000),
-        signal:controller.signal,endedController,onFinished:evidence=>{finishedEvidence=evidence;},log,
+        signal:controller.signal,endedController,onFinished:()=>{},log,
       });
       try {return await Promise.race([remote,timeout,signalPromise,...(watchdog ? [watchdog.promise] : [])]);}
       finally {watchdog?.stop();}
