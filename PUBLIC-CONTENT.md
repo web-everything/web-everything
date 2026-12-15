@@ -107,9 +107,10 @@ and pinning the `privacy-fulltree` workflow to main; rollout and existing-hit cl
 5. **Exemptions.** Only the existing exact-context `loadAllowlist`/`scanText`
    rules apply: approved path class, pattern, literal match and match/line
    SHA-256 (including `uninspectable-compressed`). Trusted entries apply to
-   every path. Candidate-only entries apply only when that path's candidate
-   blob oid differs from its trusted oid or the path is absent at `T`.
-   Unchanged blobs use trusted entries only. Operator identity digests are
+   every path. Entries present only in the candidate policy exempt nothing,
+   including hits in the policy file itself. They take effect once merged,
+   when they are part of `T`. A change that adds an exemption therefore
+   reports its own new hits and needs review. Operator identity digests are
    the union of both policies. Missing, unreadable or invalid policy at either
    revision refuses with `policy-unavailable`; policy bytes must be valid
    UTF-8. A path whose bytes are not valid UTF-8 has no name, so no exemption

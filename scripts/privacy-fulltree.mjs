@@ -152,7 +152,6 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
     if (entries.length > flags['--max-entries']) refuse('incomplete:entries');
     const trustedEntries = T === C ? entries : tree(T);
     if (trustedEntries.length > flags['--max-entries']) refuse('incomplete:entries');
-    const trusted = new Map(trustedEntries.map(entry => [entry.rawPath.toString('hex'), entry]));
     const at = (list, path) => list.find(entry => entry.path === path && entry.type === 'blob');
     for (const path of CODE) {
       const entry = at(trustedEntries, path);
@@ -245,8 +244,7 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
     };
     for (const entry of entries) {
       remaining();
-      const changed = trusted.get(entry.rawPath.toString('hex'))?.oid !== entry.oid;
-      const allowlist = { entries: changed ? [...base.entries, ...candidate.entries] : base.entries,
+      const allowlist = { entries: base.entries,
         operatorUsernameSha256: identities };
       const options = { path: entry.path, allowlist, operatorUsername: '' };
       const pathHits = scanText(entry.rawPath, options);

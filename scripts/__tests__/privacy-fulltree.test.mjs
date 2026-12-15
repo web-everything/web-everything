@@ -194,12 +194,32 @@ describe('complete-tree privacy proof', () => {
     expect(r.status).toBe(1);
     expect(r.inventory.findings).toContainEqual({ path: 'public', category: 'home-path', count: 1 });
   });
-  it('a candidate exact entry applies to a path absent at the trusted revision', async () => {
+  it('a candidate-only entry never exempts a path absent at the trusted revision', async () => {
     const f = fixture(); const T = f.commit();
     f.put('fixtures/new.txt', home); f.policy([exactEntry('fixtures/new.txt')]);
     const C = f.commit(); f.git(['checkout', '--quiet', T]);
     const r = await f.scan(C, T);
-    expect(r.status).toBe(0); expect(r.inventory.findings).toEqual([]);
+    expect(r.status).toBe(1); expect(r.inventory.incomplete).toEqual([]);
+    expect(r.inventory.findings).toContainEqual({ path: 'fixtures/new.txt', category: 'home-path', count: 1 });
+    expect(r.inventory.findings).toContainEqual({ path: policyPath, category: 'home-path', count: 2 });
+  });
+  it('a candidate-only entry never exempts a private path name', async () => {
+    const f = fixture(); const T = f.commit(); const path = 'fixtures' + home;
+    const pathEntry = { ...exactEntry(path), lineSha256: hash(path) };
+    const pathLine = { ...exactEntry(policyPath), lineSha256: hash('      "path": "' + path + '",') };
+    f.put(path, 'Public text'); f.policy([pathEntry, pathLine]);
+    const C = f.commit(); f.git(['checkout', '--quiet', T]);
+    const r = await f.scan(C, T);
+    expect(r.status).toBe(1); expect(r.inventory.incomplete).toEqual([]);
+    expect(r.inventory.findings).toContainEqual({ path: 'sha256:' + hash(path), category: 'path:home-path', count: 1 });
+    expect(r.output).not.toContain(path);
+  });
+  it('a trusted entry exempts a path first added by the candidate', async () => {
+    const f = fixture(); f.policy([exactEntry('fixtures/new.txt')]); const T = f.commit();
+    f.put('fixtures/new.txt', home); const C = f.commit(); f.git(['checkout', '--quiet', T]);
+    const r = await f.scan(C, T);
+    expect(r.status).toBe(0); expect(r.inventory.incomplete).toEqual([]);
+    expect(r.inventory.findings).toEqual([]);
   });
   it.each([
     ['--max-entries', '200001'], ['--budget-ms', '2700001'],
@@ -420,13 +440,14 @@ describe('complete-tree privacy proof', () => {
       const r = await f.scan(kind === 'ancestor' ? T : C, trusted);
       expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('untrusted-revision');
     });
-  it('candidate allowlist cannot exempt an unchanged path; changed blob can use its exact entry', async () => {
+  it('a candidate-only entry never exempts an unchanged or a changed path', async () => {
     const f = fixture(); const path = 'fixtures/hit.txt'; f.put(path, home); const T = f.commit();
     f.policy([exactEntry(path)]); const unchanged = f.commit();
     f.put(path, home + '\n'); const changed = f.commit(); f.git(['checkout', '--quiet', T]);
     const denied = await f.scan(unchanged, T); expect(denied.status).toBe(1);
     expect(denied.inventory.findings).toContainEqual({ path, category: 'home-path', count: 1 });
-    const allowed = await f.scan(changed, T); expect(allowed.status).toBe(0);
+    const allowed = await f.scan(changed, T); expect(allowed.status).toBe(1);
+    expect(allowed.inventory.findings).toContainEqual({ path, category: 'home-path', count: 1 });
     expect(allowed.inventory.policy).toEqual({ trusted: f.oid(T, policyPath), candidate: f.oid(changed, policyPath) });
     expect(allowed.inventory.policy.trusted).not.toBe(allowed.inventory.policy.candidate);
   });
