@@ -112,14 +112,20 @@ export function checkSiblingBase({ git, ref, sha, base = 'main', now = () => per
     }
     const parent = parentRef ? resolveCommit(parentRef) : main;
     if (parentRef && read(['merge-base', head, parent]).trim() !== parent) throw new Error('declared parent is not contained in this head');
-    const ownCommits = commits(head, `^${main}`);
+    const ownRows = list(read(['rev-list', '--max-count=2049', '--parents', head, `^${main}`, '--']));
+    if (ownRows.length > 2048) throw new Error('sibling history exceeds 2048 commits');
+    const history = ownRows.map(row => row.split(' ').map(commitSha));
+    const ownCommits = history.map(([commit]) => commit);
+    const ownSet = new Set(ownCommits);
+    const roots = history.filter(([, ...parents]) => !parents.some(parent => ownSet.has(parent))).map(([commit]) => commit);
+    if (ownCommits.length && !roots.length) throw new Error('unreadable own history roots');
     const carried = new Set(parentRef ? commits(head, `^${main}`, `^${parent}`) : ownCommits);
     // Ask Git for ancestry-related refs before inspecting ownership. Unrelated
     // lanes must not consume an evidence-count budget or require reflog reads.
     const laneRefs = filters => list(read(['for-each-ref', '--format=%(refname) %(objectname)',
       ...filters, 'refs/heads/lane/', 'refs/remotes/origin/lane/']));
     const rows = new Set(laneRefs([`--merged=${head}`, `--no-merged=${main}`]));
-    for (const commit of ownCommits) {
+    for (const commit of roots) {
       for (const row of laneRefs([`--contains=${commit}`])) rows.add(row);
     }
     const tipsByRef = new Map([...rows].map(row => row.split(' ')));
