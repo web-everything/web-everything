@@ -111,23 +111,26 @@ it('T7 joins attempts, associates same-minute pid starts and deduplicates owner 
   expect(fold([], [row('R-STEP', 8, 'FAIL', '2026-12-09T17:59:00Z')]).ownerWaits.open[0].ageMinutes).toBe(1);
   expect(fold([]).rework.pct).toBeNull();
 });
-it('T7 mixed identities: dispatch, agent START/END and matching build are one attempt', () => {
+it('T7 dispatch plus an agent START counts as rework', () => {
+  expect(fold(['12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:01 ET START 0a1b2c3d R-STEP']).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
+});
+it('T7 keeps dispatch/build and agent START/END as separate attempts', () => {
   const lines = ['12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:00 ET START 0a1b2c3d R-STEP', '12-09 10:30 ET END 0a1b2c3d R-STEP'];
-  expect(fold(lines, [row()]).rework).toEqual({ steps: 1, reworked: 0, pct: 0 });
+  expect(fold(lines, [row()]).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
   const records = lines.map((line, index) => ({ ...parse(line), file: 0, index }));
   const build = { at: '2026-12-09T16:00:00Z', file: 1, index: 0, observations: [{ kind: 'build', ...row() }] };
-  expect(coroner.supervisionMetrics({ workers: [...records].reverse(), events: [build], window }).rework).toEqual({ steps: 1, reworked: 0, pct: 0 });
+  expect(coroner.supervisionMetrics({ workers: [...records].reverse(), events: [build], window }).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
 });
-it('T7 agent correlation preserves distinct dispatch retries and old-agent resumes', () => {
+it('T7 separate agent identities preserve dispatch retries and old-agent resumes', () => {
   const lines = ['12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:00 ET START 0a1b2c3d R-STEP', '12-09 10:20 ET R-STEP (r-2) dispatched by approve-dispatch pid 10', '12-09 10:21 ET START 1a2b3c4d R-STEP', '12-09 10:22 ET RESUME 0a1b2c3d R-STEP', '12-09 10:23 ET END 0a1b2c3d R-STEP'];
   expect(fold(lines, [row(), row('R-STEP', 0, 'PASS', '2026-12-09T16:30:00Z', 'r-2')]).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
 });
-it('T7 correlation does not collapse different agents into an already claimed dispatch', () => {
+it('T7 keeps different agents as distinct attempts', () => {
   expect(fold(['12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:00 ET START 0a1b2c3d R-STEP', '12-09 10:20 ET START 1a2b3c4d R-STEP'], [row()]).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
   expect(fold(['12-09 10:00 ET START 0a1b2c3d R-STEP', '12-09 10:20 ET START 1a2b3c4d R-STEP']).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
 });
-it('T7 correlates a window lifecycle with its lookback dispatch without borrowing another step', () => {
-  expect(fold(['12-09 09:59 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:00 ET START 0a1b2c3d R-STEP', '12-09 10:30 ET END 0a1b2c3d R-STEP'], [row()]).rework).toEqual({ steps: 1, reworked: 0, pct: 0 });
+it('T7 keeps window agent lifecycles separate from lookback dispatches and other steps', () => {
+  expect(fold(['12-09 09:59 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:00 ET START 0a1b2c3d R-STEP', '12-09 10:30 ET END 0a1b2c3d R-STEP'], [row()]).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
   expect(fold(['12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:00 ET START 0a1b2c3d S-STEP']).rework).toEqual({ steps: 2, reworked: 0, pct: 0 });
 });
 it('T8 computes capacity, rejects zero caps, deduplicates merges and matches queued plans', () => {
