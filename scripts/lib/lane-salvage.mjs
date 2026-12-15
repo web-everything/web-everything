@@ -57,6 +57,8 @@ export const SALVAGE_DIR_ENV = 'WE_LANE_SALVAGE_DIR';
 /** Env override (minutes) for the quiet period: a lane touched more recently than this is never salvaged. */
 export const SALVAGE_QUIET_ENV = 'WE_LANE_SALVAGE_QUIET_MIN';
 export const DEFAULT_SALVAGE_QUIET_MIN = 30;
+/** Refresh can hold the index lock for a 120 s Git timeout; wait with bounded margin. */
+export const SALVAGE_INDEX_APPEND_LOCK_TIMEOUT_MS = 150000;
 export const WORKTREE_LITTER_PREFIX = '.claude/worktrees/';
 
 export function resolveSalvageRoot(env = process.env, home = homedir()) {
@@ -540,7 +542,7 @@ export function nestedGitMeta(repoDir) {
  * or reset (see {@link removeLitterWorktrees}).
  * @returns {{stamp:string, outDir:string, bundle:(string|null), refs:string[], snapshots:object[], worktrees:object[], litter:object[]}}
  */
-export function salvageLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false }) {
+export function salvageLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false, indexAppendTimeoutMs = SALVAGE_INDEX_APPEND_LOCK_TIMEOUT_MS }) {
   const stamp = salvageStamp(now);
   const outDir = join(salvageRoot, pool, stamp);
   mkdirSync(outDir, { recursive: true });
@@ -661,7 +663,7 @@ export function salvageLane({ dir, lane, pool, branchRef, salvageRoot = resolveS
     litter: litterCopies,
   });
   record.nestedRepos = nestedCopies;
-  appendSalvageIndex(salvageRoot, record);
+  appendSalvageIndex(salvageRoot, record, { timeoutMs: indexAppendTimeoutMs });
   return { ...record, worktrees };
 }
 
@@ -707,11 +709,14 @@ export function buildSalvageRecord({ now, pool, lane, dir, stamp, outDir, bundle
 
 export function salvageIndexPath(salvageRoot = resolveSalvageRoot()) { return join(salvageRoot, 'index.jsonl'); }
 
-export function appendSalvageIndex(salvageRoot, record) {
+export function appendSalvageIndex(salvageRoot, record, { timeoutMs = SALVAGE_INDEX_APPEND_LOCK_TIMEOUT_MS } = {}) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 600000) throw new Error(`salvage index row was not written for ${record.outDir}: invalid lock timeout`);
   mkdirSync(salvageRoot, { recursive: true });
-  withFileLock(`${salvageIndexPath(salvageRoot)}.lock`, () => {
-    appendFileSync(salvageIndexPath(salvageRoot), `${JSON.stringify(record)}\n`);
-  });
+  try {
+    withFileLock(`${salvageIndexPath(salvageRoot)}.lock`, () => {
+      appendFileSync(salvageIndexPath(salvageRoot), `${JSON.stringify(record)}\n`);
+    }, { timeoutMs });
+  } catch (e) { throw new Error(`salvage index row was not written for ${record.outDir}: ${e.message}`, { cause: e }); }
 }
 
 /** Remove the (already-salvaged) litter worktrees properly, then prune stale worktree metadata. */

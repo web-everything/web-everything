@@ -49,6 +49,32 @@ it('T19 producer append waits for the index rewrite lock and its row survives', 
   }
 }, 15000);
 
+it('T23 real append waits through a separate seven-second lock holder and preserves canonical rows', async () => {
+  const { spawn } = await import('node:child_process');
+  const { updateSalvageIndex } = await import('../salvage-index.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'lsp-long-lock-')), marker = join(root, 'held');
+  const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root };
+  const prior = { outDir: join(root, 'pool', '20261101-000000'), ts: '2026-11-01T00:00:00Z' };
+  const next = { ...prior, outDir: join(root, 'pool', '20261102-000000') };
+  let holder;
+  try {
+    updateSalvageIndex(root, () => [prior]);
+    holder = spawn(process.execPath, ['--input-type=module', '-e', `import fs from 'node:fs'; import {withFileLock} from ${JSON.stringify(new URL('../atomic-json-file.mjs', String(import.meta.url)).href)}; withFileLock(process.argv[1],()=>{fs.writeFileSync(process.argv[2],''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,7000);});`, join(root, 'index.jsonl.lock'), marker], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const readyUntil = Date.now() + 5000;
+    while (!existsSync(marker) && Date.now() < readyUntil) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(existsSync(marker)).toBe(true);
+    const source = `import {appendSalvageIndex} from ${JSON.stringify(new URL('../lane-salvage.mjs', String(import.meta.url)).href)}; try {appendSalvageIndex(process.argv[1],JSON.parse(process.argv[2])); process.stdout.write(JSON.stringify({ok:true}));} catch(e) {process.stdout.write(JSON.stringify({ok:false,error:e.message}));}`;
+    const result = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', source, root, JSON.stringify(next)], { cwd: root, env, encoding: 'utf8', timeout: 12000, maxBuffer: 1024 * 1024 }));
+    expect(result).toEqual({ ok: true });
+    expect(readFileSync(join(root, 'index.jsonl'), 'utf8')).toBe([prior, next].map(r => JSON.stringify(r)).join('\n') + '\n');
+    const { SALVAGE_INDEX_APPEND_LOCK_TIMEOUT_MS } = await import('../lane-salvage.mjs');
+    expect(SALVAGE_INDEX_APPEND_LOCK_TIMEOUT_MS).toBeGreaterThanOrEqual(120000); expect(SALVAGE_INDEX_APPEND_LOCK_TIMEOUT_MS).toBeLessThanOrEqual(600000);
+  } finally {
+    if (holder && holder.exitCode === null) { holder.kill(); await new Promise(resolve => holder.once('exit', resolve)); }
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20000);
+
 describe('lane-salvage pure core', () => {
   it('stamps sortable UTC and names refs like the manual salvage', () => {
     expect(salvageStamp(new Date('2026-09-27T01:36:05Z'))).toBe('20260927-013605');

@@ -240,7 +240,7 @@ describe('lane-salvage prune contract', () => {
   });
   it.each(['absent-row', 'other-root', 'no-commit', 'duplicate'])('T8 index keeps %s', async kind => {
     const f = fixture(), e = f.add(); index.updateSalvageIndex(f.root, rows => kind === 'absent-row' ? [] : kind === 'other-root' ? [{ ...rows[0], outDir: join(f.dir, 'other', e.entry) }] : kind === 'no-commit' ? [{ outDir: e.outDir, ts: OLD.toISOString(), snapshots: [] }] : [...rows, rows[0]]);
-    await keep(f, e, kind === 'duplicate' ? 'ambiguous-row' : kind === 'no-commit' ? 'no-commit' : 'no-index-row');
+    await keep(f, e, ['duplicate', 'other-root'].includes(kind) ? 'ambiguous-row' : kind === 'no-commit' ? 'no-commit' : 'no-index-row');
   });
   it.each(['json', 'canonical', 'missing'])('T8 strict index failure: %s', async kind => { const f = fixture(), e = f.add(), p = join(f.root, 'index.jsonl'); if (kind === 'missing') fs.unlinkSync(p); else fs.appendFileSync(p, kind === 'json' ? '{bad\n' : '{"n":1.0}\n'); expect((await f.run({ apply: true })).exit).toBe(1); expect(fs.existsSync(e.outDir)).toBe(true); expect(fs.existsSync(join(f.root, '.prune-trash'))).toBe(false); });
   it('T8 accepts whitespace and retains rows semantically in order', async () => { const f = fixture(), a = f.add(), b = f.add('b', { patch: 'keep' }); fs.writeFileSync(join(f.root, 'index.jsonl'), fs.readFileSync(join(f.root, 'index.jsonl'), 'utf8').replace(/\n$/, '  \n\n  \n')); const r = await f.run({ apply: true }); expect(r.exit).toBe(0); expect(fs.existsSync(a.outDir)).toBe(false); expect(parse(join(f.root, 'index.jsonl'))).toEqual([b.row]); });
@@ -251,7 +251,7 @@ describe('lane-salvage prune contract', () => {
   it('T12b producer append during a rewrite survives publication', async () => { const f = fixture(), e = f.add(), row = { note: 'child' }; let done; const r = await f.run({ apply: true, hooks: { beforeBatchReturn: () => { done = childAppend(f, row); } } }); await done; expect(r.exit).toBe(0); expect(fs.existsSync(e.outDir)).toBe(false); expect(parse(join(f.root, 'index.jsonl'))).toEqual([row]); });
   it('T12c append just before lock is retained byte-identically', async () => { const f = fixture(); f.add(); const row = { note: 'before' }; const r = await f.run({ apply: true, hooks: { afterPlan: () => index.updateSalvageIndex(f.root, rows => [...rows, row]) } }); expect(r.exit).toBe(0); expect(fs.readFileSync(join(f.root, 'index.jsonl'), 'utf8')).toBe(`${JSON.stringify(row)}\n`); });
   it.each(['changed', 'vanished', 'recheck-timeout'])('T13 rechecks under lock: %s', async reason => { const f = fixture(), e = f.add(); let elapsed = 0; const r = await f.run({ apply: true, ports: { monotonic: () => elapsed }, hooks: { afterPlan: () => { if (reason === 'changed') fs.writeFileSync(join(e.outDir, 'new'), 'new'); if (reason === 'vanished') fs.rmSync(e.outDir, { recursive: true }); }, beforeRecheck: () => { if (reason === 'recheck-timeout') elapsed += 2001; } } }); expect(r.rows.some(x => x.kind === 'deferred' && x.reason === reason)).toBe(true); expect(parse(join(f.root, 'index.jsonl'))).toEqual([e.row]); });
-  it('T14 chmod retry removes a read-only entry without following links', async () => { const f = fixture(), e = f.add(); fs.mkdirSync(join(e.outDir, 'readonly')); age(e.outDir); fs.chmodSync(join(e.outDir, 'readonly'), 0o500); const r = await f.run({ apply: true }); expect(r.exit, JSON.stringify(r.rows)).toBe(0); expect(fs.existsSync(e.outDir)).toBe(false); });
+  it('T14 E10 chmod retry removes an eligible read-only directory and bundle', async () => { const f = fixture(), e = f.add(); const p = bundle(f, e, f.head); fs.chmodSync(p, 0o444); fs.chmodSync(e.outDir, 0o555); const r = await f.run({ apply: true }); expect(r.exit, JSON.stringify(r.rows)).toBe(0); expect(fs.existsSync(e.outDir)).toBe(false); });
   it.each([false, true])('T15 real producer fixture, dirty=%s', async dirty => { const f = fixture(); f.local(); if (dirty) fs.appendFileSync(join(f.repo, 'a'), 'dirty'); const row = salvageLane({ dir: f.repo, lane: 3, pool: 'pool', branchRef: 'origin/main', salvageRoot: f.root, now: OLD }); f.git(['update-ref', 'refs/heads/main', row.head], f.remote); age(row.outDir); const e = { outDir: row.outDir, entry: `pool/${row.stamp}` }; expect(fs.readdirSync(e.outDir).sort()).toEqual(['lane-3.bundle', 'lane-3.uncommitted.patch', 'lane-3.unpushed.txt']); expect(row.snapshots[0]).toMatchObject({ worktree: null, aheadCount: 1, wipSha: dirty ? expect.any(String) : null }); const r = await f.run({ apply: true }); expect(decision(r, e).reason).toBe(dirty ? 'uncommitted-payload' : 'eligible'); expect(fs.existsSync(e.outDir)).toBe(dirty); });
   it('T16 never invokes age-only refresh and keeps old unadvertised commits', async () => { const f = fixture(), local = f.local(), e = f.add('a', { row: { head: local, snapshots: [] } }), spy = vi.spyOn(index, 'refreshSalvageIndex').mockImplementation(() => ({})); await keep(f, e, 'not-on-remote'); await keep(f, e, 'not-on-remote', { apply: true }); expect(spy).not.toHaveBeenCalled(); expect(parse(join(f.root, 'index.jsonl'))).toEqual([e.row]); });
   it.each([false, true])('T17 strict parsing after planning / after a published batch=%s', async second => { const f = fixture(), a = f.add(), b = f.add('b'); const corrupt = () => fs.appendFileSync(join(f.root, 'index.jsonl'), '{bad\n'); const r = await f.run({ apply: true, hooks: { batchLimit: 1, ...(second ? { afterBatch: corrupt } : { afterPlan: corrupt }) } }); expect(r.exit).toBe(1); expect(fs.existsSync(a.outDir)).toBe(!second); expect(fs.existsSync(b.outDir)).toBe(true); if (second) for (const kind of ['intent', 'trashed', 'published', 'removed']) expect(r.rows.some(x => x.kind === kind && x.entry === a.entry)).toBe(true); });
@@ -278,12 +278,14 @@ describe('lane-salvage prune contract', () => {
   it('T20 producer lock timeout throws while its bundle survives as no-index-row', async () => {
     const f = fixture(); f.local(); const marker = join(f.dir, 'result.json');
     withFileLock(join(f.root, 'index.jsonl.lock'), () => {
-      execFileSync(process.execPath, ['--input-type=module', '-e', `import fs from 'node:fs'; import {salvageLane} from ${JSON.stringify(new URL('../lib/lane-salvage.mjs', String(import.meta.url)).href)}; let result; try { salvageLane({dir:process.argv[1],salvageRoot:process.argv[2],lane:3,pool:'pool',branchRef:'origin/main',now:new Date(process.argv[4])}); result={returned:true}; } catch(e) { result={error:e.message}; } fs.writeFileSync(process.argv[3], JSON.stringify(result));`, f.repo, f.root, marker, OLD.toISOString()], { cwd: f.dir, env: f.env, timeout: 9000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      execFileSync(process.execPath, ['--input-type=module', '-e', `import fs from 'node:fs'; import {salvageLane} from ${JSON.stringify(new URL('../lib/lane-salvage.mjs', String(import.meta.url)).href)}; let result; try { salvageLane({dir:process.argv[1],salvageRoot:process.argv[2],lane:3,pool:'pool',branchRef:'origin/main',now:new Date(process.argv[4]),indexAppendTimeoutMs:300}); result={returned:true}; } catch(e) { result={error:e.message}; } fs.writeFileSync(process.argv[3], JSON.stringify(result));`, f.repo, f.root, marker, OLD.toISOString()], { cwd: f.dir, env: f.env, timeout: 9000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     });
     expect(JSON.parse(fs.readFileSync(marker, 'utf8')).error).toMatch(/timed out waiting/);
     const e = { entry: 'pool/20261101-000000', outDir: join(f.root, 'pool', '20261101-000000') };
     expect(fs.existsSync(join(e.outDir, 'lane-3.bundle'))).toBe(true); age(e.outDir);
-    await keep(f, e, 'no-index-row', { apply: true });
+    // Rule 3(b) can now prove this rowless bundle, but its head is still local-only.
+    expect(JSON.parse(fs.readFileSync(marker, 'utf8')).error).toContain(e.outDir);
+    await keep(f, e, 'not-on-remote', { apply: true });
   }, 15000);
   it('T15 producer worktree artifact variants qualify without changing the producer row', async () => {
     const f = fixture(); f.local();
@@ -331,15 +333,162 @@ describe('lane-salvage prune contract', () => {
   });
 });
 
+function rowlessFixture(options = {}) {
+  const f = fixture(), e = f.add('rowless', options);
+  index.updateSalvageIndex(f.root, () => []);
+  return { f, e };
+}
+function headerBundle(f, e, heads = [{ sha: f.head, ref: `refs/salvage/lane-3-${basename(e.outDir)}-head` }]) {
+  const p = join(e.outDir, 'lane-3.bundle');
+  fs.writeFileSync(p, `# v2 git bundle\n${heads.map(h => `${h.sha} ${h.ref}`).join('\n')}\n\nPACK`);
+  age(e.outDir); return p;
+}
+describe('T24 judge r2 rowless salvage', () => {
+  it('T24a prunes a real producer entry after its row is dropped and preserves every canonical row', async () => {
+    const f = fixture(); f.local();
+    const source = `import {salvageLane} from ${JSON.stringify(new URL('../lib/lane-salvage.mjs', String(import.meta.url)).href)}; const opts=JSON.parse(process.argv[1]); opts.now=new Date(opts.now); process.stdout.write(JSON.stringify(salvageLane(opts)));`;
+    const row = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', source, JSON.stringify({ dir: f.repo, lane: 3, pool: 'pool', branchRef: 'origin/main', salvageRoot: f.root, now: OLD })], { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 9000, maxBuffer: 1024 * 1024 }));
+    f.git(['update-ref', 'refs/heads/main', row.head], f.remote);
+    const e = { outDir: row.outDir, entry: `pool/${row.stamp}` };
+    index.updateSalvageIndex(f.root, rows => rows.filter(r => r.outDir !== e.outDir));
+    const retained = [f.add('retained-a', { patch: 'keep' }).row, f.add('retained-b', { patch: 'keep' }).row];
+    const before = fs.readFileSync(join(f.root, 'index.jsonl'), 'utf8'); age(e.outDir);
+    expect(fs.readdirSync(e.outDir).sort()).toEqual(['lane-3.bundle', 'lane-3.uncommitted.patch', 'lane-3.unpushed.txt']);
+    const r = await f.run({ apply: true }); expect(r.exit).toBe(0); expect(fs.existsSync(e.outDir)).toBe(false);
+    expect(parse(join(f.root, 'index.jsonl'))).toEqual(retained); expect(fs.readFileSync(join(f.root, 'index.jsonl'), 'utf8')).toBe(before);
+    for (const kind of ['entry', 'intent', 'trashed', 'published', 'removed']) expect(r.rows.find(x => x.kind === kind && x.entry === e.entry)).toMatchObject({ rowless: true, evidence: [{ sha: row.head, ref: 'refs/heads/main', refSha: row.head }] });
+    expect(decision(r, e)).toMatchObject({ detail: null });
+  });
+  it.each(['real-root', 'symlink-root'])('T24b matches a row through the alternate root alias (%s) and preserves its local WIP', async kind => {
+    const f = fixture(), alias = join(f.dir, 'alias'); fs.symlinkSync(f.root, alias);
+    const e = f.add(), local = f.local(); headerBundle(f, e);
+    index.updateSalvageIndex(f.root, rows => rows.map(r => ({ ...r, outDir: kind === 'real-root' ? join(alias, e.entry) : e.outDir, snapshots: [{ headSha: f.head, wipSha: local }] })));
+    const before = fs.readFileSync(join(f.root, 'index.jsonl'), 'utf8');
+    const r = await keep(f, e, 'not-on-remote', { argv: [`--root=${kind === 'real-root' ? f.root : alias}`, `--repo=${f.repo}`, `--pending=${f.pending}`, `--log=${f.log}`, '--apply'] });
+    expect(decision(r, e)).toMatchObject({ rowless: false }); expect(fs.readFileSync(join(f.root, 'index.jsonl'), 'utf8')).toBe(before);
+  });
+  it.each(['no-bundle', 'empty', 'worktree-head', 'wrong-stamp', 'wrong-lane', 'unparseable', 'second-bundle'])('T24c refuses incomplete bundle evidence: %s', async kind => {
+    const { f, e } = rowlessFixture();
+    if (kind === 'empty') for (const n of fs.readdirSync(e.outDir)) fs.unlinkSync(join(e.outDir, n));
+    if (!['no-bundle', 'empty'].includes(kind)) headerBundle(f, e);
+    if (kind === 'worktree-head') fs.writeFileSync(join(e.outDir, 'lane-3.wt-side.unpushed.txt'), 'worktree');
+    if (kind === 'wrong-stamp' || kind === 'wrong-lane') headerBundle(f, e, [{ sha: f.head, ref: kind === 'wrong-stamp' ? 'refs/salvage/lane-3-20261001-000000-head' : `refs/salvage/lane-4-${basename(e.outDir)}-head` }]);
+    if (kind === 'unparseable') fs.writeFileSync(join(e.outDir, 'lane-3.bundle'), 'broken');
+    if (kind === 'second-bundle') fs.writeFileSync(join(e.outDir, 'lane-4.bundle'), 'broken');
+    age(e.outDir); const r = await keep(f, e, 'no-index-row', { apply: true });
+    expect(decision(r, e)).toMatchObject({ rowless: true, detail: ['unparseable', 'second-bundle'].includes(kind) ? 'bundle-header-truncated' : null });
+    expect(r.rows.some(x => x.kind === 'intent')).toBe(false);
+  });
+  it.each(['other-root', 'duplicate-alias', 'unreadable-alias'])('T24 E12 T8 tail ambiguity never becomes rowless: %s', async kind => {
+    const f = fixture(), e = f.add(); headerBundle(f, e);
+    const alias = join(f.dir, 'alias'); fs.symlinkSync(f.root, alias);
+    index.updateSalvageIndex(f.root, rows => kind === 'duplicate-alias' ? [...rows, { ...rows[0], outDir: join(alias, e.entry) }] : [{ ...rows[0], outDir: join(f.dir, 'other-root', e.entry) }]);
+    if (kind === 'unreadable-alias') { const realpath = fs.realpathSync.bind(fs); vi.spyOn(fs, 'realpathSync').mockImplementation((p, ...rest) => { if (p === join(f.dir, 'other-root')) throw Object.assign(new Error('unreadable alias'), { code: 'EACCES' }); return realpath(p, ...rest); }); }
+    const r = await keep(f, e, 'ambiguous-row', { apply: true }); expect(decision(r, e).rowless).toBe(false);
+  });
+  it('T24d proves every head including local-only WIP heads', async () => {
+    const { f, e } = rowlessFixture(), local = f.local(), prefix = `refs/salvage/lane-3-${basename(e.outDir)}`;
+    headerBundle(f, e, [{ sha: f.head, ref: `${prefix}-head` }, { sha: local, ref: `${prefix}-wip` }]);
+    await keep(f, e, 'not-on-remote', { apply: true });
+  });
+  it.each(['backlog', 'retired', 'lane-3.wt-litter', 'lane-3.nested-repos', 'patch'])('T24e retains rowless payload: %s', async kind => {
+    const { f, e } = rowlessFixture(); headerBundle(f, e);
+    if (kind === 'patch') fs.writeFileSync(join(e.outDir, 'lane-3.uncommitted.patch'), 'dirty');
+    else if (kind === 'lane-3.nested-repos') fs.writeFileSync(join(e.outDir, kind), 'nested');
+    else fs.mkdirSync(join(e.outDir, kind));
+    age(e.outDir); await keep(f, e, 'uncommitted-payload', { apply: true });
+  });
+  it('T24f pending SHA prefixes protect rowless entries', async () => {
+    const { f, e } = rowlessFixture(); headerBundle(f, e); fs.writeFileSync(f.pending, f.head.slice(0, 10));
+    await keep(f, e, 'named', { apply: true });
+  });
+  it.each(['stamp', 'mtime'])('T24g rowless age uses both remaining clocks without requiring ts: %s', async kind => {
+    const { f, e } = rowlessFixture(kind === 'stamp' ? { stamp: '20261108-000000' } : {}); headerBundle(f, e);
+    if (kind === 'mtime') fs.utimesSync(join(e.outDir, 'lane-3.unpushed.txt'), new Date(NOW - 2 * DAY), new Date(NOW - 2 * DAY));
+    await keep(f, e, 'young', { apply: true });
+  });
+  it.each(['matching', 'other-root'])('T24h a new tail row inside the index lock defers rowless deletion: %s', async kind => {
+    const { f, e } = rowlessFixture(); headerBundle(f, e);
+    const row = { ...e.row, outDir: kind === 'matching' ? e.outDir : join(f.dir, 'other', e.entry) };
+    const r = await f.run({ apply: true, hooks: { afterPlan: () => index.updateSalvageIndex(f.root, rows => [...rows, row]) } });
+    expect(decision(r, e)).toMatchObject({ decision: 'prune', rowless: true });
+    expect(r.rows.some(x => x.kind === 'deferred' && x.entry === e.entry && x.reason === 'changed')).toBe(true);
+    expect(fs.existsSync(e.outDir)).toBe(true); expect(parse(join(f.root, 'index.jsonl'))).toEqual([row]); expect(r.rows.some(x => x.kind === 'intent')).toBe(false);
+  });
+  it.each([false, true])('T24i reconcile restores rowless trash unless publication is logged: published=%s', async published => {
+    const { f, e } = rowlessFixture(); headerBundle(f, e); const dest = crash(f, e, { indexed: false, published });
+    const audit = parse(f.log).map(r => ({ ...r, rowless: true })); fs.writeFileSync(f.log, audit.map(r => JSON.stringify(r)).join('\n') + '\n');
+    fs.writeFileSync(f.pending, e.entry); const r = await f.run({ apply: true });
+    expect(r.exit).toBe(0); expect(r.rows.some(x => x.kind === 'reconcile' && x.action === (published ? 'removed' : 'restored'))).toBe(true);
+    expect(fs.existsSync(dest)).toBe(false); expect(fs.existsSync(e.outDir)).toBe(!published);
+  });
+  it('T24i reconcile refuses a rowless restore when a foreign root has the same tail', async () => {
+    const { f, e } = rowlessFixture(); headerBundle(f, e); const dest = crash(f, e, { indexed: false });
+    fs.writeFileSync(f.log, parse(f.log).map(r => JSON.stringify({ ...r, rowless: true })).join('\n') + '\n');
+    index.updateSalvageIndex(f.root, () => [{ ...e.row, outDir: join(f.dir, 'other', e.entry) }]);
+    const r = await f.run({ apply: true }); expect(r.exit).toBe(1); expect(fs.existsSync(dest)).toBe(true); expect(fs.existsSync(e.outDir)).toBe(false);
+  });
+  it('T14 E10 a read-only subdirectory keeps the entry as uncommitted payload', async () => {
+    const f = fixture(), e = f.add(); fs.mkdirSync(join(e.outDir, 'readonly')); age(e.outDir); fs.chmodSync(join(e.outDir, 'readonly'), 0o555);
+    await keep(f, e, 'uncommitted-payload', { apply: true });
+  });
+  it('T14 E10 exported removal helper removes read-only trash and preserves an outside symlink target', async () => {
+    const f = fixture(), trash = join(f.root, '.prune-trash', 'helper'), outside = join(f.dir, 'outside');
+    fs.mkdirSync(join(trash, 'readonly'), { recursive: true }); fs.writeFileSync(join(trash, 'readonly', 'bundle'), 'saved'); fs.chmodSync(join(trash, 'readonly'), 0o555);
+    fs.mkdirSync(outside); fs.writeFileSync(join(outside, 'precious'), 'keep'); fs.chmodSync(outside, 0o555); fs.symlinkSync(outside, join(trash, 'link'));
+    const before = tree(outside), mode = fs.statSync(outside).mode;
+    const { removeTree } = await import('../lane-salvage-prune.mjs'); expect(removeTree).toBeTypeOf('function'); removeTree(trash);
+    expect(fs.existsSync(trash)).toBe(false); expect(tree(outside)).toEqual(before); expect(fs.statSync(outside).mode).toBe(mode);
+  });
+});
+
+describe('T21 strict bundle parser and T22 transport prerequisites', () => {
+  async function parseBytes(bytes) {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'lsp-header-')); scratch.push(dir); const p = join(dir, 'lane-3.bundle'); fs.writeFileSync(p, bytes);
+    const { parseBundleHeader } = await import('../lane-salvage-prune.mjs'); expect(parseBundleHeader).toBeTypeOf('function'); return parseBundleHeader(p);
+  }
+  it('T21 accepts v2 prerequisites and ref names while de-duplicating SHA evidence', async () => {
+    const sha = 'a'.repeat(40), prerequisite = 'b'.repeat(40);
+    expect(await parseBytes(`# v2 git bundle\n-${prerequisite} prerequisite\n${sha} refs/salvage/a-head\n${sha} refs/salvage/a-wip\n\nPACK`)).toEqual({ ok: true, heads: [{ sha, ref: 'refs/salvage/a-head' }, { sha, ref: 'refs/salvage/a-wip' }], prerequisites: [prerequisite] });
+    expect(await parseBytes(`# v3 git bundle\n@object-format=sha1\n${sha} refs/heads/main\n\n`)).toMatchObject({ ok: true, heads: [{ sha, ref: 'refs/heads/main' }] });
+  });
+  it.each([
+    ['bundle-bad-signature', '# v4 git bundle\n'], ['bundle-bad-signature', '# v2 git bundle extra\n'],
+    ['bundle-bad-line', `# v2 git bundle\n${'a'.repeat(39)} refs/heads/main\n`],
+    ['bundle-bad-line', `# v2 git bundle\n-${'A'.repeat(40)} prerequisite\n`],
+    ['bundle-bad-line', `# v2 git bundle\n@object-format=sha1\n`],
+    ['bundle-bad-line', `# v3 git bundle\n${'a'.repeat(40)} refs/heads/main\n@filter=blob:none\n`],
+    ['bundle-unknown-capability', '# v3 git bundle\n@unknown=value\n'],
+    ['bundle-unknown-object-format', '# v3 git bundle\n@object-format=sha256\n'],
+    ['bundle-bad-refname', `# v2 git bundle\n${'a'.repeat(40)} main\n`],
+    ['bundle-bad-refname', `# v2 git bundle\n${'a'.repeat(40)} refs/heads/../main\n`],
+    ['bundle-no-heads', '# v2 git bundle\n'],
+    ['bundle-bad-byte', '# v2 git bundle\r\n'], ['bundle-bad-byte', '# v2 git bundle\n\0\n'],
+    ['bundle-non-utf8', Buffer.from([35, 32, 118, 50, 32, 103, 105, 116, 32, 98, 117, 110, 100, 108, 101, 10, 255, 10])],
+  ])('T21 rejects %s without falling through to Git', async (reason, header) => {
+    const bytes = Buffer.isBuffer(header) ? Buffer.concat([header, Buffer.from('\n')]) : `${header}\n`;
+    expect(await parseBytes(bytes)).toEqual({ ok: false, reason });
+  });
+  it.each([['bundle-header-truncated', ''], ['bundle-header-truncated', '# v2 git bundle\n'], ['bundle-header-oversized', 'x'.repeat(65536)]])('T21 bounds incomplete headers: %s', async (reason, bytes) => {
+    expect(await parseBytes(bytes)).toEqual({ ok: false, reason });
+  });
+  it('T22 every Git command uses the single explicit protocol constant and never shells out for bundle heads', async () => {
+    const f = fixture(), e = f.add(); headerBundle(f, e); const calls = [];
+    const { GIT_ALLOW_PROTOCOL } = await import('../lane-salvage-prune.mjs'); expect(GIT_ALLOW_PROTOCOL).toBe('file:http:https:ssh');
+    const r = await f.run({ apply: true, ports: { env: { ...f.env, GIT_ALLOW_PROTOCOL: 'file:git', GIT_PROXY_COMMAND: join(f.dir, 'proxy') } }, hooks: { git: (args, opts) => { calls.push(args[0]); expect(opts.env.GIT_ALLOW_PROTOCOL).toBe(GIT_ALLOW_PROTOCOL); expect(opts.env.GIT_PROXY_COMMAND).toBeUndefined(); return realGit(f, args, opts); } } });
+    expect(r.exit).toBe(0); expect(new Set(calls)).toEqual(new Set(['ls-remote', 'cat-file', 'merge-base']));
+  });
+});
+
 describe('run-1 audit regressions', () => {
-  it('AUDIT pins all four Git commands and disables grafts and commit graphs', async () => {
+  it('AUDIT pins all three Git commands and disables grafts and commit graphs', async () => {
     const f = fixture(), e = f.add(); bundle(f, e, f.head);
     const calls = [];
     const r = await f.run({ apply: true, hooks: { git: (args, opts) => {
       calls.push({ args, opts }); return realGit(f, args, opts);
     } } });
     expect(r.exit).toBe(0);
-    expect(new Set(calls.map(c => c.args[0]))).toEqual(new Set(['ls-remote', 'bundle', 'cat-file', 'merge-base']));
+    expect(new Set(calls.map(c => c.args[0]))).toEqual(new Set(['ls-remote', 'cat-file', 'merge-base']));
     for (const { opts } of calls) {
       expect(opts.env.GIT_GRAFT_FILE).toBe('/dev/null');
       const pins = Object.fromEntries(Array.from({ length: Number(opts.env.GIT_CONFIG_COUNT) }, (_, i) => [opts.env[`GIT_CONFIG_KEY_${i}`], opts.env[`GIT_CONFIG_VALUE_${i}`]]));
@@ -388,7 +537,7 @@ describe('run-1 audit regressions', () => {
 
   it('AUDIT a symlink swap between removal lstat and chmod preserves the outside target', async () => {
     const f = fixture(), e = f.add(), outside = join(f.dir, 'outside'), moved = join(f.dir, 'moved');
-    fs.mkdirSync(join(e.outDir, 'readonly')); age(e.outDir);
+    age(e.outDir);
     fs.mkdirSync(outside); fs.writeFileSync(join(outside, 'precious'), 'keep'); fs.chmodSync(outside, 0o500);
     const before = tree(outside), mode = fs.lstatSync(outside).mode;
     const original = fs.lstatSync.bind(fs); let published = false, swapped = false;
@@ -399,7 +548,7 @@ describe('run-1 audit regressions', () => {
       }
       return s;
     });
-    const r = await f.run({ apply: true, hooks: { afterPublish: () => { published = true; } } });
+    const r = await f.run({ apply: true, hooks: { afterPublish: ({ runId }) => { fs.mkdirSync(join(f.root, '.prune-trash', runId, e.entry, 'readonly')); published = true; } } });
     expect(swapped).toBe(true); expect(r.exit).toBe(1);
     expect(fs.lstatSync(outside).mode).toBe(mode); expect(tree(outside)).toEqual(before);
     expect(r.rows.some(row => row.message?.includes('trash-remove-failed'))).toBe(true);
