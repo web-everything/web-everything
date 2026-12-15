@@ -1208,7 +1208,7 @@ function cloneLane(repo, n) {
       tryGit(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${repo.branch}`], stage); // local only: no network outside git-bounded
       gitQuiet(['config', '--local', 'gc.auto', '0'], stage);
       ensureLaneDietConfig(stage);
-      gitQuiet(['checkout', '--quiet', '-B', repo.branch, `origin/${repo.branch}`], stage); // must succeed before `dest` exists
+      git(['checkout', '--quiet', '-B', repo.branch, `origin/${repo.branch}`], stage); // must succeed before `dest` exists; `git`, not `gitQuiet`, for the hooksPath=/dev/null pin
       renameSync(stage, dest);
     } catch (e) { rmSync(stage, { recursive: true, force: true }); throw e; }
   }

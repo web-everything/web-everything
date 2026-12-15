@@ -331,6 +331,7 @@ case "$(pwd -P)" in
   */.clone-*|*/lane-2)
     if [ -f "${base}/fail-checkout" ] && [ "$1" = checkout ]; then
       ls -a "${poolDir}" >> "${base}/checkout-listing.txt"
+      env | grep '^GIT_CONFIG_' > "${base}/checkout-env.txt"
       echo 'fixture: checkout killed' >&2; exit 1
     fi;;
 esac
@@ -342,6 +343,11 @@ exec "${real}" "$@"
     const names = readFileSync(join(base, 'checkout-listing.txt'), 'utf8').split('\n');
     expect(names.some(name => name.startsWith('.clone-'))).toBe(true);
     expect(names).not.toContain('lane-2');
+    // The staging checkout keeps the lane git hardening: no global or template post-checkout hook can run.
+    const checkoutEnv = readFileSync(join(base, 'checkout-env.txt'), 'utf8');
+    const pin = checkoutEnv.match(/^GIT_CONFIG_KEY_(\d+)=core\.hooksPath$/im);
+    expect(pin, checkoutEnv).not.toBeNull();
+    expect(checkoutEnv).toContain(`GIT_CONFIG_VALUE_${pin[1]}=/dev/null`);
     expect(existsSync(lane(2))).toBe(false);
     expect(readdirSync(poolDir).filter(name => name.startsWith('.clone-'))).toEqual([]);
     rmSync(join(base, 'fail-checkout'));
