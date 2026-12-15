@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createPrLandRunner } from '../open-pr-io.mjs';
 import { checkSiblingBase } from '../../lib/pr-size-admission.mjs';
@@ -9,7 +10,7 @@ const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 function fixture({ ownCommit = true } = {}) {
-  const cwd = mkdtempSync(join(process.env.TMPDIR, 'sibling-base-'));
+  const cwd = mkdtempSync(join(tmpdir(), 'sibling-base-'));
   dirs.push(cwd);
   const git = (args, options = {}) => execFileSync('git', args, { cwd, encoding: 'utf8', ...options });
   git(['init', '-q', '-b', 'main']);
@@ -640,5 +641,161 @@ describe('open-pr sibling base: landed-sibling evidence', () => {
     const result = f.run();
     expect(result).toMatchObject({ outcome: 'refused', reason: 'sibling-base-unknown' });
     expect(result.detail).toContain('missing lane creation evidence for lane/7357');
+  });
+});
+
+
+describe('open-pr sibling base: own-range roots', () => {
+  beforeEach(() => {
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_AUTHOR_DATE', '2026-01-01T00:00:00Z');
+    vi.stubEnv('GIT_COMMITTER_DATE', '2026-01-01T00:00:00Z');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  function ownFixture(count = 0) {
+    const f = fixture();
+    f.git(['reset', '--hard', 'main']);
+    for (let n = 0; n < count; n++) f.commit(`own-${n}`, `own ${n}`);
+    return f;
+  }
+  const containment = reads => reads.filter(args => args.some(arg => arg.startsWith('--contains=')));
+  function inspect(f, replace = () => undefined, now = () => 0, ref = 'lane/own') {
+    const reads = [];
+    const git = (args, options) => {
+      reads.push(args);
+      return replace(args, options) ?? f.git(args, options);
+    };
+    return { result: checkSiblingBase({ git, ref, base: 'main', now }), reads };
+  }
+
+  it('reads lane containment once per own-range root, not once per own commit', () => {
+    const f = ownFixture(14);
+    const first = f.git(['rev-list', '--reverse', 'lane/own', '^main']).trim().split('\n')[0];
+    const { result, reads } = inspect(f);
+    expect(result).toEqual({ ok: true });
+    expect(containment(reads)).toHaveLength(1);
+    expect(containment(reads)[0]).toContain(`--contains=${first}`);
+  });
+
+  it('finishes inside the 15 s budget with 3000 lane refs and a 14-commit branch when each containment walk costs 2.5 s', () => {
+    const f = ownFixture(14);
+    f.git(['checkout', '-qb', 'unrelated', 'main']);
+    f.commit('unrelated', 'unrelated');
+    const tip = f.git(['rev-parse', 'HEAD']).trim();
+    f.git(['update-ref', '--stdin'], { input: Array.from({ length: 3000 }, (_, n) =>
+      `update refs/remotes/origin/lane/bulk-${n} ${tip}\n`).join('') });
+    f.git(['checkout', 'lane/own']);
+    let clock = 0;
+    const start = performance.now();
+    const { result } = inspect(f, (args, options) => {
+      clock += containment([args]).length ? 2500 : 50;
+      return f.git(args, { ...options, timeout: undefined });
+    }, () => clock);
+    expect(result).toEqual({ ok: true });
+    expect(clock).toBeLessThan(15_000);
+    expect(performance.now() - start).toBeLessThan(15_000);
+  });
+
+  it.each([false, true])('a remote-only sibling with no local creation record still refuses as sibling-base-unknown (keep local=%s)', keepLocal => {
+    const f = ownFixture(5);
+    const first = f.git(['rev-list', '--reverse', 'lane/own', '^main']).trim().split('\n')[0];
+    f.git(['branch', 'lane/7400', first]);
+    f.git(['checkout', 'lane/7400']);
+    f.commit('sibling', 'sibling advanced');
+    f.git(['update-ref', 'refs/remotes/origin/lane/7400', 'HEAD']);
+    f.git(['checkout', 'lane/own']);
+    if (!keepLocal) f.git(['branch', '-D', 'lane/7400']);
+    const { result } = inspect(f);
+    expect(result).toMatchObject({ ok: false, reason: 'sibling-base-unknown' });
+    expect(result.detail).toContain(keepLocal
+      ? 'published lane creation does not establish ownership for lane/7400'
+      : 'missing lane creation evidence for lane/7400');
+  });
+
+  it('a sibling that branched from our first commit and advanced is still refused', () => {
+    const f = ownFixture(1);
+    const a = f.git(['rev-parse', 'HEAD']).trim();
+    f.git(['checkout', '-qb', 'other-line', 'main']);
+    f.commit('b', 'second root');
+    const b = f.git(['rev-parse', 'HEAD']).trim();
+    f.git(['branch', 'lane/7401', b]);
+    f.git(['checkout', 'lane/7401']);
+    f.commit('sibling', 'advanced sibling');
+    f.git(['update-ref', 'refs/remotes/origin/lane/7401', 'HEAD']);
+    f.git(['checkout', 'lane/own']);
+    f.git(['merge', '--no-ff', '-m', 'merge second root', 'other-line']);
+    const { result, reads } = inspect(f);
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('lane/7401');
+    expect(containment(reads)).toHaveLength(2);
+    expect(containment(reads).flat()).toEqual(expect.arrayContaining([`--contains=${a}`, `--contains=${b}`]));
+  });
+
+  it('a failing or timed-out containment read refuses as sibling-base-unknown', () => {
+    const { result } = inspect(ownFixture(1), args => {
+      if (containment([args]).length) throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'sibling-base-unknown' });
+    expect(result.detail).toContain('ETIMEDOUT');
+  });
+
+  it('a malformed rev-list parents row refuses as sibling-base-unknown', () => {
+    const { result } = inspect(ownFixture(1), args =>
+      args[0] === 'rev-list' && args.includes('--parents') ? 'not-a-sha deadbeef\n' : undefined);
+    expect(result).toMatchObject({ ok: false, reason: 'sibling-base-unknown' });
+  });
+
+  it('a non-empty own range with no root refuses as sibling-base-unknown', () => {
+    const a = 'a'.repeat(40), b = 'b'.repeat(40);
+    const { result } = inspect(ownFixture(1), args =>
+      args[0] === 'rev-list' && args.includes('--parents') ? `${a} ${b}\n${b} ${a}\n` : undefined);
+    expect(result).toMatchObject({ ok: false, reason: 'sibling-base-unknown' });
+    expect(result.detail).toContain('unreadable own history roots');
+  });
+
+  it('a valid commit with an invalid parent refuses as sibling-base-unknown', () => {
+    const f = ownFixture(1);
+    const head = f.git(['rev-parse', 'HEAD']).trim();
+    const { result, reads } = inspect(f, args =>
+      args[0] === 'rev-list' && args.includes('--parents') ? `${head} not-a-sha\n` : undefined);
+    expect(result).toMatchObject({ ok: false, reason: 'sibling-base-unknown' });
+    expect(result.detail).toContain('unresolved commit identity');
+    expect(containment(reads)).toHaveLength(0);
+  });
+
+  it('a parentless own commit is a legitimate root', () => {
+    const f = ownFixture();
+    f.git(['checkout', '--orphan', 'lane/orphan']);
+    f.commit('orphan', 'orphan root');
+    f.commit('next', 'orphan next');
+    const oldest = f.git(['rev-list', '--parents', 'lane/orphan', '^main']).trim().split('\n').at(-1);
+    expect(oldest.split(' ')).toHaveLength(1);
+    const { result, reads } = inspect(f, undefined, undefined, 'lane/orphan');
+    expect(result).toEqual({ ok: true });
+    expect(containment(reads)).toHaveLength(1);
+    expect(containment(reads)[0]).toContain(`--contains=${oldest}`);
+  });
+
+  it('an empty own range is admitted with no containment read', () => {
+    const { result, reads } = inspect(ownFixture());
+    expect(result).toEqual({ ok: true });
+    expect(containment(reads)).toHaveLength(0);
+    expect(reads.filter(args => args.some(arg => arg.startsWith('--merged=')))).toHaveLength(1);
+  });
+
+  it('exactly 2048 own commits are accepted', () => {
+    const f = ownFixture();
+    const main = f.git(['rev-parse', 'main']).trim();
+    const ids = Array.from({ length: 2048 }, (_, n) => (n + 1).toString(16).padStart(40, '0'));
+    const rows = ids.map((id, n) => `${id} ${ids[n + 1] ?? main}\n`).join('');
+    const { result, reads } = inspect(f, args => {
+      if (args[0] === 'rev-list' && args.includes('--parents')) return rows;
+      if (args[0] === 'for-each-ref') return '';
+    });
+    expect(result).toEqual({ ok: true });
+    expect(containment(reads)).toHaveLength(1);
+    expect(containment(reads)[0]).toContain(`--contains=${ids.at(-1)}`);
   });
 });

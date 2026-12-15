@@ -460,6 +460,18 @@
       "override": true
     },
     {
+      "glob": "scripts/operations/__tests__/open-pr-sibling-base.test.mjs",
+      "destination": "longshore",
+      "note": "Sibling-base PR admission coverage follows the delivery engine.",
+      "override": true
+    },
+    {
+      "glob": "scripts/operations/__tests__/open-pr-sibling-base-wiring.test.mjs",
+      "destination": "longshore",
+      "note": "Sibling-base PR admission coverage follows the delivery engine.",
+      "override": true
+    },
+    {
       "glob": "scripts/operations/**",
       "destination": "longshore",
       "note": "Delivery engine, operations, host admission, backlog tooling and shared delivery kit.",
