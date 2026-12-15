@@ -46,14 +46,23 @@ describe('R324 elastic remote slot units',()=>{
     expect(f.log.mock.calls.flat().join('')).toContain('remote-units-unavailable');
     expect(heldSlots({lockRoot:f.remoteRoot,cap:4})).toHaveLength(2);
   });
-  it('overload extension remains bounded and releases partial elastic reservations',async()=>{
-    const f=fixture();f.hostOverloaded=()=>true;f.timeoutMs=35000;
+  async function expectBoundedOverloadExtension(env,waitMs){
+    const f=fixture();f.hostOverloaded=()=>true;f.timeoutMs=85000;
+    f.env=env;
     for(let i=0;i<2;i++)tryAcquireSlot({lockRoot:f.remoteRoot,cap:4,slots:[i],owner:'occupied'+i,nowMs:f.clock(),nowIso:new Date(f.clock()).toISOString()});
     expect(await runWithRemoteDecision(f)).toEqual({handled:false});
     expect(f.remoteExec).not.toHaveBeenCalled();
-    expect(f.log.mock.calls.flat().join('')).toContain('remote-units-unavailable');
+    expect(f.log.mock.calls.flat().join('')).toContain('remote-budget-exhausted');
     expect(heldSlots({lockRoot:f.remoteRoot,cap:4})).toHaveLength(2);
-    expect(f.sleep.mock.calls.reduce((sum,[ms])=>sum+ms,0)).toBe(35000);
+    expect(f.log.mock.calls.flat().join('')).toContain('waiting for a remote slot');
+    expect(f.sleep.mock.calls.reduce((sum,[ms])=>sum+ms,0)).toBe(waitMs);
+  }
+  it('overload extension remains bounded and releases partial elastic reservations for ordinary caller',async()=>{
+    await expectBoundedOverloadExtension({},85000);
+  });
+  it('overload extension remains bounded and releases partial elastic reservations for verify handoff',async()=>{
+    // Verify handoffs reserve 17s for cancellation and 30s for recording inside the 85s budget.
+    await expectBoundedOverloadExtension({WE_FORGE_GATE_DISPATCH:'1'},38000);
   });
   it('admits a scoped run while FULL holds k units and capacity remains',async()=>{
     const f=fixture();

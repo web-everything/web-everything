@@ -210,11 +210,29 @@ export function validateRunId(id) {
 
 // Captures have a hard byte limit; streamed command output is inherited verbatim.
 // @test-only-export-ok: the capture boundary suite exercises this process adapter directly.
-export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, sshOptions, env, signal, timeout }) {
+export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, sshOptions, env, signal, endedSignal, timeout, timeoutSignal }) {
   return new Promise((resolve, reject) => {
+    // A finish can already be running when the watchdog ends the stream. Its
+    // deadline starts at that signal, leaving ordinary protected cleanup unbounded.
+    const grouped = !!timeoutSignal && process.platform !== 'win32';
     const child = spawn(file, file === 'ssh' ? [...(sshOptions??connectionOptions()), ...args] : args, {
-      cwd, env, timeout, killSignal: 'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe'],
+      cwd, env, timeout:timeoutSignal ? undefined : timeout, ...(grouped ? {detached:true} : {}), killSignal: 'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe'],
     });
+    const kill = exitSignal => {
+      if (grouped && child.pid) {
+        try {process.kill(-child.pid,exitSignal);return;} catch { /* Already gone, or fall back to the child handle. */ }
+      }
+      child.kill(exitSignal);
+    };
+    let deadline, timedOut = false;
+    const armDeadline = () => {
+      deadline = setTimeout(() => {timedOut = true;kill('SIGKILL');}, timeout);
+    };
+    const cleanupDeadline = () => {clearTimeout(deadline);timeoutSignal?.removeEventListener('abort',armDeadline);};
+    child.once('close',cleanupDeadline);
+    child.once('error',cleanupDeadline);
+    if (timeoutSignal?.aborted) armDeadline();
+    else timeoutSignal?.addEventListener('abort',armDeadline,{once:true});
     const stdout = [];
     let bytes = 0;
     let exceeded = false;
@@ -227,16 +245,19 @@ export function defaultExec({ file, args, cwd, input, inherit = false, onOutput,
           return;
         }
         bytes += chunk.length;
-        if (bytes > LIMIT) { exceeded = true; child.kill('SIGKILL'); return; }
+        if (bytes > LIMIT) { exceeded = true; kill('SIGKILL'); return; }
         if (stream === child.stdout) stdout.push(chunk);
       });
     }
     // x40a9dk: an aborted client stops the local ssh; the Forge side is then ended by the protected finish.
-    const stop = () => { child.kill('SIGTERM'); };
-    if (signal) { if (signal.aborted) stop(); else { signal.addEventListener('abort', stop, { once: true }); child.once('close', () => signal.removeEventListener('abort', stop)); } }
+    const stop = () => { kill('SIGTERM'); };
+    for (const stoppingSignal of [signal, endedSignal]) {
+      if (stoppingSignal?.aborted) stop();
+      else if (stoppingSignal) { stoppingSignal.addEventListener('abort', stop, {once:true}); child.once('close', () => stoppingSignal.removeEventListener('abort', stop)); }
+    }
     child.on('error', reject);
     child.on('close', (code, exitSignal) => exceeded ? reject(new Error('Captured output limit exceeded'))
-      : timeout && exitSignal ? reject(new Error(`Execution terminated: ${exitSignal}`))
+      : timedOut || timeout && exitSignal ? reject(new Error(`Execution terminated: ${exitSignal ?? 'timeout'}`))
       : resolve({ code: code ?? 1, stdout: Buffer.concat(stdout) }));
     if (input !== undefined) {
       child.stdin.on('error', () => {}); // A failed SSH may close stdin before reading.
@@ -1463,7 +1484,7 @@ export function detectTestNeedsGit({argv,cwd,route=routeNeedsGit,unproven=select
   try{return route({argv,cwd}).local===true||unproven({argv,cwd})===true;}catch{return true;}
 }
 
-async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = process.env, runId = newRunId(), host = 'forge', root = '/srv/forge-exec', exec = defaultExec, listFiles, fs = filesystem, clock, timings, begin, disableDelta=false, sshOptions, cancelSignal, onRun, slotUnits = 1, transport, manifestMode = 'legacy', shadow = false, onCapabilities, onWarning, bundleMainMaxAgeMs = 600000, log = text=>process.stderr.write(text) } = {}) {
+async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = process.env, runId = newRunId(), host = 'forge', root = '/srv/forge-exec', exec = defaultExec, listFiles, fs = filesystem, clock, timings, begin, disableDelta=false, sshOptions, cancelSignal, endedSignal, onRun, slotUnits = 1, transport, manifestMode = 'legacy', shadow = false, onCapabilities, onWarning, bundleMainMaxAgeMs = 600000, log = text=>process.stderr.write(text) } = {}) {
   let warningCount=0;
   // The credential-warn log is what a later re-tightening reads: never drop a warning silently. With no callback,
   // or when the callback throws, append it to remote-fallbacks.jsonl; a failed write is logged, never fatal.
@@ -1564,7 +1585,8 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   const ssh = (command, request, inherit = false) => exec({file:'ssh',
     args:['--',host, `sudo -n -u ops /usr/local/libexec/forge-exec-run.mjs ${command}`],
     input:JSON.stringify(request), cwd, inherit, sshOptions,
-    ...(command === 'run' ? {signal: cancel.signal} : {}),
+    ...(command === 'run' ? {signal: cancel.signal, ...(endedSignal ? {endedSignal} : {})} : {}),
+    ...(command === 'finish' && !request.cancel && endedSignal ? {timeout:30_000,timeoutSignal:endedSignal} : {}),
     ...(command === 'run' && argv[2] === 'check:standards' ? {onOutput:observeStandards} : {}),
     ...(command === 'run' && guardOutputFile ? {onOutput:collectGuard} : {})});
   let run;
@@ -1761,7 +1783,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       if(delta) {
         await finish();
         if(staging){await fs.rm(staging,{recursive:true,force:true});staging=undefined;}
-        return executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
+        return executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,endedSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
       }
       if (error.code === 'sibling-inventory-failed') return {mode:'not-started',terminated:true,reason:error.code,detail:safeFallbackDetail(error.code,error.siblingPath,error.siblingCause)};
       if (error.code === 'unsupported-sibling-dependency') return fallback(error.code);
@@ -1795,7 +1817,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
           // finish consumed protected prepared state and proved started=false.
           // A fresh full prepare is safe once; disableDelta bounds the retry.
           if(staging){await fs.rm(staging,{recursive:true,force:true});staging=undefined;}
-          const retried=await executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
+          const retried=await executeRemote({argv:withGuardReport(argv,guardOutputFile),cwd,env,runId,host,root,exec,listFiles,fs,clock,timings,begin,disableDelta:true,sshOptions,cancelSignal,endedSignal,onRun,slotUnits,transport,manifestMode,shadow,onCapabilities,onWarning:reportWarning,bundleMainMaxAgeMs,log});
           for(const timing of timings)if(timing.stage==='rsync')timing.shipMode='delta-then-full';
           return retried;
         }
@@ -1806,17 +1828,29 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       if(cancel.signal.aborted && !(result && verifyReceipt(text,expected,result.code,receiptCapabilities))) {
         return (reply && reply.cancelAck === true && reply.v === 1 && reply.nonce === nonce && reply.run === run) || (reply && verifyReceipt(text,expected,reply.code,receiptCapabilities)) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : {mode:'unconfirmed',reason:'ambiguous-result'};
       }
-      if(!result || !verifyReceipt(text,expected,result.code,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};
+      // Rule: an ended stream has no exit verdict; only the protected, bound receipt can supply it.
+      // Defended by E1/E2/E5/E6 in remote-exec-ended-signal.test.mjs.
+      const streamEnded = endedSignal?.aborted && !cancel.signal.aborted;
+      const verdictCode = streamEnded ? reply?.code : result?.code;
+      if ((!streamEnded && !result) || !verifyReceipt(text,expected,verdictCode,receiptCapabilities)) return {mode:'unconfirmed',reason:'ambiguous-result'};
       if (argv[2] === 'check:standards') {
         for (const stream of ['stdout', 'stderr']) {
           inspectStandardsLine(tails[stream]);
           tails[stream] = '';
         }
-        observeStandards(result.stdout ?? '', 'stdout');
-        observeStandards(result.stderr ?? '', 'stderr');
+        observeStandards(result?.stdout ?? '', 'stdout');
+        observeStandards(result?.stderr ?? '', 'stderr');
         for (const stream of ['stdout', 'stderr']) inspectStandardsLine(tails[stream]);
         // Only a matching protected receipt proves it is safe to rerun locally.
         if (incompleteStandards !== undefined) return {mode:'cancelled',terminated:true,code:1,reason:'incomplete-standards-inputs',detail:incompleteStandards};
+      }
+      if (streamEnded) {
+        // Standards completeness above applies to both paths. This early return skips
+        // guard-report finalization (green requires a local rerun; red keeps its verdict)
+        // and the receipt timing/resource diagnostics below.
+        if (verdictCode === 0 && (argv[2] === 'check:standards' || guardOutputFile))
+          return {mode:'cancelled',terminated:true,reason:'ended-stream-output-unverified'};
+        return {mode:'remote',code:verdictCode,run,endedBy:'mesa-finished'};
       }
       // A verified receipt proves it ran remotely. Without a usable report on a green run, rerun locally;
       // a red run keeps its verdict (verify-lane treats a missing report as unavailable, never green).

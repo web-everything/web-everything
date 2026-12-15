@@ -93,13 +93,22 @@ process.exit(result.exitCode);
 
 describe('heavy-admission client signals during the timeout grace', () => {
   it('a kill during the timeout grace period still cancels and exits with the signal code', async () => {
-    const f = fixture(vi.fn(({signal}) => new Promise((resolve) => signal.addEventListener('abort', () => {
-      setTimeout(() => resolve({mode: 'cancelled', terminated: true}), 100);
-      setTimeout(() => process.emit('SIGTERM'), 10);
-    }, {once: true}))));
-    f.timeoutMs = 50;
-    expect(await runWithRemoteDecision(f)).toMatchObject({handled: true, exitCode: 143});
-    expect(existsSync(marker(f.cwd))).toBe(false);
+    vi.useFakeTimers();
+    try {
+      const f = fixture(vi.fn(({signal}) => new Promise((resolve) => signal.addEventListener('abort', () => {
+        setTimeout(() => resolve({mode: 'cancelled', terminated: true}), 100);
+        setTimeout(() => process.emit('SIGTERM'), 10);
+      }, {once: true}))));
+      // 700ms active, 200ms cancel grace and 100ms recording inside a 1000ms total.
+      f.timeoutMs = 1000;
+      Object.assign(f.env, {WE_FORGE_GATE_DISPATCH: '1', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '200', WE_HEAVY_REMOTE_RECORD_MARGIN_MS: '100'});
+      const pending = runWithRemoteDecision(f);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toMatchObject({handled: true, exitCode: 143});
+      expect(f.remoteExec).toHaveBeenCalledTimes(1);
+      expect(existsSync(marker(f.cwd))).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 });
 
