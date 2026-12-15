@@ -512,7 +512,7 @@ describe('complete-tree privacy proof', () => {
       spawn: (command, args, options) => { batchEnvs.push(options.env); return spawn(command, args, options); },
     });
     expect(r.status).toBe(0); expect(syncEnvs.length).toBeGreaterThan(0); expect(batchEnvs).toHaveLength(1);
-    const expected = { PATH: f.env.PATH, HOME: f.root, TMPDIR: f.root, LC_ALL: 'C',
+    const expected = { PATH: f.env.PATH, HOME: f.root, TMPDIR: f.env.TMPDIR, LC_ALL: 'C',
       GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull,
       GIT_CONFIG_SYSTEM: devNull, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '',
       GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
