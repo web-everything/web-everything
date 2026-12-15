@@ -28,6 +28,7 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
   log = (line) => console.error(line) } = {}) {
   const dir = join(home, '.claude', 'daemon-host-guard');
   let state = { healthy: true, reason: 'initial' };
+  let clockRegressed = false;
   const bad = (reason) => {
     state = { healthy: false, reason };
     log(`owner-cache: disabled:${String(reason).replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 256)}; fallback=live-or-owner-unreadable; inspect cache permissions or use owner-cache.off`);
@@ -60,7 +61,7 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
     && object(e.contents) && Object.keys(e.contents).length <= 2
     && Object.entries(e.contents).every(([s, c]) => sha(s) && keys(c, ['readAt', 'body']) && instant(c.readAt) && validOwnerContents(c.body))
     && ((e.ref.status === 404 && e.ref.body === null) || (e.ref.status === 200 && validOwnerRef(e.ref.body) && Object.hasOwn(e.contents, e.ref.body.object.sha)));
-  const newest = async (window) => {
+  const newest = async () => {
     const names = await fs.readdir(dir);
     if (names.length > 512) throw unreadable('generation-limit:use-owner-cache.off-and-inspect');
     const entries = names.map((name) => ({ name, m: /^gen-(\d+)-([1-3])\.json$/.exec(name) }))
@@ -68,8 +69,13 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
       .sort((a, b) => Number(b.m[1]) - Number(a.m[1]) || Number(b.m[2]) - Number(a.m[2]));
     for (const { name, m } of entries) {
       // A rollback must not hide newer evidence and resurrect an older owner.
-      // Treat a future highest generation as a miss, including after a process restart.
-      if (Number(m[1]) > window) return null;
+      // Compare with the clock now, not the reservation window captured before a wait.
+      // A future generation disables sharing: an ordinary miss would exhaust the
+      // attempt budget for healthy gates while the future file remains on disk.
+      if (Number(m[1]) > Math.floor(wallNow() / OWNER_CACHE_TTL_MS)) {
+        clockRegressed = true;
+        throw Object.assign(new Error('clock-regression'), { code: 'CLOCK_REGRESSION' });
+      }
       let e;
       try { e = await secureRead(join(dir, name)); }
       catch (error) {
@@ -103,7 +109,10 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
     try {
       await directory(); fd = await fs.open(path, C.O_CREAT | C.O_EXCL | C.O_WRONLY | C.O_NOFOLLOW, 0o600); created = true;
       await fd.writeFile('owner-cache-probe\n'); await fd.sync(); await fd.close(); fd = null;
-      await fs.unlink(path); created = false; good('probe'); return true;
+      await fs.unlink(path); created = false;
+      // Writable storage alone cannot recover from a future generation.
+      if (clockRegressed) { await newest(); clockRegressed = false; }
+      good('probe'); return true;
     } catch (error) { bad(`probe:${error.code ?? error.message}`); return false; }
     finally {
       if (fd) { try { await fd.close(); } catch (error) { bad(`probe-close:${error.code ?? error.message}`); } }
@@ -128,7 +137,7 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
       await directory();
       const window = Math.floor(wallNow() / OWNER_CACHE_TTL_MS);
       if (!instant(window)) throw unreadable('clock');
-      let carried = await newest(window), found = hit(carried);
+      let carried = await newest(), found = hit(carried);
       if (found) return found;
       for (let k = 1; k <= MAX_LEADER_ATTEMPTS; k++) {
         if (!(deadline > clock())) throw unreadable('deadline');
@@ -153,16 +162,16 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
           // Monotonic waiting prevents a wall-clock step from stretching a waiter's deadline.
           const until = clock() + Math.max(0, LOCK_STALE_MS - (wallNow() - lock.at));
           while (clock() < until && clock() < deadline) {
-            found = hit(await newest(window)); if (found) return found;
+            found = hit(await newest()); if (found) return found;
             await sleep(Math.min(100, until - clock(), deadline - clock()));
           }
-          found = hit(await newest(window)); if (found) return found;
+          found = hit(await newest()); if (found) return found;
           continue;
         }
         reserved = true;
         try { await fd.writeFile(JSON.stringify({ token: token(), pid, at: wallNow() })); await fd.sync(); }
         finally { await fd.close(); }
-        carried = await newest(window); found = hit(carried); if (found) return found;
+        carried = await newest(); found = hit(carried); if (found) return found;
         const contents = { ...carried?.contents }, carriedReadTimes = new Map();
         const contentsFor = (s) => {
           const c = contents[s], age = c ? wallNow() - c.readAt : -1;
@@ -198,6 +207,12 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
       throw unreadable('attempts-exhausted');
     } catch (error) {
       if (error.message?.startsWith('owner-unreadable:') && !error.message.includes('unsafe-')) throw error;
+      if (error.code === 'CLOCK_REGRESSION') {
+        bad('clock-regression');
+        // newest() only runs before live(), even in the post-reservation check.
+        // This fallback therefore performs the first transaction, never a second.
+        return fallback(live, deadline);
+      }
       bad(`cache:${error.code ?? error.message}`);
       // Once a transaction was reserved, a failure must not cause a second unbudgeted transaction.
       if (reserved) throw unreadable(state.reason);

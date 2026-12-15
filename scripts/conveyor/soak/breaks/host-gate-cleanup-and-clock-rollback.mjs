@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGate } from '../../../operations/daemon-host-gate.mjs';
 import { createOwnerCache, OWNER_CACHE_TTL_MS as TTL } from '../../../lib/daemon-host-owner-cache.mjs';
-import { createGitHubOwnershipSource } from '../../../lib/daemon-host-guard.mjs';
+import { createGitHubOwnershipSource, resolveHostRole } from '../../../lib/daemon-host-guard.mjs';
 
 const SELF = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -54,6 +54,31 @@ export default {
         observations.push({ cleanupCode: code, markerRetained: existsSync(markerPath) });
         if (code !== 1 || !existsSync(markerPath) || signals.eventNames().length) violations.push('cleanup refusal did not settle closed with its marker retained');
       } catch (error) { violations.push(`child exit handler threw: ${error.message}`); }
+
+      // More gates than the attempt budget must remain active with a healthy API
+      // even when a restarted reader encounters evidence an hour in the future.
+      {
+        let wall = WALL + 3_600_000, mono = 0;
+        const opts = { home: join(home, 'healthy-host'), thisHost: SELF, uid: statSync(home).uid,
+          wallNow: () => wall, clock: () => mono, sleep: async (ms) => { mono += ms; }, log() {} };
+        const makeSource = () => createGitHubOwnershipSource({ cache: createOwnerCache(opts), wallNow: opts.wallNow,
+          ghApi: async (path) => ({ ok: true, status: 200, body: path.includes('/git/ref/')
+            ? { object: { type: 'commit', sha: 'a'.repeat(40) } }
+            : { type: 'file', encoding: 'base64', content: Buffer.from(SELF).toString('base64') } }) });
+        await makeSource().readOwner({ deadline: mono + 31_000, clock: opts.clock });
+        wall = WALL;
+        const sources = Array.from({ length: 18 }, makeSource);
+        for (let window = 0; window < 3; window++) {
+          let active = 0;
+          for (const source of sources) {
+            const role = await resolveHostRole({ thisHost: SELF, source, mode: 'cache', clock: opts.clock });
+            if (role.role === 'active') active++;
+          }
+          observations.push({ futureGenerationWindow: window, active, readers: sources.length });
+          if (active !== sources.length) violations.push(`future generation refused ${sources.length - active} healthy gates in window ${window}`);
+          wall += TTL; mono += TTL;
+        }
+      }
 
       for (const offline of [false, true]) {
         let wall = WALL, mono = 0, owner = SELF, unavailable = false, refs = 0;

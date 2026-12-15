@@ -45,6 +45,76 @@ async function rig(extra = {}) {
 }
 
 describe('FLOW-DMN-122 shared owner evidence', () => {
+  it.each([30_000, 300_000, 3_600_000])('eighteen readers stay active after a %i ms rollback or a pre-seeded future generation', async (shift) => {
+    const h = await rig();
+    await h.read();
+    h.advance(shift);
+    await h.read(); // Also represents a future generation left by a previous process.
+    let mono = 0;
+    const logs = [], caches = [];
+    let calls = 0;
+    const sources = Array.from({ length: 18 }, () => {
+      const cache = createOwnerCache({ ...h.opts, wallNow: () => WALL + 1, clock: () => mono,
+        sleep: async (ms) => { mono += ms; }, log: (line) => logs.push(line) });
+      caches.push(cache);
+      return createGitHubOwnershipSource({ cache, wallNow: () => WALL + 1, ghApi: async (path) => {
+        calls++;
+        return { ok: true, status: 200, body: path.includes('/git/ref/') ? ref() : body() };
+      } });
+    });
+    // Staggered readers share one HOME and exceed the three reservations in its fixed wall window.
+    const results = [];
+    for (const source of sources) {
+      results.push(await source.readOwner({ deadline: mono + 31_000, clock: () => mono })
+        .then((owner) => ({ host: owner.host }), (error) => ({ error: error.message })));
+    }
+    expect(results).toEqual(Array.from({ length: 18 }, () => ({ host: HOST })));
+    expect(calls).toBe(36); // Cache is bypassed; both pieces of evidence are fresh for every reader.
+    expect(caches.every((cache) => !cache.health().healthy)).toBe(true);
+    expect(logs.join('\n')).toContain('clock-regression');
+  });
+
+  it('a waiter crossing a window accepts the newer publication without a live read', async () => {
+    const h = await rig();
+    h.advance(TTL - (h.wall() % TTL) - 1);
+    await fs.mkdir(h.dir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(h.name().replace('.json', '.lock'), JSON.stringify({ token: 'leader', pid: 88, at: h.wall() }), { mode: 0o600 });
+    let waits = 0;
+    const cache = createOwnerCache({ ...h.opts, sleep: async (ms) => {
+      h.advance(ms);
+      if (++waits === 1) await h.seed(h.envelope());
+    } });
+    expect(await cache.read({ deadline: h.mono() + 31_000, live: h.live })).toMatchObject({ ref: ref(), readAt: WALL + TTL - (WALL % TTL) - 1 + 100 });
+    expect(h.counts()).toEqual([0, 0]);
+    expect(waits).toBe(1);
+    expect(cache.health().healthy).toBe(true);
+  });
+
+  it('clock regression discovered after reservation falls back once and recovers only after time catches up', async () => {
+    const h = await rig();
+    let futurePath;
+    const io = { ...fs, open: async (path, ...args) => {
+      const handle = await fs.open(path, ...args);
+      if (path.endsWith('.lock') && !futurePath) {
+        h.advance(TTL);
+        await h.seed(h.envelope()); futurePath = h.name();
+        h.advance(-TTL);
+      }
+      return handle;
+    } };
+    const cache = createOwnerCache({ ...h.opts, fs: io });
+    expect(await cache.read({ deadline: h.mono() + 31_000, live: h.live })).toMatchObject({ contents: body() });
+    expect(h.counts()).toEqual([1, 1]);
+    expect(cache.health().healthy).toBe(false);
+    expect(await cache.plan()).toBe('live');
+    expect(await cache.probe()).toBe(false);
+    h.advance(TTL);
+    expect(await cache.probe()).toBe(true);
+    expect(await cache.plan()).toBe('cache');
+    await cache.read({ deadline: h.mono() + 31_000, live: h.live });
+    expect(h.counts()).toEqual([1, 1]);
+  });
+
   it('eighteen concurrent pollers on one host make at most one live ref read per TTL window', async () => {
     const h = await rig({ sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 2))) });
     const results = await Promise.all(Array.from({ length: 18 }, () => createOwnerCache(h.opts).read({ deadline: h.mono() + 31_000, live: h.live })));
