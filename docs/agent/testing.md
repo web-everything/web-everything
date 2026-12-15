@@ -2540,8 +2540,9 @@ A Forge-dispatched verify phase must cancel its remote run inside the phase ceil
 passes a one-use absolute `WE_VERIFY_PHASE_DEADLINE_MS`, reserving a signal grace of the
 client cancel wait plus 30 seconds (at most a quarter of the phase). Remote admission budgets
 execution against that deadline, the cancel wait, another 30 seconds, and 1.5 times the rolling
-local duration (ten minutes when unavailable). The reserve comes only from duration data
-or that default; the effective reserve and source are logged. Malformed deadlines force
+local duration (ten minutes when measured history is unavailable, including seed estimates
+and too few samples). The reserve comes only from measured duration data or that default;
+the effective reserve and source are logged. Malformed deadlines force
 local admission with `phase-deadline-invalid`; past deadlines use `phase-deadline-near`.
 The budget is rechecked after slot and Forge-busy waits. Under five minutes means local
 `phase-deadline-near` with no remote dispatch. A deadline-bound timeout cancels through the

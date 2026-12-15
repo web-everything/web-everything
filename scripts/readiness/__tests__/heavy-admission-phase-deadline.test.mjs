@@ -5,6 +5,9 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import * as admission from '../heavy-admission.mjs';
 import {easternTimestamp} from '../forge-exec-run.mjs';
+import {runRemote} from '../remote-exec.mjs';
+import {bindingEvidence, gitArgs} from './fixtures/forge-bound-git.mjs';
+import {createHash} from 'node:crypto';
 
 const roots = [];
 const RUN = 'r-' + 'a'.repeat(32);
@@ -56,6 +59,25 @@ describe('verify phase remote budget', () => {
     begin(); const f = fixture({readMinutes:() => ({minutes:{},source:{}})});
     await admission.runWithRemoteDecision(f);
     expect(f.log).toHaveBeenCalledWith(expect.stringContaining('localReserve 600000 default'));
+  });
+  it('seed durations from the real ledger reader retain the ten minute reserve and refuse short dispatches', async () => {
+    begin();
+    for (const [kind, argv] of [['standards',['npm','run','check:standards']], ['files',['npx','vitest','run','fixture.test.mjs']]]) {
+      for (const samples of [0, 2]) {
+        const f = fixture({argv, deadlineAt:epoch+900000, readMinutes:admission.readStandardMinutes});
+        for (let n = 0; n < samples; n++) admission.recordHoldDuration({lockRoot:f.lockRoot, kind, ms:60000});
+        expect(admission.readStandardMinutes(f.lockRoot).source[kind]).toEqual({from:'seed', samples});
+        expect(await admission.runWithRemoteDecision(f)).toEqual({handled:false});
+        expect(f.remoteExec).not.toHaveBeenCalled();
+        expect(markers(f)).toEqual([]);
+        expect(f.log).toHaveBeenCalledWith(expect.stringContaining('phase-deadline-near'));
+        expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain('phase-deadline-near');
+        f.deadlineAt = epoch+1800000;
+        await admission.runWithRemoteDecision(f);
+        expect(f.log).toHaveBeenCalledWith(expect.stringContaining('remote timeout 1080000 (phase deadline'));
+        expect(f.log).toHaveBeenCalledWith(expect.stringContaining('localReserve 600000 default'));
+      }
+    }
   });
   it.each(['-1','0.5','3600001','0','3600000'])('E3: reserve env %s cannot change the rolling reserve', async value => {
     begin(); const f = fixture({env:{WE_HEAVY_PHASE_LOCAL_RESERVE_MS:value}});
@@ -170,6 +192,65 @@ describe('deadline-bound cancellation', () => {
     const answer = {mode:'remote',code,run:RUN};
     const {f,result} = await cancelCase(answer);
     expect(result).toEqual({handled:true,exitCode:code,remoteResult:answer});
+    expect(markers(f)).toEqual([]);
+    expect(f.log).not.toHaveBeenCalledWith(expect.stringContaining('falling back to local admission'));
+  });
+  it('the built-in executor preserves a verified red finish receipt when cancellation changes the SSH exit code', async () => {
+    begin();
+    const f = fixture({argv:['npm','run','test:unit','--','fixture.test.mjs'],
+      env:{WE_HEAVY_SIGNAL_CANCEL_WAIT_MS:'50'}, deadlineAt:epoch+1200100,
+      readMinutes:() => ({minutes:{},source:{}})});
+    writeFileSync(join(f.cwd,'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+    writeFileSync(join(f.cwd,'fixture.test.mjs'), 'fixture');
+    let request, sshSignal, entered;
+    const running = new Promise(resolve => { entered = resolve; });
+    const exec = vi.fn(async call => {
+      if (call.file === 'git') {
+        const binding = bindingEvidence(call); if (binding) return binding;
+        const args = gitArgs(call);
+        if (args.join(' ') === 'rev-parse HEAD') return {code:0, stdout:Buffer.from('a'.repeat(40)+'\n')};
+        if (args.includes('-i')) return {code:0, stdout:Buffer.alloc(0)};
+        const files = ['package-lock.json','fixture.test.mjs'];
+        const records = args.includes('--stage') ? files.map(name => {
+          const content = readFileSync(join(f.cwd,name));
+          const oid = createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
+          return `100644 ${oid} 0\t${name}`;
+        }) : files;
+        return {code:0, stdout:Buffer.from(records.join('\0')+'\0')};
+      }
+      if (call.file === 'rsync') return {code:0};
+      if (call.file === 'ssh') {
+        const command = call.args.at(-1);
+        if (command === 'true') return {code:0};
+        if (command.endsWith(' bases')) return {code:254, stdout:''};
+        if (command.endsWith(' prepare')) {
+          const {nonce} = JSON.parse(call.input);
+          return {code:0, stdout:JSON.stringify({run:'r-'+nonce, capabilities:{commandClasses:1,gitWorktree:2}})};
+        }
+        if (command.endsWith(' run')) {
+          request = JSON.parse(call.input); sshSignal = call.signal; entered();
+          return new Promise(resolve => call.signal.addEventListener('abort', () => resolve({code:143,stdout:''}), {once:true}));
+        }
+        if (command.endsWith(' finish')) {
+          expect(JSON.parse(call.input)).toEqual({nonce:request.nonce,run:request.run,cancel:true});
+          const {v,nonce,run,inputDigest,argvDigest,lock,manifestDigest} = request;
+          return {code:0, stdout:JSON.stringify({v,nonce,run,inputDigest,argvDigest,lock,manifestDigest,phase:'test',code:1})};
+        }
+      }
+      throw Error(`Unexpected transport call: ${call.file} ${call.args.join(' ')}`);
+    });
+    let remoteResult;
+    f.remoteExec = admission.createRemoteExec({policy:f.policy, importClient:async () => ({runRemote:async options => {
+      remoteResult = await runRemote({...options,exec,listFiles:async () => ['package-lock.json','fixture.test.mjs'],log:vi.fn()});
+      return remoteResult;
+    }})});
+    const {run} = await start(f);
+    await running;
+    expect(markers(f)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(570050);
+    expect(sshSignal.aborted).toBe(true);
+    expect(await run).toMatchObject({handled:true,exitCode:1,remoteResult:{mode:'remote',code:1,run:request.run}});
+    expect(remoteResult).toMatchObject({mode:'remote',code:1,run:request.run});
     expect(markers(f)).toEqual([]);
     expect(f.log).not.toHaveBeenCalledWith(expect.stringContaining('falling back to local admission'));
   });

@@ -1444,9 +1444,12 @@ export async function runWithRemoteDecision({
     try {
       const durations = readMinutes(lockRoot);
       const minutes = durations?.minutes?.[kind];
-      if (Number.isFinite(minutes) && minutes > 0) {
+      const source = durations?.source?.[kind];
+      // Queue projection seeds are estimates, not measured local fallback history.
+      if (source?.from === 'rolling' && Number.isSafeInteger(source.samples) && source.samples > 0
+        && Number.isFinite(minutes) && minutes > 0) {
         localReserveMs = Math.ceil(1.5 * minutes * 60000);
-        reserveSource = durations.source?.[kind]?.from ?? 'rolling';
+        reserveSource = source.from;
       }
     } catch { log('heavy-admission: local duration unreadable; localReserve=default (600000ms)\n'); }
   }
