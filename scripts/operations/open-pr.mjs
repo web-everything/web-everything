@@ -93,7 +93,7 @@ export function resolveRef({ ref, branch, derive = () => '' } = {}) {
   return derive();
 }
 
-export function planOpen({ ref, base, title, bodyFile, mode, parkLabel, sha = '', verify = '', requireVerified = false, dryRun = false, draft = false, check = false, skipPrePrReview = '', actor = '', operatorInstruction = '' } = {}) {
+export function planOpen({ ref, base, title, bodyFile, mode, parkLabel, sha = '', verify = '', requireVerified = false, dryRun = false, draft = false, check = false, continues = '', skipPrePrReview = '', actor = '', operatorInstruction = '' } = {}) {
   if (draft === true && mode !== 'park') throw new Error('open-pr: draft-needs-park');
   const prepareItem = prepareItemFromRef(ref);
   if (prepareItem && !prepareBatchIds(title).length) title = preparePrTitle(prepareItem);
@@ -192,6 +192,7 @@ export function planOpen({ ref, base, title, bodyFile, mode, parkLabel, sha = ''
     // Consumed by the IO shell's pre-PR review check; never forwarded to pr-land.
     skipPrePrReview: typeof skipPrePrReview === 'string' ? skipPrePrReview.trim() : '',
     actor: typeof actor === 'string' ? actor.trim() : '',
+    continues: typeof continues === 'string' ? continues.trim() : '',
     operatorInstruction: typeof operatorInstruction === 'string' ? operatorInstruction.trim() : '',
     // The exact argv for the home. Exported in the verdict so a caller that must submit through another
     // channel submits what the operation decided rather than something it composed itself.
@@ -264,6 +265,7 @@ export function openPrOperation({ parkLabels, deriveRef = () => '' } = {}) {
       dryRun: { type: 'boolean', required: false, default: false },
       draft: { type: 'boolean', required: false, default: false },
       check: { type: 'boolean', required: false, default: false },
+      continues: { type: 'string', required: false, default: '' },
       skipPrePrReview: { type: 'string', required: false, default: '' },
       // The bypass is operator-authority only: it needs both of these (see `authoriseBypass`).
       actor: { type: 'string', required: false, default: '' },
@@ -277,7 +279,7 @@ export function openPrOperation({ parkLabels, deriveRef = () => '' } = {}) {
       // PR #1516's round-1 juror found in `verify`, where the io layer was tested and this layer was not.
       reads: [
         'input.ref', 'input.branch', 'input.base', 'input.title', 'input.bodyFile', 'input.mode', 'input.parkLabel',
-        'input.sha', 'input.verify', 'input.requireVerified', 'input.dryRun', 'input.draft', 'input.check', 'input.skipPrePrReview', 'input.actor', 'input.operatorInstruction',
+        'input.sha', 'input.verify', 'input.requireVerified', 'input.dryRun', 'input.draft', 'input.check', 'input.continues', 'input.skipPrePrReview', 'input.actor', 'input.operatorInstruction',
       ],
       fn: (view) => planOpen({
         ref: resolveRef({ ref: view.input.ref, branch: view.input.branch, derive: deriveRef }),
@@ -292,6 +294,7 @@ export function openPrOperation({ parkLabels, deriveRef = () => '' } = {}) {
         dryRun: view.input.dryRun,
         draft: view.input.draft,
         check: view.input.check,
+        continues: view.input.continues,
         skipPrePrReview: view.input.skipPrePrReview,
         actor: view.input.actor,
         operatorInstruction: view.input.operatorInstruction,
@@ -306,7 +309,7 @@ export function openPrOperation({ parkLabels, deriveRef = () => '' } = {}) {
       effects: (view) => [{
         type: SUBMIT_PR_EFFECT,
         idempotent: false,
-        payload: { argv: view.verdict.argv, ref: view.verdict.ref, mode: view.verdict.mode, skipPrePrReview: view.verdict.skipPrePrReview, actor: view.verdict.actor, operatorInstruction: view.verdict.operatorInstruction },
+        payload: { continues: view.verdict.continues, argv: view.verdict.argv, ref: view.verdict.ref, mode: view.verdict.mode, skipPrePrReview: view.verdict.skipPrePrReview, actor: view.verdict.actor, operatorInstruction: view.verdict.operatorInstruction },
       }],
     }),
   });

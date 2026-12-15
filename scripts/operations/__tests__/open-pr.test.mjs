@@ -120,7 +120,7 @@ describe('planOpen — the home\'s rules as a pre-flight, and nothing more', () 
   it('does NOT re-decide the lane-verification gate — that has one home', () => {
     const plan = planOpen(good());
     expect(Object.keys(plan).sort())
-      .toEqual(['actor', 'argv', 'base', 'bodyFile', 'dryRun', 'mode', 'operatorInstruction', 'parkLabel', 'ref', 'requireVerified', 'sha', 'skipPrePrReview', 'title', 'verify']);
+      .toEqual(['actor', 'argv', 'base', 'bodyFile', 'continues', 'dryRun', 'mode', 'operatorInstruction', 'parkLabel', 'ref', 'requireVerified', 'sha', 'skipPrePrReview', 'title', 'verify']);
     // No marker, no verdict, no gate decision — only the caller's own request, echoed back.
     expect(plan.requireVerified).toBe(false);
     expect(JSON.stringify(plan)).not.toMatch(/marker|break-glass|verifyGate/i);
@@ -714,4 +714,14 @@ describe('OPDW8 draft activation and reporting', () => {
   it('OPDW27b preserves unknown observation on refusal',()=>{
     expect(classifySubmit({status:3,stdout:JSON.stringify({reason:'draft-create-uncertain',observed:'unknown'})})).toMatchObject({outcome:'refused',observed:'unknown'});
   });
+});
+
+
+it('continues is planned but never forwarded to pr-land', () => {
+  const continues = 'lane/x@' + 'a'.repeat(40);
+  const plan = planOpen(good({ continues: ' ' + continues + ' ' }));
+  expect(plan.continues).toBe(continues);
+  expect(plan.argv.some(arg => arg.startsWith('--continues'))).toBe(false);
+  expect(step(ops(), 'plan').reads).toContain('input.continues');
+  expect(ops().input.continues).toEqual({ type: 'string', required: false, default: '', atConfirm: false, enum: null });
 });
