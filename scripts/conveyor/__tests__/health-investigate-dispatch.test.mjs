@@ -215,6 +215,7 @@ describe('health-investigate on the declared dispatch-lane operation', () => {
       expect(HEALTH_INVESTIGATE_READ_OPERATIONS.includes(op) || NON_READ_OPERATIONS.includes(op), op).toBe(true);
     }
     for (const op of HEALTH_INVESTIGATE_READ_OPERATIONS) expect(NON_READ_OPERATIONS).not.toContain(op);
+    expect(NON_READ_OPERATIONS).toContain('resource-pool');
   });
 
   it('spawns through the dispatch-lane sink with the read-only tool surface and the investigator-routed model', async () => {

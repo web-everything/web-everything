@@ -7,9 +7,10 @@
  * child process against a real stale checkout (real git, real origin), so that wiring is pinned.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync,readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeGitOverlay } from '../../lib/hermetic-git-overlay.mjs';
 import { DEFAULT_REPO_ROOT } from '../../lib/hermetic-tests.mjs';
@@ -182,9 +183,41 @@ describe('runner freshness CLI', () => {
 
 import { FRESHNESS_CACHE, FRESHNESS_TTL } from '../runner-freshness.mjs';
 
-function treeFiles(root) {
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter(e => e.isFile()).map(e => join(e.parentPath ?? e.path, e.name)).sort();
+function strictDescendant(parent, child) {
+  const rel = relative(parent, child);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function fixtureSnapshot(ctx, root = ctx.tmp, { tmpRoot: tmpBase = tmpdir(), comparisonBase = tmpdir() } = {}) {
+  const tmpRoot = realpathSync(tmpBase), actualTmpRoot = realpathSync(tmpdir());
+  const boundary = realpathSync(comparisonBase);
+  if (boundary !== actualTmpRoot && !strictDescendant(actualTmpRoot, boundary)) throw new Error(`fixture snapshot: comparison base outside tmpdir: ${boundary}`);
+  if (tmpRoot !== boundary && !strictDescendant(boundary, tmpRoot)) throw new Error(`fixture snapshot: temp root outside tmpdir: ${tmpRoot}`);
+  const fixture = realpathSync(ctx.tmp), target = realpathSync(root);
+  if (!strictDescendant(tmpRoot, fixture)) throw new Error(`fixture snapshot: fixture outside tmpdir: ${fixture}`);
+  if (target !== fixture && !strictDescendant(fixture, target)) throw new Error(`fixture snapshot: root outside fixture: ${target}`);
+  const files = [];
+  function visit(directory) {
+    // Validate links before descending. Recursive readdir can enter shared dependency trees on CI,
+    // where .bin/acorn and other nested links are outside the fixture's dependency-link boundary.
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const file = join(directory, entry.name), destination = realpathSync(file);
+      if (entry.isSymbolicLink()) {
+        if (destination === fixture || strictDescendant(fixture, destination)) continue;
+        if (directory.endsWith(`${sep}node_modules`) && lstatSync(directory).isDirectory()
+          && !['.vite', '.cache'].includes(entry.name) && existsSync(join(REPO, 'node_modules', entry.name))
+          && destination === realpathSync(join(REPO, 'node_modules', entry.name))) continue;
+        throw new Error(`fixture snapshot: outside link: ${file} -> ${destination}`);
+      }
+      if (!strictDescendant(fixture, destination)) {
+        throw new Error(`fixture snapshot: outside entry: ${file} -> ${destination}`);
+      }
+      if (entry.isDirectory()) visit(file);
+      else if (entry.isFile()) files.push(file);
+    }
+  }
+  visit(target);
+  return files.sort();
 }
 
 describe('runner freshness real repository witnesses', () => {
@@ -199,6 +232,23 @@ describe('runner freshness real repository witnesses', () => {
       expect(existsSync(join(modules, 'vitest/package.json'))).toBe(true);
     });
   }, 120_000);
+
+  it('fixture snapshot stops at dependency links but includes fixture-local cache files', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'run-hermetic-dependencies-')));
+    const ctx = { tmp, clone: join(tmp, 'clone') };
+    try {
+      mkdirSync(ctx.clone);
+      linkDependencies(ctx.clone);
+      // Use the actual install, including npm's nested .bin links and scoped dependency trees.
+      expect(lstatSync(join(ctx.clone, 'node_modules', '.bin')).isSymbolicLink()).toBe(true);
+      expect(fixtureSnapshot(ctx)).toEqual([]);
+      const cache = join(ctx.clone, 'node_modules', '.vite');
+      mkdirSync(cache);
+      const result = join(cache, 'results.json');
+      writeFileSync(result, '{}');
+      expect(fixtureSnapshot(ctx)).toEqual([result]);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
 
   it('fresh execution, cache-hit soak, and expiry update a narrow origin ref', async () => {
     await withNarrowClone(async ctx => {
@@ -236,16 +286,122 @@ describe('runner freshness real repository witnesses', () => {
       ctx.git(['fetch', '--quiet', 'origin']);
       for (const dir of ['runs', 'calls', 'pool']) mkdirSync(join(ctx.tmp, dir));
       mkdirSync(join(ctx.clone, 'backlog'));
-      const before = treeFiles(ctx.tmp);
+      const before = fixtureSnapshot(ctx);
       const r = runCli(ctx, ['stale-state', '--json']);
       expect(r.status).toBe(0);
       expect(JSON.parse(r.stdout).verdict.records).toEqual([]);
       expect(r.stderr.match(/^Warning:/gm)).toHaveLength(1);
       expect(r.stderr).toContain('1 commits behind');
       expect(r.records).toEqual([]); expect(r.calls).toEqual([]);
-      expect(treeFiles(ctx.tmp)).toEqual(before);
+      expect(fixtureSnapshot(ctx)).toEqual(before);
     });
   }, 120_000);
+
+  it('stale-state file count ignores files created outside its fixture repo', async () => {
+    await withBareOrigin(async ctx => {
+      seedCheckout(ctx);
+      for (const dir of ['runs', 'calls', 'pool']) mkdirSync(join(ctx.tmp, dir));
+      mkdirSync(join(ctx.clone, 'backlog'));
+      const before = fixtureSnapshot(ctx);
+      runCli(ctx, ['stale-state', '--json']);
+      const sibling = mkdtempSync(join(dirname(ctx.tmp), 'run-hermetic-sibling-'));
+      try {
+        expect(dirname(realpathSync(sibling))).toBe(dirname(realpathSync(ctx.tmp)));
+        expect(relative(realpathSync(ctx.tmp), realpathSync(sibling)).startsWith(`..${sep}`)).toBe(true);
+        writeFileSync(join(sibling, 'outside'), 'outside');
+        const after = fixtureSnapshot(ctx);
+        expect(after).toEqual(before);
+      } finally { rmSync(sibling, { recursive: true, force: true }); }
+    });
+  }, 120_000);
+
+  it('fixture snapshot sees a file added or replaced inside the fixture repo', async () => {
+    await withBareOrigin(async ctx => {
+      const added = join(ctx.tmp, 'added'), replacement = join(ctx.tmp, 'replacement');
+      try {
+        let before = fixtureSnapshot(ctx);
+        writeFileSync(added, 'added');
+        let after = fixtureSnapshot(ctx);
+        expect(after.filter(p => !before.includes(p))).toEqual([added]);
+        expect(before.filter(p => !after.includes(p))).toEqual([]);
+        before = after;
+        rmSync(added); writeFileSync(replacement, 'replacement');
+        after = fixtureSnapshot(ctx);
+        expect(after.length).toBe(before.length);
+        expect(after).not.toEqual(before);
+      } finally { for (const file of [added, replacement]) rmSync(file, { force: true }); }
+    });
+  });
+
+  it('fixture snapshot refuses a root outside its fixture', async () => {
+    await withBareOrigin(async ctx => {
+      seedCheckout(ctx);
+      const prefix = ctx.tmp + '-prefix';
+      const sibling = mkdtempSync(join(dirname(ctx.tmp), 'run-hermetic-outside-'));
+      const rootLink = join(ctx.tmp, 'root-link'), outsideLink = join(ctx.tmp, 'outside-link');
+      const cacheLink = join(ctx.clone, 'node_modules', '.vite');
+      try {
+        mkdirSync(prefix); writeFileSync(join(sibling, 'outside'), 'outside');
+        expect(() => fixtureSnapshot(ctx, tmpdir())).toThrow();
+        expect(() => fixtureSnapshot(ctx, prefix)).toThrow();
+        expect(() => fixtureSnapshot(ctx, REPO)).toThrow();
+        symlinkSync(REPO, rootLink);
+        expect(() => fixtureSnapshot(ctx, rootLink)).toThrow();
+        rmSync(rootLink);
+        symlinkSync(sibling, outsideLink);
+        expect(() => fixtureSnapshot(ctx)).toThrow();
+        rmSync(outsideLink);
+        symlinkSync(sibling, cacheLink);
+        expect(() => fixtureSnapshot(ctx)).toThrow();
+        rmSync(cacheLink);
+      } finally {
+        for (const link of [rootLink, outsideLink, cacheLink]) rmSync(link, { force: true });
+        for (const dir of [prefix, sibling]) rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }, 120_000);
+
+  it('fixture snapshot refuses a forged fixture outside an injected temp root', () => {
+    const a = realpathSync(mkdtempSync(join(tmpdir(), 'run-forged-root-')));
+    const b = realpathSync(mkdtempSync(join(dirname(a), 'run-forged-fix-')));
+    try {
+      writeFileSync(join(b, 'x'), 'x');
+      expect(b).not.toBe(a); expect(strictDescendant(a, b)).toBe(false);
+      expect(() => fixtureSnapshot({ tmp: b }, b, { tmpRoot: a })).toThrow();
+    } finally { for (const dir of [b, a]) rmSync(dir, { recursive: true, force: true }); }
+    for (const dir of [a, b]) expect(existsSync(dir)).toBe(false);
+  });
+
+  it('fixture snapshot accepts a fixture inside an injected temp root', () => {
+    const a = realpathSync(mkdtempSync(join(tmpdir(), 'run-forged-root-')));
+    const c = mkdtempSync(join(a, 'f-'));
+    try {
+      writeFileSync(join(c, 'x'), 'x');
+      expect(fixtureSnapshot({ tmp: c }, c, { tmpRoot: a, comparisonBase: a })).toEqual([join(c, 'x')]);
+    } finally { for (const dir of [c, a]) rmSync(dir, { recursive: true, force: true }); }
+    for (const dir of [a, c]) expect(existsSync(dir)).toBe(false);
+  });
+
+  it('fixture snapshot refuses temp roots and comparison bases outside os.tmpdir()', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'run-forged-fix-')));
+    try {
+      expect(() => fixtureSnapshot({ tmp }, tmp, { tmpRoot: dirname(realpathSync(tmpdir())) })).toThrow();
+      expect(() => fixtureSnapshot({ tmp }, tmp, { comparisonBase: dirname(realpathSync(tmpdir())) })).toThrow();
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+    expect(existsSync(tmp)).toBe(false);
+  });
+
+  it('fixture snapshot refuses a temp-root override that only string-prefixes its comparison base', () => {
+    const t = realpathSync(mkdtempSync(join(tmpdir(), 'run-forged-root-')));
+    const p = mkdtempSync(t + '-prefix-');
+    const d = mkdtempSync(join(p, 'f-'));
+    try {
+      writeFileSync(join(d, 'x'), 'x');
+      expect(p.startsWith(t)).toBe(true); expect(relative(t, p).startsWith('..')).toBe(true);
+      expect(() => fixtureSnapshot({ tmp: d }, d, { tmpRoot: p, comparisonBase: t })).toThrow();
+    } finally { for (const dir of [d, p, t]) rmSync(dir, { recursive: true, force: true }); }
+    for (const dir of [p, d, t]) expect(existsSync(dir)).toBe(false);
+  });
 
   it('ahead-only passes; divergent and detached HEAD count all remote commits', async () => {
     await withBareOrigin(async ctx => {

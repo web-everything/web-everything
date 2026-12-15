@@ -206,7 +206,9 @@ describe('failed red-team recovery (#6096)', () => {
     const dispatches = [];
     const run = () => runRedTeamOnSkip({ ...inputs, plan: { refusals: inputs.refusals },
       now: () => NOW, capacity: { lanes: 2, liveReviews: 0, maxLive: 2 },
-      readCarry: () => null, dispatch: input => { dispatches.push(input); return { jobPid: 123 }; } });
+      readCarry: () => null, dispatch: input => { dispatches.push(input); return { jobPid: 123 }; },
+      // Exercise failed-retry recovery independently of merge-only carry admission.
+      mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'on', source: 'fixture' } });
     expect(run().rows[0]).toMatchObject({ action: 'dispatch', mode: 'fresh' });
     expect(run().rows[0]).toMatchObject({ action: 'skip', why: 'retry cooldown active' });
     expect(dispatches).toHaveLength(1);

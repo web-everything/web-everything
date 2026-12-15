@@ -19,7 +19,7 @@ describe('sibling-base admission with injected publishing IO', () => {
   it('keeps the default history check active when spawn is injected', () => {
     const git = vi.fn(args => {
       if (args[0] === 'rev-parse') return args.at(-1).startsWith('refs/remotes/origin/main') ? main : sha;
-      if (args[0] === 'rev-list') return `${sha}\n`;
+      if (args[0] === 'rev-list') return args.includes('--parents') ? `${sha} ${main}\n` : `${sha}\n`;
       if (args[0] === 'for-each-ref') return '';
       throw new Error(`unexpected Git read: ${args.join(' ')}`);
     });
@@ -28,6 +28,7 @@ describe('sibling-base admission with injected publishing IO', () => {
     expect(git).toHaveBeenCalledWith(
       ['rev-parse', '--verify', '--end-of-options', `${sha}^{commit}`], expect.any(Object));
     expect(git.mock.calls.some(([args]) => args[0] === 'for-each-ref')).toBe(true);
+    expect(git.mock.calls.some(([args]) => args[0] === 'rev-list' && args.includes('--parents'))).toBe(true);
     expect(f.spawn).toHaveBeenCalledOnce();
     expect(f.spawn.mock.calls[0][1]).not.toContain('--check');
   });

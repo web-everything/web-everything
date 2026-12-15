@@ -1,6 +1,6 @@
 /** Best-effort coordination events shared by daemon processes.
  * PR watcher kinds: pr-merged, pr-ready-not-merging, ready-stuck (detail.needsYou=true; label age and blocker cause), pr-looping, pr-no-progress, ci-job-overdue,
- * review-paused-no-verdict (once per PR head: >=3 review runs on the head, none a recorded decisive verdict; detail = { head, runs, reason }).
+ * review-paused-no-verdict (once per PR head: >=3 counted review runs, in-flight runs excluded, none a recorded decisive verdict; review:human/review:accepted labels suppress; detail = { head, runs, reason }, reason never empty).
  * Stuck PR evidence kind: stuck-trace; detail = { head, trigger, headline, owner, waitingFor, note } (event only).
  * Observe-only stuck-pr kind: NEW causes only; detail = { pr, rule, evidence, sinceET,
  * cause, link, head, needsYou: true }. Reserved once per PR/rule/head; never repairs state.

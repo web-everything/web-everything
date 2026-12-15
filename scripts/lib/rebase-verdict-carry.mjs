@@ -1,20 +1,113 @@
+/** Merge-only carry: cross head-bound notes only for a clean two-parent merge of the accepted head
+ * and origin/main's merge-base, with identical whitespace-sensitive patch, raw path/modes and manifest.
+ * Unknown evidence owes fresh review/red team. Carry consumes no round; dispatch is once/head/process. */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { ensureCommitReadable } from './carry-equivalence.mjs';
 import { parseReviewedSha, findAcceptVerdictComment, parseLatestHumanClearedSha, latestHumanClearanceSourceId } from './review-escalation.mjs';
 import { latestAcceptRecord, isLaterVerdictBody } from './accept-carry-forward.mjs';
-import { isTrustedMarkerAuthor, AUTOMATION_LOGINS } from './marker-authorship.mjs';
+import { isTrustedMarkerAuthor, isAutomationAuthored, isOperatorAuthored, AUTOMATION_LOGINS } from './marker-authorship.mjs';
+import { parseExitRulingMark, buildExitRulingMark } from '../conveyor/exit-ruling-mark.mjs';
+import { parseMqFailureRoute, buildMqFailureRoute } from './mq-failure-route.mjs';
 import { gateOutcomesForHead, parseRedTeamGateMarker, parseRedTeamComment, RED_TEAM_COMMENT_MARKER, redTeamResultCommentForHead, isPublishableRedTeamResult } from './red-team-gate.mjs';
 import { parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 import { informationalProvenance } from './carried-provenance.mjs';
 const HEX = /^[0-9a-f]{40}$/;
+const gitReader = exec => (args, input) => String(exec('git', args, { encoding: 'utf8', input, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }));
+
+/** IO sub-proof, separately testable even when the clean-tree check already refuses an edited merge. */
+export function sameContribution({ exec, fromSha, toSha } = {}) {
+  try {
+    const git = gitReader(exec), patchId = contributionPatchId({ exec, sha: fromSha }), other = contributionPatchId({ exec, sha: toSha });
+    if (!HEX.test(patchId ?? '') || !HEX.test(other ?? '') || patchId !== other) return { ok: false, reason: 'patch-id changed' };
+    const bases = [fromSha, toSha].map(sha => git(['merge-base', 'origin/main', sha]).trim());
+    if (!bases.every(base => HEX.test(base))) return { ok: false, reason: 'contribution base unreadable' };
+    const raw = (sha, index, paths) => git(['diff', '--no-ext-diff', '--no-textconv', '--raw', '--no-abbrev', '-z', bases[index], sha, '--', ...paths]);
+    const lists = [fromSha, toSha].map((sha, i) => raw(sha, i, ['.', ':(exclude).lane-manifest.json']).replace(/(:[0-7]{6} [0-7]{6}) [0-9a-f]{40} [0-9a-f]{40} /g, '$1 '));
+    if (lists[0] !== lists[1]) return { ok: false, reason: 'path/mode/status changed' };
+    if (raw(fromSha, 0, ['.lane-manifest.json']) !== raw(toSha, 1, ['.lane-manifest.json'])) return { ok: false, reason: 'lane manifest changed' };
+    return { ok: true, patchId };
+  } catch { return { ok: false, reason: 'contribution evidence unreadable; fresh review and red team owed' }; }
+}
+
+/** IO: one fetch, bounded reads, no throw. Git exit 1 from merge-tree means conflicts, never permission to carry. */
+export function mergeOnlyMove({ exec, fromSha, toSha } = {}) {
+  const refuse = reason => ({ ok: false, reason, fromSha, toSha });
+  try {
+    if (!HEX.test(fromSha ?? '') || !HEX.test(toSha ?? '')) return refuse('invalid move heads');
+    const git = gitReader(exec); git(['fetch', 'origin', 'main']);
+    const parents = git(['rev-list', '--parents', '-n', '1', toSha]).trim().split(/\s+/);
+    if (parents.length !== 3 || parents[0] !== toSha || !parents.every(sha => HEX.test(sha))) return refuse('head is not a two-parent merge');
+    if (parents[1] !== fromSha) return refuse('first parent differs from accepted head');
+    const mainParent = parents[2];
+    try { git(['merge-base', '--is-ancestor', mainParent, 'origin/main']); } catch { return refuse('main parent is not on origin/main'); }
+    if (git(['merge-base', 'origin/main', toSha]).trim() !== mainParent) return refuse('merge-base differs from main parent');
+    let tree;
+    try { tree = git(['merge-tree', '--write-tree', fromSha, mainParent]).trim(); }
+    catch (error) { return refuse(error?.status === 1 ? 'merge has conflicts' : error?.status === 129 ? 'git too old' : 'merge tree unreadable'); }
+    if (!HEX.test(tree) || tree !== git(['rev-parse', `${toSha}^{tree}`]).trim()) return refuse('merge tree differs from clean merge');
+    // The move already fetched main. Missing contribution objects must refuse rather than fetch again.
+    const contribution = sameContribution({ exec: (file, args, options) => {
+      if (args[0] === 'fetch') throw Error('merge-only move already fetched');
+      return exec(file, args, options);
+    }, fromSha, toSha });
+    return contribution.ok ? { ...contribution, reason: 'proven merge-only head move', fromSha, toSha, mainParent } : refuse(contribution.reason);
+  } catch { return refuse('merge-only evidence unreadable; fresh review and red team owed'); }
+}
+
+/** PURE: exact producer rendering, scope and trusted role; quoted or appended verdicts never qualify. */
+export function isHeadBoundNote(comment, { oldHead, pr, repo } = {}) {
+  if (!HEX.test(oldHead ?? '') || typeof comment?.body !== 'string') return false;
+  const body = comment.body.replace(/\r\n/g, '\n'), exit = parseExitRulingMark(comment, { repo, pr });
+  if (exit?.ok && exit.mark.head === oldHead && body === buildExitRulingMark(exit.mark)) return true;
+  if (!isAutomationAuthored(comment) || isOperatorAuthored(comment)) return false;
+  const route = parseMqFailureRoute({ comment, expected: { repo, pr, head: oldHead } });
+  if (route && !route.stale && comment.body === buildMqFailureRoute(route)) return true;
+  const fix = /^\*\*fix-run: codex repair unproductive on ([0-9a-f]{9})\*\*\n\n```text\n([^\r`]*)```\n\nThe next repair falls back to Claude\.$/.exec(comment.body);
+  // Rows are checked one at a time: a repeated group over rows with several ": " backtracks exponentially.
+  if (fix && fix[1] === oldHead.slice(0, 9)
+    && (!fix[2] || fix[2].replace(/\n$/, '').split('\n').every(row => /^- [^\n]+: [^\n]{0,200}$/.test(row)))) return true;
+  // Queue-removal prose has no head binding and may restate a live review hold.
+  return false;
+}
+
+/** PURE: incomplete labels and formal-review evidence always hold the new carry path. */
+export function mergeOnlyCarryAllowed({ labels, reviews } = {}) {
+  const names = Array.isArray(labels) ? labels.map(label => typeof label === 'string' ? label : label?.name) : [];
+  return Array.isArray(labels) && names.every(name => typeof name === 'string') && names.includes('review:accepted') && Array.isArray(reviews)
+    && !names.some(name => (name.startsWith('review:') && name !== 'review:accepted') || name.startsWith('review-status:')
+      || (name.startsWith('red-team:') && name !== 'red-team:clear') || name.startsWith('hold:'));
+}
+
+/** PURE: a merge-only carry cannot replace a pass, recovery, recorded result or unfinished carry. */
+export function mergeOnlyCarryStateRefusal(state) {
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!object(state) || !Object.hasOwn(state, 'status') || !Object.hasOwn(state, 'journal')) return 'red-team carry state unreadable; inspect stored evidence before carry';
+  const { witness, evidence, status, journal } = state;
+  if (!object(witness) || witness.ok === false || !object(witness.rawWriter)
+    || !Object.hasOwn(witness.rawWriter, 'parsed')) return 'red-team recovery witness unreadable; inspect stored evidence before carry';
+  if (witness.rawWriter.parsed !== null) return 'red-team recovery writer already exists; recover it before carry';
+  if (!Array.isArray(witness.seats) || witness.seats.length || !object(witness.markers)
+    || witness.markers.retry !== false || !Object.hasOwn(witness.markers, 'redispatch') || witness.markers.redispatch !== null)
+    return 'red-team recovery evidence already exists or is unreadable; inspect before carry';
+  if (!object(evidence) || evidence.ok === false) return evidence?.reason ?? 'red-team run evidence unreadable; inspect before carry';
+  if (evidence.carryConflict || witness.carryEvidence?.carryConflict) return 'later review supersedes the carry';
+  if (witness.carryEvidence?.ok === false) return witness.carryEvidence.reason ?? 'red-team carry evidence unreadable';
+  if ((journal != null && (!object(journal) || journal.step !== 'done'))
+    || (evidence.carry != null && (!object(evidence.carry) || evidence.carry.step !== 'done'))) return 'unfinished carry journal; recover it before carry';
+  if (status != null || evidence.status != null) return 'red-team status already exists; recover it before carry';
+  if (evidence.inFlight !== false || evidence.recorded !== false || evidence.seatRecorded !== false
+    || ['queued', 'scheduled', 'completedRecorded', 'cleanRecorded'].some(key => evidence[key] !== undefined && evidence[key] !== false))
+    return 'red-team work already exists or is unreadable; inspect run evidence before carry';
+  return null;
+}
 
 /** IO: compare whitespace-sensitive net patches; missing objects get one fetch. Never throws. */
 export function contributionPatchId({ exec, sha, base = 'origin/main' } = {}) {
   try {
-    if (!ensureCommitReadable({ exec, sha }).ok || !ensureCommitReadable({ exec, sha: base }).ok) return null;
-    const git = (args, input) => String(exec('git', args, { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 }));
+    const git = gitReader(exec), boundedExec = (_file, args) => git(args);
+    if (!ensureCommitReadable({ exec: boundedExec, sha }).ok || !ensureCommitReadable({ exec: boundedExec, sha: base }).ok) return null;
     const mb = git(['merge-base', base, sha]).trim();
     if (!HEX.test(mb)) return null;
     const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--binary', mb, sha, '--', '.', ':(exclude).lane-manifest.json']);
@@ -24,7 +117,7 @@ export function contributionPatchId({ exec, sha, base = 'origin/main' } = {}) {
 }
 
 /** PURE: a trusted accept survives only without a superseding verdict or unknown hold. */
-export function findCarriableVerdict({ comments, headSha, pr } = {}) {
+export function findCarriableVerdict({ comments, headSha, pr, repo, move } = {}) {
   if (!HEX.test(headSha ?? '')) return null;
   const trusted = (Array.isArray(comments) ? comments : []).filter(isTrustedMarkerAuthor);
   const sha = parseReviewedSha(trusted);
@@ -43,6 +136,7 @@ export function findCarriableVerdict({ comments, headSha, pr } = {}) {
   // Only this carry path treats trusted, same-sha provenance as informational.
   // Keep every other comment for the shared approval guard, including untrusted holds.
   const verdictComments = (Array.isArray(comments) ? comments : []).filter(c => {
+    if (move?.ok === true && move.fromSha === sha && move.toSha === headSha && isHeadBoundNote(c, { oldHead: sha, pr: number, repo })) return false;
     if (!isTrustedMarkerAuthor(c) || String(c?.body ?? '').split('\n').some(isLaterVerdictBody)) return true;
     return !informationalProvenance(c?.body, sha, number);
   });
@@ -68,6 +162,16 @@ export function resolveCarryAcrossRebase({ env = process.env, readFile = readFil
     const value = JSON.parse(readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'settings', 'review.json'), 'utf8'))?.carryAcrossRebase;
     if (['on', 'off'].includes(value)) return { value, source: 'settings' };
   } catch { /* default */ }
+  return { value: 'off', source: 'default' };
+}
+
+/** IO: the rebase carry's env > tool > off chain; malformed explicit settings refuse. */
+export function resolveMergeOnlyCarry({ env = process.env, readFile = readFileSync } = {}) {
+  if (Object.hasOwn(env, 'WE_REVIEW_MERGE_ONLY_CARRY')) return { value: env.WE_REVIEW_MERGE_ONLY_CARRY === 'on' ? 'on' : 'off', source: 'env' };
+  try {
+    const value = JSON.parse(readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'settings', 'review.json'), 'utf8'))?.mergeOnlyCarry;
+    if (['on', 'off'].includes(value)) return { value, source: 'settings' };
+  } catch { /* unreadable settings refuse */ }
   return { value: 'off', source: 'default' };
 }
 

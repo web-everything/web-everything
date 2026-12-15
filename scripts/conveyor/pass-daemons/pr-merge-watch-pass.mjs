@@ -21,8 +21,8 @@ import { handoffHome } from '../../operations/handoff-home.mjs';
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sha = v => typeof v === 'string' && /^[a-f0-9]{40}$/i.test(v);
 const minutesValid = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
-const defaults = { readyNotMergingMinutes: 60, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24 };
-const envKeys = ['READY_MINUTES', 'NO_PROGRESS_DRAFT_MINUTES', 'NO_PROGRESS_MINUTES', 'CI_JOB_OVERDUE_FACTOR', 'READY_STUCK_MINUTES', 'SELF_HEAL_STALE_HOURS'];
+const defaults = { readyNotMergingMinutes: 60, noProgressDraftMinutes: 240, noProgressMinutes: 180, ciJobOverdueFactor: 2, readyStuckMinutes: 120, selfHealStaleHours: 24, reviewRunInflightMinutes: 90 };
+const envKeys = ['READY_MINUTES', 'NO_PROGRESS_DRAFT_MINUTES', 'NO_PROGRESS_MINUTES', 'CI_JOB_OVERDUE_FACTOR', 'READY_STUCK_MINUTES', 'SELF_HEAL_STALE_HOURS', 'REVIEW_RUN_INFLIGHT_MINUTES'];
 const thresholdLayer = layer => Object.fromEntries(Object.keys(defaults).map(key =>
   [key, object(layer?.[key]) ? undefined : layer?.[key]]));
 export function resolveMergeWatchSettings({ env = process.env, log = console.error, settingsFiles } = {}) {
@@ -33,7 +33,7 @@ export function resolveMergeWatchSettings({ env = process.env, log = console.err
       const raw = env[`WE_PR_MERGE_WATCH_${envKeys[i]}`];
       return [key, raw?.trim() ? Number(raw) : undefined];
     })),
-    valid: Object.fromEntries(Object.keys(defaults).map(key => [key, v => minutesValid(v) && (key !== 'ciJobOverdueFactor' || v > 0) && (key !== 'readyStuckMinutes' || v <= 1440)])),
+    valid: Object.fromEntries(Object.keys(defaults).map(key => [key, v => minutesValid(v) && (key !== 'ciJobOverdueFactor' || v > 0) && (key !== 'readyStuckMinutes' || v <= 1440) && (key !== 'reviewRunInflightMinutes' || (v > 0 && v < 1440))])),
   });
   log(formatCascadeSourcesLine('prMergeWatch', result));
   return result.value;
@@ -49,7 +49,7 @@ export async function runMergeWatch({ repos = [], gh, now = new Date().toISOStri
   gh ??= ghJson;
   const config = settings ? { ...defaults, ...settings } : resolveMergeWatchSettings({ log });
   const stamp = Date.parse(now);
-  if (!Number.isFinite(stamp) || Object.entries(config).some(([k, v]) => !minutesValid(v) || (k === 'ciJobOverdueFactor' && v <= 0) || (k === 'readyStuckMinutes' && v > 1440))) throw Error('invalid merge-watch time/settings');
+  if (!Number.isFinite(stamp) || Object.entries(config).some(([k, v]) => !minutesValid(v) || (k === 'ciJobOverdueFactor' && v <= 0) || (k === 'readyStuckMinutes' && v > 1440) || (k === 'reviewRunInflightMinutes' && (v <= 0 || v >= 1440)))) throw Error('invalid merge-watch time/settings');
   let calls = 0, delivered = 0, incomplete = false, budgetExhausted = false;
   const read = args => {
     if (calls >= 128) { budgetExhausted = true; throw Error('GitHub evidence tick budget exceeded'); }

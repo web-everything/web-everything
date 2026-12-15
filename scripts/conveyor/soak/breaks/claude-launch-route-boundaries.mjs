@@ -54,7 +54,7 @@ export default {
     for (const shape of [{}, { extraArgs: ['--model', 'opus'], modelReason: 'operator pin' }]) {
       const count = specs.length;
       try {
-        const handle = defaultClaudeProvider({ ...request, ...shape }, { wrapKind: () => true, launchWrapped: wrap });
+        const handle = defaultClaudeProvider({ ...request, ...shape }, { readLivePr: () => ({ open: true }), wrapKind: () => true, launchWrapped: wrap });
         if (handle !== 'pid:42' || specs.length !== count + 1 || specs.at(-1).route.provider !== 'claude') {
           violations.push('sibling CI heal did not launch exactly one Claude worker with route evidence');
         }
@@ -82,10 +82,12 @@ export default {
     }
     let released = 0;
     const sinks = createDispatchSinks({ root: '/repo', mintSessionId: () => sessionId,
+      readLivePr: () => ({ open: true }),
       reserveLane: () => ({ reserved: true, lane: 2, session: 'route-replay' }), releaseLane: () => { released++; },
       sessionCwdFor: () => '/unused', ensureSessionCwd: p => p, resolveSettingsEnv: () => null,
       resolveLaneGrant: () => ({}), grantLanePermission: () => {}, ensureWorktreeIsolation: () => {},
       provider: r => defaultClaudeProvider({ ...r, advisorFor: request.advisorFor }, {
+        readLivePr: () => ({ open: true }),
         wrapKind: () => true, launchWrapped: wrap,
       }),
     });

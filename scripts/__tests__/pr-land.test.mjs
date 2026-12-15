@@ -18,6 +18,9 @@ import { HOME_REASONS } from '../operations/pr-land-reasons.mjs';
 import { REVIEW_LABELS, REVIEW_LABEL_META, READY_TO_MERGE_LABEL, scoreEscalation } from '../lib/review-escalation.mjs';
 import { buildAuthorActorMarker, parseAuthorActorId } from '../lib/review-independence.mjs';
 import { PANEL_LENSES } from '../lib/review-core.mjs';
+import { createHash } from 'node:crypto';
+import { readApprovalRecord, approvalExternalId, APPROVAL_CHECK_NAME, PINNED_APP_ID_SHA256 } from '../lib/approval-record.mjs';
+import redTeamSettings from '../settings/red-team.json';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -1546,5 +1549,55 @@ describe('accepted-head carry — a fresh hold verdict must not re-hold a PR alr
   });
   it('an observed review:human stays held even when accepted at head', () => {
     expect(decideHoldReadyStrip(REVIEW_LABELS.pending, [REVIEW_LABELS.accepted, REVIEW_LABELS.human], { acceptedAtHead: true }).held).toBe(true);
+  });
+});
+
+describe('new push invalidates prior approval until exact-head reapproval', () => {
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+  const RULING_A = 'R474';
+  const RULING_B = 'R475';
+  const APP = redTeamSettings.redTeamGate.appId;
+  const record = (id, headSha, rulingId) => ({
+    id, name: APPROVAL_CHECK_NAME, head_sha: headSha,
+    external_id: approvalExternalId(rulingId, headSha), app: { id: APP },
+    status: 'completed', conclusion: 'success',
+  });
+  const recA = record(101, A, RULING_A);
+  const recB = record(102, B, RULING_B);
+  const read = (checkRuns, headSha = B) => {
+    const gh = vi.fn(() => JSON.stringify({ total_count: checkRuns.length, check_runs: checkRuns }));
+    const result = readApprovalRecord({
+      repo: 'fixture-owner/fixture-repo', headSha, appId: APP, gh, env: {},
+      resolveApp: () => ({ ok: true, appId: APP }),
+    });
+    return { result, gh };
+  };
+
+  it('T1: the injected reader reaches trusted rec-A and returns its ruling for head A', () => {
+    expect(typeof APP).toBe('number');
+    expect(createHash('sha256').update(String(APP)).digest('hex')).toBe(PINNED_APP_ID_SHA256);
+    const { result, gh } = read([recA], A);
+    expect(result).toMatchObject({ ok: true, rulingId: RULING_A });
+    expect(gh).toHaveBeenCalledOnce();
+  });
+
+  it('T3 (M6): a push voids rec-A until rec-B approves head B while rec-A remains', () => {
+    expect(read([recA], A).result).toMatchObject({ ok: true, rulingId: RULING_A });
+    expect(read([recA]).result).toEqual({ ok: false, reason: 'no approval record on head' });
+    expect(read([recA, recB]).result).toMatchObject({ ok: true, rulingId: RULING_B });
+  });
+
+  it('T5 (M2): a short check-run head cannot approve the full head B', () => {
+    expect(read([{ ...recB, head_sha: B.slice(0, 7) }]).result)
+      .toEqual({ ok: false, reason: 'no approval record on head' });
+  });
+
+  it('T5u (M2u, branch a): uppercase record heads normalize to the exact lowercase head', () => {
+    const uppercase = {
+      ...recB, head_sha: B.toUpperCase(),
+      external_id: [RULING_B, B.toUpperCase()].join(String.fromCharCode(64)),
+    };
+    expect(read([uppercase]).result).toMatchObject({ ok: true, rulingId: RULING_B });
   });
 });

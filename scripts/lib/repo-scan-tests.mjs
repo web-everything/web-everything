@@ -45,6 +45,12 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/__tests__/verify-lane.test.mjs', scope: 'files',
+    why: 'pins unknown-subcommand refusal before target repository resolution',
+    matches: (f) => f === 'scripts/verify-lane.mjs',
+    inputs: ['scripts/__tests__/verify-lane.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',

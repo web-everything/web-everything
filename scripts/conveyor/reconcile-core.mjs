@@ -1592,6 +1592,8 @@ function advisoryOutcomeAtSlot(c) {
 function isReviewAcceptComment(c, liveHead) {
   if (!isReviewVerdictComment(c) || !verdictJudged(c, liveHead)) return false;
   const lead = String(c?.body ?? '').trimStart();
+  // Carrying an earlier acceptance consumes no review round and cannot lift a later operator ruling.
+  if (lead.startsWith('📌 review — acceptance re-stamped')) return false;
   if (lead.startsWith(CONVERTED_ADVISORY_NOTE_MARKER)) return false;
   if (lead.startsWith(ADVISORY_NOTE_MARKER)) return advisoryOutcomeAtSlot(c) === ADVISORY_OUTCOMES.ACCEPT;
   // The shared head reader returns only the last head; the sole accept stamp must also judge the live head.

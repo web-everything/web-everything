@@ -87,13 +87,16 @@ import { readReviewCiGate, formatReviewCiSkip } from '../lib/review-ci-gate-io.m
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { writeEndedJobDiagnosis } from './review-job-end-diagnosis.mjs';
+import { ESCALATION_ENV, MAX_CONSUMED_RUN_KEYS, consumedRunKeys, seatTimeoutEscalation } from './review-seat-timeout-escalation.mjs';
 import { heapCapArgs } from '../lib/node-heap-cap.mjs';
 import { execRead, READ_MAX_BUFFER } from '../lib/proc-read.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { laneGitHardeningEnv, laneHistoryProofEnv, scrubGitRepoEnv, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
-import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck } from '../lib/rebase-verdict-carry.mjs';
-import { laterReviewHold } from '../lib/accept-carry-forward.mjs';
+import { contributionPatchId, findCarriableVerdict, decideRebaseVerdictCarry, buildVerdictCarriedMarker, resolveCarryAcrossRebase, resolveCarryAcrossClearedHead, findClearedHeadCarriableVerdict, clearedHeadCarryPrecheck, mergeOnlyMove, resolveMergeOnlyCarry, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal, isHeadBoundNote } from '../lib/rebase-verdict-carry.mjs';
+import { readRedTeamCarry } from '../lib/red-team-carry-machine.mjs';
+import { informationalProvenance } from '../lib/carried-provenance.mjs';
+import { laterReviewHold, latestAcceptRecord, isLaterVerdictBody } from '../lib/accept-carry-forward.mjs';
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
@@ -108,7 +111,7 @@ import { RED_TEAM_STATUS_LABEL_META } from '../lib/red-team-status-label-meta.mj
 import { publishAttention } from './needs-you-feed.mjs';
 
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -477,6 +480,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
   readComments: injectedReadComments, redTeamResultVisible, readRuledEvidence: injectedRuledEvidence, readStandingRuling = standingRulingScope,
   readSeatRecords = () => createRedTeamIo({ root, env }).readRecords({ strict: true }),
   readWitness = key => readRecoveryWitness({ ...key, env, readScorecards: readSeatRecords }), recoveryProbe = defaultRecoveryProbe(),
+  readCarry = key => readRedTeamCarry({ ...key, env }),
   queueBaseline = () => resolveLiveQueueBaseline({ checkoutRoot: root, env }),
   now = Date.now,
   isAlive = pidAlive, readOwnershipRows = createReviewOwnershipReader({ exec, env }),
@@ -704,9 +708,18 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       : { ok: false }),
     // The carry's own resolver is its only source (logged with that source); no timing setting governs it.
     carryAcrossRebaseSetting: () => resolveCarryAcrossRebase({ env, readFile }),
+    mergeOnlyCarrySetting: () => resolveMergeOnlyCarry({ env, readFile }),
+    mergeOnlyMove: move => mergeOnlyMove({ ...move, exec: (file, args, options) => {
+      const targetCwd = planReviewDispatch({ pr: 1, repo: move.repo, home: env.HOME }).laneRepo;
+      return exec(file, args, { ...options, cwd: targetCwd, env });
+    } }),
     carryAcrossClearedHeadSetting: () => resolveCarryAcrossClearedHead({ env, readFile }),
     readSourceRedTeamStatus: ({ repo, pr, head }) => readStatus({ repo, pr, head, env }),
     readSourceRedTeamWitness: ({ repo, pr, head }) => readWitness({ repo, pr, head, env }),
+    readMergeOnlyCarryState: ({ repo, pr, head }) => {
+      const key = { repo, pr, head, env };
+      return { witness: readWitness(key), evidence: readEvidence(key), status: readStatus(key), journal: readCarry(key) };
+    },
     readRedTeamAcceptEvidence,
     readCarryReviews: ({ repo, pr }) => readCompletePrReviews({ repo, pr, env, exec: (args, options) => exec('gh', args, { ...options, cwd: root, env }) }),
     carryHumanClearance: ({ pr, repo }) => {
@@ -717,9 +730,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       { cwd, env: laneGitHardeningEnv(env), encoding: 'utf8', timeout: 300_000, maxBuffer: READ_MAX_BUFFER }));
     },
     readCarryEvidence: ({ pr, repo }) => {
-      const view = JSON.parse(execRead('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid'], { cwd: root, env }));
+      const view = JSON.parse(execRead('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid,labels'], { cwd: root, env }));
       const comments = readCompletePrComments(pr, { repo, exec: (f, a, o) => execRead(f, a, { ...o, cwd: root, env }) });
-      return { headSha: view.headRefOid, comments };
+      return { headSha: view.headRefOid, comments, labels: view.labels };
     },
     contributionPatchId: ({ sha, repo }) => contributionPatchId({ sha,
       exec: (f, a, o) => execRead(f, a, { ...o, cwd: planReviewDispatch({ pr: 1, repo }).laneRepo, env }) }),
@@ -728,6 +741,38 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
         '--to=restamp', '--actor=review-carry', `--new-head=${newHead}`, `--reason=${reason}`],
       { cwd: planReviewDispatch({ pr, repo }).laneRepo, env, encoding: 'utf8', timeout: 180e3 });
       return { ok: r.status === 0, reason: String(r.stderr || r.stdout || r.error || `exit ${r.status}`) };
+    },
+    revokeCarryRestamp: ({ pr, repo, newHead, reason, ownBody }) => {
+      const isStamp = c => c.body?.startsWith('📌 review — acceptance re-stamped after a rebase (no new review)')
+        && c.body.split('\n').includes(reason) && latestAcceptRecord([c])?.sha === newHead;
+      const isEnvelope = c => typeof ownBody === 'string' && c.body === ownBody;
+      const matches = comments => {
+        if (!Array.isArray(comments)) throw Error('restamp rollback comments unreadable');
+        return comments.filter(isTrustedMarkerAuthor).filter(c => isStamp(c) || isEnvelope(c));
+      };
+      try {
+        const stamps = matches(readComments({ repo, pr }));
+        if (!stamps.length) return { ok: true };
+        if (stamps.filter(isStamp).length > 1 || stamps.filter(isEnvelope).length > 1) throw Error('carry restamp rollback identity ambiguous');
+        const edits = stamps.map(stamp => ({ id: stamp.id,
+          body: `Merge-only carry refused; fresh review and red team owed. Revoked carry evidence:\n\n${stamp.body.replaceAll('<!--', '&lt;!--')}` }));
+        for (const edit of edits) {
+          createGhProvider({ exec: (args, options) => exec('gh', args, { ...options, cwd: root,
+            env: { ...env, GH_REPO: repo }, timeout: 60_000 }) }).editComment(repo, edit.id, edit.body, { pr });
+        }
+        const fresh = readComments({ repo, pr });
+        if (matches(fresh).length || edits.some(edit => !fresh.some(c => c.id === edit.id && c.body === edit.body))) throw Error('carry restamp revocation unconfirmed');
+        // The outbox alone cannot authorize a retry: both the planner and publisher require a live result.
+        // Keep its lock/attempt ownership intact; revoking the envelope invalidates this attempt's retry evidence.
+        return { ok: true };
+      } catch (error) {
+        // A failed rollback must leave an independent merge hold, never a usable unverified acceptance.
+        provider.setLabels(repo, pr, { add: 'review:human' });
+        const labels = provider.readPrState(repo, pr).labels;
+        if (!Array.isArray(labels) || !labels.some(label => (typeof label === 'string' ? label : label?.name) === 'review:human'))
+          throw Error('carry restamp revocation and human hold unconfirmed — operator must inspect the PR before retrying', { cause: error });
+        throw Error('carry restamp revocation failed; review:human set — inspect the thread before clearing', { cause: error });
+      }
     },
     postCarryComment: ({ pr, repo, body }) => execRead('gh', ['pr', 'comment', String(pr), `--repo=${repo}`, '--body', body], { cwd: root, env }),
     // The outbox marker outlives a failed attempt, so the on-skip recovery pass retries the carried check (#6606). The
@@ -1512,7 +1557,7 @@ function carryClearedHead({ evidence, expectedHead, pr, repo }, io) {
 }
 
 function runReviewArc({
-  pr, repo, expectedHead, reviewModel = null, redTeamOnly = false, redTeamMode = 'fresh', ruledRerun, preferLane = null, laneWaitMs = REVIEW_JOB_LANE_WAIT_MS, loopTimeoutMs = resolveLoopTimeoutMs(), pid = process.pid, onSessionSlug,
+  pr, repo, expectedHead, reviewModel = null, redTeamOnly = false, redTeamMode = 'fresh', carryOnly = false, ruledRerun, preferLane = null, laneWaitMs = REVIEW_JOB_LANE_WAIT_MS, loopTimeoutMs = resolveLoopTimeoutMs(), pid = process.pid, onSessionSlug,
 } = {}, io, seatsBox = {}) {
   const planned = planReviewDispatch({ pr, repo });
   const slug = planned.sessionSlug;
@@ -1546,7 +1591,7 @@ function runReviewArc({
     const prev = io.readPrevCompletion(slug);
     seatsBox.prevCompletion = prev;
     if (!redTeamOnly) io.report({ session: slug, kind: 'review', pr: String(planned.pr), repo: planned.repo, status: 'started', timeoutMs: loopTimeoutMs });
-    if (!redTeamOnly && typeof io.carryHumanClearance === 'function') {
+    if (!redTeamOnly && !carryOnly && typeof io.carryHumanClearance === 'function') {
       try {
         const carry = io.carryHumanClearance({ pr: planned.pr, repo: planned.repo });
         if (carry?.carried) {
@@ -1564,6 +1609,7 @@ function runReviewArc({
         io.log(`review-job ${slug}: human clearance carry unavailable (${reason}) — normal review`);
       }
     }
+    let carryReason = 'no proven identical contribution to carry', carryRestamp;
     if (!redTeamOnly && typeof io.carryAcrossRebaseSetting === 'function') {
       try {
         const setting = io.carryAcrossRebaseSetting();
@@ -1571,7 +1617,38 @@ function runReviewArc({
         if (setting.value === 'on') {
           const evidence = io.readCarryEvidence({ pr: planned.pr, repo: planned.repo });
           if (!/^[0-9a-f]{40}$/.test(evidence?.headSha ?? '') || !Array.isArray(evidence?.comments)) throw Error('carry evidence unreadable');
-          const prior = findCarriableVerdict({ ...evidence, pr: planned.pr });
+          const readLive = () => { const live = io.readCarryEvidence({ pr: planned.pr, repo: planned.repo });
+            if (carryOnly) {
+              const state = io.readMergeOnlyCarryState?.({ pr: planned.pr, repo: planned.repo, head: expectedHead });
+              const refusal = mergeOnlyCarryStateRefusal(state);
+              if (refusal) throw Error(refusal);
+            }
+            return { ...live, reviews: typeof io.readCarryReviews === 'function' ? io.readCarryReviews({ pr: planned.pr, repo: planned.repo }) : live?.reviews }; };
+          let move, ownBody;
+          if (carryOnly) {
+            const setting = io.mergeOnlyCarrySetting?.(); io.log(`review-job: mergeOnlyCarry=${setting?.value} (${setting?.source})`);
+            if (setting?.value !== 'on') throw Error('mergeOnlyCarry is off or unreadable');
+            if (typeof io.revokeCarryRestamp !== 'function') throw Error('carry restamp revocation unavailable');
+            if (expectedHead !== evidence.headSha) throw Error('head changed after planning');
+            const live = readLive();
+            if (live.headSha !== expectedHead || !mergeOnlyCarryAllowed(live) || laterReviewHold(live.reviews)) throw Error('live carry evidence unreadable or holding');
+            Object.assign(evidence, live);
+            move = io.mergeOnlyMove?.({ fromSha: latestAcceptRecord(evidence.comments)?.sha, toSha: evidence.headSha, repo: planned.repo });
+            if (move?.ok !== true) throw Error(move?.reason ?? 'merge-only proof unavailable');
+          }
+          const prior = findCarriableVerdict({ ...evidence, pr: planned.pr, repo: planned.repo, move });
+          const recheck = () => { if (!carryOnly) return;
+            // Apply the source provenance rule used by findCarriableVerdict here too. A bare
+            // card-queued gate is valid carry evidence even though the general approval guard holds it.
+            const live = readLive(), comments = live.comments?.filter(c => !(isTrustedMarkerAuthor(c)
+              && (c.body === ownBody || (!String(c.body ?? '').split('\n').some(isLaterVerdictBody)
+                && informationalProvenance(c.body, prior.sha, planned.pr))))
+              && !isHeadBoundNote(c, { oldHead: prior.sha, pr: planned.pr, repo: planned.repo }));
+            // A restamp is not a new review: holds between source acceptance and restamp still stand.
+            const record = latestAcceptRecord(comments, live.reviews, { sha: prior.sha });
+            if (live.headSha !== expectedHead || !Array.isArray(live.comments) || !mergeOnlyCarryAllowed(live) || laterReviewHold(live.reviews)
+              || !record || record.sha !== prior.sha || record.laterVerdict || record.laterBodyDerivedHold) throw Error('live carry evidence changed or holding');
+          };
           if (prior) {
             const priorPatchId = io.contributionPatchId({ sha: prior.sha, repo: planned.repo });
             const headPatchId = io.contributionPatchId({ sha: evidence.headSha, repo: planned.repo });
@@ -1583,8 +1660,11 @@ function runReviewArc({
                 ? prior.advisoryBody.replace(redTeamMarker(planned.pr, prior.sha), redTeamMarker(planned.pr, evidence.headSha)) : null;
               if (!isPublishableRedTeamResult(parseRedTeamComment(carriedAdvisory)))
                 throw Error('carried red-team result is not publishable on the new head');
-              const stamped = io.restampVerdict({ pr: planned.pr, repo: planned.repo, newHead: evidence.headSha,
-                reason: `${decision.reason}; from ${prior.sha}; patch-id ${headPatchId}` });
+              recheck();
+              const restamp = { pr: planned.pr, repo: planned.repo, newHead: evidence.headSha,
+                reason: `${decision.reason}; from ${prior.sha}; patch-id ${headPatchId}${carryOnly ? `; carry-attempt ${randomUUID()}` : ''}` };
+              if (carryOnly) carryRestamp = restamp;
+              const stamped = io.restampVerdict(restamp);
               if (!stamped?.ok) throw Error(`restamp refused: ${stamped?.reason ?? 'unknown error'}`);
               // Carry only the gate decisions made on the result being carried, named by that result (PR #5482).
               const decided = prior.advisory ? liveResultGateState(evidence.comments, planned.pr, prior.sha) : null;
@@ -1593,12 +1673,16 @@ function runReviewArc({
                   : [...decided.outcomes].map(outcome => redTeamGateMarker(planned.pr, evidence.headSha, outcome, decided.resultId));
               const body = [...gate, buildVerdictCarriedMarker({ fromSha: prior.sha, toSha: evidence.headSha, patchId: headPatchId }),
                 'Review verdict carried across an identical contribution.',
-                carriedAdvisory].join('\n');
+                carriedAdvisory].join('\n'); // Keep the reason in the separate restamp comment; the envelope must remain exact.
               // #6606: mark the check owed BEFORE the comment. Recovery skips a head whose result is on it, so a crash
               // between the comment and the publication must still leave a marker for the retry to find.
-              try { io.markCarriedCheckOwed?.({ pr: planned.pr, repo: planned.repo, headSha: evidence.headSha }); }
-              catch (error) { io.log(`review-job ${slug}: carried-check retry marker not written (${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)})`); }
-              io.postCarryComment({ pr: planned.pr, repo: planned.repo, body });
+              recheck(); try { io.markCarriedCheckOwed?.({ pr: planned.pr, repo: planned.repo, headSha: evidence.headSha }); }
+              catch (error) { if (carryOnly) throw error; io.log(`review-job ${slug}: carried-check retry marker not written (${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)})`); }
+              recheck(); ownBody = body;
+              if (carryOnly) carryRestamp.ownBody = body;
+              const posted = io.postCarryComment({ pr: planned.pr, repo: planned.repo, body });
+              if (carryOnly && posted?.ok === false) throw Error('carry comment refused');
+              recheck();
               let checkPublished = false;
               try {
                 const published = io.publishCarriedCheck({ pr: planned.pr, repo: planned.repo, headSha: evidence.headSha });
@@ -1610,13 +1694,22 @@ function runReviewArc({
               classified = { outcome: 'carried', fromSha: prior.sha, headSha: evidence.headSha, patchId: headPatchId, checkPublished };
               return result(classified);
             }
-          } else {
+          } else if (!carryOnly) {
             classified = carryClearedHead({ evidence, expectedHead, pr: planned.pr, repo: planned.repo }, io);
             if (classified) return result(classified);
           }
         }
-      } catch (e) { io.log(`review-job ${slug}: verdict carry unavailable (${tail(e?.message ?? e, 300)}) — normal review`); }
+      } catch (e) { carryReason = tail(safeErrorText(e).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300);
+        if (carryOnly && carryRestamp) {
+          try {
+            const revoked = io.revokeCarryRestamp(carryRestamp);
+            if (revoked?.ok !== true) throw Error('carry restamp revocation unconfirmed; inspect the PR before retrying');
+          } catch (error) { carryReason += `; ${tail(safeErrorText(error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' '), 300)}`; }
+        }
+        if (!carryOnly) io.log(`review-job ${slug}: verdict carry unavailable (${carryReason}) — normal review`); }
     }
+    if (carryOnly) { io.log(`review-job ${slug}: merge-only carry refused (${carryReason}) — fresh review and red team owed`);
+      classified = { outcome: 'carry-refused', reason: carryReason }; return result(classified); }
 
     // NO pre-release of this slug's lease. The job slot above proves no live JOB owns the slug, but not that no
     // live SESSION does (the `--mode=session` path, or a session dispatched just before a switch-over and not yet
@@ -1852,7 +1945,7 @@ function runReviewArc({
   } finally {
     const done = classified ?? { outcome: BLOCKED_ON_INFRA, label: 'review-job exited without an outcome' };
     if (done.reason === 'juror-timeout') {
-      try { io.writeEnded({ slug, pid }, done); }
+      try { io.writeEnded({ slug, pid }, { ...done, reviewModel: reviewModel ?? null }); }
       catch (e) { io.log(`review-job ${slug}: FAILED to write timeout ended record — ${tail(e?.message ?? e, 200)}`); }
     }
     try {
@@ -1871,6 +1964,38 @@ function runReviewArc({
 
 // ── THE DISPATCH (what the daemon calls) ───────────────────────────────────────────────────────────────────────
 
+/** Bounded diagnostic evidence. Only ENOENT proves absence; other failures retain the evidence. */
+function readSeatTimeoutRecord(slug, dir, kind, fs) {
+  let fd;
+  try {
+    // A FIFO must not block before fstat can reject the opened descriptor.
+    fd = fs.openSync(diagnosticPath(slug, dir, kind), constants.O_RDONLY | constants.O_NONBLOCK);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 64 * 1024) throw Error('diagnostic record is not a bounded regular file');
+    const bytes = Buffer.alloc(64 * 1024 + 1);
+    const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    if (count > 64 * 1024 || count !== stat.size) throw Error('diagnostic record oversized or changed while reading');
+    const record = JSON.parse(bytes.subarray(0, count).toString('utf8'));
+    if (!record || typeof record !== 'object' || Array.isArray(record)
+      || kind === 'escalation' && consumedRunKeys(record) === null) throw Error('malformed diagnostic record');
+    return { state: 'ok', record };
+  } catch (error) {
+    return error.code === 'ENOENT' ? { state: 'absent' } : { state: 'read-failed', reason: 'diagnostic record unreadable or malformed' };
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+function writeSeatTimeoutEscalation(slug, dir, record, { final = false } = {}) {
+  const path = diagnosticPath(slug, dir, 'escalation');
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+    renameSync(tmp, path);
+  } finally { rmSync(tmp, { force: true }); }
+  // Exactly one history row per attempt, after the pid is known (or a failed spawn is established).
+  if (final) appendFileSync(join(dirname(path), 'seat-timeout-escalations.jsonl'), `${JSON.stringify(record)}\n`);
+}
+
 /**
  * Start ONE review job for `repo#pr`, detached, and return at once — the daemon never waits on a review. Same
  * guards as the session path (`planReviewDispatch`, `assertNotALaneCheckout`, `assertMainNotStale`), plus two
@@ -1884,11 +2009,15 @@ function runReviewArc({
 export function dispatchReviewJob({
   careLevel = 'none', scopePaths = [], escalationReason = [],
   leaseHeld = () => true,
-  ciGate = readReviewCiGate, advisoryCiWaiver = null, redTeamOnly = false, redTeamMode = 'fresh',
+  ciGate = readReviewCiGate, advisoryCiWaiver = null, redTeamOnly = false, redTeamMode = 'fresh', carryOnly = false,
   pr, repo, preferLane = null, root = REPO_ROOT, env = process.env, now = Date.now(), checkStaleness,
   dir = reviewJobsDir(env, root),
   spawnJob = defaultSpawnJob,
   readCompletion = (slug) => { try { return tryReadCompletion(slug); } catch { return null; } },
+  diagnosticIo = { openSync, fstatSync, readSync, closeSync },
+  readEnded = (slug) => { const read = readSeatTimeoutRecord(slug, dir, 'ended', diagnosticIo); return read.state === 'ok' ? read.record : null; },
+  readEscalation = (slug) => readSeatTimeoutRecord(slug, dir, 'escalation', diagnosticIo),
+  writeEscalation = (slug, record, options) => writeSeatTimeoutEscalation(slug, dir, record, options),
   resolveSettingsEnv = () => resolveGhShimSettingsEnv(undefined, { env }),
   isAlive = pidAlive,
   checkoutExists = existsSync, home = homedir(), expectedHead, ruledRerun, io = createReviewJobIo({ root, env }),
@@ -1933,21 +2062,75 @@ export function dispatchReviewJob({
   delete childEnv[ACTOR_ENV];
   mkdirSync(dir, { recursive: true });
   if (leaseHeld() !== true) throw Error('dispatch lease lost');
-  const jobPid = spawnJob({
+  let decision = null, consumption = null;
+  if (!redTeamOnly && !carryOnly) {
+    let consumed;
+    try { consumed = readEscalation(slug); }
+    catch { consumed = { state: 'read-failed' }; }
+    const runKeys = consumed?.state === 'absent' ? [] : consumed?.state === 'ok' ? consumedRunKeys(consumed.record) : null;
+    if (runKeys === null) {
+      io.log(`review-job ${slug}: seat-timeout escalation skipped: consumption record unreadable; dispatching unchanged; operator must inspect the diagnostic`);
+    } else if (runKeys.length >= MAX_CONSUMED_RUN_KEYS) {
+      io.log(`review-job ${slug}: seat-timeout escalation skipped: consumption history full; dispatching unchanged without evicting keys; operator must investigate recurring timeouts`);
+    } else {
+      let ended;
+      try { ended = readEnded(slug); }
+      catch { io.log(`review-job ${slug}: seat-timeout escalation skipped: timeout record unreadable; dispatching unchanged; operator must inspect the diagnostic`); }
+      decision = seatTimeoutEscalation({ ended, consumed: consumed.state === 'ok' ? consumed.record : null, tier, env });
+      if (decision) {
+        // The daemon's dispatch lease owns this read/consume/spawn transaction. Recheck after every injected read.
+        if (leaseHeld() !== true) throw Error('dispatch lease lost');
+        const liveRefusal = expectedHeadRefusal(expectedHead, { pr, repo }, io, { required: true });
+        if (liveRefusal) return { pr, repo, ...liveRefusal };
+        consumption = { runKey: decision.runKey, runKeys: [...runKeys, decision.runKey], fromRunId: decision.fromRunId, result: decision.result,
+          at: new Date(now).toISOString(), pinnedHead: expectedHead ?? null, jobPid: null };
+        try { writeEscalation(slug, consumption); }
+        catch {
+          decision = null; consumption = null;
+          io.log(`review-job ${slug}: seat-timeout escalation skipped: consumption record unwritable; dispatching unchanged; operator must repair the diagnostic store`);
+        }
+      }
+    }
+  }
+  let jobPid;
+  try {
+    if (leaseHeld() !== true) throw Error('dispatch lease lost');
+    jobPid = spawnJob({
     argv: [THIS_FILE, 'run', `--pr=${planned.pr}`, `--repo=${planned.repo}`,
-      ...(tier === 'opus' ? ['--review-model=opus'] : []),
+      ...(tier === 'opus' || decision?.model ? ['--review-model=opus'] : []),
       ...(redTeamOnly ? [`--red-team-only=${redTeamMode}`] : []),
+      ...(carryOnly ? ['--carry-only'] : []),
       ...(ruledRerun ? [`--ruled-rerun=${ruledRerun}`] : []),
       ...(expectedHead === undefined ? [] : [`--expected-head=${expectedHead}`]),
       ...(Number.isInteger(preferLane) && preferLane > 0 ? [`--prefer-lane=${preferLane}`] : [])], cwd: root, env: childEnv, logPath,
-  });
-  // Claim the slot for the child NOW, so the very next reader (a tick 120s later, or a status tag this same
-  // tick) sees it — the child's own claim then finds its own pid already recorded and proceeds.
+    });
+  } catch (error) {
+    if (consumption) {
+      io.log(`review-job ${slug}: escalation spent; spawn failed; dispatch will not retry this timeout id`);
+      if (leaseHeld() === true) {
+        try { writeEscalation(slug, consumption, { final: true }); }
+        catch { io.log(`review-job ${slug}: escalation history unwritable; operator must inspect the consumed timeout record`); }
+      }
+    }
+    throw error;
+  }
+  // Record a spawned child before any post-spawn lease refusal or diagnostic update: even a dispatcher
+  // that has lost its lease must leave the live child visible to the next dispatch's deduplication check.
   if (Number.isInteger(jobPid)) {
     writeJobRecord({ slug, pr: planned.pr, repo: planned.repo, pid: jobPid, startedAt: new Date(now).toISOString(), cwd: root }, dir);
   }
+  if (consumption) {
+    const spawned = Number.isInteger(jobPid) && jobPid > 0;
+    if (leaseHeld() !== true) throw Error('dispatch lease lost');
+    try { writeEscalation(slug, { ...consumption, jobPid: spawned ? jobPid : null }, { final: true }); }
+    catch { io.log(`review-job ${slug}: escalation pid/history unwritable; consumption remains spent; operator must inspect the job and diagnostic store`); }
+    if (!spawned) io.log(`review-job ${slug}: escalation spent; spawn failed to return a pid; dispatch will not retry this timeout id`);
+    else if (decision.result === 'escalated') io.log(`review-job ${slug}: seat-timeout escalation — prior run ${decision.fromRunId} (${decision.lens} ${decision.fromModel} timed out at ${decision.timeoutMs}ms on ${decision.fromHead}) → --review-model=opus, pinned head ${expectedHead}`);
+    else if (decision.result === 'exhausted') io.log(`review-job ${slug}: seat-timeout escalation exhausted — prior run ${decision.fromRunId} was already opus (${decision.lens}, ${decision.fromHead}); dispatching unchanged`);
+    else io.log(`review-job ${slug}: seat-timeout retry consumed: ${decision.result}; ${ESCALATION_ENV}=${decision.result === 'disabled' ? 'disabled' : 'enabled'} (${env[ESCALATION_ENV] === undefined ? 'standard default' : 'environment'}); dispatching unchanged`);
+  }
   if (floored && Number.isInteger(jobPid)) writeLineSync(2, `review-floor: ${planned.repo}#${planned.pr} requires-review → tier ${tier} (job pid ${jobPid})`);
-  return { ...base, jobPid: Number.isInteger(jobPid) ? jobPid : null };
+  return { ...base, jobPid: Number.isInteger(jobPid) ? jobPid : null, escalation: decision };
 }
 
 /** The real detached spawn: stdout/stderr appended to the job's own log, the child unref'd so the daemon's
@@ -2125,6 +2308,7 @@ export function runReviewJobCli(argv = process.argv.slice(2), { runJob = runRevi
         return;
       }
       const out = runJob({ pr: flag('pr'), repo: flag('repo'), redTeamOnly, redTeamMode, onSessionSlug,
+        ...(rest.includes('--carry-only') ? { carryOnly: true } : {}),
         ...(flag('ruled-rerun') === undefined ? {} : { ruledRerun: flag('ruled-rerun') }),
         ...(reviewModel ? { reviewModel } : {}),
         ...(flag('expected-head') === undefined ? {} : { expectedHead: flag('expected-head') }),

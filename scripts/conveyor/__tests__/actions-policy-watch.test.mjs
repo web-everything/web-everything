@@ -31,6 +31,109 @@ const bodyFeeds = [
   '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>body-atom</id><title>Actions update</title><summary>short</summary><content type="html">The allow policy will sunset.</content></entry></feed>',
 ];
 
+describe('actions-policy-watch evaluator contract', () => {
+  const valid = { event: cfg.event, workflows: [cfg.expectedWorkflowPath] };
+  const watch = (xml = quietFeed, rules = [valid], enforcement = 'active') => runWatch({
+    cfg, org: 'fixture-org', seen: new Set(),
+    ghApi: async () => JSON.stringify({ id: cfg.policyId, enforcement, rules }),
+    fetchFeed: async () => parseFeed(xml),
+  });
+  const rss = (title) => `<rss><channel><item><guid>entity</guid><title>${title}</title></item></channel></rss>`;
+  const unreadable = (result) => {
+    expect(result.policy.status).toBe('ok');
+    expect(result.feed.status).toBe('unknown');
+    expect(result.feed.reason).toEqual(expect.stringMatching(/\S/));
+    expect(result.changelog).toEqual([]);
+    expect(result.alerts).toEqual([expect.stringMatching(/^needs-you: changelog feed unreadable/)]);
+  };
+
+  // T1's null input is also pinned by "rejects unrecognized rule evidence" below.
+  it.each([
+    ['null', null], ['bare string', 'x'],
+    ['missing workflows', { event: cfg.event }],
+    ['string workflows', { event: cfg.event, workflows: cfg.expectedWorkflowPath }],
+    ['numeric member', { event: cfg.event, workflows: [42] }],
+    ['null member', { event: cfg.event, workflows: [cfg.expectedWorkflowPath, null] }],
+    ['empty event', { event: '', workflows: [cfg.expectedWorkflowPath] }],
+    ['blank event', { event: '  ', workflows: [cfg.expectedWorkflowPath] }],
+    ['empty workflow', { event: cfg.event, workflows: [''] }],
+    ['blank workflow', { event: cfg.event, workflows: ['  '] }],
+  ])('T1/T2/T11 malformed rule %s beside the allowed workflow is unknown', async (_name, rule) => {
+    const result = await watch(quietFeed, [valid, rule]);
+    expect(result.policy.status).toBe('unknown');
+    expect(result.policy.reason).toEqual(expect.stringMatching(/\S/));
+    expect(result.feed.status).toBe('ok');
+  });
+
+  it.each([
+    '<rss><channel><item><guid>truncated</guid><title>allow-policy</title></item>',
+    '<feed><entry><id>truncated</id><title>allow-policy</title></entry>',
+    '<rss><channel><item><guid>truncated</guid><title>allow-policy</title></channel></rss>',
+  ])('T3 a truncated feed is unknown even when it names the sunset: %s', async (xml) => {
+    unreadable(await watch(xml));
+  });
+
+  it.each([
+    ['T4 Atom content', bodyFeeds[1], 'body-atom'],
+    ['T5 RSS content:encoded', bodyFeeds[0], 'body-rss'],
+    ['T5 RSS title and content:encoded', bodyFeeds[0].replace('Actions update', 'allow-policy'), 'body-rss'],
+    ['T10 RSS CDATA closing tags', '<rss><channel><item><guid>cdata-rss</guid><title>Update</title><content:encoded><![CDATA[see </item> and </channel> allow-policy]]></content:encoded></item></channel></rss>', 'cdata-rss'],
+    ['T10 Atom CDATA closing tags', '<feed><entry><id>cdata-atom</id><title>Update</title><content type="html"><![CDATA[see </entry> and </feed> allow-policy]]></content></entry></feed>', 'cdata-atom'],
+  ])('%s raises exactly one keyword alert keyed by the item id', async (_name, xml, id) => {
+    expect(parseFeed(xml)).toHaveLength(1);
+    const result = await watch(xml);
+    expect(result.feed.status).toBe('ok');
+    expect(result.changelog.map((item) => item.id)).toEqual([id]);
+    expect(result.alerts).toEqual([`needs-you: changelog "${result.changelog[0].title}" mentions the allow-policy (${id})`]);
+  });
+
+  it.each([
+    ['decimal', 'allow&#45;policy', 'allow-policy', 1],
+    ['hex', 'allow&#x2d;policy', 'allow-policy', 1],
+    ['lt and gt', '&lt;allow-policy&gt;', '<allow-policy>', 1],
+    ['quot', '&quot;allow-policy&quot;', '"allow-policy"', 1],
+    ['amp', 'allow-policy &amp; more', 'allow-policy & more', 1],
+    ['apos', '&apos;allow-policy&apos;', "'allow-policy'", 1],
+    ['double encoded', 'allow&amp;#45;policy', 'allow&#45;policy', 0],
+  ])('T6 entities are decoded once: %s', async (_name, encoded, title, count) => {
+    const xml = rss(encoded);
+    expect(parseFeed(xml)[0].title).toBe(title);
+    const result = await watch(xml);
+    expect(result.feed.status).toBe('ok');
+    expect(result.alerts).toEqual(count ? [`needs-you: changelog "${title}" mentions the allow-policy (entity)`] : []);
+  });
+
+  it('T7 accepts a healthy policy and trailing feed whitespace and comments', async () => {
+    const result = await watch(`${quietFeed}\n<!-- trailing comment -->\n`);
+    expect(result.policy.status).toBe('ok');
+    expect(result.feed.status).toBe('ok');
+    expect(result.alerts).toEqual([]);
+  });
+
+  it.each(['&#0;', '&#xD800;', '&#xDFFF;', '&#1114112;'])(
+    'T8 invalid character reference %s reports unknown without throwing or a keyword alert', async (reference) => {
+      unreadable(await watch(rss(`allow-policy ${reference}`)));
+    },
+  );
+  it('T9 a trailing processing instruction is unknown', async () => {
+    unreadable(await watch(`${quietFeed}<?xml-stylesheet href="x"?>`));
+  });
+  it('T10 unterminated CDATA is unknown with only an unreadable-feed alert', async () => {
+    unreadable(await watch('<rss><channel><item><guid>unfinished</guid><content:encoded><![CDATA[allow-policy</content:encoded></item></channel></rss>'));
+  });
+  // Matching-event empty arrays remain pinned by "rejects an empty %s workflow list" below.
+  it('T11 skips a well-formed non-matching event with empty workflows', async () => {
+    expect((await watch(quietFeed, [valid, { event: 'push', workflows: [] }])).policy.status).toBe('ok');
+  });
+  it.each([
+    ['disabled', false], ['disabled', true], ['evaluate', false], ['evaluate', true],
+  ])('T11 enforcement %s takes precedence over rule validation (null rule=%s)', async (enforcement, malformed) => {
+    const result = await watch(quietFeed, malformed ? [valid, null] : [valid], enforcement);
+    expect(result.policy.status).toBe('drift');
+    expect(result.policy.reason).toEqual(expect.stringMatching(/\S/));
+  });
+});
+
 describe('actions-policy-watch production regressions', () => {
   it.each([
     '<rss><channel><item>', '<feed><entry>',

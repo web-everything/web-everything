@@ -8,16 +8,27 @@ import { tmpdir } from 'node:os';
 import { buildCarryRecordBody } from '../../lib/human-clearance-carry.mjs';
 import { normalizeDiffFingerprint, parseLatestHumanClearedSha } from '../../lib/review-escalation.mjs';
 import { latestAcceptRecord } from '../../lib/accept-carry-forward.mjs';
-import { redTeamResultCommentForHead } from '../../lib/red-team-gate.mjs';
+import { redTeamForHead, redTeamResultCommentForHead, isPublishableRedTeamResult } from '../../lib/red-team-gate.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { planRedTeamOnSkip } from '../../lib/review-red-team-on-skip.mjs';
 import { resolveCarryAcrossClearedHead } from '../../lib/rebase-verdict-carry.mjs';
-import { redTeamStatusDir } from '../../lib/drain-red-team-evidence.mjs';
+import { redTeamStatusDir, readCarriedCheckUnpublished, createCarriedCheckPublisher } from '../../lib/drain-red-team-evidence.mjs';
+import { publishRedTeamCheckFromLive } from '../../lib/red-team-check-run.mjs';
 import * as mechanicalCarrySetting from '../../lib/human-clearance-mechanical-carry-setting.mjs';
 import { parseVerdictCarriedMarker } from '../../lib/rebase-verdict-carry.mjs';
 import { gateOutcomesForHead, parseRedTeamComment, redTeamGateMarker, redTeamResultId } from '../../lib/red-team-gate.mjs';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
+import * as dispatchPlanning from '../review-dispatch.mjs';
+import { buildExitRulingMark } from '../../conveyor/exit-ruling-mark.mjs';
+import { buildMqFailureRoute } from '../../lib/mq-failure-route.mjs';
+import { reviewRounds } from '../../conveyor/takeover-budget.mjs';
+import { planReconcile } from '../../conveyor/reconcile-core.mjs';
+vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
+const { readFileSync: readRollbackBody } = await vi.importActual('node:fs');
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
+const checkApp = { id: 1 };
 const trusted = body => ({ author: { login: 'chalbert' }, body });
+const idleWitness = () => ({ rawWriter: { parsed: null }, seats: [], markers: { retry: false, redispatch: null } });
 // #6606: a carry needs a publishable result on the source head. This is the canonical policy-clear result, and the
 // gate decision is bound to it, as the gate records one (a carry moves only decisions made on the carried result).
 const clearA = `<!-- we:red-team-advisory pr=1 rev=${a} -->\n\nRed team not required on this head: not owed (stored review)`;
@@ -34,6 +45,333 @@ function fixture() {
     runExtraSeats: vi.fn(), runRedTeam: vi.fn(), startSpeculativeRedTeam: vi.fn(), speculativeRedTeamSetting: () => ({ enabled: true }),
   };
 }
+describe('merge-only carry jobs', () => {
+  const state = usePolicyFixture(Date.parse('2026-12-13T13:00:00Z'));
+  const repo = 'web-everything/web-everything';
+  let planner;
+  beforeEach(() => { planner = vi.spyOn(dispatchPlanning, 'planReviewDispatch').mockReturnValue({ pr: 1, repo, laneRepo: state.root, sessionSlug: 'review-fixture' }); });
+  afterEach(() => planner.mockRestore());
+  function onlyFixture(withHeadBoundNotes = true) {
+    const io = fixture(), comments = [trusted(`<!-- reviewed-sha: ${a} -->`), trusted(clearA), trusted(gateA),
+      trusted(buildExitRulingMark({ repo, pr: 1, head: a, fixRounds: 0, reviewRounds: 0, key: 'review.loop.exit.PR1', setAt: '2026-12-13 12:00 ET' })),
+      // Only producer-rendered, head-bound CI evidence can cross the merge proof.
+      { author: { login: 'plateau-merger' }, body: buildMqFailureRoute({ repo, pr: 1, head: a,
+        complete: true, failureProven: true, failedJobs: ['test'], testFiles: [], assertions: [] }) }]
+      .filter((_, index) => withHeadBoundNotes || index < 3);
+    comments.forEach((c, i) => { c.id = `fixture-${i}`; c.createdAt = `2026-12-13T12:0${i}:00Z`; });
+    return { ...io, root: state.root, now: () => Date.parse('2026-12-13T13:00:00Z'),
+      mergeOnlyCarrySetting: () => ({ value: 'on', source: 'fixture' }),
+      mergeOnlyMove: vi.fn(() => ({ ok: true, fromSha: a, toSha: b, patchId: p })),
+      readMergeOnlyCarryState: vi.fn(() => ({ witness: idleWitness(),
+        evidence: { inFlight: false, queued: false, recorded: false, seatRecorded: false }, status: null, journal: null })),
+      readCarryEvidence: vi.fn(() => ({ headSha: b, comments: [...comments], labels: ['review:accepted'], reviews: [] })),
+      acquireLane: vi.fn(() => { throw Error('carry-only acquired a lane'); }), carryHumanClearance: vi.fn(),
+      restampVerdict: vi.fn(({ reason }) => { comments.push({ ...trusted(`📌 review — acceptance re-stamped after a rebase (no new review)\n\n${reason}\n<!-- reviewed-sha: ${b} -->`), id: 'IC_carry_attempt', createdAt: '2026-12-13T12:10:00Z' }); return { ok: true }; }),
+      revokeCarryRestamp: vi.fn(({ reason }) => { for (const comment of comments) if (comment.body.split('\n').includes(reason)) comment.body = comment.body.replaceAll('<!--', '&lt;!--'); return { ok: true }; }),
+      postCarryComment: vi.fn(({ body }) => { comments.push({ ...trusted(body), id: 'IC_carry_envelope', createdAt: '2026-12-13T12:11:00Z' }); return { ok: true }; }) };
+  }
+  const run = io => runReviewJob({ pr: 1, repo, expectedHead: b, carryOnly: true }, io);
+  const noRound = io => { for (const key of ['acquireLane', 'runLoop', 'runExtraSeats', 'runRedTeam', 'startSpeculativeRedTeam', 'carryHumanClearance']) expect(io[key]).not.toHaveBeenCalled(); };
+  function wireRollback(io) {
+    const env = { WE_SHARED_RUNS_DIR: join(state.root, 'runs'), WE_RED_TEAM_CHECK_LOCK_DIR: join(state.root, 'locks') };
+    const real = createReviewJobIo({ root: state.root, env,
+      readComments: () => io.readCarryEvidence().comments,
+      exec: (file, args) => {
+        expect(file).toBe('gh'); expect(args).toContain('graphql');
+        const id = args.find(arg => arg.startsWith('id=')).slice(3);
+        io.readCarryEvidence().comments.find(c => c.id === id).body = readRollbackBody(args.find(arg => arg.startsWith('body=@')).slice(6), 'utf8');
+        return JSON.stringify({ data: { updateIssueComment: { issueComment: { id } } } });
+      } });
+    io.revokeCarryRestamp = vi.fn(real.revokeCarryRestamp);
+    io.markCarriedCheckOwed = vi.fn(real.markCarriedCheckOwed);
+    return () => readCarriedCheckUnpublished({ repo, pr: 1, head: b, env });
+  }
+  function assertRefusedRecovery(io, readCarriedCheck) {
+    const { comments } = io.readCarryEvidence();
+    expect(redTeamResultCommentForHead(comments, 1, b)).toBeNull();
+    expect(gateOutcomesForHead(comments, 1, b).size).toBe(0);
+    expect(comments.some(c => parseVerdictCarriedMarker(c.body)?.toSha === b)).toBe(false);
+    const rows = planRedTeamOnSkip({ repo, refusals: [{ kind: 'already-reviewed-head', prNumber: 1 }],
+      rawPrs: [{ number: 1, headRefOid: b, comments, labels: ['review:accepted'], reviews: [] }], now: 1000, env: {},
+      readEvidence: () => ({ ok: false, reason: 'review-unfinished' }), readStatus: () => null, readSeal: null,
+      setting: { enabled: true, retryCooldownMin: 0 }, readCarriedCheck, readReviewRuns: () => [],
+      headNeverReviewed: () => false, lastDispatch: new Map() });
+    // No completed review exists on this head: recovery must re-owe review, never settle or republish it.
+    expect(rows[0]).toMatchObject({ action: 'skip', why: 'review-unfinished', escalate: true });
+    if (readCarriedCheck()) {
+      // Even a retry already queued before rollback must revalidate the thread before writing a check.
+      const env = { WE_SHARED_RUNS_DIR: join(state.root, 'runs'), WE_RED_TEAM_CHECK_LOCK_DIR: join(state.root, 'locks') };
+      const gh = vi.fn(() => { throw Error('unexpected publication'); });
+      const clearHold = vi.fn();
+      const publish = createCarriedCheckPublisher({ env, writer: {
+        publish: options => publishRedTeamCheckFromLive({ ...options, env, appId: checkApp.id, gh,
+          readLive: () => ({ headRefOid: b, labels: ['review:accepted'] }), readComments: () => comments,
+          readStandingRuling: () => null }), clearHold,
+      } });
+      expect(publish({ repo, pr: 1, headSha: b })).toMatchObject({ ok: false, reason: 'live red-team check not clear: no trusted red-team result on live head' });
+      expect(gh).not.toHaveBeenCalled(); expect(clearHold).not.toHaveBeenCalled();
+    }
+  }
+  function boundNotesFixture() {
+    const io = onlyFixture(), read = io.readCarryEvidence;
+    io.readCarryEvidence = vi.fn(() => {
+      const live = read();
+      return { ...live, comments: live.comments.filter(c => !c.body.startsWith('Removed from the merge queue:')) };
+    });
+    return io;
+  }
+  it.each(['restamp', 'envelope'])('rollback preserves an untrusted matching %s', artifact => {
+    const reason = 'carry-attempt fixture-authorship';
+    const body = artifact === 'restamp'
+      ? `📌 review — acceptance re-stamped after a rebase (no new review)\n\n${reason}\n<!-- reviewed-sha: ${b} -->`
+      : `${reason}\n${clearA.replace(a, b)}`;
+    const comments = [{ ...trusted(body), id: 'IC_trusted' },
+      { author: { login: 'untrusted-fixture' }, body, id: 'IC_untrusted' }];
+    const exec = vi.fn((file, args) => {
+      expect(file).toBe('gh'); expect(args).toContain('graphql');
+      const id = args.find(arg => arg.startsWith('id=')).slice(3);
+      comments.find(c => c.id === id).body = readRollbackBody(args.find(arg => arg.startsWith('body=@')).slice(6), 'utf8');
+      return JSON.stringify({ data: { updateIssueComment: { issueComment: { id } } } });
+    });
+    const io = createReviewJobIo({ root: state.root, env: {}, exec, readComments: () => comments });
+    expect(io.revokeCarryRestamp({ repo, pr: 1, newHead: b, reason,
+      ...(artifact === 'envelope' ? { ownBody: body } : {}) })).toEqual({ ok: true });
+    expect(comments[0].body).toContain('Merge-only carry refused');
+    expect(comments[1].body).toBe(body);
+    expect(exec).toHaveBeenCalledOnce();
+  });
+  it('audit a hold racing the restamp remains visible to the shared latest acceptance reader', async () => {
+    const { readFileSync } = await vi.importActual('node:fs');
+    for (const body of ['Do not merge', '🔁 review — changes requested', '<!-- drain-park-reason -->\nmanifest baseline mismatch']) {
+      const io = boundNotesFixture(), read = io.readCarryEvidence, restamp = io.restampVerdict;
+      let hold;
+      io.restampVerdict = vi.fn(args => {
+        hold = { ...trusted(body), id: 'IC_racing_hold', createdAt: '2026-12-13T12:09:00Z' };
+        return restamp(args);
+      });
+      io.readCarryEvidence = () => {
+        const live = read();
+        if (hold) live.comments.splice(live.comments.findIndex(c => c.id === 'IC_carry_attempt'), 0, hold);
+        return live;
+      };
+      const edit = vi.fn((file, args, options) => {
+        expect(file).toBe('gh'); expect(args).toContain('graphql'); expect(options.env.GH_REPO).toBe(repo);
+        const id = args.find(arg => arg.startsWith('id=')).slice(3);
+        const edited = readFileSync(args.find(arg => arg.startsWith('body=@')).slice(6), 'utf8');
+        io.readCarryEvidence().comments.find(c => c.id === id).body = edited;
+        return JSON.stringify({ data: { updateIssueComment: { issueComment: { id } } } });
+      });
+      io.revokeCarryRestamp = createReviewJobIo({ root: state.root, env: {},
+        readComments: () => io.readCarryEvidence().comments, exec: edit }).revokeCarryRestamp;
+      expect(run(io)).toMatchObject({ outcome: 'carry-refused', reason: 'live carry evidence changed or holding' });
+      const record = latestAcceptRecord(io.readCarryEvidence().comments);
+      expect(record).toMatchObject({ sha: a, laterVerdict: true });
+      expect(io.readCarryEvidence().comments.find(c => c.id === hold.id).body).toBe(body);
+      expect(edit).toHaveBeenCalledOnce();
+      for (const key of ['markCarriedCheckOwed', 'postCarryComment', 'publishCarriedCheck']) expect(io[key]).not.toHaveBeenCalled();
+      noRound(io);
+    }
+    // A failed or unconfirmed revocation keeps an independent, observed human hold.
+    for (const artifact of ['restamp', 'envelope']) for (const failure of ['edit failed', 'edit unconfirmed', 'comments unreadable', 'ambiguous stamp', 'human hold unconfirmed']) {
+      const reason = 'carry-attempt fixture-revocation', stamp = {
+        ...trusted(artifact === 'restamp' ? `📌 review — acceptance re-stamped after a rebase (no new review)\n\n${reason}\n<!-- reviewed-sha: ${b} -->`
+          : `${reason}\n${clearA.replace(a, b)}`), id: 'IC_revoke_failure' };
+      const comments = [stamp], labels = [], exec = vi.fn((file, args) => {
+        expect(file).toBe('gh');
+        if (args.includes('graphql')) {
+          if (failure === 'edit failed') throw Error('edit unavailable');
+          return '{}';
+        }
+        if (args.includes('edit')) { expect(args).toContain('--add-label'); expect(args).toContain('review:human');
+          if (failure !== 'human hold unconfirmed') labels.push({ name: 'review:human' }); return ''; }
+        if (args.includes('view')) return JSON.stringify({ labels });
+        throw Error('unexpected effect');
+      });
+      if (failure === 'ambiguous stamp') comments.push({ ...stamp, id: 'IC_second_stamp' });
+      const io = createReviewJobIo({ root: state.root, env: {}, exec,
+        readComments: () => { if (failure === 'comments unreadable') throw Error('comments unreadable'); return comments; } });
+      expect(() => io.revokeCarryRestamp({ repo, pr: 1, newHead: b, reason, ...(artifact === 'envelope' ? { ownBody: stamp.body } : {}) }))
+        .toThrow(failure === 'human hold unconfirmed' ? 'human hold unconfirmed' : 'review:human set');
+      expect(labels).toEqual(failure === 'human hold unconfirmed' ? [] : [{ name: 'review:human' }]);
+      expect(exec.mock.calls.at(-1)[1]).toContain('view');
+    }
+    const io = onlyFixture();
+    io.restampVerdict.mockReturnValue({ ok: false, reason: 'restamp response lost' });
+    io.revokeCarryRestamp.mockImplementation(() => { throw Error('revocation failed; review:human set'); });
+    expect(run(io)).toMatchObject({ outcome: 'carry-refused', reason: expect.stringContaining('review:human set') });
+    for (const key of ['markCarriedCheckOwed', 'postCarryComment', 'publishCarriedCheck']) expect(io[key]).not.toHaveBeenCalled();
+    noRound(io);
+  });
+  it('audit worker rechecks recovery, run evidence and carry journals before every carry write', () => {
+    const idle = () => ({ witness: idleWitness(),
+      evidence: { inFlight: false, queued: false, recorded: false, seatRecorded: false }, status: null, journal: null });
+    for (const boundary of [1, 2, 3, 4, 5]) for (const kind of ['unfinished review', 'active witness', 'active pass', 'carry conflict',
+      'unfinished journal', 'recorded seat', 'failed status', 'unreadable witness', 'incomplete witness', 'witness seat',
+      'retry marker', 'unreadable carry evidence', 'missing reader', 'missing state', 'throwing state']) {
+      const io = onlyFixture(), readCarriedCheck = wireRollback(io); let reads = 0;
+      const changed = idle();
+      if (kind === 'unfinished review') changed.evidence = { ok: false, reason: 'review-unfinished' };
+      if (kind === 'active witness') changed.witness.rawWriter.parsed = { status: 'running' };
+      if (kind === 'active pass') changed.evidence.inFlight = true;
+      if (kind === 'carry conflict') changed.evidence.carryConflict = true;
+      if (kind === 'unfinished journal') changed.journal = { step: 'comment' };
+      if (kind === 'recorded seat') changed.evidence.seatRecorded = true;
+      if (kind === 'failed status') changed.status = { status: 'finished', result: { status: 'failed', comment: 'withheld' } };
+      if (kind === 'unreadable witness') changed.witness = { ok: false, reason: 'witness unreadable' };
+      if (kind === 'incomplete witness') delete changed.witness.seats;
+      if (kind === 'witness seat') changed.witness.seats.push({ result: 'failed' });
+      if (kind === 'retry marker') changed.witness.markers.retry = true;
+      if (kind === 'unreadable carry evidence') changed.witness.carryEvidence = { ok: false, reason: 'carry evidence unreadable' };
+      io.readMergeOnlyCarryState = vi.fn(() => {
+        if (++reads < boundary) return idle();
+        if (kind === 'throwing state') throw Error('state unreadable');
+        return kind === 'missing state' ? null : changed;
+      });
+      if (kind === 'missing reader') delete io.readMergeOnlyCarryState;
+      expect(run(io).outcome, `${kind} at boundary ${boundary}`).toBe('carry-refused');
+      expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+      if (boundary <= 2) expect(io.restampVerdict).not.toHaveBeenCalled();
+      if (boundary <= 3) expect(io.markCarriedCheckOwed).not.toHaveBeenCalled();
+      if (boundary <= 4) expect(io.postCarryComment).not.toHaveBeenCalled();
+      if (boundary > 2) expect(latestAcceptRecord(io.readCarryEvidence().comments).sha).toBe(a);
+      assertRefusedRecovery(io, readCarriedCheck);
+      if (boundary >= 4 && kind !== 'missing reader') expect(readCarriedCheck()).toBe(true);
+      noRound(io);
+    }
+    const key = { repo, pr: 1, head: b }, live = idle();
+    const readWitness = vi.fn(() => live.witness), readEvidence = vi.fn(() => live.evidence),
+      readStatus = vi.fn(() => null), readCarry = vi.fn(() => null);
+    const io = createReviewJobIo({ root: state.root, env: {}, readWitness, readEvidence, readStatus, readCarry });
+    expect(io.readMergeOnlyCarryState(key)).toEqual(live);
+    for (const read of [readWitness, readEvidence, readStatus, readCarry]) expect(read).toHaveBeenCalledWith({ ...key, env: {} });
+  });
+  it.each(['refused response', 'lost response'])('audit a carry post with %s revokes published evidence before recovery', mode => {
+    const io = onlyFixture(), readCarriedCheck = wireRollback(io), post = io.postCarryComment;
+    io.postCarryComment = vi.fn(args => {
+      post(args);
+      if (mode === 'lost response') throw Error('post timed out after publication');
+      return { ok: false };
+    });
+    expect(run(io).outcome).toBe('carry-refused');
+    expect(readCarriedCheck()).toBe(true);
+    assertRefusedRecovery(io, readCarriedCheck);
+    expect(io.publishCarriedCheck).not.toHaveBeenCalled();
+  });
+  it.each(['review:pending', 'review-status:blocked'])('audit F2 job refuses conflicting label %s before writes', label => {
+    const io = boundNotesFixture(), read = io.readCarryEvidence;
+    io.readCarryEvidence = () => ({ ...read(), labels: ['review:accepted', label] });
+    expect(run(io).outcome).toBe('carry-refused');
+    for (const key of ['restampVerdict', 'markCarriedCheckOwed', 'postCarryComment', 'publishCarriedCheck']) expect(io[key]).not.toHaveBeenCalled();
+    noRound(io);
+  });
+  it.each(['Do not merge', '🔁 review — changes requested', '<!-- drain-park-reason -->\nmanifest baseline mismatch'])(
+    'audit F4 a hold racing the restamp remains after the source acceptance (%s)', body => {
+      const io = boundNotesFixture(), read = io.readCarryEvidence, restamp = io.restampVerdict;
+      let hold = null;
+      io.restampVerdict = vi.fn(args => {
+        hold = { ...trusted(body), id: 'late-hold', createdAt: '2026-12-13T12:09:00Z' };
+        return restamp(args);
+      });
+      io.readCarryEvidence = () => {
+        const live = read();
+        if (hold) live.comments.splice(live.comments.findIndex(c => c.body.includes(`<!-- reviewed-sha: ${b} -->`)), 0, hold);
+        return live;
+      };
+      expect(run(io)).toMatchObject({ outcome: 'carry-refused', reason: 'live carry evidence changed or holding' });
+      expect(io.restampVerdict).toHaveBeenCalledOnce();
+      for (const key of ['markCarriedCheckOwed', 'postCarryComment', 'publishCarriedCheck']) expect(io[key]).not.toHaveBeenCalled();
+      noRound(io);
+    });
+  it('audit F4 the original acceptance remains usable through the job own restamp and envelope', () => {
+    const io = boundNotesFixture();
+    expect(run(io).outcome).toBe('carried'); expect(io.publishCarriedCheck).toHaveBeenCalledOnce(); noRound(io);
+  });
+  it('RJ1 carries only the proven live merge, restamps and posts without a lane or model', () => {
+    const io = onlyFixture(); expect(run(io)).toMatchObject({ outcome: 'carried', fromSha: a, headSha: b, patchId: p });
+    expect(io.mergeOnlyMove).toHaveBeenCalledWith(expect.objectContaining({ fromSha: a, toSha: b }));
+    expect(io.restampVerdict).toHaveBeenCalledOnce(); expect(io.postCarryComment).toHaveBeenCalledOnce(); noRound(io);
+  });
+  it.each([true, false])('RJ1 producer envelope round-trips with carry-attempt reason %s', carryOnly => {
+    const io = onlyFixture(carryOnly);
+    expect(runReviewJob({ pr: 1, repo, expectedHead: b, carryOnly }, io).outcome).toBe('carried');
+    const { reason } = io.restampVerdict.mock.calls[0][0];
+    expect(reason.includes('carry-attempt ')).toBe(carryOnly);
+    const body = io.postCarryComment.mock.calls[0][0].body;
+    const { comments } = io.readCarryEvidence();
+    expect(comments.find(c => c.id === 'IC_carry_attempt').body.split('\n')).toContain(reason);
+    expect(redTeamForHead(comments, 1, b)).toMatchObject({ pr: 1, rev: b, findings: [] });
+    expect(isPublishableRedTeamResult(redTeamForHead(comments, 1, b))).toBe(true);
+    expect(body).toBe([
+      redTeamGateMarker(1, b, 'card-queued', redTeamResultId(parseRedTeamComment(clearA))),
+      `<!-- review-verdict-carried from=${a} to=${b} patch-id=${p} -->`,
+      'Review verdict carried across an identical contribution.',
+      clearA.replace(a, b),
+    ].join('\n'));
+    expect(redTeamResultCommentForHead(comments, 1, b)).toMatchObject({ carriedFrom: a });
+    expect(parseVerdictCarriedMarker(body)).toMatchObject({ fromSha: a, toSha: b, patchId: p });
+  });
+  it.each([true, false])('RJ1 producer advisory retains laterVerdict false with carry-attempt reason %s', carryOnly => {
+    const io = onlyFixture(carryOnly);
+    const source = renderRedTeamComment({ pr: 1, rev: a, provider: 'codex', model: 'fixture',
+      findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' });
+    const original = io.readCarryEvidence().comments;
+    original[1].body = source;
+    original[2].body = redTeamGateMarker(1, a, 'card-queued', redTeamResultId(parseRedTeamComment(source)));
+    expect(runReviewJob({ pr: 1, repo, expectedHead: b, carryOnly }, io).outcome).toBe('carried');
+    const { comments } = io.readCarryEvidence();
+    expect(latestAcceptRecord(comments)).toMatchObject({ sha: b, laterVerdict: false, laterBodyDerivedHold: false });
+    expect(isPublishableRedTeamResult(redTeamForHead(comments, 1, b))).toBe(true);
+    const body = io.postCarryComment.mock.calls[0][0].body;
+    expect(body.slice(body.indexOf('<!-- we:red-team-advisory'))).toBe(source.replace(a, b));
+  });
+  it.each(['head moved', 'refused', 'exception', 'disabled', 'rebase disabled', 'bad result', 'labels unreadable', 'reviews unreadable', 'formal hold', 'held', 'restamp failed'])('RJ2 %s refuses without comments, lane or model', mode => {
+    const io = onlyFixture();
+    if (mode === 'head moved') { const read = io.readCarryEvidence; io.readCarryEvidence = () => ({ ...read(), headSha: p }); }
+    if (mode === 'refused') io.mergeOnlyMove.mockReturnValue({ ok: false, reason: 'merge has conflicts' });
+    if (mode === 'exception') io.mergeOnlyMove.mockImplementation(() => { throw Error('proof unreadable'); });
+    if (mode === 'disabled') io.mergeOnlyCarrySetting = () => ({ value: 'off', source: 'fixture' });
+    if (mode === 'rebase disabled') io.carryAcrossRebaseSetting = () => ({ value: 'off', source: 'fixture' });
+    if (['bad result', 'labels unreadable', 'reviews unreadable', 'formal hold', 'held'].includes(mode)) {
+      const read = io.readCarryEvidence;
+      io.readCarryEvidence = () => { const e = read();
+        if (mode === 'bad result') e.comments[1] = trusted(clearA.replace('not owed (stored review)', 'not\towed'));
+        if (mode === 'labels unreadable') e.labels = null;
+        if (mode === 'reviews unreadable') e.reviews = null;
+        if (mode === 'held') e.labels.push('hold:fix');
+        if (mode === 'formal hold') e.reviews.push({ state: 'CHANGES_REQUESTED', submitted_at: '2026-12-13T12:30:00Z', user: { login: 'human' } });
+        return e; };
+    }
+    if (mode === 'restamp failed') io.restampVerdict.mockReturnValue({ ok: false, reason: 'own proof refused' });
+    expect(run(io)).toMatchObject({ outcome: 'carry-refused' }); noRound(io); expect(io.postCarryComment).not.toHaveBeenCalled();
+    expect(io.log).toHaveBeenCalledWith(expect.stringMatching(/merge-only carry refused .*fresh review and red team owed/));
+  });
+  it.each(['head', 'hold', 'unknown comment', 'unbound queue removal', 'reviews'])('RJ2 rechecks %s immediately before writes', kind => {
+    const io = onlyFixture(), read = io.readCarryEvidence; let reads = 0;
+    io.readCarryEvidence = () => { const e = read(); if (++reads >= 2) {
+      if (kind === 'head') e.headSha = p;
+      if (kind === 'hold') e.labels.push('review:human');
+      if (kind === 'unknown comment') e.comments.push(trusted('Do not merge'));
+      if (kind === 'unbound queue removal') e.comments.push({ author: { login: 'plateau-merger' }, body: 'Removed from the merge queue: CI FAILURE.' });
+      if (kind === 'reviews') e.reviews = null;
+    } return e; };
+    expect(run(io)).toMatchObject({ outcome: 'carry-refused' });
+    expect(io.restampVerdict).not.toHaveBeenCalled(); expect(io.postCarryComment).not.toHaveBeenCalled(); noRound(io);
+  });
+  it('RJ3 carry comments preserve the exit-ruling hold', () => {
+    const io = onlyFixture();
+    const holds = () => planReconcile({ repo: 'we', now: io.now(), agents: [], reviewLabelHeal: 'off',
+      verdictSettings: { recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false }, requiredChecks: ['test'], shadowDeps: {},
+      prs: [{ number: 1, state: 'OPEN', headRefName: 'lane/fixture', headRefOid: b, baseRefName: 'main', rowsHead: b, rowsComplete: true,
+        commentsComplete: true, labels: [{ name: 'review:changes' }], comments: io.readCarryEvidence().comments,
+        mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'test', status: 'completed', conclusion: 'success', head_sha: b }], files: [{ path: 'scripts/fixture.mjs' }] }],
+    }).notes.filter(n => n.kind === 'exit-ruling-hold');
+    const before = holds(); expect(before).toHaveLength(1); expect(run(io).outcome).toBe('carried'); expect(holds()).toEqual(before);
+  });
+  it('RJ4 carry comments never consume a review round', () => {
+    const io = onlyFixture(), before = reviewRounds(io.readCarryEvidence().comments);
+    expect(run(io).outcome).toBe('carried'); expect(reviewRounds(io.readCarryEvidence().comments)).toEqual(before);
+  });
+});
 describe('review job rebase carry', () => {
   it('restamps before one carry comment and starts no round or seats', () => {
     const io = fixture(); const out = runReviewJob({ pr: 1, repo: 'web-everything/web-everything' }, io);

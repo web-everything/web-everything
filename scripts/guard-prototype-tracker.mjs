@@ -93,7 +93,7 @@ export function protectedPushLines(stdin, branches) {
  *  date-only local-calendar stamps — see `we:scripts/lib/local-date.mjs` — so UTC arithmetic on them never
  *  crosses a real zone boundary, it just counts days). */
 export function daysBetween(a, b) {
-  const toUtc = (d) => Date.UTC(...String(d).split('-').map(Number));
+  const toUtc = (s) => { const [y, m, d] = String(s).split('-').map(Number); return Date.UTC(y, m - 1, d); };
   return Math.round((toUtc(b) - toUtc(a)) / 86_400_000);
 }
 

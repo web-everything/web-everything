@@ -7,8 +7,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join, resolve, dirname } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { DEFAULT_ROUTING_POLICY } from '../../lib/dispatch-routing-policy.mjs';
 import { createFileRunStore, newRunRecord } from '../run-store.mjs';
 import {
@@ -291,5 +291,131 @@ describe('group member argv', () => {
   it('refuses malformed member ids before a lane is acquired', () => {
     expect(() => parseDeliverItemRunArgv(['--num=1', '--lane=2', '--session=s', '--group-members=2,../bad']))
       .toThrow(/group.*member/i);
+  });
+});
+
+
+describe('LS-GUARD real CLI preflight boundaries', () => {
+  const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const fixedTime = '2026-12-13T12:00:00.000Z';
+  function fixture() {
+    const dir = mkdtempSync(join(tmpdir(), 'ls-guard-cli-'));
+    const pool = join(dir, 'pool');
+    const lease = join(pool, 'lane-15', '.git', '.lane-lease');
+    mkdirSync(join(pool, 'lane-15', '.git'), { recursive: true });
+    mkdirSync(join(dir, '.git'));
+    mkdirSync(join(dir, 'backlog'));
+    mkdirSync(join(dir, 'home'));
+    const before = JSON.stringify({ session: 'foreign-holder', holder: 'foreign-holder', reserved: true,
+      acquiredAt: fixedTime, expiresAt: '2026-12-14T12:00:00.000Z', pid: 1234 });
+    writeFileSync(lease, before);
+    const env = { PATH: process.env.PATH, TMPDIR: tmpdir(), HOME: join(dir, 'home'),
+      LANE_POOL_ROOT: pool, OPERATION_RUNS_DIR: join(dir, 'runs'), WE_COORDINATION_ROOT: join(dir, 'coord'),
+      OPERATION_TELEMETRY_DIR: join(dir, 'telemetry'), WE_BACKLOG_DIR: join(dir, 'backlog'),
+      WE_GH_THROTTLE_LOCK_ROOT: join(dir, 'throttle'), WE_DAEMON_STATE_DIR: join(dir, 'daemon') };
+    const preload = `import cp from 'node:child_process';
+      import fs from 'node:fs'; import os from 'node:os';
+      import { syncBuiltinESMExports } from 'node:module';
+      const RealDate = Date; globalThis.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [${JSON.stringify(fixedTime)}])); }
+        static now() { return new RealDate(${JSON.stringify(fixedTime)}).getTime(); }
+      };
+      os.homedir = () => process.env.HOME;
+      os.hostname = () => 'fixture-host';
+      os.userInfo = () => ({ homedir: process.env.HOME, username: 'fixture', uid: 1234, gid: 1234, shell: '' });
+      const sourceRoot = ${JSON.stringify(sourceRoot)};
+      const fixturePath = path => {
+        if (typeof path !== 'string' || !path.startsWith(sourceRoot + '/')) return path;
+        const relative = path.slice(sourceRoot.length + 1);
+        return /^(?:\\.git|\\.operations|backlog)(?:\\/|$)/.test(relative) ? ${JSON.stringify(dir)} + '/' + relative : path;
+      };
+      for (const name of ['existsSync', 'readdirSync', 'statSync', 'lstatSync', 'realpathSync']) {
+        const original = fs[name]; fs[name] = Object.assign((path, ...args) => original(fixturePath(path), ...args), original);
+        if (original.native) fs[name].native = (path, ...args) => original.native(fixturePath(path), ...args);
+      }
+      const read = fs.readFileSync;
+      fs.readFileSync = (path, ...args) => {
+        if (String(path).includes('/skills-src/conveyor/') && String(path).endsWith('.md')) return '# Build {{ITEM_NUM}} {{ITEM_SPEC_PATH}} {{LANE}} {{SESSION_SLUG}} {{SCOPE}} {{WE_ROOT}}';
+        return read(fixturePath(path), ...args);
+      };
+      const strip = args => { let i = 0; while (args[i] === '-c' && typeof args[i + 1] === 'string' && args[i + 1].includes('=')) i += 2; return args.slice(i); };
+      cp.execFileSync = (cmd, args = []) => {
+        if (String(args[0]).endsWith('/conveyor/tick-core.mjs')) return JSON.stringify({ decisions: { spawnBuilds: [{ num: '4620', lane: 15 }] }, nextState: {} });
+        if (cmd === 'git') {
+          args = strip(args);
+          if (args.join(' ') === 'rev-parse --show-toplevel') return ${JSON.stringify(dir)};
+          if (args.join(' ') === 'rev-parse --absolute-git-dir') return ${JSON.stringify(join(dir, '.git'))};
+          if (args.join(' ') === 'remote get-url origin') return 'fixture-origin';
+          if (args[0] === 'rev-parse' && args[1] === '--verify') return 'a'.repeat(40);
+          if (args[0] === 'rev-list') return '0';
+          if (args.join(' ') === 'rev-parse --is-shallow-repository') return 'false';
+          if (args.join(' ') === 'ls-tree --name-only origin/main backlog/') return '';
+          if (args[0] === 'fetch') return '';
+        }
+        process.stderr.write('UNEXPECTED_SUBPROCESS ' + cmd + ' ' + args.join(' '));
+        throw new Error('unexpected subprocess');
+      };
+      cp.spawnSync = (cmd, args = []) => {
+        if (cmd === 'git') {
+          args = strip(args);
+          if (args[0] === 'symbolic-ref') return { status: 0, stdout: 'main', stderr: '' };
+          if (args[0] === 'rev-list') return { status: 0, stdout: '0', stderr: '' };
+          if (args.join(' ') === 'fetch origin main --quiet' || args.join(' ') === 'status --porcelain') return { status: 0, stdout: '', stderr: '' };
+          if (args[0] === 'rev-parse' && ['main', 'origin/main'].includes(args[1])) return { status: 0, stdout: 'a'.repeat(40), stderr: '' };
+        }
+        if (cmd === 'gh') return { status: 0, stdout: '[]', stderr: '' };
+        process.stderr.write('UNEXPECTED_SYNC_SPAWN ' + cmd + ' ' + JSON.stringify(args)); throw new Error('unexpected sync spawn');
+      };
+      cp.spawn = () => { process.stderr.write('UNEXPECTED_WORKER_SPAWN'); process.exit(91); };
+      syncBuiltinESMExports();`;
+    function child(args) {
+      const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, ...args],
+        { cwd: dir, env, encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024 });
+      expect(result.error).toBeUndefined();
+      return result;
+    }
+    return { dir, pool, lease, before, env, child };
+  }
+  it('CLI admission refuses an unregistered prefix with zero dispatch effects', () => {
+    const f = fixture();
+    try {
+      writeFileSync(join(f.env.WE_BACKLOG_DIR, '4620-unknown.md'), '---\nkind: story\nsize: 5\nstatus: open\nscope: [outside:src/a.mjs]\n---\n# Unknown prefix\n');
+      const cli = f.child([join(sourceRoot, 'scripts/operations/run.mjs'), 'dispatch-lane', '--num=4620', '--json']);
+      expect(cli.status, cli.stderr + cli.stdout).toBe(0);
+      const output = JSON.parse(cli.stdout);
+      expect(output.verdict.dispatching).toBe(false);
+      expect(output.findings.read.gates).toContainEqual({ name: 'locus', pass: false, observed: { kind: 'unsupported-locus', reason: 'unknown-prefix', unknown: ['outside'] } });
+      expect(output.verdict.reason).toContain('unregistered repo prefix (outside)');
+      const store = createFileRunStore(f.env.OPERATION_RUNS_DIR);
+      const records = readdirSync(f.env.OPERATION_RUNS_DIR).filter(name => name.endsWith('.json')).map(name => store.read(name.slice(0, -5)));
+      expect(records.length).toBeGreaterThan(0);
+      expect(records.flatMap(run => run.effects)).toEqual([]);
+      expect(readFileSync(f.lease, 'utf8')).toBe(f.before);
+      expect(readdirSync(f.pool)).toEqual(['lane-15']);
+      expect(cli.stderr).not.toContain('UNEXPECTED_');
+    } finally { rmSync(f.dir, { recursive: true, force: true }); }
+  });
+  it('CLI wrapper refusal settles and releases', () => {
+    const f = fixture();
+    try {
+      const store = createFileRunStore(f.env.OPERATION_RUNS_DIR);
+      store.write({ ...newRunRecord({ id: 'unknown-child', op: 'dispatch-lane' }),
+        effects: [{ key: 'dispatch', type: 'conveyor.dispatch-delivery-agent', stepIndex: 0, index: 0,
+          status: 'in-flight', payload: { num: '4620', launchKind: 'build' }, result: null, error: null }] });
+      const claimModule = pathToFileURL(join(sourceRoot, 'scripts/conveyor/build-dispatch-claim.mjs')).href;
+      const seed = f.child(['--input-type=module', '-e', `const m = await import(${JSON.stringify(claimModule)}); if (!m.acquireBuildDispatchClaim({ num: '4620', scope: [], owner: 'fixture-owner', pid: 1234 }).ok) process.exit(2);`]);
+      expect(seed.status, seed.stderr).toBe(0);
+      const child = f.child([join(sourceRoot, 'scripts/operations/deliver-item-run.mjs'), '--num=4620', '--lane=15',
+        '--session=conveyor-4620', '--provider=claude-restricted', '--scope=outside:src/a.mjs', '--run-id=unknown-child', '--effect-key=dispatch']);
+      expect(child.status, child.stderr).toBe(1);
+      expect(child.stderr).toContain('unregistered repo prefix (outside)');
+      expect(store.read('unknown-child').effects[0]).toMatchObject({ status: 'failed', result: { outcome: 'unsupported-locus' }, error: expect.stringContaining('outside') });
+      const claims = f.child(['--input-type=module', '-e', `const m = await import(${JSON.stringify(claimModule)}); console.log(JSON.stringify(m.listBuildDispatchClaims()));`]);
+      expect(claims.status, claims.stderr).toBe(0);
+      expect(JSON.parse(claims.stdout)).toEqual([]);
+      expect(readFileSync(f.lease, 'utf8')).toBe(f.before);
+      expect(readdirSync(f.pool)).toEqual(['lane-15']);
+      expect(child.stderr).not.toContain('UNEXPECTED_');
+    } finally { rmSync(f.dir, { recursive: true, force: true }); }
   });
 });

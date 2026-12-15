@@ -1210,7 +1210,8 @@ function readMqBaseRetryEvidence({ repo, pr, head, timeline, exec, rerunScope, r
     const derivedNames = failed.filter(check => derived.has(check.id)).map(check => check.name
       .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' '));
     if (cancelledRegroup) {
-      if (logReason || intrinsic.some(check => !cancelled(check))) return null;
+      if (logReason || intrinsic.some(check => !cancelled(check)))
+        return { logReason: logReason || 'cancelled/regroup has unproven failed required jobs; operator must inspect failed jobs and enqueue manually' };
       return { infra: 'cancelled-regroup', mqCancelledRetryMax: retryPolicy.mqCancelledRetryMax,
         cancelledNames: failed.filter(cancelled).map(check => String(check.name ?? 'unnamed')
           .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ')),

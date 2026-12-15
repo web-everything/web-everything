@@ -1,5 +1,6 @@
 /**
  * @file scripts/__tests__/verify-lane.test.mjs
+ * @repo-scanning-test scope=files
  * @description Behavioral proof of the #2833 verification WRITER (`scripts/verify-lane.mjs`) — the IO half the
  *   pure core (`lane-verify.mjs`) cannot cover. It reproduces the overlapping-runs RACE that finding 1 caught:
  *   two `verify-lane` runs share one clone's marker, and the finish write must never stamp a result for a sha it
@@ -88,6 +89,7 @@ describe('FALLBACK-LOG-NOISE host fallback log', () => {
         source: String(result.source).replaceAll('import.meta.url', JSON.stringify(${JSON.stringify(pathToFileURL(join(checkout, 'scripts/lib/remote-fallback-log.mjs')).href)})) };
       if (url === ${JSON.stringify(moduleUrl('scripts/lib/verify-lane-gate.mjs'))}) return { ...result,
         source: String(result.source).replace('export function initializeVerifierIdentity(', 'function originalInitializeVerifierIdentity(')
+          .replace('const noWholeSuiteOffload = () => false;', 'const noWholeSuiteOffload = () => true;')
           .replace('export function aliasPolicyInputs(', 'function originalAliasPolicyInputs(')
           + '\\nexport const initializeVerifierIdentity = () => ({ sha: "${'a'.repeat(40)}", scriptsClean: false }); export const aliasPolicyInputs = () => [];' };
       if (url === ${JSON.stringify(moduleUrl('scripts/lib/verify-ci-only.mjs'))}) return { ...result,
@@ -278,6 +280,7 @@ describe('PHASE-BUDGET-1 real CLI', () => {
         'export * from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; import { loadVerifySettingsFile as load } from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; export function loadVerifySettingsFile(path = ' + ${JSON.stringify(JSON.stringify(settings))} + ', options) { return load(path, options); }' };
       const result = await next(url, context);
       if (url === ${JSON.stringify(gateUrl)}) return { ...result, source: String(result.source)
+        .replace('const noWholeSuiteOffload = () => false;', 'const noWholeSuiteOffload = () => true;')
         .replace('export function initializeVerifierIdentity(', 'function originalInitializeVerifierIdentity(')
         .replace('export function aliasPolicyInputs(', 'function originalAliasPolicyInputs(')
         + '\\nexport const initializeVerifierIdentity = () => ({ sha: "' + 'a'.repeat(40) + '", scriptsClean: false }); export const aliasPolicyInputs = () => [];' };
@@ -2227,13 +2230,16 @@ describe('local timeout-only retry under admission', () => {
     expect(f.calls().at(-1).args).toEqual(['run', 'check:standards']);
   });
 
-  function idleFallbackEnv({ timeout = false, standardsExit = 0, scripts = { 'test:unit': 'true' } } = {}) {
+  function idleFallbackEnv({ timeout = false, standardsExit = 0, scripts = { 'test:unit': 'true' }, offload = true } = {}) {
     const saturationUrl = pathToFileURL(resolve(VERIFY_ROOT, 'scripts/lib/verify-ci-only.mjs')).href;
+    const gateUrl = pathToFileURL(resolve(VERIFY_ROOT, 'scripts/lib/verify-lane-gate.mjs')).href;
     const admissionUrl = pathToFileURL(resolve(VERIFY_ROOT, 'scripts/readiness/heavy-admission.mjs')).href;
     const loader = join(dir, 'fallback-loader.mjs');
     writeFileSync(loader, `
 export async function load(url, context, nextLoad) {
   const result = await nextLoad(url, context);
+  if (${offload} && url === ${JSON.stringify(gateUrl)}) return { ...result,
+    source: String(result.source).replace('const noWholeSuiteOffload = () => false;', 'const noWholeSuiteOffload = () => true;') };
   if (url === ${JSON.stringify(saturationUrl)}) return { ...result,
     source: String(result.source).replace('export function hostSaturation(', 'function originalHostSaturation(')
       + '\\nexport const hostSaturation = () => ({ saturated: false, known: true });' };
@@ -2253,6 +2259,92 @@ export async function load(url, context, nextLoad) {
     return { NODE_OPTIONS: `--import=${preload}`, WE_VERIFY_ALWAYS_RUN_TESTS: 'guard.test.mjs,excluded.test.mjs',
       WE_VERIFY_RUN_ALL_PHASES: '1' };
   }
+
+  function noOffloadFixture() {
+    const home = join(dir, 'home');
+    mkdirSync(home);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+    const f = fixture();
+    for (const [name, code] of [['gh', 99], ['pgrep', 1], ['ps', 0], ['launchctl', 1], ['lsof', 0]]) {
+      const path = join(dir, 'bin', name);
+      writeFileSync(path, `#!${process.execPath}\nprocess.exit(${code});\n`, { mode: 0o755 });
+    }
+    const settings = join(dir, 'verify-settings.json');
+    writeFileSync(settings, JSON.stringify({ selection: 'pr', alwaysRunTests: [] }));
+    writeFileSync(join(dir, 'review-policy.contract.json'), JSON.stringify(reviewPolicyContract));
+    writeFileSync(join(dir, 'dispatch-routing-policy.json'), JSON.stringify(dispatchRoutingPolicy));
+    const moduleUrl = path => pathToFileURL(resolve(VERIFY_ROOT, path)).href;
+    const settingsUrl = moduleUrl('scripts/lib/verify-settings.mjs');
+    const loader = join(dir, 'no-offload-loader.mjs');
+    writeFileSync(loader, `export async function load(url, context, next) {
+      if (url === ${JSON.stringify(moduleUrl('skills-src/conveyor/verify-daemon.mjs'))}) return {
+        format: 'module', shortCircuit: true, source: ${JSON.stringify(`export const VERIFY_DAEMON_LEASE_KEY = ${JSON.stringify(VERIFY_DAEMON_LEASE_KEY)};`)} };
+      if (url === ${JSON.stringify(settingsUrl)}) return { format: 'module', shortCircuit: true,
+        source: 'export * from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; import { loadVerifySettingsFile as load } from ' + ${JSON.stringify(JSON.stringify(settingsUrl + '?original'))} + '; export function loadVerifySettingsFile(path = ' + ${JSON.stringify(JSON.stringify(settings))} + ', options) { return load(path, options); }' };
+      const result = await next(url, context);
+      if (url === ${JSON.stringify(moduleUrl('scripts/lib/verify-lane-gate.mjs'))}) return { ...result,
+        source: String(result.source).replace('export function initializeVerifierIdentity(', 'function originalInitializeVerifierIdentity(')
+          .replace('export function aliasPolicyInputs(', 'function originalAliasPolicyInputs(')
+          + '\\nexport const initializeVerifierIdentity = () => ({ sha: "${'a'.repeat(40)}", scriptsClean: false }); export const aliasPolicyInputs = () => [];' };
+      return result;
+    }`);
+    const preload = 'data:text/javascript,' + encodeURIComponent(`
+      import os from 'node:os'; import fs from 'node:fs'; import cp from 'node:child_process';
+      import { register, syncBuiltinESMExports } from 'node:module';
+      os.homedir = () => ${JSON.stringify(home)};
+      os.userInfo = () => ({ homedir: ${JSON.stringify(home)}, username: 'fixture', uid: 1000, gid: 1000, shell: '/bin/sh' });
+      os.hostname = () => 'fixture-host'; os.cpus = () => Array.from({ length: 8 }, () => ({}));
+      os.loadavg = () => [0, 0, 0]; os.freemem = () => 16 * 1024 ** 3; os.totalmem = () => 32 * 1024 ** 3;
+      const RealDate = Date;
+      globalThis.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [1797109200000])); } static now() { return 1797109200000; } };
+      const exec = cp.execFileSync;
+      cp.execFileSync = (command, args, options = {}) => {
+        if (command === 'git') {
+          if (args.some(arg => ['fetch', 'push', 'ls-remote'].includes(arg))) throw new Error('fixture refuses network git');
+          if (args.includes('remote')) return options.encoding ? '' : Buffer.alloc(0);
+          if (options.cwd !== ${JSON.stringify(dir)}) throw new Error('fixture refuses external git cwd');
+        }
+        return exec(command, args, { ...options, timeout: 5000, maxBuffer: 1024 * 1024 });
+      };
+      const read = fs.readFileSync;
+      fs.readFileSync = (path, ...args) => {
+        const name = path instanceof URL ? path.pathname : String(path);
+        for (const contract of ['review-policy.contract.json', 'dispatch-routing-policy.json'])
+          if (name.endsWith('/' + contract)) return read(${JSON.stringify(dir)} + '/' + contract, ...args);
+        if (!name.startsWith(${JSON.stringify(dir + '/')}) && !name.startsWith(${JSON.stringify(lockRoot + '/')})
+            && !/\\.[cm]?js$/.test(name) && !name.includes('/node_modules/'))
+          throw Object.assign(new Error('fixture refuses external data: ' + name), { code: 'ENOENT' });
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports(); register(${JSON.stringify(pathToFileURL(loader).href)});
+    `);
+    const env = idleFallbackEnv({ offload: false });
+    writeFileSync(join(dir, 'calls.jsonl'), '');
+    return { ...f, env: { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${preload}` } };
+  }
+
+  it.each([['L1', []], ['L2', ['--local']]])('%s: unavailable offload refuses before any local phase (%j)', (_name, args) => {
+    const f = noOffloadFixture();
+    const r = f.invoke(args, f.env);
+    expect(r.code, r.stderr).toBe(3);
+    expect(r.json).toMatchObject({ status: 'selection-required', reason: 'local-selection-bound' });
+    expect(r.json.detail).toContain('whole-suite-offload-unavailable');
+    expect(readFileSync(join(dir, 'calls.jsonl'), 'utf8')).toBe('');
+    const fallbackLog = join(admissionLockRoot(dir, { LANE_POOL_ROOT: join(dir, 'pool') }, { ownCheckout: dir }), 'remote-fallbacks.jsonl');
+    const rows = existsSync(fallbackLog) ? readFileSync(fallbackLog, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+    expect(rows.filter(row => row.reason === 'raw-command')).toEqual([]);
+    expect(readdirSync(join(dir, 'tmp')).filter(name => name.startsWith('verify-test-count-'))).toEqual([]);
+  });
+
+  it('L3: dispatched old fallback becomes terminal red without starting a phase', () => {
+    const f = noOffloadFixture();
+    const r = f.invoke(['--run-id=vcnr-child', '--gate=npx vitest run && node scripts/check-standards.mjs'], f.env);
+    expect(r.code, r.stderr).toBe(3);
+    expect(JSON.parse(readFileSync(marker(), 'utf8'))).toMatchObject({ status: 'red', exitCode: 3, redCause: 'refused' });
+    expect(readFileSync(join(dir, 'calls.jsonl'), 'utf8')).toBe('');
+  });
 
   it('negative: idle fallback refuses a green guard report missing a declared file', () => {
     const f = fixture({ guard: true, guardExcluded: true });
@@ -2965,6 +3057,202 @@ describe('item 98 — --help prints usage without running the gate', () => {
       expect(r.stdout).toMatch(/Usage: node scripts\/verify-lane\.mjs/);
     });
   }
+});
+
+describe('status leaves markers and registrations byte-identical', () => {
+  let scratch, home, bin, gateLog, gitLog, env, digest, stat, readLink, originalPath, delimiter;
+  function childEnv() {
+    const child = { ...gateScrubbedEnv(), WE_TOOLS_ROOT: VERIFY_ROOT, HOME: home,
+      PATH: bin + delimiter + originalPath, CONVEYOR_RUNNER_LOCK_ROOT: lockRoot,
+      LANE_POOL_ROOT: process.env.LANE_POOL_ROOT };
+    for (const key of ['WE_LAND_UNVERIFIED', 'WE_REQUIRE_VERIFIED', 'NODE_OPTIONS', 'WE_TOOLS_ROOT_REEXEC']) delete child[key];
+    return child;
+  }
+  const readLog = file => readFileSync(file, 'utf8');
+  const stderrMessage = result => result.stderr.replace(/^\(node:\d+\)(?= \[DEP0040\])/gm, '(node:pid)');
+  const lastJson = result => JSON.parse(result.stdout.trim().split('\n').pop());
+  const seedRed = () => writeFileSync(marker(), JSON.stringify({ sha: headSha(), status: 'red',
+    startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:01:00.000Z', suites: 'fixture', exitCode: 2 }) + '\n');
+  function snap() {
+    const entries = {};
+    function walk(root, rel = '') {
+      for (const name of readdirSync(join(root, rel)).sort()) {
+        const file = join(root, rel, name), key = join(root, rel, name), info = stat(file);
+        if (info.isDirectory()) { entries[key] = 'directory'; walk(root, join(rel, name)); }
+        else if (info.isSymbolicLink()) entries[key] = digest(readLink(file));
+        else if (info.isFile()) entries[key] = digest(readFileSync(file));
+        else throw new Error(`unsupported snapshot entry: ${file}`);
+      }
+    }
+    for (const root of [dir, home, lockRoot]) walk(root);
+    return entries;
+  }
+  function invoke(args, cwd = dir) {
+    env = childEnv();
+    expect(env).not.toHaveProperty('NODE_OPTIONS');
+    const result = spawnSync('node', [VERIFY_LANE, ...args, `--repo=${dir}`], {
+      cwd, env, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
+    });
+    expect(result.error, `spawn infrastructure: ${result.stderr}`).toBeUndefined();
+    expect(result.signal, `spawn infrastructure: ${result.stderr}`).toBeNull();
+    expect(result.stderr).not.toContain('[tools-root] running');
+    const provenance = Object.keys(snap()).filter(file => basename(file) === 'tools-root-last.json');
+    expect(provenance).toEqual([]);
+    return result;
+  }
+  function expectReadOnly(before, ...results) {
+    for (const result of results) expect(result.stderr).not.toContain('⏱ gate execution starting');
+    expect(readLog(gateLog)).toBe('');
+    expect(snap()).toEqual(before);
+  }
+  beforeEach(async () => {
+    const { createHash } = await import('node:crypto');
+    const fs = await import('node:fs');
+    ({ delimiter } = await import('node:path'));
+    digest = value => createHash('sha256').update(value).digest('hex');
+    stat = fs.lstatSync; readLink = fs.readlinkSync;
+    scratch = mkdtempSync(join(tmpdir(), 'vl-'));
+    home = join(scratch, 'home'); bin = join(scratch, 'bin');
+    for (const path of [home, bin, join(scratch, 'cwd')]) mkdirSync(path);
+    gateLog = join(scratch, 'gate.log'); gitLog = join(scratch, 'git.log');
+    for (const file of [gateLog, gitLog]) writeFileSync(file, '');
+    originalPath = process.env.PATH;
+    const realGit = originalPath.split(delimiter).map(part => join(part, 'git')).find(file => {
+      try { fs.accessSync(file, fs.constants.X_OK); return true; }
+      catch (error) { if (error.code === 'ENOENT' || error.code === 'EACCES') return false; throw error; }
+    });
+    expect(realGit).toBeTruthy();
+    const sha = headSha();
+    const shim = (name, source) => {
+      const file = join(bin, name);
+      writeFileSync(file, `#!${process.execPath}\n${source}\n`); chmodSync(file, 0o755);
+    };
+    for (const name of ['npx', 'vitest', 'gh', 'pgrep', 'ps', 'launchctl']) shim(name,
+      `require('node:fs').appendFileSync(${JSON.stringify(gateLog)}, ${JSON.stringify(name + '\n')}); process.exit(1);`);
+    // Git may read only the fixture. Tooling identity is injected, and remotes/process probes never reach the host.
+    shim('git', `const fs = require('node:fs'), path = require('node:path');
+const args = process.argv.slice(2); let cwd = process.cwd();
+for (let i = 0; i < args.length; i++) if (args[i] === '-C') cwd = path.resolve(cwd, args[++i]);
+fs.appendFileSync(${JSON.stringify(gitLog)}, JSON.stringify({ cwd, args }) + '\\n');
+if (fs.realpathSync(cwd) === ${JSON.stringify(realpathSync(VERIFY_ROOT))}) {
+  if (args.includes('rev-parse') && args.includes('HEAD')) { console.log(${JSON.stringify(sha)}); process.exit(0); }
+  if (args.includes('status') || args.includes('ls-files')) process.exit(0);
+  process.exit(1);
+}
+const root = ${JSON.stringify(realpathSync(dir))};
+if (fs.realpathSync(cwd) !== root) process.exit(128);
+if (args.includes('remote') || args.includes('fetch') || args.includes('push') || args.some(arg => /https?:|ssh:/.test(arg))) process.exit(1);
+const child = require('node:child_process').spawnSync(${JSON.stringify(realGit)}, args,
+  { cwd, env: process.env, stdio: 'inherit', timeout: 5000, killSignal: 'SIGKILL' });
+if (child.error || child.signal) process.exit(99);
+process.exit(child.status);`);
+    env = childEnv();
+    // A local base ref makes default-gate previews deterministic without a remote read.
+    execFileSync(realGit, ['update-ref', 'refs/remotes/origin/main', sha], { cwd: dir, env, timeout: 5000 });
+  });
+  afterEach(() => { if (scratch) rmSync(scratch, { recursive: true, force: true }); });
+
+  it('T0: the resolved verify-request signal store lies inside a snapshot root', () => {
+    const url = pathToFileURL(resolve(VERIFY_ROOT, 'scripts/lib/fix-handoff.mjs')).href;
+    const result = spawnSync('node', ['--input-type=module', '-e',
+      `import { verifyHandoffDir } from ${JSON.stringify(url)}; console.log(verifyHandoffDir());`],
+    { cwd: join(scratch, 'cwd'), env, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL' });
+    expect(result.error).toBeUndefined(); expect(result.signal).toBeNull(); expect(result.status).toBe(0);
+    const signalDir = result.stdout.trim();
+    expect([dir, home, lockRoot].some(root => signalDir.startsWith(root + '/'))).toBe(true);
+  });
+
+  for (const seeded of [false, true]) for (const required of [false, true]) {
+    it(`T1a: status matches check (${seeded ? 'red' : 'absent'}, require-verified=${required})`, () => {
+      if (seeded) seedRed();
+      const before = snap(), flags = ['--json', ...(required ? ['--require-verified'] : [])];
+      const check = invoke(['check', ...flags]);
+      expect(check.status).toBe(2);
+      expect(lastJson(check)).toMatchObject(seeded ? { status: 'red', reason: 'verify-red' } : { status: 'absent', reason: 'unverified' });
+      const status = invoke(['status', ...flags]);
+      expect(status.status).toBe(check.status); expect(lastJson(status)).toEqual(lastJson(check));
+      expectReadOnly(before, check, status);
+    });
+  }
+  it('T1a: plain status matches plain check', () => {
+    seedRed(); const before = snap(), check = invoke(['check']), status = invoke(['status']);
+    expect(status.status).toBe(check.status); expect(status.stdout).toBe(check.stdout); expect(stderrMessage(status)).toBe(stderrMessage(check));
+    expectReadOnly(before, check, status);
+  });
+  for (const flag of ['--wait=50', '--wait', '--wait=abc']) {
+    it(`T1b: status matches check with ${flag}`, () => {
+      seedRed(); const before = snap(), check = invoke(['check', flag, '--json']), status = invoke(['status', flag, '--json']);
+      expect(check.status).toBe(flag === '--wait=50' ? 2 : 3);
+      expect(lastJson(check).reason).toBe(flag === '--wait=50' ? 'verify-red' : 'bad-wait');
+      expect(status.status).toBe(check.status);
+      if (flag === '--wait=50') {
+        // Separate CLI processes have separate clocks; elapsed telemetry is not the verdict or message.
+        const { waited: checkWait, ...checkVerdict } = lastJson(check);
+        const { waited: statusWait, ...statusVerdict } = lastJson(status);
+        for (const waited of [checkWait, statusWait]) {
+          expect(waited).toEqual({ ms: expect.any(Number), polls: 1 });
+          expect(Number.isSafeInteger(waited.ms)).toBe(true); expect(waited.ms).toBeGreaterThanOrEqual(0);
+        }
+        expect(statusVerdict).toEqual(checkVerdict);
+      } else expect(status.stdout).toBe(check.stdout);
+      expect(stderrMessage(status)).toBe(stderrMessage(check));
+      expectReadOnly(before, check, status);
+    });
+  }
+  for (const seeded of [false, true]) for (const flags of [['--json'], [], ['--dry-run', '--json']]) {
+    it(`T1c: bogus refuses before writes (${seeded ? 'red' : 'absent'}, ${flags.join(' ') || 'plain'})`, () => {
+      if (seeded) seedRed();
+      const before = snap(), result = invoke(['bogus', ...flags]);
+      expect(result.status).toBe(3);
+      const detail = 'unknown subcommand "bogus"; use check (or status) for a read-only verdict';
+      if (flags.includes('--json')) expect(result.stdout).toBe(JSON.stringify({ status: 'error', reason: 'unknown-subcommand', detail }) + '\n');
+      else { expect(result.stdout).toBe(''); expect(result.stderr).toContain(`verify-lane: ${detail}\n`); }
+      expectReadOnly(before, result);
+    });
+  }
+  it('T1d: unknown-subcommand refusal follows parsing and precedes REPO resolution', async () => {
+    const { scopedScanFiles, scanRoot } = await import('../lib/repo-scan-tests.mjs');
+    for (const file of scopedScanFiles(['scripts/verify-lane.mjs'])) {
+      const source = readFileSync(resolve(scanRoot(VERIFY_ROOT), file), 'utf8');
+      const loop = source.indexOf('for (const a of process.argv.slice(2))');
+      const parsed = source.indexOf('\n}', loop) + 2;
+      const guard = source.indexOf("'unknown-subcommand'");
+      expect(loop).toBeGreaterThan(0); expect(parsed).toBeGreaterThan(loop);
+      expect(guard).toBeGreaterThan(parsed); expect(guard).toBeLessThan(source.indexOf('const REPO ='));
+    }
+  });
+  for (const flag of ['--help', '-h']) {
+    it(`T1e: ${flag} wins over bogus and advertises check|status`, () => {
+      seedRed(); const before = snap(), result = invoke(['bogus', flag]);
+      expect(result.status).toBe(0); expect(result.stdout).toContain('check|status'); expectReadOnly(before, result);
+    });
+  }
+  it('T1f: dry-run retains precedence for status and check', () => {
+    seedRed(); const before = snap(), check = invoke(['check', '--dry-run', '--json']), status = invoke(['status', '--dry-run', '--json']);
+    expect(check.status).toBe(0); expect(status.status).toBe(check.status); expect(status.stdout).toBe(check.stdout);
+    expectReadOnly(before, check, status);
+  });
+  it('T1g: bogus from an empty cwd never reads the target repo through git', () => {
+    seedRed(); const before = snap(), result = invoke(['bogus', '--json'], join(scratch, 'cwd'));
+    const calls = readLog(gitLog).trim().split('\n').filter(Boolean).map(JSON.parse);
+    const root = realpathSync(dir);
+    expect(calls.length).toBeGreaterThan(0); // tooling identity proves the witness is connected
+    expect(calls.filter(call => call.cwd === root || call.cwd.startsWith(root + '/')
+      || call.args.some(arg => arg.includes(dir) || arg.includes(root)))).toEqual([]);
+    expect(result.status).toBe(3); expect(lastJson(result).reason).toBe('unknown-subcommand'); expectReadOnly(before, result);
+  });
+  it('T2: no positional still means verify', () => {
+    const before = snap(), explicit = invoke(['verify', '--dry-run', '--json']), implicit = invoke(['--dry-run', '--json']);
+    expect(explicit.status).toBe(0); expect(implicit.status).toBe(explicit.status); expect(implicit.stdout).toBe(explicit.stdout);
+    expect(implicit.stdout + implicit.stderr).not.toContain('unknown-subcommand'); expectReadOnly(before, explicit, implicit);
+  });
+  it('preload exclusion: inherited NODE_OPTIONS never reaches status', () => {
+    const log = join(scratch, 'preload.log'), preload = join(scratch, 'preload.cjs');
+    writeFileSync(log, ''); writeFileSync(preload, `require('node:fs').appendFileSync(${JSON.stringify(log)}, 'loaded');`);
+    vi.stubEnv('NODE_OPTIONS', `--require=${preload}`);
+    seedRed(); const before = snap(), result = invoke(['status', '--json']);
+    expect(result.status).toBe(2); expect(readLog(log)).toBe(''); expectReadOnly(before, result);
+  });
 });
 
 describe('build finalGateStandards preview', () => {
