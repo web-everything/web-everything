@@ -276,6 +276,19 @@ describe('FLOW-DMN-122 shared owner evidence', () => {
     h.advance(1); await h.read(); expect(h.counts()[0]).toBe(2);
     const j = await rig(); await j.seed(j.envelope(1, WALL + 1)); await j.read(); expect(j.counts()[0]).toBe(1);
   });
+  it('a backward clock cannot resurrect older ownership behind a future generation, even in a new reader', async () => {
+    const h = await rig(); await h.seed(h.envelope());
+    h.advance(TTL);
+    const revoked = h.envelope(), nextSha = 'b'.repeat(40);
+    revoked.ref.body = ref(nextSha);
+    revoked.contents = { [nextSha]: { readAt: h.wall(), body: body('22222222-2222-4222-8222-222222222222') } };
+    await h.seed(revoked);
+    h.advance(-TTL);
+    const cache = createOwnerCache(h.opts);
+    await expect(cache.read({ deadline: h.mono() + 31_000, live: async () => {
+      throw new Error('owner-unreadable:offline-after-rollback');
+    } })).rejects.toThrow('owner-unreadable:offline-after-rollback');
+  });
   it.each(['symlink', 'directory', 'mode', 'oversize', 'FIFO'])('%s files are misses without blocking and mark the cache unhealthy', async (kind) => {
     const h = await rig(); await h.seed(h.envelope());
     if (kind === 'mode') await fs.chmod(h.name(), 0o644);

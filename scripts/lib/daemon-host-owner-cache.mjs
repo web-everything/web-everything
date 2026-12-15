@@ -64,9 +64,12 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
     const names = await fs.readdir(dir);
     if (names.length > 512) throw unreadable('generation-limit:use-owner-cache.off-and-inspect');
     const entries = names.map((name) => ({ name, m: /^gen-(\d+)-([1-3])\.json$/.exec(name) }))
-      .filter(({ m }) => m && Number.isSafeInteger(Number(m[1])) && Number(m[1]) <= window)
+      .filter(({ m }) => m && Number.isSafeInteger(Number(m[1])))
       .sort((a, b) => Number(b.m[1]) - Number(a.m[1]) || Number(b.m[2]) - Number(a.m[2]));
     for (const { name, m } of entries) {
+      // A rollback must not hide newer evidence and resurrect an older owner.
+      // Treat a future highest generation as a miss, including after a process restart.
+      if (Number(m[1]) > window) return null;
       let e;
       try { e = await secureRead(join(dir, name)); }
       catch (error) {

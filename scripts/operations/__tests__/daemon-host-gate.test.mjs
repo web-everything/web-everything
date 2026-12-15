@@ -344,23 +344,23 @@ describe('wrapper shutdown', () => {
     expect(h.procSignals.eventNames()).toEqual([]);
   });
 
-  it('does not report completion when process-group cleanup is denied', async () => {
+  it.each(['child-exit', 'SIGTERM', 'exit'])('handles denied process-group cleanup without throwing from %s', async (event) => {
     const h = harness({ owners: [{ host: HOST_A, version: 'file' }] });
-    const signal = h.deps.killGroup;
-    let deny = true;
-    h.deps.killGroup = (...args) => {
-      if (deny) throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
-      signal(...args);
+    h.deps.killGroup = () => {
+      throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
     };
-    let settled = false;
-    const run = runGate({ cmd: 'd', args: [] }, h.deps).then((code) => { settled = true; return code; });
+    const run = runGate({ cmd: 'd', args: [] }, h.deps);
     await tick();
-    expect(() => h.children[0].emit('exit', 0, null)).toThrow('not permitted');
-    await tick();
-    expect(settled).toBe(false);
-    deny = false;
-    h.children[0].emit('exit', 0, null);
-    expect(await run).toBe(0);
+    expect(() => {
+      if (event !== 'child-exit') h.procSignals.emit(event);
+      h.children[0].emit('exit', 0, null);
+    }).not.toThrow();
+    expect(await run).toBe(1);
+    expect(h.files.has(h.deps.markerPath)).toBe(true);
+    expect(h.logs.join('\n')).toContain('signal SIGKILL failed (EPERM); operator cleanup required');
+    expect(h.logs.join('\n')).toContain('death probe failed (EPERM)');
+    expect(h.procSignals.eventNames()).toEqual([]);
+    expect(h.spawns).toHaveLength(1);
   });
 });
 

@@ -194,7 +194,8 @@ function startChild({ cmd, args }, { spawn, killGroup, processSignals, sleep, ki
     if (!ended && child?.pid) {
       try { killGroup(child.pid, sig); } catch (error) {
         if (error?.code !== 'ESRCH') {
-          if (!env) throw error;
+          // Event handlers must settle cleanup even when macOS refuses a zombie-only group.
+          // Keep the same closed failure in both ordinary and swap mode; EPERM is not proof of death.
           cleanupFailed = true;
           log(`host-gate: process group ${child.pid} signal ${sig} failed (${error?.code ?? 'unknown'}); operator cleanup required`);
         }
