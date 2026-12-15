@@ -83,6 +83,25 @@ it('T6 classifies recorded outcomes, skips malformed rows and counts unrecorded 
   events([row('V-STEP', 0, 'PASS', '2026-12-09T16:00:00Z', 'v-1')]);
   expect(run().metrics.supervision.builds).toMatchObject({ dispatches: 2, unrecorded: 1 });
 });
+it('T6 skips build rows without a non-empty string slug instead of inventing attempt identities', () => {
+  events([row(), ...[undefined, null, '', 7, {}].map(slug => ({ ...row(), slug }))]);
+  const { metrics } = run();
+  expect(metrics.sources.buildEvents.skipped).toBe(5);
+  expect(metrics.supervision.builds).toMatchObject({ total: 1, ok: 1, steps: 1 });
+  expect(metrics.supervision.rework).toEqual({ steps: 1, reworked: 0, pct: 0 });
+});
+it('T13 rejects --out without a supervision mode before accessing files or advancing the cursor', () => {
+  write(env.WE_CORONER_STATE, 'original cursor bytes');
+  const out = join(root, 'report.md');
+  const io = Object.fromEntries(Object.keys(fs).map(key => [key, typeof fs[key] === 'function'
+    ? vi.fn(() => { throw new Error('unexpected filesystem access'); }) : fs[key]]));
+  expect(() => coroner.runCoroner([`--since=${since}`, `--until=${until}`, `--out=${out}`], {
+    env, home: root, now: until, io, gh: vi.fn(() => { throw new Error('unexpected GitHub access'); }),
+  })).toThrow(/usage/i);
+  for (const method of Object.values(io)) if (vi.isMockFunction(method)) expect(method).not.toHaveBeenCalled();
+  expect(fs.readFileSync(env.WE_CORONER_STATE, 'utf8')).toBe('original cursor bytes');
+  expect(fs.existsSync(out)).toBe(false);
+});
 it('T7 joins attempts, associates same-minute pid starts and deduplicates owner failures', () => {
   const dispatch = '12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9';
   expect(fold([dispatch, '12-09 10:00 ET START codex-handoff-build pid 9 R-STEP'], [row()]).rework).toEqual({ steps: 1, reworked: 0, pct: 0 });

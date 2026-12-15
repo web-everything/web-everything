@@ -977,7 +977,7 @@ export function collectSupervisionInputs(window, { env = process.env, home = hom
         if (/dispatched by approve-dispatch| START | END | RESUME /.test(line) && !record.observations.some(o => ['dispatch', 'start', 'end', 'resume'].includes(o.kind))) source.driftSuspect++;
       } else {
         const row = json(line);
-        if (!row || Array.isArray(row) || typeof row !== 'object' || typeof row.step !== 'string' || !Number.isFinite(stamp(row.ts))) { source.skipped++; return; }
+        if (!row || Array.isArray(row) || typeof row !== 'object' || typeof row.step !== 'string' || typeof row.slug !== 'string' || !row.slug.trim() || !Number.isFinite(stamp(row.ts))) { source.skipped++; return; }
         record = { at: new Date(row.ts).toISOString(), observations: [{ kind: 'build', step: row.step, slug: row.slug, exit: row.exit, verdict: row.verdict }] };
       }
       if (source.oldestAt === null || stamp(record.at) < stamp(source.oldestAt)) source.oldestAt = record.at;
@@ -1109,6 +1109,7 @@ function runSupervision(values, { env, home, now, io }) {
 export function runCoroner(argv, { env = process.env, home = homedir(), now = new Date().toISOString(), io = fs, gh = null } = {}) {
   const { values } = parseArgs({ args: argv, options: { supervision: { type: 'boolean' }, weekly: { type: 'boolean' }, out: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, json: { type: 'boolean' }, state: { type: 'string' }, 'no-save': { type: 'boolean' } } });
   if (values.supervision || values.weekly) return runSupervision(values, { env, home, now, io });
+  if (values.out !== undefined) throw new Error('usage: --out requires --supervision or --weekly');
   const statePath = values.state || env.WE_CORONER_STATE || join(home, 'workspace/.operations/state/coroner-last.json');
   let since = values.since;
   if (since === 'last') {
