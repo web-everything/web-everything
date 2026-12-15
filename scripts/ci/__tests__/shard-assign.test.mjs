@@ -341,6 +341,28 @@ export async function createVitest(_mode, options) { return { globTestFiles: asy
         for (const result of results) expect(result.stderr).toBe(line('seed', 'empty-shard', 'ok', digest(bytes(seedDoc))));
       }
     });
+
+    it('audit R3 cache cannot add avoidable empty shards when shards outnumber files', () => {
+      const zeroDoc = { unit: Object.fromEntries(inventory.map(file => [file, 0])) };
+      writeCache(zeroDoc);
+      for (const [group, files] of [['', inventory], ['covered', inventory.slice(0, 6)], ['nocov', inventory.slice(6)]]) {
+        const total = files.length + 1;
+        expect(assignByTime(files, zeroDoc.unit, total).filter(shard => shard.length)).toHaveLength(1);
+        const expected = assignByTime(files, seedDoc.unit, total);
+        expect(expected.filter(shard => shard.length)).toHaveLength(files.length);
+        expectSelection(select({ files, total }), 'seed', 'empty-shard', 'ok', bytes(seedDoc));
+        const results = Array.from({ length: total }, (_, i) => cli([
+          '--suite=unit', ...(group ? [`--group=${group}`] : []), `--shard=${i + 1}/${total}`,
+        ]));
+        for (const result of results) expect(result).toMatchObject({
+          status: 0, stderr: line('seed', 'empty-shard', 'ok', digest(bytes(seedDoc))),
+        });
+        const shards = results.map(result => result.stdout.trim().split('\n').filter(Boolean));
+        expect(shards).toEqual(expected);
+        expect(shards.filter(shard => shard.length)).toHaveLength(files.length);
+        expect(shards.flat().sort()).toEqual(files);
+      }
+    });
   });
 
   describe('existing-behavior', () => {
@@ -474,18 +496,20 @@ export async function createVitest(_mode, options) { return { globTestFiles: asy
     });
 
     it('T6 coverage boundary: rejects 89%, accepts exactly 90%, ignores stale keys', () => {
-      const all = Array.from({ length: 100 }, (_, i) => `tests/t${i}.test.mjs`);
+      const all = [...inventory, ...Array.from({ length: 90 }, (_, i) => `tests/t${i}.test.mjs`)];
       writeFileSync(join(root, 'inventory.json'), JSON.stringify(all));
       for (const count of [89, 90]) {
         const doc = { unit: Object.fromEntries([...all.slice(0, count), 'stale.test.mjs'].map(f => [f, 1])) };
         writeCache(doc);
-        const result = cli(['--suite=unit', '--shard=101/101']);
+        const result = cli(['--suite=unit', '--shard=1/100']);
         expect(result.status).toBe(0);
         expect(result.stderr).toBe(count === 89 ? line('seed', 'coverage', 'ok', digest(bytes(seedDoc))) : line('cache', 'ok', 'skipped', digest(bytes(doc))));
       }
     });
 
     it('T8 seed copy as cache equals no-flag output over covered 1..9 and nocov 1/1', () => {
+      // Nine covered shards need at least nine covered files for cache acceptance.
+      writeFileSync(join(root, 'scripts', 'ci', 'coverage-reach.mjs'), 'export async function classifyTests(files) { return { covered: files.slice(0, 9), nocov: files.slice(9) }; }');
       writeCache(readFileSync(seedPath, 'utf8'));
       const flat = [];
       for (const [group, total] of [['covered', 9], ['nocov', 1]]) {
