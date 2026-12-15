@@ -5,7 +5,7 @@ import { rebuildReaders } from './evidence-context.mjs';
 import { RebuildEvidenceError } from './evidence-readers.mjs';
 
 
-import { timeoutRetryAt, resolveRecovery, envTimeoutAppliesToPlan } from './recovery.mjs';
+import { timeoutRetryAt, resolveRecovery, envTimeoutAppliesToPlan, heldRefsReleasable } from './recovery.mjs';
 
 import { makeGit, verifyRev, OVERLAY_EDGE_RESOLVE_ENV, REBUILD_IDENTITY_ENV } from './shared.mjs';
 import {
@@ -520,9 +520,15 @@ export async function prepareRebuild({
     }
     alert('established-overlay-hold', detail);
     if (!strictState && state.adopted?.head && state.adopted.head === prevHead) {
+      const liveApplied = liveOverlaysOf(prevHead, plan.mainSha);
       state.held = {
         since: state.held?.since ?? nowIso(),
         reason: 'established-overlay-conflict',
+        refs: lost.map(({ ref }) => {
+          const tips = new Set(liveApplied?.filter(a => a.ref === ref).map(a => a.sha));
+          const tip = tips.size === 1 ? [...tips][0] : null;
+          return { ref, tip: typeof tip === 'string' && /^[a-f0-9]{40}$/.test(tip) ? tip : null };
+        }),
         failed: `${lost.map((l) => l.ref).join(', ')}: conflict with main`,
         details: [],
         lastGood: prevHead,
@@ -563,6 +569,9 @@ export async function prepareRebuild({
       });
     }
   }
+
+  const registeredRefs = new Set((overlaysBefore || []).map((o) => o?.ref));
+  for (const d of plan.decisions) if (d.action === 'remove') registeredRefs.delete(d.ref);
 
   // The overlays a build applies, read from its own rebuild-committed `daemon-rebuild: merge overlay <ref>` records on
   // its first-parent line above main ({ref, sha}), plus the recorded adopted set when it is that build. Unreadable
@@ -607,8 +616,6 @@ export async function prepareRebuild({
       if (readyOnly) return mutationDue('ready-candidate-adopt');
       // Still wanted = registered AFTER this tick's own list edits (a same-tick `pr-closed`/`ref-gone` removal is
       // NOT wanted), plus overlays that left because main now has them. A mainOnly rebuild wants no overlay.
-      const registeredRefs = new Set((overlaysBefore || []).map((o) => o?.ref));
-      for (const d of plan.decisions) if (d.action === 'remove') registeredRefs.delete(d.ref);
       const wantedRefs = new Set(mainOnly ? [] : registeredRefs);
       for (const d of plan.decisions) {
         if (d.action === 'remove' && (d.reason === 'pr-merged' || d.reason === 'in-main')) wantedRefs.add(d.ref);
@@ -815,7 +822,7 @@ export async function prepareRebuild({
 
   // daemonRebuild.skipUnrelated — the move changes nothing this daemon runs (see skip-unrelated.mjs): adopt the
   // target without the candidate build + live smoke. Only from a clone that is itself on its smoke-verified
-  // build (adopted === HEAD, not held), so an unverified tree is never carried forward unsmoked.
+  // build (adopted === HEAD), so an unverified tree is never carried forward unsmoked.
   // A sibling daemon's LIVE build lease also blocks it: it is mid-smoke on a candidate, and moving the clone
   // under it would leave its finalize running against a prevHead that no longer matches HEAD.
   // A build adopted while a lane-pool probe was SKIPPED for a busy pool (`busySkippedTrees`) was never fully
@@ -823,7 +830,15 @@ export async function prepareRebuild({
   const busyTrees = Array.isArray(state.busySkippedTrees) ? state.busySkippedTrees : [];
   const headTree = busyTrees.length ? verifyRev(git, `${prevHead}^{tree}`) : null;
   const busyUnverified = busyTrees.length > 0 && (!headTree || busyTrees.includes(headTree));
-  if (typeof skipCheck === 'function' && state.adopted?.head === prevHead && !state.held && !state.quarantine
+  // daemons.overlayConflict.recovery: only a non-adoptOnly conflict hold whose lastGood is HEAD,
+  // with non-empty live-tip refs ALL authenticated as retired strictly after since, may pass this term.
+  // This check never writes held. Only skip-unrelated finalize adoption clears it and emits the release.
+  const events = !adoptOnly && state.held?.reason === 'established-overlay-conflict' ? readOverlayEventLog(root, env) : [];
+  const heldRelease = !adoptOnly && state.held?.reason === 'established-overlay-conflict'
+    ? heldRefsReleasable({ held: state.held, prevHead, events, retiredByOperator: ({ ref, sha }) => overlayRetiredByOperator({
+      ref, sha, events, registered: (r) => registeredRefs.has(r) || overlaysBefore.some((o) => o?.ref === r),
+    }) }) : null;
+  if (typeof skipCheck === 'function' && state.adopted?.head === prevHead && (!state.held || heldRelease?.ok === true) && !state.quarantine
     && !busyUnverified && !buildLeaseIsLive(state.building, { env: stEnv, nowMs: nowMs() })) {
     // --no-renames: a renamed file must list BOTH endpoints, or a renamed-away imported module hides from the closure.
     // -z: NUL-separated, so a non-ASCII path is not C-quoted into a string that never matches a closure member.
@@ -863,6 +878,12 @@ export async function prepareRebuild({
         root, env, log, run, stateOpts, now, plan, prevHead, lease: { token: null },
       });
       const { alerts: finAlerts = [], ...finResult } = fin;
+      if (finResult.adopted === true && heldRelease?.ok === true) {
+        alert('established-overlay-hold-released', {
+          refs: heldRelease.refs, evidence: heldRelease.evidence, since: state.held.since,
+          lastGood: state.held.lastGood, head: finResult.head,
+        });
+      }
       return {
         terminal: true,
         result: { ...finResult, ...(finResult.adopted ? { reason: 'skipped-unrelated', skippedSmoke: true } : {}) },

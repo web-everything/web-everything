@@ -17,6 +17,9 @@ import * as edgeFetch from '../daemon-rebuild/edge-fetch.mjs';
 import * as planner from '../daemon-rebuild/plan.mjs';
 import * as candidate from '../daemon-rebuild/candidate.mjs';
 import * as locks from '../daemon-clone-lock.mjs';
+import * as recovery from '../daemon-rebuild/recovery.mjs';
+import { overlayRetiredByOperator } from '../daemon-rebuild/adopt.mjs';
+import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
 
 const dirs = [];
 const settings = { envTimeoutBaseMs: 1000, envTimeoutMaxMs: 4000, overlayOverdueMs: 900000 };
@@ -64,6 +67,81 @@ function expectHeld(f, result, held) {
   expect(readRebuildState(f.root, f.env).held).toEqual(held);
   expect(readRebuildState(f.root, f.env).building).toBeNull();
 }
+
+describe('heldRefsReleasable', () => {
+  const ref = 'lane/withdrawn';
+  const tip = 'a'.repeat(40);
+  const prevHead = 'b'.repeat(40);
+  const since = '2026-12-14T12:00:00.000Z';
+  const actor = OPERATOR_LOGINS[0];
+  const held = { reason: 'established-overlay-conflict', since, lastGood: prevHead, refs: [{ ref, tip }] };
+  const added = { kind: 'added', ref, at: '2026-12-14T11:00:00.000Z' };
+  const withdrawal = { kind: 'auto-retired', ref, tip, actor, operatorReason: true,
+    acceptedOmission: true, liveApplied: true, reason: 'withdraw live fix', at: '2026-12-14T12:01:00.000Z' };
+  const check = ({ hold = held, events = [withdrawal], registered = () => false, ...rest } = {}) => {
+    const before = structuredClone(hold);
+    const result = recovery.heldRefsReleasable({ held: hold, prevHead, events,
+      retiredByOperator: ({ ref, sha }) => overlayRetiredByOperator({ ref, sha, events, registered }), ...rest });
+    expect(hold).toEqual(before);
+    return result;
+  };
+  const success = event => ({ ok: true, refs: [{ ref, tip }], evidence: [{ ref, tip, at: event.at, actor }] });
+  const refused = (result, reason) => expect(result).toEqual({ ok: false, missing: [reason] });
+
+  it('release-operator-withdrawal', () => {
+    expect(check()).toEqual(success(withdrawal));
+  });
+  it.each([
+    ['legacy-no-refs', { refs: undefined }, 'refs-missing'],
+    ['refs-empty', { refs: [] }, 'refs-missing'],
+    ['refs-malformed', { refs: [{ ref: '' }, null] }, 'refs-missing'],
+    ['refs-tip-null', { refs: [{ ref, tip: null }] }, 'refs-missing'],
+    ['refs-tip-invalid', { refs: [{ ref, tip: 'not-a-sha' }] }, 'refs-missing'],
+    ['refs-tip-trailing-newline', { refs: [{ ref, tip: `${tip}\n` }] }, 'refs-missing'],
+    ['refs-blank-name', { refs: [{ ref: '  ', tip }] }, 'refs-missing'],
+    ['wrong-reason-hold', { reason: 'smoke-rejected' }, 'wrong-reason'],
+    ['lastgood-not-prevhead', { lastGood: 'c'.repeat(40) }, 'lastgood-not-prevhead'],
+    ['since-invalid', { since: 'invalid' }, 'since-invalid'],
+  ])('%s', (_name, patch, reason) => refused(check({ hold: { ...held, ...patch } }), reason));
+
+  it.each([
+    ['evidence-wrong-tip', [{ ...withdrawal, tip: 'c'.repeat(40) }], 'evidence-wrong-tip'],
+    ['evidence-removed-kind', [{ ...withdrawal, kind: 'removed', source: 'operator' }], 'no-operator-retirement'],
+    ['evidence-automatic-reason', [{ ...withdrawal, reason: 'pr-merged' }], 'no-operator-retirement'],
+    ['evidence-non-operator-actor', [{ ...withdrawal, actor: 'outsider' }], 'no-operator-retirement'],
+    ['evidence-no-operator-reason', [{ ...withdrawal, operatorReason: false }], 'no-operator-retirement'],
+    ['evidence-superseded-by-add', [withdrawal, { ...added, at: '2026-12-14T12:02:00Z' }], 'no-operator-retirement'],
+    ['evidence-superseded-by-replacement', [withdrawal, { kind: 'auto-rebase-registered', ref: 'lane/original', new: ref,
+      at: '2026-12-14T12:02:00Z' }], 'no-operator-retirement'],
+    ['evidence-before-since', [{ ...withdrawal, at: added.at }], 'retirement-not-after-hold'],
+    ['evidence-equal-since', [{ ...withdrawal, at: since }], 'retirement-not-after-hold'],
+    ['evidence-invalid-at', [{ ...withdrawal, at: 'invalid' }], 'no-operator-retirement'],
+    ['events-empty', [], 'no-operator-retirement'],
+    ['events-non-array', {}, 'no-operator-retirement'],
+  ])('%s', (_name, events, reason) => refused(check({ events }), `${ref}: ${reason}`));
+
+  it('evidence-still-registered', () => {
+    refused(check({ registered: r => r === ref }), `${ref}: no-operator-retirement`);
+  });
+  it('operator-reason-conflict-passes', () => {
+    const event = { ...withdrawal, reason: 'conflict with main' };
+    expect(check({ events: [event] })).toEqual(success(event));
+  });
+  it('mixed-multi-ref', () => {
+    refused(check({ hold: { ...held, refs: [...held.refs, { ref: 'lane/other', tip }] } }), 'lane/other: no-operator-retirement');
+  });
+  const loaderRetirement = { kind: 'auto-retired', ref, tip, actor, operatorReason: true, by: 'prototype-load',
+    reason: 'operator withdrew the fix', at: withdrawal.at };
+  it('loader-retirement-exact-tip', () => {
+    expect(check({ events: [added, loaderRetirement] })).toEqual(success(loaderRetirement));
+  });
+  it('loader-retirement-no-add', () => {
+    refused(check({ events: [loaderRetirement] }), `${ref}: no-operator-retirement`);
+  });
+  it('loader-retirement-other-tip', () => {
+    refused(check({ events: [added, { ...loaderRetirement, tip: 'c'.repeat(40) }] }), `${ref}: evidence-wrong-tip`);
+  });
+});
 
 describe('environment-timeout recovery deadlines', () => {
   it('shipped recovery settings retry after 10, 20, 40, 40 minutes', () => {

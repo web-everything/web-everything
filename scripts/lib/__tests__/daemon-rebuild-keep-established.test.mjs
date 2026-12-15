@@ -15,6 +15,19 @@ import { planRebuild, rebuildClone } from '../daemon-rebuild.mjs';
 import { addOverlay } from '../daemon-overlays.mjs';
 import { gitRun } from '../main-staleness.mjs';
 import { readOverlayConflictWakes } from '../overlay-conflict-wake.mjs';
+import * as childProcess from 'node:child_process';
+import * as os from 'node:os';
+import * as smokeSlots from '../daemon-smoke-slots.mjs';
+import { removeOverlay, appendOverlayEvent, overlayFilePath } from '../daemon-overlays.mjs';
+import { withdrawUnregisteredOverlay } from '../../daemon-overlay.mjs';
+import { prepareRebuild, readOverlayEventLog } from '../daemon-rebuild/prepare.mjs';
+import { readRebuildState, writeRebuildState, rebuildStatePath, alertsFilePath } from '../daemon-rebuild/state.mjs';
+import { pendingPath } from '../overlay-drop-pending.mjs';
+import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
+
+// Mutable facades let each new fixture inject OS/process IO without changing native exports.
+vi.mock('node:os', async importOriginal => ({ ...await importOriginal() }));
+vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal() }));
 
 process.env.WE_DAEMON_REBUILD_SKIP_UNRELATED = '0';
 
@@ -86,6 +99,261 @@ function fixture() {
 const passSmoke = () => vi.fn(async () => ({
   verdict: 'pass', attempts: 1, smoke: { results: [{ name: 'reconcile-dry-run', ok: true, ms: 148_000 }, { name: 'lane-acquire-release', ok: true, ms: 32_000 }] },
 }));
+
+describe('operator-retired established-overlay conflict recovery', () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+  const actor = OPERATOR_LOGINS[0];
+  const releaseKind = 'established-overlay-hold-released';
+  const realSpawn = childProcess.spawnSync;
+
+  // All origins, worktrees, state, policy, homes and locks belong to this fixture.
+  // Reject any child command outside it, including gh, ps/pgrep and launchctl.
+  async function heldFixture({ file = 'docs/overlay.md', withdrawal = 'operator', advanceTip = false } = {}) {
+    const base = mktemp('we-withdrawn-hold-');
+    const clone = join(base, 'clone');
+    const origin = join(base, 'origin.git');
+    const author = join(base, 'author');
+    const env = {
+      PATH: process.env.PATH, TMPDIR: base, HOME: join(base, 'home'), USER: 'fixture-operator',
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), GIT_TERMINAL_PROMPT: '0',
+      WE_PLATFORM_PREFERENCES_FILE: join(base, 'preferences.json'),
+      WE_DAEMON_STATE_DIR: join(base, 'state'), WE_DAEMON_OVERLAY_DIR: join(base, 'overlays'),
+      WE_DAEMON_CLONE_LOCK_ROOT: join(base, 'locks'), WE_DAEMON_EVENTS: join(base, 'events.jsonl'),
+      LANE_POOL_ROOT: join(base, 'lanes'), WE_DISPATCH_CWD_ROOT: join(base, 'dispatch'),
+      WE_DAEMON_AUTO_REBASE: '0', WE_OVERLAY_STALE: '0', WE_DAEMON_OVERLAY_STACK_BASES: '{}',
+      WE_DAEMON_REBUILD_SKIP_UNRELATED: '1', WE_DAEMON_OVERLAY_ADD_GUARD_WAIT_MS: '1',
+    };
+    mkdirSync(env.HOME);
+    writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+    writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-14T12:00:00Z'));
+    vi.spyOn(os, 'homedir').mockReturnValue(env.HOME);
+    vi.spyOn(os, 'hostname').mockReturnValue('fixture-host');
+    const spawn = vi.spyOn(childProcess, 'spawnSync').mockImplementation((command, args, opts = {}) => {
+      if (command !== 'git' || !(opts.cwd === base || opts.cwd?.startsWith(`${base}/`))) {
+        throw new Error(`forbidden fixture command: ${command} cwd=${opts.cwd}`);
+      }
+      return realSpawn(command, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
+        ...opts, env: { ...env, ...opts.env }, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
+      });
+    });
+    vi.spyOn(smokeSlots, 'acquireSmokeSlot').mockResolvedValue({ acquired: true, release: async () => {} });
+    const git = (cwd, args) => {
+      const r = spawn('git', args, { cwd, env });
+      if (r.error || r.status !== 0) throw new Error(`fixture git ${args.join(' ')}: ${r.stderr || r.error}`);
+      return r.stdout.trim();
+    };
+    git(base, ['init', '--bare', '-q', '-b', 'main', origin]);
+    mkdirSync(clone);
+    git(clone, ['init', '-q', '-b', 'main']);
+    write(clone, file, 'baseline\n');
+    git(clone, ['add', '-A']); git(clone, ['commit', '-qm', 'baseline']);
+    git(clone, ['remote', 'add', 'origin', origin]);
+    git(clone, ['push', '-qu', 'origin', 'main']);
+    git(base, ['clone', '-q', origin, author]);
+    const push = (ref, from, files) => {
+      git(author, ['fetch', '-q', 'origin']);
+      git(author, ['checkout', '-q', '-B', ref, from]);
+      for (const [name, content] of Object.entries(files)) write(author, name, content);
+      git(author, ['add', '-A']); git(author, ['commit', '-qm', ref]);
+      git(author, ['push', '-q', 'origin', `HEAD:refs/heads/${ref}`]);
+      return git(author, ['rev-parse', 'HEAD']);
+    };
+    const calls = [];
+    const run = (args, opts = {}) => {
+      calls.push([...args]);
+      return spawn('git', args, { ...opts, cwd: opts.cwd ?? clone, env: { ...env, ...opts.env } });
+    };
+    const ref = 'lane/live';
+    const tip = push(ref, 'origin/main', { [file]: 'live overlay\n' });
+    addOverlay(clone, { ref }, { env });
+    appendOverlayEvent(clone, { kind: 'added', ref }, { env });
+    const args = { root: clone, env, run, asJob: false, versions: null, now: () => Date.now(),
+      prState: async () => 'OPEN', prBaseChain: () => [], log: { error() {} },
+      lockOpts: { waitMs: 0, probe: () => 'alive' }, readerStartTimeOf: () => 0, spawnerOwners: () => [],
+      dispatchSmoke: { settings: { dispatchSmoke: 'off' }, run() { throw new Error('unexpected dispatch'); }, match: () => false },
+      sleep: () => { throw new Error('unexpected wait'); } };
+    const baseline = await rebuildClone({ ...args, skipCheck: null, runSmoke: passSmoke() });
+    expect(baseline, JSON.stringify(baseline)).toMatchObject({ adopted: true });
+    const liveHead = git(clone, ['rev-parse', 'HEAD']);
+    if (advanceTip) push(ref, `origin/${ref}`, { 'docs/new-tip.md': 'never adopted\n' });
+    push('main', 'origin/main', { [file]: 'conflicting main\n' });
+    vi.setSystemTime(new Date('2026-12-14T12:01:00Z'));
+    const tick1Smoke = passSmoke();
+    const tick1 = await rebuildClone({ ...args, runSmoke: tick1Smoke });
+    expect(tick1).toMatchObject({ moved: false, reason: 'established-overlay-conflict' });
+    expect(tick1Smoke).not.toHaveBeenCalled();
+    const held = readRebuildState(clone, env).held;
+    removeOverlay(clone, ref, { env, why: 'operator withdrew conflicting overlay' });
+    vi.setSystemTime(new Date('2026-12-14T12:02:00Z'));
+    if (withdrawal === 'operator') {
+      await withdrawUnregisteredOverlay({ root: clone, ref, tip, actor, reason: 'conflict with main', acceptOmission: true, env,
+        deps: { resolveOperatorIdentity: async () => ({ login: actor, type: 'User' }), run: spawn } });
+    } else if (withdrawal === 'wrong-tip') {
+      appendOverlayEvent(clone, { kind: 'auto-retired', ref, tip: 'f'.repeat(40), actor, operatorReason: true,
+        acceptedOmission: true, liveApplied: true, reason: 'conflict with main' }, { env });
+    }
+    const withdrawalEvent = readOverlayEventLog(clone, env).at(-1);
+    push('main', 'origin/main', { 'docs/after-withdrawal.md': 'docs-only move\n' });
+    git(clone, ['fetch', '-q', 'origin']);
+    vi.setSystemTime(new Date('2026-12-14T12:03:00Z'));
+    const stateBytes = () => readFileSync(rebuildStatePath(clone, env), 'utf8');
+    const persistedReleases = () => existsSync(alertsFilePath(clone, env))
+      ? readFileSync(alertsFilePath(clone, env), 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.kind === releaseKind) : [];
+    return { clone, env, args, run, calls, ref, tip, liveHead, held, withdrawalEvent, stateBytes, persistedReleases };
+  }
+  const releases = result => result.alerts.filter(a => a.kind === releaseKind);
+  const runTick = async (f, skipCheck = vi.fn(() => ({ skip: true, reason: 'e2e' })), extra = {}) => {
+    const runSmoke = passSmoke();
+    const result = await rebuildClone({ ...f.args, skipCheck, runSmoke, ...extra });
+    return { result, skipCheck, runSmoke };
+  };
+  const expectBuilt = (f, { result, runSmoke }) => {
+    expect(result, JSON.stringify(result)).toMatchObject({ adopted: true });
+    expect(result.skippedSmoke).not.toBe(true);
+    expect(runSmoke).toHaveBeenCalledOnce();
+    expect(readRebuildState(f.clone, f.env).held).toBeNull();
+    expect(releases(result)).toEqual([]);
+    expect(f.persistedReleases()).toEqual([]);
+  };
+
+  it('hold-written-with-live-tip-refs', async () => {
+    const f = await heldFixture({ advanceTip: true });
+    expect(f.held.refs).toEqual([{ ref: f.ref, tip: f.tip }]);
+    expect(f.held.failed).toBe(`${f.ref}: conflict with main`);
+    expect(f.held.lastGood).toBe(f.liveHead);
+  });
+  it('isolated-withdrawn-hold-skip-e2e', async () => {
+    const f = await heldFixture();
+    const { result, skipCheck, runSmoke } = await runTick(f);
+    console.info('isolated-withdrawn-hold-skip-e2e', JSON.stringify({ held: f.held, withdrawal: f.withdrawalEvent, result }));
+    expect(f.held.refs).toEqual([{ ref: f.ref, tip: f.tip }]);
+    expect(skipCheck).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ adopted: true, skippedSmoke: true });
+    expect(runSmoke).not.toHaveBeenCalled();
+    expect(readRebuildState(f.clone, f.env).held).toBeNull();
+    const detail = { refs: [{ ref: f.ref, tip: f.tip }], evidence: [{ ref: f.ref, tip: f.tip, actor, at: f.withdrawalEvent.at }],
+      since: f.held.since, lastGood: f.liveHead, head: result.head };
+    expect(releases(result)).toEqual([{ kind: releaseKind, detail }]);
+    expect(f.persistedReleases()).toEqual([expect.objectContaining({ kind: releaseKind, detail })]);
+  });
+  it('withdrawn-hold-no-skip-builds', async () => {
+    const f = await heldFixture();
+    expectBuilt(f, await runTick(f, vi.fn(() => ({ skip: false, reason: 'runtime changed' }))));
+  });
+  it.each([
+    ['removed-without-withdrawal-no-shortcut', 'none', false],
+    ['withdrawal-wrong-tip-no-shortcut', 'wrong-tip', false],
+    ['legacy-hold-no-shortcut', 'operator', true],
+  ])('%s', async (_name, withdrawal, legacy) => {
+    const f = await heldFixture({ withdrawal });
+    if (legacy) {
+      const state = readRebuildState(f.clone, f.env);
+      delete state.held.refs;
+      writeRebuildState(f.clone, state, f.env);
+    }
+    const tick = await runTick(f);
+    expect(tick.skipCheck).not.toHaveBeenCalled();
+    expectBuilt(f, tick);
+  });
+  it.each([
+    ['real-skip-docs-overlay', 'docs/overlay.md', true],
+    ['real-skip-runtime-overlay', 'scripts/worker.mjs', false],
+  ])('%s', async (_name, file, skips) => {
+    const f = await heldFixture({ file });
+    // Undefined selects rebuildClone's real default skip decider, with fixture entries/root.
+    const tick = await runTick(f, undefined, { skipCheck: undefined, entries: ['scripts/worker.mjs'] });
+    expect(f.calls).toContainEqual(['diff', '--name-only', '-z', '--no-renames', f.liveHead, tick.result.plan.finalSha]);
+    const diff = f.run(['diff', '--name-only', f.liveHead, tick.result.plan.finalSha], { cwd: f.clone });
+    expect(diff.status).toBe(0);
+    expect(diff.stdout.split('\n')).toContain(file);
+    if (skips) {
+      expect(tick.result).toMatchObject({ adopted: true, skippedSmoke: true });
+      expect(tick.runSmoke).not.toHaveBeenCalled();
+      expect(releases(tick.result)).toHaveLength(1);
+    } else expectBuilt(f, tick);
+    expect(readRebuildState(f.clone, f.env).held).toBeNull();
+  });
+  it('adoptonly-no-shortcut', async () => {
+    const f = await heldFixture();
+    const heldBytes = JSON.stringify(readRebuildState(f.clone, f.env).held);
+    const tick = await runTick(f, undefined, { adoptOnly: true });
+    expect(tick.result.reason).toBe('needs-build');
+    expect(tick.skipCheck).not.toHaveBeenCalled();
+    expect(tick.runSmoke).not.toHaveBeenCalled();
+    expect(releases(tick.result)).toEqual([]);
+    expect(f.persistedReleases()).toEqual([]);
+    expect(JSON.stringify(readRebuildState(f.clone, f.env).held)).toBe(heldBytes);
+  });
+  it('readyonly-no-write', async () => {
+    const f = await heldFixture();
+    const before = f.stateBytes();
+    const skipCheck = vi.fn(() => ({ skip: true, reason: 'e2e' }));
+    const result = await prepareRebuild({ ...f.args, readyOnly: true, skipCheck });
+    expect(result).toMatchObject({ terminal: true, result: { reason: 'readonly-job-mutation-due', mutation: 'skip-unrelated-adopt' } });
+    expect(skipCheck).toHaveBeenCalledOnce();
+    expect(f.stateBytes()).toBe(before);
+    expect(f.persistedReleases()).toEqual([]);
+  });
+  it('finalize-refused-no-alert', async () => {
+    const f = await heldFixture();
+    const resetTargets = [];
+    const run = (args, opts) => {
+      if (args[0] === 'reset' && args[1] === '--hard') {
+        resetTargets.push(args[2]);
+        if (args[2] !== f.liveHead) return { status: 1, stdout: '', stderr: 'injected reset refusal' };
+      }
+      return f.run(args, opts);
+    };
+    const tick = await runTick(f, undefined, { run });
+    expect(tick.skipCheck).toHaveBeenCalledOnce();
+    expect(tick.runSmoke).not.toHaveBeenCalled();
+    expect(tick.result).toMatchObject({ reason: 'reset-failed', rolledBack: true });
+    expect(resetTargets).toEqual([tick.result.plan.finalSha, f.liveHead]);
+    expect(readRebuildState(f.clone, f.env).held).toEqual(f.held);
+    expect(releases(tick.result)).toEqual([]);
+    expect(f.persistedReleases()).toEqual([]);
+  });
+  it('restart-no-duplicate-alert', async () => {
+    const f = await heldFixture();
+    const first = await runTick(f);
+    expect(first.result).toMatchObject({ adopted: true, skippedSmoke: true });
+    expect(releases(first.result)).toHaveLength(1);
+    expect(readRebuildState(f.clone, f.env).held).toBeNull();
+    const restart = await runTick(f);
+    expect(restart.result.reason).toBe('up-to-date');
+    expect(releases(restart.result)).toEqual([]);
+    expect(f.persistedReleases()).toHaveLength(1);
+  });
+  it('early-terminal-keeps-hold', async () => {
+    const f = await heldFixture();
+    const plan = await planRebuild({ git: args => f.run(args, { cwd: f.clone }), headSha: f.liveHead,
+      mainRef: 'origin/main', overlays: [], now: () => Date.now(), prBaseChain: () => [] });
+    expect(plan.ok).toBe(true);
+    const state = readRebuildState(f.clone, f.env);
+    state.rejected = { inputsKey: plan.inputsKey, reason: 'code', retryAt: '2026-12-14T13:00:00Z' };
+    writeRebuildState(f.clone, state, f.env);
+    const heldBytes = JSON.stringify(state.held);
+    const tick = await runTick(f);
+    expect(tick.result.reason).toBe('still-rejected');
+    expect(tick.skipCheck).not.toHaveBeenCalled();
+    expect(tick.runSmoke).not.toHaveBeenCalled();
+    expect(JSON.stringify(readRebuildState(f.clone, f.env).held)).toBe(heldBytes);
+    expect(releases(tick.result)).toEqual([]);
+  });
+  it('drop-pending-keeps-hold', async () => {
+    const f = await heldFixture();
+    writeFileSync(pendingPath(f.clone, f.env), JSON.stringify({ pending: [{ ref: f.ref, tip: f.tip }] }));
+    const heldBytes = JSON.stringify(readRebuildState(f.clone, f.env).held);
+    const tick = await runTick(f);
+    expect(tick.result.reason).toBe('drop-pending-unsettled');
+    expect(tick.skipCheck).not.toHaveBeenCalled();
+    expect(tick.runSmoke).not.toHaveBeenCalled();
+    expect(JSON.stringify(readRebuildState(f.clone, f.env).held)).toBe(heldBytes);
+    expect(releases(tick.result)).toEqual([]);
+  });
+});
 
 describe('x5059uu — rebuild keeps established overlays and parks the conflicting newcomer', () => {
   it('replays 19:54:32Z: #4658/#4663 stay in HEAD, #4643\'s new head is parked with the conflicting file named', async () => {
