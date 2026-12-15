@@ -36,7 +36,7 @@ export function checkWindow(path, { caller, start, end, min = 1, max = Number.MA
       if (before[i] ? !same(before[i], after) : after !== null) return refuse('ledger-changed');
     }
   } catch { return refuse('ledger-unreadable'); }
-  let calls = 0, notOk = 0, unparsed = 0, oldestAt = Infinity, latest = -Infinity;
+  let calls = 0, notOk = 0, uncallered = 0, unparsed = 0, oldestAt = Infinity, latest = -Infinity;
   const oldestIndex = before[0] ? 0 : 1;
   const events = Object.create(null), from = Date.parse(start), to = Date.parse(end);
   for (const [index, raw] of data.entries()) {
@@ -46,13 +46,18 @@ export function checkWindow(path, { caller, start, end, min = 1, max = Number.MA
       try { r = JSON.parse(line); if (!r || !validTime(r.ts)) throw new Error('invalid-record'); }
       catch { unparsed++; continue; }
       const at = Date.parse(r.ts); if (index === oldestIndex) oldestAt = Math.min(oldestAt, at); latest = Math.max(latest, at);
-      if (r.caller !== caller || at < from || at >= to) continue;
+      if (at < from || at >= to) continue;
+      if (typeof r.caller !== 'string' || !r.caller) {
+        if (r.event !== 'log_rotated') { uncallered++; const event = String(r.event ?? r.outcome ?? 'unknown'); events[event] = (events[event] ?? 0) + 1; }
+        continue;
+      }
+      if (r.caller !== caller) continue;
       calls++; if (r.ok !== true) { notOk++; const event = String(r.event ?? r.outcome ?? 'unknown'); events[event] = (events[event] ?? 0) + 1; }
     }
   }
   const coverage = oldestAt <= from && latest >= to;
-  const pass = coverage && unparsed === 0 && notOk === 0 && calls >= min && calls <= max;
-  return { code: pass ? 0 : 1, reason: pass ? 'pass' : !coverage ? 'no-coverage' : 'ledger-failed', calls, notOk, unparsed, coverage, events };
+  const pass = coverage && unparsed === 0 && notOk === 0 && uncallered === 0 && calls >= min && calls <= max;
+  return { code: pass ? 0 : 1, reason: pass ? 'pass' : !coverage ? 'no-coverage' : uncallered > 0 ? 'uncallered-record' : 'ledger-failed', calls, notOk, uncallered, unparsed, coverage, events };
 }
 export function main(argv = process.argv.slice(2), { out = (s) => process.stdout.write(s + '\n'), fs = nodeFs } = {}) {
   const flags = {}, files = [];

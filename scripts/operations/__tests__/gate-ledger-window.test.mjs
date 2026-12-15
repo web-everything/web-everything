@@ -25,6 +25,18 @@ describe('bounded ledger proof', () => {
     const h = fixture([row('2026-12-15T09:59:59.000Z'), row(START, { ok: undefined, event: 'slot_throttled' }), row(END)]);
     expect(checkWindow(h.path, opts)).toMatchObject({ code: 1, notOk: 1, events: { slot_throttled: 1 } });
   });
+  it('an in-window failure without a caller fails the window as uncallered-record', () => {
+    const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), { ts: START, ok: false, event: 'points_bypass' }, row(END)]);
+    expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 1, reason: 'uncallered-record', calls: 1, notOk: 0, uncallered: 1, coverage: true, events: { points_bypass: 1 } });
+  });
+  it('an in-window log_rotated record without a caller does not fail the window', () => {
+    const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), { ts: START, event: 'log_rotated' }, row(END)]);
+    expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 0, reason: 'pass', calls: 1, notOk: 0, uncallered: 0, events: {} });
+  });
+  it('a caller-less record outside the window is ignored', () => {
+    const h = fixture([{ ts: '2026-12-15T09:59:59.000Z', ok: false, event: 'points_bypass' }, row(), { ts: END, ok: false, event: 'points_bypass' }]);
+    expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 0, reason: 'pass', calls: 1, notOk: 0, uncallered: 0, coverage: true, events: {} });
+  });
   it('an empty ledger fails for no coverage', () => { expect(checkWindow(fixture([]).path, opts)).toMatchObject({ code: 1, coverage: false }); });
   it('a truncated last line counts as unparsed and fails', () => {
     const h = fixture(); fs.appendFileSync(h.path, '{"ts":'); expect(checkWindow(h.path, opts)).toMatchObject({ code: 1, unparsed: 1 });
