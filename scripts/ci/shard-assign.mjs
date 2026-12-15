@@ -26,7 +26,8 @@
  *   --timings-cache=<path>            unit plans only: use a regular JSON file <= 2097152 bytes with valid
  *                                    unit/soak/integration maps and >= 90% of the full non-empty unit inventory.
  *                                    Reject caches leaving avoidably empty shards (reason=empty-shard).
- *                                    Fall back to a validated seed; only a missing seed uses equal weights.
+ *                                    Validate the seed before opening the cache; fall back to that seed.
+ *                                    Only a missing seed uses equal weights.
  *                                    Invalid or unreadable seeds refuse planning; one timings: stderr line
  *                                    names the source, cache reason, seed result and selected bytes' SHA-256 prefix.
  *                                    Rejects --update, --suite=soak and --balance before reading timing inputs.
@@ -108,14 +109,14 @@ export function selectTimings({ cachePath, seedPath = TIMINGS_FILE, inventory, f
     const timings = validateTimingsDoc(doc);
     return timings ? { ...input, timings } : { reason: 'shape' };
   };
+  const seed = checked(seedPath);
+  if (!['ok', 'missing'].includes(seed.reason)) throw new Error(`timings: error=seed-${seed.reason}; repair the committed seed before planning`);
   const cache = checked(cachePath);
   if (cache.reason === 'ok' && (!inventory.length || inventory.filter(f => Object.hasOwn(cache.timings.unit, f)).length / inventory.length < 0.9)) cache.reason = 'coverage';
   if (cache.reason === 'ok' && files.length >= total && assignByTime(files, cache.timings.unit, total).some(shard => !shard.length)) cache.reason = 'empty-shard';
-  const seed = cache.reason === 'ok' ? { reason: 'skipped' } : checked(seedPath);
-  if (!['ok', 'missing', 'skipped'].includes(seed.reason)) throw new Error(`timings: error=seed-${seed.reason}; repair the committed seed before planning`);
   const chosen = cache.reason === 'ok' ? cache : seed.reason === 'ok' ? seed : null;
   return { timings: chosen?.timings ?? { unit: {}, soak: {}, integration: {} }, source: cache.reason === 'ok' ? 'cache' : chosen ? 'seed' : 'equal',
-    reason: cache.reason, seed: seed.reason, sha256: chosen ? createHash('sha256').update(chosen.bytes).digest('hex').slice(0, 12) : 'none' };
+    reason: cache.reason, seed: cache.reason === 'ok' ? 'skipped' : seed.reason, sha256: chosen ? createHash('sha256').update(chosen.bytes).digest('hex').slice(0, 12) : 'none' };
 }
 
 export function median(values) {

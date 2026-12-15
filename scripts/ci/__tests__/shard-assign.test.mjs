@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, constants, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -367,6 +367,60 @@ export async function createVitest(_mode, options) { return { globTestFiles: asy
   });
 
   describe('new-flag', () => {
+    it.each([
+      ['parse', '{'],
+      ['shape', { ...seedDoc, unit: { '../outside.test.mjs': 1 } }],
+      ['unreadable', null],
+      ['size', ' '.repeat(limit + 1)],
+    ])('T26(b) bad seed refuses planning before opening a valid cache: %s', (reason, doc) => {
+      if (doc === null) {
+        rmSync(seedPath);
+        mkdirSync(seedPath);
+      } else writeSeed(doc);
+      const message = `timings: error=seed-${reason}; repair the committed seed before planning`;
+      expect(plan()).toMatchObject({ status: 2, stdout: '', stderr: `${message}\n` });
+      const open = vi.fn(openSync);
+      expect(() => select({ io: { open } })).toThrow(message);
+      expect(open.mock.calls.map(([file]) => file)).toEqual([seedPath]);
+    });
+
+    it.each(['open', 'fstat', 'read'])('T26(b) seed %s failure refuses without opening cache and closes opened descriptors', stage => {
+      const io = {
+        open: vi.fn(() => { if (stage === 'open') throw new Error('EACCES'); return 7; }),
+        fstat: vi.fn(() => { if (stage === 'fstat') throw new Error('EIO'); return { size: 10, isFile: () => true }; }),
+        read: vi.fn(() => { throw new Error('EIO'); }),
+        close: vi.fn(),
+      };
+      expect(() => select({ io })).toThrow('timings: error=seed-unreadable; repair the committed seed before planning');
+      expect(io.open.mock.calls).toEqual([[seedPath, constants.O_RDONLY | constants.O_NONBLOCK]]);
+      expect(io.fstat).toHaveBeenCalledTimes(stage === 'open' ? 0 : 1);
+      expect(io.read).toHaveBeenCalledTimes(stage === 'read' ? 1 : 0);
+      expect(io.close.mock.calls).toEqual(stage === 'open' ? [] : [[7]]);
+    });
+
+    it('T26(b) validates and closes the seed before opening a valid cache', () => {
+      const opened = [];
+      const closed = [];
+      const io = {
+        open: vi.fn((file, flags) => {
+          expect(flags).toBe(constants.O_RDONLY | constants.O_NONBLOCK);
+          if (file === cachePath) expect(closed).toEqual([seedPath]);
+          opened.push(file);
+          return file;
+        }),
+        fstat: vi.fn(() => ({ size: 10, isFile: () => true })),
+        read: vi.fn((file, buffer, offset) => {
+          if (offset) return 0;
+          return buffer.write(bytes(file === seedPath ? seedDoc : cacheDoc));
+        }),
+        close: vi.fn(file => closed.push(file)),
+      };
+      expectSelection(select({ io }), 'cache', 'ok', 'skipped', bytes(cacheDoc));
+      expect(opened).toEqual([seedPath, cachePath]);
+      expect(closed).toEqual([seedPath, cachePath]);
+      expect(plan()).toMatchObject({ status: 0, stderr: line('cache', 'ok', 'skipped', digest(bytes(cacheDoc))) });
+    });
+
     it('T1 cache used when valid; T10 stdout purity; T11 flag never writes', () => {
       const result = plan();
       expect(result).toMatchObject({ status: 0, stdout: `${inventory[9]}\n`, stderr: line('cache', 'ok', 'skipped', digest(bytes(cacheDoc))) });
