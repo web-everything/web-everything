@@ -1189,19 +1189,26 @@ function cloneLane(repo, n) {
     log(`  clone lane-${n} ← ${repo.originUrl} (${repo.launchLane
       ? 'reference is a lane; no object sharing'
       : `alternates → ${repo.referencePath}, primary is shallow`}) …`);
-    mkdirSync(dest, { recursive: true });
-    gitQuiet(['init', '--quiet'], dest);
-    // Expand Git's insteadOf rules before classifying paths. --get-url performs no transport;
-    // the fresh repository keeps caller-lane config out of this read. Any resulting local
-    // path still belongs to the invoking cwd, including when dest is reclone staging.
-    const effectiveOrigin = git(['ls-remote', '--get-url', '--', repo.originUrl], dest);
-    // Keep non-relative aliases literal so fetch applies insteadOf once, as clone does.
-    const cloneOrigin = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
-      ? repo.originUrl : resolve(effectiveOrigin);
-    gitQuiet(['remote', 'add', 'origin', cloneOrigin], dest);
-    ensureAlternatesFor(repo, n);
-    gitQuiet(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/*:refs/remotes/origin/*'], dest);
-    tryGit(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${repo.branch}`], dest); // local only: no network outside git-bounded
+    // Same atomic shape as cloneInto: build in a private staging dir this call alone created, then rename into
+    // place. A failed or killed fetch removes only the staging dir, so no half-built lane-N ever blocks growth or
+    // recovery, and a concurrent scan never sees an unfinished lane at `dest`.
+    mkdirSync(repo.poolDir, { recursive: true });
+    const stage = mkdtempSync(join(repo.poolDir, '.clone-'));
+    try {
+      gitQuiet(['init', '--quiet'], stage);
+      // Expand Git's insteadOf rules before classifying paths. --get-url performs no transport;
+      // the fresh repository keeps caller-lane config out of this read. Any resulting local
+      // path still belongs to the invoking cwd, including when the build happens in staging.
+      const effectiveOrigin = git(['ls-remote', '--get-url', '--', repo.originUrl], stage);
+      // Keep non-relative aliases literal so fetch applies insteadOf once, as clone does.
+      const cloneOrigin = /^[^/]*:/.test(effectiveOrigin) || isAbsolute(effectiveOrigin)
+        ? repo.originUrl : resolve(effectiveOrigin);
+      gitQuiet(['remote', 'add', 'origin', cloneOrigin], stage);
+      ensureAlternatesFor(repo, n, stage);
+      gitQuiet(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/*:refs/remotes/origin/*'], stage);
+      tryGit(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${repo.branch}`], stage); // local only: no network outside git-bounded
+      renameSync(stage, dest);
+    } catch (e) { rmSync(stage, { recursive: true, force: true }); throw e; }
   }
   if (!referenceUnusable) ensureAlternatesFor(repo, n);
   gitQuiet(['config', '--local', 'gc.auto', '0'], dest);
@@ -1269,8 +1276,7 @@ function implicitReferenceUnusable(repo) {
 }
 // A lane without alternates re-downloads the whole repository on every fetch. Add them (never remove anything) before
 // any lane fetch; best effort, a failure here never blocks the fetch itself.
-function ensureAlternatesFor(repo, n) {
-  const dir = laneDir(repo, n);
+function ensureAlternatesFor(repo, n, dir = laneDir(repo, n)) {
   // A reference already judged unusable in this call (implicitReferenceUnusable) is never re-attached afterwards.
   if (repo.referenceConnected === false) return { status: 'skipped', reason: 'reference failed its connectivity check' };
   if (!repo.alternatesReferencePath) return { status: 'skipped', reason: 'no ownership-validated reference' }; // an explicit/inherited origin never validated the reference

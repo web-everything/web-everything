@@ -283,6 +283,52 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     expectRegistryDropped(1);
   });
 
+  // A git shim that acts only on a fetch run inside a `.clone-*` staging dir: it records what the pool directory
+  // holds at that moment and, while `fail-fetch` exists, dies like a killed fetch.
+  function stagingFetchShim() {
+    const real = execFileSync('which', ['git'], { env: process.env, encoding: 'utf8' }).trim();
+    writeFileSync(join(base, 'bin/git'), `#!/bin/sh
+case "$(pwd -P)" in
+  */.clone-*)
+    for a in "$@"; do
+      if [ "$a" = fetch ]; then
+        { echo "--- fetch"; ls -a "${poolDir}"; } >> "${base}/fetch-listing.txt"
+        if [ -f "${base}/fail-fetch" ]; then echo 'fixture: fetch killed' >&2; exit 1; fi
+      fi
+    done;;
+esac
+exec "${real}" "$@"
+`, { mode: 0o755 });
+  }
+
+  it('L1c lane-launched growth builds in staging: a failed fetch leaves no lane-N and the next acquire succeeds', () => {
+    hold(1);
+    stagingFetchShim();
+    writeFileSync(join(base, 'fail-fetch'), '');
+    const failed = acquire(['--hard-max=4', '--growth-max-new=1']);
+    expect(failed.status, failed.stderr).not.toBe(0);
+    expect(existsSync(lane(2))).toBe(false);
+    expect(readdirSync(poolDir).filter(name => name.startsWith('.clone-'))).toEqual([]);
+    rmSync(join(base, 'fail-fetch'));
+    expect(success(acquire(['--hard-max=4', '--growth-max-new=1'])).path).toBe(lane(2));
+    // Mid-fetch (both attempts): the live path was never created, so a scan by a primary checkout sees no lane-2.
+    const attempts = readFileSync(join(base, 'fetch-listing.txt'), 'utf8').split('--- fetch\n').filter(Boolean);
+    expect(attempts.length).toBeGreaterThanOrEqual(2);
+    for (const listing of attempts) {
+      const names = listing.split('\n');
+      expect(names.some(name => name.startsWith('.clone-'))).toBe(true);
+      expect(names).not.toContain('lane-2');
+    }
+    expect(readdirSync(poolDir).filter(name => name.startsWith('.clone-'))).toEqual([]);
+  });
+
+  it('L1d cloneLane never creates or initialises the live lane path (source check)', () => {
+    const body = source.match(/function cloneLane\([^]*?\n\}/)?.[0];
+    expect(body).toBeTruthy();
+    expect(body).not.toMatch(/mkdirSync\(dest\b/);
+    for (const verb of ['init', 'remote', 'fetch']) expect(body).not.toMatch(new RegExp(`\\['${verb}'[^\\n]*\\], dest\\)`));
+  });
+
   it('L3 contention: the loser grows, and both lanes are isolated', async () => {
     const before = snapshot(lane(3));
     const results = await Promise.all([concurrentAcquire('contender-a'), concurrentAcquire('contender-b')]);
