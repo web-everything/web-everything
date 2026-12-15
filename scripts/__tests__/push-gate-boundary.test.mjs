@@ -95,6 +95,26 @@ describe('command pins', () => {
     });
   }
 
+  it('pins full-tree privacy reads including the optional base-ref probe against push substitutions', () => {
+    const file = 'scripts/privacy-fulltree.mjs';
+    const calls = [
+      "spawnSync('git', ['rev-parse', '--verify', '--end-of-options', value + '^{commit}']);",
+      "spawnSync('git', ['merge-base', '--is-ancestor', T, C]);",
+      "spawnSync('git', ['merge-base', C, base]);",
+      "spawnSync('git', ['ls-tree', '-r', '-z', '--full-tree', value]);",
+    ];
+    const entries = { [file]: pushGateAllowlist.entries[file] };
+    expect(() => admit({ [file]: cp + calls.join('\n') }, entries)).not.toThrow();
+    calls.forEach((_, replaced) => {
+      const source = cp + calls.map((call, index) => index === replaced
+        ? "spawnSync('git', ['push', 'origin', head]);" : call).join('\n');
+      expect(findRawPushes(source, file)).toHaveLength(4);
+      expect(() => admit({ [file]: source }, entries)).toThrow(/command/);
+    });
+    expect(() => admit({ [file]: cp + calls.slice(0, 3).join('\n') }, entries)).toThrow(/raw push count/);
+    expect(() => admit({ [file]: cp + [...calls, calls[2]].join('\n') }, entries)).toThrow(/raw push count/);
+  });
+
   it('pins canonical audit reads against same-count push substitutions', () => {
     const file = 'scripts/operations/canonical-audit-gate.mjs';
     const calls = [

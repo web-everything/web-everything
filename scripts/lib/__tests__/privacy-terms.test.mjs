@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { gzipSync, deflateSync, deflateRawSync } from 'node:zlib';
 import { partitionLocal, partitionFindings } from '../../readiness/claimScope.mjs';
+import { scanUnrealpathedCliGuards } from '../../check-standards-rules.mjs';
 import { PATTERNS, scanText, loadAllowlist, selectChangedFiles, introducedFindings, decodePrivacyContent } from '../privacy-terms.mjs';
 
 const digest = text => createHash('sha256').update(text).digest('hex');
@@ -661,10 +662,20 @@ function gate({ changes = { changedFiles: ['changed.md'], deletedFiles: [] }, lo
     introducedPrivacyFindings: introducedFindings, SCOPE_TO_FILES: local && localFiles !== null,
     LOCAL_FILES_LIST: localFiles, privacyChangedFiles: selectChangedFiles, loadPrivacyAllowlist: loadAllowlist,
     scanPrivacyText: scanText, readFileSync: read, lstatSync: file => ({ isSymbolicLink: () => file in symlinks }),
-    readlinkSync: readlink, err });
+    readlinkSync: readlink, scanUnrealpathedCliGuards, err });
   return { err, read, readlink };
 }
 describe('R971 standards producer', () => {
+  it('reports CLI guard and privacy findings together through the real scanners', () => {
+    const file = 'scripts/example.mjs';
+    const content = 'if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();\n'
+      + '// /home\u002falice/projects/';
+    const { err } = gate({ changes: { changedFiles: [file], deletedFiles: [] }, contents: { [file]: content } });
+    expect(err).toHaveBeenCalledTimes(2);
+    expect(err).toHaveBeenCalledWith(expect.stringContaining(`${file}:1 compares a module URL`),
+      { kind: 'cli-realpath', file });
+    expect(err).toHaveBeenCalledWith(expect.stringContaining('home-path'), { kind: 'privacy-terms', file });
+  });
   it('excludes only the literally ignored root dependency symlink, preserving tracked and explicit link scanning', () => {
     const options = { changes: { changedFiles: ['node_modules'], deletedFiles: [], untrackedFiles: ['node_modules'] },
       symlinks: { node_modules: '/home\u002falice/dependencies' } };
