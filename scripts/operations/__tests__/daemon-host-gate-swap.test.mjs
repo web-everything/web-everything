@@ -619,3 +619,99 @@ describe('handover evidence regressions', () => {
     expect(h.children).toHaveLength(1);
   });
 });
+
+
+describe('FLOW-DMN-123 swap grants', () => {
+  it('promotion polls read fresh', async () => {
+    const h = setup({ swap: true }); h.deps.clock = () => 0; h.deps.wallNow = () => 1_800_000_000_000; const reads = [];
+    h.deps.source.readOwner = async ({ fresh }) => { reads.push(fresh); return { host: HOST_A, version: 'file' }; };
+    const run = runGate(parsed, h.deps); await tick();
+    h.children[0].emit('message', { type: 'reload' }); await tick(); h.children[0].emit('exit', 77, null); await tick();
+    h.children[1].emit('exit', 0, null); expect(await run).toBe(0);
+    expect(reads).toEqual([true, true, true]);
+  });
+});
+
+
+describe('FLOW-DMN-124 swap cadence', () => {
+  it.each(['watch', 'readiness'])('a plan() that never settles falls back to a live read within PLAN_TIMEOUT_MS and revocation stays within the asserted bound in %s', async (loop) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const h = setup({ swap: true });
+    const reads = [], waits = [];
+    let flip = false, revokedAt;
+    Object.assign(h.deps, {
+      clock: () => performance.now(), wallNow: () => 1_800_000_000_000, maxPolls: 1,
+      sleep: () => new Promise(() => {}), candidateReady: () => new Promise(() => {}),
+      source: {
+        plan: () => new Promise(() => {}),
+        readOwner: async (opts) => { reads.push({ at: performance.now(), ...opts }); return { host: flip ? '22222222-2222-4222-8222-222222222222' : HOST_A, version: 'file' }; },
+      },
+      watchSleep: (ms) => { waits.push(ms); return new Promise((resolve) => setTimeout(resolve, ms)); },
+    });
+    const kill = h.deps.killGroup;
+    h.deps.killGroup = (pid, sig) => {
+      kill(pid, sig);
+      if (sig === 'SIGTERM') { revokedAt = performance.now(); queueMicrotask(() => h.children.find((c) => c.pid === pid).emit('exit', null, sig)); }
+    };
+    const run = runGate(parsed, h.deps);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (loop === 'readiness') {
+        h.children[0].emit('message', { type: 'reload' });
+        await vi.advanceTimersByTimeAsync(0);
+        h.children[0].emit('exit', 77, null);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      flip = true;
+      await vi.advanceTimersByTimeAsync(999);
+      expect(waits).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits).toEqual([59_000]);
+      expect(h.logs).toContain('host-gate: owner cache disabled: plan-timeout; live reads');
+      const { PLAN_TIMEOUT_MS } = await import('../daemon-host-gate.mjs');
+      expect(PLAN_TIMEOUT_MS).toBe(1000);
+      await vi.advanceTimersByTimeAsync(waits[0]);
+      expect(await run).toBe(loop === 'readiness' ? 77 : 75);
+      expect(reads.at(-1)).toMatchObject({ at: 60_000, fresh: false, mode: 'live' });
+      expect(revokedAt).toBeLessThan(84_000);
+      expect(h.children.at(-1).kills).toContain('SIGTERM');
+      // watchSwap starts planning its next poll before processing revocation.
+      await vi.advanceTimersByTimeAsync(PLAN_TIMEOUT_MS);
+      expect(h.logs.filter((line) => line.includes('plan-timeout'))).toHaveLength(2);
+    } finally {
+      for (const child of h.children) child.emit('exit', 0, null);
+      await run;
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['watch', 'readiness'])('%s ownership polls run start to start at WATCH_POLL_MS and revoke within the bound', async (loop) => {
+    const h = setup({ swap: true }); let now = 0, flip = false; const waits = [], reads = [];
+    h.deps.clock = () => now; h.deps.maxPolls = 1; h.deps.source.plan = async () => 'cache';
+    h.deps.source.readOwner = async ({ fresh, mode }) => { reads.push({ at: now, fresh, mode }); now += 6000;
+      return { host: flip ? '22222222-2222-4222-8222-222222222222' : HOST_A, version: 'file' }; };
+    h.deps.watchSleep = (ms) => new Promise((resolve) => { const at = now + ms; waits.push({ ms, resolve: () => { now = Math.max(now, at); resolve(); } }); });
+    const kill = h.deps.killGroup; h.deps.killGroup = (pid, sig) => { kill(pid, sig); if (sig === 'SIGTERM') queueMicrotask(() => h.children.find((c) => c.pid === pid).emit('exit', null, sig)); };
+    if (loop === 'readiness') h.deps.candidateReady = () => new Promise(() => {});
+    const run = runGate(parsed, h.deps); await tick(); expect(waits[0].ms).toBe(16_000);
+    if (loop === 'readiness') { h.children[0].emit('message', { type: 'reload' }); await tick(); h.children[0].emit('exit', 77, null); await tick(); }
+    flip = true; const F = now; waits[0].resolve(); await tick();
+    expect(h.children.at(-1).kills).toContain('SIGTERM'); expect(now - F).toBeLessThanOrEqual(84_000);
+    expect(reads.at(-1)).toMatchObject({ at: 22_000, fresh: false, mode: 'cache' });
+    expect(await run).toBe(loop === 'readiness' ? 77 : 75);
+  });
+  it.each(['watch', 'readiness'])('kill switch or unhealthy cache in %s: live reads at POLL_MS; recovery restores WATCH_POLL_MS', async (loop) => {
+    const h = setup({ swap: true }); let now = 0, mode = 'live'; const waits = [], reads = [];
+    h.deps.clock = () => now; h.deps.source.plan = async () => mode;
+    h.deps.source.readOwner = async ({ fresh, mode: planned }) => { reads.push({ at: now, fresh, mode: planned }); now += 6000; return { host: HOST_A, version: 'file' }; };
+    h.deps.watchSleep = (ms) => new Promise((resolve) => { const at = now + ms; waits.push({ ms, resolve: () => { now = Math.max(now, at); resolve(); } }); });
+    let ready; if (loop === 'readiness') h.deps.candidateReady = () => new Promise((r) => { ready = r; });
+    const run = runGate(parsed, h.deps); await tick(); expect(waits[0].ms).toBe(54_000);
+    if (loop === 'readiness') { h.children[0].emit('message', { type: 'reload' }); await tick(); h.children[0].emit('exit', 77, null); await tick(); }
+    mode = 'cache'; waits[0].resolve(); await tick(); expect(reads.at(-1).mode).toBe('live'); expect(waits[1].ms).toBe(16_000);
+    waits[1].resolve(); await tick(); expect(reads.at(-1).mode).toBe('cache'); expect(waits[2].ms).toBe(16_000);
+    if (loop === 'readiness') { ready(true); await tick(); }
+    h.children.at(-1).emit('exit', 0, null); expect(await run).toBe(0);
+  });
+});
