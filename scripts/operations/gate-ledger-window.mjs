@@ -48,7 +48,7 @@ export function checkWindow(path, { caller, start, end, min = 1, max = Number.MA
       const at = Date.parse(r.ts); if (index === oldestIndex) oldestAt = Math.min(oldestAt, at); latest = Math.max(latest, at);
       if (at < from || at >= to) continue;
       if (typeof r.caller !== 'string' || !r.caller) {
-        if (r.event !== 'log_rotated') { uncallered++; const event = String(r.event ?? r.outcome ?? 'unknown'); events[event] = (events[event] ?? 0) + 1; }
+        if (r.outcome !== 'log_rotated') { uncallered++; const event = String(r.event ?? r.outcome ?? 'unknown'); events[event] = (events[event] ?? 0) + 1; }
         continue;
       }
       if (r.caller !== caller) continue;
