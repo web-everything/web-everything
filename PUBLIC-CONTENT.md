@@ -54,3 +54,80 @@ Runtime code that needs a host path derives it from the home folder (`os.homedir
 ## Threat model (R984)
 
 The check guards against accidental leaks: plain text and common encodings (URL, base64, JSON-escaped). Deliberate obfuscation is out of scope, such as compressed or concatenated streams, split or concatenated strings, and other encoder tricks. It runs on changed files only; existing hits are cleaned up in follow-up batches.
+
+## Full-tree scan (R972)
+
+`node scripts/privacy-fulltree.mjs --commit C --trusted T` provides complete-tree
+evidence independently of the changed-file standards check. Enforcement activation
+requires a green main inventory and server rules requiring the GitHub Actions check
+and pinning the `privacy-fulltree` workflow to main; rollout and existing-hit cleanup are separate work.
+
+1. **Revisions.** `C` is `github.sha`: the PR test merge commit, merge-group head,
+   or main head for push/schedule. `T = git merge-base C origin/main`. Both must be
+   full 40-hex SHAs. Code, patterns and base policy normally come from `T`. HEAD must
+   equal `T`, tracked files must be clean, and `T` must be an ancestor of `C`;
+   otherwise refuse with `untrusted-revision`.
+   **Identity rule.** The scanner trusts only the ids `C` and `T` and Git's
+   answers on ancestry and checkout state. Every byte it judges (tree listings,
+   code, policy and content) is bound to `C` or `T` by its Git object hash
+   before it is judged, and every name it compares is the exact byte string,
+   never a lossy text form.
+2. **Enumeration.** Every NUL-delimited `git ls-tree -r -z --full-tree C` record
+   counts in `entries`. Modes `100644`/`100755` with type `blob` are scanned as
+   bytes; `120000 blob` is scanned as link-target text, never followed. These count
+   in `blobEntries`. A `160000 commit` gitlink counts in `gitlinks`, is never
+   requested or resolved, and produces `unscannable-gitlink` (exit 1).
+   Any other mode/type pair refuses with `unknown-entry`. One `git cat-file --batch`
+   process reads blobs by their enumerated oid and reads policy/code evidence.
+   Missing objects, wrong oids/types, truncated replies and replies whose
+   bytes do not hash to the requested oid refuse with `missing-object`.
+   The same process reads the commit objects of `C` and `T`; each listing
+   must rebuild to the tree oid its commit names, otherwise refuse with
+   `incomplete-enumeration`. `blobsRead` must equal `blobEntries`, and
+   `blobEntries + gitlinks` must equal `entries`; otherwise refuse with
+   `incomplete-enumeration`. Zero entries refuses with `empty-tree` (SHIP-CKL-027).
+3. **Limits.** The maximums are 200,000 entries, 64 MiB per blob, 2 GiB of candidate
+   content and 45 minutes (`--budget-ms`, default 2,700,000). CLI limits
+   `--max-entries`, `--max-blob-bytes` and `--max-total-bytes` may lower these
+   ceilings. Exceeding a limit gives `incomplete:<limit>` and exit 2, with
+   `unreadEntries` counting unread blob entries. No entry is silently skipped
+   (SHIP-CKL-031). Operators must inspect the full inventory and arrange a
+   separately reviewed capacity/policy change or repair; incomplete evidence
+   never authorizes publication.
+4. **Scan.** Every blob passes to
+   `scanText(bytes, { path, allowlist, operatorUsername: '' })`; every path is
+   also scanned as text, with categories prefixed `path:`. Every hit counts: `count` is the number of hits `scanText` reports for that path and category.
+   No baseline subtraction or `introducedFindings` is permitted.
+5. **Exemptions.** Only the existing exact-context `loadAllowlist`/`scanText`
+   rules apply: approved path class, pattern, literal match and match/line
+   SHA-256 (including `uninspectable-compressed`). Trusted entries apply to
+   every path. Candidate-only entries apply only when that path's candidate
+   blob oid differs from its trusted oid or the path is absent at `T`.
+   Unchanged blobs use trusted entries only. Operator identity digests are
+   the union of both policies. Missing, unreadable or invalid policy at either
+   revision refuses with `policy-unavailable`; policy bytes must be valid
+   UTF-8. A path whose bytes are not valid UTF-8 has no name, so no exemption
+   applies to it. Labels, commit text and candidate
+   pattern/scanner edits never exempt content.
+6. **Output.** Exactly one `schema: privacy-fulltree.v1` inventory JSON line goes
+   to stdout before every exit, including early refusals with zero counts. It
+   records `commit`, `trusted`, `trustedCode` (oids at `T` for this script and
+   `scripts/lib/privacy-terms.mjs`), `policy` (`trusted` and `candidate` policy
+   oids, null when unavailable), `entries`, `blobEntries`, `gitlinks`,
+   `blobsRead`, `bytes`, `unreadEntries`, `inventorySha256`, `findings`
+   (`{ path, category, count }`), `incomplete` reason codes and `result`.
+   The digest hashes each `<mode> <oid>\t<path>\0` record in ls-tree order.
+   `trustedCode` names the code that runs: before reading any policy or content
+   blob, the scanner computes the Git blob oid of the bytes of its own file and
+   of the `scripts/lib/privacy-terms.mjs` file it imports, as read from disk,
+   and refuses with `untrusted-code` unless each equals its `trustedCode` oid.
+   Paths are literal only if printable ASCII and their own path scan, run
+   without exemptions, has no hit; otherwise use `sha256:<hex of path bytes>`. Match/line text, line numbers,
+   decoded views and error messages never reach stdout, stderr or inventory.
+   Stderr contains fixed reason codes only. All child processes are bounded,
+   killed on refusal/deadline and awaited before returning.
+7. **Status.** Any incomplete reason gives exit 2 and `result: incomplete`,
+   even alongside findings. Otherwise findings give exit 1 and `result: fail`.
+   Only a nonempty, fully scanned tree with no findings gives exit 0 and
+   `result: pass`. Skipped, cancelled and absent runs never count as success
+   (SHIP-CKL-028).
