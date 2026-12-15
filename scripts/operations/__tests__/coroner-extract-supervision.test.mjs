@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as coroner from '../coroner-extract.mjs';
 
@@ -143,6 +145,15 @@ it('T8 computes capacity, rejects zero caps, deduplicates merges and matches que
   expect(fold([]).plan.pct).toBeNull();
   expect(fold(['12-09 12:00 ET queued Z-STEP rank 3'], [row('Z-STEP')]).plan.built).toBe(0);
 });
+it('T8 aggregates 150000 capacity samples below the default read limit', () => {
+  const text = '12-09 10:00 ET ROUND: N=2, live build 1\n'.repeat(150000);
+  expect(Buffer.byteLength(text)).toBeLessThan(8388608);
+  write(join(env.WE_CORONER_HANDOFF, 'state/workers.txt'), text);
+  // Native Node's stack limit differs from Vitest's worker-thread stack limit.
+  const report = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../coroner-extract.mjs', import.meta.url)), '--supervision', `--since=${since}`, `--until=${until}`, '--json', '--no-save'], { env, encoding: 'utf8', timeout: 60000 }));
+  expect(report.sources.workers.truncated).toBe(false);
+  expect(report.supervision.capacity).toEqual({ samples: 150000, meanLivePct: 50, peakLive: 1, unparsed: 0, zeroCap: 0 });
+}, 60000);
 it('T9 writes exclusively through mkdir, exclusive temp write, rename and preserves cursor', () => {
   const out = join(root, 'nested/r.md'), calls = [];
   write(env.WE_CORONER_STATE, 'cursor bytes');

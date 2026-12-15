@@ -1040,7 +1040,7 @@ export function supervisionMetrics({ workers = [], events = [], window }) {
     builds: { total: ok + parked + failed, ok, parked, failed, byExit: ordered(byExit), steps: steps.size, dispatches, unrecorded: [...dispatched].filter(key => !recorded.has(key)).length },
     prepWaits: waits(prep, prepClosed), ownerWaits: waits(owner, ownerClosed),
     rework: { steps: attempts.size, reworked, pct: attempts.size ? round(reworked / attempts.size * 100) : null },
-    capacity: { samples: samples.length, meanLivePct: samples.length ? round(sum(samples.map(s => s.pct)) / samples.length) : null, peakLive: samples.length ? Math.max(...samples.map(s => s.live)) : null, unparsed, zeroCap },
+    capacity: { samples: samples.length, meanLivePct: samples.length ? round(sum(samples.map(s => s.pct)) / samples.length) : null, peakLive: samples.length ? samples.reduce((peak, s) => Math.max(peak, s.live), -Infinity) : null, unparsed, zeroCap },
     merges: { prs: [...merges].sort((a, b) => a - b), count: merges.size },
     plan: { queued: [...queued.keys()].sort(), built: built.size, pct: queued.size ? round(built.size / queued.size * 100) : null },
     forecast: { status: 'no-source' },
