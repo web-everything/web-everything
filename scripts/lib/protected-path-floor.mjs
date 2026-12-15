@@ -179,6 +179,8 @@ export const LOCK_PRIMITIVES = Object.freeze(['scripts/readiness/file-locks.mjs'
  * modules that scan found unprotected.
  */
 export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', 'scripts/operations/review-extra-seats.mjs',
+  // The host owner cache reserves generation locks exclusively and publishes with a no-clobber hard link.
+  'scripts/lib/daemon-host-owner-cache.mjs',
   // The policy watcher serializes dedupe state updates with an exclusive lock directory.
   'scripts/conveyor/actions-policy-watch.mjs',
   // The record-only file-class writer reserves its evaluation output with an exclusive `wx` create.
