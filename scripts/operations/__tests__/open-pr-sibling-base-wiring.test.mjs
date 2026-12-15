@@ -20,6 +20,43 @@ function fixture(overrides = {}) {
 }
 
 describe('sibling-base admission with injected publishing IO', () => {
+  it('requires an authorized, matching, unrevoked waiver before forwarding a WEAKENED continuation', () => {
+    const entry = { ref: 'lane/parent', sha: main, ruling: 'R1085', findings: ['disclosed finding'],
+      actor: 'operator', quote: 'approved', at: '2026-12-15T00:00:00Z' };
+    const record = { ref: entry.ref, sha: main, tests: 'green', audit: 'WEAKENED',
+      auditRuling: entry.ruling, auditDisclosed: entry.findings };
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      for (const kind of ['missing', 'ref', 'sha', 'ruling', 'findings', 'revoked', 'unreadable', 'authorized']) {
+        const waiver = { ...entry, ...(kind === 'ref' ? { ref: 'lane/other' } : {}),
+          ...(kind === 'sha' ? { sha } : {}), ...(kind === 'ruling' ? { ruling: 'R999' } : {}),
+          ...(kind === 'findings' ? { findings: ['different finding'] } : {}) };
+        const readWaiverFile = vi.fn(path => {
+          if (path.endsWith('waiver-requests.jsonl')) {
+            if (kind === 'unreadable') throw new Error('unreadable revocations');
+            return kind === 'revoked' ? JSON.stringify({ ref: entry.ref, sha: main, ruling: 'WITHDRAWN' }) : '';
+          }
+          if (path.endsWith('ruled-weakened.jsonl')) return kind === 'missing' ? '' : JSON.stringify(waiver);
+          return '{}';
+        });
+        const refusal = { ok: false, reason: 'sibling-base', detail: 'carried parent' };
+        const siblingBase = vi.fn(args => args.continues ? { ok: true } : refusal);
+        const f = fixture({ env: { HOME: '/fixture' }, siblingBase, readWaiverFile,
+          readRecords: () => JSON.stringify(record) });
+        const baseline = f.run({ argv: ['--ref=lane/own'] });
+        expect(readWaiverFile).not.toHaveBeenCalled();
+        const result = f.run({ argv: ['--ref=lane/own'], continues: 'lane/parent@' + main });
+        if (kind === 'authorized') {
+          expect(result.outcome).toBe('opened');
+          expect(siblingBase.mock.calls.at(-1)[0].continues).toEqual({ lane: entry.ref, sha: main });
+        } else {
+          expect(result, kind).toMatchObject({ outcome: 'refused', reason: baseline.reason, detail: baseline.detail });
+          expect(siblingBase.mock.calls.at(-1)[0], kind).not.toHaveProperty('continues');
+          expect(f.spawn.mock.calls.at(-1)[1]).toContain('--check');
+        }
+      }
+    } finally { stderr.mockRestore(); }
+  });
   it('keeps the default history check active when spawn is injected', () => {
     const git = vi.fn(args => {
       if (args[0] === 'rev-parse') return args.at(-1).startsWith('refs/remotes/origin/main') ? main : sha;
