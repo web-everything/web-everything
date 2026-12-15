@@ -1277,9 +1277,27 @@ export function recordLocalReason(args) { recordRemoteFallback(args); }
  * missing or incomplete evidence still refuses local reruns with exit 124. */
 const CLIENT_SIGNAL_NUMBERS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
 /** x40a9dk: how long a killed client waits for its remote cancel to be confirmed (default 90s; the protected finish took 14s live). */
-function resolveSignalCancelWaitMs(env) {
+export function resolveSignalCancelWaitMs(env) {
   const n = Number((env ?? {}).WE_HEAVY_SIGNAL_CANCEL_WAIT_MS);
   return Number.isInteger(n) && n >= 0 ? n : 90000;
+}
+
+/** The one marker directory shared by remote admission and verify's signal stage. */
+export function remoteMarkerRoot(lockRoot) { return join(dirname(lockRoot), 'remote'); }
+
+/** Consume verify's one-use handoff before constructing any child/remote environment. */
+export function consumePhaseDeadline(env, {clock = Date.now, log = line => process.stderr.write(line)} = {}) {
+  const forgeGate = env.WE_FORGE_GATE_DISPATCH === '1';
+  const raw = env.WE_VERIFY_PHASE_DEADLINE_MS;
+  delete env.WE_FORGE_GATE_DISPATCH;
+  delete env.WE_VERIFY_PHASE_DEADLINE_MS;
+  let deadlineAt = null;
+  if (forgeGate && raw !== undefined) {
+    const value = Number(raw);
+    if (/^\d+$/.test(raw) && Number.isSafeInteger(value) && value > clock()) deadlineAt = value;
+    else log('heavy-admission: invalid or past phase deadline ignored; verify watchdog retains the hard ceiling\n');
+  }
+  return {forgeGate, deadlineAt};
 }
 
 function abortableSleep(ms, signal) {
@@ -1299,6 +1317,7 @@ function resolveTimeoutCancelWaitMs(env) {
 
 export async function runWithRemoteDecision({
   argv, policy, cwd, env, host, clock = Date.now,
+  deadlineAt = null, readMinutes = readStandardMinutes,
   lockRoot = admissionLockRoot(cwd, env), readTelemetry,
   timeoutMs = classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env) === 'files'
     ? resolveFastRunTimeoutMs(env)
@@ -1328,7 +1347,7 @@ export async function runWithRemoteDecision({
   const hosts = policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS;
   const defaultTargets = isDefaultRemoteHosts(hosts);
   const externalClient = policy.settings.remote.clientPath != null || remoteClientOverride != null;
-  const remoteRoot = join(dirname(lockRoot), 'remote');
+  const remoteRoot = remoteMarkerRoot(lockRoot);
   const localFallback = (reason, detail = null) => {
     recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock});
     log(`heavy-admission: remote unavailable (${oneLine(reason)}) - falling back to local admission\n`);
@@ -1406,6 +1425,41 @@ export async function runWithRemoteDecision({
   let unitPolicy;
   const command = argv.map(shellQuoteWord).join(' ');
   const kind = classifyAdmissionCommandKind(command, env);
+  const originalTimeoutMs = timeoutMs;
+  let runExpiresAt = null;
+  let deadlineBound = false;
+  let localReserveMs = 600000;
+  let reserveSource = 'default';
+  const hasDeadline = Number.isSafeInteger(deadlineAt) && deadlineAt > 0;
+  if (hasDeadline) {
+    try {
+      const durations = readMinutes(lockRoot);
+      const minutes = durations?.minutes?.[kind];
+      if (Number.isFinite(minutes) && minutes > 0) {
+        localReserveMs = Math.ceil(1.5 * minutes * 60000);
+        reserveSource = durations.source?.[kind]?.from ?? 'rolling';
+      }
+    } catch { log('heavy-admission: local duration unreadable; localReserve=default (600000ms)\n'); }
+    const raw = env?.WE_HEAVY_PHASE_LOCAL_RESERVE_MS;
+    if (raw !== undefined) {
+      const value = Number(raw);
+      if (/^\d+$/.test(raw) && Number.isInteger(value) && value >= 0 && value <= 3600000) {
+        localReserveMs = value; reserveSource = 'env WE_HEAVY_PHASE_LOCAL_RESERVE_MS';
+      } else log('heavy-admission: invalid WE_HEAVY_PHASE_LOCAL_RESERVE_MS ignored; using local duration reserve\n');
+    }
+  }
+  const phaseBudget = () => deadlineAt - clock() - resolveSignalCancelWaitMs(env) - 30000 - localReserveMs;
+  const boundPhaseTimeout = () => {
+    if (!hasDeadline) return true;
+    const budget = phaseBudget();
+    if (budget < 300000) return false;
+    const originalRemaining = runExpiresAt === null ? originalTimeoutMs : runExpiresAt - clock();
+    timeoutMs = Math.min(originalRemaining, budget);
+    deadlineBound = budget < originalRemaining;
+    log(`heavy-admission: remote timeout ${timeoutMs} (phase deadline in ${Math.floor((deadlineAt - clock()) / 1000)}s; localReserve ${localReserveMs} ${reserveSource}${reserveSource === 'default' ? '; localReserve=default' : ''})\n`);
+    return true;
+  };
+  if (hasDeadline && phaseBudget() < 300000) return localFallback('phase-deadline-near');
   const wholeSuite = isWholeSuiteCommand(command, env);
   let lease = null;
   try { lease = readLaneLease(cwd); } catch { /* unknown identity grants no priority */ }
@@ -1456,6 +1510,7 @@ export async function runWithRemoteDecision({
   try {
     for (;;) {
       const nowMs = clock();
+      if (hasDeadline && phaseBudget() < 300000) return localFallback('phase-deadline-near');
       // The extended overload wait never acquires a slot past the run's own timeout.
       if (overloadWaitLogged && nowMs - waitAt >= timeoutMs) return localFallback(units > 1 ? 'remote-units-unavailable' : `remote-full (host overloaded; ${Math.round((nowMs - waitAt) / 1000)}s wait exhausted)`);
       // Reap dead clients against each marker's own host, even after target selection changes.
@@ -1593,6 +1648,8 @@ export async function runWithRemoteDecision({
     if(clock()-waitAt>=10000){const checked=await health();if(!checked.ok)return localFallback(checked.reason,checked.detail);}
     try { resolveRemoteSlotUnits({policy,kind,telemetry:peekRemoteTelemetry({root:remoteRoot,host}),priority}); }
     catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
+    // The absolute budget must be fresh after admission/health waits, before writing dispatch intent.
+    if (!boundPhaseTimeout()) return localFallback('phase-deadline-near');
     // Persist dispatch intent BEFORE invoking the executor. SIGKILL bypasses
     // finally, and a dead client PID cannot prove a Forge job has terminated.
     // Exclusive creation also catches a marker created after the slot scan;
@@ -1616,12 +1673,17 @@ export async function runWithRemoteDecision({
       exitWatcher = watchMarkerExit({files:[executionMarker, ...extraMarkers], owner, clock});
     } catch { return localFallback('remote-execution-marker-unwritable'); }
     signalHandlers = Object.keys(CLIENT_SIGNAL_NUMBERS).map((name) => { const h = () => onSignal(name); process.on(name, h); return [name, h]; });
-    const timeout = new Promise((resolve) => {
+    let resolveTimeout;
+    const timeout = new Promise((resolve) => { resolveTimeout = resolve; });
+    const armTimeout = () => {
+      runExpiresAt ??= clock() + originalTimeoutMs;
+      clearTimeout(timer);
       timer = setTimeout(() => {
-        resolve(timedOut);
+        resolveTimeout(timedOut);
         controller.abort();
       }, timeoutMs);
-    });
+    };
+    armTimeout();
     const dispatch = () => {
       executionRun = null;
       return Promise.resolve(remoteExec({ argv, cwd, env, host, root, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
@@ -1657,6 +1719,13 @@ export async function runWithRemoteDecision({
       }
       if (slept !== 'slept') { result = slept; break; }
       if (signalled) { result = { clientSignal: signalled }; break; }
+      if (hasDeadline) {
+        if (clock() >= runExpiresAt) { result = {mode:'not-started',terminated:true,reason:'forge-busy-after-wait'}; break; }
+        // The previous reply proved no run started. Release its marker through finally if
+        // the wait consumed the five-minute dispatch minimum; never retry a short remote run.
+        if (!boundPhaseTimeout()) { result = {mode:'not-started',terminated:true,reason:'phase-deadline-near'}; break; }
+        armTimeout();
+      }
       remote = dispatch();
       result = await Promise.race([remote, timeout, signalPromise]);
       if (result?.mode === 'remote') log(`heavy-admission: Forge accepted the run after ${Math.round((clock() - busyStart) / 1000)}s of ${oneLine(waitReason)} waiting\n`);
@@ -1679,7 +1748,36 @@ export async function runWithRemoteDecision({
       return { handled: true, exitCode: 128 + CLIENT_SIGNAL_NUMBERS[signalName], signal: signalName };
     };
     if (typeof result?.clientSignal === 'string') return await cancelOnClientSignal(result.clientSignal);
-    if (result === timedOut) {
+    if (result === timedOut && deadlineBound) {
+      log('heavy-admission: remote phase deadline; cancelling remote run\n');
+      cancelController.abort();
+      const polling = new AbortController();
+      let stop;
+      const stopped = new Promise(resolve => { stop = resolve; });
+      const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), resolveSignalCancelWaitMs(env)); });
+      const confirmed = remote.catch(() => null).then(answer => {
+        if (answer?.mode === 'cancelled' && answer.terminated === true) return answer;
+        if (answer?.mode === 'remote' && Number.isInteger(answer.code) && answer.code >= 0 && answer.code <= 254
+          && executionRun !== null && typeof answer.run === 'string' && answer.run === executionRun) return answer;
+        return new Promise(() => {});
+      });
+      const probe = (async () => {
+        while (!polling.signal.aborted) {
+          if (await confirmFinished(stopped, polling.signal)) return {mode:'cancelled',terminated:true};
+          if (!polling.signal.aborted) await abortableSleep(2000, polling.signal);
+        }
+        return null;
+      })();
+      let termination;
+      try { termination = await Promise.race([confirmed, probe, deadline, signalPromise, escalatePromise]); }
+      finally { clearTimeout(timer); stop(null); polling.abort(); }
+      if (signalled) return await cancelOnClientSignal(signalled);
+      if (!termination) { await record({mode:'unconfirmed'}); return killedExit() ?? refuseLocal('remote-deadline'); }
+      terminated = true;
+      reason = 'remote-deadline';
+      await record({mode:'cancelled',terminated:true,reason});
+      if (killedExit()) return killedExit();
+    } else if (result === timedOut) {
       const waitMs = resolveTimeoutCancelWaitMs(env);
       log(`heavy-admission: remote timeout; waiting up to ${waitMs}ms for confirmed cancellation (${env?.WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS'})\n`);
       const polling = new AbortController();
@@ -3528,8 +3626,7 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
     }
     // The Mac verify driver holds local phase capacity, but its gate may run on
     // Forge. Consume this internal handoff once; local fallback stays reentrant.
-    const forgeGate=process.env.WE_FORGE_GATE_DISPATCH==='1';
-    delete process.env.WE_FORGE_GATE_DISPATCH;
+    const {forgeGate, deadlineAt} = consumePhaseDeadline(process.env);
     // Preflight may have chosen remote before policy/load changed or admission was bypassed.
     // Every local completion of that handoff still needs evidence of the first local verdict.
     let reportLocalExecution = forgeGate;
@@ -3553,7 +3650,7 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
       const remoteStartedAt = Date.now();
       const result = await runWithRemoteDecision({
         argv: remoteArgv, policy, cwd: repo ?? process.cwd(),
-        env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride,
+        env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride, deadlineAt,
         onDecision: decision => { reportLocalExecution ||= decision.remote; remoteDecided = decision.remote; localDecisionReason = decision.reason; },
         timeoutMs: runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command, process.env) === 'files' ? resolveFastRunTimeoutMs(process.env) : ceilingMs,
       });

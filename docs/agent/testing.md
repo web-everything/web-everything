@@ -2536,7 +2536,26 @@ telemetry sample taken after the failure; a bounded probe that stalls or returns
 keeps exit 124 and the marker. Telemetry confirms termination, never a verified remote success.
 Regressions live in `forge-slot-markers-per-run.test.mjs` and `heavy-admission-remote.test.mjs`.
 
-After a run timeout, allow 180 seconds for cancellation (`WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS`,
+A Forge-dispatched verify phase must cancel its remote run inside the phase ceiling. Verify
+passes a one-use absolute `WE_VERIFY_PHASE_DEADLINE_MS`, reserving a signal grace of the
+client cancel wait plus 30 seconds (at most a quarter of the phase). Remote admission budgets
+execution against that deadline, the cancel wait, another 30 seconds, and 1.5 times the rolling
+local duration (ten minutes when unavailable). `WE_HEAVY_PHASE_LOCAL_RESERVE_MS` accepts
+an integer 0–3600000 override for proofs; the effective reserve and source are logged.
+The budget is rechecked after slot and Forge-busy waits. Under five minutes means local
+`phase-deadline-near` with no remote dispatch. A deadline-bound timeout cancels through the
+client-signal mechanism and falls back locally only after run-bound termination evidence;
+even a late green remote receipt supplies termination evidence only, never the phase verdict.
+An unconfirmed cancel still exits 124 with markers kept for the reaper and operator confirmation.
+Near the ceiling the watchdog claims its signal stage, sends one SIGTERM per marker-owning
+wrapper in the phase tree (or carrying its exact escape marker), then kills and sweeps inside
+the original ceiling. This remains an infrastructure timeout. `WE_VERIFY_PHASE_DEADLINE_OFF=1`
+disables both deadline and signal stage (logged). For signal-stage proofs only,
+`WE_VERIFY_PHASE_DEADLINE_ENV_OFF=1` omits the deadline env while keeping the stage armed;
+the full rollback wins when both are set. A worker failure after claiming the stage kills and
+sweeps immediately, even if the child already exited and the caller invoked `stop()`.
+
+After any other run timeout, allow 180 seconds for cancellation (`WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS`,
 validated as a nonnegative integer and capped at 300 seconds), probing fresh per-run telemetry
 about every two seconds while also waiting for the executor. R989 accepts a late receipt-verified
 `mode: 'remote'` answer with an integer code 0–254 only inside this cancel wait and only when

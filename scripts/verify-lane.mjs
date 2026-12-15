@@ -109,7 +109,7 @@ import { verifyPolicyKey, initializeVerifierIdentity } from './lib/verify-lane-g
 import { selectionRequiredResult } from './lib/verify-lane-gate.mjs';
 import { repoSlugFromRemote } from './lib/lane-verify.mjs';
 import { basename } from 'node:path';
-import { admissionLockRoot, resolveCap, resolveTimeoutMs, acquireSlotBlocking, releaseOwnedSlot, heartbeatOwnedSlot, ADMISSION_HELD_ENV, classifyCommandKind } from './readiness/heavy-admission.mjs';
+import { admissionLockRoot, resolveCap, resolveTimeoutMs, acquireSlotBlocking, releaseOwnedSlot, heartbeatOwnedSlot, ADMISSION_HELD_ENV, classifyCommandKind, resolveSignalCancelWaitMs, remoteMarkerRoot } from './readiness/heavy-admission.mjs';
 import { FAST_RUN_TIMEOUT_ENV } from './readiness/heavy-queue-projection.mjs';
 import { SHARD_RUN_SCRIPT, checkoutHasRetryableTestUnit, scanRetryCommand, localPhaseReason, localPhaseShape, localPhaseBypassDetail, phaseAdmissionPlan, shouldConfirmRemoteRed, decidePhaseRemote, readRemoteReport, phaseRunLocation, mergeRunLocation, overallRunLocation, remoteInfrastructureFailure, REMOTE_TERMINATION_UNCONFIRMED } from './lib/verify-remote-routing.mjs';
 import { SHARD_LOCAL_ENV } from './lib/verify-shard-run.mjs';
@@ -905,11 +905,26 @@ async function runGate(command, args, { forgeDispatch = false, timeout = { ms: P
   const reportDir = mkdtempSync(join(tmpdir(), 'verify-remote-report-'));
   const reportFile = join(reportDir, 'report.jsonl');
   const childEnv = { ...process.env, WE_VERIFY_REMOTE_REPORT: reportFile };
+  delete childEnv.WE_VERIFY_PHASE_DEADLINE_MS;
+  let remoteCancel = null;
   if (!forgeDispatch && currentAdmission.ok && timeout.workers !== null) childEnv.WE_VITEST_MAX_WORKERS = String(timeout.workers);
   if (forgeDispatch) {
     childEnv.WE_FORGE_GATE_DISPATCH = '1';
     childEnv[FAST_RUN_TIMEOUT_ENV] = String(timeout.ms);
     delete childEnv[ADMISSION_HELD_ENV];
+    if (process.env.WE_VERIFY_PHASE_DEADLINE_OFF === '1') {
+      process.stderr.write('verify-lane: phase deadline off (WE_VERIFY_PHASE_DEADLINE_OFF)\n');
+    } else {
+      const graceMs = Math.min(resolveSignalCancelWaitMs(process.env) + 30000, Math.floor(timeout.ms / 4));
+      const stopAt = Date.now() + timeout.ms - graceMs;
+      remoteCancel = {root:remoteMarkerRoot(ADMISSION_LOCK_ROOT), graceMs};
+      if (process.env.WE_VERIFY_PHASE_DEADLINE_ENV_OFF === '1') {
+        process.stderr.write('verify-lane: phase deadline env off, signal stage armed (WE_VERIFY_PHASE_DEADLINE_ENV_OFF)\n');
+      } else {
+        childEnv.WE_VERIFY_PHASE_DEADLINE_MS = String(stopAt);
+        process.stderr.write(`verify-lane: phase deadline ${new Date(stopAt).toISOString()} (stop stage at -${graceMs}ms)\n`);
+      }
+    }
   } else {
     delete childEnv.WE_FORGE_GATE_DISPATCH;
     childEnv[ADMISSION_HELD_ENV] = '1';
@@ -980,7 +995,11 @@ async function runGate(command, args, { forgeDispatch = false, timeout = { ms: P
     };
     const watchdog = Number.isInteger(child.pid) ? startTreeWatchdog({
       pid: child.pid, timeoutMs: timeout.ms,
-      kill: { orphansOfOwnGroup: true, marker: phaseMarker, outputFds: [child.stdout?._handle?.fd, child.stderr?._handle?.fd].filter((fd) => Number.isInteger(fd) && fd > 2) },
+      kill: { orphansOfOwnGroup: true, marker: phaseMarker, outputFds: [child.stdout?._handle?.fd, child.stderr?._handle?.fd].filter((fd) => Number.isInteger(fd) && fd > 2), ...(remoteCancel ? {remoteCancel} : {}) },
+      onStage1: ({pids, markers, skipped}) => {
+        if (pids.length) process.stderr.write(`verify-lane: phase near ceiling — signalled remote wrapper pid(s) ${pids.join(',')} (${markers.join(',')})\n`);
+        for (const {reason, marker} of skipped ?? []) process.stderr.write(`verify-lane: remote signal skipped (${reason}${marker ? `: ${marker}` : ''}); hard kill retained\n`);
+      },
       ...(currentAdmission.ok ? { heartbeat: { module: HEAVY_ADMISSION_MODULE, exportName: 'heartbeatOwnedSlot', args: { lockRoot: ADMISSION_LOCK_ROOT, cap: ADMISSION_CAP, owner: REPO }, everyMs: SLOT_HEARTBEAT_MS } } : {}),
       onFire: () => {
         if (settled) return;
