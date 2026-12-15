@@ -17,12 +17,27 @@ import { getThisHost, createGitHubOwnershipSource } from '../../lib/daemon-host-
 import guardSource from '../../lib/daemon-host-guard.mjs?raw';
 import gateSource from '../daemon-host-gate.mjs?raw';
 import { scopedScanFiles } from '../../lib/repo-scan-tests.mjs';
+import { OWNER_CACHE_TTL_MS as TTL } from '../../lib/daemon-host-owner-cache.mjs';
 import {
   parseGateArgs, daemonIdentity, runGate, isEntrypoint, POLL_MS,
 } from '../daemon-host-gate.mjs';
 
 const HOST_A = '11111111-1111-4111-8111-111111111111';
 const HOST_B = '22222222-2222-4222-8222-222222222222';
+
+function probeEvidence(offsets) {
+  const A = 1_800_000_000_000, F = A + 88_000;
+  const sharedRefAt = offsets.map((offset) => A + offset), sharedRefByWindow = {};
+  for (const at of sharedRefAt) {
+    const window = Math.floor(at / TTL);
+    sharedRefByWindow[window] = (sharedRefByWindow[window] ?? 0) + 1;
+  }
+  return { A, F, bound: 84_000, sharedRefAt, sharedRefByWindow,
+    participants: Array.from({ length: 3 }, (_, i) => ({ identity: `probe-${i}`, marker: `marker-${i}`,
+      aliveAtA: true, aliveBeforeF: true, revokedAt: F + 20_000, groupGone: true,
+      groupGoneUnaided: true, gateGroupGoneUnaided: true, cleanupFoundLive: false })),
+    startup: { ref: 3, contents: 3 }, sentinelAlive: true, allPinned: true, gateGroupsGone: true };
+}
 
 function fakeChild() {
   const child = new EventEmitter();
@@ -1369,8 +1384,7 @@ describe('FLOW-DMN-124 timing guarantees', () => {
   });
   it('live probe fixture: three gates get distinct daemon identities and markers; a missing participant fails the probe; startup fresh reads are counted apart from the shared phase', async () => {
     const { assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
-    const at = 1_800_000_000_000, flip = at + 88_000;
-    const data = { A: at, F: flip, bound: 84_000, participants: Array.from({ length: 3 }, (_, i) => ({ identity: `probe-${i}`, marker: `marker-${i}`, aliveAtA: true, aliveBeforeF: true, revokedAt: flip + 20_000, groupGone: true, groupGoneUnaided: true, gateGroupGoneUnaided: true, cleanupFoundLive: false })), startup: { ref: 3, contents: 3 }, sharedRefByWindow: { 1: 1, 2: 1 }, sentinelAlive: true, allPinned: true, gateGroupsGone: true };
+    const data = probeEvidence([21_000, 43_000, 65_000, 87_000]);
     expect(assessProbe(data, 3)).toEqual([]);
     expect(assessProbe({ ...data, participants: data.participants.slice(1) }, 3)).toContain('missing-participant');
     expect(assessProbe({ ...data, startup: { ref: 4, contents: 3 } }, 3)).toContain('startup-reads');
@@ -1382,10 +1396,68 @@ describe('FLOW-DMN-124 timing guarantees', () => {
     }
     expect(assessProbe({ ...data, participants: data.participants.map((p) => ({ ...p, cleanupFoundLive: true })) }, 3)).toContain('revocation-or-group');
   });
-  it.each(['child', 'gate', 'both', 'neither'])('a probe group that survives revocation fails the probe even though fixture cleanup later kills it (%s)', async (survivor) => {
+  it.each([
+    [[21_000]], [[60_000, 82_000]], [[10_000, 70_000]], [[5_000, 27_000]],
+  ])('missing shared polling reads fail the probe (%j)', async (offsets) => {
+    const { assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
+    expect(assessProbe(probeEvidence(offsets), 3)).toEqual(['shared-polling-gap']);
+  });
+
+  it.each([
+    [[21_000, 43_000, 65_000, 87_000]], [[21_000, 65_000]], [[27_000, 49_000, 71_000]],
+    [[10_000, 59_000, 81_000]], [[17_000, 39_000]],
+  ])('healthy shared polling passes, including one empty window (%j)', async (offsets) => {
+    const { assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
+    const data = probeEvidence(offsets);
+    expect(assessProbe(data, 3)).toEqual([]);
+    expect(assessProbe({ ...data, sharedRefByWindow: { ignored: 99 } }, 3)).toEqual([]);
+  });
+
+  it.each([
+    [[27_001, 49_001, 71_001], 'shared-polling-gap'],
+    [[10_000, 59_001, 81_001], 'shared-polling-gap'],
+    [[16_999, 38_999], 'shared-polling-gap'],
+    [[5_000, 6_000, 28_000, 50_000, 72_000], 'shared-budget'],
+  ])('shared polling limits are exact and the budget still holds (%j)', async (offsets, error) => {
+    const { assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
+    const data = probeEvidence(offsets);
+    expect(assessProbe(data, 3)).toEqual([error]);
+    expect(assessProbe({ ...data, sharedRefByWindow: {} }, 3)).toEqual([error]);
+  });
+
+  it.each([
+    ['missing', (p) => { delete p.sharedRefAt; }],
+    ['empty', (p) => { p.sharedRefAt = []; }],
+    ['string', (p) => { p.sharedRefAt = '21000'; }],
+    ['NaN', (p) => { p.sharedRefAt[1] = NaN; }],
+    ['before A', (p) => { p.sharedRefAt.unshift(p.A - 1); }],
+    ['equal to F', (p) => { p.sharedRefAt.push(p.F); }],
+    ['fractional read', (p) => { p.sharedRefAt[1] += 0.5; }],
+    ['unsafe read', (p) => { p.sharedRefAt[1] = Number.MAX_SAFE_INTEGER + 1; }],
+    ['fractional A', (p) => { p.A += 0.5; }],
+    ['fractional F', (p) => { p.F += 0.5; }],
+    ['unsafe A', (p) => { p.A = Number.MAX_SAFE_INTEGER + 1; }],
+    ['unsafe F', (p) => { p.F = Number.MAX_SAFE_INTEGER + 1; }],
+  ])('invalid shared read evidence fails closed (%s)', async (_label, invalidate) => {
+    const { assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
+    const data = probeEvidence([21_000, 43_000, 65_000, 87_000]);
+    invalidate(data);
+    expect(assessProbe(data, 3)).toContain('shared-polling-gap');
+  });
+
+  it('invalid shared read evidence fails closed: valid reverse order is sorted without mutation', async () => {
+    const { assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
+    const data = probeEvidence([87_000, 65_000, 43_000, 21_000]);
+    const original = [...data.sharedRefAt];
+    expect(assessProbe(data, 3)).toEqual([]);
+    expect(data.sharedRefAt).toEqual(original);
+  });
+
+  it.each(['child', 'gate', 'both', 'neither', 'single-read'])('a probe group that survives revocation fails the probe even though fixture cleanup later kills it (%s)', async (survivor) => {
     const { runLiveProbe, assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
     const root = mkdtempSync(join(tmpdir(), 'unaided-probe-'));
-    let now = 0, nextPid = 10_000, context, shared = false;
+    let now = 0, nextPid = 10_000, context, sharedWindow;
+    const sharedReads = [], startupReads = [];
     const groups = new Set(), children = new Map(), signals = [];
     const wallNow = () => 1_800_000_000_000 + now;
     const gone = () => Object.assign(new Error('gone'), { code: 'ESRCH' });
@@ -1425,6 +1497,7 @@ describe('FLOW-DMN-124 timing guarantees', () => {
         const marker = join(markerDir, createHash('sha256').update(JSON.stringify(['probe-0'])).digest('hex') + '.json');
         nodeFs.writeFileSync(marker, JSON.stringify({ pgid: childPid }));
         context = { env: options.env, gatePid: child.pid, childPid };
+        startupReads.push(wallNow());
         for (const ref of [true, false]) nodeFs.appendFileSync(options.env.PROBE_CALLS,
           JSON.stringify({ at: wallNow(), ref, host: 'github.com', args: ['api', '--hostname', 'github.com'] }) + '\n');
         now++;
@@ -1432,18 +1505,25 @@ describe('FLOW-DMN-124 timing guarantees', () => {
       return child;
     };
     try {
-      const probe = await runLiveProbe({ gate: '/fixture/gate.mjs', gates: 1, tempRoot: root,
-        node: '/fixture/node', sleepCommand: '/fixture/sleep', wallNow, clock: () => now, spawnProcess, signal,
+      const probe = await runLiveProbe({ gate: join(root, 'gate.mjs'), gates: 1, tempRoot: root,
+        node: join(root, 'node'), sleepCommand: join(root, 'sleep'), wallNow, clock: () => now, spawnProcess, signal,
         pause: async (ms) => {
           now += ms;
-          if (context && !shared && !flipped()) {
-            shared = true;
+          const window = Math.floor(wallNow() / TTL);
+          if (context && !flipped() && (sharedWindow === undefined || (survivor !== 'single-read' && window !== sharedWindow))) {
+            sharedWindow = window; sharedReads.push(wallNow());
             nodeFs.appendFileSync(context.env.PROBE_CALLS, JSON.stringify({ at: wallNow(), ref: true, host: 'github.com', args: ['api', '--hostname', 'github.com'] }) + '\n');
           }
         } });
       const p = probe.participants[0];
-      if (survivor === 'neither') {
-        expect(assessProbe(probe, 1)).toEqual([]);
+      if (survivor === 'single-read') expect(assessProbe(probe, 1)).toEqual(['shared-polling-gap']);
+      expect(probe.F - probe.A).toBeGreaterThanOrEqual(4 * TTL);
+      expect(probe.sharedRefAt).toEqual(sharedReads.filter((at) => at >= probe.A && at < probe.F).sort((a, b) => a - b));
+      expect(probe.sharedRefAt.every((at) => at >= probe.A && at < probe.F)).toBe(true);
+      expect(probe.sharedRefAt.some((at) => startupReads.includes(at))).toBe(false);
+      expect(probe.startup).toEqual({ ref: 1, contents: 1 });
+      if (['neither', 'single-read'].includes(survivor)) {
+        expect(assessProbe(probe, 1)).toEqual(survivor === 'single-read' ? ['shared-polling-gap'] : []);
         expect(p).toMatchObject({ groupGoneUnaided: true, gateGroupGoneUnaided: true, cleanupFoundLive: false });
         expect(p.groupGoneUnaidedAt).toBeGreaterThanOrEqual(p.revokedAt);
         expect(p.gateGroupGoneUnaidedAt).toBeGreaterThanOrEqual(p.revokedAt);
@@ -1539,15 +1619,16 @@ describe('FLOW-DMN-124 timing guarantees', () => {
       const F = wallNow();
       now = Math.max(...rigs.map((r) => r.at));
       for (const rig of rigs) { rig.wake(); expect(await rig.run).toBe(75); }
-      const startup = { ref: 0, contents: 0 }, sharedRefByWindow = {};
+      const startup = { ref: 0, contents: 0 }, sharedRefByWindow = {}, sharedRefAt = [];
       for (const call of calls) {
         if (call.at < A) startup[call.ref ? 'ref' : 'contents']++;
         else if (call.at < F && call.ref) {
+          sharedRefAt.push(call.at);
           const window = Math.floor(call.at / ttl);
           sharedRefByWindow[window] = (sharedRefByWindow[window] ?? 0) + 1;
         }
       }
-      const probe = { A, F, bound: 84_000, startup, sharedRefByWindow,
+      const probe = { A, F, bound: 84_000, startup, sharedRefByWindow, sharedRefAt,
         participants: rigs.map((r) => ({ identity: r.identity, marker: r.h.deps.markerPath,
           aliveAtA: r.aliveAtA, aliveBeforeF: r.aliveBeforeF, revokedAt: r.revokedAt, groupGone: gone(r.pid), groupGoneUnaided: gone(r.pid), gateGroupGoneUnaided: gone(r.pid), cleanupFoundLive: false })),
         sentinelAlive: !gone(9000), gateGroupsGone: rigs.every((r) => gone(r.pid)),

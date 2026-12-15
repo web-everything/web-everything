@@ -7,12 +7,24 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { OWNER_CACHE_TTL_MS as TTL } from '../../../lib/daemon-host-owner-cache.mjs';
 const HOST = '11111111-1111-4111-8111-111111111111', OTHER = '22222222-2222-4222-8222-222222222222';
+const POLL_SLACK_MS = 5_000;
+/** Live probe shared-phase evidence: first read within TTL + slack of A;
+ * later gaps and the tail to F within 2 * TTL + slack, at most one read/window.
+ * In-step polls can reuse a just-under-TTL entry, leaving one healthy empty window.
+ * Four TTLs ensure a lone timely read cannot pass the tail limit. */
 export function assessProbe(p, n) {
   const errors = [];
   if (p.participants.length !== n || p.participants.some((v) => !v.aliveAtA || !v.aliveBeforeF)) errors.push('missing-participant');
   if (new Set(p.participants.map((v) => v.identity)).size !== n || new Set(p.participants.map((v) => v.marker)).size !== n) errors.push('duplicate-identity');
   if (p.startup.ref !== n || p.startup.contents !== n) errors.push('startup-reads');
-  if (!Object.keys(p.sharedRefByWindow).length || Object.values(p.sharedRefByWindow).some((v) => v > 1)) errors.push('shared-budget');
+  const reads = Array.isArray(p.sharedRefAt) ? [...p.sharedRefAt] : [];
+  const valid = Number.isSafeInteger(p.A) && Number.isSafeInteger(p.F) && reads.length > 0
+    && reads.every((at) => Number.isSafeInteger(at) && at >= p.A && at < p.F);
+  if (valid) reads.sort((a, b) => a - b);
+  if (!valid || reads[0] - p.A > TTL + POLL_SLACK_MS
+    || reads.some((at, i) => i > 0 && at - reads[i - 1] > 2 * TTL + POLL_SLACK_MS)
+    || p.F - reads.at(-1) > 2 * TTL + POLL_SLACK_MS) errors.push('shared-polling-gap');
+  if (valid && new Set(reads.map((at) => Math.floor(at / TTL))).size < reads.length) errors.push('shared-budget');
   if (p.participants.some((v) => !Number.isFinite(v.revokedAt) || v.revokedAt < p.F || v.revokedAt - p.F >= p.bound
     || !v.groupGone || v.groupGoneUnaided !== true || v.gateGroupGoneUnaided !== true || v.cleanupFoundLive !== false)) errors.push('revocation-or-group');
   if (!p.sentinelAlive || !p.gateGroupsGone) errors.push('process-isolation');
@@ -110,7 +122,7 @@ exec "$2" 3600
       return participants.every((p) => p.childPid && childAlive(p.childPid));
     }, 60_000, 'missing-participant');
     const A = wallNow(); for (const p of participants) p.aliveAtA = childAlive(p.childPid);
-    const target = Math.ceil((A + 3 * TTL) / TTL) * TTL;
+    const target = Math.ceil((A + 4 * TTL) / TTL) * TTL;
     await until(() => wallNow() >= target, target - A + 1000, 'shared-phase-deadline');
     for (const p of participants) p.aliveBeforeF = childAlive(p.childPid);
     state.sha = 'b'.repeat(40); const temporary = statePath + '.tmp'; await fs.writeFile(temporary, JSON.stringify(state)); await fs.rename(temporary, statePath);
@@ -138,12 +150,12 @@ exec "$2" 3600
       // Retain the failed evidence for assessProbe; cleanup still runs below.
     }
     const calls = (await fs.readFile(callsPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    const startup = { ref: 0, contents: 0 }, sharedRefByWindow = {};
+    const startup = { ref: 0, contents: 0 }, sharedRefByWindow = {}, sharedRefAt = calls.filter((c) => c.ref && c.at >= A && c.at < F).map((c) => c.at).sort((a, b) => a - b);
     for (const c of calls) {
       if (c.at < A) startup[c.ref ? 'ref' : 'contents']++;
-      else if (c.at < F && c.ref) { const w = Math.floor(c.at / TTL); sharedRefByWindow[w] = (sharedRefByWindow[w] ?? 0) + 1; }
     }
-    result = { A, F, bound: 84_000, participants, startup, sharedRefByWindow, sentinelAlive: alive(sentinel.pid),
+    for (const at of sharedRefAt) { const w = Math.floor(at / TTL); sharedRefByWindow[w] = (sharedRefByWindow[w] ?? 0) + 1; }
+    result = { A, F, bound: 84_000, participants, startup, sharedRefByWindow, sharedRefAt, sentinelAlive: alive(sentinel.pid),
       allPinned: calls.length > 0 && calls.every((c) => c.host === 'github.com' && c.args[1] === '--hostname' && c.args[2] === 'github.com') };
   } catch (error) { primaryError = error; }
   finally {
