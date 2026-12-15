@@ -354,6 +354,41 @@ exec "${real}" "$@"
     expect(success(acquire(['--hard-max=4', '--growth-max-new=1'])).path).toBe(lane(2));
   });
 
+  it('L1f a primary acquire that scans while lane-launched growth is mid-fetch is not refused', () => {
+    hold(1);
+    const real = execFileSync('which', ['git'], { env: process.env, encoding: 'utf8' }).trim();
+    const quote = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
+    const nested = [process.execPath, ...cliArgs('acquire', ['--session=primary-midfetch', '--hard-max=4', '--no-reap'])]
+      .map(quote).join(' ');
+    // On the first staging fetch: offer one free lane, then run a real acquire from the primary checkout.
+    writeFileSync(join(base, 'bin/git'), `#!/bin/sh
+case "$(pwd -P)" in
+  */.clone-*)
+    for a in "$@"; do
+      if [ "$a" = fetch ] && [ ! -f "${base}/midfetch-status" ]; then
+        echo running > "${base}/midfetch-status"
+        ls -a "${poolDir}" > "${base}/midfetch-listing.txt"
+        (
+          "${real}" clone --quiet ${quote(origin)} "${lane(4)}" && cd "${primary}" &&
+          NODE_OPTIONS=${quote(`--import=${pathToFileURL(preload).href}`)} CLAUDE_CODE_SESSION_ID=primary-midfetch \\
+            ${nested} > "${base}/midfetch-stdout" 2> "${base}/midfetch-stderr"
+        )
+        echo $? > "${base}/midfetch-status"
+      fi
+    done;;
+esac
+exec "${real}" "$@"
+`, { mode: 0o755 });
+    acquire(['--hard-max=4', '--growth-max-new=1']);
+    const listing = readFileSync(join(base, 'midfetch-listing.txt'), 'utf8').split('\n');
+    expect(listing.some(name => name.startsWith('.clone-'))).toBe(true);
+    expect(listing).not.toContain('lane-2');
+    const stderrFile = join(base, 'midfetch-stderr');
+    const stderr = existsSync(stderrFile) ? readFileSync(stderrFile, 'utf8') : '';
+    expect(readFileSync(join(base, 'midfetch-status'), 'utf8').trim(), stderr).toBe('0');
+    expect(JSON.parse(readFileSync(join(base, 'midfetch-stdout'), 'utf8')).path).toBe(lane(4));
+  });
+
   it('L1d cloneLane never creates or initialises the live lane path (source check)', () => {
     const body = source.match(/function cloneLane\([^]*?\n\}/)?.[0];
     expect(body).toBeTruthy();
