@@ -619,3 +619,37 @@ describe('handover evidence regressions', () => {
     expect(h.children).toHaveLength(1);
   });
 });
+
+
+describe('FLOW-DMN-123/124 swap ownership scheduler', () => {
+  it('promotion polls read fresh', async () => {
+    const h = setup({ swap: true }); const options = [];
+    h.deps.clock = () => 10;
+    h.deps.source.readOwner = async (opts) => { options.push(opts); return { host: HOST_A, version: 'file' }; };
+    const run = runGate(parsed, h.deps); await tick();
+    h.children[0].emit('message', { type: 'reload' }); await tick(); h.children[0].emit('exit', 77, null); await tick();
+    expect(options).toHaveLength(3); expect(options.every((o) => o.fresh === true)).toBe(true);
+    h.children[1].emit('exit', 0, null); expect(await run).toBe(0);
+  });
+  it.each([false, true])('kill switch or unhealthy cache in every swap loop (readiness=%s): live reads at POLL_MS; recovery restores WATCH_POLL_MS', async (readiness) => {
+    const h = setup({ swap: true }); let now = 0; let mode = 'live'; let host = HOST_A;
+    const delays = []; const wakes = []; const seen = [];
+    h.deps.clock = () => now; h.deps.maxPolls = 1;
+    h.deps.source = { plan: () => mode, readOwner: async (opts) => { seen.push(opts); now += 6000; return { host, version: 'file' }; } };
+    h.deps.watchSleep = (ms) => { delays.push(ms); return new Promise((resolve) => wakes.push(() => { now += ms; resolve(); })); };
+    let ready;
+    h.deps.candidateReady = () => new Promise((resolve) => { ready = resolve; });
+    const run = runGate(parsed, h.deps); await tick();
+    expect(delays[0]).toBe(54_000);
+    if (readiness) { h.children[0].emit('message', { type: 'reload' }); await tick(); h.children[0].emit('exit', 77, null); await tick(); }
+    mode = 'cache'; wakes.shift()(); await tick();
+    expect(delays.at(-1)).toBe(16_000);
+    expect(seen.at(-1).mode).toBe('live');
+    host = '22222222-2222-4222-8222-222222222222'; wakes.shift()(); await tick();
+    expect(seen.at(-1).mode).toBe('cache');
+    expect(h.children.at(-1).kills).toContain('SIGTERM');
+    if (readiness) ready(false);
+    for (const child of h.children) child.emit('exit', null, 'SIGTERM');
+    await run;
+  });
+});

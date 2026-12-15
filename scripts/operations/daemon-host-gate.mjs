@@ -20,11 +20,19 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as timerSleep } from 'node:timers/promises';
-import { getThisHost, resolveHostRole } from '../lib/daemon-host-guard.mjs';
+import { getThisHost, resolveHostRole, createGitHubOwnershipSource, LIVE_RESOLVE_MS, RESOLVE_TIMEOUT_MS } from '../lib/daemon-host-guard.mjs';
 import { EX_RELOAD, EX_HANDED_OVER, MAX_GREEN_DROPS, swapEnabled as swapSettingOn } from '../lib/daemon-handover.mjs';
+import { createOwnerCache, OWNER_CACHE_TTL_MS } from '../lib/daemon-host-owner-cache.mjs';
 import { readPlatformPreferences } from '../lib/policy-cascade.mjs';
 
 export const POLL_MS = 60_000;
+export const WATCH_POLL_MS = OWNER_CACHE_TTL_MS;
+export { LIVE_RESOLVE_MS, RESOLVE_TIMEOUT_MS };
+/** FLOW-DMN-124: all ownership loops schedule start to start, including mode transitions. */
+export function nextStart(started, finished, previousMode, nextMode) {
+  const gap = previousMode === 'live' && nextMode === 'live' ? POLL_MS : WATCH_POLL_MS;
+  return Math.max(started + gap, finished);
+}
 const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 const SIGNUM = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15, SIGKILL: 9, SIGQUIT: 3 };
 const GROUP_PROBE_MS = 100;
@@ -257,22 +265,50 @@ function startChild({ cmd, args }, { spawn, killGroup, processSignals, sleep, ki
   };
 }
 
-async function pollRole(thisHost, source) {
-  const result = await resolveHostRole({ thisHost, source });
-  return { active: result.role === 'active', owner: describeOwner(result.reason) };
+async function pollRole(thisHost, source, { fresh = false, mode = 'live', clock = () => performance.now() } = {}) {
+  const started = clock();
+  const result = await resolveHostRole({ thisHost, source, fresh, mode, clock });
+  return { active: result.role === 'active', owner: describeOwner(result.reason),
+    role: result.role, evidenceAt: result.evidenceAt, ownerReadAt: result.ownerReadAt,
+    started, finished: clock(), mode: result.mode ?? mode };
+}
+
+function ownershipSchedule({ thisHost, source, watchSleep, clock, initialPoll, log }) {
+  let previous = initialPoll;
+  let planned = 'live';
+  return {
+    sleepNext() {
+      try {
+        planned = source && Object.hasOwn(source, 'plan') ? source.plan() : 'live';
+        if (!['cache', 'live'].includes(planned)) throw new Error('invalid-cache-plan');
+        if (planned === 'live' && source && Object.hasOwn(source, 'cacheHealth')) {
+          const health = source.cacheHealth();
+          if (!health || typeof health.healthy !== 'boolean' || typeof health.reason !== 'string') throw new Error('invalid-cache-health');
+          if (!health.healthy) log(`host-gate: owner cache disabled: ${health.reason}`);
+          else log('host-gate: owner cache disabled: owner-cache.off; using bounded live reads');
+        }
+      } catch (e) { planned = 'live'; log(`host-gate: owner cache disabled: ${e.message}; using bounded live reads`); }
+      return watchSleep(Math.max(0, nextStart(previous.started, previous.finished, previous.mode, planned) - clock()));
+    },
+    async poll(fresh = false) {
+      previous = await pollRole(thisHost, source, { fresh, mode: fresh ? 'live' : planned, clock });
+      return previous;
+    },
+  };
 }
 
 /** Watch a running child; returns its exit code, or null when the owner revoked it. */
 async function watchChild(child, ctx) {
-  const { thisHost, source, watchSleep, sleep, killGraceMs, log } = ctx;
+  const { thisHost, sleep, killGraceMs, log } = ctx;
+  const ownership = ownershipSchedule(ctx);
   let revoked = false;
   while (!revoked) {
     const winner = await Promise.race([
       child.done.then((code) => ({ code })),
-      watchSleep(POLL_MS).then(() => null),
+      ownership.sleepNext().then(() => null),
     ]);
     if (winner) return winner.code;
-    const now = await pollRole(thisHost, source);
+    const now = await ownership.poll();
     // The command may have completed while the ownership read was in flight (or the read failed afterwards):
     // report its recorded exit code and never run it again.
     if (child.completedCode !== null) return await child.done;
@@ -296,8 +332,9 @@ async function watchChild(child, ctx) {
  * S1.4: green learns activation via the lease; no activation signal exists yet.
  */
 async function watchSwap(first, ctx) {
-  const { thisHost, source, watchSleep, sleep, killGraceMs, log, spawnCandidate,
+  const { thisHost, sleep, killGraceMs, log, spawnCandidate,
     marker, greenMarker, candidateReady, readinessTimeoutMs, shutdown, shuttingDown } = ctx;
+  const ownership = ownershipSchedule(ctx);
   let active = first;
   let candidate = null;
   let gen = 1;
@@ -326,7 +363,7 @@ async function watchSwap(first, ctx) {
     candidate = spawnCandidate(gen + 1);
     log(`host-gate: blue asked for a successor; green gen=${gen + 1} started in shadow`);
   };
-  let poll = watchSleep(POLL_MS);
+  let poll = ownership.sleepNext();
   const readyBeforeDeadline = async () => {
     const deadline = new AbortController();
     let expired = false;
@@ -345,8 +382,8 @@ async function watchSwap(first, ctx) {
           if (ev.who === 'timeout') log('host-gate: readiness deadline expired; stopping green, retaining blue exit code');
           return false;
         }
-        poll = watchSleep(POLL_MS);
-        const now = await pollRole(thisHost, source);
+        const now = await ownership.poll();
+        poll = ownership.sleepNext();
         if (!now.active) {
           log(`host-gate: owner=${now.owner} during readiness; stopping green`);
           return false;
@@ -363,8 +400,8 @@ async function watchSwap(first, ctx) {
     let ev = await Promise.race(waits);
     if (shuttingDown()) return await stopSlots(slots());
     if (ev.who === 'poll') {
-      poll = watchSleep(POLL_MS);
-      const now = await pollRole(thisHost, source);
+      const now = await ownership.poll();
+      poll = ownership.sleepNext();
       if (shuttingDown()) return await stopSlots(slots());
       if (!now.active) {
         log(`host-gate: owner=${now.owner} self=${thisHost}; stopping daemon, back to standby`);
@@ -396,7 +433,7 @@ async function watchSwap(first, ctx) {
     if (active.cleanupFailed) return await stopSlots(slots());
     try {
       if (ev.code === EX_RELOAD || ev.code === EX_HANDED_OVER) {
-        const now = await pollRole(thisHost, source);
+        const now = await ownership.poll(true);
         if (!now.active) {
           log(`host-gate: owner=${now.owner}; refusing successor after blue exit ${ev.code}`);
           if (candidate) {
@@ -410,7 +447,7 @@ async function watchSwap(first, ctx) {
       if ((ev.code === EX_HANDED_OVER || ev.code === EX_RELOAD) && candidate && !candidate.exited
           && await readyBeforeDeadline() && !candidate.exited && !shuttingDown()) {
         // Readiness may have waited while ownership changed. Refresh before transferring markers.
-        const now = await pollRole(thisHost, source);
+        const now = await ownership.poll(true);
         if (!now.active) {
           log(`host-gate: owner=${now.owner} after readiness; refusing promotion after blue exit ${ev.code}`);
         } else if (!candidate.exited && !shuttingDown()) {
@@ -422,6 +459,7 @@ async function watchSwap(first, ctx) {
           candidate = null;
           gen += 1;
           drops = 0;
+          poll = ownership.sleepNext();
           log(`host-gate: handover complete; green promoted to active gen=${gen}; no activation signal exists yet, green learns via lease (S1.4)`);
           continue;
         }
@@ -457,6 +495,7 @@ export async function runGate(parsed, deps = {}) {
     log = (line) => console.log(line),
     sleep = (ms, { signal } = {}) => timerSleep(ms, undefined, { signal }),
     watchSleep = sleep,
+    clock = () => performance.now(),
     source,
     spawn = nodeSpawn,
     killGroup = (pid, signal) => process.kill(-pid, signal),
@@ -514,7 +553,8 @@ export async function runGate(parsed, deps = {}) {
     let unwiredLogged = false;
     for (let poll = 0; poll < maxPolls; poll += 1) {
       if (shutdownCode !== null) return shutdownCode;
-      const { active, owner } = await pollRole(thisHost, source);
+      const initialPoll = await pollRole(thisHost, source, { fresh: true, clock });
+      const { active, owner } = initialPoll;
       if (shutdownCode !== null) return shutdownCode;
       if (!active) {
         log(`host-gate: standby owner=${owner} self=${thisHost}`);
@@ -542,7 +582,7 @@ export async function runGate(parsed, deps = {}) {
       });
       const code = swap
         ? await watchSwap(child, {
-          thisHost, source, watchSleep, sleep, killGraceMs, log, marker, greenMarker,
+          thisHost, source, watchSleep, sleep, killGraceMs, log, marker, greenMarker, clock, initialPoll,
           candidateReady, readinessTimeoutMs, shuttingDown: () => shutdownCode !== null,
           shutdown: new Promise((resolve) => {
             if (shutdown.signal.aborted) resolve();
@@ -558,7 +598,7 @@ export async function runGate(parsed, deps = {}) {
             });
           },
         })
-        : await watchChild(child, { thisHost, source, watchSleep, sleep, killGraceMs, log });
+        : await watchChild(child, { thisHost, source, watchSleep, sleep, killGraceMs, log, clock, initialPoll });
       // Revocation discards the exit code, but must not discard wrapper shutdown.
       if (shutdownCode !== null) return swap ? code : await child.done;
       if (code !== null) return code;
@@ -580,7 +620,10 @@ async function main() {
     console.error('usage: daemon-host-gate.mjs -- <command> [args...]');
     process.exit(2);
   }
-  process.exit(await runGate(parsed));
+  const thisHost = getThisHost();
+  const cache = createOwnerCache({ thisHost });
+  const source = createGitHubOwnershipSource({ cache });
+  process.exit(await runGate(parsed, { thisHost, source }));
 }
 
 /** Symlinked paths (macOS /tmp -> /private/tmp) must still count as the entrypoint. */

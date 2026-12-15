@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import * as childProcess from 'node:child_process';
 import { once } from 'node:events';
 import * as guard from '../daemon-host-guard.mjs';
+import { createOwnerCache, OWNER_CACHE_TTL_MS } from '../daemon-host-owner-cache.mjs';
 
 vi.mock('node:child_process', async (importOriginal) => ({ ...await importOriginal() }));
 
@@ -550,4 +551,82 @@ describe('GitHub ownership source', () => {
       expect(exec.mock.calls[0][2]).toMatchObject({ timeout: 15000, killSignal: 'SIGKILL' });
     });
   });
+});
+
+
+describe('FLOW-DMN-121/123 evidence age and clock domains', () => {
+  it('readAgeMs boundary: FRESH_READ_MS is active, FRESH_READ_MS plus 1 ms is standby', async () => {
+    for (const age of [guard.FRESH_READ_MS, guard.FRESH_READ_MS + 1]) {
+      const result = await resolve(() => ({ ...record(), readAgeMs: age, evidenceAt: NOW }), { clock: () => 100 });
+      expect(result.role).toBe(age === guard.FRESH_READ_MS ? 'active' : 'standby');
+    }
+  });
+  it.each([-1, NaN, Infinity, 60_001])('readAgeMs of %s is owner-unreadable', async (readAgeMs) => {
+    expect(await resolve(() => ({ ...record(), readAgeMs, evidenceAt: NOW }), { clock: () => 123 }))
+      .toMatchObject({ role: 'standby', reason: 'owner-unreadable' });
+  });
+  it('readAgeMs sampled at cache-read time never understates a delayed response', async () => {
+    let mono = 100;
+    const result = await resolve(() => { mono += 50; return { ...record(), readAgeMs: 59_960, evidenceAt: NOW }; }, { clock: () => mono });
+    expect(result.role).toBe('standby');
+  });
+  it('wall and monotonic clocks with different origins: evidenceAt is the wall time just before the ref request, carried through publication and hits; deadlines, expiry and the decision use monotonic time only', async () => {
+    const root = home(); let wall = NOW; let mono = 1000;
+    const cache = createOwnerCache({ root, thisHost: ME, wallNow: () => wall, clock: () => mono });
+    const seen = [];
+    const ghApi = async (path, opts) => { seen.push({ path, ...opts }); mono += 100; wall += 100;
+      return path.includes('/git/ref/') ? { ok: true, status: 200, body: { object: { type: 'commit', sha: VERSION } } }
+        : { ok: true, status: 200, body: { type: 'file', encoding: 'base64', content: Buffer.from(ME + '\n').toString('base64') } }; };
+    const source = guard.createGitHubOwnershipSource({ ghApi, cache, wallNow: () => wall });
+    const first = await guard.resolveHostRole({ thisHost: ME, source, clock: () => mono, mode: 'cache' });
+    expect(first.role).toBe('active'); expect(first.evidenceAt).toBe(NOW); expect(first.ownerReadAt).toBe(1000);
+    wall += 500; mono += 500;
+    const second = await guard.resolveHostRole({ thisHost: ME, source, clock: () => mono, mode: 'cache' });
+    expect(second.role).toBe('active'); expect(second.evidenceAt).toBe(NOW); expect(second.ownerReadAt).toBe(1000);
+    expect(seen).toHaveLength(2); expect(seen[1].path).toContain('?ref=' + VERSION);
+    expect(seen.map((v) => v.timeoutMs)).toEqual([15_000, 14_900]);
+    wall += OWNER_CACHE_TTL_MS; mono += OWNER_CACHE_TTL_MS;
+    await guard.resolveHostRole({ thisHost: ME, source, clock: () => mono, fresh: true });
+    expect(seen).toHaveLength(4); expect(seen.slice(-2).every((v) => v.fresh === true)).toBe(true);
+  });
+  it('evidenceAt is the remote ref read time for both a hit and a live read', async () => {
+    const ghApi = async (path) => path.includes('/git/ref/')
+      ? { ok: true, status: 200, body: { object: { type: 'commit', sha: VERSION } } }
+      : { ok: true, status: 200, body: { type: 'file', encoding: 'base64', content: Buffer.from(ME).toString('base64') } };
+    const result = await guard.createGitHubOwnershipSource({ ghApi, wallNow: () => NOW }).readOwner({ clock: () => 100 });
+    expect(result.evidenceAt).toBe(NOW); expect(result.readAgeMs).toBe(0);
+  });
+  it('fresh is passed to every api call', async () => {
+    const ghApi = vi.fn(async () => ({ ok: false, status: 404 }));
+    await guard.createGitHubOwnershipSource({ ghApi, wallNow: () => NOW }).readOwner({ fresh: true, clock: () => 100 });
+    expect(ghApi.mock.calls[0][1].fresh).toBe(true);
+  });
+  it.each([['live', 15_000], ['cache', 31_000]])('%s-mode resolutions expire at their declared bound (%i ms)', async (mode, timeout) => {
+    vi.useFakeTimers(); let mono = 10;
+    const result = guard.resolveHostRole({ thisHost: ME, source: { readOwner: () => new Promise(() => {}) }, mode, clock: () => mono });
+    mono += timeout; await vi.advanceTimersByTimeAsync(timeout);
+    expect(await result).toMatchObject({ role: 'standby', reason: 'owner-unreadable' });
+  });
+});
+
+
+it('a cache leader shares one 15 s transaction deadline across ref and contents inside the 31 s resolver bound', async () => {
+  const root = home(); let mono = 100; let wall = NOW;
+  const cache = createOwnerCache({ root, thisHost: ME, clock: () => mono, wallNow: () => wall });
+  const ghApi = vi.fn(async (path) => { mono += 8000; wall += 8000;
+    return path.includes('/git/ref/') ? { ok: true, status: 200, body: { object: { type: 'commit', sha: VERSION } } }
+      : { ok: true, status: 200, body: { type: 'file', encoding: 'base64', content: Buffer.from(ME).toString('base64') } };
+  });
+  const source = guard.createGitHubOwnershipSource({ cache, ghApi, wallNow: () => wall });
+  expect(await guard.resolveHostRole({ thisHost: ME, source, mode: 'cache', clock: () => mono }))
+    .toMatchObject({ role: 'standby', reason: 'owner-unreadable' });
+  expect(ghApi.mock.calls.map(([, opts]) => opts.timeoutMs)).toEqual([15_000, 7000]);
+  expect(readdirSync(root).filter((p) => p.endsWith('.json'))).toEqual([]);
+});
+
+
+it.each([{ mode: null }, { mode: 'unknown' }, { fresh: 'yes' }])('malformed resolver plan refuses before external IO: %j', async (options) => {
+  const readOwner = vi.fn(() => record());
+  expect(await resolve(readOwner, { clock: () => 10, ...options })).toMatchObject({ role: 'standby', reason: 'invalid-input' });
+  expect(readOwner).not.toHaveBeenCalled();
 });

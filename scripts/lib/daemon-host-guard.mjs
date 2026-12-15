@@ -13,7 +13,9 @@ export const FRESH_READ_MS = 60_000;
 export const OWNER_REF = 'daemon-host-owner';
 export const OWNER_FILE = 'host';
 const MAX_BUFFER = 1024 * 1024;
-const READ_TIMEOUT_MS = 15_000;
+export const LIVE_RESOLVE_MS = 15_000;
+export const RESOLVE_TIMEOUT_MS = 31_000;
+const READ_TIMEOUT_MS = LIVE_RESOLVE_MS;
 const validId = (value) => typeof value === 'string' && value.length === 36
   && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 const validAlias = (value) => typeof value === 'string' && value.length <= 253
@@ -141,24 +143,50 @@ export function runGhApi(path, { execFile = execFileSync, timeoutMs = READ_TIMEO
  * Both lines are read at the same commit; duplicate/malformed bindings are ambiguous.
  * LF and CRLF are supported. A plain UUID file keeps its original format and behavior.
  */
-export function createGitHubOwnershipSource({ ghApi: api = runGhApi } = {}) {
+// Evidence metadata is non-enumerable to preserve the existing host/version record API.
+function withEvidence(record, metadata) {
+  for (const [key, value] of Object.entries(metadata)) Object.defineProperty(record, key, { value, enumerable: false });
+  return record;
+}
+export function createGitHubOwnershipSource({ ghApi: api = runGhApi, cache, wallNow = Date.now } = {}) {
   return {
     /** `deadline` is an absolute `clock()` time shared by both reads; each read gets only the time left. */
-    async readOwner({ deadline, clock = () => performance.now() } = {}) {
+    plan: () => cache ? cache.plan() : 'live',
+    cacheHealth: () => cache ? cache.health() : { healthy: false, reason: 'cache-not-configured' },
+    async readOwner({ deadline, clock = () => performance.now(), fresh = false, mode } = {}) {
       const end = Number.isFinite(deadline) ? deadline : clock() + READ_TIMEOUT_MS;
-      const read = (path) => {
-        const remaining = end - clock();
-        if (!(remaining > 0)) throw new Error('owner read deadline');
-        return api(path, { timeoutMs: remaining });
+      const live = async (resolutionDeadline, { contentsFor = () => undefined } = {}) => {
+        const liveDeadline = Math.min(resolutionDeadline, clock() + LIVE_RESOLVE_MS);
+        const read = async (path) => {
+          const remaining = liveDeadline - clock();
+          if (!(remaining > 0)) throw new Error('owner read deadline');
+          const response = await api(path, { timeoutMs: remaining, fresh });
+          if (clock() >= liveDeadline) throw new Error('owner read deadline');
+          return response;
+        };
+        const base = `repos/${CONSTELLATION_REPOS.we.slug}`;
+        const readAt = wallNow();
+        const ref = await read(`${base}/git/ref/heads/${OWNER_REF}`);
+        if (ref?.ok === false && ref.status === 404) return { ref, contents: null, readAt };
+        const version = ref?.body?.object?.sha;
+        if (ref?.ok !== true || ref.status !== 200 || ref.body?.object?.type !== 'commit'
+          || typeof version !== 'string' || version.length !== 40 || !/^[a-f0-9]{40}$/.test(version)) throw new Error('owner ref unreadable');
+        // Pin contents to the observed commit so a moving branch cannot mix versions.
+        const contentsReadAt = wallNow();
+        const file = contentsFor(version) ?? await read(`${base}/contents/${OWNER_FILE}?ref=${version}`);
+        if (file?.ok !== true || file.status !== 200 || file.body?.type !== 'file'
+          || file.body.encoding !== 'base64' || typeof file.body.content !== 'string'
+          || file.body.content.length > 1024) throw new Error('owner contents unreadable');
+        return { ref, contents: file, readAt, contentsReadAt };
       };
-      const base = `repos/${CONSTELLATION_REPOS.we.slug}`;
-      const ref = await read(`${base}/git/ref/heads/${OWNER_REF}`);
-      if (ref?.ok === false && ref.status === 404) return { host: '', version: 'unset' };
+      const evidence = cache ? await cache.read({ fresh, deadline: end, live, mode })
+        : { ...await live(end), readAgeMs: 0, mode: 'live' };
+      const { ref, contents: file } = evidence;
+      const metadata = { readAgeMs: evidence.readAgeMs, evidenceAt: evidence.readAt, mode: evidence.mode };
+      if (ref?.ok === false && ref.status === 404) return withEvidence({ host: '', version: 'unset' }, metadata);
       const version = ref?.body?.object?.sha;
       if (ref?.ok !== true || ref.status !== 200 || ref.body?.object?.type !== 'commit'
-        || typeof version !== 'string' || version.length !== 40 || !/^[a-f0-9]{40}$/.test(version)) throw new Error('owner ref unreadable');
-      // Pin contents to the observed commit so a moving branch cannot mix versions.
-      const file = await read(`${base}/contents/${OWNER_FILE}?ref=${version}`);
+        || typeof version !== 'string' || !/^[a-f0-9]{40}$/.test(version)) throw new Error('owner ref unreadable');
       if (file?.ok !== true || file.status !== 200 || file.body?.type !== 'file'
         || file.body.encoding !== 'base64' || typeof file.body.content !== 'string'
         || file.body.content.length > 1024) throw new Error('owner contents unreadable');
@@ -171,32 +199,38 @@ export function createGitHubOwnershipSource({ ghApi: api = runGhApi } = {}) {
       const [host, bindings, ...extra] = lineValue(bytes.toString('utf8')).split(/\r?\n/);
       if (host !== '' && !validOwner(host)) throw new Error('invalid owner ID');
       if (extra.length || (bindings !== undefined && !validAlias(host))) throw new Error('invalid owner record');
-      return bindings === undefined ? { host, version }
-        : { host, version, legacyOwnerValues: parseLegacyOwnerValues(bindings) };
+      return withEvidence(bindings === undefined ? { host, version }
+        : { host, version, legacyOwnerValues: parseLegacyOwnerValues(bindings) }, metadata);
     },
   };
 }
 
-/** Each invocation performs its own bounded read, including startup and retries. */
+/** Default callers read live independently; only an explicitly supplied source may share evidence (FLOW-DMN-123). */
 export async function resolveHostRole({ thisHost = getThisHost(), source = createGitHubOwnershipSource(),
-  legacyHost, clock = () => performance.now(), timeoutMs = READ_TIMEOUT_MS } = {}) {
+  legacyHost, clock = () => performance.now(), fresh = false, mode = 'live',
+  timeoutMs = mode === 'cache' && !fresh ? RESOLVE_TIMEOUT_MS : LIVE_RESOLVE_MS } = {}) {
   let timer;
   try {
-    if (!validId(thisHost) || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > FRESH_READ_MS) {
+    if (!validId(thisHost) || typeof fresh !== 'boolean' || !['live', 'cache'].includes(mode) || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > FRESH_READ_MS) {
       return { ...standby('invalid-input'), source: 'remote-failed' };
     }
     const started = clock();
     const deadline = started + timeoutMs;
     const result = await Promise.race([
-      Promise.resolve().then(() => source.readOwner({ deadline, clock })),
+      Promise.resolve().then(() => source.readOwner({ deadline, clock, fresh, mode })),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('owner read timeout')), timeoutMs); }),
     ]);
-    if (!result || Object.keys(result).some((key) => !['host', 'version', 'legacyOwnerValues'].includes(key))
+    if (!result || Object.keys(result).some((key) => !['host', 'version', 'legacyOwnerValues', 'readAgeMs', 'evidenceAt', 'mode'].includes(key))
       || (result.host !== '' && !validOwner(result.host))
       || typeof result.version !== 'string' || result.version.length < 1 || result.version.length > 128
       || /[^A-Za-z0-9._-]/.test(result.version)) {
       throw new Error('unexpected owner result');
     }
+    const readAgeMs = Object.hasOwn(result, 'readAgeMs') ? result.readAgeMs : 0;
+    if (!Number.isFinite(readAgeMs) || readAgeMs < 0 || readAgeMs > FRESH_READ_MS
+      || (Object.hasOwn(result, 'evidenceAt') && (!Number.isSafeInteger(result.evidenceAt) || result.evidenceAt < 0))
+      || (Object.hasOwn(result, 'mode') && !['live', 'cache'].includes(result.mode))
+      || (fresh && (readAgeMs !== 0 || result.mode === 'cache'))) throw new Error('invalid owner evidence');
     const legacyOwnerValues = result.legacyOwnerValues;
     let localAlias = '';
     if (legacyOwner(result.host, legacyOwnerValues)) {
@@ -210,9 +244,9 @@ export async function resolveHostRole({ thisHost = getThisHost(), source = creat
     const finished = clock();
     if (!Number.isFinite(started) || !Number.isFinite(finished) || finished < started
       || finished - started >= timeoutMs) throw new Error('owner read expired');
-    return { ...decideHostRole({ thisHost, owner: result.host, ownerReadAt: started, now: finished,
-      legacyHost: localAlias, ownerRecord: result }),
-      source: 'remote' };
+    return withEvidence({ ...decideHostRole({ thisHost, owner: result.host, ownerReadAt: started - readAgeMs, now: finished,
+      legacyHost: localAlias, ownerRecord: result }), source: 'remote' },
+      { ownerReadAt: started - readAgeMs, evidenceAt: result.evidenceAt, mode: result.mode ?? 'live' });
   } catch {
     return { ...standby('owner-unreadable'), source: 'remote-failed' };
   } finally { clearTimeout(timer); }

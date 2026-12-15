@@ -7,7 +7,10 @@ import * as nodeFs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getThisHost } from '../../lib/daemon-host-guard.mjs';
+import { createOwnerCache, OWNER_CACHE_TTL_MS } from '../../lib/daemon-host-owner-cache.mjs';
+import { runProbe } from './fixtures/host-gate-live-probe.mjs';
+import * as gate from '../daemon-host-gate.mjs';
+import { createGitHubOwnershipSource, getThisHost } from '../../lib/daemon-host-guard.mjs';
 import { keepAliveScript } from '../../lib/test-keepalive.mjs';
 import { pidIdentity } from '../../lib/pid-alive.mjs';
 import {
@@ -913,12 +916,15 @@ describe('A3 ownership is read remotely on every poll; no cache is trusted or wr
     expect(rig.h.spawns).toHaveLength(0); // the raw cache entry is not a valid owner result either
   });
 
-  it('A3 the ownership poll has no cache or file IO; persistent state is only for cleanup', () => {
-    const cli = readFileSync(fileURLToPath(new URL('../daemon-host-gate.mjs', import.meta.url)), 'utf8');
-    expect(cli).not.toMatch(/cache/i);
+  it("source mirror: the guard's default resolver source contains no cache and reads no cache env var or flag", () => {
+    const guard = readFileSync(new URL('../../lib/daemon-host-guard.mjs', import.meta.url), 'utf8');
+    const resolver = guard.slice(guard.indexOf('export async function resolveHostRole'));
+    expect(resolver).toContain('source = createGitHubOwnershipSource()');
+    expect(resolver).not.toMatch(/createOwnerCache|process\.env|owner-cache\.off/);
+    const cli = readFileSync(new URL('../daemon-host-gate.mjs', import.meta.url), 'utf8');
     const poll = cli.slice(cli.indexOf('async function pollRole'), cli.indexOf('/** Watch a running child'));
     expect(poll).not.toMatch(/writeFile|appendFile|createWriteStream|renameSync|mkdirSync|readFileSync|openSync|copyFile/i);
-    expect(poll).toContain('await resolveHostRole({ thisHost, source })');
+    expect(poll).toContain('await resolveHostRole(');
   });
 });
 
@@ -945,9 +951,14 @@ describe('isEntrypoint', () => {
 
 describe('production CLI boundary', () => {
   const script = fileURLToPath(new URL('../daemon-host-gate.mjs', import.meta.url));
-  it('always uses the default ownership source and contains no local owner bypass', () => {
+  it('source mirror: only main() opts in, building createOwnerCache({ thisHost }) and passing the cached source to runGate', () => {
     const cli = readFileSync(script, 'utf8');
-    expect(cli).toContain('process.exit(await runGate(parsed));');
+    const main = cli.slice(cli.indexOf('async function main()'), cli.indexOf('/** Symlinked'));
+    expect(main).toContain('const thisHost = getThisHost()');
+    expect(main).toContain('createOwnerCache({ thisHost })');
+    expect(main).toContain('createGitHubOwnershipSource({ cache })');
+    expect(main).toContain('runGate(parsed, { thisHost, source })');
+    expect(cli.slice(cli.indexOf('export async function runGate'), cli.indexOf('async function main()'))).not.toContain('createOwnerCache(');
     expect(cli).not.toMatch(/WE_DAEMON_HOST_(?:OWNER_FILE|GATE_TEST_ONLY)|makeFileOwnerReader/);
   });
 
@@ -1038,4 +1049,137 @@ describe('real daemon process group', () => {
       }
     }, 10000,
   );
+});
+
+
+describe('FLOW-DMN-123/124 cached watching and live grants', () => {
+  const tickCache = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  it('constants satisfy every detection case at or under 90 s and 60/τ + 0.1 <= 3/min', () => {
+    const P = gate.WATCH_POLL_MS, R = gate.RESOLVE_TIMEOUT_MS, L = gate.LIVE_RESOLVE_MS, T = OWNER_CACHE_TTL_MS;
+    expect([T + Math.max(P, R) + R, T + Math.max(P, L) + R,
+      Math.max(P, R) + L, Math.max(POLL_MS, L) + L].every((n) => n <= 90_000)).toBe(true);
+    expect(60_000 / T + 0.1).toBeLessThanOrEqual(3);
+    expect(gate.nextStart(1000, 7000, 'cache', 'cache')).toBe(1000 + P);
+    expect(gate.nextStart(1000, 80_000, 'live', 'live')).toBe(80_000);
+  });
+  it('a cached active result never spawns without the gate\'s own live ref and contents read; forged cached contents for the genuine live ref sha never authorize a spawn', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-grant-'));
+    try {
+      const sha = 'a'.repeat(40); const now = 1_800_000_000_000;
+      const cache = createOwnerCache({ root, thisHost: HOST_A, wallNow: () => now, clock: () => 100 });
+      const ref = { ok: true, status: 200, body: { object: { type: 'commit', sha } } };
+      const contents = (host) => ({ ok: true, status: 200, body: { type: 'file', encoding: 'base64', content: Buffer.from(host).toString('base64') } });
+      await cache.read({ deadline: 31_100, live: async () => ({ ref, contents: contents(HOST_A), readAt: now, contentsReadAt: now }) });
+      const ghApi = vi.fn(async (path) => path.includes('/git/ref/') ? ref : contents(HOST_B));
+      const source = createGitHubOwnershipSource({ cache, ghApi, wallNow: () => now });
+      const h = harness({ owners: [] }); Object.assign(h.deps, { source, clock: () => 100, maxPolls: 1 });
+      expect(await runGate({ cmd: 'd', args: [] }, h.deps)).toBe(75);
+      expect(h.spawns).toEqual([]); expect(ghApi).toHaveBeenCalledTimes(2);
+      expect(ghApi.mock.calls.every(([, opts]) => opts.fresh === true)).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it('watch polls are scheduled start to start', async () => {
+    const h = harness({ owners: [] }); let now = 0; const starts = []; const sleeps = []; const wakes = [];
+    h.deps.clock = () => now;
+    h.deps.source = { plan: () => 'cache', readOwner: async () => { starts.push(now); now += 6000; return { host: HOST_A, version: 'file' }; } };
+    h.deps.watchSleep = (ms) => { sleeps.push(ms); return new Promise((resolve) => wakes.push(() => { now += ms; resolve(); })); };
+    const run = runGate({ cmd: 'd', args: [] }, h.deps); await tickCache();
+    wakes.shift()(); await tickCache(); wakes.shift()(); await tickCache();
+    expect(starts).toEqual([0, gate.WATCH_POLL_MS, 2 * gate.WATCH_POLL_MS]);
+    expect(sleeps.slice(0, 2)).toEqual([gate.WATCH_POLL_MS - 6000, gate.WATCH_POLL_MS - 6000]);
+    h.children[0].emit('exit', 0, null); expect(await run).toBe(0);
+  });
+  it('kill switch or unhealthy cache: live reads at POLL_MS cadence; recovery restores WATCH_POLL_MS on the next sleep', async () => {
+    const h = harness({ owners: [] }); let now = 0; let mode = 'live'; const modes = []; const delays = []; const wakes = [];
+    h.deps.clock = () => now;
+    h.deps.source = { plan: () => mode, readOwner: async (opts) => { modes.push(opts.mode); return { host: HOST_A, version: 'file' }; } };
+    h.deps.watchSleep = (ms) => { delays.push(ms); return new Promise((resolve) => wakes.push(() => { now += ms; resolve(); })); };
+    const run = runGate({ cmd: 'd', args: [] }, h.deps); await tickCache();
+    expect(delays[0]).toBe(POLL_MS); mode = 'cache'; wakes.shift()(); await tickCache();
+    expect(delays[1]).toBe(gate.WATCH_POLL_MS); wakes.shift()(); await tickCache();
+    expect(modes).toEqual(['live', 'live', 'cache']);
+    h.children[0].emit('exit', 0, null); expect(await run).toBe(0);
+  });
+  it.each(['cache→cache', 'cache→live', 'live→cache', 'live→live'])('mode transitions %s keep detection within the asserted bound', async (transition) => {
+    const [previous, next] = transition.split('→');
+    const h = harness({ owners: [] }); let now = 0; let mode = previous; let owner = HOST_A; const wakes = []; const starts = [];
+    h.deps.clock = () => now; h.deps.maxPolls = 1;
+    h.deps.source = { plan: () => mode, readOwner: async ({ fresh }) => { starts.push(now); now += fresh ? 14_999 : (mode === 'cache' ? 30_999 : 14_999);
+      return { host: owner, version: 'file' }; } };
+    h.deps.watchSleep = (ms) => new Promise((resolve) => wakes.push(() => { now += ms; resolve(); }));
+    const run = runGate({ cmd: 'd', args: [] }, h.deps); await tickCache();
+    // A real live grant must finish below its deadline; use a shorter first read below.
+    if (!h.children.length) { expect(h.children).toHaveLength(1); return; }
+    const flip = now; owner = HOST_B; mode = next; wakes.shift()(); await tickCache();
+    expect(h.children[0].kills).toContain('SIGTERM'); expect(now - flip).toBeLessThanOrEqual(90_000);
+    h.children[0].emit('exit', null, 'SIGTERM'); expect(await run).toBe(75);
+  });
+  it('live probe fixture: three gates share one cache, an owner flip revokes every child within the bound, every probe group ends ESRCH and the sentinel survives', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'host-probe-'));
+    try {
+      const report = await runProbe({ root, gate: fileURLToPath(new URL('../daemon-host-gate.mjs', import.meta.url)), gates: 3, gateBuild: 'main' });
+      expect(report.ok).toBe(true); expect(report.startup).toEqual({ ref: 3, contents: 3 });
+      expect(new Set(report.identities).size).toBe(3); expect(report.participants).toBe(3);
+      expect(report.shared.every((v) => v.ref <= 1)).toBe(true); expect(report.groupsGone).toBe(true); expect(report.sentinelAlive).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 240_000);
+  it('live probe fixture: a missing participant fails the probe', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'host-probe-missing-'));
+    try { await expect(runProbe({ root, gate: join(root, 'missing.mjs'), gates: 3, gateBuild: 'main' })).rejects.toThrow(/participant/); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  }, 10_000);
+});
+
+
+describe('FLOW-DMN-124 in-flight evidence', () => {
+  it.each(['an owner update visible while a read is in flight', 'with the ref and contents calls both slow and the flip between them'])('%s is detected within τ + max(P, R) + R', async (scenario) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-inflight-')); let mono = 0; let flipped = false; let F;
+    try {
+      const cache = createOwnerCache({ root, thisHost: HOST_A, clock: () => mono, wallNow: () => 1_800_000_000_000 + mono });
+      const shaA = 'a'.repeat(40), shaB = 'b'.repeat(40); const calls = [];
+      const ghApi = async (path, opts) => {
+        calls.push({ path, ...opts });
+        const ref = path.includes('/git/ref/'); const sha = flipped ? shaB : shaA;
+        if (!opts.fresh) {
+          if (ref && !flipped) {
+            F = mono + (scenario.startsWith('with') ? 7000 : 1); flipped = true;
+          }
+          mono += 7000;
+        }
+        return { ok: true, status: 200, body: ref ? { object: { type: 'commit', sha } }
+          : { type: 'file', encoding: 'base64', content: Buffer.from(path.endsWith(shaA) ? HOST_A : HOST_B).toString('base64') } };
+      };
+      const h = harness({ owners: [] }); const wakes = [];
+      Object.assign(h.deps, { source: createGitHubOwnershipSource({ cache, ghApi, wallNow: () => 1_800_000_000_000 + mono }),
+        clock: () => mono, maxPolls: 1, watchSleep: (ms) => new Promise((resolve) => wakes.push(() => { mono += ms; resolve(); })) });
+      const settle = async () => { for (let n = 0; n < 60; n++) await Promise.resolve(); };
+      const run = runGate({ cmd: 'd', args: [] }, h.deps); await settle();
+      wakes.shift()(); await settle(); expect(h.children[0].kills).not.toContain('SIGTERM');
+      wakes.shift()(); await settle(); expect(h.children[0].kills).toContain('SIGTERM');
+      expect(mono - F).toBeLessThanOrEqual(OWNER_CACHE_TTL_MS + Math.max(gate.WATCH_POLL_MS, gate.RESOLVE_TIMEOUT_MS) + gate.RESOLVE_TIMEOUT_MS);
+      expect(calls.filter((c) => !c.fresh && c.path.includes('/contents/')).every((c) => c.timeoutMs === 8000)).toBe(true);
+      h.children[0].emit('exit', null, 'SIGTERM'); expect(await run).toBe(75);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it('a SIGTERM-resistant child is SIGKILLed 30 s after SIGTERM and group death is confirmed within 30 s more', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({ owners: [{ host: HOST_A, version: 'v' }, { host: HOST_B, version: 'v' }] });
+      const events = []; const start = Date.now(); h.deps.clock = () => Date.now() - start;
+      h.deps.maxPolls = 1; h.deps.watchSleep = async () => {};
+      h.deps.sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      h.deps.killGroup = (pid, signal) => {
+        events.push({ pid, signal, at: Date.now() - start });
+        if (signal === 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        h.children[0].kill(signal);
+        if (signal === 'SIGKILL') queueMicrotask(() => h.children[0].emit('exit', null, signal));
+      };
+      const run = runGate({ cmd: 'd', args: [] }, h.deps);
+      await vi.advanceTimersByTimeAsync(0); expect(events.some((e) => e.signal === 'SIGTERM')).toBe(true);
+      await vi.advanceTimersByTimeAsync(29_999); expect(events.some((e) => e.signal === 'SIGKILL')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1); expect(await run).toBe(75);
+      expect(events.find((e) => e.signal === 'SIGKILL').at).toBe(30_000);
+      expect(events.find((e) => e.signal === 0).at).toBeLessThanOrEqual(60_000);
+    } finally { vi.useRealTimers(); }
+  });
 });
