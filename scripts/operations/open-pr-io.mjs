@@ -21,7 +21,7 @@ import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readyRecordPath } from './fix-ready-record.mjs';
-import { jsonLines, validSha } from './prototype-load.mjs';
+import { validSha } from './prototype-load.mjs';
 import { classifySubmit } from './open-pr.mjs';
 import { checkDuplicateBornAs } from '../lib/duplicate-bornas-added.mjs';
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -145,7 +145,8 @@ function continuationParent({ value, readRecords, warn }) {
   if (!match || match[1].includes('..')) { warn('continues ignored: malformed'); return null; }
   const [, lane, sha] = match;
   let records;
-  try { records = jsonLines(readRecords()); }
+  // A corrupt line may supersede a green record; never silently discard it for admission.
+  try { records = readRecords().split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)); }
   catch (error) { warn(`continues ignored: build record unreadable: ${error?.message || error}`); return null; }
   const latest = records.filter(r => r?.ref === lane && validSha(r.sha) && r.sha.toLowerCase() === sha).at(-1);
   if (latest?.tests !== 'green') { warn(`continues ignored: no green build record for ${lane}@${sha.slice(0, 12)}`); return null; }

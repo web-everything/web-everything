@@ -898,6 +898,15 @@ describe('declared continuation parents', () => {
     const f = parent();
     sameRefusal(f, declare(f.tip), () => record('lane/7357', f.tip) + '\n' + record('lane/7357', f.tip, 'red'), 'no green build record');
   });
+  it('a truncated newer negative ledger record cannot resurrect an older green continuation record', () => {
+    const f = parent();
+    const olderGreen = record('lane/7357', f.tip);
+    const truncatedRed = record('lane/7357', f.tip, 'red').slice(0, -1);
+    const readRecords = vi.fn(() => olderGreen + '\n' + truncatedRed);
+    sameRefusal(f, declare(f.tip), readRecords, 'build record unreadable:');
+    expect(readRecords).toHaveBeenCalledTimes(1);
+    expect(f.calls.at(-1)).toContain('--check');
+  });
   it('an unreadable ledger keeps the refusal, and --dry-run reads nothing', () => {
     const f = parent();
     const readRecords = vi.fn(() => { throw new Error('unreadable\nledger'); });
