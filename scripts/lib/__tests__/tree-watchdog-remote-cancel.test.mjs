@@ -20,8 +20,8 @@ function stageFixture(extra = {}) {
   const r = root(); const sent = []; const flag = new Int32Array(new SharedArrayBuffer(8));
   mark(r,0,11); mark(r,1,11); mark(r,2,11); mark(r,3,90); mark(r,4,80);
   writeFileSync(join(r,'slot-5.unconfirmed'),'malformed'); writeFileSync(join(r,'not-a-marker'),JSON.stringify({pid:11}));
-  return {args:{pid:10,kill:{marker:'PHASE=exact',remoteCancel:{root:r,graceMs:200}},flag},sent,
-    io:{listProcesses:() => '10 1 10\n11 10 10\n80 1 80\n90 1 90',listMarked:() => [80],
+  return {args:{pid:10,deadline:50000,kill:{marker:'PHASE=exact',remoteCancel:{root:r,graceMs:200}},flag},sent,
+    io:{now:() => 10000,listProcesses:() => '10 1 10\n11 10 10\n80 1 80\n90 1 90',listMarked:() => [80],
       sendSignal:(pid,sig) => sent.push([pid,sig]), ...extra}};
 }
 describe('remote wrapper signal selection', () => {
@@ -59,8 +59,9 @@ describe('signal-stage scheduling', () => {
     const flag = new Int32Array(new SharedArrayBuffer(8)); const port = new EventEmitter(); port.postMessage=vi.fn();
     const fire = vi.fn(({flag}) => { expect(flag[0]).toBe(enabled?3:0); flag[0]=2; });
     const f = stageFixture(); f.args.flag=flag;
+    if (enabled) f.args.kill.remoteCancel.graceMs=39200;
     const kill = enabled?f.args.kill:{};
-    const run = watchdog.runTreeWatchdog({pid:10,deadline:11000,kill,flag},port,
+    const run = watchdog.runTreeWatchdog({pid:10,deadline:enabled?50000:11000,kill,flag},port,
       {...f.io,fire,now:() => Date.now(),isAlive:() => false,exit:() => {},sendSignal:() => { Atomics.compareExchange(flag,0,0,-1); port.emit('message','stop'); }});
     await vi.advanceTimersByTimeAsync(enabled?800:999);
     if (enabled) { expect(fire).toHaveBeenCalledTimes(1); expect(flag[0]).toBe(2); }
@@ -70,10 +71,27 @@ describe('signal-stage scheduling', () => {
   it('an ignoring wrapper gets no extra time beyond the original deadline', async () => {
     vi.useFakeTimers(); vi.setSystemTime(10000);
     const f = stageFixture(); const fire = vi.fn(({flag}) => { flag[0]=2; });
+    f.args.kill.remoteCancel.graceMs=40000;
     const port = new EventEmitter(); port.postMessage=vi.fn();
-    await watchdog.runTreeWatchdog({...f.args,deadline:11000},port,{...f.io,fire,now:() => Date.now(),isAlive:() => true,exit:() => {}});
-    await vi.advanceTimersByTimeAsync(800); expect(f.sent).toHaveLength(2); expect(fire).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(200); expect(fire).toHaveBeenCalledTimes(1);
+    await watchdog.runTreeWatchdog({...f.args,deadline:51000},port,{...f.io,fire,now:() => Date.now(),isAlive:() => true,exit:() => {}});
+    await vi.advanceTimersByTimeAsync(1000); expect(f.sent).toHaveLength(2); expect(fire).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(40000); expect(fire).toHaveBeenCalledTimes(1);
+  });
+  it('E5: a blocking escape scan is never started with less than 35s left; SIGKILL lands at the deadline', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(10000);
+    const listMarked = vi.fn(() => { vi.setSystemTime(Date.now()+30000); throw Error('blocking scan'); });
+    const f = stageFixture({listMarked}); f.args.kill.remoteCancel.graceMs=1000;
+    const port = new EventEmitter(); port.postMessage=vi.fn();
+    const kills = [];
+    const fire = vi.fn(args => watchdog.fireTreeKill({...args,ownGroup:() => null,selfPid:999,
+      killTree:(pid,signal,{afterTree}) => { kills.push({pid,signal,at:Date.now()}); afterTree(); }}));
+    await watchdog.runTreeWatchdog({...f.args,deadline:12000},port,{...f.io,fire,now:() => Date.now(),isAlive:() => true,exit:() => {}});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listMarked).not.toHaveBeenCalled();
+    expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({skipped:expect.arrayContaining([{reason:'escape-scan-no-time',marker:null}])}));
+    expect(f.sent).toEqual([[11,'SIGTERM']]); expect(fire).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(kills).toEqual([{pid:10,signal:'SIGKILL',at:12000}]); expect(f.args.flag[0]).toBe(2);
   });
 });
 describe('worker failure while stage three owns the kill', () => {

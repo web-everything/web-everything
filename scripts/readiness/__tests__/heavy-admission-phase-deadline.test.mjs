@@ -57,16 +57,19 @@ describe('verify phase remote budget', () => {
     await admission.runWithRemoteDecision(f);
     expect(f.log).toHaveBeenCalledWith(expect.stringContaining('localReserve 600000 default'));
   });
-  it.each(['-1','0.5','3600001'])('ignores and logs an invalid reserve override %s', async value => {
+  it.each(['-1','0.5','3600001','0','3600000'])('E3: reserve env %s cannot change the rolling reserve', async value => {
     begin(); const f = fixture({env:{WE_HEAVY_PHASE_LOCAL_RESERVE_MS:value}});
     await admission.runWithRemoteDecision(f);
     expect(f.log).toHaveBeenCalledWith(expect.stringContaining('localReserve 360000 rolling'));
-    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('invalid WE_HEAVY_PHASE_LOCAL_RESERVE_MS'));
+    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('remote timeout 1320000 (phase deadline'));
   });
-  it.each(['0','3600000'])('accepts the bounded integer reserve override %s', async value => {
-    begin(); const f = fixture({env:{WE_HEAVY_PHASE_LOCAL_RESERVE_MS:value},deadlineAt:epoch+7200000});
-    await admission.runWithRemoteDecision(f);
-    expect(f.log).toHaveBeenCalledWith(expect.stringContaining(`localReserve ${value} env`));
+  it.each(['0','3600000'])('E3: reserve env %s cannot change the default or permit a short dispatch', async value => {
+    begin(); const f = fixture({env:{WE_HEAVY_PHASE_LOCAL_RESERVE_MS:value},deadlineAt:epoch+900000,
+      readMinutes:() => ({minutes:{},source:{}})});
+    expect(await admission.runWithRemoteDecision(f)).toEqual({handled:false});
+    expect(f.remoteExec).not.toHaveBeenCalled(); expect(markers(f)).toEqual([]);
+    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('phase-deadline-near'));
+    expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain('phase-deadline-near');
   });
   it.each([[180000,1140000],[1100000,null]])('rechecks the absolute deadline after a %ims slot wait', async (wait, budget) => {
     begin(); const f = fixture(); const remoteRoot = join(f.cwd,'remote'); mkdirSync(remoteRoot,{recursive:true});
@@ -118,10 +121,22 @@ describe('one-use verify deadline handoff', () => {
     expect(result).toEqual({forgeGate:flag==='1',deadlineAt:flag==='1'?epoch+600000:null});
     expect(env).toEqual({});
   });
-  it.each(['bad','1.5',String(epoch-1),'9007199254740992'])('logs and ignores malformed or expired deadline %s', raw => {
+  it.each(['bad','1.5','','9007199254740992',String(epoch-1),String(epoch),'0'])('E4: malformed or expired deadline %s records local refusal without dispatch', async raw => {
+    begin();
     const env = {WE_FORGE_GATE_DISPATCH:'1',WE_VERIFY_PHASE_DEADLINE_MS:raw}; const log = vi.fn();
-    expect(admission.consumePhaseDeadline(env,{clock:() => epoch,log}).deadlineAt).toBeNull();
-    expect(env).toEqual({}); expect(log).toHaveBeenCalledWith(expect.stringContaining('invalid or past phase deadline'));
+    const handoff = admission.consumePhaseDeadline(env,{clock:() => epoch,log});
+    const reason = /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? 'phase-deadline-near' : 'phase-deadline-invalid';
+    const f = fixture({...handoff,env,log,targetExec:vi.fn()});
+    expect(await admission.runWithRemoteDecision(f)).toEqual({handled:false});
+    expect(env).toEqual({}); expect(f.remoteExec).not.toHaveBeenCalled(); expect(f.targetExec).not.toHaveBeenCalled();
+    expect(markers(f)).toEqual([]); expect(log).toHaveBeenCalledWith(expect.stringContaining(reason));
+    expect(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).toContain(reason);
+  });
+  it('a missing deadline preserves ordinary remote admission', async () => {
+    begin(); const env = {WE_FORGE_GATE_DISPATCH:'1'};
+    const f = fixture({env,...admission.consumePhaseDeadline(env,{clock:() => epoch,log:vi.fn()})});
+    expect(await admission.runWithRemoteDecision(f)).toMatchObject({handled:true,exitCode:0});
+    expect(f.remoteExec).toHaveBeenCalledTimes(1); expect(env).toEqual({});
   });
   it('does not forward the consumed deadline to remote execution', async () => {
     begin(); const env = {WE_FORGE_GATE_DISPATCH:'1',WE_VERIFY_PHASE_DEADLINE_MS:String(epoch+1800000)};
@@ -132,9 +147,8 @@ describe('one-use verify deadline handoff', () => {
 });
 describe('deadline-bound cancellation', () => {
   async function cancelCase(answer, {signal = false, telemetry = false} = {}) {
-    begin(); const f = fixture({env:{WE_HEAVY_SIGNAL_CANCEL_WAIT_MS:'50'},deadlineAt:epoch+600100,
+    begin(); const f = fixture({env:{WE_HEAVY_SIGNAL_CANCEL_WAIT_MS:'50'},deadlineAt:epoch+1200100,
       readMinutes:() => ({minutes:{},source:{}})});
-    f.env.WE_HEAVY_PHASE_LOCAL_RESERVE_MS='0';
     f.remoteExec = ({cancelSignal,onRun}) => { onRun(RUN); return new Promise(resolve => {
       cancelSignal.addEventListener('abort', () => { if (signal) process.emit('SIGTERM'); if (answer) resolve(answer); });
     }); };
@@ -151,6 +165,13 @@ describe('deadline-bound cancellation', () => {
     expect(result).toEqual({handled:false}); expect(markers(f)).toEqual([]);
     expect(f.log).toHaveBeenCalledWith(expect.stringContaining('remote phase deadline; cancelling remote run'));
     expect(f.log).toHaveBeenCalledWith(expect.stringContaining('remote failed (fallback: remote-deadline) - falling back to local admission'));
+  });
+  it.each([1,254])('E6: a run-bound non-zero verdict %i during deadline cancellation remains the phase result', async code => {
+    const answer = {mode:'remote',code,run:RUN};
+    const {f,result} = await cancelCase(answer);
+    expect(result).toEqual({handled:true,exitCode:code,remoteResult:answer});
+    expect(markers(f)).toEqual([]);
+    expect(f.log).not.toHaveBeenCalledWith(expect.stringContaining('falling back to local admission'));
   });
   it.each([null,{mode:'remote',code:0},{mode:'remote',code:0,run:'other-run'},{mode:'cancelled',terminated:false}])('refuses unconfirmed or unbound cancellation %j and retains markers', async answer => {
     const {f,result} = await cancelCase(answer);

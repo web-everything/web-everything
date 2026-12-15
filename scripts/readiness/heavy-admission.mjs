@@ -1294,8 +1294,13 @@ export function consumePhaseDeadline(env, {clock = Date.now, log = line => proce
   let deadlineAt = null;
   if (forgeGate && raw !== undefined) {
     const value = Number(raw);
-    if (/^\d+$/.test(raw) && Number.isSafeInteger(value) && value > clock()) deadlineAt = value;
-    else log('heavy-admission: invalid or past phase deadline ignored; verify watchdog retains the hard ceiling\n');
+    const deadlineReason = !/^\d+$/.test(raw) || !Number.isSafeInteger(value)
+      ? 'phase-deadline-invalid' : value <= clock() ? 'phase-deadline-near' : null;
+    if (deadlineReason) {
+      log(`heavy-admission: remote dispatch refused (${deadlineReason}); using local admission\n`);
+      return {forgeGate, deadlineAt, deadlineReason};
+    }
+    deadlineAt = value;
   }
   return {forgeGate, deadlineAt};
 }
@@ -1317,7 +1322,7 @@ function resolveTimeoutCancelWaitMs(env) {
 
 export async function runWithRemoteDecision({
   argv, policy, cwd, env, host, clock = Date.now,
-  deadlineAt = null, readMinutes = readStandardMinutes,
+  deadlineAt = null, deadlineReason = null, readMinutes = readStandardMinutes,
   lockRoot = admissionLockRoot(cwd, env), readTelemetry,
   timeoutMs = classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env) === 'files'
     ? resolveFastRunTimeoutMs(env)
@@ -1330,6 +1335,15 @@ export async function runWithRemoteDecision({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
   if (wholeSuiteRefused({ command: argv.map(shellQuoteWord).join(' '), policy, env, log })) return { handled: true, exitCode: 125 };
+  const localFallback = (reason, detail = null) => {
+    recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock});
+    log(`heavy-admission: remote unavailable (${oneLine(reason)}) - falling back to local admission\n`);
+    return { handled: false };
+  };
+  if (deadlineReason !== null) {
+    onDecision?.({remote:false, reason:deadlineReason});
+    return localFallback(deadlineReason);
+  }
   if (!validRemoteHosts(policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS)) {
     log(`heavy-admission: location=local reason=invalid-remote-hosts (${policy.sources['remote.hosts'] ?? 'standard'})\n`);
     return {handled:false};
@@ -1348,11 +1362,6 @@ export async function runWithRemoteDecision({
   const defaultTargets = isDefaultRemoteHosts(hosts);
   const externalClient = policy.settings.remote.clientPath != null || remoteClientOverride != null;
   const remoteRoot = remoteMarkerRoot(lockRoot);
-  const localFallback = (reason, detail = null) => {
-    recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock});
-    log(`heavy-admission: remote unavailable (${oneLine(reason)}) - falling back to local admission\n`);
-    return { handled: false };
-  };
   // Confinement must precede shared health access; repeat before the existing post-decision path.
   const confinement = () => {
     try {
@@ -1440,13 +1449,6 @@ export async function runWithRemoteDecision({
         reserveSource = durations.source?.[kind]?.from ?? 'rolling';
       }
     } catch { log('heavy-admission: local duration unreadable; localReserve=default (600000ms)\n'); }
-    const raw = env?.WE_HEAVY_PHASE_LOCAL_RESERVE_MS;
-    if (raw !== undefined) {
-      const value = Number(raw);
-      if (/^\d+$/.test(raw) && Number.isInteger(value) && value >= 0 && value <= 3600000) {
-        localReserveMs = value; reserveSource = 'env WE_HEAVY_PHASE_LOCAL_RESERVE_MS';
-      } else log('heavy-admission: invalid WE_HEAVY_PHASE_LOCAL_RESERVE_MS ignored; using local duration reserve\n');
-    }
   }
   const phaseBudget = () => deadlineAt - clock() - resolveSignalCancelWaitMs(env) - 30000 - localReserveMs;
   const boundPhaseTimeout = () => {
@@ -1774,6 +1776,11 @@ export async function runWithRemoteDecision({
       if (signalled) return await cancelOnClientSignal(signalled);
       if (!termination) { await record({mode:'unconfirmed'}); return killedExit() ?? refuseLocal('remote-deadline'); }
       terminated = true;
+      if (termination.mode === 'remote' && termination.code > 0) {
+        await record(termination);
+        if (killedExit()) return killedExit();
+        return {handled:true, exitCode:termination.code, remoteResult:termination};
+      }
       reason = 'remote-deadline';
       await record({mode:'cancelled',terminated:true,reason});
       if (killedExit()) return killedExit();
@@ -3626,7 +3633,7 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
     }
     // The Mac verify driver holds local phase capacity, but its gate may run on
     // Forge. Consume this internal handoff once; local fallback stays reentrant.
-    const {forgeGate, deadlineAt} = consumePhaseDeadline(process.env);
+    const {forgeGate, deadlineAt, deadlineReason} = consumePhaseDeadline(process.env);
     // Preflight may have chosen remote before policy/load changed or admission was bypassed.
     // Every local completion of that handoff still needs evidence of the first local verdict.
     let reportLocalExecution = forgeGate;
@@ -3650,7 +3657,7 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
       const remoteStartedAt = Date.now();
       const result = await runWithRemoteDecision({
         argv: remoteArgv, policy, cwd: repo ?? process.cwd(),
-        env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride, deadlineAt,
+        env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride, deadlineAt, deadlineReason,
         onDecision: decision => { reportLocalExecution ||= decision.remote; remoteDecided = decision.remote; localDecisionReason = decision.reason; },
         timeoutMs: runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command, process.env) === 'files' ? resolveFastRunTimeoutMs(process.env) : ceilingMs,
       });

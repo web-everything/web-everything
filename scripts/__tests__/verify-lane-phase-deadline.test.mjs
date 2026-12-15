@@ -11,7 +11,7 @@ import * as admission from '../readiness/heavy-admission.mjs';
 
 const roots=[];
 afterEach(() => {for(const r of roots.splice(0))rmSync(r,{recursive:true,force:true});});
-async function execute({forgeDispatch=true,env={},stage=false}={}) {
+async function execute({forgeDispatch=true,env={},stage=false,timeoutMs=1800000}={}) {
   const root=mkdtempSync(join(tmpdir(),'verify-deadline-')); roots.push(root);
   const child=new EventEmitter(); child.pid=12345; child.stdout=new PassThrough(); child.stderr=new PassThrough();
   const options=[]; const stderr=[];
@@ -29,7 +29,7 @@ async function execute({forgeDispatch=true,env={},stage=false}={}) {
     readRemoteReport:()=>[],phaseRunLocation:()=>({location:'local'}),treeKillUnverified:false};
   const start=source.indexOf('async function runGate('),end=source.indexOf('// #5141',start);
   const run=runInNewContext(`${source.slice(start,end)};runGate`,context);
-  const pending=run('fixture',[],{forgeDispatch,timeout:{ms:1800000,source:'fixture',workers:null}});
+  const pending=run('fixture',[],{forgeDispatch,timeout:{ms:timeoutMs,source:'fixture',workers:null}});
   child.emit('close',stage?143:0,null);
   return {result:await pending,env:spawn.mock.calls[0][2].env,kill:options[0].kill,stderr:stderr.join(''),root};
 }
@@ -44,15 +44,23 @@ describe('verify phase deadline handoff and watchdog',()=>{
     const r=await execute({forgeDispatch:false,env:{WE_VERIFY_PHASE_DEADLINE_MS:'old'}});
     expect(r.env).not.toHaveProperty('WE_VERIFY_PHASE_DEADLINE_MS'); expect(r.kill).not.toHaveProperty('remoteCancel');
   });
-  it.each([false,true])('full rollback wins over proof-only switch=%s',async proof=>{
+  it.each([false,true])('E1: an inherited deadline-off value cannot disable either safeguard (env-off=%s)',async proof=>{
     const r=await execute({env:{WE_VERIFY_PHASE_DEADLINE_OFF:'1',...(proof?{WE_VERIFY_PHASE_DEADLINE_ENV_OFF:'1'}:{})}});
-    expect(r.env).not.toHaveProperty('WE_VERIFY_PHASE_DEADLINE_MS'); expect(r.kill).not.toHaveProperty('remoteCancel');
-    expect(r.stderr).toContain('phase deadline off (WE_VERIFY_PHASE_DEADLINE_OFF)');
+    expect(r.env.WE_VERIFY_PHASE_DEADLINE_MS).toBe(String(1800000000000+1800000-120000));
+    expect(r.kill.remoteCancel).toEqual({root:join(r.root,'remote'),graceMs:120000});
+    expect(r.stderr).toContain('phase deadline '); expect(r.stderr).toContain('stop stage at -120000ms');
   });
-  it('the proof switch drops only the env and leaves the signal stage armed',async()=>{
+  it('E2: an inherited deadline-env-off value cannot suppress the deadline',async()=>{
     const r=await execute({env:{WE_VERIFY_PHASE_DEADLINE_ENV_OFF:'1'}});
-    expect(r.env).not.toHaveProperty('WE_VERIFY_PHASE_DEADLINE_MS'); expect(r.kill.remoteCancel).toBeDefined();
-    expect(r.stderr).toContain('phase deadline env off, signal stage armed');
+    expect(r.env.WE_VERIFY_PHASE_DEADLINE_MS).toBe(String(1800000000000+1800000-120000));
+    expect(r.kill.remoteCancel).toEqual({root:join(r.root,'remote'),graceMs:120000});
+    expect(r.stderr).toContain('phase deadline '); expect(r.stderr).toContain('stop stage at -120000ms');
+  });
+  it('E5: a short phase keeps its deadline but skips the signal stage below 35 seconds',async()=>{
+    const r=await execute({timeoutMs:100000});
+    expect(r.env.WE_VERIFY_PHASE_DEADLINE_MS).toBe(String(1800000000000+100000-25000));
+    expect(r.kill).not.toHaveProperty('remoteCancel');
+    expect(r.stderr).toContain('signal stage skipped');
   });
   it('stage-one termination preserves the infrastructure timeout instead of a test verdict',async()=>{
     const r=await execute({stage:true}); expect(r.result).toMatchObject({timedOut:true,signal:'SIGKILL'});

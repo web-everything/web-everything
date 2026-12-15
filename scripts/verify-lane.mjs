@@ -912,19 +912,12 @@ async function runGate(command, args, { forgeDispatch = false, timeout = { ms: P
     childEnv.WE_FORGE_GATE_DISPATCH = '1';
     childEnv[FAST_RUN_TIMEOUT_ENV] = String(timeout.ms);
     delete childEnv[ADMISSION_HELD_ENV];
-    if (process.env.WE_VERIFY_PHASE_DEADLINE_OFF === '1') {
-      process.stderr.write('verify-lane: phase deadline off (WE_VERIFY_PHASE_DEADLINE_OFF)\n');
-    } else {
-      const graceMs = Math.min(resolveSignalCancelWaitMs(process.env) + 30000, Math.floor(timeout.ms / 4));
-      const stopAt = Date.now() + timeout.ms - graceMs;
-      remoteCancel = {root:remoteMarkerRoot(ADMISSION_LOCK_ROOT), graceMs};
-      if (process.env.WE_VERIFY_PHASE_DEADLINE_ENV_OFF === '1') {
-        process.stderr.write('verify-lane: phase deadline env off, signal stage armed (WE_VERIFY_PHASE_DEADLINE_ENV_OFF)\n');
-      } else {
-        childEnv.WE_VERIFY_PHASE_DEADLINE_MS = String(stopAt);
-        process.stderr.write(`verify-lane: phase deadline ${new Date(stopAt).toISOString()} (stop stage at -${graceMs}ms)\n`);
-      }
-    }
+    const graceMs = Math.min(resolveSignalCancelWaitMs(process.env) + 30000, Math.floor(timeout.ms / 4));
+    const stopAt = Date.now() + timeout.ms - graceMs;
+    childEnv.WE_VERIFY_PHASE_DEADLINE_MS = String(stopAt);
+    process.stderr.write(`verify-lane: phase deadline ${new Date(stopAt).toISOString()} (stop stage at -${graceMs}ms)\n`);
+    if (graceMs >= 35000) remoteCancel = {root:remoteMarkerRoot(ADMISSION_LOCK_ROOT), graceMs};
+    else process.stderr.write(`verify-lane: signal stage skipped (grace ${graceMs}ms below 35000ms); hard kill retained\n`);
   } else {
     delete childEnv.WE_FORGE_GATE_DISPATCH;
     childEnv[ADMISSION_HELD_ENV] = '1';

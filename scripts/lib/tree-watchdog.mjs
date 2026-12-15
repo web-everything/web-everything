@@ -44,9 +44,9 @@ export function fireTreeKill({ pid, kill, flag, afterTree = () => {}, ownGroup =
 }
 
 /** Claim the signal stage before any IO. Unknown evidence skips SIGTERM, retaining the hard kill. */
-export function signalRemoteWrappers({pid, kill, flag}, {
+export function signalRemoteWrappers({pid, kill, flag, deadline}, {
   listProcesses = () => execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], {encoding:'utf8', timeout:2000, maxBuffer:1048576}),
-  listMarked = listMarkedPids, sendSignal = (pid, signal) => process.kill(pid, signal),
+  listMarked = listMarkedPids, sendSignal = (pid, signal) => process.kill(pid, signal), now = Date.now,
 } = {}) {
   if (Atomics.compareExchange(flag, 0, 0, 3) !== 0) return null;
   const result = {type:'stage1', pids:[], markers:[], skipped:[]};
@@ -71,8 +71,13 @@ export function signalRemoteWrappers({pid, kill, flag}, {
   const descendants = new Set(descendantPids(pid, text));
   let marked = new Set();
   if (typeof kill.marker === 'string' && kill.marker.includes('=')) {
-    try { marked = new Set(listMarked(kill.marker)); }
-    catch { skip('escape-list-unreadable'); }
+    // The synchronous environment listing can take 30s. Leave room for it and
+    // retain the hard kill when the signal stage starts late or has no deadline.
+    if (!Number.isFinite(deadline) || deadline - now() < 35000) skip('escape-scan-no-time');
+    else {
+      try { marked = new Set(listMarked(kill.marker)); }
+      catch { skip('escape-list-unreadable'); }
+    }
   }
   const owners = new Map();
   for (const name of names) {
@@ -133,7 +138,7 @@ export async function runTreeWatchdog({ pid, deadline, kill, heartbeat, flag }, 
   if (kill.remoteCancel) {
     stageTimer = setTimeout(() => {
       signalling = true;
-      const result = signalRemoteWrappers({pid,kill,flag}, signalIO);
+      const result = signalRemoteWrappers({pid,kill,flag,deadline}, {...signalIO,now});
       signalling = false;
       if (!result) return;
       clearInterval(beat);
