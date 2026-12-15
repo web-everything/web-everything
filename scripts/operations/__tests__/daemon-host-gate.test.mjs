@@ -2,14 +2,15 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { keepAliveScript } from '../../lib/test-keepalive.mjs';
+import { pidIdentity } from '../../lib/pid-alive.mjs';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import * as nodeFs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getThisHost } from '../../lib/daemon-host-guard.mjs';
-import { keepAliveScript } from '../../lib/test-keepalive.mjs';
-import { pidIdentity } from '../../lib/pid-alive.mjs';
 import {
   parseGateArgs, daemonIdentity, runGate, isEntrypoint, POLL_MS,
 } from '../daemon-host-gate.mjs';
@@ -915,10 +916,10 @@ describe('A3 ownership is read remotely on every poll; no cache is trusted or wr
 
   it('A3 the ownership poll has no cache or file IO; persistent state is only for cleanup', () => {
     const cli = readFileSync(fileURLToPath(new URL('../daemon-host-gate.mjs', import.meta.url)), 'utf8');
-    expect(cli).not.toMatch(/cache/i);
-    const poll = cli.slice(cli.indexOf('async function pollRole'), cli.indexOf('/** Watch a running child'));
+    const poll = cli.slice(cli.indexOf('async function pollRole'), cli.indexOf('function ownershipSchedule'));
+    expect(poll).not.toMatch(/cache/i);
     expect(poll).not.toMatch(/writeFile|appendFile|createWriteStream|renameSync|mkdirSync|readFileSync|openSync|copyFile/i);
-    expect(poll).toContain('await resolveHostRole({ thisHost, source })');
+    expect(poll).toContain('await resolveHostRole({ thisHost, source, fresh, mode, clock })');
   });
 });
 
@@ -947,7 +948,10 @@ describe('production CLI boundary', () => {
   const script = fileURLToPath(new URL('../daemon-host-gate.mjs', import.meta.url));
   it('always uses the default ownership source and contains no local owner bypass', () => {
     const cli = readFileSync(script, 'utf8');
-    expect(cli).toContain('process.exit(await runGate(parsed));');
+    expect(cli).toContain('const thisHost = getThisHost();');
+    expect(cli).toContain('const cache = createOwnerCache({ thisHost });');
+    expect(cli).toContain('const source = createGitHubOwnershipSource({ cache });');
+    expect(cli).toContain('process.exit(await runGate(parsed, { thisHost, source }));');
     expect(cli).not.toMatch(/WE_DAEMON_HOST_(?:OWNER_FILE|GATE_TEST_ONLY)|makeFileOwnerReader/);
   });
 
@@ -961,82 +965,153 @@ describe('production CLI boundary', () => {
   });
 });
 
-describe('real daemon process group', () => {
-  function descendantAlive(pid) {
-    const identity = pidIdentity(pid);
-    if (identity.alive !== null) return identity.alive;
-    // Sandboxed macOS may deny ps. A kernel probe still supplies positive
-    // existence/death evidence; errors other than ESRCH remain unknown.
-    try { process.kill(pid, 0); return true; }
-    catch (error) { return error.code === 'ESRCH' ? false : null; }
-  }
-  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  async function waitFor(predicate) {
-    const deadline = Date.now() + 3000;
-    while (!predicate() && Date.now() < deadline) await delay(10);
-    expect(predicate()).toBe(true);
-  }
+describe('production process-group signaling', () => {
+  it('kills an observed SIGTERM-resistant descendant through the default kernel adapter after revocation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'host-gate-kernel-'));
+    const h = harness({ owners: [] });
+    // Omit the fake adapter entirely: this case must exercise process.kill(-pid, signal).
+    const { killGroup: fakeKernel, ...deps } = h.deps;
+    expect(deps).not.toHaveProperty('killGroup');
+    let child, descendant, releaseWatch, owner = HOST_A;
+    let run;
+    const logs = [];
+    const worker = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 10_000,
+      prelude: 'process.on("SIGTERM", () => process.stdout.write("ignored\\n"));',
+      postlude: 'process.stdout.write("ready:" + process.pid + "\\n");',
+    });
+    const leader = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 10_000,
+      prelude: 'require("node:child_process").spawn(process.execPath, ["-e", process.argv[1]], {stdio:["ignore", "inherit", "inherit"]});',
+    });
+    const descendantAlive = () => {
+      const identity = pidIdentity(descendant);
+      if (identity.alive !== null) return identity.alive;
+      // Some sandboxes deny ps; probe only this fixture's advertised PID.
+      try { process.kill(descendant, 0); return true; }
+      catch (error) { return error.code === 'ESRCH' ? false : null; }
+    };
+    let output = '';
+    try {
+      run = runGate({ cmd: process.execPath, args: ['-e', leader, worker], daemon: 'kernel-descendant' }, {
+        ...deps, thisHost: HOST_A, clock: () => 0, wallNow: () => 1_800_000_000_000,
+        source: { readOwner: async () => ({ host: owner, version: 'file' }) },
+        swapEnabled: () => false, maxPolls: 1, killGraceMs: 30,
+        log: (line) => logs.push(line),
+        sleep: (ms, { signal } = {}) => new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, ms === 100 ? 1 : ms);
+          signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+        }),
+        watchSleep: () => new Promise((resolve) => { releaseWatch = resolve; }),
+        spawn: (cmd, args, options) => {
+          child = spawn(cmd, args, { ...options, cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+          child.stdout.on('data', (bytes) => { output += bytes; });
+          child.stderr.on('data', (bytes) => { output += bytes; });
+          return child;
+        },
+      });
+      await vi.waitFor(() => {
+        expect(output).toMatch(/ready:(\d+)/);
+        expect(releaseWatch).toBeTypeOf('function');
+      }, { timeout: 3000, interval: 10 });
+      descendant = Number(/ready:(\d+)/.exec(output)[1]);
+      expect(descendantAlive()).toBe(true);
+      // Observe the actual worker handle TERM and remain alive before testing escalation.
+      process.kill(descendant, 'SIGTERM');
+      await vi.waitFor(() => expect(output).toContain('ignored'), { timeout: 1000, interval: 10 });
+      expect(descendantAlive()).toBe(true);
+      const streamsClosed = once(child.stdout, 'end');
+      owner = HOST_B; releaseWatch();
+      const code = await run;
+      if (logs.some((line) => /death probe failed|still alive after/.test(line))) expect(code).toBe(1);
+      else expect(code).toBe(75);
+      await streamsClosed;
+      await vi.waitFor(() => expect(descendantAlive()).toBe(false), { timeout: 3000, interval: 10 });
+      expect(h.procSignals.eventNames()).toEqual([]);
+    } finally {
+      if (child?.pid) {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { /* isolated group already gone */ }
+        try { process.kill(child.pid, 'SIGKILL'); } catch { /* leader already gone */ }
+      }
+      if (descendant) { try { process.kill(descendant, 'SIGKILL'); } catch { /* worker already gone */ } }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 10_000);
+});
 
+describe('daemon process group with an injected kernel', () => {
   it.each(['revoke', 'SIGTERM', 'SIGINT', 'SIGHUP', 'exit', 'leader-exit', 'shell-revoke', 'resistant-leader'])(
     '%s leaves no live descendant, including a worker that ignores SIGTERM', async (reason) => {
-      const dir = mkdtempSync(join(tmpdir(), 'host-gate-group-'));
-      const ready = join(dir, 'ready');
-      const procSignals = new EventEmitter();
-      let child;
-      let descendant;
-      let releaseWatch;
-      let owner = HOST_A;
-      let run;
-      const logs = [];
-      try {
-        // The leader does not forward signals. The grandchild advertises readiness
-        // only after installing its SIGTERM handler.
-        const worker = keepAliveScript({
-          anchorPid: process.pid, maxLifetimeMs: 15000,
-          prelude: 'process.on("SIGTERM", () => {});',
-          postlude: 'require("node:fs").writeFileSync(process.argv[1], String(process.pid));',
-        });
-        const leader = keepAliveScript({
-          anchorPid: process.pid, maxLifetimeMs: 15000,
-          prelude: (reason === 'resistant-leader' ? 'process.on("SIGTERM", () => {});' : '')
-            + 'require("node:child_process").spawn(process.execPath, ["-e", process.argv[1], process.argv[2]], {stdio:"inherit"});',
-        });
-        const parsed = reason === 'shell-revoke'
-          ? { cmd: '/bin/sh', args: ['-c', '"$1" -e "$2" "$3" & wait', 'host-gate-test', process.execPath, worker, ready] }
-          : { cmd: process.execPath, args: ['-e', leader, worker, ready] };
-        run = runGate(parsed, {
-          markerPath: join(dir, 'cleanup.json'),
-          thisHost: HOST_A, source: { readOwner: async () => ({ host: owner, version: 'file' }) },
-          processSignals: procSignals, log: (line) => logs.push(line), maxPolls: 1, killGraceMs: 30,
-          // Exercise the full probe budget without a 30-second fixture wait.
-          // Linux can retain a dead orphan's group until its subreaper reaps it;
-          // that must produce a closed failure, never an unconfirmed release.
-          sleep: (ms) => delay(ms === 100 ? 1 : ms),
-          watchSleep: () => new Promise((resolve) => { releaseWatch = resolve; }),
-          spawn: (...args) => { child = spawn(...args); return child; },
-        });
-        await waitFor(() => existsSync(ready));
-        descendant = Number(readFileSync(ready, 'utf8'));
-        expect(descendantAlive(descendant)).toBe(true);
-        if (['revoke', 'shell-revoke', 'resistant-leader'].includes(reason)) { owner = HOST_B; releaseWatch(); }
-        else if (reason === 'leader-exit') child.kill('SIGTERM');
-        else procSignals.emit(reason);
-        const code = await Promise.race([run, delay(3000).then(() => { throw new Error('gate did not settle'); })]);
-        if (logs.some((line) => line.includes('still alive after 30000 ms'))) expect(code).toBe(1);
-        // A killed orphan can remain a zombie until Linux's subreaper reaps it.
-        // Require positive death evidence; an unreadable probe is not success.
-        await waitFor(() => descendantAlive(descendant) === false);
-        expect(procSignals.eventNames()).toEqual([]);
-      } finally {
-        if (child?.pid) {
-          try { process.kill(-child.pid, 'SIGKILL'); } catch { /* group absent before fix */ }
-          try { process.kill(child.pid, 'SIGKILL'); } catch { /* already exited */ }
+      const h = harness({ owners: [] });
+      const members = new Map([[1000, true], [1001, true]]);
+      const signals = [], sleeps = [];
+      let owner = HOST_A, releaseWatch, leaderExitQueued = false;
+      let ready, signalled;
+      const watching = new Promise((resolve) => { ready = resolve; });
+      const firstSignal = new Promise((resolve) => { signalled = resolve; });
+      const noSuchGroup = () => Object.assign(new Error('gone'), { code: 'ESRCH' });
+      const exitLeader = (sig) => {
+        members.set(1000, false);
+        if (!leaderExitQueued) {
+          leaderExitQueued = true;
+          queueMicrotask(() => h.children[0].emit('exit', null, sig));
         }
-        if (!descendant && existsSync(ready)) descendant = Number(readFileSync(ready, 'utf8'));
-        if (descendant) { try { process.kill(descendant, 'SIGKILL'); } catch { /* already exited */ } }
-        rmSync(dir, { recursive: true, force: true });
+      };
+      const killGroup = (pgid, sig) => {
+        expect(pgid).toBe(1000);
+        // Record attempts even after the last member has exited: the kernel then returns ESRCH.
+        if (sig !== 0) signals.push(sig);
+        if (![...members.values()].some(Boolean)) throw noSuchGroup();
+        if (sig === 0) return;
+        // A worker ignores TERM in every case; the resistant leader does too.
+        for (const [pid, alive] of members) {
+          if (!alive || (sig === 'SIGTERM' && (pid === 1001 || reason === 'resistant-leader'))) continue;
+          members.set(pid, false);
+          if (pid === 1000) exitLeader(sig);
+        }
+        signalled();
+      };
+      Object.assign(h.deps, {
+        clock: () => 0, wallNow: () => 1_800_000_000_000,
+        source: { readOwner: async () => ({ host: owner, version: 'file' }) },
+        swapEnabled: () => false, maxPolls: 1, killGraceMs: 30, killGroup,
+        sleep: (ms) => new Promise((resolve) => { sleeps.push({ ms, resolve }); }),
+        watchSleep: () => {
+          const waiting = new Promise((resolve) => { releaseWatch = resolve; });
+          ready(); return waiting;
+        },
+      });
+      const parsed = { cmd: reason === 'shell-revoke' ? '/bin/sh' : 'node',
+        args: ['fixture-leader.mjs'], daemon: `group-${reason}` };
+      const run = runGate(parsed, h.deps);
+      await watching;
+      expect(h.spawns).toEqual([{ cmd: parsed.cmd, args: parsed.args,
+        opts: { stdio: 'inherit', detached: true } }]);
+      expect(members.get(1001)).toBe(true);
+      try {
+        if (['revoke', 'shell-revoke', 'resistant-leader'].includes(reason)) {
+          owner = HOST_B; releaseWatch();
+        } else if (reason === 'leader-exit') exitLeader('SIGTERM');
+        else h.procSignals.emit(reason);
+        if (reason !== 'leader-exit') await firstSignal;
+        if (reason === 'resistant-leader') {
+          // Both members must survive TERM until the gate's grace sleep expires.
+          expect(signals).toEqual(['SIGTERM']);
+          expect([...members.values()]).toEqual([true, true]);
+          await vi.waitFor(() => expect(sleeps.some((s) => s.ms === 30)).toBe(true));
+          sleeps.find((s) => s.ms === 30).resolve();
+        }
+        const code = await run;
+        if (h.logs.some((line) => line.includes('still alive after 30000 ms'))) expect(code).toBe(1);
+        expect(members.get(1001)).toBe(false);
+        expect([...members.values()]).toEqual([false, false]);
+        expect(signals).toContain('SIGKILL');
+        expect(() => killGroup(1000, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+        expect(h.files.has(h.deps.markerPath)).toBe(false);
+        expect(h.procSignals.eventNames()).toEqual([]);
+      } finally {
+        if ([...members.values()].some(Boolean)) killGroup(1000, 'SIGKILL');
+        await run;
       }
-    }, 10000,
+    }, 3000,
   );
 });
 
@@ -1095,11 +1170,106 @@ describe('FLOW-DMN-124 timing guarantees', () => {
     expect(assessProbe({ ...data, startup: { ref: 4, contents: 3 } }, 3)).toContain('startup-reads');
     expect(assessProbe({ ...data, participants: data.participants.map((p) => ({ ...p, identity: 'same' })) }, 3)).toContain('duplicate-identity');
   });
-  it('live probe fixture: three gates share one cache, an owner flip revokes every child within the bound, every probe group ends ESRCH and the sentinel survives', async () => {
-    const { runLiveProbe, assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
-    const probe = await runLiveProbe({ gate: fileURLToPath(new URL('../daemon-host-gate.mjs', import.meta.url)), gates: 3, gateBuild: 'main', tempRoot: tmpdir() });
-    expect(assessProbe(probe, 3)).toEqual([]);
-  }, 240_000);
+  it('hermetic probe fixture: three gates share one cache, an owner flip revokes every child within the bound, every probe group ends ESRCH and the sentinel survives', async () => {
+    const { assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
+    const { createOwnerCache, OWNER_CACHE_TTL_MS: ttl } = await import('../../lib/daemon-host-owner-cache.mjs');
+    const { createGitHubOwnershipSource, runGhApi } = await import('../../lib/daemon-host-guard.mjs');
+    const home = mkdtempSync(join(tmpdir(), 'shared-gate-owner-'));
+    let now = 0, owner = HOST_A;
+    const clock = () => now, wallNow = () => 1_800_000_000_000 + now;
+    const calls = [], rigs = [], groups = new Set([9000]); // An unrelated sentinel group.
+    const signal = (pgid, sig) => {
+      if (!groups.has(pgid)) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      if (sig === 0) return;
+      groups.delete(pgid);
+      const rig = rigs.find((r) => r.pid === pgid);
+      if (rig) {
+        rig.revokedAt = wallNow();
+        queueMicrotask(() => rig.h.children[0].emit('exit', null, sig));
+      }
+    };
+    const gone = (pgid) => {
+      try { signal(pgid, 0); return false; }
+      catch (error) { expect(error.code).toBe('ESRCH'); return true; }
+    };
+    try {
+      for (let i = 0; i < 3; i++) {
+        const h = harness({ owners: [] });
+        const rig = { h, pid: 1000 + i, identity: `probe-${i}`, revokedAt: null };
+        rigs.push(rig);
+        let scheduled;
+        rig.nextSchedule = () => new Promise((resolve) => { scheduled = resolve; });
+        const cache = createOwnerCache({ home, thisHost: HOST_A, clock, wallNow,
+          fs: nodeFs.promises, uid: nodeFs.statSync(home).uid, pid: rig.pid,
+          token: (() => { let n = 0; return () => `${i}-${++n}`; })(),
+          sleep: async (ms) => { now += ms; }, log: (line) => h.logs.push(line) });
+        h.deps.source = createGitHubOwnershipSource({ cache, wallNow,
+          ghApi: async (path, options) => runGhApi(path, { ...options,
+            execFile: (cmd, args, opts) => {
+              expect(cmd).toBe('gh');
+              expect(args.slice(0, 3)).toEqual(['api', '--hostname', 'github.com']);
+              expect(opts.env.GH_HOST).toBe('github.com');
+              const ref = path.includes('/git/ref/');
+              calls.push({ at: wallNow(), ref });
+              return JSON.stringify(ref
+                ? { object: { type: 'commit', sha: (owner === HOST_A ? 'a' : 'b').repeat(40) } }
+                : { type: 'file', encoding: 'base64', content: Buffer.from(owner).toString('base64') });
+            } }) });
+        Object.assign(h.deps, { clock, wallNow, maxPolls: 1, swapEnabled: () => false,
+          markerPath: `state/${rig.identity}.json`, killGroup: signal,
+          sleep: () => new Promise(() => {}),
+          watchSleep: (ms) => {
+            rig.at = now + ms;
+            const waiting = new Promise((resolve) => { rig.wake = resolve; });
+            scheduled();
+            return waiting;
+          } });
+        const spawnChild = h.deps.spawn;
+        h.deps.spawn = (...args) => {
+          const child = spawnChild(...args); child.pid = rig.pid; groups.add(child.pid); return child;
+        };
+        const ready = rig.nextSchedule();
+        rig.run = runGate({ cmd: 'd', args: [], daemon: rig.identity }, h.deps);
+        await ready;
+        expect(h.spawns).toHaveLength(1);
+      }
+      now++;
+      const A = wallNow();
+      for (const rig of rigs) rig.aliveAtA = !gone(rig.pid);
+      // Drive four shared windows through independent cache instances over one private directory.
+      for (let tick = 0; tick < 4; tick++) {
+        now = Math.max(...rigs.map((r) => r.at));
+        for (const rig of rigs) {
+          const scheduled = rig.nextSchedule(); rig.wake(); await scheduled;
+        }
+      }
+      for (const rig of rigs) rig.aliveBeforeF = !gone(rig.pid);
+      owner = HOST_B; now++;
+      const F = wallNow();
+      now = Math.max(...rigs.map((r) => r.at));
+      for (const rig of rigs) { rig.wake(); expect(await rig.run).toBe(75); }
+      const startup = { ref: 0, contents: 0 }, sharedRefByWindow = {};
+      for (const call of calls) {
+        if (call.at < A) startup[call.ref ? 'ref' : 'contents']++;
+        else if (call.at < F && call.ref) {
+          const window = Math.floor(call.at / ttl);
+          sharedRefByWindow[window] = (sharedRefByWindow[window] ?? 0) + 1;
+        }
+      }
+      const probe = { A, F, bound: 84_000, startup, sharedRefByWindow,
+        participants: rigs.map((r) => ({ identity: r.identity, marker: r.h.deps.markerPath,
+          aliveAtA: r.aliveAtA, aliveBeforeF: r.aliveBeforeF, revokedAt: r.revokedAt, groupGone: gone(r.pid) })),
+        sentinelAlive: !gone(9000), gateGroupsGone: rigs.every((r) => gone(r.pid)),
+        allPinned: calls.length > 0 };
+      expect(assessProbe(probe, 3)).toEqual([]);
+    } finally {
+      for (const rig of rigs) {
+        if (groups.has(rig.pid)) signal(rig.pid, 'SIGKILL');
+        if (rig.run) await rig.run;
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 
