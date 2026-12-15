@@ -44,6 +44,15 @@ describe('bounded ledger proof', () => {
     const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), { ts: START, outcome: 'log_rotated', rotatedBytes: 67108865, maxBytes: 67108864, kept: 'calls.jsonl.1' }, row(END)]);
     expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 0, reason: 'pass', calls: 1, notOk: 0, uncallered: 0, events: {} });
   });
+  it.each([
+    ['a conflicting event and ok: false', { event: 'points_bypass', ok: false }, 'points_bypass'],
+    ['a conflicting event', { event: 'points_bypass' }, 'points_bypass'],
+    ['an explicit ok: false', { ok: false }, 'log_rotated'],
+    ['a null event field', { event: null }, 'log_rotated'],
+  ])('a caller-less log_rotated outcome with %s still fails the window', (_label, extra, event) => {
+    const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), { ts: START, outcome: 'log_rotated', ...extra }, row(END)]);
+    expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 1, reason: 'uncallered-record', calls: 1, notOk: 0, uncallered: 1, coverage: true, events: { [event]: 1 } });
+  });
   it('a caller-less record that only names log_rotated in event still fails the window', () => {
     const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), { ts: START, event: 'log_rotated' }, row(END)]);
     expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 1, reason: 'uncallered-record', uncallered: 1, events: { log_rotated: 1 } });
