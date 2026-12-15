@@ -45,6 +45,14 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/readiness/__tests__/heavy-admission-route-policy.test.mjs',
+    scope: 'files',
+    why: 'pins the admission entry closure to its pre-shim file set; skips when changed files do not intersect that closure',
+    matches: (f) => /^scripts\/(?:lib|operations|readiness)\/[^/]+\.mjs$/.test(f),
+    inputs: ['scripts/readiness/heavy-admission.mjs', 'scripts/lib/import-closure.mjs',
+      'scripts/readiness/__tests__/heavy-admission-route-policy.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/soak/__tests__/fixpresent-source.test.mjs',
     scope: 'files',
     why: 'pins the shrinking legacy fix-presence list against build-time break source fixtures',

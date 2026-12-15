@@ -1,9 +1,12 @@
 // @vitest-environment node
+// @repo-scanning-test scope=files
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { scanRoot, scopedScanFiles } from '../../lib/repo-scan-tests.mjs';
 import * as admission from '../heavy-admission.mjs';
 import { testFilterArgs } from '../needs-git-route.mjs';
 import { collectImportClosure } from '../../lib/import-closure.mjs';
@@ -285,12 +288,82 @@ describe('per-run policy evidence', () => {
     expect(policyLines(b)).toEqual(['heavy-admission: route-policy=in-repo (load-failed)']);
   });
   it('P11 the loader adds no static closure edge', () => {
-    // Inspect the exported loader in a temporary graph; the existing import-boundary suite covers the full entry.
-    const root = mk(); const entry = join(root, 'entry.mjs'); const dependency = join(root, 'dependency.mjs');
-    writeFileSync(dependency, 'export const value = 1;'); writeFileSync(entry, "import './dependency.mjs';\n");
-    const base = collectImportClosure({ root, entries: ['entry.mjs'] });
-    writeFileSync(entry, `import './dependency.mjs';\n${admission.loadRoutePolicy.toString()}\n${admission.decideRemote.toString()}`);
-    const current = collectImportClosure({ root, entries: ['entry.mjs'] });
+    // File set captured from the pre-shim parent of 5aeb8ebc8e; no runtime Git/host IO.
+    const base = { files: new Set([
+      'scripts/lib/atomic-json-file.mjs',
+      'scripts/lib/constellation-repos.mjs',
+      'scripts/lib/container-exec.mjs',
+      'scripts/lib/daemon-clone-layout.mjs',
+      'scripts/lib/daemon-events.mjs',
+      'scripts/lib/delivery-priority.mjs',
+      'scripts/lib/dispatch-throttle.mjs',
+      'scripts/lib/forge-share.mjs',
+      'scripts/lib/handoff-path.mjs',
+      'scripts/lib/handoff-settings.mjs',
+      'scripts/lib/host-load.mjs',
+      'scripts/lib/host-overload-settings.mjs',
+      'scripts/lib/host-sample.mjs',
+      'scripts/lib/lane-git-hardening.mjs',
+      'scripts/lib/lane-lease.mjs',
+      'scripts/lib/lane-pool-paths.mjs',
+      'scripts/lib/memory-warn-corroboration.mjs',
+      'scripts/lib/operator-override-reader.mjs',
+      'scripts/lib/pid-alive.mjs',
+      'scripts/lib/policy-cascade.mjs',
+      'scripts/lib/repo-names.mjs',
+      'scripts/lib/resource-admission.mjs',
+      'scripts/lib/resource-gate.mjs',
+      'scripts/lib/resource-policy.mjs',
+      'scripts/lib/settings-files.mjs',
+      'scripts/lib/settings-safe-direction.mjs',
+      'scripts/lib/standards-cache.mjs',
+      'scripts/lib/standards-sections.mjs',
+      'scripts/lib/strict-utc-timestamp.mjs',
+      'scripts/lib/telemetry-machine.mjs',
+      'scripts/lib/telemetry-summary.mjs',
+      'scripts/lib/tools-root-guard.mjs',
+      'scripts/lib/tools-root.mjs',
+      'scripts/lib/under-test.mjs',
+      'scripts/lib/write-all-sync.mjs',
+      'scripts/operations/command-redact.mjs',
+      'scripts/operations/coordination-root.mjs',
+      'scripts/operations/heavy-queue-io.mjs',
+      'scripts/operations/heavy-queue.mjs',
+      'scripts/operations/registry.mjs',
+      'scripts/operations/step-kinds.mjs',
+      'scripts/operations/telemetry-summary-io.mjs',
+      'scripts/readiness/drain-lock.mjs',
+      'scripts/readiness/file-locks.mjs',
+      'scripts/readiness/forge-cache-prune.mjs',
+      'scripts/readiness/forge-exec-bases.mjs',
+      'scripts/readiness/forge-exec-limits.mjs',
+      'scripts/readiness/forge-exec-manifest.mjs',
+      'scripts/readiness/forge-exec-run.mjs',
+      'scripts/readiness/forge-exec-siblings.mjs',
+      'scripts/readiness/forge-key-structure.mjs',
+      'scripts/readiness/forge-manifest-tracked.mjs',
+      'scripts/readiness/forge-remote-health.mjs',
+      'scripts/readiness/forge-run-finish.mjs',
+      'scripts/readiness/forge-slot-markers.mjs',
+      'scripts/readiness/forge-telemetry.mjs',
+      'scripts/readiness/heavy-admission.mjs',
+      'scripts/readiness/heavy-queue-projection.mjs',
+      'scripts/readiness/heavy-repair-priority.mjs',
+      'scripts/readiness/host-capacity-render.mjs',
+      'scripts/readiness/host-capacity.mjs',
+      'scripts/readiness/needs-git-route.mjs',
+      'scripts/readiness/pid-liveness.mjs',
+      'scripts/readiness/remote-exec.mjs',
+      'scripts/readiness/remote-git-bundle.mjs',
+      'scripts/readiness/remote-target.mjs',
+    ]) };
+    const env = process.env;
+    if (!scopedScanFiles([...base.files], env).length) return;
+    // Keep the repository walk explicit for scanner discovery; the shared collector owns import parsing.
+    const walk = root => collectImportClosure({ root, entries: ['scripts/readiness/heavy-admission.mjs'] });
+    const current = walk(scanRoot(fileURLToPath(new URL('../../../', import.meta.url)), env));
     expect(current.complete).toBe(true); expect(current.files).toEqual(base.files);
+    expect(current.files.has('scripts/readiness/heavy-admission.mjs')).toBe(true);
+    expect([...current.files].some(file => file.includes('.operations/handoff/'))).toBe(false);
   });
 });
