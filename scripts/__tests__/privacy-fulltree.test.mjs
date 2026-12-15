@@ -19,7 +19,8 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'privacy-fulltree-'));
   roots.push(root);
-  const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, LC_ALL: 'C',
+  // Tool caches (including the platform Git launcher) must stay outside the committed fixture tree.
+  const env = { PATH: process.env.PATH, HOME: root, TMPDIR: tmpdir(), LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
     GIT_TEMPLATE_DIR: root, GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture',
     GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',

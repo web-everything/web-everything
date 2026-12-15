@@ -669,7 +669,7 @@ describe('R971 standards producer', () => {
   it('reports CLI guard and privacy findings together through the real scanners', () => {
     const file = 'scripts/example.mjs';
     const content = 'if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();\n'
-      + '// /home\u002falice/projects/';
+      + '// /ho' + 'me/alice/projects/';
     const { err } = gate({ changes: { changedFiles: [file], deletedFiles: [] }, contents: { [file]: content } });
     expect(err).toHaveBeenCalledTimes(2);
     expect(err).toHaveBeenCalledWith(expect.stringContaining(`${file}:1 compares a module URL`),
