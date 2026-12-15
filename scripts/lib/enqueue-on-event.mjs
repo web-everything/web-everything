@@ -767,6 +767,8 @@ const KNOWN_ERROR_SHAPE = /^(?:\w*Error\b|error:|npm ERR!|ERR!|ERR_\w+|FAIL\b|fa
 // The ✗ marker is already blanked by the printable-ASCII allowlist when this runs: "merge-ai-prs ✗ Error: x" is "merge-ai-prs   Error: x".
 // Only the drain's own top-level handler line (fixed prefix), never an arbitrary "<word>  Error:" line.
 const SCRIPT_FAILURE_LINE = /^merge-ai-prs {2,}Error: fast-drain: [\w :,/()-]{1,160}$/;
+// Publish only fixed error names for other top-level failures; their messages can contain opaque secrets.
+const SCRIPT_FAILURE_CLASS = /^merge-ai-prs {2,}(Error|TypeError|ReferenceError|SyntaxError|RangeError|URIError|EvalError|AggregateError):(?: |$)/;
 const UNCLASSIFIED_STDERR ='[unclassified stderr; see local log]';
 const SECRET_LINE =/gh[pousr]_|github_pat_|\bsk-|xox[a-z]-|bearer|authorization|passw|secret|token|api[_-]?key|credential|private key/i;
 const SECRET_ENV_KEY = /secret|token|key|passw|auth|cred|url|dsn|database|conn|sign|cert|session/i;
@@ -811,7 +813,8 @@ export function firstStderrErrorLine(stderr, env = {}) {
   // over the first line (DRAIN-FASTDRAIN-CRASH: four fast drains logged "unclassified" while the cause sat in the tail).
   // An earlier genuine error line wins: the tail never hides the original diagnostic.
   const firstReal = lines.find(l => !NODE_WARNING_NOISE.test(l));
-  const failure = firstReal && KNOWN_ERROR_SHAPE.test(firstReal) ? undefined : lines.find(l => SCRIPT_FAILURE_LINE.test(l));
+  const failure = firstReal && KNOWN_ERROR_SHAPE.test(firstReal) ? undefined
+    : lines.find(l => SCRIPT_FAILURE_LINE.test(l) || SCRIPT_FAILURE_CLASS.test(l));
   const line = failure ?? lines.find(l => !NODE_WARNING_NOISE.test(l));
   if (!line) return '';
   // After skipping warning noise the picked line is not the formerly protected first line: allowlist known error shapes only.
@@ -822,6 +825,7 @@ export function firstStderrErrorLine(stderr, env = {}) {
     if (!SECRET_ENV_KEY.test(k) || typeof v !== 'string') continue;
     for (const part of v.split(/\r?\n/)) if (part.trim().length >= 3 && raw.includes(part)) return '[redacted]';
   }
+  if (failure && !SCRIPT_FAILURE_LINE.test(failure)) return `[${SCRIPT_FAILURE_CLASS.exec(failure)[1]}; text withheld]`;
   return line.length > STDERR_LINE_MAX ? `${line.slice(0, STDERR_LINE_MAX)}...` : line;
 }
 

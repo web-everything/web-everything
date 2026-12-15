@@ -473,6 +473,18 @@ describe('createEnqueueOnEvent', () => {
     expect(line).not.toContain('\u001b');
   });
 
+  it('names the drain\'s top-level failure behind policy preamble without publishing its text', () => {
+    const opaque = ['opaque', 'value', '123'].join('-');
+    const stderr = [
+      '(node:1) DeprecationWarning: x',
+      'github-app-auth-env: WARNING — personal login',
+      'policy · drain.x=on (source: default)',
+      `merge-ai-prs ✗ TypeError: ${opaque}`,
+      '    at drain (fixture.mjs:1:1)',
+    ].join('\n');
+    expect(enqueueModule.firstStderrErrorLine(stderr, {})).toBe('[TypeError; text withheld]');
+  });
+
   it('firstStderrErrorLine surfaces the script failure line behind policy preamble (DRAIN-FASTDRAIN-CRASH)', () => {
     const preamble = '(node:1) DeprecationWarning: x\ngithub-app-auth-env: WARNING — personal login\npolicy · drain.x=on (source: default)\n';
     const tail = 'merge-ai-prs ✗ Error: fast-drain: incomplete pass context (snapshot unavailable/disabled/stale/dirty) — retry next pass\n    at readFastDrainContext (x.mjs:1:1)\n';
