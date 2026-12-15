@@ -1,9 +1,8 @@
 // Complete-tree R972 evidence. Candidate content is data, never executable code.
 import { spawn as nativeSpawn, spawnSync as nativeSpawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { devNull } from 'node:os';
-import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadAllowlist, scanText } from './lib/privacy-terms.mjs';
 
@@ -16,6 +15,13 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const objectOid = (type, bytes) => createHash('sha1').update(type + ' ' + bytes.length + '\0').update(bytes).digest('hex');
 class Refusal extends Error { constructor(reason) { super(reason); this.reason = reason; } }
 const refuse = reason => { throw new Refusal(reason); };
+
+// Keep byte arithmetic independently exercisable without allocating multi-GiB fixtures.
+export function contentLimitReason(size, total, policy = false, limits = CEILINGS) {
+  if (size > limits['--max-blob-bytes']) return 'incomplete:blob-bytes';
+  if (!policy && size + total > limits['--max-total-bytes']) return 'incomplete:total-bytes';
+  return null;
+}
 
 function parseTree(bytes) {
   const entries = [], paths = new Set();
@@ -84,7 +90,7 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
   try {
     const flags = { ...CEILINGS };
     const seen = new Set();
-    if (!Array.isArray(argv) || argv.length > 12 || argv.length % 2) refuse('invalid-arguments');
+    if (!Array.isArray(argv) || argv.length > 14 || argv.length % 2) refuse('invalid-arguments');
     for (let i = 0; i < argv.length; i += 2) {
       const flag = argv[i], value = argv[i + 1];
       if (seen.has(flag) || typeof value !== 'string') refuse('invalid-arguments');
@@ -92,7 +98,8 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
       if (flag === '--commit' || flag === '--trusted') {
         if (!SHA.test(value)) refuse('untrusted-revision');
         inventory[flag === '--commit' ? 'commit' : 'trusted'] = value;
-      } else if (Object.hasOwn(CEILINGS, flag) && /^\d+$/.test(value)
+      } else if (flag === '--base-ref' && /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(value)) flags[flag] = value;
+      else if (Object.hasOwn(CEILINGS, flag) && /^\d+$/.test(value)
         && Number.isSafeInteger(Number(value)) && Number(value) <= CEILINGS[flag]) flags[flag] = Number(value);
       else refuse('invalid-arguments');
     }
@@ -125,6 +132,13 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
     if (dirty.length) refuse('untrusted-revision');
     checked(spawnSync('git', ['merge-base', '--is-ancestor', T, C],
       { cwd, env: gitEnv, timeout: Math.min(10000, remaining()), maxBuffer: 1024 }), 'untrusted-revision');
+    if (flags['--base-ref']) {
+      const base = revision(flags['--base-ref']).trim();
+      if (!SHA.test(base)) refuse('untrusted-revision');
+      const mergeBase = checked(spawnSync('git', ['merge-base', C, base],
+        { cwd, env: gitEnv, timeout: Math.min(10000, remaining()), maxBuffer: 1024 }), 'untrusted-revision');
+      if (mergeBase.toString() !== T + '\n') refuse('untrusted-revision');
+    }
     const tree = value => parseTree(checked(spawnSync('git', ['ls-tree', '-r', '-z', '--full-tree', value],
       { cwd, env: gitEnv, timeout: Math.min(10000, remaining()), maxBuffer: 128 * 1024 * 1024 }), 'incomplete-enumeration'));
     const entries = tree(C);
@@ -189,8 +203,8 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
       const header = pending.subarray(0, newline).toString('latin1').match(/^([a-f0-9]{40}) ([a-z]+) (\d+)$/);
       if (!header || header[1] !== oid || header[2] !== type || !Number.isSafeInteger(Number(header[3]))) refuse('missing-object');
       const size = Number(header[3]);
-      if (size > flags['--max-blob-bytes']) refuse('incomplete:blob-bytes');
-      if (!policy && size + inventory.bytes > flags['--max-total-bytes']) refuse('incomplete:total-bytes');
+      const limitReason = contentLimitReason(size, inventory.bytes, policy, flags);
+      if (limitReason) refuse(limitReason);
       pending = pending.subarray(newline + 1);
       const chunks = []; let left = size;
       while (left) {
@@ -274,7 +288,7 @@ export async function scanPrivacyFullTree(argv, { cwd = process.cwd(), env = pro
   return { status, output: JSON.stringify(inventory) + '\n', stderr: inventory.incomplete.map(reason => reason + '\n').join('') };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const result = await scanPrivacyFullTree(process.argv.slice(2));
   process.stdout.write(result.output); process.stderr.write(result.stderr); process.exitCode = result.status;
 }

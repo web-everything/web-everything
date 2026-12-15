@@ -67,6 +67,12 @@ and pinning the `privacy-fulltree` workflow to main; rollout and existing-hit cl
    full 40-hex SHAs. Code, patterns and base policy normally come from `T`. HEAD must
    equal `T`, tracked files must be clean, and `T` must be an ancestor of `C`;
    otherwise refuse with `untrusted-revision`.
+   PR and merge-group callers must supply `--base-ref origin/main`; the scanner
+   resolves that local ref and recomputes the merge base, refusing
+   `untrusted-revision` if it differs from `T` or cannot be resolved. Main
+   push/schedule callers may omit the flag and use `T == C`. The caller must
+   obtain the base ref and scanner from trusted infrastructure; candidate code
+   cannot establish its own trust by supplying this flag.
    **Identity rule.** The scanner trusts only the ids `C` and `T` and Git's
    answers on ancestry and checkout state. Every byte it judges (tree listings,
    code, policy and content) is bound to `C` or `T` by its Git object hash

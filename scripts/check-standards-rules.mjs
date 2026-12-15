@@ -34,6 +34,31 @@ import { validateDeliveryTarget } from './lib/poc-branches.mjs';
 
 const requireCjs = createRequire(import.meta.url);
 
+/** Node canonicalizes the entry module; argv paths must resolve symlinks too. */
+export function scanUnrealpathedCliGuards(docs) {
+  const ts = requireCjs('typescript');
+  const findings = [];
+  for (const { file, content } of docs) {
+    if (!/\.[cm]?js$/.test(file)) continue;
+    const tree = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
+    const text = node => unwrap(node).getText(tree).replace(/\s/g, '');
+    const isArgvUrl = node => /^pathToFileURL\(resolve\(process\.argv\[1\](?:\|\|(?:''|""|'\.'|"\."))?\)\)\.href$/.test(text(node));
+    const visit = node => {
+      if (ts.isBinaryExpression(node)
+        && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken,
+          ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)
+        && ((text(node.left) === 'import.meta.url' && isArgvUrl(node.right))
+          || (text(node.right) === 'import.meta.url' && isArgvUrl(node.left)))) {
+        findings.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(tree);
+  }
+  return findings;
+}
+
 /** Gate refusals must distinguish supersession/infrastructure from a test failure. */
 export function scanVerifyGateThrows(docs) {
   const findings = [];

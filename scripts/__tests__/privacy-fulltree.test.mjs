@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import { scanPrivacyFullTree } from '../privacy-fulltree.mjs';
+import { fileURLToPath } from 'node:url';
+import { contentLimitReason, scanPrivacyFullTree } from '../privacy-fulltree.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 const policyPath = 'scripts/settings/privacy-terms-allowlist.json';
@@ -112,6 +113,20 @@ function listingWithout(revision, paths) {
 }
 
 describe('complete-tree privacy proof', () => {
+  it.each(['directory', 'file'])('CLI through a symlinked %s prints one inventory and refuses', kind => {
+    const root = mkdtempSync(join(tmpdir(), 'privacy-cli-')); roots.push(root);
+    const source = fileURLToPath(new URL('../privacy-fulltree.mjs', import.meta.url));
+    const link = join(root, kind === 'directory' ? 'linked scripts' : 'linked scanner.mjs');
+    symlinkSync(kind === 'directory' ? dirname(source) : source, link);
+    const cli = kind === 'directory' ? join(link, 'privacy-fulltree.mjs') : link;
+    const result = spawnSync(process.execPath, [cli], { cwd: root, encoding: 'utf8', timeout: 5000 });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(2);
+    expect(result.stdout.trim().split('\n')).toHaveLength(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ schema: 'privacy-fulltree.v1', result: 'incomplete',
+      incomplete: ['untrusted-revision'] });
+    expect(result.stderr).toBe('untrusted-revision\n');
+  });
   it('executable blobs are scanned', async () => {
     const f = fixture();
     f.put('run.sh', home); chmodSync(join(f.root, 'run.sh'), 0o755);
@@ -193,6 +208,41 @@ describe('complete-tree privacy proof', () => {
     const r = await f.scan(C, C, {}, [flag, value]);
     expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('invalid-arguments');
   });
+  it.each([
+    [67108864, 0, false, null], [67108865, 0, false, 'incomplete:blob-bytes'],
+    [1, 2147483647, false, null], [1, 2147483648, false, 'incomplete:total-bytes'],
+    [1, 2147483648, true, null], [67108865, 0, true, 'incomplete:blob-bytes'],
+  ])('omitted limit flags enforce documented defaults: bytes %i + %i (policy %s)', (size, total, policy, reason) => {
+    expect(contentLimitReason(size, total, policy)).toBe(reason);
+  });
+  it.each([200000, 200001])('omitted limit flags enforce documented defaults: %i entries', async count => {
+    const f = fixture(); const C = f.commit();
+    const oid = f.oid(C, codePaths[0]);
+    const listing = Buffer.from(Array.from({ length: count }, (_, i) => `100644 blob ${oid}\tf${i}\0`).join(''));
+    const r = await f.scan(C, C, { spawnSync: (command, args, options) => args[0] === 'ls-tree'
+      ? { status: 0, stdout: listing } : spawnSync(command, args, options) });
+    expect(r.inventory.entries).toBe(count);
+    expect(r.inventory.incomplete).toContain(count > 200000 ? 'incomplete:entries' : 'untrusted-revision');
+    expect(r.inventory.incomplete.includes('incomplete:entries')).toBe(count > 200000);
+  });
+  it.each([67108864, 67108865])('omitted limit flags enforce documented defaults: blob header %i', async size => {
+    const f = fixture(); const C = f.commit();
+    const batch = syntheticBatch(f, (request, bytes, child) => {
+      queueMicrotask(() => child.kill());
+      return Buffer.from(`${request} commit ${size}\n`);
+    });
+    const r = await f.scan(C, C, batch);
+    expect(r.inventory.incomplete).toContain(size > 67108864 ? 'incomplete:blob-bytes' : 'missing-object');
+    expect(r.inventory.incomplete.includes('incomplete:blob-bytes')).toBe(size > 67108864);
+  });
+  it.each([2699999, 2700000])('omitted limit flags enforce documented defaults: clock %i', async elapsed => {
+    const f = fixture(); const C = f.commit(); let calls = 0;
+    const r = await f.scan(C, C, { now: () => calls++ === 0 ? 0 : elapsed,
+      spawnSync: (command, args, options) => spawnSync(command, args, { ...options, timeout: 5000 }),
+      setTimer: () => 0, clearTimer: () => {} });
+    expect(r.status).toBe(elapsed < 2700000 ? 0 : 2);
+    expect(r.inventory.incomplete.includes('incomplete:budget')).toBe(elapsed >= 2700000);
+  });
   it('exempted private path is still hashed', async () => {
     const f = fixture(); const path = 'fixtures' + home;
     const pathEntry = { ...exactEntry(path), lineSha256: hash(path) };
@@ -208,6 +258,36 @@ describe('complete-tree privacy proof', () => {
     const r = await f.scan(C, C, { readCode: undefined });
     expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('untrusted-code');
     expect(r.inventory.trustedCode[codePaths[0]]).toBe(f.oid(C, codePaths[0]));
+  });
+  it('operator identity paths are hashed with identity path findings', async () => {
+    const f = fixture(); const identity = 'syntheticoperator'; const path = 'fixtures/' + identity + '.txt';
+    f.policy([], [hash(identity)]); f.put(path, 'public'); const C = f.commit();
+    const r = await f.scan(C);
+    expect(r.status).toBe(1); expect(r.inventory.incomplete).toEqual([]);
+    expect(r.inventory.findings).toEqual([
+      { path: 'sha256:' + hash(path), category: 'path:operator-username', count: 1 },
+    ]);
+    expect(r.output + r.stderr).not.toContain(identity);
+  });
+  it('trusted entry limit applies when the candidate has fewer entries', async () => {
+    const f = fixture(); f.put('removed', 'public'); const T = f.commit();
+    rmSync(join(f.root, 'removed')); const C = f.commit(); f.git(['checkout', '--quiet', T]);
+    const r = await f.scan(C, T, {}, ['--max-entries', '3']);
+    expect(r.inventory.entries).toBe(3);
+    expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('incomplete:entries');
+    expect(r.inventory.blobsRead).toBe(0);
+  });
+  it('post-loop invariant refuses a read interrupted before blobsRead increments', async () => {
+    const f = fixture(); f.put('a-target', 'unique interrupted blob'); const C = f.commit();
+    const oid = f.oid(C, 'a-target'); let interrupted = false;
+    const batch = syntheticBatch(f, (request, bytes) => {
+      if (request === oid) interrupted = true;
+      return bytes;
+    });
+    const r = await f.scan(C, C, { ...batch, now: () => interrupted ? 2700000 : 0 });
+    expect(r.status).toBe(2); expect(r.inventory.blobsRead).toBe(0);
+    expect(r.inventory.incomplete).toContain('incomplete:budget');
+    expect(r.inventory.incomplete).toContain('incomplete-enumeration');
   });
   it('running code equal to the trusted blobs is accepted', async () => {
     const f = fixture();
@@ -349,9 +429,43 @@ describe('complete-tree privacy proof', () => {
     expect(allowed.inventory.policy).toEqual({ trusted: f.oid(T, policyPath), candidate: f.oid(changed, policyPath) });
     expect(allowed.inventory.policy.trusted).not.toBe(allowed.inventory.policy.candidate);
   });
+  it('base ref refuses candidate-as-trusted for a non-main candidate', async () => {
+    const f = fixture(); const T = f.commit(); f.git(['update-ref', 'refs/remotes/origin/main', T]);
+    f.put('new', 'public'); const C = f.commit();
+    const r = await f.scan(C, C, {}, ['--base-ref', 'origin/main']);
+    expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('untrusted-revision');
+    expect(r.inventory.entries).toBe(0);
+  });
+  it.each(['ancestor', 'main head'])('base ref accepts its actual merge base: %s', async kind => {
+    const f = fixture(); const T = f.commit(); f.git(['update-ref', 'refs/remotes/origin/main', T]);
+    let C = T;
+    if (kind === 'ancestor') { f.put('new', 'public'); C = f.commit(); f.git(['checkout', '--quiet', T]); }
+    const r = await f.scan(C, T, {}, ['--base-ref', 'origin/main']);
+    expect(r.status).toBe(0); expect(r.inventory.incomplete).toEqual([]);
+  });
+  it('an unavailable base ref refuses', async () => {
+    const f = fixture(); const C = f.commit();
+    const r = await f.scan(C, C, {}, ['--base-ref', 'origin/absent']);
+    expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('untrusted-revision');
+  });
+  it.each(['--help', '', 'origin/main\n', 'origin/main;echo', 'origin/main\u0000'])('invalid base ref is refused: %j', async ref => {
+    const r = await scanPrivacyFullTree(['--commit', 'a'.repeat(40), '--trusted', 'a'.repeat(40), '--base-ref', ref], {
+      spawnSync: () => { throw new Error('Git must not run'); },
+    });
+    expect(r.status).toBe(2); expect(JSON.parse(r.output).incomplete).toEqual(['invalid-arguments']);
+  });
   it('trusted allowlist entries apply to unchanged paths', async () => {
     const f = fixture(); const path = 'fixtures/hit.txt'; f.put(path, home); f.policy([exactEntry(path)]);
     const C = f.commit(); expect((await f.scan(C)).status).toBe(0);
+  });
+  it('trusted allowlist entries apply to changed paths after candidate removal', async () => {
+    const f = fixture(); const path = 'fixtures/hit.txt'; f.put(path, home); f.policy([exactEntry(path)]);
+    const T = f.commit(); f.put(path, home + '\npublic\n'); f.policy();
+    const C = f.commit(); f.git(['checkout', '--quiet', T]);
+    expect(f.oid(C, path)).not.toBe(f.oid(T, path));
+    const r = await f.scan(C, T);
+    expect(r.status).toBe(0); expect(r.inventory.findings).toEqual([]);
+    expect(r.inventory.incomplete).toEqual([]);
   });
   it.each(['trusted', 'candidate'])('operator identity digests are the union of both policies (%s-only)', async (side) => {
     const identity = `only${side}identity`; const f = fixture(); f.put('identity', identity);
@@ -389,6 +503,50 @@ describe('complete-tree privacy proof', () => {
       GIT_CONFIG_PARAMETERS: "'core.bare=true'" } });
     expect(hostile.inventory).toEqual(clean.inventory); expect(hostile.status).toBe(0);
   });
+  it('both Git process ports receive exactly the hardened environment', async () => {
+    const f = fixture(); const C = f.commit(); const syncEnvs = [], batchEnvs = [];
+    const r = await f.scan(C, C, {
+      env: { ...f.env, GIT_NO_LAZY_FETCH: '0', GIT_ALLOW_PROTOCOL: 'file', GIT_DIR: 'absent' },
+      spawnSync: (command, args, options) => { syncEnvs.push(options.env); return spawnSync(command, args, options); },
+      spawn: (command, args, options) => { batchEnvs.push(options.env); return spawn(command, args, options); },
+    });
+    expect(r.status).toBe(0); expect(syncEnvs.length).toBeGreaterThan(0); expect(batchEnvs).toHaveLength(1);
+    const expected = { PATH: f.env.PATH, HOME: f.root, TMPDIR: f.root, LC_ALL: 'C',
+      GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull,
+      GIT_CONFIG_SYSTEM: devNull, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '',
+      GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
+    for (const env of [...syncEnvs, ...batchEnvs]) expect(env).toEqual(expected);
+  });
+  it('a missing promisor blob refuses without invoking its fetch transport', async () => {
+    const f = fixture(); f.put('target', 'unique promisor blob'); const C = f.commit();
+    const probe = join(f.root, 'fetch-probe');
+    writeFileSync(probe, '#!/bin/sh\nprintf fetch > "$0.called"\nexit 1\n'); chmodSync(probe, 0o755);
+    f.git(['config', 'extensions.partialClone', 'origin']);
+    f.git(['config', 'remote.origin.promisor', 'true']);
+    f.git(['config', 'remote.origin.url', f.root]);
+    f.git(['config', 'remote.origin.uploadpack', probe]);
+    const oid = f.oid(C, 'target'); rmSync(join(f.root, '.git/objects', oid.slice(0, 2), oid.slice(2)));
+    const r = await f.scan(C);
+    expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('missing-object');
+    expect(existsSync(probe + '.called')).toBe(false);
+    // Positive fixture control: an unhardened read attempts the local transport.
+    const control = spawnSync('git', ['cat-file', '-p', oid], { cwd: f.root, env: f.env,
+      timeout: 5000, maxBuffer: 4096 });
+    expect(control.error).toBeUndefined(); expect(control.status).not.toBe(0);
+    expect(existsSync(probe + '.called')).toBe(true);
+  });
+  it.each([4096, 4097])('batch stderr is bounded at 4096 bytes: %i', async size => {
+    const f = fixture(); const C = f.commit(); let emitted = false;
+    const batch = syntheticBatch(f, (_request, bytes, child) => {
+      if (!emitted) { emitted = true; child.stderr.write(Buffer.alloc(size, 120)); }
+      return child.stdout.destroyed ? null : bytes;
+    });
+    const r = await f.scan(C, C, batch);
+    expect(r.status).toBe(size > 4096 ? 2 : 0);
+    expect(r.inventory.incomplete.includes('missing-object')).toBe(size > 4096);
+    expect(batch.children.every(child => child.exitCode !== null)).toBe(true);
+    expect(r.output + r.stderr).not.toContain('xxxxx');
+  });
   it('diagnostics never expose content, file names, or injected IO error text', async () => {
     const f = fixture(); const sentinel = 'uniquesentinel'; const value = ['/', 'home/', sentinel].join('');
     const path = 'names' + value; f.put(path, value); const C = f.commit();
@@ -415,7 +573,10 @@ describe('complete-tree privacy proof', () => {
     const f = fixture(); const C = f.commit();
     const batch = syntheticBatch(f, () => null);
     const r = await f.scan(C, C, { ...batch,
-      setTimer: (callback, ms) => setTimeout(callback, ms === 5000 ? ms : 0), clearTimer: clearTimeout });
+      setTimer: (callback, ms) => {
+        expect([2700000, 5000]).toContain(ms);
+        return setTimeout(callback, ms === 5000 ? ms : 0);
+      }, clearTimer: clearTimeout });
     expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('incomplete:budget');
     expect(batch.children).toHaveLength(1);
     expect(batch.children.every(child => child.exitCode !== null)).toBe(true);
@@ -464,3 +625,39 @@ describe('complete-tree privacy proof', () => {
     expect(r.status).toBe(2); expect(r.inventory.incomplete).toContain('incomplete-enumeration');
   });
 });
+
+/* Refusal / mutant matrix (test names above are the regression targets; mutation execution belongs to the gate).
+ * Spec/site or removed protection                     | Named regression target
+ * CLI entry block / canonical argv path                | CLI through a symlinked %s prints one inventory and refuses
+ * Revisions: full SHA, HEAD, clean tree, ancestry       | wrong revision refuses and prints one inventory: %s
+ * Revisions: supplied base merge-base must equal T     | base ref refuses candidate-as-trusted for a non-main candidate
+ * Revisions: unavailable base ref                      | an unavailable base ref refuses
+ * Arguments: base-ref text validation                 | invalid base ref is refused: %j
+ * Arguments: numeric ceiling validation               | limit flags cannot raise the ceilings: %s
+ * Enumeration: malformed records / command failure    | ambiguous enumeration refuses: %s
+ * Enumeration: unsupported mode/type                  | ambiguous enumeration refuses: unknown mode
+ * Enumeration: candidate tree bound to commit         | a candidate listing that omits an entry refuses
+ * Enumeration: trusted tree bound to commit           | a trusted listing that omits an entry refuses
+ * Enumeration: post-loop blob/entry accounting         | post-loop invariant refuses a read interrupted before blobsRead increments
+ * Enumeration: empty tree                             | empty tree refuses
+ * Limits: candidate listing count                     | limits are incomplete, never skipped: --max-entries
+ * Limits: trusted listing count                       | trusted entry limit applies when the candidate has fewer entries
+ * Limits: default count / blob / total / clock         | omitted limit flags enforce documented defaults: ...
+ * Limits: overridden blob and cumulative bytes        | limits are incomplete, never skipped: %s
+ * Limits: deadline duration and cleanup               | a timed-out batch is killed and awaited before returning
+ * Code: trusted scanner oid                           | running code that differs from the trusted blobs refuses
+ * Code: trusted library oid                           | a matching scanner with a mismatched library refuses before any blob read
+ * Code: reader failure                                | a code-reader exception refuses without leaking its text
+ * Policy: absent / invalid at either revision         | unavailable policy refuses: %s
+ * Policy: exact UTF-8 required                         | policy bytes that are not exact UTF-8 refuse
+ * Objects: absent content                             | incomplete wins over findings and red runs keep their inventory
+ * Objects: header oid/type/encoding, truncated replies | missing object refuses: %s
+ * Objects: empty reply                                | short enumeration refuses
+ * Objects: content oid mismatch                       | a batch payload that does not hash to its oid refuses
+ * Guard fields: redaction entries emptied              | exempted private path is still hashed
+ * Guard fields: redaction identity digests retained    | operator identity paths are hashed with identity path findings
+ * Exemptions: trusted entries retained on changed path | trusted allowlist entries apply to changed paths after candidate removal
+ * Git environment: each hardened key / inherited keys | both Git process ports receive exactly the hardened environment
+ * Git transport: promisor content never fetched       | a missing promisor blob refuses without invoking its fetch transport
+ * Git stderr: 4096-byte cap                            | batch stderr is bounded at 4096 bytes: %i
+ */
