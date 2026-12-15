@@ -27,20 +27,27 @@ import { readPlatformPreferences } from '../lib/policy-cascade.mjs';
 
 export const POLL_MS = 60_000;
 export const WATCH_POLL_MS = OWNER_CACHE_TTL_MS;
+export const PLAN_TIMEOUT_MS = 1_000;
 /** FLOW-DMN-124: schedule start to start in every watch and readiness loop. */
 export function nextStart(started, finished, mode, nextMode) {
   return Math.max(started + (mode === 'live' && nextMode === 'live' ? POLL_MS : WATCH_POLL_MS), finished);
 }
 async function plannedMode(source, log) {
+  let timer;
   try {
-    const mode = source && Object.hasOwn(source, 'plan') ? await source.plan() : 'live';
+    const mode = await Promise.race([
+      Promise.resolve().then(() => source && Object.hasOwn(source, 'plan') ? source.plan() : 'live'),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('plan-timeout')), PLAN_TIMEOUT_MS);
+      }),
+    ]);
     if (mode === 'cache') return mode;
     log('host-gate: owner cache disabled; live reads (check owner-cache.off and cache permissions)');
     return 'live';
-  } catch (error) {
-    log(`host-gate: owner cache disabled: plan-unreadable; live reads (${error.message})`);
+  } catch {
+    log('host-gate: owner cache disabled: plan-timeout; live reads');
     return 'live';
-  }
+  } finally { clearTimeout(timer); }
 }
 const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 const SIGNUM = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15, SIGKILL: 9, SIGQUIT: 3 };

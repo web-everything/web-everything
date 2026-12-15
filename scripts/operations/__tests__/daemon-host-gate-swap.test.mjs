@@ -634,6 +634,58 @@ describe('FLOW-DMN-123 swap grants', () => {
 
 
 describe('FLOW-DMN-124 swap cadence', () => {
+  it.each(['watch', 'readiness'])('a plan() that never settles falls back to a live read within PLAN_TIMEOUT_MS and revocation stays within the asserted bound in %s', async (loop) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const h = setup({ swap: true });
+    const reads = [], waits = [];
+    let flip = false, revokedAt;
+    Object.assign(h.deps, {
+      clock: () => performance.now(), wallNow: () => 1_800_000_000_000, maxPolls: 1,
+      sleep: () => new Promise(() => {}), candidateReady: () => new Promise(() => {}),
+      source: {
+        plan: () => new Promise(() => {}),
+        readOwner: async (opts) => { reads.push({ at: performance.now(), ...opts }); return { host: flip ? '22222222-2222-4222-8222-222222222222' : HOST_A, version: 'file' }; },
+      },
+      watchSleep: (ms) => { waits.push(ms); return new Promise((resolve) => setTimeout(resolve, ms)); },
+    });
+    const kill = h.deps.killGroup;
+    h.deps.killGroup = (pid, sig) => {
+      kill(pid, sig);
+      if (sig === 'SIGTERM') { revokedAt = performance.now(); queueMicrotask(() => h.children.find((c) => c.pid === pid).emit('exit', null, sig)); }
+    };
+    const run = runGate(parsed, h.deps);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (loop === 'readiness') {
+        h.children[0].emit('message', { type: 'reload' });
+        await vi.advanceTimersByTimeAsync(0);
+        h.children[0].emit('exit', 77, null);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      flip = true;
+      await vi.advanceTimersByTimeAsync(999);
+      expect(waits).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits).toEqual([59_000]);
+      expect(h.logs).toContain('host-gate: owner cache disabled: plan-timeout; live reads');
+      const { PLAN_TIMEOUT_MS } = await import('../daemon-host-gate.mjs');
+      expect(PLAN_TIMEOUT_MS).toBe(1000);
+      await vi.advanceTimersByTimeAsync(waits[0]);
+      expect(await run).toBe(loop === 'readiness' ? 77 : 75);
+      expect(reads.at(-1)).toMatchObject({ at: 60_000, fresh: false, mode: 'live' });
+      expect(revokedAt).toBeLessThan(84_000);
+      expect(h.children.at(-1).kills).toContain('SIGTERM');
+      // watchSwap starts planning its next poll before processing revocation.
+      await vi.advanceTimersByTimeAsync(PLAN_TIMEOUT_MS);
+      expect(h.logs.filter((line) => line.includes('plan-timeout'))).toHaveLength(2);
+    } finally {
+      for (const child of h.children) child.emit('exit', 0, null);
+      await run;
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['watch', 'readiness'])('%s ownership polls run start to start at WATCH_POLL_MS and revoke within the bound', async (loop) => {
     const h = setup({ swap: true }); let now = 0, flip = false; const waits = [], reads = [];
     h.deps.clock = () => now; h.deps.maxPolls = 1; h.deps.source.plan = async () => 'cache';

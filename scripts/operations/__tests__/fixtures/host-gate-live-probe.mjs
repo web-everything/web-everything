@@ -13,7 +13,8 @@ export function assessProbe(p, n) {
   if (new Set(p.participants.map((v) => v.identity)).size !== n || new Set(p.participants.map((v) => v.marker)).size !== n) errors.push('duplicate-identity');
   if (p.startup.ref !== n || p.startup.contents !== n) errors.push('startup-reads');
   if (!Object.keys(p.sharedRefByWindow).length || Object.values(p.sharedRefByWindow).some((v) => v > 1)) errors.push('shared-budget');
-  if (p.participants.some((v) => !Number.isFinite(v.revokedAt) || v.revokedAt < p.F || v.revokedAt - p.F >= p.bound || !v.groupGone)) errors.push('revocation-or-group');
+  if (p.participants.some((v) => !Number.isFinite(v.revokedAt) || v.revokedAt < p.F || v.revokedAt - p.F >= p.bound
+    || !v.groupGone || v.groupGoneUnaided !== true || v.gateGroupGoneUnaided !== true || v.cleanupFoundLive !== false)) errors.push('revocation-or-group');
   if (!p.sentinelAlive || !p.gateGroupsGone) errors.push('process-isolation');
   if (!p.allPinned) errors.push('github-host');
   return errors;
@@ -27,7 +28,12 @@ export async function runLiveProbe({ gate, gates = 3, gateBuild = 'main', tempRo
   const state = { sha: 'a'.repeat(40), owners: { ['a'.repeat(40)]: HOST, ['b'.repeat(40)]: OTHER } };
   const alive = (pid) => { try { signal(-pid, 0); return true; } catch (e) { if (e.code === 'ESRCH') return false; throw e; } };
   const childAlive = (pid) => { try { signal(pid, 0); return true; } catch (e) { if (e.code === 'ESRCH') return false; throw e; } };
-  const stop = (pid, sig) => { try { signal(-pid, sig); } catch (e) { if (e.code !== 'ESRCH') throw e; } };
+  const stop = (pid, sig) => {
+    // Sample before every fixture signal. Later cleanup never changes unaided evidence.
+    const owners = participants.filter((p) => p.pgid === pid || p.gatePid === pid);
+    if (owners.length && alive(pid)) for (const p of owners) p.cleanupFoundLive = true;
+    try { signal(-pid, sig); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+  };
   const until = async (test, ms, reason) => {
     const end = clock() + ms;
     for (let i = 0; i <= Math.ceil(ms / 100); i++) {
@@ -35,7 +41,7 @@ export async function runLiveProbe({ gate, gates = 3, gateBuild = 'main', tempRo
       if (clock() >= end) break;
       await pause(Math.min(100, Math.max(0, end - clock())));
     }
-    throw new Error(reason);
+    throw Object.assign(new Error(reason), { code: reason });
   };
   const readMarker = async (p) => {
     try {
@@ -87,7 +93,9 @@ exec "$2" 3600
     for (let i = 0; i < gates; i++) {
       const identity = `probe-${i}`, key = createHash('sha256').update(JSON.stringify([identity])).digest('hex');
       const marker = join(home, '.web-everything', 'daemon-host-gate', key + '.json');
-      const p = { identity, marker, pgid: null, aliveAtA: false, aliveBeforeF: false, revokedAt: null, groupGone: false, output: '' };
+      const p = { identity, marker, pgid: null, aliveAtA: false, aliveBeforeF: false, revokedAt: null, groupGone: false,
+        groupGoneUnaided: false, groupGoneUnaidedAt: null, gateGroupGoneUnaided: false, gateGroupGoneUnaidedAt: null,
+        cleanupFoundLive: false, output: '' };
       p.childFile = join(home, identity + '.pid');
       const child = spawnProcess(node, [gate, ...(gateBuild === 'main' ? [`--daemon=${identity}`] : []), '--', '/bin/sh', childScript, p.childFile, sleepCommand], { cwd: home, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env });
       p.gatePid = child.pid; p.child = child; participants.push(p); processes.push(child);
@@ -111,6 +119,24 @@ exec "$2" 3600
       for (const p of participants) if (p.revokedAt === null && !childAlive(p.childPid)) p.revokedAt = wallNow();
       return participants.every((p) => p.revokedAt !== null);
     }, 84_000, 'revocation-bound');
+    // Only signal 0 is allowed until both groups have disappeared unaided, or
+    // the gate's 30 s grace plus 30 s death-confirmation budget has expired.
+    try {
+      await until(() => {
+        for (const p of participants) {
+          if (!p.groupGoneUnaided && !alive(p.pgid)) {
+            p.groupGoneUnaided = true; p.groupGoneUnaidedAt = wallNow();
+          }
+          if (!p.gateGroupGoneUnaided && !alive(p.gatePid)) {
+            p.gateGroupGoneUnaided = true; p.gateGroupGoneUnaidedAt = wallNow();
+          }
+        }
+        return participants.every((p) => p.groupGoneUnaided && p.gateGroupGoneUnaided);
+      }, 60_000, 'unaided-group-death-timeout');
+    } catch (error) {
+      if (error.code !== 'unaided-group-death-timeout') throw error;
+      // Retain the failed evidence for assessProbe; cleanup still runs below.
+    }
     const calls = (await fs.readFile(callsPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
     const startup = { ref: 0, contents: 0 }, sharedRefByWindow = {};
     for (const c of calls) {
