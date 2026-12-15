@@ -43,16 +43,21 @@ function fixture() {
   f.run = async (options = {}) => {
     const { run } = await import('../lane-salvage-prune.mjs');
     const rows = [], argv = options.argv ?? [`--root=${root}`, `--repo=${repo}`, `--pending=${pending}`, `--log=${log}`, ...(options.apply ? ['--apply'] : [])];
-    const result = await run({ argv, now: () => NOW, uid, cwd: dir, stdout: text => rows.push(JSON.parse(text)), hooks: { git: (args, opts) => {
-      // Every remote call is explicitly confined to the scratch repo and scratch origin.
-      expect(opts.cwd).toBe(repo); return realGit(f, args, opts);
-    }, ...options.hooks }, ...options.ports });
+    const result = await run({ argv, now: () => NOW, uid, cwd: dir, env, stdout: text => rows.push(JSON.parse(text)), hooks: options.hooks,
+      spawnSync: (program, args, opts) => {
+        // Adapt existing command fault cases to the explicit subprocess port;
+        // retain all production hardening options when executing fixture Git.
+        expect(program).toBe('git'); expect(opts.cwd).toBe(repo);
+        let offset = 0; while (args[offset] === '-c') offset += 2;
+        const command = args.slice(offset);
+        return options.hooks?.git ? options.hooks.git(command, opts) : realGit(f, args, opts);
+      }, ...options.ports });
     return { ...result, rows: options.readLog !== false && fs.existsSync(log) && fs.statSync(log).isFile() ? parse(log) : rows };
   };
   return f;
 }
 function realGit(f, args, options) {
-  try { return { status: 0, stdout: execFileSync('git', args, { ...options, env: f.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; }
+  try { return { status: 0, stdout: execFileSync('git', args, { ...options, env: { ...f.env, ...options.env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; }
   catch (e) { return { status: e.status, signal: e.signal, error: e.status == null ? e : undefined, stdout: String(e.stdout ?? '') }; }
 }
 function age(p, time = OLD) { const s = fs.lstatSync(p); if (s.isDirectory()) for (const n of fs.readdirSync(p)) age(join(p, n), time); if (s.isSymbolicLink()) fs.lutimesSync(p, time, time); else fs.utimesSync(p, time, time); }
@@ -257,7 +262,7 @@ describe('lane-salvage prune contract', () => {
     const source = `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; import {spawnSync} from 'node:child_process';
       const original=fs.renameSync; fs.renameSync=(src,dst)=>{if(dst===process.argv[1]+'/index.jsonl') throw new Error('publication fault'); return original(src,dst);}; syncBuiltinESMExports();
       const {run}=await import(${JSON.stringify(new URL('../lane-salvage-prune.mjs', String(import.meta.url)).href)});
-      const result=await run({argv:JSON.parse(process.argv[2]),now:()=>${NOW},uid:${uid},cwd:process.argv[3],hooks:{git:(args,opts)=>spawnSync('git',args,opts)}}); process.stdout.write(String(result.exit));`;
+      const result=await run({argv:JSON.parse(process.argv[2]),now:()=>${NOW},uid:${uid},cwd:process.argv[3]}); process.stdout.write(String(result.exit));`;
     const exit = execFileSync(process.execPath, ['--input-type=module', '-e', source, f.root, JSON.stringify([`--root=${f.root}`, `--repo=${f.repo}`, `--pending=${f.pending}`, `--log=${f.log}`, '--apply']), f.dir], { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 9000, maxBuffer: 1024 * 1024 });
     const rows = parse(f.log); expect(exit).toBe('1'); expect(fs.existsSync(e.outDir)).toBe(true); expect(fs.readFileSync(join(f.root, 'index.jsonl'))).toEqual(before);
     expect(rows.some(x => x.kind === 'restored')).toBe(true); expect(rows.some(x => x.message?.includes('publish-failed'))).toBe(true);
@@ -323,5 +328,80 @@ describe('lane-salvage prune contract', () => {
     const r = await f.run({ apply: true, readLog: kind !== 'log' }); expect(r.exit).toBe(1); expect(fs.existsSync(e.outDir)).toBe(true);
     // An oversized log cannot accept another row; the error is printed to stdout.
     expect(r.rows.some(row => row.message?.includes('inspect input before retry'))).toBe(true);
+  });
+});
+
+describe('run-1 audit regressions', () => {
+  it('AUDIT pins all four Git commands and disables grafts and commit graphs', async () => {
+    const f = fixture(), e = f.add(); bundle(f, e, f.head);
+    const calls = [];
+    const r = await f.run({ apply: true, hooks: { git: (args, opts) => {
+      calls.push({ args, opts }); return realGit(f, args, opts);
+    } } });
+    expect(r.exit).toBe(0);
+    expect(new Set(calls.map(c => c.args[0]))).toEqual(new Set(['ls-remote', 'bundle', 'cat-file', 'merge-base']));
+    for (const { opts } of calls) {
+      expect(opts.env.GIT_GRAFT_FILE).toBe('/dev/null');
+      const pins = Object.fromEntries(Array.from({ length: Number(opts.env.GIT_CONFIG_COUNT) }, (_, i) => [opts.env[`GIT_CONFIG_KEY_${i}`], opts.env[`GIT_CONFIG_VALUE_${i}`]]));
+      expect(pins['core.commitGraph']).toBe('false');
+      expect(pins['protocol.allow']).toBe('never');
+      expect(pins['core.sshCommand']).toBe('ssh');
+      expect(opts.env.GIT_ALLOW_PROTOCOL.split(':')).not.toContain('ext');
+    }
+  });
+
+  it('AUDIT inherited Git repository/config/transport redirects never reach the runner', async () => {
+    const f = fixture(), e = f.add();
+    const inherited = { ...f.env, GIT_DIR: join(f.remote), GIT_COMMON_DIR: join(f.remote), GIT_WORK_TREE: f.dir,
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'remote.origin.uploadpack', GIT_CONFIG_VALUE_0: join(f.dir, 'override'),
+      GIT_CONFIG_PARAMETERS: "'core.commitGraph=true'", GIT_SSH_COMMAND: join(f.dir, 'ssh'), GIT_EXEC_PATH: join(f.dir, 'helpers'), GIT_UNKNOWN_REDIRECT: 'unsafe' };
+    const calls = [];
+    const r = await f.run({ apply: true, ports: { env: inherited }, hooks: { git: (args, opts) => {
+      calls.push(opts.env); return realGit(f, args, opts);
+    } } });
+    expect(r.exit).toBe(0); expect(fs.existsSync(e.outDir)).toBe(false);
+    for (const env of calls) {
+      for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_CONFIG_PARAMETERS', 'GIT_SSH_COMMAND', 'GIT_EXEC_PATH', 'GIT_UNKNOWN_REDIRECT']) expect(env[key], key).toBeUndefined();
+      expect(env.HOME).toBe(f.env.HOME);
+      expect(Object.values(env)).not.toContain(join(f.dir, 'override'));
+    }
+  });
+
+  it('AUDIT a forged graft cannot prove a local-only commit is on the remote', async () => {
+    const f = fixture(), local = f.local(), e = f.add('local', { row: { head: local, snapshots: [] } });
+    fs.writeFileSync(join(f.repo, '.git', 'info', 'grafts'), `${f.head} ${local}\n`);
+    await keep(f, e, 'not-on-remote', { apply: true });
+  });
+
+  it('AUDIT pending EOF before its fstat size refuses before trash or index mutation', async () => {
+    const f = fixture(), e = f.add(), before = fs.readFileSync(join(f.root, 'index.jsonl'));
+    fs.writeFileSync(f.pending, e.entry);
+    const original = fs.readSync.bind(fs), ino = fs.statSync(f.pending).ino;
+    const reads = vi.spyOn(fs, 'readSync').mockImplementation((fd, ...rest) => fs.fstatSync(fd).ino === ino ? 0 : original(fd, ...rest));
+    const r = await f.run({ apply: true }); reads.mockRestore();
+    expect(r.exit).toBe(1);
+    expect(r.rows.some(row => row.kind === 'error' && row.message.includes('short-input-read'))).toBe(true);
+    expect(fs.existsSync(e.outDir)).toBe(true);
+    expect(fs.existsSync(join(f.root, '.prune-trash'))).toBe(false);
+    expect(fs.readFileSync(join(f.root, 'index.jsonl'))).toEqual(before);
+  });
+
+  it('AUDIT a symlink swap between removal lstat and chmod preserves the outside target', async () => {
+    const f = fixture(), e = f.add(), outside = join(f.dir, 'outside'), moved = join(f.dir, 'moved');
+    fs.mkdirSync(join(e.outDir, 'readonly')); age(e.outDir);
+    fs.mkdirSync(outside); fs.writeFileSync(join(outside, 'precious'), 'keep'); fs.chmodSync(outside, 0o500);
+    const before = tree(outside), mode = fs.lstatSync(outside).mode;
+    const original = fs.lstatSync.bind(fs); let published = false, swapped = false;
+    vi.spyOn(fs, 'lstatSync').mockImplementation((p, ...rest) => {
+      const s = original(p, ...rest);
+      if (published && !swapped && String(p).includes('.prune-trash') && basename(p) === 'readonly') {
+        swapped = true; fs.renameSync(p, moved); fs.symlinkSync(outside, p);
+      }
+      return s;
+    });
+    const r = await f.run({ apply: true, hooks: { afterPublish: () => { published = true; } } });
+    expect(swapped).toBe(true); expect(r.exit).toBe(1);
+    expect(fs.lstatSync(outside).mode).toBe(mode); expect(tree(outside)).toEqual(before);
+    expect(r.rows.some(row => row.message?.includes('trash-remove-failed'))).toBe(true);
   });
 });

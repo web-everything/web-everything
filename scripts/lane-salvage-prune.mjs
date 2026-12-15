@@ -12,13 +12,14 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { withFileLock } from './lib/atomic-json-file.mjs';
 import { updateSalvageIndex } from './lib/salvage-index.mjs';
+import { laneHistoryProofEnv } from './lib/lane-git-hardening.mjs';
 
 // Literal producer names/fields: lane-salvage.mjs:630,640-641,658-660,700-703
 // (salvageLane/buildSalvageRecord): lane-N[.wt-name].uncommitted.patch,
@@ -54,7 +55,10 @@ function readText(p) {
     for (let reads = 0; reads < 128; reads++) {
       const n = fs.readSync(fd, buffer, used, buffer.length - used, null); used += n;
       if (used > s.size) fail('input-changed: retry with stable input');
-      if (n === 0) return buffer.subarray(0, used).toString('utf8');
+      if (n === 0) {
+        if (used !== current.size) fail('short-input-read: inspect input before retry');
+        return buffer.subarray(0, used).toString('utf8');
+      }
     }
     fail('read-budget: inspect input before retry');
   } finally { fs.closeSync(fd); }
@@ -140,7 +144,7 @@ function refsFrom(text) {
   return [...refs].map(([ref, refSha]) => ({ ref, refSha })).sort((a, b) => a.ref === 'refs/heads/main' ? -1 : b.ref === 'refs/heads/main' ? 1 : a.ref.localeCompare(b.ref));
 }
 function evaluate(c, candidate, rows, deadline = Infinity) {
-  const { root, realRoot, uid, now, pending, refs, git, monotonic } = c, { entry } = candidate;
+  const { root, realRoot, uid, now, pending, refs, commands, monotonic } = c, { entry } = candidate;
   const result = { entry, decision: 'keep', reason: 'unknown', kb: 0, kbPartial: true };
   let p, reportable = false, measured = false;
   const expired = () => monotonic() >= deadline;
@@ -176,7 +180,7 @@ function evaluate(c, candidate, rows, deadline = Infinity) {
     const t = measure();
     // Bundle evidence participates in no-commit and pending checks, before remote proof.
     for (const f of t.paths.filter(x => x.s.isFile() && PRODUCER_ARTIFACTS.bundle.test(x.p))) {
-      const r = git(['bundle', 'list-heads', f.p], deadline);
+      const r = commands.bundleHeads(f.p, deadline);
       if (r.status !== 0 || r.error || r.signal || !r.stdout?.trim()) { invalid = true; continue; }
       for (const line of r.stdout.trim().split('\n')) { const m = /^([0-9a-f]{40}) [^\s]+$/.exec(line); if (!m) invalid = true; else shas.add(m[1]); }
     }
@@ -199,13 +203,13 @@ function evaluate(c, candidate, rows, deadline = Infinity) {
     if (invalid) return keep('unknown');
     const evidence = []; let unproven = false, unknown = false;
     for (const sha of shas) {
-      const own = git(['cat-file', '-e', `${sha}^{commit}`], deadline);
+      const own = commands.hasCommit(sha, deadline);
       if (own.status !== 0 || own.error || own.signal) { unknown = true; continue; }
       let proven = false, skipped = false;
       for (const ref of refs) {
-        const tip = git(['cat-file', '-e', `${ref.refSha}^{commit}`], deadline);
+        const tip = commands.hasCommit(ref.refSha, deadline);
         if (tip.status !== 0 || tip.error || tip.signal) { skipped = true; continue; }
-        const r = git(['merge-base', '--is-ancestor', sha, ref.refSha], deadline);
+        const r = commands.isAncestor(sha, ref.refSha, deadline);
         if (r.error || r.signal || ![0, 1].includes(r.status)) return keep('unknown');
         if (r.status === 0) { evidence.push({ sha, ...ref }); proven = true; break; }
       }
@@ -228,14 +232,31 @@ function trashPath(c, runId, entry, mode) {
   }
   return path.join(c.root, ...parts);
 }
-function removeTree(p, expired = () => false, depth = 0, count = { n: 0 }) {
+function removeTree(p, expired = () => false, depth = 0, count = { n: 0 }, guard = () => {}) {
   if (expired() || ++count.n > LIMIT || depth > 32) fail('removal-budget: retry recovery');
+  guard();
   const s = fs.lstatSync(p);
   if (s.isDirectory() && !s.isSymbolicLink()) {
-    // chmod only a just-lstat'ed real directory, before unlinking its children.
-    fs.chmodSync(p, s.mode | 0o700);
-    for (const n of fs.readdirSync(p)) removeTree(path.join(p, n), expired, depth + 1, count);
-    fs.rmdirSync(p);
+    const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
+    if (!O_DIRECTORY || !O_NOFOLLOW) fail('no-follow-unavailable: inspect trash before retry');
+    const fd = fs.openSync(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    const same = t => t.isDirectory() && !t.isSymbolicLink() && t.dev === s.dev && t.ino === s.ino;
+    const unchanged = () => { guard(); if (!same(fs.lstatSync(p))) fail('removal-path-changed: inspect trash before retry'); };
+    try {
+      if (!same(fs.fstatSync(fd))) fail('removal-path-changed: inspect trash before retry');
+      // A swap after open can never redirect chmod to the symlink's target.
+      fs.fchmodSync(fd, s.mode | 0o700); unchanged();
+      const dir = fs.opendirSync(p);
+      try {
+        // Keep the directory handle for enumeration, and validate its pathname
+        // before using any name. Never descend through a replaced ancestor.
+        unchanged();
+        for (let n; (n = dir.readSync()) !== null;) {
+          unchanged(); removeTree(path.join(p, n.name), expired, depth + 1, count, unchanged);
+        }
+      } finally { dir.closeSync(); }
+      unchanged(); fs.rmdirSync(p);
+    } finally { fs.closeSync(fd); }
   } else fs.unlinkSync(p);
 }
 function leftovers(c) {
@@ -286,7 +307,7 @@ function reconcile(c, emit) {
   }
 }
 
-export async function run({ argv = process.argv.slice(2), now = Date.now, uid = process.getuid(), hooks = {}, cwd = process.cwd(), stdout = s => process.stdout.write(s), monotonic = () => performance.now() } = {}) {
+export async function run({ argv = process.argv.slice(2), now = Date.now, uid = process.getuid(), hooks = {}, cwd = process.cwd(), stdout = s => process.stdout.write(s), monotonic = () => performance.now(), env = process.env, spawnSync = childProcess.spawnSync } = {}) {
   let c, fd, stage = 'usage'; const runId = randomUUID(), totals = { byReason: {}, prunable: { count: 0, kb: 0 }, deleted: { count: 0, kb: 0 } };
   const emit = (kind, fields) => {
     const row = { v: 1, runId, ts: new Date(typeof now === 'function' ? now() : now).toISOString(), kind, ...fields }, line = `${JSON.stringify(row)}\n`;
@@ -307,13 +328,25 @@ export async function run({ argv = process.argv.slice(2), now = Date.now, uid = 
     }
     c.pending = a.pending.map(p => readText(p).toLowerCase());
     const initial = strict(c.index), seen = listEntries(c.root, initial);
-    c.git = (gitArgs, deadline = Infinity) => {
+    // Inherited Git variables are untrusted routing/configuration inputs. Add
+    // only our own history and transport policy after removing the entire family.
+    const proofEnv = laneHistoryProofEnv(Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_'))), { remoteProbe: true });
+    proofEnv.GIT_ALLOW_PROTOCOL = 'file:git:http:https:ssh';
+    proofEnv.GIT_CONFIG_NOSYSTEM = '1'; proofEnv.GIT_CONFIG_GLOBAL = '/dev/null';
+    const timeout = (deadline = Infinity) => {
       const remaining = deadline - monotonic(); if (remaining < 100) fail('recheck-timeout');
-      const opts = { cwd: a.repo, timeout: Math.min(5000, Math.floor(remaining)), maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' } };
-      const r = hooks.git ? hooks.git(gitArgs, opts) : spawnSync('git', gitArgs, { ...opts, maxBuffer: opts.maxBuffer });
-      if (!r || typeof r !== 'object') fail('unknown-git-result'); return r;
+      return Math.min(5000, Math.floor(remaining));
     };
-    const remote = c.git(['ls-remote', 'origin']);
+    const answer = r => { if (!r || typeof r !== 'object') fail('unknown-git-result'); return r; };
+    // Literal call sites keep every permitted command independently pinned by
+    // the push gate. Only operands and bounded process options are variable.
+    c.commands = {
+      advertise: () => answer(spawnSync('git', ['-c', 'core.commitGraph=false', '-c', 'protocol.ext.allow=never', 'ls-remote', '--upload-pack=git-upload-pack', 'origin'], { cwd: a.repo, env: proofEnv, timeout: timeout(), maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', shell: false })),
+      hasCommit: (sha, deadline) => answer(spawnSync('git', ['-c', 'core.commitGraph=false', 'cat-file', '-e', `${sha}^{commit}`], { cwd: a.repo, env: proofEnv, timeout: timeout(deadline), maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', shell: false })),
+      isAncestor: (sha, tip, deadline) => answer(spawnSync('git', ['-c', 'core.commitGraph=false', 'merge-base', '--is-ancestor', sha, tip], { cwd: a.repo, env: proofEnv, timeout: timeout(deadline), maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', shell: false })),
+      bundleHeads: (bundle, deadline) => answer(spawnSync('git', ['-c', 'core.commitGraph=false', 'bundle', 'list-heads', bundle], { cwd: a.repo, env: proofEnv, timeout: timeout(deadline), maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', shell: false })),
+    };
+    const remote = c.commands.advertise();
     if (remote.status !== 0 || remote.error || remote.signal || typeof remote.stdout !== 'string') fail('ls-remote-failed');
     c.refs = refsFrom(remote.stdout);
     emit('plan', { root: a.root, repo: a.repo, pending: a.pending, apply: a.apply, advertisedRefs: c.refs.length, indexRows: initial.length, entries: seen.filter(e => e.entry.split('/').length === 2).length });
