@@ -322,6 +322,32 @@ exec "${real}" "$@"
     expect(readdirSync(poolDir).filter(name => name.startsWith('.clone-'))).toEqual([]);
   });
 
+  it('L1e lane-launched growth checks out before the rename: a failed checkout leaves no unborn lane-N', () => {
+    hold(1);
+    const real = execFileSync('which', ['git'], { env: process.env, encoding: 'utf8' }).trim();
+    // Fails the branch-pinning checkout wherever it runs (staging or the live path) and records the pool listing.
+    writeFileSync(join(base, 'bin/git'), `#!/bin/sh
+case "$(pwd -P)" in
+  */.clone-*|*/lane-2)
+    if [ -f "${base}/fail-checkout" ] && [ "$1" = checkout ]; then
+      ls -a "${poolDir}" >> "${base}/checkout-listing.txt"
+      echo 'fixture: checkout killed' >&2; exit 1
+    fi;;
+esac
+exec "${real}" "$@"
+`, { mode: 0o755 });
+    writeFileSync(join(base, 'fail-checkout'), '');
+    const failed = acquire(['--hard-max=4', '--growth-max-new=1']);
+    expect(failed.status, failed.stderr).not.toBe(0);
+    const names = readFileSync(join(base, 'checkout-listing.txt'), 'utf8').split('\n');
+    expect(names.some(name => name.startsWith('.clone-'))).toBe(true);
+    expect(names).not.toContain('lane-2');
+    expect(existsSync(lane(2))).toBe(false);
+    expect(readdirSync(poolDir).filter(name => name.startsWith('.clone-'))).toEqual([]);
+    rmSync(join(base, 'fail-checkout'));
+    expect(success(acquire(['--hard-max=4', '--growth-max-new=1'])).path).toBe(lane(2));
+  });
+
   it('L1d cloneLane never creates or initialises the live lane path (source check)', () => {
     const body = source.match(/function cloneLane\([^]*?\n\}/)?.[0];
     expect(body).toBeTruthy();

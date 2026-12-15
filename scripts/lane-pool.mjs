@@ -1189,9 +1189,8 @@ function cloneLane(repo, n) {
     log(`  clone lane-${n} ← ${repo.originUrl} (${repo.launchLane
       ? 'reference is a lane; no object sharing'
       : `alternates → ${repo.referencePath}, primary is shallow`}) …`);
-    // Same atomic shape as cloneInto: build in a private staging dir this call alone created, then rename into
-    // place. A failed or killed fetch removes only the staging dir, so no half-built lane-N ever blocks growth or
-    // recovery, and a concurrent scan never sees an unfinished lane at `dest`.
+    // Build in a private staging dir this call alone created, checkout included, and rename into place last: a failed
+    // fetch or checkout removes only the staging dir, so `dest` never appears with an unborn HEAD.
     mkdirSync(repo.poolDir, { recursive: true });
     const stage = mkdtempSync(join(repo.poolDir, '.clone-'));
     try {
@@ -1207,6 +1206,9 @@ function cloneLane(repo, n) {
       ensureAlternatesFor(repo, n, stage);
       gitQuiet(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/*:refs/remotes/origin/*'], stage);
       tryGit(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${repo.branch}`], stage); // local only: no network outside git-bounded
+      gitQuiet(['config', '--local', 'gc.auto', '0'], stage);
+      ensureLaneDietConfig(stage);
+      gitQuiet(['checkout', '--quiet', '-B', repo.branch, `origin/${repo.branch}`], stage); // must succeed before `dest` exists
       renameSync(stage, dest);
     } catch (e) { rmSync(stage, { recursive: true, force: true }); throw e; }
   }
