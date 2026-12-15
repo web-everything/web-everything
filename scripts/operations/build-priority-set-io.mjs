@@ -25,6 +25,7 @@ const EXECUTION_CONTROLS = [
 // Explicit snapshot of the guard's internal dependencies, protected in every directory.
 // The test-only import-graph witness checks this list for drift; admission does no source scanning.
 const GUARD_DEPENDENCY_BASENAMES = new Set([
+  'dpol-glob.mjs', 'free-scope-match.mjs',
   'atomic-json-file.mjs', 'automation-home.mjs', 'backlog-status.cjs',
   'bounded-child.mjs', 'build-priority-set-io.mjs', 'build-priority-set.mjs',
   'import-graph.mjs', 'audit-settings.test.mjs',

@@ -43,7 +43,7 @@ describe('free-scope core', () => {
     const original = [agent, { ...agent, agent: 'other' }];
     const entries = registerScope(original, { agent: 'build-x', purpose: 'new', files: ['./x.mjs', 'we:x.mjs', ''] }, startedAt);
     expect(entries).toHaveLength(2);
-    expect(entries[1]).toEqual({ agent: 'build-x', purpose: 'new', files: ['we:x.mjs'], startedAt, ttlHours: 4 });
+    expect(entries[1]).toEqual({ agent: 'build-x', purpose: 'new', files: ['we:x.mjs'], scopeGrammar: 'dpol-007', startedAt, ttlHours: 4 });
     expect(original[0]).toBe(agent);
     expect(releaseScope([agent, agent], 'build-x')).toEqual({ entries: [], released: 2 });
     expect(releaseScope(original, 'missing').released).toBe(0);

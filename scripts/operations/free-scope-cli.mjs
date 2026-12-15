@@ -12,6 +12,7 @@ const usage = `Usage: free-scope [check|register|release|list] [options]
   register --agent=<name> [--owner=<token>] --purpose=<text> (--files=a,b | --card=<id>) [--ttl-hours=N] [--heartbeat]
     --heartbeat: the entry goes stale freeScope.staleAfterMinutes (standard 45, env WE_FREE_SCOPE_STALE_AFTER_MINUTES)
     after this owner's last register or check (--exclude-agent + --exclude-owner); the TTL stays the upper bound.
+    Plain paths hold subtrees; globs hold matches (* and ? within a segment, ** across segments).
   release --agent=<name> [--owner=<token>]
   list [--json]
   --help
@@ -89,6 +90,7 @@ export function main(argv, { env = process.env, stdout = process.stdout, stderr 
         return updated;
       });
     } else check = assess(snapshot.agents);
+    for (const c of check.conversions) stderr.write(`free-scope conversion: ${JSON.stringify(c)}\n`);
     if (options.json) print(JSON.stringify(command === 'register' ? { registered, check } : check, null, 2));
     else if (command !== 'register') print(formatFreeScope(check));
     return check.status === 'free' ? 0 : check.status === 'occupied' ? 1 : 2;

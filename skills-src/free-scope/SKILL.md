@@ -16,7 +16,7 @@ node scripts/operations/free-scope-cli.mjs check --files=we:scripts/a.mjs,platea
 node scripts/operations/free-scope-cli.mjs check --card=<NNN or xHASH>     # uses the card's `scope:`
 ```
 
-- Bare paths are read as `we:`. A trailing `/`, a glob, or an extensionless last segment is a whole subtree.
+- Bare paths are read as `we:`. A plain path, with or without a trailing `/`, holds itself and everything under it. A glob holds only the paths it matches: `*` and `?` stay within one segment and `**` spans segments. To reserve a tree, write `dir/` or `dir/**`; `dir/*` holds one level. A form outside DPOL-007 (`[ab]`, `{a,b}`, `..`) is widened to its enclosing subtree and reported.
 - Exit `0` = all free, `1` = occupied (each line names the PR number or the agent holding it),
   `2` = unknown (a repo's open PRs could not be read in full; never treat that as free) or bad usage.
 - The same check is a declared operation: `node scripts/operations/run.mjs free-scope --files=… [--card=…]`.

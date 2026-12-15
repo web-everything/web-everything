@@ -154,3 +154,40 @@ describe('heartbeat (live 2026-10-31 dead-owner reap)', () => {
     expect(entry('live').lastSeenAt).toBe(new Date(t0).toISOString());
   });
 });
+
+// T11: conversion output is part of the injected snapshot CLI contract.
+describe('DPOL-007 conversion reporting', () => {
+  const go = (command, files, held = false, agents = []) => {
+    let out = '', err = '';
+    const snapshot = ({ files }) => ({ files: files.split(','), nowMs: now(), agents,
+      prs: held ? [{ repo: 'web-everything/web-everything', number: 1, files: ['src/deep/x.mjs'] }] : [] });
+    const code = main([command, '--agent=conversion', `--files=${files}`, '--json'],
+      { env, now, collect: snapshot, stdout: { write: s => { out += s; } }, stderr: { write: s => { err += s; } } });
+    return { code, value: JSON.parse(out), err };
+  };
+  it.each(['check', 'register'])('%s emits one stderr line and the JSON conversion with the verdict exit code', command => {
+    const result = go(command, 'we:src/[ab].js', true);
+    const check = command === 'register' ? result.value.check : result.value;
+    expect(result.code).toBe(1);
+    expect(check.conversions).toEqual([{ source: 'query', from: 'we:src/[ab].js',
+      to: ['we:src', 'we:src/**'], reason: 'unsupported-syntax' }]);
+    expect(result.err.trim().split('\n')).toHaveLength(1);
+    for (const text of ['query', 'we:src/[ab].js', 'we:src', 'we:src/**', 'unsupported-syntax']) expect(result.err).toContain(text);
+  });
+  it('escapes control characters in conversion diagnostics onto one line', () => {
+    const result = go('check', 'we:src/a', false, [{ agent: 'old\n\u001b', startedAt: new Date(now()).toISOString(), files: ['we:src/[a]'] }]);
+    expect(result.err.trim().split('\n')).toHaveLength(1);
+    expect(result.err).not.toContain('\u001b');
+    expect(result.err).toContain('\\n');
+  });
+  it('preserves comma splitting before converting braces and stays silent without conversions', () => {
+    const result = go('check', 'we:src/{a,b}.js');
+    expect(result.code).toBe(0);
+    expect(result.value.conversions).toEqual([
+      { source: 'query', from: 'we:src/{a', to: ['we:src', 'we:src/**'], reason: 'unsupported-syntax' },
+      { source: 'query', from: 'we:b}.js', to: ['we:**'], reason: 'unsupported-syntax' },
+    ]);
+    expect(result.err.trim().split('\n')).toHaveLength(2);
+    expect(go('check', 'we:src/a.mjs').err).toBe('');
+  });
+});

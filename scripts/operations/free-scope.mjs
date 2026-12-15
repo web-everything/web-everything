@@ -1,7 +1,7 @@
 /**
  * @file scripts/operations/free-scope.mjs
- * @description PURE scope assessment over supplied PR and agent snapshots. Reuses the lease matcher so
- * file/subtree conflicts have the same meaning for operators and workers; partial reads never claim free.
+ * @description PURE scope assessment over supplied PR and agent snapshots. Uses DPOL-007 scope globs;
+ * literals hold subtrees and PR files stay plain paths; partial reads never claim free.
  * No filesystem, clock, process or network access. The declared reader is injected by the IO boundary.
  *
  * WHY: Free scope means no overlap with the files of any open PR in web-everything/web-everything,
@@ -12,7 +12,7 @@
  */
 import { op } from './registry.mjs';
 import { compute } from './step-kinds.mjs';
-import { scopeEntriesOverlap } from '../readiness/scope-lease.mjs';
+import { convertScope, scopesOverlap } from './free-scope-match.mjs';
 import { CONSTELLATION_REPOS, repoKeyForSlug } from '../lib/constellation-repos.mjs';
 
 export const FREE_SCOPE_OP = 'free-scope';
@@ -85,7 +85,7 @@ export function registerScope(entries, { agent, purpose, files, ttlHours = DEFAU
   const nowMs = Date.parse(nowIso);
   const held = entries.find((e) => e.agent === agent && ownerOf(e.owner) !== ownerOf(owner) && partitionRegistry([e], nowMs).live.length);
   if (held) throw new TypeError(`free-scope: agent ${agent} is already registered by a different owner (since ${held.startedAt}); release it, wait for its TTL, or use a unique --agent name`);
-  return [...entries.filter((e) => e.agent !== agent), { agent, purpose, files: scope, startedAt: nowIso, ttlHours, ...(owner ? { owner } : {}),
+  return [...entries.filter((e) => e.agent !== agent), { agent, purpose, files: scope, scopeGrammar: 'dpol-007', startedAt: nowIso, ttlHours, ...(owner ? { owner } : {}),
     ...(staleAfterMinutes !== undefined ? { staleAfterMinutes, lastSeenAt: latestSeen(nowIso, entries.find((e) => e.agent === agent && ownerOf(e.owner) === ownerOf(owner))?.lastSeenAt) } : {}) }];
 }
 /**
@@ -115,10 +115,10 @@ export function releaseScope(entries, agent, owner) {
 // An EXISTING card a PR edits, or one a scope names exactly, still collides as before.
 const CARD_PATH = /^[^:]+:backlog\/[^/]+\.md$/;
 const CARD_FOLDER = /^[^:]+:backlog\/?$/;
-function overlaps(file, h) {
+function overlaps(file, h, query = convertScope(file), held) {
   if (h.newCard) return file === h.file;
   if (CARD_FOLDER.test(file) && CARD_FOLDER.test(h.file)) return false;
-  return scopeEntriesOverlap(file, h.file);
+  return scopesOverlap(query, held, h.file, h.type === 'pr');
 }
 // Live 2026-10-08 (xl5oele): GitHub's PR file list is the wrong witness for "which files does this PR hold?".
 //   - It stops at 100 files (`gh pr list --json files`), so one big PR (#4461) made EVERY check UNKNOWN.
@@ -171,18 +171,28 @@ export function assessFreeScope({ files, prs = [], agents = [], nowMs, excludeAg
   if (!scope.length) throw new TypeError('free-scope: give --files=a,b or --card=<id>');
   const excluded = (e) => e.agent === excludeAgent && (excludeOwner === undefined || ownerOf(e.owner) === ownerOf(excludeOwner));
   const { live, stale } = partitionRegistry(agents.filter((e) => !excluded(e)), nowMs);
-  const candidates = [];
+  const candidates = [], conversions = [], converted = new Map();
+  const convert = (key, file, source, legacy = false) => {
+    const value = convertScope(file, legacy);
+    converted.set(key, value);
+    if (value.reason) conversions.push({ source, from: file, to: value.globs.map(g => `${value.repo}:${g}`), reason: value.reason });
+    return value;
+  };
+  for (const file of scope) convert(file, file, 'query');
   for (const pr of prs) {
     if (excludePr > 0 && pr.number === excludePr && pr.repo === excludeRepo) continue;
     candidates.push(...prHolders(pr));
   }
-  for (const entry of live) for (const file of qualified(entry.files || [])) candidates.push({ type: 'agent',
-    agent: entry.agent, purpose: entry.purpose, startedAt: entry.startedAt,
-    expiresAt: new Date(expiry(entry)).toISOString(), file });
+  for (const entry of live) for (const file of qualified(entry.files || [])) {
+    const holder = { type: 'agent', agent: entry.agent, purpose: entry.purpose, startedAt: entry.startedAt,
+      expiresAt: new Date(expiry(entry)).toISOString(), file };
+    candidates.push(holder);
+    convert(holder, file, `agent ${entry.agent}`, entry.scopeGrammar !== 'dpol-007');
+  }
   // A file is only FREE when the snapshot is complete AND nothing holds it; with an incomplete snapshot an
   // unheld file is `unknown` in every output (row, list and text), never free.
   const rows = scope.map((file) => {
-    const holders = candidates.filter((h) => overlaps(file, h));
+    const holders = candidates.filter((h) => overlaps(file, h, converted.get(file), converted.get(h)));
     const state = holders.length ? 'occupied' : unreadable.length ? 'unknown' : 'free';
     return { file, state, free: state === 'free', holders };
   });
@@ -195,7 +205,7 @@ export function assessFreeScope({ files, prs = [], agents = [], nowMs, excludeAg
       : `all ${rows.length} files free`;
   if (status === 'occupied' && unreadable.length) headline += ` — could not read open PRs for ${unreadable.map((r) => r.repo).join(', ')}`;
   if (stale.length) headline += ` — ${stale.length} stale registry entr${stale.length === 1 ? 'y' : 'ies'} ignored`;
-  return { observedAt: new Date(nowMs).toISOString(), status, files: rows, freeFiles, occupiedFiles, unknownFiles,
+  return { observedAt: new Date(nowMs).toISOString(), conversions, status, files: rows, freeFiles, occupiedFiles, unknownFiles,
     staleAgents: stale.map(({ agent, purpose, startedAt, ttlHours = DEFAULT_TTL_HOURS, lastSeenAt, staleAfterMinutes }) => ({ agent, purpose, startedAt, ttlHours,
       ...(staleAfterMinutes !== undefined ? { lastSeenAt: lastSeenAt ?? startedAt, staleAfterMinutes } : {}) })),
     unreadable, headline };

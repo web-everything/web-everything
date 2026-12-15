@@ -516,7 +516,7 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
     // the pure `../lib/pre-pr-commands.mjs`. The git/receipt read lives in `pre-pr-check-io.mjs` behind the injected `check` reader.
     [PRE_PR_CHECK_OP]: 'pre-pr-check.mjs',
     // free-scope (handoff rules 21/26) — READ-ONLY: both steps are `compute`; the declaring module imports only
-    // `registry.mjs`, `step-kinds.mjs` and the pure `../readiness/scope-lease.mjs` matcher. The gh/registry/card
+    // `registry.mjs`, `step-kinds.mjs` and the pure `free-scope-match.mjs` matcher. The gh/registry/card
     // reads live in `free-scope-io.mjs` behind the injected `collect` reader.
     [FREE_SCOPE_OP]: 'free-scope.mjs',
     'prototype-load': 'prototype-load.mjs',
