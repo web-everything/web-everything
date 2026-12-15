@@ -59,13 +59,14 @@ export function assertCodexModel(model, who = 'codex-model-routing') {
   return model.trim();
 }
 
-// CLI 0.162.1 catalogue, 2026-10-12. Re-derive from `codex debug models` on a CLI upgrade.
+// CLI 0.162.1 catalogue, 2026-10-12; gpt-6.3-astra added from CLI 0.177.4 on 2026-12-15.
 const ALL_EFFORTS = Object.freeze(Object.keys(CODEX_EFFORT_MAP));
 const THROUGH_MAX = Object.freeze(ALL_EFFORTS.slice(0, -1));
 export const CODEX_MODEL_CATALOGUE = Object.freeze({
   'gpt-6.1-sol': ALL_EFFORTS,
   'gpt-6.1-terra': ALL_EFFORTS, // R140 one-week trial; CLI 0.162.1 lists low..ultra
   'gpt-6-astra': ALL_EFFORTS,
+  'gpt-6.3-astra': ALL_EFFORTS,
   'gpt-6-sol': ALL_EFFORTS,
   'gpt-6-luna': THROUGH_MAX,
   'gpt-5.6-sol': ALL_EFFORTS,

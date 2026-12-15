@@ -197,6 +197,33 @@ describe('assertCodexModel', () => {
 });
 
 
+describe('gpt-6.3-astra catalogue addition (CLI 0.177.4)', () => {
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+  it('T1 lists exactly the six supported efforts for gpt-6.3-astra', () => {
+    expect(Object.hasOwn(CODEX_MODEL_CATALOGUE, 'gpt-6.3-astra')).toBe(true);
+    expect(CODEX_MODEL_CATALOGUE['gpt-6.3-astra']).toEqual(efforts);
+  });
+
+  it('T2 supports each listed effort and refuses deferred persistent and unknown efforts', () => {
+    for (const effort of efforts) {
+      expect(codexModelSupportsEffort('gpt-6.3-astra', effort), effort).toBe(true);
+    }
+    expect(codexModelSupportsEffort('gpt-6.3-astra', 'persistent')).toBe(false);
+    expect(codexModelSupportsEffort('gpt-6.3-astra', 'turbo')).toBe(false);
+  });
+
+  it('T3 preserves the model identity and both preparation defaults', () => {
+    expect(CODEX_MODEL).toBe('gpt-6-astra');
+    expect(CODEX_MODEL_BY_TASK_DEFAULT.prepare).toEqual({ model: 'gpt-6-astra', effort: 'medium' });
+    expect(CODEX_MODEL_BY_TASK_DEFAULT['prepare-complex']).toEqual({ model: 'gpt-6-astra', effort: 'high' });
+  });
+
+  it('T4 leaves the unknown gpt-6.3-astra-x id outside the catalogue', () => {
+    expect(Object.hasOwn(CODEX_MODEL_CATALOGUE, 'gpt-6.3-astra-x')).toBe(false);
+  });
+});
+
 describe('per-task model AND effort routing (2026-10-12)', () => {
   const route = (opts = {}) => resolveCodexTaskRoute({ tool: {}, platform: {}, env: {}, log: false, ...opts });
   const defaults = [
