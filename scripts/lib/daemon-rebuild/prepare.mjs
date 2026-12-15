@@ -521,14 +521,23 @@ export async function prepareRebuild({
     alert('established-overlay-hold', detail);
     if (!strictState && state.adopted?.head && state.adopted.head === prevHead) {
       const liveApplied = liveOverlaysOf(prevHead, plan.mainSha);
+      let refs = lost.map(({ ref }) => {
+        const tips = new Set(liveApplied?.filter(a => a.ref === ref).map(a => a.sha));
+        const tip = tips.size === 1 ? [...tips][0] : null;
+        return { ref, tip: typeof tip === 'string' && /^[a-f0-9]{40}$/.test(tip) ? tip : null };
+      });
+      if (state.held?.reason === 'established-overlay-conflict') {
+        // A later plan can stop naming an unregistered overlay without proving its withdrawal.
+        // Keep every exact-tip obligation until adoption; unknown legacy refs stay ineligible.
+        const previous = state.held.refs;
+        refs = Array.isArray(previous) && previous.length > 0
+          ? [...previous, ...refs.filter(r => !previous.some(p => p?.ref === r.ref && p?.tip === r.tip))]
+          : previous;
+      }
       state.held = {
         since: state.held?.since ?? nowIso(),
         reason: 'established-overlay-conflict',
-        refs: lost.map(({ ref }) => {
-          const tips = new Set(liveApplied?.filter(a => a.ref === ref).map(a => a.sha));
-          const tip = tips.size === 1 ? [...tips][0] : null;
-          return { ref, tip: typeof tip === 'string' && /^[a-f0-9]{40}$/.test(tip) ? tip : null };
-        }),
+        refs,
         failed: `${lost.map((l) => l.ref).join(', ')}: conflict with main`,
         details: [],
         lastGood: prevHead,

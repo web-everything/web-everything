@@ -108,7 +108,7 @@ describe('operator-retired established-overlay conflict recovery', () => {
 
   // All origins, worktrees, state, policy, homes and locks belong to this fixture.
   // Reject any child command outside it, including gh, ps/pgrep and launchctl.
-  async function heldFixture({ file = 'docs/overlay.md', withdrawal = 'operator', advanceTip = false } = {}) {
+  async function heldFixture({ file = 'docs/overlay.md', withdrawal = 'operator', advanceTip = false, extraOverlay = false } = {}) {
     const base = mktemp('we-withdrawn-hold-');
     const clone = join(base, 'clone');
     const origin = join(base, 'origin.git');
@@ -148,6 +148,8 @@ describe('operator-retired established-overlay conflict recovery', () => {
     mkdirSync(clone);
     git(clone, ['init', '-q', '-b', 'main']);
     write(clone, file, 'baseline\n');
+    const other = { ref: 'lane/other', file: 'docs/other-overlay.md' };
+    if (extraOverlay) write(clone, other.file, 'baseline\n');
     git(clone, ['add', '-A']); git(clone, ['commit', '-qm', 'baseline']);
     git(clone, ['remote', 'add', 'origin', origin]);
     git(clone, ['push', '-qu', 'origin', 'main']);
@@ -169,6 +171,11 @@ describe('operator-retired established-overlay conflict recovery', () => {
     const tip = push(ref, 'origin/main', { [file]: 'live overlay\n' });
     addOverlay(clone, { ref }, { env });
     appendOverlayEvent(clone, { kind: 'added', ref }, { env });
+    if (extraOverlay) {
+      other.tip = push(other.ref, 'origin/main', { [other.file]: 'other live overlay\n' });
+      addOverlay(clone, { ref: other.ref }, { env });
+      appendOverlayEvent(clone, { kind: 'added', ref: other.ref }, { env });
+    }
     const args = { root: clone, env, run, asJob: false, versions: null, now: () => Date.now(),
       prState: async () => 'OPEN', prBaseChain: () => [], log: { error() {} },
       lockOpts: { waitMs: 0, probe: () => 'alive' }, readerStartTimeOf: () => 0, spawnerOwners: () => [],
@@ -178,7 +185,8 @@ describe('operator-retired established-overlay conflict recovery', () => {
     expect(baseline, JSON.stringify(baseline)).toMatchObject({ adopted: true });
     const liveHead = git(clone, ['rev-parse', 'HEAD']);
     if (advanceTip) push(ref, `origin/${ref}`, { 'docs/new-tip.md': 'never adopted\n' });
-    push('main', 'origin/main', { [file]: 'conflicting main\n' });
+    push('main', 'origin/main', { [file]: 'conflicting main\n',
+      ...(extraOverlay ? { [other.file]: 'other conflicting main\n' } : {}) });
     vi.setSystemTime(new Date('2026-12-14T12:01:00Z'));
     const tick1Smoke = passSmoke();
     const tick1 = await rebuildClone({ ...args, runSmoke: tick1Smoke });
@@ -201,7 +209,7 @@ describe('operator-retired established-overlay conflict recovery', () => {
     const stateBytes = () => readFileSync(rebuildStatePath(clone, env), 'utf8');
     const persistedReleases = () => existsSync(alertsFilePath(clone, env))
       ? readFileSync(alertsFilePath(clone, env), 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.kind === releaseKind) : [];
-    return { clone, env, args, run, calls, ref, tip, liveHead, held, withdrawalEvent, stateBytes, persistedReleases };
+    return { clone, env, args, run, calls, ref, tip, liveHead, held, withdrawalEvent, stateBytes, persistedReleases, other };
   }
   const releases = result => result.alerts.filter(a => a.kind === releaseKind);
   const runTick = async (f, skipCheck = vi.fn(() => ({ skip: true, reason: 'e2e' })), extra = {}) => {
@@ -241,6 +249,35 @@ describe('operator-retired established-overlay conflict recovery', () => {
   it('withdrawn-hold-no-skip-builds', async () => {
     const f = await heldFixture();
     expectBuilt(f, await runTick(f, vi.fn(() => ({ skip: false, reason: 'runtime changed' }))));
+  });
+  it('repeated-conflict-preserves-every-held-ref-until-smoked-adoption', async () => {
+    const f = await heldFixture({ withdrawal: 'none', extraOverlay: true });
+    const refs = [{ ref: f.ref, tip: f.tip }, { ref: f.other.ref, tip: f.other.tip }];
+    expect(f.held.refs).toEqual(refs);
+
+    // A was only unregistered. B still conflicts, so another tick must retain A's obligation.
+    const conflict = await runTick(f);
+    expect(conflict.result).toMatchObject({ moved: false, reason: 'established-overlay-conflict' });
+    expect(conflict.skipCheck).not.toHaveBeenCalled();
+    expect(conflict.runSmoke).not.toHaveBeenCalled();
+    const repeated = readRebuildState(f.clone, f.env).held;
+
+    removeOverlay(f.clone, f.other.ref, { env: f.env, why: 'operator withdrew B' });
+    vi.setSystemTime(new Date('2026-12-14T12:04:00Z'));
+    await withdrawUnregisteredOverlay({ root: f.clone, ref: f.other.ref, tip: f.other.tip, actor,
+      reason: 'conflict with main', acceptOmission: true, env: f.env,
+      deps: { resolveOperatorIdentity: async () => ({ login: actor, type: 'User' }), run: childProcess.spawnSync } });
+    expect(readOverlayEventLog(f.clone, f.env).at(-1)).toMatchObject({
+      kind: 'auto-retired', ref: f.other.ref, tip: f.other.tip, actor, operatorReason: true,
+    });
+
+    // Retiring only B cannot authorize an unsmoked adoption that also omits A.
+    const tick = await runTick(f);
+    expect(tick.skipCheck).not.toHaveBeenCalled();
+    expectBuilt(f, tick);
+    expect(repeated).toMatchObject({ refs, since: f.held.since, lastGood: f.liveHead });
+    expect(readFileSync(join(f.clone, 'docs/overlay.md'), 'utf8')).toBe('conflicting main\n');
+    expect(readFileSync(join(f.clone, f.other.file), 'utf8')).toBe('other conflicting main\n');
   });
   it.each([
     ['removed-without-withdrawal-no-shortcut', 'none', false],
