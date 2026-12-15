@@ -1,21 +1,18 @@
+# Fleet-key environment restrictions are tracked separately by WE-APP-ENVIRONMENT-FLEET-KEY.
+# Measurement runs dependencies without that key; publish treats its output as untrusted data.
 name: Refresh CI test timings
-
-on:
+'on':
   schedule:
-    - cron: '23 6 * * 1'
-  workflow_dispatch:
-
-# github.token only downloads artifacts and checks out; publication uses the App token below.
+    - cron: 23 6 * * 1
+  workflow_dispatch: null
 permissions:
   actions: read
   contents: read
-
 concurrency:
   group: ci-refresh-test-timings
   cancel-in-progress: false
-
 jobs:
-  refresh:
+  measure:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -23,7 +20,6 @@ jobs:
       run:
         working-directory: web-everything
     steps:
-      # Match CI's checkout path: Vitest JSON contains absolute test filenames.
       - uses: actions/checkout@v4
         with:
           ref: main
@@ -31,9 +27,19 @@ jobs:
           persist-credentials: false
       - name: Check for an existing refresh branch
         id: branch
+        env:
+          WORKFLOW_SHA: '${{ github.sha }}'
         run: |
-          refs=$(git ls-remote --heads origin refs/heads/ci/refresh-test-timings)
+          set -euo pipefail
+          [[ "${WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
+            checkout_sha=$(git rev-parse --verify HEAD) &&
+            [ "$checkout_sha" = "$WORKFLOW_SHA" ] || {
+            echo '::error::unbound-timings-checkout; rerun this workflow on main'
+            exit 1
+          }
+          refs=$(timeout 30s git ls-remote --heads origin refs/heads/ci/refresh-test-timings)
           if [ -n "$refs" ]; then
+            [[ "$refs" =~ ^[0-9a-f]{40}[[:space:]]refs/heads/ci/refresh-test-timings$ ]] || { echo '::error::ambiguous-refresh-branch; inspect the remote branch'; exit 1; }
             echo "Refresh branch already exists; preserving it and checking for an open PR."
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
@@ -51,70 +57,198 @@ jobs:
       - name: Refresh from the latest successful main CI push
         if: steps.branch.outputs.exists == 'false'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: '${{ github.token }}'
         run: node scripts/ci/refresh-timings.mjs --runs=5 --min-stale=1.15
       - name: Detect updated timings
         id: timings
         if: steps.branch.outputs.exists == 'false'
         run: |
-          if git diff --quiet -- scripts/ci/test-timings.json; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-      # Publication must use an App token so push/pull_request events start required CI.
-      # Configure WE_APP_ID + WE_APP_PRIVATE_KEY and install that App on this repository
-      # with Contents:Write and Pull requests:Write. Missing credentials/installation fail
-      # here; an operator must provision them and rerun, with no github.token fallback.
+          set -euo pipefail
+          rc=0
+          git diff --quiet -- scripts/ci/test-timings.json || rc=$?
+          case "$rc" in
+            0) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo '::error::unreadable-timings-diff; inspect measurement before retrying'; exit 1 ;;
+          esac
+      - name: Upload public timings
+        if: steps.timings.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: test-timings
+          path: web-everything/scripts/ci/test-timings.json
+          if-no-files-found: error
+          retention-days: 1
+    outputs:
+      exists: '${{ steps.branch.outputs.exists }}'
+      changed: '${{ steps.timings.outputs.changed || ''false'' }}'
+  publish:
+    needs: measure
+    environment: we-app
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: web-everything
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+          path: web-everything
+          persist-credentials: false
       - name: Mint publication token (GitHub App)
         id: publication-token
-        if: steps.branch.outputs.exists == 'true' || steps.timings.outputs.changed == 'true'
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@a8d616148505b5069dccd32f177bb87d7f39123b
         with:
-          app-id: ${{ vars.WE_APP_ID }}
-          private-key: ${{ secrets.WE_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          app-id: '${{ vars.WE_APP_ID }}'
+          private-key: '${{ secrets.WE_APP_PRIVATE_KEY }}'
+          owner: web-everything
+          repositories: web-everything
           permission-contents: write
           permission-pull-requests: write
+      - name: Check for an existing refresh branch
+        id: branch
+        env:
+          WORKFLOW_SHA: '${{ github.sha }}'
+        run: |
+          set -euo pipefail
+          [[ "${WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
+            checkout_sha=$(git rev-parse --verify HEAD) &&
+            [ "$checkout_sha" = "$WORKFLOW_SHA" ] || {
+            echo '::error::unbound-timings-checkout; rerun this workflow on main'
+            exit 1
+          }
+          refs=$(timeout 30s git ls-remote --heads origin refs/heads/ci/refresh-test-timings)
+          if [ -n "$refs" ]; then
+            [[ "$refs" =~ ^[0-9a-f]{40}[[:space:]]refs/heads/ci/refresh-test-timings$ ]] || { echo '::error::ambiguous-refresh-branch; inspect the remote branch'; exit 1; }
+            echo "Refresh branch already exists; preserving it and checking for an open PR."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Locate same-run timings artifact
+        id: artifact
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          RUN_ID: '${{ github.run_id }}'
+          MEASURE_EXISTS: '${{ needs.measure.outputs.exists }}'
+          MEASURE_CHANGED: '${{ needs.measure.outputs.changed }}'
+          BRANCH_EXISTS: '${{ steps.branch.outputs.exists }}'
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::timings-evidence-command-failed; inspect this run before retrying"' ERR
+          refuse() { echo "::error::$1; inspect this run before retrying"; exit 1; }
+          [[ "$MEASURE_EXISTS" =~ ^(true|false)$ && "$MEASURE_CHANGED" =~ ^(true|false)$ ]] || refuse unreadable-measure-outputs
+          [ "$MEASURE_EXISTS" != true ] || [ "$MEASURE_CHANGED" = false ] || refuse ambiguous-measure-outputs
+          [ "$MEASURE_EXISTS" != true ] || [ "$BRANCH_EXISTS" = true ] || refuse refresh-branch-disappeared
+          artifacts=$(timeout 30s gh api --paginate "repos/web-everything/web-everything/actions/runs/$RUN_ID/artifacts?per_page=100")
+          count=$(printf '%s' "$artifacts" | jq -se 'if length > 0 and all(.[]; .artifacts | type == "array" and all(.[]; type == "object" and (.name | type == "string"))) then [.[].artifacts[] | select(.name == "test-timings")] | length else error("unreadable-artifacts") end')
+          case "$count" in
+            0) [ "$MEASURE_CHANGED" = false ] || refuse missing-test-timings-artifact
+               echo 'available=false' >> "$GITHUB_OUTPUT" ;;
+            1) printf '%s' "$artifacts" | jq -se '[.[].artifacts[] | select(.name == "test-timings")] | .[0] | .expired == false and (.size_in_bytes | type == "number" and . > 0 and . < 1048576)' >/dev/null || refuse invalid-test-timings-artifact
+               [ "$MEASURE_CHANGED" = true ] || refuse contradictory-test-timings-artifact
+               temp_root=$(cd "$RUNNER_TEMP" && pwd -P)
+               checkout_root=$(pwd -P)
+               case "$temp_root/" in "$checkout_root/"*) refuse artifact-path-inside-checkout ;; esac
+               path=$(mktemp -d "$temp_root/test-timings.XXXXXX")
+               echo "path=$path" >> "$GITHUB_OUTPUT"
+               echo 'available=true' >> "$GITHUB_OUTPUT" ;;
+            *) refuse ambiguous-test-timings-artifacts ;;
+          esac
+      - name: Download timings
+        if: steps.artifact.outputs.available == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: test-timings
+          path: '${{ steps.artifact.outputs.path }}'
+      - name: Validate timings independently
+        id: timings
+        if: steps.artifact.outputs.available == 'true'
+        env:
+          ARTIFACT_DIR: '${{ steps.artifact.outputs.path }}'
+        run: |
+          set -euo pipefail
+          refuse() { echo "::error::$1; inspect the artifact and rerun measurement"; exit 1; }
+          shopt -s nullglob dotglob
+          files=("$ARTIFACT_DIR"/*)
+          [ "${#files[@]}" -eq 1 ] && [ "${files[0]}" = "$ARTIFACT_DIR/test-timings.json" ] || refuse unexpected-artifact-files
+          source_file="${files[0]}"
+          [ -f "$source_file" ] && [ ! -L "$source_file" ] || refuse nonregular-artifact-file
+          [ "$(wc -c < "$source_file")" -lt 1048576 ] || refuse oversized-timings
+          target=scripts/ci/test-timings.json
+          [ ! -L scripts ] && [ ! -L scripts/ci ] && [ -f "$target" ] && [ ! -L "$target" ] || refuse nonregular-timings-target
+          jq -se --slurpfile baseline "$target" '
+            def timing_map($pattern):
+              type == "object" and all(to_entries[];
+                (.key | test($pattern) and (contains("..") | not)) and
+                (.value | type == "number" and isfinite and . >= 0 and . <= 3600));
+            def timing_document:
+              type == "object" and keys == ["_doc", "integration", "soak", "unit"] and
+              (._doc | type == "string") and
+              (.unit | timing_map("^[A-Za-z0-9_./-]+\\.test\\.(m?[jt]s|[jt]sx)$")) and
+              (.soak | timing_map("^[A-Za-z0-9_./-]+\\.(m?[jt]s|[jt]sx)$")) and
+              (.integration | timing_map("^[A-Za-z0-9_./-]+\\.test\\.(m?[jt]s|[jt]sx)$")) and
+              ([.unit, .soak, .integration] | map(length) | add <= 5000);
+            length == 1 and ($baseline | length == 1) and
+            (.[0] | timing_document) and ($baseline[0] | timing_document) and
+            (.[0] as $new | $baseline[0] as $old |
+              $new._doc == $old._doc and $new.soak == $old.soak and $new.integration == $old.integration)
+          ' "$source_file" >/dev/null || refuse invalid-timings-content
+          before=$(git status --porcelain --untracked-files=all)
+          [ -z "$before" ] || refuse dirty-publish-checkout
+          cp -- "$source_file" "$target"
+          status=$(git status --porcelain --untracked-files=all)
+          case "$status" in
+            '') echo 'changed=false' >> "$GITHUB_OUTPUT" ;;
+            ' M scripts/ci/test-timings.json') echo 'changed=true' >> "$GITHUB_OUTPUT" ;;
+            *) refuse unexpected-publish-diff ;;
+          esac
       - name: Propose updated timings
         if: steps.branch.outputs.exists == 'true' || steps.timings.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ steps.publication-token.outputs.token }}
+          GH_TOKEN: '${{ steps.publication-token.outputs.token }}'
         run: |
-          # Recheck before publishing; never overwrite an existing operator/automation branch.
-          refs=$(git ls-remote --heads origin refs/heads/ci/refresh-test-timings)
-          # Stamp the automation as author only for a branch THIS run created; a pre-existing branch has unknown provenance.
+          set -euo pipefail
+          refs=$(timeout 30s git ls-remote --heads origin refs/heads/ci/refresh-test-timings)
+          if [ -n "$refs" ]; then
+            [[ "$refs" =~ ^[0-9a-f]{40}[[:space:]]refs/heads/ci/refresh-test-timings$ ]] || { echo '::error::ambiguous-refresh-branch; inspect the remote branch'; exit 1; }
+          fi
           created=0
           if [ -z "$refs" ]; then
-            if git diff --quiet -- scripts/ci/test-timings.json; then
+            rc=0
+            git diff --quiet -- scripts/ci/test-timings.json || rc=$?
+            if [ "$rc" = 0 ]; then
               echo "Timings unchanged."
               exit 0
             fi
+            [ "$rc" = 1 ] || { echo '::error::unreadable-timings-diff; inspect the checkout'; exit 1; }
+            status=$(git status --porcelain --untracked-files=all)
+            [ "$status" = ' M scripts/ci/test-timings.json' ] || { echo '::error::unexpected-publish-diff; inspect the checkout'; exit 1; }
             git switch -c ci/refresh-test-timings
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git add scripts/ci/test-timings.json
             git commit -m 'ci: refresh measured unit test timings'
-            # Checkout persists no github.token header; Git and gh both use the App token.
             gh auth setup-git --hostname github.com
-            # Create-only: the empty lease refuses if the branch appeared after the recheck.
             git push --force-with-lease=refs/heads/ci/refresh-test-timings: origin HEAD:refs/heads/ci/refresh-test-timings
             created=1
           fi
-          # Resume publication after an earlier push whose PR creation failed. A failed
-          # lookup must stop this step rather than treating an unknown PR state as absent.
-          open_prs=$(gh pr list --head ci/refresh-test-timings --state open --json number --jq 'length')
+          open_prs=$(timeout 30s gh pr list --head ci/refresh-test-timings --state open --json number --jq 'length')
+          [[ "$open_prs" =~ ^[0-9]+$ ]] && [ "$open_prs" -le 1 ] || { echo '::error::ambiguous-refresh-prs; inspect open PRs'; exit 1; }
           if [ "$open_prs" = 0 ]; then
             body='Refresh unit shard timings from the latest successful main CI push. Requires one report per CI unit shard and 90% current test-file coverage; only current test files are kept, and soak timings are preserved.'
             if [ "$created" = 1 ]; then
               body="$body"$'\n\n<!-- authored-by-actor: github-actions:ci-refresh-test-timings -->'
             fi
-            # Label only a branch this run created; a pre-existing branch has unknown provenance and is held for a human.
-            if [ "$created" = 1 ]; then label=(--label review:pending); else label=(--label review:human); fi
-            gh pr create --base main --head ci/refresh-test-timings "${label[@]}" --title 'ci: refresh measured unit test timings' --body "$body"
+            gh pr create --base main --head ci/refresh-test-timings --label review:human --title 'ci: refresh measured unit test timings' --body "$body"
           else
-            # An already-open refresh PR with no review hold (e.g. opened before labelling) is held for a human, not left unreviewed.
-            held=$(gh pr list --head ci/refresh-test-timings --base main --state open --json labels --jq '[.[].labels[].name | select(. == "review:pending" or . == "review:human" or . == "review:changes" or . == "review:accepted")] | length')
+            held=$(timeout 30s gh pr list --head ci/refresh-test-timings --base main --state open --json labels --jq '[.[].labels[].name | select(. == "review:pending" or . == "review:human" or . == "review:changes" or . == "review:accepted")] | length')
+            [[ "$held" =~ ^[0-9]+$ ]] || { echo '::error::unreadable-refresh-labels; inspect open PRs'; exit 1; }
             if [ "$held" = 0 ]; then gh pr edit ci/refresh-test-timings --add-label review:human; fi
           fi

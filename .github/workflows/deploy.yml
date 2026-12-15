@@ -30,7 +30,7 @@
 #     NAME on the HEAD repo — not the head repository, and not ancestry on main. A fork PR whose source branch
 #     is named `main` satisfied it, and the job `if:` then checked only `conclusion == 'success'`. Nothing
 #     examined `head_repository` or `workflow_run.event`. That is a route to running fork-authored code in a
-#     job holding FUI_READ_TOKEN + CLOUDFLARE_API_TOKEN, in a PUBLIC repo. Closed by the job `if:` below.
+#     job holding FUI reader credentials + CLOUDFLARE_API_TOKEN, in a PUBLIC repo. Closed by the job `if:` below.
 #
 #   • The re-derive was NOT the guarantee claimed. As originally written it asked only "did this SHA ever have
 #     green test+smoke?", which a PR head satisfies just as well as a merged commit — demonstrated live during
@@ -49,8 +49,7 @@
 # check out BOTH repos as siblings and build FUI's tools first. Single-repo CI cannot build this site.
 #
 # Secrets (repo → Settings → Secrets and variables → Actions):
-#   WE_APP_PRIVATE_KEY    — GitHub App private key (var WE_APP_ID = app id); app installed on frontier-ui/frontierui, Contents:Read; preferred
-#   FUI_READ_TOKEN        — fallback fine-grained PAT, Contents:Read on frontier-ui/frontierui (used only if WE_APP_ID unset)
+#   FUI_CI_READ_KEY       — dedicated reader App key (var FUI_CI_APP_ID); frontierui only, Contents:Read
 #   CLOUDFLARE_API_TOKEN  — scoped token, Workers Scripts · Edit (deploy)
 #   CLOUDFLARE_ACCOUNT_ID — the account id
 name: Deploy WE site (Cloudflare Worker)
@@ -84,7 +83,7 @@ jobs:
     # note in the header. `workflow_run.branches: [main]` filters on `head_branch`, a BRANCH NAME on the HEAD
     # repo, so a FORK pull request whose source branch is literally named `main` matches it. Without the two
     # extra clauses below, that fork's SHA would reach `Checkout WE` and its code would run in a job holding
-    # FUI_READ_TOKEN + CLOUDFLARE_API_TOKEN. This repo is PUBLIC. Same class the repo already refuses by name
+    # FUI reader credentials + CLOUDFLARE_API_TOKEN. This repo is PUBLIC. Same class the repo already refuses by name
     # in `apply-review-request.yml:26` and `stage-pr-view.yml:20` ("Deliberately NOT pull_request_target, and
     # it never checks out a fork's ref: both are the classic routes to running untrusted code with a write
     # token"). `event == 'push'` excludes PR-triggered CI runs; `head_repository.full_name == repository`
@@ -160,11 +159,10 @@ jobs:
           ref: ${{ env.DEPLOY_SHA }}
       - name: Mint FUI read token (GitHub App)
         id: fui-app-token
-        if: vars.WE_APP_ID != ''
         uses: actions/create-github-app-token@v2
         with:
-          app-id: ${{ vars.WE_APP_ID }}
-          private-key: ${{ secrets.WE_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.FUI_CI_APP_ID }}
+          private-key: ${{ secrets.FUI_CI_READ_KEY }}
           owner: frontier-ui
           repositories: frontierui
           permission-contents: read
@@ -172,7 +170,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: frontier-ui/frontierui
-          token: ${{ steps.fui-app-token.outputs.token || secrets.FUI_READ_TOKEN }}
+          token: ${{ steps.fui-app-token.outputs.token }}
+          persist-credentials: false
           path: frontierui
 
       - uses: actions/setup-node@v4
