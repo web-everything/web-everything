@@ -30,6 +30,18 @@ describe('CLI realpath standards rule', () => {
 // All additional cases are source strings: no host paths, processes or checkout reads.
 const U = 'import.meta.url', A = 'process.argv[1]', M = `fileURLToPath(${U})`;
 const comparison = rhs => `${M} === ${rhs}`;
+it('reports unresolved guards through named default process imports while preserving unknown bindings', () => {
+  for (const mod of ['node:process', 'process']) {
+    const binding = `import { default as process } from '${mod}';`;
+    expect(scan(`${binding}\n${U} === pathToFileURL(resolve(${A})).href`))
+      .toEqual([{ file: 'scripts/example.mjs', line: 2 }]);
+    expect(scan(`${binding} ${comparison(`realpathSync(${A})`)}`)).toEqual([]);
+    expect(scan(`${binding} function f(process) { return ${comparison(A)}; }`)).toEqual([]);
+  }
+  expect(scan(`import { default as proc } from 'node:process'; ${comparison('proc.argv[1]')}`)).toHaveLength(1);
+  expect(scan(`import { default as process } from './process.mjs'; ${comparison(A)}`)).toEqual([]);
+  expect(scan(`const process = require('node:process'); ${comparison(A)}`)).toEqual([]);
+});
 const E1 = {
   a: `${U} === pathToFileURL(resolve(${A})).href`,
   b: `${U} === pathToFileURL(${A}).href`,

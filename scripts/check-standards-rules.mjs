@@ -132,7 +132,7 @@ export function scanUnrealpathedCliGuards(docs) {
         const b = lookup(node.text, scopes.get(node));
         if (!b) return [node.text === 'process' ? 'process' : 'other'];
         if (depth >= 3) return ['other'];
-        if (b.mod === 'process') return [b.imported === 'argv' ? 'argv' : b.imported === '*' ? 'process' : 'other'];
+        if (b.mod === 'process') return [b.imported === 'argv' ? 'argv' : ['*', 'default'].includes(b.imported) ? 'process' : 'other'];
         if (!b.init || !['const', 'let'].includes(b.kind) || (b.kind === 'let' && b.written)) return ['other'];
         const value = origin(b.init, depth + 1);
         if (!b.parts.length) return value;
