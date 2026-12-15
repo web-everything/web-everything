@@ -1039,3 +1039,118 @@ describe('real daemon process group', () => {
     }, 10000,
   );
 });
+
+
+describe('FLOW-DMN-123/124 gate cache boundaries', () => {
+  it('a cached active result never spawns without the gate own live ref and contents read', async () => {
+    const h = harness({ owners: [] }); h.deps.clock = () => 0; h.deps.wallNow = () => 1_800_000_000_000; const reads = [];
+    h.deps.source.readOwner = async ({ fresh }) => { reads.push(fresh); return { host: fresh ? HOST_B : HOST_A, version: 'file' }; };
+    h.deps.maxPolls = 1;
+    expect(await runGate({ cmd: 'd', args: [] }, h.deps)).toBe(75);
+    expect(reads).toEqual([true]); expect(h.spawns).toHaveLength(0);
+  });
+  it('watch polls are scheduled start to start', async () => {
+    const h = harness({ owners: [] }); let clock = 0; const starts = [], sleeps = [];
+    h.deps.clock = () => clock; h.deps.source.plan = async () => 'cache';
+    h.deps.source.readOwner = async () => { starts.push(clock); clock += 6000; return { host: HOST_A, version: 'file' }; };
+    h.deps.watchSleep = (ms) => { sleeps.push(ms); return new Promise(() => {}); };
+    const running = runGate({ cmd: 'd', args: [] }, h.deps); await new Promise((r) => setTimeout(r, 10));
+    expect(sleeps).toEqual([16_000]);
+    h.children[0].emit('exit', 0, null); expect(await running).toBe(0);
+  });
+});
+
+
+describe('FLOW-DMN-124 timing guarantees', () => {
+  it('constants satisfy every detection case at or under 90 s and 60/τ + 0.1 <= 3/min', async () => {
+    const { nextStart, WATCH_POLL_MS } = await import('../daemon-host-gate.mjs');
+    const { RESOLVE_TIMEOUT_MS, LIVE_RESOLVE_MS } = await import('../../lib/daemon-host-guard.mjs');
+    const tau = WATCH_POLL_MS, r = RESOLVE_TIMEOUT_MS, l = LIVE_RESOLVE_MS;
+    const bounds = [tau + Math.max(tau, r) + r, tau + Math.max(tau, l) + r, Math.max(tau, r) + l, Math.max(POLL_MS, l) + l];
+    expect(bounds).toEqual([84_000, 75_000, 46_000, 75_000]);
+    expect(Math.max(...bounds)).toBeLessThanOrEqual(90_000); expect(60_000 / tau + 0.1).toBeLessThanOrEqual(3);
+    expect(nextStart(1000, 7000, 'cache', 'cache')).toBe(23_000);
+    expect(nextStart(1000, 32_000, 'cache', 'live')).toBe(32_000);
+    expect(nextStart(1000, 16_000, 'live', 'live')).toBe(61_000);
+  });
+  it('kill switch or unhealthy cache: live reads at POLL_MS cadence; recovery restores WATCH_POLL_MS on the next sleep', async () => {
+    const h = harness({ owners: [] }); let now = 0, mode = 'live'; const waits = [], reads = [];
+    h.deps.clock = () => now; h.deps.source.plan = async () => mode;
+    h.deps.source.readOwner = async (opts) => { reads.push({ at: now, ...opts }); now += 6000; return { host: HOST_A, version: 'file' }; };
+    h.deps.watchSleep = (ms) => new Promise((resolve) => { waits.push({ ms, resolve: () => { now += ms; resolve(); } }); });
+    const running = runGate({ cmd: 'd', args: [] }, h.deps); await new Promise((r) => setTimeout(r, 5));
+    expect(waits[0].ms).toBe(54_000); mode = 'cache'; waits[0].resolve(); await new Promise((r) => setTimeout(r, 5));
+    expect(reads[1].mode).toBe('live'); expect(waits[1].ms).toBe(16_000);
+    waits[1].resolve(); await new Promise((r) => setTimeout(r, 5)); expect(reads[2].mode).toBe('cache');
+    mode = 'live'; waits[2].resolve(); await new Promise((r) => setTimeout(r, 5)); expect(waits[3].ms).toBe(16_000);
+    waits[3].resolve(); await new Promise((r) => setTimeout(r, 5)); expect(reads[4].mode).toBe('live'); expect(waits[4].ms).toBe(54_000);
+    h.children[0].emit('exit', 0, null); expect(await running).toBe(0);
+  });
+  it('live probe fixture: three gates get distinct daemon identities and markers; a missing participant fails the probe; startup fresh reads are counted apart from the shared phase', async () => {
+    const { assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
+    const at = 1_800_000_000_000, flip = at + 88_000;
+    const data = { A: at, F: flip, bound: 84_000, participants: Array.from({ length: 3 }, (_, i) => ({ identity: `probe-${i}`, marker: `marker-${i}`, aliveAtA: true, aliveBeforeF: true, revokedAt: flip + 20_000, groupGone: true })), startup: { ref: 3, contents: 3 }, sharedRefByWindow: { 1: 1, 2: 1 }, sentinelAlive: true, allPinned: true, gateGroupsGone: true };
+    expect(assessProbe(data, 3)).toEqual([]);
+    expect(assessProbe({ ...data, participants: data.participants.slice(1) }, 3)).toContain('missing-participant');
+    expect(assessProbe({ ...data, startup: { ref: 4, contents: 3 } }, 3)).toContain('startup-reads');
+    expect(assessProbe({ ...data, participants: data.participants.map((p) => ({ ...p, identity: 'same' })) }, 3)).toContain('duplicate-identity');
+  });
+  it('live probe fixture: three gates share one cache, an owner flip revokes every child within the bound, every probe group ends ESRCH and the sentinel survives', async () => {
+    const { runLiveProbe, assessProbe } = await import('./fixtures/host-gate-live-probe.mjs');
+    const probe = await runLiveProbe({ gate: fileURLToPath(new URL('../daemon-host-gate.mjs', import.meta.url)), gates: 3, gateBuild: 'main', tempRoot: tmpdir() });
+    expect(assessProbe(probe, 3)).toEqual([]);
+  }, 240_000);
+});
+
+
+describe('FLOW-DMN-123/124 cached production source', () => {
+  it.each([
+    ['an owner update visible while a read is in flight is detected within τ + max(P, R) + R', 500, 500],
+    ['with the ref and contents calls both slow and the flip between them, detection stays within the asserted bound', 7499, 7499],
+  ])('%s', async (_name, refDelay, fileDelay) => {
+    const { createOwnerCache } = await import('../../lib/daemon-host-owner-cache.mjs');
+    const { createGitHubOwnershipSource } = await import('../../lib/daemon-host-guard.mjs');
+    const home = mkdtempSync(join(tmpdir(), 'gate-owner-'));
+    const h = harness({ owners: [] }); let now = 0, F = null, remoteSha = 'a'.repeat(40), refs = 0; const waits = [], calls = [];
+    h.deps.clock = () => now; h.deps.wallNow = () => 1_800_000_000_000 + now; h.deps.maxPolls = 1;
+    const cache = createOwnerCache({ home, thisHost: HOST_A, clock: () => now, wallNow: h.deps.wallNow,
+      uid: nodeFs.statSync(home).uid, pid: 77, token: (() => { let i = 0; return () => String(++i); })(), sleep: async (ms) => { now += ms; } });
+    h.deps.source = createGitHubOwnershipSource({ cache, wallNow: h.deps.wallNow, ghApi: async (path, options) => {
+      calls.push({ path, ...options });
+      if (path.includes('/git/ref/')) {
+        refs++; const sha = remoteSha; now += refDelay;
+        if (refs === 2) { F = now; remoteSha = 'b'.repeat(40); }
+        return { ok: true, status: 200, body: { object: { type: 'commit', sha } } };
+      }
+      now += fileDelay; return { ok: true, status: 200, body: { type: 'file', encoding: 'base64', content: Buffer.from(path.endsWith('a'.repeat(40)) ? HOST_A : HOST_B).toString('base64') } };
+    } });
+    h.deps.watchSleep = (ms) => new Promise((resolve) => { const at = now + ms; waits.push(() => { now = Math.max(now, at); resolve(); }); });
+    let termAt = null; const kill = h.deps.killGroup;
+    h.deps.killGroup = (pid, sig) => { kill(pid, sig); if (sig === 'SIGTERM') { termAt = now; queueMicrotask(() => h.children[0].emit('exit', null, sig)); } };
+    const running = runGate({ cmd: 'd', args: [] }, h.deps);
+    try {
+      for (let i = 0; i < 4 && termAt === null; i++) {
+        await vi.waitFor(() => expect(waits.length > i || termAt !== null).toBe(true), { timeout: 2000, interval: 5 });
+        if (termAt === null) { waits[i](); await new Promise((r) => setTimeout(r, 10)); }
+      }
+      expect(await running).toBe(75); expect(F).not.toBeNull(); expect(termAt - F).toBeLessThan(84_000);
+      expect(calls.filter((c) => c.fresh)).toHaveLength(2);
+      expect(calls.filter((c) => c.path.includes('/contents/')).every((c) => /[ab]{40}$/.test(c.path))).toBe(true);
+    } finally { if (h.children[0] && termAt === null) h.children[0].emit('exit', 1, null); rmSync(home, { recursive: true, force: true }); }
+  });
+  it('forged cached contents for the genuine live ref sha never authorize a spawn', async () => {
+    const { createOwnerCache } = await import('../../lib/daemon-host-owner-cache.mjs');
+    const { createGitHubOwnershipSource } = await import('../../lib/daemon-host-guard.mjs');
+    const home = mkdtempSync(join(tmpdir(), 'forged-owner-')), now = 1_800_000_000_000, sha = 'a'.repeat(40), calls = [];
+    try {
+      const cache = createOwnerCache({ home, thisHost: HOST_A, wallNow: () => now, clock: () => 0, uid: nodeFs.statSync(home).uid, pid: 77 });
+      await cache.read({ deadline: 31_000, live: async () => ({ ref: { object: { type: 'commit', sha } }, contents: { type: 'file', encoding: 'base64', content: Buffer.from(HOST_A).toString('base64') }, readAt: now }) });
+      const h = harness({ owners: [] }); h.deps.clock = () => 0; h.deps.wallNow = () => now; h.deps.maxPolls = 1;
+      h.deps.source = createGitHubOwnershipSource({ cache, wallNow: () => now, ghApi: async (path, opts) => {
+        calls.push({ path, ...opts }); return { ok: true, status: 200, body: path.includes('/git/ref/') ? { object: { type: 'commit', sha } } : { type: 'file', encoding: 'base64', content: Buffer.from(HOST_B).toString('base64') } };
+      } });
+      expect(await runGate({ cmd: 'd', args: [] }, h.deps)).toBe(75); expect(h.spawns).toHaveLength(0);
+      expect(calls).toHaveLength(2); expect(calls.every((c) => c.fresh === true)).toBe(true);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+});

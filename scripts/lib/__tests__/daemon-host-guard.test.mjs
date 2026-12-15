@@ -551,3 +551,52 @@ describe('GitHub ownership source', () => {
     });
   });
 });
+
+
+describe('FLOW-DMN-121 evidence age and clock domains', () => {
+  it('readAgeMs boundary: FRESH_READ_MS is active, FRESH_READ_MS plus 1 ms is standby', async () => {
+    expect((await resolve(() => ({ ...record(), readAgeMs: 60_000, evidenceAt: NOW }), { clock: () => 10 })).role).toBe('active');
+    expect((await resolve(() => ({ ...record(), readAgeMs: 60_001, evidenceAt: NOW }), { clock: () => 10 })).reason).toBe('owner-unreadable');
+  });
+  it.each([-1, NaN, Infinity, 60_001])('readAgeMs of %s is owner-unreadable', async (readAgeMs) => {
+    expect((await resolve(() => ({ ...record(), readAgeMs, evidenceAt: NOW }), { clock: () => 10 })).reason).toBe('owner-unreadable');
+  });
+  it('readAgeMs sampled at cache-read time never understates a delayed response', async () => {
+    let now = 10;
+    const result = await resolve(() => { now += 2000; return { ...record(), readAgeMs: 59_000, evidenceAt: NOW - 59_000 }; }, { clock: () => now });
+    expect(result).toMatchObject({ role: 'standby', reason: 'owner-unreadable', ownerReadAt: 10 - 59_000 });
+  });
+  it('wall and monotonic clocks with different origins: evidenceAt is the wall time just before the ref request, carried through publication and hits; deadlines, expiry and the decision use monotonic time only', async () => {
+    let mono = 50, wall = NOW; const calls = [];
+    const source = guard.createGitHubOwnershipSource({ wallNow: () => wall, ghApi: async (path, options) => {
+      calls.push({ path, options, wall }); mono += 10; wall += 2000;
+      return { ok: true, status: 200, body: path.includes('/git/ref/') ? { object: { type: 'commit', sha: VERSION } }
+        : { type: 'file', encoding: 'base64', content: Buffer.from(ME + '\n').toString('base64') } };
+    } });
+    const result = await guard.resolveHostRole({ thisHost: ME, source, clock: () => mono, fresh: true });
+    expect(result).toMatchObject({ role: 'active', evidenceAt: NOW, ownerReadAt: 50 });
+    expect(calls.map((c) => c.options.timeoutMs)).toEqual([15_000, 14_990]);
+    expect(calls.every((c) => c.options.fresh === true)).toBe(true);
+  });
+  it('evidenceAt is the remote ref read time for both a hit and a live read', async () => {
+    const cached = { ref: { object: { type: 'commit', sha: VERSION } }, contents: { type: 'file', encoding: 'base64', content: Buffer.from(ME).toString('base64') }, readAt: NOW, readAgeMs: 1234 };
+    const cache = { read: vi.fn(async () => cached) };
+    const source = guard.createGitHubOwnershipSource({ cache, wallNow: () => NOW + 1234, ghApi: () => { throw new Error('must use cache'); } });
+    const result = await guard.resolveHostRole({ thisHost: ME, source, clock: () => 10 });
+    expect(result).toMatchObject({ role: 'active', evidenceAt: NOW, ownerReadAt: 10 - 1234 });
+  });
+  it('live-mode resolutions expire at LIVE_RESOLVE_MS and cache-mode resolutions at RESOLVE_TIMEOUT_MS', async () => {
+    expect(guard.LIVE_RESOLVE_MS).toBe(15_000); expect(guard.RESOLVE_TIMEOUT_MS).toBe(31_000);
+    for (const [mode, timeout] of [['live', 15_000], ['cache', 31_000]]) {
+      let now = 100; const result = await resolve(() => { now += timeout; return record(); }, { clock: () => now, mode });
+      expect(result).toMatchObject({ role: 'standby', reason: 'owner-unreadable' });
+    }
+  });
+});
+
+
+describe('FLOW-DMN-121 incomplete source metadata', () => {
+  it('an evidenceAt without readAgeMs refuses instead of assuming live freshness', async () => {
+    expect(await resolve(() => ({ ...record(), evidenceAt: NOW }), { clock: () => 10 })).toMatchObject({ role: 'standby', reason: 'owner-unreadable' });
+  });
+});
