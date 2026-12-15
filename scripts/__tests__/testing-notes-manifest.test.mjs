@@ -147,3 +147,41 @@ it('length mismatch and invalid JSON refuse without writes', () => {
   const m = fixture(); writeFileSync(join(dir, m.fragments[0].name), 'short'); refuses('modified');
   writeFileSync(join(dir, 'manifest.json'), '{'); refuses('manifest');
 });
+
+const B3 = '\x60'.repeat(3), B4 = '\x60'.repeat(4), B5 = '\x60'.repeat(5), T3 = '~'.repeat(3);
+const fenceCases = [
+  ['F1 shorter backtick run inside a longer fence does not end the fence', ['## One', B4 + 'md', B3, '## Inner A', B3, '## Inner B', B4, '## Two', 'x']],
+  ['F2 marker with an info string does not close a fence', ['## One', B3 + 'js', 'const a = 1;', B3 + 'md', '## Inner', B3, '## Two']],
+  ['F3 inline code span at line start is not a fence', ['## One', B3 + 'x' + B3 + ' is inline', 'text', B3, '## Inner', B3, '## Two']],
+  ['F4 tilde fences are tracked and the other character never closes them: tilde', ['## One', T3, '## Inner', T3, '## Two']],
+  ['F4 tilde fences are tracked and the other character never closes them: other character', ['## One', T3, B3, '## Inner A', T3, '## Two']],
+  ['F5a marker indent is at most three spaces: three', ['## One', '   ' + B3, '## Inner', '   ' + B3, '## Two']],
+  ['F5b marker indent is at most three spaces: four cannot open', ['## One', '    ' + B3, '## Two']],
+  ['F5c marker indent is at most three spaces: four cannot close', ['## One', B3, '    ' + B3, '## Inner', B3, '## Two']],
+  ['F6 valid closers still close: whitespace', ['## One', B3, '## Inner', B3 + '  \t', '## Two']],
+  ['F6 valid closers still close: longer', ['## One', B3, '## Inner', B5, '## Two']],
+  ['F6 valid closers still close: CRLF', ['## One', B3, '## Inner', B3 + '  \t', '## Two'], { eol: '\r\n' }],
+  ['F7 fence on line 1 after a BOM is tracked', [B3, '## Inner', B3, '## Two'], { bom: true, names: ['0000-preamble.md', '0001-two.md'] }],
+  ['F8 tilde info string may contain a backtick', ['## One', T3 + ' a' + '\x60' + 'b', '## Inner', T3, '## Two']],
+  ['F9 unclosed fence runs to the end', ['## One', B3, '## Inner', '## Two'], { names: ['0000-preamble.md', '0001-one.md'] }],
+];
+function fenceBytes(lines, { eol = '\n', bom = false } = {}) {
+  const body = Buffer.from((bom ? lines : ['# Guide', ...lines]).join(eol));
+  return bom ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]) : body;
+}
+it.each(fenceCases)('%s', (_name, lines, options = {}) => {
+  const bytes = fenceBytes(lines, options);
+  expect(api.planSplit(bytes).fragments.map(f => f.name))
+    .toEqual(options.names ?? ['0000-preamble.md', '0001-one.md', '0002-two.md']);
+});
+it('F9 every fence fixture round-trips without mutating the source', () => {
+  const repositoryRoot = join(root, 'repository');
+  mkdirSync(repositoryRoot);
+  for (const [index, [, lines, options]] of fenceCases.entries()) {
+    const bytes = fenceBytes(lines, options), before = Buffer.from(bytes);
+    const destination = join(root, 'fence-' + index);
+    api.materialize(bytes, api.planSplit(bytes), destination, { repositoryRoot });
+    expect(api.rejoin(destination).equals(before)).toBe(true);
+    expect(bytes.equals(before)).toBe(true);
+  }
+});
