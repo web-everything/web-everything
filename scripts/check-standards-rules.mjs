@@ -34,23 +34,149 @@ import { validateDeliveryTarget } from './lib/poc-branches.mjs';
 
 const requireCjs = createRequire(import.meta.url);
 
-/** Node canonicalizes the entry module; argv paths must resolve symlinks too. */
+/** CLI entry guard realpath: module versus script-raw/script-pending is a finding.
+ * Origins: module, script-raw, script-pending, script-real, other (plus internal argv/process).
+ * resolve/join pass the last argument; normalize, URL conversions, String and new URL pass
+ * the first; href/pathname/toString, single-interpolation file URLs and concatenation pass
+ * their receiver/value. Transparent steps turn pending promises back into raw paths.
+ * Only completed realpath of the script argument clears it; await completes promise realpath.
+ * Branches union origins; && can return other, and ||/?? select fallback when other is possible.
+ * Follow lexical const/unwritten let bindings, at most three names including callee destructures.
+ * Unknown helpers/bindings are other (unlike the old spelling-only matcher); no cross-file flow,
+ * var flow, arbitrary destructured values, require aliases or helper bodies are followed.
+ */
 export function scanUnrealpathedCliGuards(docs) {
-  const ts = requireCjs('typescript');
-  const findings = [];
+  const ts = requireCjs('typescript'), findings = [], K = ts.SyntaxKind;
   for (const { file, content } of docs) {
     if (!/\.[cm]?js$/.test(file)) continue;
     const tree = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-    const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
-    const text = node => unwrap(node).getText(tree).replace(/\s/g, '');
-    const isArgvUrl = node => /^pathToFileURL\(resolve\(process\.argv\[1\](?:\|\|(?:''|""|'\.'|"\."))?\)\)\.href$/.test(text(node));
+    const scopes = new WeakMap(), root = { names: new Map(), function: true };
+    const lookup = (name, scope) => scope && (scope.names.get(name) ?? lookup(name, scope.parent));
+    const bind = (name, scope, info, parts = []) => {
+      if (ts.isIdentifier(name)) scope.names.set(name.text, { ...info, parts, scope });
+      else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) name.elements.forEach((e, i) => {
+        if (ts.isBindingElement(e)) bind(e.name, scope, info, [...parts, e.dotDotDotToken || e.initializer ? '?' :
+          ts.isArrayBindingPattern(name) ? i : (e.propertyName ?? e.name).text]);
+      });
+    };
+    const index = (node, scope) => {
+      if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) bind(node.name, scope, {});
+      if (node !== tree && (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isBlock(node) || ts.isCatchClause(node)
+        || ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node) || ts.isCaseBlock(node))) {
+        scope = { names: new Map(), parent: scope, function: ts.isFunctionLike(node) };
+        if ((ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) bind(node.name, scope, {});
+      }
+      scopes.set(node, scope);
+      if (ts.isParameter(node)) bind(node.name, scope, {});
+      if (ts.isVariableDeclaration(node)) {
+        if (ts.isCatchClause(node.parent)) { bind(node.name, scope, {}); return; }
+        const flags = node.parent.flags, kind = flags & ts.NodeFlags.Const ? 'const' : flags & ts.NodeFlags.Let ? 'let' : 'var';
+        let target = scope;
+        if (kind === 'var') while (!target.function) target = target.parent;
+        bind(node.name, target, { kind, init: node.initializer });
+      }
+      if (ts.isImportDeclaration(node) && node.importClause) {
+        const mod = node.moduleSpecifier.text.replace('node:', ''), clause = node.importClause, named = clause.namedBindings;
+        if (clause.name) bind(clause.name, scope, { mod, imported: '*' });
+        if (named && ts.isNamespaceImport(named)) bind(named.name, scope, { mod, imported: '*' });
+        if (named && ts.isNamedImports(named)) for (const e of named.elements) bind(e.name, scope, { mod, imported: (e.propertyName ?? e.name).text });
+      }
+      ts.forEachChild(node, child => index(child, scope));
+    };
+    index(tree, root);
+    const write = node => {
+      if (!node) return;
+      if (ts.isIdentifier(node)) { const b = lookup(node.text, scopes.get(node)); if (b) b.written = true; }
+      else if (ts.isArrayLiteralExpression(node)) node.elements.forEach(write);
+      else if (ts.isObjectLiteralExpression(node)) node.properties.forEach(p => write(p.initializer ?? p.name ?? p.expression));
+      else if (ts.isSpreadElement(node) || ts.isParenthesizedExpression(node)) write(node.expression);
+      else if (ts.isBinaryExpression(node) && node.operatorToken.kind === K.EqualsToken) write(node.left);
+    };
+    const writes = node => {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind >= K.FirstAssignment && node.operatorToken.kind <= K.LastAssignment) write(node.left);
+      if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && [K.PlusPlusToken, K.MinusMinusToken].includes(node.operator)) write(node.operand);
+      if (ts.isForInStatement(node) || ts.isForOfStatement(node)) write(node.initializer);
+      ts.forEachChild(node, writes);
+    };
+    writes(tree);
+    const unwrap = n => n && ts.isParenthesizedExpression(n) ? unwrap(n.expression) : n;
+    const property = (object, name) => {
+      if (!object) return null;
+      if (['posix', 'win32'].includes(name) && object.mod === 'path' && object.name === '*') return object;
+      if (name === 'promises' && object.mod === 'fs' && object.name === '*') return { mod: 'fs/promises', name: '*' };
+      return object.name === '*' ? { mod: object.mod, name } : null;
+    };
+    const recognized = (node, depth) => {
+      node = unwrap(node);
+      if (!node || depth > 3) return null;
+      if (ts.isIdentifier(node)) {
+        const b = lookup(node.text, scopes.get(node));
+        if (!b) return ['path', 'url', 'fs'].includes(node.text) ? { mod: node.text, name: '*' } : { mod: '', name: node.text };
+        if (depth === 3) return null;
+        if (['path', 'url', 'fs', 'fs/promises'].includes(b.mod)) return property({ mod: b.mod, name: '*' }, b.imported) ?? (b.imported === '*' ? { mod: b.mod, name: '*' } : null);
+        if (b.kind === 'const' && b.parts.length === 1) return property(recognized(b.init, depth + 1), b.parts[0]);
+        return null;
+      }
+      if (ts.isPropertyAccessExpression(node)) {
+        const object = recognized(node.expression, depth);
+        if (node.name.text === 'native' && object?.name === 'realpathSync') return object;
+        return property(object, node.name.text);
+      }
+      return null;
+    };
+    const union = (...sets) => [...new Set(sets.flat())], raw = xs => xs.map(x => x === 'script-pending' ? 'script-raw' : x);
+    const origin = (node, depth = 0) => {
+      node = unwrap(node);
+      if (!node) return ['other'];
+      if (ts.isIdentifier(node)) {
+        const b = lookup(node.text, scopes.get(node));
+        if (!b) return [node.text === 'process' ? 'process' : 'other'];
+        if (depth >= 3) return ['other'];
+        if (b.mod === 'process') return [b.imported === 'argv' ? 'argv' : b.imported === '*' ? 'process' : 'other'];
+        if (!b.init || !['const', 'let'].includes(b.kind) || (b.kind === 'let' && b.written)) return ['other'];
+        const value = origin(b.init, depth + 1);
+        if (!b.parts.length) return value;
+        return b.parts.length === 1 ? [b.parts[0] === 'argv' && value.includes('process') ? 'argv' :
+          b.parts[0] === 1 && value.includes('argv') ? 'script-raw' : 'other'] : ['other'];
+      }
+      if (ts.isPropertyAccessExpression(node)) {
+        if (ts.isMetaProperty(node.expression) && node.expression.keywordToken === K.ImportKeyword && node.name.text === 'url') return ['module'];
+        const value = origin(node.expression, depth);
+        if (node.name.text === 'argv' && value.includes('process')) return ['argv'];
+        return ['href', 'pathname'].includes(node.name.text) ? raw(value) : ['other'];
+      }
+      if (ts.isElementAccessExpression(node)) return node.argumentExpression?.getText(tree) === '1' && origin(node.expression, depth).includes('argv') ? ['script-raw'] : ['other'];
+      if (ts.isAwaitExpression(node)) return origin(node.expression, depth).map(x => x === 'script-pending' ? 'script-real' : x);
+      if (ts.isConditionalExpression(node)) return union(origin(node.whenTrue, depth), origin(node.whenFalse, depth));
+      if (ts.isBinaryExpression(node)) {
+        const op = node.operatorToken.kind, left = origin(node.left, depth), right = origin(node.right, depth);
+        if (op === K.CommaToken) return right;
+        if ([K.BarBarToken, K.QuestionQuestionToken].includes(op)) return union(left, left.includes('other') ? right : []);
+        if (op === K.AmpersandAmpersandToken) return union(right, left.includes('other') ? ['other'] : []);
+        if (op === K.PlusToken && ts.isStringLiteral(node.left) && ['', 'file://'].includes(node.left.text)) return raw(right);
+      }
+      if (ts.isTemplateExpression(node) && ['', 'file://'].includes(node.head.text) && node.templateSpans.length === 1 && !node.templateSpans[0].literal.text) return raw(origin(node.templateSpans[0].expression, depth));
+      if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+        const callee = unwrap(node.expression), args = node.arguments ?? [];
+        if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'toString' && !args.length) return raw(origin(callee.expression, depth));
+        if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'at' && args[0]?.getText(tree) === '1' && origin(callee.expression, depth).includes('argv')) return ['script-raw'];
+        const fn = recognized(callee, depth);
+        if (!fn) return ['other'];
+        const name = fn.name, first = origin(args[0], depth);
+        if (['realpath', 'realpathSync'].includes(name)) {
+          const all = union(...args.map(a => origin(a, depth))), callback = args.some(a => ts.isFunctionLike(a));
+          return union(...all.map(x => !x.startsWith('script-') ? (first.includes(x) ? [x] : []) :
+            [!first.includes(x) || x === 'script-pending' || callback || (name === 'realpath' && fn.mod === 'fs') ? 'script-raw' : name === 'realpathSync' ? 'script-real' : 'script-pending']));
+        }
+        if (['resolve', 'join'].includes(name)) return raw(origin(args.at(-1), depth));
+        if (['normalize', 'pathToFileURL', 'fileURLToPath', 'String', 'URL'].includes(name)) return raw(first);
+      }
+      return ['other'];
+    };
     const visit = node => {
-      if (ts.isBinaryExpression(node)
-        && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken,
-          ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)
-        && ((text(node.left) === 'import.meta.url' && isArgvUrl(node.right))
-          || (text(node.right) === 'import.meta.url' && isArgvUrl(node.left)))) {
-        findings.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 });
+      if (ts.isBinaryExpression(node) && [K.EqualsEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(node.operatorToken.kind)) {
+        const left = origin(node.left), right = origin(node.right), unresolved = xs => xs.some(x => ['script-raw', 'script-pending'].includes(x));
+        if ((left.includes('module') && unresolved(right)) || (right.includes('module') && unresolved(left))) findings.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 });
       }
       ts.forEachChild(node, visit);
     };
