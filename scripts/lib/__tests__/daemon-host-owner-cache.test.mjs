@@ -45,6 +45,51 @@ async function rig(extra = {}) {
 }
 
 describe('FLOW-DMN-122 shared owner evidence', () => {
+  it('same-window rollback discards carried ownership contents before revalidating a revoked owner', async () => {
+    const h = await rig();
+    const e = h.envelope();
+    e.ref.readAt += 1000; // The clock stepped back without crossing a generation boundary.
+    await h.seed(e);
+    const other = '22222222-2222-4222-8222-222222222222';
+    let carried;
+    const result = await h.read({ live: async (_deadline, { contentsFor = () => null }) => {
+      carried = contentsFor(SHA);
+      return { ref: ref(), contents: carried ?? body(other), readAt: h.wall() };
+    } });
+    expect(result.contents).toEqual(body(other));
+    expect(carried).toBeNull();
+    expect(await h.cache.plan()).toBe('live');
+  });
+
+  it('same-window future ref timestamps cannot exhaust the attempt budget for healthy readers', async () => {
+    const h = await rig();
+    await h.seed(h.envelope(1, h.wall() + 1000));
+    const outcomes = [];
+    for (let i = 0; i < 18; i++) {
+      const cache = createOwnerCache(h.opts);
+      outcomes.push(await cache.read({ deadline: h.mono() + 31_000, live: async () => ({
+        ref: ref(), contents: body(), readAt: h.wall() + 500,
+      }) }).then(() => 'active', (error) => error.message));
+    }
+    expect(outcomes).toEqual(Array(18).fill('active'));
+    expect((await h.names()).filter((name) => name.endsWith('.lock'))).toHaveLength(0);
+  });
+
+  it('a future contents timestamp keeps repeated readers on live evidence until the clock catches up', async () => {
+    const h = await rig();
+    const e = h.envelope(); e.contents[SHA].readAt += 1000;
+    await h.seed(e);
+    await h.read();
+    expect(h.cache.health().healthy).toBe(false);
+    expect(await h.cache.plan()).toBe('live');
+    await h.read();
+    expect(h.counts()).toEqual([2, 2]);
+    expect(await h.cache.probe()).toBe(false);
+    h.advance(1000);
+    expect(await h.cache.probe()).toBe(true);
+    expect(await h.cache.plan()).toBe('cache');
+  });
+
   it.each([30_000, 300_000, 3_600_000])('eighteen readers stay active after a %i ms rollback or a pre-seeded future generation', async (shift) => {
     const h = await rig();
     await h.read();

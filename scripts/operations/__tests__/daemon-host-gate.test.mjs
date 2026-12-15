@@ -344,6 +344,26 @@ describe('wrapper shutdown', () => {
     expect(h.procSignals.eventNames()).toEqual([]);
   });
 
+  it.each([0, 2])('waits for a zombie group to be reaped after EPERM with %i denied probes', async (deniedProbes) => {
+    const h = harness({ owners: [{ host: HOST_A, version: 'file' }] });
+    let probes = 0;
+    h.deps.killGroup = (_pid, signal) => {
+      if (signal === 0 && probes++ >= deniedProbes) {
+        throw Object.assign(new Error('reaped'), { code: 'ESRCH' });
+      }
+      throw Object.assign(new Error('zombie group'), { code: 'EPERM' });
+    };
+    const run = runGate({ cmd: 'd', args: [] }, h.deps);
+    await tick();
+    expect(() => h.children[0].emit('exit', 0, null)).not.toThrow();
+    expect(await run).toBe(0);
+    expect(probes).toBe(deniedProbes + 1);
+    expect(h.sleeps.filter((ms) => ms === 100)).toHaveLength(deniedProbes);
+    expect(h.files.has(h.deps.markerPath)).toBe(false);
+    expect(h.procSignals.eventNames()).toEqual([]);
+    expect(h.spawns).toHaveLength(1);
+  });
+
   it.each(['child-exit', 'SIGTERM', 'exit'])('handles denied process-group cleanup without throwing from %s', async (event) => {
     const h = harness({ owners: [{ host: HOST_A, version: 'file' }] });
     h.deps.killGroup = () => {
@@ -357,7 +377,7 @@ describe('wrapper shutdown', () => {
     }).not.toThrow();
     expect(await run).toBe(1);
     expect(h.files.has(h.deps.markerPath)).toBe(true);
-    expect(h.logs.join('\n')).toContain('signal SIGKILL failed (EPERM); operator cleanup required');
+    expect(h.logs.join('\n')).toContain('signal SIGKILL failed (EPERM); waiting for group death confirmation');
     expect(h.logs.join('\n')).toContain('death probe failed (EPERM)');
     expect(h.procSignals.eventNames()).toEqual([]);
     expect(h.spawns).toHaveLength(1);
@@ -717,8 +737,8 @@ describe('runGate while the daemon runs', () => {
     await tick();
     h.children[0].emit('exit', 0, null);
     expect(await run).toBe(1);
-    expect(probes).toBe(state === 'alive' ? 301 : 1);
-    expect(h.sleeps.filter((ms) => ms === 100)).toHaveLength(state === 'alive' ? 300 : 0);
+    expect(probes).toBe(301);
+    expect(h.sleeps.filter((ms) => ms === 100)).toHaveLength(300);
     expect(h.spawns).toHaveLength(1);
     expect(h.polls()).toBe(2);
     expect(h.logs.at(-1)).toContain(state === 'alive' ? 'still alive after 30000 ms' : 'death probe failed (EPERM)');

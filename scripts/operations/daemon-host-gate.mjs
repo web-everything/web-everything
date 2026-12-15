@@ -190,14 +190,15 @@ function startChild({ cmd, args }, { spawn, killGroup, processSignals, sleep, ki
   let completedCode = null; // the command's own exit code, recorded when it ends without a wrapper stop
   const grace = new AbortController();
   const done = new Promise((resolve) => { finish = resolve; });
-  const stop = (sig) => {
+  const stop = (sig, leaderExited = false) => {
     if (!ended && child?.pid) {
       try { killGroup(child.pid, sig); } catch (error) {
         if (error?.code !== 'ESRCH') {
-          // Event handlers must settle cleanup even when macOS refuses a zombie-only group.
-          // Keep the same closed failure in both ordinary and swap mode; EPERM is not proof of death.
-          cleanupFailed = true;
-          log(`host-gate: process group ${child.pid} signal ${sig} failed (${error?.code ?? 'unknown'}); operator cleanup required`);
+          // macOS may refuse a zombie-only group after its leader exits. Only
+          // ESRCH from the bounded death probe can clear that uncertainty.
+          const awaitingReap = leaderExited && error?.code === 'EPERM';
+          cleanupFailed ||= !awaitingReap;
+          log(`host-gate: process group ${child.pid} signal ${sig} failed (${error?.code ?? 'unknown'}); ${awaitingReap ? 'waiting for group death confirmation' : 'operator cleanup required'}`);
         }
       }
     }
@@ -224,8 +225,10 @@ function startChild({ cmd, args }, { spawn, killGroup, processSignals, sleep, ki
     for (let waited = 0; ; waited += GROUP_PROBE_MS) {
       try { killGroup(child.pid, 0); } catch (error) {
         if (error?.code === 'ESRCH') return true;
-        log(`host-gate: process group ${child.pid} death probe failed (${error?.code ?? 'unknown'}); exiting 1, operator cleanup required`);
-        return false;
+        if (error?.code !== 'EPERM' || waited >= GROUP_DEATH_TIMEOUT_MS) {
+          log(`host-gate: process group ${child.pid} death probe failed (${error?.code ?? 'unknown'}); exiting 1, operator cleanup required`);
+          return false;
+        }
       }
       if (waited >= GROUP_DEATH_TIMEOUT_MS) {
         log(`host-gate: process group ${child.pid} still alive after ${GROUP_DEATH_TIMEOUT_MS} ms; exiting 1, operator cleanup required`);
@@ -240,7 +243,7 @@ function startChild({ cmd, args }, { spawn, killGroup, processSignals, sleep, ki
     if (!revoking && !stopping) completedCode = code;
     // The leader can exit before workers (including on a natural exit). Do not
     // cancel escalation and release the gate while its process group can run.
-    stop('SIGKILL');
+    stop('SIGKILL', true);
     ended = true;
     grace.abort();
     for (const [sig, fn] of handlers) processSignals.removeListener(sig, fn);

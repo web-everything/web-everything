@@ -1,6 +1,6 @@
 /** PR #7865: exercise cleanup refusal and rollback through the gate and production ownership source. */
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, statSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGate } from '../../../operations/daemon-host-gate.mjs';
@@ -44,7 +44,7 @@ export default {
         thisHost: SELF, markerPath, maxPolls: 1, processSignals: signals,
         source: { readOwner: async () => ({ host: SELF, version: 'file' }) },
         spawn: () => child, watchSleep: () => { ready.resolve(); return pending(); },
-        sleep: pending, log() {},
+        sleep: async () => {}, log() {},
         killGroup: () => { throw Object.assign(new Error('zombie-group-denied'), { code: 'EPERM' }); },
       });
       await bounded(ready.promise);
@@ -55,11 +55,32 @@ export default {
         if (code !== 1 || !existsSync(markerPath) || signals.eventNames().length) violations.push('cleanup refusal did not settle closed with its marker retained');
       } catch (error) { violations.push(`child exit handler threw: ${error.message}`); }
 
+      {
+        const reaping = deferred(), reapedChild = new EventEmitter(); reapedChild.pid = 900003;
+        const reapedMarker = join(home, 'reaped.json');
+        let probes = 0;
+        const reaped = runGate({ cmd: 'fixture', args: [] }, {
+          thisHost: SELF, markerPath: reapedMarker, maxPolls: 1, processSignals: new EventEmitter(),
+          source: { readOwner: async () => ({ host: SELF, version: 'file' }) },
+          spawn: () => reapedChild, watchSleep: () => { reaping.resolve(); return pending(); },
+          sleep: async () => {}, log() {},
+          killGroup: (_pid, signal) => {
+            const code = signal === 0 && probes++ > 0 ? 'ESRCH' : 'EPERM';
+            throw Object.assign(new Error(code), { code });
+          },
+        });
+        await bounded(reaping.promise);
+        reapedChild.emit('exit', 0, null);
+        const code = await bounded(reaped);
+        observations.push({ reapedCode: code, probes, markerRetained: existsSync(reapedMarker) });
+        if (code !== 0 || probes !== 2 || existsSync(reapedMarker)) violations.push('transient zombie EPERM did not recover after ESRCH');
+      }
+
       // More gates than the attempt budget must remain active with a healthy API
       // even when a restarted reader encounters evidence an hour in the future.
-      {
-        let wall = WALL + 3_600_000, mono = 0;
-        const opts = { home: join(home, 'healthy-host'), thisHost: SELF, uid: statSync(home).uid,
+      for (const shift of [1000, 3_600_000]) {
+        let wall = WALL + shift, mono = 0;
+        const opts = { home: join(home, `healthy-host-${shift}`), thisHost: SELF, uid: statSync(home).uid,
           wallNow: () => wall, clock: () => mono, sleep: async (ms) => { mono += ms; }, log() {} };
         const makeSource = () => createGitHubOwnershipSource({ cache: createOwnerCache(opts), wallNow: opts.wallNow,
           ghApi: async (path) => ({ ok: true, status: 200, body: path.includes('/git/ref/')
@@ -74,10 +95,40 @@ export default {
             const role = await resolveHostRole({ thisHost: SELF, source, mode: 'cache', clock: opts.clock });
             if (role.role === 'active') active++;
           }
-          observations.push({ futureGenerationWindow: window, active, readers: sources.length });
+          observations.push({ shift, futureGenerationWindow: window, active, readers: sources.length });
           if (active !== sources.length) violations.push(`future generation refused ${sources.length - active} healthy gates in window ${window}`);
+          if (window === 0 && await sources[0].plan() !== 'live') violations.push(`rollback ${shift} ms did not retain live mode`);
           wall += TTL; mono += TTL;
         }
+      }
+
+      // A timestamp can be ahead of the clock inside the SAME generation window.
+      // Exercise both stale carried contents and more readers than the reservation budget.
+      for (const kind of ['ref', 'contents']) {
+        let mono = 0;
+        const caseHome = join(home, `same-window-${kind}`), dir = join(caseHome, '.claude', 'daemon-host-guard');
+        const sha = 'a'.repeat(40), window = Math.floor(WALL / TTL);
+        const body = (host) => ({ type: 'file', encoding: 'base64', content: Buffer.from(host).toString('base64') });
+        const ref = { object: { type: 'commit', sha } };
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(dir, `gen-${window}-1.json`), JSON.stringify({
+          v: 1, kind: 'owner-api-cache', host: SELF, gen: { window, k: 1 },
+          ref: { readAt: WALL + (kind === 'ref' ? 1000 : 0), status: 200, body: ref },
+          contents: { [sha]: { readAt: WALL + (kind === 'contents' ? 1000 : 0), body: body(SELF) } },
+        }), { mode: 0o600 });
+        const roles = [];
+        for (let i = 0; i < 18; i++) {
+          const cache = createOwnerCache({ home: caseHome, thisHost: SELF, uid: statSync(home).uid,
+            wallNow: () => WALL, clock: () => mono, sleep: async (ms) => { mono += ms; }, log() {} });
+          const source = createGitHubOwnershipSource({ cache,
+            // The wall clock stepped back 500 ms after this transaction's timestamp.
+            wallNow: () => WALL + 500,
+            ghApi: async (path) => ({ ok: true, status: 200, body: path.includes('/git/ref/') ? ref : body(OTHER) }) });
+          const result = await resolveHostRole({ thisHost: SELF, source, mode: 'cache', clock: () => mono });
+          roles.push(`${result.role}:${result.source}`);
+        }
+        observations.push({ sameWindow: kind, roles });
+        if (roles.some((role) => role !== 'standby:remote')) violations.push(`same-window ${kind} rollback reused ownership or exhausted attempts`);
       }
 
       for (const offline of [false, true]) {

@@ -61,6 +61,10 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
     && object(e.contents) && Object.keys(e.contents).length <= 2
     && Object.entries(e.contents).every(([s, c]) => sha(s) && keys(c, ['readAt', 'body']) && instant(c.readAt) && validOwnerContents(c.body))
     && ((e.ref.status === 404 && e.ref.body === null) || (e.ref.status === 200 && validOwnerRef(e.ref.body) && Object.hasOwn(e.contents, e.ref.body.object.sha)));
+  const regression = () => {
+    clockRegressed = true;
+    throw Object.assign(new Error('clock-regression'), { code: 'CLOCK_REGRESSION' });
+  };
   const newest = async () => {
     const names = await fs.readdir(dir);
     if (names.length > 512) throw unreadable('generation-limit:use-owner-cache.off-and-inspect');
@@ -73,8 +77,7 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
       // A future generation disables sharing: an ordinary miss would exhaust the
       // attempt budget for healthy gates while the future file remains on disk.
       if (Number(m[1]) > Math.floor(wallNow() / OWNER_CACHE_TTL_MS)) {
-        clockRegressed = true;
-        throw Object.assign(new Error('clock-regression'), { code: 'CLOCK_REGRESSION' });
+        regression();
       }
       let e;
       try { e = await secureRead(join(dir, name)); }
@@ -84,6 +87,10 @@ export function createOwnerCache({ thisHost, home = homedir(), fs = nodeFs, wall
         throw error;
       }
       if (!validEnvelope(e, Number(m[1]), Number(m[2]))) return null;
+      // Rollback can stay inside the same 22 s window. Treat future evidence as
+      // regression before carrying any contents or consuming another reservation.
+      const now = wallNow();
+      if (e.ref.readAt > now || Object.values(e.contents).some((c) => c.readAt > now)) regression();
       good('entry'); return e;
     }
     return null;
