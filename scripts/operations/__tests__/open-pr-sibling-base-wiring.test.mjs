@@ -118,7 +118,7 @@ it('continues survives planning, the submit payload and the sink', async () => {
   try {
     const git = vi.fn(() => { throw new Error('unexpected Git read'); });
     const siblingBase = vi.fn(() => ({ ok: true }));
-    const readRecords = vi.fn(() => JSON.stringify({ ref: 'lane/7357', sha: main, tests: 'green' }));
+    const readRecords = vi.fn(() => JSON.stringify({ ref: 'lane/7357', sha: main, tests: 'green', audit: 'NOT WEAKENED' }));
     const run = createPrLandRunner({ cwd, git, siblingBase, readRecords, env: {},
       canonicalAudit: () => ({ ok: true, sha }), prePrReview: () => ({ action: 'pass' }),
       prepGate: () => ({ ok: true }), readPrepBody: () => '',

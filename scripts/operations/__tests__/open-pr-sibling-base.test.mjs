@@ -898,6 +898,41 @@ describe('declared continuation parents', () => {
     const f = parent();
     sameRefusal(f, declare(f.tip), () => record('lane/7357', f.tip) + '\n' + record('lane/7357', f.tip, 'red'), 'no green build record');
   });
+  it('a green record without an audit keeps the refusal', () => {
+    const f = parent();
+    sameRefusal(f, declare(f.tip), () => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green' }), 'no green build record');
+  });
+  it('an invalid audit record never forwards a continuation exemption to the checker', () => {
+    const f = parent();
+    const sha = f.git(['rev-parse', 'HEAD']).trim();
+    const siblingBase = vi.fn(args => checkSiblingBase({ ...args, now: () => 0 }));
+    const readRecords = vi.fn(() => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green', audit: 'unknown' }));
+    sameRefusal({ ...f, run: (base, overrides, invocation) => f.run(base, { siblingBase, ...overrides }, {
+      argv: ['--ref=lane/own', '--base=main', '--sha=' + sha], ...invocation,
+    }) },
+      declare(f.tip), readRecords, 'no green build record');
+    expect(siblingBase).toHaveBeenCalledTimes(2);
+    for (const [args] of siblingBase.mock.calls) {
+      expect(args).toEqual({ git: f.git, ref: 'lane/own', sha, base: 'main' });
+    }
+    expect(readRecords).toHaveBeenCalledOnce();
+  });
+  it.each([undefined, '', 'approved'])('a weakened record without a valid ruling keeps the refusal (%s)', auditRuling => {
+    const f = parent();
+    sameRefusal(f, declare(f.tip), () => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green',
+      audit: 'WEAKENED', auditRuling, auditDisclosed: ['disclosed finding'] }), 'no green build record');
+  });
+  it.each([undefined, [], [' '], [42]])('a latest weakened record without valid disclosures supersedes green (%j)', auditDisclosed => {
+    const f = parent();
+    const latest = JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green', audit: 'WEAKENED', auditRuling: 'R1085', auditDisclosed });
+    sameRefusal(f, declare(f.tip), () => record('lane/7357', f.tip) + '\n' + latest, 'no green build record');
+  });
+  it('admits a weakened parent with a ruling and non-empty disclosures', () => {
+    const f = parent();
+    const readRecords = () => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green', audit: 'WEAKENED',
+      auditRuling: 'R1085', auditDisclosed: ['disclosed finding'] });
+    expect(f.run('main', { readRecords }, { continues: declare(f.tip) }).outcome).toBe('opened');
+  });
   it('a truncated newer negative ledger record cannot resurrect an older green continuation record', () => {
     const f = parent();
     const olderGreen = record('lane/7357', f.tip);
@@ -936,7 +971,7 @@ it('passes a parent with a green build record to the checker', () => {
   const sha = f.git(['rev-parse', 'HEAD']).trim();
   const tip = f.git(['rev-parse', 'lane/7357']).trim();
   const siblingBase = vi.fn(() => ({ ok: true }));
-  f.run('main', { siblingBase, readRecords: () => JSON.stringify({ ref: 'lane/7357', sha: tip, tests: 'green' }) },
+  f.run('main', { siblingBase, readRecords: () => JSON.stringify({ ref: 'lane/7357', sha: tip, tests: 'green', audit: 'NOT WEAKENED' }) },
     { continues: 'lane/7357@' + tip, argv: ['--ref=lane/own', '--base=main', '--sha=' + sha] });
   expect(siblingBase).toHaveBeenCalledWith({ git: f.git, ref: 'lane/own', sha, base: 'main', continues: { lane: 'lane/7357', sha: tip } });
 });

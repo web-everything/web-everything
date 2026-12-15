@@ -20,7 +20,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { readyRecordPath } from './fix-ready-record.mjs';
+import { buildReadyRecord, readyRecordPath } from './fix-ready-record.mjs';
 import { validSha } from './prototype-load.mjs';
 import { classifySubmit } from './open-pr.mjs';
 import { checkDuplicateBornAs } from '../lib/duplicate-bornas-added.mjs';
@@ -149,7 +149,7 @@ function continuationParent({ value, readRecords, warn }) {
   try { records = readRecords().split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)); }
   catch (error) { warn(`continues ignored: build record unreadable: ${error?.message || error}`); return null; }
   const latest = records.filter(r => r?.ref === lane && validSha(r.sha) && r.sha.toLowerCase() === sha).at(-1);
-  if (latest?.tests !== 'green') { warn(`continues ignored: no green build record for ${lane}@${sha.slice(0, 12)}`); return null; }
+  if (!latest || !buildReadyRecord(latest).ok) { warn(`continues ignored: no green build record for ${lane}@${sha.slice(0, 12)}`); return null; }
   return { lane, sha };
 }
 
