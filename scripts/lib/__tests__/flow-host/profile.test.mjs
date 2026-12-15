@@ -127,6 +127,25 @@ it('profile-shapes fail closed', async () => {
   ]) expect((await fixture({ ...R(8), [member]: value }).load()).refused).toEqual({ reason: 'invalid-profile', path });
 });
 
+it.each(['id', 'flow', 'policy', 'supersedes', 'host'])('profile URI refuses non-matching input: %s', async (member) => {
+  const profile = R(8);
+  if (member === 'id') profile.id = 'not a uri';
+  else if (member === 'host') profile.host.id = 'not a uri';
+  else profile[member] = { ...(profile[member] ?? ref), uri: 'not a uri' };
+  const path = member === 'id' ? '/id' : member === 'host' ? '/host/id' : `/${member}/uri`;
+  expect(new RegExp(schema.absUri.pattern).test('not a uri')).toBe(false);
+  expect(await fixture(profile).load()).toEqual({ enabled: true, refused: { reason: 'invalid-profile', path } });
+});
+it.each(['id', 'parent', 'approval'])('policy URI refuses non-matching input: %s', (member) => {
+  const chain = chained((company, repo) => {
+    if (member === 'id') repo.id = 'not a uri';
+    else if (member === 'approval') repo.loosens[0].approval.uri = 'not a uri';
+  });
+  if (member === 'parent') chain[1].parent.uri = 'not a uri';
+  const path = member === 'id' ? '/id' : member === 'parent' ? '/parent/uri' : '/loosens/0/approval/uri';
+  expect(p.resolvePolicy(chain)).toEqual({ ok: false, reason: 'invalid-policy', index: 1, path });
+});
+
 it('policy-vectors', () => {
   expect(p.resolvePolicy([R(66)]).ok).toBe(true);
   expect(p.resolvePolicy([R(66), R(67)]).ok).toBe(true);

@@ -85,6 +85,13 @@ it('tick-is-uri', () => {
   native.tick = tick.code.running;
   expect(makeRules().parityAgree({ row, tick })).not.toEqual([]);
 });
+it('tick and row URIs refuse non-matching input', () => {
+  const tick = R(58);
+  expect(new RegExp(schema.absUri.pattern).test('not a uri')).toBe(false);
+  throwsAt(() => tickRecord({ ...tick, id: 'not a uri' }), 'invalid-tick-id', '/id');
+  throwsAt(() => parityRow({ ...tick, id: 'not a uri' }, meta), 'invalid-tick-id', '/id');
+  throwsAt(() => parityRow(tick, { ...meta, producer: 'not a uri' }), 'invalid-row-meta', '');
+});
 it('parity-envelope', () => {
   const row = parityRow(bases.tick, meta);
   expect(Object.keys(row).sort()).toEqual([...evidence.evidence.required].sort());

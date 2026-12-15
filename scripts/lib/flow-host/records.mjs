@@ -26,6 +26,7 @@ export function stepSetText(steps) {
 }
 
 export function tickRecord(input) {
+  if (input && Object.hasOwn(input, 'id') && (typeof input.id !== 'string' || !new RegExp(PATTERNS.absUri).test(input.id))) fail('invalid-tick-id', '/id');
   // Actual entries may be step-only observations; the envelope records their steps
   // without inventing execution metadata. Full execution checks belong to the host.
   const shape = {
