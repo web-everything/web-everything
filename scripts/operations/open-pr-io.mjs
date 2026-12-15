@@ -20,6 +20,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { readyRecordPath } from './fix-ready-record.mjs';
+import { jsonLines, validSha } from './prototype-load.mjs';
 import { classifySubmit } from './open-pr.mjs';
 import { checkDuplicateBornAs } from '../lib/duplicate-bornas-added.mjs';
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -136,6 +138,20 @@ function failedGate(e, loadSettings) {
 export { createPrDiffStatReader, OPEN_PR_MAX_NON_TEST_LINES, measureNonTestLines } from '../lib/pr-size-admission.mjs';
 import { createGitReader, checkSiblingBase } from '../lib/pr-size-admission.mjs';
 
+/** A declaration needs the latest green build record for its exact ref and tip. */
+function continuationParent({ value, readRecords, warn }) {
+  if (!value) return null;
+  const match = typeof value === 'string' && /^(lane\/[a-z0-9][a-z0-9._-]{0,99})@([0-9a-f]{40})$/.exec(value);
+  if (!match || match[1].includes('..')) { warn('continues ignored: malformed'); return null; }
+  const [, lane, sha] = match;
+  let records;
+  try { records = jsonLines(readRecords()); }
+  catch (error) { warn(`continues ignored: build record unreadable: ${error?.message || error}`); return null; }
+  const latest = records.filter(r => r?.ref === lane && validSha(r.sha) && r.sha.toLowerCase() === sha).at(-1);
+  if (latest?.tests !== 'green') { warn(`continues ignored: no green build record for ${lane}@${sha.slice(0, 12)}`); return null; }
+  return { lane, sha };
+}
+
 /**
  * The runner the declaration is injected with. ONE spawn; `spawn` is injected so every branch of
  * `classifySubmit` is reachable with no `gh`, no network and no PR.
@@ -148,12 +164,12 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   // outcome before any gh call (never a crash where run.mjs builds the sinks). An explicit `env` skips resolution;
   // a caller that injected `spawn` is a rehearsal/test and writes no shim.
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
-  git: gitOpt, siblingBase = checkSiblingBase,
+  git: gitOpt, siblingBase = checkSiblingBase, readRecords = () => readFileSync(readyRecordPath(), 'utf8'),
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
   dupBornAs = spawn !== spawnSync ? () => [] : ({ env: execEnv, ...opts }) => checkDuplicateBornAs({ ...opts, exec: (cmd, args) => execFileSync(cmd, args, { cwd, env: execEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }) }),
 } = {}) {
   const git = gitOpt === undefined ? createGitReader(cwd) : gitOpt;
-  return ({ argv, skipPrePrReview = '', actor = '', operatorInstruction = '' }) => {
+  return ({ argv, continues = '', skipPrePrReview = '', actor = '', operatorInstruction = '' }) => {
     const checking = argv.includes('--check');
     if (checking) argv = argv.filter(a => a !== '--dry-run');
     const blockers = [];
@@ -233,8 +249,10 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
       audit?.message || 'canonical audit check returned no decision', audit?.sha || arg('sha'));
     if (audit?.sha) argv = [...argv.filter(a => !a.startsWith('--sha=')), `--sha=${audit.sha}`];
     if (!argv.includes('--dry-run')) {
+      const parent = continuationParent({ value: continues, readRecords,
+        warn: message => process.stderr.write(`open-pr: WARNING — ${String(message).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ')}\n`) });
       let history;
-      try { history = siblingBase({ git, ref: arg('ref'), sha: arg('sha'), base: arg('base') || 'main' }); }
+      try { history = siblingBase({ git, ref: arg('ref'), sha: arg('sha'), base: arg('base') || 'main', ...(parent ? { continues: parent } : {}) }); }
       catch (error) { history = { ok: false, reason: 'sibling-base-unknown', detail: String(error?.message || error) }; }
       if (history?.ok !== true) collect('sibling-base', history?.reason || 'sibling-base-unknown', history?.detail || 'No usable sibling history evidence');
     }
@@ -274,7 +292,7 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
 export function createOpenPrSinks({ run = createPrLandRunner() } = {}) {
   return {
     ['open-pr.submit']: async (payload) => {
-      const out = run({ argv: payload.argv, skipPrePrReview: payload.skipPrePrReview, actor: payload.actor, operatorInstruction: payload.operatorInstruction });
+      const out = run({ argv: payload.argv, continues: payload.continues, skipPrePrReview: payload.skipPrePrReview, actor: payload.actor, operatorInstruction: payload.operatorInstruction });
       // A REQUESTED `--dry-run` classifies as `unrun` too (it opens nothing, by design), but it is not the
       // "environment could not complete" case this throw exists for — the caller asked for a rehearsal and
       // got one. Throwing here misreports a working preview as a failure (found dogfooding this operation's

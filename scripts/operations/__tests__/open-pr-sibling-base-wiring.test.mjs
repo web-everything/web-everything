@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createPrLandRunner } from '../open-pr-io.mjs';
+import { openPrOperation } from '../open-pr.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createOpenPrSinks, createPrLandRunner } from '../open-pr-io.mjs';
 
 const sha = 'a'.repeat(40);
 const main = 'b'.repeat(40);
@@ -106,4 +110,31 @@ describe('sibling-base admission with injected publishing IO', () => {
     expect(f.spawn).toHaveBeenCalledOnce();
     expect(f.spawn.mock.calls[0][1]).toContain('--check');
   });
+});
+
+
+it('continues survives planning, the submit payload and the sink', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'continuation-wiring-'));
+  try {
+    const git = vi.fn(() => { throw new Error('unexpected Git read'); });
+    const siblingBase = vi.fn(() => ({ ok: true }));
+    const readRecords = vi.fn(() => JSON.stringify({ ref: 'lane/7357', sha: main, tests: 'green' }));
+    const run = createPrLandRunner({ cwd, git, siblingBase, readRecords, env: {},
+      canonicalAudit: () => ({ ok: true, sha }), prePrReview: () => ({ action: 'pass' }),
+      prepGate: () => ({ ok: true }), readPrepBody: () => '',
+      spawn: () => ({ status: 0, stdout: JSON.stringify({ pr: 7379 }) }),
+    });
+    const decl = openPrOperation({ parkLabels: ['review:pending'] });
+    const step = name => decl.steps.find(s => s.name === name).step;
+    for (const continues of ['lane/7357@' + main, undefined]) {
+      siblingBase.mockClear();
+      const verdict = step('plan').fn({ input: { ref: 'lane/own', base: 'main', bodyFile: join(cwd, 'body.md'), mode: 'park', parkLabel: 'review:pending', continues } });
+      const payload = step('submit').effects({ verdict })[0].payload;
+      await createOpenPrSinks({ run })['open-pr.submit'](payload);
+      expect(siblingBase).toHaveBeenCalledWith({ git, ref: 'lane/own', sha, base: 'main',
+        ...(continues ? { continues: { lane: 'lane/7357', sha: main } } : {}) });
+    }
+    expect(readRecords).toHaveBeenCalledOnce();
+    expect(git).not.toHaveBeenCalled();
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
