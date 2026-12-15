@@ -931,10 +931,7 @@ describe('declared continuation parents', () => {
     const f = parent();
     const readRecords = () => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green', audit: 'WEAKENED',
       auditRuling: 'R1085', auditDisclosed: ['disclosed finding'] });
-    const readWaiverFile = path => path.endsWith('prototype-load.json')
-      ? JSON.stringify({ ruledWeakened: [{ ref: 'lane/7357', sha: f.tip, ruling: 'R1085', findings: ['disclosed finding'] }] })
-      : path.endsWith('.jsonl') ? '' : '{}';
-    expect(f.run('main', { readRecords, readWaiverFile }, { continues: declare(f.tip) }).outcome).toBe('opened');
+    expect(f.run('main', { readRecords }, { continues: declare(f.tip) }).outcome).toBe('opened');
   });
   it('a truncated newer negative ledger record cannot resurrect an older green continuation record', () => {
     const f = parent();

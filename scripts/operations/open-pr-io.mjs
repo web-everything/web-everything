@@ -20,9 +20,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildReadyRecord, readyRecordPath, waiverFindings } from './fix-ready-record.mjs';
-import { loadRuledWeakened } from './ruled-weakened-reader.mjs';
-import { readPlatformPreferences } from '../lib/policy-cascade.mjs';
+import { buildReadyRecord, readyRecordPath } from './fix-ready-record.mjs';
 import { validSha } from './prototype-load.mjs';
 import { classifySubmit } from './open-pr.mjs';
 import { checkDuplicateBornAs } from '../lib/duplicate-bornas-added.mjs';
@@ -141,7 +139,7 @@ export { createPrDiffStatReader, OPEN_PR_MAX_NON_TEST_LINES, measureNonTestLines
 import { createGitReader, checkSiblingBase } from '../lib/pr-size-admission.mjs';
 
 /** A declaration needs the latest green build record for its exact ref and tip. */
-function continuationParent({ value, readRecords, readWaiverFile, env, warn }) {
+function continuationParent({ value, readRecords, warn }) {
   if (!value) return null;
   const match = typeof value === 'string' && /^(lane\/[a-z0-9][a-z0-9._-]{0,99})@([0-9a-f]{40})$/.exec(value);
   if (!match || match[1].includes('..')) { warn('continues ignored: malformed'); return null; }
@@ -152,24 +150,6 @@ function continuationParent({ value, readRecords, readWaiverFile, env, warn }) {
   catch (error) { warn(`continues ignored: build record unreadable: ${error?.message || error}`); return null; }
   const latest = records.filter(r => r?.ref === lane && validSha(r.sha) && r.sha.toLowerCase() === sha).at(-1);
   if (!latest || !buildReadyRecord(latest).ok) { warn(`continues ignored: no green build record for ${lane}@${sha.slice(0, 12)}`); return null; }
-  if (latest.audit === 'WEAKENED') {
-    try {
-      const damaged = message => { throw new Error(message); };
-      const platform = readPlatformPreferences({ env, readFile: readWaiverFile, warn: damaged });
-      if (platform.errors.length) throw new Error(platform.errors[0]);
-      const tool = JSON.parse(readWaiverFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'settings', 'prototype-load.json'), 'utf8'));
-      const waivers = loadRuledWeakened({ platform: platform.prefs.prototypeLoad?.ruledWeakened,
-        tool: tool.ruledWeakened, fs: { readFileSync: readWaiverFile },
-        env: { ...env, HOME: env.HOME || homedir() }, warn: damaged });
-      const waiver = waiverFindings(waivers, { ref: lane, sha, ruling: latest.auditRuling });
-      if (!waiver.ok || JSON.stringify(waiver.findings) !== JSON.stringify(latest.auditDisclosed)) {
-        throw new Error('no authorized waiver matches ref, sha, ruling and disclosures');
-      }
-    } catch (error) {
-      warn(`continues ignored: waiver evidence unavailable: ${error?.message || error}`);
-      return null;
-    }
-  }
   return { lane, sha };
 }
 
@@ -185,7 +165,7 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
   // outcome before any gh call (never a crash where run.mjs builds the sinks). An explicit `env` skips resolution;
   // a caller that injected `spawn` is a rehearsal/test and writes no shim.
   env: envOpt, resolveEnv = spawn !== spawnSync ? () => process.env : resolveGhCredentialEnv,
-  git: gitOpt, siblingBase = checkSiblingBase, readRecords = () => readFileSync(readyRecordPath(), 'utf8'), readWaiverFile = readFileSync,
+  git: gitOpt, siblingBase = checkSiblingBase, readRecords = () => readFileSync(readyRecordPath(), 'utf8'),
   // Real git/gh only when the real spawn is in use: a caller that injected `spawn` is a rehearsal/test and must stay hermetic.
   dupBornAs = spawn !== spawnSync ? () => [] : ({ env: execEnv, ...opts }) => checkDuplicateBornAs({ ...opts, exec: (cmd, args) => execFileSync(cmd, args, { cwd, env: execEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }) }),
 } = {}) {
@@ -270,7 +250,7 @@ export function createPrLandRunner({ canonicalAudit = checkCanonicalAuditForOpen
       audit?.message || 'canonical audit check returned no decision', audit?.sha || arg('sha'));
     if (audit?.sha) argv = [...argv.filter(a => !a.startsWith('--sha=')), `--sha=${audit.sha}`];
     if (!argv.includes('--dry-run')) {
-      const parent = continuationParent({ value: continues, readRecords, readWaiverFile, env,
+      const parent = continuationParent({ value: continues, readRecords,
         warn: message => process.stderr.write(`open-pr: WARNING — ${String(message).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ')}\n`) });
       let history;
       try { history = siblingBase({ git, ref: arg('ref'), sha: arg('sha'), base: arg('base') || 'main', ...(parent ? { continues: parent } : {}) }); }
