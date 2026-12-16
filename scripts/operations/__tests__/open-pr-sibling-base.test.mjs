@@ -12,7 +12,10 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 function fixture({ ownCommit = true } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'sibling-base-'));
   dirs.push(cwd);
-  const git = (args, options = {}) => execFileSync('git', args, { cwd, encoding: 'utf8', ...options });
+  const git = (args, options = {}) => execFileSync('git', args, { cwd, encoding: 'utf8',
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+      HOME: cwd, XDG_CONFIG_HOME: cwd, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_COUNT: '0',
+      GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }, maxBuffer: 8 * 1024 * 1024, ...options });
   git(['init', '-q', '-b', 'main']);
   git(['config', 'user.email', 'fixture@example.test']);
   git(['config', 'user.name', 'Fixture']);
@@ -30,14 +33,14 @@ function fixture({ ownCommit = true } = {}) {
   git(['checkout', '-qb', 'lane/own']);
   if (ownCommit) commit('own', 'own change');
   const calls = [];
-  const run = (base = 'main', overrides = {}) => createPrLandRunner({
+  const run = (base = 'main', overrides = {}, invocation = {}) => createPrLandRunner({
     cwd, git, canonicalAudit: () => ({ ok: true }), prePrReview: () => ({ action: 'pass' }),
     prepGate: () => ({ ok: true }), readPrepBody: () => '', env: {},
     spawn: (_cmd, argv) => {
       calls.push(argv);
       return { status: 0, stdout: JSON.stringify(argv.includes('--check') ? { reason: 'check-ok' } : { pr: 7379 }) };
     }, ...overrides,
-  })({ argv: ['--ref=lane/own', `--base=${base}`] });
+  })({ argv: ['--ref=lane/own', `--base=${base}`], ...invocation });
   return { git, commit, run, calls };
 }
 
@@ -798,4 +801,177 @@ describe('open-pr sibling base: own-range roots', () => {
     expect(containment(reads)).toHaveLength(1);
     expect(containment(reads)[0]).toContain(`--contains=${ids.at(-1)}`);
   });
+});
+
+
+describe('declared continuation parents', () => {
+  const record = (ref, sha, tests = 'green') => JSON.stringify({ ref, sha, tests, audit: 'NOT WEAKENED' });
+  const green = (ref, sha) => () => record(ref, sha);
+  const declare = sha => 'lane/7357@' + sha;
+  function parent(local = false) {
+    const f = fixture();
+    const tip = f.git(['rev-parse', 'lane/7357']).trim();
+    if (!local) f.git(['branch', '-D', 'lane/7357']);
+    return { ...f, tip, run: (base, overrides = {}, invocation) => f.run(base, {
+      siblingBase: args => checkSiblingBase({ ...args, now: () => 0 }), ...overrides,
+    }, invocation) };
+  }
+  function sameRefusal(f, value, readRecords, warning) {
+    const before = f.run();
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const after = f.run('main', { readRecords }, { continues: value });
+      expect(after.outcome).toBe('refused');
+      expect({ reason: after.reason, detail: after.detail }).toEqual({ reason: before.reason, detail: before.detail });
+      if (warning) expect(stderr.mock.calls.flat().join('')).toContain('open-pr: WARNING — continues ignored: ' + warning);
+      else expect(stderr.mock.calls.flat().join('')).not.toContain('continues ignored:');
+    } finally { stderr.mockRestore(); }
+  }
+  it('admits a remote-only continuation parent declared at its exact tip with a green build record', () => {
+    const f = parent();
+    expect(f.run()).toMatchObject({ outcome: 'refused', reason: 'sibling-base-unknown', detail: expect.stringContaining('missing lane creation evidence for lane/7357') });
+    expect(f.run('main', { readRecords: green('lane/7357', f.tip) }, { continues: declare(f.tip) }).outcome).toBe('opened');
+  });
+  it('admits a declared parent that has a local creation record', () => {
+    const f = parent(true);
+    expect(f.run()).toMatchObject({ reason: 'sibling-base', detail: expect.stringContaining('lane/7357') });
+    expect(f.run('main', { readRecords: green('lane/7357', f.tip) }, { continues: declare(f.tip) }).outcome).toBe('opened');
+  });
+  it('a declaration naming another lane keeps the refusal', () => {
+    const f = parent();
+    sameRefusal(f, 'lane/other@' + f.tip, green('lane/other', f.tip));
+  });
+  it.each([false, true])('a moved parent keeps the refusal, declaring new tip=%s', latest => {
+    const f = parent();
+    f.git(['checkout', '-qb', 'temporary', f.tip]);
+    f.commit('later', 'later');
+    const moved = f.git(['rev-parse', 'HEAD']).trim();
+    f.git(['update-ref', 'refs/remotes/origin/lane/7357', moved]);
+    f.git(['checkout', 'lane/own']);
+    const declared = latest ? moved : f.tip;
+    sameRefusal(f, declare(declared), green('lane/7357', declared));
+  });
+  it('an older declared sha does not exempt a contained newer tip', () => {
+    const f = parent();
+    const older = f.git(['rev-parse', f.tip + '~1']).trim();
+    sameRefusal(f, declare(older), green('lane/7357', older));
+  });
+  it('a second carried lane is still judged', () => {
+    const f = parent();
+    f.git(['checkout', '-qb', 'temporary', 'main']);
+    f.commit('other', 'other');
+    f.git(['update-ref', 'refs/remotes/origin/lane/other', 'HEAD']);
+    f.git(['checkout', 'lane/own']);
+    f.git(['merge', '--no-edit', 'temporary']);
+    const out = f.run('main', { readRecords: green('lane/7357', f.tip) }, { continues: declare(f.tip) });
+    expect(out).toMatchObject({ reason: 'sibling-base-unknown', detail: expect.stringContaining('lane/other') });
+    expect(out.detail).not.toContain('lane/7357');
+  });
+  it.each(['upper', 'short', 'dots', 'main', 'missing'])('a malformed declaration is ignored (%s)', kind => {
+    const f = parent();
+    const value = { upper: declare(f.tip.toUpperCase()), short: declare(f.tip.slice(1)), dots: 'lane/../7357@' + f.tip, main: 'main@' + f.tip, missing: 'lane/7357' }[kind];
+    sameRefusal(f, value, green('lane/7357', f.tip), 'malformed');
+  });
+  it('a failed ancestry probe for the declared parent refuses', () => {
+    const f = parent();
+    const head = f.git(['rev-parse', 'HEAD']).trim();
+    const git = (args, opts) => {
+      if (args.join(' ') === ['merge-base', '--is-ancestor', f.tip, head].join(' ')) throw Object.assign(new Error('injected ancestry failure'), { status: 128 });
+      return f.git(args, opts);
+    };
+    expect(checkSiblingBase({ git, ref: 'lane/own', sha: head, continues: { lane: 'lane/7357', sha: f.tip }, now: () => 0 }))
+      .toMatchObject({ reason: 'sibling-base-unknown', detail: 'Cannot establish sibling history: injected ancestry failure' });
+  });
+  it('a forged declaration with no build record keeps the refusal', () => {
+    const f = parent();
+    sameRefusal(f, declare(f.tip), () => '', 'no green build record');
+  });
+  it.each(['ref', 'sha'])('a build record for another ref or sha does not count (%s)', kind => {
+    const f = parent();
+    sameRefusal(f, declare(f.tip), green(kind === 'ref' ? 'lane/7357-c2' : 'lane/7357', kind === 'sha' ? f.git(['rev-parse', 'HEAD']).trim() : f.tip), 'no green build record');
+  });
+  it('an upper-case sha in the record still matches', () => {
+    const f = parent();
+    expect(f.run('main', { readRecords: green('lane/7357', f.tip.toUpperCase()) }, { continues: declare(f.tip) }).outcome).toBe('opened');
+  });
+  it('a non-green latest record does not count', () => {
+    const f = parent();
+    sameRefusal(f, declare(f.tip), () => record('lane/7357', f.tip) + '\n' + record('lane/7357', f.tip, 'red'), 'no green build record');
+  });
+  it('a green record without an audit keeps the refusal', () => {
+    const f = parent();
+    sameRefusal(f, declare(f.tip), () => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green' }), 'no green build record');
+  });
+  it('an invalid audit record never forwards a continuation exemption to the checker', () => {
+    const f = parent();
+    const sha = f.git(['rev-parse', 'HEAD']).trim();
+    const siblingBase = vi.fn(args => checkSiblingBase({ ...args, now: () => 0 }));
+    const readRecords = vi.fn(() => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green', audit: 'unknown' }));
+    sameRefusal({ ...f, run: (base, overrides, invocation) => f.run(base, { siblingBase, ...overrides }, {
+      argv: ['--ref=lane/own', '--base=main', '--sha=' + sha], ...invocation,
+    }) },
+      declare(f.tip), readRecords, 'no green build record');
+    expect(siblingBase).toHaveBeenCalledTimes(2);
+    for (const [args] of siblingBase.mock.calls) {
+      expect(args).toEqual({ git: f.git, ref: 'lane/own', sha, base: 'main' });
+    }
+    expect(readRecords).toHaveBeenCalledOnce();
+  });
+  it.each([undefined, '', 'approved'])('a weakened record without a valid ruling keeps the refusal (%s)', auditRuling => {
+    const f = parent();
+    sameRefusal(f, declare(f.tip), () => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green',
+      audit: 'WEAKENED', auditRuling, auditDisclosed: ['disclosed finding'] }), 'no green build record');
+  });
+  it.each([undefined, [], [' '], [42]])('a latest weakened record without valid disclosures supersedes green (%j)', auditDisclosed => {
+    const f = parent();
+    const latest = JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green', audit: 'WEAKENED', auditRuling: 'R1085', auditDisclosed });
+    sameRefusal(f, declare(f.tip), () => record('lane/7357', f.tip) + '\n' + latest, 'no green build record');
+  });
+  it('admits a weakened parent with a ruling and non-empty disclosures', () => {
+    const f = parent();
+    const readRecords = () => JSON.stringify({ ref: 'lane/7357', sha: f.tip, tests: 'green', audit: 'WEAKENED',
+      auditRuling: 'R1085', auditDisclosed: ['disclosed finding'] });
+    expect(f.run('main', { readRecords }, { continues: declare(f.tip) }).outcome).toBe('opened');
+  });
+  it('a truncated newer negative ledger record cannot resurrect an older green continuation record', () => {
+    const f = parent();
+    const olderGreen = record('lane/7357', f.tip);
+    const truncatedRed = record('lane/7357', f.tip, 'red').slice(0, -1);
+    const readRecords = vi.fn(() => olderGreen + '\n' + truncatedRed);
+    sameRefusal(f, declare(f.tip), readRecords, 'build record unreadable:');
+    expect(readRecords).toHaveBeenCalledTimes(1);
+    expect(f.calls.at(-1)).toContain('--check');
+  });
+  it('an unreadable ledger keeps the refusal, and --dry-run reads nothing', () => {
+    const f = parent();
+    const readRecords = vi.fn(() => { throw new Error('unreadable\nledger'); });
+    sameRefusal(f, declare(f.tip), readRecords, 'build record unreadable: unreadable ledger');
+    readRecords.mockClear();
+    const siblingBase = vi.fn();
+    f.run('main', { readRecords, siblingBase }, { argv: ['--ref=lane/own', '--dry-run'], continues: declare(f.tip) });
+    expect(readRecords).not.toHaveBeenCalled();
+    expect(siblingBase).not.toHaveBeenCalled();
+  });
+  it('no declaration reads no ledger or extra Git', () => {
+    const f = parent();
+    const reads = [];
+    const git = (args, opts) => { reads.push(args); return f.git(args, opts); };
+    const readRecords = vi.fn(() => { throw new Error('must not read'); });
+    f.run('main', { git, readRecords });
+    const baseline = reads.splice(0);
+    f.run('main', { git, readRecords }, { continues: '' });
+    expect(reads).toEqual(baseline);
+    expect(readRecords).not.toHaveBeenCalled();
+  });
+});
+
+
+it('passes a parent with a green build record to the checker', () => {
+  const f = fixture();
+  const sha = f.git(['rev-parse', 'HEAD']).trim();
+  const tip = f.git(['rev-parse', 'lane/7357']).trim();
+  const siblingBase = vi.fn(() => ({ ok: true }));
+  f.run('main', { siblingBase, readRecords: () => JSON.stringify({ ref: 'lane/7357', sha: tip, tests: 'green', audit: 'NOT WEAKENED' }) },
+    { continues: 'lane/7357@' + tip, argv: ['--ref=lane/own', '--base=main', '--sha=' + sha] });
+  expect(siblingBase).toHaveBeenCalledWith({ git: f.git, ref: 'lane/own', sha, base: 'main', continues: { lane: 'lane/7357', sha: tip } });
 });
