@@ -283,15 +283,15 @@ afterEach(() => { if (base) rmSync(base, { recursive: true, force: true }); });
     expectRegistryDropped(1);
   });
 
-  // A git shim that acts only on a fetch run inside a `.clone-*` staging dir: it records what the pool directory
-  // holds at that moment and, while `fail-fetch` exists, dies like a killed fetch.
+  // Inject failure before the initial checkout in both staging and the old live destination, so reverting
+  // staging still exercises failed-fetch cleanup. Ignore ordinary refresh fetches after publication.
   function stagingFetchShim() {
     const real = execFileSync('which', ['git'], { env: process.env, encoding: 'utf8' }).trim();
     writeFileSync(join(base, 'bin/git'), `#!/bin/sh
 case "$(pwd -P)" in
-  */.clone-*)
+  */.clone-*|*/lane-2)
     for a in "$@"; do
-      if [ "$a" = fetch ]; then
+      if [ "$a" = fetch ] && ! "${real}" rev-parse --verify HEAD >/dev/null 2>&1; then
         { echo "--- fetch"; ls -a "${poolDir}"; } >> "${base}/fetch-listing.txt"
         if [ -f "${base}/fail-fetch" ]; then echo 'fixture: fetch killed' >&2; exit 1; fi
       fi
@@ -307,6 +307,7 @@ exec "${real}" "$@"
     writeFileSync(join(base, 'fail-fetch'), '');
     const failed = acquire(['--hard-max=4', '--growth-max-new=1']);
     expect(failed.status, failed.stderr).not.toBe(0);
+    expect(failed.stderr).toContain('fixture: fetch killed');
     expect(existsSync(lane(2))).toBe(false);
     expect(readdirSync(poolDir).filter(name => name.startsWith('.clone-'))).toEqual([]);
     rmSync(join(base, 'fail-fetch'));
@@ -360,6 +361,48 @@ exec "${real}" "$@"
     expect(body).not.toMatch(/mkdirSync\(dest\b/);
     for (const verb of ['init', 'remote', 'fetch']) expect(body).not.toMatch(new RegExp(`\\['${verb}'[^\\n]*\\], dest\\)`));
   });
+
+  it('L1f a primary acquire during lane-launched fetch succeeds and survives the losing rename', () => {
+    hold(1);
+    const real = execFileSync('which', ['git'], { env: process.env, encoding: 'utf8' }).trim();
+    const marker = join(base, 'primary-acquire.json');
+    const winnerLease = join(base, 'winner-lease.txt');
+    const primaryArgs = cliArgs('acquire', ['--session=primary-contender', '--no-reap', '--no-cache',
+      '--hard-max=4', '--growth-max-new=1']);
+    // A synchronous barrier at fetch entry: the first clone cannot finish until the primary has scanned
+    // the pool and attempted growth. Intercept the old live destination too, so this catches a regression.
+    writeFileSync(join(base, 'bin/git'), `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { basename } = require('node:path');
+const args = process.argv.slice(2), dir = basename(process.cwd());
+if (args.includes('fetch') && (dir.startsWith('.clone-') || dir === 'lane-2') && !existsSync(${JSON.stringify(marker)})) {
+  writeFileSync(${JSON.stringify(marker)}, '{}');
+  const result = spawnSync(process.execPath, ${JSON.stringify(primaryArgs)}, {
+    cwd: ${JSON.stringify(primary)}, env: { ...process.env, CLAUDE_CODE_SESSION_ID: 'primary-contender' },
+    encoding: 'utf8', timeout: 15000, maxBuffer: 2 * 1024 * 1024,
+  });
+  writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ status: result.status, signal: result.signal,
+    error: result.error?.message, stdout: result.stdout, stderr: result.stderr }));
+  if (result.status === 0) writeFileSync(${JSON.stringify(winnerLease)}, readFileSync(${JSON.stringify(leaseFile(2))}));
+}
+const result = spawnSync(${JSON.stringify(real)}, args, { stdio: 'inherit', timeout: 15000 });
+process.exit(result.status ?? 1);
+`, { mode: 0o755 });
+    const before = snapshot(lane(3));
+    const loser = acquire(['--hard-max=4', '--growth-max-new=1', '--no-cache']);
+    const winner = JSON.parse(readFileSync(marker, 'utf8'));
+    expect(winner.error, winner.stderr).toBeUndefined();
+    expect(winner.signal, winner.stderr).toBeNull();
+    expect(success(winner).path).toBe(lane(2));
+    expect(winner.stderr).not.toContain('eligibility probe failed');
+    expect(loser.status, loser.stderr).not.toBe(0);
+    expect(loser.stderr).toMatch(/ENOTEMPTY|EEXIST/);
+    expect(readFileSync(leaseFile(2), 'utf8')).toBe(readFileSync(winnerLease, 'utf8'));
+    expect(git(['rev-parse', 'HEAD'], lane(2))).toBe(git(['rev-parse', 'origin/main'], primary));
+    expect(readdirSync(poolDir).filter(name => name.startsWith('.clone-'))).toEqual([]);
+    expect(snapshot(lane(3))).toEqual(before);
+  }, 40_000);
 
   it('L3 contention: the loser grows, and both lanes are isolated', async () => {
     const before = snapshot(lane(3));
