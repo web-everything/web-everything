@@ -147,6 +147,31 @@ function joinedAdvisoryHandoffRoute(repair, labels, view) {
     && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
 }
 
+function sendBackRepairRoute(repair, labels, view, env) {
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const rna = repair.rulingNotAddressed;
+  if (!object(rna) || rna.source !== 'operator-send-back'
+    || !object(rna.rung) || rna.rung.id !== 'operator-send-back'
+    || !Array.isArray(rna.matches) || rna.matches.length === 0
+    || !Array.from(rna.matches).every(match => object(match) && match.source === 'operator-send-back'
+      && object(match.finding) && typeof match.finding.key === 'string' && match.finding.key.trim().length > 0)) return false;
+  const keys = new Set(rna.matches.map(match => match.finding.key));
+  if ('openOperatorSendBacks' in repair && (!Array.isArray(repair.openOperatorSendBacks)
+    || !Array.from(repair.openOperatorSendBacks).every(item => object(item)
+      && typeof item.id === 'string' && item.id.trim().length > 0 && keys.has(item.id)))) return false;
+  if ('joinedInputs' in repair) {
+    const ji = repair.joinedInputs;
+    if (!object(ji) || typeof ji.head !== 'string' || !/^[0-9a-f]{40}$/.test(ji.head)
+      || ji.head !== repair.headRefOid || !Array.isArray(ji.ciFailures) || !Array.isArray(ji.reviewFindings)) return false;
+  }
+  return !repair.mqFailureRecovery && repair.isConflict !== true && repair.advisoryHandoff !== true
+    && Array.isArray(repair.labels) && repair.labels.includes('review:changes') && labels.includes('review:changes')
+    && !['review:accepted', 'advisory:accepted', 'review:pending', 'review:awaiting-advisory', 'merge-status:conflicting']
+      .some(label => labels.includes(label))
+    && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main'
+    && referralPendingEnforcementEnabled(env);
+}
+
 /**
  * SHIP-WM-278 + FLOW-DMN-080 — red-team:pending blocks merge, not an eligible fix push. The eligible set is closed:
  * the advisory-fix route (E1), a default-base conflict bounce (E2), a plain review:changes send-back (E3), and an
@@ -157,8 +182,11 @@ function joinedAdvisoryHandoffRoute(repair, labels, view) {
  * or a block-ruled-referral repair with identified referral evidence and enabled head-bound enforcement, live review:human/review:changes, no accepted
  * review/advisory verdict, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E6),
  * or a ruling-not-addressed ladder repair with identified findings/rung and enabled head-bound enforcement,
- * live review:human, no acceptance or pending review, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E7).
- * E1-E7 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
+ * live review:human, no acceptance or pending review, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E7),
+ * or an unaddressed-operator-send-back repair (E8): mode ruling-not-addressed with operator-send-back ruling/rung/matches,
+ * only matching open send-backs, joined evidence (if present) bound to the planned head, planned/live review:changes,
+ * no acceptance, pending review, conflict, MQ recovery or advisory handoff, MERGEABLE on main and head-bound enforcement enabled.
+ * E1-E8 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
  * relies on head-bound red-team enforcement being enabled.
  * These are launch-only exemptions: they grant nothing at merge or any push-side check. Each route is
  * derived from the planned route plus live labels/mergeable/base/head read at this call. Excluded routes win over
@@ -174,6 +202,7 @@ export function pendingExemptRoute(repair, labels, view, env = process.env) {
   // Bind to the planned head: a repair planned for an older head cannot waive pending on a replacement head.
   // A missing or unreadable head on either side keeps the hold.
   if (!/^[0-9a-f]{40}$/.test(repair.headRefOid ?? '') || repair.headRefOid !== view.headRefOid) return false;
+  if (repair.mode === 'ruling-not-addressed' && sendBackRepairRoute(repair, labels, view, env)) return true;
   // E5 is presence-based: malformed joined evidence must never fall through to E1-E4 or E6.
   if ('joinedInputs' in repair) {
     if (repair.advisoryHandoff === true) return joinedAdvisoryHandoffRoute(repair, labels, view);
