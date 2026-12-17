@@ -29,7 +29,7 @@ import { readDrainRedTeamEvidence, readRedTeamStatus, recordRedTeamStatus, redTe
 import { createReviewJobIo } from '../../operations/review-job.mjs';
 import * as claimPids from '../pid-alive.mjs';
 import * as statusLabels from '../red-team-status-labels.mjs';
-import { publishRedTeamCheckFromLive, evaluateRedTeamCheckFact, clearLivePublicationHold,
+import { publishRedTeamCheckFromLive, evaluateRedTeamCheckFact, redTeamCheckRunPayload, clearLivePublicationHold,
   readRedTeamPublicationHoldFact, withRedTeamCheckLock } from '../red-team-check-run.mjs';
 import { newRunRecord, writeRun } from '../../operations/run-store.mjs';
 import { RESUME_MAX_ATTEMPTS, refusedReferralsAreRuled, reviewRunEvidence } from '../../conveyor/review-referral-hold.mjs';
@@ -4006,11 +4006,14 @@ describe('unprovable accepted head move — fresh full review', () => {
 
 
 describe('R756 independent backlog-only pass', () => {
+  const policy = usePolicyFixture(new Date('2026-12-14T18:00:00Z'));
   function backlogOptions(over = {}) {
     return { repo, rawPrs: [{ number: pr, headRefOid: head,
       labels: ['ready-to-merge', 'review:prep', 'red-team:pending'],
       netFiles: { ok: true, files: ['backlog/742.md'] }, comments: [] }],
       plan: { refusals: [] }, setting: { enabled: false }, syncLabels: vi.fn(),
+      publishCheck: vi.fn(() => ({ ok: true })),
+      readSeal: vi.fn(() => null), readStatus: vi.fn(() => null),
       env: { WE_RED_TEAM_SKIP_BACKLOG_ONLY_PREP: '1' }, ...over };
   }
   it('settles without prep comments even when on-skip is disabled; own setting off preserves behavior', () => {
@@ -4020,6 +4023,8 @@ describe('R756 independent backlog-only pass', () => {
       input: `${redTeamMarker(pr, head)}\n\nRed team not required on this head: backlog-only`,
     }));
     expect(options.syncLabels).toHaveBeenCalledTimes(1);
+    expect(options.publishCheck).toHaveBeenCalledOnce();
+    expect(options.publishCheck.mock.invocationCallOrder[0]).toBeLessThan(runGhSync.mock.invocationCallOrder[0]);
     vi.mocked(runGhSync).mockClear(); options.syncLabels.mockClear();
     expect(runRedTeamOnSkip({ ...options, env: { WE_RED_TEAM_SKIP_BACKLOG_ONLY_PREP: '0' } }).rows).toEqual([]);
     expect(runGhSync).not.toHaveBeenCalled(); expect(options.syncLabels).not.toHaveBeenCalled();
@@ -4029,12 +4034,15 @@ describe('R756 independent backlog-only pass', () => {
     const options = backlogOptions({ readHeadFiles });
     expect(runRedTeamOnSkip(options).rows[0].action).toBe('clear');
     expect(readHeadFiles).toHaveBeenCalledWith({ repo, number: pr, headRefOid: head });
+    expect(options.publishCheck).toHaveBeenCalledOnce();
+    expect(options.publishCheck.mock.invocationCallOrder[0]).toBeLessThan(runGhSync.mock.invocationCallOrder.at(-1));
   });
   it('holds a rename from outside backlog reported by the net reader', () => {
     const options = backlogOptions({ readHeadFiles: () => ({ ok: true, files: ['src/old', 'backlog/new'] }) });
     vi.mocked(runGhSync).mockClear();
     expect(runRedTeamOnSkip(options).rows[0].action).toBe('skip');
     expect(runGhSync).not.toHaveBeenCalled(); expect(options.syncLabels).not.toHaveBeenCalled();
+    expect(options.publishCheck).not.toHaveBeenCalled();
   });
   it('never falls back to GitHub files when the net read is unavailable', () => {
     const options = backlogOptions();
@@ -4043,6 +4051,80 @@ describe('R756 independent backlog-only pass', () => {
     vi.mocked(runGhSync).mockClear();
     expect(runRedTeamOnSkip(options).rows[0].action).toBe('skip');
     expect(runGhSync).not.toHaveBeenCalled(); expect(options.syncLabels).not.toHaveBeenCalled();
+    expect(options.publishCheck).not.toHaveBeenCalled();
+  });
+  function labelLessOptions(source, over = {}) {
+    const raw = { number: pr, headRefOid: head, labels: ['ready-to-merge', 'review:prep'], comments: [], reviews: [] };
+    runGhSync.mockReset(); runGhSync.mockReturnValue('');
+    return backlogOptions({ rawPrs: [raw], cwd: policy.root, now: () => 2_000_000,
+      env: { WE_RED_TEAM_SKIP_BACKLOG_ONLY_PREP: '1', WE_RED_TEAM_GATE_SOURCE: source },
+      provider: { readPrState: vi.fn(() => raw) }, readComments: vi.fn(() => []),
+      readHeadFiles: vi.fn(() => ({ ok: true, files: ['backlog/x.md'] })),
+      readSeal: vi.fn(() => null), readStatus: vi.fn(() => null), log: vi.fn(),
+      mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'off', source: 'fixture' }, ...over });
+  }
+  function pendingOptions(source, over = {}) {
+    const options = labelLessOptions(source, over);
+    options.rawPrs[0].labels.push('red-team:pending');
+    return options;
+  }
+  it('ignores a review:prep head without red-team labels without a policy-clear check or comment', () => {
+    const o = labelLessOptions('check-run');
+    expect(runRedTeamOnSkip(o).rows).toEqual([]);
+    expect(o.readHeadFiles).not.toHaveBeenCalled(); expect(o.publishCheck).not.toHaveBeenCalled();
+    expect(runGhSync).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
+  });
+  it('backlog-only rows publish through the policy-clear publisher before commenting in check-run mode', () => {
+    const o = pendingOptions('check-run');
+    expect(runRedTeamOnSkip(o).rows).toMatchObject([{ action: 'clear', rule: 'backlog-only' }]);
+    expect(o.publishCheck).toHaveBeenCalledOnce();
+    expect(o.publishCheck).toHaveBeenCalledWith({ repo, pr, headSha: head });
+    expect(runGhSync).toHaveBeenCalledOnce();
+    expect(o.publishCheck.mock.invocationCallOrder[0]).toBeLessThan(runGhSync.mock.invocationCallOrder[0]);
+    expect(o.syncLabels).toHaveBeenCalledOnce();
+    expect(o.readSeal).toHaveBeenCalledWith({ repo, pr, head, env: o.env });
+    expect(o.readStatus).toHaveBeenCalledWith({ repo, pr, head, env: o.env });
+  });
+  it.each(['check-run', 'both', 'drain-scan'])('holds a missing backlog-only publisher in %s', source => {
+    const o = pendingOptions(source, { publishCheck: undefined });
+    expect(runRedTeamOnSkip(o).rows).toMatchObject([{ action: 'skip', why: expect.stringContaining('policy-clear publisher unavailable') }]);
+    expect(runGhSync).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
+  });
+  it.each(['check-run', 'both', 'drain-scan'].flatMap(source => ['failure', 'throw'].map(kind => [source, kind])))(
+    'applies the backlog-only publisher %s policy on %s', (source, kind) => {
+      const reason = kind === 'throw' ? 'offline' : 'HTTP 502';
+      const o = pendingOptions(source, { publishCheck: vi.fn(() => {
+        if (kind === 'throw') throw Error(reason);
+        return { ok: false, reason };
+      }) });
+      const result = runRedTeamOnSkip(o);
+      expect(o.publishCheck).toHaveBeenCalledOnce();
+      expect(o.publishCheck).toHaveBeenCalledWith({ repo, pr, headSha: head });
+      if (source === 'drain-scan') {
+        expect(result.rows).toMatchObject([{ action: 'clear', rule: 'backlog-only' }]);
+        expect(runGhSync).toHaveBeenCalledOnce(); expect(o.syncLabels).toHaveBeenCalledOnce();
+        expect(o.publishCheck.mock.invocationCallOrder[0]).toBeLessThan(runGhSync.mock.invocationCallOrder[0]);
+        expect(o.log).toHaveBeenCalledWith(expect.stringContaining('redTeamGate.source=drain-scan: settlement continues'));
+      } else {
+        expect(result.rows).toMatchObject([{ action: 'skip', why: expect.stringContaining(reason) }]);
+        expect(runGhSync).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
+      }
+    });
+  it('holds the backlog-only head when the daemon reads a holding seal', () => {
+    const o = pendingOptions('check-run', { readSeal: () => ({ unreadable: true }) });
+    expect(runRedTeamOnSkip(o).rows).toMatchObject([{ action: 'skip', why: expect.stringContaining('seal') }]);
+    expect(o.publishCheck).not.toHaveBeenCalled(); expect(runGhSync).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
+  });
+  it('a published policy-clear payload satisfies the drain\'s check fact', () => {
+    const APP = 5037855;
+    const policy = { ...redTeamCheckRunPayload({ repo, pr, headSha: head, status: 'finished', hold: null, policyClear: true }),
+      id: 102, app: { id: APP } };
+    const round = { ...redTeamCheckRunPayload({ repo, pr, headSha: head, status: 'running', hold: null }),
+      id: 101, app: { id: APP } };
+    const fact = checkRuns => evaluateRedTeamCheckFact({ repo, pr, headSha: head, appId: APP, checkRuns });
+    expect(fact([policy]).ok).toBe(true);
+    expect(fact([policy, round])).toEqual({ ok: false, reason: 'red-team check run in progress or incomplete' });
+    expect(fact([{ ...policy, app: { id: APP + 1 } }])).toEqual({ ok: false, reason: 'no red-team check run on head' });
   });
 });
 

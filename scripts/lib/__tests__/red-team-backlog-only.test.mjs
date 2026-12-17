@@ -1,3 +1,4 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { backlogOnlyPrepClear, parseNameStatusZ, readBacklogOnlyNetFiles, resolveBacklogOnlyPrepSetting, runBacklogOnlyPrep } from '../red-team-backlog-only.mjs';
 import { gitExec, defaultGitDirFor } from '../../operations/free-scope-io.mjs';
@@ -14,8 +15,9 @@ const repo = 'owner/repo', pr = 742, head = 'a'.repeat(40);
 const labels = ['review:prep', 'red-team:pending'];
 const net = () => ({ ok: true, files: ['backlog/742.md', 'backlog/nested/other.md'] });
 function fixture(over = {}) {
-  return { repo, enabled: true, rawPrs: [{ number: pr, headRefOid: head, labels }],
+  return { repo, env: {}, enabled: true, rawPrs: [{ number: pr, headRefOid: head, labels }],
     readHeadFiles: vi.fn(net), readComments: vi.fn(() => []),
+    publishCheck: vi.fn(() => ({ ok: true })), sealRefusal: vi.fn(() => null),
     readLive: vi.fn(() => ({ headRefOid: head, labels })), post: vi.fn(), syncLabels: vi.fn(), ...over };
 }
 function held(f) {
@@ -25,6 +27,7 @@ function held(f) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('R756 backlog-only exact-head exemption', () => {
+  usePolicyFixture(new Date('2026-12-14T18:00:00Z'));
   it('settles all-backlog with zero comments and preserves the prep label', () => {
     const f = fixture();
     expect(runBacklogOnlyPrep(f)).toMatchObject([{ action: 'clear', rule: 'backlog-only' }]);
@@ -69,7 +72,7 @@ describe('R756 backlog-only exact-head exemption', () => {
     ['non-array', { ok: true, files: 'backlog/a' }],
     ['missing result', undefined],
   ])('holds on unreadable list: %s', (_name, result) => held(fixture({ readHeadFiles: () => result })));
-  it.each(['readHeadFiles', 'readComments', 'readLive', 'post'])('holds when %s throws', key => {
+  it.each(['readHeadFiles', 'readComments', 'readLive', 'post', 'publishCheck', 'sealRefusal'])('holds when %s throws', key => {
     const f = fixture({ [key]: vi.fn(() => { throw Error('unreadable\n\u001b'); }) });
     const row = runBacklogOnlyPrep(f)[0];
     expect(row.action).toBe('skip'); expect(row.why).not.toMatch(/[\n\u001b]/);
@@ -78,7 +81,7 @@ describe('R756 backlog-only exact-head exemption', () => {
   it.each(['red-team:blocked', 'red-team:clear', 'red-team:unknown', 'review:changes', 'review:human'])('holds with %s', label => {
     held(fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: [...labels, label] }] }));
   });
-  it.each([null, [], ['review:prep'], ['red-team:pending']])('ignores non-candidate labels %j', absent => {
+  it.each([null, [], ['red-team:pending'], ['review:prep', 'red-team:blocked'], ['review:prep', 'red-team:clear']])('ignores non-candidate labels %j', absent => {
     const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: absent }] });
     expect(runBacklogOnlyPrep(f)).toEqual([]); expect(f.readHeadFiles).not.toHaveBeenCalled();
   });
@@ -120,9 +123,103 @@ describe('R756 backlog-only exact-head exemption', () => {
     expect(runBacklogOnlyPrep(f)).toEqual([]); expect(f.readComments).not.toHaveBeenCalled();
     expect(f.readHeadFiles).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled();
   });
-  it('dry run makes no changes', () => held(fixture({ dryRun: true })));
+  it('dry run makes no changes', () => {
+    const f = fixture({ dryRun: true }); held(f);
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.sealRefusal).not.toHaveBeenCalled();
+  });
   it('rejects invalid head evidence', () => {
     expect(backlogOnlyPrepClear({ enabled: true, head: 'short', files: net().files, labels }).ok).toBe(false);
+  });
+});
+
+describe('not-owed backlog-only policy-clear publication', () => {
+  usePolicyFixture(new Date('2026-12-14T18:00:00Z'));
+  it('refuses a backlog-only exemption without an explicit pending red-team label', () => {
+    expect(backlogOnlyPrepClear({ enabled: true, head, files: net().files, labels: ['review:prep'] }))
+      .toEqual({ ok: false, why: 'required labels missing or unreadable' });
+  });
+  it('ignores a review:prep head without red-team labels without publishing a check or comment', () => {
+    const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: ['review:prep'] }],
+      readLive: vi.fn(() => ({ headRefOid: head, labels: ['review:prep'] })) });
+    expect(runBacklogOnlyPrep(f)).toEqual([]);
+    expect(f.readHeadFiles).not.toHaveBeenCalled(); expect(f.readComments).not.toHaveBeenCalled();
+    expect(f.readLive).not.toHaveBeenCalled(); expect(f.sealRefusal).not.toHaveBeenCalled();
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled();
+    expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  function ordered(candidateLabels) {
+    const calls = [];
+    const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: candidateLabels }],
+      readLive: vi.fn(() => ({ headRefOid: head, labels: candidateLabels })),
+      sealRefusal: vi.fn(key => { calls.push(['sealRefusal', key]); return null; }),
+      publishCheck: vi.fn((...args) => { calls.push(['publishCheck', ...args]); return { ok: true }; }),
+      post: vi.fn(() => calls.push(['post'])), syncLabels: vi.fn(() => calls.push(['syncLabels'])) });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'clear', rule: 'backlog-only' });
+    expect(calls).toEqual([['sealRefusal', { pr, head }], ['publishCheck', pr, head], ['post'], ['syncLabels']]);
+  }
+  it('backlog-only clear publishes the policy-clear check before its comment', () => ordered(labels));
+  it('pending review:prep head with object labels is a candidate', () => ordered(labels.map(name => ({ name }))));
+  it('holds a failed publisher with its reason', () => {
+    const f = fixture({ publishCheck: vi.fn(() => ({ ok: false, reason: 'r' })) });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'backlog-only prep held: r' });
+    expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it('holds a throwing publisher with its reason', () => {
+    const f = fixture({ publishCheck: vi.fn(() => { throw Error('offline'); }) });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'backlog-only prep held: offline' });
+    expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it.each([undefined, null, {}, { ok: 'true' }, { ok: 1 }])('holds an ambiguous publisher result %j', result => {
+    const f = fixture({ publishCheck: vi.fn(() => result) });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: expect.stringMatching(/^backlog-only prep held:/) });
+    expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it.each([['publishCheck', 'policy-clear publisher unavailable'], ['sealRefusal', 'seal check unavailable']])(
+    'holds a missing %s', (key, reason) => {
+      const f = fixture({ [key]: undefined });
+      expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: `backlog-only prep held: ${reason}` });
+      expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+    });
+  it('holds a seal refusal before publishing', () => {
+    const f = fixture({ sealRefusal: vi.fn(() => 'holding seal') });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'backlog-only prep held: holding seal' });
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it.each([undefined, false, {}, 0, ''])('holds ambiguous seal evidence %j before publishing', result => {
+    const f = fixture({ sealRefusal: vi.fn(() => result) });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: expect.stringMatching(/^backlog-only prep held:/) });
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it.each(['red-team:blocked', 'red-team:clear'])('does not process a label-less candidate with %s', label => {
+    const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: ['review:prep', label] }] });
+    expect(runBacklogOnlyPrep(f)).toEqual([]);
+    expect(f.readHeadFiles).not.toHaveBeenCalled(); expect(f.publishCheck).not.toHaveBeenCalled();
+  });
+  it.each(['review:changes', 'review:human'])('holds a pending candidate with %s', label => {
+    const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: [...labels, label] }] });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'blocking label' });
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it('never publishes for files outside backlog', () => {
+    const f = fixture({ readHeadFiles: () => ({ ok: true, files: ['backlog/x.md', 'scripts/x.mjs'] }) });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'files outside backlog or unsafe paths' });
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it.each([1, 2])('holds a new label at live read %s before publishing', read => {
+    let calls = 0;
+    const f = fixture({ readLive: vi.fn(() => ({ headRefOid: head,
+      labels: ++calls === read ? [...labels, 'unrelated-label'] : labels })) });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('head or labels changed before post') });
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it('never publishes over a trusted exact-head result', () => {
+    const f = fixture({ readComments: () => [{ author: { login: 'web-everything[bot]' }, body: redTeamMarker(pr, head) }] });
+    expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'already' });
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
+  });
+  it('dry run never checks a seal or publishes', () => {
+    const f = fixture({ dryRun: true }); held(f);
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.sealRefusal).not.toHaveBeenCalled();
   });
 });
 

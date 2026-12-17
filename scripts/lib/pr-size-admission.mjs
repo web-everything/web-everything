@@ -88,7 +88,7 @@ function boundedGit(git, { deadline, now = () => performance.now(), timedOut, pr
  * A declared lane base excludes its published ancestry; squash landings require patch evidence, not a PR title alone.
  * `now` is injectable so the 15s inspection deadline can be tested with a fake clock.
  */
-export function checkSiblingBase({ git, ref, sha, base = 'main', now = () => performance.now() }) {
+export function checkSiblingBase({ git, ref, sha, base = 'main', continues, now = () => performance.now() }) {
   const read = boundedGit(git, { deadline: now() + 15_000, now, timedOut: 'sibling history inspection timed out',
     limits: { maxBuffer: 8 * 1024 * 1024 } });
   const resolveCommit = value => commitSha(read(['rev-parse', '--verify', '--end-of-options', `${value}^{commit}`]));
@@ -99,6 +99,8 @@ export function checkSiblingBase({ git, ref, sha, base = 'main', now = () => per
     return rows.map(commitSha);
   };
   try {
+    const declared = typeof continues?.lane === 'string' && typeof continues?.sha === 'string' && /^lane\/[a-z0-9][a-z0-9._-]{0,99}$/.test(continues.lane)
+      && !continues.lane.includes('..') && /^[0-9a-f]{40}$/.test(continues.sha) ? continues : null;
     const headRef = qualifiedRef(ref?.startsWith('refs/') ? ref : `refs/heads/${ref}`);
     const head = resolveCommit(sha || headRef);
     const main = resolveCommit('refs/remotes/origin/main');
@@ -151,6 +153,8 @@ export function checkSiblingBase({ git, ref, sha, base = 'main', now = () => per
       const shared = list(read(['merge-base', '--all', head, tip])).map(commitSha);
       if (!shared.length) throw new Error('missing sibling ancestry');
       if (!shared.some(inheritedByUs)) continue;
+      // Runner-verified continuation work exempts only this lane at this exact contained tip.
+      if (declared && lane === declared.lane && tip === declared.sha && isAncestor(tip, head)) continue;
       // Shared ancestry alone has no ownership direction. A local creation record
       // bounds this lane's own first-parent work, excluding the history it inherited.
       // Missing/expired records cannot safely establish that direction.

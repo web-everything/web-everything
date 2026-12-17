@@ -1486,6 +1486,11 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
     try {
       rows.push(...runBacklogOnlyPrep({ repo, rawPrs, env, log: note, dryRun, readComments, readHeadFiles,
         readLive: ({ repo, pr }) => provider.readPrState(repo, pr), syncLabels,
+        publishCheck: (pr, head) => {
+          if (!publisher) return { ok: false, reason: 'policy-clear publisher unavailable' };
+          publishPolicyClearCheck(pr, head); return { ok: true };
+        },
+        sealRefusal: ({ pr, head }) => storedSealRefusal({ repo, pr, head, env, readSeal, readStatus }),
         post: ({ pr, body }) => runGhSync(['pr', 'comment', String(pr), `--repo=${repo}`, '--body-file', '-'],
           { input: body, env, timeout: 60_000, maxBuffer: 1024 * 1024 }),
       }));
