@@ -12,8 +12,7 @@ export const REASON = 'Red team not required on this head: backlog-only';
 const settingPath = join(dirname(fileURLToPath(import.meta.url)), '../settings/red-team.json');
 const clean = value => String(value?.message ?? value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 600);
 const names = labels => Array.isArray(labels) ? labels.map(l => typeof l === 'string' ? l : l?.name) : null;
-const candidate = labels => labels?.includes('review:prep') && (labels.includes('red-team:pending')
-  || !labels.some(n => typeof n !== 'string' || n.startsWith('red-team:')));
+const candidate = labels => labels?.includes('review:prep') && labels.includes('red-team:pending');
 const settingBoolean = (value, source, allowWords = false) => {
   if (value === undefined) return undefined;
   if (typeof value === 'boolean') return value;

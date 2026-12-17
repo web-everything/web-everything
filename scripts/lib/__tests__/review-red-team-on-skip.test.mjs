@@ -4063,8 +4063,19 @@ describe('R756 independent backlog-only pass', () => {
       readSeal: vi.fn(() => null), readStatus: vi.fn(() => null), log: vi.fn(),
       mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'off', source: 'fixture' }, ...over });
   }
-  it('backlog-only rows publish through the policy-clear publisher before commenting in check-run mode', () => {
+  function pendingOptions(source, over = {}) {
+    const options = labelLessOptions(source, over);
+    options.rawPrs[0].labels.push('red-team:pending');
+    return options;
+  }
+  it('ignores a review:prep head without red-team labels without a policy-clear check or comment', () => {
     const o = labelLessOptions('check-run');
+    expect(runRedTeamOnSkip(o).rows).toEqual([]);
+    expect(o.readHeadFiles).not.toHaveBeenCalled(); expect(o.publishCheck).not.toHaveBeenCalled();
+    expect(runGhSync).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
+  });
+  it('backlog-only rows publish through the policy-clear publisher before commenting in check-run mode', () => {
+    const o = pendingOptions('check-run');
     expect(runRedTeamOnSkip(o).rows).toMatchObject([{ action: 'clear', rule: 'backlog-only' }]);
     expect(o.publishCheck).toHaveBeenCalledOnce();
     expect(o.publishCheck).toHaveBeenCalledWith({ repo, pr, headSha: head });
@@ -4075,14 +4086,14 @@ describe('R756 independent backlog-only pass', () => {
     expect(o.readStatus).toHaveBeenCalledWith({ repo, pr, head, env: o.env });
   });
   it.each(['check-run', 'both', 'drain-scan'])('holds a missing backlog-only publisher in %s', source => {
-    const o = labelLessOptions(source, { publishCheck: undefined });
+    const o = pendingOptions(source, { publishCheck: undefined });
     expect(runRedTeamOnSkip(o).rows).toMatchObject([{ action: 'skip', why: expect.stringContaining('policy-clear publisher unavailable') }]);
     expect(runGhSync).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
   });
   it.each(['check-run', 'both', 'drain-scan'].flatMap(source => ['failure', 'throw'].map(kind => [source, kind])))(
     'applies the backlog-only publisher %s policy on %s', (source, kind) => {
       const reason = kind === 'throw' ? 'offline' : 'HTTP 502';
-      const o = labelLessOptions(source, { publishCheck: vi.fn(() => {
+      const o = pendingOptions(source, { publishCheck: vi.fn(() => {
         if (kind === 'throw') throw Error(reason);
         return { ok: false, reason };
       }) });
@@ -4100,7 +4111,7 @@ describe('R756 independent backlog-only pass', () => {
       }
     });
   it('holds the backlog-only head when the daemon reads a holding seal', () => {
-    const o = labelLessOptions('check-run', { readSeal: () => ({ unreadable: true }) });
+    const o = pendingOptions('check-run', { readSeal: () => ({ unreadable: true }) });
     expect(runRedTeamOnSkip(o).rows).toMatchObject([{ action: 'skip', why: expect.stringContaining('seal') }]);
     expect(o.publishCheck).not.toHaveBeenCalled(); expect(runGhSync).not.toHaveBeenCalled(); expect(o.syncLabels).not.toHaveBeenCalled();
   });

@@ -134,6 +134,19 @@ describe('R756 backlog-only exact-head exemption', () => {
 
 describe('not-owed backlog-only policy-clear publication', () => {
   usePolicyFixture(new Date('2026-12-14T18:00:00Z'));
+  it('refuses a backlog-only exemption without an explicit pending red-team label', () => {
+    expect(backlogOnlyPrepClear({ enabled: true, head, files: net().files, labels: ['review:prep'] }))
+      .toEqual({ ok: false, why: 'required labels missing or unreadable' });
+  });
+  it('ignores a review:prep head without red-team labels without publishing a check or comment', () => {
+    const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: ['review:prep'] }],
+      readLive: vi.fn(() => ({ headRefOid: head, labels: ['review:prep'] })) });
+    expect(runBacklogOnlyPrep(f)).toEqual([]);
+    expect(f.readHeadFiles).not.toHaveBeenCalled(); expect(f.readComments).not.toHaveBeenCalled();
+    expect(f.readLive).not.toHaveBeenCalled(); expect(f.sealRefusal).not.toHaveBeenCalled();
+    expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled();
+    expect(f.syncLabels).not.toHaveBeenCalled();
+  });
   function ordered(candidateLabels) {
     const calls = [];
     const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: candidateLabels }],
@@ -145,7 +158,7 @@ describe('not-owed backlog-only policy-clear publication', () => {
     expect(calls).toEqual([['sealRefusal', { pr, head }], ['publishCheck', pr, head], ['post'], ['syncLabels']]);
   }
   it('backlog-only clear publishes the policy-clear check before its comment', () => ordered(labels));
-  it('label-less review:prep head is a candidate', () => ordered(['review:prep']));
+  it('pending review:prep head with object labels is a candidate', () => ordered(labels.map(name => ({ name }))));
   it('holds a failed publisher with its reason', () => {
     const f = fixture({ publishCheck: vi.fn(() => ({ ok: false, reason: 'r' })) });
     expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'backlog-only prep held: r' });
@@ -182,8 +195,8 @@ describe('not-owed backlog-only policy-clear publication', () => {
     expect(runBacklogOnlyPrep(f)).toEqual([]);
     expect(f.readHeadFiles).not.toHaveBeenCalled(); expect(f.publishCheck).not.toHaveBeenCalled();
   });
-  it.each(['review:changes', 'review:human'])('holds a label-less candidate with %s', label => {
-    const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: ['review:prep', label] }] });
+  it.each(['review:changes', 'review:human'])('holds a pending candidate with %s', label => {
+    const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: [...labels, label] }] });
     expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'blocking label' });
     expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
   });
@@ -192,10 +205,10 @@ describe('not-owed backlog-only policy-clear publication', () => {
     expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'files outside backlog or unsafe paths' });
     expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
   });
-  it.each([1, 2])('holds a new pending label at live read %s before publishing', read => {
+  it.each([1, 2])('holds a new label at live read %s before publishing', read => {
     let calls = 0;
-    const f = fixture({ rawPrs: [{ number: pr, headRefOid: head, labels: ['review:prep'] }],
-      readLive: vi.fn(() => ({ headRefOid: head, labels: ++calls === read ? labels : ['review:prep'] })) });
+    const f = fixture({ readLive: vi.fn(() => ({ headRefOid: head,
+      labels: ++calls === read ? [...labels, 'unrelated-label'] : labels })) });
     expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('head or labels changed before post') });
     expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
   });
