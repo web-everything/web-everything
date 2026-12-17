@@ -12,7 +12,8 @@ export const REASON = 'Red team not required on this head: backlog-only';
 const settingPath = join(dirname(fileURLToPath(import.meta.url)), '../settings/red-team.json');
 const clean = value => String(value?.message ?? value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 600);
 const names = labels => Array.isArray(labels) ? labels.map(l => typeof l === 'string' ? l : l?.name) : null;
-const candidate = labels => labels?.includes('review:prep') && labels.includes('red-team:pending');
+const candidate = labels => labels?.includes('review:prep') && (labels.includes('red-team:pending')
+  || !labels.some(n => typeof n !== 'string' || n.startsWith('red-team:')));
 const settingBoolean = (value, source, allowWords = false) => {
   if (value === undefined) return undefined;
   if (typeof value === 'boolean') return value;
@@ -96,7 +97,7 @@ export function backlogOnlyPrepClear({ enabled, head, files, labels } = {}) {
   return { ok: true, rule: RULE };
 }
 
-function settleCandidate({ repo, raw, readComments, readHeadFiles: readFiles, readLive, post, syncLabels, env, log, dryRun }) {
+function settleCandidate({ repo, raw, readComments, readHeadFiles: readFiles, readLive, publishCheck, sealRefusal, post, syncLabels, env, log, dryRun }) {
   const pr = Number(raw.number), head = raw.headRefOid;
   const row = { prNumber: pr, head, action: 'skip', rule: RULE };
   try {
@@ -125,9 +126,16 @@ function settleCandidate({ repo, raw, readComments, readHeadFiles: readFiles, re
     if (redTeamForHead(finalComments, pr, head)) return { ...row, why: 'already' };
     const finalLive = readLive(key), finalLabels = names(finalLive?.labels);
     if (finalLive?.headRefOid !== head || !finalLabels || finalLabels.some(n => typeof n !== 'string')
+      || JSON.stringify([...before].sort()) !== JSON.stringify([...finalLabels].sort())) throw Error('head or labels changed before post');
+    if (finalLive?.headRefOid !== head || !finalLabels || finalLabels.some(n => typeof n !== 'string')
       || !candidate(finalLabels) || finalLabels.some(n => n.startsWith('red-team:') && n !== 'red-team:pending'
         || ['review:changes', 'review:human'].includes(n))) throw Error('head or labels unsafe before post');
-    // A race window between the last read and the post is inherent.
+    if (typeof publishCheck !== 'function') throw Error('policy-clear publisher unavailable');
+    if (typeof sealRefusal !== 'function') throw Error('seal check unavailable');
+    const refusal = sealRefusal({ pr, head });
+    if (refusal !== null) throw Error(refusal || 'seal check unreadable');
+    const published = publishCheck(pr, head);
+    if (published?.ok !== true) throw Error(published?.reason || 'policy-clear publication unconfirmed');
     post({ ...key, body: `${redTeamMarker(pr, head)}\n\n${REASON}` });
     syncLabels({ ...key, env, log });
     return { ...row, action: 'clear', why: REASON };
@@ -135,7 +143,7 @@ function settleCandidate({ repo, raw, readComments, readHeadFiles: readFiles, re
 }
 
 export function runBacklogOnlyPrep({ repo, rawPrs, env = process.env, log = () => {}, dryRun = false,
-  readComments, readHeadFiles: readFiles = readBacklogOnlyNetFiles, readLive, post, syncLabels = syncRedTeamStatusLabels, enabled } = {}) {
+  readComments, readHeadFiles: readFiles = readBacklogOnlyNetFiles, readLive, publishCheck, sealRefusal, post, syncLabels = syncRedTeamStatusLabels, enabled } = {}) {
   const note = safeLog(log);
   const candidates = (rawPrs ?? []).filter(raw => candidate(names(raw?.labels)));
   if (!candidates.length) return [];
@@ -143,7 +151,7 @@ export function runBacklogOnlyPrep({ repo, rawPrs, env = process.env, log = () =
   note(`red-team: backlog-only prep enabled=${effective}`);
   if (effective !== true) return [];
   return candidates.map(raw => {
-    const row = settleCandidate({ repo, raw, env, log: note, dryRun, readComments, readHeadFiles: readFiles, readLive, post, syncLabels });
+    const row = settleCandidate({ repo, raw, env, log: note, dryRun, readComments, readHeadFiles: readFiles, readLive, publishCheck, sealRefusal, post, syncLabels });
     note(`red-team: ${repo}#${row.prNumber} backlog-only prep ${row.action}: ${row.why}`);
     return row;
   });
