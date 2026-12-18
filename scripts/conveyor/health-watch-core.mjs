@@ -892,6 +892,12 @@ export function renderEpisodeReport(ep, { now, smell, diagnosis = null, plan = [
  */
 export function renderHealthSection(state, { now, reportDir = '', staleAfterMs = DEFAULT_HEALTH_CONFIG.healthStaleAfterMs } = {}) {
   const lt = state?.lastTick;
+  const outbox = state?.loggedSmellOutbox;
+  const plainOutbox = outbox !== null && typeof outbox === 'object'
+    && (Object.getPrototypeOf(outbox) === Object.prototype || Object.getPrototypeOf(outbox) === null) ? outbox : {};
+  const pending = Object.values(plainOutbox).filter(entry => entry !== null && typeof entry === 'object'
+    && entry.status === 'pending' && typeof entry.episodeKey === 'string'
+    && Number.isSafeInteger(entry.openedAt) && entry.openedAt >= 0);
   const eps = Object.values(state?.episodes ?? {}).filter((e) => e.status !== 'pending')
     .sort((a, b) => (a.severity === b.severity ? (a.openedAt ?? 0) - (b.openedAt ?? 0) : a.severity === 'high' ? -1 : 1));
   const head = !lt
@@ -901,10 +907,9 @@ export function renderHealthSection(state, { now, reportDir = '', staleAfterMs =
     const where = reportDir && e.id ? `  → ${reportDir}/${e.id}.md` : '';
     const tag = e.status === 'flapping' ? 'FLAPPING ' : '';
     const quiet = e.tracked ? ` [tracked: ${e.tracked.card ?? 'silenced'}]` : '';
-    const pending = Object.values(state?.loggedSmellOutbox ?? {}).some(entry => entry.status === 'pending' && entry.episodeKey === e.key && entry.openedAt === e.openedAt) ? ' (event pending)' : '';
-    return `  [${e.severity}] ${tag}${e.smell}  ${e.subject}  open ${fmtAge(now - (e.openedAt ?? now))}${quiet}${pending} — ${e.recommendation || e.summary}${where}`;
+    const eventPending = pending.some(entry => entry.episodeKey === e.key && entry.openedAt === e.openedAt) ? ' (event pending)' : '';
+    return `  [${e.severity}] ${tag}${e.smell}  ${e.subject}  open ${fmtAge(now - (e.openedAt ?? now))}${quiet}${eventPending} — ${e.recommendation || e.summary}${where}`;
   });
-  const pending = Object.values(state?.loggedSmellOutbox ?? {}).filter(entry => entry.status === 'pending');
   return [head, ...(rows.length ? rows : ['  (no open episodes)']), ...(pending.length
     ? [`logged-smell events pending: ${pending.length} (oldest ${fmtAge(Math.max(0, now - Math.min(...pending.map(entry => entry.openedAt))))})`] : [])];
 }

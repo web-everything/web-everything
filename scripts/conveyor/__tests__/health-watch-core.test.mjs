@@ -1454,6 +1454,30 @@ describe('logged smells', () => {
     next.state.loggedSmellOutbox[id].openedAt++;
     expect(clean(next.state,0).state.loggedSmellOutbox).toEqual({});
   });
+  it('health section: corrupt outbox entries (null, non-object, bad openedAt) and a non-object container are ignored, never thrown, and valid pending entries still count', () => {
+    const state = opened();
+    const valid = Object.values(state.loggedSmellOutbox)[0];
+    const invalid = [null, 7, 'pending', false,
+      { ...valid, episodeKey: null }, { ...valid, status: 'published' },
+      ...[undefined, null, '60', -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]
+        .map(openedAt => ({ ...valid, openedAt }))];
+    for (const entry of invalid) {
+      state.loggedSmellOutbox = { invalid: entry };
+      const section = renderHealthSection(state, { now: 100 }).join('\n');
+      expect(section).not.toContain('(event pending)');
+      expect(section).not.toContain('logged-smell events pending:');
+    }
+    for (const container of [null, 7, 'pending', false, [valid], new Map([['valid', valid]])]) {
+      state.loggedSmellOutbox = container;
+      expect(renderHealthSection(state, { now: 100 }).join('\n')).not.toContain('event pending');
+      expect(renderHealthSection(state, { now: 100 }).join('\n')).not.toContain('logged-smell events pending:');
+    }
+    state.loggedSmellOutbox = { ...Object.fromEntries(invalid.map((entry, i) => [i, entry])), valid,
+      closed: { ...valid, episodeKey: 'closed', openedAt: 0 } };
+    const section = renderHealthSection(state, { now: 100 }).join('\n');
+    expect(section).toContain('(event pending)');
+    expect(section).toContain('logged-smell events pending: 2 (oldest 0m)');
+  });
   it('health section: pending marker and pending line, also after close, age never negative', () => {
     const state=opened();
     expect(renderHealthSection(state,{now:0}).join('\n')).toContain('(event pending)');

@@ -35,6 +35,34 @@ vi.mock('../review-tmp-health.mjs', async original => {
 
 // Keep the shell, persistence and real detector registry intact; supply deterministic probe results
 // at the core boundary and intercept the OS transport so regression runs never ping the operator.
+const shellIsolation = vi.hoisted(() => ({ root: null }));
+vi.mock('node:fs', async original => {
+  const real = await original();
+  const guarded = Object.fromEntries(Object.entries(real).map(([name, value]) => [name,
+    typeof value === 'function' && name.endsWith('Sync') ? Object.assign((...args) => {
+      if (shellIsolation.root && (typeof args[0] !== 'string'
+        || !args[0].startsWith(`${shellIsolation.root}/`))) {
+        throw new Error('fixture refuses host filesystem access');
+      }
+      return value(...args);
+    }, value) : value]));
+  return { ...guarded, default: { ...real.default, ...guarded } };
+});
+vi.mock('node:child_process', async original => {
+  const real = await original();
+  return { ...real, ...Object.fromEntries(['execFileSync', 'execSync', 'spawn', 'spawnSync', 'execFile', 'exec']
+    .map(name => [name, (...args) => {
+      if (shellIsolation.root) throw new Error('fixture refuses host subprocess');
+      return real[name](...args);
+    }])) };
+});
+vi.mock('node:os', async original => {
+  const real = await original();
+  return { ...real, homedir: () => shellIsolation.root ?? real.homedir(),
+    hostname: () => shellIsolation.root ? 'fixture-host' : real.hostname(),
+    loadavg: () => shellIsolation.root ? [0, 0, 0] : real.loadavg(),
+    cpus: () => shellIsolation.root ? [{}] : real.cpus() };
+});
 const episodeReplay = vi.hoisted(() => ({ probes: null, send: vi.fn(() => ({ ok: true })) }));
 vi.mock('../health-watch-core.mjs', async (original) => {
   const real = await original();
@@ -2106,6 +2134,36 @@ describe('logged smell shell', () => {
   });
 
   const entryOf = state => Object.values(state.loggedSmellOutbox)[0];
+  it('smell-persisting: failed fold transaction with a null outbox entry writes state and returns the summary with its section', async () => {
+    const state = opened();
+    state.loggedSmellOutbox.invalid = null;
+    const stateRoot = join(dir, 'state'), hd = healthDir(stateRoot);
+    mkdirSync(hd, { recursive: true });
+    writeFileSync(join(hd, 'state.json'), JSON.stringify(state));
+    const saved = structuredClone(state.loggedSmellOutbox);
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(at + 100);
+    episodeReplay.probes = { loggedSmells: { sources: { drain: { ok: true, records: null } } } };
+    shellIsolation.root = dir;
+    try {
+      const summary = await tick({ 'state-root': stateRoot, 'logs-dir': join(dir, 'logs'),
+        'builder-log-dir': join(dir, 'builder'), 'drain-log-dir': join(dir, 'drain'),
+        'lock-root': join(dir, 'locks'), 'self-sync-dir': join(dir, 'sync'),
+        'backlog-dir': join(dir, 'backlog'), 'no-gh': true, 'no-diagnose': true,
+        'no-investigate': true, 'no-file': true, now: new Date(at + 100).toISOString(),
+      }, { smells: [loggedSmell], collectInventory: () => ({}) });
+      const written = JSON.parse(readFileSync(join(hd, 'state.json'), 'utf8'));
+      expect(written.loggedSmellOutbox).toEqual(saved);
+      expect(written.probeErrors.loggedSmells.count).toBe(1);
+      expect(written.lastTick.completedAt).toBe(at + 100);
+      expect(summary.section.join('\n')).toContain('(event pending)');
+      expect(summary.section.join('\n')).toContain('logged-smell events pending: 1 (oldest 0m)');
+    } finally {
+      shellIsolation.root = null;
+      episodeReplay.probes = null;
+      cwd.mockRestore(); clock.mockRestore();
+    }
+  });
   it('smell-persisting: failed fold transaction with an invalid pending payload and a null entry claims, scans and appends nothing, and the tick still writes state', async () => {
     const f = fixture(), state = opened();
     entryOf(state).payload.kind = 'invalid';
