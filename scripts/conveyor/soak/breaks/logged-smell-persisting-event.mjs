@@ -2,7 +2,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, renameSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { probeLoggedSmells, persistLoggedSmellEvents, healthDir } from '../../health-watch.mjs';
+import { probeDaemonLogs, probeLoggedSmells, persistLoggedSmellEvents, healthDir } from '../../health-watch.mjs';
 import { runHealthTick } from '../../health-watch-core.mjs';
 import smell from '../../health-smells/logged-smell-persisting.mjs';
 
@@ -21,12 +21,13 @@ export default {
     const t0 = Date.parse('2026-12-07T00:00:00Z'), minute = 60_000;
     const key = 'logged-smell-persisting::drain:enqueue-not-entering:#7747';
     const violations = [];
+    let retryAt, reservedEventId, recovered = false;
     const check = (condition, message) => { if (!condition) violations.push(message); };
     const readState = () => existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
     const events = () => existsSync(eventsPath) ? readFileSync(eventsPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
     const persist = state => { writeFileSync(`${statePath}.tmp`, JSON.stringify(state)); renameSync(`${statePath}.tmp`, statePath); };
     try {
-      for (let elapsed = 0; elapsed <= 16 * 60; elapsed += 10) {
+      for (let elapsed = 0; elapsed <= 16 * 60; elapsed += elapsed >= 360 && !recovered ? 1 : 10) {
         const now = t0 + elapsed * minute;
         if ((elapsed <= 420 || elapsed >= 600) && elapsed % 30 === 0) {
           appendFileSync(join(drainLogDir, 'daemon.log'), `${new Date(now).toISOString()} enqueue: SMELL enqueue-not-entering — #7747 repeated\n`);
@@ -34,9 +35,11 @@ export default {
         if (elapsed === 390) renameSync(drainLogDir, `${drainLogDir}.held`);
         if (elapsed === 410) renameSync(`${drainLogDir}.held`, drainLogDir);
         const prev = readState();
-        const probe = probeLoggedSmells({ logsDir, drainLogDir, now, subjects: prev.loggedSmells, cursors: prev.cursors, loopCursors: prev.loopCursors });
+        const logs = probeDaemonLogs(logsDir, prev.cursors);
+        const drainLogs = probeDaemonLogs(drainLogDir, prev.loopCursors, { only: ['daemon'] });
+        const probe = probeLoggedSmells({ logsDir, drainLogDir, now, subjects: prev.loggedSmells, logs, drainLogs });
         const result = runHealthTick(prev, { loggedSmells: probe }, [smell], now);
-        const state = { ...result.state, cursors: probe.cursors, loopCursors: probe.loopCursors };
+        const state = { ...result.state, cursors: { ...prev.cursors, ...logs.cursors }, loopCursors: { ...prev.loopCursors, ...drainLogs.cursors } };
         let writes = 0;
         try {
           await persistLoggedSmellEvents(state, { fixture: true, env: { WE_DAEMON_EVENTS: eventsPath }, now: () => new Date(now),
@@ -49,13 +52,28 @@ export default {
         }
         const saved = readState(), count = events().length;
         if (elapsed < 360) check(count === 0 && !saved.episodes[key], `premature episode/event at ${elapsed}`);
-        if (elapsed === 360) check(count === 1 && saved.loggedSmellOutbox[key].status === 'pending', 'crash did not leave one reserved event');
-        if (elapsed === 370) check(count === 1 && saved.loggedSmellOutbox[key].status === 'published', 'restart did not deduplicate');
+        if (elapsed === 360) {
+          const reserved = Object.values(saved.loggedSmellOutbox).find(e => e.episodeKey === key);
+          check(count === 1 && reserved?.status === 'pending', 'crash did not leave one reserved event');
+          retryAt = reserved?.nextAttemptAt;
+          reservedEventId = reserved?.eventId;
+          check(Number.isSafeInteger(retryAt) && retryAt > now, 'crash did not save a future retry deadline');
+        }
+        if (elapsed > 360 && now < retryAt) {
+          const reserved = saved.loggedSmellOutbox[reservedEventId];
+          check(count === 1 && reserved?.status === 'pending' && reserved.attempts === 1 && reserved.nextAttemptAt === retryAt,
+            `restart retried before saved deadline at ${elapsed}`);
+        }
+        if (now === retryAt) {
+          check(count === 1 && saved.loggedSmellOutbox[reservedEventId]?.status === 'published', 'restart did not deduplicate at saved retry deadline');
+          recovered = true;
+        }
         if (elapsed === 390 || elapsed === 400) check(saved.episodes[key]?.status === 'open', 'outage closed episode');
         if (elapsed === 540) check(saved.episodes[key]?.cleanStreak === 1, 'quiet boundary did not start clean streak');
         if (elapsed === 550) check(!saved.episodes[key] && count === 1, 'two observed clean ticks did not close');
       }
       const state = readState(), rows = events();
+      check(recovered, 'saved retry deadline was not exercised');
       check(rows.length === 2 && new Set(rows.map(row => row.detail.eventId)).size === 2, 'expected two distinct events');
       check(state.history.filter(ep => ep.key === key && ep.status === 'closed').length === 1, 'expected one closed episode');
       check(state.episodes[key]?.status === 'open', 'expected one open episode');

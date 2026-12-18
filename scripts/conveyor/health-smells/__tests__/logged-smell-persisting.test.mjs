@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
+import * as logged from '../logged-smell-persisting.mjs';
 import smell, { parseLoggedSmells, foldLoggedSmells } from '../logged-smell-persisting.mjs';
 import { DEFAULT_HEALTH_CONFIG, runHealthTick, episodeKey } from '../../health-watch-core.mjs';
 import { validateSmellShape } from '../../health-smells-shape.mjs';
@@ -7,19 +9,46 @@ const t0 = Date.parse('2026-12-07T00:00:00Z');
 const subject = 'drain:enqueue-not-entering:#7747';
 const key = episodeKey(smell.id, subject);
 const cfg = { loggedSmellPersistMs: 60, loggedSmellQuietMs: 40 };
+const hash = value => createHash('sha256').update(String(value)).digest('hex').slice(0, 12);
 const record = (atMs, lineHash = String(atMs), ref = '#7747') => ({
-  atMs, lineHash, source: 'drain', smellId: 'enqueue-not-entering', ref, line: 'SMELL enqueue-not-entering — #7747',
+  atMs, lineHash: hash(lineHash), source: 'drain', smellId: 'enqueue-not-entering', ref, line: 'SMELL enqueue-not-entering — #7747',
 });
 const sources = records => ({ drain: { ok: true, records, skipped: { malformed: 0, future: 0 } } });
 const fold = (prev, records, now, extra = {}) => foldLoggedSmells(prev, sources(records), now, { ...cfg, ...extra });
 const run = (state, records, now, config = cfg) => runHealthTick(state, { loggedSmells: { sources: sources(records) } }, [smell], now, { config });
+
+describe('legacy logged-smell outbox validation', () => {
+  const legacy = () => ({ eventId: 'a'.repeat(16), status: 'pending', attempts: 2,
+    payload: { kind: 'smell-persisting', detail: { eventId: 'a'.repeat(16), episode: 'closed-episode', subject, lastAt: 60 } } });
+  it.each([
+    ['eventId', e => { e.eventId = 'bad'; }],
+    ['payload identity', e => { e.payload.detail.eventId = 'b'.repeat(16); }],
+    ['subject', e => { e.payload.detail.subject = 'other'; }],
+    ['episode', e => { delete e.payload.detail.episode; }],
+    ['timestamp', e => { delete e.payload.detail.lastAt; }],
+    ['attempts', e => { e.attempts = -1; }],
+    ['partial modern metadata', e => { e.openedAt = 60; }],
+  ])('rejects invalid legacy %s without supplying recovery evidence', (_field, mutate) => {
+    const entry = legacy(); mutate(entry);
+    const result = logged.validateLoggedSmellOutbox({ [key]: entry }, 100);
+    expect(result.outbox).toEqual({});
+    expect(result.skipped.invalidMemory).toBe(1);
+    expect(result.warnings).toEqual([`logged-smells: invalid outbox entry ${key}`]);
+  });
+  it('refuses duplicate legacy and migrated event identities rather than overwriting pending work', () => {
+    const entry = legacy();
+    const migrated = logged.validateLoggedSmellOutbox({ [key]: entry }, 100).outbox;
+    expect(() => logged.validateLoggedSmellOutbox({ [key]: entry, ...migrated }, 100))
+      .toThrow('logged-smells-duplicate-outbox-identity; repair health state');
+  });
+});
 
 describe('logged-smell-persisting', () => {
   it('a drain SMELL line repeating past loggedSmellPersistMs opens one episode for drain:enqueue-not-entering:#7747', () => {
     let state;
     for (const at of [0, 30, 60]) state = run(state, [record(t0 + at)], t0 + at).state;
     expect(state.episodes[key]).toMatchObject({ status: 'open', subject });
-    expect(Object.keys(state.loggedSmellOutbox)).toEqual([key]);
+    expect(Object.keys(state.loggedSmellOutbox)).toEqual([Object.values(state.loggedSmellOutbox)[0].eventId]);
     expect(run(state, [record(t0 + 70)], t0 + 70).transitions).toEqual([]);
   });
 
@@ -83,10 +112,10 @@ describe('logged-smell-persisting', () => {
     const input = [record(30, 'b'), record(0, 'z'), record(30, 'a')];
     const first = fold(undefined, input, 30);
     expect(fold(undefined, input, 30)).toEqual(first);
-    expect(first.subjects[subject]).toMatchObject({ firstAt: 0, lastAt: 30, sightings: 3, lastHashes: ['a', 'b'] });
+    expect(first.subjects[subject]).toMatchObject({ firstAt: 0, lastAt: 30, sightings: 3, lastHashes: [hash('a'), hash('b')].sort() });
     const next = fold(first.subjects, [record(29), record(30, 'a'), record(30, 'c')], 30);
     expect(next.skipped.stale).toBe(2);
-    expect(next.subjects[subject]).toMatchObject({ sightings: 4, lastHashes: ['a', 'b', 'c'] });
+    expect(next.subjects[subject]).toMatchObject({ sightings: 4, lastHashes: [hash('a'), hash('b'), hash('c')].sort() });
     expect(first.subjects[subject].sightings).toBe(3);
   });
 
@@ -126,4 +155,66 @@ it('logged smells: rejects a bare SMELL marker and impossible calendar timestamp
   const parsed = parseLoggedSmells('SMELL\n2026-02-30T00:00:00Z SMELL tick-starved — impossible', 'drain', t0);
   expect(parsed.records).toEqual([]);
   expect(parsed.skipped.malformed).toBe(2);
+});
+
+
+describe('logged smells: validated memory and readable time', () => {
+  const valid = () => ({ source: 'drain', firstAt: 0, lastAt: 60, sightings: 3, lastHashes: [hash('x')], lastLine: 'fixture' });
+  const episodes = { [key]: { smell: smell.id, subject, status: 'open', openedAt: 60 } };
+  it('degraded flag on skipped.malformed > 0 still folds valid records', () => {
+    const result = foldLoggedSmells({ [subject]: valid() }, { drain: { ok: true, records: [record(70)], skipped: { malformed: 1 } } }, 70, { ...cfg, episodes });
+    expect(result.subjects[subject]).toMatchObject({ degraded: true, lastAt: 70, sightings: 4 });
+    expect(result.skipped.malformed).toBe(1);
+  });
+  it.each([
+    ['source', 'other'], ['firstAt', -1], ['firstAt', 61], ['firstAt', 1.5], ['lastAt', 300_101],
+    ['lastAt', NaN], ['sightings', 0], ['sightings', 1.5], ['lastHashes', []],
+    ['lastHashes', ['X'.repeat(12)]], ['lastHashes', ['a'.repeat(12) + '\n']], ['lastHashes', null], ['lastLine', 'x'.repeat(201)], ['lastLine', null], ['recovered', false],
+  ])('invalid subject field %s = %j recovers the active subject', (field, value) => {
+    const result = logged.validateLoggedSmellMemory({ [subject]: { ...valid(), [field]: value } }, 100, episodes);
+    expect(result.skipped.invalidMemory).toBe(1);
+    expect(result.subjects[subject]).toEqual({ source: 'drain', firstAt: 60, lastAt: 100, sightings: 1, lastHashes: [], lastLine: '', recovered: true });
+  });
+  it.each(['bad', ':smell:ref', 'drain::ref', 'drain:smell:'])('invalid subject key %s is dropped', bad => {
+    const result = logged.validateLoggedSmellMemory({ [bad]: valid() }, 100, {});
+    expect(result.subjects).toEqual({});
+    expect(result.skipped.invalidMemory).toBe(1);
+  });
+  it.each([null, [], 'bad'])('invalid memory container %j recovers even at the cap', container => {
+    const result = logged.validateLoggedSmellMemory(container, 100, episodes);
+    expect(result.subjects[subject].recovered).toBe(true);
+    const memory = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`drain:s:#${i}`, valid()]));
+    expect(Object.keys(logged.validateLoggedSmellMemory(memory, 100, episodes).subjects)).toHaveLength(201);
+  });
+  it.each([
+    { checkedAt: -1, held: [] }, { checkedAt: 300_101, held: [] }, { checkedAt: 1.5, held: [] },
+    { checkedAt: 100, held: null }, { checkedAt: 100, held: [[1, 1]] }, { checkedAt: 100, held: [[-1, 2]] },
+    { checkedAt: 100, held: [[0, 300_101]] }, { checkedAt: 100, held: [[0, 1.5]] },
+    { checkedAt: 100, held: [[3, 4], [1, 2]] }, { checkedAt: 100, held: [[0, 4], [3, 6]] },
+    { checkedAt: 100, held: Array.from({ length: 65 }, (_, i) => [i * 2, i * 2 + 1]) },
+  ])('invalid source interval memory %j gives no discount', memory => {
+    const result = logged.validateLoggedSmellSources({ drain: memory }, 100);
+    expect(result.sources.drain).toEqual({ checkedAt: 100, held: [] });
+    expect(result.skipped.invalidMemory).toBe(1);
+  });
+  it('intervals merge, clip each record gap, and bound a down watcher to twenty minutes', () => {
+    const result = foldLoggedSmells({ [subject]: valid() }, { drain: { ok: false } }, 2_000_100,
+      { ...cfg, episodes, sources: { drain: { checkedAt: 100, held: [[50, 800_100]] } } });
+    expect(result.sources.drain.held).toEqual([[50, 2_000_100]]);
+    expect(logged.heldWithin(result.sources.drain.held, 1_000_000, 1_000_010)).toBe(10);
+    const limited = foldLoggedSmells({ [subject]: valid() }, { drain: { ok: false } }, 4_000_000,
+      { ...cfg, episodes, sources: { drain: { checkedAt: 100, held: [] } } });
+    expect(limited.sources.drain.held).toEqual([[2_800_000, 4_000_000]]);
+  });
+  it('intervals retain at most 64, prune before lastAt, and remove absent unremembered sources', () => {
+    const held = Array.from({ length: 64 }, (_, i) => [100 + i * 2, 101 + i * 2]);
+    const result = foldLoggedSmells({ [subject]: valid() }, { drain: { ok: false } }, 300,
+      { ...cfg, episodes, sources: { drain: { checkedAt: 290, held }, gone: { checkedAt: 0, held: [] } } });
+    expect(result.sources.drain.held).toHaveLength(64);
+    expect(result.sources.drain.held[0]).toEqual(held[1]);
+    expect(result.sources.gone).toBeUndefined();
+    const next = foldLoggedSmells(result.subjects, sources([record(310)]), 310, { ...cfg, episodes, sources: result.sources });
+    expect(next.sources.drain.held).toEqual([]);
+    expect(foldLoggedSmells({}, sources([]), 400, { ...cfg, sources: result.sources }).sources.drain.held).toEqual([]);
+  });
 });

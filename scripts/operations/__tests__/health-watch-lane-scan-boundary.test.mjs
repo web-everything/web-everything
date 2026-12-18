@@ -414,6 +414,7 @@ describe('health-watch destructive lane action call-site contract', () => {
       "helper:./health-smells/index.mjs#SMELLS:(deps.smells || SMELLS).map",
       "helper:./health-smells/index.mjs#SMELLS:SMELLS.map",
       "helper:./health-smells/logged-smell-persisting.mjs#parseLoggedSmells:parseLoggedSmells",
+      "helper:./health-smells/logged-smell-persisting.mjs#validateLoggedSmellOutbox:validateLoggedSmellOutbox",
       "helper:./health-watch-core.mjs#emptyHealthState:emptyHealthState",
       "helper:./health-watch-core.mjs#parsePsOutput:parsePsOutput",
       "helper:./health-watch-core.mjs#renderEpisodeReport:renderEpisodeReport",
@@ -462,7 +463,8 @@ describe('health-watch destructive lane action call-site contract', () => {
       "helper:node:fs#renameSync:renameSync",
       "helper:node:fs#statSync:statSync",
       "helper:node:fs#unlinkSync:unlinkSync",
-      "helper:node:fs#writeFileSync:writeFileSync"
+      "helper:node:fs#writeFileSync:writeFileSync",
+      "helper:node:fs/promises#appendFile:(injectedAppendFile ?? appendFile)",
     ],
     "scripts/operations/stale-state-io.mjs": [
       "helper:../backlog/frontmatter.mjs#readField:readField",
@@ -482,6 +484,8 @@ describe('health-watch destructive lane action call-site contract', () => {
   // Reviewed per-file, per-module invocation counts; read-only noise alone is exempt.
   const allowedHelperCounts = {
     "scripts/conveyor/health-watch.mjs": {
+      "helper:./health-smells/logged-smell-persisting.mjs#validateLoggedSmellOutbox:validateLoggedSmellOutbox": 1,
+      "helper:node:fs/promises#appendFile:(injectedAppendFile ?? appendFile)": 2,
       "helper:../backlog-stranded-sweep.mjs#readBacklogCards:readBacklogCards": 1,
       "helper:../lib/automation-home.mjs#workspaceOf:workspaceOf": 9,
       "helper:../lib/claude-agents-cache.mjs#cachedClaudeAgents:cachedClaudeAgents": 1,
@@ -545,7 +549,7 @@ describe('health-watch destructive lane action call-site contract', () => {
       "helper:./health-watch-core.mjs#emptyHealthState:emptyHealthState": 1,
       "helper:./health-watch-core.mjs#parsePsOutput:parsePsOutput": 2,
       "helper:./health-watch-core.mjs#scrubDeep:scrubDeep": 3,
-      "helper:./health-watch-core.mjs#scrubText:scrubText": 14,
+      "helper:./health-watch-core.mjs#scrubText:scrubText": 17,
       "helper:./health-watch-core.mjs#runHealthTick:runHealthTick": 1,
       "helper:./health-watch-core.mjs#summarizeDiagnosisOutput:summarizeDiagnosisOutput": 1,
       "helper:./health-watch-job.mjs#resolveHealthJobSwitches:resolveHealthJobSwitches": 1,
@@ -574,8 +578,8 @@ describe('health-watch destructive lane action call-site contract', () => {
       "helper:./tmp-sweep.mjs#readBusyTopLevel:readBusyTopLevel": 1,
       "helper:./tmp-sweep.mjs#sweepOurTmp:sweepOurTmp": 2,
       "helper:./urgent-sweep-tick.mjs#runUrgentSweepTick:runUrgentSweepTick": 1,
-      "helper:node:fs#fstatSync:fstatSync": 1,
-      "helper:node:fs#openSync:openSync": 4,
+      "helper:node:fs#fstatSync:fstatSync": 2,
+      "helper:node:fs#openSync:openSync": 5,
       "helper:node:fs#mkdirSync:mkdirSync": 2,
       "helper:node:fs#renameSync:renameSync": 1,
       "helper:node:fs#unlinkSync:unlinkSync": 3,
