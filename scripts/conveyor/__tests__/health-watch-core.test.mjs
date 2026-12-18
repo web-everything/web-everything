@@ -1369,6 +1369,17 @@ describe('logged smells', () => {
     let state=opened();
     for(let i=1;i<=3;i++) {state=step(state,{drain:{ok:true,records:null}},100+i).state;expect(state.probeErrors.loggedSmells.count).toBe(i);}
   });
+  it('logged smells: fold throw leaves the outbox byte-identical and holds publication', () => {
+    const state = opened();
+    Object.values(state.loggedSmellOutbox)[0].payload.kind = 'invalid';
+    state.loggedSmellOutbox.invalid = null;
+    const saved = JSON.stringify(state.loggedSmellOutbox);
+    const next = step(state, { drain: { ok: true, records: null } }, 100);
+    expect(JSON.stringify(next.state.loggedSmellOutbox)).toBe(saved);
+    expect(next.state.loggedSmellOutbox).toBe(state.loggedSmellOutbox);
+    expect(next.loggedSmellPublication).toBe(false);
+    expect(clean(opened(), 100).loggedSmellPublication).toBe(true);
+  });
   it('logged smells: invalid config uses the default and warns', () => {
     const result=runHealthTick(undefined,{loggedSmells:{sources:{drain:ok([rec(0)])}}},[loggedSmell],0,
       {config:{loggedSmellPersistMs:NaN,loggedSmellQuietMs:0}});

@@ -2106,6 +2106,26 @@ describe('logged smell shell', () => {
   });
 
   const entryOf = state => Object.values(state.loggedSmellOutbox)[0];
+  it('smell-persisting: failed fold transaction with an invalid pending payload and a null entry claims, scans and appends nothing, and the tick still writes state', async () => {
+    const f = fixture(), state = opened();
+    entryOf(state).payload.kind = 'invalid';
+    state.loggedSmellOutbox.invalid = null;
+    const saved = JSON.stringify(state.loggedSmellOutbox);
+    const result = runHealthTick(state, { loggedSmells: { sources: {
+      drain: { ok: true, records: null },
+    } } }, [loggedSmell], at + 100);
+    const persist = vi.fn(f.persist), scan = vi.fn(), append = vi.fn(), appendFile = vi.fn();
+    await f.publish(result.state, { skip: !result.loggedSmellPublication, persist, scan, append, appendFile });
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(f.readState().probeErrors.loggedSmells.count).toBe(1);
+    expect(JSON.stringify(f.readState().loggedSmellOutbox)).toBe(saved);
+    expect(JSON.stringify(state.loggedSmellOutbox)).toBe(saved);
+    expect(scan).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+    expect(appendFile).not.toHaveBeenCalled();
+    expect(f.log.mock.calls).toEqual([['logged-smells: publication-skipped transaction-failed']]);
+    expect(existsSync(f.events)).toBe(false);
+  });
   const due = state => ({ now: () => new Date(entryOf(state).nextAttemptAt ?? at) });
   const completeRows = path => existsSync(path) ? readFileSync(path,'utf8').split('\n').slice(0,-1).flatMap(line=>{
     try {const row=JSON.parse(line);return row.kind==='smell-persisting'?[row]:[];} catch{return [];}

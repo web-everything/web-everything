@@ -411,8 +411,11 @@ function eventLogNeedsNewline(path) {
 }
 
 /** Claim durably, scan once, write, verify once, then save results. No reservation gives up. */
-export async function persistLoggedSmellEvents(state, { persist, dryRun = false, fixture = false,
+export async function persistLoggedSmellEvents(state, { persist, skip = false, dryRun = false, fixture = false,
   env = process.env, now = () => new Date(), scan = scanLoggedSmellEvents, append, appendFile = appendEventFile, log = console.error } = {}) {
+  if (skip) {
+    await persist(state); log('logged-smells: publication-skipped transaction-failed'); return;
+  }
   if (dryRun) { log('logged-smells: publication-skipped dry-run'); return; }
   if (fixture && !(typeof env.WE_DAEMON_EVENTS === 'string' && env.WE_DAEMON_EVENTS.trim())) {
     await persist(state); log('logged-smells: publication-skipped fixture-without-event-path'); return;
@@ -1914,6 +1917,7 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
     }
     await persistLoggedSmellEvents(state, {
       persist: () => writeJsonAtomic(statePath, state), fixture: !!flags['state-root'], ...deps.loggedSmellEvents,
+      skip: !result.loggedSmellPublication,
     });
     writeJsonAtomic(join(dir, 'last-tick.json'), state.lastTick);
     if (overrun) { try { unlinkSync(overrunPath); } catch { /* gone */ } }

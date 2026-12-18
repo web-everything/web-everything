@@ -990,12 +990,14 @@ export function runHealthTick(prevState, probes, smells, now, { config = {}, act
   // Fold validation/recovery and outbox validation form one transaction. On failure
   // no logged-smell state or episode advances, but other evaluators still run.
   let outbox;
+  let loggedSmellPublication = true;
   try {
     loggedSmells = probes.loggedSmells ? foldLoggedSmells(state.loggedSmells, probes.loggedSmells.sources, now,
       { ...cfg, episodes: state.episodes, sourceHistory: state.loggedSmellSources }) : undefined;
     outbox = validateLoggedSmellOutbox(migrateLegacyLoggedSmellOutbox(state.loggedSmellOutbox, state, now), now, warnings);
     if (loggedSmells) warnings.push(...loggedSmells.warnings);
   } catch (error) {
+    loggedSmellPublication = false;
     probeErrors = { ...probeErrors, loggedSmells: `loggedSmells: ${error?.message || error}` };
     probes = { ...probes }; delete probes.loggedSmells;
     loggedSmells = undefined; outbox = undefined;
@@ -1078,5 +1080,5 @@ export function runHealthTick(prevState, probes, smells, now, { config = {}, act
   }
   const smellsById = Object.fromEntries(smells.map((s) => [s.id, s]));
   const plan = planActions(stepped.transitions, smellsById, { mode: cfg.mode, investigateDispatch: cfg.investigateDispatch, fileDispatch: cfg.fileDispatch });
-  return { state: stepped.state, transitions: stepped.transitions, plan, evaluations, warnings };
+  return { state: stepped.state, transitions: stepped.transitions, plan, evaluations, warnings, loggedSmellPublication };
 }
