@@ -76,7 +76,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { cascadePolicy } from '../../scripts/lib/policy-cascade.mjs';
 import { readOperatorOverrides } from '../../scripts/lib/operator-override-reader.mjs';
 import { executeOwedCiReruns } from '../../scripts/conveyor/owed-ci-rerun-executor.mjs';
-import { createPlannerFactCache } from '../../scripts/conveyor/planner-fact-cache.mjs';
+import { createPlannerFactCache, plannerCacheOptions } from '../../scripts/conveyor/planner-fact-cache.mjs';
 import { logDaemonHeap } from '../../scripts/lib/daemon-heap-log.mjs';
 import { createWedgeProducer } from '../../scripts/lib/wedge-producer.mjs';
 import { resolve, join, dirname } from 'node:path';
@@ -2356,10 +2356,9 @@ async function main() {
   };
   const requestedCacheMode = process.env.WE_PLANNER_CACHE;
   const cacheMode = requestedCacheMode === 'off' ? 'off' : 'shadow';
-  console.error(`review-daemon: planner-cache mode=${cacheMode} (source ${requestedCacheMode === undefined ? 'standard' : 'env'})${requestedCacheMode === 'on' ? '; on is not supported yet; using shadow' : ''}`);
-  const factCache = cacheMode === 'off' ? null : createPlannerFactCache({
-    mode: 'shadow', snapshotPath: join(selfRoot, '.conveyor', 'planner-facts.json'),
-  });
+  const cacheOptions = plannerCacheOptions({ intervalMs, selfRoot });
+  console.error(`review-daemon: planner-cache mode=${cacheMode} (source ${requestedCacheMode === undefined ? 'standard' : 'env'})${requestedCacheMode === 'on' ? '; on is not supported yet; using shadow' : ''} intervalMs=${intervalMs} ttlMs=${cacheOptions.ttlMs}`);
+  const factCache = cacheMode === 'off' ? null : createPlannerFactCache(cacheOptions);
   await factCache?.loadSnapshot();
   const wedgeProducer = createWedgeProducer({ root: selfRoot });
   console.error(`review-daemon: wedge-producer cloneKey=${wedgeProducer.cloneKey} ${wedgeProducer.active ? 'active' : 'off'}`);
