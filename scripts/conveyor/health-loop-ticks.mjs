@@ -17,7 +17,7 @@ export function normalizeLoopTick(r) {
   const succeeded = Math.max(0, Number(r.succeeded) || 0);
   const failed = Math.max(0, Number(r.failed) || 0);
   const attempted = Number.isFinite(Number(r.attempted)) ? Math.max(0, Number(r.attempted)) : succeeded + failed;
-  return { at, loop: r.loop, attempted, succeeded, failed, error: r.error == null ? null : String(r.error).slice(0, 300) };
+  return { at, loop: r.loop, attempted, succeeded, failed, ...(typeof r.outcome === 'string' ? { outcome: r.outcome } : {}), error: r.error == null ? null : String(r.error).slice(0, 300) };
 }
 
 /** Parse JSON lines into records, skipping anything unusable. */
@@ -44,8 +44,8 @@ export function zeroSuccessMinTicks(env = process.env) {
 /**
  * PURE: group records by loop and judge each over the last `windowMs`.
  * A loop breaches when its in-window ticks that had work number at least `minTicks`, span at least the window
- * (minus a 5 minute slack), and none succeeded.
- * @returns {Array<{loop:string, breach:boolean, ticks:number, failures:number, sinceAt:number|null, dominantError:string|null}>}
+ * (minus a 15 minute slack), and none succeeded.
+ * @returns {Array<{loop:string, breach:boolean, recovered:boolean, ticks:number, failures:number, sinceAt:number|null, dominantError:string|null}>}
  */
 export function zeroSuccessVerdicts(records, { now, windowMs = 60 * MINUTE, minTicks = 3 } = {}) {
   const byLoop = new Map();
@@ -60,13 +60,14 @@ export function zeroSuccessVerdicts(records, { now, windowMs = 60 * MINUTE, minT
     const inWin = all.filter((t) => now - t.at <= windowMs).sort((a, b) => a.at - b.at);
     const worked = inWin.filter((t) => t.attempted > 0);
     const successes = inWin.reduce((s, t) => s + t.succeeded, 0);
+    const recovered = inWin.some((t) => t.succeeded > 0 && (loop !== 'drain-catchup' || t.outcome === 'enqueued'));
     const failures = worked.reduce((s, t) => s + t.failed, 0);
     const span = worked.length ? worked[worked.length - 1].at - worked[0].at : 0;
     const breach = successes === 0 && failures > 0 && worked.length >= minTicks && span >= windowMs - 15 * MINUTE;
     const counts = new Map();
     for (const t of worked) if (t.error) counts.set(t.error, (counts.get(t.error) || 0) + Math.max(1, t.failed));
     const dominantError = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-    out.push({ loop, breach, ticks: worked.length, failures, sinceAt: worked[0]?.at ?? null, dominantError });
+    out.push({ loop, breach, recovered, ticks: worked.length, failures, sinceAt: worked[0]?.at ?? null, dominantError });
   }
   return out;
 }
@@ -100,14 +101,30 @@ export function parsePrepareTicks(text) {
   return out;
 }
 
-const DRAIN_OK = new Set(['enqueued', 'not-enqueued', 'skipped', 'not-listed']);
+const DRAIN_GATE_KINDS = new Set(['batching-deferred', 'prestage', 'branch-preparation', 'card-group-hold', 'card-grouped', 'enqueue-backoff', 'mq-same-head-failed', 'conflict', 'red-team-pending', 'sent-back', 'bornas-collision']);
+
+/** Closed success list; neutral gate decisions and unattempted work produce no tick. Unknowns fail. */
+export function classifyDrainCatchupOutcome(outcome, summary = '') {
+  if (outcome === 'enqueued') return summary.includes('(unverified: membership unreadable)') ? null : 'success';
+  if (outcome === 'skipped' || outcome === 'not-listed') return null;
+  if (outcome === 'not-enqueued' && DRAIN_GATE_KINDS.has(/^not enqueued: ([a-z-]+)(?::|$)/.exec(summary)?.[1])) return null;
+  if (outcome === 'other' && (summary === 'no-op (lease held)' || summary.startsWith('deferred: waits on '))) return null;
+  return 'failure';
+}
+const LISTING_FAILED_RE = /^\[drain-daemon\] (\S+Z) enqueue-on-event: catch-up could not list ready PRs \((.*)\) — retrying in \d+ min$/;
 const COULD_NOT_FINISH_RE = /^\[drain-daemon\] (\S+Z) .*?catch-up #\d+.*? — could not finish \(class=([a-z-]+)\)/;
 const DRAIN_RE2 = /^\[drain-daemon\] (\S+Z) enqueue-on-event: catch-up #\d+ fast drain exit (\S+?)[ ,].*? — (.*?) \[outcome=([a-z-]+)\]/;
 
-/** Drain catch-up: one line per fast drain; outcome error/timeout/other/refused is a failure, the rest reached a verdict. */
+/** Drain catch-up: verified enqueue succeeds; gate decisions are neutral; failed rounds include listing failures. */
 export function parseDrainCatchupTicks(text) {
   const out = [];
   for (const line of String(text ?? '').split('\n')) {
+    const listing = LISTING_FAILED_RE.exec(line);
+    if (listing) {
+      const at = Date.parse(listing[1]);
+      if (Number.isFinite(at)) out.push({ at, loop: 'drain-catchup', attempted: 1, succeeded: 0, failed: 1, error: listing[2].slice(0, 160) });
+      continue;
+    }
     if (!line.includes('catch-up #')) continue;
     // The catch handler's line when the fast drain itself threw: a failure with a class.
     const cf = COULD_NOT_FINISH_RE.exec(line);
@@ -121,9 +138,11 @@ export function parseDrainCatchupTicks(text) {
     if (!m) continue;
     const at = Date.parse(m[1]);
     if (!Number.isFinite(at)) continue;
-    const ok = DRAIN_OK.has(m[4]);
+    const classification = classifyDrainCatchupOutcome(m[4], m[3]);
+    if (classification === null) continue;
+    const ok = classification === 'success';
     out.push({ at, loop: 'drain-catchup', attempted: 1, succeeded: ok ? 1 : 0, failed: ok ? 0 : 1,
-      error: ok ? null : `exit ${m[2]}: ${m[3].replace(/\d+/g, 'N').slice(0, 140)} [${m[4]}]` });
+      ...(ok ? { outcome: 'enqueued' } : {}), error: ok ? null : `exit ${m[2]}: ${m[3].replace(/\d+/g, 'N').slice(0, 140)} [${m[4]}]` });
   }
   return out;
 }

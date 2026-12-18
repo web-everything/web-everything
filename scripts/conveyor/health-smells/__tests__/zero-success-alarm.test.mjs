@@ -1,7 +1,12 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import smell from '../zero-success-alarm.mjs';
 import { runHealthTick } from '../../health-watch-core.mjs';
 import { zeroSuccessVerdicts, parseLoopTicks, mergeLoopTicks } from '../../health-loop-ticks.mjs';
+
+beforeEach(() => {
+  vi.stubEnv('WE_ZERO_SUCCESS_MINUTES', '60');
+  vi.stubEnv('WE_ZERO_SUCCESS_MIN_TICKS', '3');
+});
 
 const minute = 60_000;
 const now = Date.parse('2026-11-24T12:00:00Z');
@@ -115,7 +120,7 @@ it('parses JSON lines and skips junk', () => {
   expect(parseLoopTicks(text)).toHaveLength(1);
 });
 
-import { parsePrepareTicks, parseDrainCatchupTicks } from '../../health-loop-ticks.mjs';
+import { parsePrepareTicks, parseDrainCatchupTicks, classifyDrainCatchupOutcome } from '../../health-loop-ticks.mjs';
 
 const prepLine = (ageMin, o = {}) => JSON.stringify({ at: new Date(now - ageMin * minute).toISOString(), timings: {},
   prepare: { launched: [], failures: Array.from({ length: 230 }, (_, i) => ({ num: String(4000 + i), stage: 'retirement', reason: 'prepare PR listing call budget exhausted (96 of 128)' })), ...o } });
@@ -129,11 +134,12 @@ it('live replay: the prepare window (many failures, no launches) raises exactly 
   expect(Object.values(r.state.episodes)[0].subject).toBe('prepare');
 });
 
-it('live replay: drain catch-up exit-1 run raises one alarm; the same log with a verdict inside raises none', () => {
+it('live replay: drain catch-up exit-1 run raises one alarm; gate decisions preserve it and verified enqueue suppresses it', () => {
   const bad = Array.from({ length: 8 }, (_, i) => drainLine(i * 10, 1, 'error')).join('\n');
   expect(Object.values(feed(bad, parseDrainCatchupTicks).state.episodes)).toHaveLength(1);
   const healthy = `${bad}\n${drainLine(20, 0, 'not-enqueued', 'not enqueued: red-team-pending')}`;
-  expect(Object.keys(feed(healthy, parseDrainCatchupTicks).state.episodes)).toHaveLength(0);
+  expect(Object.keys(feed(healthy, parseDrainCatchupTicks).state.episodes)).toHaveLength(1);
+  expect(Object.keys(feed(`${healthy}\n${drainLine(10, 0, 'enqueued', 'enqueued')}`, parseDrainCatchupTicks).state.episodes)).toHaveLength(0);
 });
 
 it('a healthy prepare loop (launches) and idle ticks raise nothing', () => {
@@ -168,4 +174,147 @@ it('parses logger-timestamp-prefixed prepare lines (production format) as failur
   const withFailures = `\uFEFF${stamp(5)} ${prepLine(5)}`;
   expect(parsePrepareTicks(withFailures)[0].failed).toBe(230);
   expect(Object.values(feed(failed.join('\n'), parsePrepareTicks, now).state.episodes)).toHaveLength(1);
+});
+
+
+import { MISS_BACKOFF_HOLD_ELIGIBILITY } from '../../../lib/enqueue-on-event.mjs';
+
+const episodes = (r) => Object.values(r.state.episodes);
+const drainFailures = () => failing().map((r) => ({ ...r, loop: 'drain-catchup' }));
+const drainRecords = (outcome, summary) => parseDrainCatchupTicks(Array.from({ length: 8 }, (_, i) => drainLine(i * 10, 1, outcome, summary)).join('\n'));
+const failureKinds = ['revalidation-aborted', 'enqueue-error', 'unconfirmed', 'merge-lock-held', 'live-state-unreadable', 'bornas-unreadable', 'unknown', 'invented-kind'];
+const gateKinds = ['batching-deferred', 'prestage', 'branch-preparation', 'card-group-hold', 'card-grouped', 'enqueue-backoff', 'mq-same-head-failed', 'conflict', 'red-team-pending', 'sent-back', 'bornas-collision'];
+const failureRows = [
+  ...failureKinds.map((kind) => ['not-enqueued', `not enqueued: ${kind}: detail`]),
+  ['not-enqueued', 'not enqueued: no enqueue outcome recorded'],
+  ['not-enqueued', 'NOT enqueued: the fast drain claimed enqueued'],
+  ...['error', 'timeout', 'refused'].map((outcome) => [outcome, 'failed: unknown']),
+];
+const gateRows = [
+  ...gateKinds.map((kind) => ['not-enqueued', `not enqueued: ${kind}: detail`]),
+  ['skipped', 'skipped: draft'], ['not-listed', 'not listed'],
+  ['enqueued', 'enqueued (unverified: membership unreadable)'],
+];
+const neutralOther = ['no-op (lease held)', 'deferred: waits on #12 until 2026-11-24T13:00:00Z; enqueue not attempted', 'deferred: waits on ; enqueue not attempted', `deferred: waits on ${'work '.repeat(50)}`.slice(0, 200)];
+
+it('T1 alarm stays open past 20 min while there is still no success', () => {
+  let result = run(failing());
+  for (const age of [20, 40, 90]) {
+    result = run([], result.state, now + age * minute);
+    expect(episodes(result)).toHaveLength(1);
+    expect(episodes(result)[0].status).toBe('open');
+  }
+});
+
+it('T2 failures every 20 minutes do not close the alarm between ticks', () => {
+  const first = run(failing(4, 20));
+  expect(episodes(first)).toHaveLength(1);
+  expect(episodes(run([], first.state, now + 5 * minute))).toHaveLength(1);
+});
+
+it.each(failureRows)('T3 revalidation-aborted and other not-enqueued failures are not success: %s %s', (outcome, summary) => {
+  expect(classifyDrainCatchupOutcome(outcome, summary)).toBe('failure');
+  expect(episodes(run(drainRecords(outcome, summary)))).toHaveLength(1);
+});
+
+it.each(gateRows)('T4 gate decisions neither open nor close the alarm: %s %s', (outcome, summary) => {
+  expect(classifyDrainCatchupOutcome(outcome, summary)).toBeNull();
+  const records = drainRecords(outcome, summary);
+  expect(records).toEqual([]);
+  expect(episodes(run(records))).toHaveLength(0);
+  expect(episodes(run(records, run(drainFailures()).state, now + 90 * minute))).toHaveLength(1);
+});
+
+it('T4 every drain miss kind has exactly one deliberate classification', () => {
+  for (const kind of Object.keys(MISS_BACKOFF_HOLD_ELIGIBILITY)) {
+    expect([...failureKinds, ...gateKinds].filter((k) => k === kind)).toHaveLength(1);
+  }
+});
+
+const listingLine = (age, error = 'HTTP 504') => `[drain-daemon] ${new Date(now - age * minute).toISOString()} enqueue-on-event: catch-up could not list ready PRs (${error}) — retrying in 10 min`;
+it('T5 a catch-up listing 504 counts as a failure and keeps the alarm open', () => {
+  const records = parseDrainCatchupTicks(Array.from({ length: 8 }, (_, i) => listingLine(i * 10)).join('\n'));
+  expect(records).toHaveLength(8);
+  const first = run(records);
+  expect(episodes(first)).toHaveLength(1);
+  expect(episodes(first)[0]).toMatchObject({ subject: 'drain-catchup', measure: { dominantError: expect.stringContaining('HTTP 504') } });
+  expect(episodes(run(parseDrainCatchupTicks(listingLine(-30)), first.state, now + 30 * minute))).toHaveLength(1);
+});
+
+it.each(['prepare', 'drain-catchup'])('T6 one source failing does not age out the other source evidence: %s', (active) => {
+  let result = run([...failing(), ...drainFailures()]);
+  expect(episodes(result)).toHaveLength(2);
+  for (let age = 10; age <= 90; age += 10) {
+    result = run([tick(-age, { loop: active })], result.state, now + age * minute);
+    expect(episodes(result)).toHaveLength(2);
+  }
+});
+
+it.each(['prepare', 'drain-catchup'])('T7 a real success closes the alarm only for its loop: %s', (loop) => {
+  const first = run([...failing(), ...drainFailures()]);
+  const success = loop === 'prepare' ? parsePrepareTicks(prepLine(0, { launched: [12], failures: [] })) : parseDrainCatchupTicks(drainLine(0, 0, 'enqueued', 'enqueued'));
+  expect(episodes(run(success, first.state)).map((e) => e.subject)).toEqual([loop === 'prepare' ? 'drain-catchup' : 'prepare']);
+});
+
+it('T8 classifier: lease-held and deferred are neutral, every other other is a failure', () => {
+  for (const summary of neutralOther) expect(classifyDrainCatchupOutcome('other', summary)).toBeNull();
+  for (const summary of ['failed: unknown', 'no JSON result', 'no verdict for the PR', 'invented text']) {
+    expect(classifyDrainCatchupOutcome('other', summary)).toBe('failure');
+  }
+  for (const outcome of ['error', 'timeout']) for (const summary of neutralOther) {
+    expect(classifyDrainCatchupOutcome(outcome, summary)).toBe('failure');
+  }
+});
+
+it.each(neutralOther.slice(0, 2))('T9 episodes: lease contention and deferred work neither open, close nor hide an alarm: %s', (summary) => {
+  const records = drainRecords('other', summary);
+  expect(episodes(run(records))).toHaveLength(0);
+  expect(episodes(run(records, run(drainFailures()).state, now + 90 * minute))).toHaveLength(1);
+  expect(episodes(run([...records, ...drainRecords('error', 'failed')]))).toHaveLength(1);
+});
+
+it('T10 listing parser ignores malformed and unrelated lines and caps its error', () => {
+  const line = listingLine(0);
+  for (const bad of [line.replace(new Date(now).toISOString(), ''), line.replace(new Date(now).toISOString(), '2026-99-99T99:99:99Z'), `another log quoted: ${line}`, '[drain-daemon] catch-up paused', '[drain-daemon] catch-up next round', '[drain-daemon] catch-up #12 — skipped: draft']) {
+    expect(parseDrainCatchupTicks(bad)).toEqual([]);
+  }
+  const records = parseDrainCatchupTicks(listingLine(0, `HTTP 504 ${'x'.repeat(491)}`));
+  expect(records).toHaveLength(1);
+  expect(records[0].failed).toBe(1);
+  expect(records[0].error).toContain('HTTP 504');
+  expect(records[0].error.length).toBeLessThanOrEqual(160);
+});
+
+it('T11 records saved by the old classifier never close an alarm after a restart', () => {
+  const saved = (s) => JSON.parse(JSON.stringify(s));
+  const legacy = tick(0, { loop: 'drain-catchup', succeeded: 1, failed: 0 });
+  const opened = run(drainFailures());
+  const resumed = run([legacy], saved(opened.state));
+  expect(episodes(resumed)).toHaveLength(1);
+  expect(episodes(run([legacy], saved(run([]).state)))).toHaveLength(0);
+  expect(episodes(run(drainFailures(), saved(run([legacy]).state)))).toHaveLength(0);
+  const healed = run(parseDrainCatchupTicks(drainLine(-1, 0, 'enqueued', 'enqueued')), saved(resumed.state), now + minute);
+  expect(episodes(healed)).toHaveLength(0);
+  const replay = run([], saved(healed.state), now + 2 * minute);
+  expect(replay.state.loopTicks.find((r) => r.at === now + minute)).toMatchObject({ outcome: 'enqueued' });
+  expect(zeroSuccessVerdicts(saved(replay.state).loopTicks, { now: now + 2 * minute })[0]).toMatchObject({ recovered: true, breach: false });
+});
+
+it.each([false, true])('T12 a flapping alarm needs flapCloseAfter recovered results, unknown interruption: %s', (interrupt) => {
+  const seed = run([]).state;
+  seed.opens = { 'zero-success-alarm::prepare': [now - 3 * minute, now - 2 * minute, now - minute] };
+  let result = run(failing(), seed);
+  expect(episodes(result)[0].status).toBe('flapping');
+  let time = now;
+  for (let i = 1; i <= 12; i++) {
+    if (interrupt && i === 7) {
+      time += 90 * minute;
+      result = run([], result.state, time);
+      expect(episodes(result)[0].cleanStreak).toBe(6);
+    }
+    time += minute;
+    result = run([tick(0, { at: time, succeeded: 1, failed: 0 })], result.state, time);
+    expect(episodes(result)).toHaveLength(i < 12 ? 1 : 0);
+    if (i < 12) expect(episodes(result)[0].cleanStreak).toBe(i);
+  }
 });
