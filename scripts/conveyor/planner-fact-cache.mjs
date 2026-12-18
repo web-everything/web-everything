@@ -1,7 +1,20 @@
 /** Fresh-driven planner facts. No decisions or live session state belong here. */
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile as fsReadFile, writeFile as fsWriteFile, rename, mkdir, unlink } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+
+/** Review daemon only: retain shadow facts while age < ceil(3 * intervalMs + 1200 s).
+ * Invalid intervals or unsafe results fall back to 600 s; other callers keep that default.
+ * Cached facts only compare against fresh reads and never supply planner input. */
+export function plannerCacheTtlMs(intervalMs) {
+  if (typeof intervalMs !== 'number' || !Number.isFinite(intervalMs) || intervalMs <= 0) return 600_000;
+  const ttlMs = Math.ceil(3 * intervalMs + 1_200_000);
+  return Number.isSafeInteger(ttlMs) ? ttlMs : 600_000;
+}
+
+export function plannerCacheOptions({ intervalMs, selfRoot }) {
+  return { mode: 'shadow', snapshotPath: join(selfRoot, '.conveyor', 'planner-facts.json'), ttlMs: plannerCacheTtlMs(intervalMs) };
+}
 
 export function prFactKey(row) {
   const labels = [...new Set((row.labels ?? []).map(l => typeof l === 'string' ? l : l?.name))].sort();
@@ -36,11 +49,15 @@ const scopeOf = key => {
   catch { return null; }
 };
 
-export function createPlannerFactCache({ now = Date.now, ttlMs = 600_000, mode = 'shadow',
+export function createPlannerFactCache({ now = Date.now, ttlMs = 600_000, maxEntries = 2000, mode = 'shadow',
   snapshotPath = null, readFile = fsReadFile, writeFile = atomicWrite } = {}) {
+  if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs <= 0) ttlMs = 600_000;
+  if (!Number.isSafeInteger(maxEntries) || maxEntries <= 0) maxEntries = 2000;
   const rows = new Map();
   const scopes = new Map();
-  let counters, diffCount = 0;
+  let counters, diffCount = 0, capEvictions = 0;
+  // Lost baselines invalidate this observation run, including after stats reset or restart.
+  let capacityComplete = true;
   let evidence = { firstShadowAt: null, passes: 0, diffs: 0 };
   const resetStats = () => { counters = { hits: 0, misses: 0, stores: 0, refused: 0, evictions: 0, compared: 0 }; diffCount = 0; };
   resetStats();
@@ -49,10 +66,16 @@ export function createPlannerFactCache({ now = Date.now, ttlMs = 600_000, mode =
     const scope = scopeOf(key);
     if (scopes.get(scope) === key) scopes.delete(scope);
   };
+  const removeForCapacity = key => {
+    remove(key);
+    capEvictions++;
+    capacityComplete = false;
+  };
   const fresh = entry => Number.isFinite(entry?.storedAt) && entry.storedAt <= now() && now() - entry.storedAt < ttlMs;
   const cache = {
     mode,
     get diffCount() { return diffCount; },
+    get capEvictions() { return capEvictions; },
     stats: () => ({ ...counters }), resetStats,
     lookup(key) {
       const entry = rows.get(key);
@@ -65,6 +88,10 @@ export function createPlannerFactCache({ now = Date.now, ttlMs = 600_000, mode =
       const copy = structuredClone(row);
       const scope = scopeOf(key), previous = scopes.get(scope);
       if (scope && previous && previous !== key) { remove(previous); counters.evictions++; }
+      if (!rows.has(key) && rows.size >= maxEntries) {
+        const [oldest] = [...rows].reduce((a, b) => a[1].storedAt <= b[1].storedAt ? a : b);
+        removeForCapacity(oldest);
+      }
       rows.set(key, { row: copy, storedAt: now() });
       if (scope) scopes.set(scope, key);
       counters.stores++;
@@ -98,13 +125,13 @@ export function createPlannerFactCache({ now = Date.now, ttlMs = 600_000, mode =
       const { passes, diffs } = evidence;
       const comparedPasses = evidence.comparedPasses ?? 0;
       // Passes with zero cache-vs-fresh comparisons prove nothing: promotion needs 100 passes that really compared rows.
-      const met = hours >= 48 && passes >= 100 && comparedPasses >= 100 && diffs === 0;
-      return { met, hours, passes, comparedPasses, diffs, reason: diffs ? 'shadow differences observed; do not promote' : met ? 'shadow evidence meets promotion rule' : 'awaiting 48 hours and 100 passes with cache comparisons' };
+      const met = capacityComplete && hours >= 48 && passes >= 100 && comparedPasses >= 100 && diffs === 0;
+      return { met, hours, passes, comparedPasses, diffs, reason: !capacityComplete ? 'cache comparison coverage lost or unknown; unload overlay and report; do not promote' : diffs ? 'shadow differences observed; do not promote' : met ? 'shadow evidence meets promotion rule' : 'awaiting 48 hours and 100 passes with cache comparisons' };
     },
     async saveSnapshot() {
       if (!snapshotPath) return;
       for (const [key, entry] of rows) if (!fresh(entry)) remove(key);
-      await writeFile(snapshotPath, JSON.stringify({ version: 1, entries: [...rows], evidence }));
+      await writeFile(snapshotPath, JSON.stringify({ version: 1, entries: [...rows], evidence: { ...evidence, capacityComplete }, capEvictions }));
     },
     async loadSnapshot() {
       rows.clear(); scopes.clear();
@@ -119,6 +146,9 @@ export function createPlannerFactCache({ now = Date.now, ttlMs = 600_000, mode =
           || (e.passes > 0 && e.firstShadowAt === null)
           || !(e.comparedPasses === undefined || (Number.isSafeInteger(e.comparedPasses) && e.comparedPasses >= 0 && e.comparedPasses <= e.passes))) return;
         evidence = { ...e };
+        // Legacy or malformed coverage evidence cannot certify an eviction-free run.
+        // Loading a snapshot also cannot clear a capacity failure already seen by this process.
+        capacityComplete = capacityComplete && e.capacityComplete === true;
         for (const item of snapshot.entries) {
           if (!Array.isArray(item) || item.length !== 2) continue;
           const [key, entry] = item;
@@ -127,6 +157,9 @@ export function createPlannerFactCache({ now = Date.now, ttlMs = 600_000, mode =
           if (scope && scopes.has(scope)) remove(scopes.get(scope));
           rows.set(key, entry);
           if (scope) scopes.set(scope, key);
+        }
+        for (const [key] of [...rows].sort(([, a], [, b]) => b.storedAt - a.storedAt).slice(maxEntries)) {
+          removeForCapacity(key);
         }
       } catch { rows.clear(); scopes.clear(); evidence = { firstShadowAt: null, passes: 0, diffs: 0 }; }
     },

@@ -45,6 +45,12 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/conveyor/__tests__/planner-fact-cache-ttl.test.mjs', scope: 'files',
+    why: 'pins review daemon cache construction using build-time source text in a temporary fixture',
+    matches: (f) => f === 'skills-src/conveyor/review-daemon.mjs',
+    inputs: ['scripts/conveyor/__tests__/planner-fact-cache-ttl.test.mjs'],
+  },
+  {
     test: 'scripts/operations/__tests__/daemon-host-gate.test.mjs', scope: 'files',
     why: 'pins the live-only default guard and the gate cache opt-in boundary with temporary source fixtures',
     matches: (f) => ['scripts/lib/daemon-host-guard.mjs', 'scripts/operations/daemon-host-gate.mjs'].includes(f),
