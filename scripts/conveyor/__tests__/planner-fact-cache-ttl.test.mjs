@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import daemonSource from '../../../skills-src/conveyor/review-daemon.mjs?raw';
 import { scopedScanFiles } from '../../lib/repo-scan-tests.mjs';
-import { createPlannerFactCache, mainFactKey, prFactKey } from '../planner-fact-cache.mjs';
+import { createPlannerFactCache, mainFactKey, prFactKey, readThroughShadow } from '../planner-fact-cache.mjs';
 import { defaultReadPrs } from '../reconcile-pass.mjs';
 
 vi.mock('../../lib/review-facts.mjs', async original => ({
@@ -224,6 +224,96 @@ describe('review daemon planner cache TTL', () => {
     expect(JSON.parse(readFileSync(snapshotPath, 'utf8')).entries).toHaveLength(3);
     await second.cache.loadSnapshot();
     expect(second.cache.capEvictions).toBe(2);
+  });
+
+  it('capacity eviction refuses promotion after lost comparisons, stats reset and restart on both insertion paths', async () => {
+    const matureAge = 48 * 3_600_000;
+    const rows = [1, 2, 3].map(number => fact({ number }));
+    for (const insertion of ['store', 'snapshot']) {
+      let snapshot;
+      const options = {
+        ttlMs: LONG_TTL, maxEntries: insertion === 'store' ? 2 : 3,
+        snapshotPath: join(root, `${insertion}.json`),
+        readFile: async () => snapshot,
+        writeFile: async (_path, data) => { snapshot = data; },
+      };
+      const first = harness(options);
+      for (let pass = 0; pass < 100; pass++) {
+        first.cache.resetStats();
+        first.cache.compareShadow(rows[0], rows[0]);
+        first.cache.recordPass({ diffCount: first.cache.diffCount, compared: first.cache.stats().compared });
+      }
+      rows.slice(0, 2).forEach((row, index) => {
+        first.setAge(matureAge + index);
+        store(first.cache, row);
+      });
+      store(first.cache, rows[1]); // Re-storing a held key loses no coverage.
+      store(first.cache, { ...rows[1], headRefOid: 'next-head' }); // Scope replacement also remains eligible.
+      expect(first.cache.capEvictions).toBe(0);
+      expect(first.cache.stats().evictions).toBe(1);
+      expect(first.cache.shadowEndRule()).toMatchObject({ met: true, diffs: 0, comparedPasses: 100 });
+      await first.cache.saveSnapshot();
+      const cleanSnapshot = snapshot;
+      const clean = harness({ ...options, maxEntries: 2 });
+      clean.setAge(matureAge + 2);
+      await clean.cache.loadSnapshot();
+      expect(clean.cache.shadowEndRule().met).toBe(true);
+
+      first.setAge(matureAge + 2);
+      store(first.cache, rows[2]);
+      let active = first;
+      if (insertion === 'snapshot') {
+        expect(first.cache.capEvictions).toBe(0);
+        await first.cache.saveSnapshot();
+        active = harness({ ...options, maxEntries: 2 });
+        active.setAge(matureAge + 2);
+        await active.cache.loadSnapshot();
+      }
+      const cache = active.cache;
+      expect(cache.capEvictions).toBe(1);
+      expect.soft(cache.shadowEndRule().met, `${insertion}: lost coverage refuses promotion`).toBe(false);
+      expect.soft(cache.shadowEndRule().reason).toMatch(/unload.*report/i);
+
+      const changed = { ...rows[0], comments: [{ body: 'changed while baseline was evicted' }] };
+      const missed = readThroughShadow({ cache, key: prFactKey(changed), readFresh: () => changed, complete: true });
+      expect(missed.row).toBe(changed);
+      expect(missed.shadow).toEqual({ hit: false, same: true, diffs: [] });
+      for (let pass = 0; pass < 100; pass++) {
+        cache.resetStats();
+        const compared = readThroughShadow({ cache, key: prFactKey(rows[2]), readFresh: () => rows[2], complete: true });
+        expect(compared.shadow).toEqual({ hit: true, same: true, diffs: [] });
+        cache.recordPass({ diffCount: cache.diffCount, compared: cache.stats().compared });
+      }
+      expect.soft(cache.shadowEndRule()).toMatchObject({ met: false, diffs: 0, comparedPasses: 200 });
+      await cache.saveSnapshot();
+      const restarted = harness({ ...options, maxEntries: 2 });
+      restarted.setAge(matureAge + 2);
+      await restarted.cache.loadSnapshot();
+      expect(restarted.cache.capEvictions).toBe(0); // Resource accounting still starts afresh per process.
+      expect.soft(restarted.cache.shadowEndRule()).toMatchObject({ met: false, diffs: 0, comparedPasses: 200 });
+      expect.soft(restarted.cache.shadowEndRule().reason).toMatch(/unload.*report/i);
+
+      snapshot = cleanSnapshot;
+      await cache.loadSnapshot(); // Loading clean evidence must not erase a process's capacity failure.
+      expect.soft(cache.shadowEndRule().met).toBe(false);
+      await cache.saveSnapshot();
+      await restarted.cache.loadSnapshot();
+      expect.soft(restarted.cache.shadowEndRule().met).toBe(false);
+
+      for (const capacityComplete of [undefined, null, 'true', 1, false]) {
+        const legacy = JSON.parse(cleanSnapshot);
+        legacy.evidence.capacityComplete = capacityComplete;
+        legacy.capEvictions = 99; // Historical counters are not restored as process accounting.
+        snapshot = JSON.stringify(legacy);
+        const unknown = harness({ ...options, maxEntries: 2 });
+        unknown.setAge(matureAge + 2);
+        await unknown.cache.loadSnapshot();
+        expect(unknown.cache.capEvictions).toBe(0);
+        expect(unknown.cache.lookup(prFactKey(rows[0]))).toEqual(rows[0]);
+        expect.soft(unknown.cache.shadowEndRule()).toMatchObject({ met: false, passes: 100, diffs: 0 });
+        expect.soft(unknown.cache.shadowEndRule().reason).toMatch(/unload.*report/i);
+      }
+    }
   });
 
   it('T13 daemon constructs its sole cache from production options and logs interval and TTL', () => {
