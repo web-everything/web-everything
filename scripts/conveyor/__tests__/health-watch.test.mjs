@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync, appendFileSync, mkdirSync, readdirS
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 
 import {
   probeDaemonLogs, probeLeases, probeSelfSync, probeLanePools, tick, healthSectionLines, healthDir,
@@ -2079,7 +2080,7 @@ describe('logged smell shell', () => {
     const rows = () => existsSync(events) ? readFileSync(events, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
     const log = vi.fn();
     const publish = (state, options = {}) => persistLoggedSmellEvents(state, {
-      persist, fixture: true, env: { WE_DAEMON_EVENTS: events }, now: () => new Date(at), log, ...options,
+      persist, fixture: true, env: { WE_DAEMON_EVENTS: events }, now: () => new Date(at + 60), log, ...options,
     });
     return { events, statePath, persist, readState, rows, log, publish };
   };
@@ -2087,8 +2088,161 @@ describe('logged smell shell', () => {
     const logsDir = join(dir, 'logs'), drainLogDir = join(dir, 'drain');
     mkdirSync(logsDir);
     writeFileSync(join(logsDir, 'review.log'), `${new Date(at).toISOString()} SMELL tick-starved — fixture\n`);
-    return { logsDir, drainLogDir, now: at, subjects: { [subject]: { source: 'drain' } } };
+    return { logsDir, drainLogDir, now: at, subjects: { [subject]: { source: 'drain' } }, logs: probeDaemonLogs(logsDir, {}) };
   };
+
+  it('smell-persisting: reopen keeps the earlier pending reservation', () => {
+    const first = opened();
+    const reservation = structuredClone(Object.values(first.loggedSmellOutbox)[0]);
+    // A closed episode can still have an unpublished event when this subject reopens.
+    const prev = { ...first, episodes: {}, loggedSmells: {} };
+    const later = at + 10_000;
+    const records = parseLoggedSmells([0, 30, 60].map(n =>
+      `${new Date(later + n).toISOString()} SMELL enqueue-not-entering — #7747 fixture`).join('\n'), 'drain', later + 60);
+    const next = runHealthTick(prev, { loggedSmells: { sources: { drain: { ok: true, ...records } } } },
+      [loggedSmell], later + 60, { config: { loggedSmellPersistMs: 60, loggedSmellQuietMs: 40 } });
+    expect(Object.values(next.state.loggedSmellOutbox)).toHaveLength(2);
+    expect(next.state.loggedSmellOutbox[reservation.eventId]).toEqual(reservation);
+  });
+
+  const entryOf = state => Object.values(state.loggedSmellOutbox)[0];
+  const due = state => ({ now: () => new Date(entryOf(state).nextAttemptAt ?? at) });
+  const completeRows = path => existsSync(path) ? readFileSync(path,'utf8').split('\n').slice(0,-1).flatMap(line=>{
+    try {const row=JSON.parse(line);return row.kind==='smell-persisting'?[row]:[];} catch{return [];}
+  }) : [];
+  const legacyPending = (withHistory = true) => {
+    const state = opened();
+    const entry = entryOf(state);
+    const legacy = { eventId: entry.eventId, status: 'pending', attempts: 3, payload: structuredClone(entry.payload) };
+    state.history = withHistory ? [{ ...state.episodes[key], status: 'closed' }] : [];
+    state.episodes = {};
+    state.loggedSmells = {};
+    state.loggedSmellOutbox = { [key]: legacy };
+    return { state, legacy };
+  };
+
+  it('smell-persisting: upgrade preserves a closed episode legacy pending reservation and publishes exactly once', async () => {
+    const f = fixture(), { state, legacy } = legacyPending();
+    const now = at + 600_000;
+    f.persist(state);
+    const upgraded = runHealthTick(f.readState(), {}, [loggedSmell], now);
+    expect(upgraded.warnings).toEqual([]);
+    expect(upgraded.state.loggedSmellOutbox).toEqual({ [legacy.eventId]: {
+      ...legacy, episodeKey: key, episodeId: legacy.payload.detail.episode, openedAt: at + 60,
+      nextAttemptAt: now, degradedLoggedAt: 0,
+    } });
+    await f.publish(upgraded.state, { now: () => new Date(now) });
+    await f.publish(f.readState(), { now: () => new Date(now + 600_000) });
+    expect(completeRows(f.events)).toHaveLength(1);
+    expect(completeRows(f.events)[0].detail).toEqual(legacy.payload.detail);
+    expect(entryOf(f.readState())).toMatchObject({ eventId: legacy.eventId, status: 'published', attempts: 4 });
+    expect(state.loggedSmellOutbox).toEqual({ [key]: legacy });
+  });
+
+  it('smell-persisting: upgrade without matching episode history holds legacy work and reports restore-history fallback', () => {
+    const { state } = legacyPending(false);
+    const result = runHealthTick(state, {}, [loggedSmell], at + 600_000);
+    expect(result.state.loggedSmellOutbox).toEqual(state.loggedSmellOutbox);
+    expect(result.state.probeErrors.loggedSmells).toMatchObject({
+      count: 1, last: expect.stringContaining('restore episode history before publication'),
+    });
+  });
+
+  it('logged smells: failed main log probe gives read-error and leaves cursors unchanged', () => {
+    const options=probeFixture(),reader=vi.fn(()=>{throw new Error('must not read');});
+    const cursors={review:{offset:0}},loopCursors={};
+    const result=probeLoggedSmells({...options,logs:undefined,cursors,loopCursors,readLogs:reader});
+    expect(reader).not.toHaveBeenCalled();expect(result.sources.review).toEqual({ok:false,reason:'read-error'});
+    expect(result).not.toHaveProperty('cursors');expect(result).not.toHaveProperty('loopCursors');
+    expect(cursors).toEqual({review:{offset:0}});expect(loopCursors).toEqual({});
+  });
+  it.each(['whole','prefix'])('smell-persisting: writer writes a %s then throws, retry gives one line', async shape => {
+    const f=fixture(),state=opened();
+    await f.publish(state,{appendFile:async(path,line)=>{appendFileSync(path,shape==='whole'?line:line.slice(0,40));throw new Error('writer failed');}});
+    expect(entryOf(f.readState()).status).toBe('pending');
+    await f.publish(f.readState(),due(f.readState()));
+    expect(completeRows(f.events)).toHaveLength(1);
+    expect(entryOf(f.readState()).status).toBe('published');
+  });
+  it('smell-persisting: unterminated matching fragment gets only a newline', async () => {
+    const f=fixture(),state=opened(),entry=entryOf(state),text=JSON.stringify(entry.payload);
+    writeFileSync(f.events,text);
+    await f.publish(state);
+    expect(readFileSync(f.events,'utf8')).toBe(text+'\n');expect(entryOf(f.readState()).status).toBe('published');
+  });
+  it('smell-persisting: torn foreign fragment does not count, event appended in one newline-prefixed call', async () => {
+    const f=fixture(),state=opened(),entry=entryOf(state),writes=[];
+    writeFileSync(f.events,`{"detail":{"eventId":"${entry.eventId}"},"kind":"other"`);
+    await f.publish(state,{appendFile:async(path,line)=>{writes.push(line);appendFileSync(path,line);}});
+    expect(writes).toHaveLength(1);expect(writes[0].startsWith('\n')).toBe(true);
+    expect(completeRows(f.events)).toHaveLength(1);
+  });
+  it.each(['escaped','long','boundary','foreign'])('scanner: matching record %s is found', async shape => {
+    const f=fixture(),state=opened(),entry=entryOf(state);
+    let line=JSON.stringify({...entry.payload,padding:shape==='long'?'x'.repeat(1024*1024+1):'é'});
+    if(shape==='escaped') line=line.replace('smell-persisting','\\u0073mell-persisting');
+    let prefix=shape==='foreign'?'x'.repeat(2*1024*1024)+'\n':'';
+    if(shape==='boundary') {const offset=Buffer.byteLength(line.slice(0,line.indexOf('é')));prefix='x'.repeat(1024*1024-offset-2)+'\n';}
+    const original=prefix+line+'\n';writeFileSync(f.events,original);
+    await f.publish(state);
+    expect(readFileSync(f.events,'utf8')).toBe(original);expect(entryOf(f.readState()).status).toBe('published');
+    expect(completeRows(f.events)).toHaveLength(1);
+  });
+  it("smell-persisting: closed episode's pending reservation survives clock rollback, restart, and publishes exactly once", async () => {
+    const f=fixture(),state=opened(),entry=structuredClone(entryOf(state));state.episodes={};
+    const rolled=at-6*3600000;
+    const result=runHealthTick(state,{loggedSmells:{sources:{drain:{ok:true,records:[]}}}},[loggedSmell],rolled);
+    f.persist(result.state);const saved=f.readState();
+    expect(entryOf(saved)).toMatchObject({eventId:entry.eventId,openedAt:entry.openedAt,payload:entry.payload});
+    await f.publish(saved,{now:()=>new Date(rolled)});await f.publish(f.readState(),{now:()=>new Date(rolled+3600000)});
+    expect(completeRows(f.events)).toHaveLength(1);
+  });
+  it('smell-persisting: append failure backs off and publishes after recovery', async () => {
+    const f=fixture();let state=opened(),time=at+60;
+    for(let n=1;n<=7;n++) {
+      await f.publish(state,{now:()=>new Date(time),append:async()=>false});state=f.readState();
+      expect(entryOf(state)).toMatchObject({status:'pending',attempts:n,nextAttemptAt:time+Math.min(600000*2**(n-1),3600000)});
+      time=entryOf(state).nextAttemptAt;
+    }
+    expect(f.log.mock.calls.filter(([s])=>s.includes('publication-degraded'))).toHaveLength(1);
+    await f.publish(state,{now:()=>new Date(time)});expect(completeRows(f.events)).toHaveLength(1);
+  });
+  it.each(['scan error','repair failure','append false','verification miss','verification error'])
+    ('smell-persisting: one attempt adds exactly one to attempts (%s)', async failure => {
+      const f=fixture();let state=opened(),time=at+60;
+      for(let n=1;n<=5;n++) {
+        let scans=0;
+        if(failure==='repair failure') writeFileSync(f.events,JSON.stringify(entryOf(state).payload));
+        const opts={now:()=>new Date(time)};
+        if(failure==='scan error') opts.scan=()=>{throw new Error('scan');};
+        if(failure==='repair failure') opts.appendFile=async()=>{throw new Error('repair');};
+        if(failure==='append false') opts.append=async()=>false;
+        if(failure==='verification miss') {opts.append=async()=>true;opts.scan=()=>({complete:new Set(),fragments:new Set(),endsWithNewline:true});}
+        if(failure==='verification error') opts.scan=()=>{if(++scans===2)throw new Error('verify');return {complete:new Set(),fragments:new Set(),endsWithNewline:true};};
+        await f.publish(state,opts);state=f.readState();
+        expect(entryOf(state)).toMatchObject({status:'pending',attempts:n,nextAttemptAt:time+[600000,1200000,2400000,3600000,3600000][n-1]});
+        time=entryOf(state).nextAttemptAt;
+      }
+    });
+  it('smell-persisting: foreign line between scan and newline repair is not marked published', async () => {
+    const f=fixture(),state=opened();writeFileSync(f.events,JSON.stringify(entryOf(state).payload));
+    await f.publish(state,{appendFile:async(path,line)=>{appendFileSync(path,'foreign'+line);}});
+    expect(entryOf(f.readState()).status).toBe('pending');
+    await f.publish(f.readState(),due(f.readState()));expect(completeRows(f.events)).toHaveLength(1);
+  });
+  it('smell-persisting: torn foreign write swallows the event, retry gives one line', async () => {
+    const f=fixture(),state=opened();
+    await f.publish(state,{appendFile:async(path,line)=>{appendFileSync(path,'foreign'+line);}});
+    expect(entryOf(f.readState()).status).toBe('pending');
+    await f.publish(f.readState(),due(f.readState()));expect(completeRows(f.events)).toHaveLength(1);
+  });
+  it('smell-persisting: verification scan fails after a good append, retry adds no second line', async () => {
+    const f=fixture(),state=opened();let calls=0;
+    const {scanLoggedSmellEvents}=await import('../health-watch.mjs');
+    await f.publish(state,{scan:(...args)=>{if(++calls===2)throw new Error('verify');return scanLoggedSmellEvents(...args);}});
+    expect(entryOf(f.readState()).status).toBe('pending');expect(completeRows(f.events)).toHaveLength(1);
+    await f.publish(f.readState(),due(f.readState()));expect(completeRows(f.events)).toHaveLength(1);
+  });
 
   it('logged smells: missing dir is unavailable, not empty', () => {
     const options = probeFixture();
@@ -2110,18 +2264,18 @@ describe('logged smell shell', () => {
     expect(result.sources.drain).toEqual({ ok: false, reason: 'read-error' });
     expect(result.sources.review.ok).toBe(true);
   });
-  it('logged smells: source cursors recover lines appended during outage and retain unavailable daemon subjects', () => {
-    const options = probeFixture();
-    mkdirSync(options.drainLogDir);
-    const path = join(options.drainLogDir, 'daemon.log');
-    writeFileSync(path, `${new Date(at).toISOString()} SMELL enqueue-not-entering — #7747 first\n`);
-    const first = probeLoggedSmells(options);
-    appendFileSync(path, `${new Date(at + 1).toISOString()} SMELL enqueue-not-entering — #7747 second\n`);
-    const next = probeLoggedSmells({ ...options, loopCursors: first.loopCursors, cursors: first.cursors });
-    expect(next.sources.drain.records).toHaveLength(1);
-    expect(next.sources.drain.records[0].atMs).toBe(at + 1);
-    rmSync(join(options.logsDir, 'review.log'));
-    expect(probeLoggedSmells({ ...options, cursors: first.cursors }).sources.review).toEqual({ ok: false, reason: 'missing-file' });
+  it('logged smells: samples from the existing probes retain unavailable remembered sources', () => {
+    const options=probeFixture();mkdirSync(options.drainLogDir);
+    const path=join(options.drainLogDir,'daemon.log');
+    writeFileSync(path,`${new Date(at).toISOString()} SMELL enqueue-not-entering — #7747 first\n`);
+    const first=probeDaemonLogs(options.drainLogDir,{});
+    const parsed=probeLoggedSmells({...options,drainLogs:first});expect(parsed.sources.drain.records).toHaveLength(1);
+    appendFileSync(path,`${new Date(at+1).toISOString()} SMELL enqueue-not-entering — #7747 second\n`);
+    const next=probeDaemonLogs(options.drainLogDir,first.cursors);
+    const result=probeLoggedSmells({...options,drainLogs:next});
+    expect(result.sources.drain.records).toHaveLength(1);expect(result.sources.drain.records[0].atMs).toBe(at+1);
+    rmSync(join(options.logsDir,'review.log'));
+    expect(probeLoggedSmells({...options,sourceHistory:{review:{checkedAt:at,held:[]}}}).sources.review).toEqual({ok:false,reason:'missing-file'});
   });
 
   it('smell-persisting: one event per opened', async () => {
@@ -2130,7 +2284,7 @@ describe('logged smell shell', () => {
     await f.publish(f.readState());
     expect(f.rows()).toHaveLength(1);
     expect(f.rows()[0]).toMatchObject({ kind: 'smell-persisting', repo: 'unknown', pr: 7747, daemon: 'health-watch', detail: { owner: 'drain', subject } });
-    expect(f.readState().loggedSmellOutbox[key].status).toBe('published');
+    expect(entryOf(f.readState()).status).toBe('published');
   });
   it('smell-persisting: crash before persist, restart, one event', async () => {
     const f = fixture();
@@ -2146,69 +2300,58 @@ describe('logged smell shell', () => {
       if (++writes === 2) throw new Error('crash after append');
       f.persist(state);
     } })).rejects.toThrow('crash after append');
-    expect(f.readState().loggedSmellOutbox[key].status).toBe('pending');
+    expect(entryOf(f.readState()).status).toBe('pending');
     expect(f.rows()).toHaveLength(1);
   };
   it('smell-persisting: crash after append, restart, one event', async () => {
     const f = fixture();
     await crashAfterAppend(f);
-    await f.publish(f.readState());
+    await f.publish(f.readState(), due(f.readState()));
     expect(f.rows()).toHaveLength(1);
-    expect(f.readState().loggedSmellOutbox[key].status).toBe('published');
+    expect(entryOf(f.readState()).status).toBe('published');
   });
-  it('smell-persisting: crash after append, over 1 MiB appended before restart, same eventId (recorded exception)', async () => {
+  it('smell-persisting: crash after append, over 1 MiB appended before restart, still one line', async () => {
     const f = fixture();
     await crashAfterAppend(f);
     appendFileSync(f.events, `${JSON.stringify({ kind: 'other', padding: 'x'.repeat(1024 * 1024) })}\n`);
-    await f.publish(f.readState());
+    await f.publish(f.readState(), due(f.readState()));
     const events = f.rows().filter(row => row.kind === 'smell-persisting');
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(1);
     expect(new Set(events.map(row => row.detail.eventId)).size).toBe(1);
   });
-  it('smell-persisting: tail-scan read error defers append', async () => {
+  it('smell-persisting: full-scan read error defers append', async () => {
     const f = fixture();
     mkdirSync(f.events);
     await f.publish(opened());
     expect(readdirSync(f.events)).toEqual([]);
-    expect(f.readState().loggedSmellOutbox[key]).toMatchObject({ status: 'pending', attempts: 1 });
-    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('tail-scan-read-error'));
+    expect(entryOf(f.readState())).toMatchObject({ status: 'pending', attempts: 1 });
+    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('full-scan-read-error'));
   });
-  it('smell-persisting: append failure retries then fails without failing tick', async () => {
-    const f = fixture(), append = vi.fn(async () => false);
-    let state = opened();
-    for (let n = 1; n <= 6; n++) {
-      await f.publish(state, { append });
-      state = f.readState();
-      expect(state.loggedSmellOutbox[key]).toMatchObject({ attempts: n, status: n === 6 ? 'failed' : 'pending' });
-    }
-    await f.publish(state, { append });
-    expect(append).toHaveBeenCalledTimes(6);
-    expect(f.log.mock.calls.filter(([message]) => message.includes('publication-failed'))).toHaveLength(1);
-    expect(f.rows()).toHaveLength(0);
+  it('smell-persisting: ambiguous scan refuses append', async () => {
+    const f=fixture(),append=vi.fn(async()=>true),state=opened();
+    await f.publish(state,{append,scan:()=>undefined});
+    expect(append).not.toHaveBeenCalled();expect(entryOf(f.readState())).toMatchObject({status:'pending',attempts:1});
   });
-  it('smell-persisting: malformed reservation and ambiguous scan refuse append', async () => {
-    const f = fixture(), append = vi.fn(async () => true), bad = opened();
-    bad.loggedSmellOutbox[key].attempts = null;
-    await f.publish(bad, { append });
-    expect(append).not.toHaveBeenCalled();
-    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('malformed-outbox-entry'));
-    await f.publish(opened(), { append, scan: () => undefined });
-    expect(append).not.toHaveBeenCalled();
-    expect(f.readState().loggedSmellOutbox[key]).toMatchObject({ status: 'pending', attempts: 1 });
-  });
-  it('smell-persisting: oversized outbox holds with operator fallback', async () => {
-    const f = fixture(), state = opened(), append = vi.fn(async () => true);
-    state.loggedSmellOutbox = Object.fromEntries(Array.from({ length: 201 }, (_, n) => [String(n), structuredClone(state.loggedSmellOutbox[key])]));
-    await f.publish(state, { append });
-    expect(append).not.toHaveBeenCalled();
-    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('outbox-over-cap; inspect health state'));
+  it('smell-persisting: 200 due entries use one scan before and one after; overflow publishes next tick', async () => {
+    const f=fixture(),state=opened(),template=entryOf(state);
+    state.loggedSmellOutbox=Object.fromEntries(Array.from({length:201},(_,n)=>{
+      const episodeKey=`logged-smell-persisting::drain:tick-starved:#${n}`,openedAt=at+n;
+      const eventId=createHash('sha256').update(`${episodeKey}|${openedAt}`).digest('hex').slice(0,16);
+      return [eventId,{...structuredClone(template),eventId,episodeKey,openedAt,
+        payload:{...template.payload,detail:{...template.payload.detail,eventId,subject:episodeKey.split('::')[1]}}}];
+    }));
+    const {scanLoggedSmellEvents}=await import('../health-watch.mjs');const scan=vi.fn(scanLoggedSmellEvents);
+    await f.publish(state,{scan});
+    expect(scan).toHaveBeenCalledTimes(2);expect(completeRows(f.events)).toHaveLength(200);
+    expect(Object.values(f.readState().loggedSmellOutbox).filter(e=>e.attempts===0)).toHaveLength(1);
+    await f.publish(f.readState(),{scan});expect(completeRows(f.events)).toHaveLength(201);
   });
   it('smell-persisting: no event on dry-run, flapping, or state-root without env', async () => {
     const f = fixture();
     await f.publish(opened(), { dryRun: true });
     expect(existsSync(f.statePath)).toBe(false);
     await f.publish(opened(), { env: {} });
-    expect(f.readState().loggedSmellOutbox[key].status).toBe('pending');
+    expect(entryOf(f.readState()).status).toBe('pending');
     const state = opened();
     state.episodes[key].status = 'flapping';
     state.loggedSmellOutbox = {};

@@ -33,13 +33,86 @@ export function parseLoggedSmells(text, source, tickAtMs) {
   return { records, skipped };
 }
 
-export function foldLoggedSmells(prev = {}, sourceResults, nowMs, cfg) {
-  if (!Number.isFinite(cfg.loggedSmellQuietMs) || cfg.loggedSmellQuietMs <= 0) throw new Error('logged-smells-invalid-quiet-config');
-  const subjects = Object.fromEntries(Object.entries(prev ?? {}).map(([key, value]) => [key, { ...value, lastHashes: [...value.lastHashes] }]));
-  const skipped = { malformed: 0, future: 0, stale: 0, capped: 0 };
-  for (const value of Object.values(subjects)) {
-    if (sourceResults?.[value.source]?.ok === true) delete value.held;
-    else value.held = true;
+const plain = value => value !== null && typeof value === 'object'
+  && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+const stamp = (value, max = Infinity) => Number.isSafeInteger(value) && value >= 0 && value <= max;
+const sourceOf = subject => /^(.*):([^:]+):([^:]+)$/.exec(subject)?.[1];
+const quietBase = mem => Math.max(mem.lastAt, mem.recoveredAt ?? mem.lastAt);
+const positive = (value, fallback) => Number.isFinite(value) && value > 0 ? value : fallback;
+
+/** Overlap is reusable: inspecting one record never consumes another record's discount. */
+export function heldWithin(intervals, a, b) {
+  if (b <= a) return 0;
+  return intervals.reduce((total, [from, to]) => total + Math.max(0, Math.min(to, b) - Math.max(from, a)), 0);
+}
+
+export function foldLoggedSmells(prev, sourceResults, nowMs, cfg) {
+  if (!stamp(nowMs)) throw new Error('logged-smells-invalid-clock');
+  const warnings = [], subjects = {}, sources = {}, invalidSources = new Set();
+  const skipped = { malformed: 0, future: 0, stale: 0, capped: 0, invalidMemory: 0 };
+  const quietMs = positive(cfg.loggedSmellQuietMs, 7_200_000);
+  for (const [name, fallback] of [['loggedSmellQuietMs', 7_200_000], ['loggedSmellPersistMs', 21_600_000]])
+    if (positive(cfg[name], fallback) !== cfg[name]) warnings.push(`logged-smells: invalid ${name}; using default ${fallback}`);
+  const max = nowMs + 300_000;
+  if (prev !== undefined && !plain(prev)) skipped.invalidMemory++;
+  for (const [key, mem] of Object.entries(plain(prev) ? prev : {})) {
+    const source = sourceOf(key);
+    if (!source || !plain(mem) || mem.source !== source
+      || !stamp(mem.firstAt, max) || !stamp(mem.lastAt, max) || mem.firstAt > mem.lastAt
+      || !Number.isSafeInteger(mem.sightings) || mem.sightings <= 0
+      || !Array.isArray(mem.lastHashes) || (!mem.lastHashes.length && mem.recoveredAt === undefined)
+      || !mem.lastHashes.every(hash => typeof hash === 'string' && /^[a-f0-9]{12}$/.test(hash))
+      || typeof mem.lastLine !== 'string' || mem.lastLine.length > 200
+      || (mem.recoveredAt !== undefined && !stamp(mem.recoveredAt, max))) { skipped.invalidMemory++; continue; }
+    subjects[key] = { ...mem, lastHashes: [...mem.lastHashes] };
+  }
+  const history = cfg.sourceHistory;
+  if (history !== undefined && !plain(history)) skipped.invalidMemory++;
+  const names = new Set([...Object.keys(sourceResults ?? {}), ...Object.keys(plain(history) ? history : {}),
+    ...Object.values(subjects).map(mem => mem.source)]);
+  for (const [key, ep] of Object.entries(cfg.episodes ?? {}))
+    if (key.startsWith('logged-smell-persisting::') && OPEN.has(ep.status)) {
+      const source = sourceOf(key.slice('logged-smell-persisting::'.length));
+      if (source) names.add(source);
+    }
+  for (const source of names) {
+    const entry = plain(history) ? history[source] : undefined;
+    const valid = plain(entry) && stamp(entry.checkedAt, max) && Array.isArray(entry.held) && entry.held.length <= 64
+      && entry.held.every((pair, i) => Array.isArray(pair) && pair.length === 2
+        && stamp(pair[0], max) && stamp(pair[1], max) && pair[0] < pair[1]
+        && (!i || entry.held[i - 1][1] <= pair[0]));
+    if (!valid) {
+      invalidSources.add(source);
+      if (entry !== undefined) skipped.invalidMemory++;
+      sources[source] = { checkedAt: nowMs, held: [] };
+    } else sources[source] = { checkedAt: entry.checkedAt, held: entry.held.map(pair => [...pair]) };
+    const result = sourceResults?.[source];
+    if (result !== undefined) {
+      const next = sources[source];
+      const from = Math.max(next.checkedAt, nowMs - 1_200_000);
+      if (valid && result?.ok !== true && from < nowMs) {
+        const last = next.held.at(-1);
+        if (last && last[1] >= from) last[1] = Math.max(last[1], nowMs);
+        else next.held.push([from, nowMs]);
+      }
+      next.checkedAt = nowMs;
+    }
+  }
+  // Recover before folding: a lost outage history must cost a fresh quiet period.
+  for (const [key, ep] of Object.entries(cfg.episodes ?? {})) {
+    if (!key.startsWith('logged-smell-persisting::') || !OPEN.has(ep.status)) continue;
+    const subject = key.slice('logged-smell-persisting::'.length), source = sourceOf(subject);
+    if (!source) continue;
+    if (!subjects[subject]) subjects[subject] = { source,
+      firstAt: stamp(ep.openedAt) ? Math.min(ep.openedAt, nowMs) : nowMs,
+      lastAt: nowMs, lastHashes: [], sightings: 1, lastLine: '', recoveredAt: nowMs };
+    else if (invalidSources.has(source)) subjects[subject].recoveredAt = nowMs;
+  }
+  for (const mem of Object.values(subjects)) {
+    delete mem.held; delete mem.degraded;
+    const result = sourceResults?.[mem.source];
+    if (result?.ok !== true) mem.held = true;
+    else if (result.skipped?.malformed > 0) mem.degraded = true;
   }
   for (const [source, result] of Object.entries(sourceResults ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
     if (result?.ok !== true) continue;
@@ -57,31 +130,43 @@ export function foldLoggedSmells(prev = {}, sourceResults, nowMs, cfg) {
         if (!evict) { skipped.capped++; continue; }
         delete subjects[evict];
       }
-      if (!mem || atMs - mem.lastAt >= cfg.loggedSmellQuietMs) {
+      const base = mem && quietBase(mem);
+      if (!mem || (atMs - base) - heldWithin(sources[source].held, base, atMs) >= quietMs)
         mem = subjects[subject] = { source, firstAt: atMs, lastAt: atMs, lastHashes: [], sightings: 0, lastLine: line };
-      }
       mem.lastHashes = atMs === mem.lastAt ? [...mem.lastHashes, lineHash].sort() : [lineHash];
-      mem.lastAt = atMs;
-      mem.sightings++;
-      mem.lastLine = line;
+      mem.lastAt = atMs; mem.sightings++; mem.lastLine = line;
+      if (result.skipped?.malformed > 0) mem.degraded = true;
     }
   }
   for (const [subject, mem] of Object.entries(subjects)) {
-    if (!mem.held && nowMs - mem.lastAt >= cfg.loggedSmellQuietMs && !active(cfg.episodes, subject)) delete subjects[subject];
+    const base = quietBase(mem);
+    if (!mem.held && !mem.degraded && nowMs - base - heldWithin(sources[mem.source].held, base, nowMs) >= quietMs
+      && !active(cfg.episodes, subject)) delete subjects[subject];
   }
-  return { subjects, skipped };
+  for (const [source, history] of Object.entries(sources)) {
+    const values = Object.values(subjects).filter(mem => mem.source === source);
+    if (values.length) {
+      const earliest = Math.min(...values.map(mem => mem.lastAt));
+      history.held = history.held.filter(([, to]) => to > earliest);
+    }
+    while (history.held.length > 64) history.held.splice(0, 2, [history.held[0][0], history.held[1][1]]);
+  }
+  return { subjects, sources, skipped, warnings };
 }
 
 export default {
   id: 'logged-smell-persisting', scope: 'host', cadence: 'every-tick', probes: ['loggedSmells'],
   openAfter: 1, closeAfter: 2, severity: 'medium', action: 'alert', notify: 'never',
   evaluate(_probes, { loggedSmells, now, config, episodes }) {
-    if (!Number.isFinite(config.loggedSmellPersistMs) || config.loggedSmellPersistMs <= 0) throw new Error('logged-smells-invalid-persist-config');
+    const persistMs = positive(config.loggedSmellPersistMs, 21_600_000), quietMs = positive(config.loggedSmellQuietMs, 7_200_000);
     return Object.entries(loggedSmells.subjects).flatMap(([subject, mem]) => {
       if (mem.held && !active(episodes, subject)) return [];
       const age = mem.lastAt - mem.firstAt;
-      return [{ subject, breach: mem.held || (age >= config.loggedSmellPersistMs && now - mem.lastAt < config.loggedSmellQuietMs),
-        ...(mem.held ? { carried: true } : {}),
+      const base = quietBase(mem);
+      const quiet = now - base - heldWithin(loggedSmells.sources[mem.source].held, base, now) >= quietMs;
+      const carried = active(episodes, subject) && (mem.held || mem.degraded || (mem.recoveredAt !== undefined && !quiet));
+      return [{ subject, breach: carried || (age >= persistMs && !quiet),
+        ...(carried ? { carried: true } : {}),
         measure: { source: mem.source, firstAt: mem.firstAt, lastAt: mem.lastAt, sightings: mem.sightings, ageMin: age / 60_000, line: mem.lastLine },
         summary: `${subject} logged SMELL for ${Math.floor(age / 60_000)} min${mem.held ? ' (source unavailable; held)' : ''}`,
         recommendation: `owner: ${mem.source}; orchestrator runs the stuck-PR trace on the PR first` }];

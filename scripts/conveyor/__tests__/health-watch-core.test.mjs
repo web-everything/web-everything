@@ -6,6 +6,7 @@
  *   Never asserts a whole tick/memory object with toEqual — only the fields each behavior actually turns on.
  */
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
@@ -1327,13 +1328,127 @@ describe('logged smells', () => {
   const subject = 'drain:enqueue-not-entering:#7747';
   const key = `${loggedSmell.id}::${subject}`;
   const config = { loggedSmellPersistMs: 60, loggedSmellQuietMs: 40, flapCloseAfter: 12 };
-  const rec = (atMs, source = 'drain') => ({ atMs, source, smellId: 'enqueue-not-entering', ref: '#7747', line: 'fixture', lineHash: `${atMs}` });
+  const rec = (atMs, source = 'drain') => ({ atMs, source, smellId: 'enqueue-not-entering', ref: '#7747', line: 'fixture', lineHash: atMs.toString(16).padStart(12, '0') });
   const ok = records => ({ ok: true, records, skipped: { malformed: 0, future: 0 } });
   const step = (state, sources, now) => runHealthTick(state,
     { loggedSmells: sources === undefined ? undefined : { sources } }, [loggedSmell], now, { config });
   const opened = () => step(undefined, { drain: ok([rec(0), rec(30), rec(60)]) }, 60).state;
   const clean = (state, now) => step(state, { drain: ok([]) }, now);
   const hold = (state, now, reason = 'missing-dir') => step(state, { drain: { ok: false, reason } }, now);
+
+  it('notify never: high-severity episode still notifies on both paths', () => {
+    for(const type of ['opened','flapping','escalated','reminder','silence-expired']) {
+      const transition={type,key,episode:{smell:loggedSmell.id,severity:'high'}};
+      expect(planActions([transition],{[loggedSmell.id]:loggedSmell},{mode:'live'})).toContainEqual(expect.objectContaining({kind:'notify',suppressed:null}));
+      expect(planActions([transition],{[loggedSmell.id]:loggedSmell},{mode:'shadow'})).toContainEqual(expect.objectContaining({kind:'notify',suppressed:'shadow mode'}));
+      if(['opened','flapping','escalated'].includes(type)) {
+        transition.episode.tracked={card:'fixture'};
+        expect(planActions([transition],{[loggedSmell.id]:loggedSmell},{mode:'live'}).filter(p=>p.kind==='notify')).toEqual([]);
+      }
+    }
+  });
+  it('logged smells: only malformed SMELL lines hold the open episode', () => {
+    const result=step(opened(),{drain:{...ok([]),skipped:{malformed:1}}},100);
+    expect(result.state.episodes[key].cleanStreak).toBe(0);
+    expect(result.evaluations[0].results[0]).toMatchObject({breach:true,carried:true});
+  });
+  it('logged smells: a malformed tick between two clean ticks resets the streak', () => {
+    let state=clean(opened(),100).state;
+    state=step(state,{drain:{...ok([]),skipped:{malformed:1}}},110).state;
+    expect(state.episodes[key].cleanStreak).toBe(0);
+    state=clean(state,120).state; expect(state.episodes[key].cleanStreak).toBe(1);
+    expect(clean(state,130).state.episodes[key]).toBeUndefined();
+  });
+  it('logged smells: fold throw is isolated, memory kept, tick completes', () => {
+    const state=opened();
+    const next=step(state,{drain:{ok:true,records:null}},100);
+    for(const field of ['loggedSmells','loggedSmellSources','loggedSmellOutbox','episodes']) expect(next.state[field]).toEqual(state[field]);
+    expect(next.state.probeErrors.loggedSmells).toMatchObject({count:1,last:expect.stringContaining('loggedSmells:')});
+  });
+  it('logged smells: three throwing ticks give streak 3', () => {
+    let state=opened();
+    for(let i=1;i<=3;i++) {state=step(state,{drain:{ok:true,records:null}},100+i).state;expect(state.probeErrors.loggedSmells.count).toBe(i);}
+  });
+  it('logged smells: invalid config uses the default and warns', () => {
+    const result=runHealthTick(undefined,{loggedSmells:{sources:{drain:ok([rec(0)])}}},[loggedSmell],0,
+      {config:{loggedSmellPersistMs:NaN,loggedSmellQuietMs:0}});
+    expect(result.warnings).toEqual(expect.arrayContaining([expect.stringContaining('loggedSmellQuietMs'),expect.stringContaining('loggedSmellPersistMs')]));
+    expect(result.state.loggedSmells[subject].firstAt).toBe(0);
+  });
+  it.each(['open','flapping'])('logged smells: corrupt, missing or non-object subject memory earns no clean credit (%s)', status => {
+    for(const memory of [undefined,null,[],{[subject]:{sightings:0}}]) {
+      let state=opened();state.episodes[key].status=status;state.loggedSmells=memory;
+      state=hold(state,100).state;state=step(state,{drain:{...ok([]),skipped:{malformed:1}}},110).state;
+      expect(state.episodes[key].cleanStreak).toBe(0);
+      state=clean(state,149).state;expect(state.episodes[key].cleanStreak).toBe(1);
+      const count=status==='open'?2:12;
+      for(let i=2;i<=count;i++) state=clean(state,149+i).state;
+      expect(state.episodes[key]).toBeUndefined();
+    }
+  });
+  it.each([{},null,{drain:{checkedAt:0,held:[[5,1]]}}])('logged smells: corrupt source intervals after a four-hour outage require a fresh readable quiet period before closing (%#)', loggedSmellSources => {
+    let state=opened();state.loggedSmellSources=loggedSmellSources;
+    const time=4*HOUR;
+    state=clean(state,time).state;
+    expect(state.loggedSmells[subject]).toMatchObject({firstAt:0,lastAt:60,recoveredAt:time});
+    expect(state.episodes[key].cleanStreak).toBe(0);
+    state=clean(state,time+39).state;expect(state.episodes[key].cleanStreak).toBe(0);
+    state=clean(state,time+40).state;expect(state.episodes[key].cleanStreak).toBe(1);
+    expect(clean(state,time+41).state.episodes[key]).toBeUndefined();
+  });
+  it('logged smells: a sighting just after lost source history continues the run and gives no clean tick', () => {
+    const state=opened();state.loggedSmellSources={};
+    const result=step(state,{drain:ok([rec(4*HOUR+1)])},4*HOUR+1);
+    expect(result.state.loggedSmells[subject]).toMatchObject({firstAt:0,lastAt:4*HOUR+1,recoveredAt:4*HOUR+1});
+    expect(result.state.episodes[key].cleanStreak).toBe(0);
+  });
+  it('logged smells: reopen adds a second outbox entry keyed by eventId', () => {
+    const state=opened(),first=Object.values(state.loggedSmellOutbox)[0];
+    state.episodes={};state.loggedSmells={};
+    const next=step(state,{drain:ok([rec(200),rec(230),rec(260)])},260);
+    expect(Object.keys(next.state.loggedSmellOutbox)).toHaveLength(2);
+    expect(next.state.loggedSmellOutbox[first.eventId]).toEqual(first);
+  });
+  it('logged smells: the 201st reservation is saved and a backlog warning returned', () => {
+    const state=opened(),saved=Object.values(state.loggedSmellOutbox)[0];
+    const outbox=Object.fromEntries(Array.from({length:200},(_,i)=>{
+      const episodeKey=`logged-smell-persisting::drain:tick-starved:#${i}`;
+      const eventId=createHash('sha256').update(`${episodeKey}|0`).digest('hex').slice(0,16);
+      return [eventId,{...structuredClone(saved),eventId,episodeKey,openedAt:0,
+        payload:{...saved.payload,detail:{...saved.payload.detail,eventId,subject:episodeKey.split('::')[1]}}}];
+    }));
+    const next=step({...state,loggedSmellOutbox:outbox},{drain:ok([])},70);
+    expect(Object.keys(next.state.loggedSmellOutbox)).toHaveLength(201);
+    expect(next.warnings).toContain('logged-smells: outbox-backlog 201');
+  });
+  const mutations = [ ['eventId',()=> 'f'.repeat(16)], ['episodeKey',()=> 'wrong'], ['episodeId',()=> ''],
+    ['openedAt',e=>e.openedAt+1], ['status',()=> 'invalid'], ['attempts',()=> -1],
+    ['nextAttemptAt',()=> NaN], ['degradedLoggedAt',()=> -1], ['payload',()=>({kind:'other'})] ];
+  it.each(mutations)("logged smells: invalid outbox field %s drops the entry and rebuilds the open episode's reservation", (field,change) => {
+    const state=opened(),id=Object.keys(state.loggedSmellOutbox)[0],entry=state.loggedSmellOutbox[id];entry[field]=change(entry);
+    const result=clean(state,70);
+    expect(result.warnings).toContain(`logged-smells: invalid outbox entry ${id}`);
+    expect(result.state.loggedSmellOutbox[id]).toMatchObject({status:'pending',attempts:0,episodeKey:key});
+  });
+  it('logged smells: corrupt reservation of a closed episode is dropped with a warning', () => {
+    const state=opened(),id=Object.keys(state.loggedSmellOutbox)[0];state.episodes={};state.loggedSmells={};state.loggedSmellOutbox[id].attempts=-1;
+    const next=clean(state,70);expect(next.state.loggedSmellOutbox).toEqual({});expect(next.warnings).toContain(`logged-smells: invalid outbox entry ${id}`);
+  });
+  it('logged smells: openedAt far ahead of now stays valid; changed openedAt fails the hash check', () => {
+    const state=step(undefined,{drain:ok([rec(6*HOUR),rec(6*HOUR+30),rec(6*HOUR+60)])},6*HOUR+60).state;
+    const id=Object.keys(state.loggedSmellOutbox)[0],original=structuredClone(state.loggedSmellOutbox[id]);
+    state.episodes={};state.loggedSmells={};state.loggedSmellOutbox[id].nextAttemptAt=10*HOUR;state.loggedSmellOutbox[id].degradedLoggedAt=100;
+    const next=clean(state,0);
+    expect(next.state.loggedSmellOutbox[id]).toEqual({...original,nextAttemptAt:0,degradedLoggedAt:0});
+    next.state.loggedSmellOutbox[id].openedAt++;
+    expect(clean(next.state,0).state.loggedSmellOutbox).toEqual({});
+  });
+  it('health section: pending marker and pending line, also after close, age never negative', () => {
+    const state=opened();
+    expect(renderHealthSection(state,{now:0}).join('\n')).toContain('(event pending)');
+    state.episodes={};
+    expect(renderHealthSection(state,{now:0}).join('\n')).toContain('logged-smell events pending: 1 (oldest 0m)');
+  });
 
   it.each(['missing-dir', 'missing-file', 'read-error'])('logged smells: missing drain source holds open episode (%s)', reason => {
     const state = opened();
@@ -1386,29 +1501,31 @@ describe('logged smells', () => {
 
   it('logged smells: outbox reservation on opened only', () => {
     const state = opened();
-    const entry = state.loggedSmellOutbox[key];
+    const entry = Object.values(state.loggedSmellOutbox)[0];
     expect(entry).toMatchObject({ status: 'pending', attempts: 0, eventId: expect.stringMatching(/^[a-f0-9]{16}$/),
       payload: { kind: 'smell-persisting', repo: 'unknown', pr: 7747, daemon: 'health-watch',
         detail: { eventId: entry.eventId, owner: 'drain', subject, firstAt: 0, lastAt: 60, sightings: 3, episode: state.episodes[key].id } } });
-    expect(opened().loggedSmellOutbox[key].eventId).toBe(entry.eventId);
+    expect(Object.values(opened().loggedSmellOutbox)[0].eventId).toBe(entry.eventId);
     expect(step(state, { drain: ok([rec(70)]) }, 70).state.loggedSmellOutbox).toEqual(state.loggedSmellOutbox);
     const flap = step({ ...emptyHealthState(), opens: { [key]: [1, 2, 3] } }, { drain: ok([rec(0), rec(30), rec(60)]) }, 60);
     expect(flap.transitions[0].type).toBe('flapping');
     expect(flap.state.loggedSmellOutbox).toEqual({});
-    for (const status of ['published', 'failed']) {
+    for (const status of ['published']) {
       const prev = opened();
-      prev.loggedSmellOutbox[key].status = status;
+      Object.values(prev.loggedSmellOutbox)[0].status = status;
       expect(clean(clean(prev, 100).state, 110).state.loggedSmellOutbox).toEqual({});
     }
   });
 
-  it('logged smells: notify never in every mode (opened, escalated, flapping, silence-expired, reminder), positive control still notifies', () => {
+  it('notify never: medium severity stays silent; high severity follows the normal plan in every mode', () => {
     // planActions distinguishes shadow from all other strings; these are the documented caller modes.
     for (const mode of ['shadow', 'live', 'active', 'notify', 'investigate', 'file']) {
       for (const type of ['opened', 'escalated', 'flapping', 'silence-expired', 'reminder']) {
         for (const severity of ['medium', 'high']) {
           const transition = { type, key, episode: { smell: loggedSmell.id, severity, tracked: null } };
-          expect(planActions([transition], { [loggedSmell.id]: loggedSmell }, { mode }).filter(p => p.kind === 'notify')).toEqual([]);
+          const notices = planActions([transition], { [loggedSmell.id]: loggedSmell }, { mode }).filter(p => p.kind === 'notify');
+          if (severity === 'medium') expect(notices).toEqual([]);
+          else expect(notices).toContainEqual(expect.objectContaining({ kind: 'notify', suppressed: mode === 'shadow' ? 'shadow mode' : null }));
         }
         const control = { type, key: 'control', episode: { smell: operatorHoldSmell.id, severity: 'high', tracked: null } };
         expect(planActions([control], { [operatorHoldSmell.id]: operatorHoldSmell }, { mode })).toContainEqual(expect.objectContaining({ kind: 'notify', suppressed: null }));
@@ -1418,8 +1535,11 @@ describe('logged smells', () => {
 });
 
 it('logged smells: prunes a completed outbox entry whose episode already closed while publication was pending', () => {
-  const prior = { ...emptyHealthState(), loggedSmellOutbox: {
-    'logged-smell-persisting::drain:tick-starved:-': { status: 'published', eventId: 'a'.repeat(16) },
-  } };
+  const episodeKey = 'logged-smell-persisting::drain:tick-starved:-', openedAt = 0;
+  const eventId = createHash('sha256').update(`${episodeKey}|${openedAt}`).digest('hex').slice(0,16);
+  const prior = { ...emptyHealthState(), loggedSmellOutbox: { [eventId]: {
+    eventId, episodeKey, openedAt, episodeId:'fixture', status:'published', attempts:1,nextAttemptAt:0,degradedLoggedAt:0,
+    payload:{kind:'smell-persisting',detail:{eventId,episode:'fixture',subject:'drain:tick-starved:-'}},
+  } } };
   expect(runHealthTick(prior, {}, [loggedSmell], 1_000).state.loggedSmellOutbox).toEqual({});
 });

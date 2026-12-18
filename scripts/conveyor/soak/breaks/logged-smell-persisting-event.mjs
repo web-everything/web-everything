@@ -2,7 +2,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, renameSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { probeLoggedSmells, persistLoggedSmellEvents, healthDir } from '../../health-watch.mjs';
+import { probeDaemonLogs, probeLoggedSmells, persistLoggedSmellEvents, healthDir } from '../../health-watch.mjs';
 import { runHealthTick } from '../../health-watch-core.mjs';
 import smell from '../../health-smells/logged-smell-persisting.mjs';
 
@@ -34,9 +34,11 @@ export default {
         if (elapsed === 390) renameSync(drainLogDir, `${drainLogDir}.held`);
         if (elapsed === 410) renameSync(`${drainLogDir}.held`, drainLogDir);
         const prev = readState();
-        const probe = probeLoggedSmells({ logsDir, drainLogDir, now, subjects: prev.loggedSmells, cursors: prev.cursors, loopCursors: prev.loopCursors });
+        const logs = probeDaemonLogs(logsDir, prev.cursors ?? {});
+        const drainLogs = probeDaemonLogs(drainLogDir, prev.loopCursors ?? {});
+        const probe = probeLoggedSmells({ logsDir, drainLogDir, now, subjects: prev.loggedSmells, sourceHistory: prev.loggedSmellSources, logs, drainLogs });
         const result = runHealthTick(prev, { loggedSmells: probe }, [smell], now);
-        const state = { ...result.state, cursors: probe.cursors, loopCursors: probe.loopCursors };
+        const state = { ...result.state, cursors: logs.cursors, loopCursors: drainLogs.cursors };
         let writes = 0;
         try {
           await persistLoggedSmellEvents(state, { fixture: true, env: { WE_DAEMON_EVENTS: eventsPath }, now: () => new Date(now),
@@ -49,8 +51,8 @@ export default {
         }
         const saved = readState(), count = events().length;
         if (elapsed < 360) check(count === 0 && !saved.episodes[key], `premature episode/event at ${elapsed}`);
-        if (elapsed === 360) check(count === 1 && saved.loggedSmellOutbox[key].status === 'pending', 'crash did not leave one reserved event');
-        if (elapsed === 370) check(count === 1 && saved.loggedSmellOutbox[key].status === 'published', 'restart did not deduplicate');
+        if (elapsed === 360) check(count === 1 && Object.values(saved.loggedSmellOutbox)[0].status === 'pending', 'crash did not leave one reserved event');
+        if (elapsed === 370) check(count === 1 && Object.values(saved.loggedSmellOutbox)[0].status === 'published', 'restart did not deduplicate');
         if (elapsed === 390 || elapsed === 400) check(saved.episodes[key]?.status === 'open', 'outage closed episode');
         if (elapsed === 540) check(saved.episodes[key]?.cleanStreak === 1, 'quiet boundary did not start clean streak');
         if (elapsed === 550) check(!saved.episodes[key] && count === 1, 'two observed clean ticks did not close');

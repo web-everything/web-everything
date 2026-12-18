@@ -36,6 +36,7 @@ export function validateSmellShape(mod, file) {
   if (!VALID_ACTIONS.has(mod.action)) throw new Error(`health-smells/${file}: "action" must be one of ${[...VALID_ACTIONS].join('|')}, got ${JSON.stringify(mod.action)}`);
   if (typeof mod.evaluate !== 'function') throw new Error(`health-smells/${file}: "evaluate" must be a function`);
   if ('notify' in mod && mod.notify !== 'never') throw new Error(`health-smells/${file}: \"notify\" must be 'never' or absent`);
+  if (mod.notify === 'never' && mod.severity === 'high') throw new Error(`health-smells/${file}: notify never cannot suppress severity high`);
   if ('diagnose' in mod && mod.diagnose != null && typeof mod.diagnose !== 'object') {
     throw new Error(`health-smells/${file}: "diagnose", when present, must be an object`);
   }

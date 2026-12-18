@@ -691,6 +691,10 @@ export function stepEpisodes(state, evaluations, now, { config = DEFAULT_HEALTH_
  * `we:scripts/conveyor/health-investigate-dispatch.mjs#planInvestigations`, which reads every open episode —
  * not only this tick's transitions — so an episode refused for "one already running" is picked up once the slot frees.
  */
+function notifySuppressedByDescriptor(smell, ep) {
+  return smell.notify === 'never' && ep.severity !== 'high';
+}
+
 export function planActions(transitions, smellsById, {
   mode = 'shadow', notifySet = NOTIFY_EVEN_IN_SHADOW, investigateDispatch = false, fileDispatch = false,
 } = {}) {
@@ -702,7 +706,7 @@ export function planActions(transitions, smellsById, {
     const shadowSuppressed = mode === 'shadow' && !notifySet.has(smell.id);
     if (t.type === 'opened' || t.type === 'flapping') {
       if (smell.diagnose) plan.push({ kind: 'diagnose', key: t.key, diagnose: smell.diagnose });
-      if (smell.notify !== 'never' && ep.severity === 'high' && !ep.tracked) plan.push({ kind: 'notify', key: t.key, suppressed: shadowSuppressed ? 'shadow mode' : null });
+      if (!notifySuppressedByDescriptor(smell, ep) && ep.severity === 'high' && !ep.tracked) plan.push({ kind: 'notify', key: t.key, suppressed: shadowSuppressed ? 'shadow mode' : null });
       if (smell.action === 'investigate') {
         const off = mode === 'shadow' ? 'shadow mode (agent investigation dispatch is off — config `investigateDispatch`)' : 'agent investigation dispatch is off (config `investigateDispatch`)';
         plan.push({ kind: 'investigate', key: t.key, suppressed: investigateDispatch === true ? null : off });
@@ -715,7 +719,7 @@ export function planActions(transitions, smellsById, {
       if (ep.severity === 'low') continue;
       // Duration-policy episodes stay quiet until high, including silence expiry.
       if ((t.type === 'escalated' || smell.escalateAfterMs !== undefined) && (ep.severity !== 'high' || ep.tracked)) continue;
-      if (smell.notify !== 'never') plan.push({ kind: 'notify', key: t.key, reason: t.type, suppressed: shadowSuppressed ? 'shadow mode' : null });
+      if (!notifySuppressedByDescriptor(smell, ep)) plan.push({ kind: 'notify', key: t.key, reason: t.type, suppressed: shadowSuppressed ? 'shadow mode' : null });
     }
   }
   // A delayed confirmed breach can escalate on the same tick as expiry and the four-hour reminder.
@@ -897,9 +901,68 @@ export function renderHealthSection(state, { now, reportDir = '', staleAfterMs =
     const where = reportDir && e.id ? `  → ${reportDir}/${e.id}.md` : '';
     const tag = e.status === 'flapping' ? 'FLAPPING ' : '';
     const quiet = e.tracked ? ` [tracked: ${e.tracked.card ?? 'silenced'}]` : '';
-    return `  [${e.severity}] ${tag}${e.smell}  ${e.subject}  open ${fmtAge(now - (e.openedAt ?? now))}${quiet} — ${e.recommendation || e.summary}${where}`;
+    const pending = Object.values(state?.loggedSmellOutbox ?? {}).some(entry => entry.status === 'pending' && entry.episodeKey === e.key && entry.openedAt === e.openedAt) ? ' (event pending)' : '';
+    return `  [${e.severity}] ${tag}${e.smell}  ${e.subject}  open ${fmtAge(now - (e.openedAt ?? now))}${quiet}${pending} — ${e.recommendation || e.summary}${where}`;
   });
-  return [head, ...(rows.length ? rows : ['  (no open episodes)'])];
+  const pending = Object.values(state?.loggedSmellOutbox ?? {}).filter(entry => entry.status === 'pending');
+  return [head, ...(rows.length ? rows : ['  (no open episodes)']), ...(pending.length
+    ? [`logged-smell events pending: ${pending.length} (oldest ${fmtAge(Math.max(0, now - Math.min(...pending.map(entry => entry.openedAt))))})`] : [])];
+}
+
+const loggedSmellEventId = (key, openedAt) => createHash('sha256').update(`${key}|${openedAt}`).digest('hex').slice(0, 16);
+const nonnegativeInteger = n => Number.isSafeInteger(n) && n >= 0;
+
+/** Upgrade outstanding work before applying the event-ID-keyed schema. The old
+ * payload omitted openedAt; only hash-verified episode evidence can recover it.
+ * Missing history holds the transaction via the existing probe-error alarm.
+ */
+function migrateLegacyLoggedSmellOutbox(saved, state, now) {
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return saved;
+  const migrated = { ...saved };
+  for (const [key, entry] of Object.entries(saved)) {
+    if (!entry || typeof entry !== 'object' || entry.status !== 'pending'
+      || !key.startsWith('logged-smell-persisting::') || key === 'logged-smell-persisting::'
+      || ['episodeKey', 'episodeId', 'openedAt', 'nextAttemptAt', 'degradedLoggedAt'].some(field => field in entry)
+      || !/^[a-f0-9]{16}$/.test(entry.eventId) || !nonnegativeInteger(entry.attempts)
+      || entry.payload?.kind !== 'smell-persisting' || entry.payload.detail?.eventId !== entry.eventId
+      || entry.payload.detail?.subject !== key.slice('logged-smell-persisting::'.length)
+      || typeof entry.payload.detail?.episode !== 'string' || !entry.payload.detail.episode.trim()) continue;
+    const candidates = [state.episodes?.[key], ...(Array.isArray(state.history) ? state.history : [])];
+    const episode = candidates.find(ep => ep?.key === key && ep.id === entry.payload.detail.episode
+      && nonnegativeInteger(ep.openedAt) && loggedSmellEventId(key, ep.openedAt) === entry.eventId);
+    if (!episode) throw new Error(`legacy logged-smell reservation ${entry.eventId}: restore episode history before publication`);
+    if (Object.hasOwn(migrated, entry.eventId))
+      throw new Error(`legacy logged-smell reservation ${entry.eventId}: reconcile duplicate reservations before publication`);
+    delete migrated[key];
+    migrated[entry.eventId] = { ...entry, episodeKey: key, episodeId: episode.id, openedAt: episode.openedAt,
+      nextAttemptAt: now, degradedLoggedAt: 0 };
+  }
+  return migrated;
+}
+
+function validateLoggedSmellOutbox(saved, now, warnings) {
+  const outbox = {};
+  if (saved === undefined) return outbox;
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+    warnings.push('logged-smells: invalid outbox container'); return outbox;
+  }
+  for (const [key, entry] of Object.entries(saved)) {
+    const subject = typeof entry?.episodeKey === 'string' && entry.episodeKey.startsWith('logged-smell-persisting::')
+      ? entry.episodeKey.slice('logged-smell-persisting::'.length) : '';
+    if (!entry || !/^[a-f0-9]{16}$/.test(key) || entry.eventId !== key || !subject
+      || typeof entry.episodeId !== 'string' || !entry.episodeId.trim() || !nonnegativeInteger(entry.openedAt)
+      || loggedSmellEventId(entry.episodeKey, entry.openedAt) !== key
+      || !['pending', 'published'].includes(entry.status)
+      || !['attempts', 'nextAttemptAt', 'degradedLoggedAt'].every(field => nonnegativeInteger(entry[field]))
+      || entry.payload?.kind !== 'smell-persisting' || entry.payload.detail?.eventId !== key
+      || entry.payload.detail?.episode !== entry.episodeId || entry.payload.detail?.subject !== subject) {
+      warnings.push(`logged-smells: invalid outbox entry ${key}`); continue;
+    }
+    outbox[key] = { ...entry,
+      nextAttemptAt: entry.nextAttemptAt > now + 3_600_000 ? now : entry.nextAttemptAt,
+      degradedLoggedAt: entry.degradedLoggedAt > now ? 0 : entry.degradedLoggedAt };
+  }
+  return outbox;
 }
 
 // ── The whole tick, pure ─────────────────────────────────────────────────────────────────────────────────────
@@ -922,6 +985,21 @@ export function runHealthTick(prevState, probes, smells, now, { config = {}, act
   for (const s of probes.daemonLogs || []) daemons[s.name] = foldDaemonMemory(daemons[s.name], s, now);
   // builder-starved — the build-dispatch daemon's own JSON tick records, folded across samples.
   const builder = probes.builderLog ? (foldBuilderTicks(state.builder, probes.builderLog.text) ?? state.builder ?? null) : (state.builder ?? null);
+  const warnings = [];
+  let loggedSmells;
+  // Fold validation/recovery and outbox validation form one transaction. On failure
+  // no logged-smell state or episode advances, but other evaluators still run.
+  let outbox;
+  try {
+    loggedSmells = probes.loggedSmells ? foldLoggedSmells(state.loggedSmells, probes.loggedSmells.sources, now,
+      { ...cfg, episodes: state.episodes, sourceHistory: state.loggedSmellSources }) : undefined;
+    outbox = validateLoggedSmellOutbox(migrateLegacyLoggedSmellOutbox(state.loggedSmellOutbox, state, now), now, warnings);
+    if (loggedSmells) warnings.push(...loggedSmells.warnings);
+  } catch (error) {
+    probeErrors = { ...probeErrors, loggedSmells: `loggedSmells: ${error?.message || error}` };
+    probes = { ...probes }; delete probes.loggedSmells;
+    loggedSmells = undefined; outbox = undefined;
+  }
   // Probe-error streaks (smell 15's input).
   const errs = { ...(state.probeErrors || {}) };
   // An IO probe's streak resets when that probe succeeds; a smell's own `smell:<id>` streak resets only when that
@@ -950,9 +1028,6 @@ export function runHealthTick(prevState, probes, smells, now, { config = {}, act
     ? mergeLoopTicks(state.loopTicks, probes.loopTicks?.records, { now, windowMs: zeroSuccessWindowMinutes(process.env) * 60_000 })
     : undefined;
   if (loopTickRecords) probes = { ...probes, loopTicks: { records: loopTickRecords } };
-  const loggedSmells = probes.loggedSmells
-    ? foldLoggedSmells(state.loggedSmells, probes.loggedSmells.sources, now, { ...cfg, episodes: state.episodes })
-    : undefined;
   const ctx = {
     loggedSmells,
     // Read-only view for smells that must close episodes of subjects they can no longer enumerate.
@@ -976,27 +1051,32 @@ export function runHealthTick(prevState, probes, smells, now, { config = {}, act
       return { smell, results: null, error: String(e?.message || e) };
     }
   });
-  const stepped = stepEpisodes({ ...state, ...(loopTickRecords ? { loopTicks: loopTickRecords } : {}), ...(loggedSmells ? { loggedSmells: loggedSmells.subjects } : {}), daemons, builder, probeErrors: errs, heavyHeldSince, ...(operatorHolds ? { operatorHolds } : {}) }, evaluations, now, { config: cfg, activeCards });
-  const outbox = { ...(state.loggedSmellOutbox ?? {}) };
-  for (const t of stepped.transitions) {
-    if (t.episode?.smell !== 'logged-smell-persisting') continue;
-    if (t.type === 'closed' && ['published', 'failed'].includes(outbox[t.key]?.status)) delete outbox[t.key];
-    if (t.type !== 'opened') continue;
-    const ep = t.episode, mem = stepped.state.loggedSmells[ep.subject];
-    const eventId = createHash('sha256').update(`${t.key}|${ep.openedAt}`).digest('hex').slice(0, 16);
-    const ref = /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/.exec(ep.subject);
-    outbox[t.key] = { eventId, status: 'pending', attempts: 0, payload: {
-      kind: 'smell-persisting', repo: ref?.[1] ?? 'unknown', ...(ref ? { pr: Number(ref[2]) } : {}), daemon: 'health-watch',
-      detail: { eventId, smell: ep.subject.slice(mem.source.length + 1, ep.subject.lastIndexOf(':')), source: mem.source,
-        subject: ep.subject, firstAt: mem.firstAt, lastAt: mem.lastAt, sightings: mem.sightings,
-        ageMin: (mem.lastAt - mem.firstAt) / MINUTE, owner: mem.source, episode: ep.id, line: mem.lastLine },
-    } };
+  const stepped = stepEpisodes({ ...state, ...(loopTickRecords ? { loopTicks: loopTickRecords } : {}), ...(loggedSmells ? { loggedSmells: loggedSmells.subjects, loggedSmellSources: loggedSmells.sources } : {}), daemons, builder, probeErrors: errs, heavyHeldSince, ...(operatorHolds ? { operatorHolds } : {}) }, evaluations, now, { config: cfg, activeCards });
+  if (outbox) {
+    if (loggedSmells) for (const [key, ep] of Object.entries(stepped.state.episodes)) {
+      if (ep.smell !== 'logged-smell-persisting' || ep.status !== 'open') continue;
+      const eventId = loggedSmellEventId(key, ep.openedAt);
+      if (outbox[eventId]) continue;
+      const mem = stepped.state.loggedSmells[ep.subject];
+      if (!mem) continue;
+      const ref = /(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/.exec(ep.subject);
+      outbox[eventId] = { eventId, episodeKey: key, episodeId: ep.id, openedAt: ep.openedAt,
+        status: 'pending', attempts: 0, nextAttemptAt: now, degradedLoggedAt: 0, payload: {
+          kind: 'smell-persisting', repo: ref?.[1] ?? 'unknown', ...(ref ? { pr: Number(ref[2]) } : {}), daemon: 'health-watch',
+          detail: { eventId, smell: ep.subject.slice(mem.source.length + 1, ep.subject.lastIndexOf(':')), source: mem.source,
+            subject: ep.subject, firstAt: mem.firstAt, lastAt: mem.lastAt, sightings: mem.sightings,
+            ageMin: (mem.lastAt - mem.firstAt) / MINUTE, owner: mem.source, episode: ep.id, line: mem.lastLine },
+        } };
+    }
+    for (const [id, entry] of Object.entries(outbox)) {
+      const ep = stepped.state.episodes[entry.episodeKey];
+      if (entry.status === 'published' && (!ep || !['open', 'flapping'].includes(ep.status) || ep.openedAt !== entry.openedAt)) delete outbox[id];
+    }
+    const pending = Object.values(outbox).filter(entry => entry.status === 'pending').length;
+    if (pending > 200) warnings.push(`logged-smells: outbox-backlog ${pending}`);
+    if (loggedSmells || state.loggedSmellOutbox) stepped.state.loggedSmellOutbox = outbox;
   }
-  for (const [key, entry] of Object.entries(outbox)) {
-    if (['published', 'failed'].includes(entry.status) && !stepped.state.episodes[key]) delete outbox[key];
-  }
-  if (loggedSmells || state.loggedSmellOutbox) stepped.state.loggedSmellOutbox = outbox;
   const smellsById = Object.fromEntries(smells.map((s) => [s.id, s]));
   const plan = planActions(stepped.transitions, smellsById, { mode: cfg.mode, investigateDispatch: cfg.investigateDispatch, fileDispatch: cfg.fileDispatch });
-  return { state: stepped.state, transitions: stepped.transitions, plan, evaluations };
+  return { state: stepped.state, transitions: stepped.transitions, plan, evaluations, warnings };
 }

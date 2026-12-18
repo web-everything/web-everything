@@ -27,6 +27,8 @@ const stage = (root) => {
   // R945 — constellation-repos imports the repo-name setting; an unstaged import fails the copy before `main()` runs.
   copyFileSync(join(dirname(LEAF), 'repo-names.mjs'), join(root, 'lib', 'repo-names.mjs'));
   mkdirSync(join(root, 'conveyor'));
+  mkdirSync(join(root, 'conveyor', 'health-smells'));
+  copyFileSync(join(dirname(LEAF), '../conveyor/health-smells/logged-smell-persisting.mjs'), join(root, 'conveyor', 'health-smells', 'logged-smell-persisting.mjs'));
   copyFileSync(join(dirname(LEAF), '../conveyor/unsupported-repo.mjs'), join(root, 'conveyor/unsupported-repo.mjs'));
   // The queue also reads its STOOD DOWN section off `../conveyor/stand-down.mjs` (we:backlog/x6cjgz5) — stage it
   // too, or the staged copy fails to import and `main()` never runs.
