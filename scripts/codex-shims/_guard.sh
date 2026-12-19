@@ -19,6 +19,6 @@ we_guard() {
     case "$a" in --version|-v|-V|--help|-h) return 0;; esac
   done
   echo "REFUSED: bare '$tool' is not allowed inside a Codex run (it would bypass the heavy-admission queue)." >&2
-  echo "Run it through: node scripts/readiness/heavy-admission.mjs run -- npx $tool $*" >&2
+  echo "Run it through: node ${WE_HEAVY_ADMISSION_CLI:-scripts/readiness/heavy-admission.mjs} run -- npx $tool $*" >&2
   exit 97
 }
