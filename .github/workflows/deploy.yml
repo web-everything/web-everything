@@ -39,6 +39,10 @@
 #
 # Stated correctly: the trigger filter and the re-derive are BOTH load-bearing, and neither subsumes the other.
 #
+# Deploy secrets are meant to live as `production` environment secrets that only `main` may use,
+# enforced by the environment's deployment branch policy. The YAML `if:` is only a backup, because
+# a dispatched branch runs its own YAML. Source: the 12-19 stuck-PR judge on #7839.
+#
 # KNOWN GAP, deliberately not fixed here (#xd6hbxe): the FUI sibling is checked out at its DEFAULT branch with no
 # `ref:`, so the build is not reproducible on the FUI side — a FUI change can alter what this deploys without
 # any WE commit. Pinning it needs its own decision (which FUI ref is "the" one for a WE deploy), so it stays a
@@ -48,7 +52,7 @@
 # (../frontierui/dist/tools/component-render/cli.mjs, ratified ordering #1946/#2016), so CI must
 # check out BOTH repos as siblings and build FUI's tools first. Single-repo CI cannot build this site.
 #
-# Secrets (repo → Settings → Secrets and variables → Actions):
+# Secrets (environment `production` → Settings → Environments → production → Environment secrets):
 #   WE_APP_PRIVATE_KEY    — GitHub App private key (var WE_APP_ID = app id); app installed on frontier-ui/frontierui, Contents:Read; preferred
 #   FUI_READ_TOKEN        — fallback fine-grained PAT, Contents:Read on frontier-ui/frontierui (used only if WE_APP_ID unset)
 #   CLOUDFLARE_API_TOKEN  — scoped token, Workers Scripts · Edit (deploy)
@@ -90,10 +94,11 @@ jobs:
     # token"). `event == 'push'` excludes PR-triggered CI runs; `head_repository.full_name == repository`
     # excludes forks outright.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
+    environment: production
     runs-on: ubuntu-latest
     env:
       # workflow_run → the commit CI actually tested. workflow_dispatch → the branch tip at dispatch time.
