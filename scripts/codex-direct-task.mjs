@@ -263,7 +263,9 @@ export function heavyAdmissionCli(dir, existsFn = existsSync) {
 }
 
 function heavyQueueRule(cli) {
-  return 'Run tests ONLY through the host heavy-run queue: `node ' + cli + ' run -- npx '
+  // Keep ordinary relative commands unchanged; shell-sensitive paths are one literal POSIX argument.
+  const cliArg = /^[a-zA-Z0-9_./-]+$/.test(cli) ? cli : "'" + cli.replace(/'/g, "'\\''") + "'";
+  return 'Run tests ONLY through the host heavy-run queue: `node ' + cliArg + ' run -- npx '
     + 'vitest run <test-file>` (or `npm run test:unit -- <test-file>`, `npm run check:standards`). Never run a '
     + 'bare `npx vitest`, `npm test`, or `node scripts/check-standards.mjs` — they skip the queue and overload the host.';
 }

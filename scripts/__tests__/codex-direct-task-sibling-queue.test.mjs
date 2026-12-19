@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { buildCodexDirectTaskArgv, buildCodexPrompt, heavyAdmissionCli } from '../codex-direct-task.mjs';
 
@@ -14,6 +14,7 @@ const queueRule = cli => 'Run tests ONLY through the host heavy-run queue: `node
   + ' run -- npx vitest run <test-file>` (or `npm run test:unit -- <test-file>`, `npm run check:standards`). Never run a '
   + 'bare `npx vitest`, `npm test`, or `node scripts/check-standards.mjs` — they skip the queue and overload the host.';
 const fixtures = [];
+const checkoutNames = ['Dev Work', 'Dev\'s "Work"', 'Dev`printf injected`$(printf injected)$HOME;#', 'Dev\nWork\r\u2028', 'Ｄev\u200b Work'];
 afterEach(() => fixtures.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
 
 function fixture() {
@@ -39,10 +40,69 @@ function expectRefusal(cwd, cli) {
   });
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(97);
-  expect(result.stderr).toContain(`Run it through: node ${cli ?? relativeCli} run -- npx vitest run fixture.test.mjs`);
+  const marker = 'Run it through: ';
+  expect(result.stderr).toContain(marker);
+  expectShellCommand(result.stderr.slice(result.stderr.indexOf(marker) + marker.length).replace(/\n$/, ''), cli ?? relativeCli, cwd);
+}
+
+function expectShellCommand(command, cli, cwd) {
+  const parsed = spawnSync('/bin/sh', ['-c', 'node() { printf \'%s\\0\' "$@"; }; ' + command], {
+    cwd, encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024,
+  });
+  expect(parsed.error).toBeUndefined();
+  expect(parsed.status).toBe(0);
+  expect(parsed.stderr).toBe('');
+  expect(parsed.stdout.split('\0')).toEqual([
+    cli, 'run', '--', 'npx', 'vitest', 'run', 'fixture.test.mjs', '',
+  ]);
+}
+
+function expectPromptCommand(prompt, cli, cwd) {
+  const prefix = 'Run tests ONLY through the host heavy-run queue: `';
+  expect(prompt).toContain(prefix);
+  const start = prompt.indexOf(prefix) + prefix.length;
+  const end = prompt.indexOf(' run -- npx vitest run <test-file>`', start);
+  expect(end).toBeGreaterThan(start);
+  expectShellCommand(prompt.slice(start, end) + ' run -- npx vitest run fixture.test.mjs', cli, cwd);
 }
 
 describe('Codex sibling checkout heavy-run queue', () => {
+  it.each(checkoutNames)(
+    'keeps the prompt fallback CLI as one literal shell argument for checkout %j', name => {
+      const dir = fixture();
+      const tools = join(dir, name);
+      symlinkSync(resolve(here, '../..'), tools, 'dir');
+      const cli = join(tools, relativeCli);
+      // Import through the checkout alias so the real renderer resolves its fallback there.
+      const promptResult = spawnSync(process.execPath, ['--preserve-symlinks', '--input-type=module', '-e',
+        'const { buildCodexPrompt } = await import(process.argv[1]); '
+        + 'process.stdout.write(JSON.stringify(buildCodexPrompt("Build the fixture", '
+        + '{ dir: process.argv[2], existsFn: () => false, policy: JSON.parse(process.argv[3]) })));',
+        pathToFileURL(join(tools, 'scripts/codex-direct-task.mjs')).href, dir, JSON.stringify(policy)], {
+        cwd: dir, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
+      });
+      expect(promptResult.error).toBeUndefined();
+      expect(promptResult.status, promptResult.stderr).toBe(0);
+      const prompt = JSON.parse(promptResult.stdout);
+      expectPromptCommand(prompt, cli, dir);
+    });
+
+  // Node's ESM loader rejects a backslash in its own module path; the shim's env path is unrestricted.
+  it.each([...checkoutNames, 'Dev\\Work', 'Dev\n'])(
+    'keeps the shim fallback CLI as one literal shell argument for checkout %j', name => {
+      const dir = fixture();
+      const cli = join(dir, name, relativeCli);
+      const refusal = spawnSync('/bin/sh', ['-c', '. "$0"; we_guard vitest run fixture.test.mjs', guard], {
+        cwd: dir, env: { PATH: '/usr/bin:/bin', WE_HEAVY_ADMISSION_CLI: cli },
+        encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024,
+      });
+      expect(refusal.error).toBeUndefined();
+      expect(refusal.status).toBe(97);
+      const marker = 'Run it through: ';
+      expect(refusal.stderr).toContain(marker);
+      expectShellCommand(refusal.stderr.slice(refusal.stderr.indexOf(marker) + marker.length).replace(/\n$/, ''), cli, dir);
+    });
+
   it('keeps the relative sentence and argv for a WE checkout with its own queue CLI', () => {
     const dir = fixture();
     const existsFn = vi.fn(path => path === join(dir, relativeCli));
@@ -58,7 +118,7 @@ describe('Codex sibling checkout heavy-run queue', () => {
     const existsFn = vi.fn(() => false);
     expect(heavyAdmissionCli(dir, existsFn)).toBe(toolCli);
     expect(existsFn).toHaveBeenCalledWith(join(dir, relativeCli));
-    expect(buildCodexPrompt('Build the fixture', { dir, existsFn, policy })).toContain(queueRule(toolCli));
+    expectPromptCommand(buildCodexPrompt('Build the fixture', { dir, existsFn, policy }), toolCli, dir);
     expect(argvCli(dir, existsFn)).toBe(toolCli);
     expectRefusal(dir, toolCli);
   });

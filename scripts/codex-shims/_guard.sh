@@ -19,6 +19,13 @@ we_guard() {
     case "$a" in --version|-v|-V|--help|-h) return 0;; esac
   done
   echo "REFUSED: bare '$tool' is not allowed inside a Codex run (it would bypass the heavy-admission queue)." >&2
-  echo "Run it through: node ${WE_HEAVY_ADMISSION_CLI:-scripts/readiness/heavy-admission.mjs} run -- npx $tool $*" >&2
+  cli=${WE_HEAVY_ADMISSION_CLI:-scripts/readiness/heavy-admission.mjs}
+  case "$cli" in
+    *[!a-zA-Z0-9_./-]*)
+      # POSIX single-quote escaping; the sentinel preserves trailing newlines in command substitution.
+      cli=$(printf '%sX' "$cli" | sed "s/'/'\\\\''/g")
+      cli="'${cli%X}'" ;;
+  esac
+  printf 'Run it through: node %s run -- npx %s %s\n' "$cli" "$tool" "$*" >&2
   exit 97
 }
