@@ -49,6 +49,10 @@ const testRoots=[];
 afterEach(()=>{for(const root of testRoots.splice(0))rmSync(root,{recursive:true,force:true});});
 const healthyRead=async()=>({sampledAtET:(await import('../forge-exec-run.mjs')).easternTimestamp(Date.now()),
   cores:8,loadPerCore:0.1,memFreePct:90,activeRuns:0,recent:[]});
+// Ordinary callers retain the full active budget plus their cancellation allowance.
+// Verify handoff whole-life budgets are exercised by the watchdog suite.
+const timeoutBudgetMs = 1_000_000;
+const timeoutRunMs = timeoutBudgetMs;
 const policyFor = (remote = {}) => resolveAdmissionPolicy({
   platform: { remote: { ...remoteDefaults, enabled: true, ...remote } },
 });
@@ -226,10 +230,10 @@ describe('remote slot recovery across target switches', () => {
     mkdirSync(remoteRoot, {recursive: true});
     const base = Date.now();
     let now = base;
-    f.clock = () => (now += 10_000);
+    f.clock = () => now;
     f.targetExec = vi.fn(async () => ({code: 0}));
     f.hostOverloaded = () => true;
-    f.sleep = vi.fn(async () => {});
+    f.sleep = vi.fn(async ms => { now += ms; });
     f.timeoutMs = 600_000;
     const reads = [];
     f.readTelemetry = async ({host}) => {
@@ -550,6 +554,33 @@ describe('remote admission policy', () => {
       expect(readdirSync(join(pool, '.admission','heavy')).sort()).toEqual(['remote-runs.jsonl', 'waits.jsonl']);
       expect(heldSlots({lockRoot:join(pool,'.admission','remote'),cap:8})).toHaveLength(0);
     } finally { exit.mockRestore(); stderr.mockRestore(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+  });
+  it('main preserves the verify deadline after consuming the handoff environment flag',async()=>{
+    const root=mkdtempSync(join(tmpdir(),'remote-main-deadline-')),pool=join(root,'pool');
+    mkdirSync(pool);mkdirSync(join(root,'.claude'));
+    const prefs=join(root,'.claude','platform-preferences.json');
+    writeFileSync(prefs,JSON.stringify({heavyAdmission:{remote:{enabled:true,mode:'always'}}}));
+    const exited=new Error('test exit');
+    const previousExitCode=process.exitCode;
+    const exit=vi.spyOn(process,'exit').mockImplementation(()=>{throw exited;});
+    const stderr=vi.spyOn(process.stderr,'write').mockImplementation(()=>true);
+    for(const [key,value] of Object.entries({LANE_POOL_ROOT:pool,WE_PLATFORM_PREFERENCES:prefs,
+      CI:'',WE_HEAVY_ADMISSION:'on',WE_HEAVY_ADMISSION_HELD:'1',WE_FORGE_GATE_DISPATCH:'1',
+      WE_HEAVY_ADMISSION_CONTAINER:'',WE_HEAVY_ADMISSION_CONTAINER_NODE_MODULES:'',
+      WE_HEAVY_ADMISSION_FAST_RUN_TIMEOUT_MS:'1000',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'200',WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'100'}))vi.stubEnv(key,value);
+    vi.useFakeTimers();
+    try{
+      let options,settled=false;
+      const pending=main(['run',`--repo=${root}`,'--',...argv],{home:root,targetExec:async()=>({code:0}),readTelemetry:healthyRead,
+        remoteExec:o=>{options=o;return new Promise(()=>{});}}).catch(error=>{settled=true;return error;});
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(699);
+      expect(options.signal.aborted).toBe(false);expect(options.env).not.toHaveProperty('WE_FORGE_GATE_DISPATCH');
+      await vi.advanceTimersByTimeAsync(1);expect(options.signal.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(199);expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);expect(await pending).toBe(exited);
+      expect(exit).toHaveBeenCalledWith(124);expect(vi.getTimerCount()).toBe(0);
+    }finally{process.exitCode=previousExitCode;vi.useRealTimers();exit.mockRestore();stderr.mockRestore();vi.unstubAllEnvs();rmSync(root,{recursive:true,force:true});}
   });
   it('defaults to enabled, above-threshold, threshold 3, with standard sources', () => {
     const policy = resolveAdmissionPolicy({});
@@ -953,7 +984,11 @@ describe('runWithRemoteDecision', () => {
   // slow post-copy health refresh racing that timeout. No health read may follow the execution; the marker and the
   // reservation are released and local fallback is permitted.
   it('keeps a confirmed copy-failed termination when it lands near the run timeout (no post-copy health read)', async () => {
+    vi.useFakeTimers();
+    try {
     const f = fixture();
+    // The ordinary caller's 1200ms copy stays within its 2000ms active budget.
+    f.env = {WE_HEAVY_REMOTE_RECORD_MARGIN_MS: '100', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '200'};
     const remoteRoot = join(f.lockRoot, '..', 'remote');
     let now = Date.now();
     let execDone = false;
@@ -968,7 +1003,9 @@ describe('runWithRemoteDecision', () => {
       execDone = true;
       return { mode: 'not-started', terminated: true, reason: 'copy-failed' };
     });
-    const outcome = await runWithRemoteDecision({ ...f, clock: () => now, timeoutMs: 2000 });
+    const pending = runWithRemoteDecision({ ...f, clock: () => now, timeoutMs: 2000 });
+    await vi.advanceTimersByTimeAsync(1200);
+    const outcome = await pending;
     expect(outcome).toEqual({ handled: false });
     expect(f.remoteExec).toHaveBeenCalledTimes(1);
     expect(readsAfterExec).toBe(0);
@@ -978,6 +1015,8 @@ describe('runWithRemoteDecision', () => {
     const rows = readFileSync(join(f.lockRoot, 'remote-fallbacks.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ reason: 'copy-failed' });
+    expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   }, 15_000);
 
   describe.each(['not-started', 'cancelled'])('%s', (mode) => {
@@ -1055,32 +1094,40 @@ describe('runWithRemoteDecision', () => {
   });
 
   it('a remoteExec pending until confirmed cancellation times out and falls back to local admission', async () => {
+    vi.useFakeTimers();
+    try {
     const f = fixture();
+    f.env = {WE_HEAVY_REMOTE_RECORD_MARGIN_MS: '10', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '20'};
     f.remoteExec.mockImplementation(({ signal }) => new Promise((resolve) => {
       signal.addEventListener('abort', () => resolve({ mode: 'cancelled', terminated: true }), { once: true });
     }));
-    expect(await runWithRemoteDecision({ ...f, timeoutMs: 20 })).toEqual({ handled: false });
+    const pending = runWithRemoteDecision({ ...f, timeoutMs: 100 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await pending).toEqual({ handled: false });
     expect(f.remoteExec).toHaveBeenCalledTimes(1);
     expectLines(f.log, 4, 'remote');
     expect(f.log.mock.calls[3][0]).toBe('heavy-admission: remote failed (remote-timeout) - falling back to local admission\n');
+    expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it.each([
     ['cancelled', 5000], ['cancelled', 18000],
-    ['telemetry', 5000], ['telemetry', 18000], ['remote', 5000], ['remote', 18000], ['remote', 60000], ['remote', 170000], ['cancelled', 60000], ['remote-telemetry', 5000], ['inflight', 180000],
+    ['telemetry', 5000], ['telemetry', 18000], ['remote', 5000], ['remote', 18000], ['remote', 60000], ['remote', 90000], ['remote', 170000], ['remote', 190000], ['cancelled', 60000], ['cancelled', 170000], ['cancelled', 190000], ['remote-telemetry', 5000], ['inflight', 96000],
   ])('files timeout waits for %s after %i ms without releasing a live run', async (completion, delay) => {
     vi.useFakeTimers();
     try {
       const f = fixture();
       const run = 'r-' + 'd'.repeat(32);
       const startedAt = Date.now(), timeoutMs = DEFAULT_FAST_RUN_TIMEOUT_MS;
+      const runMs = timeoutMs;
       let dispatched = false;
       f.readTelemetry = vi.fn(async () => {
         if (!dispatched) return healthyRead();
-        vi.setSystemTime(Date.now() + 1); // fresh sample strictly after this probe began
-        return {sampledAtET: new Date().toISOString(), activeRuns: 1, activeRunIds: [run],
+        // Fresh sample strictly after this probe began, without shifting the deadline clock.
+        return {sampledAtET: new Date(Date.now() + 1).toISOString(), activeRuns: 1, activeRunIds: [run],
           recent: [{runId: run, startedAtET: new Date(startedAt).toISOString(),
-            code: ['telemetry', 'remote-telemetry'].includes(completion) && Date.now() >= startedAt + timeoutMs + delay ? 0 : null}]};
+            code: ['telemetry', 'remote-telemetry'].includes(completion) && Date.now() >= startedAt + runMs + delay ? 0 : null}]};
       });
       f.remoteExec.mockImplementation(({onRun, signal}) => new Promise(resolve => {
         dispatched = true;
@@ -1090,19 +1137,22 @@ describe('runWithRemoteDecision', () => {
             : {mode: 'cancelled', terminated: true}), delay);
         }, {once: true});
       }));
-      const pending = runWithRemoteDecision(f);
-      await vi.advanceTimersByTimeAsync(timeoutMs + 4000);
+      let settledAt;
+      const pending = runWithRemoteDecision(f).then(result => { settledAt = Date.now(); return result; });
+      await vi.advanceTimersByTimeAsync(runMs + 4000);
       const remoteRoot = join(f.lockRoot, '..', 'remote'), marker = join(remoteRoot, 'slot-0.unconfirmed');
       const content = JSON.parse(readFileSync(marker, 'utf8'));
       expect(content).toMatchObject({v: 1, note: 'remote termination unconfirmed', host: DEFAULT_REMOTE_HOSTS[0].alias, pid: process.pid});
       expect(content.owner).toMatch(/^remote-\d+-[0-9a-f]+$/);
       expect(JSON.parse(readFileSync(marker + '.run', 'utf8'))).toEqual({owner: content.owner, run});
       expect(heldSlots({lockRoot: remoteRoot, cap: 8})).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(Math.max(28_000, delay - 4000));
-      const kept = completion === 'inflight';
+      await vi.advanceTimersByTimeAsync(Math.max(176_000, delay - 4000));
+      // Ordinary callers keep the original 180s cancellation allowance.
+      const kept = completion === 'inflight' || delay > 180_000;
       expect(await pending).toEqual(kept ? {handled: true, exitCode: 124}
         : completion.startsWith('remote') ? {handled: true, exitCode: 0, remoteResult: {mode: 'remote', code: 0, run}}
           : {handled: false});
+      expect(settledAt - startedAt).toBeLessThanOrEqual(timeoutMs + 180_000);
       expect(existsSync(marker)).toBe(kept);
       expect(existsSync(marker + '.run')).toBe(kept);
       expect(heldSlots({lockRoot: remoteRoot, cap: 8})).toHaveLength(kept ? 1 : 0);
@@ -1115,14 +1165,18 @@ describe('runWithRemoteDecision', () => {
 
   it.each([
     [undefined, 180000], ['invalid', 180000], ['-1', 180000], ['1.5', 180000], ['999999', 300000], ['0', 0], ['6000', 6000],
-  ])('bounds timeout cancel-wait setting %s to %i ms and retains unknown execution', async (setting, waitMs) => {
+    [undefined, 180000, 1000, 100], ['999999', 300000, 1000, 100],
+  ])('bounds timeout cancel-wait setting %s to %i ms and retains unknown execution', async (setting, waitMs, totalMs = 1_600_000, marginMs = 30_000) => {
     vi.useFakeTimers();
     try {
       const f = fixture();
       f.remoteExec.mockImplementation(() => new Promise(() => {}));
-      const pending = runWithRemoteDecision({...f, timeoutMs: 20,
-        env: setting === undefined ? {} : {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: setting}});
-      await vi.advanceTimersByTimeAsync(20);
+      // The configured cancellation allowance is independent of an ordinary caller's active budget.
+      const runMs = totalMs;
+      const pending = runWithRemoteDecision({...f, timeoutMs: totalMs,
+        env: {WE_HEAVY_REMOTE_RECORD_MARGIN_MS: String(marginMs),
+          ...(setting === undefined ? {} : {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: setting})}});
+      await vi.advanceTimersByTimeAsync(runMs);
       expect(f.log.mock.calls.some(([line]) => line === `heavy-admission: remote timeout; waiting up to ${waitMs}ms for confirmed cancellation (${setting === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS'})\n`)).toBe(true);
       if (waitMs) {
         await vi.advanceTimersByTimeAsync(waitMs - 1);
@@ -1143,9 +1197,9 @@ describe('runWithRemoteDecision', () => {
         onRun('r-' + 'e'.repeat(32));
         if (confirmed) cancelSignal.addEventListener('abort', () => resolve({mode: 'cancelled', terminated: true}), {once: true});
       }));
-      const pending = runWithRemoteDecision({...f, timeoutMs: 20,
+      const pending = runWithRemoteDecision({...f, timeoutMs: timeoutBudgetMs,
         env: {WE_HEAVY_SIGNAL_CANCEL_WAIT_MS: '1000'}});
-      await vi.advanceTimersByTimeAsync(5020);
+      await vi.advanceTimersByTimeAsync(timeoutRunMs + 5000);
       process.emit('SIGTERM');
       await vi.advanceTimersByTimeAsync(1000);
       expect(await pending).toEqual({handled: true, exitCode: 143, signal: 'SIGTERM'});
@@ -1177,11 +1231,11 @@ describe('runWithRemoteDecision', () => {
         expect(active).toBe(false);
         events.push('local started');
       });
-      const pending = runWithRemoteDecision({ ...f, timeoutMs: 20 }).then((result) => {
+      const pending = runWithRemoteDecision({ ...f, timeoutMs: timeoutBudgetMs }).then((result) => {
         if (!result.handled) local();
         return result;
       });
-      await vi.advanceTimersByTimeAsync(20);
+      await vi.advanceTimersByTimeAsync(timeoutRunMs);
       expect(active).toBe(true);
       expect(events).toEqual(['remote started', 'abort requested']);
       expect(local).not.toHaveBeenCalled();
@@ -1203,8 +1257,8 @@ describe('runWithRemoteDecision', () => {
         onRun(run);
         signal.addEventListener('abort', () => setTimeout(() => resolve(answer), 100), {once: true});
       }));
-      const pending = runWithRemoteDecision({...f, timeoutMs: 20});
-      await vi.advanceTimersByTimeAsync(20);
+      const pending = runWithRemoteDecision({...f, timeoutMs: timeoutBudgetMs});
+      await vi.advanceTimersByTimeAsync(timeoutRunMs);
       const remoteRoot = join(f.lockRoot, '..', 'remote'), marker = join(remoteRoot, 'slot-0.unconfirmed');
       expect(existsSync(marker)).toBe(true);
       expect(existsSync(marker + '.run')).toBe(true);
@@ -1237,8 +1291,8 @@ describe('runWithRemoteDecision', () => {
         signal.addEventListener('abort', () => setTimeout(() => resolve({mode: 'remote', ...fields}), 100), {once: true});
       }));
       let settled = false;
-      const pending = runWithRemoteDecision({...f, timeoutMs: 20}).then(result => { settled = true; return result; });
-      await vi.advanceTimersByTimeAsync(120);
+      const pending = runWithRemoteDecision({...f, timeoutMs: timeoutBudgetMs}).then(result => { settled = true; return result; });
+      await vi.advanceTimersByTimeAsync(timeoutRunMs + 100);
       const probes = f.readTelemetry.mock.calls.length;
       await vi.advanceTimersByTimeAsync(4000);
       expect(settled).toBe(false);
@@ -1270,11 +1324,11 @@ describe('runWithRemoteDecision', () => {
           }, { once: true });
         }));
         const local = vi.fn();
-        const pending = runWithRemoteDecision({ ...f, timeoutMs: 20 }).then((result) => {
+        const pending = runWithRemoteDecision({ ...f, timeoutMs: timeoutBudgetMs }).then((result) => {
           if (!result.handled) local();
           return result;
         });
-        await vi.advanceTimersByTimeAsync(180_020);
+        await vi.advanceTimersByTimeAsync(timeoutRunMs + 180_000);
         expect(await pending).toEqual({ handled: true, exitCode: 124 });
         expect(signal.aborted).toBe(true);
         expect(local).not.toHaveBeenCalled();
@@ -1317,15 +1371,19 @@ describe('runWithRemoteDecision', () => {
           const f = fixture();
           const initialAt = Date.now();
           let dispatched = false;
+          let staleEvidence;
           f.readTelemetry = vi.fn(async () => {
             if (!dispatched) return healthyRead();
             if (evidence === 'unreadable') throw new Error('telemetry unreadable');
             if (evidence === 'missing') return null;
             if (evidence === 'stalled') return new Promise(() => {});
-            // The probe samples after the client gives up, even when fake timers share a millisecond.
-            vi.setSystemTime(Date.now() + 1);
+            // Isolate age from ordering: stale evidence is sampled AFTER this probe began,
+            // then its read completes >30s later. Other cases share only a millisecond.
+            const probeAt=Date.now();
+            vi.setSystemTime(Date.now() + (evidence === 'stale' ? 40000 : 1));
             const sampledAt = evidence === 'stale' ? Date.now() - 30_001
               : evidence === 'predates failure' ? initialAt : evidence === 'future' ? Date.now() + 60_001 : Date.now();
+            if(evidence==='stale')staleEvidence={probeAt,sampledAt,age:Date.now()-sampledAt};
             return {sampledAtET: new Date(sampledAt).toISOString(), activeRuns: 2, activeRunIds: [run, otherRun],
               recent: [
                 {runId: otherRun, startedAtET: new Date(initialAt).toISOString(), code: null},
@@ -1348,12 +1406,14 @@ describe('runWithRemoteDecision', () => {
             expect(existsSync(marker + '.run')).toBe(false);
             expect(heldSlots({lockRoot: remoteRoot, cap: 8})).toHaveLength(0);
           });
-          const pending = runWithRemoteDecision({...f, env: {WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '1000'}, timeoutMs: 20}).then(result => {
+          // 20ms active + 1000ms cancellation + 30s recording, all inside timeoutMs.
+          const pending = runWithRemoteDecision({...f, env: {WE_FORGE_GATE_DISPATCH: '1', WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS: '1000'}, timeoutMs: 31_020}).then(result => {
             if (!result.handled) local();
             return result;
           });
           await vi.advanceTimersByTimeAsync(2025);
           expect(await pending).toEqual(refuses ? {handled: true, exitCode: 124} : {handled: false});
+          if(evidence==='stale'){expect(staleEvidence.sampledAt).toBeGreaterThan(staleEvidence.probeAt);expect(staleEvidence.age).toBe(30001);}
           expect(f.remoteExec).toHaveBeenCalledTimes(1);
           expect(f.readTelemetry).toHaveBeenCalledTimes(evidence === 'no run id' ? 1 : 2);
           expect(existsSync(marker)).toBe(refuses);
@@ -1377,17 +1437,39 @@ describe('runWithRemoteDecision', () => {
 
   it.each([
     ['default ceiling without env', undefined, ['npm', 'run', 'build'], DEFAULT_ADMISSION_CEILING_MS],
-    ['ceiling from env', { WE_HEAVY_ADMISSION_CEILING_MS: '1234' }, ['npm', 'run', 'build'], 1234],
-    ['default fast-run timeout', undefined, ['npx', 'vitest', 'run', 'one.test.mjs'], DEFAULT_FAST_RUN_TIMEOUT_MS],
-    ['fast-run timeout from env', { WE_HEAVY_ADMISSION_CEILING_MS: '1234', WE_HEAVY_ADMISSION_FAST_RUN_TIMEOUT_MS: '2345' }, ['npx', 'vitest', 'run', 'one.test.mjs'], 2345],
-  ])('uses %s', async (_name, env, commandArgv, expectedMs) => {
-    const setTimer = vi.spyOn(globalThis, 'setTimeout');
+    ['ceiling from env', { WE_HEAVY_ADMISSION_CEILING_MS: '360000' }, ['npm', 'run', 'build'], 360_000],
+    ['default fast-run timeout', undefined, ['npx', 'vitest', 'run', 'one.test.mjs'], 480_000],
+    ['fast-run timeout from env', { WE_HEAVY_ADMISSION_CEILING_MS: '1234', WE_HEAVY_ADMISSION_FAST_RUN_TIMEOUT_MS: '240000' }, ['npx', 'vitest', 'run', 'one.test.mjs'], 240_000],
+  ])('ordinary caller keeps the full active window for %s', async (_name, env, commandArgv, activeMs) => {
+    vi.useFakeTimers();
     try {
       const f = fixture();
-      expect(await runWithRemoteDecision({ ...f, env, argv: commandArgv })).toEqual({ handled: true, exitCode: 0, remoteResult: expect.objectContaining({ mode: 'remote', code: 0 }) });
-      expect(setTimer).toHaveBeenCalledTimes(1);
-      expect(setTimer).toHaveBeenCalledWith(expect.any(Function), expectedMs);
-    } finally { setTimer.mockRestore(); }
+      let signal;
+      f.remoteExec.mockImplementation(options => new Promise(resolve => {
+        signal = options.signal;
+        signal.addEventListener('abort', () => resolve({mode: 'cancelled', terminated: true}), {once: true});
+      }));
+      const pending = runWithRemoteDecision({ ...f, env, argv: commandArgv });
+      await vi.advanceTimersByTimeAsync(activeMs - 1);
+      expect(f.remoteExec).toHaveBeenCalledTimes(1);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      expect(await pending).toEqual({handled: false});
+      expect(f.log).toHaveBeenCalledWith(expect.stringContaining('remote-timeout'));
+      expect(existsSync(join(f.lockRoot, '..', 'remote', 'slot-0.unconfirmed'))).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    [{WE_HEAVY_ADMISSION_CEILING_MS: '1234'}, ['npm', 'run', 'build']],
+    [{WE_HEAVY_ADMISSION_FAST_RUN_TIMEOUT_MS: '2345'}, ['npx', 'vitest', 'run', 'one.test.mjs']],
+  ])('verify handoff refuses dispatch when configured timeout %j cannot cover the recording reserve', async (env, argv) => {
+    const f = fixture();
+    expect(await runWithRemoteDecision({...f, env:{...env,WE_FORGE_GATE_DISPATCH:'1'}, argv})).toEqual({handled: false});
+    expect(f.remoteExec).not.toHaveBeenCalled();
+    expect(f.log).toHaveBeenCalledWith(expect.stringContaining('remote-budget-exhausted'));
   });
 
   it.each(['success', 'fallback', 'rejection', 'synchronous throw', 'timeout'])(
@@ -1399,8 +1481,8 @@ describe('runWithRemoteDecision', () => {
         if (outcome === 'rejection') f.remoteExec.mockRejectedValue(new Error('unavailable'));
         if (outcome === 'synchronous throw') f.remoteExec.mockImplementation(() => { throw new Error('unavailable'); });
         if (outcome === 'timeout') f.remoteExec.mockImplementation(() => new Promise(() => {}));
-        const pending = runWithRemoteDecision({ ...f, timeoutMs: 20 });
-        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(180_020);
+        const pending = runWithRemoteDecision({ ...f, timeoutMs: timeoutBudgetMs });
+        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(timeoutRunMs + 180_000);
         const expected = outcome === 'success' ? { handled: true, exitCode: 0, remoteResult: expect.objectContaining({ mode: 'remote', code: 0 }) } : { handled: true, exitCode: 124 };
         expect(await pending).toEqual(expected);
         expect(vi.getTimerCount()).toBe(0);
@@ -1450,9 +1532,9 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
     writeFileSync(marker, JSON.stringify({ v: 1, host: 'forge', owner: 'live', pid: process.pid, at: Date.now() }) + '\n');
     const base = Date.now();
     let t = base;
-    f.clock = () => (t += 10_000);
+    f.clock = () => t;
     f.readTelemetry = async () => (health ? { sampledAtET: easternTimestamp(t), cores: 8, loadPerCore: 0.1, memFreePct: 90, activeRuns: 0, recent: [] } : null);
-    f.sleep = vi.fn(async () => { if (freeAtMs !== null && t - base >= freeAtMs && existsSync(marker)) rmSync(marker); });
+    f.sleep = vi.fn(async ms => { t += ms; if (freeAtMs !== null && t - base >= freeAtMs && existsSync(marker)) rmSync(marker); });
     f.hostOverloaded = vi.fn(() => overloaded);
     f.timeoutMs = 600_000;
     return f;
@@ -1560,28 +1642,24 @@ describe('host overload routes to Forge instead of deferring (7579)', () => {
     expect(f.remoteExec).not.toHaveBeenCalled();
   });
 
-  it('never exceeds maxConcurrent: a slot that never frees falls back at the run timeout', async () => {
+  it('never exceeds maxConcurrent: a slot that never frees falls back at the admission deadline', async () => {
     const f = await overloadFixture({ freeAtMs: null });
     f.timeoutMs = 120_000;
     expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
     expect(f.remoteExec).not.toHaveBeenCalled();
-    expect(f.log.mock.calls.map(c => c[0]).join('')).toContain('host overloaded; ');
+    expect(f.log.mock.calls.map(c => c[0]).join('')).toContain('remote-budget-exhausted');
+    expect(f.sleep.mock.calls.reduce((sum, [ms]) => sum + ms, 0)).toBe(120_000);
   });
 
   it('never takes a slot that frees only after the run timeout', async () => {
     const f = await overloadFixture({ freeAtMs: null });
     f.timeoutMs = 120_000;
     const marker = join(f.lockRoot, '..', 'remote', 'slot-0.unconfirmed');
-    // Once the overload wait has begun, the slot frees during a sleep that also passes the run timeout.
-    const tick = f.clock; let offset = 0;
-    f.clock = () => tick() + offset;
-    const { easternTimestamp } = await import('../forge-exec-run.mjs');
-    let now = Date.now();
-    const clock = f.clock; f.clock = () => (now = clock());
-    // Forge stays healthy on the shifted clock, so only the timeout can refuse the late slot.
-    f.readTelemetry = async () => ({ sampledAtET: easternTimestamp(now), cores: 8, loadPerCore: 0.1, memFreePct: 90, activeRuns: 0, recent: [] });
-    f.sleep = vi.fn(async () => {
-      if (f.log.mock.calls.some(c => /waiting for a remote slot/.test(c[0])) && existsSync(marker)) { rmSync(marker); offset = f.timeoutMs; }
+    // Advance time only through waits, including a final sleep that outlives the total budget.
+    const sleep = f.sleep;
+    f.sleep = vi.fn(async ms => {
+      await sleep(f.log.mock.calls.some(c => /waiting for a remote slot/.test(c[0])) ? f.timeoutMs : ms);
+      if (f.log.mock.calls.some(c => /waiting for a remote slot/.test(c[0])) && existsSync(marker)) rmSync(marker);
     });
     expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
     expect(f.remoteExec).not.toHaveBeenCalled();
