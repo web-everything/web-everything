@@ -255,8 +255,24 @@ export function codexShimPath(env = process.env) {
   return [CODEX_SHIM_DIR, ...rest].join(':');
 }
 
+/** Prefer the target checkout's queue; sibling repositories use the tool checkout's copy. */
+export function heavyAdmissionCli(dir, existsFn = existsSync) {
+  const cli = 'scripts/readiness/heavy-admission.mjs';
+  if (!dir || existsFn(join(dir, cli))) return cli;
+  return resolve(dirname(fileURLToPath(import.meta.url)), 'readiness/heavy-admission.mjs');
+}
+
+function heavyQueueRule(cli) {
+  // Keep ordinary relative commands unchanged; shell-sensitive paths are one literal POSIX argument.
+  const cliArg = /^[a-zA-Z0-9_./-]+$/.test(cli) ? cli : "'" + cli.replace(/'/g, "'\\''") + "'";
+  return 'Run tests ONLY through the host heavy-run queue: `node ' + cliArg + ' run -- npx '
+    + 'vitest run <test-file>` (or `npm run test:unit -- <test-file>`, `npm run check:standards`). Never run a '
+    + 'bare `npx vitest`, `npm test`, or `node scripts/check-standards.mjs` — they skip the queue and overload the host.';
+}
+
 export function buildCodexDirectTaskArgv({
   cwd,
+  existsFn = existsSync,
   outputLastMessageFile,
   outputSchemaFile,
   model, effort, tier, taskKind, size, epic, decision, care, mandatoryLens,
@@ -317,6 +333,7 @@ export function buildCodexDirectTaskArgv({
     if (writableRoots.length) argv.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(writableRoots)}`);
     // R650: shim dir first on the shell PATH so bare vitest/playwright/npx-vitest refuse (heavy-admission bypass).
     argv.push('-c', `shell_environment_policy.set.PATH=${JSON.stringify(codexShimPath(env))}`);
+    argv.push('-c', `shell_environment_policy.set.WE_HEAVY_ADMISSION_CLI=${JSON.stringify(heavyAdmissionCli(cwd, existsFn))}`);
     if (tempRoot) {
       for (const name of ['TMPDIR', 'TMP', 'TEMP']) {
         argv.push('-c', `shell_environment_policy.set.${name}=${JSON.stringify(tempRoot)}`);
@@ -341,7 +358,7 @@ export function buildCodexDirectTaskArgv({
  * @param {string} task
  * @returns {string}
  */
-export function buildCodexPrompt(task, { review = false, policy = resolveBuildPolicy() } = {}) {
+export function buildCodexPrompt(task, { review = false, policy = resolveBuildPolicy(), dir, existsFn = existsSync } = {}) {
   if (typeof task !== 'string' || !task.trim()) {
     throw new TypeError('codex-direct-task: `task` must be a non-empty string');
   }
@@ -354,9 +371,7 @@ export function buildCodexPrompt(task, { review = false, policy = resolveBuildPo
     + 'not run `git commit`, do not run `git push`, and do not open a pull request. A human will review the '
     + 'diff and decide what to do with it.\n\n'
     // heavy-enforce: Codex's own shell calls are not under the Claude Bash guard, so say it in the prompt too.
-    + 'Run tests ONLY through the host heavy-run queue: `node scripts/readiness/heavy-admission.mjs run -- npx '
-    + 'vitest run <test-file>` (or `npm run test:unit -- <test-file>`, `npm run check:standards`). Never run a '
-    + 'bare `npx vitest`, `npm test`, or `node scripts/check-standards.mjs` — they skip the queue and overload the host.'
+    + heavyQueueRule(heavyAdmissionCli(dir, existsFn))
     , { policy, selfReview: false })
     + (policy.selfReview.enabled ? `\n\nThe launcher owns the capped pre-review check (${policy.selfReview.maxRounds} repair rounds); do not start a second self-review loop.` : '')
     + `\n\n${renderCodexTaskRules({ review })}`
@@ -1130,7 +1145,7 @@ export async function runCodexDirectExec({
   const outputLastMessageFile = join(gitDir, preflight ? `codex-sandbox-preflight-${randomUUID()}-last-message.txt` : review ? `codex-self-review-${randomUUID()}-last-message.txt` : 'codex-direct-task-last-message.txt');
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens, model, effort, env, log });
   const argv = buildCodexDirectTaskArgv({ env, route, cwd: dir, outputLastMessageFile, outputSchemaFile, model, effort, ephemeral, review, writableRoots, tempRoot, resumeThreadId });
-  const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy });
+  const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy, dir });
   writeFileSync(logFile, '', { flag: resumeThreadId ? 'a' : 'w' });
   // A resumed turn that emits no final file must not reuse an earlier completion report.
   rmSync(outputLastMessageFile, { force: true });
