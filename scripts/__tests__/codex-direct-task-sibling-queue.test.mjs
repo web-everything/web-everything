@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -17,8 +18,9 @@ const fixtures = [];
 const checkoutNames = ['Dev Work', 'Dev\'s "Work"', 'Dev`printf injected`$(printf injected)$HOME;#', 'Dev\nWork\r\u2028', 'Ｄev\u200b Work'];
 afterEach(() => fixtures.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
 
+// Use os.tmpdir() for temp roots so fixtures work with TMPDIR, TMP and TEMP unset.
 function fixture() {
-  const dir = mkdtempSync(join(process.env.TMPDIR, 'sibling-queue-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sibling-queue-'));
   fixtures.push(dir);
   return dir;
 }
@@ -67,6 +69,24 @@ function expectPromptCommand(prompt, cli, cwd) {
 }
 
 describe('Codex sibling checkout heavy-run queue', () => {
+  it('fixture makes its temp dir when TMPDIR is unset', () => {
+    const keys = ['TMPDIR', 'TMP', 'TEMP'];
+    const saved = keys.map(key => process.env[key]);
+    keys.forEach(key => { delete process.env[key]; });
+    try {
+      const dir = fixture();
+      expect(dir.startsWith(join(tmpdir(), 'sibling-queue-'))).toBe(true);
+      process.env.TMPDIR = dir;
+      const inner = fixture();
+      expect(inner.startsWith(join(dir, 'sibling-queue-'))).toBe(true);
+    } finally {
+      keys.forEach((key, index) => {
+        if (saved[index] === undefined) delete process.env[key];
+        else process.env[key] = saved[index];
+      });
+    }
+  });
+
   it.each(checkoutNames)(
     'keeps the prompt fallback CLI as one literal shell argument for checkout %j', name => {
       const dir = fixture();
