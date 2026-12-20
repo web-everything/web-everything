@@ -993,6 +993,8 @@ export function supervisionMetrics({ workers = [], events = [], window }) {
     .filter(o => stamp(o.at) >= lookback && stamp(o.at) < end)
     .sort((a, b) => stamp(a.at) - stamp(b.at) || a.file - b.file || a.index - b.index || a.order - b.order);
   const prep = new Map(), owner = new Map(), prepClosed = [], ownerClosed = [], pids = new Map(), attempts = new Map(), queued = new Map(), built = new Set(), merges = new Set(), dispatched = new Set(), recorded = new Set(), byExit = new Map(), steps = new Set();
+  const dispatchKey = o => `${o.at}|${o.pid}|${o.step}`, sameMinute = new Map();
+  for (const o of observations) if (o.kind === 'dispatch' && !sameMinute.has(dispatchKey(o))) sameMinute.set(dispatchKey(o), o.slug);
   let ok = 0, parked = 0, failed = 0, dispatches = 0, unparsed = 0, zeroCap = 0;
   const samples = [];
   const close = (open, closed, o) => {
@@ -1010,7 +1012,8 @@ export function supervisionMetrics({ workers = [], events = [], window }) {
     }
     if (o.kind === 'dispatch') pids.set(o.pid, o.slug);
     if (['dispatch', 'build', 'start', 'end', 'resume'].includes(o.kind)) {
-      const key = ['dispatch', 'build'].includes(o.kind) ? `slug:${o.slug}` : o.agent ? `agent:${o.agent}` : pids.has(o.pid) ? `slug:${pids.get(o.pid)}` : `pid:${o.pid}`;
+      // Pid lifecycles use the first same-minute/step dispatch, even on a later line; otherwise the latest earlier pid dispatch, or pid alone.
+      const key = ['dispatch', 'build'].includes(o.kind) ? `slug:${o.slug}` : o.agent ? `agent:${o.agent}` : sameMinute.has(dispatchKey(o)) ? `slug:${sameMinute.get(dispatchKey(o))}` : pids.has(o.pid) ? `slug:${pids.get(o.pid)}` : `pid:${o.pid}`;
       if (inside) { const keys = attempts.get(o.step) ?? new Set(); keys.add(key); attempts.set(o.step, keys); }
       if (o.kind === 'build') recorded.add(key);
       if (o.kind === 'dispatch' && inside) { dispatches++; dispatched.add(key); }

@@ -114,6 +114,41 @@ it('T7 joins attempts, associates same-minute pid starts and deduplicates owner 
   expect(fold([], [row('R-STEP', 8, 'FAIL', '2026-12-09T17:59:00Z')]).ownerWaits.open[0].ageMinutes).toBe(1);
   expect(fold([]).rework.pct).toBeNull();
 });
+it('FF1 a pid START one line before its same-minute dispatch is the same attempt', () => {
+  expect(fold(['12-09 10:00 ET START codex-handoff-build pid 9 R-STEP', '12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9'], [row()]).rework).toEqual({ steps: 1, reworked: 0, pct: 0 });
+});
+it('FF2 a later END of that pid stays in the same attempt', () => {
+  expect(fold(['12-09 10:00 ET START codex-handoff-build pid 9 R-STEP', '12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:30 ET END codex-handoff-build pid 9 R-STEP'], [row()]).rework).toEqual({ steps: 1, reworked: 0, pct: 0 });
+});
+it('FF3 the look-ahead never crosses a minute', () => {
+  expect(fold(['12-09 10:00 ET START codex-handoff-build pid 9 R-STEP', '12-09 10:01 ET R-STEP (r-1) dispatched by approve-dispatch pid 9'], [row()]).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
+});
+it('FF4 the look-ahead needs the same step', () => {
+  expect(fold(['12-09 10:00 ET START codex-handoff-build pid 9 R-STEP', '12-09 10:00 ET S-STEP (s-1) dispatched by approve-dispatch pid 9'], [row('R-STEP', 0, 'PASS', '2026-12-09T16:00:00Z', 's-1')]).rework).toEqual({ steps: 2, reworked: 1, pct: 50 });
+});
+it('FF5 counts that do not use lifecycle keys are unchanged', () => {
+  const lines = ['12-09 10:00 ET START codex-handoff-build pid 9 R-STEP', '12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9'];
+  expect(fold(lines, [row()]).builds).toMatchObject({ dispatches: 1, unrecorded: 0 });
+  expect(fold(lines).builds).toMatchObject({ dispatches: 1, unrecorded: 1 });
+});
+it('FF5 a lifecycle key never enters dispatched', () => {
+  expect(fold(['12-08 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:00 ET START codex-handoff-build pid 9 R-STEP']).builds).toMatchObject({ dispatches: 0, unrecorded: 0 });
+});
+it('FF6 order-independent with fixed source positions', () => {
+  const records = ['12-09 10:00 ET START codex-handoff-build pid 9 R-STEP', '12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:30 ET END codex-handoff-build pid 9 R-STEP'].map((line, index) => ({ ...parse(line), file: 0, index }));
+  const events = [{ at: row().ts, file: 1, index: 0, observations: [{ kind: 'build', ...row() }] }];
+  const metrics = workers => coroner.supervisionMetrics({ workers, events, window });
+  const expected = metrics(records);
+  expect(metrics([...records].reverse())).toEqual(expected);
+  let seed = 63;
+  const shuffled = [...records];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const j = seed % (i + 1);
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  expect(metrics(shuffled)).toEqual(expected);
+});
 it('T7 dispatch plus an agent START counts as rework', () => {
   expect(fold(['12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9', '12-09 10:01 ET START 0a1b2c3d R-STEP']).rework).toEqual({ steps: 1, reworked: 1, pct: 100 });
 });
