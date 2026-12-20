@@ -977,7 +977,8 @@ export function collectSupervisionInputs(window, { env = process.env, home = hom
         if (/dispatched by approve-dispatch| START | END | RESUME /.test(line) && !record.observations.some(o => ['dispatch', 'start', 'end', 'resume'].includes(o.kind))) source.driftSuspect++;
       } else {
         const row = json(line);
-        if (!row || Array.isArray(row) || typeof row !== 'object' || typeof row.step !== 'string' || typeof row.slug !== 'string' || !row.slug.trim() || !Number.isFinite(stamp(row.ts))) { source.skipped++; return; }
+        // Build observations require valid identity/time, an integer exit and an absent, null or string verdict.
+        if (!row || Array.isArray(row) || typeof row !== 'object' || typeof row.step !== 'string' || typeof row.slug !== 'string' || !row.slug.trim() || !Number.isFinite(stamp(row.ts)) || !Number.isInteger(row.exit) || (row.verdict != null && typeof row.verdict !== 'string')) { source.skipped++; return; }
         record = { at: new Date(row.ts).toISOString(), observations: [{ kind: 'build', step: row.step, slug: row.slug, exit: row.exit, verdict: row.verdict }] };
       }
       if (source.oldestAt === null || stamp(record.at) < stamp(source.oldestAt)) source.oldestAt = record.at;

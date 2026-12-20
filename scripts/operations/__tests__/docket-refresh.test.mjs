@@ -389,5 +389,6 @@ describe('docket-refresh (real git, real reader and sink)', () => {
   it('is registered on the command line under its name', async () => {
     const { resolveOperation } = await import('../run.mjs');
     expect(resolveOperation(DOCKET_REFRESH_OP).declaration.name).toBe(DOCKET_REFRESH_OP);
-  });
+    // The first import of run.mjs loads the whole operation graph; under host load that exceeds the 5s default.
+  }, 60_000);
 });

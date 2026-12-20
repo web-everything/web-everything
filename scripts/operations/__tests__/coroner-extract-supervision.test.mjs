@@ -93,6 +93,61 @@ it('T6 skips build rows without a non-empty string slug instead of inventing att
   expect(metrics.supervision.builds).toMatchObject({ total: 1, ok: 1, steps: 1 });
   expect(metrics.supervision.rework).toEqual({ steps: 1, reworked: 0, pct: 0 });
 });
+const malformedBase = () => ({ ts: '2026-12-09T16:00:00Z', step: 'R-STEP', slug: 'r-1', exit: 8, verdict: null, pr: null, lane: '1' });
+const collectBuilds = (rows, lines = []) => {
+  events(rows); workers(lines);
+  const input = coroner.collectSupervisionInputs(window, { env, home: root });
+  return { sources: input.sources, metrics: coroner.supervisionMetrics({ ...input, window }) };
+};
+it('MB1 malformed build outcomes are skipped, not counted', () => {
+  const missing = malformedBase(); delete missing.exit;
+  const { sources, metrics } = collectBuilds([
+    ...['0', null, 1.5, true].map(exit => ({ ...malformedBase(), exit })), missing,
+    { ...malformedBase(), verdict: 3 },
+  ]);
+  expect(metrics.builds).toEqual({ total: 0, ok: 0, parked: 0, failed: 0, byExit: {}, steps: 0, dispatches: 0, unrecorded: 0 });
+  expect(sources.buildEvents.skipped).toBe(6);
+  expect(metrics.rework).toEqual({ steps: 0, reworked: 0, pct: null });
+});
+it.each([
+  { exit: '8', verdict: null }, { exit: null, verdict: 'PARKED' },
+])('MB2 a malformed row opens no owner wait: %j', outcome => {
+  const { metrics } = collectBuilds([{ ...malformedBase(), ...outcome, ts: '2026-12-09T17:59:00Z' }]);
+  expect(metrics.ownerWaits.open).toEqual([]);
+  expect(metrics.builds.parked).toBe(0);
+});
+it('MB3 valid outcomes unchanged', () => {
+  const absent = { ...malformedBase(), exit: 0 }; delete absent.verdict;
+  const rows = [
+    { exit: 0, verdict: null }, { exit: 8, verdict: null },
+    { exit: 8, verdict: 'PARKED' }, { exit: 0, verdict: 'PARKED' },
+    { exit: 10, verdict: 'WEAKENED' }, absent,
+  ].map((outcome, index) => ({ ...malformedBase(), ...outcome, ts: `2026-12-09T16:0${index}:00Z` }));
+  delete rows[5].verdict;
+  const { sources, metrics } = collectBuilds(rows);
+  expect(metrics.builds).toMatchObject({ ok: 2, parked: 2, failed: 2, total: 6, byExit: { '0': 3, '8': 2, '10': 1 } });
+  expect(sources.buildEvents.skipped).toBe(0);
+  expect(metrics.ownerWaits.open).toEqual([{ step: 'R-STEP', owedAt: '2026-12-09T16:01:00.000Z', ageMinutes: 119 }]);
+});
+it('MB4 a malformed row does not record its dispatch', () => {
+  const lines = ['12-09 10:00 ET R-STEP (r-1) dispatched by approve-dispatch pid 9'];
+  expect(collectBuilds([{ ...malformedBase(), exit: '0' }], lines).metrics.builds).toMatchObject({ dispatches: 1, unrecorded: 1 });
+  expect(collectBuilds([{ ...malformedBase(), exit: 0 }], lines).metrics.builds).toMatchObject({ dispatches: 1, unrecorded: 0 });
+});
+it('MB5 skipped rows leave oldestAt and coverage alone', () => {
+  const { sources } = collectBuilds([malformedBase(), { ...malformedBase(), exit: '8', ts: '2026-12-09T15:30:00Z' }]);
+  expect(sources.buildEvents).toMatchObject({ oldestAt: '2026-12-09T16:00:00.000Z', skipped: 1, coverage: 'full' });
+});
+it('MB6a a lower-case verdict string is kept', () => {
+  const { sources, metrics } = collectBuilds([{ ...malformedBase(), verdict: 'parked' }]);
+  expect(metrics.builds).toMatchObject({ total: 1, failed: 1, parked: 0 });
+  expect(sources.buildEvents.skipped).toBe(0);
+});
+it('MB6b a non-string verdict is skipped', () => {
+  const { sources, metrics } = collectBuilds([{ ...malformedBase(), verdict: ['PARKED'] }]);
+  expect(metrics.builds.total).toBe(0);
+  expect(sources.buildEvents.skipped).toBe(1);
+});
 it('T13 rejects --out without a supervision mode before accessing files or advancing the cursor', () => {
   write(env.WE_CORONER_STATE, 'original cursor bytes');
   const out = join(root, 'report.md');
