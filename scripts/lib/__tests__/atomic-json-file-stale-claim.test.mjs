@@ -160,6 +160,35 @@ describe('generation claim stale takeover', () => {
     expect(records).toEqual([]);
   });
 
+  it('retains the claimed lock when a backward wall-clock adjustment makes its age less than staleMs', () => {
+    const text = 'not-a-pid';
+    seed(text);
+    const generation = original.statSync(lockPath);
+    const claim = claimFor(lockPath);
+    const deadline = clock.now + options.timeoutMs;
+    const probe = vi.fn((path) => {
+      if (path === claim) clock.now = generation.mtimeMs + 1_000;
+      return 'unknown';
+    });
+    let ageAtCleanup;
+    mutationFault = (op, [path]) => {
+      if (op === 'unlinkSync' && path === claim) {
+        ageAtCleanup = clock.now - generation.mtimeMs;
+        // End the wait after this attempt so the fixture never ages into another stale takeover.
+        clock.now = deadline;
+      }
+    };
+
+    timeout(vi.fn(), { staleMs: 30_000, probeHolderLiveness: probe });
+
+    expect(probe.mock.calls.map(([path]) => path)).toEqual([lockPath, claim]);
+    expect(ageAtCleanup).toBe(1_000);
+    expect(records.some((r) => r.op === 'unlinkSync' && r.args[0] === claim)).toBe(true);
+    expect(records.some((r) => r.op === 'unlinkSync' && r.args[0] === lockPath)).toBe(false);
+    expect(original.statSync(lockPath).mtimeMs).toBe(generation.mtimeMs);
+    untouched(generation.ino, text);
+  });
+
   it.each([false, true])('T8 refuses an in-place rewrite on the same inode (dead holder=%s)', (dead) => {
     seed();
     const ino = original.statSync(lockPath).ino;

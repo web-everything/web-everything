@@ -196,7 +196,9 @@ export function withFileLock(lockPath, fn, {
               const claim = statSync(claimPath), current = statSync(lockPath);
               genuinelyStale = claim.dev === current.dev && claim.ino === current.ino
                 && generationIdentity(claim, readFileSync(claimPath)) === identity
-                && probeHolderLiveness(claimPath, readFileSync) !== 'alive';
+                && probeHolderLiveness(claimPath, readFileSync) !== 'alive'
+                // The wall clock may have moved backwards since the initial age check.
+                && Date.now() - claim.mtimeMs > staleMs;
             } catch { genuinelyStale = false; }
             try {
               if (genuinelyStale) {
