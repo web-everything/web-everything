@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { canonicalRepoSlug, sameRepoUrl, ensureLaneAlternates, poolNameFromLanePath, findPrimaryForPool } from '../lane-alternates.mjs';
+import { canonicalRepoSlug, sameRepoUrl, ensureLaneAlternates, poolNameFromLanePath, findPrimaryForPool, constellationOwners } from '../lane-alternates.mjs';
+import { CONSTELLATION_REPOS, PENDING_REPOS } from '../constellation-repos.mjs';
 import { boundedGitCommand } from '../git-bounded.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
 
@@ -178,4 +179,67 @@ it('only network URLs have a slug: file:// and bare paths never read as GitHub',
   expect(canonicalRepoSlug('/local/chalbert/web-everything')).toBeNull();
   expect(canonicalRepoSlug('https://github.com/chalbert/web-everything')).toBe('github.com/web-everything/web-everything');
   expect(canonicalRepoSlug('ssh://git@github.com/chalbert/web-everything.git')).toBe('github.com/web-everything/web-everything');
+});
+
+
+describe('constellation primary owners', () => {
+  function fixture(origin, poolName = 'plateau-app', options = {}) {
+    const ws = join(root, 'lane-alt-owner');
+    const candidate = mkRepo(join(ws, poolName));
+    const origins = new Map([[candidate, origin]]);
+    return { candidate, result: findPrimaryForPool({ workspaceDir: ws, poolName,
+      readOrigin: (dir) => origins.get(dir) ?? null, ...options }) };
+  }
+
+  it.each([
+    ['A1 finds the plateau-app checkout under its own owner', 'https://github.com/plateauapp/plateau-app.git'],
+    ['A2 finds the plateau-app checkout with an scp origin', ['git', 'github.com:plateauapp/plateau-app.git'].join('@')],
+    ['A8b preserves case parity for PlateauApp', 'https://github.com/PlateauApp/plateau-app.git'],
+  ])('%s', (_name, origin) => {
+    const { candidate, result } = fixture(origin);
+    expect(result).toEqual({ path: candidate, origin });
+  });
+
+  it.each([
+    ['A3 keeps the web-everything owner', 'web-everything/web-everything'],
+    ['A3 keeps the chalbert owner', 'chalbert/web-everything'],
+    ['A3 accepts another repo under a legacy owner', 'web-everything/other'],
+    ['A8a preserves case parity for Web-Everything', 'Web-Everything/web-everything'],
+  ])('%s', (_name, slug) => {
+    const origin = `https://github.com/${slug}.git`;
+    const { candidate, result } = fixture(origin, slug.split('/')[1]);
+    expect(result).toEqual({ path: candidate, origin });
+  });
+
+  it('A4 refuses an unknown owner', () => {
+    expect(fixture('https://github.com/someone-else/plateau-app.git').result).toBeNull();
+  });
+  it('A5 refuses a different repo even with an accepted owner', () => {
+    expect(fixture('https://github.com/plateauapp/other-repo.git', 'plateau-app',
+      { expectedOwners: ['plateauapp'] }).result).toBeNull();
+  });
+  it('A6 explicit owners replace the default', () => {
+    expect(fixture('https://github.com/plateauapp/plateau-app.git', 'plateau-app',
+      { expectedOwners: ['web-everything'] }).result).toBeNull();
+  });
+  it('A7 derives sorted unique lower-case owners and excludes pending-only owners', () => {
+    expect(constellationOwners({ a: { slug: 'Org-One/x' }, b: { slug: 'org-two/y' }, c: { slug: 'org-two/z' } }))
+      .toEqual(['chalbert', 'org-one', 'org-two', 'web-everything']);
+    const owners = constellationOwners();
+    const registered = Object.values(CONSTELLATION_REPOS).map(({ slug }) => slug.split('/')[0].toLowerCase());
+    for (const owner of registered) expect(owners).toContain(owner);
+    for (const { slug } of Object.values(PENDING_REPOS)) {
+      const owner = slug.split('/')[0].toLowerCase();
+      if (![...registered, 'chalbert', 'web-everything'].includes(owner)) expect(owners).not.toContain(owner);
+    }
+  });
+  it('A9 refuses another host even when owner and repo match', () => {
+    expect(fixture('https://gitlab.com/plateauapp/plateau-app.git', 'plateau-app',
+      { expectedOwners: ['plateauapp'] }).result).toBeNull();
+  });
+  it.each(Object.values(CONSTELLATION_REPOS).map(({ slug }) => [slug]))('A10 wires default discovery for %s', (slug) => {
+    const origin = `https://github.com/${slug}.git`;
+    const { candidate, result } = fixture(origin, slug.split('/')[1]);
+    expect(result).toEqual({ path: candidate, origin });
+  });
 });

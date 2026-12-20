@@ -1,4 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { canonicalAcquireArgs } from '../lane-acquire-origin.mjs';
 
 describe('canonicalAcquireArgs — origin anchor for internal lane-pool acquire calls', () => {
@@ -17,4 +20,19 @@ describe('canonicalAcquireArgs — origin anchor for internal lane-pool acquire 
   it('inside a lane with no primary found adds nothing (lane-pool then reports its own refusal)', () => {
     expect(canonicalAcquireArgs({ repoRoot: '/ws/.lanes/web-everything/lane-3', env: {}, findPrimary: () => null })).toEqual([]);
   });
+});
+
+
+let ownerWorkspace;
+afterEach(() => {
+  if (ownerWorkspace) rmSync(ownerWorkspace, { recursive: true, force: true });
+  ownerWorkspace = undefined;
+});
+it('B1 acquire discovers the plateau primary with the real lookup', () => {
+  ownerWorkspace = mkdtempSync(join(tmpdir(), 'lane-alt-owner-'));
+  const candidate = join(ownerWorkspace, 'plateau-app');
+  mkdirSync(join(candidate, '.git'), { recursive: true });
+  const origins = new Map([[candidate, 'https://github.com/plateauapp/plateau-app.git']]);
+  expect(canonicalAcquireArgs({ repoRoot: join(ownerWorkspace, '.lanes', 'plateau-app', 'lane-1'),
+    env: {}, readOrigin: (dir) => origins.get(dir) ?? null })).toEqual([`--reference=${candidate}`]);
 });

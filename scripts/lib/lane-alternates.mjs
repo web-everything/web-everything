@@ -9,6 +9,7 @@
  */
 import { constants as FS, closeSync, existsSync, lstatSync, openSync, writeSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
+import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
 
 /** GitHub redirects chalbert/web-everything to web-everything/web-everything; that ONE pair is the same repo. */
 const REPO_ALIASES = new Map([['chalbert/web-everything', 'web-everything/web-everything']]);
@@ -80,12 +81,18 @@ export function poolNameFromLanePath(path) {
   return m ? m[1] : null;
 }
 
+/** Sorted canonical constellation owners plus the legacy owners. PURE. */
+export function constellationOwners(repos = CONSTELLATION_REPOS) {
+  return [...new Set(['web-everything', 'chalbert',
+    ...Object.values(repos).map(({ slug }) => slug.split('/')[0].toLowerCase())])].sort();
+}
+
 /**
  * Trusted origin for a release/gc run FROM INSIDE a lane: the non-lane checkout in the workspace (a real `.git`
  * directory, never a lane-controlled path) whose origin repo name is the pool name. The chalbert redirect and the
  * org URL are one repo. `readOrigin(dir)` is injected; returns `{ path, origin }` or null.
  */
-export function findPrimaryForPool({ workspaceDir, poolName, readOrigin, expectedOwners = ['web-everything', 'chalbert'] }) {
+export function findPrimaryForPool({ workspaceDir, poolName, readOrigin, expectedOwners = constellationOwners() }) {
   if (!workspaceDir || !poolName) return null;
   const found = [];
   let names = [];
