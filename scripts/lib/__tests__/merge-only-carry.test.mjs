@@ -38,6 +38,37 @@ const fixture = () => ({ repo, env: {}, refusals: [{ kind: 'already-reviewed-hea
   carryAcrossRebase: { value: 'on', source: 'fixture' }, now: 2_000_000,
   setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map() });
 
+describe('merge-only formal review admission', () => {
+  const rv = (state, time = '13:00') => ({ state, submitted_at: `2026-12-13T${time}:00Z`, user: { login: 'fixture-human' } });
+  it.each([
+    ['FR1 formal CHANGES_REQUESTED refuses merge-only admission', [rv('CHANGES_REQUESTED')]],
+    ['FR1 lower-case changes_requested refuses merge-only admission', [rv('changes_requested')]],
+    ['FR1 COMMENTED after the accept refuses merge-only admission', [rv('COMMENTED')]],
+    ['FR1 COMMENTED before the accept refuses merge-only admission', [rv('COMMENTED', '11:00')]],
+    ['FR1 unknown review state refuses merge-only admission', [rv('FUTURE_STATE')]],
+    ['FR1 review without a state refuses merge-only admission', [{ submitted_at: '2026-12-13T13:00:00Z', user: { login: 'fixture-human' } }]],
+    ['FR1 null review entry refuses merge-only admission', [null]],
+    ['FR1 superseded CHANGES_REQUESTED refuses merge-only admission', [rv('CHANGES_REQUESTED', '11:00'), rv('APPROVED', '11:30')]],
+  ])('%s', (_name, reviews) => {
+    expect(carry.mergeOnlyCarryAllowed({ labels: ['review:accepted'], reviews })).toBe(false);
+  });
+  it.each([
+    ['FR2 empty review list stays admitted', []],
+    ['FR2 APPROVED review stays admitted', [rv('APPROVED')]],
+    ['FR2 DISMISSED review stays admitted', [rv('DISMISSED')]],
+    ['FR2 PENDING review stays admitted', [rv('PENDING')]],
+  ])('%s', (_name, reviews) => {
+    expect(carry.mergeOnlyCarryAllowed({ labels: ['review:accepted'], reviews })).toBe(true);
+  });
+  it.each([
+    ['FR3 null reviews refuse merge-only admission', null],
+    ['FR3 undefined reviews refuse merge-only admission', undefined],
+    ['FR3 plain-object reviews refuse merge-only admission', {}],
+  ])('%s', (_name, reviews) => {
+    expect(carry.mergeOnlyCarryAllowed({ labels: ['review:accepted'], reviews })).toBe(false);
+  });
+});
+
 describe('merge-only topology and contribution proof', () => {
   const state = usePolicyFixture(2_000_000);
   function gitFixture(kind = 'clean', directory = 'repo') {

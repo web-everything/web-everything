@@ -1,12 +1,13 @@
 /** Merge-only carry: cross head-bound notes only for a clean two-parent merge of the accepted head
  * and origin/main's merge-base, with identical whitespace-sensitive patch, raw path/modes and manifest.
+ * Formal reviews must be a readable list with no laterReviewHold, evaluated without an accept time.
  * Unknown evidence owes fresh review/red team. Carry consumes no round; dispatch is once/head/process. */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { ensureCommitReadable } from './carry-equivalence.mjs';
 import { parseReviewedSha, findAcceptVerdictComment, parseLatestHumanClearedSha, latestHumanClearanceSourceId } from './review-escalation.mjs';
-import { latestAcceptRecord, isLaterVerdictBody } from './accept-carry-forward.mjs';
+import { latestAcceptRecord, isLaterVerdictBody, laterReviewHold } from './accept-carry-forward.mjs';
 import { isTrustedMarkerAuthor, isAutomationAuthored, isOperatorAuthored, AUTOMATION_LOGINS } from './marker-authorship.mjs';
 import { parseExitRulingMark, buildExitRulingMark } from '../conveyor/exit-ruling-mark.mjs';
 import { parseMqFailureRoute, buildMqFailureRoute } from './mq-failure-route.mjs';
@@ -75,7 +76,7 @@ export function isHeadBoundNote(comment, { oldHead, pr, repo } = {}) {
 /** PURE: incomplete labels and formal-review evidence always hold the new carry path. */
 export function mergeOnlyCarryAllowed({ labels, reviews } = {}) {
   const names = Array.isArray(labels) ? labels.map(label => typeof label === 'string' ? label : label?.name) : [];
-  return Array.isArray(labels) && names.every(name => typeof name === 'string') && names.includes('review:accepted') && Array.isArray(reviews)
+  return Array.isArray(labels) && names.every(name => typeof name === 'string') && names.includes('review:accepted') && Array.isArray(reviews) && !laterReviewHold(reviews)
     && !names.some(name => (name.startsWith('review:') && name !== 'review:accepted') || name.startsWith('review-status:')
       || (name.startsWith('red-team:') && name !== 'red-team:clear') || name.startsWith('hold:'));
 }
