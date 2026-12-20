@@ -19,6 +19,7 @@ const checkoutNames = ['Dev Work', 'Dev\'s "Work"', 'Dev`printf injected`$(print
 afterEach(() => fixtures.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
 
 // Use os.tmpdir() for temp roots so fixtures work with TMPDIR, TMP and TEMP unset.
+// When moving os.tmpdir(), set TMPDIR, TMP and TEMP alike and check tmpdir() returns that directory.
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'sibling-queue-'));
   fixtures.push(dir);
@@ -76,7 +77,8 @@ describe('Codex sibling checkout heavy-run queue', () => {
     try {
       const dir = fixture();
       expect(dir.startsWith(join(tmpdir(), 'sibling-queue-'))).toBe(true);
-      process.env.TMPDIR = dir;
+      keys.forEach(key => { process.env[key] = dir; });
+      expect(tmpdir()).toBe(dir);
       const inner = fixture();
       expect(inner.startsWith(join(dir, 'sibling-queue-'))).toBe(true);
     } finally {
