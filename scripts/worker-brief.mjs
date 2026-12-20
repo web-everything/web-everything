@@ -268,8 +268,9 @@ export function renderDaemonList({ edgeClone, settings } = {}) {
   const daemons = cfg.daemons || {};
   const tail = path => String(path).replace(/\/+$/, '');
   const ends = (clone, name) => Boolean(name) && (tail(clone) === tail(name) || tail(clone).endsWith(`/${tail(name)}`));
+  const cloneBasenames = new Set(Object.values(daemons).filter(d => d.clone).map(d => tail(d.clone).split('/').at(-1)));
   const keys = Object.keys(daemons).filter(key => ends(edgeClone, daemons[key].clone)
-    || Object.entries(cfg.daemonAliases || {}).some(([alias, target]) => target === key && ends(edgeClone, alias)));
+    || Object.entries(cfg.daemonAliases || {}).some(([alias, target]) => typeof target === 'string' && target === key && !cloneBasenames.has(alias) && ends(edgeClone, alias)));
   const lines = Object.entries(daemons).map(([key, d]) => `   - ${key}: ${d.runs || '(no description)'}${d.unsupported ? ' [prototype load UNSUPPORTED]' : ''}`);
   const refused = keys.filter(key => daemons[key].unsupported);
   const verdict = refused.length

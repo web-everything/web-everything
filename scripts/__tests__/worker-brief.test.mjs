@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { main, renderWorkerBrief, renderScopeFlags, readForgeAllowlist } from '../worker-brief.mjs';
+import { main, renderDaemonList, renderWorkerBrief, renderScopeFlags, readForgeAllowlist } from '../worker-brief.mjs';
+import shippedDaemonSettings from '../settings/prototype-load.json';
 import { resolveBuildPolicy } from '../lib/build-policy.mjs';
 import { renderBriefHeader } from '../lib/brief-header.mjs';
 import { slotVerdict } from '../lib/prep-block.mjs';
@@ -895,5 +896,26 @@ describe('brief header lines (BRIEF-GUARD-TEMPLATE)', () => {
       { stdout: { write() {} }, stderr: { write: s => err.push(s) }, newOwner: () => 'abc123', readPolicy: () => ({ enabled: false }) });
     expect(code).toBe(2);
     expect(err.join('')).toMatch(/prep/i);
+  });
+});
+
+describe('worker brief watchdog alias matching', () => {
+  it('an ambiguous array alias never produces a single-daemon confirmation', () => {
+    const settings = { daemons: shippedDaemonSettings.daemons, daemonAliases: { merge: ['drain', 'merge-watch'], m: ['drain'] } };
+    for (const [edgeClone, cfg] of [['/ws/merge', settings], ['/ws/m', settings], ['/ws/merge', shippedDaemonSettings]]) {
+      const text = renderDaemonList({ edgeClone, settings: cfg });
+      expect(text).toContain(`WARNING: --edge-clone ${edgeClone} matches no daemon clone`);
+      expect(text).not.toContain('matches daemon key drain.');
+      expect(text).not.toContain('matches daemon key merge-watch');
+    }
+  });
+  it("a generic clone basename alias does not confirm another lane's clone", () => {
+    const text = renderDaemonList({ edgeClone: '/ws/.lanes/other-lane/code', settings: shippedDaemonSettings });
+    expect(text).toContain('WARNING: --edge-clone /ws/.lanes/other-lane/code matches no daemon clone');
+    expect(text).not.toContain('matches daemon key drain');
+    expect(renderDaemonList({ edgeClone: '/ws/.lanes/we-drain-daemon/code', settings: shippedDaemonSettings })).toContain('--edge-clone /ws/.lanes/we-drain-daemon/code matches daemon key drain.');
+  });
+  it('the watchdog label wev-pass-readers confirms pass-readers', () => {
+    expect(renderDaemonList({ edgeClone: '/ws/wev-pass-readers', settings: shippedDaemonSettings })).toContain('matches daemon key pass-readers.');
   });
 });

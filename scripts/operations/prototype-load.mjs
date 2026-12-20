@@ -225,9 +225,9 @@ export function canonicalAuditEvidence(records, sha, covers = () => true, liveFp
 }
 /** Include BOTH sides of renames/copies; NUL output preserves whitespace and quoted paths. */
 /** Resolve a worker-supplied daemon name to its settings key (R502 item 1: workers guessed wrong 3 times).
- * Accepts: the key, its launchd label (exact, or with the com.we./com.plateau. prefix removed), and the explicit
- * `daemonAliases` table (clone dir names live there: a generic basename like `code` must never self-select). An exact key always wins. More than one candidate key is
- * `ambiguous` and refused, never guessed. Returns { key } or { reason: 'unknown'|'ambiguous', valid, candidates? }. */
+ * Empty/non-string names are unknown; an exact own key wins; otherwise collect full/prefix-stripped com.we./com.plateau. label matches.
+ * Array aliases with valid own string keys always refuse as ambiguous with the sorted unique label/array union; empty/invalid arrays add nothing.
+ * Valid own string aliases join labels: one match resolves, several refuse as ambiguous, none are unknown. A generic basename like `code` must never self-select. */
 export function resolveDaemonKey(daemons = {}, aliases = {}, name = '') {
   const valid = Object.keys(daemons || {});
   if (!name || typeof name !== 'string') return { reason: 'unknown', valid };
@@ -239,7 +239,9 @@ export function resolveDaemonKey(daemons = {}, aliases = {}, name = '') {
     if (names.has(name)) found.add(key);
   }
   const explicit = aliases && Object.hasOwn(aliases, name) ? aliases[name] : null;
-  if (explicit && Object.hasOwn(daemons, explicit)) found.add(explicit);
+  const listed = Array.isArray(explicit) ? explicit.filter(key => typeof key === 'string' && Object.hasOwn(daemons, key)) : [];
+  if (listed.length) return { reason: 'ambiguous', valid, candidates: [...new Set([...found, ...listed])].sort() };
+  if (typeof explicit === 'string' && Object.hasOwn(daemons, explicit)) found.add(explicit);
   if (found.size === 1) return { key: [...found][0] };
   if (found.size > 1) return { reason: 'ambiguous', valid, candidates: [...found].sort() };
   return { reason: 'unknown', valid };

@@ -59,6 +59,10 @@
     }
   },
   "daemonAliases": {
+    "code": "drain",
+    "wev-pass-readers": "pass-readers",
+    "wev-merge-daemon": "merge-watch",
+    "merge": ["drain", "merge-watch"],
     "reconcile-fix-dispatch": "fix",
     "wev-fix-daemon": "fix",
     "wev-review-daemon": "review",

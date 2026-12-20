@@ -18,6 +18,7 @@ import { createPrototypeLoader, defaultDeps } from '../prototype-load-io.mjs';
 import { netDiffFingerprint } from '../../lib/net-diff-fingerprint.mjs';
 import { resolveDaemonKey, changedPaths, comparePaths, nextMergeRef, prototypeLoadOperation, PROTOTYPE_LOAD_EFFECT } from '../prototype-load.mjs';
 import { urgentSignature } from '../urgent-verify-marker.mjs';
+import shippedDaemonSettings from '../../settings/prototype-load.json';
 const urgentKey = Buffer.alloc(32, 7);
 import * as prototypeLoad from '../prototype-load.mjs';
 import { QUESTION_HASH, findAudit, hasConflictingVerdict, main as auditMain } from '../codex-audit.mjs';
@@ -3329,6 +3330,50 @@ describe('prototype-load daemon key resolution (R502 item 1)', () => {
   });
   it('an exact key always wins over an alias of another daemon', () => {
     expect(resolveDaemonKey({ fix: { label: 'l1' }, review: { label: 'l2' } }, { fix: 'review' }, 'fix')).toEqual({ key: 'fix' });
+  });
+  it.each([
+    ['an array alias naming two keys is ambiguous', 'm', ['drain', 'control'], ['control', 'drain']],
+    ['an array alias with one surviving key is still ambiguous', 'm', ['drain', 'gone'], ['drain']],
+    ['a singleton array alias never selects its entry', 'm', ['drain'], ['drain']],
+    ['duplicate array entries are de-duplicated', 'm', ['drain', 'drain'], ['drain']],
+    ['label matches and array entries form one sorted de-duplicated union', 'verify-daemon', ['drain', 'verify', 'drain'], ['drain', 'verify']],
+  ])('%s', (_title, name, entries, candidates) => {
+    expect(resolveDaemonKey(daemons, { [name]: entries }, name)).toEqual({ reason: 'ambiguous', valid: Object.keys(daemons), candidates });
+  });
+  it('an invalid-only array alias adds nothing', () => {
+    for (const entries of [['gone'], []]) expect(resolveDaemonKey(daemons, { m: entries }, 'm')).toEqual({ reason: 'unknown', valid: Object.keys(daemons) });
+  });
+  it('an invalid-only array alias does not hide a valid launchd label', () => {
+    expect(resolveDaemonKey(daemons, { 'verify-daemon': ['gone'] }, 'verify-daemon')).toEqual({ key: 'verify' });
+  });
+  it('an exact key wins over an array alias of the same name', () => {
+    expect(resolveDaemonKey(daemons, { drain: ['control', 'review'] }, 'drain')).toEqual({ key: 'drain' });
+  });
+  it('refuses an ambiguous array name before IO and records the canonical string alias', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'daemon-alias-'));
+    try {
+      const f = fixture({ root, settings: { daemonAliases: { merge: ['drain', 'control'] } } });
+      expect(await f.run({ daemon: 'merge' })).toMatchObject({ stopReason: 'unknown-daemon', detail: 'ambiguous-daemon:control|drain' });
+      expect(f.calls).toHaveLength(0);
+      expect(f.records).toHaveLength(1);
+      const g = fixture({ root, settings: { daemonAliases: { code: 'drain' } } });
+      expect(await g.run({ daemon: 'code' })).toMatchObject({ daemon: 'drain', requestedDaemon: 'code' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it.each([['normal registration', {}], ['dry-run', { dryRun: true }], ['retire-only', { retire: true }]])('refuses shipped wev-merge-daemon before IO: %s', async (_title, mode) => {
+    const root = mkdtempSync(join(tmpdir(), 'daemon-alias-'));
+    try {
+      const f = fixture({ root, ...(mode.retire ? { list: [BASE.branch] } : {}), settings: { daemons: shippedDaemonSettings.daemons, daemonAliases: shippedDaemonSettings.daemonAliases } });
+      expect(await f.run({ daemon: 'wev-merge-daemon', ...mode })).toMatchObject({
+        ok: false, daemon: 'merge-watch', requestedDaemon: 'wev-merge-daemon', registered: false, adopted: false,
+        stopReason: 'unsupported-daemon', detail: 'unsupported-daemon:merge-watch', fallback: expect.stringMatching(/main-only/),
+      });
+      expect(f.calls).toEqual([]);
+      expect(f.cloneRoots).toEqual([]);
+      expect([...f.registrations.keys()]).toEqual(mode.retire ? [BASE.branch] : []);
+      expect(f.records).toHaveLength(1);
+      expect(f.records[0]).toMatchObject({ stopReason: 'unsupported-daemon' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
   it('run() loads onto the canonical daemon for an alias and lists keys on a real unknown', async () => {
     const f = fixture({ settings: { daemonAliases: { 'wev-review-daemon': 'review' } } });
