@@ -31,8 +31,9 @@
  */
 import fs, {
   writeFileSync, renameSync, readFileSync, unlinkSync, writeSync, closeSync, statSync, realpathSync,
-  existsSync,
+  linkSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { sleepSyncMs } from '../readiness/drain-lock.mjs';
 
 /**
@@ -122,6 +123,12 @@ function probeLockHolderLiveness(lockPath, readFileSyncFn) {
   catch (e) { return e && e.code === 'ESRCH' ? 'dead' : 'unknown'; }
 }
 
+const generationIdentity = (s, text) =>
+  `${s.dev}:${s.ino}:${s.mtimeMs}:${s.size}:${createHash('sha256').update(text).digest('hex')}`;
+/** Deterministic claim name shared by contenders for exactly one stale generation. */
+export const staleClaimPath = (lockPath, identity) =>
+  `${lockPath}.claim-${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`;
+
 /**
  * Run `fn` while holding an exclusive, cross-process lock on `lockPath` (a sibling `<path>.lock` file, by
  * convention) — the mutual-exclusion half {@link writeJsonAtomic}'s atomicity does NOT provide (see this file's
@@ -134,18 +141,10 @@ function probeLockHolderLiveness(lockPath, readFileSyncFn) {
  * ({@link probeLockHolderLiveness}), is assumed abandoned and is reclaimed before retrying — without this, one
  * process crashing mid-section (between acquire and release) would wedge every future writer forever.
  *
- * THE TAKEOVER ITSELF IS RENAME-BASED, NEVER A PLAIN `unlinkSync` (PR #2735 red-team finding 2, epic #4075/
- * #4188): a same-filesystem `renameSync` on a single source path is atomic at the OS level — of any two
- * concurrent callers racing to move the SAME still-stale file, at most one call ever succeeds; the other gets
- * `ENOENT` (the source is already gone) rather than "succeeding" a second time against a file the first caller
- * already replaced. AND VERIFIED AFTER THE MOVE, never trusted from the earlier read alone: a caller can be
- * descheduled (real risk under heavy CPU load, this machine's own measured condition) between deciding "stale"
- * and acting on it, long enough for a DIFFERENT sibling to have already fully stolen the SAME original file and
- * re-acquired a fresh, genuinely live one of its own at the identical path — a plain rename would happily move
- * that fresh file away too, since rename never checks what it is moving. So the moved-aside file's OWN mtime
- * and recorded pid are re-checked immediately after the rename; if it turns out not to have actually been
- * stale/dead after all, it is put straight back and this caller backs off to retry normally, never proceeding
- * into `fn()` on a bad steal.
+ * FF-c6b5e5f-2: claim the judged generation with a hard link before removing anything; verify its full
+ * identity and lockPath's inode while holding the claim. A crashed claimant blocks takeover until an operator
+ * confirms the holder is dead and clears the claim. Exclusion assumes dead holders and an upgraded fleet;
+ * unknown holders retain the age-only heuristic.
  * `holderText` and `probeHolderLiveness` opt a caller into richer process identity. The probe runs
  * both before and after takeover; it must preserve live or unreadable identities as 'alive'.
  * @param {string} lockPath
@@ -169,39 +168,47 @@ export function withFileLock(lockPath, fn, {
     } catch (e) {
       if (e?.code !== 'EEXIST') throw e; // any other failure (no permission, bad path) — never silently proceed unlocked
       let claimed = false;
+      let identity;
       try {
-        const isStale = Date.now() - statSync(lockPath).mtimeMs > staleMs;
-        const holderLiveness = isStale ? probeHolderLiveness(lockPath, readFileSync) : 'alive';
-        if (isStale && holderLiveness !== 'alive') {
+        const s1 = statSync(lockPath);
+        if (Date.now() - s1.mtimeMs > staleMs) {
+          const text = readFileSync(lockPath), s2 = statSync(lockPath);
+          if (generationIdentity(s1, text) === generationIdentity(s2, text)) identity = generationIdentity(s2, text);
+        }
+      } catch { /* unreadable or changing generation — retain the lock and retry until the loud timeout */ }
+      if (identity) {
+        if (probeHolderLiveness(lockPath, readFileSync) !== 'alive') {
           // TEST-ONLY SYNCHRONIZATION SEAM (never used by a real caller): lets a test simulate the exact
           // decide-then-act gap PR #2735 finding 2 needs to reproduce. A no-op by default.
           if (typeof onBeforeStaleTakeover === 'function') { try { onBeforeStaleTakeover(); } catch { /* never let a test hook break a real caller */ } }
-          const stolenPath = `${lockPath}.stolen.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+          const claimPath = staleClaimPath(lockPath, identity);
+          let linked = false;
           try {
-            renameSync(lockPath, stolenPath); // atomic claim — at most one concurrent racer's rename ever succeeds
-          } catch (renameErr) {
-            if (renameErr?.code !== 'ENOENT') throw renameErr; // someone else already claimed it an instant ago — fall through, retry acquire
+            linkSync(lockPath, claimPath); // adds a name; never makes a replacement lock momentarily absent
+            linked = true;
+          } catch (linkErr) {
+            if (linkErr?.code === 'ENOENT' && Date.now() < deadline) continue;
+            if (linkErr?.code !== 'EEXIST' && linkErr?.code !== 'ENOENT') throw linkErr;
           }
-          if (existsSync(stolenPath)) {
-            // POST-MOVE VERIFICATION: re-check what we ACTUALLY moved, never the earlier (possibly now-stale)
-            // decision — closes the gap a plain rename does not (see this function's own doc).
+          if (linked) {
             let genuinelyStale = false;
             try {
-              genuinelyStale = Date.now() - statSync(stolenPath).mtimeMs > staleMs
-                && probeHolderLiveness(stolenPath, readFileSync) !== 'alive';
+              const claim = statSync(claimPath), current = statSync(lockPath);
+              genuinelyStale = claim.dev === current.dev && claim.ino === current.ino
+                && generationIdentity(claim, readFileSync(claimPath)) === identity
+                && probeHolderLiveness(claimPath, readFileSync) !== 'alive';
             } catch { genuinelyStale = false; }
-            if (genuinelyStale) {
-              try { unlinkSync(stolenPath); } catch { /* best-effort cleanup of the now-confirmed-dead lock's own file */ }
-              claimed = true;
-            } else {
-              // Not our steal to make — a sibling's genuinely live lock landed at this path in the gap. Put it
-              // straight back and back off to retry normally, never proceeding on a bad steal.
-              try { renameSync(stolenPath, lockPath); } catch { /* best-effort restore — see doc for the safety
-                argument if this itself fails: the path is left momentarily unlocked, never worse than pre-fix */ }
+            try {
+              if (genuinelyStale) {
+                try { unlinkSync(lockPath); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+                claimed = true;
+              }
+            } finally {
+              try { unlinkSync(claimPath); } catch { /* best-effort claim cleanup, preserving any lock unlink error */ }
             }
           }
         }
-      } catch { /* lock vanished between our stat and our takeover attempt, or between EEXIST and our stat — just retry acquire */ }
+      }
       if (claimed) continue; // genuinely reclaimed a dead holder's lock — retry openSync immediately
       if (Date.now() >= deadline) throw new Error(`withFileLock: timed out waiting for ${lockPath} (held by another process)`);
       sleepSyncMs(Math.min(pollMs, Math.max(0, deadline - Date.now())));
