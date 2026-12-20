@@ -89,8 +89,12 @@ export function createPlannerFactCache({ now = Date.now, ttlMs = 600_000, maxEnt
       const scope = scopeOf(key), previous = scopes.get(scope);
       if (scope && previous && previous !== key) { remove(previous); counters.evictions++; }
       if (!rows.has(key) && rows.size >= maxEntries) {
-        const [oldest] = [...rows].reduce((a, b) => a[1].storedAt <= b[1].storedAt ? a : b);
-        removeForCapacity(oldest);
+        // Drop non-fresh rows without counting coverage loss before evicting a fresh baseline.
+        for (const [k, e] of rows) if (!fresh(e)) remove(k);
+        if (rows.size >= maxEntries) {
+          const [oldest] = [...rows].reduce((a, b) => a[1].storedAt <= b[1].storedAt ? a : b);
+          removeForCapacity(oldest);
+        }
       }
       rows.set(key, { row: copy, storedAt: now() });
       if (scope) scopes.set(scope, key);

@@ -316,6 +316,108 @@ describe('review daemon planner cache TTL', () => {
     }
   });
 
+  it('E1 evicting an already expired row at the cap keeps capacity coverage', async () => {
+    let snapshot;
+    const { cache, setAge } = harness({ ttlMs: LONG_TTL, maxEntries: 2,
+      snapshotPath: join(root, 'expired.json'), writeFile: async (_path, data) => { snapshot = data; } });
+    const rows = [1, 2, 3].map(number => fact({ number }));
+    store(cache, rows[0]);
+    setAge(1); store(cache, rows[1]);
+    setAge(LONG_TTL); store(cache, rows[2]);
+    expect(cache.capEvictions).toBe(0);
+    for (const row of rows.slice(1)) expect(cache.lookup(prFactKey(row))).toEqual(row);
+    expect(cache.lookup(prFactKey(rows[0]))).toBeNull();
+    expect(cache.shadowEndRule().reason).not.toMatch(/unload/i);
+    await cache.saveSnapshot();
+    expect(JSON.parse(snapshot)).toMatchObject({ capEvictions: 0, evidence: { capacityComplete: true } });
+  });
+
+  it.each([false, true])('%s: E2 promotion stays met after expired rows leave at the cap / E3 a restart keeps the clean coverage', async restart => {
+    let snapshot;
+    const options = { ttlMs: LONG_TTL, maxEntries: 2, snapshotPath: join(root, 'promotion.json'),
+      readFile: async () => snapshot, writeFile: async (_path, data) => { snapshot = data; } };
+    const first = harness(options);
+    const rows = [1, 2, 3].map(number => fact({ number }));
+    for (let pass = 0; pass < 100; pass++) {
+      first.cache.resetStats();
+      first.cache.compareShadow(rows[0], rows[0]);
+      first.cache.recordPass({ diffCount: first.cache.diffCount, compared: first.cache.stats().compared });
+    }
+    const matureAge = 48 * 3_600_000;
+    first.setAge(matureAge);
+    rows.slice(0, 2).forEach(row => store(first.cache, row));
+    first.setAge(matureAge + LONG_TTL + 1);
+    store(first.cache, rows[2]);
+    let active = first;
+    if (restart) {
+      await first.cache.saveSnapshot();
+      active = harness(options);
+      active.setAge(matureAge + LONG_TTL + 1);
+      await active.cache.loadSnapshot();
+    }
+    expect(active.cache.shadowEndRule()).toMatchObject({ met: true, diffs: 0, comparedPasses: 100 });
+    expect(active.cache.capEvictions).toBe(0);
+  });
+
+  it('E4 a fresh oldest row is still a capacity loss', () => {
+    const { cache, setAge } = harness({ ttlMs: LONG_TTL, maxEntries: 2 });
+    const rows = [1, 2, 3].map(number => fact({ number }));
+    rows.forEach((row, age) => { setAge(age); store(cache, row); });
+    expect(cache.capEvictions).toBe(1);
+    expect(cache.lookup(prFactKey(rows[0]))).toBeNull();
+    expect(cache.shadowEndRule().reason).toMatch(/unload.*report/i);
+  });
+
+  it('E5 the sweep drops only expired rows', () => {
+    const { cache, setAge } = harness({ ttlMs: LONG_TTL, maxEntries: 3 });
+    const rows = [1, 2, 3, 4, 5].map(number => fact({ number }));
+    store(cache, rows[0]);
+    setAge(LONG_TTL - 10); store(cache, rows[1]);
+    setAge(LONG_TTL - 5); store(cache, rows[2]);
+    setAge(LONG_TTL); store(cache, rows[3]);
+    expect(cache.capEvictions).toBe(0);
+    for (const row of rows.slice(1, 4)) expect(cache.lookup(prFactKey(row))).toEqual(row);
+    expect(cache.lookup(prFactKey(rows[0]))).toBeNull();
+    setAge(LONG_TTL + 1); store(cache, rows[4]);
+    expect(cache.capEvictions).toBe(1);
+    expect(cache.lookup(prFactKey(rows[1]))).toBeNull();
+  });
+
+  it('E6 a future-dated row is dropped, not a fresh one', async () => {
+    let snapshot;
+    const { cache, setAge } = harness({ ttlMs: LONG_TTL, maxEntries: 2,
+      snapshotPath: join(root, 'future.json'), writeFile: async (_path, data) => { snapshot = data; } });
+    const rows = [1, 2, 3].map(number => fact({ number }));
+    setAge(1_000); store(cache, rows[0]);
+    setAge(0); store(cache, rows[1]); store(cache, rows[2]);
+    expect(cache.capEvictions).toBe(0);
+    for (const row of rows.slice(1)) expect(cache.lookup(prFactKey(row))).toEqual(row);
+    await cache.saveSnapshot();
+    expect(JSON.parse(snapshot).evidence.capacityComplete).toBe(true);
+  });
+
+  it('E7 the sweep uses the lookup boundary', () => {
+    const rows = [1, 2, 3].map(number => fact({ number }));
+    for (const [age, expected] of [[LONG_TTL - 1, 1], [LONG_TTL, 0]]) {
+      const { cache, setAge } = harness({ ttlMs: LONG_TTL, maxEntries: 2 });
+      store(cache, rows[0]);
+      setAge(2); store(cache, rows[1]);
+      setAge(age); store(cache, rows[2]);
+      expect(cache.capEvictions, `inserting at age ${age}`).toBe(expected);
+    }
+  });
+
+  it('E8 stats shape and scope evictions unchanged', () => {
+    const { cache, setAge } = harness({ ttlMs: LONG_TTL, maxEntries: 2 });
+    const rows = [1, 2, 3].map(number => fact({ number }));
+    store(cache, rows[0]);
+    setAge(1); store(cache, rows[1]);
+    setAge(LONG_TTL); store(cache, rows[2]);
+    expect(Object.keys(cache.stats()).sort()).toEqual(['compared', 'evictions', 'hits', 'misses', 'refused', 'stores']);
+    expect(cache.stats().evictions).toBe(0);
+    expect(cache.stats().misses).toBe(0);
+  });
+
   it('T13 daemon constructs its sole cache from production options and logs interval and TTL', () => {
     for (const path of scopedScanFiles([DAEMON_PATH])) {
       const file = join(root, path);
