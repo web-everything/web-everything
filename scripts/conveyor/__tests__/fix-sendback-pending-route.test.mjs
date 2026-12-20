@@ -278,6 +278,80 @@ describe('FIXDAEMON-REDTEAM-PENDING-DEADLOCK E8', () => {
       expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('unreadable') })]);
       for (const launch of [dispatch, tryResumeRound, tryResume]) expect(launch).not.toHaveBeenCalled();
     });
+  it('FR11a ruling head differs from planned and live head stays held', () => {
+    assertHeld(repair({ rulingNotAddressed: { ...ruling(), head: NEXT } }));
+  });
+  it('FR11b ruling head missing stays held', () => {
+    for (const head of [undefined, null, '', 123]) {
+      const rna = { ...ruling(), head };
+      if (head === undefined) delete rna.head;
+      assertHeld(repair({ rulingNotAddressed: rna }));
+    }
+  });
+  it('FR11c abbreviated ruling head stays held', () => {
+    assertHeld(repair({ rulingNotAddressed: { ...ruling(), head: H.slice(0, 12) } }));
+  });
+  it('FR11d uppercase ruling head stays held', () => {
+    assertHeld(repair({ rulingNotAddressed: { ...ruling(), head: H.toUpperCase() } }));
+  });
+  it('FR11j joined head cannot stand in for the ruling head', () => {
+    assertHeld(repair({ joinedInputs: joined(), rulingNotAddressed: { ...ruling(), head: NEXT } }));
+  });
+  it('FR11e dispatch refuses a ruling from another head before any launch', () => {
+    const dispatch = vi.fn(), tryResumeRound = vi.fn(), tryResume = vi.fn();
+    const result = run({ dispatch, tryResumeRound, tryResume }, row({ rulingNotAddressed: { ...ruling(), head: NEXT } }));
+    expect(result.dispatched).toEqual([]);
+    expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('red-team:pending') })]);
+    for (const launch of [dispatch, tryResumeRound, tryResume]) expect(launch).not.toHaveBeenCalled();
+  });
+
+  const fallbackLabels = ['review:human', 'red-team:pending'];
+  const fallbackCases = ['absent', 'empty'].flatMap(open => ['different', 'missing'].flatMap(head => [
+    { open, head, labels: ['review:changes', ...fallbackLabels] },
+    { open, head, labels: fallbackLabels },
+  ]));
+  it.each(fallbackCases)('FR13 $open open items and $head ruling head stay held with $labels', ({ open, head, labels }) => {
+    const planned = repair({ labels, rulingNotAddressed: { ...ruling(), head: NEXT } });
+    if (open === 'absent') delete planned.openOperatorSendBacks;
+    else planned.openOperatorSendBacks = [];
+    if (head === 'missing') delete planned.rulingNotAddressed.head;
+    assertHeld(planned, withLabels(['review:human', ...LABELS]));
+  });
+  it.each(['absent', 'empty'])('FR13d dispatch refuses stale operator evidence with %s open items before any launch', open => {
+    const labels = ['review:changes', ...fallbackLabels];
+    const planned = row({ labels, rulingNotAddressed: { ...ruling(), head: NEXT } });
+    if (open === 'absent') delete planned.openOperatorSendBacks;
+    else planned.openOperatorSendBacks = [];
+    const dispatch = vi.fn(), tryResumeRound = vi.fn(), tryResume = vi.fn();
+    const result = run({ dispatch, tryResumeRound, tryResume,
+      readPushHold: context => readLivePushHold(context, readOptions(withLabels(labels))),
+    }, planned);
+    expect(result.dispatched).toEqual([]);
+    expect(result.refusals).toEqual([expect.objectContaining({ kind: 'push-hold', why: expect.stringContaining('red-team:pending') })]);
+    for (const launch of [dispatch, tryResumeRound, tryResume]) expect(launch).not.toHaveBeenCalled();
+  });
+  it('FR14a valid-head operator ruling retains its E7 fallback', () => {
+    expect(read(repair({ labels: fallbackLabels, openOperatorSendBacks: [] }), withLabels(fallbackLabels))).toBeNull();
+  });
+  it('FR14b ladder ruling retains its E7 fallback regardless of ruling head', () => {
+    const planned = repair({ labels: fallbackLabels,
+      rulingNotAddressed: { head: NEXT, rung: { id: 'stronger-model' }, matches: [{ finding: { key: 'F1' } }] },
+    });
+    delete planned.openOperatorSendBacks;
+    expect(read(planned, withLabels(fallbackLabels))).toBeNull();
+  });
+  it.each([
+    ['source', { source: 'operator-send-back' }],
+    ['rung', { rung: { id: 'operator-send-back' } }],
+    ['match', { matches: [{ source: 'operator-send-back', finding: { key: 'F1' } }] }],
+  ])('FR15 a lone %s operator marker prevents stale-head E7 fallback', (_name, marker) => {
+    const planned = repair({ labels: fallbackLabels,
+      rulingNotAddressed: { head: NEXT, rung: { id: 'stronger-model' }, matches: [{ finding: { key: 'F1' } }], ...marker },
+    });
+    delete planned.openOperatorSendBacks;
+    assertHeld(planned, withLabels(fallbackLabels));
+  });
+
   it('FR9 round-2 inner re-read observes hold:fix, releases its claim and refuses any spawn or cold fallback', () => {
     const cwd = join(root, 'previous-fixer');
     mkdirSync(cwd);

@@ -147,10 +147,19 @@ function joinedAdvisoryHandoffRoute(repair, labels, view) {
     && view.mergeable === 'MERGEABLE' && view.baseRefName === 'main';
 }
 
+function rulingHeadBound(repair) {
+  return /^[0-9a-f]{40}$/.test(repair.rulingNotAddressed?.head ?? '') && repair.rulingNotAddressed.head === repair.headRefOid;
+}
+function isOperatorRuling(rna) {
+  return rna?.source === 'operator-send-back' || rna?.rung?.id === 'operator-send-back'
+    || (Array.isArray(rna?.matches) && rna.matches.some(match => match?.source === 'operator-send-back'));
+}
+
 function sendBackRepairRoute(repair, labels, view, env) {
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const rna = repair.rulingNotAddressed;
   if (!object(rna) || rna.source !== 'operator-send-back'
+    || !rulingHeadBound(repair)
     || !object(rna.rung) || rna.rung.id !== 'operator-send-back'
     || !Array.isArray(rna.matches) || rna.matches.length === 0
     || !Array.from(rna.matches).every(match => object(match) && match.source === 'operator-send-back'
@@ -184,8 +193,10 @@ function sendBackRepairRoute(repair, labels, view, env) {
  * or a ruling-not-addressed ladder repair with identified findings/rung and enabled head-bound enforcement,
  * live review:human, no acceptance or pending review, conflict, MQ recovery or open operator send-back, MERGEABLE on main (E7),
  * or an unaddressed-operator-send-back repair (E8): mode ruling-not-addressed with operator-send-back ruling/rung/matches,
+ * whose ruling was computed on the planned head (rulingNotAddressed.head === headRefOid),
  * only matching open send-backs, joined evidence (if present) bound to the planned head, planned/live review:changes,
  * no acceptance, pending review, conflict, MQ recovery or advisory handoff, MERGEABLE on main and head-bound enforcement enabled.
+ * An operator ruling on any other head waives pending under no route, E7 included.
  * E1-E8 tolerate red-team work still running on the old head as an accepted compute cost; landing safety
  * relies on head-bound red-team enforcement being enabled.
  * These are launch-only exemptions: they grant nothing at merge or any push-side check. Each route is
@@ -203,6 +214,7 @@ export function pendingExemptRoute(repair, labels, view, env = process.env) {
   // A missing or unreadable head on either side keeps the hold.
   if (!/^[0-9a-f]{40}$/.test(repair.headRefOid ?? '') || repair.headRefOid !== view.headRefOid) return false;
   if (repair.mode === 'ruling-not-addressed' && sendBackRepairRoute(repair, labels, view, env)) return true;
+  if (isOperatorRuling(repair.rulingNotAddressed) && !rulingHeadBound(repair)) return false;
   // E5 is presence-based: malformed joined evidence must never fall through to E1-E4 or E6.
   if ('joinedInputs' in repair) {
     if (repair.advisoryHandoff === true) return joinedAdvisoryHandoffRoute(repair, labels, view);
