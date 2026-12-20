@@ -1,14 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import template from '../../../skills-src/conveyor/launchd/com.we.conveyor-pass-daemon.ci-red-recovery-watch-we.plist.example?raw';
 import { resolveDaemonKey } from '../prototype-load.mjs';
 
-const config = JSON.parse(readFileSync('scripts/settings/prototype-load.json', 'utf8'));
-const TEMPLATE = 'skills-src/conveyor/launchd/com.we.conveyor-pass-daemon.ci-red-recovery-watch-we.plist.example';
+import config from '../../settings/prototype-load.json';
 
 describe('prototype-load daemon registry', () => {
   it('declares pass-readers with the launchd label of ci-red-recovery-watch-we, the label the shipped template installs', () => {
     expect(config.daemons['pass-readers'].label).toBe('com.we.conveyor-pass-daemon.ci-red-recovery-watch-we');
-    const template = readFileSync(TEMPLATE, 'utf8');
     expect(template).toContain(`<key>Label</key>\n\t<string>${config.daemons['pass-readers'].label}</string>`);
   });
 
@@ -77,5 +75,54 @@ describe('prototype-load daemon registry', () => {
   it('describes drain as the merge-queue drain, not merge-watch', () => {
     expect(config.daemons.drain.runs).toMatch(/merge-queue drain/);
     expect(config.daemons['merge-watch'].runs).toMatch(/pr-merge-watch/);
+  });
+});
+
+function aliasProblems(daemons, aliases) {
+  const problems = [];
+  for (const [alias, target] of Object.entries(aliases)) {
+    const targets = Array.isArray(target) ? target : [target];
+    if (Object.hasOwn(daemons, alias)) problems.push(`${alias}: shadows key`);
+    if (targets.some(key => typeof key !== 'string' || !Object.hasOwn(daemons, key))) problems.push(`${alias}: unknown target`);
+    if (Array.isArray(target) && (new Set(target).size < 2 || new Set(target).size !== target.length)) problems.push(`${alias}: array needs distinct keys`);
+    const clones = Object.keys(daemons).filter(key => daemons[key].clone?.split('/').at(-1) === alias).sort();
+    if (clones.length && JSON.stringify(clones) !== JSON.stringify([...new Set(targets)].sort())) problems.push(`${alias}: clone basename collision`);
+  }
+  return problems;
+}
+
+describe('watchdog daemon name aliases', () => {
+  it('resolves the watchdog label code to drain through the shipped alias', () => {
+    expect(resolveDaemonKey(config.daemons, config.daemonAliases, 'code')).toEqual({ key: 'drain' });
+  });
+  it('resolves the watchdog label wev-pass-readers', () => {
+    expect(resolveDaemonKey(config.daemons, config.daemonAliases, 'wev-pass-readers')).toEqual({ key: 'pass-readers' });
+  });
+  it('resolves wev-merge-daemon to the unsupported merge-watch', () => {
+    expect(resolveDaemonKey(config.daemons, config.daemonAliases, 'wev-merge-daemon')).toEqual({ key: 'merge-watch' });
+    expect(config.daemons['merge-watch'].unsupported).toEqual(expect.stringMatching(/.+/));
+  });
+  it('refuses retired merge with both real choices', () => {
+    expect(resolveDaemonKey(config.daemons, config.daemonAliases, 'merge')).toEqual({ reason: 'ambiguous', valid: Object.keys(config.daemons), candidates: ['drain', 'merge-watch'] });
+  });
+  it.each([
+    ['wev-review-daemon', 'review'], ['wev-fix-daemon', 'fix'], ['wev-control', 'control'],
+    ['wev-health-watch', 'health-watch'], ['wev-pass-readers', 'pass-readers'], ['wev-merge-daemon', 'merge-watch'], ['code', 'drain'],
+  ])('maps watchdog label %s to %s', (name, key) => {
+    expect(resolveDaemonKey(config.daemons, config.daemonAliases, name)).toEqual({ key });
+  });
+  it('keeps shipped alias targets valid, distinct and clone-basename safe', () => {
+    expect(aliasProblems(config.daemons, config.daemonAliases)).toEqual([]);
+  });
+  it.each([
+    ['unknown target', { m: 'gone' }], ['singleton array', { m: ['drain'] }],
+    ['repeated key', { m: ['drain', 'drain'] }], ['invalid-only array', { m: ['gone', 'missing'] }],
+    ['key shadow', { drain: 'control' }],
+  ])('rejects synthetic config: %s', (_name, aliases) => {
+    expect(aliasProblems(config.daemons, aliases).length).toBeGreaterThan(0);
+  });
+  it('rejects a second code clone while code is a string alias', () => {
+    expect(aliasProblems({ ...config.daemons, x: { clone: 'wev-x/code' } }, { code: 'drain' })).toContain('code: clone basename collision');
+    expect(aliasProblems({ ...config.daemons, x: { clone: 'wev-x/code' } }, { code: ['drain', 'x'] })).toEqual([]);
   });
 });
