@@ -5,10 +5,10 @@
  *   pins: the selection (scoped to the changed files, full only where unscopable), the guard that a new scanning
  *   test cannot be added without being marked, and the #3887 regression itself, end to end through the real test.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it as vitestIt } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -17,6 +17,13 @@ import {
 } from '../lib/repo-scan-tests.mjs';
 import { resolveDefaultGate } from '../lib/verify-lane-gate.mjs';
 import { makeGitOverlay } from '../lib/hermetic-git-overlay.mjs';
+
+// Keep the registered callbacks as source evidence without reading the host checkout.
+const registryCallbacks = new Map();
+const it = Object.assign((name, callback, ...rest) => {
+  registryCallbacks.set(name, callback);
+  return vitestIt(name, callback, ...rest);
+}, vitestIt);
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MULTI = 'scripts/__tests__/multi-repo-checks.test.mjs';
@@ -169,8 +176,13 @@ const SCANNER_SHAPES = [
 // REPO-SCAN-LIST-1: exclude a descendant of an index-mode 120000 link only when the indexed target
 // supplies the same relative test through an independently listed path with identical bytes. Unique or
 // divergent copies and ordinary untracked tests remain visible. Incomplete duplicate evidence must throw.
-const trackedTests = (cwd = root, run = execFileSync, read = readFileSync) => {
-  const options = { encoding: 'utf8', maxBuffer: 1 << 28, cwd };
+// REPO-SCAN-LIST-2: preserve the caller's environment except pathspec overrides on every git call.
+// Refuse an empty or self-path-missing registry listing with the observed length and set override names.
+const PATHSPEC_ENV_KEYS = ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'];
+const trackedTests = (cwd = root, run = execFileSync, read = readFileSync, env = process.env) => {
+  const gitEnv = { ...env };
+  for (const key of PATHSPEC_ENV_KEYS) delete gitEnv[key];
+  const options = { encoding: 'utf8', maxBuffer: 1 << 28, cwd, env: gitEnv };
   const listed = run('git', ['ls-files', '-z', '-co', '--exclude-standard', '--', '*.test.mjs', '*.test.ts', '*.test.js'], options);
   if (typeof listed !== 'string') throw new TypeError('REPO-SCAN-LIST-1: test listing must be UTF-8 text');
   const index = run('git', ['ls-files', '-s', '-z'], options);
@@ -208,6 +220,16 @@ const trackedTests = (cwd = root, run = execFileSync, read = readFileSync) => {
       throw new Error('REPO-SCAN-LIST-1: duplicate bytes unreadable', { cause });
     }
   });
+};
+
+const guardListing = (run = execFileSync, read = readFileSync, env = process.env) => {
+  const files = trackedTests(root, run, read, env);
+  const self = 'scripts/__tests__/repo-scan-tests.test.mjs';
+  if (!files.includes(self)) {
+    const setKeys = PATHSPEC_ENV_KEYS.filter(key => env[key] !== undefined);
+    throw new Error(`REPO-SCAN-LIST-2: missing ${self}; listing length ${files.length}; pathspec variables set: ${setKeys.join(', ') || 'none'}`);
+  }
+  return files;
 };
 
 describe('trackedTests (REPO-SCAN-LIST-1)', () => {
@@ -480,9 +502,14 @@ describe('trackedTests (REPO-SCAN-LIST-1)', () => {
       ['git', ['ls-files', '-z', '-co', '--exclude-standard', '--', '*.test.mjs', '*.test.ts', '*.test.js']],
       ['git', ['ls-files', '-s', '-z']],
     ]);
+    const env = { ...process.env };
+    delete env.GIT_LITERAL_PATHSPECS;
+    delete env.GIT_GLOB_PATHSPECS;
+    delete env.GIT_NOGLOB_PATHSPECS;
+    delete env.GIT_ICASE_PATHSPECS;
     expect(calls.map(({ options }) => options)).toEqual([
-      { encoding: 'utf8', maxBuffer: 1 << 28, cwd },
-      { encoding: 'utf8', maxBuffer: 1 << 28, cwd },
+      { encoding: 'utf8', maxBuffer: 1 << 28, cwd, env },
+      { encoding: 'utf8', maxBuffer: 1 << 28, cwd, env },
     ]);
   }));
 
@@ -504,10 +531,113 @@ describe('trackedTests (REPO-SCAN-LIST-1)', () => {
   }));
 });
 
+describe('trackedTests pathspec environment (REPO-SCAN-LIST-2)', () => {
+  const self = 'scripts/__tests__/repo-scan-tests.test.mjs';
+  const keys = ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'];
+  const fixtureEnv = (base, home) => {
+    const env = { ...base };
+    for (const key of [...keys, 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES',
+      'GIT_DISCOVERY_ACROSS_FILESYSTEM', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT']) delete env[key];
+    for (const key of Object.keys(env)) if (/^GIT_CONFIG_(KEY|VALUE)_/.test(key)) delete env[key];
+    return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, HOME: home, XDG_CONFIG_HOME: home,
+      GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' };
+  };
+  const withFixture = (check, base = process.env) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'rsl2-'));
+    try {
+      const env = fixtureEnv(base, cwd);
+      const git = (...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false',
+        '-c', `core.hooksPath=${devNull}`, ...args], { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 5_000 });
+      git('init', '-q', '--template=');
+      for (const path of ['a.test.mjs', 'pkg/sub/b.test.mjs', 'pkg/D.TEST.MJS']) {
+        mkdirSync(dirname(join(cwd, path)), { recursive: true });
+        writeFileSync(join(cwd, path), '// fixture\n');
+      }
+      git('add', '--', '.');
+      git('-c', 'user.name=rsl2', '-c', `user.email=${['rsl2', 'example.invalid'].join('@')}`,
+        'commit', '-q', '--no-verify', '-m', 'fixture');
+      writeFileSync(join(cwd, 'pkg/c.test.mjs'), '// untracked\n');
+      return check({ cwd, env, git });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  };
+  const expected = ['a.test.mjs', 'pkg/c.test.mjs', 'pkg/sub/b.test.mjs'];
+  it('an inherited GIT_LITERAL_PATHSPECS=1 does not empty the listing', () => withFixture(({ cwd, env }) => {
+    expect(trackedTests(cwd, execFileSync, readFileSync, { ...env, GIT_LITERAL_PATHSPECS: '1' }).sort()).toEqual(expected);
+  }));
+  it.each(keys.slice(1))('%s=1', (key) => withFixture(({ cwd, env }) => {
+    expect(trackedTests(cwd, execFileSync, readFileSync, { ...env, [key]: '1' }).sort()).toEqual(expected);
+  }));
+  it('guardListing refuses an empty listing or one without its own path', () => {
+    for (const [listed, env, count, variable] of [['', { GIT_LITERAL_PATHSPECS: '1' }, 0, keys[0]],
+      ['one.test.mjs\0two.test.mjs\0', {}, 2, 'none']]) {
+      const run = (_command, args) => args.includes('-co') ? listed : '';
+      const check = () => guardListing(run, () => Buffer.from(''), env);
+      expect(check).toThrow(self);
+      expect(check).toThrow(String(count));
+      expect(check).toThrow(variable);
+    }
+  });
+  it('every git call gets the supplied environment minus exactly the four keys', () => withFixture(({ cwd }) => {
+    const given = { ...process.env, ...Object.fromEntries(keys.map(key => [key, '1'])), RSL2_PROBE: 'kept' };
+    const before = { ...given };
+    const expectedEnv = { ...given };
+    for (const key of keys) delete expectedEnv[key];
+    const calls = [];
+    const run = (command, args, options) => {
+      calls.push({ command, args, options });
+      if (calls.length === 1) return 'skills-src/a.test.mjs\0alias/a.test.mjs\0';
+      if (calls.length === 2) return `120000 ${'a'.repeat(40)} 0\talias\0`;
+      return 'skills-src';
+    };
+    trackedTests(cwd, run, () => Buffer.from('// equal'), given);
+    expect(calls).toHaveLength(3);
+    expect(calls.some(call => call.args[0] === 'cat-file')).toBe(true);
+    for (const { options } of calls) {
+      expect(options.env).toEqual(expectedEnv);
+      expect(options.env).not.toBe(given);
+    }
+    expect(given).toEqual(before);
+  }));
+  it('both registry checks go through guardListing', () => {
+    for (const name of ['no detected scanner is unaccounted for',
+      'every in-file tag is in the manifest (the mark cannot be applied without registering it)']) {
+      expect([...registryCallbacks.keys()]).toContain(name);
+      const source = registryCallbacks.get(name).toString();
+      expect(source).toContain('guardListing(');
+      expect(source).not.toContain('trackedTests(');
+    }
+  });
+  it('no variable set lists the same three files', () => withFixture(({ cwd, env }) => {
+    expect(trackedTests(cwd, execFileSync, readFileSync, env).sort()).toEqual(expected);
+  }));
+  it('a fixture-tree guardListing contains its own path', () => withFixture(({ cwd, env }) => {
+    mkdirSync(dirname(join(cwd, self)), { recursive: true });
+    writeFileSync(join(cwd, self), '// self\n');
+    const run = (command, args, options) => execFileSync(command, args, { ...options, cwd });
+    expect(guardListing(run, readFileSync, env)).toContain(self);
+  }));
+  it('hostile inherited git configuration cannot redirect or interrupt fixture setup', () => withFixture(({ cwd: decoy, git }) => {
+    const hooks = join(decoy, 'hooks');
+    mkdirSync(hooks);
+    writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const before = git('rev-parse', 'HEAD');
+    const hostile = { ...process.env, GIT_DIR: join(decoy, '.git'), GIT_WORK_TREE: decoy,
+      GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks,
+      GIT_CONFIG_KEY_1: 'commit.gpgsign', GIT_CONFIG_VALUE_1: 'true' };
+    withFixture(({ cwd, env }) => {
+      expect(trackedTests(cwd, execFileSync, readFileSync, env).sort()).toEqual(expected);
+    }, hostile);
+    expect(git('rev-parse', 'HEAD')).toBe(before);
+  }));
+});
+
 describe('guard: every repo-scanning test is marked or deferred with a reason', () => {
   it('no detected scanner is unaccounted for', () => {
     const marked = new Set(REPO_SCAN_TESTS.map((e) => e.test));
-    const unaccounted = trackedTests().filter((f) => existsSync(join(root, f))
+    const unaccounted = guardListing().filter((f) => existsSync(join(root, f))
       && f !== 'scripts/__tests__/repo-scan-tests.test.mjs'
       && SCANNER_SHAPES.some((re) => re.test(readFileSync(join(root, f), 'utf8')))
       && !marked.has(f) && !(f in DEFERRED_SCAN_TESTS));
@@ -531,7 +661,7 @@ describe('guard: every repo-scanning test is marked or deferred with a reason', 
   });
 
   it('every in-file tag is in the manifest (the mark cannot be applied without registering it)', () => {
-    const tagged = trackedTests().filter((f) => existsSync(join(root, f)) && f !== 'scripts/__tests__/repo-scan-tests.test.mjs'
+    const tagged = guardListing().filter((f) => existsSync(join(root, f)) && f !== 'scripts/__tests__/repo-scan-tests.test.mjs'
       && readFileSync(join(root, f), 'utf8').includes(`${SCAN_TEST_TAG} scope=`));
     expect(tagged.sort()).toEqual(REPO_SCAN_TESTS.map((e) => e.test).sort());
   });
