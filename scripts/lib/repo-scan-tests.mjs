@@ -45,6 +45,13 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
   {
+    test: 'scripts/__tests__/safe-read-lint.test.mjs', scope: 'files',
+    why: 'ratchets identity and evidence read calls using build-time sources in a temporary mirror',
+    matches: (f) => f.startsWith('scripts/') && f.endsWith('.mjs')
+      && f !== 'scripts/lib/safe-read.mjs' && !/(?:^|\/)(?:__tests__|node_modules)(?:\/|$)/.test(f),
+    inputs: ['scripts/__tests__/safe-read-lint.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/__tests__/planner-fact-cache-ttl.test.mjs', scope: 'files',
     why: 'pins review daemon cache construction using build-time source text in a temporary fixture',
     matches: (f) => f === 'skills-src/conveyor/review-daemon.mjs',
