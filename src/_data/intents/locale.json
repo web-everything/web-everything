@@ -43,5 +43,72 @@
       ]
     }
   },
-  "description": "<h3>Active Locale</h3><p class=\"text-sm text-gray-600 mb-2\">The current locale as a <a href=\"https://www.rfc-editor.org/info/bcp47\">BCP-47</a> language tag. This is an <strong>open axis</strong> — the standard fixes the <em>shape</em> (a valid tag) and the negotiation rules, not a closed list of locales. Components read the active locale to format values (via <code>Intl</code>) and resolve messages (via the <a href=\"/projects/webintl/#protocol-localization\">Localization Protocol</a>).</p><h3>Writing Direction</h3><p class=\"text-sm text-gray-600 mb-2\">The direction the layout flows in. Drives the <code>dir</code> attribute, the <code>:dir()</code> pseudo-class, and CSS logical properties so components adapt without bidirectional CSS forks.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>ltr</code>: Left-to-right (Latin, Cyrillic, CJK).</li><li><code>rtl</code>: Right-to-left (Arabic, Hebrew). Inline start/end flip; physical left/right do not.</li><li><code>auto</code>: Direction inferred per the Unicode bidi algorithm from the content's first strong character (matches <code>dir=\"auto\"</code>).</li></ul><h3>Format Preferences</h3><p class=\"text-sm text-gray-600 mb-2\">Optional overrides for locale-bound formatting, defaulting to the locale's CLDR defaults. These complement the <a href=\"/intents/temporal/\">Temporal</a> and <a href=\"/intents/typography/\">Typography</a> intents, which previously had no locale axis to defer to.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>numbering</code>: Unicode numbering system (a <code>nu</code> subtag value) — e.g. <code>latn</code>, <code>arab</code>, <code>deva</code>.</li><li><code>calendar</code>: Unicode calendar system (a <code>ca</code> subtag value) — e.g. <code>gregory</code>, <code>islamic</code>, <code>japanese</code>.</li></ul><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type Direction = 'ltr' | 'rtl' | 'auto';\n\ninterface LocaleIntent {\n    // Active BCP-47 language tag (open-valued)\n    locale: string;\n    // Writing direction the layout flows in\n    direction: Direction;\n    // Optional Unicode numbering system (nu subtag)\n    numbering?: string;\n    // Optional Unicode calendar system (ca subtag)\n    calendar?: string;\n}</code></pre>"
+  "description": "<h3>Active Locale</h3><p class=\"text-sm text-gray-600 mb-2\">The current locale as a <a href=\"https://www.rfc-editor.org/info/bcp47\">BCP-47</a> language tag. This is an <strong>open axis</strong> — the standard fixes the <em>shape</em> (a valid tag) and the negotiation rules, not a closed list of locales. Components read the active locale to format values (via <code>Intl</code>) and resolve messages (via the <a href=\"/projects/webintl/#protocol-localization\">Localization Protocol</a>).</p><h3>Writing Direction</h3><p class=\"text-sm text-gray-600 mb-2\">The direction the layout flows in. Drives the <code>dir</code> attribute, the <code>:dir()</code> pseudo-class, and CSS logical properties so components adapt without bidirectional CSS forks.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>ltr</code>: Left-to-right (Latin, Cyrillic, CJK).</li><li><code>rtl</code>: Right-to-left (Arabic, Hebrew). Inline start/end flip; physical left/right do not.</li><li><code>auto</code>: Direction inferred per the Unicode bidi algorithm from the content's first strong character (matches <code>dir=\"auto\"</code>).</li></ul><h3>Format Preferences</h3><p class=\"text-sm text-gray-600 mb-2\">Optional overrides for locale-bound formatting, defaulting to the locale's CLDR defaults. These complement the <a href=\"/intents/temporal/\">Temporal</a> and <a href=\"/intents/typography/\">Typography</a> intents, which previously had no locale axis to defer to.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>numbering</code>: Unicode numbering system (a <code>nu</code> subtag value) — e.g. <code>latn</code>, <code>arab</code>, <code>deva</code>.</li><li><code>calendar</code>: Unicode calendar system (a <code>ca</code> subtag value) — e.g. <code>gregory</code>, <code>islamic</code>, <code>japanese</code>.</li></ul><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type Direction = 'ltr' | 'rtl' | 'auto';\n\ninterface LocaleIntent {\n    // Active BCP-47 language tag (open-valued)\n    locale: string;\n    // Writing direction the layout flows in\n    direction: Direction;\n    // Optional Unicode numbering system (nu subtag)\n    numbering?: string;\n    // Optional Unicode calendar system (ca subtag)\n    calendar?: string;\n}</code></pre>",
+  "designSystemResearch": [
+    {
+      "system": "ECMAScript Intl (MDN)",
+      "components": [
+        "Intl.Locale",
+        "Intl.DateTimeFormat",
+        "Intl.NumberFormat",
+        "Intl.PluralRules",
+        "Intl.Collator",
+        "Intl.ListFormat",
+        "Intl.RelativeTimeFormat",
+        "Intl.Segmenter"
+      ],
+      "keyInsight": "Platform locale negotiation. Unrecognized locales are skipped and the list falls back to the system locale; localeMatcher is lookup or best fit; Unicode extensions such as -u-nu-thai or -u-ca-japanese change digits and calendar. Pass navigator.languages to let the runtime negotiate.",
+      "reference": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "I18nProvider",
+        "useLocale"
+      ],
+      "keyInsight": "I18nProvider overrides the default locale (from browser or system) for all children, which read it with useLocale. The page documents only locale, not direction, calendars or formatting.",
+      "reference": "https://react-aria.adobe.com/I18nProvider"
+    },
+    {
+      "system": "Radix UI",
+      "components": [
+        "Direction Provider"
+      ],
+      "keyInsight": "Sets one reading direction for the whole app; every primitive adapts its behavior to dir. dir has no default and must be set. Direction only, no locale.",
+      "reference": "https://www.radix-ui.com/primitives/docs/utilities/direction-provider"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "RTL support",
+        "DirectionProvider"
+      ],
+      "keyInsight": "RTL via a components.json flag that converts physical classes (left/right) to logical ones (start/end) and flips icons; portal elements such as Popover and Tooltip need a dir prop. Calendar, Pagination and Sidebar need manual migration.",
+      "reference": "https://ui.shadcn.com/docs/rtl"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-text dir property"
+      ],
+      "keyInsight": "Direction is a per-element property (ltr, rtl or auto) on text. No provider-level locale on the page read.",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/typography-and-content/text.md"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Typography alignment guidance"
+      ],
+      "keyInsight": "Alignment follows direction: left-align LTR languages, right-align RTL languages; avoid right-aligning long LTR text blocks.",
+      "reference": "https://fluent2.microsoft.design/typography"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Date picker locale guidance"
+      ],
+      "keyInsight": "Date order and separators vary by region; the page says to localize static dates if date entries are localized, and to design for internationalization from the start. The typography page has no i18n notes.",
+      "reference": "https://carbondesignsystem.com/components/date-picker/usage/"
+    }
+  ]
 }

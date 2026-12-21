@@ -21,5 +21,71 @@
       ]
     }
   },
-  "description": "<h3>Presentation Paradigms</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>media</code>: Spatial surfaces. Wall calendars (Grid) or Analog Clocks.</li><li><code>linear</code>: Sequential lists. Scrolling Wheels (iOS) or Listboxes.</li><li><code>input</code>: Text-based. Masked inputs or simple native fallbacks.</li></ul><h3>Granularity</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>point</code>: Single instance (Date/Time).</li><li><code>range</code>: Span between two points.</li><li><code>multi</code>: Disconnected sets of points.</li></ul>"
+  "description": "<h3>Presentation Paradigms</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>media</code>: Spatial surfaces. Wall calendars (Grid) or Analog Clocks.</li><li><code>linear</code>: Sequential lists. Scrolling Wheels (iOS) or Listboxes.</li><li><code>input</code>: Text-based. Masked inputs or simple native fallbacks.</li></ul><h3>Granularity</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>point</code>: Single instance (Date/Time).</li><li><code>range</code>: Span between two points.</li><li><code>multi</code>: Disconnected sets of points.</li></ul>",
+  "designSystemResearch": [
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Date Picker Dialog (example)",
+        "Grid"
+      ],
+      "keyInsight": "Not a pattern, an example: a date input plus a button opening a modal dialog with a calendar grid. Arrow keys by day and week, Home/End by week, Page Up/Down by month, Shift+Page by year, Escape closes and returns focus. Roving tabindex with aria-selected on the matching cell, live-region announcement of month changes.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/examples/datepicker-dialog/"
+    },
+    {
+      "system": "HTML input type=date (MDN)",
+      "components": [
+        "input type=date"
+      ],
+      "keyInsight": "Value is always yyyy-mm-dd with no time component, while the display follows the browser locale. min, max and step (in days). Picker look varies by browser and OS. Baseline widely available.",
+      "reference": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/input/date"
+    },
+    {
+      "system": "TC39 Temporal (MDN)",
+      "components": [
+        "Temporal.PlainDate",
+        "Temporal.ZonedDateTime",
+        "Temporal.Instant",
+        "Temporal.Duration",
+        "Temporal.PlainTime"
+      ],
+      "keyInsight": "Separate types for separate meanings: exact instant, zoned date-time, plain (wall-clock) date or time, duration. ISO calendar by default; other calendars via calendarId and monthCode. Serialized as RFC 9557. MDN marks it Baseline 2026 newly available.",
+      "reference": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Date picker",
+        "Time picker"
+      ],
+      "keyInsight": "Simple date input, calendar picker (single or range) and time picker. Always give a typed-entry option next to the calendar. Show the format as helper text, not placeholder only. 12-hour time needs AM/PM; specific times need a time zone. Use min and max dates to prevent errors.",
+      "reference": "https://carbondesignsystem.com/components/date-picker/usage/"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Calendar"
+      ],
+      "keyInsight": "Built on React DayPicker. Range via mode=range; a timeZone prop (detect in useEffect to avoid hydration mismatch); Persian calendar by switching the import.",
+      "reference": "https://ui.shadcn.com/docs/components/calendar"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "DatePicker",
+        "@internationalized/date"
+      ],
+      "keyInsight": "Calendar follows the user locale; I18nProvider can override it via the Unicode calendar extension. Works on zoned date-time objects; granularity, hourCycle, minValue/maxValue/isDateUnavailable. Form value is an ISO 8601 string.",
+      "reference": "https://react-aria.adobe.com/DatePicker"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-date-picker",
+        "s-date-field"
+      ],
+      "keyInsight": "Single or range; the value is a plain string (YYYY-MM-DD or YYYY-MM-DD--YYYY-MM-DD, inclusive). allow/disallow by date, month, year or range, plus allowDays/disallowDays. Only locale detail: default view is the current month in the user locale. Typed entry is the date field.",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/forms/date-picker.md"
+    }
+  ]
 }
