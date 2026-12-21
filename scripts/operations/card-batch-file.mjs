@@ -21,14 +21,15 @@
  * Ordinary filing callers retain their existing result shape and fallback behavior.
  *
  * CLI (for agents filing through the `file-item` skill):
- *   node scripts/operations/card-batch-file.mjs --lane=<lane> --card=backlog/<id>-<slug>.md \
+ *   node scripts/operations/card-batch-file.mjs --lane=<lane dir> --card=backlog/<id>-<slug>.md \
  *     [--source-pr=<n>] [--source-head=<sha>] [--note=<text>] [--batch=false] [--actor=interactive] [--json]
  *   Exit 0 when batched; exit 3 when not batched (the caller then opens its own PR); exit 1 on a usage error.
  */
 import { execFileSync, spawn as spawnChild } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, openSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isDirectEntry } from '../lib/direct-entry-guard.mjs';
 import { admitCard, cardBatchStateDir, sealJobEnv } from './card-batch-io.mjs';
 import { bypassesBatch } from '../lib/card-batch-policy.mjs';
 import { fetchFresh, fetchFreshRemoteIdentity, fetchFreshWindowMs } from '../lib/git-fetch-fresh.mjs';
@@ -65,6 +66,11 @@ export function cardIdOf(cardPath) {
 }
 
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024 }).trim();
+
+function laneDirState(laneDir) {
+  try { return statSync(laneDir, { throwIfNoEntry: false })?.isDirectory() ? 'dir' : 'absent'; }
+  catch (error) { return error?.code === 'ENOTDIR' ? 'absent' : 'unknown'; }
+}
 
 /**
  * How long one `git fetch origin main` in a lane stays fresh enough to be every admission's base. A prevention
@@ -143,6 +149,8 @@ export async function fileIntoBatch({
   if (!decision.batch) return { batched: false, reason: decision.reason, ...(kind === 'prevention' ? { disabled: true } : {}) };
   const cardId = cardIdOf(cardPath);
   if (!cardId) return { batched: false, reason: `not a top-level backlog card: ${cardPath}`, ...(kind === 'prevention' ? { disabled: true } : {}) };
+  if (laneDirState(laneDir) === 'absent') return { batched: false, reason: `lane dir missing: ${laneDir}`,
+    ...(kind === 'prevention' ? { retryable: true } : {}) };
   try {
     const repo = source.repo ?? CONSTELLATION_REPOS.we.slug;
     const base = baseSha ?? mainBase(laneDir);
@@ -164,6 +172,12 @@ export async function fileIntoBatch({
     launch(statePath);
     return { batched: true, batchRef: result.batchRef, member: result.member, statePath, deduped: result.action === 'dedupe' };
   } catch (error) {
+    if (error?.path === 'git' && error?.code === 'ENOENT') {
+      const state = laneDirState(laneDir);
+      if (state !== 'unknown') return { batched: false, ...(kind === 'prevention' ? { retryable: true } : {}),
+        reason: state === 'absent' ? `lane dir missing: ${laneDir}`
+          : 'git spawn failed (spawnSync git ENOENT): lane dir present; git binary or spawn cwd missing' };
+    }
     return { batched: false, ...(kind === 'prevention' ? { retryable: true } : {}), reason: `admission failed: ${String(error?.message || error).split('\n')[0]}${String(error?.stderr ?? '').trim() ? ` — ${String(error.stderr).trim().split('\n')[0]}` : ''}` };
   }
 }
@@ -194,6 +208,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   return { code: result.batched ? 0 : NOT_BATCHED_EXIT, result };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isDirectEntry(import.meta.url)) {
   main().then(({ code }) => { process.exitCode = code; }).catch((error) => { console.error(error.message); process.exitCode = 1; });
 }

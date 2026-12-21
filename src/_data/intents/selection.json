@@ -45,5 +45,87 @@
       ]
     }
   },
-  "description": "<h3>Choice Models</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>single</code>: Mutually exclusive. Renders as <strong>Radio</strong> (Forms), <strong>Switch</strong> (Settings), or <strong>Select</strong> (Compact).</li><li><code>multiple</code>: Accumulative. Renders as <strong>Checkbox</strong> (List) or <strong>Filter Chips</strong> (Toolbar).</li></ul><h3>Immediacy Profile</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>live</code>: State changes immediately (Settings toggle).</li><li><code>buffered</code>: State changes on submission (Form field).</li></ul><h3>Grouping</h3><p class=\"text-sm text-gray-600 mb-2\">Options may be <code>flat</code> or organized into labeled <code>grouped</code> sets — the <strong>Grouping</strong> paradigm, reused by menus, command palettes, and faceted lists.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li>Native: <code>&lt;optgroup label=\"…\"&gt;</code> — the <code>label</code> is required and is what assistive tech announces as group membership; groups do not nest.</li><li>Custom (ARIA): wrap each group's options in <code>role=\"group\"</code> with <code>aria-labelledby</code> pointing at a <em>visible</em> heading; group headings are not focusable options.</li></ul><p class=\"text-sm text-gray-600 mb-2\">Grouping <em>arranges</em> options into labeled sets; it is distinct from the <strong>Compound Child</strong> paradigm, which is how a parent <em>declares</em> its options as authored children (<code>&lt;option&gt;</code>, <code>&lt;segment&gt;</code>) that map to this value model.</p><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type SelectionModel = 'single' | 'multiple';\ntype SelectionVariant = 'boolean' | 'item' | 'range';\n\ninterface SelectionIntent {\n    // How many can be selected\n    model: SelectionModel;\n    // When the state is committed\n    immediacy: 'live' | 'buffered';\n    // Visual metaphor\n    variant: SelectionVariant;\n    // Single-select clear-to-none (default true); false ⇒ a value is required (the complement of required/aria-required)\n    deselectable?: boolean;\n    // Constraints\n    constraints?: { min?: number; max?: number };\n}</code></pre>"
+  "description": "<h3>Choice Models</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>single</code>: Mutually exclusive. Renders as <strong>Radio</strong> (Forms), <strong>Switch</strong> (Settings), or <strong>Select</strong> (Compact).</li><li><code>multiple</code>: Accumulative. Renders as <strong>Checkbox</strong> (List) or <strong>Filter Chips</strong> (Toolbar).</li></ul><h3>Immediacy Profile</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>live</code>: State changes immediately (Settings toggle).</li><li><code>buffered</code>: State changes on submission (Form field).</li></ul><h3>Grouping</h3><p class=\"text-sm text-gray-600 mb-2\">Options may be <code>flat</code> or organized into labeled <code>grouped</code> sets — the <strong>Grouping</strong> paradigm, reused by menus, command palettes, and faceted lists.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li>Native: <code>&lt;optgroup label=\"…\"&gt;</code> — the <code>label</code> is required and is what assistive tech announces as group membership; groups do not nest.</li><li>Custom (ARIA): wrap each group's options in <code>role=\"group\"</code> with <code>aria-labelledby</code> pointing at a <em>visible</em> heading; group headings are not focusable options.</li></ul><p class=\"text-sm text-gray-600 mb-2\">Grouping <em>arranges</em> options into labeled sets; it is distinct from the <strong>Compound Child</strong> paradigm, which is how a parent <em>declares</em> its options as authored children (<code>&lt;option&gt;</code>, <code>&lt;segment&gt;</code>) that map to this value model.</p><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type SelectionModel = 'single' | 'multiple';\ntype SelectionVariant = 'boolean' | 'item' | 'range';\n\ninterface SelectionIntent {\n    // How many can be selected\n    model: SelectionModel;\n    // When the state is committed\n    immediacy: 'live' | 'buffered';\n    // Visual metaphor\n    variant: SelectionVariant;\n    // Single-select clear-to-none (default true); false ⇒ a value is required (the complement of required/aria-required)\n    deselectable?: boolean;\n    // Constraints\n    constraints?: { min?: number; max?: number };\n}</code></pre>",
+  "designSystemResearch": [
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Listbox"
+      ],
+      "keyInsight": "Single or multi select via aria-multiselectable. Selection is exposed with aria-selected or aria-checked, and one of the two must be used consistently. Space toggles, Shift+Arrow and Shift+Space extend a range, Ctrl+A selects all (optional); an alternative multi-select model moves focus with Ctrl+Arrow without changing selection. Type-ahead is recommended.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/listbox/"
+    },
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "md-filled-select",
+        "md-outlined-select"
+      ],
+      "keyInsight": "Single value from a fixed list, behaves like native select. Has required, error/error-text taking precedence over reportValidity messages, typeahead-delay, and select(value)/selectIndex(index)/reset() methods.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/select.md"
+    },
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "md-filter-chip",
+        "md-input-chip",
+        "md-chip-set"
+      ],
+      "keyInsight": "Selection also lives in chips: filter chips use a selected attribute and can replace toggle buttons or checkboxes; input chips are always removable. Chip sets work as a toolbar. Assist and suggestion chips have no selection behavior.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/chip.md"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Dropdown",
+        "Multiselect",
+        "Combo box"
+      ],
+      "keyInsight": "Three variants split by selection model. Dropdown closes on pick. Multiselect stays open, shows a checkbox per option, and offers an All parent checkbox with an indeterminate state; it closes on outside click, field click, Esc or tab away. Combo box allows a typed custom value.",
+      "reference": "https://carbondesignsystem.com/components/dropdown/usage/"
+    },
+    {
+      "system": "Primer",
+      "components": [
+        "SelectPanel"
+      ],
+      "keyInsight": "A filterable dialog. Passing an array to selected makes it multi-select. Multi-select keeps current selections while searching, can show select-all, and saves the selection on open and restores it on cancel. Virtualized is recommended above 100 items.",
+      "reference": "https://primer.style/product/components/select-panel/"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-choice-list",
+        "s-select",
+        "s-option"
+      ],
+      "keyInsight": "Splits selection by form: choice list is radios by default and checkboxes with multiple (modes cannot be mixed); select is single-select only, plain-text options, no search. Choice list is recommended up to about 20 options, select for four or more.",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/forms/choice-list.md"
+    },
+    {
+      "system": "Radix UI",
+      "components": [
+        "Select"
+      ],
+      "keyInsight": "Follows the WAI-ARIA ListBox pattern. Default item-aligned positioning (over the active item, like a macOS menu) or popper mode with side/align. Group labels are announced but skipped by arrow keys. A visually hidden native select handles form submission.",
+      "reference": "https://www.radix-ui.com/primitives/docs/components/select"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Select"
+      ],
+      "keyInsight": "Docs are offered on three engines (Base UI, React Aria, Radix UI). Adds groups, a trigger-aligned option, an invalid state via aria-invalid and data-invalid.",
+      "reference": "https://ui.shadcn.com/docs/components/select"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "ListBox",
+        "Select"
+      ],
+      "keyInsight": "selectionMode single or multiple; selectionBehavior toggle (default) or replace (click selects, double click or Enter follows a link); disallowEmptySelection; escapeKeyBehavior defaults to clearSelection. Link items are not selectable by default. Select reuses ListBox, and shouldCloseOnSelect defaults to true for single and false for multiple.",
+      "reference": "https://react-aria.adobe.com/ListBox"
+    }
+  ]
 }

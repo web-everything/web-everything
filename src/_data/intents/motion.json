@@ -13,5 +13,72 @@
       ]
     }
   },
-  "description": "<h3>Physics Contract</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>natural</code>: Mass-based physics (springs), context-aware transitions.</li><li><code>immediate</code>: <strong>&lt; 16ms</strong> latency. Disables decorative motion for high-performance workflows.</li><li><code>reduced</code>: Semantic motion only (e.g. layout shifts), disabling parallax/scaling. Respects <code>prefers-reduced-motion</code>.</li></ul>"
+  "description": "<h3>Physics Contract</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>natural</code>: Mass-based physics (springs), context-aware transitions.</li><li><code>immediate</code>: <strong>&lt; 16ms</strong> latency. Disables decorative motion for high-performance workflows.</li><li><code>reduced</code>: Semantic motion only (e.g. layout shifts), disabling parallax/scaling. Respects <code>prefers-reduced-motion</code>.</li></ul>",
+  "designSystemResearch": [
+    {
+      "system": "Carbon",
+      "components": [
+        "Productive motion",
+        "Expressive motion",
+        "standard and exit easing",
+        "duration tokens"
+      ],
+      "keyInsight": "Built-in microinteraction motion in components; the product decides page-level motion. Productive versus expressive styles. Six duration tokens from duration-fast-01 (70 ms) to duration-slow-02 (700 ms). The page does not use the term reduced motion; it frames it as adaptive motion and static alternatives.",
+      "reference": "https://carbondesignsystem.com/elements/motion/overview/"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Motion principles",
+        "easing curves"
+      ],
+      "keyInsight": "Four principles (functional, natural, consistent, appealing). Includes reduced-motion notes: offer a no-motion setting as WCAG recommends, convey animated information otherwise (live regions).",
+      "reference": "https://fluent2.microsoft.design/motion"
+    },
+    {
+      "system": "Radix UI",
+      "components": [
+        "Animation guide",
+        "data-state",
+        "forceMount",
+        "Presence"
+      ],
+      "keyInsight": "Exit animations work because Radix delays unmount while a CSS keyframe runs; components are styled by data-state open or closed. JS animation libraries take control with forceMount.",
+      "reference": "https://www.radix-ui.com/primitives/docs/guides/animation"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "Modal onEnter/onExit",
+        "isEntering/isExiting"
+      ],
+      "keyInsight": "Motion is a lifecycle contract: enter and exit callbacks can return promises that signal animation completion, and focus does not move into a modal until entry finishes. The Tabs example disables animation under reduced-motion settings.",
+      "reference": "https://react-aria.adobe.com/Modal"
+    },
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "quick attribute (dialog, menu)"
+      ],
+      "keyInsight": "A per-component quick flag skips open and close animations; show() and close() return Promises that resolve after the animation.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/dialog.md"
+    },
+    {
+      "system": "WCAG 2.2 and CSS",
+      "components": [
+        "SC 2.3.3 Animation from Interactions",
+        "prefers-reduced-motion"
+      ],
+      "keyInsight": "SC 2.3.3 (level AAA) requires interaction-triggered motion to be disable-able unless essential. Techniques C39 and SCR40 use prefers-reduced-motion. The media query has values no-preference and reduce and is Baseline widely available.",
+      "reference": "https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html"
+    },
+    {
+      "system": "MDN prefers-reduced-motion",
+      "components": [
+        "@media (prefers-reduced-motion)"
+      ],
+      "keyInsight": "Swap motion-heavy animations (scaling, panning) for gentler ones when reduce is set; the OS setting is the source.",
+      "reference": "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/prefers-reduced-motion"
+    }
+  ]
 }

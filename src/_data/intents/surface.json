@@ -55,5 +55,64 @@
       ]
     }
   },
-  "description": "<h3>Elevation Semantics (Z-Axis)</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>0</code>: Base. Application background.</li><li><code>1-2</code>: Grouping content. (Cards, Lists).</li><li><code>3-5</code>: Floating content. (Sticky Headers, Modals, Tooltips).</li></ul><h3>Material Texture</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>solid</code>: Opaque. Standard for Material Design 3 (Surface Tones).</li><li><code>glass</code>: Blurred background. Standard for macOS/iOS (Vibrancy) and Windows (Mica/Acrylic).</li><li><code>transparent</code>: Layout-only containment.</li></ul><h3>Corner Radius (Semantic, not pixels)</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>sharp</code>: Square corners. Structural / data-dense surfaces (tables, panes) where precision reads over friendliness.</li><li><code>soft</code>: Gently rounded. The default approachable container (cards, dialogs).</li><li><code>pill</code>: Fully rounded. Self-contained tokens — chips, tags, avatars, badges.</li></ul><p class=\"text-xs text-gray-500\">Per #1884: only radii that carry a distinct surface story are dimensioned; arbitrary pixel radii remain raw theme tokens.</p><h3>Edge Delineation</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>none</code>: No drawn border; the surface reads from elevation/texture alone.</li><li><code>hairline</code>: Subtle 1px boundary. Quiet containment without visual weight.</li><li><code>emphasis</code>: Strong, structural separation. Deliberate boundary (data regions, callouts).</li></ul><p class=\"text-xs text-gray-500\">Per #1884: stroke presence/weight earns a dimension (containment strength); specific widths/colors stay raw theme tokens.</p><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type SurfaceMaterial = 'solid' | 'glass' | 'transparent';\ntype SurfaceInteraction = 'static' | 'lift' | 'scale';\ntype SurfaceRadius = 'sharp' | 'soft' | 'pill';\ntype SurfaceBorder = 'none' | 'hairline' | 'emphasis';\n\ninterface SurfaceIntent {\n    // Z-axis position relative to parent (0-5)\n    elevation: number;\n    \n    // Physical texture of the surface\n    texture: SurfaceMaterial;\n    \n    // Visual variation (Default vs High Contrast)\n    variant: 'default' | 'alt';\n    \n    // Interaction physics\n    interaction: SurfaceInteraction;\n    \n    // Corner-radius character (semantic, not raw px)\n    radius: SurfaceRadius;\n    \n    // Edge delineation strength\n    border: SurfaceBorder;\n}</code></pre>"
+  "description": "<h3>Elevation Semantics (Z-Axis)</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>0</code>: Base. Application background.</li><li><code>1-2</code>: Grouping content. (Cards, Lists).</li><li><code>3-5</code>: Floating content. (Sticky Headers, Modals, Tooltips).</li></ul><h3>Material Texture</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>solid</code>: Opaque. Standard for Material Design 3 (Surface Tones).</li><li><code>glass</code>: Blurred background. Standard for macOS/iOS (Vibrancy) and Windows (Mica/Acrylic).</li><li><code>transparent</code>: Layout-only containment.</li></ul><h3>Corner Radius (Semantic, not pixels)</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>sharp</code>: Square corners. Structural / data-dense surfaces (tables, panes) where precision reads over friendliness.</li><li><code>soft</code>: Gently rounded. The default approachable container (cards, dialogs).</li><li><code>pill</code>: Fully rounded. Self-contained tokens — chips, tags, avatars, badges.</li></ul><p class=\"text-xs text-gray-500\">Per #1884: only radii that carry a distinct surface story are dimensioned; arbitrary pixel radii remain raw theme tokens.</p><h3>Edge Delineation</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>none</code>: No drawn border; the surface reads from elevation/texture alone.</li><li><code>hairline</code>: Subtle 1px boundary. Quiet containment without visual weight.</li><li><code>emphasis</code>: Strong, structural separation. Deliberate boundary (data regions, callouts).</li></ul><p class=\"text-xs text-gray-500\">Per #1884: stroke presence/weight earns a dimension (containment strength); specific widths/colors stay raw theme tokens.</p><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type SurfaceMaterial = 'solid' | 'glass' | 'transparent';\ntype SurfaceInteraction = 'static' | 'lift' | 'scale';\ntype SurfaceRadius = 'sharp' | 'soft' | 'pill';\ntype SurfaceBorder = 'none' | 'hairline' | 'emphasis';\n\ninterface SurfaceIntent {\n    // Z-axis position relative to parent (0-5)\n    elevation: number;\n    \n    // Physical texture of the surface\n    texture: SurfaceMaterial;\n    \n    // Visual variation (Default vs High Contrast)\n    variant: 'default' | 'alt';\n    \n    // Interaction physics\n    interaction: SurfaceInteraction;\n    \n    // Corner-radius character (semantic, not raw px)\n    radius: SurfaceRadius;\n    \n    // Edge delineation strength\n    border: SurfaceBorder;\n}</code></pre>",
+  "designSystemResearch": [
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "md-elevation",
+        "--md-elevation-level"
+      ],
+      "keyInsight": "Elevation is the z-distance between surfaces, limited to levels 0 to +5. Resting elements use 0 to +3; +4 and +5 are for interaction states (hover, drag). Shadow fills the nearest position: relative ancestor and follows its radius. Shadow color is a token.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/elevation.md"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Elevation",
+        "Shadow 2/4/8/16/28/64"
+      ],
+      "keyInsight": "Two ramps (low: 2 to 16, high: 28 and 64), each pairing a sharp key shadow with a soft ambient one. Each level is mapped to roles (cards, tooltips, side navigation, dialogs at 64). Colored surfaces use separate brand shadow tokens with opacity from luminosity.",
+      "reference": "https://fluent2.microsoft.design/elevation"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Layering model",
+        "$background",
+        "layer tokens"
+      ],
+      "keyInsight": "Depth is carried by color layers, not shadow: light themes alternate White and Gray 10 per layer, dark themes step one shade lighter per layer. Layer, Field and Border token groups apply the model to components. Numbered layer tokens were not described on the page read.",
+      "reference": "https://carbondesignsystem.com/elements/color/overview/"
+    },
+    {
+      "system": "Radix UI (Themes)",
+      "components": [
+        "Card"
+      ],
+      "keyInsight": "Surface as a variant of one container: surface (default), classic, ghost. Size 1 to 5. asChild makes the card a link or button with hover and focus styles. Inset for flush content.",
+      "reference": "https://www.radix-ui.com/themes/docs/components/card"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Card",
+        "CardHeader",
+        "CardContent",
+        "CardFooter",
+        "CardAction"
+      ],
+      "keyInsight": "Composed parts with a --card-spacing variable that sets gaps and inset padding; size default or sm; negative margins let content reach the card edge.",
+      "reference": "https://ui.shadcn.com/docs/components/card"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-section",
+        "s-box"
+      ],
+      "keyInsight": "Surface treatment is owned by the platform, not the author: section has a heading and a Shopify-controlled container, with only a padding property (base or none) and no documented background property. Nesting adjusts heading level (h2 to h4).",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/layout-and-structure/section.md"
+    }
+  ]
 }

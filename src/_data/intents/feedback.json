@@ -33,5 +33,76 @@
       ]
     }
   },
-  "description": "<h3>Placement Logic</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>top-end</code>: Standard for Desktop notifications (Toasts).</li><li><code>bottom-start</code>: Standard for Material Design (Snackbars). Avoids FAB interaction.</li><li><code>top-center</code>: Mobile alerts.</li></ul><h3>Tone Semantics</h3><p class=\"text-sm text-gray-600 mb-2\"><code>tone</code> is part of a <strong>unified tone vocabulary</strong> (#1427 canonical names, renamed from <code>severity</code>) shared across Feedback (transient), Message (structural), and Validation (input states). All three use the same semantic set:</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>info</code>: Informational. Neutral tone. No action required.</li><li><code>success</code>: Confirmation. Positive outcome achieved.</li><li><code>warning</code>: Advisory. Issue detected but not blocking. User may act.</li><li><code>danger</code>: Failure. Problem occurred. User action required (≡ error ≡ negative).</li></ul><h3>Timing & Duration</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>short</code>: ~4000ms. For simple confirmations (\"Saved\").</li><li><code>long</code>: ~10000ms. If text > 60 chars.</li><li><code>indefinite</code>: Remains until dismissed. Required if an Action is present (Accessibility).</li></ul><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type FeedbackPlacement = 'top-start' | 'top-end' | 'bottom-start' | 'bottom-end' | 'top-center' | 'bottom-center';\ntype FeedbackTone = 'info' | 'success' | 'warning' | 'danger';\n\ninterface FeedbackAction {\n    label: string;\n    intent: string;\n}\n\ninterface FeedbackIntent {\n    // Positioning strategy\n    placement: FeedbackPlacement;\n    // Semantic weight (shared tone vocabulary, #1427)\n    tone: FeedbackTone;\n    // Persistence\n    duration: 'short' | 'long' | 'indefinite';\n    // Queue Management (1 = Single/Replace, >1 = Stack)\n    stackLimit: number;\n    // Optional interactive element (e.g. \"Undo\")\n    action?: FeedbackAction;\n}</code></pre>"
+  "description": "<h3>Placement Logic</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>top-end</code>: Standard for Desktop notifications (Toasts).</li><li><code>bottom-start</code>: Standard for Material Design (Snackbars). Avoids FAB interaction.</li><li><code>top-center</code>: Mobile alerts.</li></ul><h3>Tone Semantics</h3><p class=\"text-sm text-gray-600 mb-2\"><code>tone</code> is part of a <strong>unified tone vocabulary</strong> (#1427 canonical names, renamed from <code>severity</code>) shared across Feedback (transient), Message (structural), and Validation (input states). All three use the same semantic set:</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>info</code>: Informational. Neutral tone. No action required.</li><li><code>success</code>: Confirmation. Positive outcome achieved.</li><li><code>warning</code>: Advisory. Issue detected but not blocking. User may act.</li><li><code>danger</code>: Failure. Problem occurred. User action required (≡ error ≡ negative).</li></ul><h3>Timing & Duration</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>short</code>: ~4000ms. For simple confirmations (\"Saved\").</li><li><code>long</code>: ~10000ms. If text > 60 chars.</li><li><code>indefinite</code>: Remains until dismissed. Required if an Action is present (Accessibility).</li></ul><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type FeedbackPlacement = 'top-start' | 'top-end' | 'bottom-start' | 'bottom-end' | 'top-center' | 'bottom-center';\ntype FeedbackTone = 'info' | 'success' | 'warning' | 'danger';\n\ninterface FeedbackAction {\n    label: string;\n    intent: string;\n}\n\ninterface FeedbackIntent {\n    // Positioning strategy\n    placement: FeedbackPlacement;\n    // Semantic weight (shared tone vocabulary, #1427)\n    tone: FeedbackTone;\n    // Persistence\n    duration: 'short' | 'long' | 'indefinite';\n    // Queue Management (1 = Single/Replace, >1 = Stack)\n    stackLimit: number;\n    // Optional interactive element (e.g. \"Undo\")\n    action?: FeedbackAction;\n}</code></pre>",
+  "designSystemResearch": [
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Alert"
+      ],
+      "keyInsight": "alert role, announced when rendered dynamically (not if present before page load). Must not move keyboard focus; if interruption is needed use the Alert Dialog pattern. Alerts should not disappear automatically.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/alert/"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Inline notification",
+        "Toast notification",
+        "Actionable notification"
+      ],
+      "keyInsight": "Inline persists until dismissed; toast persists by default but can time out at 5 seconds; actionable allows one action and takes focus when triggered, which the page says can disrupt screen reader and keyboard users. Close with Enter, Space or Esc.",
+      "reference": "https://carbondesignsystem.com/components/notification/usage/"
+    },
+    {
+      "system": "Primer",
+      "components": [
+        "Banner"
+      ],
+      "keyInsight": "Variants info, critical, success, upsell, warning; title required and is the accessible name; onDismiss adds a dismiss button; primary and secondary actions. Live-region behavior is not on the page read.",
+      "reference": "https://primer.style/product/components/banner/"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-banner"
+      ],
+      "keyInsight": "Tones info, success, warning, critical, auto. dismissible adds a close button and fires dismiss then afterhide; dismissal does not persist across loads, so the app stores it. Accessibility and live-region behavior not documented on the page.",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/feedback-and-status-indicators/banner.md"
+    },
+    {
+      "system": "Radix UI",
+      "components": [
+        "Toast"
+      ],
+      "keyInsight": "Foreground type (user-triggered, announced immediately, may clear the queue) versus background type (announced at the next pause). Default 5000 ms, paused on hover, focus or window blur. F8 focuses the viewport. Action requires altText. A toast should not collect a response; use an AlertDialog for that.",
+      "reference": "https://www.radix-ui.com/primitives/docs/components/toast"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Toast"
+      ],
+      "keyInsight": "The /sonner URL served a Toast page: three engines offered, Toaster in the root layout, toast.add and toast.promise (loading, success, error), status icons and an action prop.",
+      "reference": "https://ui.shadcn.com/docs/components/sonner"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "Toast",
+        "ToastQueue",
+        "ToastRegion"
+      ],
+      "keyInsight": "A global queue plus a region landmark reachable by F6. Timeout of at least 5 seconds recommended, timers pause on hover and focus; auto-dismiss only non-critical information. The close button sits beside the content so screen readers read content first.",
+      "reference": "https://react-aria.adobe.com/Toast"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Toast",
+        "MessageBar"
+      ],
+      "keyInsight": "Toast (temporary, about 7 seconds without an action, no keyboard focus without an action) versus MessageBar (persistent, surface-level). The intent prop sets styles, icons, aria-live and roles: error and warning are assertive, info and success polite. A dismissed unresolved warning or error returns next session.",
+      "reference": "https://fluent2.microsoft.design/components/web/react/core/messagebar/usage"
+    }
+  ]
 }

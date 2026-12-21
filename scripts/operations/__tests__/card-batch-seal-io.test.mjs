@@ -39,7 +39,7 @@ function fixture({ maxCards = 2, red = false, descendant = false, descendantMess
   });
   const policy = loadCardBatchPolicy({ prevention: { maxCards, maxAgeMinutes: 1 } });
   return { dir, statePath, state, calls, exec, input: { statePath, laneDir: dir },
-    opts: { exec, clock: () => 1000, policy, env: {} }, read: () => { const saved = JSON.parse(readFileSync(statePath, 'utf8')); return saved.lastSealedState ? JSON.parse(readFileSync(saved.lastSealedState, 'utf8')) : saved; } };
+    opts: { exec, clock: () => 1000, policy, env: {}, auditCardHead: () => ({ ok: true }) }, read: () => { const saved = JSON.parse(readFileSync(statePath, 'utf8')); return saved.lastSealedState ? JSON.parse(readFileSync(saved.lastSealedState, 'utf8')) : saved; } };
 }
 it('opens through park then immediately holds, and refreshes the body on later publication', async () => {
   const f = fixture();
@@ -605,4 +605,93 @@ it('an unreadable batch state never launches a seal or touches labels (fail clos
   expect(spawn).not.toHaveBeenCalled();
   await expect(publishBatch(f.input, f.opts)).rejects.toThrow();
   expect(f.calls.some(c => c.includes('--remove-label') || c.includes('ready'))).toBe(false);
+});
+
+
+// These audit fixtures supply every host-dependent port; all state and lane paths are temporary.
+function auditFixture(mode = 'park', options = {}) {
+  const f = fixture(options);
+  Object.assign(f.opts, { root: f.dir, reference: f.dir, stateDir: f.dir, read: () => ({}) });
+  if (mode === 'label-on-green') writeFileSync(f.statePath, JSON.stringify({ ...f.state, pr: 9,
+    holdApplied: true, sealedAt: new Date(0).toISOString(), seal: { step: 'ready', reason: 'count' } }));
+  return f;
+}
+it('T5 publishBatch audits the batch head before the first open-pr and opens nothing without NOT WEAKENED for that head', async () => {
+  const f = auditFixture();
+  const auditCardHead = vi.fn(() => ({ ok: false, reason: 'canonical-audit-failed' }));
+  await expect(publishBatch(f.input, { ...f.opts, auditCardHead })).rejects.toThrow('canonical-audit: canonical-audit-failed');
+  expect(f.calls.some(call => call.includes('open-pr') || call[0] === 'gh')).toBe(false);
+  expect(f.read().pr).toBeUndefined();
+  auditCardHead.mockReturnValue({ ok: true });
+  await publishBatch(f.input, { ...f.opts, auditCardHead });
+  expect(auditCardHead).toHaveBeenLastCalledWith(expect.objectContaining({ repoDir: f.dir,
+    ref: f.state.batchRef, sha: f.state.headSha, exec: f.exec, timeoutMs: 45 * 60_000 }));
+  const index = f.exec.mock.calls.findIndex(([, args]) => args[1] === 'open-pr');
+  expect(auditCardHead.mock.invocationCallOrder.at(-1)).toBeLessThan(f.exec.mock.invocationCallOrder[index]);
+});
+it.each(['park', 'label-on-green'])('T5b gates the exact %s head, including the sealed head', async mode => {
+  const f = auditFixture(mode);
+  const auditCardHead = vi.fn(() => ({ ok: true }));
+  await publishBatch(f.input, { ...f.opts, auditCardHead });
+  expect(auditCardHead).toHaveBeenCalledWith(expect.objectContaining({ sha: f.state.headSha }));
+  const index = f.exec.mock.calls.findIndex(([, a]) => a.includes('--mode=' + mode));
+  expect(index).toBeGreaterThan(-1);
+  expect(f.exec.mock.calls[index][1]).toContain('--sha=' + auditCardHead.mock.calls[0][0].sha);
+  expect(auditCardHead.mock.invocationCallOrder[0]).toBeLessThan(f.exec.mock.invocationCallOrder[index]);
+});
+it('T5c audits the adopted descendant sha rather than the old head', async () => {
+  const f = auditFixture('park', { descendant: true });
+  const old = f.state.headSha; f.state.headSha = 'b'.repeat(40);
+  const auditCardHead = vi.fn(() => ({ ok: true }));
+  const log = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  try { await publishBatch(f.input, { ...f.opts, auditCardHead }); } finally { log.mockRestore(); }
+  expect(auditCardHead).toHaveBeenCalledWith(expect.objectContaining({ sha: f.state.headSha }));
+  expect(auditCardHead.mock.calls[0][0].sha).not.toBe(old);
+});
+it('T5d a terminal gate refusal reaches neither Codex nor open-pr', async () => {
+  const f = auditFixture();
+  const check = vi.fn(({ sha }) => ({ ok: false, sha, reason: 'ambiguous-merge-base', message: 'do not re-audit' }));
+  await expect(publishBatch(f.input, { ...f.opts, auditCardHead: undefined, check })).rejects.toThrow('canonical-audit: canonical-audit-terminal');
+  expect(check).toHaveBeenCalledOnce();
+  expect(f.calls.some(call => call.includes('open-pr') || call.some(arg => arg.endsWith('codex-audit.mjs')))).toBe(false);
+});
+it.each(['park', 'label-on-green'].flatMap(mode => ['expired', 'successor'].map(loss => [mode, loss])))
+('T9 %s stops every effect and state write after the audit loses its lease (%s)', async (mode, loss) => {
+  const f = auditFixture(mode); let now = 1000, snapshot, boundary;
+  const auditCardHead = vi.fn(() => {
+    snapshot = readFileSync(f.statePath, 'utf8'); boundary = f.calls.length;
+    const path = f.statePath + '.lock', lease = JSON.parse(readFileSync(path, 'utf8'));
+    if (loss === 'expired') now = lease.expiresAt + 1;
+    else writeFileSync(path, JSON.stringify({ ...lease, token: 'successor' }));
+    return { ok: true };
+  });
+  await expect(publishBatch(f.input, { ...f.opts, auditCardHead, clock: () => now })).rejects.toThrow('lease-held');
+  expect(auditCardHead).toHaveBeenCalledOnce();
+  expect(f.calls.slice(boundary)).toEqual([['node', join(f.dir, 'scripts/lane-pool.mjs'), 'release', '--lane=3', '--session=holder']]);
+  expect(readFileSync(f.statePath, 'utf8')).toBe(snapshot);
+});
+it.each(['park', 'label-on-green'])('T9 %s refuses a lease shorter than the audit minimum with a named retry reason', async mode => {
+  const f = auditFixture(mode), auditCardHead = vi.fn(() => ({ ok: true }));
+  await expect(publishBatch(f.input, { ...f.opts, auditCardHead, leaseMs: 14 * 60_000 })).rejects.toThrow('canonical-audit: lease-short');
+  expect(auditCardHead).not.toHaveBeenCalled();
+  expect(f.calls.some(call => call.includes('open-pr'))).toBe(false);
+});
+it.each(['park', 'label-on-green'])('T9 %s recomputes the open timeout after auditing', async mode => {
+  const f = auditFixture(mode); let now = 1000;
+  const auditCardHead = vi.fn(({ timeoutMs }) => {
+    expect(timeoutMs).toBe(45 * 60_000);
+    now += 140 * 60_000;
+    return { ok: true };
+  });
+  await publishBatch(f.input, { ...f.opts, auditCardHead, clock: () => now });
+  expect(auditCardHead).toHaveBeenCalledOnce();
+  const call = f.exec.mock.calls.find(([, a]) => a.includes('--mode=' + mode));
+  expect(call[2].timeout).toBe(39 * 60_000);
+});
+it.each(['park', 'label-on-green'])('T9 %s refuses when the post-audit open budget is below five minutes', async mode => {
+  const f = auditFixture(mode); let now = 1000;
+  const auditCardHead = vi.fn(() => { now += 175 * 60_000; return { ok: true }; });
+  await expect(publishBatch(f.input, { ...f.opts, auditCardHead, clock: () => now })).rejects.toThrow('canonical-audit: lease-short');
+  expect(auditCardHead).toHaveBeenCalledOnce();
+  expect(f.calls.some(call => call.includes('open-pr'))).toBe(false);
 });

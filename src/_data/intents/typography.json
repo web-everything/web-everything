@@ -33,5 +33,67 @@
       ]
     }
   },
-  "description": "<h3>Role Definition</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>display</code>: Expressive/Decorative (Hero, Splash). Low density.</li><li><code>heading</code>: Structural hierarchy (H1-H6 markers).</li><li><code>body</code>: focused on Readability (Long-form content).</li><li><code>label</code>: focused on Legibility (UI Components, Buttons).</li><li><code>code</code>: Monospace technical data.</li></ul><h3>Truncation</h3><p class=\"text-sm text-gray-600 mb-2\">How overflowing text is cut. Always truncate <em>visually</em> (CSS) while keeping the full string as the element's text content — never hard-slice the string mid-grapheme, and keep at least ~4 meaningful characters.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>clip</code>: Hard cut at the box edge, no indicator. Use only where the cut is obvious from context.</li><li><code>ellipsis</code>: <code>text-overflow: ellipsis</code> — the conventional single-line cut with a trailing &hellip;.</li><li><code>fade</code>: A gradient mask fades the trailing edge; avoids the visual weight of an ellipsis.</li></ul><p class=\"text-sm text-gray-600 mb-2\"><strong>Recovery &amp; accessibility:</strong> whenever text is truncated, provide a way to read the full value — a <code>title</code> / tooltip for short labels, an expand affordance for longer ones. Front-load the distinguishing words so they survive the cut. Because the full text remains the accessible name, an interactive truncated label still satisfies <a href=\"https://www.w3.org/WAI/WCAG21/Understanding/label-in-name.html\">WCAG 2.5.3 Label in Name</a> — do not replace it with an unrelated <code>aria-label</code>. This axis is the home for the <em>Accessible truncation</em> paradigm reused by table cells, tabs, breadcrumbs, chips, and dropdown option labels.</p><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type TypographyRole = 'display' | 'heading' | 'body' | 'label' | 'code';\n// T-shirt scale relative to the Role base size\ntype TypographyScale = 'xs' | 'sm' | 'md' | 'lg' | 'xl';\n\ninterface ToneFeatures {\n    // Force monospace numbers (Data Grids)\n    tabular?: boolean;\n    // Overflow behavior\n    truncation?: 'clip' | 'ellipsis' | 'fade';\n    // Disable definition-based optical sizing\n    opticalSizing?: 'auto' | 'none';\n}\n\ninterface TypographyIntent {\n    // The semantic purpose\n    role: TypographyRole;\n    // Relative size/emphasis within that role\n    scale?: TypographyScale;\n    // Rendering constraints\n    features?: ToneFeatures;\n}</code></pre>"
+  "description": "<h3>Role Definition</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>display</code>: Expressive/Decorative (Hero, Splash). Low density.</li><li><code>heading</code>: Structural hierarchy (H1-H6 markers).</li><li><code>body</code>: focused on Readability (Long-form content).</li><li><code>label</code>: focused on Legibility (UI Components, Buttons).</li><li><code>code</code>: Monospace technical data.</li></ul><h3>Truncation</h3><p class=\"text-sm text-gray-600 mb-2\">How overflowing text is cut. Always truncate <em>visually</em> (CSS) while keeping the full string as the element's text content — never hard-slice the string mid-grapheme, and keep at least ~4 meaningful characters.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>clip</code>: Hard cut at the box edge, no indicator. Use only where the cut is obvious from context.</li><li><code>ellipsis</code>: <code>text-overflow: ellipsis</code> — the conventional single-line cut with a trailing &hellip;.</li><li><code>fade</code>: A gradient mask fades the trailing edge; avoids the visual weight of an ellipsis.</li></ul><p class=\"text-sm text-gray-600 mb-2\"><strong>Recovery &amp; accessibility:</strong> whenever text is truncated, provide a way to read the full value — a <code>title</code> / tooltip for short labels, an expand affordance for longer ones. Front-load the distinguishing words so they survive the cut. Because the full text remains the accessible name, an interactive truncated label still satisfies <a href=\"https://www.w3.org/WAI/WCAG21/Understanding/label-in-name.html\">WCAG 2.5.3 Label in Name</a> — do not replace it with an unrelated <code>aria-label</code>. This axis is the home for the <em>Accessible truncation</em> paradigm reused by table cells, tabs, breadcrumbs, chips, and dropdown option labels.</p><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type TypographyRole = 'display' | 'heading' | 'body' | 'label' | 'code';\n// T-shirt scale relative to the Role base size\ntype TypographyScale = 'xs' | 'sm' | 'md' | 'lg' | 'xl';\n\ninterface ToneFeatures {\n    // Force monospace numbers (Data Grids)\n    tabular?: boolean;\n    // Overflow behavior\n    truncation?: 'clip' | 'ellipsis' | 'fade';\n    // Disable definition-based optical sizing\n    opticalSizing?: 'auto' | 'none';\n}\n\ninterface TypographyIntent {\n    // The semantic purpose\n    role: TypographyRole;\n    // Relative size/emphasis within that role\n    scale?: TypographyScale;\n    // Rendering constraints\n    features?: ToneFeatures;\n}</code></pre>",
+  "designSystemResearch": [
+    {
+      "system": "Carbon",
+      "components": [
+        "IBM Plex",
+        "type tokens",
+        "productive set",
+        "expressive set"
+      ],
+      "keyInsight": "Tokens bundle size, weight and line height. Two sets: productive (fixed size, product UI) and expressive (responsive headings, editorial). Scale from 12 px to 92 px by a stated formula. No i18n notes on the page.",
+      "reference": "https://carbondesignsystem.com/elements/typography/overview/"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Type ramp",
+        "Segoe UI",
+        "platform system fonts"
+      ],
+      "keyInsight": "A per-platform ramp (web Caption 2 at 10/14 px to Display at 68/92 px) in the platform font. Sentence case. Alignment follows direction. Contrast 4.5:1 for text, 3:1 for large text.",
+      "reference": "https://fluent2.microsoft.design/typography"
+    },
+    {
+      "system": "Radix UI (Themes)",
+      "components": [
+        "Text",
+        "Heading",
+        "size scale 1-9",
+        "typography CSS variables"
+      ],
+      "keyInsight": "One 9-step size scale sets font size, line height and letter spacing together; weights and font families are tokens remapped by overriding CSS variables.",
+      "reference": "https://www.radix-ui.com/themes/docs/theme/typography"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Typeset"
+      ],
+      "keyInsight": "A single CSS file styling rendered markdown inside a container. Three controls (--typeset-size, --typeset-leading, --typeset-flow) derive heading sizes and spacing; presets by class; opt-out via not-typeset.",
+      "reference": "https://ui.shadcn.com/docs/components/typography"
+    },
+    {
+      "system": "Primer",
+      "components": [
+        "Typography primitives",
+        "Text",
+        "Heading"
+      ],
+      "keyInsight": "Tokens in rem for zoom; unitless line heights on a 4 px grid; weight variables instead of raw numbers; do not reorder heading tags for visual design.",
+      "reference": "https://primer.style/product/getting-started/foundations/typography/"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-text",
+        "s-heading",
+        "s-paragraph"
+      ],
+      "keyInsight": "Typography is component properties: type, tone, color (base or subdued), fontSize and fontWeight named steps, accessibilityVisibility, dir. Inline text and block paragraph are separate components.",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/typography-and-content/text.md"
+    }
+  ]
 }

@@ -1256,6 +1256,9 @@ describe('postLandingRetraction — a failed job retracts its own marker on the 
 
 
 describe('prevention batch landing', () => {
+  const laneDirs = [];
+  const tempLaneDir = () => { const dir = mkdtempSync(join(tmpdir(), 'prevention-batch-lane-')); laneDirs.push(dir); return dir; };
+  afterEach(() => laneDirs.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
   const deps = { pendingDir: '/tmp/no-prevention-spool-for-unit-tests', dedupe: () => null, mkTmp: () => '/tmp/x', rmTmp: () => {}, writeFile: () => {},
     loadPreventionBatchSettings: () => resolvePreventionBatchSettings({ standard: loadCardBatchPolicy().prevention }) };
   it.each([null, { repo: 'o/r', pr: '42', headSha: 'abc' }])('hands a new hash card to the batch and releases without publishing (%j)', async (retract) => {
@@ -1284,7 +1287,7 @@ describe('prevention batch landing', () => {
       .mockResolvedValue({ action: 'admit', batchRef: 'lane/card-batch-prevention-1' });
     const batch = vi.fn((input, options) => {
       expect(options).toMatchObject({ pause: expect.any(Function), retries: expect.any(Number) });
-      return fileIntoBatch(input, { ...options, admit,
+      return fileIntoBatch({ ...input, laneDir: tempLaneDir() }, { ...options, admit,
         baseSha: 'a'.repeat(40), stateDir: '/tmp/unused-batch-state', launch: () => {}, log: () => {} });
     });
     const { exec, calls } = scriptedExec([ACQUIRE_OK, FILE_ITEM_OK, 'released']);
@@ -1300,7 +1303,7 @@ describe('prevention batch landing', () => {
   it('prevention results distinguish policy opt-out and include git stderr on admission errors', async () => {
     const options = { preventionSettings: deps.loadPreventionBatchSettings(), baseSha: 'a'.repeat(40),
       stateDir: '/tmp/unused-batch-state', log: () => {}, launch: () => {}, retries: 0 };
-    const card = { laneDir: '/unused', cardPath: 'backlog/x123456-prevention.md', kind: 'prevention' };
+    const card = { laneDir: tempLaneDir(), cardPath: 'backlog/x123456-prevention.md', kind: 'prevention' };
     expect(await fileIntoBatch({ ...card, batch: false }, options)).toMatchObject({ disabled: true, batched: false });
     const error = Object.assign(new Error('git step failed'), { stderr: Buffer.from('fatal: missing base\nmore details') });
     expect(await fileIntoBatch(card, { ...options, admit: async () => { throw error; } }))
@@ -1312,7 +1315,7 @@ describe('prevention batch landing', () => {
       repo: { batchLeaseWaitMinutes: 1 } });
     const admit = vi.fn(async () => ({ action: 'refuse', reason: 'lease-held' }));
     const sleep = vi.fn(async () => {});
-    const batch = (input, options) => fileIntoBatch(input, { ...options, admit,
+    const batch = (input, options) => fileIntoBatch({ ...input, laneDir: tempLaneDir() }, { ...options, admit,
       baseSha: 'a'.repeat(40), stateDir: '/tmp/unused-batch-state', log: () => {} });
     try {
       const { exec, calls } = scriptedExec([ACQUIRE_OK, FILE_ITEM_OK, 'released']);
