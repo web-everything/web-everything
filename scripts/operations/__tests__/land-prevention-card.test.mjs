@@ -194,6 +194,7 @@ describe('landPreventionCard — canonical audit before publication', () => {
     const FIXED_POLICY = [], policy = vi.fn(() => FIXED_POLICY);
     let defaulted = 0;
     const forwarded = [];
+    const explicitPolicies = [];
     const base = 'b'.repeat(40), fingerprint = 'd'.repeat(64);
     const home = posix.join('/', 'nonexistent', 'card-audit-fixture', 'home');
     const prefs = posix.join('/', 'nonexistent', 'card-audit-fixture', 'prefs.json');
@@ -209,8 +210,12 @@ describe('landPreventionCard — canonical audit before publication', () => {
         const real = await importOriginal();
         return { ...real, resolvePriorQuestionHashes: policy, findAudit: (records, options) => {
           let priorQuestionHashes = options.priorQuestionHashes;
-          if (priorQuestionHashes === undefined) { defaulted += 1; priorQuestionHashes = policy(); }
-          forwarded.push(priorQuestionHashes);
+          if (priorQuestionHashes === undefined) {
+            defaulted += 1; priorQuestionHashes = policy();
+            forwarded.push(priorQuestionHashes);
+          } else {
+            explicitPolicies.push(priorQuestionHashes);
+          }
           return real.findAudit(records, { ...options, priorQuestionHashes });
         } };
       });
@@ -222,7 +227,7 @@ describe('landPreventionCard — canonical audit before publication', () => {
       rmSync(repo, { recursive: true, force: true });
     });
     beforeEach(() => {
-      policy.mockClear(); defaulted = 0; forwarded.length = 0;
+      policy.mockClear(); defaulted = 0; forwarded.length = 0; explicitPolicies.length = 0;
       clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-20T00:00:00Z'));
       const forbidden = () => { throw new Error('unexpected real filesystem read'); };
       spies = ['readFileSync', 'existsSync', 'statSync'].map(name => vi.spyOn(fs, name).mockImplementation(forbidden));
@@ -299,7 +304,7 @@ describe('landPreventionCard — canonical audit before publication', () => {
     });
     it('the canonical gate check reads no file outside the fixture', () => {
       for (const records of [[], [{ ...green, verdict: 'WEAKENED', findings: ['missing guard'] }], [green]]) {
-        policy.mockClear(); defaulted = 0; forwarded.length = 0;
+        policy.mockClear(); defaulted = 0; forwarded.length = 0; explicitPolicies.length = 0;
         const { calls, reads } = fixture({ records });
         assertInjectedOnly(calls, reads);
         if (records.length) {
@@ -307,6 +312,10 @@ describe('landPreventionCard — canonical audit before publication', () => {
           expect(policy).toHaveBeenCalled();
           expect(forwarded.length).toBeGreaterThan(0);
           forwarded.forEach(value => expect(value).toBe(FIXED_POLICY));
+          // Syntax validation bypasses policy resolution; evidence lookup above
+          // must still forward the exact injected policy, without host reads.
+          expect(explicitPolicies.length).toBeGreaterThan(0);
+          explicitPolicies.forEach(value => expect(value).toEqual([]));
         }
       }
       expect(policy).toHaveBeenCalled();
