@@ -24,6 +24,7 @@ mod backlog_meta;
 mod citation_check;
 mod locus_prefix;
 mod secret_scrub;
+mod private_match;
 mod stdout_flush;
 
 #[derive(Parser)]
@@ -35,6 +36,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Match a framed private policy and text from stdin; never opens the policy file.
+    PrivateMatch,
     /// Port of scripts/lib/stdout-flush-scan.mjs's scanStdoutFlush.
     StdoutFlush {
         #[arg(long)]
@@ -83,6 +86,7 @@ fn build_pool(max_workers: usize) -> rayon::ThreadPool {
 fn main() {
     let cli = Cli::parse();
     match cli.command {
+        Command::PrivateMatch => std::process::exit(private_match::run()),
         Command::StdoutFlush { root, dirs, max_workers } => {
             let pool = build_pool(max_workers);
             let dir_refs: Vec<&str> = dirs.iter().map(|s| s.as_str()).collect();
