@@ -377,28 +377,42 @@ it.each([
   ['missing', { error: Object.assign(new Error('missing lsof'), { code: 'ENOENT' }) }],
   ['timed out', { error: Object.assign(new Error('lsof timeout'), { code: 'ETIMEDOUT' }) }],
   ['failed', { status: 2, stdout: '' }],
-])('unavailable lsof (%s) refuses acquisition without growing the pool or leaking locks', (_label, result) => {
-  acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool }).release();
+])('unavailable lsof (%s) fills only to keep without changing existing slots or leaking locks', (_label, result) => {
+  const now = () => 1_800_000_000_000;
+  const first = acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool, now, runLsof: () => ({ status: 1, stdout: '' }) }); first.release();
+  const before = treeBytes(first.slotDir);
+  const beforeRev = readFileSync(join(pool, 'state', 'slot-1.rev'), 'utf8');
   const runLsof = () => result;
   for (let i = 0; i < 5; i++) {
-    expect(() => acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool, runLsof })).toThrow(/lsof/);
-    expect(pruneSeatPool({ poolDir: pool, keep: 0, runLsof })).toEqual([]);
-    expect(readdirSync(join(pool, 'slots'))).toEqual(['slot-1']);
+    if (i < 3) {
+      const seat = acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool, now, runLsof });
+      try { expect(seat.slotDir).toBe(join(pool, 'slots', `slot-${i + 2}`)); } finally { seat.release(); }
+    } else expect(() => acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool, now, runLsof })).toThrow(/no review seat slot.*lsof unavailable/);
+    expect(pruneSeatPool({ poolDir: pool, keep: 0, now, runLsof })).toEqual([]);
+    expect(readdirSync(join(pool, 'slots'))).toEqual(Array.from({ length: Math.min(i + 2, 4) }, (_, n) => `slot-${n + 1}`));
     expect(readdirSync(join(pool, 'locks'))).toEqual([]);
+    expect(treeBytes(first.slotDir)).toEqual(before);
+    expect(readFileSync(join(pool, 'state', 'slot-1.rev'), 'utf8')).toBe(beforeRev);
   }
   const cold = join(pool, 'cold');
-  expect(() => acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: cold, runLsof })).toThrow(/lsof/);
-  expect(existsSync(cold)).toBe(false);
+  const seat = acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: cold, now, runLsof });
+  try { expect(seat.slotDir).toBe(join(cold, 'slots', 'slot-1')); } finally { seat.release(); }
+  expect(readdirSync(join(cold, 'locks'))).toEqual([]);
 });
 
-it('a probe failure after claiming a free slot releases the new lock', () => {
-  const a = acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool }); a.release();
+it('a probe failure after claiming a free slot releases that lock and takes a fresh slot', () => {
+  const now = () => 1_800_000_000_000;
+  const a = acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool, now, runLsof: () => ({ status: 1, stdout: '' }) }); a.release();
   let calls = 0;
-  const runLsof = () => ++calls === 1 ? { status: 1, stdout: '' } : { error: new Error('lsof timeout') };
-  expect(() => acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool, runLsof })).toThrow(/lsof/);
-  expect(calls).toBe(2);
+  const runLsof = () => ++calls === 1 ? { error: new Error('lsof timeout') } : { status: 1, stdout: '' };
+  const seat = acquireSeatSlot({ lanePath: lane, rev: rev1, poolDir: pool, now, runLsof });
+  try {
+    expect(calls).toBe(1);
+    expect(seat.slotDir).toBe(join(pool, 'slots', 'slot-2'));
+    expect(readdirSync(join(pool, 'locks'))).toEqual(['slot-2']);
+    expect(readdirSync(join(pool, 'slots'))).toEqual(['slot-1', 'slot-2']);
+  } finally { seat.release(); }
   expect(readdirSync(join(pool, 'locks'))).toEqual([]);
-  expect(readdirSync(join(pool, 'slots'))).toEqual(['slot-1']);
 });
 
 it('recovers after one malformed slot and quarantines it without deleting foreign files', () => {
@@ -447,7 +461,6 @@ for (const [mode, title] of Object.entries({
   'opt-out': 'pool opt-out returns a standalone checkout',
   private: 'explicit private checkout bypasses the pool',
   'red-team': 'private re-check requests a standalone checkout',
-  'probe-failure': 'makeScratch falls back to a standalone checkout when lsof is unavailable',
   'commondir': 'makeScratch falls back without writing to a repository redirected by commondir',
 })) {
   it(title, () => {
@@ -475,7 +488,7 @@ for (const [mode, title] of Object.entries({
     const scratchTmp = join(lane, '..', 'scratch-tmp'); mkdirSync(scratchTmp);
     // A missing host lsof must not make a bypass regression pass by falling back before the pool is created.
     const bin = join(scratchTmp, 'bin'); mkdirSync(bin);
-    writeFileSync(join(bin, 'lsof'), `#!/bin/sh\nexit ${mode === 'probe-failure' ? 2 : 1}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     const victim = join(lane, '..', 'victim.git');
     let before;
     if (mode === 'commondir') {
@@ -490,7 +503,6 @@ for (const [mode, title] of Object.entries({
       encoding: 'utf8', timeout: 30000,
     });
     expect(r.status, r.stderr).toBe(0);
-    if (mode === 'probe-failure') expect(r.stderr).toMatch(/review seat pool unavailable.*lsof unavailable/);
     if (mode === 'commondir') {
       expect(treeBytes(victim)).toEqual(before);
       expect(r.stderr).toMatch(/review seat pool unavailable.*commondir/);
