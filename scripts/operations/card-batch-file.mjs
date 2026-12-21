@@ -26,9 +26,10 @@
  *   Exit 0 when batched; exit 3 when not batched (the caller then opens its own PR); exit 1 on a usage error.
  */
 import { execFileSync, spawn as spawnChild } from 'node:child_process';
-import { closeSync, openSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, openSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isDirectEntry } from '../lib/direct-entry-guard.mjs';
 import { admitCard, cardBatchStateDir, sealJobEnv } from './card-batch-io.mjs';
 import { bypassesBatch } from '../lib/card-batch-policy.mjs';
 import { fetchFresh, fetchFreshRemoteIdentity, fetchFreshWindowMs } from '../lib/git-fetch-fresh.mjs';
@@ -207,6 +208,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   return { code: result.batched ? 0 : NOT_BATCHED_EXIT, result };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (isDirectEntry(import.meta.url)) {
   main().then(({ code }) => { process.exitCode = code; }).catch((error) => { console.error(error.message); process.exitCode = 1; });
 }
