@@ -5,6 +5,8 @@
  * The canonical file must be owner-only, regular, outside every git checkout, under directories
  * replaceable only by the effective UID or root. Open no-follow/nonblocking; recheck every
  * ancestor and target before and after bounded positional reads (65537 bytes, chunks <=4096).
+ * Rechecks repeat ownership, mode, type and checkout exclusion checks; final target
+ * size, mtime and ctime must also match both the initial target and opened descriptor.
  * Strict UTF-8/duplicate-free JSON and the schema below also govern Rust private-match.
  * Literal ASCII-folded matching returns private-email/private-service in that order.
  * Failures expose only closed codes/reasons, never policy paths, values or hashes.
@@ -80,12 +82,15 @@ export function loadPrivatePolicy({ env = process.env, io = fs, euid, platform =
       try { io.lstatSync(join(p, '.git')); return true; }
       catch (error) { if (error.code === 'ENOENT') return false; throw error; }
     };
-    for (let i = 0; i < ancestors.length; i++) {
-      const [p, s] = ancestors[i], next = ancestors[i + 1]?.[1] ?? target;
-      if (!s.isDirectory() || s.isSymbolicLink() || !owned(s)
-        || ((s.mode & 0o022) !== 0 && !((s.mode & 0o1000) !== 0 && owned(next)))
-        || hasGit(p)) refuse('untrusted');
-    }
+    const checkAncestors = (entries, file) => {
+      for (let i = 0; i < entries.length; i++) {
+        const [p, s] = entries[i], next = entries[i + 1]?.[1] ?? file;
+        if (!s.isDirectory() || s.isSymbolicLink() || !owned(s)
+          || ((s.mode & 0o022) !== 0 && !((s.mode & 0o1000) !== 0 && owned(next)))
+          || hasGit(p)) refuse('untrusted');
+      }
+    };
+    checkAncestors(ancestors, target);
     if (!target.isFile() || target.isSymbolicLink()) refuse('untrusted');
     const c = fs.constants;
     fd = io.openSync(path, c.O_RDONLY | c.O_NOFOLLOW | c.O_NONBLOCK | c.O_NOCTTY);
@@ -93,14 +98,20 @@ export function loadPrivatePolicy({ env = process.env, io = fs, euid, platform =
     const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
     if (!opened.isFile() || opened.uid !== euid || (opened.mode & 0o077) !== 0 || !same(opened, target)) refuse('untrusted');
     const recheck = after => {
+      const checked = [];
       try {
         for (const [p, stat] of [...ancestors, [path, target]]) {
           const now = io.lstatSync(p);
           if (!same(now, stat) || (p === path && (!same(now, opened)
             || (after && (now.size !== target.size || now.mtimeMs !== target.mtimeMs
-              || now.size !== opened.size || now.mtimeMs !== opened.mtimeMs))))) refuse('changed');
+              || now.ctimeMs !== target.ctimeMs || now.size !== opened.size
+              || now.mtimeMs !== opened.mtimeMs || now.ctimeMs !== opened.ctimeMs))))) refuse('changed');
+          checked.push([p, now]);
         }
       } catch (error) { if (error.code === 'ENOENT') refuse('changed'); throw error; }
+      const file = checked.pop()[1];
+      checkAncestors(checked, file);
+      if (!file.isFile() || file.isSymbolicLink() || file.uid !== euid || (file.mode & 0o077) !== 0) refuse('untrusted');
     };
     recheck(false);
     if (opened.size > 65536) refuse('limit');

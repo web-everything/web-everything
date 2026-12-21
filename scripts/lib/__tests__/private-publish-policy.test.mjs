@@ -162,6 +162,75 @@ it('policy_parent_replaced_before_open', () => {
     refused(r.load, 'changed'); expect(r.calls.reads).toEqual([]); expect(r.calls.closes).toHaveLength(1);
   }
 });
+it('policy_rechecks_file_and_ancestor_trust_before_and_after_reads', () => {
+  for (const phase of ['before', 'after']) {
+    for (const kind of ['file-mode', 'file-owner', 'file-type', 'file-symlink',
+      'ancestor-mode', 'ancestor-owner', 'ancestor-type', 'ancestor-symlink', 'sticky-child-owner']) {
+      const f = fixture(); let active = false, reads = 0;
+      const r = reader(f, {
+        fstatSync: fd => { const s = fs.fstatSync(fd); if (phase === 'before') active = true; return s; },
+        readSync: (...args) => { reads++; active = true; return fs.readSync(...args); },
+        lstatSync: p => {
+          const s = fs.lstatSync(p), patch = {};
+          if (active && p === f.path) {
+            if (kind === 'file-mode') patch.mode = s.mode | 0o044;
+            if (kind === 'file-owner' || kind === 'sticky-child-owner') patch.uid = process.geteuid() + 100;
+            if (kind === 'file-type') patch.isFile = () => false;
+            if (kind === 'file-symlink') patch.isSymbolicLink = () => true;
+          }
+          if (p === f.root) {
+            if (kind === 'sticky-child-owner') patch.mode = 0o41777;
+            if (active && kind === 'ancestor-mode') patch.mode = s.mode | 0o022;
+            if (active && kind === 'ancestor-owner') patch.uid = process.geteuid() + 100;
+            if (active && kind === 'ancestor-type') patch.isDirectory = () => false;
+            if (active && kind === 'ancestor-symlink') patch.isSymbolicLink = () => true;
+          }
+          return Object.assign(Object.create(s), patch);
+        },
+      });
+      refused(r.load, 'untrusted', undefined, [f.root]);
+      expect(reads === 0).toBe(phase === 'before'); expect(r.calls.closes).toHaveLength(1);
+    }
+  }
+});
+it('policy_rechecks_checkout_exclusion_before_and_after_reads', () => {
+  for (const phase of ['before', 'after']) for (const kind of ['file', 'directory', 'unreadable']) {
+    const f = fixture(); let active = false, reads = 0;
+    const r = reader(f, {
+      fstatSync: fd => { const s = fs.fstatSync(fd); if (phase === 'before') active = true; return s; },
+      readSync: (...args) => { reads++; active = true; return fs.readSync(...args); },
+      lstatSync: p => {
+        if (active && p === join(f.root, '.git')) {
+          if (kind === 'unreadable') throw Object.assign(Error('synthetic'), { code: 'EACCES' });
+          return fs.lstatSync(kind === 'file' ? f.path : f.root);
+        }
+        return fs.lstatSync(p);
+      },
+    });
+    refused(r.load, kind === 'unreadable' ? 'read' : 'untrusted', undefined, [f.root]);
+    expect(reads === 0).toBe(phase === 'before'); expect(r.calls.closes).toHaveLength(1);
+  }
+});
+it('policy_refuses_same_length_rewrite_with_restored_mtime_by_ctime', () => {
+  const f = fixture(), original = fs.lstatSync(f.path); let rewritten = false, reads = 0;
+  const replacement = bytes(changedRow('mill.example.invalid'));
+  expect(replacement.length).toBe(original.size);
+  const r = reader(f, {
+    readSync: (...args) => {
+      if (!rewritten) { fs.writeFileSync(f.path, replacement); rewritten = true; }
+      reads++; return fs.readSync(...args);
+    },
+    lstatSync: p => {
+      const s = fs.lstatSync(p);
+      // Deterministic timestamps model restored mtime without depending on filesystem clock resolution.
+      return p === f.path && rewritten ? Object.assign(Object.create(s), {
+        mtimeMs: original.mtimeMs, ctimeMs: original.ctimeMs + 1,
+      }) : s;
+    },
+  });
+  refused(r.load, 'changed', undefined, [f.root]);
+  expect(reads).toBeGreaterThan(0); expect(r.calls.closes).toHaveLength(1);
+});
 for (const swap of [false, true]) it(swap ? 'policy_replaced_by_fifo_before_open' : 'policy_fifo_refuses_without_writer', () => {
   const f = fixture(), fifo = join(f.root, 'fifo'); execFileSync('mkfifo', [fifo], { cwd: f.root, timeout: 5000 });
   if (!swap) { fs.unlinkSync(f.path); fs.renameSync(fifo, f.path); }
