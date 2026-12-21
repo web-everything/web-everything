@@ -20,18 +20,21 @@ function loadLoaderRecords(dir, basenames, {
 } = {}) {
   const scratch = mkdtempSync(join(tmpdir(), 'ups-load-'));
   try {
+    // Keep corpus-sized data out of argv (including the inline module source).
+    const input = join(scratch, 'basenames.json');
+    writeFileSync(input, JSON.stringify(basenames));
     const output = join(scratch, 'records.json');
     const env = { ...process.env, WE_BACKLOG_DIR: resolve(dir), WE_BACKLOG_INDEX: '0' };
     delete env.WE_BACKLOG_INDEX_DIR;
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-      import { writeFileSync } from 'node:fs';
+      import { readFileSync, writeFileSync } from 'node:fs';
       import { pathToFileURL } from 'node:url';
       const m = await import(pathToFileURL(${JSON.stringify(childModulePath)}).href);
       const load = m.loadBacklogScoped || m.default?.loadBacklogScoped;
-      const records = (await load(${JSON.stringify(basenames)}))
+      const records = (await load(JSON.parse(readFileSync(process.argv[2], 'utf8'))))
         .map(r => ({ key: r.id, status: r.status, scope: r.scope }));
       writeFileSync(process.argv[1], JSON.stringify({ records }));
-    `, output], { env, cwd: dir, stdio: 'ignore', timeout, killSignal: 'SIGKILL' });
+    `, output, input], { env, cwd: dir, stdio: 'ignore', timeout, killSignal: 'SIGKILL' });
     if (child.error || child.status !== 0) throw new Error('loader child failed');
     const envelope = JSON.parse(readFileSync(output, 'utf8'));
     if (!Array.isArray(envelope?.records)) throw new Error('invalid loader envelope');

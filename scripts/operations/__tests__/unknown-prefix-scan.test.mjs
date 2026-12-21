@@ -95,15 +95,17 @@ describe('LS-GUARD production-parser scope scan', () => {
 const loaderPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../src/_data/backlog.js');
 const taskTmp = tmpdir();
 function oracle(dir, names) {
+  const input = join(dir, 'oracle-input.json');
+  fs.writeFileSync(input, JSON.stringify(names));
   const output = join(dir, 'oracle.json');
   const env = { ...process.env, WE_BACKLOG_DIR: dir, WE_BACKLOG_INDEX: '0' };
   delete env.WE_BACKLOG_INDEX_DIR;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import fs from 'node:fs';
     const m = await import(${JSON.stringify(loaderPath)});
-    const rows = (m.loadBacklogScoped || m.default.loadBacklogScoped)(${JSON.stringify(names)});
+    const rows = (m.loadBacklogScoped || m.default.loadBacklogScoped)(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')));
     fs.writeFileSync(${JSON.stringify(output)}, JSON.stringify(rows.map(r => ({ key: r.id, status: r.status, scope: r.scope }))));
-  `], { env, cwd: dir, stdio: 'ignore', timeout: 60000, killSignal: 'SIGKILL' });
+  `, output, input], { env, cwd: dir, stdio: 'ignore', timeout: 60000, killSignal: 'SIGKILL' });
   expect(child.status).toBe(0);
   const rows = JSON.parse(fs.readFileSync(output, 'utf8'));
   expect(rows.every(r => names.includes(`${r.key}.md`))).toBe(true);
@@ -269,6 +271,49 @@ describe('UNKNOWN-PREFIX-SCAN-PARITY', () => {
     const result = check(entries);
     expect(result.parsedFiles).toEqual(entries.map(e => e.file).sort());
     expect(result.failures).toEqual([]);
+  });
+  it.each(['virtual', 'CLI'])('18,000 long filenames clear through the real loader (%s)', mode => {
+    const entries = Array.from({ length: 18000 }, (_, i) =>
+      item(`${i + 1}-${'a'.repeat(64)}.md`, 'status: open\nscope: [we:a]'));
+    expect(Buffer.byteLength(JSON.stringify(entries.map(e => e.file)))).toBeGreaterThan(1350000);
+    let result;
+    if (mode === 'virtual') {
+      result = scanUnknownPrefixes(entries);
+    } else {
+      for (const entry of entries) fs.writeFileSync(join(corpus, entry.file), entry.text);
+      const lines = [];
+      const code = runUnknownPrefixScan([corpus], { write: line => lines.push(line) });
+      result = JSON.parse(lines[0]);
+      expect(code).toBe(0);
+    }
+    expect(result.failures.length).toBe(0);
+    expect(result.parsed).toBe(entries.length);
+    expect(result.cleared).toBe(true);
+  });
+  it('filename transport preserves quotes, controls, shell syntax and Unicode as data', () => {
+    const names = ['1-\'".md', '2-`$(echo inert)`.md', '3-\n\r\u2028.md', '4-\u200b\u00e9.md', '--5.md'];
+    const seen = join(root, 'names.json');
+    const childModulePath = childModule(`export function loadBacklogScoped(names) {
+      fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(names));
+      return names.map(name => ({ id: name.slice(0, -3), status: 'open', scope: ['we:a'] }));
+    }`);
+    const result = check(names.map(name => item(name, 'scope: [we:a]')), { childModulePath });
+    expect(result.cleared).toBe(true);
+    expect(JSON.parse(fs.readFileSync(seen, 'utf8'))).toEqual(names);
+  });
+  it.each([
+    ['missing', 'fs.unlinkSync(process.argv[2]);'],
+    ['malformed', "fs.writeFileSync(process.argv[2], 'not json');"],
+  ])('%s filename transport input fails closed and is cleaned up', (_name, corrupt) => {
+    const childModulePath = childModule(`${corrupt}
+      export function loadBacklogScoped() { return [{ id: '1-fixture', scope: ['we:a'] }]; }`);
+    expect(check([fixture('1'), fixture('2', 'broken: a: b')], { childModulePath })).toMatchObject({
+      cleared: false, parsed: 0, failures: [{ id: '1', reason: 'loader-error' }, { id: '2', reason: 'parse' }],
+    });
+  });
+  it('empty filename transport clears without loading other corpus files', () => {
+    fixture('1', hidden);
+    expect(check([], { corpusDir: corpus })).toMatchObject({ cleared: true, files: 0, parsed: 0, failures: [] });
   });
   it('duplicate virtual basenames fail every non-parse file closed', () => {
     const entry = fixture('1');
