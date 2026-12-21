@@ -54,5 +54,86 @@
       ]
     }
   },
-  "description": "<p class=\"text-sm text-gray-600\">The Navigation Intent is the UX vocabulary for moving between views. <code>structure</code> declares the information-architecture shape; the remaining dimensions declare the orthogonal behaviors a single view change carries. Any structure can pair with any behavior — a <code>lateral</code> tab set may still want a deep-linkable URL, a <code>linear</code> wizard may guard against leaving mid-step.</p><h3>Structure Model</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>hierarchical</code>: Parent/child stack — manages history and back-navigation (Router). Active item marked <code>aria-current=\"page\"</code>.</li><li><code>lateral</code>: Peer switching (Tabs, Bottom Nav). Active item marked <code>aria-current=\"page\"</code>.</li><li><code>linear</code>: Sequential steps (Wizard). Locked progression; current step marked <code>aria-current=\"step\"</code>.</li></ul><p class=\"text-sm text-gray-600\">The correct <code>aria-current</code> token is <em>derived from</em> <code>structure</code> (page for hierarchical/lateral, step for linear) — it is part of the structure contract, not a separate choice.</p><h3>History Contribution</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>push</code>: New history entry — Back returns to the prior view.</li><li><code>replace</code>: Overwrite the current entry — Back skips this view (typical for wizard steps).</li><li><code>none</code>: Transient change that never enters the back stack.</li></ul><h3>Scroll Landing</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>auto</code>: Platform default — restore on back/forward, honor a URL fragment, else top.</li><li><code>top</code>: Always reset to the top on a forward navigation.</li><li><code>preserve</code>: Keep the current scroll position (correct for in-place tab/filter swaps).</li><li><code>manual</code>: The view drives scroll itself.</li></ul><h3>Transition Direction</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>directional</code>: Forward navigations animate forward, Back animates back (derived from history-traversal direction — browser-initiated Back carries no transition type).</li><li><code>fade</code>: Non-directional crossfade.</li><li><code>none</code>: No transition.</li></ul><p class=\"text-sm text-gray-600\">Direction is owned here; the <em>feel</em> of the animation (natural/immediate/reduced, honoring <code>prefers-reduced-motion</code>) is owned by the <a href=\"/intents/motion/\">Motion intent</a>.</p><h3>Leave Guard</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>free</code>: Navigation always proceeds.</li><li><code>confirm</code>: Intercept and prompt (\"unsaved changes — leave?\"); the user may proceed. The prompt UI composes with the <a href=\"/intents/modal/\">Modal intent</a>.</li><li><code>blocked</code>: Navigation is prevented until a condition clears.</li></ul><h3>URL Persistence</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>url</code>: State lives in the path/search — bookmarkable, shareable, survives refresh.</li><li><code>session</code>: State rides session history — survives traversal but not a fresh share.</li><li><code>memory</code>: In-memory only — lost on refresh or share.</li></ul><h3>Composition</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><strong>Prefetch:</strong> speculative loading of the next view is the <a href=\"/intents/prefetch/\">Prefetch intent</a>'s <code>eagerness</code> axis — Navigation composes it, does not own it.</li><li><strong>Focus reset:</strong> where focus lands after a view swap is the <a href=\"/intents/autofocus-on-activation/\">Autofocus-on-Activation intent</a> — initial focus per a closed set (WAI-ARIA APG default: the new view's main heading via <code>tabindex=\"-1\"</code> + <code>.focus()</code>), borrowing the platform <code>autofocus</code> / dialog-focusing vocabulary. It is the same atom <a href=\"/intents/focus-containment/\">Focus Containment</a> names as \"where focus lands when it opens\" — Navigation composes that atom (landing only, no trap); it is <em>not</em> a Focus Delegation axis (a view swap has no delegator).</li><li><strong>Loader:</strong> pending-state UX during a navigation defers to the <a href=\"/intents/loader/\">Loader intent</a>.</li></ul>"
+  "description": "<p class=\"text-sm text-gray-600\">The Navigation Intent is the UX vocabulary for moving between views. <code>structure</code> declares the information-architecture shape; the remaining dimensions declare the orthogonal behaviors a single view change carries. Any structure can pair with any behavior — a <code>lateral</code> tab set may still want a deep-linkable URL, a <code>linear</code> wizard may guard against leaving mid-step.</p><h3>Structure Model</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>hierarchical</code>: Parent/child stack — manages history and back-navigation (Router). Active item marked <code>aria-current=\"page\"</code>.</li><li><code>lateral</code>: Peer switching (Tabs, Bottom Nav). Active item marked <code>aria-current=\"page\"</code>.</li><li><code>linear</code>: Sequential steps (Wizard). Locked progression; current step marked <code>aria-current=\"step\"</code>.</li></ul><p class=\"text-sm text-gray-600\">The correct <code>aria-current</code> token is <em>derived from</em> <code>structure</code> (page for hierarchical/lateral, step for linear) — it is part of the structure contract, not a separate choice.</p><h3>History Contribution</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>push</code>: New history entry — Back returns to the prior view.</li><li><code>replace</code>: Overwrite the current entry — Back skips this view (typical for wizard steps).</li><li><code>none</code>: Transient change that never enters the back stack.</li></ul><h3>Scroll Landing</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>auto</code>: Platform default — restore on back/forward, honor a URL fragment, else top.</li><li><code>top</code>: Always reset to the top on a forward navigation.</li><li><code>preserve</code>: Keep the current scroll position (correct for in-place tab/filter swaps).</li><li><code>manual</code>: The view drives scroll itself.</li></ul><h3>Transition Direction</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>directional</code>: Forward navigations animate forward, Back animates back (derived from history-traversal direction — browser-initiated Back carries no transition type).</li><li><code>fade</code>: Non-directional crossfade.</li><li><code>none</code>: No transition.</li></ul><p class=\"text-sm text-gray-600\">Direction is owned here; the <em>feel</em> of the animation (natural/immediate/reduced, honoring <code>prefers-reduced-motion</code>) is owned by the <a href=\"/intents/motion/\">Motion intent</a>.</p><h3>Leave Guard</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>free</code>: Navigation always proceeds.</li><li><code>confirm</code>: Intercept and prompt (\"unsaved changes — leave?\"); the user may proceed. The prompt UI composes with the <a href=\"/intents/modal/\">Modal intent</a>.</li><li><code>blocked</code>: Navigation is prevented until a condition clears.</li></ul><h3>URL Persistence</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>url</code>: State lives in the path/search — bookmarkable, shareable, survives refresh.</li><li><code>session</code>: State rides session history — survives traversal but not a fresh share.</li><li><code>memory</code>: In-memory only — lost on refresh or share.</li></ul><h3>Composition</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><strong>Prefetch:</strong> speculative loading of the next view is the <a href=\"/intents/prefetch/\">Prefetch intent</a>'s <code>eagerness</code> axis — Navigation composes it, does not own it.</li><li><strong>Focus reset:</strong> where focus lands after a view swap is the <a href=\"/intents/autofocus-on-activation/\">Autofocus-on-Activation intent</a> — initial focus per a closed set (WAI-ARIA APG default: the new view's main heading via <code>tabindex=\"-1\"</code> + <code>.focus()</code>), borrowing the platform <code>autofocus</code> / dialog-focusing vocabulary. It is the same atom <a href=\"/intents/focus-containment/\">Focus Containment</a> names as \"where focus lands when it opens\" — Navigation composes that atom (landing only, no trap); it is <em>not</em> a Focus Delegation axis (a view swap has no delegator).</li><li><strong>Loader:</strong> pending-state UX during a navigation defers to the <a href=\"/intents/loader/\">Loader intent</a>.</li></ul>",
+  "designSystemResearch": [
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Breadcrumb",
+        "Tabs",
+        "Landmarks (navigation)"
+      ],
+      "keyInsight": "Breadcrumb is a labelled navigation landmark with aria-current=page on the current link. Tabs support automatic or manual activation. The landmarks page says value falls as the count rises: aim for about seven landmark regions or fewer.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/breadcrumb/"
+    },
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Tabs"
+      ],
+      "keyInsight": "Automatic activation (panel shows on focus) is recommended only when panels show without noticeable latency; otherwise manual (Space or Enter). tablist, tab, tabpanel roles; aria-selected, aria-controls; aria-orientation for vertical.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/tabs/"
+    },
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "md-tabs",
+        "md-primary-tab",
+        "md-secondary-tab"
+      ],
+      "keyInsight": "Primary tabs (main destinations under an app bar) versus secondary tabs (split related content). Do not mix the two in one bar. auto-activate selects on focus; the change event is cancelable; scrollToTab() handles overflow. The page does not cover router integration.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/tabs.md"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Tabs (line, contained, vertical)"
+      ],
+      "keyInsight": "Explicitly not for navigation: vertical tabs must not replace navigation and dismissible tabs should not serve as navigation. Offers automatic and manual tablists, horizontal scroll for overflow rather than wrapping.",
+      "reference": "https://carbondesignsystem.com/components/tabs/usage/"
+    },
+    {
+      "system": "Primer",
+      "components": [
+        "NavList",
+        "NavList.Group",
+        "NavList.SubNav"
+      ],
+      "keyInsight": "Vertical link list, usually a sidebar. The heading names the nav landmark. Sub-nav up to four levels, where only top-level items toggle and are not links. aria-current marks the current view. Says a TreeView is never an accessible substitute for navigation.",
+      "reference": "https://primer.style/product/components/nav-list/"
+    },
+    {
+      "system": "Radix UI",
+      "components": [
+        "Navigation Menu"
+      ],
+      "keyInsight": "Follows the navigation role and intentionally does not use the menu role, since website navigation does not need menubar behavior. Link has an active prop that sets aria-current. Optional Viewport, delayDuration 200 and skipDelayDuration 300 defaults.",
+      "reference": "https://www.radix-ui.com/primitives/docs/components/navigation-menu"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Navigation Menu"
+      ],
+      "keyInsight": "Built on Base UI with a Radix version also offered. The render prop wraps a framework link component; navigationMenuTriggerStyle() styles links like triggers.",
+      "reference": "https://ui.shadcn.com/docs/components/navigation-menu"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "Tabs",
+        "Tab"
+      ],
+      "keyInsight": "Setting href on a Tab renders a link; the render prop and routerOptions integrate a framework router. keyboardActivation automatic (default) or manual; shouldForceMount keeps inactive panels in the DOM, as inert.",
+      "reference": "https://react-aria.adobe.com/Tabs"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Nav"
+      ],
+      "keyInsight": "Wayfinding list of main sections; one nesting level only (use Tree for deeper). Simple and complex (accordion-style categories that are not links) types. Inline drawer about 260 px wide, becomes an overlay drawer at 640 px or smaller. Secondary actions must stay in the DOM, not only on hover.",
+      "reference": "https://fluent2.microsoft.design/components/web/react/core/nav/usage"
+    }
+  ]
 }
