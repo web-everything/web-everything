@@ -40,7 +40,7 @@
         "Combobox",
         "Listbox"
       ],
-      "keyInsight": "Two meanings. Listbox: typed characters move focus to a matching option (recommended). Combobox: editable input filters suggestions, with aria-autocomplete none, list or both, and a select-only mode where typing moves to a match.",
+      "keyInsight": "Two meanings. Listbox: typed characters move focus to a matching option (recommended). Combobox: an editable input with a popup of suggestions. With aria-autocomplete list or both the suggestions are filtered to match the typed characters, and both also completes the rest of the value inline; with aria-autocomplete none the popup shows the same suggestions whatever is typed. There is also a select-only combobox, where typing moves to a match.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/combobox/"
     },
     {
