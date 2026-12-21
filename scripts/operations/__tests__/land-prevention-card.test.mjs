@@ -192,6 +192,8 @@ describe('landPreventionCard — canonical audit before publication', () => {
 
   describe('canonical gate contract', () => {
     const FIXED_POLICY = [], policy = vi.fn(() => FIXED_POLICY);
+    let defaulted = 0;
+    const forwarded = [];
     const base = 'b'.repeat(40), fingerprint = 'd'.repeat(64);
     const home = posix.join('/', 'nonexistent', 'card-audit-fixture', 'home');
     const prefs = posix.join('/', 'nonexistent', 'card-audit-fixture', 'prefs.json');
@@ -203,9 +205,15 @@ describe('landPreventionCard — canonical audit before publication', () => {
     let repo, checkCanonicalAuditForOpen, spies, clock;
     beforeAll(async () => {
       repo = mkdtempSync(join(tmpdir(), 'card-canonical-gate-'));
-      vi.doMock('../codex-audit.mjs', async importOriginal => ({
-        ...(await importOriginal()), resolvePriorQuestionHashes: policy,
-      }));
+      vi.doMock('../codex-audit.mjs', async importOriginal => {
+        const real = await importOriginal();
+        return { ...real, resolvePriorQuestionHashes: policy, findAudit: (records, options) => {
+          let priorQuestionHashes = options.priorQuestionHashes;
+          if (priorQuestionHashes === undefined) { defaulted += 1; priorQuestionHashes = policy(); }
+          forwarded.push(priorQuestionHashes);
+          return real.findAudit(records, { ...options, priorQuestionHashes });
+        } };
+      });
       vi.resetModules();
       ({ checkCanonicalAuditForOpen } = await import('../canonical-audit-gate.mjs'));
     });
@@ -214,7 +222,7 @@ describe('landPreventionCard — canonical audit before publication', () => {
       rmSync(repo, { recursive: true, force: true });
     });
     beforeEach(() => {
-      policy.mockClear();
+      policy.mockClear(); defaulted = 0; forwarded.length = 0;
       clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-20T00:00:00Z'));
       const forbidden = () => { throw new Error('unexpected real filesystem read'); };
       spies = ['readFileSync', 'existsSync', 'statSync'].map(name => vi.spyOn(fs, name).mockImplementation(forbidden));
@@ -290,9 +298,16 @@ describe('landPreventionCard — canonical audit before publication', () => {
       assertInjectedOnly(calls, reads);
     });
     it('the canonical gate check reads no file outside the fixture', () => {
-      for (const records of [[], [green]]) {
+      for (const records of [[], [{ ...green, verdict: 'WEAKENED', findings: ['missing guard'] }], [green]]) {
+        policy.mockClear(); defaulted = 0; forwarded.length = 0;
         const { calls, reads } = fixture({ records });
         assertInjectedOnly(calls, reads);
+        if (records.length) {
+          expect(defaulted).toBeGreaterThanOrEqual(1);
+          expect(policy).toHaveBeenCalled();
+          expect(forwarded.length).toBeGreaterThan(0);
+          forwarded.forEach(value => expect(value).toBe(FIXED_POLICY));
+        }
       }
       expect(policy).toHaveBeenCalled();
       // Probe the spied property directly: Vitest can retain the original named import
