@@ -39,14 +39,34 @@ function countedCalls(source, filename) {
   // The AST excludes comments/literal text, retains template expressions and preserves source offsets.
   const tree = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   if (tree.parseDiagnostics.length) throw new Error(`${filename}: malformed source; inspect manually`);
+  let checker;
+  function constantInitializer(identifier) {
+    // Resolve the actual lexical binding. The host exposes only this source, never disk or imports.
+    checker ??= ts.createProgram([filename], { allowJs: true, noLib: true, noResolve: true }, {
+      getSourceFile: name => name === filename ? tree : undefined,
+      getDefaultLibFileName: () => '',
+      writeFile: () => {},
+      getCurrentDirectory: () => '/',
+      getDirectories: () => [],
+      fileExists: name => name === filename,
+      readFile: name => name === filename ? source : undefined,
+      getCanonicalFileName: name => name,
+      useCaseSensitiveFileNames: () => true,
+      getNewLine: () => '\n',
+    }).getTypeChecker();
+    const bindings = checker.getSymbolAtLocation(identifier)?.declarations;
+    if (bindings?.length !== 1) return;
+    const binding = bindings[0];
+    if (ts.isVariableDeclaration(binding) && ts.isIdentifier(binding.name)
+      && ts.isVariableDeclarationList(binding.parent) && (binding.parent.flags & ts.NodeFlags.Const)) return binding.initializer;
+  }
   const aliases = new Map([['readFileSync', 'readFileSync'], ['openSync', 'openSync']]);
-  const declarations = [], constants = new Map(), imports = [];
+  const declarations = [], imports = [];
   const walk = (node, visit) => { visit(node); ts.forEachChild(node, child => walk(child, visit)); };
   walk(tree, node => {
     if (ts.isImportSpecifier(node)) imports.push(node);
     if (ts.isVariableDeclaration(node)) {
       declarations.push(node);
-      if (ts.isIdentifier(node.name) && (node.parent.flags & ts.NodeFlags.Const)) constants.set(node.name.text, node.initializer);
     }
   });
   for (const node of imports) {
@@ -85,7 +105,7 @@ function countedCalls(source, filename) {
     const rawArguments = source.slice(node.expression.end, node.end);
     if (!SWAPPABLE_FILES.includes(filename) && !IDENTITY_EVIDENCE_RE.test(calleeLine + rawArguments)) return;
     let flags = node.arguments[1];
-    if (flags && ts.isIdentifier(flags) && constants.has(flags.text)) flags = constants.get(flags.text);
+    if (kind === 'openSync' && flags && ts.isIdentifier(flags)) flags = constantInitializer(flags);
     const operands = flagOperands(flags);
     const protectedOpen = kind === 'openSync' && operands?.includes('O_NONBLOCK') && operands.includes('O_NOFOLLOW');
     if (!protectedOpen) calls.push({ file: filename, line });
@@ -440,4 +460,26 @@ it('L2 scanner syntax, protected calls and deterministic ratchet diagnostics', (
   expect(diagnostic.indexOf('scripts/a.mjs:9')).toBeLessThan(diagnostic.indexOf('scripts/z.mjs:1'));
   expect([...scanTree(tree, ['scripts/owner.mjs']).keys()]).toEqual(['scripts/owner.mjs']);
   expect(() => countedCalls('readFileSync(', 'scripts/bad.mjs')).toThrow('malformed source');
+});
+
+it('L3 flag protection refuses shadowed or out-of-scope const evidence', () => {
+  const safe = 'O_RDONLY | O_NONBLOCK | O_NOFOLLOW';
+  const cases = [
+    ['parameter', `const FLAGS = ${safe};\nfunction read(FLAGS) {\n  fs.openSync(identityPath, FLAGS);\n}`, 3],
+    ['mutable', `const FLAGS = ${safe};\n{ let FLAGS = 0;\n  fs.openSync(identityPath, FLAGS);\n}`, 3],
+    ['hoisted-var', `const FLAGS = ${safe};\nfunction read() {\n  fs.openSync(identityPath, FLAGS);\n  if (enabled) { var FLAGS = 0; }\n}`, 3],
+    ['sibling', `let FLAGS = 0;\n{ const FLAGS = ${safe}; }\nfs.openSync(identityPath, FLAGS);`, 3],
+    ['unbound', `{ const FLAGS = ${safe}; }\nfs.openSync(identityPath, FLAGS);`, 2],
+    ['unrelated-const', `const FLAGS = 0;\n{ const FLAGS = ${safe}; }\nfs.openSync(identityPath, FLAGS);`, 3],
+    ['loop', `const FLAGS = ${safe};\nfor (let FLAGS of [0]) {\n  fs.openSync(identityPath, FLAGS);\n}`, 3],
+    ['catch', `const FLAGS = ${safe};\ntry {} catch (FLAGS) {\n  fs.openSync(identityPath, FLAGS);\n}`, 3],
+  ];
+  for (const [name, source, line] of cases) {
+    const file = `scripts/${name}.mjs`, calls = countedCalls(source, file);
+    expect(calls, name).toEqual([{ file, line }]);
+    expect(() => ratchet(new Map([[file, calls]]), {}), name).toThrow(`${file}:${line}`);
+  }
+  // The exemption still follows the visible const, including through an enclosing scope.
+  expect(countedCalls(`let FLAGS = 0;\n{ const FLAGS = ${safe};\n  fs.openSync(identityPath, FLAGS);\n}`, 'scripts/local.mjs')).toEqual([]);
+  expect(countedCalls(`const FLAGS = ${safe};\nfunction read() {\n  fs.openSync(identityPath, FLAGS);\n}`, 'scripts/closure.mjs')).toEqual([]);
 });
