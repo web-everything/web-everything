@@ -13,6 +13,7 @@ import { readVerifyMarker, VERIFY_FILENAME } from '../lib/lane-verify.mjs';
 import { extractSubmitResult } from './open-pr.mjs';
 import { parseRunJsonTail } from './land-prevention-card.mjs';
 import { primaryCheckout } from '../bootstrap-session.mjs';
+import { auditCardHead, leaseBudgetMs, AUDIT_RESERVE_MS, OPEN_MARGIN_MS, CAP_MS, MIN_MS } from './card-pr-audit.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const CARD_BATCH_STATE_DIR = cardBatchStateDir();
@@ -173,6 +174,15 @@ export async function publishBatch(input, opts = {}) {
       catch (error) { if (error.message === 'head-mismatch') return refuse('head-mismatch'); throw error; }
     }
     const open = async mode => {
+      const budget = reserveMs => leaseBudgetMs({ expiresAt: lease.expiresAt, now: now(), reserveMs, capMs: CAP_MS, minMs: MIN_MS });
+      const timeoutMs = budget(AUDIT_RESERVE_MS);
+      if (timeoutMs === null) throw new Error('canonical-audit: lease-short');
+      const admission = await (opts.auditCardHead ?? auditCardHead)({ repoDir: cwd, ref: state.batchRef,
+        sha: state.headSha, exec, check: opts.check, timeoutMs });
+      if (admission?.ok !== true) throw new Error(`canonical-audit: ${admission?.reason ?? 'canonical-audit-unadmitted'}`);
+      if (!held()) throw new Error('lease-held');
+      const openTimeout = budget(OPEN_MARGIN_MS);
+      if (openTimeout === null) throw new Error('canonical-audit: lease-short');
       const args = [join(cwd, 'scripts/operations/run.mjs'), 'open-pr', `--ref=${state.batchRef}`,
         `--sha=${state.headSha}`, `--bodyFile=${bodyPath}`, `--mode=${mode}`, '--json'];
       if (mode === 'label-on-green') args.push('--requireVerified=true');
@@ -181,7 +191,7 @@ export async function publishBatch(input, opts = {}) {
       // demands that green marker). pr-land requires a marker by default, so the draft open opts out explicitly;
       // live 2026-10-10 the first real batch draft was refused `unverified` without this.
       const env = mode === 'park' ? { env: { ...process.env, WE_REQUIRE_VERIFIED: '0' } } : {};
-      try { report = parseRunJsonTail(await run('node', args, { timeout: 45 * 60_000, ...env })); }
+      try { report = parseRunJsonTail(await run('node', args, { timeout: openTimeout, ...env })); }
       catch (error) { report = parseRunJsonTail(error.stdout); if (!report) throw error; }
       const submit = extractSubmitResult(report);
       if (submit.outcome !== 'opened' || !submit.pr) throw new Error(submit.reason ?? 'open-pr unrun');
