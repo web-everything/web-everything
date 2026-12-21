@@ -9,12 +9,14 @@
  * Every subprocess call is a scripted stub (`exec`) — no real `node`, `git`, `lane-pool.mjs` or `gh` runs
  * here, matching the no-fs/no-subprocess convention every sibling operation test already uses.
  */
-import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import fs, { mkdtempSync, existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { readRaisedBy, raisedByFile } from '../../lib/raised-by.mjs';
 import * as raisedBy from '../../lib/raised-by.mjs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import {
   landPreventionCard as realLandPreventionCard, parseLandPreventionCardArgv, parseRunJsonTail, runLandPreventionCardCli,
   boundCardText, boundLandPreventionCardInput, CARD_TEXT_CAPS, buildLandingRetractionComment, postLandingRetraction,
@@ -32,7 +34,7 @@ import { resolvePreventionBatchSettings } from '../../lib/card-batch-settings.mj
 import { loadCardBatchPolicy } from '../../lib/card-batch-policy.mjs';
 import { removeFiledCards, salvageLaneCards } from '../../lib/lane-card-salvage.mjs';
 import { execFileSync } from 'node:child_process';
-import { checkCanonicalAuditForOpen } from '../canonical-audit-gate.mjs';
+import { QUESTION_HASH } from '../codex-audit.mjs';
 
 const landPreventionCard = (input, deps) => realLandPreventionCard(input, {
   // Existing filing fixtures isolate the new audit subprocesses; dedicated cases below exercise them.
@@ -188,13 +190,114 @@ describe('landPreventionCard — canonical audit before publication', () => {
     expect(calls.at(-1).args).toContain('release');
   });
 
-  it('leaves the canonical gate unchanged and an unaudited card head refused', () => {
-    expect(execFileSync('git', ['diff', 'HEAD', '--', 'scripts/operations/canonical-audit-gate.mjs'], { encoding: 'utf8' })).toBe('');
-    const result = checkCanonicalAuditForOpen({
-      repo: 'card-lane', ref: 'lane/card', sha: head,
-      exec: () => head, readFile: () => { throw new Error('no audit record'); }, warn: () => {},
+  describe('canonical gate contract', () => {
+    const FIXED_POLICY = [], policy = vi.fn(() => FIXED_POLICY);
+    const base = 'b'.repeat(40), fingerprint = 'd'.repeat(64);
+    const home = posix.join('/', 'nonexistent', 'card-audit-fixture', 'home');
+    const prefs = posix.join('/', 'nonexistent', 'card-audit-fixture', 'prefs.json');
+    const ledger = join(home, 'audit.jsonl');
+    const writer = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'settings', 'prototype-load.json');
+    const paths = [writer, prefs, ledger, join(home, 'workspace/.operations/coordination/ruled-weakened.jsonl'),
+      join(home, 'workspace/.operations/handoff/waiver-requests.jsonl')];
+    const green = { head, base, questionHash: QUESTION_HASH, at: '2026-12-19T00:00:00Z', verdict: 'NOT WEAKENED', findings: [] };
+    let repo, checkCanonicalAuditForOpen, spies, clock;
+    beforeAll(async () => {
+      repo = mkdtempSync(join(tmpdir(), 'card-canonical-gate-'));
+      vi.doMock('../codex-audit.mjs', async importOriginal => ({
+        ...(await importOriginal()), resolvePriorQuestionHashes: policy,
+      }));
+      vi.resetModules();
+      ({ checkCanonicalAuditForOpen } = await import('../canonical-audit-gate.mjs'));
     });
-    expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing' });
+    afterAll(() => {
+      vi.doUnmock('../codex-audit.mjs'); vi.resetModules();
+      rmSync(repo, { recursive: true, force: true });
+    });
+    beforeEach(() => {
+      policy.mockClear();
+      clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-20T00:00:00Z'));
+      const forbidden = () => { throw new Error('unexpected real filesystem read'); };
+      spies = ['readFileSync', 'existsSync', 'statSync'].map(name => vi.spyOn(fs, name).mockImplementation(forbidden));
+      spies.push(vi.spyOn(fs.promises, 'readFile').mockImplementation(forbidden));
+      syncBuiltinESMExports();
+    });
+    afterEach(() => { spies.forEach(spy => spy.mockRestore()); clock.mockRestore(); syncBuiltinESMExports(); });
+    const gitForms = () => [
+      ['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${head}^{commit}`],
+      ['-C', repo, 'rev-list', '--parents', '-n', '1', head],
+      ['-C', repo, 'merge-base', '--all', '--end-of-options', 'origin/main', head],
+      ['-C', repo, 'diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--end-of-options', base, head],
+    ];
+    function fixture({ records = [], unreadable = false } = {}) {
+      const reads = [], calls = [];
+      const files = new Map([[writer, JSON.stringify({ auditRecordPath: posix.join('~', 'audit.jsonl') })],
+        [prefs, '{}'], [ledger, records.map(record => JSON.stringify(record)).join('\n')], ...paths.slice(3).map(path => [path, ''])]);
+      const readFile = path => {
+        reads.push(path);
+        if (path === ledger && unreadable) throw Object.assign(new Error('unreadable ledger'), { code: 'EACCES' });
+        if (!files.has(path)) throw Object.assign(new Error('unknown fixture path'), { code: 'ENOENT' });
+        return files.get(path);
+      };
+      const exec = (command, args) => {
+        calls.push([command, args]);
+        const form = gitForms().findIndex(allowed => JSON.stringify(allowed) === JSON.stringify(args));
+        if (command !== 'git' || form === -1) throw new Error(`unexpected exec: ${command} ${args.join(' ')}`);
+        if (form === 3) throw Object.assign(new Error('fixture has changes'), { status: 1 });
+        return [head, `${head} ${base}`, base][form];
+      };
+      const result = checkCanonicalAuditForOpen({ repo, ref: 'lane/card', sha: head,
+        env: { HOME: home, WE_PLATFORM_PREFERENCES_FILE: prefs }, readFile, exec,
+        fetchMain: () => {}, ancestor: () => true, liveFingerprint: () => fingerprint, warn: () => {} });
+      return { result, reads, calls };
+    }
+    function assertInjectedOnly(calls, reads) {
+      spies.forEach(spy => expect(spy).not.toHaveBeenCalled());
+      reads.forEach(path => expect(paths).toContain(path));
+      calls.forEach(([command, args]) => { expect(command).toBe('git'); expect(gitForms()).toContainEqual(args); });
+    }
+    it('an unaudited card head is refused by the canonical gate', () => {
+      const { result, calls, reads } = fixture();
+      expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing', sha: head });
+      expect(result.message).toContain(`codex-audit --base=origin/main --head=${head}`);
+      assertInjectedOnly(calls, reads);
+    });
+    it('a WEAKENED card head with no matching ruling is refused by the canonical gate', () => {
+      const { result, calls, reads } = fixture({ records: [{ ...green, verdict: 'WEAKENED', findings: ['missing guard'] }] });
+      expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-weakened', sha: head });
+      assertInjectedOnly(calls, reads);
+    });
+    it('a NOT WEAKENED record for the exact card head is admitted', () => {
+      const { result, calls, reads } = fixture({ records: [green] });
+      expect(result).toMatchObject({ ok: true, sha: head });
+      expect(reads).toContain(ledger);
+      expect(calls).toEqual(expect.arrayContaining([['git', gitForms()[2]], ['git', gitForms()[3]]]));
+      assertInjectedOnly(calls, reads);
+    });
+    it('a NOT WEAKENED record for another head is refused', () => {
+      const { result, calls, reads } = fixture({ records: [{ ...green, head: 'c'.repeat(40), fingerprint }] });
+      expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing', record: null });
+      assertInjectedOnly(calls, reads);
+    });
+    it('the canonical gate check spawns no git', () => {
+      const { result, calls, reads } = fixture({ records: [green] });
+      expect(result.ok).toBe(true);
+      assertInjectedOnly(calls, reads);
+      expect(calls.some(([, args]) => args.includes('fetch') || (args[2] === 'diff' && (!args.includes('--quiet') || args.includes('HEAD'))))).toBe(false);
+    });
+    it('an unreadable audit ledger is refused by the canonical gate', () => {
+      const { result, calls, reads } = fixture({ unreadable: true });
+      expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing', sha: head });
+      assertInjectedOnly(calls, reads);
+    });
+    it('the canonical gate check reads no file outside the fixture', () => {
+      for (const records of [[], [green]]) {
+        const { calls, reads } = fixture({ records });
+        assertInjectedOnly(calls, reads);
+      }
+      expect(policy).toHaveBeenCalled();
+      expect(() => readFileSync(join(home, 'guard-probe'))).toThrow('unexpected real filesystem read');
+      expect(spies[0]).toHaveBeenCalledOnce();
+    });
   });
 });
 
