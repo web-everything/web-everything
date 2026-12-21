@@ -34,5 +34,89 @@
       ]
     }
   },
-  "description": "<h3>Visual Variants</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>outlined</code>: High contrast (Material default). Defined boundary.</li><li><code>filled</code>: High emphasis background (Fluent/Material).</li><li><code>borderless</code>: Minimalist (iOS List style).</li></ul><h3>Affordances</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>clear</code>: 'X' button to reset the value — the <strong>Clearable value</strong> paradigm. Shown only when a value is present; carries an explicit accessible name (\"Clear\"); is keyboard-reachable; and returns focus to the input after clearing. Keep it decoupled from <kbd>Esc</kbd> — in a combobox <kbd>Esc</kbd> closes the popup, while clearing is a separate, opt-in action — so users don't lose data accidentally. Reused by search fields, comboboxes, tag inputs, and filters.</li><li><code>reveal</code>: Eye icon for passwords.</li><li><code>copy</code>: Clipboard action.</li></ul><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type InputVariant = 'outlined' | 'filled' | 'borderless';\ntype InputAffordance = 'clear' | 'reveal' | 'copy';\n\ninterface InputIntent {\n    // Visual style\n    variant: InputVariant;\n    // Privacy masking (dots)\n    masking: boolean;\n    // Interaction helpers\n    affordances: InputAffordance[];\n    // State\n    status: 'enabled' | 'disabled' | 'readonly';\n}</code></pre>"
+  "description": "<h3>Visual Variants</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>outlined</code>: High contrast (Material default). Defined boundary.</li><li><code>filled</code>: High emphasis background (Fluent/Material).</li><li><code>borderless</code>: Minimalist (iOS List style).</li></ul><h3>Affordances</h3><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>clear</code>: 'X' button to reset the value — the <strong>Clearable value</strong> paradigm. Shown only when a value is present; carries an explicit accessible name (\"Clear\"); is keyboard-reachable; and returns focus to the input after clearing. Keep it decoupled from <kbd>Esc</kbd> — in a combobox <kbd>Esc</kbd> closes the popup, while clearing is a separate, opt-in action — so users don't lose data accidentally. Reused by search fields, comboboxes, tag inputs, and filters.</li><li><code>reveal</code>: Eye icon for passwords.</li><li><code>copy</code>: Clipboard action.</li></ul><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type InputVariant = 'outlined' | 'filled' | 'borderless';\ntype InputAffordance = 'clear' | 'reveal' | 'copy';\n\ninterface InputIntent {\n    // Visual style\n    variant: InputVariant;\n    // Privacy masking (dots)\n    masking: boolean;\n    // Interaction helpers\n    affordances: InputAffordance[];\n    // State\n    status: 'enabled' | 'disabled' | 'readonly';\n}</code></pre>",
+  "designSystemResearch": [
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Combobox",
+        "Spinbutton"
+      ],
+      "keyInsight": "The patterns index has no plain text-input pattern. The nearest entries are Combobox (input plus popup) and Spinbutton (input limited to discrete values). Free text input is left to native HTML.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/"
+    },
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "md-filled-text-field",
+        "md-outlined-text-field"
+      ],
+      "keyInsight": "A type attribute (text, email, number, password, search, tel, url, textarea) changes keyboard and default validation. Constraint validation is recommended over manual error/error-text. maxlength shows a counter; prefix-text and suffix-text give context such as a currency.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/text-field.md"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Text input",
+        "Text area",
+        "Password input"
+      ],
+      "keyInsight": "Default and fluid styles. Every field needs a label. Helper text is replaced by the error or warning message. Real-time validation is allowed but submit-time is the default. Mark only the minority of fields as optional or required. A text area at its limit blocks further input.",
+      "reference": "https://carbondesignsystem.com/components/text-input/usage/"
+    },
+    {
+      "system": "Primer",
+      "components": [
+        "TextInput",
+        "FormControl"
+      ],
+      "keyInsight": "Required state, caption and validation message live in FormControl, not the input. validationStatus error or success, characterLimit counter, loading with loaderText for screen readers, leading/trailing visual and trailing action.",
+      "reference": "https://primer.style/product/components/text-input/"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-text-field"
+      ],
+      "keyInsight": "label with labelAccessibilityVisibility (visible or exclusive); details and error are announced; required does not validate by itself; maxLength blocks typing but pasted content can exceed it, so validate server-side; prefix/suffix are not part of the value.",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/forms/text-field.md"
+    },
+    {
+      "system": "Radix UI",
+      "components": [
+        "Form"
+      ],
+      "keyInsight": "No bare input primitive on this page; the Form primitive layers native constraint validation. Message match maps to ValidityState flags, or an async function; server errors via forceMatch and serverInvalid; focus moves to the first invalid control. Not currently composable with Radix Checkbox or Select.",
+      "reference": "https://www.radix-ui.com/primitives/docs/components/form"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Input",
+        "Field",
+        "Input Group"
+      ],
+      "keyInsight": "States are carried by attributes: disabled, aria-invalid, and data-invalid on Field. Label, description and addons are composed from Field, Input Group and Button Group.",
+      "reference": "https://ui.shadcn.com/docs/components/input"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "TextField",
+        "Input",
+        "TextArea",
+        "FieldError"
+      ],
+      "keyInsight": "validationBehavior native (default, HTML validation on submit) or aria (state conveyed by ARIA only). Supports inputMode, enterKeyHint, aria-errormessage and aria-details. Live validation uses isInvalid rather than validate.",
+      "reference": "https://react-aria.adobe.com/TextField"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Input"
+      ],
+      "keyInsight": "Short free-form text; use a textarea for several lines. Width should match expected content length. Placeholder is for a hint only; essential info goes in the label or helper text, and a placeholder needs an aria-label.",
+      "reference": "https://fluent2.microsoft.design/components/web/react/core/input/usage"
+    }
+  ]
 }
