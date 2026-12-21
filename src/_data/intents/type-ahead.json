@@ -32,5 +32,81 @@
     "typeahead-match",
     "typeahead-nomatch",
     "typeahead-reset"
+  ],
+  "designSystemResearch": [
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Combobox",
+        "Listbox"
+      ],
+      "keyInsight": "Two meanings. Listbox: typed characters move focus to a matching option (recommended). Combobox: editable input filters suggestions, with aria-autocomplete none, list or both, and a select-only mode where typing moves to a match.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/combobox/"
+    },
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "md-menu",
+        "md-filled-select"
+      ],
+      "keyInsight": "Type-ahead is a buffer timer: typeahead-delay defaults to 200 ms; items can set typeaheadText; submenus pause and resume type-ahead; no-navigation-wrap suits combobox.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/menu.md"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Combo box (within Dropdown usage)"
+      ],
+      "keyInsight": "Combo box is for a large list or a custom typed value, saved on blur, Tab or Enter. Multiselect also filters the list.",
+      "reference": "https://carbondesignsystem.com/components/dropdown/usage/"
+    },
+    {
+      "system": "Primer",
+      "components": [
+        "Autocomplete"
+      ],
+      "keyInsight": "Filters as the user types (case-insensitive by default, custom filterFn), single or multiple with tokens, addNewItem for a typed value, loading and empty states, selected items sorted to the top on close.",
+      "reference": "https://primer.style/product/components/autocomplete/"
+    },
+    {
+      "system": "Radix UI",
+      "components": [
+        "Select"
+      ],
+      "keyInsight": "Type-ahead is built in to Select (listed in features) with no separate combobox primitive on this page.",
+      "reference": "https://www.radix-ui.com/primitives/docs/components/select"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Combobox"
+      ],
+      "keyInsight": "Described as autocomplete input with suggestions; multiple with chips, autoHighlight of the first match, showClear, groups. Docs on Base UI with React Aria and Radix tabs.",
+      "reference": "https://ui.shadcn.com/docs/components/combobox"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "ComboBox"
+      ],
+      "keyInsight": "Default filter is a language-sensitive contains match. menuTrigger input (default), focus or manual; allowsCustomValue (default reverts to the selected item on blur); onAction on an item supports a Create option. For text completion or collection filtering the page points to Autocomplete.",
+      "reference": "https://react-aria.adobe.com/ComboBox"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Combobox"
+      ],
+      "keyInsight": "Single, multiselect and freeform (submit unmatched text) modes. Filtering narrows options as the user types; the text prop gives complex options a plain string for matching. inlinePopup recommended for VoiceOver.",
+      "reference": "https://fluent2.microsoft.design/components/web/react/core/combobox/usage"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-select"
+      ],
+      "keyInsight": "Has no search or filtering; the page says long lists (such as 200+ countries) need a custom autocomplete or searchable dropdown. No autocomplete component appears in the App Home index read.",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/forms/select.md"
+    }
   ]
 }
