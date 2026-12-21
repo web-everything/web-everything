@@ -5,8 +5,8 @@
  * Admission runs against a REAL bare origin; only the detached seal launch is recorded.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cardIdOf, decideBatchFiling, fileIntoBatch, freshMainBase, launchSealJob, main, NOT_BATCHED_EXIT } from '../card-batch-file.mjs';
@@ -21,6 +21,15 @@ const settingsWith = (repo = {}) => resolveCardBatchSettings({ standard, repo })
 const dirs = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 const tempDir = () => { const dir = mkdtempSync(join(tmpdir(), 'card-batch-file-')); dirs.push(dir); return dir; };
+
+it('runs the CLI through a symlink and refuses missing required arguments', () => {
+  const entry = join(tempDir(), 'card-batch-file.mjs');
+  symlinkSync(new URL('../card-batch-file.mjs', import.meta.url), entry);
+  const result = spawnSync(process.execPath, [entry], { encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('usage: card-batch-file.mjs --lane=<lane dir> --card=backlog/<id>-<slug>.md');
+});
 
 function writeCard(clone, id) {
   mkdirSync(join(clone, 'backlog'), { recursive: true });
@@ -233,7 +242,7 @@ describe('fileIntoBatch against a real origin', () => {
 
   it('a coordinator refusal or error falls back to the per-card path with the reason', async () => {
     const deps = { launch: vi.fn(), stateDir: tempDir(), baseSha: 'a'.repeat(40), log: () => {}, settings: settingsWith(), pause: async () => {} };
-    const card = { laneDir: '/nowhere', cardPath: 'backlog/xddddd1-card.md' };
+    const card = { laneDir: tempDir(), cardPath: 'backlog/xddddd1-card.md' };
     const held = vi.fn(async () => ({ action: 'refuse', reason: 'lease-held' }));
     expect(await fileIntoBatch(card, { ...deps, admit: held, retries: 2 })).toEqual({ batched: false, reason: 'coordinator refused: lease-held' });
     expect(held).toHaveBeenCalledTimes(3);
@@ -286,7 +295,7 @@ describe('prevention batching is independent of filing', () => {
   it.each([true, false])('prevention.batchFiling=%s overrides the opposite cards switch', async (enabled) => {
     const admit = vi.fn(async () => ({ action: 'admit', batchRef: 'lane/card-batch-prevention-1' }));
     const log = vi.fn();
-    const result = await fileIntoBatch({ laneDir: '/unused', cardPath: 'backlog/x123456-card.md', kind: 'prevention' }, {
+    const result = await fileIntoBatch({ laneDir: tempDir(), cardPath: 'backlog/x123456-card.md', kind: 'prevention' }, {
       settings: settingsWith({ batchFiling: !enabled }),
       preventionSettings: resolvePreventionBatchSettings({ standard: loadCardBatchPolicy().prevention,
         repo: { batchFiling: enabled, batchWindowMinutes: 30, batchMaxCards: 4 } }),
