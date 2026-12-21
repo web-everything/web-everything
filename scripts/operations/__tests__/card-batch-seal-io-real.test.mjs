@@ -37,7 +37,7 @@ it('reads the remote head, seals red without promotion, and admits a successor w
         if (args[1] === 'open-pr') return JSON.stringify({ findings: { submit: { effects: [{ result: { outcome: 'opened', pr: 10 } }] } } });
         return '';
       };
-      expect((await publishBatch(input, { stateDir, policy, exec })).action).toBe('held');
+      expect((await publishBatch(input, { stateDir, policy, exec, auditCardHead: () => ({ ok: true }) })).action).toBe('held');
       expect(ctx.git(['rev-parse', 'HEAD'], { cwd: lane }).trim()).toBe(admitted.state.headSha);
       expect(ctx.git(['rev-parse', 'HEAD']).trim()).toBe(baseSha);
       expect(calls.some(call => call.includes('ready'))).toBe(false);
@@ -51,7 +51,7 @@ it('reads the remote head, seals red without promotion, and admits a successor w
       const path = join(stateDir, 'org-repo-prevention.json');
       writeFileSync(path, JSON.stringify({ ...next.state, headSha: baseSha }));
       calls.length = 0;
-      expect(await publishBatch(input, { stateDir, policy, exec })).toEqual({ action: 'refuse', reason: 'head-mismatch' });
+      expect(await publishBatch(input, { stateDir, policy, exec, auditCardHead: () => ({ ok: true }) })).toEqual({ action: 'refuse', reason: 'head-mismatch' });
       // Only local git reads ran (the descendant probe found a coordinator commit, so nothing was adopted).
       expect(calls.every(call => call[0] === 'git')).toBe(true);
     } finally { rmSync(stateDir, { recursive: true, force: true }); }
@@ -98,7 +98,7 @@ it.each(['card repair', 'verifier edit', 'reverted verifier edit', 'merged verif
         return '';
       };
       const result = await publishBatch({ statePath: path, laneDir: ctx.clone }, {
-        stateDir, exec, env: {}, policy: loadCardBatchPolicy({ prevention: { maxCards: 1 } }),
+        stateDir, exec, env: {}, auditCardHead: () => ({ ok: true }), policy: loadCardBatchPolicy({ prevention: { maxCards: 1 } }),
       });
       if (variant === 'card repair') {
         expect(result.action).toBe('held');

@@ -4,7 +4,7 @@
  * @description Card-batch extraction (#4703, xuz8m83) against a real bare origin and real git commits. Only GitHub
  * and the run.mjs operations are a recording double.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -55,14 +55,14 @@ describe('pushArgs', () => {
 });
 
 /** Admit three cards and mark the batch sealed with PR 50, as the seal job leaves it. */
-async function sealedBatch(ctx, stateDir) {
+async function sealedBatch(ctx, stateDir, options = {}) {
   const baseSha = ctx.git(['rev-parse', 'HEAD']).trim();
   mkdirSync(join(ctx.clone, 'backlog'), { recursive: true });
   let admitted;
   for (const [id, body] of CARDS) {
     writeFileSync(join(ctx.clone, `backlog/${id}-card.md`), `# Card ${id}\n\n${body}\n`);
     admitted = await admitCard({ laneDir: ctx.clone, baseSha, kind: 'prevention', cardId: id, idemKey: `k${id}`,
-      cardPath: `backlog/${id}-card.md`, source: { repo: 'org/repo', pr: Number(id) } }, { stateDir });
+      cardPath: `backlog/${id}-card.md`, source: { repo: 'org/repo', pr: Number(id) } }, { stateDir, ...options });
   }
   const statePath = join(stateDir, 'org-repo-prevention.json');
   atomicRecord(statePath, { ...admitted.state, kind: 'prevention', repo: 'org/repo', pr: 50, sealedAt: '2026-10-07T00:00:00.000Z',
@@ -166,7 +166,7 @@ describe('extractCard (real git)', () => {
         const citedPath = stage !== 'fresh' ? 'scripts/unrelated.mjs'
           : target === 'unrelated' ? 'backlog/5201-card.md' : target === 'parent' ? parentPath : raises[0].path;
         const input = { pr: 50, findings: [finding(citedPath)], laneDir: ctx.clone };
-        const result = await extractCard(input, { stateDir, exec: d.exec, gh: d.gh });
+        const result = await extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
         if (target === 'unrelated') {
           expect(result.action).toBe('extracted');
           ctx.git(['fetch', '--quiet', 'origin', '+refs/heads/*:refs/remotes/inspect/*']);
@@ -183,7 +183,7 @@ describe('extractCard (real git)', () => {
         expect(d.calls.some(call => call.includes('review:human'))).toBe(true);
         expect(findBatchState({ stateDir, pr: 50 }).state.headSha).toBe(admitted.state.headSha);
         const callsBeforeRetry = d.calls.length;
-        expect((await extractCard(input, { stateDir, exec: d.exec, gh: d.gh })).action).toBe('hold');
+        expect((await extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh })).action).toBe('hold');
         expect(d.calls).toHaveLength(callsBeforeRetry);
       } finally { rmSync(stateDir, { recursive: true, force: true }); }
     });
@@ -202,7 +202,7 @@ describe('extractCard (real git)', () => {
         const d = doubles();
         const refsBefore = ctx.git(['ls-remote', '--refs', 'origin']);
         const result = await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone },
-          { stateDir, exec: d.exec, gh: d.gh });
+          { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
         expect(result).toEqual({ action: 'hold', reason: 'the planned extraction member no longer belongs to this batch' });
         expect(ctx.git(['ls-remote', '--refs', 'origin'])).toBe(refsBefore);
         expect(d.calls.some(call => call[2] === 'close' || call[2] === 'open-pr')).toBe(false);
@@ -231,7 +231,7 @@ describe('extractCard (real git)', () => {
           seal: { step: 'label-on-green', reason: 'count' } });
         const d = doubles();
         const result = await extractCard({ pr: 50, findings: [finding(cardPath)], laneDir: ctx.clone },
-          { stateDir, exec: d.exec, gh: d.gh });
+          { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
         expect(result.action).toBe('extracted');
         const { ref } = result.journal.plan.standalone;
         expect(ref).not.toContain(':');
@@ -250,7 +250,7 @@ describe('extractCard (real git)', () => {
         const { baseSha, state } = await sealedBatch(ctx, stateDir);
         const { calls, exec, gh } = doubles();
         const findings = [finding('backlog/5202-card.md')];
-        const result = await extractCard({ pr: 50, findings, laneDir: ctx.clone }, { stateDir, exec, gh });
+        const result = await extractCard({ pr: 50, findings, laneDir: ctx.clone }, { stateDir, exec, gh, auditCardHead: () => ({ ok: true }) });
         expect(result.action).toBe('extracted');
         const { journal } = result;
         ctx.git(['fetch', '--quiet', 'origin', '+refs/heads/*:refs/remotes/inspect/*']);
@@ -304,17 +304,17 @@ describe('extractCard (real git)', () => {
         await sealedBatch(ctx, stateDir);
         const d = doubles();
         const input = { pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone };
-        await expect(extractCard(input, { stateDir, exec: d.exec, gh: d.gh, crashAt: 'standalone-open' })).rejects.toThrow('crash');
+        await expect(extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh, crashAt: 'standalone-open' })).rejects.toThrow('crash');
         const opensAfterCrash = d.calls.filter(call => call[2] === 'open-pr').length;
         expect(opensAfterCrash).toBe(1);
-        const result = await extractCard(input, { stateDir, exec: d.exec, gh: d.gh });
+        const result = await extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
         expect(result.action).toBe('extracted');
         // Exactly one open-pr per new head across both runs; the closed PR is closed once.
         expect(d.calls.filter(call => call[2] === 'open-pr')).toHaveLength(2);
         expect(d.calls.filter(call => call[2] === 'close')).toHaveLength(1);
         // A third run is a no-op.
         const before = d.calls.length;
-        expect((await extractCard(input, { stateDir, exec: d.exec, gh: d.gh })).action).toBe('extracted');
+        expect((await extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh })).action).toBe('extracted');
         expect(d.calls).toHaveLength(before);
         // A crash before the push rebuilds the same shas (repeatable commits), still no duplicate.
         expect(lsRemote(ctx, result.journal.plan.standalone.ref)).toBe(result.journal.plan.standalone.sha);
@@ -329,9 +329,9 @@ describe('extractCard (real git)', () => {
         await sealedBatch(ctx, stateDir);
         const d = doubles();
         const input = { pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone };
-        await expect(extractCard(input, { stateDir, exec: d.exec, gh: d.gh, crashAt: 'planned' })).rejects.toThrow('crash');
+        await expect(extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh, crashAt: 'planned' })).rejects.toThrow('crash');
         const planned = JSON.parse(readFileSync(join(stateDir, 'extractions/org-repo-50.json'), 'utf8')).plan;
-        const result = await extractCard(input, { stateDir, exec: d.exec, gh: d.gh });
+        const result = await extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
         expect(result.journal.plan.standalone.sha).toBe(planned.standalone.sha);
         expect(result.journal.plan.remainder.sha).toBe(planned.remainder.sha);
       } finally { rmSync(stateDir, { recursive: true, force: true }); }
@@ -345,7 +345,7 @@ describe('extractCard (real git)', () => {
         const { baseSha } = await sealedBatch(ctx, stateDir);
         const d = doubles();
         const input = { pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone };
-        await expect(extractCard(input, { stateDir, exec: d.exec, gh: d.gh, crashAt: 'push-0' })).rejects.toThrow('crash');
+        await expect(extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh, crashAt: 'push-0' })).rejects.toThrow('crash');
         const planned = JSON.parse(readFileSync(join(stateDir, 'extractions/org-repo-50.json'), 'utf8')).plan;
         // The standalone ref is on the remote; the remainder ref and journal.pushed are not.
         expect(lsRemote(ctx, planned.standalone.ref)).toBe(planned.standalone.sha);
@@ -353,7 +353,7 @@ describe('extractCard (real git)', () => {
         // main moves on before the retry.
         ctx.seedOriginBranch('main', { 'unrelated.md': 'main moved\n' }, 'main');
         expect(lsRemote(ctx, 'main')).not.toBe(baseSha);
-        const result = await extractCard(input, { stateDir, exec: d.exec, gh: d.gh });
+        const result = await extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
         expect(result.action).toBe('extracted');
         expect(result.journal.plan.baseSha).toBe(baseSha);
         expect(result.journal.plan.standalone.sha).toBe(planned.standalone.sha);
@@ -370,9 +370,9 @@ describe('extractCard (real git)', () => {
         await sealedBatch(ctx, stateDir);
         const d = doubles();
         const first = { pr: 50, findings: [finding('backlog/5202-card.md', { summary: 'original card finding' })], laneDir: ctx.clone };
-        await expect(extractCard(first, { stateDir, exec: d.exec, gh: d.gh, crashAt: 'push-0' })).rejects.toThrow('crash');
+        await expect(extractCard(first, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh, crashAt: 'push-0' })).rejects.toThrow('crash');
         const planned = JSON.parse(readFileSync(join(stateDir, 'extractions/org-repo-50.json'), 'utf8')).plan;
-        const result = await extractCard({ ...first, findings: [finding('backlog/5203-card.md', { summary: 'retry finding on another card' })] }, { stateDir, exec: d.exec, gh: d.gh });
+        const result = await extractCard({ ...first, findings: [finding('backlog/5203-card.md', { summary: 'retry finding on another card' })] }, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
         expect(result.action).toBe('extracted');
         expect(result.journal.plan.standalone).toEqual(planned.standalone);
         expect(result.journal.plan.remainder.sha).toBe(planned.remainder.sha);
@@ -395,7 +395,7 @@ describe('extractCard (real git)', () => {
           const squatter = `lane/card-extract-5202-${state.members[1].commitSha.slice(0, 7)}`;
           ctx.seedOriginBranch(squatter, { 'other.md': 'someone else\n' }, 'main');
           const squatterSha = lsRemote(ctx, squatter);
-          const result = await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone }, { stateDir, exec: d.exec, gh: d.gh });
+          const result = await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone }, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
           expect(result).toEqual({ action: 'refuse', reason: 'ref-exists' });
           expect(lsRemote(ctx, squatter)).toBe(squatterSha);
           expect(d.calls).toEqual([]);
@@ -414,7 +414,7 @@ describe('extractCard (real git)', () => {
           mkdirSync(join(ctx.origin, 'hooks'), { recursive: true });
           writeFileSync(hook, '#!/bin/sh\necho "non-fast-forward: ref moved" >&2\nexit 1\n');
           chmodSync(hook, 0o755);
-          const result = await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone }, { stateDir, exec: d.exec, gh: d.gh });
+          const result = await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone }, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
           expect(result).toEqual({ action: 'refuse', reason: 'ff-reject' });
           expect(d.calls).toEqual([]);
         } finally { rmSync(stateDir, { recursive: true, force: true }); }
@@ -429,7 +429,7 @@ describe('extractCard (real git)', () => {
           const d = doubles();
           mkdirSync(join(stateDir, 'extractions'), { recursive: true });
           expect(acquireLease(join(stateDir, 'extractions/org-repo-50.json.lock'), 'other-run', Date.now(), 60 * 60_000)).toBeTruthy();
-          const result = await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone }, { stateDir, exec: d.exec, gh: d.gh });
+          const result = await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone }, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
           expect(result).toEqual({ action: 'refuse', reason: 'lease-held' });
           expect(d.calls).toEqual([]);
         } finally { rmSync(stateDir, { recursive: true, force: true }); }
@@ -458,17 +458,17 @@ describe('extractCard (real git)', () => {
           const d = doubles();
           const gh = flaky(d, verb);
           const input = { pr: 50, findings: [finding('scripts/gate.mjs')], laneDir: ctx.clone };
-          await expect(extractCard(input, { stateDir, exec: d.exec, gh })).rejects.toThrow('rate limit');
+          await expect(extractCard(input, { stateDir, exec: d.exec, gh, auditCardHead: () => ({ ok: true }) })).rejects.toThrow('rate limit');
           expect(labels(d)).toHaveLength(labelsBeforeRetry);
           expect(comments(d)).toHaveLength(commentsBeforeRetry);
           // The retry finishes whichever effect is still owed, and applies each exactly once overall.
-          const result = await extractCard(input, { stateDir, exec: d.exec, gh });
+          const result = await extractCard(input, { stateDir, exec: d.exec, gh, auditCardHead: () => ({ ok: true }) });
           expect(result.action).toBe('hold');
           expect(labels(d)).toHaveLength(1);
           expect(comments(d)).toHaveLength(1);
           // Then it is settled: a further run sends nothing.
           const before = d.calls.length;
-          expect((await extractCard(input, { stateDir, exec: d.exec, gh })).action).toBe('hold');
+          expect((await extractCard(input, { stateDir, exec: d.exec, gh, auditCardHead: () => ({ ok: true }) })).action).toBe('hold');
           expect(d.calls).toHaveLength(before);
         } finally { rmSync(stateDir, { recursive: true, force: true }); }
       });
@@ -486,7 +486,7 @@ describe('extractCard (real git)', () => {
         const { state } = await sealedBatch(ctx, stateDir);
         const d = doubles();
         const refsBefore = ctx.git(['ls-remote', '--refs', 'origin']);
-        const result = await extractCard({ pr: 50, findings, laneDir: ctx.clone }, { stateDir, exec: d.exec, gh: d.gh });
+        const result = await extractCard({ pr: 50, findings, laneDir: ctx.clone }, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh });
         expect(result.action).toBe('hold');
         expect(result.reason).toBeTruthy();
         expect(ctx.git(['ls-remote', '--refs', 'origin'])).toBe(refsBefore);
@@ -495,7 +495,7 @@ describe('extractCard (real git)', () => {
         expect(readdirSync(stateDir)).not.toContain('sealed');
         // Held once: a rerun neither re-comments nor extracts.
         const before = d.calls.length;
-        expect((await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone }, { stateDir, exec: d.exec, gh: d.gh })).action).toBe('hold');
+        expect((await extractCard({ pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone }, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh })).action).toBe('hold');
         expect(d.calls).toHaveLength(before);
         expect(findBatchState({ stateDir, pr: 50 }).state.headSha).toBe(state.headSha);
       } finally { rmSync(stateDir, { recursive: true, force: true }); }
@@ -510,12 +510,200 @@ describe('extractCard (real git)', () => {
         const d = doubles();
         const input = { pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone };
         atomicRecord(statePath, { ...state, kind: 'prevention', repo: 'org/repo', pr: 50 });
-        expect(await extractCard(input, { stateDir, exec: d.exec, gh: d.gh })).toEqual({ action: 'refuse', reason: 'batch-not-sealed' });
+        expect(await extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh })).toEqual({ action: 'refuse', reason: 'batch-not-sealed' });
         atomicRecord(statePath, { ...state, kind: 'prevention', repo: 'org/repo', pr: 50, sealedAt: 'x', headSha: 'a'.repeat(40) });
-        expect(await extractCard(input, { stateDir, exec: d.exec, gh: d.gh })).toEqual({ action: 'refuse', reason: 'head-mismatch' });
+        expect(await extractCard(input, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh })).toEqual({ action: 'refuse', reason: 'head-mismatch' });
         expect(d.calls).toEqual([]);
-        expect(await extractCard({ ...input, pr: 999 }, { stateDir, exec: d.exec, gh: d.gh })).toEqual({ action: 'refuse', reason: 'unknown-batch' });
+        expect(await extractCard({ ...input, pr: 999 }, { stateDir, auditCardHead: () => ({ ok: true }), exec: d.exec, gh: d.gh })).toEqual({ action: 'refuse', reason: 'unknown-batch' });
       } finally { rmSync(stateDir, { recursive: true, force: true }); }
     });
   }, 30000);
 });
+
+
+// Audit-specific cases isolate HOME/config, time, cwd, transports and every state path.
+afterEach(() => vi.unstubAllEnvs());
+async function withAuditExtraction(test) {
+  const home = mkdtempSync(join(tmpdir(), 'extract-audit-home-'));
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  vi.stubEnv('GIT_AUTHOR_DATE', '2026-10-07T00:00:00Z');
+  vi.stubEnv('GIT_COMMITTER_DATE', '2026-10-07T00:00:00Z');
+  try {
+    await withNarrowClone(async ctx => {
+      const stateDir = join(home, 'state'); mkdirSync(stateDir);
+      let now = Date.parse('2026-10-07T00:00:00Z');
+      await sealedBatch(ctx, stateDir, { clock: () => now, remote: ctx.origin });
+      const d = doubles();
+      const journalPath = join(stateDir, 'extractions/org-repo-50.json');
+      const input = { pr: 50, findings: [finding('backlog/5202-card.md')], laneDir: ctx.clone };
+      const opts = { stateDir, exec: d.exec, gh: d.gh, clock: () => now, remote: ctx.origin,
+        auditCardHead: () => ({ ok: true }) };
+      const f = { ctx, stateDir, d, input, opts, journalPath, lockPath: journalPath + '.lock',
+        read: () => JSON.parse(readFileSync(journalPath, 'utf8')), setNow: value => { now = value; }, now: () => now };
+      await test(f);
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+const opens = d => d.calls.filter(call => call[2] === 'open-pr');
+const auditOutput = sha => JSON.stringify({ head: sha, verdict: 'NOT WEAKENED' });
+const absentFor = sha => ({ ok: false, sha, reason: 'canonical-audit-missing',
+  message: `no canonical codex-audit record for ${sha} with coverage of origin/main` });
+
+it('T6 audits both exact extracted heads after lookup and before their open-pr', async () => {
+  await withAuditExtraction(async f => {
+    const auditCardHead = vi.fn(({ ref, sha, repoDir }) => {
+      expect(repoDir).toBe(f.ctx.clone);
+      expect(f.d.calls.at(-1)).toEqual(['gh', 'pr', 'list', '--repo', 'org/repo', '--head', ref, '--state', 'all', '--json', 'number']);
+      f.d.calls.push(['audit', sha]); return { ok: true };
+    });
+    const result = await extractCard(f.input, { ...f.opts, auditCardHead });
+    expect(auditCardHead.mock.calls.map(([a]) => a.sha)).toEqual([result.journal.plan.standalone.sha, result.journal.plan.remainder.sha]);
+    for (const call of opens(f.d)) {
+      const index = f.d.calls.indexOf(call), sha = call.find(a => a.startsWith('--sha=')).slice(6);
+      expect(f.d.calls[index - 1]).toEqual(['audit', sha]);
+    }
+  });
+}, 30000);
+it.each(['standalone', 'remainder'])('T6 refuses the %s audit and preserves only previously journaled PRs', async head => {
+  await withAuditExtraction(async f => {
+    const auditCardHead = vi.fn(({ sha }) => sha === f.read().plan[head].sha ? { ok: false, reason: 'canonical-audit-failed' } : { ok: true });
+    await expect(extractCard(f.input, { ...f.opts, auditCardHead })).rejects.toThrow('canonical-audit: canonical-audit-failed');
+    expect(opens(f.d)).toHaveLength(head === 'standalone' ? 0 : 1);
+    expect(f.read().standalonePr).toBe(head === 'standalone' ? undefined : 101);
+    expect(f.read().remainderPr).toBeUndefined();
+  });
+}, 30000);
+it('T6b listed PRs skip both fetch and audit even when the remote refs have disappeared', async () => {
+  await withAuditExtraction(async f => {
+    await expect(extractCard(f.input, { ...f.opts, crashAt: 'pushed' })).rejects.toThrow('crash');
+    const { plan } = f.read();
+    for (const [i, entry] of [plan.standalone, plan.remainder].entries()) {
+      f.d.prs[entry.ref] = 201 + i;
+      f.ctx.git(['update-ref', '-d', 'refs/heads/' + entry.ref], { cwd: f.ctx.origin });
+      expect(() => f.ctx.git(['cat-file', '-e', entry.sha])).toThrow();
+    }
+    const auditCardHead = vi.fn(() => ({ ok: true }));
+    expect((await extractCard(f.input, { ...f.opts, auditCardHead })).action).toBe('extracted');
+    expect(auditCardHead).not.toHaveBeenCalled(); expect(opens(f.d)).toEqual([]);
+    for (const entry of [plan.standalone, plan.remainder]) expect(() => f.ctx.git(['cat-file', '-e', entry.sha])).toThrow();
+  });
+}, 30000);
+it('T7 fetches both absent objects into the audit checkout and audits with that cwd and exact head', async () => {
+  await withAuditExtraction(async f => {
+    await expect(extractCard(f.input, { ...f.opts, crashAt: 'pushed' })).rejects.toThrow('crash');
+    const { plan } = f.read(), audited = new Set(), auditCalls = [];
+    for (const entry of [plan.standalone, plan.remainder]) expect(() => f.ctx.git(['cat-file', '-e', entry.sha])).toThrow();
+    const check = ({ sha }) => audited.has(sha) ? { ok: true, sha } : absentFor(sha);
+    const exec = (cmd, args, options) => {
+      if (args[0].endsWith('codex-audit.mjs')) {
+        const sha = args.find(a => a.startsWith('--head=')).slice(7);
+        expect(f.ctx.git(['cat-file', '-t', sha], { cwd: options.cwd }).trim()).toBe('commit');
+        expect(options.cwd).toBe(f.ctx.clone); auditCalls.push(sha); audited.add(sha); return auditOutput(sha);
+      }
+      return f.d.exec(cmd, args, options);
+    };
+    await extractCard(f.input, { ...f.opts, auditCardHead: undefined, check, exec });
+    expect(auditCalls).toEqual([plan.standalone.sha, plan.remainder.sha]);
+    for (const entry of [plan.standalone, plan.remainder]) expect(f.ctx.git(['cat-file', '-t', entry.sha]).trim()).toBe('commit');
+  });
+}, 30000);
+it.each(['deleted', 'moved'])('T7 refuses a %s remote head on a pushed resume without audit or open', async change => {
+  await withAuditExtraction(async f => {
+    await expect(extractCard(f.input, { ...f.opts, crashAt: 'pushed' })).rejects.toThrow('crash');
+    const before = readFileSync(f.journalPath, 'utf8'), { plan } = f.read();
+    f.ctx.git(change === 'deleted' ? ['update-ref', '-d', 'refs/heads/' + plan.standalone.ref]
+      : ['update-ref', 'refs/heads/' + plan.standalone.ref, plan.baseSha], { cwd: f.ctx.origin });
+    const auditCardHead = vi.fn(() => ({ ok: true }));
+    await expect(extractCard(f.input, { ...f.opts, auditCardHead })).rejects.toThrow('canonical-audit: head-' + (change === 'deleted' ? 'unavailable' : 'mismatch'));
+    expect(auditCardHead).not.toHaveBeenCalled(); expect(opens(f.d)).toEqual([]);
+    expect(readFileSync(f.journalPath, 'utf8')).toBe(before);
+  });
+}, 30000);
+it.each(['standalone', 'remainder'].flatMap(head => ['expired', 'successor'].map(loss => [head, loss])))
+('T8 stops all effects and journal writes when the %s audit loses its lease (%s)', async (head, loss) => {
+  await withAuditExtraction(async f => {
+    let before, boundary; const audited = new Set();
+    const check = ({ sha }) => audited.has(sha) ? { ok: true, sha } : absentFor(sha);
+    const exec = (cmd, args, options) => {
+      if (args[0].endsWith('codex-audit.mjs')) {
+        const sha = args.find(a => a.startsWith('--head=')).slice(7); audited.add(sha);
+        if (sha === f.read().plan[head].sha) {
+          before = readFileSync(f.journalPath, 'utf8'); boundary = f.d.calls.length;
+          const lease = JSON.parse(readFileSync(f.lockPath, 'utf8'));
+          if (loss === 'expired') f.setNow(lease.expiresAt + 1);
+          else writeFileSync(f.lockPath, JSON.stringify({ ...lease, token: 'successor' }));
+        }
+        return auditOutput(sha);
+      }
+      return f.d.exec(cmd, args, options);
+    };
+    await expect(extractCard(f.input, { ...f.opts, auditCardHead: undefined, check, exec })).rejects.toThrow('lease-held');
+    expect(before).toEqual(expect.any(String));
+    expect(f.d.calls.slice(boundary)).toEqual([]);
+    expect(readFileSync(f.journalPath, 'utf8')).toBe(before);
+    expect(opens(f.d)).toHaveLength(head === 'standalone' ? 0 : 1);
+  });
+}, 30000);
+it('T8 refuses a short audit lease before any Codex call', async () => {
+  await withAuditExtraction(async f => {
+    const auditCardHead = vi.fn(() => ({ ok: true }));
+    await expect(extractCard(f.input, { ...f.opts, auditCardHead, leaseMs: 14 * 60_000 })).rejects.toThrow('canonical-audit: lease-short');
+    expect(auditCardHead).not.toHaveBeenCalled(); expect(opens(f.d)).toEqual([]);
+  });
+}, 30000);
+it('T8 bounds both audit and open timeouts by the live remaining lease, with explicit reserves', async () => {
+  await withAuditExtraction(async f => {
+    const audited = new Set(), initial = f.now(), timeouts = [];
+    const gh = args => {
+      if (args[1] === 'list' && !audited.size) f.setNow(initial + 16 * 60_000);
+      return f.d.gh(args);
+    };
+    const check = ({ sha }) => audited.has(sha) ? { ok: true, sha } : absentFor(sha);
+    const exec = (cmd, args, options) => {
+      if (args[0].endsWith('codex-audit.mjs')) {
+        timeouts.push(options.timeout);
+        const sha = args.find(a => a.startsWith('--head=')).slice(7); audited.add(sha);
+        f.setNow(f.now() + 60_000); return auditOutput(sha);
+      }
+      if (args[1] === 'open-pr') {
+        const expiry = JSON.parse(readFileSync(f.lockPath, 'utf8')).expiresAt;
+        expect(options.timeout).toBe(Math.min(45 * 60_000, expiry - f.now() - 60_000));
+        expect(options.timeout).toBeLessThanOrEqual(expiry - f.now() - 60_000);
+      }
+      return f.d.exec(cmd, args, options);
+    };
+    await extractCard(f.input, { ...f.opts, auditCardHead: undefined, check, exec, gh });
+    expect(timeouts).toEqual([34 * 60_000, 33 * 60_000]);
+    expect(opens(f.d)).toHaveLength(2);
+  });
+}, 30000);
+it.each(['standalone', 'remainder'])('T8b loss during %s open writes no PR or later effects; a fresh run discovers it', async head => {
+  await withAuditExtraction(async f => {
+    let before, boundary, ref;
+    const auditCardHead = vi.fn(() => { f.setNow(f.now() + 20 * 60_000); return { ok: true }; });
+    const exec = (cmd, args, options) => {
+      const result = f.d.exec(cmd, args, options);
+      if (args[1] === 'open-pr' && args.includes('--sha=' + f.read().plan[head].sha)) {
+        before = readFileSync(f.journalPath, 'utf8'); boundary = f.d.calls.length;
+        ref = f.read().plan[head].ref;
+        const lease = JSON.parse(readFileSync(f.lockPath, 'utf8'));
+        expect(options.timeout).toBe(Math.min(45 * 60_000, lease.expiresAt - f.now() - 60_000));
+        f.setNow(lease.expiresAt + 1);
+      }
+      return result;
+    };
+    await expect(extractCard(f.input, { ...f.opts, exec, auditCardHead })).rejects.toThrow('lease-held');
+    expect(f.d.calls.slice(boundary)).toEqual([]);
+    expect(readFileSync(f.journalPath, 'utf8')).toBe(before);
+    expect(f.read()[head + 'Pr']).toBeUndefined();
+    const callsBefore = f.d.calls.length, auditsBefore = auditCardHead.mock.calls.length;
+    // Deleting that ref proves the listed-PR retry cannot fetch it.
+    f.ctx.git(['update-ref', '-d', 'refs/heads/' + ref], { cwd: f.ctx.origin });
+    expect((await extractCard(f.input, { ...f.opts, auditCardHead })).action).toBe('extracted');
+    const retry = f.d.calls.slice(callsBefore);
+    expect(retry.filter(call => call[2] === 'open-pr' && call.includes('--ref=' + ref))).toEqual([]);
+    expect(auditCardHead.mock.calls.slice(auditsBefore).some(([a]) => a.ref === ref)).toBe(false);
+  });
+}, 30000);

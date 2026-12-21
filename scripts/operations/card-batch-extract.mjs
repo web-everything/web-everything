@@ -19,6 +19,7 @@ import { extractSubmitResult } from './open-pr.mjs';
 import { parseRunJsonTail } from './land-prevention-card.mjs';
 import { cardOnlyEligibility } from '../lib/card-batch-policy.mjs';
 import { raisedByMemberId, raisedByParentIds } from '../lib/raised-by.mjs';
+import { auditCardHead, leaseBudgetMs, AUDIT_RESERVE_MS, OPEN_MARGIN_MS, CAP_MS, MIN_MS } from './card-pr-audit.mjs';
 
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), '../..');
 const MARKER = 'Card-Batch: ';
@@ -293,10 +294,24 @@ export async function extractCard(input, opts = {}) {
     const openParked = async (ref, sha, body) => {
       const listed = JSON.parse(await gh(['pr', 'list', '--repo', repo, '--head', ref, '--state', 'all', '--json', 'number']) || '[]');
       if (listed[0]?.number) return listed[0].number;
+      let fetched;
+      try {
+        scratchGit(repoDir)(['fetch', '--no-tags', target, `refs/heads/${ref}`], { timeout: 30_000 });
+        fetched = scratchGit(repoDir)(['rev-parse', '--verify', 'FETCH_HEAD^{commit}'], { timeout: 30_000 }).trim();
+      } catch (error) { throw new Error('canonical-audit: head-unavailable', { cause: error }); }
+      if (fetched !== sha) throw new Error('canonical-audit: head-mismatch');
+      const budget = reserveMs => leaseBudgetMs({ expiresAt: lease.expiresAt, now: now(), reserveMs, capMs: CAP_MS, minMs: MIN_MS });
+      const timeoutMs = budget(AUDIT_RESERVE_MS);
+      if (timeoutMs === null) throw new Error('canonical-audit: lease-short');
+      const admission = await (opts.auditCardHead ?? auditCardHead)({ repoDir, ref, sha, exec, check: opts.check, timeoutMs });
+      if (admission?.ok !== true) throw new Error(`canonical-audit: ${admission?.reason ?? 'canonical-audit-unadmitted'}`);
+      if (!held()) throw new Error('lease-held');
+      const openTimeout = budget(OPEN_MARGIN_MS);
+      if (openTimeout === null) throw new Error('canonical-audit: lease-short');
       let report;
       try {
         report = parseRunJsonTail(await exec('node', [join(repoDir, 'scripts/operations/run.mjs'), 'open-pr', `--ref=${ref}`,
-          `--sha=${sha}`, `--bodyFile=${bodyFile(body)}`, '--mode=park', '--json'], { cwd: repoDir, timeout: 45 * 60_000 }));
+          `--sha=${sha}`, `--bodyFile=${bodyFile(body)}`, '--mode=park', '--json'], { cwd: repoDir, timeout: openTimeout }));
       } catch (error) { report = parseRunJsonTail(error.stdout); if (!report) throw error; }
       const submit = extractSubmitResult(report);
       if (submit.outcome !== 'opened' || !submit.pr) throw new Error(submit.reason ?? 'open-pr unrun');
