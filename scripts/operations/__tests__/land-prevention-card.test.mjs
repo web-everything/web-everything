@@ -295,7 +295,9 @@ describe('landPreventionCard — canonical audit before publication', () => {
         assertInjectedOnly(calls, reads);
       }
       expect(policy).toHaveBeenCalled();
-      expect(() => readFileSync(join(home, 'guard-probe'))).toThrow('unexpected real filesystem read');
+      // Probe the spied property directly: Vitest can retain the original named import
+      // even after syncBuiltinESMExports(), which would read the host instead.
+      expect(() => fs.readFileSync(join(home, 'guard-probe'))).toThrow('unexpected real filesystem read');
       expect(spies[0]).toHaveBeenCalledOnce();
     });
   });
