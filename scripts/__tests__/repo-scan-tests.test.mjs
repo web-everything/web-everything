@@ -572,12 +572,22 @@ describe('trackedTests pathspec environment (REPO-SCAN-LIST-2)', () => {
   }));
   it('guardListing refuses an empty listing or one without its own path', () => {
     for (const [listed, env, count, variable] of [['', { GIT_LITERAL_PATHSPECS: '1' }, 0, keys[0]],
-      ['one.test.mjs\0two.test.mjs\0', {}, 2, 'none']]) {
+      ['one.test.mjs\0two.test.mjs\0', {}, 2, 'none'],
+      ['one.test.mjs\0two.test.mjs\0three.test.mjs\0', { GIT_GLOB_PATHSPECS: '1', GIT_ICASE_PATHSPECS: '1' },
+        3, 'GIT_GLOB_PATHSPECS, GIT_ICASE_PATHSPECS']]) {
       const run = (_command, args) => args.includes('-co') ? listed : '';
-      const check = () => guardListing(run, () => Buffer.from(''), env);
-      expect(check).toThrow(self);
-      expect(check).toThrow(String(count));
-      expect(check).toThrow(variable);
+      let error;
+      try {
+        guardListing(run, () => Buffer.from(''), env);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      const match = /^REPO-SCAN-LIST-2: missing (\S+); listing length (\d+); pathspec variables set: (.+)$/.exec(error.message);
+      expect(match).not.toBeNull();
+      expect(match[1]).toBe(self);
+      expect(Number(match[2])).toBe(count);
+      expect(match[3]).toBe(variable);
     }
   });
   it('every git call gets the supplied environment minus exactly the four keys', () => withFixture(({ cwd }) => {
