@@ -45,13 +45,25 @@ function assertNoCommonDir(repo) {
   throw new Error('seat pool store must not contain commondir');
 }
 
-/** Is any process's working directory inside `dir`? Unknown disables pooling, rather than allocating more slots. */
-export function slotBusy(dir, run = spawnSync) {
+/** Preserve the cause of an unknown cwd probe without running it twice. */
+function probeSlotResult(dir, run) {
   let real;
-  try { real = realpathSync(dir); } catch { return false; }
+  try { real = realpathSync(dir); } catch (error) {
+    return { state: error.code === 'ENOENT' ? 'free' : 'unknown', cause: `realpath ${error.code}` };
+  }
   const r = run('lsof', ['-a', '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
-  if (r.error || (r.status !== 0 && r.status !== 1)) throw new Error(`seat pool lsof unavailable: ${r.error?.message ?? `exit ${r.status}`}`);
-  return String(r.stdout).split('\n').some((l) => l.startsWith('n') && (l.slice(1) === real || l.slice(1).startsWith(`${real}/`)));
+  if (r.error || (r.status !== 0 && r.status !== 1)) return { state: 'unknown', cause: r.error?.message ?? `exit ${r.status}` };
+  return { state: String(r.stdout).split('\n').some((l) => l.startsWith('n') && (l.slice(1) === real || l.slice(1).startsWith(`${real}/`))) ? 'busy' : 'free' };
+}
+
+/** Is a process's cwd inside `dir`? Only an absent directory is free without lsof. */
+export function probeSlot(dir, run = spawnSync) { return probeSlotResult(dir, run).state; }
+
+/** Keep the throwing contract for callers that cannot use an unknown probe. */
+export function slotBusy(dir, run = spawnSync) {
+  const result = probeSlotResult(dir, run);
+  if (result.state === 'unknown') throw new Error(`seat pool lsof unavailable: ${result.cause}`);
+  return result.state === 'busy';
 }
 
 /** `repo.git/worktrees`, when present, must be a real owned directory holding no links, before git writes into it. */
@@ -151,7 +163,6 @@ function validateSlot(p, dir) {
  * @returns {{dir:string, slotDir:string, reused:boolean, release:()=>void}}
  */
 export function acquireSeatSlot({ lanePath, rev, poolDir = defaultPoolDir(), now = Date.now, keep = SEAT_POOL_KEEP, leaseMs = SEAT_LEASE_DEFAULT_MS, runLsof = spawnSync } = {}) {
-  slotBusy(lanePath, runLsof); // availability check before even a cold pool can allocate a worktree
   const p = paths(poolDir);
   for (const d of [poolDir, p.slots, p.locks, p.state, p.views]) ownPrivateDir(d);
   // Validate before Git ever touches it: a planted `repo.git` link must never reach `git init`.
@@ -178,11 +189,17 @@ export function acquireSeatSlot({ lanePath, rev, poolDir = defaultPoolDir(), now
   const next = known.length < SEAT_POOL_MAX_SLOTS
     ? Array.from({ length: SEAT_POOL_MAX_SLOTS }, (_, i) => i + 1).find(n => !known.includes(n)) : undefined;
   const order = [...usable.filter((n) => readRev(p, n) === rev), ...usable.filter((n) => readRev(p, n) !== rev), ...(next ? [next] : [])];
+  let blind; // Cache only unknown: a free answer must always be probed again after taking the lock.
   for (const n of order) {
+    const dir = join(p.slots, `slot-${n}`);
+    if (blind !== undefined && (lstatOrNull(dir) || (n === next && known.length >= keep))) continue;
     const lockDir = join(p.locks, `slot-${n}`);
     const token = randomUUID();
-    if (!tryLock(lockDir, now, token, leaseMs, () => slotBusy(join(p.slots, `slot-${n}`), runLsof))) continue;
-    const dir = join(p.slots, `slot-${n}`);
+    if (!tryLock(lockDir, now, token, leaseMs, () => {
+      const result = probeSlotResult(dir, runLsof);
+      if (result.state === 'unknown') blind ??= result.cause;
+      return result.state !== 'free';
+    })) continue;
     // Idempotent and token-checked: a repeated release can never free a lock that a later seat now holds.
     const view = join(p.views, token);
     let released = false;
@@ -197,7 +214,11 @@ export function acquireSeatSlot({ lanePath, rev, poolDir = defaultPoolDir(), now
     // A free lock does not exclude a surviving descendant. A failed probe must also release this new lock.
     try {
       if (lstatOrNull(join(p.state, `slot-${n}.bad`))) { release(); continue; } // re-read after the lock
-      if (lstatOrNull(dir) && slotBusy(dir, runLsof)) { release(); continue; }
+      if (lstatOrNull(dir)) {
+        const result = probeSlotResult(dir, runLsof);
+        if (result.state === 'unknown') blind ??= result.cause;
+        if (result.state !== 'free') { release(); continue; }
+      }
     } catch (error) { release(); throw error; }
     try {
       const reused = existsSync(join(dir, '.git')) && readRev(p, n) === rev;
@@ -236,7 +257,7 @@ export function acquireSeatSlot({ lanePath, rev, poolDir = defaultPoolDir(), now
       } finally { release(); }
     }
   }
-  throw new Error('no review seat slot could be claimed');
+  throw new Error(`no review seat slot could be claimed${blind !== undefined ? ` (seat pool lsof unavailable: ${blind})` : ''}`);
 }
 
 /** Remove idle slots beyond `keep` (oldest first) and any idle longer than maxIdleMs. Best effort, never throws. */
