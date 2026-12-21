@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** S1.4: complete, stable ledger evidence including gh-throttle's single .1 rotation. */
 import * as nodeFs from 'node:fs';
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const MAX_BYTES = 16 * 1024 * 1024;
 const validTime = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(s)
@@ -8,9 +9,17 @@ const validTime = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2
 const bound = (v) => Number.isSafeInteger(v) && v >= 0;
 const refuse = (reason) => ({ code: 2, reason });
 const same = (a, b) => a && b && a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs;
+// Only gh-throttle's exact five-key rotation line for this ledger is housekeeping.
+// ts is validated before this exemption; ledger excerpts must retain their basename.
+const rotationLine = (r, kept) => Object.keys(r).sort().join(',') === 'kept,maxBytes,outcome,rotatedBytes,ts'
+  && r.outcome === 'log_rotated'
+  && Number.isSafeInteger(r.maxBytes) && r.maxBytes >= 0
+  && Number.isSafeInteger(r.rotatedBytes) && r.rotatedBytes > r.maxBytes
+  && r.kept === kept;
 export function checkWindow(path, { caller, start, end, min = 1, max = Number.MAX_SAFE_INTEGER, fs = nodeFs } = {}) {
   if (!bound(min) || !bound(max) || min > max) return refuse('invalid-bound');
   if (!validTime(start) || !validTime(end) || Date.parse(start) >= Date.parse(end) || typeof caller !== 'string' || !caller) return refuse('invalid-window');
+  const kept = basename(path) + '.1';
   const paths = [path + '.1', path], before = [], data = [];
   const stat = (p) => { try { return fs.lstatSync(p); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } };
   try {
@@ -48,7 +57,7 @@ export function checkWindow(path, { caller, start, end, min = 1, max = Number.MA
       const at = Date.parse(r.ts); if (index === oldestIndex) oldestAt = Math.min(oldestAt, at); latest = Math.max(latest, at);
       if (at < from || at >= to) continue;
       if (typeof r.caller !== 'string' || !r.caller) {
-        if (r.outcome !== 'log_rotated' || Object.hasOwn(r, 'event') || r.ok === false) { uncallered++; const event = String(r.event ?? r.outcome ?? 'unknown'); events[event] = (events[event] ?? 0) + 1; }
+        if (!rotationLine(r, kept)) { uncallered++; const event = String(r.event ?? r.outcome ?? 'unknown'); events[event] = (events[event] ?? 0) + 1; }
         continue;
       }
       if (r.caller !== caller) continue;

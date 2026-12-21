@@ -2,13 +2,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { checkWindow, main } from '../gate-ledger-window.mjs';
 import { rotateGhCallLogIfLarge } from '../../lib/gh-throttle.mjs';
 const roots = [];
 const START = '2026-12-15T10:00:00.000Z', END = '2026-12-15T11:00:00.000Z';
 const row = (ts = START, extra = {}) => ({ ts, caller: 'daemon-host-gate.mjs', ok: true, ...extra });
 const opts = { start: START, end: END, caller: 'daemon-host-gate.mjs', min: 1, max: 3 };
+const W = { ts: START, outcome: 'log_rotated', rotatedBytes: 67108865, maxBytes: 67108864, kept: 'calls.jsonl.1' };
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 function fixture(live = [row('2026-12-15T09:59:59.000Z'), row(), row(END)], rotated) {
   const root = fs.mkdtempSync(join(tmpdir(), 'gate-ledger-')); roots.push(root);
@@ -43,6 +44,50 @@ describe('bounded ledger proof', () => {
   it('an in-window log_rotated record without a caller does not fail the window', () => {
     const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), { ts: START, outcome: 'log_rotated', rotatedBytes: 67108865, maxBytes: 67108864, kept: 'calls.jsonl.1' }, row(END)]);
     expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 0, reason: 'pass', calls: 1, notOk: 0, uncallered: 0, events: {} });
+  });
+  it.each([
+    ['bare outcome', { ts: START, outcome: 'log_rotated' }],
+    ['extra ok: true', { ...W, ok: true }],
+    ['extra ok: null', { ...W, ok: null }],
+    ['empty caller', { ...W, caller: '' }],
+    ['non-string caller', { ...W, caller: 42 }],
+    ['extra error', { ...W, error: 'HTTP 403' }],
+    ['extra points', { ...W, points: 5 }],
+    ['string byte count', { ...W, rotatedBytes: '67108865' }],
+    ['another ledger', { ...W, kept: 'other.jsonl.1' }],
+    ['missing kept', { ts: START, outcome: 'log_rotated', rotatedBytes: 67108865, maxBytes: 67108864 }],
+    ['not over the limit', { ...W, rotatedBytes: 67108864 }],
+    ['negative limit', { ...W, maxBytes: -1 }],
+    ['non-integer byte count', { ...W, rotatedBytes: 1.5, maxBytes: 1 }],
+    ['string limit', { ...W, maxBytes: '67108864' }],
+    ['unsafe integer', { ...W, rotatedBytes: 2 ** 53 }],
+  ])('a malformed caller-less log_rotated record still fails the window: %s', (_label, record) => {
+    const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), record, row(END)]);
+    expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 1, reason: 'uncallered-record', calls: 1, notOk: 0, uncallered: 1, coverage: true, events: { log_rotated: 1 } });
+  });
+  it('an exact writer-shape rotation line passes in any key order and in either file', () => {
+    const reverse = Object.fromEntries(Object.entries(W).reverse());
+    const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), reverse, row(END)]);
+    expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 0, reason: 'pass', uncallered: 0, events: {} });
+    const split = fixture([row('2026-12-15T10:40:00.000Z'), row(END)], [
+      row('2026-12-15T09:59:59.000Z'), { ...W, ts: '2026-12-15T10:10:00.000Z' }, row('2026-12-15T10:20:00.000Z'),
+    ]);
+    expect(checkWindow(split.path, { ...opts, fs })).toMatchObject({ code: 0, calls: 2, uncallered: 0, coverage: true });
+  });
+  it('the exemption is bound to the checked ledger name', () => {
+    const h = fixture(); const path = join(dirname(h.path), 'ledger.jsonl');
+    h.write(path, [row('2026-12-15T09:59:59.000Z'), row()]);
+    expect(rotateGhCallLogIfLarge(path, { maxBytes: 1, nowIso: '2026-12-15T10:30:00.000Z' })).toBe(true);
+    const rotation = JSON.parse(fs.readFileSync(path, 'utf8').trim());
+    expect(rotation.kept).toBe('ledger.jsonl.1');
+    fs.appendFileSync(path, [row('2026-12-15T10:45:00.000Z'), row(END)].map((r) => JSON.stringify(r)).join('\n') + '\n');
+    expect(checkWindow(path, { ...opts, fs })).toMatchObject({ code: 0, reason: 'pass', uncallered: 0 });
+    const copied = fixture([row('2026-12-15T09:59:59.000Z'), row(), rotation, row(END)]);
+    expect(checkWindow(copied.path, { ...opts, fs })).toMatchObject({ code: 1, reason: 'uncallered-record', calls: 1, notOk: 0, uncallered: 1, coverage: true, events: { log_rotated: 1 } });
+  });
+  it('a writer-shaped caller-less record with another outcome still fails the window', () => {
+    const h = fixture([row('2026-12-15T09:59:59.000Z'), row(), { ...W, outcome: 'points_bypass' }, row(END)]);
+    expect(checkWindow(h.path, { ...opts, fs })).toMatchObject({ code: 1, reason: 'uncallered-record', calls: 1, notOk: 0, uncallered: 1, coverage: true, events: { points_bypass: 1 } });
   });
   it.each([
     ['a conflicting event and ok: false', { event: 'points_bypass', ok: false }, 'points_bypass'],
