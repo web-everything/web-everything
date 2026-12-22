@@ -36,9 +36,13 @@ fn hostname(v: &str) -> bool {
 fn parse_policy(bytes: &[u8]) -> Result<Policy, Failure> {
     if bytes.len() > FILE_BYTES { return Err(LIMIT); }
     let p: Policy = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    // Derived structs also accept positional arrays; the contract is objects only.
+    let shape: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    if !shape.is_object() { return Err(INVALID); }
     if p.version != 1.0 { return Err(INVALID); }
     if p.patterns.len() < 2 { return Err(INVALID); }
     if p.patterns.len() > 128 { return Err(LIMIT); }
+    if !shape["patterns"].as_array().is_some_and(|rows| rows.iter().all(|r| r.is_object())) { return Err(INVALID); }
     let mut seen = HashSet::new();
     let (mut email, mut service, mut total) = (false, false, 0);
     for row in &p.patterns {
@@ -133,6 +137,14 @@ mod tests {
         }
         invalid.push(s.replace("kiln.example.invalid", "\\ud800.invalid").into_bytes());
         invalid.push(s.replace("kiln.example.invalid", "\\u00e9.invalid").into_bytes());
+        let (e, v) = (&p["patterns"][0], &p["patterns"][1]);
+        let (ea, va) = (json!(["email", e["value"].clone()]), json!(["service", v["value"].clone()]));
+        for q in [json!([1, [ea.clone(), va.clone()]]), json!([1, p["patterns"].clone()]),
+            json!({"version":1,"patterns":[ea, v.clone()]}), json!({"version":1,"patterns":[e.clone(), va]})] {
+            invalid.push(q.to_string().into_bytes());
+        }
+        let many: Vec<Value> = (0..129).map(|i| if i == 0 { e.clone() } else { json!({"category":"service","value":format!("s{i}.invalid")}) }).collect();
+        invalid.push(json!([1, many]).to_string().into_bytes());
         for bytes in invalid { assert!(matches!(parse_policy(&bytes), Err(INVALID))); }
         for version in ["1.0", "1e0"] { assert!(parse_policy(s.replace("\"version\":1", &format!("\"version\":{version}")).as_bytes()).is_ok()); }
         for value in [format!("{}.invalid", "a".repeat(63)), format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(62))] {
@@ -158,6 +170,8 @@ mod tests {
         let mut large = Counting { bytes: 0, header: std::io::Cursor::new(b"65537\n".to_vec()) };
         assert_eq!(scan(&mut large), Err(LIMIT)); assert_eq!(large.bytes, 6);
         assert_eq!(scan(&mut frame(&raw(), &vec![b'x'; TEXT_BYTES + 1]).as_slice()), Err(INPUT_LIMIT));
+        let rows: Vec<Value> = (0..129).map(|i| if i == 0 { json!(["email", policy()["patterns"][0]["value"].clone()]) } else { json!(["service", format!("s{i}.invalid")]) }).collect();
+        assert!(matches!(parse_policy(json!({"version":1,"patterns":rows}).to_string().as_bytes()), Err(LIMIT)));
         for (count, total) in [(128, 0), (129, 0), (128, 16384), (128, 16385)] {
             let mut q = policy(); let rows = q["patterns"].as_array_mut().unwrap(); rows.truncate(1);
             for i in 1..count { rows.push(json!({"category":"service", "value":format!("s{i}.invalid")})); }
