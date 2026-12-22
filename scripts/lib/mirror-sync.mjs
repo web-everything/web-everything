@@ -67,7 +67,8 @@ export async function syncMirror({
   const packLooseObjects = async () => {
     try {
       const args = [`--git-dir=${mirrorPath}`, 'maintenance', 'run', '--task=loose-objects', '--quiet'];
-      let packed = true;
+      // Git skips a locked repository and still exits 0, so a held lock is not a successful pack.
+      let packed = !existsSync(join(mirrorPath, 'objects', 'maintenance.lock'));
       for (let pass = 0; packed && pass < 2; pass += 1) {
         const outcome = await run([...args], { timeoutMs: fetchTimeoutMs });
         packed = !outcome?.error && outcome?.status === 0;

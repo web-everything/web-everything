@@ -387,6 +387,16 @@ describe('syncMirror loose-object packing', () => {
     expect(JSON.stringify(f.log.mock.calls)).not.toContain('secret-git-output');
   });
 
+  it('a held maintenance.lock is a failed pack: git would skip with exit 0', async () => {
+    const f = fixture();
+    mkdirSync(join(f.mirrorPath, 'objects'));
+    writeFileSync(join(f.mirrorPath, 'objects', 'maintenance.lock'), '');
+    expect(await f.sync({}, { logLines: 2 })).toEqual({ status: 'synced' });
+    expect(packCalls(f)).toHaveLength(0);
+    expect(state(f).value).toEqual({ lastSyncAt: START });
+    expect(f.emit).toHaveBeenCalledWith({ type: 'mirror-pack-failed', reason: 'pack failed' });
+  });
+
   it('pack failure with no earlier pack leaves no lastPackAt and retries after the next fetch', async () => {
     const f = fixture();
     f.packResult = bad;
