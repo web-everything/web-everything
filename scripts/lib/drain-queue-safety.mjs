@@ -13,6 +13,7 @@ import { cascadePolicy, formatCascadeSourcesLine } from './policy-cascade.mjs';
 import { readSharedFreeze } from './red-main-freeze-shared.mjs';
 import { readSettings } from './settings-files.mjs';
 import { readMergeQueueState } from './merge-queue-enqueue.mjs';
+import { drainQueueRemovalMarker } from './drain-removal-supersession.mjs';
 import { redTeamForHead, isPublishableRedTeamResult, readRedTeamDisposition, readRedTeamProbes, redTeamHoldPendingOnly } from './red-team-gate.mjs';
 import { readQuarantine } from './red-main-quarantine-io.mjs';
 import { activeEntries, parseVitestFailures, QUARANTINE_SAFETY_NET_DEFAULTS } from './red-main-quarantine.mjs';
@@ -1782,7 +1783,8 @@ export function redTeamEnqueueHold({ ok, reason, loopPayload, comments, pr, head
 }
 
 /** Membership is authoritative both before and after the mutation. A retry after success posts no duplicate. */
-export function dequeueSentBack({ repo, pr, reason, exec = execFileSync, log = () => {} } = {}) {
+export function dequeueSentBack({ repo, pr, reason, cause = 'send-back', exec = execFileSync, log = () => {} } = {}) {
+  if (!['stuck', 'send-back'].includes(cause)) throw Error('dequeue: unknown removal cause');
   const readJson = args => JSON.parse(exec('gh', args, { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] }));
   const before = readMergeQueueState({ repo, pr, readJson });
   if (before.error) throw new Error(before.error);
@@ -1796,7 +1798,8 @@ export function dequeueSentBack({ repo, pr, reason, exec = execFileSync, log = (
   if (after.error || after.inQueue !== false) throw new Error(`dequeue unconfirmed: ${after.error ?? 'isInMergeQueue is still true'}`);
   log(`merge-queue: dequeued ${repo}#${pr}: ${reason} (isInMergeQueue=false)`);
   try {
-    exec('gh', ['pr', 'comment', String(pr), '--repo', repo, '--body', `Removed from the merge queue: ${reason}.`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const marker = drainQueueRemovalMarker({ pr, before: before.head, after: after.head, cause });
+    exec('gh', ['pr', 'comment', String(pr), '--repo', repo, '--body', `Removed from the merge queue: ${reason}.\n\n${marker}`], { encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (e) {
     log(`⚠ merge-queue comment #${pr} failed (${String(e?.message ?? e).split('\n')[0]}) — removal confirmed`);
   }

@@ -212,6 +212,20 @@ function sweepIo({ nodes = [node({ state: 'UNMERGEABLE' })], queueError, queueRe
 }
 
 describe('sweepStuckEntries', () => {
+  it.each(['unmergeable', 'standards-failed-twice', 'rebuilds'])('DR-producer classifies %s as stuck', kind => {
+    const rebuilt = 'b'.repeat(40);
+    const standards = kind === 'standards-failed-twice';
+    const h = sweepIo({
+      nodes: [node({ state: kind === 'unmergeable' ? 'UNMERGEABLE' : 'AWAITING_CHECKS',
+        headCommit: { oid: rebuilt, statusCheckRollup: { state: standards ? 'FAILURE' : 'PENDING' } },
+        checks: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: standards
+          ? [{ __typename: 'CheckRun', name: 'standards', conclusion: 'FAILURE' }] : [] } } },
+      })],
+      state: JSON.stringify({ 5977: { oid, count: 2, enqueuedAt, fails: standards ? [oid] : [] } }),
+    });
+    expect(h.run()).toEqual({ dequeued: [5977] });
+    expect(h.timeline.find(([event]) => event === 'comment')[2]).toContain('<!-- drain-queue-removal: pr=5977 head=unknown cause=stuck -->');
+  });
   it('records confirmed removals and clears history even when a PR comment fails', () => {
     const h = sweepIo({ commentFail: [5977], nodes: [node({ state: 'UNMERGEABLE' }), node({ state: 'UNMERGEABLE', pullRequest: { number: 5962 } })] });
     expect(h.run()).toEqual({ dequeued: [5977, 5962] });
