@@ -38,7 +38,7 @@ describe('spec test picker', () => {
 
   it('CLI picks direct, one-step and data tests, ignores whole-line comments, and discovers new tests on every run', () => fixture(({ write, cli }) => {
     for (const [path, text] of Object.entries(readers)) write(path, text);
-    expect(lines(cli('--list'))).toEqual(['direct.test.mjs', 'one.test.mjs', 'src/_data/intents/__tests__/always.test.mjs']);
+    expect(lines(cli('--list'))).toEqual(['direct.test.mjs', 'one.test.mjs', 'src/_data/intents/__tests__/always.test.mjs', 'two.test.mjs']);
     write('new.test.mjs', 'const x = "_data";');
     const all = lines(cli('--list'));
     expect(all).toContain('new.test.mjs');
@@ -67,5 +67,74 @@ describe('spec test picker', () => {
       expect(() => pickSpecTests(['missing.test.mjs'], { repoRoot: root })).toThrow();
       expect(() => pickSpecTests(['a.test.mjs'], { repoRoot: root, read: path => { if (path.endsWith('reader.mjs')) throw new Error('unreadable'); return 'import "./reader.mjs";'; } })).toThrow(/unreadable/);
     });
+  });
+
+  const list = tree => fixture(({ write, cli }) => { for (const [path, text] of Object.entries(tree)) write(path, text); return lines(cli('--list')); });
+  const seed = { 'direct.test.mjs': 'const glob = "src/_data/*/x.json";' };
+
+  it('picks a test that reads spec data through two or more imported helpers', () => {
+    expect(list({ ...seed, 'deep.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': 'import "./b.mjs";', 'lib/b.mjs': 'export { load } from "./c.mjs";',
+      'lib/c.mjs': 'export const load = () => "src/_data/intents/x.json";' })).toEqual(['deep.test.mjs', 'direct.test.mjs']);
+  });
+
+  it('follows the script a test names, then its imports, but not a path in a list inside a helper', () => {
+    expect(list({ ...seed, 'spawn.test.mjs': 'const script = "lib/cli.mjs";', 'lib/cli.mjs': 'import "./b.mjs";', 'lib/b.mjs': 'import "./c.mjs";',
+      'lib/c.mjs': 'const data = "src/_data/intents/x.json";', 'plain.test.mjs': 'import "./lib/lists.mjs";', 'lib/lists.mjs': 'import "./more.mjs"; const x = 1;',
+      'lib/more.mjs': 'const known = ["lib/c.mjs"];' })).toEqual(['direct.test.mjs', 'spawn.test.mjs']);
+  });
+
+  it('does not count the card loader or a name-only helper as a spec reader', () => {
+    expect(list({ ...seed, 'cards.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': 'import "./cards.mjs";', 'lib/cards.mjs': "const p = join(root, 'src', '_data', 'backlog.js');",
+      'policy.test.mjs': 'import "./lib/p.mjs";', 'lib/p.mjs': 'import "../scripts/lib/provider-routing.mjs";', 'scripts/lib/provider-routing.mjs': 'const dirs = ["src/_data/"];' })).toEqual(['direct.test.mjs']);
+  });
+
+  it.each([
+    ['a computed import in the test', { 'odd.test.mjs': 'const p = "x"; await import(p);' }],
+    ['a computed import in a deep helper', { 'odd.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': 'import "./b.mjs";', 'lib/b.mjs': 'export const get = p => import(p);' }],
+    ['a computed require through createRequire', { 'odd.test.mjs': 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load(name);' }],
+  ])('runs a test with %s, because its target is unknown', (_, tree) => {
+    expect(list({ ...seed, ...tree })).toEqual(['direct.test.mjs', 'odd.test.mjs']);
+  });
+
+  it('does not treat a literal createRequire load as doubt', () => {
+    expect(list({ ...seed, 'ok.test.mjs': 'import { createRequire } from "node:module"; createRequire(import.meta.url)("./x.cjs");', 'x.cjs': 'module.exports = 1;' })).toEqual(['direct.test.mjs']);
+  });
+
+  it('sees code after a block comment that closes on the same line', () => {
+    expect(list({ ...seed, 'a.test.mjs': '/* note */ const p = "src/_data/x.json";', 'b.test.mjs': '/*\n * note */ const p = "src/_data/x.json";',
+      'c.test.mjs': '/*\n*/ const p = "src/_data/x.json";', 'no.test.mjs': '/* a */ /* _data */ // _data\n /* _data */' })).toEqual(['a.test.mjs', 'b.test.mjs', 'c.test.mjs', 'direct.test.mjs']);
+  });
+
+  it('limits reader and computed-load exceptions to the audited paths in a temporary tree', async () => {
+    const { CARD_LOADER, NAME_ONLY, KNOWN_LOADS, moduleLoads } = await import('../spec-tests.mjs');
+    expect(CARD_LOADER).toBe('src/_data/backlog.js');
+    const nameOnly = [
+      'scripts/ci-card-only.mjs', 'scripts/lib/review-escalation.mjs', 'scripts/lib/review-care-exempt-paths.mjs',
+      'scripts/lib/review-ui-fast-lane.mjs', 'scripts/lib/dispatch-task-type.mjs', 'scripts/lib/provider-routing.mjs',
+      'scripts/lib/citation-check.mjs', 'scripts/lib/hotpatch-guards.mjs', 'scripts/readiness/lane-partition.mjs',
+      'scripts/readiness/test-selection.mjs', 'scripts/check-standards-rules.mjs', 'scripts/lane-drain.mjs',
+      'scripts/operations/explore-io.mjs',
+    ];
+    const knownLoads = ['scripts/readiness/remote-client-import.cjs', 'scripts/operations/run.mjs'];
+    expect(Object.keys(NAME_ONLY)).toEqual(nameOnly);
+    expect(Object.keys(KNOWN_LOADS)).toEqual(knownLoads);
+    const tree = { ...seed,
+      'entry.test.mjs': 'import "./lib/bridge.mjs";',
+      'lib/bridge.mjs': 'import "./entry.mjs";',
+      'lib/entry.mjs': [...nameOnly, ...knownLoads, CARD_LOADER].map(path => `import "../${path}";`).join('\n'),
+      [CARD_LOADER]: 'loadDataRegistry("projects"); import(unknown);',
+    };
+    for (const path of nameOnly) tree[path] = 'const prefixes = ["src/_data/"];';
+    for (const path of knownLoads) {
+      tree[path] = 'const load = p => import(p);';
+      expect(moduleLoads(path, tree[path]).computed, path).toBe(true);
+    }
+    expect(list(tree)).toEqual(['direct.test.mjs']);
+    // Unlisted helpers remain conservative for both spec reads and computed loads.
+    tree['lib/entry.mjs'] += '\nimport "./unlisted.mjs";';
+    tree['lib/unlisted.mjs'] = 'const prefixes = ["src/_data/"];';
+    expect(list(tree)).toEqual(['direct.test.mjs', 'entry.test.mjs']);
+    tree['lib/unlisted.mjs'] = 'const load = p => import(p);';
+    expect(list(tree)).toEqual(['direct.test.mjs', 'entry.test.mjs']);
   });
 });

@@ -1,36 +1,125 @@
 #!/usr/bin/env node
-/** Discover the one-hop spec-data readers on each run. No workflow consumes this yet.
+/** Discover the tests that can read spec data, on each run. No workflow consumes this yet.
  * Usage: spec-tests.mjs --list | --part=<i>/<N> [--root=<checkout>]
  * Incomplete or empty evidence is an error: callers must run the full suite instead.
  */
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { createPathScan } from './coverage-reach.mjs';
 import { REPO_ROOT, listUnitTestFiles, loadTimings, assignByTime, ambiguousFilters } from './shard-assign.mjs';
 
-const namesData = text => text.split(/\r?\n/).some(line => !/^\s*(?:\/\/|\*|\/\*)/.test(line) && line.includes('_data'));
+/** Drop comments that open a line, but keep the code after a block comment that closes on that line. */
+const codeOf = (line) => {
+  let rest = line.replace(/^\s*\*(?!\/)(?:(?!\*\/).)*\*\//, '').replace(/^\s*\*\//, '');
+  for (let next; (next = rest.replace(/^\s*\/\*(?:(?!\*\/).)*\*\//, '')) !== rest;) rest = next;
+  return /^\s*(?:\/\/|\*|\/\*)/.test(rest) ? '' : rest;
+};
+const namesData = text => text.split(/\r?\n/).some(line => codeOf(line).includes('_data'));
 
-/** Read every candidate and its direct dependencies; an opaque scan alone cannot prove readability. */
+/** The card loader reads only projects/ and demos/, which are not spec data (see isSpecDataPath). */
+export const CARD_LOADER = 'src/_data/backlog.js';
+const CARD_LOADER_PATH = /_data(?:\/|['"`]\s*,\s*['"`])backlog\.js/g;
+
+/** Helpers that name `_data` without reading spec data. An unlisted helper counts as a reader, so forgetting
+ * one here costs time and never drops a test. Only a full-suite diff can change these files. */
+export const NAME_ONLY = Object.freeze({
+  'scripts/ci-card-only.mjs': 'path pattern',
+  'scripts/lib/review-escalation.mjs': 'path pattern',
+  'scripts/lib/review-care-exempt-paths.mjs': 'path list',
+  'scripts/lib/review-ui-fast-lane.mjs': 'path pattern',
+  'scripts/lib/dispatch-task-type.mjs': 'path prefixes',
+  'scripts/lib/provider-routing.mjs': 'path prefixes',
+  'scripts/lib/citation-check.mjs': 'path prefixes',
+  'scripts/lib/hotpatch-guards.mjs': 'path pattern',
+  'scripts/readiness/lane-partition.mjs': 'path lists and patterns',
+  'scripts/readiness/test-selection.mjs': 'path prefixes',
+  'scripts/check-standards-rules.mjs': 'path patterns and file names for messages; its callers load the data',
+  'scripts/lane-drain.mjs': 'one derived file name',
+  'scripts/operations/explore-io.mjs': 'touches a research topic only when it publishes one',
+});
+
+/** Computed loads whose target is known not to be spec data. An unlisted one counts as doubt. */
+export const KNOWN_LOADS = Object.freeze({
+  'scripts/readiness/remote-client-import.cjs': 'the remote client module',
+  'scripts/operations/run.mjs': 'the pinned host guard, outside the repository',
+});
+
+const MODULE = /\.(?:m?js|cjs|[mc]?tsx?)$/;
+const isTestSupport = file => /(?:^|\/)(?:__tests__|__fixtures__|fixtures)\//.test(file);
+
+/** Literal import/require specifiers of one module, and whether it also loads a computed target. */
+export function moduleLoads(file, text) {
+  const out = { specs: new Set(), computed: false };
+  if (!MODULE.test(file) || !/\b(?:import|require|export|importActual|requireActual)\b/.test(text)) return out;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const isCreate = node => ts.isCallExpression(node) && /(?:^|\.)createRequire$/.test(node.expression.getText(source));
+  const requires = new Set(['require']);
+  const visit = (node, fn) => { fn(node); ts.forEachChild(node, child => visit(child, fn)); };
+  visit(source, node => {
+    if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name) && isCreate(node.initializer)) requires.add(node.name.text);
+  });
+  visit(source, node => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) out.specs.add(node.moduleSpecifier.text);
+    if (!ts.isCallExpression(node)) return;
+    const callee = node.expression;
+    const loads = callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && requires.has(callee.text))
+      || isCreate(callee) || /\.(?:importActual|requireActual)$/.test(callee.getText(source));
+    const target = node.arguments[0];
+    if (!loads || !target) return;
+    if (ts.isStringLiteralLike(target)) out.specs.add(target.text);
+    else if (!target.getText(source).includes('_data')) out.computed = true; // a named _data path is judged by its text
+  });
+  return out;
+}
+
+/**
+ * A test is picked when it, or any file it points to directly, names `_data`; when a module it loads at any depth
+ * reads spec data; or when such a module loads a target we cannot see (doubt runs the test, it never skips it).
+ * Depth follows real imports only: following every path-like string reaches most of the suite.
+ */
 export function pickSpecTests(files, { repoRoot = REPO_ROOT, read = path => readFileSync(path, 'utf8') } = {}) {
   if (files.some(file => typeof file !== 'string' || !file || /\s/.test(file))) {
     throw new Error('spec-tests: whitespace or invalid test path; run the full suite');
   }
   const scan = createPathScan({ repoRoot });
-  const cache = new Map();
-  const mentions = file => {
-    if (!cache.has(file)) cache.set(file, namesData(read(join(repoRoot, file))));
-    return cache.get(file);
+  const texts = new Map(), loads = new Map();
+  const textOf = file => {
+    if (!texts.has(file)) texts.set(file, read(join(repoRoot, file)));
+    return texts.get(file);
   };
-  const picked = [];
-  for (const file of files) {
-    let selected = mentions(file) || /^src\/_data\/(?:[^/]+\/)*__tests__\//.test(file);
-    for (const dep of scan(file).deps) {
-      const direct = mentions(dep);
-      selected ||= direct;
+  const names = new Map();
+  const mentions = file => {
+    if (!names.has(file)) names.set(file, namesData(textOf(file)));
+    return names.get(file);
+  };
+  const reads = file => mentions(file) && MODULE.test(file) && !Object.hasOwn(NAME_ONLY, file)
+    && namesData(textOf(file).replace(CARD_LOADER_PATH, ''));
+  const loadsOf = file => {
+    if (!loads.has(file)) {
+      const { specs, computed } = moduleLoads(file, textOf(file));
+      const { targets } = scan(file);
+      loads.set(file, { doubt: computed && !Object.hasOwn(KNOWN_LOADS, file), imports: [...specs].map(spec => targets.get(spec)).filter(Boolean) });
     }
-    if (selected) picked.push(file);
-  }
+    return loads.get(file);
+  };
+  const reaches = test => {
+    const seen = new Set([test]);
+    for (const file of seen) {
+      if (file === CARD_LOADER) continue;
+      if (reads(file)) return true;
+      const { doubt, imports } = loadsOf(file);
+      if (doubt) return true;
+      for (const dep of file === test || isTestSupport(file) ? scan(file).deps : imports) seen.add(dep);
+    }
+    return false;
+  };
+  const picked = files.filter(file => {
+    // Read every direct dependency, so an unreadable one fails instead of being skipped.
+    const direct = [file, ...scan(file).deps].map(mentions);
+    return direct.includes(true) || /^src\/_data\/(?:[^/]+\/)*__tests__\//.test(file) || reaches(file);
+  });
   if (!picked.length) throw new Error('spec-tests: empty spec test list; run the full suite');
   if (ambiguousFilters(picked, files).length) throw new Error('spec-tests: ambiguous test filters; run the full suite');
   return [...new Set(picked)].sort();
