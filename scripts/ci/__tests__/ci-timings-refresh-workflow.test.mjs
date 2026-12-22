@@ -118,6 +118,43 @@ function evidenceProbe({ artifact = false, uploaded = 'skipped', exists = false,
   });
 }
 
+function assertMeasurementDownload(job) {
+  const refresh = job?.steps.find(step => step.run?.includes('refresh-timings.mjs'));
+  expect(refresh?.run).toBe('node scripts/ci/refresh-timings.mjs --runs=5 --min-stale=1.15');
+  expect(refresh.env?.GH_TOKEN).toBe('${{ github.token }}');
+  expect(job.env?.GH_TOKEN).toBeUndefined();
+  expect(job.steps.filter(step => step.env?.GH_TOKEN !== undefined)).toEqual([refresh]);
+}
+
+function assertChangedTimings(job) {
+  const upload = job?.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  expect(upload?.if).toBe("steps.timings.outputs.changed == 'true'");
+  const detect = job?.steps.find(step => step.id === 'timings');
+  for (const [diffStatus, changed] of [[0, 'false'], [1, 'true'], [2, null]]) {
+    const result = fixture(root => {
+      const output = join(root, 'output');
+      writeFileSync(output, '');
+      const result = shell(root, detect, `
+        git() {
+          [ "$*" = 'diff --quiet -- scripts/ci/test-timings.json' ] || return 99
+          echo TIMINGS_DIFF >&2
+          return "$DIFF_STATUS"
+        }
+      `, { GITHUB_OUTPUT: output, DIFF_STATUS: String(diffStatus) });
+      return { ...result, output: readFileSync(output, 'utf8') };
+    });
+    expect(result.stderr).toContain('TIMINGS_DIFF');
+    if (changed === null) {
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toContain('timings-diff-unreadable');
+      expect(result.output).toBe('');
+    } else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.output).toBe(`changed=${changed}\n`);
+    }
+  }
+}
+
 describe('S3A workflow permissions and isolation', () => {
   it('has only a secret-free measure and the main-only we-app publisher', () => {
     expect(Object.keys(workflow.jobs).sort()).toEqual(['measure', 'publish']);
@@ -138,8 +175,7 @@ describe('S3A workflow permissions and isolation', () => {
     expect(workflow.on.schedule).toHaveLength(1);
     expect(workflow.on.schedule[0].cron).toMatch(/^\d+ \d+ \* \* [0-6]$/);
     expect(measure?.if).toBe("github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'");
-    expect(measure?.steps.find(s => s.run?.includes('refresh-timings.mjs')).run)
-      .toBe('node scripts/ci/refresh-timings.mjs --runs=5 --min-stale=1.15');
+    assertMeasurementDownload(measure);
   });
   it('mints on every admitted run with literal repository and least write scopes, without a token fallback', () => {
     expect(mint).toBeDefined();
@@ -163,12 +199,36 @@ describe('S3A workflow permissions and isolation', () => {
   });
   it('uploads only the changed timing file, fails on a missing file, and downloads to a new runner temp folder', () => {
     const upload = measure?.steps.find(s => s.uses?.startsWith('actions/upload-artifact@'));
-    expect(upload?.if).toBe("steps.timings.outputs.changed == 'true'");
+    assertChangedTimings(measure);
     expect(upload?.with).toEqual({ name: 'test-timings', path: `web-everything/${target}`, 'if-no-files-found': 'error', 'retention-days': 1 });
     expect(evidence?.run).toContain('mktemp -d "$RUNNER_TEMP/test-timings.XXXXXXXX"');
     expect(JSON.stringify(publisher)).not.toMatch(/needs\.measure\.outputs/);
     expect(steps.find(s => s.uses?.startsWith('actions/download-artifact@'))?.with)
       .toEqual({ name: 'test-timings', path: '${{ steps.evidence.outputs.folder }}' });
+  });
+});
+
+describe('measurement regression controls (workflow text copies)', () => {
+  it.each([
+    ['removed', source => source.replace(/^          GH_TOKEN: \$\{\{ github\.token \}\}\n/m, '')],
+    ['wrong expression', source => source.replace('GH_TOKEN: ${{ github.token }}', 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}')],
+    ['exposed to another step', source => source.replace('      - name: Install\n',
+      '      - name: Install\n        env:\n          GH_TOKEN: ${{ github.token }}\n')],
+  ])('rejects a measurement token %s', (_, mutate) => {
+    expect(() => assertMeasurementDownload(yaml.load(workflowSource).jobs.measure)).not.toThrow();
+    const mutant = mutate(workflowSource);
+    expect(mutant).not.toBe(workflowSource);
+    expect(() => assertMeasurementDownload(yaml.load(mutant).jobs.measure)).toThrow();
+  });
+
+  it('rejects a changed-output step that always reports false despite the upload condition', () => {
+    expect(() => assertChangedTimings(yaml.load(workflowSource).jobs.measure)).not.toThrow();
+    const mutantWorkflow = yaml.load(workflowSource);
+    mutantWorkflow.jobs.measure.steps.find(step => step.id === 'timings').run =
+      'echo "changed=false" >> "$GITHUB_OUTPUT"\n';
+    const mutant = yaml.dump(mutantWorkflow);
+    expect(mutant).not.toBe(workflowSource);
+    expect(() => assertChangedTimings(yaml.load(mutant).jobs.measure)).toThrow();
   });
 });
 
