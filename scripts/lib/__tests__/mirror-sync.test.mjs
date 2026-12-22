@@ -41,14 +41,18 @@ beforeEach(() => {
   resetCascadeLogForTest();
 });
 
+const packArgs = f => [`--git-dir=${f.mirrorPath}`, 'maintenance', 'run', '--task=loose-objects', '--quiet'];
+
 function assertNoGc(f) {
   for (const [args, options] of f.run.mock.calls) {
     expect(Array.isArray(args)).toBe(true);
     expect(args).toContain(`--git-dir=${f.mirrorPath}`);
     expect(args).not.toEqual(expect.arrayContaining(['git']));
-    for (const command of ['gc', 'repack', 'prune', 'maintenance']) {
+    for (const command of ['gc', 'repack', 'prune']) {
       expect(args).not.toContain(command);
     }
+    // Only the one loose-objects pack call is allowed: it never drops an object.
+    if (args.includes('maintenance')) expect(args).toEqual(packArgs(f));
     if (args.includes('--prune')) expect(args).toContain('fetch');
     if (args.includes('fetch')) {
       expect(args).toEqual(expect.arrayContaining(['fetch', '--prune', '--no-auto-gc']));
@@ -82,6 +86,7 @@ function fixture() {
     originMain: B,
     bare: { status: 0, stdout: 'true\n', stderr: '' },
     fetchResult: { status: 0, stdout: '', stderr: '' },
+    packResult: { status: 0, stdout: '', stderr: '' },
     emit: vi.fn(),
   };
   mkdirSync(f.mirrorPath);
@@ -100,20 +105,24 @@ function fixture() {
       if (result.status === 0) f.mirrorMain = f.originMain;
       return result;
     }
+    if (args.includes('maintenance')) return f.onPack ? f.onPack() : f.packResult;
     throw new Error(`Unexpected injected Git command: ${JSON.stringify(args)}`);
   });
-  f.sync = async (overrides = {}) => {
+  f.sync = async (overrides = {}, { logLines = 1 } = {}) => {
     const log = vi.fn();
+    f.log = log;
     const result = await syncMirror({
       mirrorPath: f.mirrorPath, stateDir: f.stateDir, now: f.now,
       intervalMs: INTERVAL, fetchTimeoutMs: f.fetchTimeoutMs,
       run: f.run, exists: f.exists, log, emit: f.emit, lockStale: LOCK_STALE,
       ...overrides,
     });
-    expect(log).toHaveBeenCalledTimes(1);
-    expect(log.mock.calls[0]).toHaveLength(1);
-    expect(log.mock.calls[0][0]).toEqual(expect.stringContaining(result.status));
-    expect(log.mock.calls[0][0]).not.toMatch(/[\r\n]/);
+    expect(log).toHaveBeenCalledTimes(logLines);
+    for (const call of log.mock.calls) {
+      expect(call).toHaveLength(1);
+      expect(call[0]).not.toMatch(/[\r\n]/);
+    }
+    expect(log.mock.calls.at(-1)[0]).toEqual(expect.stringContaining(result.status));
     return result;
   };
   fixtures.push(f);
@@ -284,6 +293,177 @@ describe('syncMirror', () => {
   });
 });
 
+const PACK_INTERVAL = 21_600_000;
+const packCalls = f => f.run.mock.calls.filter(([args]) => args.includes('maintenance'));
+const seed = (f, value) => writeFileSync(join(f.stateDir, 'mirror-sync.json'), JSON.stringify(value));
+
+describe('syncMirror loose-object packing', () => {
+  it('due: exactly two pack calls after the fetch, exact args and timeout, then records lastPackAt', async () => {
+    const f = fixture();
+    f.onPack = () => {
+      // Crash window: nothing is persisted until both runs have succeeded.
+      expect(readdirSync(f.stateDir)).not.toContain('mirror-sync.json');
+      return f.packResult;
+    };
+    expect(await f.sync()).toMatchObject({ status: 'synced' });
+    expect(f.run.mock.calls.map(([args]) => (args.includes('fetch') ? 'fetch' : args.includes('maintenance') ? 'pack' : 'probe')))
+      .toEqual(['probe', 'fetch', 'pack', 'pack']);
+    for (const [args, options] of packCalls(f)) {
+      expect(args).toEqual(packArgs(f));
+      expect(options).toEqual({ timeoutMs: TIMEOUT });
+    }
+    expect(state(f).value).toEqual({ lastSyncAt: START, lastPackAt: START });
+  });
+
+  it('not due: no pack call and lastPackAt is carried forward; due again at the interval', async () => {
+    const f = fixture();
+    await f.sync();
+    f.now = START + PACK_INTERVAL - 1;
+    expect(await f.sync()).toMatchObject({ status: 'synced' });
+    expect(packCalls(f)).toHaveLength(2);
+    expect(state(f).value).toEqual({ lastSyncAt: f.now, lastPackAt: START });
+    f.now = START + PACK_INTERVAL - 1 + INTERVAL;
+    await f.sync();
+    expect(packCalls(f)).toHaveLength(4);
+    expect(state(f).value.lastPackAt).toBe(f.now);
+  });
+
+  it('honours a configured packIntervalMs', async () => {
+    const f = fixture();
+    seed(f, { lastSyncAt: START - INTERVAL, lastPackAt: START - 1000 });
+    await f.sync({ packIntervalMs: 1000 });
+    expect(packCalls(f)).toHaveLength(2);
+  });
+
+  it.each([
+    ['absent', undefined], ['not a number', String(START)], ['null', null], ['in the future', START + 1],
+  ])('lastPackAt %s is never treated as packed: due', async (_label, lastPackAt) => {
+    const f = fixture();
+    seed(f, { lastSyncAt: START - INTERVAL, lastPackAt });
+    await f.sync();
+    expect(packCalls(f)).toHaveLength(2);
+    expect(state(f).value.lastPackAt).toBe(START);
+  });
+
+  it.each([
+    ['fetch failed', f => { f.fetchResult = { status: 1, stdout: '', stderr: 'offline' }; }, 'failed'],
+    ['missing mirror', f => { f.exists.mockReturnValue(false); }, 'skipped-missing'],
+    ['invalid mirror', f => { f.bare = { status: 0, stdout: 'false\n', stderr: '' }; }, 'skipped-invalid'],
+    ['rate-limited', f => seed(f, { lastSyncAt: START }), 'rate-limited'],
+    ['locked', f => {
+      writeFileSync(join(f.stateDir, 'mirror-sync.lock'), 'other');
+      utimesSync(join(f.stateDir, 'mirror-sync.lock'), START / 1000, START / 1000);
+    }, 'locked'],
+  ])('%s: never packs', async (_label, arrange, status) => {
+    const f = fixture();
+    arrange(f);
+    expect(await f.sync()).toMatchObject({ status });
+    expect(packCalls(f)).toHaveLength(0);
+  });
+
+  const SECRET = 'https://token@example.invalid secret-git-output';
+  const bad = { status: 1, stdout: SECRET, stderr: SECRET };
+  const timedOut = () => { throw Object.assign(new Error(SECRET), { code: 'ETIMEDOUT' }); };
+
+  it.each([
+    ['first run fails', [() => bad], 1],
+    ['first run times out (returned)', [() => ({ status: null, error: new Error(SECRET), stderr: SECRET })], 1],
+    ['first run throws', [timedOut], 1],
+    ['second run fails', [() => ({ status: 0 }), () => bad], 2],
+    ['second run throws', [() => ({ status: 0 }), timedOut], 2],
+    ['run returns nothing', [() => undefined], 1],
+  ])('pack %s: sync stays synced, lastPackAt unchanged, lease released', async (_label, steps, calls) => {
+    const f = fixture();
+    seed(f, { lastSyncAt: START - PACK_INTERVAL, lastPackAt: START - PACK_INTERVAL });
+    let step = 0;
+    f.onPack = () => steps[step++]();
+    expect(await f.sync({}, { logLines: 2 })).toEqual({ status: 'synced' });
+    expect(packCalls(f)).toHaveLength(calls);
+    expect(state(f).value).toEqual({ lastSyncAt: START, lastPackAt: START - PACK_INTERVAL });
+    expect(readdirSync(f.stateDir)).toEqual(['mirror-sync.json']);
+    expect(f.emit).toHaveBeenCalledTimes(1);
+    expect(f.emit).toHaveBeenCalledWith({ type: 'mirror-pack-failed', reason: 'pack failed' });
+    expect(f.log.mock.calls[0][0]).toBe('mirror-sync: pack failed; retry after next fetch');
+    expect(JSON.stringify(f.log.mock.calls)).not.toContain('secret-git-output');
+  });
+
+  it('pack failure with no earlier pack leaves no lastPackAt and retries after the next fetch', async () => {
+    const f = fixture();
+    f.packResult = bad;
+    await f.sync({}, { logLines: 2 });
+    expect(state(f).value).toEqual({ lastSyncAt: START });
+    f.packResult = { status: 0 };
+    f.now += INTERVAL;
+    await f.sync();
+    expect(state(f).value.lastPackAt).toBe(f.now);
+  });
+
+  it('a throwing emit on pack failure still leaves the fetch recorded as synced', async () => {
+    const f = fixture();
+    f.packResult = bad;
+    f.emit.mockImplementation(() => { throw new Error('event store down'); });
+    expect(await f.sync({}, { logLines: 2 })).toEqual({ status: 'synced' });
+    expect(state(f).value).toEqual({ lastSyncAt: START });
+  });
+
+  it.each([0, -1, 1.5, NaN])('invalid packIntervalMs %s fails closed without Git', async packIntervalMs => {
+    const f = fixture();
+    expect(await f.sync({ packIntervalMs })).toEqual({ status: 'failed', reason: 'invalid settings' });
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it('default lease outlives four full-length Git calls', async () => {
+    const f = fixture();
+    const lock = join(f.stateDir, 'mirror-sync.lock');
+    writeFileSync(lock, 'other');
+    utimesSync(lock, START / 1000, START / 1000);
+    f.now = START + 4 * TIMEOUT + 60_000;
+    expect(await f.sync({ lockStale: undefined })).toMatchObject({ status: 'locked' });
+    f.now += 1;
+    expect(await f.sync({ lockStale: undefined })).toMatchObject({ status: 'synced' });
+  });
+
+  it('real Git: loose objects are packed and every object survives, the unreachable one included', async () => {
+    const { spawnSync } = await vi.importActual('node:child_process');
+    const root = mkdtempSync(join(process.env.TMPDIR, 'mirror-pack-real-'));
+    roots.push(root);
+    const env = {
+      PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid',
+      GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
+    };
+    const run = (args, { timeoutMs = TIMEOUT, input = '' } = {}) => spawnSync('git', args, {
+      encoding: 'utf8', timeout: timeoutMs, env, input,
+    });
+    const git = (args, input) => {
+      const out = run(args, { input });
+      expect(out.status, `${args.join(' ')}: ${out.stderr}`).toBe(0);
+      return out.stdout.trim();
+    };
+    const mirror = join(root, 'mirror.git');
+    const origin = join(root, 'origin.git');
+    git(['init', '--bare', '--quiet', origin]);
+    git(['init', '--bare', '--quiet', mirror]);
+    const at = `--git-dir=${mirror}`;
+    git([at, 'remote', 'add', 'origin', origin]);
+    const blob = git([at, 'hash-object', '-w', '--stdin'], 'kept\n');
+    const tree = git([at, 'mktree'], `100644 blob ${blob}\tfile\n`);
+    const commit = git([at, 'commit-tree', tree, '-m', 'c']);
+    git([at, 'update-ref', 'refs/heads/main', commit]);
+    const unreachable = git([at, 'hash-object', '-w', '--stdin'], 'no ref points here\n');
+    const counts = () => Object.fromEntries(git([at, 'count-objects', '-v']).split('\n').map(line => line.split(': ')));
+    expect(counts().count).toBe('4');
+
+    expect(await syncMirror({
+      mirrorPath: mirror, stateDir: join(root, 'state'), now: START, run, log: vi.fn(), emit: vi.fn(),
+    })).toEqual({ status: 'synced' });
+
+    expect(counts()).toMatchObject({ count: '0', 'prune-packable': '0', 'in-pack': '4' });
+    for (const object of [blob, tree, commit, unreachable]) git([at, 'cat-file', '-e', object]);
+    expect(JSON.parse(readFileSync(join(root, 'state', 'mirror-sync.json'), 'utf8')).lastPackAt).toBe(START);
+  });
+});
+
 describe('resolveMirrorSyncPolicy', () => {
   function resolve(options = {}) {
     const log = vi.fn();
@@ -325,6 +505,18 @@ describe('resolveMirrorSyncPolicy', () => {
       });
     },
   );
+
+  it('packIntervalMs: 6h standard default, env override, invalid env falls back', () => {
+    expect(resolve()).toMatchObject({ value: { packIntervalMs: PACK_INTERVAL }, sources: { packIntervalMs: 'standard' } });
+    cascadePolicy.mockClear();
+    resetCascadeLogForTest();
+    expect(resolve({ env: { WE_MIRROR_PACK_INTERVAL_MS: '9000' } }))
+      .toMatchObject({ value: { packIntervalMs: 9000 }, sources: { packIntervalMs: 'env' } });
+    cascadePolicy.mockClear();
+    resetCascadeLogForTest();
+    expect(resolve({ env: { WE_MIRROR_PACK_INTERVAL_MS: '0' } }))
+      .toMatchObject({ value: { packIntervalMs: PACK_INTERVAL }, sources: { packIntervalMs: 'standard' } });
+  });
 
   it('platform and tool layers resolve each leaf independently', () => {
     expect(resolve({
