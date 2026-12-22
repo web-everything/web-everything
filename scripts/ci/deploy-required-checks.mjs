@@ -4,8 +4,12 @@ import { pathToFileURL } from 'node:url';
 // Mirror section B of deploy.yml; tests execute its actual jq against the same cases.
 export function requiredChecksGreen(checkRuns) {
   if (!Array.isArray(checkRuns)) return false;
+  const markers = checkRuns.filter(run => typeof run?.name === 'string' && /^spec-tests [(][0-9]+[)]$/.test(run.name));
+  const required = checkRuns.filter(run => run?.name === 'test' || run?.name === 'smoke');
+  if ([...markers, ...required].some(run => typeof run.check_suite?.id !== 'number')) return false;
+  const light = new Set(markers.map(run => run.check_suite.id));
   return ['test', 'smoke'].every(name => {
-    const runs = checkRuns.filter(run => run?.name === name)
+    const runs = required.filter(run => run.name === name && !(run.conclusion === 'success' && light.has(run.check_suite.id)))
       .sort((a, b) => a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : 0);
     return runs.length > 0 && runs.at(-1).conclusion === 'success';
   });
