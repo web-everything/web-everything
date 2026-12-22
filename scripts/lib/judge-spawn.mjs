@@ -951,6 +951,7 @@ export function loadedContextTokens(usage = {}) {
  * @param {object} [opts.env] - environment for the spawn; defaults to the caller's.
  * @param {string} [opts.cli] - the binary to run.
  * @param {number} [opts.timeoutMs] - kill the juror after this long.
+ * @param {number} [opts.childrenGraceMs] - whole milliseconds from 0 to 20000; invalid values refuse the run.
  * @param {number} [opts.retries] - retries for unparseable stdout; otherwise resolved from settings.
  * @param {(line: string) => void} [opts.log] - retry diagnostics.
  * @param {Function} [opts.spawnFn] - injectable `child_process.spawn`, for tests.
@@ -986,6 +987,11 @@ export async function judgeSpawn({
 } = {}) {
   if (typeof input !== 'string' || !input.trim()) {
     throw new TypeError('judge-spawn: `input` must be a non-empty string — there is nothing to judge');
+  }
+  // Callers may shorten cleanup for fixtures, but may never extend the design's 20-second grace.
+  // Refuse before allocating scratch space or starting any reviewer; callers must supply a bounded value.
+  if (!Number.isInteger(childrenGraceMs) || childrenGraceMs < 0 || childrenGraceMs > JUDGE_CHILDREN_GRACE_MS) {
+    throw new RangeError(`judge-spawn: \`childrenGraceMs\` must be an integer from 0 to ${JUDGE_CHILDREN_GRACE_MS}; supply a value in that range`);
   }
   // A run id + lens names the juror DETERMINISTICALLY, so its transcript is findable from the run record
   // and the actor that judged is recorded. With neither supplied there is nothing stable to derive from,
@@ -1059,7 +1065,11 @@ export async function judgeSpawn({
       if (timeoutMs > 0) {
         timer = setTimeout(() => {
           killed = true;
-          if (Number.isInteger(child.pid)) stopping = stopJurorTree(child, { probeDir, graceMs: childrenGraceMs, log });
+          if (Number.isInteger(child.pid)) {
+            // Observe rejection immediately, even if close never arrives. A diagnostic failure must not
+            // strand settlement or replace the timeout/partial-answer outcome after cleanup finishes.
+            stopping = stopJurorTree(child, { probeDir, graceMs: childrenGraceMs, log }).catch(() => {});
+          }
           try { child.kill('SIGKILL'); } catch { /* already gone */ }
           // Settling on `close` rather than here is what preserves the partial output: Node delivers the
           // buffered `data` events first. The grace timer only covers a `close` that never arrives.

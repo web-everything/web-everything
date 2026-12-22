@@ -80,19 +80,45 @@ function fixture() {
       return child;
     };
   }
-  const judge = async (spawnFn) => {
-    const outcome = api.judgeSpawn({ mandate: 'm', input: 'i', shape: { type: 'object' }, model: 'haiku', effort: 'low',
+  const launch = (spawnFn, overrides = {}) => api.judgeSpawn({ mandate: 'm', input: 'i', shape: { type: 'object' }, model: 'haiku', effort: 'low',
       runId: 'r', lens: 'correctness', cli: path.join(root, 'cli'), cwd, env: {}, allowedTools: ['Bash'],
       probeRoot: probes, probePr: 7915, probeRepo: 'fixture/we', retries: 0, timeoutMs: 4000,
-      childrenGraceMs: 1500, spawnFn, log: line => log.push(line) });
+      childrenGraceMs: 1500, spawnFn, log: line => log.push(line), ...overrides });
+  const judge = async (spawnFn) => {
+    const outcome = launch(spawnFn);
     const result = outcome.then(value => ({ value }), error => ({ error }));
     await vi.advanceTimersByTimeAsync(6500);
     return result;
   };
-  return { api, table, sent, hooks, log, add, child, reviewer, judge, starts };
+  return { api, table, sent, hooks, log, add, child, reviewer, launch, judge, starts };
 }
 
 describe('REVIEWER-KILL-ENDS-CHILDREN', () => {
+  it('refuses invalid or oversized childrenGraceMs before allocating a probe or spawning; callers must use 0..20000ms', async () => {
+    const t = fixture(); const spawn = vi.fn(t.reviewer({ answers: true }));
+    for (const childrenGraceMs of [Infinity, NaN, -1, 0.5, 20_001, Number.MAX_SAFE_INTEGER, '20000', null]) {
+      await expect(t.launch(spawn, { childrenGraceMs })).rejects.toThrow(/childrenGraceMs.*integer.*0.*20000/);
+    }
+    expect(spawn).not.toHaveBeenCalled(); expect(t.log).toEqual([]);
+    expect(fs.readdirSync(path.join(root, 'probes'))).toEqual([]);
+  });
+  it('a throwing cleanup logger cannot strand timeout settlement or discard the partial answer', async () => {
+    for (const partial of [false, true]) {
+      const t = fixture(); let result;
+      const promise = t.launch(t.reviewer({ starts: [{ pid: 501, stubborn: true }] }), {
+        log: line => { if (line.includes('juror stopped') || line.includes('could not stop')) throw new Error('logger failed'); },
+      }).then(value => { result = { value }; }, error => { result = { error }; });
+      if (partial) t.child.stdout.emit('data', ANSWER);
+      await vi.advanceTimersByTimeAsync(6500);
+      expect(t.sent.filter(([pid]) => pid === 501)).toEqual([[501, 'SIGTERM'], [501, 'SIGKILL']]);
+      expect(t.table.has(501)).toBe(false);
+      expect(result).toBeDefined();
+      if (partial) {
+        expect(result.value.value).toEqual({ verdict: 'accept' }); expect(result.value.timedOut).toBe(true);
+      } else expect(result.error?.message).toMatch(/exceeded 4000ms and was killed/);
+      await promise;
+    }
+  });
   it('a stopped reviewer takes along a detached child and a detached grandchild whose parent has ended', async () => {
     const t = fixture(); const result = await t.judge(t.reviewer({ starts: [{ pid: 501 }, { pid: 502, via: true }] }));
     expect(result.error?.message).toMatch(/exceeded 4000ms and was killed/);
