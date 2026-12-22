@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 
@@ -14,7 +14,7 @@ const FILES = [
   'ci.yml', 'ci-self.yml', 'ci-timings-refresh.yml', 'codex-sandbox-proof.yml', 'deploy.yml',
   'test-selection-measure.yml', 'update-visual-baselines.yml', 'apply-review-request.yml',
   'publish-contracts.yml', 'release-please.yml', 'stage-pr-view.yml',
-  'cache-hygiene.yml', 'live-tests.yml', 'merge-gate.yml', 'soak-replay-gate.yml',
+  'cache-hygiene.yml', 'drain-verdict.yml', 'live-tests.yml', 'merge-gate.yml', 'soak-replay-gate.yml',
 ];
 
 const LOCAL_CI = './.github/workflows/ci.yml';
@@ -27,10 +27,10 @@ const SECRET = /\bsecrets\b/i;
 const TOKEN = /\bgithub\s*(\.\s*(token\b|\*)|\[(?!\s*'(?!token')[\w-]*'\s*\]))|[({,]\s*github\s*[,)}]/i;
 const names = (s) => SECRET.test(s) || TOKEN.test(s);
 const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const mentions = (v) => {
-  if (typeof v === 'string') return names(v);
+const mentions = (v, hit = names) => {
+  if (typeof v === 'string') return hit(v);
   if (v === null || typeof v !== 'object') return false;
-  return Object.entries(v).some(([k, x]) => (!Array.isArray(v) && names(k)) || mentions(x));
+  return Object.entries(v).some(([k, x]) => (!Array.isArray(v) && hit(k)) || mentions(x, hit));
 };
 // Only these cannot write. Anything else, including a missing or null key, counts as able to write.
 const readOnly = (p) => p === 'read-all'
@@ -42,10 +42,12 @@ function checkSecretRunners(text) {
   if (!isMap(doc) || !isMap(doc.jobs)) throw new Error('unreadable workflow: no jobs mapping');
   const jobs = Object.entries(doc.jobs);
   if (!jobs.length || !jobs.every(([, job]) => isMap(job))) throw new Error('unreadable workflow: unexpected job shape');
-  // `on` only declares workflow_call secrets; every other top-level key (env, defaults) reaches every job.
-  const violations = Object.entries(doc)
-    .filter(([key, value]) => !['jobs', 'on', 'true'].includes(key) && mentions(value))
+  // `on` only declares workflow_call secrets; every other top-level key (env, defaults) reaches every job. A secret
+  // there is a violation; the token there makes every job a holder, so each must be on a hosted label.
+  const wide = Object.entries(doc).filter(([key]) => !['jobs', 'on', 'true'].includes(key));
+  const violations = wide.filter(([, value]) => mentions(value, (s) => SECRET.test(s)))
     .map(([key]) => `workflow ${key}: holds a credential`);
+  const tokenWide = wide.some(([, value]) => mentions(value, (s) => TOKEN.test(s)));
   const on = doc.on ?? doc[true];
   for (const [trigger, spec] of Object.entries(isMap(on) ? on : {})) {
     for (const [name, input] of Object.entries(spec?.inputs ?? {})) {
@@ -55,7 +57,7 @@ function checkSecretRunners(text) {
   // Any output of a holder (explicit, or a reusable workflow's) may carry the secret: follow `needs` to a fixpoint.
   // A job-level `permissions` key replaces the workflow-level one, never merges with it.
   const canWrite = (job) => !readOnly('permissions' in job ? job.permissions : doc.permissions);
-  const held = new Set(jobs.filter(([, job]) => mentions(job) || canWrite(job)).map(([id]) => id));
+  const held = new Set(jobs.filter(([, job]) => tokenWide || mentions(job) || canWrite(job)).map(([id]) => id));
   for (let size = -1; size < held.size; ) {
     size = held.size;
     const sources = new Set(jobs.filter(([id, job]) => held.has(id) && (job.outputs ?? job.uses)).map(([id]) => id));
@@ -86,7 +88,10 @@ const privileged = (text) => {
 
 const WORKFLOWS = fileURLToPath(new URL('../../../.github/workflows/', import.meta.url));
 // Read by path, not URL: a `#` or `?` in a file name must not point the read at another file.
-const reader = (dir) => (f) => readFileSync(join(dir, f), 'utf8');
+const reader = (dir) => (f) => {
+  if (basename(f) !== f) throw new Error(`not a workflow file name: ${f}`);
+  return readFileSync(join(dir, f), 'utf8');
+};
 const live = reader(WORKFLOWS);
 const list = (dir) => readdirSync(dir, { withFileTypes: true })
   .filter((e) => !e.isDirectory() && /\.ya?ml$/i.test(e.name)).map((e) => e.name);
