@@ -482,10 +482,10 @@ describe('smell: lane-starvation', () => {
     state = r.state;
     expect(r.transitions.some((t) => t.type === 'opened' && t.key === 'lane-starvation::lane-pool:we')).toBe(true);
 
-    // 30+ minutes later: lanes free, no recent no-lane refusal, demand gone (a productive tick).
+    // 30+ minutes later: lanes free above the WE floor, no recent refusal, demand gone.
     const t3 = 32 * MINUTE;
     r = runHealthTick(state, {
-      lanePools: [{ repo: 'we', health: { total: 2, leased: 0, acquirable: 2, dirtyUnleased: 0 }, at: t3 }],
+      lanePools: [{ repo: 'we', health: { total: 10, leased: 0, acquirable: 10, dirtyUnleased: 0 }, at: t3 }],
       daemonLogs: [sample('fix-dispatch-daemon', 'fix-dispatch-daemon: tick (3) — dispatched 1, refused 0', { mtimeMs: t3 })],
     }, [laneStarvation], t3);
     state = r.state;
@@ -493,7 +493,7 @@ describe('smell: lane-starvation', () => {
 
     const t4 = t3 + MINUTE;
     r = runHealthTick(state, {
-      lanePools: [{ repo: 'we', health: { total: 2, leased: 0, acquirable: 2, dirtyUnleased: 0 }, at: t4 }],
+      lanePools: [{ repo: 'we', health: { total: 10, leased: 0, acquirable: 10, dirtyUnleased: 0 }, at: t4 }],
       daemonLogs: [sample('fix-dispatch-daemon', 'fix-dispatch-daemon: tick (4) — dispatched 1, refused 0', { mtimeMs: t4 })],
     }, [laneStarvation], t4);
     state = r.state;
@@ -501,7 +501,7 @@ describe('smell: lane-starvation', () => {
 
     const t5 = t4 + MINUTE;
     r = runHealthTick(state, {
-      lanePools: [{ repo: 'we', health: { total: 2, leased: 0, acquirable: 2, dirtyUnleased: 0 }, at: t5 }],
+      lanePools: [{ repo: 'we', health: { total: 10, leased: 0, acquirable: 10, dirtyUnleased: 0 }, at: t5 }],
       daemonLogs: [sample('fix-dispatch-daemon', 'fix-dispatch-daemon: tick (5) — dispatched 1, refused 0', { mtimeMs: t5 })],
     }, [laneStarvation], t5);
     expect(r.transitions.some((t) => t.type === 'closed' && t.key === 'lane-starvation::lane-pool:we')).toBe(true);
@@ -946,7 +946,7 @@ describe('lane-starvation credits demand to the repo each refusal names', () => 
     const now = Date.parse('2026-09-25T12:00:00.000Z');
     const daemons = { fix: { lastTick: { noLane: ['frontier-ui/frontierui', 'frontier-ui/frontierui'] }, noLaneTimes: [] } };
     const pools = [
-      { repo: 'we', health: { total: 10, leased: 9, acquirable: 1, dirtyUnleased: 0 }, at: now },
+      { repo: 'we', health: { total: 19, leased: 9, acquirable: 10, dirtyUnleased: 0 }, at: now },
       { repo: 'frontierui', health: { total: 2, leased: 2, acquirable: 0, dirtyUnleased: 0 }, at: now },
     ];
     const out = laneStarvation.evaluate({ lanePools: pools }, { now, daemons });
@@ -1009,7 +1009,7 @@ describe('round 2: attribution and benign-only ticks', () => {
     expect(p.ticks[0].noLane).toEqual([{ repo: null }, { repo: null }]);
     const now = Date.parse('2026-09-25T12:00:00.000Z');
     const daemons = { review: { lastTick: { noLane: [null, null] }, noLaneTimes: [{ at: now, repo: null }, { at: now, repo: null }] } };
-    const out = laneStarvation.evaluate({ lanePools: [{ repo: 'we', health: { total: 3, leased: 2, acquirable: 1, dirtyUnleased: 0 }, at: now }] }, { now, daemons });
+    const out = laneStarvation.evaluate({ lanePools: [{ repo: 'we', health: { total: 12, leased: 2, acquirable: 10, dirtyUnleased: 0 }, at: now }] }, { now, daemons });
     expect(out[0].breach).toBe(false);
     expect(out[0].measure).toMatchObject({ demandNow: 0, noLaneRefusals30m: 0, unattributedNoLane30m: 2 });
   });

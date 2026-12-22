@@ -36,7 +36,7 @@ describe('lane-starvation free-lane floor (DIRTY-LANES-NEVER-FREED)', () => {
 
   it('C1 opens high severity after two readings of 9 free lanes, without daemon demand', () => {
     const r = ticks([laneStarvation], [probes(9), probes(9)]);
-    expect(r.transitions).toContainEqual({ type: 'opened', key });
+    expect(r.transitions).toContainEqual({ type: 'opened', key, episode: r.state.episodes[key] });
     expect(r.state.episodes[key]).toMatchObject({ status: 'open', severity: 'high' });
     expect(r.state.episodes[key].summary).toMatch(/9 acquirable.*21 leased.*53 dirty/);
   });
@@ -50,7 +50,7 @@ describe('lane-starvation free-lane floor (DIRTY-LANES-NEVER-FREED)', () => {
   it('C3 opens when the newest WE reading is over 30 minutes old, naming its age', () => {
     const stale = probes(54, { at: NOW - 31 * MINUTE });
     const r = ticks([laneStarvation], [stale, stale]);
-    expect(r.transitions).toContainEqual({ type: 'opened', key });
+    expect(r.transitions).toContainEqual({ type: 'opened', key, episode: r.state.episodes[key] });
     expect(r.state.episodes[key].summary).toMatch(/36m.*old/);
     expect(r.state.episodes[key].recommendation).toMatch(/watch|reading|scan/);
   });
