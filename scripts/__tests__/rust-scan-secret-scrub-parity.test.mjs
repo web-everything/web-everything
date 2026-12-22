@@ -168,6 +168,11 @@ function byteCases() {
       'a'.repeat(64) + '.invalid', '-a.invalid', 'a-.invalid', 'single'].map(v => changedRow(v)),
     ...[['a', 'b', 'c'].join('@'), ['','b'].join('@'), ['a',''].join('@')].map(v => changedRow(v, 'email')),
     { ...policy, patterns: [...policy.patterns, policy.patterns[0]] },
+    [1, policy.patterns.map(p => [p.category, p.value])],
+    [1, policy.patterns],
+    { ...policy, patterns: [['email', email], policy.patterns[1]] },
+    { ...policy, patterns: [policy.patterns[0], ['service', service]] },
+    [1, Array.from({ length: 129 }, (_, i) => i ? row('service', `s${i}.invalid`) : policy.patterns[0])],
   ];
   const cases = invalid.map((p, i) => ({ name: `invalid-${i}`, policyBytes: Buffer.isBuffer(p) ? p : bytes(p), textBytes: Buffer.from('clean'), reason: 'invalid' }));
   for (const version of ['1.0', '1e0']) cases.push({ name: version, policyBytes: bytes(raw.replace('"version":1', `"version":${version}`)), textBytes: Buffer.from('clean') });
@@ -186,6 +191,7 @@ function byteCases() {
     }
     cases.push({ name: `limit-${count}-${total}`, policyBytes: bytes({ version: 1, patterns }), textBytes: Buffer.from('clean'), reason: count > 128 || total > 16384 ? 'limit' : undefined });
   }
+  cases.push({ name: 'limit-129-positional', policyBytes: bytes({ version: 1, patterns: Array.from({ length: 129 }, (_, i) => i ? ['service', `s${i}.invalid`] : ['email', email]) }), textBytes: Buffer.from('clean'), reason: 'limit' });
   return cases;
 }
 
