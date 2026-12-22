@@ -24,6 +24,41 @@ A durable exclusive reservation lives beside the existing fix-loop ledger, keyed
 
 Focused fixtures: we:scripts/conveyor/__tests__/stand-down-auto-proceed.test.mjs.
 
+## No-code-owed stops
+
+The R1021 route permits the fix daemon to answer a single pending, trusted `needs-judgment`
+stand-down with `rearm-review --no-code-owed` on its exact live 40-hex head. Its generated third
+line must end the standard reason clause with `. NO-CODE-OWED: ` followed by a nonblank reason.
+The marker is case-sensitive, belongs at the start of the detail, and cannot carry `findings=`
+subjects. The fixer may mark only a finding it tried to reproduce on that head without success,
+or a stop where the only remaining red is `merge-gate` waiting for review. The evidence comment
+must already be posted and no finding may need a ruling. Doubt means leaving the marker out.
+
+Admission requires `review:changes`, no `review:human`, `red-team:blocked` or `red-team:pending`,
+no open operator send-back, and an eligible `rearmWindow` with `capBlocked` false. The operator
+alone retains the cap override. Every required check except `merge-gate` must be completed as
+SUCCESS or SKIPPED with at least one SUCCESS and at least one remaining required check. The
+existing complete, exact-head, app-bound reader and lineage/status checks apply to those checks;
+ambiguous `merge-gate` runs are excluded before lineage reads. Red main never excuses a failure.
+
+The answer uses actor `auto-R1021`, channel `auto (R1021)`, disposition `rearm-review`,
+`noCodeOwed: true` and the full live head. Its reason and check evidence are fenced as untrusted
+data. A prior trusted `auto-R1021` answer naming this head blocks another automatic attempt,
+even after a fresh changes verdict. A new head may qualify again.
+
+Under a per-PR file lock, refresh the thread twice and checks twice, then read head, labels and
+state together immediately before the reservation and post. The PR must still be OPEN at the
+same head with the eligible labels. Missing, malformed, unreadable, timed-out or oversized
+evidence retains the hold and logs the operator-answer fallback. The durable reservation,
+three-PR tick bound, cursor and `fix.standDownAutoProceed` switch are shared with R123. An
+ambiguous post consumes its reservation; inspect the thread before any manual retry. Unmarked
+questions and all other stop reasons continue to need an explicit operator answer. This route
+only returns the PR to independent review; it grants no merge approval.
+
+Deployment requires the recorded authority ruling naming this daemon class, audit and red-team
+approval, and the prep's live replay and natural-case evidence. Unit proof alone does not load
+the daemon or establish that live proof is complete.
+
 Every completed comment refresh is retained for downstream planning, including when reclassification rejects a new question or changed target, a reservation is refused, or later IO fails. An unreadable refresh retains the last complete thread; an unverified posted answer is never appended.
 
 Reconciliation and the exported `runReconcileFixDispatch` function are read-only for R123 by default. Only a caller passing the literal boolean `allowStandDownAutoProceed: true` may invoke this writer, including its cursor and reservation writes. The mutating fix-dispatch CLI enables it explicitly. The daemon live smoke and targeted orphan redispatch explicitly pass false; dry-run claim planning, standalone reconcile CLI and other planning readers leave it disabled. Stubbing dispatch alone does not authorize R123 writes. The writer remains before main-red enrichment when enabled.

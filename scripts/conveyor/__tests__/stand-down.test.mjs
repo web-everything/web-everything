@@ -43,6 +43,19 @@ const { default: standDownSource } = await vi.importActual('../stand-down.mjs?ra
 // exercise "a legitimate marker counts" attach it explicitly rather than relying on an implicit default.
 const AUTOMATION = { login: 'web-everything' };
 
+it('the fix brief defines the exact no-code marker and its limits', async () => {
+  expect(briefSource).toContain('`NO-CODE-OWED: `');
+  expect(briefSource).toContain('evidence comment is already posted');
+  expect(briefSource).toContain('only remaining red is `merge-gate` waiting for review');
+  expect(briefSource).toContain('If you have any doubt, leave the marker out');
+  expect(briefSource).toContain('no finding needs a ruling');
+  const { isNoCodeOwedStop } = await import('../stand-down-auto-proceed.mjs');
+  const comment = { author: AUTOMATION, body: buildStandDownComment({ reason: 'needs-judgment',
+    head: 'a'.repeat(40), detail: 'NO-CODE-OWED: This head does not reproduce the finding.' }) };
+  expect(isNoCodeOwedStop(comment)).toBe(true);
+  expect((briefSource.match(/node "\{\{WE_ROOT\}\}\/scripts\/conveyor\/stand-down\.mjs"/g) ?? [])).toHaveLength(5);
+});
+
 describe('the marker — single-sourced, and distinct from its two siblings (#3296)', () => {
   it('build and count share ONE marker, so posting and counting can never drift', () => {
     expect(buildStandDownComment().split('\n')[0]).toBe(STAND_DOWN_MARKER);

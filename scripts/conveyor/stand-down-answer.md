@@ -7,8 +7,10 @@ records the named actor, channel, and explicit instruction. Attribution is a rec
 posting principal is authenticated by GitHub and checked against the existing automation/operator identities.
 
 Operator ruling R123 additionally authorizes the bounded CI recovery cases documented in
-we:scripts/conveyor/stand-down-auto-proceed.md. That automation uses the same builder and strict parser;
-judgment questions still require an explicit operator answer.
+we:scripts/conveyor/stand-down-auto-proceed.md. R1021 additionally covers the marked, head-bound
+[no-code-owed stops](stand-down-auto-proceed.md#no-code-owed-stops) under that subsection's live-evidence
+conditions and deployment authority requirement. Both automatic exceptions use the same builder and strict
+parser; every other judgment question still requires an explicit operator answer.
 
 The CLI requires a PR, `--repo`, nonblank `--reason`, `--actor` (GitHub login), and `--channel`. It reads
 comments and posts one machine-marked answer targeting the latest unresolved terminal stand-down's

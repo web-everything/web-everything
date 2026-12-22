@@ -177,7 +177,7 @@ review's mandatory-referrals record to a temporary file and set `FINDING_REFS_FI
 Include every finding you need ruled on, preserving the record's values; do not derive keys from
 locations or prose. The flag below binds the question so a later operator ruling can resolve it.
 For a question unrelated to referral findings, omit `--finding-refs` and require an explicit operator
-answer. Legacy stand-downs without these subjects also require an explicit answer.
+answer, except for a qualifying no-code stop below. Unmarked legacy stand-downs also require an explicit answer.
 
 ```bash
 HEAD_SHA="$(set +e; LSF="$(mktemp)"; GIT_TERMINAL_PROMPT=0 perl -e 'setpgrp(0,0); exec @ARGV' git ls-remote --exit-code origin "refs/heads/{{LANE_REF}}" >"$LSF" 2>/dev/null </dev/null & LSP=$!; LSRC=124; for _ in $(seq 1 40); do if ! kill -0 "$LSP" 2>/dev/null; then wait "$LSP"; LSRC=$?; break; fi; sleep 0.5; done; kill -KILL -- "-$LSP" 2>/dev/null; wait "$LSP" 2>/dev/null; H=""; [ "$LSRC" -eq 0 ] && H="$(head -n 1 "$LSF" | cut -f1)"; printf '%s' "$H" | grep -Eqx '[0-9a-f]{40}' || H=""; rm -f "$LSF"; echo "HEAD-LOOKUP rc=$LSRC head=${H:-none} at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2; printf '%s' "$H")" || HEAD_SHA=""
@@ -188,7 +188,15 @@ node "{{WE_ROOT}}/scripts/operations/completion-cli.mjs" report --repo={{REPO}} 
 node "{{WE_ROOT}}/scripts/conveyor/fix-procedure.mjs" fix-end {{PR_NUM}} --repo={{REPO}} --who={{SESSION_SLUG}}
 ```
 
-A human handles it via `/finish`.
+For a no-code stop, start the detail with the exact prefix `NO-CODE-OWED: ` and a one-line reason
+only after trying to reproduce the finding on this head without success, or when the
+only remaining red is `merge-gate` waiting for review. The evidence comment is already posted
+before using the marker, and no finding needs a ruling: omit `--finding-refs` in this case.
+If you have any doubt, leave the marker out. Never mark a finding that needs a ruling.
+The daemon may answer a qualifying marked stop once per head and return it to independent
+review; an ineligible stop still waits for a person.
+
+A human handles other stops via `/finish`.
 
 > **Why a script and not just the RETURN line (#3296).** Stopping to ask is the *right* call — but before this
 > step existed it wrote **nothing durable**: the PR kept `review:changes`, no comment was posted, and your
@@ -196,7 +204,7 @@ A human handles it via `/finish`.
 > and stood down"* was byte-identical to *"a fixer died"* — so the reconcile pass
 > (`we:scripts/conveyor/reconcile-core.mjs`) re-dispatched the refusal forever, re-asking a question nobody was
 > there to answer. The marker is what tells the two apart. It changes **no label** and re-arms nothing; it is
-> terminal for the automatic loop and cleared by a **person**.
+> terminal for the automatic fix loop; a qualifying no-code stop can receive the bounded daemon answer above.
 
 ### 2a. Read the advisory finding (advisory-fix mode, #xkmu3gv — skip if you are NOT in this mode)
 

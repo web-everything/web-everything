@@ -1749,6 +1749,11 @@
           "brief": "skills-src/conveyor/fix-agent-brief.md",
           "key": "982eaa7414",
           "text": "start from your saved branch. Never use `--reason=conflict` for this — that is a same-line conflict with `main`."
+        },
+        {
+          "brief": "skills-src/conveyor/fix-agent-brief.md",
+          "key": "d29bb1fb04",
+          "text": "If you have any doubt, leave the marker out. Never mark a finding that needs a ruling."
         }
       ]
     },

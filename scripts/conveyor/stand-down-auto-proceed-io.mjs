@@ -7,7 +7,7 @@ import { repoKeyForSlug, ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { readCompletePrComments } from './pr-comments-complete.mjs';
 import { fixLoopConfig, readFixLoopRows, fixLoopLedgerPath } from './fix-loop-ledger.mjs';
 import { parseOperatorAnswer } from './stand-down-answer-core.mjs';
-import { hasAutoProceedCandidate, classifyStandDownAutoProceed, boundAutoProceedRuns } from './stand-down-auto-proceed.mjs';
+import { hasAutoProceedCandidate, classifyStandDownAutoProceed, boundAutoProceedRuns, autoProceedStandDowns, isNoCodeOwedStop } from './stand-down-auto-proceed.mjs';
 import { readRequiredCheckBindings } from '../lib/merge-queue-enqueue.mjs';
 import { DEFAULT_PR_SCOPED_CHECKS, resolvePrScopedChecks } from './main-red-recovery.mjs';
 import { withFileLock, writeJsonAtomic } from '../lib/atomic-json-file.mjs';
@@ -18,6 +18,7 @@ const gh = (args, options = {}) => JSON.parse(execFileSyncThrottled('gh', args, 
 // A single-comment WRITE (POST), not a thread read: named apart so the comment-read ratchet does not mistake it for one.
 const ISSUE_COMMENT_WRITE = 'comments';
 const readHead = ({ repo, number }) => gh(['pr', 'view', String(number), '--repo', repo, '--json', 'headRefOid']).headRefOid;
+const readGate = ({ repo, number }) => gh(['pr', 'view', String(number), '--repo', repo, '--json', 'headRefOid,labels,state']);
 
 /** Bind the history reader as well as the ledger filter to the reconciled repository. */
 export function readAutoProceedContext({ repo, defaultBranch = 'main', env = process.env }, {
@@ -144,9 +145,15 @@ export function enrichPrsWithStandDownAutoProceed(prs, { repo, requiredChecks, d
   readBindings = readRequiredCheckBindings,
   readRows = readFixLoopRows,
   readComments = (number, o) => readCompletePrComments(number, o), readHead: headReader = readHead,
+  readGate: gateReader = readGate,
   readChecks = readAutoProceedChecks, readContext = () => readAutoProceedContext({ repo, defaultBranch, env }, { readRows }),
   readScopedChecks = resolvePrScopedChecks, reserve = reserveAutoProceed,
   selectCandidates = selectAutoProceedCandidates, env = process.env,
+  withLock = ({ repo, number }, action) => {
+    const dir = join(dirname(fixLoopLedgerPath(env)), 'stand-down-auto-proceed');
+    mkdirSync(dir, { recursive: true });
+    return withFileLock(join(dir, `pr-${createHash('sha256').update(`${repo}#${number}`).digest('hex')}.lock`), action);
+  },
   post = ({ repo, number, body }) => gh(['api', `repos/${repo}/issues/${number}/${ISSUE_COMMENT_WRITE}`, '--method', 'POST', '--input', '-'], { input: JSON.stringify({ body }) }),
   log = line => console.error(line),
 } = {}) {
@@ -177,14 +184,17 @@ export function enrichPrsWithStandDownAutoProceed(prs, { repo, requiredChecks, d
       return previous && previous.body === c.body
         ? { ...c, standDownLapsed: previous.standDownLapsed } : c;
     });
-    try {
+    const noCode = autoProceedStandDowns(pr).some(isNoCodeOwedStop);
+    const attempt = () => { try {
       const comments = refreshComments();
       fresh = { ...pr, comments };
       // Cheap first pass rejects judgment holds without reading checks or main history.
-      if (!hasAutoProceedCandidate(fresh)) return fresh;
-      const checks = readChecks({ repo, head: pr.headRefOid, requiredChecks, requiredCheckBindings });
-      try { context ??= readContext(); } catch { context = null; } // Cases a/b do not depend on main's ledger.
-      const scoped = readScopedChecks() ?? DEFAULT_PR_SCOPED_CHECKS;
+      if (!hasAutoProceedCandidate(fresh)) { log(`R123 PR #${pr.number}: thread no longer eligible; operator hold retained`); return fresh; }
+      if (autoProceedStandDowns(fresh).some(isNoCodeOwedStop) !== noCode) throw new Error('answer route changed; operator hold retained');
+      const checkedNames = noCode ? requiredChecks.filter(n => n !== 'merge-gate') : requiredChecks;
+      const checks = readChecks({ repo, head: pr.headRefOid, requiredChecks: checkedNames, requiredCheckBindings });
+      if (!noCode) { try { context ??= readContext(); } catch { context = null; } } // Cases a/b do not depend on main's ledger.
+      const scoped = noCode ? [] : readScopedChecks() ?? DEFAULT_PR_SCOPED_CHECKS;
       const decision = classifyStandDownAutoProceed({ pr: fresh, requiredChecks, requiredCheckBindings, checks,
         redMainContext: context, prScopedChecks: scoped });
       if (decision.action !== 'auto-proceed') { log(`R123 PR #${pr.number}: ${decision.why}`); return fresh; }
@@ -193,19 +203,26 @@ export function enrichPrsWithStandDownAutoProceed(prs, { repo, requiredChecks, d
       fresh = { ...pr, comments: currentComments };
       const current = classifyStandDownAutoProceed({ pr: fresh, requiredChecks, requiredCheckBindings, checks,
         redMainContext: context, prScopedChecks: scoped });
-      if (current.action !== 'auto-proceed' || current.standDownId !== decision.standDownId) return fresh;
+      if (current.action !== 'auto-proceed' || current.standDownId !== decision.standDownId || (current.kind === 'no-code') !== noCode) {
+        log(`R123 PR #${pr.number}: thread changed before post; operator hold retained`); return fresh;
+      }
       // A rerun can start or fail on the same SHA while comments/main history are read.
       // Revalidate both feeds before reserving the sole post, and publish the fresh evidence.
-      const latestChecks = readChecks({ repo, head: pr.headRefOid, requiredChecks, requiredCheckBindings });
+      const latestChecks = readChecks({ repo, head: pr.headRefOid, requiredChecks: checkedNames, requiredCheckBindings });
       const latest = classifyStandDownAutoProceed({ pr: fresh, requiredChecks, requiredCheckBindings, checks: latestChecks,
         redMainContext: context, prScopedChecks: scoped });
       const knownFailures = new Set(checks.runs.filter(r => String(r.conclusion).toUpperCase() === 'FAILURE').map(r => r.id));
       if (latest.action !== 'auto-proceed' || latest.standDownId !== decision.standDownId
-        || boundAutoProceedRuns(latestChecks.runs, requiredChecks, requiredCheckBindings).some(r =>
+        || (latest.kind === 'no-code') !== noCode || boundAutoProceedRuns(latestChecks.runs, checkedNames, requiredCheckBindings).some(r =>
           String(r.conclusion).toUpperCase() === 'FAILURE' && !knownFailures.has(r.id))) {
         log(`R123 PR #${pr.number}: checks changed before post; operator hold retained`); return fresh;
       }
-      if (headReader({ repo, number: pr.number }) !== pr.headRefOid) throw new Error('head moved; operator hold retained');
+      if (noCode) {
+        const gate = gateReader({ repo, number: pr.number });
+        if (gate?.state !== 'OPEN' || gate.headRefOid !== pr.headRefOid) throw new Error('live no-code gate closed or head moved; operator hold retained');
+        const final = classifyStandDownAutoProceed({ pr: { ...fresh, labels: gate.labels }, requiredChecks, requiredCheckBindings, checks: latestChecks });
+        if (final.action !== 'auto-proceed' || final.kind !== 'no-code' || final.standDownId !== decision.standDownId) throw new Error(`live no-code gate: ${final.why ?? 'target changed'}; operator hold retained`);
+      } else if (headReader({ repo, number: pr.number }) !== pr.headRefOid) throw new Error('head moved; operator hold retained');
       if (!reserve({ repo, number: pr.number, standDownId: decision.standDownId, env })) {
         log(`R123 PR #${pr.number}: answer already reserved; inspect thread before any manual retry`); return fresh;
       }
@@ -216,6 +233,8 @@ export function enrichPrsWithStandDownAutoProceed(prs, { repo, requiredChecks, d
     } catch (e) {
       log(`R123 PR #${pr.number}: operator answer required; inspect thread/reservation: ${String(e.message).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300)}`);
       return fresh;
-    }
+    } };
+    try { return noCode ? withLock({ repo, number: pr.number }, attempt) : attempt(); }
+    catch (e) { log(`R123 PR #${pr.number}: no-code lock unavailable; operator hold retained: ${String(e.message).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300)}`); return fresh; }
   });
 }
