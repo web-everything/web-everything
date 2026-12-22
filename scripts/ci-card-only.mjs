@@ -32,6 +32,32 @@ export function isDocsPath(path) {
   return /^(?:docs\/)?[^/]+\.md$/.test(path) || /^docs\/(?:[^/]+\/)+[^/]+\.md$/.test(path);
 }
 
+/** Only regular JSON entries in the ratified spec registry allowlist qualify. */
+export function isSpecDataPath(path) {
+  return typeof path === 'string' && !/[\r\n]/.test(path)
+    && /^src\/_data\/(adapters|analytics|assemblerPresets|blocks|designSystems|expressiveAssets|intents|isolationStrategies|normativeSpecs|plugs|protocols|references|renderStrategies|researchTopics|resources|semantics|states)\/[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(path);
+}
+
+const SPEC_DIFF_MAX_BYTES = 256 * 1024;
+
+/** Parse --raw -z --no-renames --no-abbrev output. Any uncertainty retains the legacy/full-suite route. */
+export function isSpecOnlyRawDiff(raw) {
+  if (typeof raw !== 'string' || !raw || Buffer.byteLength(raw, 'utf8') > SPEC_DIFF_MAX_BYTES || !raw.endsWith('\0')) return false;
+  const fields = raw.slice(0, -1).split('\0');
+  if (fields.length % 2 || fields.length > 2000) return false;
+  let hasSpec = false;
+  for (let i = 0; i < fields.length; i += 2) {
+    const header = /^:(100644|000000) (100644) ([a-f0-9]{40}|[a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64}) ([MA])$/.exec(fields[i]);
+    if (!header || header[0] !== fields[i] || header[3].length !== header[4].length
+      || header[1] !== (header[5] === 'A' ? '000000' : '100644')) return false;
+    const path = fields[i + 1];
+    const spec = isSpecDataPath(path);
+    if (!spec && !isCardPath(path) && !isDocsPath(path)) return false;
+    hasSpec ||= spec;
+  }
+  return hasSpec;
+}
+
 /**
  * CI light path; local card-only gates retain their narrower classifier below.
  * @param {{event?: string, files?: string[]}} input
@@ -119,7 +145,7 @@ function main() {
   if (flags.event === 'pull_request' || flags.event === 'merge_group') {
     try {
       const head = String(flags.head || 'HEAD');
-      const exec = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const exec = (cmd, args, limits) => execFileSync(cmd, args, { ...limits, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       let resolved;
       if (flags.event === 'merge_group') {
         // Trust-boundary regression tests: scripts/__tests__/ci-card-only.test.mjs,
@@ -136,7 +162,29 @@ function main() {
       process.stderr.write(`ci-card-only: diff basis ${basis} ${diffBase ?? '-'} (event base ${flags.base})${note ? ` — ${note}` : ''}\n`);
       if (diffBase === null) throw new Error(`no trusted diff basis: ${note}`);
       // --no-renames lists BOTH sides of a rename, so a move out of backlog/ is never hidden.
-      files = exec('git', ['diff', '--name-only', '--no-renames', '-z', diffBase, head, '--']).split('\0').filter(Boolean);
+      const passes = [];
+      if (flags['spec-tier'] === '1' && flags.event === 'pull_request') {
+        passes.push({ strict: true,
+          rest: ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-ext-diff', '--no-textconv', diffBase, head, '--'],
+          limits: { timeout: 5000, maxBuffer: SPEC_DIFF_MAX_BYTES } });
+      }
+      passes.push({ rest: ['--name-only', '--no-renames', '-z', diffBase, head, '--'] });
+      for (const { strict, rest, limits } of passes) {
+        try {
+          const output = exec('git', ['diff', ...rest], limits);
+          if (strict) {
+            if (isSpecOnlyRawDiff(output)) {
+              process.stderr.write('ci-card-only: spec-only regular additions/modifications\n');
+              process.stdout.write('light=true\ntier=spec\n');
+              return;
+            }
+            process.stderr.write('ci-card-only: strict spec diff declined; using legacy classifier\n');
+          } else files = output.split('\0').filter(Boolean);
+        } catch (e) {
+          if (!strict) throw e;
+          process.stderr.write(`ci-card-only: strict spec diff failed (${String(e.message).split('\n')[0]}); using legacy classifier\n`);
+        }
+      }
     } catch (e) {
       process.stderr.write(`ci-card-only: ${String(e.message).split('\n')[0]}; full suite\n`);
     }
