@@ -11,7 +11,8 @@ import yaml from 'js-yaml';
 const ALLOWED = ['ubuntu-latest', 'ubuntu-24.04', 'macos-latest'];
 const FILES = [
   'ci.yml', 'ci-self.yml', 'ci-timings-refresh.yml', 'codex-sandbox-proof.yml', 'deploy.yml',
-  'test-selection-measure.yml', 'update-visual-baselines.yml',
+  'test-selection-measure.yml', 'update-visual-baselines.yml', 'apply-review-request.yml',
+  'publish-contracts.yml', 'release-please.yml', 'stage-pr-view.yml',
 ];
 
 const LOCAL_CI = './.github/workflows/ci.yml';
@@ -53,7 +54,8 @@ function checkSecretRunners(text) {
   for (const [id, job] of jobs.filter(([id]) => held.has(id))) {
     holders.push(id);
     // A call to the local ci.yml has no runner of its own: ci.yml is in FILES, so its jobs are judged there.
-    if (job.uses === LOCAL_CI && !('runs-on' in job) && !('strategy' in job)) continue;
+    // Any `with` key, even empty, refuses the exemption: inputs could carry a secret or a secret-derived output.
+    if (job.uses === LOCAL_CI && !['runs-on', 'strategy', 'with'].some((key) => key in job)) continue;
     const runsOn = job['runs-on'];
     if (typeof runsOn !== 'string' || !ALLOWED.includes(runsOn)) {
       violations.push(`job ${id}: holds a secret but runs-on is ${JSON.stringify(runsOn) ?? 'missing'}`);
