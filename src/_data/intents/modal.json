@@ -57,5 +57,86 @@
     "exit",
     "recede",
     "advance"
+  ],
+  "designSystemResearch": [
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Dialog (Modal)",
+        "Alert and Message Dialogs"
+      ],
+      "keyInsight": "role=dialog with aria-modal=true only when interaction outside is truly blocked and visually obscured. Content outside is inert; Tab cycles inside; Escape closes; focus returns to the opener. Initial focus depends on content (least destructive action for irreversible tasks). A visible close or cancel button is recommended.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/"
+    },
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "md-dialog"
+      ],
+      "keyInsight": "Standard and alert (type=alert) dialogs; focus trap on by default (no-focus-trap disables); Escape or scrim click fires a cancelable cancel event; form method=dialog closes; a button's value becomes returnValue; open/close return Promises after animation.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/dialog.md"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Passive",
+        "Transactional",
+        "Danger",
+        "Acknowledgment",
+        "Progress"
+      ],
+      "keyInsight": "Five types by what closing means. Passive closes by X, outside click or Esc; transactional Cancel undoes applied changes; acknowledgment's X closes without recording acknowledgment. Initial focus goes to the first input, else the primary button. Four sizes; body scrolls, header and footer fixed.",
+      "reference": "https://carbondesignsystem.com/components/modal/usage/"
+    },
+    {
+      "system": "Primer",
+      "components": [
+        "Dialog"
+      ],
+      "keyInsight": "One component with position (center, left, right side sheet, responsive bottom sheet), size, and role dialog or alertdialog. initialFocusRef and returnFocusRef. onClose is required and receives the gesture (close-button or escape). Title doubles as aria-label.",
+      "reference": "https://primer.style/product/components/dialog/"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-modal"
+      ],
+      "keyInsight": "Opened only by user interaction (not on page load) through a button's commandFor; closed with command=--hide. Always centered, sizes small-100 to large-100, one primary and several secondary action slots, no nesting. Focus management and Escape or backdrop dismissal are not documented on the page.",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/overlays/modal.md"
+    },
+    {
+      "system": "Radix UI",
+      "components": [
+        "Dialog"
+      ],
+      "keyInsight": "Single primitive with modal prop (default true) covering modal and non-modal. Focus trapped when modal; Esc closes and returns focus to the trigger; onOpenAutoFocus, onCloseAutoFocus, onEscapeKeyDown, onPointerDownOutside and onInteractOutside hooks. Title and Description required for screen readers (can be visually hidden).",
+      "reference": "https://www.radix-ui.com/primitives/docs/components/dialog"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Dialog"
+      ],
+      "keyInsight": "Opens over the main window and makes the content behind inert. Composed parts; showCloseButton prop; sticky footer or scrollable content with header kept in view. Built on Base UI, with React Aria and Radix versions.",
+      "reference": "https://ui.shadcn.com/docs/components/dialog"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "Modal",
+        "ModalOverlay",
+        "DialogTrigger"
+      ],
+      "keyInsight": "isDismissable defaults to false (outside interaction does not close); Escape closes unless isKeyboardDismissDisabled; shouldCloseOnInteractOutside filters; restoreFocus can name another return target; focus waits for the enter animation. The page does not describe scroll locking.",
+      "reference": "https://react-aria.adobe.com/Modal"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Dialog (modal, non-modal, alert)"
+      ],
+      "keyInsight": "Three kinds. Non-modal has a Close button and cannot be dismissed by outside click; alert is dismissed only by footer buttons and used only for potential loss. Do not nest dialogs. Modal and alert trap focus and return it to the trigger; header and footer fixed while the body scrolls.",
+      "reference": "https://fluent2.microsoft.design/components/web/react/core/dialog/usage"
+    }
   ]
 }

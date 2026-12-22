@@ -3,7 +3,7 @@
   "name": "CustomTextNode",
   "status": "active",
   "type": "Global",
-  "summary": "Base class for enhanced text nodes with reactive binding capabilities.",
+  "summary": "Base class extending Text with options support and optional connected, disconnected, adopted and text-changed callbacks. Builds initial text content from the children option and resolves its local name through the nearest customTextNodes registry.",
   "projects": [
     "webexpressions"
   ]

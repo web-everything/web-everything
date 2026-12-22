@@ -3,7 +3,7 @@
   "name": "CustomContext",
   "status": "active",
   "type": "Global",
-  "summary": "Base class for defining context providers with lifecycle callbacks and consumption tracking.",
+  "summary": "Base class for defining context providers with lifecycle callbacks and consumption tracking. Attaches to a DOM node through the injector system, provides state and tracks subscriptions to the full value or expression results, with an unsubscribe handle for cleanup.",
   "projects": [
     "webcontexts"
   ]

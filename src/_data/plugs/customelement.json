@@ -3,7 +3,7 @@
   "name": "CustomElement",
   "status": "active",
   "type": "Global",
-  "summary": "Base class for custom elements with enhanced lifecycle and options support.",
+  "summary": "Base class extending HTMLElement with an options parameter stored at construction. Declares optional connected, disconnected, adopted and attribute-changed callbacks, observedAttributes and form-associated lifecycle hooks.",
   "projects": [
     "webcomponents"
   ]

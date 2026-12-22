@@ -64,5 +64,95 @@
     }
   },
   "description": "<h3>Action Levels</h3><p class=\"text-sm text-gray-600 mb-2\">The semantic weight of an action, determining its visual prominence. Every design system converges on this hierarchy.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>primary</code>: Principal call to action. Highest visual weight (Material FAB, Fluent Solid).</li><li><code>secondary</code>: Alternative actions. Moderate visual weight (Outlined, Tonal).</li><li><code>tertiary</code>: Supplemental actions. Minimal visual weight (Text, Ghost).</li></ul><h3>Tone</h3><p class=\"text-sm text-gray-600 mb-2\">The consequence semantic an action carries, orthogonal to its visual <code>level</code> (#1337). Danger is not a prominence tier — a destructive action is usually the affirmative, highest-prominence button; tone colors it without changing its weight. Open-numbered (recommended core set, author-extensible per #1318); absent → <code>neutral</code>. <code>success | warning | info</code> are extensible but not blessed core on action.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>neutral</code>: No special consequence semantic (the default).</li><li><code>danger</code>: Negative/destructive consequence (typically red). The deprecated <code>level=destructive</code> maps here.</li></ul><h3>Disposition</h3><p class=\"text-sm text-gray-600 mb-2\">The affirmative/dismissive/neutral semantic — what an action does to the surrounding decision, orthogonal to its visual <code>level</code>. Open-numbered (recommended core set, author-extensible per #1318); absent → inferred from the native signal else <code>neutral</code>. Unlocks platform-aware ordering and default-button emphasis.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>affirmative</code>: Confirms or proceeds (OK, Save, Continue). Platform ordering and default emphasis key off this.</li><li><code>dismissive</code>: Cancels or dismisses (Cancel, Close, Dismiss).</li><li><code>neutral</code>: No decision valence (the default).</li></ul><h3>Grouping & Alignment</h3><p class=\"text-sm text-gray-600 mb-2\">Spatial relationships for collections of actions (Dialog footers, Toolbars, Form actions).</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>ordering</code>: <strong>Platform-aware</strong> (macOS: Primary Last, Windows: Primary First) vs <strong>DOM order</strong> (as authored).</li><li><code>sizing</code>: <strong>Stretch</strong> (full-width, common on mobile) vs <strong>Auto</strong> (content-sized, common on desktop).</li><li><code>placement</code>: <strong>End</strong> (Dialogs), <strong>Start</strong> (Forms), <strong>Split</strong> (primary and secondary at opposite ends).</li></ul><h3>Busy State</h3><p class=\"text-sm text-gray-600 mb-2\">What the user experiences when an action is pending. The implementing block handles the CSS and layout details.</p><ul class=\"text-sm text-gray-600 list-disc pl-5\"><li><code>interaction</code>: Whether the action is <strong>disabled</strong> or remains <strong>interactive</strong> during the pending state.</li><li><code>indicator</code>: Whether a loading indicator appears, and its position relative to the label (<code>start</code>, <code>end</code>, <code>center</code>, <code>overlay</code>).</li><li><code>label</code>: Whether the label changes (e.g., \"Save\" → \"Saving...\"), hides, or remains as-is.</li></ul><h3>Interface Protocol</h3><pre><code class=\"language-typescript\">type ActionLevel = 'primary' | 'secondary' | 'tertiary' | string;\ntype ActionTone = 'neutral' | 'danger' | string; // open-numbered (#1337); 'destructive' on level is a deprecated alias for tone='danger'\ntype IndicatorPosition = 'start' | 'end' | 'center' | 'overlay';\n\ninterface ActionBusy {\n    // Is the action disabled while busy?\n    interaction: 'disabled' | 'interactive';\n    // Where to show a loading indicator (if any)\n    indicator?: IndicatorPosition;\n    // Temporary label during pending state\n    label?: string;\n}\n\ninterface ActionGroupIntent {\n    alignment: 'start' | 'end' | 'center' | 'justify' | 'split';\n    ordering: 'dom' | 'reverse' | 'platform';\n    sizing: 'auto' | 'stretch' | 'uniform';\n}\n\ninterface ActionIntent {\n    // The semantic weight (visual prominence)\n    level: ActionLevel;\n    // The consequence semantic (orthogonal to level), open-numbered; default 'neutral'\n    tone?: ActionTone;\n    // What the user experiences when the action is pending\n    busy?: ActionBusy;\n    // Icon configuration (references Icon Intent)\n    icon?: { position?: 'start' | 'end' };\n    // Grouping Context (for Collections)\n    group?: ActionGroupIntent;\n}</code></pre>",
-  "events": []
+  "events": [],
+  "designSystemResearch": [
+    {
+      "system": "ARIA Authoring Practices Guide",
+      "components": [
+        "Button",
+        "Toggle button",
+        "Menu button"
+      ],
+      "keyInsight": "Three kinds: ordinary, toggle (aria-pressed; label must not change with state) and menu (aria-haspopup). Space or Enter activates. The page lists where focus goes after the action (into a dialog, back to the opener, stays, or to a new context). A button that opens a dialog gets an ellipsis in its label.",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/button/"
+    },
+    {
+      "system": "Material Design 3 (Material Web)",
+      "components": [
+        "md-elevated-button",
+        "md-filled-button",
+        "md-filled-tonal-button",
+        "md-outlined-button",
+        "md-text-button"
+      ],
+      "keyInsight": "Five emphasis types. href makes a link button (no trailing icon). Disabled buttons are not focusable by default; soft-disabled keeps them focusable so toolbar items stay discoverable.",
+      "reference": "https://raw.githubusercontent.com/material-components/material-web/main/docs/components/button.md"
+    },
+    {
+      "system": "Carbon",
+      "components": [
+        "Primary",
+        "Secondary",
+        "Tertiary",
+        "Ghost",
+        "Danger"
+      ],
+      "keyInsight": "Emphasis hierarchy: one high-emphasis button per layout, never two in a group. Danger comes in primary, tertiary and ghost styles. Use links, not buttons, for navigation. Icon-only buttons need a tooltip.",
+      "reference": "https://carbondesignsystem.com/components/button/usage/"
+    },
+    {
+      "system": "Primer",
+      "components": [
+        "Button"
+      ],
+      "keyInsight": "Variants primary, default, invisible, danger. loading sets aria-disabled, keeps focus and announces itself; inactive looks disabled but stays interactive; the page advises against disabled because keyboard users cannot reach it.",
+      "reference": "https://primer.style/product/components/button/"
+    },
+    {
+      "system": "Polaris",
+      "components": [
+        "s-button"
+      ],
+      "keyInsight": "variant (emphasis) and tone (semantic) are separate axes. loading disables but does not block repeat clicks by itself. commandFor and command (--show, --hide, --toggle, --auto) wire the button to another component; href turns it into a link (command wins over navigation).",
+      "reference": "https://shopify.dev/docs/api/app-home/latest/web-components/actions/button.md"
+    },
+    {
+      "system": "Radix UI (Themes)",
+      "components": [
+        "Button"
+      ],
+      "keyInsight": "Primitives has no button; Themes does. variant (solid, soft, surface, outline, ghost, classic), color, highContrast, loading disables and shows a spinner, asChild.",
+      "reference": "https://www.radix-ui.com/themes/docs/components/button"
+    },
+    {
+      "system": "shadcn/ui",
+      "components": [
+        "Button",
+        "ButtonGroup",
+        "buttonVariants"
+      ],
+      "keyInsight": "Variants default, outline, secondary, ghost, destructive, link. Advises against rendering a link as a button because Base UI adds role=button; use buttonVariants on a link instead.",
+      "reference": "https://ui.shadcn.com/docs/components/button"
+    },
+    {
+      "system": "React Aria (Spectrum)",
+      "components": [
+        "Button"
+      ],
+      "keyInsight": "onPress normalizes mouse, keyboard and touch and reports pointer type and key; onClick kept for compatibility only. isPending keeps focus and announces the state. Always renders a semantic button; a link that looks like a button uses Link.",
+      "reference": "https://react-aria.adobe.com/Button"
+    },
+    {
+      "system": "Fluent 2",
+      "components": [
+        "Button",
+        "Split button",
+        "Menu button",
+        "Compound button",
+        "Toggle"
+      ],
+      "keyInsight": "Six button kinds incl. split (primary action plus menu) and compound (title plus description). One primary per layout; the primary goes first (right in RTL). Tooltip on a disabled button says why it is unavailable. Defined label vocabulary (Cancel versus Close, Next/Previous).",
+      "reference": "https://fluent2.microsoft.design/components/web/react/core/button/usage"
+    }
+  ]
 }
