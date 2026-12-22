@@ -1,11 +1,12 @@
 // @vitest-environment node
 /** Contract tests for the pending remote admission exports; all execution and load IO is injected. */
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execSync, spawnSync } from 'node:child_process';
 import { readdirSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, existsSync, rmSync, readFileSync, utimesSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { main, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
+import { main, localReasonFor, recordLocalReason, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
+import { isLocalByDesignReason, summarize } from '../../lib/remote-fallback-log.mjs';
 import { remoteHealthFile } from '../forge-remote-health.mjs';
 import { DEFAULT_REMOTE_HOSTS } from '../remote-target.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
@@ -46,6 +47,9 @@ const remoteDefaults = { hosts:DEFAULT_REMOTE_HOSTS, enabled: true, mode: 'above
   slotUnitsByKind:{FULL:"auto",soak:"auto",standards:"auto"},elasticSlots:{enabled:true},autoSlotUnits:3,
   maxConcurrent:8, backoffMs:120000, backoffFailures:3, maxLoadPerCore:0.8, minFreeRamPct:15, stuckMinSlots:2, stuckAgeMs:600000, stuckSignalEveryMs:600000, busyWaitMs:600000, busyBackoffMs:45000, transport:'rsync', bundle:{ mainMaxAgeMin:10 } };
 const testRoots=[];
+let savedNetworkDisabled;
+beforeEach(() => { savedNetworkDisabled = process.env.CODEX_SANDBOX_NETWORK_DISABLED; delete process.env.CODEX_SANDBOX_NETWORK_DISABLED; });
+afterEach(() => { if (savedNetworkDisabled === undefined) delete process.env.CODEX_SANDBOX_NETWORK_DISABLED; else process.env.CODEX_SANDBOX_NETWORK_DISABLED = savedNetworkDisabled; });
 afterEach(()=>{for(const root of testRoots.splice(0))rmSync(root,{recursive:true,force:true});});
 const healthyRead=async()=>({sampledAtET:(await import('../forge-exec-run.mjs')).easternTimestamp(Date.now()),
   cores:8,loadPerCore:0.1,memFreePct:90,activeRuns:0,recent:[]});
@@ -551,9 +555,9 @@ describe('remote admission policy', () => {
       expect(heldSlots({lockRoot:join(pool,'.admission','remote'),cap:8})).toHaveLength(0);
     } finally { exit.mockRestore(); stderr.mockRestore(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
   });
-  it('defaults to enabled, above-threshold, threshold 3, with standard sources', () => {
+  it('defaults to enabled, heavy-default, threshold 3, with standard sources', () => {
     const policy = resolveAdmissionPolicy({});
-    expect(policy.settings.remote).toEqual(remoteDefaults);
+    expect(policy.settings.remote).toEqual({ ...remoteDefaults, mode: 'heavy-default' });
     expect(policy.sources).toMatchObject({
       'remote.enabled': 'standard',
       'remote.mode': 'standard',
@@ -637,7 +641,7 @@ describe('remote admission policy', () => {
     const policy = resolveAdmissionPolicy({
       platform: { remote: { mode: 'bogus', loadPerCoreThreshold: -1 } },
     });
-    expect(policy.settings.remote).toEqual(remoteDefaults);
+    expect(policy.settings.remote).toEqual({ ...remoteDefaults, mode: 'heavy-default' });
     expect(policy.sources).toMatchObject({
       'remote.mode': 'standard', 'remote.loadPerCoreThreshold': 'standard',
     });
@@ -889,14 +893,30 @@ describe('runWithRemoteDecision', () => {
     },
   );
 
-  it('bounds and sanitizes only the named sandbox evidence, including oversized input', async () => {
+  it.each(['0', '1'])('bounds and sanitizes only the named sandbox evidence, including oversized input (network disabled: %s)', async networkDisabled => {
     const f = fixture({result:{mode:'not-started',terminated:true,reason:'copy-failed'}});
     const env = {CODEX_SANDBOX:'seatbelt\n\x1b' + 'x'.repeat(1000),
-      CODEX_SANDBOX_NETWORK_DISABLED:'1', SANDBOX_RUNTIME:'runtime\u2028name', SECRET:'must not appear'};
-    expect(await runWithRemoteDecision({...f, env})).toEqual({handled:false});
+      CODEX_SANDBOX_NETWORK_DISABLED:networkDisabled, SANDBOX_RUNTIME:'runtime\u2028name', SECRET:'must not appear'};
+    const clock = () => Date.parse('2026-11-26T20:00:00-05:00');
+    const onDecision = vi.fn();
+    const options = {...f, env, clock, cwd:join(f.lockRoot, 'fixture-checkout'), hostOverloaded:() => false, onDecision,
+      readTelemetry:async () => ({sampledAtET:easternTimestamp(clock()), cores:8, loadPerCore:0.1,
+        memFreePct:90, activeRuns:0, recent:[]})};
+    expect(await runWithRemoteDecision(options)).toEqual({handled:false});
+    if (networkDisabled === '1') {
+      expect(onDecision).toHaveBeenCalledTimes(1);
+      expect(onDecision).toHaveBeenCalledWith({remote:false, reason:'sandbox-network-off'});
+      expect(f.remoteExec).not.toHaveBeenCalled();
+      // Like main(), the caller records local-by-design decisions; no remote fallback ran.
+      const decisionReason = onDecision.mock.calls[0][0].reason;
+      recordLocalReason({...options, reason:localReasonFor({decisionReason}), detail:decisionReason});
+    } else {
+      expect(f.remoteExec).toHaveBeenCalledTimes(1);
+    }
     const row = JSON.parse(readFileSync(join(f.lockRoot, 'remote-fallbacks.jsonl'), 'utf8').trim());
+    expect(row.reason).toBe(networkDisabled === '1' ? 'sandbox-network-off' : 'copy-failed');
     expect(row.sandbox).toEqual({CODEX_SANDBOX:('seatbelt??' + 'x'.repeat(1000)).slice(0,256),
-      CODEX_SANDBOX_NETWORK_DISABLED:'1', SANDBOX_RUNTIME:'runtime?name'});
+      CODEX_SANDBOX_NETWORK_DISABLED:networkDisabled, SANDBOX_RUNTIME:'runtime?name'});
     expect(row).toMatchObject({pid:process.pid, ppid:process.ppid});
   });
 
@@ -1678,5 +1698,151 @@ describe('R1012 marker tags from the real builder stay readable at boundary valu
     expect(await reaper.step(idle)).toEqual(['slot-0.unconfirmed']);
     expect(existsSync(file)).toBe(false);
     expect(logs.some(line => line.includes('released unconfirmed') && line.includes(JSON.stringify({kind: 'files', ...caller})))).toBe(true);
+  });
+});
+
+
+describe('Mesa first heavy-default placement', () => {
+  const files = n => ['npx', 'vitest', 'run', ...Array.from({length:n}, (_, i) => `case-${i}.test.mjs`)];
+  function mesaFixture() {
+    const f = dispatchFixture();
+    f.policy = policyFor({loadPerCoreThreshold:0.6, maxConcurrent:1});
+    // Exercise the new mode independently of resolver validation (covered by H9).
+    f.policy.settings.remote.mode = 'heavy-default';
+    f.argv = ['npm','run','check:standards'];
+    f.loadPerCore = () => 0.1;
+    return f;
+  }
+  function decision(f, argv, loadPerCore = 0.1, env = {}) {
+    return decideRemote({policy:f.policy, cwd:f.cwd, argv, loadPerCore, env});
+  }
+  const heavy = [
+    [['npm','run','test:unit'], 'FULL'],
+    [['npm','run','test:coverage'], 'coverage'],
+    [['npx','vitest','run','--config','vitest.soak.config.ts'], 'soak'],
+    [['npm','run','check:standards'], 'standards'],
+    [['npm','run','check:standards','--','--files=a.mjs'], 'standards'],
+    [['sh','-c','npx vitest related a.mjs --run && npm run check:standards'], 'selected'],
+    [files(10), 'files targets=10'],
+  ];
+  it.each(heavy)('H1/H2a heavy command %j routes early as %s', (argv, kind) => {
+    const f = mesaFixture();
+    const d = decision(f, argv);
+    expect(d).toEqual({remote:true, reason:`remote.enabled=true (platform); mode=heavy-default kind=${kind}`});
+  });
+  it.each([files(9), files(1), ['npm','run','build'], ['node','scripts/verify-lane.mjs'],
+    ['npm','run','test:unit','--','a.test.mjs'], ['npx','vitest','related','a.mjs','--run'],
+    ['sh','-c','npx vitest run a.test.mjs'], undefined, [], 'invalid', [null]])(
+    'H2/H2a/H2c small, wrapped or unreadable argv %j keeps threshold decisions', argv => {
+      const f = mesaFixture();
+      for (const load of [0.1, 0.9]) {
+        const threshold = decideRemote({policy:policyFor({mode:'above-threshold',loadPerCoreThreshold:0.6}), cwd:f.cwd, argv, env:{}, loadPerCore:load});
+        expect(decision(f, argv, load)).toEqual(threshold);
+      }
+    });
+  it.each([9,10,31])('H2b fixed target edge ignores caller cap: %i', n => {
+    const f = mesaFixture(), d = decision(f, files(n), 0.1, {WE_HEAVY_ADMISSION_FAST_MAX_FILES:'6'});
+    expect(d.remote).toBe(n >= 10);
+    expect(d.reason).toBe(n >= 10 ? `remote.enabled=true (platform); mode=heavy-default kind=files targets=${n}` : 'remote.enabled=true (platform); loadPerCore=0.1 <= 0.6');
+  });
+  it('H3 unreadable load still routes a suite remotely', () => {
+    expect(decision(mesaFixture(), ['npm','run','test:unit'], undefined).remote).toBe(true);
+    expect(decision(mesaFixture(), ['npm','run','test:unit'], NaN).remote).toBe(true);
+  });
+  it.each([0.1,0.9])('H4 disabled wins at load %s with or without network access', load => {
+    const f = mesaFixture(); f.policy = policyFor({enabled:false,mode:'heavy-default'});
+    for (const env of [{}, {CODEX_SANDBOX_NETWORK_DISABLED:'1'}]) {
+      expect(decision(f,f.argv,load,env)).toEqual({remote:false,reason:'remote.enabled=false (platform)'});
+    }
+  });
+  it.each(['heavy-default','always','above-threshold'])('H4 network off stays local in %s', mode => {
+    const f = mesaFixture(); f.policy = policyFor({mode});
+    for (const load of [0.1,0.9,NaN]) for (const argv of [['npm','run','test:unit'],files(1)]) {
+      expect(decision(f,argv,load,{CODEX_SANDBOX_NETWORK_DISABLED:'1'})).toEqual({remote:false,reason:'sandbox-network-off'});
+    }
+    process.env.CODEX_SANDBOX_NETWORK_DISABLED = '1';
+    expect(decideRemote({policy:f.policy,argv:files(1),cwd:f.cwd,loadPerCore:10})).toEqual({remote:false,reason:'sandbox-network-off'});
+  });
+  it.each(['heavy-default','above-threshold'].flatMap(mode => [true,false].flatMap(ambient => [true,false].map(standards => [mode,ambient,standards]))))(
+    'H4 overload cannot upgrade network-off mode=%s ambient=%s standards=%s', async (mode,ambient,standards) => {
+      const f = mesaFixture(); f.policy = policyFor({mode,loadPerCoreThreshold:0.6});
+      if (!standards) f.argv = files(1);
+      if (ambient) { process.env.CODEX_SANDBOX_NETWORK_DISABLED='1'; delete f.env; }
+      else f.env.CODEX_SANDBOX_NETWORK_DISABLED='1';
+      f.hostOverloaded = () => true;
+      const onDecision = vi.fn();
+      expect(await runWithRemoteDecision({...f,onDecision})).toEqual({handled:false});
+      expect(onDecision).toHaveBeenCalledWith({remote:false,reason:'sandbox-network-off'});
+      expect(f.readTelemetry).not.toHaveBeenCalled();
+      expect(f.targetExec).not.toHaveBeenCalled();
+      expect(f.remoteExec).not.toHaveBeenCalled();
+      expect(existsSync(join(f.cwd,'remote'))).toBe(false);
+    });
+  it('H4 network-off runs have their own real count', () => {
+    const reason = localReasonFor({decisionReason:'sandbox-network-off'});
+    expect(reason).toBe('sandbox-network-off');
+    expect(isLocalByDesignReason(reason)).toBe(false);
+    const containerReason = localReasonFor({useContainer:true});
+    expect(containerReason).toBe('local-container');
+    expect(summarize([{reason}, {reason:containerReason}])).toEqual({
+      total:2, real:1, advisory:1,
+      byReason:{'sandbox-network-off':1},
+      advisoryByReason:{'local-container':1},
+      topReal:{reason:'sandbox-network-off', count:1},
+    });
+  });
+  it('heavy-default sends a standards run to Mesa at load 0.1', async () => {
+    const f = mesaFixture(); f.remoteExec.mockResolvedValue({mode:'remote',code:7});
+    expect(await runWithRemoteDecision(f)).toMatchObject({handled:true,exitCode:7});
+    expect(f.remoteExec).toHaveBeenCalledTimes(1);
+  });
+  it.each(['down','stale'])('H6 %s Mesa falls back before dispatch', async state => {
+    const f = mesaFixture(), read = f.readTelemetry;
+    f.readTelemetry = vi.fn(async () => { if (state === 'down') throw new Error('offline'); return {...await read(),sampledAtET:easternTimestamp(f.clock()-600000)}; });
+    const onDecision = vi.fn();
+    expect(await runWithRemoteDecision({...f,onDecision})).toEqual({handled:false});
+    expect(onDecision).toHaveBeenCalledWith(expect.objectContaining({remote:true}));
+    expect(f.remoteExec).not.toHaveBeenCalled();
+    const row = JSON.parse(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8'));
+    expect(row.reason).toBe(state === 'down' ? 'forge-unreachable' : 'telemetry-stale');
+  });
+  it('H7 full Mesa waits 30 seconds then falls back without dispatch', async () => {
+    const f = mesaFixture(), start = f.clock(), root = join(f.cwd,'remote');
+    mkdirSync(root); writeFileSync(join(root,'slot-0.unconfirmed'),'{}');
+    expect(await runWithRemoteDecision(f)).toEqual({handled:false});
+    expect(f.clock()-start).toBe(30000);
+    expect(f.remoteExec).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8')).reason).toBe('remote-full (30s wait exhausted)');
+  });
+  it('H8 unconfirmed remote termination refuses a local rerun', async () => {
+    const f = mesaFixture(); f.remoteExec.mockResolvedValue({mode:'unconfirmed',reason:'unknown'});
+    expect(await runWithRemoteDecision(f)).toMatchObject({handled:true,exitCode:124});
+    expect(f.remoteExec).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(f.cwd,'remote','slot-0.unconfirmed'))).toBe(true);
+  });
+  it('H9 standard heavy-default preserves explicit platform threshold mode and provenance', () => {
+    const p = resolveAdmissionPolicy({});
+    expect(p.settings.remote.mode).toBe('heavy-default');
+    expect(p.sources['remote.mode']).toBe('standard');
+    const override = policyFor({mode:'above-threshold'});
+    expect(override.settings.remote.mode).toBe('above-threshold');
+    expect(override.sources['remote.mode']).toBe('platform');
+    expect(formatAdmissionPolicy(p)).toContain('heavy-default');
+  });
+  it('H11 overloaded small run upgrades heavy-default to Mesa', async () => {
+    const f = mesaFixture(); f.argv = files(1); f.hostOverloaded = () => true;
+    const onDecision = vi.fn();
+    expect(await runWithRemoteDecision({...f,onDecision})).toMatchObject({handled:true,exitCode:0});
+    expect(onDecision).toHaveBeenCalledWith({remote:true,reason:expect.stringContaining('host overloaded')});
+    expect(f.remoteExec).toHaveBeenCalledTimes(1);
+  });
+  it.each([false,true])('H12 git-using wide runs stay local (overloaded=%s)', async overloaded => {
+    const f = mesaFixture(); f.argv = files(10); f.readCapability = () => false; f.hostOverloaded = () => overloaded;
+    f.loadPerCore = () => 0.9;
+    for (const name of f.argv.slice(3)) writeFileSync(join(f.cwd,name), name === 'case-0.test.mjs' ? "import {execFileSync} from 'node:child_process'; execFileSync('git', ['status']);" : 'export {};');
+    const onDecision = vi.fn();
+    expect(await runWithRemoteDecision({...f,onDecision})).toEqual({handled:false});
+    expect(onDecision).toHaveBeenCalledWith(expect.objectContaining({remote:false,needsGit:true,reason:expect.stringContaining('needs-git')}));
+    expect(f.remoteExec).not.toHaveBeenCalled();
   });
 });

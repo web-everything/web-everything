@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { describe, it, expect, vi } from 'vitest';
-import { admissionLockRoot, appendVerifyRemoteReport, heartbeatOwnedSlot } from '../readiness/heavy-admission.mjs';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resolveAdmissionPolicy, admissionLockRoot, appendVerifyRemoteReport, heartbeatOwnedSlot } from '../readiness/heavy-admission.mjs';
 import { DEFAULT_REMOTE_HOSTS } from '../readiness/remote-target.mjs';
 import { checkRemoteHealth, remoteHealthFile } from '../readiness/forge-remote-health.mjs';
 import { easternTimestamp } from '../readiness/forge-exec-run.mjs';
@@ -1120,5 +1120,24 @@ describe('R332: scan phases and whole-gate chains route to Forge', () => {
     for (const command of [
       'npx vitest run --config vitest.soak.config.ts scripts/conveyor/soak/breaks/x.soak.test.mjs',
     ]) expect(phaseAdmissionPlan({ command, decision: remote })).toEqual({ command, takeLocalSlot: true, setHeld: true });
+  });
+});
+
+
+let savedNetworkDisabled;
+beforeEach(() => { savedNetworkDisabled = process.env.CODEX_SANDBOX_NETWORK_DISABLED; delete process.env.CODEX_SANDBOX_NETWORK_DISABLED; });
+afterEach(() => { if (savedNetworkDisabled === undefined) delete process.env.CODEX_SANDBOX_NETWORK_DISABLED; else process.env.CODEX_SANDBOX_NETWORK_DISABLED = savedNetworkDisabled; });
+describe('H10 heavy-default verify phase placement', () => {
+  it.each([[false,0.1],[true,0.1],[true,0.9]])('network off=%s load=%s', async (offline,load) => {
+    const root = mkdtempSync(join(tmpdir(),'mesa-phase-'));
+    const cwd = join(root,'checkout'), pool = join(root,'pool'); mkdirSync(cwd); mkdirSync(pool);
+    const env = {HOME:join(root,'home'),LANE_POOL_ROOT:pool,...(offline ? {CODEX_SANDBOX_NETWORK_DISABLED:'1'} : {})};
+    const checkHealth = vi.fn(async () => ({ok:true}));
+    const policy = resolveAdmissionPolicy({platform:{remote:{enabled:true,mode:'heavy-default',loadPerCoreThreshold:0.6}},env});
+    try {
+      const result = await decidePhaseRemote({cwd,env,policy,argv:['npm','run','check:standards'],loadPerCore:()=>load,checkHealth});
+      expect(result).toEqual(offline ? {remote:false,reason:'sandbox-network-off'} : {remote:true,reason:'remote.enabled=true (platform); mode=heavy-default kind=standards'});
+      expect(checkHealth).toHaveBeenCalledTimes(offline ? 0 : 1);
+    } finally { rmSync(root,{recursive:true,force:true}); }
   });
 });
