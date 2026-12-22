@@ -2114,14 +2114,18 @@ describe('explicit remote CLI decision', () => {
   });
   it('timeout exits 124 without a local rerun', async () => {
     vi.useFakeTimers();
-    const local = vi.fn();
+    const local = vi.fn(), remoteExec = vi.fn(() => new Promise(() => {}));
     try {
-      const pending = runRemoteCli({argv,cwd,lockRoot:join(cwd,'heavy'), timeoutMs:10, remoteExec:() => new Promise(() => {}), local, log:vi.fn()});
+      const pending = runRemoteCli({argv,cwd,lockRoot:join(cwd,'heavy'), timeoutMs:1000,
+        env:{WE_HEAVY_REMOTE_RECORD_MARGIN_MS:'100',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'200'}, remoteExec, local, log:vi.fn()});
       await vi.dynamicImportSettled();
-      // An unconfirmed remote still exits 124 after the default 180s cancellation wait.
-      await vi.advanceTimersByTimeAsync(180010);
+      // An ordinary remote CLI caller retains 1000ms active plus 200ms cancellation.
+      await vi.advanceTimersByTimeAsync(1200);
       expect(await pending).toBe(124);
+      expect(remoteExec).toHaveBeenCalledTimes(1);
       expect(local).not.toHaveBeenCalled();
+      expect(existsSync(join(cwd,'remote','slot-0.unconfirmed'))).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
     } finally { vi.useRealTimers(); }
   });
   it.each(['not-started', 'cancelled'])('confirmed %s may enter local admission', async mode => {
