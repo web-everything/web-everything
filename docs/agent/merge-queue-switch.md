@@ -13,7 +13,7 @@ the ruleset (GitHub side) and the `mergeDelivery` repo setting (drain side).
   `min_entries_to_merge_wait_minutes: 5`, `grouping_strategy: ALLGREEN`, and
   `check_response_timeout_minutes: 60`. CI's real duration is about 11–22 minutes; 60 leaves headroom for a slow
   soak. It also adds `merge-gate` (GitHub Actions, `integration_id: 15368`) beside the required `test`, `smoke`,
-  `daemon-soak`, and `soak-replay-gate` checks. The admin bypass (`RepositoryRole 5`, `always`) is kept.
+  `daemon-soak`, and `soak-replay-gate` checks. The admin bypass (`RepositoryRole 5`) is `pull_request` per `repos.mainBypassActors`.
   It also adds a `workflows` rule that pins `ci.yml`, `merge-gate.yml`, and `soak-replay-gate.yml` to
   `refs/heads/main` (`repository_id: 1142650361`). For `merge_group` runs GitHub reads workflow YAML from the
   group commit, so without the pin a PR could edit a workflow, or add one with a job named `merge-gate`, and
@@ -23,8 +23,8 @@ the ruleset (GitHub side) and the `mergeDelivery` repo setting (drain side).
   (`we:scripts/lib/__tests__/drain-merge-strategy.test.mjs`) fails when this body drifts from
   `node scripts/merge-gate-check.mjs --print-ruleset` (`rulesetSuggestion` in
   `we:scripts/lib/merge-queue-enqueue.mjs`).
-- `we:scripts/rulesets/main-required-checks.rollback.json` — ruleset exactly as read on 2026-10-11 with
-  `gh api repos/web-everything/web-everything/rulesets/24883772`: verbatim GET response, read-only fields included.
+- `we:scripts/rulesets/main-required-checks.rollback.json` — historical GET read on 2026-10-11, read-only fields included,
+  except its one `bypass_mode`, changed to `pull_request` by the 2026-11-26 `repos.mainBypassActors` ruling.
 - `we:scripts/settings/merge-queue.json` → `mergeDelivery`: `strategy: github-merge-queue`, `batchSize: 5`,
   `maxGroupWaitMinutes: 5`, `mergeMethod: merge`. The last three values only document the ruleset values;
   GitHub reads them from the ruleset, not this file.
