@@ -806,6 +806,15 @@ export function checkLedgerAppendRows(rows, ctxRepo) {
   for (const r of rows) {
     const s = serializeLedgerEvent(r);
     if (!s.ok) return refuse(s.errors.join('; '));
+    const proofHead = s.record.type === EVENT_TYPES.APPROVAL && s.record.approval === 'clear-human'
+      ? s.record.headSha
+      : (s.record.type === undefined || s.record.type === EVENT_TYPES.VERDICT) && s.record.verdict === VERDICTS.CLEAR_HUMAN
+        ? s.record.coverage.headSha : undefined;
+    const clearance = s.record.type === EVENT_TYPES.APPROVAL && s.record.approval === 'clear-human'
+      || (s.record.type === undefined || s.record.type === EVENT_TYPES.VERDICT) && s.record.verdict === VERDICTS.CLEAR_HUMAN;
+    if (clearance && (s.record.source !== 'review-set-label' || !/^[0-9a-f]{40}$/.test(proofHead))) {
+      return refuse('clear-human proof requires source review-set-label and a full head');
+    }
     const record = { ...s.record, id: ledgerEventId(s.record) };
     lines.push(JSON.stringify(record));
     records.push(record);
@@ -895,6 +904,32 @@ export function foldVerdictLedger(records) {
     entry.outstandingHolds = bearing.slice(lastClearAt + 1).filter((r) => !r.clears);
   }
   return byPr;
+}
+
+/**
+ * Clear-human proof (verdict ledger): only review-set-label may append a clear-human verdict or approval,
+ * each bound to a full head. A valid verdict followed in append order by that writer's approval for the
+ * same repo, PR and full head is a complete ceremony record. This is sanctioned-path evidence, not actor
+ * identity or current clearance: labels, lapse and carries remain the consumer's responsibility.
+ * Returns a Set of normalized heads in the order their approvals first complete a pair; timestamps never
+ * determine order. Invalid rows give no proof; malformed reader arguments throw TypeError.
+ */
+export function clearHumanProofHeads(events, { repo, pr } = {}) {
+  if (!Array.isArray(events) || typeof repo !== 'string' || !REPO_RE.test(repo)
+    || !Number.isInteger(pr) || pr <= 0) {
+    throw new TypeError('clear-human proof requires an events array, owner/name repo and positive integer pr');
+  }
+  const verdictHeads = new Set();
+  const heads = new Set();
+  for (const event of events) {
+    const { valid, record } = validateLedgerEvent(event);
+    if (!valid || record.repo !== repo || record.pr !== pr || record.source !== 'review-set-label') continue;
+    if (record.type === EVENT_TYPES.VERDICT && record.verdict === VERDICTS.CLEAR_HUMAN
+      && /^[0-9a-f]{40}$/.test(record.coverage.headSha)) verdictHeads.add(record.coverage.headSha);
+    if (record.type === EVENT_TYPES.APPROVAL && record.approval === 'clear-human'
+      && /^[0-9a-f]{40}$/.test(record.headSha) && verdictHeads.has(record.headSha)) heads.add(record.headSha);
+  }
+  return heads;
 }
 
 /**
@@ -1637,6 +1672,8 @@ function appendVerdictHome(record, { appendFile = appendFileSync } = {}) {
     const raw = locked ? record : { ...record, unlocked: true };
     const { ok, record: normalized, errors } = serializeLedgerEvent(raw);
     if (!ok) return { ok: false, path: null, record: null, locked, errors };
+    const check = checkLedgerAppendRows([normalized], normalized.repo);
+    if (!check.ok) return { ok: false, path: null, record: null, locked, errors: [check.error] };
     const path = verdictLedgerPath(record.repo);
     normalized.id = ledgerEventId(normalized);
     let existing;

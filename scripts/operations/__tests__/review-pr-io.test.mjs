@@ -1647,14 +1647,14 @@ describe('the ledger and notice sinks', () => {
     expect(readVerdictLedger('o/n').map((r) => r.pr)).toEqual([45, 46]);
   });
 
-  it('a recovery row records the verdict the target actually implies — `clear-human` is not `changes`', async () => {
-    // The first cut's `payload.to === 'accepted' ? ACCEPTED : CHANGES` recorded a `clear-human` clearance as a
-    // HOLD. Both sides now derive through the writer's own `verdictForLabelTarget`, so they cannot diverge.
+  it('the recovery sink refuses clear-human and records rearm as pending', async () => {
+    // Only the review-set-label ceremony may write clear-human proof; recovery still records non-clearing targets.
     const sinks = createReviewPrSinks({ root });
-    await sinks[REVIEW_EFFECTS.LEDGER]({ pr: 47, repo: 'o/n', to: 'clear-human' }, CTX);
+    await expect(sinks[REVIEW_EFFECTS.LEDGER]({ pr: 47, repo: 'o/n', to: 'clear-human' }, CTX))
+      .rejects.toThrow('clear-human proof requires source review-set-label and a full head');
     await sinks[REVIEW_EFFECTS.LEDGER]({ pr: 48, repo: 'o/n', to: 'rearm' }, CTX);
     const rows = readVerdictLedger('o/n');
-    expect(rows.map((r) => [r.pr, r.verdict, r.clears])).toEqual([[47, 'clear-human', true], [48, 'pending', false]]);
+    expect(rows.map((r) => [r.pr, r.verdict, r.clears])).toEqual([[48, 'pending', false]]);
   });
 
   it('refuses through `notApplied` on a label target it does not know — a guessed disposition is worse than none', async () => {
