@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -336,7 +336,137 @@ ${src}`;
     ['empty jobs', 'on: push\njobs: {}\n'],
     ['jobs as a list', 'on: push\njobs: [a]\n'],
     ['scalar job', 'on: push\njobs:\n  a: nope\n'],
+    ['two documents', 'on: push\n---\njobs: {}\n'],
   ])('throws rather than passes: %s', (_name, text) => {
     expect(() => checkSecretRunners(text)).toThrow();
+  });
+});
+
+// WE-CI-RUNNER-GUARD.S2.FIX2: a job that holds the GitHub token (it can write, or it names the token) is a holder.
+describe('jobs holding the GitHub token', () => {
+  const job = (body, top = '') => `on: push\n${top}jobs:\n  bad:\n    runs-on: self-hosted\n${body}`;
+  const BARE = '    steps: []\n';
+  const perms = (p) => `    permissions: ${p}\n`;
+
+  it.each([
+    ['job-level write', perms('{ contents: write }')],
+    ['workflow-level write', BARE, 'permissions: { contents: write }\n'],
+    ['write-all', perms('write-all')],
+    ['id-token write only', perms('{ id-token: write }')],
+    ['an unknown value', perms('{ contents: admin }')],
+    ['an upper-case READ', perms('{ contents: READ }')],
+    ['a mixed-case Write', perms('{ contents: Write }')],
+    ['a mixed-case read-all', perms('Read-All')],
+    ['a scalar read', perms('read')],
+    ['a list', perms('[contents]')],
+    ['a date scalar', perms('2020-01-01')],
+    ['an expression', perms('${{ vars.P }}')],
+    ['a null job key over workflow read-all', perms(''), 'permissions: read-all\n'],
+    ['a null workflow key', BARE, 'permissions:\n'],
+    ['no permissions at all', BARE],
+    ['job write over workflow {}', perms('{ contents: write }'), 'permissions: {}\n'],
+    ['an alias to write', perms('*p'), 'x: &p { contents: write }\n'],
+  ])('flags permissions: %s', (_name, body, top) => {
+    expect(flagged(job(body, top))).toEqual([expect.stringContaining('bad')]);
+  });
+
+  it.each([
+    ['read-all', perms('read-all')],
+    ['read-all with a comment', perms('read-all # all')],
+    ['an empty mapping', perms('{}')],
+    ['all read or none', perms("{ contents: 'read', issues: none }")],
+    ['job read over workflow write', perms('{ contents: read }'), 'permissions: write-all\n'],
+    ['job {} over workflow write', perms('{}'), 'permissions: { contents: write }\n'],
+    ['workflow read-all, job key absent', BARE, 'permissions: read-all\n'],
+    ['an alias to read', perms('*p'), 'x: &p { contents: read }\n'],
+  ])('accepts permissions: %s', (_name, body, top) => {
+    expect(flagged(job(body, top))).toEqual([]);
+  });
+
+  const named = (value) => job(`    env:\n      A: ${value}\n`, 'permissions: {}\n');
+
+  it.each([
+    '${{ github.token }}', '${{ github . token }}', "${{ github['token'] }}", '${{ github[ "token" ] }}',
+    "${{ github['to'+'ken'] }}", '${{ GITHUB.TOKEN }}', '>-\n        ${{\n        github.token }}',
+    '${{ toJSON(github) }}', '${{ toJson( github ) }}', "${{ format('{0}', github) }}", '${{ github }}', '${{ github.* }}',
+  ])('flags a job naming the token as %s', (value) => {
+    expect(flagged(named(value))).toEqual([expect.stringContaining('bad')]);
+  });
+
+  it.each([
+    '${{ github.ref }}', '${{ github.tokenx }}', '${{ github.token_type }}', "${{ github['ref'] }}",
+    '${{ toJSON(github.event) }}', 'https://github.com/x', '.github/workflows', 'x # github.token',
+  ])('does not treat %s as the token', (value) => {
+    expect(flagged(named(value))).toEqual([]);
+  });
+
+  it('flags the token at workflow level and in an input default', () => {
+    const env = 'env: { T: "${{ github.token }}" }\npermissions: {}\n';
+    expect(flagged(job(BARE, env))).toEqual([expect.stringContaining('workflow env'), expect.stringContaining('bad')]);
+    const on = 'on:\n  workflow_dispatch:\n    inputs:\n      t:\n        default: ${{ github.token }}\n';
+    expect(flagged(job(BARE, 'permissions: {}\n').replace('on: push\n', on))).toContainEqual(expect.stringContaining('input'));
+  });
+
+  it.each(['self-hosted', '[self-hosted, linux]', '${{ inputs.runner }}', '{ group: g }', "'ubuntu-latest '", ''])(
+    'flags only the one holder job with runner: %s', (runsOn) => {
+      const one = (id, r) => `  ${id}:\n${r ? `    runs-on: ${r}\n` : ''}    permissions: { contents: write }\n`;
+      const text = `on: push\njobs:\n${one('a', 'ubuntu-latest')}${one('mid', runsOn)}${one('z', 'macos-latest')}`;
+      expect(flagged(text)).toEqual([expect.stringContaining('job mid:')]);
+    });
+
+  it('flags the live release-please job alone moved to self-hosted', () => {
+    const text = live('release-please.yml');
+    const mutated = text.replace(/^( {2}release-please:\n {4}runs-on: )\S+/m, '$1self-hosted');
+    expect(mutated).not.toBe(text);
+    expect(flagged(mutated)).toEqual([expect.stringContaining('job release-please:')]);
+  });
+
+  it('follows needs from a hosted token holder to a self-hosted consumer', () => {
+    const src = '  src:\n    runs-on: ubuntu-latest\n    permissions: write-all\n    outputs: { o: v }\n';
+    const sink = '  sink:\n    needs: src\n    runs-on: self-hosted\n    permissions: {}\n';
+    expect(flagged(`on: push\njobs:\n${src}${sink}`)).toEqual([expect.stringContaining('job sink')]);
+  });
+
+  it('keeps the exact ci.yml call exempt, and judges any other call', () => {
+    const call = (uses, extra = '') => `on: push\njobs:\n  bad:\n    uses: ${uses}\n${extra}`;
+    expect(checkSecretRunners(call(LOCAL_CI))).toEqual({ violations: [], holders: ['bad'] });
+    expect(flagged(call('./.github/workflows/other.yml'))).toEqual([expect.stringContaining('bad')]);
+    expect(flagged(call('./.github/workflows/other.yml', '    permissions: {}\n'))).toEqual([]);
+  });
+
+  const scratch = (run) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ci-token-'));
+    try {
+      cpSync(WORKFLOWS, tmp, { recursive: true });
+      run(tmp, pathToFileURL(`${tmp}/`));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  it('on a scratch copy: lists every unlisted workflow that holds a credential', () => {
+    scratch((tmp, dir) => {
+      const writes = 'on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    permissions: write-all\n';
+      const secret = 'on: push\nenv: { T: "${{ secrets.X }}" }\n';
+      const added = {
+        'UP.YML': writes, 'cache-hygiene.yml#.yml': secret, 'foo.yaml': writes, 'new.yml': writes,
+        'q?%.yml': secret, 'token.yml': 'on: push\nenv: { T: "${{ github.token }}" }\n',
+        'drain-verdict.yml': `${live('drain-verdict.yml')}\n  zz:\n    runs-on: ubuntu-latest\n    permissions: write-all\n`,
+      };
+      for (const [f, text] of Object.entries(added)) writeFileSync(join(tmp, f), text);
+      for (const sub of ['dir.yml', 'nested']) mkdirSync(join(tmp, sub));
+      writeFileSync(join(tmp, 'nested', 'x.yml'), writes);
+      expect(uncovered(dir)).toEqual(Object.keys(added).sort());
+    });
+  });
+
+  it.each([
+    ['a workflow with no jobs', (path) => writeFileSync(path, 'on: push\n')],
+    ['a dangling symlink', (path) => symlinkSync(`${path}.gone`, path)],
+  ])('on a scratch copy: the uncovered scan throws on %s', (_name, make) => {
+    scratch((tmp, dir) => {
+      make(join(tmp, 'broken.yml'));
+      expect(() => uncovered(dir)).toThrow();
+    });
   });
 });
