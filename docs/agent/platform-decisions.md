@@ -455,7 +455,7 @@ boundary observe the difference?*
    per-language client.
 3. **Conformance vectors are WE-owned data, not impl** (the `#817/#899` protocol-plus-vectors pattern): a
    fixture set `(input tree + data) → exact expected HTML bytes` (markers incl. space-padding, `data-key`,
-   state tokens). **Every** language's renderer passes the same vectors; that — not code reuse — is what
+   state tokens). **Every** language's renderer passes the same vectors for the directives it implements; that — not code reuse — is what
    makes renderers interchangeable. A **reference renderer** (Node first) defines the vectors and is their
    oracle; later languages validate against them.
 4. **Render internals are a per-impl black box.** How a given server builds the tree before emitting the
@@ -466,8 +466,15 @@ boundary observe the difference?*
 5. **Per-impl ≠ standard change.** Escalating an internal encoding to something observable (e.g. moving
    state from in-marker tokens to a `<script type="application/json">` side-channel) is a *standard*
    amendment (+ vector update), not a silent per-impl move.
+6. **A value from data is text, never markup.** Every renderer escapes it in text, in attribute values and in
+   `data-key`, with the same five replacements in every position and no option to turn that off. Only a
+   directive that admits markup by name (`trusted:html`, `sanitize:content`) writes a value as markup, and only
+   after the check that it states; a renderer that cannot do the check escapes the value or does not implement it.
+   `key-hash` is computed over the keys before escaping. The exact text is in the wire format; two vectors pin
+   the bytes.
 
-**Lineage:** #2030 (foundational call — the five prepped "forks" collapse: four are conforming black-box
+**Lineage:** #3534/#3678 (point 6: follows from the rule of Web Expressions that a server emits values as plain
+text) · #2030 (foundational call — the five prepped "forks" collapse: four are conforming black-box
 impl, the external I/O is the standard) · #1971/#2005 (webdirectives SSR epic + foundational surface) ·
 #817/#899 (protocol-plus-vectors, data-not-impl) · #1282 ([WE holds zero implementation](#constellation-placement)).
 

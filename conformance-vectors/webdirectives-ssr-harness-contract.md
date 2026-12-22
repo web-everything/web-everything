@@ -42,7 +42,8 @@ it can never go stale.
 For every vector in the array, a conformance harness MUST:
 
 1. Invoke the candidate renderer with `input` (the directive-region source) and `data` (the render context)
-   and capture its emitted output as a string.
+   and capture its emitted output as a string. Only when the renderer does not implement the directive of the
+   vector may the harness skip it, and then it MUST report the vector as skipped, never as passed.
 2. Compare that output to `expectedHtml` with **strict byte/codepoint equality** — not semantic HTML
    equivalence, not a DOM diff, not whitespace-insensitive comparison. A single differing byte (including
    marker space-padding, line endings, or attribute-quote style) is a **failure**, not a near-pass.
@@ -51,14 +52,26 @@ For every vector in the array, a conformance harness MUST:
 4. Treat every vector independently — the suite has no ordering dependency and no shared renderer state
    across vectors (each is a fresh `(input, data) → output` call).
 5. Report **all** failing vector `id`s, not just the first — a harness run's result is
-   `{ passed: string[], failed: { id: string, got: string, want: string }[] }` or equivalent; a renderer is
-   conformant iff `failed` is empty.
+   `{ passed: string[], failed: { id: string, got: string, want: string }[], skipped: string[] }` or
+   equivalent; a renderer is conformant for the directives it implements iff `failed` is empty and `passed` is
+   not. A claim of conformance MUST name the skipped directives.
 
 Nothing beyond producing `expectedHtml` bytes from `(input, data)` is graded here — the wire-format grammar
 itself (marker space-padding, `data-key`, the `count`/`key-hash`/`condition`/`value` state-token layout) is
 already baked into `expectedHtml`; a harness does not need to re-derive or separately validate it (that is
 `assertSsrWireSuite`'s job on the WE/TS side, already run before this file is generated — see
 `webdirectives-ssr.vectors.ts`).
+
+## Reference: escaping of values
+
+Every value written from `data` is escaped (except by a directive that admits markup by name, such as
+`trusted:html`, and only after the check that this directive states), in text, in attribute values and in `data-key`, with exactly five
+replacements, `&` first: `&` to `&amp;`, `<` to `&lt;`, `>` to `&gt;`, `"` to `&quot;`, `'` to `&#39;`. The
+template's own markup is not escaped. `key-hash` is computed over the keys **before** escaping.
+`webdirectives-ssr/for-each/values-and-keys-escaped` and `webdirectives-ssr/if/value-escaped` pin the bytes.
+The `if/value-escaped` vector also requires quotes around an initially unquoted attribute containing a
+data value with spaces. This format states an expected output only: that a value must not be written
+inside a script, for example, has no vector yet.
 
 ## Reference: the `key-hash` algorithm
 

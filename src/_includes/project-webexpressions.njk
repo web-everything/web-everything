@@ -792,7 +792,8 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
 
     <h4 id="ssr-server-output">Server Output Requirements</h4>
     <p class="text-gray-600 text-sm mb-3">
-        The server MUST resolve all expression values and emit the result as plain text.
+        The server MUST resolve all expression values and emit the result as plain text, escaped as the
+        <a href="/projects/webdirectives/#ssr-wire-format">Web Directives wire format</a> states.
         To enable client-side hydration, the server SHOULD also emit hydration markers using one of the following strategies:
     </p>
     <div class="comparison-table-wrapper mt-4">

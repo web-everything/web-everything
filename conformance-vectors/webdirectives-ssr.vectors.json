@@ -30,6 +30,34 @@
       "expectedHtml": "<!-- control:for-each items=\"users\" key=\"id\" count=\"0\" -->\n<!-- /control:for-each -->"
     },
     {
+      "id": "webdirectives-ssr/for-each/values-and-keys-escaped",
+      "description": "Every value is text, never markup: `&`, `<`, `>`, `\"` and `'` are escaped (`&` first) in text, in an attribute value and in `data-key`, and a value that already looks escaped is escaped again. `key-hash` is computed over the keys BEFORE escaping (#3534).",
+      "input": "<template is=\"for-each\" items=\"users\" key=\"id\"><div class=\"user-row\" title=\"{{name}}\">{{name}}</div></template>",
+      "data": {
+        "users": [
+          {
+            "id": "k\"<1>",
+            "name": "<b title=\"x\">A & B's</b>"
+          },
+          {
+            "id": "k'&2",
+            "name": "&lt;"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users\" key=\"id\" count=\"2\" key-hash=\"59599f4b\" -->\n<div class=\"user-row\" title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;\" data-key=\"k&quot;&lt;1&gt;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;</div>\n<div class=\"user-row\" title=\"&amp;lt;\" data-key=\"k&#39;&amp;2\">&amp;lt;</div>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/value-escaped",
+      "description": "A value inside a live `if` branch is escaped in text and in an initially unquoted attribute, whose output must be quoted. Kept apart because some renderers own `if` and not `for-each` (#3534).",
+      "input": "<template is=\"if\" condition=\"show\"><p title={{note}}>{{note}}</p></template>",
+      "data": {
+        "show": true,
+        "note": "<b title=\"x\">A & B's</b>"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;</p>\n<!-- /control:if -->"
+    },
+    {
       "id": "webdirectives-ssr/if/true-branch-emitted",
       "description": "A live `if` emits only the matching branch inside its markers; the `condition` resume token rides the open marker (state-token layout).",
       "input": "<template is=\"if\" condition=\"isAdmin\"><button class=\"admin-action\">Delete</button></template>",
