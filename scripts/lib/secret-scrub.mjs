@@ -180,10 +180,12 @@ export const REPO_NAMES = /\bweb-?everything\b/i;
 export const CRED_LABEL = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?key|token|credential)s?\b\s*[:=]\s*(['"]?)([^\s'"]+)\1/gi;
 
 /** Labeled-credential hits whose VALUE is secret-shaped (≥8 chars, ≥2 character classes). */
+function isSecretShapedValue(v) {
+  return v.length >= 8 && charClasses(v) >= 2;
+}
 function credLabelReasons(value) {
   for (const m of value.matchAll(CRED_LABEL)) {
-    const v = m[2] || '';
-    if (v.length >= 8 && charClasses(v) >= 2) return ['inline credential (secret-shaped value)'];
+    if (isSecretShapedValue(m[2] || '')) return ['inline credential (secret-shaped value)'];
   }
   return [];
 }
@@ -250,13 +252,18 @@ export function isOpaquePublishToken(tok) {
 }
 
 /** Segments of `value` on whitespace AND `/`, trimmed of surrounding markdown/prose punctuation. */
-function publishSegments(value) {
+function publishSegmentSpans(value) {
   const out = [];
-  for (const raw of value.split(/[\s/]+/)) {
-    const t = raw.replace(/^[^A-Za-z0-9+=_]+|[^A-Za-z0-9+=_]+$/g, '');
-    if (t) out.push(t);
+  for (const raw of value.matchAll(/[^\s/]+/g)) {
+    const text = raw[0].replace(/^[^A-Za-z0-9+=_]+|[^A-Za-z0-9+=_]+$/g, '');
+    if (!text) continue;
+    const start = raw.index + raw[0].search(/[A-Za-z0-9+=_]/);
+    out.push({ text, start, end: start + text.length });
   }
   return out;
+}
+function publishSegments(value) {
+  return publishSegmentSpans(value).map(({ text }) => text);
 }
 
 /**
@@ -268,13 +275,13 @@ function publishSegments(value) {
  */
 const SERVICE_LOCALS = /^(?:git|noreply|no-reply|postmaster|hostmaster|webmaster|mailer-daemon|abuse)$/i;
 const EMAIL_RE = /\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g;
+function isPersonalMailbox(local, domain) {
+  return !SERVICE_LOCALS.test(local) && !domain.includes('..')
+    && local.length >= 2 && (domain.split('.')[0] || '').length >= 2;
+}
 function emailReasons(value) {
   for (const m of value.matchAll(EMAIL_RE)) {
-    const [, local, domain] = m;
-    if (SERVICE_LOCALS.test(local)) continue;
-    if (domain.includes('..')) continue;
-    if (local.length < 2 || (domain.split('.')[0] || '').length < 2) continue;
-    return ['email address (personal mailbox)'];
+    if (isPersonalMailbox(m[1], m[2])) return ['email address (personal mailbox)'];
   }
   return [];
 }
@@ -284,15 +291,18 @@ function emailReasons(value) {
  * ordinary technical content (`127.0.0.1:<port>` appears in a card describing a localhost dev bridge).
  */
 const IPV4_RE = /\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g;
+function isPublicIpv4(match) {
+  const o = match.slice(1, 5).map(Number);
+  if (o.some((n) => n > 255)) return false; // a version string, not an address
+  if (o[0] === 127 || o[0] === 10 || o[0] === 0 || o[0] === 255) return false;
+  if (o[0] === 192 && o[1] === 168) return false;
+  if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return false;
+  if (o[0] === 169 && o[1] === 254) return false;
+  return true;
+}
 function ipv4Reasons(value) {
   for (const m of value.matchAll(IPV4_RE)) {
-    const o = m.slice(1, 5).map(Number);
-    if (o.some((n) => n > 255)) continue;                                  // a version string, not an address
-    if (o[0] === 127 || o[0] === 10 || o[0] === 0 || o[0] === 255) continue;
-    if (o[0] === 192 && o[1] === 168) continue;
-    if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) continue;
-    if (o[0] === 169 && o[1] === 254) continue;
-    return ['IPv4 address (public)'];
+    if (isPublicIpv4(m)) return ['IPv4 address (public)'];
   }
   return [];
 }
@@ -319,4 +329,71 @@ export function scrubPublish(value) {
   reasons.push(...ipv4Reasons(value));
   if (PII_PATTERNS[2][0].test(value)) reasons.push(PII_PATTERNS[2][1]);
   return [...new Set(reasons)];
+}
+
+const publishJoin = (prefixes, charClass) => Object.freeze({ prefixes: Object.freeze(prefixes), charClass });
+
+/** Serializable publish-pattern metadata. Join/PEM expansion are consumer hints, not detector behavior. */
+export const PUBLISH_PATTERN_TABLE = Object.freeze([
+  ['pem', 'regex', PUBLISH_SECRET_PATTERNS[0][1], { expand: 'pem-block' }],
+  ['api-key-sk', 'regex', PUBLISH_SECRET_PATTERNS[1][1], { join: publishJoin(['sk-', 'pk-', 'rk-'], '[A-Za-z0-9]') }],
+  ['github-token', 'regex', PUBLISH_SECRET_PATTERNS[2][1], { join: publishJoin(['ghp_', 'gho_', 'ghs_', 'ghr_', 'ghu_'], '[A-Za-z0-9]') }],
+  ['github-pat', 'regex', PUBLISH_SECRET_PATTERNS[3][1], { join: publishJoin(['github_pat_'], '[A-Za-z0-9_]') }],
+  ['slack-token', 'regex', PUBLISH_SECRET_PATTERNS[4][1], { join: publishJoin(['xoxb-', 'xoxa-', 'xoxp-', 'xoxr-', 'xoxs-'], '[A-Za-z0-9-]') }],
+  ['aws-key-id', 'regex', PUBLISH_SECRET_PATTERNS[5][1], { join: publishJoin(['AKIA'], '[0-9A-Z]') }],
+  ['google-api-key', 'regex', PUBLISH_SECRET_PATTERNS[6][1], { join: publishJoin(['AIza'], '[0-9A-Za-z_-]') }],
+  ['jwt', 'regex', PUBLISH_SECRET_PATTERNS[7][1], { join: publishJoin(['eyJ'], '[A-Za-z0-9_.-]') }],
+  ['url-inline-cred', 'regex', INLINE_CRED_URL[1]],
+  ['cred-label', 'labeled', 'inline credential (secret-shaped value)'],
+  ['opaque-blob', 'entropy-run', 'long opaque blob (≥40 chars, secret-level entropy)'],
+  ['opaque-token', 'segment', 'opaque token (unpronounceable ≥20-char key/secret)'],
+  ['email', 'filtered', 'email address (personal mailbox)'],
+  ['ipv4', 'filtered', 'IPv4 address (public)'],
+  ['ipv6', 'regex', PII_PATTERNS[2][1]],
+].map(([name, kind, reason, extra], category) => Object.freeze({
+  name, class: category < 12 ? 'secrets' : 'operator-identity', kind, reason, category, ...extra,
+})));
+
+// matchAll clones its regex without advancing lastIndex. These private copies always start at zero,
+// independent of outside .test() calls or writes to the exported detectors' lastIndex.
+const globalPublishCopy = (re) => new RegExp(re.source, re.global ? re.flags : re.flags + 'g');
+const PUBLISH_MATCH_REGEXES = PUBLISH_SECRET_PATTERNS.map(([re]) => globalPublishCopy(re));
+const PUBLISH_LABEL_RE = globalPublishCopy(CRED_LABEL);
+const PUBLISH_IPV6_RE = globalPublishCopy(PII_PATTERNS[2][0]);
+const PUBLISH_CATEGORY = new Map(PUBLISH_PATTERN_TABLE.map(({ name, category }) => [name, category]));
+
+/**
+ * Every publish-pattern span, ordered by start, longest first, then category; UTF-16 half-open offsets.
+ * Non-strings return null; results contain no matched text. Overlaps between patterns are retained.
+ * This all-span scan can be costly: publish gates keep scrubPublish; broker callers need a worker budget.
+ */
+export function findPublishMatches(value) {
+  if (typeof value !== 'string') return null;
+  const spans = [];
+  const add = (category, start, end) => {
+    const { name: pattern, class: redactionClass } = PUBLISH_PATTERN_TABLE[category];
+    spans.push({ pattern, class: redactionClass, start, end });
+  };
+  const addMatch = (category, match) => add(category, match.index, match.index + match[0].length);
+  PUBLISH_MATCH_REGEXES.forEach((re, category) => {
+    for (const match of value.matchAll(re)) addMatch(category, match);
+  });
+  for (const match of value.matchAll(PUBLISH_LABEL_RE)) {
+    if (isSecretShapedValue(match[2] || '')) addMatch(9, match);
+  }
+  for (const match of value.matchAll(BLOB_RUN)) {
+    if (shannonEntropy(match[0]) >= BLOB_ENTROPY_MIN) addMatch(10, match);
+  }
+  for (const { text, start, end } of publishSegmentSpans(value)) {
+    if (isOpaquePublishToken(text)) add(11, start, end);
+  }
+  for (const match of value.matchAll(EMAIL_RE)) {
+    if (isPersonalMailbox(match[1], match[2])) addMatch(12, match);
+  }
+  for (const match of value.matchAll(IPV4_RE)) {
+    if (isPublicIpv4(match)) addMatch(13, match);
+  }
+  for (const match of value.matchAll(PUBLISH_IPV6_RE)) addMatch(14, match);
+  return spans.sort((a, b) => a.start - b.start || b.end - a.end
+    || PUBLISH_CATEGORY.get(a.pattern) - PUBLISH_CATEGORY.get(b.pattern));
 }
