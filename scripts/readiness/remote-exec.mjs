@@ -19,6 +19,8 @@ import {routeNeedsGit,selectionUnproven} from './needs-git-route.mjs';
 import {writeJsonAtomic} from '../lib/atomic-json-file.mjs';
 import {SKIP_REASON, SECTION_INPUTS, DYNAMIC_SECTIONS, createSectionGate} from '../lib/standards-sections.mjs';
 
+import {INCOMPLETE_SIGNAL, captureAbsentRepos, readCommitBlob, proveStandardsLine} from './standards-result-proof.mjs';
+
 const LIMIT = 4 * 1024 * 1024;
 const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
 // @test-only-export-ok: exercise private-directory refusal without touching user state.
@@ -1529,8 +1531,18 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   const standardsFiles = standardsFilesArg
     ? standardsFilesArg.split('=').slice(1).join('=').split(/[\s,]+/).map(file => file.trim()).filter(Boolean)
     : [];
-  let incompleteStandards;
+  const standardsLines = new Map();
+  const collectStandardsLine = (line, provable = true) => {
+    if (standardsLines.has(line) || standardsLines.size > 500) return;
+    if (standardsLines.size === 500) {
+      standardsLines.set('standards output exceeds 500 distinct signal lines; use local fallback', false);
+    } else standardsLines.set(line, provable);
+  };
   const inspectStandardsLine = line => {
+    if (line.length > 4096) {
+      collectStandardsLine(`standards output line exceeds 4096 characters: ${line.slice(0, 4000)}`, false);
+      return;
+    }
     // A whole-line summary is only a candidate: explicit argv scope and the
     // local gate must independently agree. Remote backlog links only widen scope,
     // so a local would-run always contradicts a remote skip. Dynamic inputs
@@ -1548,20 +1560,18 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
     }
     // ANSI suffixes such as "2m" must not mask the word boundary before "skipped".
     const evidence = benign ? '' : plain;
-    if (/\bskipp(?:ing|ed)\b|\bno-scope\b|\bENOENT\b|no changed tier lines; nothing to attribute/i.test(evidence))
-      incompleteStandards ??= line;
+    if (INCOMPLETE_SIGNAL.test(evidence)) collectStandardsLine(line);
   };
   const observeStandards = (chunk, stream = 'stdout') => {
     const text = tails[stream] + String(chunk);
     const lines = text.split('\n');
     tails[stream] = lines.pop();
     for (const line of lines) {
-      if (line.length > 4096) incompleteStandards ??= `standards output line exceeds 4096 characters: ${line.slice(0, 4000)}`;
-      else inspectStandardsLine(line);
+      inspectStandardsLine(line);
     }
     // An unbounded/unknown line is incomplete evidence, never a remote green.
     if (tails[stream].length > 4096) {
-      incompleteStandards ??= `standards output line exceeds 4096 characters: ${tails[stream].slice(0, 4000)}`;
+      collectStandardsLine(`standards output line exceeds 4096 characters: ${tails[stream].slice(0, 4000)}`, false);
       tails[stream] = '';
     }
   };
@@ -1582,6 +1592,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
     try{return await ssh('finish', {nonce,run,...(cancel.signal.aborted?{cancel:true}:{})});}finally{done();}
   };
   try {
+    const absentRepos = argv[2] === 'check:standards' ? await captureAbsentRepos(cwd, path => fs.stat(path)) : null;
     let receiptCapabilities, expected, expectedManifest, delta, transferBytes=0, transferCount=0, bundlePlan;
     try {
       const manifestDone=begin('manifest-build');
@@ -1820,7 +1831,18 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         observeStandards(result.stderr ?? '', 'stderr');
         for (const stream of ['stdout', 'stderr']) inspectStandardsLine(tails[stream]);
         // Only a matching protected receipt proves it is safe to rerun locally.
-        if (incompleteStandards !== undefined) return {mode:'cancelled',terminated:true,code:1,reason:'incomplete-standards-inputs',detail:incompleteStandards};
+        let context;
+        try {
+          const {git, siblings, ...wire} = expectedManifest;
+          context = {entries:decodeManifest(wire).entries, head:git?.head, diffCoverageBase:git?.diffCoverageBase, absentRepos,
+            readBlob:(commit, path) => readCommitBlob({exec,cwd,commit,path}),
+            readSent:path => fs.readFile(resolve(cwd,path))};
+        } catch { /* Unreadable manifest evidence proves no line. */ }
+        for (const [line, provable] of standardsLines) {
+          if (!provable || !context || !await proveStandardsLine(line,context))
+            return {mode:'cancelled',terminated:true,code:1,reason:'incomplete-standards-inputs',detail:line};
+        }
+        if (standardsLines.size) log(`standards: ${standardsLines.size} line(s) proven from the sent snapshot\n`);
       }
       // A verified receipt proves it ran remotely. Without a usable report on a green run, rerun locally;
       // a red run keeps its verdict (verify-lane treats a missing report as unavailable, never green).

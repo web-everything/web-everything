@@ -26,6 +26,7 @@ import { easternTimestamp } from '../forge-exec-run.mjs';
 import {materializeWorktree} from '../forge-exec-bases.mjs';
 import {scanMaterializedGuards} from './fixtures/forge-git-guards.mjs';
 import {cachedPublicGitExec} from './fixtures/forge-public-git.mjs';
+import {lintBacklogItemRendering} from '../../check-standards-rules.mjs';
 import {scanDiffBranchCoverage} from '../../lib/diff-branch-coverage.mjs';
 import {scanScope} from '../../lib/repo-scan-tests.mjs';
 import {findUnboundedExecReads} from '../../lib/exec-output-guard.mjs';
@@ -3785,5 +3786,25 @@ describe('negotiated throttle resources',()=>{
   it('rejects missing resources under throttle',()=>{
     const expected={v:1,nonce:'n',run:'r',inputDigest:'i',argvDigest:'a',lock:'l',manifestDigest:'a'.repeat(64)};
     expect(remoteManifestAPI.verifyReceipt(JSON.stringify({...expected,phase:'test',code:0}),expected,0,{throttle:1})).toBeFalsy();
+  });
+});
+
+// Producer drift: fixed module text and a pure producer, never a live checkout scan.
+describe('standards proof producer wording', () => {
+  it('binds the absent-repo warning and backlog diagnostics to their producers', async () => {
+    const {proveStandardsLine} = await import('../standards-result-proof.mjs');
+    const first = "reference-resolution gates: ${skipped.join(' / ')} checkout(s) absent — targets in those repos ";
+    const second = 'were SKIPPED, not verified (detect-or-skip; a gate that cannot see a target must never report it present).';
+    expect(standardsSource).toContain(first);
+    expect(standardsSource).toContain(second);
+    const siblingLine = 'warn ' + first.replace("${skipped.join(' / ')}", 'fui: / plateau:') + second;
+    expect(await proveStandardsLine(siblingLine,{entries:[],absentRepos:['fui:','plateau:']})).toBe(true);
+    const body = '## Open question skipped: missing input\nA fork to decide.\n';
+    const {warnings} = lintBacklogItemRendering({item:{id:'1-card',kind:'idea',status:'open'},body});
+    const line = warnings.find(text => text.includes('fork-shaped'));
+    expect(line).toBeDefined();
+    const bytes = Buffer.from(body);
+    expect(await proveStandardsLine('warn ' + line,{entries:[{path:Buffer.from('backlog/1-card.md'),tracked:true,
+      sha256:createHash('sha256').update(bytes).digest('hex')}],readSent:async()=>bytes})).toBe(true);
   });
 });
