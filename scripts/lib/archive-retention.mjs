@@ -17,6 +17,11 @@ const DAY = 86400000;
 const validDriveRoot = v => typeof v === 'string' && v.length > 0 && isAbsolute(v) && !/[\x00-\x1f\x7f]/.test(v);
 const standard = { runs: { keepDays: 14 }, sessions: { keepDays: 30 }, runsBatchCap: 5000, runsMinAgeDays: 7 };
 const trackedPlatformPaths = new Set([PLATFORM_PREFERENCES_PATH, ...LEGACY_PLATFORM_PREFERENCES_PATHS].map(path => resolve(path)));
+export function redactArchiveText(text, secrets) {
+  if (typeof text !== 'string') return text;
+  for (const secret of [...secrets].filter(s => typeof s === 'string' && s.length).sort((a, b) => b.length - a.length)) text = text.split(secret).join('[archive-drive]');
+  return text;
+}
 export function archiveSettings({ env = process.env, tool, log = console.error } = {}) {
   const p = readPlatformPreferences({ env, readFile: path => {
     const text = boundedText(path);
@@ -49,8 +54,11 @@ export function archiveSettings({ env = process.env, tool, log = console.error }
     for (const k of Object.keys(valid)) if (Object.hasOwn(layer, k) && (!valid[k](layer[k]) || (!['driveRoot', 'runsBatchCap', 'runsMinAgeDays'].includes(k) && (typeof layer[k] !== 'object' || Array.isArray(layer[k]))))) throw Error(`invalid archive policy: ${k}`);
   }
   const r = resolveCascade({ standard, platform: p.prefs.archive, tool, envValues, valid });
-  if (r.invalid.length) throw Error(`invalid archive policy: ${r.invalid.join('; ')}`);
-  log(formatCascadeSourcesLine('archive', r));
+  if (r.invalid.length) throw Error(`invalid archive policy: ${r.invalid.map(key => key.split('=')[0]).join('; ')}`);
+  const logged = { value: structuredClone(r.value), sources: r.sources, leafValues: { ...r.leafValues } };
+  if (Object.hasOwn(logged.value, 'driveRoot')) logged.value.driveRoot = '[archive-drive]';
+  if (Object.hasOwn(logged.leafValues, 'driveRoot')) logged.leafValues.driveRoot = '[archive-drive]';
+  log(formatCascadeSourcesLine('archive', logged));
   return r;
 }
 /** Default provider per kind: runs get the live-writer exclusion; sessions keep the retain-only behaviour. */
@@ -105,17 +113,22 @@ async function tar(args) { return exec('tar', args, { timeout: 30 * 60 * 1000, m
  */
 export async function archiveRetention(o = {}) {
   const env = o.env ?? process.env, now = o.now ?? Date.now(), kind = o.kind ?? 'runs';
+  const secrets = new Set();
+  const addSecret = value => { if (typeof value === 'string' && value) { secrets.add(value.replace(/\/+$/, '')); secrets.add(resolve(value)); } };
+  addSecret(o.driveRoot); addSecret(env.WE_ARCHIVE_DRIVE_ROOT);
   const out = { kind, status: 'skipped', filesArchived: 0, filesRetained: 0, bytesFreed: 0, errors: [], bundles: [] };
-  let lock, scratch;
+  let lock, scratch, drive;
   try {
     if (o.withSourceWriterExclusion !== undefined && typeof o.withSourceWriterExclusion !== 'function') throw Error('invalid source writer exclusion provider');
     if (!['runs', 'sessions'].includes(kind)) throw Error('kind must be runs or sessions');
     const settings = archiveSettings({ env, tool: o.tool, log: o.log ?? (() => {}) });
-    out.policy = { value: settings.value, sources: settings.sources };
+    addSecret(settings.value.driveRoot);
+    out.policy = { value: structuredClone(settings.value), sources: settings.sources };
+    if (Object.hasOwn(out.policy.value, 'driveRoot')) out.policy.value.driveRoot = '[archive-drive]';
     const driveRoot = o.driveRoot ?? settings.value.driveRoot;
     if (driveRoot === undefined) throw Error('archive destination not configured; set WE_ARCHIVE_DRIVE_ROOT or operator platform archive.driveRoot');
     if (!validDriveRoot(driveRoot)) throw Error('invalid archive policy: driveRoot');
-    const drive = resolve(driveRoot);
+    drive = resolve(driveRoot);
     // NEVER create the Drive root: a disconnected mount must leave all originals alone.
     const driveIdentity = await directory(drive);
     const source = resolve(kind === 'runs' ? (o.runsDir ?? env.OPERATION_RUNS_DIR ?? sharedRunsDir(env)) : (o.sessionsDir ?? join(homedir(), '.claude', 'projects')));
@@ -381,12 +394,17 @@ export async function archiveRetention(o = {}) {
     await writeFile(stamp, String(now));
   } catch (e) { out.errors.push(e.message); }
   finally {
+    out.bundles = out.bundles.map(entry => {
+      const path = drive === undefined ? undefined : relative(drive, entry);
+      return path !== undefined && !isAbsolute(path) && path !== '..' && !path.startsWith('../') ? `[archive-drive]/${path}` : redactArchiveText(entry, secrets);
+    });
+    out.errors.forEach((error, i) => { out.errors[i] = redactArchiveText(error, secrets); });
     if (scratch) await rm(scratch, { recursive: true, force: true });
     if (lock) await rmdir(lock);
   }
   if (out.errors.length && out.status === 'archived') out.status = out.filesArchived ? 'partial' : 'skipped';
   const event = { kind: 'archive-retention', daemon: 'archive-retention', detail: out, filesArchived: out.filesArchived, bytesFreed: out.bytesFreed };
   // Best-effort like the restore alert: all work is done, a sync/throwing/rejecting emitter must not turn it into a crash.
-  if (!o.dryRun) { try { await (o.emit ?? (e => appendDaemonEvent(e, { env })))(event); } catch (e) { out.errors.push(`event emit failed: ${e.message}`); } }
+  if (!o.dryRun) { try { await (o.emit ?? (e => appendDaemonEvent(e, { env })))(event); } catch (e) { out.errors.push(redactArchiveText(`event emit failed: ${e.message}`, secrets)); } }
   return out;
 }
