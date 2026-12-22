@@ -10,7 +10,12 @@ import yaml from 'js-yaml';
 // label. Every job receives a GITHUB_TOKEN or can, so what a job holds does not matter. An expression or
 // self-hosted runner could hand it, and PR code, to a persistent host.
 const ALLOWED = ['ubuntu-latest', 'ubuntu-24.04', 'macos-latest'];
-const REQUIRED = ['ci.yml', 'ci-self.yml', 'deploy.yml', 'release-please.yml'];
+// A presence list only; the directory scan decides what is checked.
+const REQUIRED = [
+  'ci.yml', 'ci-self.yml', 'ci-timings-refresh.yml', 'codex-sandbox-proof.yml', 'deploy.yml',
+  'test-selection-measure.yml', 'update-visual-baselines.yml', 'apply-review-request.yml',
+  'publish-contracts.yml', 'release-please.yml', 'stage-pr-view.yml',
+];
 const LOCAL_CI = './.github/workflows/ci.yml';
 
 // Deliberately broad: any mention of the `secrets` context or key (`secrets.X`, `secrets['X']`, `toJSON(secrets)`).
