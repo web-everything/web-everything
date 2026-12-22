@@ -2407,13 +2407,15 @@ export function validateReferenceRuntimeForms(formIds) {
   if (!REFERENCE_RUNTIME_FORMS_ENFORCED) return { errors: [], warnings: [] };
   const errors = [];
   for (const id of formIds) {
-    if (!REFERENCE_RUNTIME_FORMS.has(id))
-      errors.push({ message:
+    if (!REFERENCE_RUNTIME_FORMS.has(id)) {
+      const message =
         `New WE-side serve() form "${id}": the reference-runtime form catalog is frozen to ` +
         `{${[...REFERENCE_RUNTIME_FORMS].join(', ')}} (#956). A genuinely-new framework target has no WE ` +
         `reference runtime — its generator must follow the #855/genWrapper pattern (contract+vectors in ` +
         `WE, generator in FUI), not a WE-side serve() case. The form catalog's openness lives in the ` +
-        `adapter layer (#663), never the WE renderer.` });
+        `adapter layer (#663), never the WE renderer.`;
+      errors.push({ message });
+    }
   }
   return { errors, warnings: [] };
 }
