@@ -21,6 +21,7 @@ import { SYNTHETIC_MARKER, pemBlock, ghTokenSynthetic, slackSynthetic, awsSynthe
 import {
   scrubPublish, scrubReasons, isOpaquePublishToken, shannonEntropy,
 } from '../lib/secret-scrub.mjs';
+import * as scrub from '../lib/secret-scrub.mjs';
 
 /** The one marker the whole #3015 suite writes through real paths. Obviously synthetic; never issued. */
 export { SYNTHETIC_MARKER };
@@ -182,5 +183,257 @@ describe('the `/` in publishSegments\' split regex is load-bearing (#3015 review
     // secret goes undetected — exactly the mutation this test pins against.
     const url = 'https://api.example.com/v1/Xk7Qz9Rw4Tn2Bv6Hy8Jm3Fd5Gs1Lp0Cw';
     expect(scrubPublish(url)).toEqual(['opaque token (unpronounceable ≥20-char key/secret)']);
+  });
+});
+
+// OPS-BROKER-V1.S0.1: pure fixtures, assembled without reading checkout or host state.
+const mailbox = (local, domain) => [local, domain].join(String.fromCharCode(64));
+const labeledSample = () => ['token: ', 'hunter2', 'Trombone'].join('');
+const opaqueSample = () => ['Xk7Qz9Rw4Tn2Bv6H', 'y8Jm3Fd5Gs1Lp0Cw'].join('');
+const blobSample = () => ['n5FQ8vZ2xK7dW1j', 'T6bR3yG9pC0mS4h', 'L8uA5eN2qX7zV1o', 'B6iD3kY9fJ4wP0tM8rH'].join('/');
+const jwtSample = () => ['ey', 'J', 'A'.repeat(10), '.', 'B'.repeat(10), '.', 'C'.repeat(6)].join('');
+const publishSamples = () => [
+  pemBlock().split('\n')[0].slice(0, -5),
+  SYNTHETIC_MARKER,
+  ghTokenSynthetic(),
+  ['github', '_pat_', 'A'.repeat(40)].join(''),
+  slackSynthetic(),
+  awsSynthetic(),
+  ['AI', 'za', 'A'.repeat(30)].join(''),
+  jwtSample(),
+  ['https://admin:', 'hunter2', 'Trombone', String.fromCharCode(64)].join(''),
+  labeledSample(),
+  blobSample(),
+  opaqueSample(),
+  mailbox('real.person', 'example.org'),
+  '8.8.8.8',
+  '2001:0db8:85a3:0000:8a2e',
+];
+const repeatedSampleText = (sample, category) => category === 11
+  ? '😀 /`' + sample + '` ; /`' + sample + '`'
+  : '😀 ' + sample + ' ; ' + sample;
+
+const expectedPublishTable = [
+  { name: 'pem', class: 'secrets', kind: 'regex', reason: 'PEM key/cert block', category: 0, expand: 'pem-block' },
+  { name: 'api-key-sk', class: 'secrets', kind: 'regex', reason: 'api-key-shaped token (sk-/pk-/rk-)', category: 1,
+    join: { prefixes: ['sk-', 'pk-', 'rk-'], charClass: '[A-Za-z0-9]' } },
+  { name: 'github-token', class: 'secrets', kind: 'regex', reason: 'GitHub token (ghp_/gho_/…)', category: 2,
+    join: { prefixes: ['ghp_', 'gho_', 'ghs_', 'ghr_', 'ghu_'], charClass: '[A-Za-z0-9]' } },
+  { name: 'github-pat', class: 'secrets', kind: 'regex', reason: 'GitHub fine-grained PAT (github_pat_…)', category: 3,
+    join: { prefixes: ['github_pat_'], charClass: '[A-Za-z0-9_]' } },
+  { name: 'slack-token', class: 'secrets', kind: 'regex', reason: 'Slack token (xox…)', category: 4,
+    join: { prefixes: ['xoxb-', 'xoxa-', 'xoxp-', 'xoxr-', 'xoxs-'], charClass: '[A-Za-z0-9-]' } },
+  { name: 'aws-key-id', class: 'secrets', kind: 'regex', reason: 'AWS access key id (AKIA…)', category: 5,
+    join: { prefixes: ['AKIA'], charClass: '[0-9A-Z]' } },
+  { name: 'google-api-key', class: 'secrets', kind: 'regex', reason: 'Google API key (AIza…)', category: 6,
+    join: { prefixes: ['AIza'], charClass: '[0-9A-Za-z_-]' } },
+  { name: 'jwt', class: 'secrets', kind: 'regex', reason: 'JWT (eyJ….….…)', category: 7,
+    join: { prefixes: ['eyJ'], charClass: '[A-Za-z0-9_.-]' } },
+  { name: 'url-inline-cred', class: 'secrets', kind: 'regex', reason: 'URL with inline credentials (user:pass@host)', category: 8 },
+  { name: 'cred-label', class: 'secrets', kind: 'labeled', reason: 'inline credential (secret-shaped value)', category: 9 },
+  { name: 'opaque-blob', class: 'secrets', kind: 'entropy-run', reason: 'long opaque blob (≥40 chars, secret-level entropy)', category: 10 },
+  { name: 'opaque-token', class: 'secrets', kind: 'segment', reason: 'opaque token (unpronounceable ≥20-char key/secret)', category: 11 },
+  { name: 'email', class: 'operator-identity', kind: 'filtered', reason: 'email address (personal mailbox)', category: 12 },
+  { name: 'ipv4', class: 'operator-identity', kind: 'filtered', reason: 'IPv4 address (public)', category: 13 },
+  { name: 'ipv6', class: 'operator-identity', kind: 'regex', reason: 'IPv6 address', category: 14 },
+];
+
+const boundaryCases = [
+  ['seven-character label', ['token: ', 'hunter', '2'].join(''), []],
+  ['eight-character label', ['token: ', 'hunter', '22'].join(''), [9]],
+  ['one-class label', ['token: ', 'a'.repeat(8)].join(''), []],
+  ['one-character local', mailbox('a', 'example.org'), []],
+  ['one-character domain label', mailbox('real.person', 'b.org'), []],
+  ['double-dot domain', mailbox('real.person', 'example..org'), []],
+  ...['git', 'noreply', 'no-reply', 'postmaster', 'hostmaster', 'webmaster', 'mailer-daemon', 'abuse']
+    .flatMap((local) => [local, local.toUpperCase()].map((part) => [`service ${part}`, mailbox(part, 'example.org'), []])),
+  ['public lower 172 boundary', '172.15.0.1', [13]],
+  ['private lower 172 boundary', [172, 16, 0, 1].join('.'), []],
+  ['private upper 172 boundary', [172, 31, 0, 1].join('.'), []],
+  ['public upper 172 boundary', '172.32.0.1', [13]],
+  ['invalid octet', '8.8.8.256', []],
+  ...['127.0.0.1', [10, 0, 0, 1].join('.'), '0.1.2.3', '255.1.2.3', [192, 168, 1, 1].join('.'), [169, 254, 1, 1].join('.')]
+    .map((ip) => ['private or reserved address', ip, []]),
+  ['hex SHA', ['0722238c375844a363ea', '7c611eb82b381a64998b'].join(''), []],
+  ['pronounceable identifier', 'CustomScriptTypeRegistry', []],
+];
+
+const spanFixtures = () => [
+  ['token: short ' + labeledSample(), [{ pattern: 'cred-label', class: 'secrets', start: 13, end: 35 }]],
+  [[10, 0, 0, 1].join('.') + ' and 8.8.8.8', [{ pattern: 'ipv4', class: 'operator-identity', start: 13, end: 20 }]],
+  [mailbox('git', 'github.com') + ' and ' + mailbox('real.person', 'example.org'),
+    [{ pattern: 'email', class: 'operator-identity', start: 19, end: 42 }]],
+  ['😀 ' + ['gh', 'p_', 'A'.repeat(36)].join(''),
+    [{ pattern: 'github-token', class: 'secrets', start: 3, end: 43 }]],
+];
+
+describe('publish match API (OPS-BROKER-V1.S0.1)', () => {
+  it('T1 exports the exact 15-entry publish metadata table, including absent keys', () => {
+    expect(scrub.PUBLISH_PATTERN_TABLE).toStrictEqual(expectedPublishTable);
+  });
+
+  it('T2 keeps prefix reasons in detector order, excluding append-only base64 and hex', () => {
+    expect(scrub.PUBLISH_PATTERN_TABLE.slice(0, 8).map((entry) => entry.reason)).toEqual(
+      scrub.SECRET_PATTERNS.filter(([, reason]) => !reason.startsWith('long base64') && !reason.startsWith('long hex'))
+        .map(([, reason]) => reason),
+    );
+  });
+
+  it('findPublishMatches returns ordered half-open UTF-16 spans (T3)', () => {
+    for (const [text, expected] of spanFixtures()) expect(scrub.findPublishMatches(text)).toStrictEqual(expected);
+    const overlap = ['gh', 'p_', opaqueSample(), '/', blobSample()].join('');
+    const text = '8.8.8.8 ' + overlap;
+    expect(scrub.findPublishMatches(text)).toStrictEqual([
+      { pattern: 'ipv4', class: 'operator-identity', start: 0, end: 7 },
+      { pattern: 'opaque-blob', class: 'secrets', start: 8, end: text.length },
+      { pattern: 'github-token', class: 'secrets', start: 8, end: 8 + 4 + opaqueSample().length },
+      { pattern: 'opaque-token', class: 'secrets', start: 8, end: 8 + 4 + opaqueSample().length },
+    ]);
+  });
+
+  it('T4 joins describe the regex suffixes, including the JWT dot exception', () => {
+    const joins = scrub.PUBLISH_PATTERN_TABLE.filter((entry) => entry.join);
+    expect(joins).toHaveLength(7);
+    for (const entry of joins) {
+      const regex = scrub.SECRET_PATTERNS.find(([, reason]) => reason === entry.reason)[0];
+      if (entry.name === 'jwt') {
+        expect(entry.join.charClass).toBe('[A-Za-z0-9_.-]');
+        expect(regex.source).toContain('[A-Za-z0-9_-]{');
+        expect(regex.test(['ey', 'J', 'A'.repeat(10), '.', 'B'.repeat(20)].join(''))).toBe(false);
+      } else {
+        expect(regex.source).toContain(entry.join.charClass + '{');
+      }
+      for (const prefix of entry.join.prefixes) {
+        const body = entry.name === 'jwt' ? ['A'.repeat(10), 'B'.repeat(10), 'C'.repeat(6)].join('.') : 'A'.repeat(40);
+        expect(regex.test(prefix + body), entry.name).toBe(true);
+      }
+    }
+  });
+
+  it('T5 returns every repeat in all 15 families and preserves trimmed segment offsets', () => {
+    const samples = publishSamples();
+    expect(samples).toHaveLength(15);
+    for (const [category, sample] of samples.entries()) {
+      const entry = expectedPublishTable[category];
+      const text = repeatedSampleText(sample, category);
+      const hits = scrub.findPublishMatches(text).filter((span) => span.pattern === entry.name);
+      const first = text.indexOf(sample), second = text.indexOf(sample, first + sample.length);
+      expect(hits, entry.name).toStrictEqual([first, second].map((start) => ({
+        pattern: entry.name, class: entry.class, start, end: start + sample.length,
+      })));
+      for (const hit of hits) expect(text.slice(hit.start, hit.end), entry.name).toBe(sample);
+    }
+  });
+
+  it('T6 is repeatable, interleavable and isolated from exported regex lastIndex', () => {
+    const text = labeledSample();
+    const regexes = [scrub.CRED_LABEL, ...scrub.SECRET_PATTERNS.map(([re]) => re), ...scrub.PII_PATTERNS.map(([re]) => re)];
+    const saved = regexes.map((re) => re.lastIndex);
+    try {
+      expect(scrub.CRED_LABEL.lastIndex).toBe(0);
+      const expected = scrub.findPublishMatches(text);
+      expect(expected).toStrictEqual([{ pattern: 'cred-label', class: 'secrets', start: 0, end: text.length }]);
+      for (let i = 0; i < 3; i++) {
+        scrub.findPublishMatches(publishSamples().join(' ; '));
+        expect(scrub.findPublishMatches(text)).toStrictEqual(expected);
+      }
+      for (const re of regexes) re.lastIndex = 50;
+      expect(scrub.findPublishMatches(text)).toStrictEqual(expected);
+      expect(regexes.map((re) => re.lastIndex)).toEqual(regexes.map(() => 50));
+      scrub.CRED_LABEL.lastIndex = 0;
+      expect(scrub.CRED_LABEL.test(text)).toBe(true);
+      const advanced = scrub.CRED_LABEL.lastIndex;
+      expect(advanced).toBeGreaterThan(0);
+      expect(scrub.findPublishMatches(text)).toStrictEqual(expected);
+      expect(scrub.CRED_LABEL.lastIndex).toBe(advanced);
+    } finally {
+      regexes.forEach((re, index) => { re.lastIndex = saved[index]; });
+    }
+  });
+
+  it('T7 freezes every metadata layer and returns fresh arrays and span objects', () => {
+    const table = scrub.PUBLISH_PATTERN_TABLE;
+    expect(() => { table.push({}); }).toThrow(TypeError);
+    expect(() => { table[0].name = 'changed'; }).toThrow(TypeError);
+    expect(() => { table[1].join.charClass = '.'; }).toThrow(TypeError);
+    expect(() => { table[1].join.prefixes.push('changed'); }).toThrow(TypeError);
+    for (const entry of table) {
+      expect(Object.isFrozen(entry)).toBe(true);
+      expect(Object.values(entry).some((value) => value instanceof RegExp)).toBe(false);
+      if (entry.join) {
+        expect(Object.isFrozen(entry.join)).toBe(true);
+        expect(Object.isFrozen(entry.join.prefixes)).toBe(true);
+      }
+    }
+    const text = labeledSample(), expected = scrub.findPublishMatches(text);
+    const changed = scrub.findPublishMatches(text);
+    changed[0].start = 999;
+    changed.push({});
+    expect(scrub.findPublishMatches(text)).toStrictEqual(expected);
+    const clean = scrub.findPublishMatches('clean');
+    clean.push({});
+    expect(scrub.findPublishMatches('clean')).toEqual([]);
+  });
+
+  it('T8 matches pristine category-ordered publish reasons for existing fixtures and refuses non-strings', () => {
+    const samples = publishSamples();
+    const fixtures = [
+      '', ...samples, ...spanFixtures().map(([text]) => text),
+      ...samples.map(repeatedSampleText),
+      ...boundaryCases.map(([, text]) => text),
+      `we saw ${SYNTHETIC_MARKER} in the log`, pemBlock(), `rotate ${ghTokenSynthetic()} now`,
+      ['github', '_pat_', 'S', 'YNTHETIC00_', 'a'.repeat(50)].join(''),
+      `${awsSynthetic()} was in the env`, ['AI', 'za', 'S', 'yNOTREALsynthetic', '0'.repeat(19)].join(''),
+      ['Authorization: Bearer ey', 'JhbGciOiJIUzI1NiJ9.', 'ey', 'JzdWIiOiJTWU5USEVUSUMifQ.', 'c3ludGhldGlj'].join(''),
+      ['psql postgres://admin:', 'hunter2', 'Trombone', String.fromCharCode(64), 'db.internal/app'].join(''),
+      ['set password: ', 'hunter2', 'Trombone in the env'].join(''),
+      ['api_key=', 'Synthetic0', 'Value1Here2'].join(''),
+      'the value was ' + opaqueSample(), 'blob ' + blobSample().replaceAll('/', '') + '=',
+      'reach out to ' + mailbox('jordan.smith', 'example.com') + ' if the run fails',
+      'the staging bridge was reachable at 203.0.113.42 all afternoon',
+      'the fallback route pointed at 2001:0db8:85a3:0000:0000:8a2e:0370:7334',
+      'The funnel is we:scripts/backlog.mjs `writeBacklogMd` (line 96), mirrored in we:scripts/backlog-guard.mjs.',
+      'Corroborated by we:scripts/lib/secret-scrub.mjs:120 and we:docs/agent/platform-decisions.md#deterministic-core-thin-judgment.',
+      'Call `scrubPublish(content)` before `writeBacklogMdUnguarded(...)` and `die()` on any hit.',
+      'Example:\n```js\nconst reasons = scrubPublish(content);\nif (reasons.length) die(reasons.join("; "));\n```',
+      'The card renders at /backlog/3015-move-the-learnings-secret-scrub and links /api/backlog.',
+      ['Run it in a lane clone (', '~', '/workspace/.lanes/web-everything/lane-N); hooks live in ', '~', '/.claude/settings.json.'].join(''),
+      'Landed as ' + boundaryCases.find(([label]) => label === 'hex SHA')[1] + ' on main.',
+      'session 43c091c2-3478-4489-a078-8bb6c34d20bb dropped the entry',
+      'a UTF-16-code-unit offset, JS-first-vs-CSS-first, branch-vs-branch',
+      'we:plugs/webregistries/CustomElementRegistry and we:blocks/renderers/component/declarativeComponent',
+      'The REGISTRY_SCRIPT_TYPE constant and pullRefreshThresholdPx knob.',
+      'the worker forwards frames to 127.0.0.1:<port>/bridge on the host',
+      'origin is `' + mailbox('git', 'github.com') + ':web-everything/web-everything.git`; the vector sets the email field to ' + mailbox('a', 'b.com'),
+      'the lane gate is too coarse for docs-only diffs', '```js\nconst x = 1;\n```',
+      'import { scrubPublish } from "./secret-scrub.mjs"',
+      'we:scripts/conveyor/learnings-drop.mjs is the append seam', 'this lives in web-everything, not frontier ui',
+      'the file /etc/nginx/nginx.conf was read', ['it lives under ', '~', '/workspace/webeverything/scripts'].join(''),
+      'value was ' + boundaryCases.find(([label]) => label === 'hex SHA')[1],
+      '/backlog/3051-benchmark-which-reviewer-prompt-formulation-actually-fin',
+      'REGISTRY_SCRIPT_TYPE', 'pullRefreshThresholdPx', 'CustomScriptTypeRegistry',
+      'the value looked like ' + ['EaWUkzyI2EDhCuWmaPKCB', '9RrTZsSadbq2vnjpjpn'].join('') + ' in the log',
+      'the value looked like ' + ['XG6o6V1Tq75', '3257UJY5cq1'].join('') + ' in the log',
+      'https://api.example.com/v1/' + opaqueSample(),
+    ];
+    for (const text of fixtures) {
+      expect(scrub.CRED_LABEL.lastIndex).toBe(0);
+      const hits = new Set(scrub.findPublishMatches(text).map((span) => span.pattern));
+      const reasons = scrub.PUBLISH_PATTERN_TABLE.filter((entry) => hits.has(entry.name)).map((entry) => entry.reason);
+      expect(reasons).toStrictEqual(scrubPublish(text));
+    }
+    for (const value of [undefined, null, 42, {}, []]) {
+      expect(scrub.findPublishMatches(value)).toBeNull();
+      expect(scrubPublish(value)).toEqual(['not a string']);
+    }
+    for (const [, text, categories] of boundaryCases) {
+      expect(scrub.findPublishMatches(text).map((span) => span.pattern)).toEqual(categories.map((n) => expectedPublishTable[n].name));
+    }
+  });
+
+  it('T9 pins label, email and IPv4 exemptions and boundaries before helper extraction', () => {
+    for (const [label, text, categories] of boundaryCases) {
+      expect(scrubPublish(text), label).toEqual(categories.map((n) => expectedPublishTable[n].reason));
+    }
   });
 });

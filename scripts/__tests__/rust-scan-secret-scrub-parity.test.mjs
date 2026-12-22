@@ -20,6 +20,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pemHeader, ghTokenDigits, awsDigits } from './fixtures/sample-strings.mjs';
 import { scanPublishSecrets } from '../check-standards-rules.mjs';
+import { scrubPublish } from '../lib/secret-scrub.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..', '..');
@@ -56,6 +57,55 @@ describe.skipIf(!hasCargo)('we-scan secret-scrub — cross-language parity with 
   beforeAll(() => {
     execFileSync('cargo', ['build', '--release'], { cwd: CRATE, stdio: 'inherit' });
   }, 180_000);
+
+  it('reason order matches scrubPublish per file (unsorted)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'we-scan-secret-order-'));
+    try {
+      mkdirSync(join(dir, 'backlog'));
+      mkdirSync(join(dir, 'agent-memory-src'));
+      const allFamilies = [
+        pemHeader(),
+        ['s', 'k-', 'A'.repeat(16)].join(''),
+        ghTokenDigits(),
+        ['github', '_pat_', 'A'.repeat(40)].join(''),
+        ['xo', 'xb-', 'SYNTHETIC-NOTREAL'].join(''),
+        awsDigits(),
+        ['AI', 'za', 'A'.repeat(30)].join(''),
+        ['ey', 'J', 'A'.repeat(10), '.', 'B'.repeat(10), '.', 'C'.repeat(6)].join(''),
+        ['https://admin:', 'hunter2', 'Trombone', String.fromCharCode(64), 'db.internal'].join(''),
+        ['token: ', 'hunter2', 'Trombone'].join(''),
+        ['n5FQ8vZ2xK7dW1j', 'T6bR3yG9pC0mS4h', 'L8uA5eN2qX7zV1o', 'B6iD3kY9fJ4wP0tM8rH'].join('/'),
+        ['Xk7Qz9Rw4Tn2Bv6H', 'y8Jm3Fd5Gs1Lp0Cw'].join(''),
+        ['real.person', 'example.org'].join(String.fromCharCode(64)),
+        '8.8.8.8',
+        '2001:0db8:85a3:0000:8a2e',
+      ].reverse().join('\n');
+      const reasons = [
+        'PEM key/cert block', 'api-key-shaped token (sk-/pk-/rk-)', 'GitHub token (ghp_/gho_/…)',
+        'GitHub fine-grained PAT (github_pat_…)', 'Slack token (xox…)', 'AWS access key id (AKIA…)',
+        'Google API key (AIza…)', 'JWT (eyJ….….…)', 'URL with inline credentials (user:pass@host)',
+        'inline credential (secret-shaped value)', 'long opaque blob (≥40 chars, secret-level entropy)',
+        'opaque token (unpronounceable ≥20-char key/secret)', 'email address (personal mailbox)',
+        'IPv4 address (public)', 'IPv6 address',
+      ];
+      // Write out of filename order; sort files only, preserving each detector's reason order.
+      writeFileSync(join(dir, 'backlog', '002-all.md'), allFamilies);
+      writeFileSync(join(dir, 'backlog', '001-first.md'), '8.8.8.8');
+      expect(scrubPublish(allFamilies)).toEqual(reasons);
+      const js = scanPublishSecrets(readDocs(dir, ['backlog', 'agent-memory-src']))
+        .sort((a, b) => a.file.localeCompare(b.file));
+      const rust = JSON.parse(execFileSync(BIN, ['secret-scrub', `--root=${dir}`, '--max-workers=1'], {
+        cwd: dir, env: {}, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
+      })).sort((a, b) => a.file.localeCompare(b.file));
+      expect(js).toEqual([
+        { file: 'backlog/001-first.md', reasons: ['IPv4 address (public)'] },
+        { file: 'backlog/002-all.md', reasons },
+      ]);
+      expect(rust).toEqual(js);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('matches over this real repo tree (backlog/ + agent-memory-src/)', () => {
     const js = normalize(scanPublishSecrets(readDocs(ROOT, ['backlog', 'agent-memory-src'])));
