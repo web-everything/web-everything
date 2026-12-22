@@ -7,6 +7,10 @@
 import { MINUTE } from '../health-watch-core.mjs';
 import { repoKeyForSlug } from '../../lib/constellation-repos.mjs';
 
+// WE normally has 47–60 free lanes (median 54, 5th percentile 18, minimum 11 in 72 readings).
+// A floor of 10 signals abnormal capacity; the other pools have only 8 and 20 lanes, so have no floor.
+export const WE_FREE_LANE_FLOOR = 10;
+
 export default {
   id: 'lane-starvation',
   scope: 'host',
@@ -42,13 +46,22 @@ export default {
       const d = demand[p.repo] || 0;
       const r = recent[p.repo] || 0;
       const h = p.health || {};
-      const breach = (d > 0 && (h.acquirable ?? 0) < d) || r >= this.minNoLane;
+      const ageMs = Number.isFinite(p.at) && p.at >= 0 && p.at <= now ? now - p.at : null;
+      const ageMin = ageMs === null ? null : Math.round(ageMs / MINUTE);
+      const unavailable = p.repo === 'we' && (ageMs === null
+        || !['total', 'leased', 'acquirable', 'dirtyUnleased'].every(k => Number.isSafeInteger(h[k]) && h[k] >= 0));
+      const stale = p.repo === 'we' && ageMs !== null && ageMs > this.windowMs;
+      const belowFloor = p.repo === 'we' && h.acquirable < WE_FREE_LANE_FLOOR;
+      const breach = unavailable || stale || belowFloor || (d > 0 && (h.acquirable ?? 0) < d) || r >= this.minNoLane;
       return {
         subject: `lane-pool:${p.repo}`,
         breach,
-        measure: { ...h, demandNow: d, noLaneRefusals30m: r, unattributedNoLane30m: unattributed, healthLineAgeMin: p.at ? Math.round((now - p.at) / MINUTE) : null },
-        summary: `lane pool ${p.repo}: ${h.acquirable ?? '?'} acquirable of ${h.total ?? '?'} (${h.leased ?? '?'} leased, ${h.dirtyUnleased ?? '?'} dirty); ${r} no-lane refusal(s) in 30m.`,
-        recommendation: r > 0 && (h.acquirable ?? 0) >= 5
+        measure: { ...h, demandNow: d, noLaneRefusals30m: r, unattributedNoLane30m: unattributed, healthLineAgeMin: ageMin },
+        summary: `lane pool ${p.repo}: ${h.acquirable ?? '?'} acquirable of ${h.total ?? '?'} (${h.leased ?? '?'} leased, ${h.dirtyUnleased ?? '?'} dirty); ${r} no-lane refusal(s) in 30m.`
+          + (unavailable ? ' Health reading unavailable.' : stale ? ` Latest reading is ${ageMin}m old (>30m).` : ''),
+        recommendation: unavailable || stale
+          ? `Inspect lane-pool-health-watch for ${p.repo}: ${unavailable ? 'health evidence is unavailable' : `the latest reading is ${ageMin}m old`}; check scan timeouts and restore a fresh reading before trusting the pool count.`
+          : r > 0 && (h.acquirable ?? 0) >= 5
           ? `Daemons were refused a lane ${r} time(s) in 30m while the ${p.repo} pool reports ${h.acquirable} acquirable — the acquire path and the pool's own count disagree (lease contention, or acquire's per-call wait too short); investigate acquire, not pool size.`
           : (h.dirtyUnleased ?? 0) > (h.acquirable ?? 0)
           ? `Most free lanes in ${p.repo} are dirty (${h.dirtyUnleased}) — the fix is teaching the lane-pool litter allowlist / reclaim what those lanes hold, then they become acquirable.`

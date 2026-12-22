@@ -5,10 +5,12 @@
  *   for the episode-model mechanics (pending, flap cap, tracked silence, reminder) and the rendering helpers.
  *   Never asserts a whole tick/memory object with toEqual — only the fields each behavior actually turns on.
  */
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { dirname, resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { probeLanePools } from '../health-watch.mjs';
 import {
   MINUTE, HOUR, DEFAULT_HEALTH_CONFIG, BLOCKING_REFUSALS, parseDaemonLog, tickIsUnproductive, foldDaemonMemory,
   emptyHealthState, stepEpisodes, planActions, scrubText, fmtAge, renderEpisodeReport, renderHealthSection,
@@ -29,6 +31,41 @@ import claudeAuthExpired from '../health-smells/claude-auth-expired.mjs';
 import dispatchTrustRefused from '../health-smells/dispatch-trust-refused.mjs';
 
 const sample = (name, text, over = {}) => ({ name, mtimeMs: 0, sizeBytes: text.length, text, bootstrap: false, defaultIntervalMs: 120_000, ...over });
+
+describe('lane pool reading probe (DIRTY-LANES-NEVER-FREED)', () => {
+  let dir;
+  const now = Date.parse('2026-12-22T12:00:00Z');
+  const health = { total: 83, leased: 21, acquirable: 9, dirtyUnleased: 53 };
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lane-pool-probe-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  function write(text) {
+    const path = join(dir, 'lane-pool-health-watch-we.log');
+    writeFileSync(path, text); utimesSync(path, now / 1000, now / 1000);
+  }
+  const line = (stamp, padding = '') => `${stamp ? `${stamp} ` : ''}${JSON.stringify({ checked: true, health,
+    workerWithoutLease: [11], padding })}\n`;
+
+  it('C5 finds the health counts at the start of a 1 MB result line', () => {
+    write(line(new Date(now).toISOString(), 'x'.repeat(1024 * 1024)));
+    expect(probeLanePools(dir)).toEqual([{ repo: 'we', health, workerWithoutLease: [11], at: now }]);
+  });
+
+  it('C6 preserves an old reading timestamp in a freshly written log', () => {
+    const at = now - 45 * MINUTE;
+    write(line(new Date(at).toISOString()) + `${new Date(now).toISOString()} starting next scan\n`);
+    expect(probeLanePools(dir)[0].at).toBe(at);
+  });
+
+  it('uses the latest reading and falls back to mtime only for an unstamped line', () => {
+    write(line(new Date(now - HOUR).toISOString()) + line(''));
+    expect(probeLanePools(dir)[0].at).toBe(now);
+  });
+
+  it('does not borrow a timestamp from a preceding line', () => {
+    write(`${new Date(now - HOUR).toISOString()} beginning scan\n` + line(''));
+    expect(probeLanePools(dir)[0].at).toBe(now);
+  });
+});
 
 // ── 1. parseDaemonLog / tickIsUnproductive ──────────────────────────────────────────────────────────────────
 

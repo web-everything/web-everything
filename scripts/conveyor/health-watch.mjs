@@ -86,6 +86,7 @@ import {
 
 export { healthDir, healthSectionLines };
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
+import { LOG_TIMESTAMP_RE } from '../lib/log-timestamp.mjs';
 import { laneJournalPath, readLaneJournalTail, reconcileLaneJournalEntry } from '../lib/lane-history.mjs';
 import { defaultPoolRoot } from '../lib/lane-pool-paths.mjs';
 import { laneIndicesIn, poolsWithLanes } from '../lib/lane-pool-scan.mjs';
@@ -624,14 +625,18 @@ export function probeLanePools(logsDir) {
     const path = join(logsDir, `lane-pool-health-watch-${key}.log`);
     if (!existsSync(path)) continue;
     const st = statSync(path);
-    const text = readRange(path, Math.max(0, st.size - 512 * 1024), st.size);
+    // Pool results reach 1 MB per line; the old 512 KB tail cut off WE's counts at the line's start.
+    const text = readRange(path, Math.max(0, st.size - 4 * 1024 * 1024), st.size);
     // #4370 — `workerWithoutLease` (lane numbers with a live worker but no lease) rides right after `health`
     // on the same line; absent on a line written before #4370 or on a tick whose whois scan did not run.
     const matches = [...text.matchAll(/\{"checked":true,"health":(\{[^}]*\})(?:,"workerWithoutLease":(\[[\d,]*\]|null))?/g)];
     if (!matches.length) continue;
     try {
       const last = matches.at(-1);
-      const reading = { repo: key, health: JSON.parse(last[1]), at: st.mtimeMs };
+      const lineStart = text.lastIndexOf('\n', last.index) + 1;
+      const stamp = LOG_TIMESTAMP_RE.exec(text.slice(lineStart, last.index));
+      const at = stamp ? Date.parse(stamp[0].trim()) : st.mtimeMs;
+      const reading = { repo: key, health: JSON.parse(last[1]), at: Number.isFinite(at) ? at : null };
       if (last[2] && last[2] !== 'null') reading.workerWithoutLease = JSON.parse(last[2]);
       out.push(reading);
     } catch { /* skip */ }

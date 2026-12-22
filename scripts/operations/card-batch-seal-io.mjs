@@ -170,6 +170,25 @@ export async function publishBatch(input, opts = {}) {
       save();
     };
     if (!state.pr || state.sealedAt || input.reason || plan.reason) {
+      // A PR that is no longer open can never finish its seal (`gh pr ready` refuses it), so every tick relaunched
+      // the job and left one more lane on the old batch head (live 2026-12-22: PR closed 10-29, 26 dirty lanes).
+      // Retire it BEFORE a lane is taken. An unreadable PR throws here: no lane, and the next tick retries.
+      if (state.pr) {
+        const { state: prState } = JSON.parse(await gh(['pr', 'view', String(state.pr), '--repo', repo, '--json', 'state']));
+        if (prState === 'CLOSED') {
+          state.sealFailure = { reason: `PR #${state.pr} was closed without merging`, at: new Date(now()).toISOString() };
+          save();
+          retire();
+          return { action: 'held', state };
+        }
+        if (prState === 'MERGED') {
+          state.seal = { ...state.seal, step: 'label-on-green' };
+          save();
+          retire();
+          return { action: 'sealed', state };
+        }
+        if (prState !== 'OPEN') throw new Error('PR state unavailable or unknown; seal deferred until the next tick');
+      }
       try { await acquireCheckout(); }
       catch (error) { if (error.message === 'head-mismatch') return refuse('head-mismatch'); throw error; }
     }

@@ -32,7 +32,7 @@ function fixture({ maxCards = 2, red = false, descendant = false, descendantMess
       return JSON.stringify({ verdict: { ok: !red, blocking: ['red'] } });
     }
     if (args[1] === 'open-pr') return JSON.stringify({ findings: { submit: { effects: [{ result: { outcome: 'opened', pr: 9 } }] } } });
-    if (args[1] === 'view') return JSON.stringify({ isDraft: draft });
+    if (args[1] === 'view') return JSON.stringify({ isDraft: draft, state: 'OPEN' });
     if (args[1] === 'ready') draft = false;
     if (args.includes('--undo')) draft = true;
     return '';
@@ -163,6 +163,58 @@ it.each(['open-draft', 'record-sealed', 'verify', 'remove-hold', 'ready', 'label
   expect(f.calls.filter(call => call.includes('ready'))).toHaveLength(1);
   expect(f.calls.filter(call => call.includes('--mode=label-on-green'))).toHaveLength(1);
 });
+it.each([
+  ['CLOSED', 'held', 'remove-hold'], ['MERGED', 'sealed', 'label-on-green'],
+])('a sealed batch whose PR is %s is retired before a lane is taken, and no later tick relaunches it', async (prState, action, step) => {
+  const f = fixture();
+  Object.assign(f.opts, { root: f.dir, reference: f.dir });
+  writeFileSync(f.statePath, JSON.stringify({ ...f.state, repo: 'org/repo', kind: 'prevention', pr: 9, holdApplied: true,
+    sealedAt: new Date(500).toISOString(), seal: { reason: 'age', step: 'remove-hold' } }));
+  const exec = vi.fn((cmd, args, options) => (args[1] === 'view' && args.includes('state')
+    ? JSON.stringify({ state: prState }) : f.exec(cmd, args, options)));
+  expect((await publishBatch(f.input, { ...f.opts, exec })).action).toBe(action);
+  expect(exec.mock.calls.some(([, args]) => args[1] === 'acquire' || args[1] === 'ready')).toBe(false);
+  expect(f.read().seal.step).toBe(step);
+  expect(f.read().sealFailure?.reason).toBe(prState === 'CLOSED' ? 'PR #9 was closed without merging' : undefined);
+  const spawn = vi.fn(fakeChild);
+  expect(await sealDueBatches({ now: 60000, stateDir: f.dir, policy: f.opts.policy, spawn })).toEqual([]);
+  expect(spawn).not.toHaveBeenCalled();
+});
+it('a sealed batch whose PR is open still takes a lane and finishes its seal', async () => {
+  const f = fixture();
+  Object.assign(f.opts, { root: f.dir, reference: f.dir });
+  writeFileSync(f.statePath, JSON.stringify({ ...f.state, repo: 'org/repo', kind: 'prevention', pr: 9, holdApplied: true,
+    sealedAt: new Date(500).toISOString(), seal: { reason: 'age', step: 'remove-hold' } }));
+  const exec = vi.fn((cmd, args, options) => (args[1] === 'view' && args.includes('state')
+    ? JSON.stringify({ state: 'OPEN' }) : f.exec(cmd, args, options)));
+  expect((await publishBatch(f.input, { ...f.opts, exec })).action).toBe('sealed');
+  expect(f.calls.some(call => call.includes('acquire'))).toBe(true);
+  expect(f.calls.some(call => call.includes('--mode=label-on-green'))).toBe(true);
+});
+it('an unreadable PR state takes no lane and keeps the batch for the next tick', async () => {
+  const f = fixture();
+  Object.assign(f.opts, { root: f.dir, reference: f.dir });
+  const saved = { ...f.state, repo: 'org/repo', kind: 'prevention', pr: 9, holdApplied: true,
+    sealedAt: new Date(500).toISOString(), seal: { reason: 'age', step: 'remove-hold' } };
+  writeFileSync(f.statePath, JSON.stringify(saved));
+  const exec = vi.fn((cmd, args, options) => {
+    if (args[1] === 'view') throw new Error('gh: API rate limit');
+    return f.exec(cmd, args, options);
+  });
+  await expect(publishBatch(f.input, { ...f.opts, exec })).rejects.toThrow('rate limit');
+  expect(exec.mock.calls.some(([, args]) => args[1] === 'acquire')).toBe(false);
+  expect(JSON.parse(readFileSync(f.statePath, 'utf8'))).toEqual(saved);
+});
+it.each(['{}', '{"state":"UNKNOWN"}', '{"state":null}', 'null', 'not JSON'])(
+  'refuses ambiguous PR evidence %s before acquiring a lane', async evidence => {
+    const f = fixture();
+    const saved = { ...f.state, pr: 9, sealedAt: new Date(500).toISOString(), seal: { step: 'remove-hold' } };
+    writeFileSync(f.statePath, JSON.stringify(saved));
+    const exec = vi.fn((cmd, args, options) => args[1] === 'view' && args.includes('state') ? evidence : f.exec(cmd, args, options));
+    await expect(publishBatch(f.input, { ...f.opts, root: f.dir, reference: f.dir, exec })).rejects.toThrow();
+    expect(exec.mock.calls.some(([, args]) => args[1] === 'acquire')).toBe(false);
+    expect(JSON.parse(readFileSync(f.statePath, 'utf8'))).toEqual(saved);
+  });
 it('age jobs are detached, unrefed and never awaited; unfinished seals are retried', async () => {
   const f = fixture(); const child = { once: vi.fn((event, callback) => { if (event === 'spawn') queueMicrotask(callback); }), unref: vi.fn(), then: () => { throw Error('awaited'); } };
   const spawn = vi.fn(() => child);

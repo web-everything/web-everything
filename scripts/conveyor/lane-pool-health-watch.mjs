@@ -40,7 +40,7 @@ import { resolve, join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, lstatSync } from 'node:fs';
 
 import { planLitterCleanup, cleanLaneLitter, LANE_RELEASE_LITTER_ALLOWLIST } from '../lib/lane-litter.mjs';
 import { CONSTELLATION_REPOS, repoKeyForSlug } from '../lib/constellation-repos.mjs';
@@ -395,7 +395,8 @@ export const RECLAIM_DISABLE_ENV_VAR = 'WE_LANE_POOL_RECLAIM_DISABLED';
  * @param {{exec?:Function, repo?:string|null, root?:string}} [o]
  * @returns {{lanes:Array<object>}|null}
  */
-export function defaultListWhois({ exec = execFileSync, repo = null, root = REPO_ROOT } = {}) {
+export function defaultListWhois({ exec = execFileSync, repo = null, root = REPO_ROOT, timeoutMs = 180_000, log = timestampedStderr } = {}) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('whois-timeout-invalid');
   const argv = [join(root, 'scripts', 'lane-whois.mjs'), '--json'];
   const repoPath = resolveLanePoolRepoPath(repo);
   if (repoPath) argv.push(`--repo=${repoPath}`);
@@ -403,10 +404,12 @@ export function defaultListWhois({ exec = execFileSync, repo = null, root = REPO
     // #3383-perf made this call BOUNDED (was 9+ minutes measured live pre-fix — see that item's own PR body
     // for the before/after timing) — a generous-but-real ceiling, well above the ≤60s target so a slower-
     // than-usual tick still finishes, but never the old unbounded/20-minute shape.
-    const out = exec('node', argv, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, timeout: 3 * 60_000, killSignal: 'SIGKILL' });
+    const out = exec('node', argv, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs, killSignal: 'SIGKILL' });
     const parsed = JSON.parse(String(out || 'null'));
-    return parsed && Array.isArray(parsed.lanes) ? parsed : null;
-  } catch {
+    if (!parsed || !Array.isArray(parsed.lanes)) throw new Error('whois result malformed');
+    return parsed;
+  } catch (error) {
+    log(`whois scan unavailable: ${healthWatchReason(error)} — retry next pass\n`);
     return null;
   }
 }
@@ -415,13 +418,14 @@ export function defaultListWhois({ exec = execFileSync, repo = null, root = REPO
  * #3383 gap 2 — the live pool-RECLAIM call for ONE lane, shelling `node lane-pool.mjs reclaim --lane=N --json
  * [--dry-run]` — the MUTATION half; see that command's own header for why it re-derives the preservation
  * proof itself rather than trusting the verdict this file just read. `exec` is injectable. Best-effort: any
- * failure (a crashed child, the lane got claimed by a live `acquire` in the race window between the whois scan
- * and this call, unparsable JSON) returns `null` — "reclaim unavailable/refused this lane this tick" — never
- * throws, so one bad lane never stops the sweep from trying the rest.
- * @param {{exec?:Function, repo?:string|null, root?:string, lane:number, dryRun?:boolean}} o
+ * failure (a crashed child, a racing lease or unparsable JSON) returns a kept result with its reason, so one
+ * bad lane never stops the sweep from trying the rest. `timeoutMs` bounds the direct salvage child to 90s.
+ * @param {{exec?:Function, repo?:string|null, root?:string, lane:number, dryRun?:boolean, timeoutMs?:number}} o
  * @returns {{reclaimed:boolean, wouldReclaim?:boolean, preserved:boolean, reason:string}|null}
  */
-export function defaultReclaimLane({ exec = execFileSync, repo = null, root = REPO_ROOT, lane, dryRun = false, salvage = false }) {
+export function defaultReclaimLane({ exec = execFileSync, repo = null, root = REPO_ROOT, lane, dryRun = false, salvage = false, timeoutMs = null }) {
+  const timeout = timeoutMs ?? (salvage ? Math.max(resolveChildTimeoutMs(), 5 * 60_000) : resolveChildTimeoutMs());
+  if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new Error('reclaim-timeout-invalid');
   const argv = [join(root, 'scripts', 'lane-pool.mjs'), 'reclaim', `--lane=${lane}`, '--json'];
   const repoPath = resolveLanePoolRepoPath(repo);
   if (repoPath) argv.push(`--repo=${repoPath}`);
@@ -432,17 +436,29 @@ export function defaultReclaimLane({ exec = execFileSync, repo = null, root = RE
   try {
     // A salvage writes + verifies a git bundle first — give it a real budget (a kill mid-salvage leaves the lane
     // untouched: the reset only ever runs after the bundle verified).
-    const timeout = salvage ? Math.max(resolveChildTimeoutMs(), 5 * 60_000) : resolveChildTimeoutMs();
     const out = exec('node', argv, {
       cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024, timeout, killSignal: 'SIGKILL',
       env: { ...process.env, [LANE_JOURNAL_ACTOR_ENV]: HEALTH_WATCH_ACTOR },
     });
     const parsed = JSON.parse(String(out || 'null'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
+    if (!parsed || typeof parsed.reclaimed !== 'boolean') throw new Error('reclaim result malformed');
+    return parsed;
+  } catch (error) {
+    const reason = `reclaim unavailable: ${healthWatchReason(error)}`;
+    return { reclaimed: false, salvaged: false, reason, keptReason: reason };
   }
 }
+
+const KEEP_FILENAME = '.lane-keep'; // same marker as lane-pool.mjs; presence alone protects the direct pass
+function hasLaneKeepMarker(dir) {
+  try { lstatSync(join(dir, '.git', KEEP_FILENAME)); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+const healthWatchReason = error => String(error?.message ?? error).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 500);
+
+/** Fixed daemon budgets, injectable for deterministic probes; no timers or sleeps in tests. */
+const DIRECT_SALVAGE_LIMITS = Object.freeze({ directMs: 100_000, childMs: 90_000, passMs: 270_000,
+  whoisMs: 180_000, minWhoisMs: 60_000 });
 
 /** #4370 — the actor name this daemon stamps on every journal line it causes. */
 export const HEALTH_WATCH_ACTOR = 'lane-pool-health-watch';
@@ -611,7 +627,21 @@ export function watchLanePoolHealth({
   writeFreeLaneList = defaultWriteFreeLaneList, salvageEnabled = false, salvageMax = DEFAULT_SALVAGE_MAX_PER_TICK,
   lowWater = DEFAULT_LOW_WATER, retention = null, snapshotLane = laneStateSnapshot, journalLitter = defaultJournalLitter,
   rereadClean = process.env[REREAD_CLEAN_PORCELAIN_ENV] === '1',
+  now = Date.now, timeLimits = {}, hasKeepMarker = hasLaneKeepMarker, log = timestampedStderr,
 } = {}) {
+  const limits = { ...DIRECT_SALVAGE_LIMITS, ...timeLimits };
+  for (const key of Object.keys(DIRECT_SALVAGE_LIMITS)) {
+    if (!Number.isSafeInteger(limits[key]) || limits[key] <= 0) throw new Error(`health-watch-budget-invalid: ${key}`);
+  }
+  if (!Number.isSafeInteger(salvageMax) || salvageMax < 0) throw new Error('health-watch-salvage-max-invalid');
+  const passStarted = now();
+  if (!Number.isFinite(passStarted) || passStarted < 0) throw new Error('health-watch-clock-unavailable');
+  const elapsed = start => {
+    const current = now();
+    if (!Number.isFinite(start) || !Number.isFinite(current) || current < start) throw new Error('health-watch-clock-unavailable');
+    return current - start;
+  };
+  const report = line => log(`${healthWatchReason(line)}\n`);
   const status = listStatus({ repo, root });
   // Host churn cut (2026-10-04): `status` JUST ran `git status --porcelain` on every lane, so a row it reported
   // `clean: true` has porcelain '' — re-running it here was a second full-tree stat walk per clean lane per pass
@@ -668,11 +698,59 @@ export function watchLanePoolHealth({
   // this tick's own read of pool state as fresh as possible before the heaviest scan runs.
   const health = summarizeHealth(lanes, plan, reaped, acquirableLaneNumbers);
   const reclaimPreserved = health.acquirable < lowWater;
+  const directSalvage = [];
+  const attempted = new Set(), blocked = new Set();
+  if (reclaimEnabled && salvageEnabled) {
+    const candidates = plan.filter(p => p.action === 'leave-dirty');
+    const started = now();
+    const offset = candidates.length ? Math.floor(started / 300_000) % candidates.length : 0;
+    for (let i = 0; i < candidates.length; i += 1) {
+      if (attempted.size >= salvageMax || elapsed(started) >= limits.directMs || elapsed(passStarted) >= limits.passMs) {
+        report('direct salvage: attempt cap or budget exhausted; remaining lanes deferred to next pass');
+        break;
+      }
+      const p = candidates[(offset + i) % candidates.length];
+      let result;
+      try {
+        const keep = hasKeepMarker(p.path);
+        if (typeof keep !== 'boolean') throw new Error('keep marker check unavailable');
+        if (keep) {
+          report(`direct salvage lane-${p.lane}: kept — keep marker present (later scan judges its freshness)`);
+          continue;
+        }
+      } catch (error) {
+        blocked.add(p.lane); // unreadable evidence must not fall through to a later reset path
+        result = { reclaimed: false, salvaged: false, keptReason: `keep marker unreadable: ${healthWatchReason(error)}` };
+      }
+      if (!result) {
+        attempted.add(p.lane);
+        try {
+          result = reclaimLane({ repo, root, lane: p.lane, dryRun, salvage: true,
+            timeoutMs: Math.min(limits.childMs, limits.passMs - elapsed(passStarted)) });
+          if (!result || typeof result.reclaimed !== 'boolean') throw new Error('salvage-reclaim call unavailable or malformed this tick');
+        } catch (error) {
+          result = { reclaimed: false, salvaged: false, keptReason: healthWatchReason(error) };
+        }
+      }
+      const outcome = { ...result, lane: p.lane, reclaimed: result.reclaimed === true, salvaged: result.salvaged === true,
+        keptReason: result.keptReason ?? (result.reclaimed ? null : result.reason ?? 'reclaim declined without a reason') };
+      directSalvage.push(outcome);
+      if (outcome.salvaged) report(`direct salvage lane-${p.lane}: saved to ${outcome.salvage?.bundle || outcome.salvage?.outDir || '?'} → reset`);
+      else if (outcome.reclaimed) report(`direct salvage lane-${p.lane}: reset — content already preserved on a remote ref`);
+      else if (outcome.wouldSalvage || outcome.wouldReclaim) report(`direct salvage lane-${p.lane}: would save/reset (dry-run)`);
+      else report(`direct salvage lane-${p.lane}: kept — ${outcome.keptReason}`);
+    }
+  }
   let reclaim = null;
   let workerWithoutLease = null;
   if (reclaimEnabled) {
-    const whois = listWhois({ repo, root });
-    const outcomes = reclaimFinishedLanes({ whois, reclaimLane: (o) => reclaimLane({ repo, root, dryRun, ...o }), dryRun, reclaimPreserved, salvageEnabled, salvageMax });
+    const remaining = limits.passMs - elapsed(passStarted);
+    let whois = null;
+    if (remaining < limits.minWhoisMs) report('whois scan budget below minimum; verdicts unavailable this tick — retry next pass');
+    else whois = listWhois({ repo, root, timeoutMs: Math.min(limits.whoisMs, remaining), log });
+    const pending = whois && { ...whois, lanes: whois.lanes.filter(row => !attempted.has(row.lane) && !blocked.has(row.lane)) };
+    const outcomes = reclaimFinishedLanes({ whois: pending, reclaimLane: (o) => reclaimLane({ repo, root, dryRun, ...o }),
+      dryRun, reclaimPreserved, salvageEnabled, salvageMax: Math.max(0, salvageMax - attempted.size) });
     reclaim = { verdicts: whois, outcomes };
     workerWithoutLease = whois ? workersWithoutLease(whois) : null;
   }
@@ -681,7 +759,7 @@ export function watchLanePoolHealth({
     : null;
   // `workerWithoutLease` sits right after `health` so `health-watch.mjs#probeLanePools` finds it near the start
   // of this tick's (large) JSON line.
-  return { health, workerWithoutLease, alert: lowPoolAlert(health, lowWater), plan, reaped, dryRun, trim, reclaim, freeLaneList, retention: retained };
+  return { health, workerWithoutLease, alert: lowPoolAlert(health, lowWater), plan, reaped, dryRun, trim, reclaim, directSalvage, freeLaneList, retention: retained };
 }
 
 /** Presence-checked env knob that turns OFF the retention sub-pass (salvage-index refresh/expiry, backfill,
