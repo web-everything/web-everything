@@ -28,10 +28,15 @@ function checkSecretRunners(text) {
   const violations = Object.entries(doc)
     .filter(([key, value]) => !['jobs', 'on', 'true'].includes(key) && mentions(value))
     .map(([key]) => `workflow ${key}: holds a secret`);
-  const sources = new Set(jobs.filter(([, job]) => mentions(job.outputs)).map(([id]) => id));
+  // Any output of a holder (explicit, or a reusable workflow's) may carry the secret: follow `needs` to a fixpoint.
+  const held = new Set(jobs.filter(([, job]) => mentions(job)).map(([id]) => id));
+  for (let size = -1; size < held.size; ) {
+    size = held.size;
+    const sources = new Set(jobs.filter(([id, job]) => held.has(id) && (job.outputs ?? job.uses)).map(([id]) => id));
+    jobs.filter(([, job]) => [job.needs].flat().some((n) => sources.has(n))).forEach(([id]) => held.add(id));
+  }
   const holders = [];
-  for (const [id, job] of jobs) {
-    if (!mentions(job) && ![job.needs].flat().some((n) => sources.has(n))) continue;
+  for (const [id, job] of jobs.filter(([id]) => held.has(id))) {
     holders.push(id);
     const runsOn = job['runs-on'];
     if (typeof runsOn !== 'string' || !ALLOWED.includes(runsOn)) {
@@ -41,9 +46,13 @@ function checkSecretRunners(text) {
   return { violations, holders };
 }
 
+/** The privileged triggers a workflow declares, in any of the three `on:` forms; throws if none can be read. */
 const privileged = (text) => {
   const doc = yaml.load(text);
-  return Object.keys(doc.on ?? doc[true] ?? {}).filter((t) => ['pull_request_target', 'workflow_run'].includes(t));
+  const on = doc?.on ?? doc?.[true];
+  const names = typeof on === 'string' ? [on] : Array.isArray(on) ? on : isMap(on) ? Object.keys(on) : [];
+  if (!names.length) throw new Error('unreadable workflow: no triggers');
+  return names.filter((t) => ['pull_request_target', 'workflow_run'].includes(t));
 };
 
 const live = (f) =>readFileSync(new URL(`../../../.github/workflows/${f}`, import.meta.url), 'utf8');
