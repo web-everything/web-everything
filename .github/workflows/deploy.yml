@@ -13,8 +13,10 @@
 #      requires `workflow_run.event == 'push'` and a head repository equal to this one; see the admission
 #      comment on the job — those clauses are load-bearing security, not tidiness.
 #   2. ENFORCEMENT — the "Refuse an unverified SHA" step below re-derives, from the API, BOTH that the SHA is
-#      an ancestor of `main` and that `test`/`smoke` are green on their LATEST run for it. It exits non-zero
-#      unless both hold. This mirrors the sole-writer rule the drain already follows
+#      an ancestor of `main` and that the latest `test`/`smoke` rows remaining after dropping light-suite
+#      successes are green. Missing numeric suite ids on required rows or markers refuse deployment.
+#      Both assertions must hold unless break glass overrides the refusal with a warning. This mirrors
+#      the sole-writer rule the drain already follows
 #      (`docs/agent/platform-decisions.md#event-driven-land-is-wake-only` clause 1): *a wake signal is never a
 #      trusted land order — the gate is still re-derived server-side*. Same principle, applied to deploy.
 #
@@ -114,8 +116,10 @@ jobs:
       #      was never merged. Verified empirically during review: the checks-only pipeline returned ok=true for
       #      `fff10d794baeee884950a820e774b9acdaa830a5`, a PR head that is NOT an ancestor of main. The compare
       #      API's `status` is `behind` when the head is an ancestor of the base, `identical` when equal.
-      #   B. REQUIRED CHECKS — `test` and `smoke` are both green for that sha, taking the LATEST check-run per
-      #      name. `filter=latest` is the API default and is passed explicitly here, and the jq additionally
+      #   B. REQUIRED CHECKS — drop only successful `test`/`smoke` rows from suites containing a numeric
+      #      `spec-tests (<digits>)` marker, then require the LATEST remaining row per name to be green.
+      #      Required rows and markers must have numeric suite ids; missing ids refuse, with break glass
+      #      available as a warning-emitting emergency override. `filter=latest` is passed explicitly, and jq
       #      reduces per name via `max_by(.started_at)`, so a green-then-red RE-RUN cannot be read as green by
       #      finding the stale success earlier in the list.
       - name: Refuse an unverified SHA
@@ -134,10 +138,18 @@ jobs:
             *)                on_main=false ;;
           esac
 
-          # B. Required checks — LATEST run per required name must be success.
+          # B. Required checks — refuse unknown suites; drop light successes across all pages before evaluation.
           got=$(gh api --paginate "repos/${{ github.repository }}/commits/$DEPLOY_SHA/check-runs?filter=latest&per_page=100" \
-                  | jq -s '[.[].check_runs[] | select(.name=="test" or .name=="smoke")
-                         | {name, conclusion, started_at}] | sort_by(.name)')
+                  | jq -s '[.[].check_runs[]] as $all
+                         | [$all[] | select((.name | type) == "string" and (.name | test("^spec-tests [(][0-9]+[)]$")))] as $markers
+                         | [$all[] | select(.name=="test" or .name=="smoke")] as $required
+                         | if any($markers[], $required[]; (.check_suite | type) != "object" or (.check_suite.id | type) != "number")
+                           then []
+                           else [$markers[].check_suite.id] as $light
+                             | [$required[]
+                                 | select((.conclusion == "success" and (.check_suite.id as $s | $light | index($s) != null)) | not)
+                                 | {name, conclusion, started_at}] | sort_by(.name)
+                           end')
           echo "required check-runs (latest per name): $got"
           checks_ok=$(printf '%s' "$got" | jq -r '
                  (group_by(.name) | map(max_by(.started_at))
