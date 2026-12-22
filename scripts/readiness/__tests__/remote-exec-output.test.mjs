@@ -6,6 +6,17 @@ import {PassThrough} from 'node:stream';
 import * as remote from '../remote-exec.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultExec } from '../remote-exec.mjs';
+import {mkdirSync, lstatSync} from 'node:fs';
+import {homedir} from 'node:os';
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal();
+  return {...actual, mkdirSync: vi.fn(actual.mkdirSync), lstatSync: vi.fn(actual.lstatSync)};
+});
+vi.mock('node:os', async importOriginal => {
+  const actual = await importOriginal();
+  return {...actual, homedir: vi.fn(actual.homedir)};
+});
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn }));
@@ -175,7 +186,7 @@ describe('SSH multiplexing directory boundary',()=>{
     isDirectory:()=>true,isSymbolicLink:()=>false,mode:0o700,uid:process.getuid(),
   }))});
   it('uses a private directory, short hashed socket name and short persistence',()=>{
-    const fs=safeFs(),options=remote.connectionOptions({directory,fs});
+    const fs=safeFs(),options=remote.connectionOptions({directory,fs,env:{}});
     expect(fs.mkdirSync).toHaveBeenCalledWith(directory,{mode:0o700});
     expect(options).toEqual(['-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ControlMaster=auto','-o','ControlPersist=60s','-o',`ControlPath=${directory}/%C`]);
   });
@@ -185,12 +196,51 @@ describe('SSH multiplexing directory boundary',()=>{
     if(fault==='symlink')fs.lstatSync.mockReturnValue({isDirectory:()=>true,isSymbolicLink:()=>true});
     if(fault==='permissions')fs.lstatSync.mockReturnValue({isDirectory:()=>true,isSymbolicLink:()=>false,mode:0o755});
     if(fault==='owner')fs.lstatSync.mockReturnValue({isDirectory:()=>true,isSymbolicLink:()=>false,mode:0o700,uid:process.getuid()+1});
-    expect(remote.connectionOptions({directory:fault==='long path'?'x'.repeat(101):directory,fs})).toEqual(['-o','BatchMode=yes','-o','ConnectTimeout=10']);
+    expect(remote.connectionOptions({directory:fault==='long path'?'x'.repeat(101):directory,fs,env:{}})).toEqual(['-o','BatchMode=yes','-o','ConnectTimeout=10']);
   });
   it('passes the selected reuse options to the SSH child',async()=>{
-    const child=capturedChild(),sshOptions=remote.connectionOptions({directory,fs:safeFs()});
+    const child=capturedChild(),sshOptions=remote.connectionOptions({directory,fs:safeFs(),env:{}});
     const result=defaultExec({file:'ssh',args:['forge','true'],sshOptions});
     expect(spawn.mock.calls[0][1]).toEqual([...sshOptions,'forge','true']);
     child.emit('close',0);await result;
+  });
+  describe('sandbox connection selection',()=>{
+    beforeEach(()=>vi.spyOn(process,'getuid').mockReturnValue(123));
+    afterEach(()=>vi.restoreAllMocks());
+    const markers=['CODEX_SANDBOX','CODEX_SANDBOX_NETWORK_DISABLED','SANDBOX_RUNTIME'];
+    const plain=['-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ControlMaster=no','-o','ControlPath=none'];
+    it.each(markers)('uses a plain connection inside a sandbox (%s)',marker=>{
+      expect(remote.connectionOptions({directory,fs:safeFs(),env:{[marker]:'1'}})).toEqual(plain);
+    });
+    it.each(markers)('never creates or inspects the multiplexing directory inside a sandbox (%s)',marker=>{
+      const fs=safeFs();
+      remote.connectionOptions({directory,fs,env:{[marker]:'1'}});
+      expect(fs.mkdirSync).not.toHaveBeenCalled();
+      expect(fs.lstatSync).not.toHaveBeenCalled();
+    });
+    it.each([{},...markers.map(marker=>({[marker]:''}))])('keeps reuse with absent or empty markers (%j)',env=>{
+      expect(remote.connectionOptions({directory,fs:safeFs(),env})).toEqual([
+        '-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ControlMaster=auto',
+        '-o','ControlPersist=60s','-o',`ControlPath=${directory}/%C`,
+      ]);
+    });
+    it('passes plain sandbox options to the default SSH child without explicit sshOptions',async()=>{
+      const cwd=await fs.mkdtemp(join(process.env.TMPDIR,'sandbox-ssh-'));
+      const child=capturedChild();
+      homedir.mockReturnValue(cwd);
+      mkdirSync.mockImplementation(()=>{});
+      lstatSync.mockReturnValue({isDirectory:()=>true,isSymbolicLink:()=>false,mode:0o700,uid:123});
+      for(const marker of markers)vi.stubEnv(marker,marker==='CODEX_SANDBOX'?'seatbelt':'');
+      try {
+        const result=defaultExec({file:'ssh',args:['fixture-host','true'],cwd,env:{}});
+        child.emit('close',0);
+        await result;
+        expect(spawn.mock.calls[0][0]).toBe('ssh');
+        expect(spawn.mock.calls[0][1]).toEqual([...plain,'fixture-host','true']);
+      } finally {
+        vi.unstubAllEnvs();
+        await fs.rm(cwd,{recursive:true,force:true});
+      }
+    });
   });
 });

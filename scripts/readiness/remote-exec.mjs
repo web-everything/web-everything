@@ -22,7 +22,11 @@ import {SKIP_REASON, SECTION_INPUTS, DYNAMIC_SECTIONS, createSectionGate} from '
 const LIMIT = 4 * 1024 * 1024;
 const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
 // @test-only-export-ok: exercise private-directory refusal without touching user state.
-export function connectionOptions({directory=join(homedir(),'.forge-cm'),fs={mkdirSync,lstatSync}}={}) {
+export function connectionOptions({directory=join(homedir(),'.forge-cm'),fs={mkdirSync,lstatSync},env=process.env}={}) {
+  // Sandboxes can allow SSH while refusing a local multiplexing socket.
+  // Disable sharing explicitly, before creating or inspecting its directory.
+  if(env.CODEX_SANDBOX||env.CODEX_SANDBOX_NETWORK_DISABLED||env.SANDBOX_RUNTIME)
+    return [...SSH_OPTIONS,'-o','ControlMaster=no','-o','ControlPath=none'];
   try {
     // %C expands to 40 hex bytes. Keep below even the smaller Unix socket limit.
     if(Buffer.byteLength(join(directory,'x'.repeat(40)))>100)return [...SSH_OPTIONS];
