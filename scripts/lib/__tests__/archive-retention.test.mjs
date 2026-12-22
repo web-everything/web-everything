@@ -120,8 +120,100 @@ describe('archive destination output redaction', () => {
     expect(redactArchiveText(`${drive}/runs ${drive}/sessions`, [drive])).toBe(`${token}/runs ${token}/sessions`);
     expect(redactArchiveText(`${drive}/sub ${drive}`, [drive, drive + '/sub'])).toBe(`${token} ${token}`);
     expect(redactArchiveText('unchanged', ['', undefined, null, 42, {}])).toBe('unchanged');
-    const object = {};
-    for (const text of [undefined, null, 42, object]) expect(redactArchiveText(text, [drive])).toBe(text);
+  });
+  describe('non-string error messages', () => {
+    const fixed = '[non-string error message withheld]';
+    function capture() {
+      const events = [];
+      return { events, emit: event => { events.push(JSON.stringify(event)); } };
+    }
+    function noLeak(out, events) {
+      hidden(out); hidden(events);
+      const bytes = JSON.stringify([...Buffer.from(drive)]);
+      expect(JSON.stringify(out)).not.toContain(bytes);
+      expect(events.join()).not.toContain(bytes);
+      expect(events).toHaveLength(1);
+    }
+    it.each(['object', 'array', 'buffer', 'boxed string'])('non-string per-group message is withheld (%s)', async shape => {
+      const original = await source(), { events, emit } = capture();
+      const value = { object: { path: drive }, array: [drive], buffer: Buffer.from(drive), 'boxed string': new String(drive) }[shape];
+      const out = await invoke({ emit, afterBundle: () => { throw { message: value }; } });
+      noLeak(out, events);
+      expect(out.errors).toEqual([fixed]); expect(out.status).toBe('skipped');
+      expect(await readFile(original, 'utf8')).toBe('record');
+    });
+    it('non-string outer message is withheld', async () => {
+      const { events, emit } = capture();
+      const out = await invoke({ emit, log: () => { throw { message: { path: drive } }; } });
+      noLeak(out, events);
+      expect(out.errors).toEqual([fixed]); expect(out.status).toBe('skipped');
+    });
+    it.each(['getter', 'null'])('non-string unreadable outer error resolves (%s)', async shape => {
+      const { events, emit } = capture();
+      const error = shape === 'null' ? null : { get message() { throw Error(drive); } };
+      const out = await invoke({ emit, log: () => { throw error; } });
+      noLeak(out, events);
+      expect(out.errors).toEqual([fixed]); expect(out.status).toBe('skipped');
+    });
+    it.each(['sync', 'async'].flatMap(mode => ['array', 'symbol', 'getter', 'null'].map(shape => [mode, shape])))('non-string emit error resolves (%s, %s)', async (mode, shape) => {
+      const { events, emit } = capture();
+      const error = { array: { message: [drive] }, symbol: { message: Symbol(drive) }, getter: { get message() { throw Error(drive); } }, null: null }[shape];
+      const fail = event => { emit(event); throw error; };
+      const out = await invoke({ emit: mode === 'sync' ? fail : async event => fail(event) });
+      noLeak(out, events);
+      expect(out.errors).toEqual([`event emit failed: ${fixed}`]);
+    });
+    it.each(['object', 'array', 'buffer', 'number', 'null', 'undefined'])('non-string direct contract withholds %s', shape => {
+      const value = { object: { path: drive }, array: [drive], buffer: Buffer.from(drive), number: 42, null: null, undefined: undefined }[shape];
+      expect(redactArchiveText(value, [drive])).toBe(fixed);
+    });
+    it('non-string handling preserves normal string errors', async () => {
+      const { events, emit } = capture();
+      await source();
+      const out = await invoke({ emit, afterBundle: () => { throw Error(`failed at ${drive}`); } });
+      noLeak(out, events);
+      expect(out.errors).toEqual([`failed at ${token}`]);
+    });
+    it.each(['provider null', 'callback null', 'code getter', 'ENOENT'])('non-string removal catch preserves the source (%s)', async shape => {
+      const original = await source(), { events, emit } = capture();
+      const options = shape === 'callback null' ? { afterSourceStat: () => { throw null; } } : {
+        withSourceWriterExclusion: () => {
+          if (shape === 'ENOENT') throw Object.assign(Error('gone'), { code: 'ENOENT' });
+          if (shape === 'code getter') throw { get code() { throw Error(drive); }, message: { path: drive } };
+          throw null;
+        },
+      };
+      const out = await invoke({ emit, ...options });
+      noLeak(out, events);
+      expect(out.errors).toEqual(shape === 'ENOENT' ? [] : [fixed]);
+      expect(out.status).toBe(shape === 'ENOENT' ? 'archived' : 'partial');
+      expect(out.filesArchived).toBe(1);
+      expect(await readFile(original, 'utf8')).toBe('record');
+      expect(await readdir(runs)).toEqual(['redaction.json']);
+    });
+    function conversionSpies() {
+      const spies = Array.from({ length: 5 }, () => vi.fn(() => drive));
+      const [toString, valueOf, toJSON, primitive, inspect] = spies;
+      return { value: { toString, valueOf, toJSON, [Symbol.toPrimitive]: primitive, [Symbol.for('nodejs.util.inspect.custom')]: inspect }, spies };
+    }
+    it.each(['afterBundle', 'log', 'emit', 'withSourceWriterExclusion'].flatMap(site => ['withheld', 'string'].map(shape => [site, shape])))('non-string safety reads message once without conversion (%s, %s)', async (site, shape) => {
+      await source();
+      const { events, emit } = capture(), { value, spies } = conversionSpies();
+      const message = vi.fn(() => shape === 'string' ? `failed at ${drive}` : value);
+      const error = Object.defineProperty({}, 'message', { get: message });
+      const fail = () => { throw error; };
+      const options = site === 'emit' ? { emit: event => { emit(event); fail(); } } : { emit, [site]: fail };
+      const out = await invoke(options);
+      noLeak(out, events);
+      expect(out.errors).toEqual([(site === 'emit' ? 'event emit failed: ' : '') + (shape === 'string' ? `failed at ${token}` : fixed)]);
+      expect(message).toHaveBeenCalledTimes(1);
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    });
+    it('non-string direct contract never invokes conversion hooks', () => {
+      const { value, spies } = conversionSpies();
+      expect(redactArchiveText(value, [drive])).toBe(fixed);
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    });
   });
   it.each(['relative/archive', '/invalid' + String.fromCharCode(1)])('T8 invalid policy names keys only (%j)', async value => {
     env.WE_ARCHIVE_DRIVE_ROOT = value;
