@@ -11,6 +11,8 @@ const FILES = [
   'test-selection-measure.yml', 'update-visual-baselines.yml',
 ];
 
+const LOCAL_CI = './.github/workflows/ci.yml';
+
 // Deliberately broad: any mention of the `secrets` context or key (`secrets.X`, `secrets['X']`, `toJSON(secrets)`,
 // `secrets: inherit`, bare `if:`). A false positive only forces a hosted runner.
 const SECRET = /\bsecrets\b/i;
@@ -31,6 +33,12 @@ function checkSecretRunners(text) {
   const violations = Object.entries(doc)
     .filter(([key, value]) => !['jobs', 'on', 'true'].includes(key) && mentions(value))
     .map(([key]) => `workflow ${key}: holds a secret`);
+  const on = doc.on ?? doc[true];
+  for (const [trigger, spec] of Object.entries(isMap(on) ? on : {})) {
+    for (const [name, input] of Object.entries(spec?.inputs ?? {})) {
+      if (mentions(input?.default)) violations.push(`${trigger} input ${name}: default holds a secret`);
+    }
+  }
   // Any output of a holder (explicit, or a reusable workflow's) may carry the secret: follow `needs` to a fixpoint.
   const held = new Set(jobs.filter(([, job]) => mentions(job)).map(([id]) => id));
   for (let size = -1; size < held.size; ) {
@@ -41,6 +49,8 @@ function checkSecretRunners(text) {
   const holders = [];
   for (const [id, job] of jobs.filter(([id]) => held.has(id))) {
     holders.push(id);
+    // A call to the local ci.yml has no runner of its own: ci.yml is in FILES, so its jobs are judged there.
+    if (job.uses === LOCAL_CI && !('runs-on' in job) && !('strategy' in job)) continue;
     const runsOn = job['runs-on'];
     if (typeof runsOn !== 'string' || !ALLOWED.includes(runsOn)) {
       violations.push(`job ${id}: holds a secret but runs-on is ${JSON.stringify(runsOn) ?? 'missing'}`);
