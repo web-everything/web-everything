@@ -41,7 +41,12 @@ function checkSecretRunners(text) {
   return { violations, holders };
 }
 
-const live = (f) => readFileSync(new URL(`../../../.github/workflows/${f}`, import.meta.url), 'utf8');
+const privileged = (text) => {
+  const doc = yaml.load(text);
+  return Object.keys(doc.on ?? doc[true] ?? {}).filter((t) => ['pull_request_target', 'workflow_run'].includes(t));
+};
+
+const live = (f) =>readFileSync(new URL(`../../../.github/workflows/${f}`, import.meta.url), 'utf8');
 const HELD = '    steps:\n      - run: x\n        env:\n          T: ${{ secrets.X }}\n';
 const fixture = (runsOn, body = HELD) => `on: push\njobs:\n  bad:\n${runsOn ? `    runs-on: ${runsOn}\n` : ''}${body}`;
 const flagged = (text) => checkSecretRunners(text).violations;
@@ -55,9 +60,21 @@ describe('secret-holding jobs run on literal hosted runners (live)', () => {
   });
 
   it('ci.yml has no privileged trigger', () => {
-    const doc = yaml.load(live('ci.yml'));
-    expect(Object.keys(doc.on ?? doc[true])).not.toContain('pull_request_target');
-    expect(Object.keys(doc.on ?? doc[true])).not.toContain('workflow_run');
+    expect(privileged(live('ci.yml'))).toEqual([]);
+  });
+});
+
+describe('privileged triggers', () => {
+  it.each([
+    ['string', 'on: pull_request_target\n', 'pull_request_target'],
+    ['array', 'on: [push, workflow_run]\n', 'workflow_run'],
+    ['mapping', 'on:\n  pull_request_target:\n    types: [opened]\n', 'pull_request_target'],
+  ])('sees the %s form', (_name, text, trigger) => {
+    expect(privileged(text)).toEqual([trigger]);
+  });
+
+  it('throws when there is no trigger to read', () => {
+    expect(() => privileged('jobs: {}\n')).toThrow();
   });
 });
 
@@ -113,6 +130,27 @@ jobs:
       - run: echo \${{ needs.src.outputs.o }}
 `;
     expect(flagged(text)).toEqual([expect.stringContaining('sink')]);
+  });
+
+  it.each([
+    ['a step output', '    runs-on: ubuntu-latest\n    outputs:\n      o: ${{ steps.e.outputs.o }}\n' + HELD],
+    ['a reusable workflow', '    uses: ./.github/workflows/w.yml\n    secrets: inherit\n'],
+  ])('follows a holder exporting through %s, across a forwarding job', (_name, src) => {
+    const text = `on: push
+jobs:
+  sink:
+    needs: mid
+    runs-on: self-hosted
+    steps:
+      - run: echo \${{ needs.mid.outputs.o }}
+  mid:
+    needs: [src]
+    runs-on: ubuntu-latest
+    outputs:
+      o: \${{ needs.src.outputs.o }}
+  src:
+${src}`;
+    expect(flagged(text)).toContainEqual(expect.stringContaining('job sink'));
   });
 
   it('flags an alias that resolves to an expression', () => {
