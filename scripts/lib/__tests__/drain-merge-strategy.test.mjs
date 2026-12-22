@@ -1192,7 +1192,7 @@ describe('the merge-queue ruleset body matches rulesetSuggestion (docs/agent/mer
   const rollbackRule = (type) => rollback.rules.filter((r) => r.type === type);
   it('keeps the current ruleset fields outside the added rules: name, target, enforcement, conditions, admin bypass', () => {
     for (const key of ['name', 'target', 'enforcement', 'conditions', 'bypass_actors']) expect(body[key], key).toEqual(rollback[key]);
-    expect(body.bypass_actors).toContainEqual({ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' });
+    expect(body.bypass_actors).toContainEqual({ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'pull_request' });
   });
   it('keeps every current required check and its parameters, and adds only merge-gate', () => {
     expect(rollbackRule('required_status_checks')).toHaveLength(1);

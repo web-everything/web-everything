@@ -1,0 +1,22 @@
+{
+  "owner": "web-everything",
+  "repo": "web-everything",
+  "branch": "main",
+  "rulings": ["repos.mainBypassActors", "delivery.forceMergeToUnblock", "delivery.forceMergeProtocol"],
+  "rulesets": [
+    {
+      "id": 24883772,
+      "name": "main: required checks",
+      "source_type": "Repository",
+      "bypass_actors": [{"actor_type": "RepositoryRole", "actor_id": 5, "bypass_mode": "pull_request"}],
+      "ruling": "repos.mainBypassActors"
+    },
+    {
+      "id": 24930207,
+      "name": "web-everything main: pinned CI workflows",
+      "source_type": "Organization",
+      "bypass_actors": [{"actor_type": "OrganizationAdmin", "bypass_mode": "pull_request"}],
+      "ruling": "repos.mainBypassActors"
+    }
+  ]
+}
