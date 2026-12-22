@@ -518,6 +518,20 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
           if (run?.id !== id) indexReadErrors.set(id, error);
           throw error;
         }
+        // Retain full evidence only for this PR. Names retries still need a
+        // validated identity for every other record, but retaining their diffs
+        // makes a single lookup grow with the payload size of the whole store.
+        // Compact only AFTER validation: an index read may have cached damaged
+        // evidence before its recordKey check refused it. The file identity is
+        // retained separately so a rewrite invalidates this compact entry too.
+        if ((allCandidates || NAME_RE.test(id)) && run?.op === 'review-pr'
+          && (run.input.repo !== repo || Number(run.input.pr) !== Number(pr))) {
+          indexReads.set(id, { id: run.id, op: run.op,
+            input: { repo: run.input.repo, pr: run.input.pr },
+            effects: [], pending: null,
+            verdict: run.verdict === null ? null : { verdict: run.verdict.verdict } });
+          indexIdentities.set(id, identity);
+        }
         return run;
       }, scanSettings, warn });
     let end;
