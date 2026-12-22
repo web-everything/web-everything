@@ -247,6 +247,28 @@ const startTimes = () => new Map([...listing('ps', ['-A', '-o', 'pid=,lstart='])
 /** The start time of one process now, '' when it is gone. */
 const startOf = (pid) => { try { return listing('ps', ['-o', 'lstart=', '-p', String(pid)]).trim(); } catch { return ''; } };
 
+/** Capture ancestry and identity together, before stopping the reviewer can reparent its children. */
+function processSnapshot() {
+  const text = listing('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart=']);
+  const rows = new Map();
+  for (const match of text.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/gm)) {
+    rows.set(Number(match[1]), { ppid: Number(match[2]), pgid: Number(match[3]), start: match[4] });
+  }
+  return { text, rows };
+}
+
+/** macOS appends environment to command=. Remove the separately read command before trusting a marker. */
+function hasEnvironmentMarker(pid, marker) {
+  if (process.platform !== 'darwin') return true; // listMarkedPids reads /proc/<pid>/environ on Linux.
+  try {
+    const args = ['-ww', '-o', 'command=', '-p', String(pid)];
+    const command = listing('ps', args).trimEnd();
+    const expanded = listing('ps', ['-E', ...args]).trimEnd();
+    return command.length > 0 && expanded.startsWith(`${command} `)
+      && ` ${expanded.slice(command.length).trim()} `.includes(` ${marker} `);
+  } catch { return false; }
+}
+
 /** Those of `pids` whose working folder is `dir` or below it. Unreadable means not ours. */
 function pidsWorkingIn(dir, pids) {
   if (!pids.length) return [];
@@ -263,25 +285,44 @@ function pidsWorkingIn(dir, pids) {
  * scratch folder as TEMP, and it works inside that folder. A shared helper that works elsewhere is left alone.
  * The juror itself gets SIGKILL at once, as before. The others get SIGTERM, and SIGKILL if they are still there after the grace.
  * `killProcessTree` does not check whether a pid still belongs to the process it was listed for, and finding orphans takes
- * seconds. So EVERY signal goes through `checked`: the start time right now must be the recorded one, else no signal.
+ * seconds. Capture one ancestry/start snapshot, kill the juror, then check children. EVERY signal goes through
+ * `checked`: start time and process group must still match; the parent may only stay the same or become init.
  * The juror goes through its own ChildProcess handle, which never signals a pid after the exit was seen.
  * Never throws: whatever cannot be read is not signalled. `io` is for tests.
  */
 export async function stopJurorTree(child, { probeDir, graceMs, log, io = {} }) {
   const starts = io.startTimes ?? startTimes; const startNow = io.startOf ?? startOf; const send = io.kill ?? ((pid, signal) => process.kill(pid, signal));
+  // Retain the existing split-reader IO contract for callers supplying their own identity evidence.
+  const combined = !io.startTimes && !io.listProcesses;
+  let snapshot;
   const checked = (recorded) => (pid, signal) => {
-    if (pid === child.pid) { child.kill('SIGKILL'); return; }
+    if (pid === child.pid) { if (!combined) child.kill('SIGKILL'); return; }
     if (!recorded.has(pid) || startNow(pid) !== recorded.get(pid)) throw new Error('not the recorded process');
+    if (combined) {
+      const original = snapshot?.rows.get(pid);
+      const current = listing('ps', ['-o', 'ppid=,pgid=,lstart=', '-p', String(pid)]).trim();
+      const match = /^(\d+)\s+(\d+)\s+(.+)$/.exec(current);
+      if (!original || !match || match[3] !== original.start || Number(match[2]) !== original.pgid
+        || (Number(match[1]) !== original.ppid && Number(match[1]) !== 1)) throw new Error('process ownership changed');
+    }
     send(pid, signal);
   };
-  const listProcesses = io.listProcesses ? { listProcesses: io.listProcesses } : {};
+  const listProcesses = combined ? { listProcesses: () => snapshot?.text ?? '' }
+    : io.listProcesses ? { listProcesses: io.listProcesses } : {};
   try {
     const began = Date.now();
     let born = new Map();
-    try { born = starts(); } catch { /* then only the juror is stopped */ }
+    try {
+      if (combined) {
+        snapshot = processSnapshot();
+        born = new Map([...snapshot.rows].map(([pid, row]) => [pid, row.start]));
+      } else born = starts();
+    } catch { /* then only the juror is stopped */ }
+    if (combined) child.kill('SIGKILL');
     const signalled = killProcessTree(child.pid, 'SIGTERM', {
       ...listProcesses, kill: checked(born),
-      ...(probeDir ? { marker: `TEMP=${probeDir}`, listMarked: io.listMarked ?? ((marker) => pidsWorkingIn(probeDir, listMarkedPids(marker))) } : {}),
+      ...(probeDir ? { marker: `TEMP=${probeDir}`, listMarked: io.listMarked ?? ((marker) =>
+        pidsWorkingIn(probeDir, listMarkedPids(marker).filter((pid) => hasEnvironmentMarker(pid, marker)))) } : {}),
     }).filter((pid) => pid !== child.pid);
     if (!signalled.length) return;
     let now;

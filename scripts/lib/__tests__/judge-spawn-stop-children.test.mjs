@@ -20,17 +20,18 @@ beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'ju
 afterEach(() => { vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }); });
 
 function fixture() {
-  const table = new Map(); const sent = []; const log = []; const hooks = {};
+  const table = new Map(); const sent = []; const log = []; const hooks = {}; const events = [];
   const probes = path.join(root, 'probes'); fs.mkdirSync(probes, { recursive: true });
   const cwd = path.join(root, '.lanes', 'fixture', 'lane-7'); fs.mkdirSync(cwd, { recursive: true });
   const processPort = { pid: 900, env: {}, cwd: () => root, execPath: path.join(root, 'node'), platform: 'darwin',
     kill: (pid, signal) => {
       if (!table.has(pid)) throw new Error('gone');
-      sent.push([pid, signal]); hooks.afterSignal?.(pid, signal);
+      sent.push([pid, signal]); events.push([pid, signal]); hooks.afterSignal?.(pid, signal);
       if (signal === 'SIGKILL' || !table.get(pid)?.stubborn) table.delete(pid);
     } };
   const starts = () => new Map([...table].map(([pid, row]) => [pid, row.start]));
   const listing = (bin, args) => {
+    events.push([bin, ...args]);
     if (bin === 'lsof') return args[args.indexOf('-p') + 1].split(',').filter(pid => table.has(Number(pid)))
       .map(pid => `p${pid}\nn${table.get(Number(pid)).cwd}\n`).join('');
     if (bin !== 'ps') throw new Error('unexpected command');
@@ -38,9 +39,21 @@ function fixture() {
       if (hooks.unreadableStarts) throw new Error('ps failed');
       const text = [...starts()].map(([pid, start]) => `${pid} ${start}`).join('\n'); hooks.afterStarts?.(); return text;
     }
+    if (args.includes('pid=,ppid=,pgid=,lstart=')) {
+      if (hooks.unreadableStarts) throw new Error('ps failed');
+      const text = [...table].map(([pid, row]) => `${pid} ${row.ppid} ${row.pgid} ${row.start}`).join('\n'); hooks.afterStarts?.(); return text;
+    }
+    if (args.includes('ppid=,pgid=,lstart=')) {
+      const row = table.get(Number(args.at(-1))); return row ? `${row.ppid} ${row.pgid} ${row.start}` : '';
+    }
+    if (args.includes('command=')) {
+      const row = table.get(Number(args.at(-1)));
+      if (!row || row.unreadableCommand) throw new Error('command unreadable');
+      return `${row.args}${args.includes('-E') ? ` ${row.env}` : ''}\n`;
+    }
     if (args.includes('lstart=')) return table.get(Number(args.at(-1)))?.start ?? '';
     if (args.includes('pid=,ppid=,pgid=')) return [...table].map(([pid, row]) => `${pid} ${row.ppid} ${pid}`).join('\n');
-    if (args.includes('pid=,command=')) { hooks.whileFindingOrphans?.(); return [...table].map(([pid, row]) => `${pid} node TEMP=${row.temp}`).join('\n'); }
+    if (args.includes('pid=,command=')) { hooks.whileFindingOrphans?.(); return [...table].map(([pid, row]) => `${pid} ${row.args} ${row.env}`).join('\n'); }
     throw new Error('unexpected ps arguments');
   };
   const modules = {
@@ -61,14 +74,14 @@ function fixture() {
   }
   modules['./bounded-child.mjs'] = load(boundedCode);
   const api = load(judgeCode);
-  const add = (pid, { ppid = 1, cwd: dir = root, temp = '', stubborn = false } = {}) => {
-    table.set(pid, { ppid, cwd: dir, temp, stubborn, start: `Mon Dec 22 12:00:${pid} 2026` });
+  const add = (pid, { ppid = 1, cwd: dir = root, temp = '', stubborn = false, pgid = pid, start = `Mon Dec 22 12:00:${pid} 2026`, args = 'node', env = `TEMP=${temp}`, unreadableCommand = false } = {}) => {
+    table.set(pid, { ppid, pgid, cwd: dir, temp, stubborn, start, args, env, unreadableCommand });
   };
   const child = new EventEmitter(); child.pid = 500;
   child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.stdin = { on() {}, end() {} };
   child.kill = signal => {
     if (!table.has(500)) return false;
-    sent.push([500, signal]); table.delete(500); queueMicrotask(() => child.emit('close', null, signal)); return true;
+    sent.push([500, signal]); events.push([500, signal]); table.delete(500); hooks.afterReviewerKill?.(); queueMicrotask(() => child.emit('close', null, signal)); return true;
   };
   function reviewer({ starts: entries = [], answers = false } = {}) {
     return (cli, argv, opts) => {
@@ -90,10 +103,37 @@ function fixture() {
     await vi.advanceTimersByTimeAsync(6500);
     return result;
   };
-  return { api, table, sent, hooks, log, add, child, reviewer, launch, judge, starts };
+  return { api, table, sent, events, hooks, log, add, child, reviewer, launch, judge, starts };
 }
 
 describe('REVIEWER-KILL-ENDS-CHILDREN', () => {
+  it('the reviewer is killed after one listing and before any check of a child', async () => {
+    for (const count of [1, 20]) {
+      const t = fixture(); t.add(500);
+      for (let i = 1; i <= count; i++) t.add(500 + i, { ppid: 500 });
+      await t.api.stopJurorTree(t.child, { graceMs: 0, log: () => {} });
+      const killed = t.events.findIndex(event => event[0] === 500 && event[1] === 'SIGKILL');
+      expect(t.events.slice(0, killed)).toEqual([['ps', '-A', '-o', 'pid=,ppid=,pgid=,lstart=']]);
+      expect(t.sent.slice(1)).toEqual(Array.from({ length: count }, (_, i) => [501 + i, 'SIGTERM']));
+    }
+  });
+  it('a pid reused within the same second gets no signal', async () => {
+    for (const parent of [777, 1]) {
+      const t = fixture(); t.add(500); t.add(501, { ppid: 500, start: new Date(Date.now()).toUTCString() });
+      t.hooks.afterReviewerKill = () => { t.table.get(501).ppid = parent; };
+      await t.api.stopJurorTree(t.child, { graceMs: 0, log: () => {} });
+      expect(t.sent.filter(([pid]) => pid === 501)).toEqual(parent === 1 ? [[501, 'SIGTERM']] : []);
+    }
+  });
+  it('a process with the marker only in its arguments survives', async () => {
+    const t = fixture(); t.add(500);
+    t.add(501, { args: `node TEMP=${root}`, env: 'OTHER=value' });
+    t.add(502, { env: `TEMP=${root}` });
+    t.add(503, { env: `TEMP=${root}`, unreadableCommand: true });
+    await t.api.stopJurorTree(t.child, { probeDir: root, graceMs: 0, log: () => {} });
+    expect(t.sent).toEqual([[500, 'SIGKILL'], [502, 'SIGTERM']]);
+    expect([501, 503].map(pid => t.table.has(pid))).toEqual([true, true]);
+  });
   it('refuses invalid or oversized childrenGraceMs before allocating a probe or spawning; callers must use 0..20000ms', async () => {
     const t = fixture(); const spawn = vi.fn(t.reviewer({ answers: true }));
     for (const childrenGraceMs of [Infinity, NaN, -1, 0.5, 20_001, Number.MAX_SAFE_INTEGER, '20000', null]) {
