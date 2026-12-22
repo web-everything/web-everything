@@ -1,0 +1,190 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import yaml from 'js-yaml';
+
+// Runner guard (WE-CI-RUNNER-GUARD.S1): a job that holds a repo secret runs only on a literal, GitHub-hosted
+// label. An expression or self-hosted runner could hand the secret, and PR code, to a persistent host.
+const ALLOWED = ['ubuntu-latest', 'ubuntu-24.04', 'macos-latest'];
+const FILES = ['ci.yml']; // the other workflow files are slice S2
+
+// Deliberately broad: any mention of the `secrets` context or key (`secrets.X`, `secrets['X']`, `toJSON(secrets)`,
+// `secrets: inherit`, bare `if:`). A false positive only forces a hosted runner.
+const SECRET = /\bsecrets\b/i;
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const mentions = (v) => {
+  if (typeof v === 'string') return SECRET.test(v);
+  if (v === null || typeof v !== 'object') return false;
+  return Object.entries(v).some(([k, x]) => (!Array.isArray(v) && SECRET.test(k)) || mentions(x));
+};
+
+/** Returns { violations, holders }; throws on any workflow it cannot read as jobs, so nothing passes unseen. */
+function checkSecretRunners(text) {
+  const doc = yaml.load(text);
+  if (!isMap(doc) || !isMap(doc.jobs)) throw new Error('unreadable workflow: no jobs mapping');
+  const jobs = Object.entries(doc.jobs);
+  if (!jobs.length || !jobs.every(([, job]) => isMap(job))) throw new Error('unreadable workflow: unexpected job shape');
+  // `on` only declares workflow_call secrets; every other top-level key (env, defaults) reaches every job.
+  const violations = Object.entries(doc)
+    .filter(([key, value]) => !['jobs', 'on', 'true'].includes(key) && mentions(value))
+    .map(([key]) => `workflow ${key}: holds a secret`);
+  // Any output of a holder (explicit, or a reusable workflow's) may carry the secret: follow `needs` to a fixpoint.
+  const held = new Set(jobs.filter(([, job]) => mentions(job)).map(([id]) => id));
+  for (let size = -1; size < held.size; ) {
+    size = held.size;
+    const sources = new Set(jobs.filter(([id, job]) => held.has(id) && (job.outputs ?? job.uses)).map(([id]) => id));
+    jobs.filter(([, job]) => [job.needs].flat().some((n) => sources.has(n))).forEach(([id]) => held.add(id));
+  }
+  const holders = [];
+  for (const [id, job] of jobs.filter(([id]) => held.has(id))) {
+    holders.push(id);
+    const runsOn = job['runs-on'];
+    if (typeof runsOn !== 'string' || !ALLOWED.includes(runsOn)) {
+      violations.push(`job ${id}: holds a secret but runs-on is ${JSON.stringify(runsOn) ?? 'missing'}`);
+    }
+  }
+  return { violations, holders };
+}
+
+/** The privileged triggers a workflow declares, in any of the three `on:` forms; throws if none can be read. */
+const privileged = (text) => {
+  const doc = yaml.load(text);
+  const on = doc?.on ?? doc?.[true];
+  const names = typeof on === 'string' ? [on] : Array.isArray(on) ? on : isMap(on) ? Object.keys(on) : [];
+  if (!names.length) throw new Error('unreadable workflow: no triggers');
+  return names.filter((t) => ['pull_request_target', 'workflow_run'].includes(t));
+};
+
+const live = (f) =>readFileSync(new URL(`../../../.github/workflows/${f}`, import.meta.url), 'utf8');
+const HELD = '    steps:\n      - run: x\n        env:\n          T: ${{ secrets.X }}\n';
+const fixture = (runsOn, body = HELD) => `on: push\njobs:\n  bad:\n${runsOn ? `    runs-on: ${runsOn}\n` : ''}${body}`;
+const flagged = (text) => checkSecretRunners(text).violations;
+
+describe('secret-holding jobs run on literal hosted runners (live)', () => {
+  it.each(FILES)('%s', (file) => {
+    const { violations, holders } = checkSecretRunners(live(file));
+    expect(violations).toEqual([]);
+    expect(holders.length).toBeGreaterThan(0); // never a vacuous pass
+    expect(Object.keys(yaml.load(live(file)).jobs).length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('ci.yml has no privileged trigger', () => {
+    expect(privileged(live('ci.yml'))).toEqual([]);
+  });
+});
+
+describe('privileged triggers', () => {
+  it.each([
+    ['string', 'on: pull_request_target\n', 'pull_request_target'],
+    ['array', 'on: [push, workflow_run]\n', 'workflow_run'],
+    ['mapping', 'on:\n  pull_request_target:\n    types: [opened]\n', 'pull_request_target'],
+  ])('sees the %s form', (_name, text, trigger) => {
+    expect(privileged(text)).toEqual([trigger]);
+  });
+
+  it('throws when there is no trigger to read', () => {
+    expect(() => privileged('jobs: {}\n')).toThrow();
+  });
+});
+
+describe('the rule', () => {
+  it('allows exactly the ruled labels', () => {
+    expect(ALLOWED).toEqual(['ubuntu-latest', 'ubuntu-24.04', 'macos-latest']);
+  });
+
+  it.each([
+    ['expression with fallback', "${{ vars.X || 'ubuntu-latest' }}"],
+    ['quoted-literal expression', "${{ 'ubuntu-latest' }}"],
+    ['matrix', '${{ matrix.os }}'],
+    ['self-hosted array', '[self-hosted, linux]'],
+    ['array of an allowed label', '[ubuntu-latest]'],
+    ['group mapping', '{ group: g, labels: ubuntu-latest }'],
+    ['self-hosted', 'self-hosted'],
+    ['unlisted label', 'ubuntu-22.04'],
+    ['superstring label', 'ubuntu-latest-self'],
+    ['case variant', 'Ubuntu-Latest'],
+    ['hash inside quotes', "'ubuntu-latest # x'"],
+    ['missing runs-on', ''],
+  ])('flags a secret-holding job with runner: %s', (_name, runsOn) => {
+    expect(flagged(fixture(runsOn))).toEqual([expect.stringContaining('bad')]);
+  });
+
+  it.each([
+    ['bracket form', "    steps:\n      - run: echo ${{ secrets['X'] }}\n"],
+    ['toJSON', '    env:\n      A: ${{ toJSON(secrets) }}\n'],
+    ['no spaces', '    env:\n      A: ${{secrets.X}}\n'],
+    ['odd case and spacing', '    env:\n      A: ${{   SECRETS . X }}\n'],
+    ['multiline run', '    steps:\n      - run: |\n          echo ${{\n          secrets\n          .X }}\n'],
+    ['bare if', "    if: secrets.X != ''\n"],
+    ['composite with', '    steps:\n      - uses: ./a\n        with:\n          t: ${{ secrets.X }}\n'],
+    ['container credentials', '    container:\n      image: i\n      credentials:\n        password: ${{ secrets.X }}\n'],
+    ['outputs', '    outputs:\n      o: ${{ secrets.X }}\n'],
+    ['inherit on a reusable job', '    uses: ./.github/workflows/w.yml\n    secrets: inherit\n'],
+    ['mapped reusable secrets', '    uses: ./.github/workflows/w.yml\n    secrets:\n      T: v\n'],
+  ])('sees the secret reference: %s', (_name, body) => {
+    expect(flagged(fixture('self-hosted', body))).toEqual([expect.stringContaining('bad')]);
+  });
+
+  it('flags a job fed by a secret-bearing output through needs', () => {
+    const text = `on: push
+jobs:
+  src:
+    runs-on: ubuntu-latest
+    outputs:
+      o: \${{ secrets.X }}
+  sink:
+    needs: [src]
+    runs-on: self-hosted
+    steps:
+      - run: echo \${{ needs.src.outputs.o }}
+`;
+    expect(flagged(text)).toEqual([expect.stringContaining('sink')]);
+  });
+
+  it.each([
+    ['a step output', '    runs-on: ubuntu-latest\n    outputs:\n      o: ${{ steps.e.outputs.o }}\n' + HELD],
+    ['a reusable workflow', '    uses: ./.github/workflows/w.yml\n    secrets: inherit\n'],
+  ])('follows a holder exporting through %s, across a forwarding job', (_name, src) => {
+    const text = `on: push
+jobs:
+  sink:
+    needs: mid
+    runs-on: self-hosted
+    steps:
+      - run: echo \${{ needs.mid.outputs.o }}
+  mid:
+    needs: [src]
+    runs-on: ubuntu-latest
+    outputs:
+      o: \${{ needs.src.outputs.o }}
+  src:
+${src}`;
+    expect(flagged(text)).toContainEqual(expect.stringContaining('job sink'));
+  });
+
+  it('flags an alias that resolves to an expression', () => {
+    const text = `on: push\njobs:\n  a:\n    runs-on: &r \${{ vars.X }}\n  bad:\n    runs-on: *r\n${HELD}`;
+    expect(flagged(text)).toEqual([expect.stringContaining('bad')]);
+  });
+
+  it.each(['env', 'defaults'])('flags a secret in workflow-level %s, even after jobs:', (key) => {
+    const text = `${fixture('ubuntu-latest')}${key}:\n  T: \${{ secrets.X }}\n`;
+    expect(flagged(text)).toEqual([expect.stringContaining(`workflow ${key}`)]);
+  });
+
+  it('allows a secret-holding job on a hosted literal and a no-secret job on an expression', () => {
+    const text = `${fixture('ubuntu-latest')}  free:\n    runs-on: \${{ vars.X }}\n# secrets.X in a comment\n`;
+    expect(checkSecretRunners(text)).toEqual({ violations: [], holders: ['bad'] });
+  });
+
+  it.each([
+    ['unreadable YAML', 'jobs: [unclosed'],
+    ['empty file', ''],
+    ['no jobs', 'on: push\n'],
+    ['empty jobs', 'on: push\njobs: {}\n'],
+    ['jobs as a list', 'on: push\njobs: [a]\n'],
+    ['scalar job', 'on: push\njobs:\n  a: nope\n'],
+  ])('throws rather than passes: %s', (_name, text) => {
+    expect(() => checkSecretRunners(text)).toThrow();
+  });
+});
