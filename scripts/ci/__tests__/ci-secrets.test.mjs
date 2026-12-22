@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -367,7 +367,156 @@ ${src}`;
   });
 });
 
-// WE-CI-RUNNER-GUARD.S2.FIX2: a job that holds the GitHub token (it can write, or it names the token) is a holder.
+// Every job, whatever it holds: each gets a GITHUB_TOKEN, or can.
+describe('every job runs on a fixed hosted runner', () => {
+  const wf = (body, top = '') => `on: push\npermissions: {}\n${top}jobs:\n  bad:\n${body}`;
+  const self = '    runs-on: self-hosted\n';
+  const one = (file = 'workflow') => [expect.stringContaining(`${file} job bad:`)];
+
+  it.each([
+    ['toJSON(true && github)', `${self}    env:\n      A: \${{ toJSON(true && github) }}\n`],
+    ['only actions/checkout', `${self}    steps:\n      - uses: actions/checkout@v4\n`],
+    ['permissions: {} and no credential', `${self}    permissions: {}\n`],
+    ['a container and services', `${self}    container: i\n    services: { d: { image: i } }\n`],
+    ['a step that uses a workflow path', `${self}    steps:\n      - uses: ./.github/workflows/w.yml\n`],
+    ['a call to another local workflow', '    uses: ./.github/workflows/other.yml\n'],
+    ['a call to another repo', '    uses: o/r/.github/workflows/ci.yml@main\n'],
+    ['another call plus a hosted runs-on', '    uses: ./.github/workflows/other.yml\n    runs-on: ubuntu-latest\n'],
+    ['matrix.include naming self-hosted', '    strategy: { matrix: { include: [{ os: self-hosted }] } }\n    runs-on: ${{ matrix.os }}\n'],
+    ['an input-default runner', '    runs-on: ${{ inputs.x }}\n'],
+    ['a block scalar with a newline', '    runs-on: |\n      ubuntu-latest\n'],
+    ['a folded scalar with a newline', '    runs-on: >\n      ubuntu-latest\n'],
+    ['a zero-width space', '    runs-on: ubuntu-latest\u200b\n'],
+    ['a Cyrillic homoglyph', '    runs-on: ubuntu-l\u0430test\n'],
+    ['a !!str tag', '    runs-on: !!str self-hosted\n'],
+    ['a number', '    runs-on: 1\n'],
+    ['a boolean', '    runs-on: true\n'],
+    ['a BOM before the file', self],
+  ])('flags %s', (name, body) => {
+    expect(flagged(`${name.startsWith('a BOM') ? '\ufeff' : ''}${wf(body)}`)).toEqual(one());
+  });
+
+  it.each([
+    ['an alias', 'x: &r self-hosted\n', '    runs-on: *r\n'],
+    ['a merge key', 'x: &r { runs-on: self-hosted }\n', '    <<: *r\n'],
+  ])('resolves and flags %s', (_name, top, body) => {
+    expect(flagged(wf(body, top))).toEqual([expect.stringContaining('runs-on is "self-hosted"')]);
+  });
+
+  it.each([
+    ['duplicate runs-on, self-hosted last', wf(`    runs-on: ubuntu-latest\n${self}`)],
+    ['duplicate runs-on, hosted last', wf(`${self}    runs-on: ubuntu-latest\n`)],
+    ['an unknown tag', wf('    runs-on: !x ubuntu-latest\n')],
+    ['a null job', 'on: push\njobs:\n  a:\n'],
+    ['null jobs', 'on: push\njobs:\n'],
+    ['a list document', '[a]\n'],
+    ['a scalar document', 'a\n'],
+    ['a second document holding self-hosted', `${wf('    runs-on: ubuntu-latest\n')}---\n${wf(self)}`],
+    ['binary content', '\u0000\u0001'],
+  ])('throws on %s', (_name, text) => {
+    expect(() => flagged(text)).toThrow();
+  });
+
+  it('flags the last job of a very large file', () => {
+    const many = Array.from({ length: 5000 }, (_, i) => `  j${i}:\n    runs-on: ubuntu-latest\n`).join('');
+    expect(flagged(`on: push\njobs:\n${many}  bad:\n${self}`)).toEqual(one());
+  });
+
+  // The exemption reads `uses`, `runs-on`, `strategy` and `with` only; GitHub judges the other keys.
+  it.each(['secrets: inherit', 'permissions: {}', 'needs: x', 'if: always()', 'env: { A: b }', 'steps: []'])(
+    'keeps the exact ci.yml call accepted with %s', (key) => {
+      expect(flagged(wf(`    uses: ./.github/workflows/ci.yml\n    ${key}\n`))).toEqual([]);
+    });
+
+  it('ci.yml calls no reusable workflow, so the exempt call cannot recurse', () => {
+    expect(Object.values(yaml.load(live('ci.yml')).jobs).filter((j) => 'uses' in j)).toEqual([]);
+  });
+
+  it.each(['# RUNNER_ENVIRONMENT\n', '    steps:\n      - run: echo $RUNNER_ENVIRONMENT\n'])(
+    'flags RUNNER_ENVIRONMENT in %j', (extra) => {
+      expect(flagged(`${wf('    runs-on: ubuntu-latest\n')}${extra}`)).toEqual([expect.stringContaining('RUNNER_ENVIRONMENT')]);
+    });
+
+  it.each(['pull_request_target', 'workflow_run'])('sees %s added to the live ci.yml', (trigger) => {
+    const doc = yaml.load(live('ci.yml'));
+    doc.on = { ...doc.on, [trigger]: {} };
+    expect(privileged(yaml.dump(doc))).toEqual([trigger]);
+  });
+
+  it.each(list(WORKFLOWS))('%s: passes as is, and each job moved alone is the one violation', (file) => {
+    const text = live(file);
+    expect(flagged(text, file)).toEqual([]);
+    const ids = Object.keys(yaml.load(text).jobs);
+    // No job is silently dropped by the parser.
+    expect(ids).toHaveLength(text.split(/^jobs:.*$/m)[1].split(/^[^\s#]/m)[0].match(/^ {2}[\w-]+:/gm).length);
+    for (const id of ids) {
+      for (const runner of RUNNERS) {
+        const doc = yaml.load(text);
+        doc.jobs[id]['runs-on'] = yaml.load(runner);
+        expect(doc).not.toEqual(yaml.load(text));
+        expect(flagged(yaml.dump(doc), file)).toEqual([expect.stringContaining(`${file} job ${id}:`)]);
+      }
+    }
+  });
+
+  const scratch = (run) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ci-runners-'));
+    try {
+      cpSync(WORKFLOWS, tmp, { recursive: true });
+      run(tmp);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  const BAD = wf(self);
+
+  it('on a scratch copy: every top-level workflow file is scanned, whatever its name', () => {
+    scratch((tmp) => {
+      const outside = mkdtempSync(join(tmpdir(), 'ci-outside-'));
+      try {
+        const added = ['new.yml', 'cache-hygiene.yml#.yml', 'a#.yml', 'b?x.yml', 'q%.yml', 'UP.YML', 'c.yaml'];
+        for (const f of added) writeFileSync(join(tmp, f), BAD);
+        writeFileSync(join(outside, 'target'), BAD);
+        symlinkSync(join(outside, 'target'), join(tmp, 'zz-link.yml'));
+        for (const sub of ['d.yml', 'nested']) mkdirSync(join(tmp, sub));
+        for (const f of ['d.yml/x.yml', 'nested/x.yml', 'off.yml.disabled']) writeFileSync(join(tmp, f), BAD);
+        expect(checkDir(tmp).sort()).toEqual([...added, 'zz-link.yml'].sort().map((f) => one(f)[0]));
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it.each(['ci.yml', 'ci-self.yml', 'deploy.yml', 'release-please.yml'])(
+    'on a scratch copy: a missing or renamed %s fails', (file) => {
+      scratch((tmp) => {
+        renameSync(join(tmp, file), join(tmp, `${file}.bak`));
+        expect(() => checkDir(tmp)).toThrow(/missing workflow/);
+        writeFileSync(join(tmp, `x-${file}`), BAD);
+        expect(() => checkDir(tmp)).toThrow(/missing workflow/);
+      });
+    });
+
+  it.each([
+    ['an empty file', (path) => writeFileSync(path, '')],
+    ['a workflow with no jobs', (path) => writeFileSync(path, 'on: push\n')],
+    ['empty jobs', (path) => writeFileSync(path, 'on: push\njobs: {}\n')],
+    ['a dangling symlink', (path) => symlinkSync(`${path}.gone`, path)],
+    ['a symlink to a directory', (path) => symlinkSync(tmpdir(), path)],
+    ['invalid YAML', (path) => writeFileSync(path, 'jobs: [unclosed')],
+  ])('on a scratch copy: the scan throws on %s', (_name, make) => {
+    scratch((tmp) => {
+      expect(checkDir(tmp)).toEqual([]); // the untouched copy passes, so the throw is the broken file's
+      make(join(tmp, 'broken.yml'));
+      expect(() => checkDir(tmp)).toThrow();
+    });
+  });
+
+  it('this file has no handler that could turn a failure into a pass', () => {
+    expect(readFileSync(fileURLToPath(import.meta.url), 'utf8')).not.toMatch(/\bcatch\s*[({]/);
+  });
+});
+
 describe('jobs holding the GitHub token', () => {
   const job = (body, top = '') => `on: push\n${top}jobs:\n  bad:\n    runs-on: self-hosted\n${body}`;
   const BARE = '    steps: []\n';
