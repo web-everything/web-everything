@@ -360,7 +360,19 @@ export function mainRedState(runs, { tip } = {}) {
     && !unboundLightSuite(tip.checkRuns) && !unboundLightSuite(tip.redCheckRuns)) {
     const redNames = [...latestCheckVerdicts(tip.redCheckRuns)].filter(([, v]) => v === 'red').map(([name]) => name);
     const nonSummary = redNames.filter((name) => !MAIN_CI_RED_DEFAULTS.mainCiRedSummaryJobs.includes(name));
-    const causes = nonSummary.length ? nonSummary : redNames;
+    const newest = new Map();
+    for (const check of tip.redCheckRuns) {
+      if (!check?.name) continue;
+      if (!newest.has(check.name) || check.id > newest.get(check.name).id) newest.set(check.name, check);
+    }
+    // A light success cannot prove recovery, but dropping it can expose an older shard failure.
+    // Keep that failure as a cause without letting it suppress a failed summary: only an
+    // underlying failure that is still the newest attempt can explain the summary away.
+    const hasUnderlyingFailure = nonSummary.some((name) => {
+      const check = newest.get(name);
+      return check.status === 'completed' && RED.has(check.conclusion);
+    });
+    const causes = hasUnderlyingFailure ? nonSummary : redNames;
     const tipVerdicts = latestCheckVerdicts(tip.checkRuns);
     // A check that is not in the required set can already be red on the tip (a different shard failing): the old
     // causes passing proves nothing about it, so any red check on the tip keeps the hold.

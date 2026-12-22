@@ -212,6 +212,24 @@ describe('tip facts reach the smell and the quarantine safety net', () => {
 
 
 describe('light CI cannot prove a full tip run', () => {
+  it('keeps a failed summary as a recovery cause when a light success resurrects an older shard failure', () => {
+    const row = (id, name, suite, conclusion = 'success', status = 'completed') =>
+      ({ id, name, suite, status, conclusion });
+    const tip = {
+      sha: TIP_SHA, requiredChecks: ['test'], runStatus: 'in_progress',
+      redCheckRuns: [row(1, 'unit (1)', 10, 'failure'), row(2, 'unit (1)', 20),
+        row(3, 'spec-tests (1)', 20), row(4, 'test', 20, 'failure')],
+      redChecksTotal: 4,
+      checkRuns: [row(5, 'unit (1)', 30), row(6, 'test', 30, null, 'in_progress')],
+      checksTotal: 2,
+    };
+    const { runs } = replay();
+    expect(latestCheckVerdicts(tip.redCheckRuns).get('unit (1)')).toBe('red');
+    expect(tipRequiredVerdict(tip)).toBe('pending');
+    expect(mainRedState(runs, { tip }).status).toBe('red');
+    tip.checkRuns[1] = row(7, 'test', 30);
+    expect(mainRedState(runs, { tip })).toMatchObject({ status: 'green', via: 'tip-required-checks' });
+  });
   const light = (extra = []) => {
     const checkRuns = [...requiredChecks.map(n => ({ ...check(n), suite: 20 })),
       { ...check('spec-tests (1)'), suite: 20 }, ...extra];
