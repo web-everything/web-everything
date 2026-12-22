@@ -105,6 +105,10 @@
  * Remove the setting to revert to the bundled client; no environment mapping.
  *
  * REMOTE ROUTING CONTRACT — remote defaults to enabled when canonical platform preferences are valid.
+ * Standard heavy-default placement sends FULL, coverage, soak, standards, selected and files with at least
+ * 10 targets remote regardless of local load. Other commands retain threshold routing. Classification uses
+ * a fixed file-count cap so caller overrides cannot shift the 10-target edge; unreadable commands use the threshold.
+ * CODEX_SANDBOX_NETWORK_DISABLED=1 keeps every mode local, including under host overload (local-container).
  * Missing or unreadable canonical preferences require local execution; invalid remote.enabled also disables remote.
  * Only { mode: 'remote', code: <integer 0..254> } exits with that code. Local admission may follow only
  * { mode: 'not-started', terminated: true } or { mode: 'cancelled', terminated: true }. After a timeout,
@@ -178,7 +182,7 @@ import {
   queueBacklog, laneProjection, slotOrderFor, DEFAULT_QUEUE_MAX_WAIT_MINUTES, QUEUE_MAX_WAIT_ENV,
   QUEUE_ADMISSION_SWITCH_ENV, DEFAULT_ARRIVAL_WINDOW_MINUTES,
 } from './heavy-queue-projection.mjs'; // card xkyw1x4 — the pure projection + fast-lane rules
-import { routeNeedsGit } from './needs-git-route.mjs';
+import { routeNeedsGit, testFilterArgs } from './needs-git-route.mjs';
 import { capabilityBundleVerdict, capabilityRecord } from './remote-git-bundle.mjs'; // R501: test files that spawn git cannot run on Forge's .git-less snapshot
 import { recordRemoteRun, recordRemoteUsage } from '../lib/forge-share.mjs'; // R501: the one durable remote-success row forgeShare reads
 import { createMarkerReaper, markerContent, recordMarkerRun, watchMarkerExit, blockedSlots, heldTombstone, runVerdict } from './forge-slot-markers.mjs';
@@ -253,7 +257,7 @@ export const ADMISSION_POLICY_STANDARD = Object.freeze({
   // main-fix-queue-priority — a red-main repair waiter (P0) is admitted to the next free slot ahead of all others.
   priority: Object.freeze({ mode: 'enforce', repairPatterns: DEFAULT_REPAIR_PATTERNS }),
   // transport (R593): 'rsync' (default, rollback value) | 'git-bundle' (ship a verified git bundle; needs a runner advertising gitBundle:1).
-  remote: Object.freeze({ hosts: DEFAULT_REMOTE_HOSTS, enabled: true, mode: 'above-threshold', loadPerCoreThreshold: 3, clientPath: null, transport: 'rsync', manifest: 'legacy',
+  remote: Object.freeze({ hosts: DEFAULT_REMOTE_HOSTS, enabled: true, mode: 'heavy-default', loadPerCoreThreshold: 3, clientPath: null, transport: 'rsync', manifest: 'legacy',
     // R559: bundle mode needs the Forge mirror's public main fetched within this many minutes (else it falls back to rsync).
     bundle: Object.freeze({ mainMaxAgeMin: 10 }),
     maxConcurrent: 8, slotUnitsByKind: Object.freeze({ FULL: 'auto', soak: 'auto', standards: 'auto' }),
@@ -299,7 +303,7 @@ const ADMISSION_VALID = {
   'remote.transport': (v) => v === 'rsync' || v === 'git-bundle',
   'remote.bundle.mainMaxAgeMin': (v) => Number.isFinite(v) && v > 0 && v <= 1440,
   'remote.enabled': (v) => typeof v === 'boolean',
-  'remote.mode': (v) => v === 'above-threshold' || v === 'always',
+  'remote.mode': (v) => v === 'above-threshold' || v === 'always' || v === 'heavy-default',
   'remote.loadPerCoreThreshold': (v) => Number.isFinite(v) && v > 0,
   'remote.maxConcurrent': admissionInt(1),
   'remote.elasticSlots.enabled': (v) => typeof v === 'boolean',
@@ -852,12 +856,30 @@ function wholeSuiteRefused({ command, policy, env, log }) {
   return true;
 }
 
+/** Heavy placement classification; unreadable commands retain threshold routing. */
+function heavyRemoteKind(argv, env) {
+  try {
+    if (!Array.isArray(argv) || argv.length === 0) return null;
+    const kind = classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), {
+      ...env, WE_HEAVY_ADMISSION_FAST_MAX_FILES: String(Number.MAX_SAFE_INTEGER),
+    });
+    if (['FULL', 'coverage', 'soak', 'standards', 'selected'].includes(kind)) return `kind=${kind}`;
+    const targets = kind === 'files' ? testFilterArgs(argv).length : 0;
+    return targets >= 10 ? `kind=files targets=${targets}` : null;
+  } catch { return null; } // Unreadable classification retains the existing load threshold.
+}
+
 /** Pure remote routing decision; unreadable load keeps threshold routing local. */
-export function decideRemote({ policy, loadPerCore, argv, cwd, runnerBundleOk = false }) {
+export function decideRemote({ policy, loadPerCore, argv, cwd, runnerBundleOk = false, env = process.env }) {
   const remote = policy.settings.remote;
   const enabled = `remote.enabled=${remote.enabled} (${policy.sources['remote.enabled'] ?? 'standard'})`;
   if (!remote.enabled) return { remote: false, reason: enabled };
+  if (env.CODEX_SANDBOX_NETWORK_DISABLED === '1') return { remote: false, reason: 'local-container' };
   if (remote.mode === 'always') return withNeedsGit({ remote: true, reason: `${enabled}; mode=always` }, argv, cwd, bundleKeepsRemote(remote, runnerBundleOk), remote.manifest);
+  if (remote.mode === 'heavy-default') {
+    const heavy = heavyRemoteKind(argv, env);
+    if (heavy) return withNeedsGit({ remote: true, reason: `${enabled}; mode=heavy-default ${heavy}` }, argv, cwd, bundleKeepsRemote(remote, runnerBundleOk), remote.manifest);
+  }
   if (!Number.isFinite(loadPerCore)) return { remote: false, reason: `${enabled}; load-unreadable` };
   const above = loadPerCore > remote.loadPerCoreThreshold;
   return withNeedsGit({ remote: above, reason: `${enabled}; loadPerCore=${loadPerCore} ${above ? '>' : '<='} ${remote.loadPerCoreThreshold}` }, argv, cwd, bundleKeepsRemote(remote, runnerBundleOk), remote.manifest);
@@ -1259,6 +1281,7 @@ export function localReasonFor({ useContainer = false, forceLocal = false, bypas
   if (forceLocal) return 'local-flag';
   if (useContainer) return 'local-container';
   if (bypass) return `local-admission-${bypass}`;
+  if (decisionReason === 'local-container') return 'local-container';
   if (decisionReason) return /load-unreadable/.test(decisionReason) ? 'local-load-unreadable'
     : /remote\.enabled=false/.test(decisionReason) ? 'local-remote-disabled'
     : /<=/.test(decisionReason) ? 'local-below-threshold' : 'local-by-policy';
@@ -1347,9 +1370,9 @@ export async function runWithRemoteDecision({
     return null;
   };
   const route = runnerBundleOk => {
-    let decision = decideRemote({policy,loadPerCore:load,argv,cwd,runnerBundleOk});
-    if (!decision.remote && !decision.needsGit && policy.settings.remote.enabled && policy.settings.remote.mode === 'above-threshold'
-      && Number.isFinite(load) && isOverloaded()) decision = withNeedsGit({remote:true,reason:`${decision.reason}; host overloaded`},argv,cwd,bundleKeepsRemote(policy.settings.remote,runnerBundleOk),policy.settings.remote.manifest);
+    let decision = decideRemote({policy,loadPerCore:load,argv,cwd,runnerBundleOk,env});
+    if (!decision.remote && !decision.needsGit && policy.settings.remote.enabled && policy.settings.remote.mode !== 'always'
+      && decision.reason !== 'local-container' && Number.isFinite(load) && isOverloaded()) decision = withNeedsGit({remote:true,reason:`${decision.reason}; host overloaded`},argv,cwd,bundleKeepsRemote(policy.settings.remote,runnerBundleOk),policy.settings.remote.manifest);
     return decision;
   };
   let targetMissing = false;

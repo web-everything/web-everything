@@ -234,7 +234,7 @@ export async function decidePhaseRemote({ cwd, env = process.env, policy, argv =
     policy ??= loadAdmissionPolicy({ env, checkoutRoot: cwd });
     let load;
     try { load = loadPerCore(); } catch { /* unreadable load remains local */ }
-    const decision = decideRemote({ policy, loadPerCore: load, argv });
+    const decision = decideRemote({ policy, loadPerCore: load, argv, env, cwd });
     if (!decision.remote) return decision;
     const client = resolveRemoteClient({ clientPath: policy.settings.remote.clientPath,
       laneRoots: [defaultPoolRoot(cwd, env), defaultPoolRoot()] });
