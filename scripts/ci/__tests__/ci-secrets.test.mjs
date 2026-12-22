@@ -8,8 +8,37 @@ import yaml from 'js-yaml';
 const ALLOWED = ['ubuntu-latest', 'ubuntu-24.04', 'macos-latest'];
 const FILES = ['ci.yml']; // the other workflow files are slice S2
 
+// Deliberately broad: any mention of the `secrets` context or key (`secrets.X`, `secrets['X']`, `toJSON(secrets)`,
+// `secrets: inherit`, bare `if:`). A false positive only forces a hosted runner.
+const SECRET = /\bsecrets\b/i;
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const mentions = (v) => {
+  if (typeof v === 'string') return SECRET.test(v);
+  if (v === null || typeof v !== 'object') return false;
+  return Object.entries(v).some(([k, x]) => (!Array.isArray(v) && SECRET.test(k)) || mentions(x));
+};
+
+/** Returns { violations, holders }; throws on any workflow it cannot read as jobs, so nothing passes unseen. */
 function checkSecretRunners(text) {
-  return { violations: [], holders: [] };
+  const doc = yaml.load(text);
+  if (!isMap(doc) || !isMap(doc.jobs)) throw new Error('unreadable workflow: no jobs mapping');
+  const jobs = Object.entries(doc.jobs);
+  if (!jobs.length || !jobs.every(([, job]) => isMap(job))) throw new Error('unreadable workflow: unexpected job shape');
+  // `on` only declares workflow_call secrets; every other top-level key (env, defaults) reaches every job.
+  const violations = Object.entries(doc)
+    .filter(([key, value]) => !['jobs', 'on', 'true'].includes(key) && mentions(value))
+    .map(([key]) => `workflow ${key}: holds a secret`);
+  const sources = new Set(jobs.filter(([, job]) => mentions(job.outputs)).map(([id]) => id));
+  const holders = [];
+  for (const [id, job] of jobs) {
+    if (!mentions(job) && ![job.needs].flat().some((n) => sources.has(n))) continue;
+    holders.push(id);
+    const runsOn = job['runs-on'];
+    if (typeof runsOn !== 'string' || !ALLOWED.includes(runsOn)) {
+      violations.push(`job ${id}: holds a secret but runs-on is ${JSON.stringify(runsOn) ?? 'missing'}`);
+    }
+  }
+  return { violations, holders };
 }
 
 const live = (f) => readFileSync(new URL(`../../../.github/workflows/${f}`, import.meta.url), 'utf8');
