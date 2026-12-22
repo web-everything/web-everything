@@ -1,7 +1,8 @@
 // @vitest-environment node
-// #5027 — pins the Arm-runner experiment switch in ci.yml: ONLY `test-shard` reads `vars.WE_SHARD_RUNNER`
-// (falling back to x86), every other job stays on `ubuntu-latest`, and the matrix stays single-axis so
-// the coverage divisor remains matrix length minus the no-coverage group.
+// #5027 — the Arm-runner experiment switch is gone (WE-CI-RUNNER-GUARD.S1): `test-shard` holds a repo secret,
+// so it runs on literal `ubuntu-latest` and nothing in ci.yml may name WE_SHARD_RUNNER. Every other job keeps
+// its fixed label, and the matrix stays single-axis so the coverage divisor remains matrix length minus the
+// no-coverage group.
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
@@ -10,14 +11,13 @@ const raw = readFileSync(new URL('../../../.github/workflows/ci.yml', import.met
 const jobs = yaml.load(raw).jobs;
 
 describe('ci.yml test-shard runner switch (#5027)', () => {
-  it('test-shard runs on vars.WE_SHARD_RUNNER with an ubuntu-latest fallback', () => {
-    expect(jobs['test-shard']['runs-on']).toMatch(/^\$\{\{\s*vars\.WE_SHARD_RUNNER\s*\|\|\s*'ubuntu-latest'\s*\}\}$/);
+  it('test-shard runs on literal ubuntu-latest', () => {
+    expect(jobs['test-shard']['runs-on']).toBe('ubuntu-latest');
   });
 
-  it('exactly one job (test-shard) reads WE_SHARD_RUNNER', () => {
-    const readers = Object.entries(jobs).filter(([, j]) => JSON.stringify(j['runs-on'] ?? '').includes('WE_SHARD_RUNNER')).map(([n]) => n);
-    expect(readers).toEqual(['test-shard']);
-    expect(raw.split('\n').filter((l) => /^ {4}runs-on: .*vars\.WE_SHARD_RUNNER/.test(l))).toHaveLength(1);
+  // The whole file text, comments included; variable names are case-insensitive on GitHub.
+  it('no job reads WE_SHARD_RUNNER', () => {
+    expect(raw).not.toMatch(/WE_SHARD_RUNNER/i);
   });
 
   it('every other job stays on ubuntu-latest (the switch must not widen); smoke alone is pinned to ubuntu-24.04', () => {
