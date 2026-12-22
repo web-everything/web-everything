@@ -20,6 +20,9 @@ const roots = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root,{recursive:true,force:true}); });
 const absentLine = (repos = ['fui:', 'plateau:']) => `warn reference-resolution gates: ${repos.join(' / ')} checkout(s) absent — targets in those repos were SKIPPED, not verified (detect-or-skip; a gate that cannot see a target must never report it present).`;
 const tier = TRUST_CHAIN_TIER_FILES[0];
+const planGaps = detail => `has Test-plan gaps — ${detail}. Classify each case as capability (fails on the base) or preservation (passes on both, naming its mutation proof), and give every design condition a case.`;
+const claim = text => `negative claim "${text}" has no Test-plan case — name a Test-plan case that exercises the claim's identifiers`;
+const unclassified = text => `case "${text}" is neither a capability (Red today) nor a preservation (GREEN today) case`;
 const admissionSeams = {clock:()=>1800000000000,hostOverloaded:()=>false,readCapability:()=>true,appendEvent:async()=>true,
   readTelemetry:async()=>({sampledAtET:easternTimestamp(1800000000000),cores:8,loadPerCore:0.1,memFreePct:90,activeRuns:0,recent:[]})};
 const proof = () => import('../standards-result-proof.mjs');
@@ -42,7 +45,7 @@ function fixture({runner = runRemote, code = 0, badReceipt = false, rejection, s
   for (const key of ['GIT_CONFIG_NOSYSTEM','GIT_CONFIG_GLOBAL','HOME']) vi.stubEnv(key,env[key]);
   const line = scanDiffBranchCoverage(cwd,{base:base ? head : 'HEAD'}).message;
   if (changed) write(tier,'export const value = 2;\n');
-  if (startSibling) mkdirSync(join(root,'plateau-app'));
+  if (startSibling) mkdirSync(join(root,startSibling === true ? 'plateau-app' : startSibling));
   let state, dispatched = 0;
   let lines = [line], streams = ['stdout'];
   const log = vi.fn();
@@ -96,7 +99,7 @@ describe('snapshot-bound Mesa standards results', () => {
   });
   it.each(['stdout','stderr','both'])('keeps a full mix of producer lines on %s', async stream => {
     const f = fixture(); f.setLines([f.line,'warn Backlog item "1-skipped-card" has a warning.',
-      'warn Backlog item "1-skipped-card" says "skipped: missing input".',absentLine()],stream === 'both' ? ['stdout','stderr'] : [stream]);
+      'warn Backlog item "1-skipped-card" ' + planGaps(claim('skipped: missing input')),absentLine()],stream === 'both' ? ['stdout','stderr'] : [stream]);
     expect(await f.run()).toMatchObject({mode:'remote',code:0});
     expect(f.log).toHaveBeenCalledWith(expect.stringContaining('standards: 4 line(s) proven'));
   });
@@ -117,6 +120,14 @@ describe('snapshot-bound Mesa standards results', () => {
   });
   it('turns a proof read failure into incomplete inputs, never unconfirmed', async () => {const f=fixture({failProof:true});expect(await f.run()).toMatchObject(refused(f.line));});
   it('refuses a sibling that disappears during the run', async () => {const f=fixture({startSibling:true,race:'disappear'});f.setLines([absentLine()]);expect(await f.run()).toMatchObject(refused(absentLine()));});
+  it('refuses a lane that has only frontierui, because Mesa gets only part of it', async () => {
+    const f=fixture({startSibling:'frontierui'});f.setLines([absentLine(['plateau:'])]);
+    expect(await f.run()).toMatchObject(refused(absentLine(['plateau:'])));
+  });
+  it('refuses a real skip whose words also stand in an old card', async () => {
+    const f=fixture();const line='warn Backlog item "1-skipped-card" validation status "skipped: missing input"';f.setLines([line]);
+    expect(await f.run()).toMatchObject(refused(line));
+  });
   it('uses the captured absence when a sibling appears during the run', async () => {const f=fixture({race:'appear'});f.setLines([absentLine()]);expect(await f.run()).toMatchObject({mode:'remote',code:0});});
   it('keeps a coverage line for the sent DIFF_COVERAGE_BASE commit', async () => {const f=fixture({base:true});expect(await f.run()).toMatchObject({mode:'remote',code:0});});
   it('refuses an overlong output line with a local fallback reason', async () => {const f=fixture();f.setLines(['skipped ' + 'x'.repeat(4096)]);expect(await f.run()).toMatchObject({mode:'cancelled',reason:'incomplete-standards-inputs',detail:expect.stringContaining('exceeds 4096')});});
@@ -162,7 +173,7 @@ describe('individual snapshot proofs', () => {
     const row=fault==='symlink' ? `120000 blob ${'b'.repeat(40)}\t${tier}\0` : fault==='malformed' ? 'garbage' : `100644 blob ${'b'.repeat(40)}\tother\0`;
     await expect(readCommitBlob({exec:async()=>({code:0,stdout:row}),cwd:'fixture',commit:'HEAD',path:tier})).rejects.toThrow();
   });
-  it.each([[['plateau:'],['fui:','plateau:'],false],[['fui:','plateau:'],['fui:','plateau:'],true],[['plateau:'],['plateau:'],true]])('checks captured sibling folders %j vs %j', async (absent,printed,expected)=>{
+  it.each([[['plateau:'],['fui:','plateau:'],false],[['fui:','plateau:'],['fui:','plateau:'],true],[['plateau:'],['plateau:'],false],[['fui:'],['fui:'],false],[[],[],false]])('checks captured sibling folders %j vs %j', async (absent,printed,expected)=>{
     const {proveStandardsLine}=await proof();expect(await proveStandardsLine(absentLine(printed),{...context(),absentRepos:absent})).toBe(expected);
   });
   it('captures unknown on EACCES rather than counting it as absence', async()=>{
@@ -175,13 +186,16 @@ describe('individual snapshot proofs', () => {
     const {captureAbsentRepos}=await proof();const absent=await captureAbsentRepos('/fixture/lane',async()=>{throw Object.assign(new Error('missing'),{code:'ENOENT'});});
     expect(absent).toEqual(['fui:','plateau:']);expect(Object.isFrozen(absent)).toBe(true);
   });
-  it.each(['unquoted','unclosed','quoted','not in card','unknown','untracked','edited','short'])('checks card evidence: %s', async fault=>{
+  it.each(['unquoted','unclosed','quoted','two gaps','not in card','unknown','untracked','edited','other producer','words between gaps','words after','no tail'])('checks card evidence: %s', async fault=>{
     const {proveStandardsLine}=await proof();const c=context();const body=Buffer.from('skipped: missing input and ENOENT');
     c.entries=[{path:Buffer.from('backlog/1-card.md'),sha256:sha(body),tracked:fault!=='untracked'}];
     c.readSent=async()=>fault==='edited'?Buffer.from('changed'):body;
-    const rest={unquoted:'skipped: missing input',unclosed:'"skipped: missing input',quoted:'"skipped: missing input"',
-      'not in card':'"skipping some other input"',short:'"ENOENT"'}[fault] ?? '"skipped: missing input"';
-    expect(await proveStandardsLine(`warn Backlog item "${fault==='unknown'?'2-other':'1-card'}" ${rest}`,c)).toBe(fault==='quoted');
+    const good=claim('skipped: missing input');
+    const rest={unquoted:planGaps('skipped: missing input'),unclosed:planGaps('negative claim "skipped: missing input'),
+      'two gaps':planGaps(good+'; '+unclassified('ENOENT')),'not in card':planGaps(claim('skipping some other input')),
+      'other producer':'validation status "skipped: missing input"','words between gaps':planGaps(good+'; skipped: missing input; '+unclassified('ENOENT')),
+      'words after':planGaps(good)+' skipped: missing input','no tail':'has Test-plan gaps — '+good}[fault] ?? planGaps(good);
+    expect(await proveStandardsLine(`warn Backlog item "${fault==='unknown'?'2-other':'1-card'}" ${rest}`,c)).toBe(['quoted','two gaps'].includes(fault));
   });
 });
 
@@ -233,7 +247,7 @@ describe('M1–M12 snapshot proof mutation checks', () => {
   it('M6: P3 edited card detects dropping the hash comparison', async()=>{
     const mutant=await mutatedProof('if (sha256(bytes) !== entry.sha256) return false;','');
     const c=context();c.entries=[{path:Buffer.from('backlog/1-card.md'),tracked:true,sha256:sha('old')}];c.readSent=async()=>Buffer.from('skipped: missing input');
-    expect(await mutant.proveStandardsLine('warn Backlog item "1-card" says "skipped: missing input"',c)).toBe(true);
+    expect(await mutant.proveStandardsLine('warn Backlog item "1-card" '+planGaps(claim('skipped: missing input')),c)).toBe(true);
   });
   it('M7: K5 detects stopping after the first proven line', async()=>{
     const runner=await mutatedRunner('for (const [line, provable] of standardsLines) {','for (const [line, provable] of [...standardsLines].slice(0,1)) {');
@@ -256,11 +270,21 @@ describe('M1–M12 snapshot proof mutation checks', () => {
     const runner=await mutatedRunner('diffCoverageBase:git?.diffCoverageBase, absentRepos,','diffCoverageBase:git?.diffCoverageBase, absentRepos:await captureAbsentRepos(cwd,path=>fs.stat(path)),');
     const f=fixture({runner,startSibling:true,race:'disappear'});f.setLines([absentLine()]);expect(await f.run()).toMatchObject({mode:'remote'});
   });
-  it('M11: unquoted card text detects stripping outside quotes', async()=>{
-    const mutant=await mutatedProof("index % 2 === 1 && index < parts.length - 1",'true');
+  it('M11: another producer detects accepting any line that quotes the card', async()=>{
+    const mutant=await mutatedProof('if (!rest) return false;','if (!rest) return body.includes(flat(message.split(\'"\')[1]));');
     const bytes=Buffer.from('skipped: missing input');const c={...context(),entries:[{path:Buffer.from('backlog/1-card.md'),tracked:true,sha256:sha(bytes)}],readSent:async()=>bytes};
-    expect(await mutant.proveStandardsLine('warn Backlog item "1-card" skipped: missing input',c)).toBe(true);
+    expect(await mutant.proveStandardsLine('warn Backlog item "1-card" validation status "skipped: missing input"',c)).toBe(true);
   });
+  it('M13: the not-in-card case detects dropping the card text check', async()=>{
+    const mutant=await mutatedProof('!body.includes(flat(gap[1] ?? gap[2] ?? gap[3] ?? gap[4]))','false');
+    const bytes=Buffer.from('other text');const c={...context(),entries:[{path:Buffer.from('backlog/1-card.md'),tracked:true,sha256:sha(bytes)}],readSent:async()=>bytes};
+    expect(await mutant.proveStandardsLine('warn Backlog item "1-card" '+planGaps(claim('skipped: missing input')),c)).toBe(true);
+  });
+  it('M14: the only-frontierui run detects accepting a partly absent pair', async()=>{
+    const proofUrl=moduleUrl(replaceOnce(proofSource,'absent?.length === SIBLINGS.length','absent?.length'),'../standards-result-proof.mjs');
+    const runner=await mutatedRunner(null,null,proofUrl);
+    const f=fixture({runner,startSibling:'frontierui'});f.setLines([absentLine(['plateau:'])]);expect(await f.run()).toMatchObject({mode:'remote'});
+  }, 30000);
   it('M12: EACCES capture detects treating every lookup error as absent', async()=>{
     const mutant=await mutatedProof("if (error?.code === 'ENOENT') return true;",'return true;');
     const absentRepos=await mutant.captureAbsentRepos('/fixture/lane',async()=>{throw Object.assign(new Error('denied'),{code:'EACCES'});});

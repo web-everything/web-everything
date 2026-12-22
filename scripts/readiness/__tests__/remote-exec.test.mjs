@@ -3799,10 +3799,12 @@ describe('standards proof producer wording', () => {
     expect(standardsSource).toContain(second);
     const siblingLine = 'warn ' + first.replace("${skipped.join(' / ')}", 'fui: / plateau:') + second;
     expect(await proveStandardsLine(siblingLine,{entries:[],absentRepos:['fui:','plateau:']})).toBe(true);
-    const body = '## Open question skipped: missing input\nA fork to decide.\n';
+    // One card that makes the real producer print all four gap forms.
+    const body = ['## Design','`renderThing` never runs when a seat is skipped.','','```js',"if (state === 'no-scope') stop();",'```','',
+      '## Test plan','- a skipped seat stays listed','- a skipped seat passes on both sides',''].join('\n');
     const {warnings} = lintBacklogItemRendering({item:{id:'1-card',kind:'idea',status:'open'},body});
-    const line = warnings.find(text => text.includes('fork-shaped'));
-    expect(line).toBeDefined();
+    const line = warnings.find(text => text.includes('Test-plan gaps'));
+    for (const form of ['negative claim "','preservation case "','— case "',"design condition 'no-scope'"]) expect(line).toContain(form);
     const bytes = Buffer.from(body);
     expect(await proveStandardsLine('warn ' + line,{entries:[{path:Buffer.from('backlog/1-card.md'),tracked:true,
       sha256:createHash('sha256').update(bytes).digest('hex')}],readSent:async()=>bytes})).toBe(true);

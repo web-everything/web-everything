@@ -11,12 +11,28 @@ import {TRUST_CHAIN_TIER_FILES} from '../lib/trust-chain-tier.mjs';
 export const INCOMPLETE_SIGNAL = /\bskipp(?:ing|ed)\b|\bno-scope\b|\bENOENT\b|no changed tier lines; nothing to attribute/i;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const flat = text => String(text).replace(/\s+/g, ' ');
+const SIBLINGS = ['fui:', 'plateau:'];
+
+// The one diagnostic that repeats card text with a signal word today: the
+// Test-plan gaps warning. Its own words are fixed here, so only card text varies.
+const PLAN_GAPS = /^has Test-plan gaps — (.+)\. Classify each case as capability \(fails on the base\) or preservation \(passes on both, naming its mutation proof\), and give every design condition a case\.$/;
+const PLAN_GAP = /^(?:negative claim "(.+?)" has no Test-plan case — name a Test-plan case that exercises the claim's identifiers|preservation case "(.+?)" names no mutation proof|case "(.+?)" is neither a capability \(Red today\) nor a preservation \(GREEN today\) case|design condition '(.+?)' has no Test-plan case)(?:; (?=.)|$)/;
+function onlyQuotesCard(message, body) {
+  let rest = PLAN_GAPS.exec(message)?.[1];
+  if (!rest) return false;
+  while (rest) {
+    const gap = PLAN_GAP.exec(rest);
+    if (!gap || !body.includes(flat(gap[1] ?? gap[2] ?? gap[3] ?? gap[4]))) return false;
+    rest = rest.slice(gap[0].length);
+  }
+  return true;
+}
 
 // Capture once before manifest construction. Unknown lookups disable P2 only.
 export async function captureAbsentRepos(cwd, stat) {
   try {
     const absent = [];
-    for (const prefix of ['fui:', 'plateau:']) {
+    for (const prefix of SIBLINGS) {
       const gone = await stat(resolve(cwd, REPO_ROOTS[prefix])).then(() => false, error => {
         if (error?.code === 'ENOENT') return true;
         throw error;
@@ -56,8 +72,10 @@ export async function proveStandardsLine(line, context) {
       }
       return same > 0;
     }
+    // Mesa never has plateau-app and gets only part of frontierui, whose other
+    // gates then skip silently. Only a lane with neither folder skips the same gates.
     const absent = context.absentRepos;
-    if (absent?.length && text === `warn reference-resolution gates: ${absent.join(' / ')} checkout(s) absent — targets in those repos `
+    if (absent?.length === SIBLINGS.length && text === `warn reference-resolution gates: ${absent.join(' / ')} checkout(s) absent — targets in those repos `
       + 'were SKIPPED, not verified (detect-or-skip; a gate that cannot see a target must never report it present).') return true;
     const card = /^(?:warn|error) Backlog item "([A-Za-z0-9-]+)" (.*)$/.exec(text);
     const path = card && `backlog/${card[1]}.md`, entry = card && sent.get(path);
@@ -65,9 +83,6 @@ export async function proveStandardsLine(line, context) {
     if (!INCOMPLETE_SIGNAL.test(card[2])) return true;
     const bytes = await context.readSent(path);
     if (sha256(bytes) !== entry.sha256) return false;
-    const body = flat(bytes.toString('utf8'));
-    return !INCOMPLETE_SIGNAL.test(card[2].split('"')
-      .map((part, index, parts) => index % 2 === 1 && index < parts.length - 1
-        && part.length >= 8 && body.includes(flat(part)) ? '' : part).join('"'));
+    return onlyQuotesCard(card[2], flat(bytes.toString('utf8')));
   } catch { return false; }
 }
