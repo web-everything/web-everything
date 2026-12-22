@@ -5,7 +5,7 @@ import { execSync, spawnSync } from 'node:child_process';
 import { readdirSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, existsSync, rmSync, readFileSync, utimesSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { main, localReasonFor, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
+import { main, localReasonFor, recordLocalReason, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
 import { isLocalByDesignReason } from '../../lib/remote-fallback-log.mjs';
 import { remoteHealthFile } from '../forge-remote-health.mjs';
 import { DEFAULT_REMOTE_HOSTS } from '../remote-target.mjs';
@@ -893,14 +893,30 @@ describe('runWithRemoteDecision', () => {
     },
   );
 
-  it('bounds and sanitizes only the named sandbox evidence, including oversized input', async () => {
+  it.each(['0', '1'])('bounds and sanitizes only the named sandbox evidence, including oversized input (network disabled: %s)', async networkDisabled => {
     const f = fixture({result:{mode:'not-started',terminated:true,reason:'copy-failed'}});
     const env = {CODEX_SANDBOX:'seatbelt\n\x1b' + 'x'.repeat(1000),
-      CODEX_SANDBOX_NETWORK_DISABLED:'1', SANDBOX_RUNTIME:'runtime\u2028name', SECRET:'must not appear'};
-    expect(await runWithRemoteDecision({...f, env})).toEqual({handled:false});
+      CODEX_SANDBOX_NETWORK_DISABLED:networkDisabled, SANDBOX_RUNTIME:'runtime\u2028name', SECRET:'must not appear'};
+    const clock = () => Date.parse('2026-11-26T20:00:00-05:00');
+    const onDecision = vi.fn();
+    const options = {...f, env, clock, cwd:join(f.lockRoot, 'fixture-checkout'), hostOverloaded:() => false, onDecision,
+      readTelemetry:async () => ({sampledAtET:easternTimestamp(clock()), cores:8, loadPerCore:0.1,
+        memFreePct:90, activeRuns:0, recent:[]})};
+    expect(await runWithRemoteDecision(options)).toEqual({handled:false});
+    if (networkDisabled === '1') {
+      expect(onDecision).toHaveBeenCalledTimes(1);
+      expect(onDecision).toHaveBeenCalledWith({remote:false, reason:'local-container'});
+      expect(f.remoteExec).not.toHaveBeenCalled();
+      // Like main(), the caller records local-by-design decisions; no remote fallback ran.
+      const decisionReason = onDecision.mock.calls[0][0].reason;
+      recordLocalReason({...options, reason:localReasonFor({decisionReason}), detail:decisionReason});
+    } else {
+      expect(f.remoteExec).toHaveBeenCalledTimes(1);
+    }
     const row = JSON.parse(readFileSync(join(f.lockRoot, 'remote-fallbacks.jsonl'), 'utf8').trim());
+    expect(row.reason).toBe(networkDisabled === '1' ? 'local-container' : 'copy-failed');
     expect(row.sandbox).toEqual({CODEX_SANDBOX:('seatbelt??' + 'x'.repeat(1000)).slice(0,256),
-      CODEX_SANDBOX_NETWORK_DISABLED:'1', SANDBOX_RUNTIME:'runtime?name'});
+      CODEX_SANDBOX_NETWORK_DISABLED:networkDisabled, SANDBOX_RUNTIME:'runtime?name'});
     expect(row).toMatchObject({pid:process.pid, ppid:process.ppid});
   });
 
