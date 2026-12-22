@@ -23,7 +23,7 @@ function fixture() {
 }
 async function invoke(change = 'match', extra = {}) {
   const { main } = await import('../forge-bypass-review.mjs');
-  const { root, path } = fixture(), calls = [], stdout = [], stderr = [], env = { FIXTURE: 'inherited' };
+  const { root, path } = fixture(), calls = [], stdout = [], stderr = [], env = extra.env ?? { FIXTURE: 'inherited' };
   const run = async (argv, opts) => {
     calls.push({ argv, ...opts });
     expect(argv.slice(0, 2)).toEqual(['gh', 'api']);
@@ -53,6 +53,7 @@ async function invoke(change = 'match', extra = {}) {
   // Assert outside the injected runner: production correctly converts runner exceptions into unknown.
   for (const call of calls) {
     expect(call.argv.slice(0, 2)).toEqual(['gh', 'api']);
+    expect(call.argv.slice(3)).toEqual(['--hostname', 'github.com']);
     for (const flag of ['-X', '--method', '-f', '-F', '--input', '--jq', 'auth']) expect(call.argv).not.toContain(flag);
     expect(call.argv[2]).toMatch(/^repos\/web-everything\/web-everything\/(?:rules\/branches\/main\?per_page=100&page=\d+|rulesets\/\d+)$/);
     expect(call.env).toBe(env); expect(call.timeoutMs).toBe(30000);
@@ -67,10 +68,26 @@ it.each(['match', 'diverged', 'empty', 'unknown', 'timeout', 'repeat', 'malforme
 it('forge-bypass-review: A2 real composition calls discovery then the sorted union exactly once', async () => {
   const { calls, code } = await invoke(); expect(code).toBe(0);
   expect(calls.map(c => c.argv)).toEqual([
-    ['gh', 'api', 'repos/web-everything/web-everything/rules/branches/main?per_page=100&page=1'],
-    ['gh', 'api', 'repos/web-everything/web-everything/rulesets/24883772'],
-    ['gh', 'api', 'repos/web-everything/web-everything/rulesets/24930207'],
+    ['gh', 'api', 'repos/web-everything/web-everything/rules/branches/main?per_page=100&page=1', '--hostname', 'github.com'],
+    ['gh', 'api', 'repos/web-everything/web-everything/rulesets/24883772', '--hostname', 'github.com'],
+    ['gh', 'api', 'repos/web-everything/web-everything/rulesets/24930207', '--hostname', 'github.com'],
   ]);
+});
+it.each([
+  { GH_HOST: 'github.enterprise.example' },
+  { GH_REPO: 'github.enterprise.example/web-everything/web-everything' },
+  { GH_HOST: 'github.enterprise.example', GH_REPO: 'other.enterprise.example/web-everything/web-everything' },
+])('forge-bypass-review: API host matches evidence despite enterprise CLI environment %j', async env => {
+  const { calls, code, record } = await invoke('pages', { env });
+  expect(code).toBe(0);
+  expect(calls).toHaveLength(4);
+  for (const call of calls) {
+    expect(call.argv.slice(3)).toEqual(['--hostname', 'github.com']);
+    expect(call.env).toBe(env);
+  }
+  for (const [index, review] of record.reviews.entries()) {
+    expect(review.live.observation.uri).toBe(`https://api.github.com/repos/web-everything/web-everything/rulesets/${manifest().rulesets[index].id}`);
+  }
 });
 it.each([['match', 0], ['diverged', 10], ['unknown', 20], ['bad-manifest', 2], ['bad-json', 2], ['missing', 2]])(
   'forge-bypass-review: A3 exit %s is %i', async (change, code) => {

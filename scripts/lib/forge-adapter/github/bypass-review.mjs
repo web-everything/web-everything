@@ -8,7 +8,7 @@ export async function readLive({ owner, repo, branch, committedIds, env = proces
   let discovery = { state: 'read' }, previous;
   const get = async path => {
     let result;
-    try { result = await run(['gh', 'api', path], { env, timeoutMs: 30000 }); }
+    try { result = await run(['gh', 'api', path, '--hostname', 'github.com'], { env, timeoutMs: 30000 }); }
     catch { return { state: 'unreadable', reason: 'runner-error' }; }
     const observation = (typeof result?.stdout === 'string' || Buffer.isBuffer(result?.stdout)) && result.stdout.length
       ? { uri: `https://api.github.com/${path}`, digest: { sha256: sha256(result.stdout) } } : undefined;
