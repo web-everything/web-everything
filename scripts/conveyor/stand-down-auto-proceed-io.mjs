@@ -1,6 +1,7 @@
 /** R123 bounded reconciliation writer. Contract: we:scripts/conveyor/stand-down-auto-proceed.md. */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { repoKeyForSlug, ghRepoSlug } from '../lib/constellation-repos.mjs';
@@ -11,6 +12,20 @@ import { hasAutoProceedCandidate, classifyStandDownAutoProceed, boundAutoProceed
 import { readRequiredCheckBindings } from '../lib/merge-queue-enqueue.mjs';
 import { DEFAULT_PR_SCOPED_CHECKS, resolvePrScopedChecks } from './main-red-recovery.mjs';
 import { withFileLock, writeJsonAtomic } from '../lib/atomic-json-file.mjs';
+import { cascadePolicy } from '../lib/policy-cascade.mjs';
+
+/** Standard false → platform → fix.json → exact-true environment opt-in. */
+export function resolveStandDownNoCodeAnswer({ env = process.env, read = readFileSync, platform } = {}) {
+  const key = 'standDownNoCodeAnswer';
+  let tool;
+  try { tool = JSON.parse(read(join(dirname(fileURLToPath(import.meta.url)), '../settings/fix.json'), 'utf8'))?.fix?.[key]; } catch { tool = false; }
+  const raw = env.WE_FIX_STAND_DOWN_NO_CODE_ANSWER;
+  const resolved = cascadePolicy('fix', { [key]: tool === undefined ? undefined : tool === true }, {
+    standard: { [key]: false }, platform, env, envValues: { [key]: raw === undefined ? undefined : raw === 'true' },
+    valid: { [key]: value => typeof value === 'boolean' },
+  });
+  return { value: resolved.value[key] === true, source: resolved.sources[key] };
+}
 
 const gh = (args, options = {}) => JSON.parse(execFileSyncThrottled('gh', args, {
   encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...options,
@@ -146,6 +161,7 @@ export function enrichPrsWithStandDownAutoProceed(prs, { repo, requiredChecks, d
   readRows = readFixLoopRows,
   readComments = (number, o) => readCompletePrComments(number, o), readHead: headReader = readHead,
   readGate: gateReader = readGate,
+  readNoCodeAnswer = () => resolveStandDownNoCodeAnswer({ env }),
   readChecks = readAutoProceedChecks, readContext = () => readAutoProceedContext({ repo, defaultBranch, env }, { readRows }),
   readScopedChecks = resolvePrScopedChecks, reserve = reserveAutoProceed,
   selectCandidates = selectAutoProceedCandidates, env = process.env,
@@ -157,7 +173,14 @@ export function enrichPrsWithStandDownAutoProceed(prs, { repo, requiredChecks, d
   post = ({ repo, number, body }) => gh(['api', `repos/${repo}/issues/${number}/${ISSUE_COMMENT_WRITE}`, '--method', 'POST', '--input', '-'], { input: JSON.stringify({ body }) }),
   log = line => console.error(line),
 } = {}) {
-  const candidates = prs.filter(hasAutoProceedCandidate);
+  let noCodeAnswer = false;
+  try { if (prs.some(pr => autoProceedStandDowns(pr).some(isNoCodeOwedStop))) noCodeAnswer = readNoCodeAnswer()?.value === true; } catch { /* switch off; retain the hold */ }
+  const candidates = prs.filter(pr => {
+    if (!hasAutoProceedCandidate(pr)) return false;
+    if (noCodeAnswer || !autoProceedStandDowns(pr).some(isNoCodeOwedStop)) return true;
+    log(`R1021 PR #${pr.number}: fix.standDownNoCodeAnswer is off; hold stays; operator answer remains available`);
+    return false;
+  });
   if (!candidates.length) return prs;
   let selected, context, requiredCheckBindings;
   try {
@@ -172,7 +195,7 @@ export function enrichPrsWithStandDownAutoProceed(prs, { repo, requiredChecks, d
     return prs;
   }
   return prs.map(pr => {
-    if (!hasAutoProceedCandidate(pr)) return pr;
+    if (!hasAutoProceedCandidate(pr) || (!noCodeAnswer && autoProceedStandDowns(pr).some(isNoCodeOwedStop))) return pr;
     if (!selected.has(pr)) { log(`R123 PR #${pr.number}: deferred by 3-PR tick bound; operator answer remains available`); return pr; }
     // Keep the latest complete thread even when a later decision or IO step refuses the write.
     let fresh = pr;

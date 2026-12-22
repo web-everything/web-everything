@@ -9,7 +9,8 @@ posting principal is authenticated by GitHub and checked against the existing au
 Operator ruling R123 additionally authorizes the bounded CI recovery cases documented in
 we:scripts/conveyor/stand-down-auto-proceed.md. R1021 additionally covers the marked, head-bound
 [no-code-owed stops](stand-down-auto-proceed.md#no-code-owed-stops) under that subsection's live-evidence
-conditions and deployment authority requirement. Both automatic exceptions use the same builder and strict
+conditions. The no-code exception is off by default (`fix.standDownNoCodeAnswer: false`) and stays off
+until the authority ruling naming this daemon class is recorded. Both automatic exceptions use the same builder and strict
 parser; every other judgment question still requires an explicit operator answer.
 
 The CLI requires a PR, `--repo`, nonblank `--reason`, `--actor` (GitHub login), and `--channel`. It reads

@@ -28,7 +28,8 @@ Focused fixtures: we:scripts/conveyor/__tests__/stand-down-auto-proceed.test.mjs
 
 The R1021 route permits the fix daemon to answer a single pending, trusted `needs-judgment`
 stand-down with `rearm-review --no-code-owed` on its exact live 40-hex head. Its generated third
-line must end the standard reason clause with `. NO-CODE-OWED: ` followed by a nonblank reason.
+line must have the full standard reason clause and `. NO-CODE-OWED: ` at its first
+`stopped rather than guessing: `, followed by a nonblank reason.
 The marker is case-sensitive, belongs at the start of the detail, and cannot carry `findings=`
 subjects. The fixer may mark only a finding it tried to reproduce on that head without success,
 or a stop where the only remaining red is `merge-gate` waiting for review. The evidence comment
@@ -50,14 +51,21 @@ Under a per-PR file lock, refresh the thread twice and checks twice, then read h
 state together immediately before the reservation and post. The PR must still be OPEN at the
 same head with the eligible labels. Missing, malformed, unreadable, timed-out or oversized
 evidence retains the hold and logs the operator-answer fallback. The durable reservation,
-three-PR tick bound, cursor and `fix.standDownAutoProceed` switch are shared with R123. An
+three-PR tick bound and cursor are shared with R123. The shared `fix.standDownAutoProceed` switch
+disables both routes. This route also requires `fix.standDownNoCodeAnswer`, a boolean with
+standard default **false**, resolved through the `fix` policy cascade: standard → platform →
+`scripts/settings/fix.json` → `WE_FIX_STAND_DOWN_NO_CODE_ANSWER`. Only the exact env value `true`
+enables it. Invalid or unreadable switch values keep it off; the cascade logs value and source.
+While off, a marked stop consumes no cursor slot, check read, reservation or post. An
 ambiguous post consumes its reservation; inspect the thread before any manual retry. Unmarked
 questions and all other stop reasons continue to need an explicit operator answer. This route
 only returns the PR to independent review; it grants no merge approval.
 
-Deployment requires the recorded authority ruling naming this daemon class, audit and red-team
-approval, and the prep's live replay and natural-case evidence. Unit proof alone does not load
-the daemon or establish that live proof is complete.
+`fix.standDownNoCodeAnswer` stays false until the authority ruling naming this daemon class is
+recorded. Ruling 13 accepts two limits: the daemon does not verify the fixer's evidence comment
+(posting it first remains a brief rule), and it does not read the state of `merge-gate`.
+The latter must still pass before merge. These limits are accepted because the route only
+returns the PR to independent review.
 
 Every completed comment refresh is retained for downstream planning, including when reclassification rejects a new question or changed target, a reservation is refused, or later IO fails. An unreadable refresh retains the last complete thread; an unverified posted answer is never appended.
 

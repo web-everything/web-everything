@@ -16,8 +16,8 @@ export function isNoCodeOwedStop(comment) {
     || !/\n<!-- stand-down reason=needs-judgment(?: head=[a-f0-9]{7,40})? -->$/.test(comment.body)) return false;
   const clause = `stopped rather than guessing: ${STAND_DOWN_REASONS['needs-judgment']}. NO-CODE-OWED: `;
   const line = comment.body.split('\n')[2] ?? '';
-  const at = line.indexOf(clause);
-  return at >= 0 && line.slice(at + clause.length).trim().length > 0;
+  const at = line.indexOf('stopped rather than guessing: ');
+  return at >= 0 && line.startsWith(clause, at) && line.slice(at + clause.length).trim().length > 0;
 }
 const noCodeLabels = labels => Array.isArray(labels) && labels.every(l => typeof (l?.name ?? l) === 'string')
   && labels.some(l => (l?.name ?? l) === 'review:changes')

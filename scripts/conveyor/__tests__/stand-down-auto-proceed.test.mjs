@@ -2,7 +2,7 @@ import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ciVerdictSettings from '../ci-heal-verdict-recheck.mjs';
 import * as fixerLadder from '../fixer-ladder.mjs';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import { buildOperatorAnswer, parseOperatorAnswer, isOperatorAnswerStandDownSupe
 import { autoProceedStandDowns, hasAutoProceedCandidate, classifyStandDownAutoProceed } from '../stand-down-auto-proceed.mjs';
 import { enrichPrsWithStandDownAutoProceed as enrichWithCursor, readAutoProceedChecks, reserveAutoProceed,
   selectAutoProceedCandidates } from '../stand-down-auto-proceed-io.mjs';
+import * as autoProceedIO from '../stand-down-auto-proceed-io.mjs';
 import { execFileSyncThrottled } from '../../lib/gh-throttle.mjs';
 import { readRequiredCheckBindings } from '../../lib/merge-queue-enqueue.mjs';
 
@@ -65,7 +66,7 @@ const rerun = [run(1, 'failure', '2026-10-13T22:50:00Z'), run(2, 'success')]
   .map((r, i) => ({ ...r, actions: { runId: 700, attempt: i + 1 } }));
 
 describe('R1021 no-code automatic answers', () => {
-  usePolicyFixture('2026-10-13T23:50:00Z');
+  const policy = usePolicyFixture('2026-10-13T23:50:00Z');
   beforeEach(() => {
     vi.spyOn(ciVerdictSettings, 'resolveCiHealVerdictSettings').mockReturnValue({ recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false });
     vi.spyOn(fixerLadder, 'loadFixerLadder').mockReturnValue(fixerLadder.DEFAULT_FIXER_LADDER);
@@ -88,6 +89,7 @@ describe('R1021 no-code automatic answers', () => {
     const reserve = vi.fn(() => { expect(locked).toBe(true); events.push('reserve'); return true; });
     const post = vi.fn(({ body }) => { expect(locked).toBe(true); events.push('post'); return note('ANSWER', body); });
     const options = { repo: 'fixture/repo', requiredChecks: data.requiredChecks, env: {},
+      readNoCodeAnswer: () => ({ value: true, source: 'fixture' }),
       readBindings: () => data.requiredCheckBindings,
       selectCandidates: candidates => candidates.slice(0, 3),
       readComments: vi.fn(() => { expect(locked).toBe(true); events.push('comments'); return data.pr.comments; }),
@@ -126,7 +128,7 @@ describe('R1021 no-code automatic answers', () => {
     expect(plan.dispatch.filter(d => d.kind === 'rearm-no-code')).toHaveLength(1);
   });
 
-  it.each(['absent', 'lowercase', 'later', 'paragraph', 'blank', 'other-reason', 'untrusted', 'viewer-only', 'findings'])(
+  it.each(['absent', 'lowercase', 'later', 'paragraph', 'quoted-sentence', 'blank', 'other-reason', 'untrusted', 'viewer-only', 'findings'])(
     'holds without an exact marker: %s', variant => {
       const data = input();
       let target = stop();
@@ -134,6 +136,7 @@ describe('R1021 no-code automatic answers', () => {
       if (variant === 'lowercase') target = stop(head, 'NOCODE', 'no-code-owed: No changes.');
       if (variant === 'later') target = stop(head, 'NOCODE', 'Evidence: NO-CODE-OWED: No changes.');
       if (variant === 'paragraph') target = stop(head, 'NOCODE', 'Evidence follows.\n\nNO-CODE-OWED: No changes.');
+      if (variant === 'quoted-sentence') target = stop(head, 'NOCODE', `Which repair is correct? Example: ${stop().body.split('\n')[2]}`);
       if (variant === 'blank') target = stop(head, 'NOCODE', 'NO-CODE-OWED:   ');
       if (variant === 'other-reason') target.body = buildStandDownComment({ reason: 'conflict', head, detail: 'NO-CODE-OWED: No changes.' });
       if (variant === 'untrusted' || variant === 'viewer-only') target = { ...target, author: { login: 'outsider' }, viewerDidAuthor: variant === 'viewer-only' };
@@ -275,6 +278,72 @@ describe('R1021 no-code automatic answers', () => {
     exercise(input(), options, 'reserved');
     expect(reserve).toHaveBeenCalledTimes(2);
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['absent', '{}', {}, false],
+    ['false', '{"fix":{"standDownNoCodeAnswer":false}}', {}, false],
+    ['invalid', '{"fix":{"standDownNoCodeAnswer":"true"}}', {}, false],
+    ['malformed', '{', {}, false],
+    ['unreadable', null, {}, false],
+    ['true', '{"fix":{"standDownNoCodeAnswer":true}}', {}, true],
+    ['env true', '{}', { WE_FIX_STAND_DOWN_NO_CODE_ANSWER: 'true' }, true],
+    ...['false', '1', 'on', 'TRUE', ' true ', ''].map(raw => [
+      `env ${JSON.stringify(raw)}`, '{"fix":{"standDownNoCodeAnswer":true}}', { WE_FIX_STAND_DOWN_NO_CODE_ANSWER: raw }, false,
+    ]),
+  ])('the no-code route is off unless its own switch is true: %s', (_name, raw, env, enabled) => {
+    if (raw === null) rmSync(policy.file); else writeFileSync(policy.file, raw);
+    const readBindings = vi.fn(() => bindings(['test', 'merge-gate']));
+    const selectCandidates = vi.fn(candidates => candidates.slice(0, 3));
+    const { options, logs } = exercise(input(), { readNoCodeAnswer: undefined, env, readBindings, selectCandidates }, enabled ? 'auto-proceed' : 'hold');
+    if (!enabled) {
+      for (const read of [readBindings, selectCandidates, options.readComments, options.readChecks, options.readGate]) expect(read).not.toHaveBeenCalled();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toMatch(/standDownNoCodeAnswer.*off.*hold/i);
+    }
+  });
+
+  it('keeps the hold before reads when the no-code switch reader throws', () => {
+    const readNoCodeAnswer = vi.fn(() => { throw Error('switch timed out'); });
+    const selectCandidates = vi.fn();
+    const { options, logs } = exercise(input(), { readNoCodeAnswer, selectCandidates });
+    expect(readNoCodeAnswer).toHaveBeenCalledTimes(1);
+    for (const read of [selectCandidates, options.readComments, options.readChecks, options.readGate]) expect(read).not.toHaveBeenCalled();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/standDownNoCodeAnswer.*off.*hold/i);
+  });
+
+  it('answers recovered CI while the no-code switch is off without giving the marked stop a cursor slot', () => {
+    const marked = snapshot(), ci = { ...pr(), number: 5196 };
+    const logs = [], selectCandidates = vi.fn(candidates => candidates);
+    const readComments = vi.fn(() => ci.comments), reserve = vi.fn(() => true);
+    const post = vi.fn(({ body }) => note('CI_ANSWER', body));
+    const [held, answered] = enrichWithCursor([marked, ci], {
+      repo: 'fixture/repo', env: {}, requiredChecks: ['test'], readBindings: () => bindings(['test']),
+      selectCandidates, readComments, readChecks: () => evidence(rerun), readContext: () => null,
+      readScopedChecks: () => [], readHead: () => head, reserve, post, log: line => logs.push(line),
+    });
+    expect(held).toBe(marked);
+    expect(selectCandidates.mock.calls[0][0]).toEqual([ci]);
+    expect(readComments.mock.calls).toEqual([[ci.number, { repo: 'fixture/repo' }], [ci.number, { repo: 'fixture/repo' }]]);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(parseOperatorAnswer(answered.comments.at(-1))).toMatchObject({ actor: 'auto-R123' });
+    expect(logs.filter(line => line.includes(`#${marked.number}`))).toHaveLength(1);
+    expect(logs[0]).toMatch(/standDownNoCodeAnswer.*off.*hold/i);
+  });
+
+  it.each([
+    [{}, {}, {}, false, 'standard'],
+    [{ standDownNoCodeAnswer: true }, {}, {}, true, 'platform'],
+    [{ standDownNoCodeAnswer: true }, { standDownNoCodeAnswer: false }, {}, false, 'tool'],
+    [{}, { standDownNoCodeAnswer: true }, {}, true, 'tool'],
+    [{}, {}, { WE_FIX_STAND_DOWN_NO_CODE_ANSWER: 'true' }, true, 'env'],
+    [{ standDownNoCodeAnswer: true }, {}, { WE_FIX_STAND_DOWN_NO_CODE_ANSWER: '1' }, false, 'env'],
+  ])('resolves the no-code switch through the fix cascade (%j, %j, %j)', (platform, fix, env, value, source) => {
+    const read = vi.fn(() => JSON.stringify({ fix }));
+    expect(autoProceedIO.resolveStandDownNoCodeAnswer({ platform, env, read })).toEqual({ value, source });
+    expect(read).toHaveBeenCalledWith(resolve(dirname(fileURLToPath(import.meta.url)), '../../settings/fix.json'), 'utf8');
   });
 });
 
