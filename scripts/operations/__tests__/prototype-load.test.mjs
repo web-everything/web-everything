@@ -3702,6 +3702,17 @@ describe('default test check-run reader (production wiring)', () => {
       expect(mutations(f, 'add')).toHaveLength(0);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+  it.each([false, true])('a light marker cannot bypass production workflow binding for urgent=%s', async urgent => {
+    const root = mkdtempSync(join(tmpdir(), 'light-binding-load-'));
+    try {
+      const f = ghFixture({ root,
+        checks: { total_count: 3, check_runs: [run(), run({ id: 2, name: 'spec-tests (1)' }), run({ id: 3, check_suite: { id: 8 } })] },
+        runs: { total_count: 2, workflow_runs: [wf({ path: '.github/workflows/other.yml' }), wf({ check_suite_id: 8 })] } });
+      expect(await f.run({ urgent, reason: 'Critical daemon repair' })).toMatchObject({ ok: false, stopReason: 'no-ready', detail: 'ci-workflow-unbound' });
+      expect(f.readyWrites).toEqual([]);
+      expect(mutations(f, 'add')).toHaveLength(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   const urgentReceipt = () => {
     const marker = { sha: SHA, fuiSha: SHA, fuiRepo: 'https://github.com/frontier-ui/frontierui', suite: 'full', shards: 1, result: 'green', startedAt: new Date(-2000).toISOString(), finishedAt: new Date(-1000).toISOString(), host: 'test-host', repo: `https://github.com/${REPO_SLUG}`, steps: ['fetch-main-history', 'install-fui', 'install', 'unit:unit:1/1', 'coverage', 'hostPaths', 'integration', 'standards'] };
     return JSON.stringify({ ...marker, sig: urgentSignature(marker, urgentKey) });
@@ -4001,8 +4012,47 @@ describe('light suite prototype evidence and urgent monitoring', () => {
     expect(prototypeLoad.testCheckEvidence(page([row(), row('spec-tests (1)', { id: 11, check_suite: undefined })]), SHA)).toBeNull();
   });
   it('retains a full failure beside light success and a light failure alone', () => {
-    expect(prototypeLoad.testCheckEvidence(page([...lightRows(), row('test', { id: 12, conclusion: 'failure', check_suite: { id: 8 } })]), SHA)).toMatchObject({ conclusion: 'failure', suiteIds: [8] });
+    expect(prototypeLoad.testCheckEvidence(page([...lightRows(), row('test', { id: 12, conclusion: 'failure', check_suite: { id: 8 } })]), SHA)).toMatchObject({ conclusion: 'failure', suiteIds: [7, 8] });
     expect(prototypeLoad.testCheckEvidence(page([row('test', { conclusion: 'failure' }), lightRows()[1]]), SHA)).toMatchObject({ conclusion: 'failure' });
+  });
+  it('binds every test suite including an ignored light success from another workflow', () => {
+    const evidence = prototypeLoad.testCheckEvidence(page([...lightRows(), row('test', { id: 1, check_suite: { id: 8 } })]), SHA);
+    const runs = { total_count: 2, workflow_runs: [
+      { check_suite_id: 7, head_sha: SHA, path: '.github/workflows/other.yml' },
+      { check_suite_id: 8, head_sha: SHA, path: '.github/workflows/ci.yml' },
+    ] };
+    expect(prototypeLoad.testWorkflowBound(evidence, runs, SHA)).toBe(false);
+    expect(evidence.suiteIds).toEqual([7, 8]);
+  });
+  it('keeps the full proof and both suite bindings for a real light run beside a full run', () => {
+    const evidence = prototypeLoad.testCheckEvidence(page([...lightRows(), row('test', { id: 1, check_suite: { id: 8 } })]), SHA);
+    expect(evidence).toMatchObject({ conclusion: 'success', id: 1, suiteIds: [7, 8] });
+    expect(prototypeLoad.testWorkflowBound(evidence, { total_count: 2, workflow_runs: [7, 8].map(check_suite_id =>
+      ({ check_suite_id, head_sha: SHA, path: '.github/workflows/ci.yml' })) }, SHA)).toBe(true);
+  });
+  it('retains a newer light failure beside a full success', () => {
+    expect(prototypeLoad.testCheckEvidence(page([row('test', { id: 1, check_suite: { id: 8 } }),
+      row('test', { conclusion: 'failure' }), lightRows()[1]]), SHA)).toMatchObject({ conclusion: 'failure' });
+  });
+  it('keeps urgent monitoring pending when a light test belongs to another workflow', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'light-binding-sweep-'));
+    try {
+      const at = '2026-11-18T12:00:00Z';
+      const load = { type: 'prototype-load.urgent', trackingId: 'binding-load', at, ref: 'lane/repair', sha: SHA, repo: 'https://example.com/o/r', clone: root,
+        registration: { clone: root, ref: 'lane/repair-m1', sha: TREE } };
+      const state = [], remove = vi.fn(), escalate = vi.fn();
+      const deps = { loads: () => [load], state: () => state, now: () => at, required: () => ['test'],
+        containsOverlay: () => true, mergedOverlay: () => false,
+        overlayState: () => ({ corrupt: false, overlays: [{ ref: load.registration.ref }] }),
+        checks: () => ({ ...page([...lightRows(), row('test', { id: 1, check_suite: { id: 8 } })]),
+          workflows: { total_count: 2, workflow_runs: [
+            { check_suite_id: 7, head_sha: SHA, path: '.github/workflows/other.yml' },
+            { check_suite_id: 8, head_sha: SHA, path: '.github/workflows/ci.yml' },
+          ] } }), remove, event: () => {}, settle: e => state.push(e), escalate };
+      expect(await urgentSweep({}, deps)).toMatchObject({ results: [{ status: 'pending' }] });
+      expect(state.some(r => r.status === 'monitoring-green')).toBe(false);
+      expect(remove).not.toHaveBeenCalled(); expect(escalate).not.toHaveBeenCalled();
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
   it('resolves the latest light rerun before ignoring its success', () => {
     expect(prototypeLoad.testCheckEvidence(page([row('test', { id: 1, conclusion: 'failure' }), ...lightRows()]), SHA)).toBeNull();

@@ -35,13 +35,15 @@ export function testCheckEvidence(data, sha) {
   // Latest run per check suite (a rerun supersedes only its own suite); another workflow's success never hides a failure.
   const bySuite = new Map();
   for (const r of runs) if (!bySuite.has(r.check_suite.id) || r.id > bySuite.get(r.check_suite.id).id) bySuite.set(r.check_suite.id, r);
+  // Light successes cannot supply proof, but their suites still require workflow binding.
+  const suiteIds = [...bySuite.keys()].sort((a, b) => a - b);
   for (const [id, r] of bySuite) {
     if (lightSuites.has(id) && r.status === 'completed' && r.conclusion === 'success') bySuite.delete(id);
   }
   const latests = [...bySuite.values()];
   if (!latests.length) return null;
   const latest = latests.find((r) => r.status !== 'completed' || r.conclusion !== 'success') ?? latests.sort((x, y) => y.id - x.id)[0];
-  return { sha: latest.head_sha, name: latest.name, status: latest.status, conclusion: latest.conclusion, id: latest.id, appId: latest.app.id, suiteIds: [...bySuite.keys()].sort((a, b) => a - b) };
+  return { sha: latest.head_sha, name: latest.name, status: latest.status, conclusion: latest.conclusion, id: latest.id, appId: latest.app.id, suiteIds };
 }
 /** Every suite behind the `test` evidence must belong to a workflow run of the expected workflow file on this exact sha.
  *  Unreadable, truncated or foreign evidence is false (fail closed). */

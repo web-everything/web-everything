@@ -804,12 +804,9 @@ export function ciGreenOnSha({ headSha, checkRuns, workflowRuns, required = CI_R
   if (relevant.some((r) => (SPEC_TESTS_MARKER.test(r.name) || requiredNames.has(r.name)) && !Number.isSafeInteger(r.check_suite?.id)))
     return { ok: false, detail: 'CI marker or required check has an unreadable suite id' };
   const lightSuites = new Set(relevant.filter((r) => SPEC_TESTS_MARKER.test(r.name)).map((r) => r.check_suite.id));
-  for (const id of lightSuites) suiteIds.delete(id);
-  if (!suiteIds.size) return { ok: false, detail: 'CI run was light; a full run or local verification is required' };
-  const sources = [];
-  // `test` is ALWAYS required: a caller may add siblings but can never swap it out.
-  for (const name of [...new Set([...CI_REQUIRED_CHECKS, ...required])]) {
-    const mine = checkRuns.filter((r) => r && typeof r === 'object' && r.name === name && r.head_sha === headSha && r.app?.id === CI_TRUSTED_APP_ID && suiteIds.has(r.check_suite?.id));
+  // Validate the newest required rows across every green suite before ignoring light proof.
+  const newestRequired = (name, suites) => {
+    const mine = checkRuns.filter((r) => r && typeof r === 'object' && r.name === name && r.head_sha === headSha && r.app?.id === CI_TRUSTED_APP_ID && suites.has(r.check_suite?.id));
     if (!mine.length) return { ok: false, detail: `no "${name}" check-run on ${headSha.slice(0, 8)}` };
     // Ordering needs trustworthy ids: any non-positive-integer or duplicated id among this check's runs refuses.
     const ids = mine.map((r) => r.id);
@@ -817,6 +814,19 @@ export function ciGreenOnSha({ headSha, checkRuns, workflowRuns, required = CI_R
     const newest = mine.reduce((a, b) => (b.id > a.id ? b : a));
     if (newest.status !== 'completed') return { ok: false, detail: `"${name}" check-run ${newest.id} on ${headSha.slice(0, 8)} is ${newest.status}, not completed` };
     if (newest.conclusion !== 'success') return { ok: false, detail: `"${name}" check-run ${newest.id} on ${headSha.slice(0, 8)} concluded ${newest.conclusion}` };
+    return newest;
+  };
+  // `test` is ALWAYS required: a caller may add siblings but can never swap it out.
+  for (const name of requiredNames) {
+    const newest = newestRequired(name, suiteIds);
+    if (newest.ok === false) return newest;
+  }
+  const fullSuiteIds = new Set([...suiteIds].filter((id) => !lightSuites.has(id)));
+  if (!fullSuiteIds.size) return { ok: false, detail: 'CI run was light; a full run or local verification is required' };
+  const sources = [];
+  for (const name of requiredNames) {
+    const newest = newestRequired(name, fullSuiteIds);
+    if (newest.ok === false) return newest;
     sources.push({ name, runId: newest.id, sha: headSha });
   }
   return { ok: true, detail: sources.map((x) => `${x.name} run ${x.runId} @ ${x.sha.slice(0, 8)}`).join(', '), sources };
