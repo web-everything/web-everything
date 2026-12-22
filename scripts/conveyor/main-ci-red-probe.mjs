@@ -89,7 +89,11 @@ export function readMainTip({ exec = execFileSyncThrottled, repoSlug = DEFAULT_R
       if (!Array.isArray(page?.check_runs)) throw new Error('main check-runs read returned no list');
       return {
         checksTotal: page.total_count,
-        checkRuns: page.check_runs.map(({ id, name, status, conclusion }) => ({ id, name, status, conclusion })),
+        checkRuns: page.check_runs.map((row) => {
+          if (!Number.isSafeInteger(row?.check_suite?.id)) throw new Error('main check-run has no numeric suite id');
+          const { id, name, status, conclusion, check_suite } = row;
+          return { id, name, status, conclusion, suite: check_suite.id };
+        }),
       };
     };
     const checks = requiredChecks ?? readRequired({ repo: repoSlug }).checks;
@@ -97,7 +101,11 @@ export function readMainTip({ exec = execFileSyncThrottled, repoSlug = DEFAULT_R
     const newest = [...runs].filter((r) => r.headSha === sha).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
     const tip = { sha, runStatus: newest?.status ?? null, ...checksOf(sha), requiredChecks: checks };
     const state = mainRedState(runs);
-    if (state.status === 'red' && state.latestRed.sha !== sha) tip.redCheckRuns = checksOf(state.latestRed.sha).checkRuns;
+    if (state.status === 'red' && state.latestRed.sha !== sha) {
+      const red = checksOf(state.latestRed.sha);
+      tip.redCheckRuns = red.checkRuns;
+      tip.redChecksTotal = red.checksTotal;
+    }
     return tip;
   } catch { return null; }
 }

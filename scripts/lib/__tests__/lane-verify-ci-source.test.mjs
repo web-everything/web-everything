@@ -287,3 +287,20 @@ describe('repoSlugFromRemote', () => {
     for (const u of ['', null, 'https://example.com/o/r.git', 'git@github.com:o', 'https://github.com/o/r/extra/more']) expect(repoSlugFromRemote(u)).toBeNull();
   });
 });
+
+
+describe('light CI verification reuse', () => {
+  const marker = run({ id: 102, name: 'spec-tests (1)' });
+  it('refuses light-only green evidence with an operator-visible light reason', () => {
+    const v = ciGreenOnSha({ headSha: SHA, workflowRuns: WF, checkRuns: [run(), marker], nowMs: 0 });
+    expect(v.ok).toBe(false); expect(v.detail).toMatch(/light/i);
+  });
+  it('accepts a full green suite beside a light suite on the same sha', () => {
+    expect(ciGreenOnSha({ headSha: SHA, workflowRuns: [...WF, wf({ id: 901, check_suite_id: 501 })],
+      checkRuns: [run(), marker, run({ id: 103, check_suite: { id: 501 } })], nowMs: 0 }).ok).toBe(true);
+  });
+  it.each(['marker', 'failed test'])('refuses a %s without a suite even beside full green evidence', missing => {
+    const bad = missing === 'marker' ? { ...marker, check_suite: undefined } : run({ id: 103, conclusion: 'failure', check_suite: undefined });
+    expect(ciGreenOnSha({ headSha: SHA, workflowRuns: WF, checkRuns: [run(), bad], nowMs: 0 }).ok).toBe(false);
+  });
+});

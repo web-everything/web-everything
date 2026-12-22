@@ -744,6 +744,9 @@ export function ciQueuedSinceMs(w) {
   return latest;
 }
 
+// Matrix jobs mark light CI; the bare skipped job belongs to full runs.
+export const SPEC_TESTS_MARKER = /^spec-tests \(\d+\)$/;
+
 /**
  * A completed, successful REQUIRED check-run on EXACTLY `headSha` is an accepted verification source. Pure, fail
  * closed: unreadable input, a missing/different-sha/pending/cancelled/failed run all refuse. When a check has several
@@ -796,6 +799,13 @@ export function ciGreenOnSha({ headSha, checkRuns, workflowRuns, required = CI_R
   // Only a GREEN ci.yml run's suite can supply the required check-runs.
   const suiteIds = new Set(green.map((w) => w.check_suite_id));
   if (!Array.isArray(required) || required.length === 0) return { ok: false, detail: 'no required CI checks configured' };
+  const requiredNames = new Set([...CI_REQUIRED_CHECKS, ...required]);
+  const relevant = checkRuns.filter((r) => r && typeof r === 'object');
+  if (relevant.some((r) => (SPEC_TESTS_MARKER.test(r.name) || requiredNames.has(r.name)) && !Number.isSafeInteger(r.check_suite?.id)))
+    return { ok: false, detail: 'CI marker or required check has an unreadable suite id' };
+  const lightSuites = new Set(relevant.filter((r) => SPEC_TESTS_MARKER.test(r.name)).map((r) => r.check_suite.id));
+  for (const id of lightSuites) suiteIds.delete(id);
+  if (!suiteIds.size) return { ok: false, detail: 'CI run was light; a full run or local verification is required' };
   const sources = [];
   // `test` is ALWAYS required: a caller may add siblings but can never swap it out.
   for (const name of [...new Set([...CI_REQUIRED_CHECKS, ...required])]) {
