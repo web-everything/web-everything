@@ -263,10 +263,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
  * Repo-scanning tests that exist but are DELIBERATELY not run by the verify scanner step, each with the reason.
  * The guard test requires every detected scanner to be in {@link REPO_SCAN_TESTS} or here — so adding a scanner
  * forces a decision, and this list is the standing record of what verify still leaves to CI.
+ * When a deferral relies on dependency selection, require a named contract test that exercises the real
+ * related-test selector for every promised dependency, and cite that test in the reason.
  * @type {Readonly<Record<string, string>>}
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
-  'scripts/readiness/__tests__/bundle-scan-tracked-sources-clean.test.mjs': 'fixed-source contract test: imports every checked source through ?raw and reads only temporary mirrors, never enumerates the repo; vitest related selects it when a source or the imported credential scanner changes',
+  'scripts/readiness/__tests__/bundle-scan-tracked-sources-clean.test.mjs': 'fixed-source contract test: imports every checked source through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects bundle-scan-tracked-sources-clean for every source and scanner dependency"',
   'scripts/readiness/__tests__/heavy-admission-sandbox-preflight.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only mkdtemp sandbox-preflight fixtures to assert tombstone cleanup and preservation; imports heavy-admission.mjs, so vitest related selects it when admission changes',
   'scripts/readiness/__tests__/heavy-admission.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only temporary admission lock fixtures to assert reclaim stays inside the granted pool; imports heavy-admission.mjs and file-locks.mjs, so vitest related selects it when either implementation changes',
   'scripts/__tests__/lane-pool-acquire-branch-missing.test.mjs': 'fixed-source integration test: extracts named Git wrappers, liveRemoteBranchProbe and laneVerdictFingerprint from lane-pool.mjs; directory reads and git operations use private temporary repositories, never a repo-wide rule scan; CI runs it and verify selects it when the test itself changes',

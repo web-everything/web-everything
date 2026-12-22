@@ -15,6 +15,8 @@ import daemonRebuildTest from '../../lib/__tests__/daemon-rebuild-overlay-main-s
 import heavyAdmissionTest from './heavy-admission.test.mjs?raw';
 import standardsRules from '../../check-standards-rules.mjs?raw';
 import { credentialBufferFinding, credentialContentFinding } from '../forge-exec-manifest.mjs';
+import contractSource from './bundle-scan-tracked-sources-clean.test.mjs?raw';
+import { buildReverseImportGraph, selectRelatedTests } from '../../lib/related-test-selection.mjs';
 
 const FILES = [
   'scripts/lib/gh-app-shim.mjs',
@@ -38,6 +40,25 @@ beforeAll(() => {
   }
 });
 afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }); });
+
+describe('deferred bundle credential contract selection', () => {
+  it('selects bundle-scan-tracked-sources-clean for every source and scanner dependency', () => {
+    const test = 'scripts/readiness/__tests__/bundle-scan-tracked-sources-clean.test.mjs';
+    const dependencies = [...FILES, 'scripts/readiness/forge-exec-manifest.mjs'];
+    // Only the contract's real imports can create edges. Dependency contents are deliberately empty:
+    // a transitive path or a literal-reference fallback must not hide a missing direct import.
+    const reverse = buildReverseImportGraph({
+      files: [test, ...dependencies],
+      readFile: file => file === test ? contractSource : '',
+    });
+    for (const dependency of dependencies) {
+      const selection = selectRelatedTests({
+        changedFiles: [dependency], reverse, maxTests: 10, maxDepth: 1,
+      });
+      expect(selection.tests, dependency).toContain(test);
+    }
+  });
+});
 
 describe('tracked sources that handle or fake credentials pass the bundle scan with no allow-list', () => {
   for (const file of FILES) {
