@@ -17,8 +17,14 @@ const DAY = 86400000;
 const validDriveRoot = v => typeof v === 'string' && v.length > 0 && isAbsolute(v) && !/[\x00-\x1f\x7f]/.test(v);
 const standard = { runs: { keepDays: 14 }, sessions: { keepDays: 30 }, runsBatchCap: 5000, runsMinAgeDays: 7 };
 const trackedPlatformPaths = new Set([PLATFORM_PREFERENCES_PATH, ...LEGACY_PLATFORM_PREFERENCES_PATHS].map(path => resolve(path)));
+const WITHHELD_ERROR_MESSAGE = '[non-string error message withheld]';
+function readField(error, key) { try { return error?.[key]; } catch { return undefined; } }
+function errorText(error) { const message = readField(error, 'message'); return typeof message === 'string' ? message : WITHHELD_ERROR_MESSAGE; }
+/** R217: error outputs are strings; redact strings and withhold every other value without conversion.
+ * Callback catches use errorText to read message once safely, including null and throwing getters.
+ */
 export function redactArchiveText(text, secrets) {
-  if (typeof text !== 'string') return text;
+  if (typeof text !== 'string') return WITHHELD_ERROR_MESSAGE;
   for (const secret of [...secrets].filter(s => typeof s === 'string' && s.length).sort((a, b) => b.length - a.length)) text = text.split(secret).join('[archive-drive]');
   return text;
 }
@@ -373,7 +379,7 @@ export async function archiveRetention(o = {}) {
                 uncoordinated++;
                 await remove(false);
               }
-            } catch (e) { if (e.code !== 'ENOENT') throw e; }
+            } catch (e) { if (readField(e, 'code') !== 'ENOENT') throw e; }
             if (removed) pending.delete(relative(source, f.path)); else out.filesRetained++;
           }
         } finally {
@@ -389,10 +395,10 @@ export async function archiveRetention(o = {}) {
         for (const dir of [...new Set(group.dirs)].sort((a, b) => b.length - a.length)) {
           try { await rmdir(dir); } catch (e) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e; }
         }
-      } catch (e) { out.errors.push(e.message); }
+      } catch (e) { out.errors.push(errorText(e)); }
     }
     await writeFile(stamp, String(now));
-  } catch (e) { out.errors.push(e.message); }
+  } catch (e) { out.errors.push(errorText(e)); }
   finally {
     out.bundles = out.bundles.map(entry => {
       const path = drive === undefined ? undefined : relative(drive, entry);
@@ -405,6 +411,6 @@ export async function archiveRetention(o = {}) {
   if (out.errors.length && out.status === 'archived') out.status = out.filesArchived ? 'partial' : 'skipped';
   const event = { kind: 'archive-retention', daemon: 'archive-retention', detail: out, filesArchived: out.filesArchived, bytesFreed: out.bytesFreed };
   // Best-effort like the restore alert: all work is done, a sync/throwing/rejecting emitter must not turn it into a crash.
-  if (!o.dryRun) { try { await (o.emit ?? (e => appendDaemonEvent(e, { env })))(event); } catch (e) { out.errors.push(redactArchiveText(`event emit failed: ${e.message}`, secrets)); } }
+  if (!o.dryRun) { try { await (o.emit ?? (e => appendDaemonEvent(e, { env })))(event); } catch (e) { out.errors.push(redactArchiveText(`event emit failed: ${errorText(e)}`, secrets)); } }
   return out;
 }
