@@ -87,7 +87,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_LENS, REVIEW_EFFECTS, SECURITY_SEAT_STEP, seatSecurityForTouchSet, securitySeatFromRun } from './review-pr.mjs';
+import { DEFAULT_LENS, REVIEW_EFFECTS, SECURITY_SEAT_STEP, scopedRereviewFacts, seatSecurityForTouchSet, securitySeatFromRun } from './review-pr.mjs';
 import { parallelSeatsEnabled, seatsByTouchSetEnabled, resolveCardOnlyReviewSettings } from '../lib/review-seat-settings.mjs';
 import { classifyFromGit, resolveUiFastLaneSettings } from '../lib/review-ui-fast-lane.mjs';
 import { planReviewDispatch } from './review-dispatch.mjs';
@@ -711,7 +711,40 @@ export async function runReviewLoopCliOnce(options) {
  *   means none filed); the real caller always passes {@link findFiledPreventionCard}.
  * @returns {Promise<{code: number, lines: string[], run: (object|null), stopped: string}>}
  */
-export async function runReviewLoopOnce({
+export async function runReviewLoopOnce(options = {}) {
+  const driven = { runId: null, run: null };
+  try { return await driveReviewRound(options, driven); }
+  finally { await recordUnpublishedShadow(driven, options); }
+}
+
+/**
+ * A round that stopped before `ledgerEvents` published nothing, so nothing is left for the shadow check to hold: run it
+ * now. Its finding rows are often the only proof that this head was reviewed, and the round budget and the red-team round
+ * cap count that proof. Runs once per call, after the LAST drive (a filed card drives the accept in a second one), and
+ * only when a drive ran: an early refusal must not record again on every daemon pass. Never throws and never writes the
+ * run record; a failed check is one `owed` line.
+ */
+async function recordUnpublishedShadow({ runId, run: last }, { store, sinks, advisoryLog = line => console.error(line) }) {
+  if (runId === null) return;
+  try {
+    const run = last ?? store.read(runId);
+    const read = run?.findings?.read;
+    const verdict = run?.verdict;
+    if (read?.scopedRereview !== 'shadow' || !verdict
+      || read.humanRequired === true || verdict.humanRequired === true
+      || (read.humanRequired !== false && verdict.humanRequired !== false)
+      || (run.effects ?? []).some(e => e.type === REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW)) return;
+    const { pr, repo } = run.input;
+    const result = await sinks[REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW]({ pr, repo, roundFacts: scopedRereviewFacts(read, verdict) });
+    if (result?.recorded !== true) throw new Error('not recorded');
+  } catch {
+    try { advisoryLog(`scoped-rereview-shadow-owed: run ${runId}; it stopped before publishing and its shadow check failed; this head may be missing from the round count`); }
+    catch { /* telemetry cannot change the review outcome */ }
+  }
+}
+
+/** The body of {@link runReviewLoopOnce}. `driven` receives the last driven run, for the step that follows every return. */
+async function driveReviewRound({
   declaration, registry, argv, store, sinks, makeJudge, mintRunId = newReviewRunId, autoConfirm = reviewLoopAutoConfirm,
   appendLearning = appendEntry, session = 'review-loop', fileItem = fileItemForPreventionViaLandingJob,
   findFiledPrevention = findFiledPreventionCard, findResumableRun = () => null, now = () => new Date().toISOString(),
@@ -728,9 +761,8 @@ export async function runReviewLoopOnce({
   recordAdvisoryLoops = recordPostAcceptAdvisoryLoops, recordAdvisoryRating = recordPostAcceptAdvisoryRating,
   advisoryLog = line => console.error(line),
   diagnostics, clock = Date.now,
-} = {}) {
+}, driven) {
   const parsed = parseOperationArgv(declaration, argv);
-  const shadowOwedLogged = new Set();
   const requiresCleanReferrals = acceptPolicy.value.unattendedAcceptRequiresCleanReferrals;
   // `filed: true` (an accept about to be recorded) admits a round-cards `changes` round only once its card is filed:
   // the run's own filing receipt names this reviewed head and this finding set. A bare `--answer=accept` has none.
@@ -757,21 +789,11 @@ export async function runReviewLoopOnce({
     // is reported on the outcome (`acceptHeld`), so a filing branch never claims an accept that did not happen.
     const acceptHeld = o.resume?.value === 'accept' ? acceptHold(o.run, { filed: true }) : null;
     const resume = acceptHeld ? null : o.resume;
+    driven.runId = o.run.id;
+    driven.run = null;
     return driveRun({ ...o, resume, autoConfirm: guardedConfirm, parallelJudges, seatLanes, clock })
-      .catch(error => ({ run: store.read(o.run.id) ?? o.run, stopped: 'refused', error, applied: [] }))
       .then(async (out) => {
-        const run = out?.run;
-        // An interrupted publish never reaches ledgerEvents. Distinguish that debt from a shadow
-        // already declared (including pending work after a killed job) or observed before confirmation.
-        if (run?.findings?.read?.scopedRereview === 'shadow' && run.verdict
-          && (run.findings.read.humanRequired === false || run.verdict.humanRequired === false)
-          && run.findings.read.humanRequired !== true && run.verdict.humanRequired !== true
-          && !(run.effects ?? []).some(e => e.type === REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW)
-          && !shadowOwedLogged.has(run.id)) {
-          shadowOwedLogged.add(run.id);
-          try { advisoryLog(`scoped-rereview-shadow-owed: run ${run.id}; publish stopped before shadow; inspect the run before retrying telemetry`); }
-          catch { /* telemetry cannot change the review outcome */ }
-        }
+        driven.run = out?.run ?? null;
         if (out.error != null) {
           // Classify at the producer before telemetry, rendering, or either filing/accept continuation.
           const stopped = ['effect-halted', 'effect-refused', 'step-refused', 'juror-timeout'].includes(out.stopped)
