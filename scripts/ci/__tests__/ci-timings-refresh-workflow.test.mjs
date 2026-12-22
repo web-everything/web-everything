@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { fileURLToPath } from 'node:url';
+import { readAuthorActorStamps } from '../../lib/review-independence.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const workflowSources = Object.fromEntries(readdirSync(join(root, '.github/workflows'))
@@ -126,6 +127,21 @@ function assertMeasurementDownload(job) {
   expect(job.steps.filter(step => step.env?.GH_TOKEN !== undefined)).toEqual([refresh]);
 }
 
+function assertMeasurementCheckout(job) {
+  const checkout = job?.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+  expect(checkout?.with).toEqual({ ref: 'main', path: 'web-everything', 'persist-credentials': false });
+}
+
+function assertCreatedPrBody(body) {
+  expect(body).toBe('Refresh unit shard timings from the latest successful main CI push.'
+    + ' Requires one report per CI unit shard and 90% current test-file coverage.'
+    + ' R1: unit, soak and integration are relative file-to-seconds maps (0–3600, at most 5000 total entries);'
+    + ' _doc, every soak entry and integration are preserved from main.'
+    + ' Artifact: one regular test-timings.json, no symlinks, under 1 MB. Requires human review.'
+    + '\n\n<!-- authored-by-actor: github-actions:ci-refresh-test-timings -->');
+  expect(readAuthorActorStamps(body)).toEqual(['github-actions:ci-refresh-test-timings']);
+}
+
 function assertChangedTimings(job) {
   const upload = job?.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
   expect(upload?.if).toBe("steps.timings.outputs.changed == 'true'");
@@ -161,6 +177,7 @@ describe('S3A workflow permissions and isolation', () => {
     expect(measure.environment).toBeUndefined();
     expect(measure.permissions).toBeUndefined();
     expect(JSON.stringify(measure)).not.toMatch(/secrets\.|create-github-app-token/);
+    assertMeasurementCheckout(measure);
     expect(publisher.needs).toBe('measure');
     expect(publisher.environment).toBe('we-app');
     expect(publisher.if).toBe("github.ref == 'refs/heads/main'");
@@ -209,6 +226,15 @@ describe('S3A workflow permissions and isolation', () => {
 });
 
 describe('measurement regression controls (workflow text copies)', () => {
+  it('rejects measurement checkout without persist-credentials', () => {
+    expect(() => assertMeasurementCheckout(measure)).not.toThrow();
+    const mutant = yaml.load(workflowSource).jobs.measure;
+    const checkout = mutant.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    expect(checkout.with['persist-credentials']).toBe(false);
+    delete checkout.with['persist-credentials'];
+    expect(() => assertMeasurementCheckout(mutant)).toThrow();
+  });
+
   it.each([
     ['removed', source => source.replace(/^          GH_TOKEN: \$\{\{ github\.token \}\}\n/m, '')],
     ['wrong expression', source => source.replace('GH_TOKEN: ${{ github.token }}', 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}')],
@@ -333,10 +359,22 @@ describe('CI timing refresh publication recovery', () => {
     expect(result.stdout).toContain('\n\n<!-- authored-by-actor: github-actions:ci-refresh-test-timings -->');
     expect(result.stdout.match(/authored-by-actor:/g)).toHaveLength(1);
     expect(result.stdout).toMatch(/unit, soak and integration.*0–3600.*5000/);
+    const body = result.stdout.match(/^CREATE pr create .* --body ([\s\S]*)/m)?.[1]?.trimEnd();
+    assertCreatedPrBody(body);
+  });
+  it('rejects a renamed author marker in a copy of the created PR body', () => {
+    const result = publicationProbe(); expect(result.status, result.stderr).toBe(0);
+    const body = result.stdout.match(/^CREATE pr create .* --body ([\s\S]*)/m)?.[1]?.trimEnd();
+    expect(() => assertCreatedPrBody(body)).not.toThrow();
+    const mutant = body.replace('authored-by-actor:', 'renamed-author-marker:');
+    expect(mutant).not.toBe(body);
+    expect(readAuthorActorStamps(mutant)).toEqual([]);
+    expect(() => assertCreatedPrBody(mutant)).toThrow();
   });
   it('holds for a human and never stamps or rewrites a branch this run did not create', () => {
     const result = publicationProbe({ exists: true }); expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/CREATE.*review:human/); expect(result.stdout).not.toMatch(/authored-by-actor|PUSH|WRITE/);
+    expect(readAuthorActorStamps(result.stdout + result.stderr)).toEqual([]);
   });
   it('holds an already-open unlabelled refresh PR for a human, and leaves a held one alone', () => {
     const bare = publicationProbe({ exists: true, open: true }); expect(bare.status, bare.stderr).toBe(0);
@@ -348,6 +386,7 @@ describe('CI timing refresh publication recovery', () => {
   it('does not create or emit a review label or author stamp when the PR is already held', () => {
     const result = publicationProbe({ exists: true, open: true, held: 1 }); expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toContain('LOOKUP'); expect(result.stdout).not.toMatch(/CREATE|EDIT|authored-by-actor/);
+    expect(readAuthorActorStamps(result.stdout + result.stderr)).toEqual([]);
   });
   it('recovers after a successful push followed by failed PR creation without rewriting the branch', () => {
     const first = publicationProbe({ failCreate: true }); expect(first.status).not.toBe(0); expect(first.stdout).toContain('PUSH');
