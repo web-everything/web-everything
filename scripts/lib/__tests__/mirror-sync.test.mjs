@@ -89,7 +89,7 @@ function fixture() {
     packResult: { status: 0, stdout: '', stderr: '' },
     emit: vi.fn(),
   };
-  mkdirSync(f.mirrorPath);
+  mkdirSync(join(f.mirrorPath, 'objects'), { recursive: true });
   mkdirSync(f.stateDir);
   f.exists = vi.fn(path => {
     expect(path).toBe(f.mirrorPath);
@@ -387,14 +387,37 @@ describe('syncMirror loose-object packing', () => {
     expect(JSON.stringify(f.log.mock.calls)).not.toContain('secret-git-output');
   });
 
-  it('a held maintenance.lock is a failed pack: git would skip with exit 0', async () => {
+  // A locked repository makes git skip with exit 0, even if the lock appears between the two runs.
+  it('exit 0 that left the loose objects in place is a failed pack', async () => {
     const f = fixture();
-    mkdirSync(join(f.mirrorPath, 'objects'));
-    writeFileSync(join(f.mirrorPath, 'objects', 'maintenance.lock'), '');
+    const loose = join(f.mirrorPath, 'objects', 'aa');
+    mkdirSync(loose);
+    writeFileSync(join(loose, 'b'.repeat(38)), '');
     expect(await f.sync({}, { logLines: 2 })).toEqual({ status: 'synced' });
-    expect(packCalls(f)).toHaveLength(0);
+    expect(packCalls(f)).toHaveLength(2);
     expect(state(f).value).toEqual({ lastSyncAt: START });
     expect(f.emit).toHaveBeenCalledWith({ type: 'mirror-pack-failed', reason: 'pack failed' });
+  });
+
+  it('a backlog above one git batch counts as packed once a full batch is gone', async () => {
+    const f = fixture();
+    const loose = join(f.mirrorPath, 'objects', 'aa');
+    mkdirSync(loose);
+    const names = Array.from({ length: 50_001 }, (_, i) => i.toString(16).padStart(38, '0'));
+    for (const name of names) writeFileSync(join(loose, name), '');
+    f.onPack = () => {
+      for (const name of names.splice(0, 50_000)) rmSync(join(loose, name));
+      return f.packResult;
+    };
+    await f.sync();
+    expect(state(f).value.lastPackAt).toBe(START);
+  }, 120_000);
+
+  it('unreadable object store is a failed pack', async () => {
+    const f = fixture();
+    rmSync(join(f.mirrorPath, 'objects'), { recursive: true });
+    expect(await f.sync({}, { logLines: 2 })).toEqual({ status: 'synced' });
+    expect(state(f).value).toEqual({ lastSyncAt: START });
   });
 
   it('pack failure with no earlier pack leaves no lastPackAt and retries after the next fetch', async () => {
@@ -464,13 +487,21 @@ describe('syncMirror loose-object packing', () => {
     const counts = () => Object.fromEntries(git([at, 'count-objects', '-v']).split('\n').map(line => line.split(': ')));
     expect(counts().count).toBe('4');
 
-    expect(await syncMirror({
-      mirrorPath: mirror, stateDir: join(root, 'state'), now: START, run, log: vi.fn(), emit: vi.fn(),
-    })).toEqual({ status: 'synced' });
+    const sync = now => syncMirror({
+      mirrorPath: mirror, stateDir: join(root, 'state'), now, run, log: vi.fn(), emit: vi.fn(),
+    });
+    const persisted = () => JSON.parse(readFileSync(join(root, 'state', 'mirror-sync.json'), 'utf8'));
+    // Real git skips a locked repository with exit 0: that must not count as a pack.
+    writeFileSync(join(mirror, 'objects', 'maintenance.lock'), '');
+    expect(await sync(START)).toEqual({ status: 'synced' });
+    expect(persisted()).toEqual({ lastSyncAt: START });
+    expect(counts().count).toBe('4');
+    rmSync(join(mirror, 'objects', 'maintenance.lock'));
+    expect(await sync(START + INTERVAL)).toEqual({ status: 'synced' });
 
     expect(counts()).toMatchObject({ count: '0', 'prune-packable': '0', 'in-pack': '4' });
     for (const object of [blob, tree, commit, unreachable]) git([at, 'cat-file', '-e', object]);
-    expect(JSON.parse(readFileSync(join(root, 'state', 'mirror-sync.json'), 'utf8')).lastPackAt).toBe(START);
+    expect(persisted().lastPackAt).toBe(START + INTERVAL);
   });
 });
 

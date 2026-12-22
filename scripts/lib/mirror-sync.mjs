@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
-  existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync,
+  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,15 @@ const nonemptyPath = value => typeof value === 'string' && value.trim().length >
 const runGit = (args, { timeoutMs }) => spawnSync('git', args, {
   encoding: 'utf8', timeout: timeoutMs, maxBuffer: 1024 * 1024, shell: false,
 });
+
+const PACK_BATCH = 50_000;
+/** Paths of the loose objects; throws when the object store cannot be read. */
+const looseObjects = mirrorPath => {
+  const objects = join(mirrorPath, 'objects');
+  return readdirSync(objects).filter(dir => /^[0-9a-f]{2}$/.test(dir))
+    .flatMap(dir => readdirSync(join(objects, dir))
+      .filter(name => /^([0-9a-f]{38}|[0-9a-f]{62})$/.test(name)).map(name => join(objects, dir, name)));
+};
 
 export function resolveMirrorSyncPolicy({ config = {}, env = process.env, platform, log } = {}) {
   return cascadePolicy('mirrorSync', config.mirrorSync, {
@@ -67,13 +76,15 @@ export async function syncMirror({
   const packLooseObjects = async () => {
     try {
       const args = [`--git-dir=${mirrorPath}`, 'maintenance', 'run', '--task=loose-objects', '--quiet'];
-      // Git skips a locked repository and still exits 0, so a held lock is not a successful pack.
-      let packed = !existsSync(join(mirrorPath, 'objects', 'maintenance.lock'));
+      const before = looseObjects(mirrorPath);
+      let packed = true;
       for (let pass = 0; packed && pass < 2; pass += 1) {
         const outcome = await run([...args], { timeoutMs: fetchTimeoutMs });
         packed = !outcome?.error && outcome?.status === 0;
       }
-      if (packed) return true;
+      // Git skips a locked repository and still exits 0, so exit status alone proves nothing:
+      // the loose files must be gone, up to the one batch git packs per run.
+      if (packed && before.filter(existsSync).length <= Math.max(0, before.length - PACK_BATCH)) return true;
     } catch { /* Git output may contain credentials; report the fixed message only. */ }
     log('mirror-sync: pack failed; retry after next fetch');
     try { await emit({ type: 'mirror-pack-failed', reason: 'pack failed' }); }
