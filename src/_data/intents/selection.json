@@ -52,7 +52,7 @@
       "components": [
         "Listbox"
       ],
-      "keyInsight": "Single or multi select via aria-multiselectable. Selection is exposed with aria-selected or aria-checked, and one of the two must be used consistently. Space toggles, Shift+Arrow and Shift+Space extend a range, Ctrl+A selects all (optional); an alternative multi-select model moves focus with Ctrl+Arrow without changing selection. Type-ahead is recommended.",
+      "keyInsight": "Single or multi select via aria-multiselectable. Selection is exposed with aria-selected or aria-checked, and one of the two must be used consistently. In the recommended multi-select model Space toggles the focused option; Shift+Arrow (optional in APG) moves focus and toggles the next or previous option, Shift+Space (optional in APG) selects the range from the most recently selected option to the focused one, and Ctrl+A selects all (optional in APG). In the alternative model, moving focus without Shift or Ctrl unselects every option except the focused one; Ctrl+Arrow moves focus without changing selection and Ctrl+Space toggles. Type-ahead is recommended.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/listbox/"
     },
     {
