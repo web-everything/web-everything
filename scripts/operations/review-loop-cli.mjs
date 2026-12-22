@@ -730,6 +730,7 @@ export async function runReviewLoopOnce({
   diagnostics, clock = Date.now,
 } = {}) {
   const parsed = parseOperationArgv(declaration, argv);
+  const shadowOwedLogged = new Set();
   const requiresCleanReferrals = acceptPolicy.value.unattendedAcceptRequiresCleanReferrals;
   // `filed: true` (an accept about to be recorded) admits a round-cards `changes` round only once its card is filed:
   // the run's own filing receipt names this reviewed head and this finding set. A bare `--answer=accept` has none.
@@ -757,7 +758,20 @@ export async function runReviewLoopOnce({
     const acceptHeld = o.resume?.value === 'accept' ? acceptHold(o.run, { filed: true }) : null;
     const resume = acceptHeld ? null : o.resume;
     return driveRun({ ...o, resume, autoConfirm: guardedConfirm, parallelJudges, seatLanes, clock })
+      .catch(error => ({ run: store.read(o.run.id) ?? o.run, stopped: 'refused', error, applied: [] }))
       .then(async (out) => {
+        const run = out?.run;
+        // An interrupted publish never reaches ledgerEvents. Distinguish that debt from a shadow
+        // already declared (including pending work after a killed job) or observed before confirmation.
+        if (run?.findings?.read?.scopedRereview === 'shadow' && run.verdict
+          && (run.findings.read.humanRequired === false || run.verdict.humanRequired === false)
+          && run.findings.read.humanRequired !== true && run.verdict.humanRequired !== true
+          && !(run.effects ?? []).some(e => e.type === REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW)
+          && !shadowOwedLogged.has(run.id)) {
+          shadowOwedLogged.add(run.id);
+          try { advisoryLog(`scoped-rereview-shadow-owed: run ${run.id}; publish stopped before shadow; inspect the run before retrying telemetry`); }
+          catch { /* telemetry cannot change the review outcome */ }
+        }
         if (out.error != null) {
           // Classify at the producer before telemetry, rendering, or either filing/accept continuation.
           const stopped = ['effect-halted', 'effect-refused', 'step-refused', 'juror-timeout'].includes(out.stopped)

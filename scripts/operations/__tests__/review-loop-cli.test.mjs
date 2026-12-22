@@ -27,6 +27,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import * as debugFs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
@@ -36,6 +37,7 @@ import { createRegistry, op } from '../registry.mjs';
 import { compute, judge, effect } from '../step-kinds.mjs';
 import { NAME_RE, createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome, parseOperationArgv } from '../cli-adapter.mjs';
+import { notApplied } from '../effect-executor.mjs';
 import { fileItemOperation } from '../file-item.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
 import { buildPreventionFilingInput, buildRoundCardsFilingInput, roundCardsFindingsFingerprint, postAcceptAdvisoryShadowReport } from '../../lib/review-loop-policy.mjs';
@@ -2637,5 +2639,116 @@ describe('REVIEW-CLI-ERROR-CLASS-HARDEN', () => {
   it('an incomplete debug write refuses instead of reporting a saved diagnostic', () => {
     const f = fixture({ io: { writeSync: () => 1 } });
     expect(f.log('fixture', new Error(SECRET))).toEqual({ ok: false, reason: 'debug-log-write-refused' });
+  });
+});
+
+describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
+  const NOW = '2026-12-22T12:00:00.000Z';
+  const policy = usePolicyFixture(NOW);
+  const SHADOW = REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW;
+  const ANSWER = { summary: 'accepted with an advisory nit', findings: [{
+    file: NET_PATHS[0], line: 1, summary: 'name could be clearer', disposition: 'nit', impactIfUnfixed: 'cosmetic',
+    introduced: true, worseThanBase: true, parallelizable: true,
+  }] };
+
+  function fixture({ mode = 'shadow', human = false, failAt, answer = ANSWER } = {}) {
+    const { declaration, registry } = registryFor({ rev: HEAD_A,
+      labels: human ? ['review:human'] : ['review:pending'], extra: { scopedRereview: mode } });
+    const store = createMemoryRunStore();
+    const seen = [];
+    const logs = [];
+    const sinks = recordingSinks(seen);
+    sinks[SHADOW] = async payload => {
+      seen.push({ type: SHADOW, payload });
+      return { recorded: true, summary: { round: 1 } };
+    };
+    if (failAt) sinks[failAt] = async () => { throw notApplied('reviewed head moved; publish refused'); };
+    const options = {
+      declaration, registry, store, sinks, argv: [...BASE_ARGV, `--cwd=${policy.root}`],
+      makeJudge: cannedJudge(answer), mintRunId: () => 'r-shadow-order',
+      now: () => NOW, clock: () => Date.parse(NOW), advisoryLog: line => logs.push(line),
+      acceptPolicy: { value: { unattendedAcceptRequiresCleanReferrals: false } },
+      appendLearning: () => { throw Error('unexpected learning write'); },
+      fileItem: () => { throw Error('unexpected card write'); },
+      readResumePr: () => { throw Error('unexpected resume read'); },
+    };
+    return { options, store, seen, logs };
+  }
+
+  it.each([ANSWER, CLEAN_ANSWER])('publishes accept before the shadow starts, and records the shadow after it', async answer => {
+    const f = fixture({ answer });
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).toBe('complete');
+    const types = f.seen.map(e => e.type);
+    expect(types.indexOf(REVIEW_EFFECTS.LABEL)).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf(SHADOW)).toBeGreaterThan(types.indexOf(REVIEW_EFFECTS.LABEL));
+    expect(types.indexOf(SHADOW)).toBeGreaterThan(types.indexOf(REVIEW_EFFECTS.LEDGER_EVENTS));
+    expect(out.run.effects.filter(e => e.type === SHADOW)).toMatchObject([
+      { step: 'ledgerEvents', status: 'applied', payload: { afterPublish: true, roundFacts: { head: HEAD_A, liveVerdict: 'accept' } } },
+    ]);
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
+  });
+
+  it('a job killed inside the shadow leaves a published verdict and a pending shadow', async () => {
+    const f = fixture();
+    let checkpoint;
+    f.options.sinks[SHADOW] = async () => {
+      checkpoint = f.store.read('r-shadow-order');
+      throw Error('simulated kill inside shadow');
+    };
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).toBe('effect-halted');
+    expect(checkpoint.effects).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: REVIEW_EFFECTS.LABEL, status: 'applied' }),
+      expect.objectContaining({ type: SHADOW, step: 'ledgerEvents', status: 'pending' }),
+    ]));
+    expect(out.run.effects.find(e => e.type === SHADOW).status).toBe('pending');
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
+  });
+
+  it.each(['shadow', 'off', 'on', undefined])('a refused publish logs owed only in shadow mode (%s)', async mode => {
+    const f = fixture({ mode: mode ?? null, failAt: REVIEW_EFFECTS.LABEL });
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).not.toBe('complete');
+    expect(out.run.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).status).toBe('failed');
+    expect(f.seen.filter(e => e.type === SHADOW)).toHaveLength(mode === 'on' ? 1 : 0);
+    const owed = f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'));
+    expect(owed).toHaveLength(mode === 'shadow' ? 1 : 0);
+    if (mode === 'shadow') expect(owed[0]).toContain('r-shadow-order');
+  });
+
+  it('a stop at stageVerdict logs the shadow as owed without running it', async () => {
+    const f = fixture({ failAt: REVIEW_EFFECTS.WRITE_UP });
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).not.toBe('complete');
+    expect(f.seen.some(e => e.type === SHADOW || e.type === REVIEW_EFFECTS.LABEL)).toBe(false);
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toHaveLength(1);
+  });
+
+  it('a person-required stop at confirm logs nothing owed; saved shadow mode survives resume and a refused publish', async () => {
+    const f = fixture({ human: true });
+    const parked = await driveReviewLoopOnce(f.options);
+    expect(parked.stopped).toBe('confirm');
+    expect(f.seen.filter(e => e.type === SHADOW)).toHaveLength(1);
+    expect(parked.run.effects.find(e => e.type === SHADOW)).toMatchObject({ step: 'advise', status: 'applied' });
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
+    const resumed = await driveReviewLoopOnce({ ...f.options,
+      argv: [`--resume=${parked.run.id}`, '--answer=accept', '--actor=fixture-human', '--reason=fixture clearance', `--cwd=${policy.root}`],
+      sinks: { ...f.options.sinks, [REVIEW_EFFECTS.LABEL]: async () => { throw notApplied('head moved'); } },
+      readResumePr: () => ({ state: 'OPEN', headRefOid: HEAD_A, labels: ['review:human'], comments: [] }),
+    });
+    expect(resumed.stopped).not.toBe('complete');
+    expect(f.seen.filter(e => e.type === SHADOW)).toHaveLength(1);
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
+  });
+
+  it('a stop before reduce logs nothing owed', async () => {
+    const f = fixture();
+    f.options.makeJudge = () => async () => { throw Error('judge unavailable before reduce'); };
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).not.toBe('complete');
+    expect(out.run.verdict).toBeFalsy();
+    expect(f.seen.some(e => e.type === SHADOW)).toBe(false);
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
   });
 });
