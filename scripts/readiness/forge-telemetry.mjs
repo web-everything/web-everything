@@ -12,12 +12,13 @@ export async function readForgeTelemetry({host='forge',exec=execFile,signal}={})
     '-o','BatchMode=yes','-o','ConnectTimeout=5',host,
     'sudo -n -u ops /usr/local/libexec/forge-exec-run.mjs telemetry',
   ],{encoding:'utf8',maxBuffer:65536,timeout:8000,signal},(error,stdout,stderr)=>{
-    if(!error)return resolve(stdout);
+    if(!error)return resolve({stdout,stderr});
     // Mark only connection-level failures (ssh exit 255, timeout kill) so the health check may re-read after a ping.
     // Oversized output and remote-command failures stay unmarked and keep failing closed.
     const failure=new Error('forge-unreachable');
     failure.detail=`${error.code===255?'ssh exit 255':error.killed?'ssh timeout':'ssh error '+(error.code??'')}: ${String(stderr||error.message||'').replace(/\s+/g,' ').trim()}`.slice(0,200);
     failure.transport=error.code===255||error.code==='ETIMEDOUT'||(error.killed===true&&error.code==null);
+    failure.answered=Number.isInteger(error.code)&&error.code!==255&&!error.killed;
     reject(failure);
   });
     // The command/argv stays legacy-compatible. Old runners ignore the stdin envelope.
@@ -26,7 +27,18 @@ export async function readForgeTelemetry({host='forge',exec=execFile,signal}={})
       child.stdin.end(JSON.stringify({capabilities:{limits:1,deploy:1}}));
     }
   });
-  return parseTelemetry(output);
+  let value;
+  try { value=parseTelemetry(output.stdout); }
+  catch(error) { error.answered=true; throw error; }
+  // Stderr is untrusted remote text. Only the bounded record-name grammar is printable.
+  const reports=String(output.stderr??'').split('\n').filter(line=>line.startsWith('forge-exec-run: telemetry-skipped'));
+  if(reports.length){
+    const match=reports.length===1&&/^forge-exec-run: telemetry-skipped count=([1-9][0-9]*) names=(r-[a-f0-9]{32}\.telemetry(?:,r-[a-f0-9]{32}\.telemetry){0,4})$/.exec(reports[0]);
+    process.stderr.write(match&&Number.isSafeInteger(Number(match[1]))
+      ? `forge-telemetry: ${host} skipped ${match[1]} unreadable telemetry record(s): ${match[2]}\n`
+      : `forge-telemetry: ${host} sent an unreadable skip report\n`);
+  }
+  return value;
 }
 /** Quick reachability probe. Never health evidence: a true result only permits one more full telemetry read. Never throws. */
 export async function pingForge({host='forge',exec=execFile}={}) {
