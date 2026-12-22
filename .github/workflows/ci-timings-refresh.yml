@@ -40,6 +40,15 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Require the workflow commit for measurement
+        if: steps.branch.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::measurement-commit-refused; inspect checkout evidence and rerun this workflow on main"' ERR
+          # Bind both jobs to the same immutable context without trusting measure outputs.
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
+          head=$(git rev-parse --verify HEAD)
+          [ "$head" = "$GITHUB_SHA" ]
       - uses: actions/setup-node@v4
         if: steps.branch.outputs.exists == 'false'
         with:
@@ -153,6 +162,11 @@ jobs:
         run: |
           set -euo pipefail
           trap 'echo "::error::timings-artifact-refused; inspect the artifact and rerun measurement; human review is required"' ERR
+          # main may have advanced since measurement. Refuse instead of publishing timings
+          # whose current-file membership and 90% coverage were checked against another commit.
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
+          head=$(git rev-parse --verify HEAD)
+          [ "$head" = "$GITHUB_SHA" ]
           target=scripts/ci/test-timings.json
           [ -d "$ARTIFACT_DIR" ] && [ ! -L "$ARTIFACT_DIR" ]
           shopt -s nullglob dotglob

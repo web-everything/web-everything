@@ -21,6 +21,7 @@ const publisher = workflow.jobs.publish;
 const steps = publisher?.steps ?? [];
 const propose = steps.find(step => step.run?.includes('gh pr create'));
 const validate = steps.find(step => step.name === 'Validate timings data');
+const measurementCommit = measure?.steps.find(step => step.name === 'Require the workflow commit for measurement');
 const evidence = steps.find(step => step.id === 'evidence');
 const mint = steps.find(step => step.id === 'publication-token');
 const PUSH = 'git push --force-with-lease=refs/heads/ci/refresh-test-timings: origin HEAD:refs/heads/ci/refresh-test-timings';
@@ -69,7 +70,7 @@ function publicationProbe({ exists = false, open = false, failCreate = false, fa
     FAIL_REMOTE: String(Number(failRemote)), DIRTY: String(Number(dirty)), HAS_ARTIFACT: String(artifact),
     OPEN_PRS: JSON.stringify(ambiguous ? [{}, {}] : open ? [{ number: 1, labels: held ? [{ name: 'review:human' }] : [] }] : []) }));
 }
-function validationProbe(mutate = () => {}, { dirty = false, failGit = false } = {}) {
+function validationProbe(mutate = () => {}, { dirty = false, failGit = false, head = sha, runSha = sha, failHead = false } = {}) {
   return fixture(root => {
     mkdirSync(join(root, 'scripts/ci'), { recursive: true });
     const dir = join(root, 'artifact');
@@ -81,14 +82,15 @@ function validationProbe(mutate = () => {}, { dirty = false, failGit = false } =
     mutate({ root, dir, candidate, value });
     const result = shell(root, validate, `
       git() {
-        [ "$FAIL_GIT" = 0 ] || return 1
         case "$1" in
-          ls-files) : ;;
+          rev-parse) [ "$*" = 'rev-parse --verify HEAD' ] && [ "$FAIL_HEAD" = 0 ] || return 1; printf '%s\\n' "$CHECKOUT_SHA" ;;
+          ls-files) echo TRACKED_FILE_LOOKUP >&2; [ "$FAIL_GIT" = 0 ] ;;
           status) if [ "$DIRTY" = 1 ]; then echo ' M other'; else echo ' M ${target}'; fi ;;
           *) return 99 ;;
         esac
       }
-    `, { ARTIFACT_DIR: dir, DIRTY: String(Number(dirty)), FAIL_GIT: String(Number(failGit)) });
+    `, { ARTIFACT_DIR: dir, DIRTY: String(Number(dirty)), FAIL_GIT: String(Number(failGit)),
+      CHECKOUT_SHA: head, GITHUB_SHA: runSha, FAIL_HEAD: String(Number(failHead)) });
     return { ...result, content: readFileSync(join(root, target), 'utf8') };
   });
 }
@@ -120,6 +122,7 @@ describe('S3A workflow permissions and isolation', () => {
   it('has only a secret-free measure and the main-only we-app publisher', () => {
     expect(Object.keys(workflow.jobs).sort()).toEqual(['measure', 'publish']);
     expect(measure.environment).toBeUndefined();
+    expect(measure.permissions).toBeUndefined();
     expect(JSON.stringify(measure)).not.toMatch(/secrets\.|create-github-app-token/);
     expect(publisher.needs).toBe('measure');
     expect(publisher.environment).toBe('we-app');
@@ -190,6 +193,35 @@ describe('S3A publication evidence (actual inline shell)', () => {
 });
 
 describe('S3A artifact validation (actual inline shell, jq only)', () => {
+  it('binds measurement and publication to the workflow commit and refuses main drift before copying', () => {
+    expect(measurementCommit, 'measurement must prove its checkout commit').toBeDefined();
+    expect(measurementCommit.if).toBe("steps.branch.outputs.exists == 'false'");
+    expect(measure.steps.indexOf(measurementCommit)).toBeGreaterThan(measure.steps.findIndex(step => step.id === 'branch'));
+    expect(measure.steps.indexOf(measurementCommit)).toBeLessThan(measure.steps.findIndex(step => step.uses?.startsWith('actions/setup-node@')));
+    const probe = (head, runSha, failHead = false) => fixture(root => shell(root, measurementCommit, `
+      git() {
+        [ "$*" = 'rev-parse --verify HEAD' ] || return 99
+        [ "$FAIL_HEAD" = 0 ] || return 1
+        printf '%s\\n' "$CHECKOUT_SHA"
+      }
+    `, { CHECKOUT_SHA: head, GITHUB_SHA: runSha, FAIL_HEAD: String(Number(failHead)) }));
+    expect(probe(sha, sha).status).toBe(0);
+    [
+      ['b'.repeat(40), sha, false], // main advanced after this workflow was triggered
+      [sha, '', false], [sha, 'unknown', false], [sha, sha, true],
+    ].forEach(([head, runSha, failHead]) => {
+      const measured = probe(head, runSha, failHead);
+      expect(measured.status).not.toBe(0);
+      expect(measured.stdout).toMatch(/measurement-commit-refused.*rerun/);
+      const published = validationProbe(() => {}, { head, runSha, failHead });
+      expect(published.status).not.toBe(0);
+      expect(published.stdout).toMatch(/timings-artifact-refused.*rerun measurement/);
+      expect(JSON.parse(published.content)).toEqual(baseline());
+    });
+    const published = validationProbe();
+    expect(published.status, published.stderr).toBe(0);
+    expect(JSON.parse(published.content).unit['tests/unit.test.mjs']).toBe(3);
+  });
   it('accepts one regular valid file and copies only its data', () => {
     const result = validationProbe(); expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.content).unit['tests/unit.test.mjs']).toBe(3);
@@ -224,6 +256,7 @@ describe('S3A artifact validation (actual inline shell, jq only)', () => {
   });
   it('refuses failed tracked-file evidence before copying', () => {
     const result = validationProbe(() => {}, { failGit: true }); expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('TRACKED_FILE_LOOKUP');
     expect(JSON.parse(result.content)).toEqual(baseline());
   });
 });
@@ -285,6 +318,51 @@ describe('CI timing refresh publication recovery', () => {
 });
 
 describe('CI timing refresh workflow never overwrites an existing refresh branch', () => {
+  it('executes branch detection for both states and refuses unreadable evidence before measurement or recovery', () => {
+    const detector = measure.steps.find(step => step.id === 'branch');
+    const probe = (refs, failRemote = false, step = detector) => fixture(root => {
+      const output = join(root, 'output'); writeFileSync(output, '');
+      const result = shell(root, step, `
+        git() {
+          [ "$*" = 'ls-remote --heads origin refs/heads/ci/refresh-test-timings' ] || return 99
+          echo REMOTE_LOOKUP >&2
+          [ "$FAIL_REMOTE" = 0 ] || return 1
+          printf '%s' "$REMOTE_REFS"
+        }
+      `, { GITHUB_OUTPUT: output, REMOTE_REFS: refs, FAIL_REMOTE: String(Number(failRemote)) });
+      return { ...result, output: readFileSync(output, 'utf8') };
+    });
+    const absent = probe('');
+    expect(absent.status, absent.stderr).toBe(0);
+    expect(absent.stderr).toContain('REMOTE_LOOKUP');
+    expect(absent.output).toBe('exists=false\n');
+    const present = probe(`${sha}\trefs/heads/ci/refresh-test-timings\n`);
+    expect(present.status, present.stderr).toBe(0);
+    expect(present.stderr).toContain('REMOTE_LOOKUP');
+    expect(present.output).toBe('exists=true\n');
+    expect(present.stdout).toContain('defer measurement and resume publication');
+    const recovery = publicationProbe({ exists: true, artifact: false });
+    expect(recovery.status, recovery.stderr).toBe(0);
+    expect(recovery.stdout).toContain('CREATE');
+    expect(recovery.stdout).not.toMatch(/PUSH|WRITE/);
+    const fresh = publicationProbe({ exists: false });
+    expect(fresh.status, fresh.stderr).toBe(0);
+    expect(fresh.stdout).toMatch(/PUSH/);
+    [
+      ['', true], ['unknown', false], [`${sha}\trefs/heads/other\n`, false],
+      [`${sha}\trefs/heads/ci/refresh-test-timings\n${sha}\trefs/heads/ci/refresh-test-timings\n`, false],
+    ].forEach(([refs, failRemote]) => {
+      const result = probe(refs, failRemote);
+      expect(result.status).not.toBe(0);
+      expect(result.output).toBe('');
+    });
+    // Both constant-output regressions must be caught by the same executable observations.
+    ['true', 'false'].forEach(state => {
+      const mutant = { run: `echo 'exists=${state}' >> "$GITHUB_OUTPUT"` };
+      expect([probe('', false, mutant).output, probe(`${sha}\trefs/heads/ci/refresh-test-timings\n`, false, mutant).output])
+        .not.toEqual(['exists=false\n', 'exists=true\n']);
+    });
+  });
   it('checks the branch after checkout and skips measurement when it exists', () => {
     expect(measure).toBeDefined();
     expect(measure.steps[1].id).toBe('branch');

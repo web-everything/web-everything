@@ -17,7 +17,7 @@ const FUI = 'frontier-ui/frontierui';
 const FUI_TOKEN = '${{ secrets.FUI_READ_TOKEN }}';
 // R5: pin the ENTIRE reviewed publish job, including its inline shell, action inputs and credentials.
 // A change to this hash requires human review of the complete secret-bearing job.
-const PUBLISH_SHA256 = 'e5cc0b715015d5454c47f7c8e542f2f4ac3cef8fa5f9d36193fb3ac704846fd9';
+const PUBLISH_SHA256 = 'c8050b7440359b002070dcd7656bfc825885dabca5757880d9d06c90022cd6fe';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const files = readdirSync(join(root, '.github/workflows')).filter(file => /\.ya?ml$/.test(file));
 const REACHABLE = ['pull_request', 'pull_request_target', 'merge_group', 'workflow_call', 'workflow_dispatch'];
@@ -46,6 +46,7 @@ export function fleetKeyViolations(doc, file = 'fixture.yml') {
     if (JSON.stringify(Object.keys(doc.jobs).sort()) !== JSON.stringify(['measure', 'publish'])) out.push(`${file}: unapproved jobs`);
     if (Object.keys(doc).some(key => !['name', 'on', 'permissions', 'concurrency', 'jobs'].includes(key))) out.push(`${file}: unapproved workflow setting`);
     if (JSON.stringify(doc.permissions) !== JSON.stringify({ actions: 'read', contents: 'read' })) out.push(`${file}: unapproved permissions`);
+    if (Object.hasOwn(doc.jobs.measure ?? {}, 'permissions')) out.push(`${file}: measure must inherit workflow permissions`);
     if (JSON.stringify(doc.concurrency) !== JSON.stringify({ group: 'ci-refresh-test-timings', 'cancel-in-progress': false })) out.push(`${file}: publication lock missing`);
   }
   if (!isPrReachable(doc) && !timing) return out;
@@ -154,6 +155,16 @@ describe('real workflows', () => {
 
 // Parse a fresh workflow document for every mutation so cases cannot alter each other.
 describe('S3A publish allowlist rejects every widening', () => {
+  it('refuses measurement permission overrides and preserves inherited read-only permissions', () => {
+    const doc = parse(source('ci-timings-refresh.yml'));
+    expect(fleetKeyViolations(doc, 'ci-timings-refresh.yml')).toEqual([]);
+    [{ contents: 'write', actions: 'read' }, { actions: 'write' }, 'write-all', {}, null].forEach(permissions => {
+      const mutated = structuredClone(doc);
+      mutated.jobs.measure.permissions = permissions;
+      expect(fleetKeyViolations(mutated, 'ci-timings-refresh.yml').join('\n'))
+        .toMatch(/measure must inherit workflow permissions/);
+    });
+  });
   const cases = [
     ['no environment', job => { delete job.environment; }],
     ['another environment', job => { job.environment = 'production'; }],
