@@ -1,12 +1,16 @@
 ---
 bornAs: xesc4pv
 kind: task
-status: open
+status: resolved
 dateOpened: "2026-09-06"
+dateStarted: "2026-12-22"
+dateResolved: "2026-12-22"
+graduatedTo: none
 tags: []
 scope:
   - we:conformance-vectors/
   - we:src/_includes/project-webdirectives.njk
+  - we:src/_includes/project-webexpressions.njk
   - fui:plugs/webdirectives/ssr/
 ---
 

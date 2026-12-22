@@ -1,9 +1,13 @@
 ---
 bornAs: xfuqyxi
 kind: decision
-status: open
-scope: ["we:conformance-vectors/webdirectives-ssr.vectors.json", "frontierui:plugs/webdirectives/ssr/"]
+status: resolved
+scope: ["we:conformance-vectors/webdirectives-ssr.vectors.json", "we:src/_includes/project-webdirectives.njk", "we:src/_includes/project-webexpressions.njk", "frontierui:plugs/webdirectives/ssr/"]
 dateOpened: "2026-09-07"
+dateStarted: "2026-12-22"
+dateResolved: "2026-12-22"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#ssr-external-io-standard-renderers-conform"
 tags: []
 ---
 
