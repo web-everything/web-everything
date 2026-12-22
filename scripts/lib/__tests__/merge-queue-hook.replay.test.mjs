@@ -326,7 +326,7 @@ describe('R761 step 0 — fail-open guards', () => {
     const head = 'a'.repeat(40), base = 'b'.repeat(40);
     const calls = [], warnings = [], rebases = [], reruns = [];
     const candidate = { num: 7, repo: REPO, headSha: head };
-    const dependencies = {
+    const dependencies = { drainClearanceAtWrite: () => ({ action: 'merge' }),
       assertCapability,
       approvedHeadSetting: resolveSkipRebaseApprovedHumanSurface({
         env: { WE_MERGE_QUEUE_SKIP_REBASE_APPROVED_HUMAN_SURFACE: override },

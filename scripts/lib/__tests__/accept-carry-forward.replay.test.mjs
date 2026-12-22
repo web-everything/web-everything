@@ -1,3 +1,4 @@
+import { clearanceCarryFixture } from './fixtures/clearance-ledger-rows.mjs';
 /**
  * Card xu7kxtt (#5472, ruling P4) — replay fixtures for the accept carry-forward rule and its two consumers:
  * the restamp decision (review-set-label) and the review daemon's carry sweep. Live case: PR #4535, 2026-10-09.
@@ -1150,20 +1151,20 @@ describe('carryHumanClearanceOnIdenticalDiff — the drain\'s anti-test-gaming c
   const clear = (over = '') => ({ id: 'IC_human_clearance', author: { login: 'chalbert' }, createdAt: '2026-10-09T13:58:47Z',
     body: `✅ review — cleared\n<!-- reviewed-sha: ${OLD} -->\n<!-- reviewed-diff: ${FP} -->${over}\n<!-- cleared-human: chalbert -->` });
   const agentAccept = () => ({ author: BOT, createdAt: '2026-10-09T13:58:47Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->\n<!-- reviewed-diff: ${FP} -->` });
-  const base = () => ({ setting: 'on', comments: [clear()], reviews: [], humanClearedSha: OLD, headSha: NEW, pinnedHeadSha: NEW, netDiffText: { scored: true, text: TEXT, rev: NEW } });
+  const base = () => ({ setting: 'on', comments: [clear()], reviews: [], humanClearedSha: OLD, headSha: NEW, pinnedHeadSha: NEW, netDiffText: { scored: true, text: TEXT, rev: NEW }, proveClearance: () => ({ status: 'proven' }) });
   const run = (over = {}) => carryHumanClearanceOnIdenticalDiff({ ...base(), ...over });
 
   it.each([true, false])('numbering fallback records only an exact proof (proof ok: %s)', ok => {
     const comments = [clear()];
     const posted = [];
     const result = run({ comments, netDiffText: { scored: true, text: `${TEXT}+numbered\n`, rev: NEW },
-      applyNumberingCarry: evidence => applyHumanClearanceCarry({ evidence, pr: 5414, numberingOnly: true,
+      applyNumberingCarry: evidence => applyHumanClearanceCarry(clearanceCarryFixture({ evidence, pr: 5414, numberingOnly: true,
         mechanicalCarry: { value: 'trust-drain-record', source: 'test' },
         setting: { value: true, source: 'standard' }, numberingSetting: { value: true, source: 'standard' }, log: () => {},
         exec: (cmd, args) => { posted.push([cmd, args]); return ''; },
         proveNumbering: () => ({ ok, reason: ok ? 'exact numbering' : 'unrelated byte' }),
         readNumberingLiveEvidence: () => ({ headSha: NEW, comments, reviews: [] }),
-      }),
+      })),
     });
     expect(result.carried).toBe(ok);
     expect(posted).toHaveLength(ok ? 1 : 0);

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decideWaiverClearanceLapse } from '../merge-ai-prs.mjs';
 import { classifySkipReason } from '../lib/drain-skip-reasons.mjs';
+import { clearanceLedgerRows } from '../lib/__tests__/fixtures/clearance-ledger-rows.mjs';
 
 const HEAD = 'a'.repeat(40);
 const CLEARED = 'c'.repeat(40);
@@ -13,7 +14,8 @@ const clearance = (head, author = 'chalbert', extra = '') => ({
 function fixture({ head = HEAD, comments = [], exec, readComments, expectedHeadSha = HEAD } = {}) {
   const run = vi.fn(exec ?? (() => JSON.stringify({ headRefOid: head })));
   const read = vi.fn(readComments ?? (() => comments));
-  const result = decideWaiverClearanceLapse({ pr: 3432, repo: 'fixture/repo', expectedHeadSha, exec: run, readComments: read });
+  const result = decideWaiverClearanceLapse({ pr: 3432, repo: 'fixture/repo', expectedHeadSha, exec: run, readComments: read,
+    readLedgerEvents: () => clearanceLedgerRows({ repo: 'fixture/repo', pr: 3432, headSha: HEAD }) });
   return { result, run, read };
 }
 

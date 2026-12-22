@@ -53,6 +53,7 @@ import {
 import { compareCarryFingerprints, ensureCommitReadable, liveCarryFingerprints, proveReplayEquivalent, resolveCarryEquivalenceSetting } from './carry-equivalence.mjs';
 import { isNumberingTolerableLaterBody, proveNumberingOnlyMove, resolveNumberingHumanClearanceSetting } from './numbering-carry.mjs';
 import { latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
+import { proveClearanceHead } from './clearance-ledger-proof.mjs';
 
 export const HUMAN_CLEARANCE_CARRY_SETTINGS_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'settings', 'human-clearance-carry.json');
 export const HUMAN_CLEARANCE_CARRY_ENV = 'WE_REVIEW_HUMAN_CLEARANCE_CARRY';
@@ -101,6 +102,23 @@ export function latestHumanClearance(comments) {
   const clearance = parseOperatorClearance([latest]);
   if (!clearance) return null;
   return { sha, diff: parseReviewedDiff([latest]), contribution: parseReviewedContribution([latest]), actor: sanitizeActor(clearance.actor), sourceId: latestHumanClearanceSourceId(list) };
+}
+
+/** The original comment a carry cites, including that comment's own immutable head and diff. */
+export function humanClearanceSource(comments) {
+  const id = latestHumanClearanceSourceId(comments);
+  if (!buildClearedFromMarker(id) || !Array.isArray(comments)) return null;
+  const sources = comments.filter(comment => comment?.id === id);
+  if (sources.length !== 1) return null;
+  const sha = parseReviewedSha(sources);
+  return /^[0-9a-f]{40}$/.test(sha ?? '') ? { id, sha, diff: parseReviewedDiff(sources) } : null;
+}
+
+/** Declared ledger identity is diagnostic evidence, never an authorization condition. */
+export function logClearanceProof({ proof, repo, pr, headSha, log = line => process.stderr.write(line) }) {
+  const actor = row => sanitizeActor(row?.actor?.declared || 'unavailable');
+  const channel = row => sanitizeActor(row?.actor?.channel || 'unavailable');
+  log(`  human-clearance-ledger ${repo || ''}#${pr} ${String(headSha).slice(0, 9)}: ${proof.status} — ${proof.reason}; verdict actor=${actor(proof.verdict)} channel=${channel(proof.verdict)}; approval actor=${actor(proof.approval)} channel=${channel(proof.approval)}\n`);
 }
 
 /**
@@ -371,6 +389,7 @@ function liveCarryChange({ readLiveEvidence, carried }) {
  */
 export function applyHumanClearanceCarry({
   evidence, pr, repo = null, cwd, exec, dryRun = false, mainRef = 'refs/remotes/origin/main', readLiveEvidence = null, readNumberingLiveEvidence = null,
+  readLedgerEvents, ledgerRepo = repo,
   equivalence = resolveCarryEquivalenceSetting().value, proveNumbering = proveNumberingOnlyMove,
   numberingSetting = resolveNumberingHumanClearanceSetting(), numberingOnly = false,
   netPatchSetting = resolveIdenticalNetPatchSetting(),
@@ -400,6 +419,16 @@ export function applyHumanClearanceCarry({
     log(`  human-clearance-carry ${tag}: NOT carried (humanClearance.mechanicalCarry=refuse) — reviewed diff changed; a human must re-approve\n`);
     return null;
   }
+  const source = evidence.humanClearanceSource;
+  if (!source || source.id !== sourceId) {
+    log(`  human-clearance-carry ${tag}: NOT carried — missing or mismatched cited clearance source\n`);
+    return null;
+  }
+  const proof = proveClearanceHead({ repo: ledgerRepo, pr, headSha: source.sha, sourceDiff: source.diff, readEvents: readLedgerEvents });
+  logClearanceProof({ proof, repo: ledgerRepo, pr, headSha: source.sha, log });
+  if (proof.status === 'unreadable') return { action: 'defer', applyLabel: null,
+    reason: `human clearance unproven (verdict ledger: ${proof.reason}) — merge deferred this pass` };
+  if (proof.status !== 'proven') return null;
   const carried = { fromSha: d.fromSha, toSha: d.toSha, fingerprint: d.fingerprint, actor: d.actor, tier: d.tier, mechanicalReason: d.mechanicalReason, recorded: false };
   // The proof is slow (fetches, blob reads): a hold posted meanwhile would sit BEFORE this record and read as
   // superseded. Numbering and tree identity never record without a live re-read — checked before the dry

@@ -1,3 +1,4 @@
+import { clearanceCarryFixture } from './fixtures/clearance-ledger-rows.mjs';
 import { it, expect } from 'vitest';
 import { proveIdenticalNetPatch, resolveIdenticalNetPatchSetting } from '../identical-net-patch.mjs';
 const a = 'a'.repeat(40), b = 'b'.repeat(40), base = 'c'.repeat(40);
@@ -24,9 +25,9 @@ it('review regressions: rejects moving an approved edit between identical blocks
       const comments = [{ id: 'IC_clearance', author: { login: 'chalbert' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${a} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(oldDiff)} -->${human ? '\n<!-- cleared-human: chalbert -->' : ''}` }];
       const writes = [], state = { headRefOid: b, labels: ['review:pending'], comments };
       const writerExec = (cmd, args, opts) => cmd === 'git' ? run(cmd, args, opts) : writes.push(args);
-      expect(applyHumanClearanceCarry({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr, repo: 'owner/repo', exec: writerExec, log: () => {},
+      expect(applyHumanClearanceCarry(clearanceCarryFixture({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr, repo: 'owner/repo', exec: writerExec, log: () => {},
         evidence: { humanClearance: latestHumanClearance(comments), headSha: b, headDiffSha: b, headDiff },
-        readLiveEvidence: () => ({ headSha: b, comments, reviews: [] }) })).toBeNull();
+        readLiveEvidence: () => ({ headSha: b, comments, reviews: [] }) }))).toBeNull();
       // A definitive numbering refusal: the stub git cannot serve that proof, and an unreadable one stays retryable.
       expect(restampAfterNumbering({ repo: 'owner/repo', pr, exec: run, state, reviews: [],
         prove: () => ({ ok: false, reason: 'not a numbering-only move' }),
@@ -183,9 +184,9 @@ it.each([
       const comments = [{ id: 'IC_clearance', author: { login: 'chalbert' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${from} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(oldDiff)} -->${human ? '\n<!-- cleared-human: chalbert -->' : ''}` }];
       const writes = [], state = { headRefOid: to, labels: ['review:pending'], comments };
       const writerExec = (cmd, args, opts) => cmd === 'git' ? exec(cmd, args, opts) : writes.push(args);
-      const result = applyHumanClearanceCarry({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr: 5463, repo: 'owner/repo', cwd: dir, exec: writerExec, log: () => {},
+      const result = applyHumanClearanceCarry(clearanceCarryFixture({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr: 5463, repo: 'owner/repo', cwd: dir, exec: writerExec, log: () => {},
         evidence: { humanClearance: latestHumanClearance(comments), headSha: to, headDiffSha: to, headDiff },
-        readLiveEvidence: () => ({ headSha: to, comments, reviews: [] }) });
+        readLiveEvidence: () => ({ headSha: to, comments, reviews: [] }) }));
       expect(result).toBeNull();
       const restamp = restampAfterNumbering({ repo: 'owner/repo', pr: human ? 5464 : 5463, cwd: dir, exec, state, reviews: [],
         guardReferrals: () => {}, readNetDiff: () => ({ scored: true, text: headDiff }),
@@ -220,12 +221,12 @@ function offsetRebaseFixture({ defaultRefuse = false, tier = 'net-patch' } = {})
       const comments = [original], writes = [], logs = [];
       const live = () => ({ headSha: to, comments, reviews: [] });
       if (human) {
-        const result = applyHumanClearanceCarry({ ...(defaultRefuse ? {} : { mechanicalCarry: { value: 'trust-drain-record', source: 'test' } }), netPatchSetting: { value: tier === 'net-patch', source: 'test' }, equivalence: 'contribution', pr: 5195, repo: 'owner/repo', cwd: dir, log: line => logs.push(line),
+        const result = applyHumanClearanceCarry(clearanceCarryFixture({ ...(defaultRefuse ? {} : { mechanicalCarry: { value: 'trust-drain-record', source: 'test' } }), netPatchSetting: { value: tier === 'net-patch', source: 'test' }, equivalence: 'contribution', pr: 5195, repo: 'owner/repo', cwd: dir, log: line => logs.push(line),
           evidence: { humanClearance: { ...latestHumanClearance(comments), ...liveCarryFingerprints(oldDiff) }, headSha: to, headDiffSha: to, headDiff },
           readLiveEvidence: live, exec: (cmd, args, opts) => {
             if (cmd === 'git') return exec(cmd, args, opts);
             writes.push(args[args.indexOf('--body') + 1]); return '';
-          } });
+          } }));
         if (defaultRefuse) {
           expect(result).toBeNull();
           expect(logs.some(line => line.includes('humanClearance.mechanicalCarry=refuse'))).toBe(true);
@@ -240,9 +241,9 @@ function offsetRebaseFixture({ defaultRefuse = false, tier = 'net-patch' } = {})
         expect(writes[0]).toContain(buildClearedFromMarker(original.id));
         expect(writes[0]).toContain('cleared-human: chalbert');
         const objection = { author: { login: 'chalbert' }, body: 'Do not land this.' };
-        const held = applyHumanClearanceCarry({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr: 5195, repo: 'owner/repo', cwd: dir, log: () => {},
+        const held = applyHumanClearanceCarry(clearanceCarryFixture({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr: 5195, repo: 'owner/repo', cwd: dir, log: () => {},
           evidence: { humanClearance: latestHumanClearance(comments), headSha: to, headDiffSha: to, headDiff },
-          exec, readLiveEvidence: () => ({ ...live(), comments: [...comments, objection] }) });
+          exec, readLiveEvidence: () => ({ ...live(), comments: [...comments, objection] }) }));
         expect(held?.action).toBe('defer');
       } else {
         const result = restampAfterNumbering({ repo: 'owner/repo', pr: 5195, cwd: dir, exec,

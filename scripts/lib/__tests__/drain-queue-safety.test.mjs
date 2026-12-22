@@ -161,7 +161,7 @@ describe('merge-queue same-head failure admission', () => {
         const source = readFileSync(new URL('../../merge-ai-prs.mjs', import.meta.url), 'utf8');
         const holdStart = source.indexOf('  const approvedHeadHold = ');
         const holdEnd = source.indexOf('  const prestageSetting = ', holdStart);
-        const dependencies = {
+        const dependencies = { drainClearanceAtWrite: () => ({ action: 'merge' }),
           approvedHeadSetting: { value: 'on', source: 'settings' },
           mergeStrategy: { queueOwnsFreshness: () => true }, isLocalRepo: () => true,
           siblingCloneDir: () => null, readApprovedHumanSurfaceHold, AS_JSON: false,
@@ -173,7 +173,7 @@ describe('merge-queue same-head failure admission', () => {
           source.slice(holdStart, holdEnd) + '\nreturn approvedHeadHold;')(...Object.values(dependencies));
         const start = source.indexOf('  function enqueueWithSameHeadGuard(');
         const end = source.indexOf('  // xym8nt4 — post-approval', start);
-        const wiring = { ...dependencies, mqFailureRoutes: { add: () => false }, assertCapability, DRY_RUN: false, mqSameHeadRefreshStore: f.store,
+        const wiring = { drainClearanceAtWrite: () => ({ action: 'merge' }), ...dependencies, mqFailureRoutes: { add: () => false }, assertCapability, DRY_RUN: false, mqSameHeadRefreshStore: f.store,
           execFileSyncThrottled: exec, createMqLiveReader: (reader = exec) => queueSafety.createMqLiveReader(reader),
           readCompletePrComments, readPinnedChangedFiles,
           readDrainQueueSafety: () => ({ value: { waitForRedTeamBeforeEnqueue: true } }),
@@ -324,10 +324,10 @@ describe('merge-queue same-head failure admission', () => {
         expect(start).toBeGreaterThan(0);
         expect(end).toBeGreaterThan(start);
         const stderr = { write: vi.fn() };
-        const makeHold = new Function('approvedHeadSetting', 'mergeStrategy', 'isLocalRepo', 'siblingCloneDir',
+        const makeHold = new Function('drainClearanceAtWrite', 'approvedHeadSetting', 'mergeStrategy', 'isLocalRepo', 'siblingCloneDir',
           'readApprovedHumanSurfaceHold', 'AS_JSON', 'process', 'repoTag', 'localSlug', 'readGh', 'execFileSync', 'createMqLiveReader',
           source.slice(start, end) + '\nreturn approvedHeadHold;');
-        f.approvedHeadHold = makeHold({ value: 'on', source: 'settings' }, { queueOwnsFreshness: () => true },
+        f.approvedHeadHold = makeHold(() => ({ action: 'merge' }), { value: 'on', source: 'settings' }, { queueOwnsFreshness: () => true },
           () => true, () => null, readApprovedHumanSurfaceHold, false, { cwd: () => '/fixture', stderr },
           () => '', repo, readGh, git, queueSafety.createMqLiveReader);
         try {
@@ -371,10 +371,10 @@ describe('merge-queue same-head failure admission', () => {
         const readHold = vi.fn(() => ({ hold: false }));
         const stderr = { write: vi.fn() };
         // Execute the production closure with hermetic dependencies; importing the CLI runs its driver.
-        const makeHold = new Function('approvedHeadSetting', 'mergeStrategy', 'isLocalRepo', 'siblingCloneDir',
+        const makeHold = new Function('drainClearanceAtWrite', 'approvedHeadSetting', 'mergeStrategy', 'isLocalRepo', 'siblingCloneDir',
           'readApprovedHumanSurfaceHold', 'AS_JSON', 'process', 'repoTag', 'localSlug',
           source.slice(start, end) + '\nreturn approvedHeadHold;');
-        f.approvedHeadHold = makeHold(setting, { queueOwnsFreshness: () => true }, () => true, () => null,
+        f.approvedHeadHold = makeHold(() => ({ action: 'merge' }), setting, { queueOwnsFreshness: () => true }, () => true, () => null,
           readHold, false, { cwd: () => '/fixture', stderr }, () => '', repo);
         expect(f.approvedHeadHold({ repo, num: pr }, head)).toBe(false);
         readHold.mockClear();

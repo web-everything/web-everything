@@ -1,3 +1,4 @@
+import { clearanceCarryFixture, clearanceDrainFixture, clearanceLedgerRows } from './fixtures/clearance-ledger-rows.mjs';
 /**
  * #xnqxtdy — a recorded human clearance carries across a merge-of-main head move with a byte-identical net diff.
  * Pure decision, the real-git mechanical proof, the drain gate wiring (permission-change PR), and the replay of
@@ -38,12 +39,12 @@ describe('accepted never started human live guard', () => {
         if (cmd === 'git' && args[0] === 'rev-parse' && args[1] === '--verify') return 'f'.repeat(40);
         throw Error('unexpected IO');
       });
-      const result = applyHumanClearanceCarry({ evidence: { humanClearance: { sha: chainA, diff: FP,
+      const result = applyHumanClearanceCarry(clearanceCarryFixture({ evidence: { humanClearance: { sha: chainA, diff: FP,
         actor: 'chalbert', sourceId: 'IC_clearance' }, headSha: chainC, headDiffSha: chainC, headDiff: DIFF },
         pr: 9, repo: 'fixture/repo', cwd, exec, setting: ON, mechanicalCarry: TRUST_DRAIN, equivalence: 'strict',
         netPatchSetting: { value: false, source: 'fixture' }, numberingSetting: { value: false, source: 'fixture' },
         proveNumbering: () => ({ ok: false, reason: 'fixture: not numbering' }), log: vi.fn(),
-        readLiveEvidence: () => ({ headSha: chainC, comments, reviews: [] }) });
+        readLiveEvidence: () => ({ headSha: chainC, comments, reviews: [] }) }));
       if (kind === 'valid') {
         expect(result).toMatchObject({ carried: { recorded: true, fromSha: chainA, toSha: chainC } });
         expect(exec.mock.calls.filter(([cmd]) => cmd === 'gh')).toHaveLength(1);
@@ -212,11 +213,11 @@ describe('default main ref (isolated real git)', () => {
     const r = fixture();
     try {
       r.git('update-ref', 'refs/tags/origin/main', r.m0);
-      const options = { ...r, pr: 9, repo: 'fixture/repo', dryRun: true, setting: ON,
+      const options = clearanceCarryFixture({ ...r, pr: 9, repo: 'fixture/repo', dryRun: true, setting: ON,
         mechanicalCarry: TRUST_DRAIN, equivalence: 'strict', log: quiet,
         numberingSetting: { value: false, source: 'fixture' }, netPatchSetting: { value: true, source: 'fixture' },
         proveNumbering: () => { throw Error('unexpected numbering proof'); },
-        readLiveEvidence: () => ({ headSha: r.toSha, comments: [clearHumanComment(r.fromSha, r.evidence.humanClearance.diff)], reviews: [] }) };
+        readLiveEvidence: () => ({ headSha: r.toSha, comments: [clearHumanComment(r.fromSha, r.evidence.humanClearance.diff)], reviews: [] }) });
       const routes = [
         [applyHumanClearanceCarry, { carried: { recorded: false, tier: 'net-patch' } }],
         [proveHumanClearanceCarry, { carry: true, tier: 'net-patch' }],
@@ -464,7 +465,7 @@ describe('replay WE PR #4722 (e125ac999 → de961efb5)', () => {
       const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
       const opts = { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec,
         netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } };
-      const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true }, opts);
+      const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true }, clearanceDrainFixture(opts));
       expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human, humanClearanceLapsed: true });
       expect(gate.carriedClearance).toMatchObject({ fromSha: from, toSha: PR4722.head, fingerprint: PR4722.fp, recorded: true });
       expect(posted).toHaveLength(1);
@@ -478,11 +479,11 @@ describe('replay WE PR #4722 (e125ac999 → de961efb5)', () => {
     const posted = [];
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp)] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
-    const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, {
+    const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, clearanceDrainFixture({
       pr: 4722, repo: 'web-everything/web-everything', local: true, files: ['.github/workflows/merge-gate.yml'], filesComplete: true, listedHeadSha: PR4722.head, exec,
       netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }),
       carry: { setting: ON, log: quiet },
-    });
+    }));
     expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human, reason: expect.stringContaining('human-only:') });
     expect(posted).toHaveLength(0);
     expect(gate.carriedClearance).toBeUndefined();
@@ -492,7 +493,7 @@ describe('replay WE PR #4722 (e125ac999 → de961efb5)', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp), restampComment] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: { value: false, source: 'env' }, log: quiet } });
+      clearanceDrainFixture({ files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: { value: false, source: 'env' }, log: quiet } }));
     expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human });
     expect(gate.reason).toContain('human clearance lapsed');
   });
@@ -504,7 +505,7 @@ describe('drain gate: what does NOT carry', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp)] };
     const exec = graphExec({ parents: over.parents || pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: over.diff || PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
+      clearanceDrainFixture({ files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: over.diff || PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } }));
     return { gate, posted };
   };
   it('a changed net diff re-parks review:human, no record', () => {
@@ -529,14 +530,14 @@ describe('drain gate: what does NOT carry', () => {
     // PR #4631 round 7: such a diff is not the live head's own, so it is a read miss — the pass parks without re-labelling
     // (UNVERIFIED, `applyLabel: null`), exactly as for any other diff that was not read at the head.
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: tip || 'origin/lane/x', revSha: tip || undefined }), carry: { setting: ON, log: quiet } });
+      clearanceDrainFixture({ files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: tip || 'origin/lane/x', revSha: tip || undefined }), carry: { setting: ON, log: quiet } }));
     expect(gate).toMatchObject({ action: 'park', applyLabel: null });
     expect(gate.carriedClearance).toBeUndefined();
     expect(posted).toHaveLength(0);
   });
   it('a failed record write defers without a label change', () => {
-    const r = applyHumanClearanceCarry({ evidence: { humanClearance: { sha: PR4722.e125, diff: PR4722.fp, actor: 'chalbert', sourceId: 'IC_clearance' }, headSha: PR4722.head, headDiff: PR4722.fp, headDiffSha: PR4722.head },
-      pr: 1, exec: graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: () => { throw new Error('gh 502'); } }), setting: ON, log: quiet });
+    const r = applyHumanClearanceCarry(clearanceCarryFixture({ evidence: { humanClearance: { sha: PR4722.e125, diff: PR4722.fp, actor: 'chalbert', sourceId: 'IC_clearance' }, headSha: PR4722.head, headDiff: PR4722.fp, headDiffSha: PR4722.head },
+      pr: 1, exec: graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: () => { throw new Error('gh 502'); } }), setting: ON, log: quiet }));
     expect(r).toMatchObject({ action: 'defer', applyLabel: null });
   });
   it('a diff-less human clearance after an older accept that HAD a diff does not carry (no record)', () => {
@@ -544,7 +545,7 @@ describe('drain gate: what does NOT carry', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [plainAccept(PR4722.r1, PR4722.fp), clearHumanComment(PR4722.e125, null)] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
+      clearanceDrainFixture({ files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } }));
     expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human });
     expect(gate.carriedClearance).toBeUndefined();
     expect(posted).toHaveLength(0);
@@ -555,7 +556,7 @@ describe('drain gate: what does NOT carry', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp), forged] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment: (b) => posted.push(b), view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
+      clearanceDrainFixture({ files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: PR4722.fp, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } }));
     expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human, humanClearanceLapsed: true });
     expect(gate.carriedClearance.actor).toBe('chalbert');
     expect(posted[0]).toContain('<!-- cleared-human: chalbert -->');
@@ -567,7 +568,7 @@ describe('drain gate: what does NOT carry', () => {
     const view = { headRefOid: PR4722.head, headRefName: 'lane/x', comments: [clearHumanComment(PR4722.e125, PR4722.fp), forged] };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2], view });
     const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true, humanRequired: true, permissionChange: true },
-      { files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: DIFF, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } });
+      clearanceDrainFixture({ files: ['scripts/resource-usage-service.mjs'], filesComplete: true, listedHeadSha: PR4722.head, pr: 4722, repo: 'web-everything/web-everything', local: true, exec, netDiff: () => ({ scored: true, text: DIFF, rev: PR4722.head, revSha: PR4722.head }), carry: { setting: ON, log: quiet } }));
     expect(gate.action).toBe('park');
     const text = JSON.stringify([gate.reason, gate.clearance]);
     expect(text).not.toMatch(/@org|https?:\/\/|\[click\]|\]\(|\\n/);
@@ -579,16 +580,16 @@ describe('drain gate: what does NOT carry', () => {
     const evidence = { humanClearance: { sha: PR4722.e125, diff: PR4722.fp, actor: 'chalbert', sourceId: 'IC_clearance' }, headSha: PR4722.head, headDiff: PR4722.fp, headDiffSha: PR4722.head };
     const exec = graphExec({ parents: pr4722Graph, main: [PR4722.main2] });
     const setting = { value: true, source: 'env' };
-    applyHumanClearanceCarry({ evidence, pr: 7, exec, setting, log });
-    applyHumanClearanceCarry({ evidence: { ...evidence, headDiff: DIFF }, pr: 8, exec, setting, log });
+    applyHumanClearanceCarry(clearanceCarryFixture({ evidence, pr: 7, exec, setting, log }));
+    applyHumanClearanceCarry(clearanceCarryFixture({ evidence: { ...evidence, headDiff: DIFF }, pr: 8, exec, setting, log }));
     expect(lines.filter((l) => l.includes('policy · review.humanClearanceCarryForward=true (env)'))).toHaveLength(1);
     expect(lines.some((l) => l.includes('#7: CARRIED'))).toBe(true);
     expect(lines.some((l) => l.includes('#8: NOT carried') && l.includes('net diff changed'))).toBe(true);
   });
   it('dry run carries without writing', () => {
     const onComment = vi.fn();
-    const r = applyHumanClearanceCarry({ evidence: { humanClearance: { sha: PR4722.e125, diff: PR4722.fp, actor: 'chalbert', sourceId: 'IC_clearance' }, headSha: PR4722.head, headDiff: PR4722.fp, headDiffSha: PR4722.head },
-      pr: 1, dryRun: true, exec: graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment }), setting: ON, log: quiet });
+    const r = applyHumanClearanceCarry(clearanceCarryFixture({ evidence: { humanClearance: { sha: PR4722.e125, diff: PR4722.fp, actor: 'chalbert', sourceId: 'IC_clearance' }, headSha: PR4722.head, headDiff: PR4722.fp, headDiffSha: PR4722.head },
+      pr: 1, dryRun: true, exec: graphExec({ parents: pr4722Graph, main: [PR4722.main2], onComment }), setting: ON, log: quiet }));
     expect(r.carried.recorded).toBe(false);
     expect(onComment).not.toHaveBeenCalled();
   });
@@ -672,7 +673,7 @@ describe('the diff the carry reads is pinned to ONE resolved tip sha (a branch t
     // the read itself is head-bound now (round 7); the carry's own check still refuses evidence naming another tip
     const evidence = { ...read(exec), headDiffSha: OLD_TIP, humanClearance: { sha: CLEARED, diff: FP, actor: 'chalbert' } };
     const onComment = vi.fn();
-    const r = applyHumanClearanceCarry({ evidence, pr: 3432, cwd: '/ws', exec: onComment, setting: ON, log: quiet });
+    const r = applyHumanClearanceCarry(clearanceCarryFixture({ evidence, pr: 3432, cwd: '/ws', exec: onComment, setting: ON, log: quiet }));
     expect(r).toBe(null);
     expect(onComment).not.toHaveBeenCalled();
   });
@@ -744,7 +745,7 @@ describe('PR #4715 context movement and manifest-drop replay', () => {
         expect([cmd, ...args.slice(0, 2)]).toEqual(['gh', 'pr', 'comment']);
         posted.push(args[args.indexOf('--body') + 1]); return '';
       };
-      const result = applyHumanClearanceCarry({ mechanicalCarry: TRUST_DRAIN, evidence: { humanClearance, headSha, headDiff, headDiffSha: headSha }, pr: 4715, cwd: dir, exec, dryRun: false, mainRef: 'main', setting: ON, netPatchSetting: { value: netPatch, source: 'test' }, log: (s) => logs.push(s), ...(mode === 'default' ? {} : { equivalence: mode === 'changed' ? 'contribution' : mode }) });
+      const result = applyHumanClearanceCarry(clearanceCarryFixture({ mechanicalCarry: TRUST_DRAIN, evidence: { humanClearance, headSha, headDiff, headDiffSha: headSha }, pr: 4715, cwd: dir, exec, dryRun: false, mainRef: 'main', setting: ON, netPatchSetting: { value: netPatch, source: 'test' }, log: (s) => logs.push(s), ...(mode === 'default' ? {} : { equivalence: mode === 'changed' ? 'contribution' : mode }) }));
       if (mode === 'default' || mode === 'contribution') {
         expect(result).toMatchObject({ carried: { recorded: true, tier: 'contribution', fromSha: cleared, toSha: headSha } });
         expect(posted).toHaveLength(1);
@@ -772,8 +773,9 @@ describe('tamper-park callback through the durable human carry writer', () => {
       throw Error('unexpected gh read');
     };
     const callback = createTamperParkCarryCallback({ pr: 5463, repo, exec,
+      ledgerRepo: slug, readLedgerEvents: () => clearanceLedgerRows({ repo: slug, pr: 5463, headSha: CLEARED }),
       setting: ON, mechanicalCarry: TRUST_DRAIN, numberingSetting: ON, log: quiet, proveNumbering: () => ({ ok: true, reason: 'exact numbering' }) });
-    const result = callback({ humanClearance: latestHumanClearance([comment]), headSha: HEAD,
+    const result = callback({ humanClearance: latestHumanClearance([comment]), humanClearanceSource: { id: comment.id, sha: CLEARED, diff: null }, headSha: HEAD,
       headDiffSha: HEAD, headDiff: DIFF.replace('+new', '+numbered') });
     expect(result).toMatchObject({ carried: { recorded: true, tier: 'numbering' } });
     expect(posted).toHaveLength(1);
@@ -790,6 +792,7 @@ describe('tamper-park callback through the durable human carry writer', () => {
       humanClearedSha: CLEARED, headSha: HEAD, pinnedHeadSha: shape === 'unpinned' ? CLEARED : HEAD,
       readHeadDiff: () => ({ scored: true, text: headDiff, rev: HEAD }),
       applyNumberingCarry: createTamperParkCarryCallback({ pr: 5463, repo: 'owner/repo',
+        readLedgerEvents: () => clearanceLedgerRows({ repo: 'owner/repo', pr: 5463, headSha: CLEARED, reviewedDiff: fingerprint ? FP : null }),
         mechanicalCarry: TRUST_DRAIN, setting: { value: shape !== 'master off', source: 'test' }, numberingSetting: { value: shape !== 'numbering off', source: 'test' }, log: quiet,
         exec: (cmd, args) => { if (cmd === 'git') throw Error('no general git proof in fixture'); posted.push(args); return ''; },
         proveNumbering: () => ({ ok: shape !== 'mixed change', reason: shape === 'mixed change' ? 'unrelated byte' : 'exact numbering' }),
@@ -832,8 +835,8 @@ describe('human clearance numbering tier', () => {
     const apply = (over = {}) => {
       const posted = [];
       const exec = (cmd, args) => { if (cmd === 'gh') posted.push(args); return ''; };
-      const result = applyHumanClearanceCarry({ mechanicalCarry: TRUST_DRAIN, evidence, pr: 5233, exec, setting: ON, log: () => {},
-        proveNumbering: () => ({ ok: true, reason: 'verified renames' }), ...over });
+      const result = applyHumanClearanceCarry(clearanceCarryFixture({ mechanicalCarry: TRUST_DRAIN, evidence, pr: 5233, exec, setting: ON, log: () => {},
+        proveNumbering: () => ({ ok: true, reason: 'verified renames' }), ...over }));
       return { result, posted };
     };
     const liveThread = (extra = {}) => () => ({ headSha: HEAD, comments: [clearHumanComment(CLEARED)], reviews: [], ...extra });
@@ -884,13 +887,13 @@ it('#5414 recorded heads: carries chalbert and updates acceptance as well as cle
     if (cmd === 'gh' && args[1] === 'comment') { posted.push(args[args.indexOf('--body') + 1]); return ''; }
     throw Error('unexpected command');
   };
-  const gate = decideDrainReviewGate({ labels: ['review:accepted'], escalate: true, humanRequired: true, permissionChange: true }, {
+  const gate = decideDrainReviewGate({ labels: ['review:accepted'], escalate: true, humanRequired: true, permissionChange: true }, clearanceDrainFixture({
     pr: 5414, repo: 'web-everything/web-everything', local: true, exec,
     files: ['scripts/conveyor/reconcile-core.mjs'], filesComplete: true, listedHeadSha: head,
     netDiff: () => ({ scored: true, text: after, rev: head, revSha: head }),
     carry: { mechanicalCarry: TRUST_DRAIN, setting: ON, numberingSetting: { value: true, source: 'platform' }, log: line => logs.push(line),
       proveNumbering: o => { proofs.push([o.fromSha, o.toSha]); return { ok: true, reason: 'verified x3o0ohn→#6178' }; } },
-  });
+  }));
   expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human, humanClearanceLapsed: true });
   expect(proofs).toEqual([[old, head]]);
   expect(posted).toHaveLength(1);
@@ -940,7 +943,7 @@ describe('#5403 clearance → prevention notice → numbering-only move', () => 
     ['appended verdict', '\n**Verdict:** changes requested', false],
   ])('%s', (_name, suffix, carries) => {
     const posted = [];
-    const result = applyHumanClearanceCarry({
+    const result = applyHumanClearanceCarry(clearanceCarryFixture({
       evidence: { humanClearance: { sha: '1847d5a95180c890b12066d321c86492f69b800f',
         diff: '4cefa20412e79463ce05cd4952f23182f35ed300261a0c486756f1e05f8b4cf5', actor: 'chalbert', sourceId: comments[0].id },
         headSha: head, headDiffSha: head, headDiff: DIFF },
@@ -949,7 +952,7 @@ describe('#5403 clearance → prevention notice → numbering-only move', () => 
       proveNumbering: () => ({ ok: true, reason: 'numbering-only move' }),
       readLiveEvidence: () => ({ headSha: head, reviews: [], comments: [comments[0],
         { ...comments[1], body: comments[1].body + suffix }] }),
-    });
+    }));
     if (carries) expect(result).toMatchObject({ carried: { tier: 'numbering', recorded: true } });
     else expect(result).toMatchObject({ action: 'defer', reason: expect.stringContaining('later verdict or unknown comment') });
     expect(posted).toHaveLength(carries ? 1 : 0);
@@ -997,13 +1000,13 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
 
   it.each(['tree', 'net-patch', 'contribution', 'numbering'])('default refuse does not post a changed reviewed diff at tier %s', tier => {
     const f = fixture(tier);
-    expect(applyHumanClearanceCarry(f.options)).toBeNull();
+    expect(applyHumanClearanceCarry(clearanceCarryFixture(f.options))).toBeNull();
     expect(f.posted).toEqual([]);
     expect(f.logs.some(s => s.includes('NOT carried (humanClearance.mechanicalCarry=refuse)'))).toBe(true);
   });
   it('default refuse still posts a strict unchanged carry which the parser accepts', () => {
     const f = fixture('strict');
-    expect(applyHumanClearanceCarry(f.options)).toMatchObject({ carried: { tier: 'strict', recorded: true } });
+    expect(applyHumanClearanceCarry(clearanceCarryFixture(f.options))).toMatchObject({ carried: { tier: 'strict', recorded: true } });
     expect(f.posted).toHaveLength(1);
     expect(parseLatestHumanClearedSha([f.comment, { author: { login: 'web-everything' }, body: f.posted[0] }])).toBe(HEAD);
   });
@@ -1015,7 +1018,7 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
       const escalation = await import('../review-escalation.mjs');
       const f = fixture('strict');
       expect(carry.proveHumanClearanceCarry({ ...f.options, enabled: true })).toMatchObject({ carry: true, tier: 'strict' });
-      expect(carry.applyHumanClearanceCarry(f.options)).toMatchObject({ carried: { tier: 'strict', fromSha: CLEARED, toSha: HEAD, recorded: true } });
+      expect(carry.applyHumanClearanceCarry(clearanceCarryFixture(f.options))).toMatchObject({ carried: { tier: 'strict', fromSha: CLEARED, toSha: HEAD, recorded: true } });
       expect(f.posted).toHaveLength(1);
       expect(f.logs.some(s => s.includes('reviewed diff changed'))).toBe(false);
       expect(escalation.parseLatestHumanClearedSha([f.comment, { author: { login: 'custom-conveyor' }, body: f.posted[0] }])).toBe(HEAD);
@@ -1023,7 +1026,7 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
   });
   it.each(['tree', 'net-patch', 'contribution', 'numbering'])('trust-drain-record posts tier %s and parser requires the cited human source and exact endpoints', tier => {
     const f = fixture(tier);
-    expect(applyHumanClearanceCarry({ ...f.options, mechanicalCarry: TRUST_DRAIN })).toMatchObject({ carried: { tier, recorded: true } });
+    expect(applyHumanClearanceCarry(clearanceCarryFixture({ ...f.options, mechanicalCarry: TRUST_DRAIN }))).toMatchObject({ carried: { tier, recorded: true } });
     expect(f.posted).toHaveLength(1);
     const carrier = { author: { login: 'web-everything' }, body: f.posted[0] };
     const policy = { mechanicalCarry: 'trust-drain-record' };
@@ -1041,7 +1044,7 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
     vi.stubEnv('WE_HUMAN_CLEARANCE_MECHANICAL_CARRY', 'trust-drain-record');
     try {
       const f = fixture('numbering');
-      expect(applyHumanClearanceCarry({ ...f.options, mechanicalCarry: TRUST_DRAIN }))
+      expect(applyHumanClearanceCarry(clearanceCarryFixture({ ...f.options, mechanicalCarry: TRUST_DRAIN })))
         .toMatchObject({ carried: { tier: 'numbering', fromSha: CLEARED, toSha: HEAD, recorded: true } });
       expect(f.posted).toHaveLength(1);
       const first = { id: 'IC_first_carry', author: { login: 'web-everything' }, body: f.posted[0] };
@@ -1053,8 +1056,8 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
       const nextDiff = DIFF.replace('@@ -1 +1 @@', '@@ -3 +3 @@');
       expect(normalizeDiffFingerprint(nextDiff)).not.toBe(carriedClearance.diff);
       const evidence = { humanClearance: carriedClearance, headSha: nextHead, headDiffSha: nextHead, headDiff: nextDiff };
-      expect(applyHumanClearanceCarry({ ...f.options, evidence, mechanicalCarry: TRUST_DRAIN,
-        readLiveEvidence: () => ({ headSha: nextHead, comments: thread, reviews: [] }) }))
+      expect(applyHumanClearanceCarry(clearanceCarryFixture({ ...f.options, evidence, mechanicalCarry: TRUST_DRAIN,
+        readLiveEvidence: () => ({ headSha: nextHead, comments: thread, reviews: [] }) })))
         .toMatchObject({ carried: { tier: 'numbering', fromSha: HEAD, toSha: nextHead, recorded: true } });
       expect(f.posted).toHaveLength(2);
       const second = { id: 'IC_second_carry', author: { login: 'web-everything' }, body: f.posted[1] };
@@ -1072,7 +1075,7 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
 
   it.each(['refuse', 'trust-drain-record'].flatMap(value => [undefined, '', 'unsafe id', 'IC_ok\n'].map(sourceId => [value, sourceId])))('%s never posts or records with missing/unsafe sourceId %s', (value, sourceId) => {
     const f = fixture('strict'); f.options.evidence.humanClearance.sourceId = sourceId;
-    expect(applyHumanClearanceCarry({ ...f.options, mechanicalCarry: { value, source: 'test' } })).toBeNull();
+    expect(applyHumanClearanceCarry(clearanceCarryFixture({ ...f.options, mechanicalCarry: { value, source: 'test' } }))).toBeNull();
     expect(f.posted).toEqual([]);
     expect(f.logs.some(s => s.includes('NOT carried') && s.includes('source id'))).toBe(true);
   });

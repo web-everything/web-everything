@@ -9,6 +9,7 @@ import { decideDrainWorkflowEditHold } from '../lib/drain-workflow-edit-hold.mjs
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { READ_MAX_BUFFER } from '../lib/proc-read.mjs';
 import { readCompletePrComments } from './pr-comments-complete.mjs';
+import { readClearanceLedgerEvents } from '../lib/clearance-ledger-proof.mjs';
 
 const failure = error => ({ carried: null,
   reason: `human clearance evidence unreadable; normal review required: ${String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')}` });
@@ -16,6 +17,7 @@ const failure = error => ({ carried: null,
 /** Emit one JSON line; return an exit code. Unknown evidence always leaves the normal review owed. */
 export function run({ pr, repo, cwd = process.cwd(), exec = execFileSyncThrottled,
   readEvidence = readDrainAcceptance, carryOptions = {}, write = line => process.stdout.write(line),
+  readLedgerEvents = readClearanceLedgerEvents,
   log = line => process.stderr.write(line),
 } = {}) {
   let result, status = 0;
@@ -39,7 +41,7 @@ export function run({ pr, repo, cwd = process.cwd(), exec = execFileSyncThrottle
         headSha: evidence.headSha, humanClearedSha: evidence.humanClearance.sha });
       if (workflow.defer) throw Error(workflow.reason);
       let liveUnreadable = false;
-      const outcome = applyHumanClearanceCarry({ ...carryOptions, evidence, pr, repo, cwd, exec: carryExec, log,
+      const outcome = applyHumanClearanceCarry({ ...carryOptions, evidence, pr, repo, cwd, exec: carryExec, log, readLedgerEvents,
         // Match the drain: workflow clearance can move only over numbering or identical root trees.
         numberingOnly: workflow.hold === true || (!evidence.humanClearance.diff && !evidence.humanClearance.contribution),
         readLiveEvidence: () => {

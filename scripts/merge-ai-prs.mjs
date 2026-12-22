@@ -268,7 +268,8 @@ import { resolveSiblingRepoName, siblingCloneStatus, provisionMissingSiblingClon
 import { readLiveFixClaim } from './conveyor/fix-procedure.mjs';
 import { PREP_REVIEW_HEADLINE, prepNoteCoversHead } from './conveyor/prep-review.mjs'; // card x5f2daz — the light prepare-PR review record
 import { prepareItemFromRef } from './operations/prepare-pr.mjs';
-import { applyHumanClearanceCarry, latestHumanClearance, sanitizeActor } from './lib/human-clearance-carry.mjs'; // #xnqxtdy
+import { applyHumanClearanceCarry, latestHumanClearance, humanClearanceSource, logClearanceProof, sanitizeActor } from './lib/human-clearance-carry.mjs'; // #xnqxtdy
+import { proveClearanceHead, readClearanceLedgerEvents } from './lib/clearance-ledger-proof.mjs';
 import { loadMergeQueueSettings, hookEnabled as mergeQueueHookEnabled, prioritizeMainFix, readMergeFreshnessFacts, decideMergeQueueAction, refreshedStatePath, readRefreshed, recordRefreshed, refreshStalePr, couplePinExcuses, readMainFixPriority } from './lib/merge-queue-hook.mjs'; // card xs1hdl7 — the merge-queue freshness hook (see the merge site)
 import { readMainRedPriority, readMainRedState } from './lib/main-red-priority.mjs';
 import { prepareDrainFreeze, drainFreezeSignal, flatText } from './lib/red-main-freeze-shared.mjs';
@@ -738,7 +739,7 @@ export function readDrainCarryEvidence({ comments = [], readComments, readReview
  * `review:held-mechanical` (`decideTestGamingPark`), which the carry sweep retries; a decided refusal parks `review:human`.
  * @returns {{humanClearedSha: string|null, carried: boolean, reason: string, retryable: boolean}}
  */
-export function carryHumanClearanceOnIdenticalDiff({ setting, comments, reviews = null, humanClearedSha = null, headSha = null, pinnedHeadSha = null, netDiffText = null, readHeadDiff = null, applyNumberingCarry = null } = {}) {
+export function carryHumanClearanceOnIdenticalDiff({ setting, comments, reviews = null, humanClearedSha = null, headSha = null, pinnedHeadSha = null, netDiffText = null, readHeadDiff = null, applyNumberingCarry = null, proveClearance } = {}) {
   const unchanged = (reason, retryable = false) => ({ humanClearedSha, carried: false, reason, retryable });
   if (!humanClearedSha || !headSha) return unchanged('no human clearance / live head to carry');
   if (humanClearedSha === headSha) return unchanged('the clearance already names the live head');
@@ -759,6 +760,10 @@ export function carryHumanClearanceOnIdenticalDiff({ setting, comments, reviews 
     headSha, headDiff: normalizeDiffFingerprint(netDiffText.text),
   });
   if (carry.action === 'carry' && carry.human && carry.from === humanClearedSha) {
+    let proof;
+    try { proof = proveClearance?.({ headSha: humanClearedSha, sourceDiff: normalizeDiffFingerprint(netDiffText.text) }); }
+    catch (error) { return unchanged(`human clearance ledger unreadable: ${sanitizeActor(error?.message)}`, true); }
+    if (proof?.status !== 'proven') return unchanged(`human clearance unproven: ${proof?.reason || 'missing ledger prover'}`, proof?.status !== 'unproven');
     return { humanClearedSha: headSha, carried: true, reason: carry.reason, retryable: false };
   }
   // The strict fingerprint changes when the drain numbers cards. Reuse the durable human carry writer;
@@ -766,7 +771,7 @@ export function carryHumanClearanceOnIdenticalDiff({ setting, comments, reviews 
   if (typeof applyNumberingCarry === 'function' && setting === 'on') {
     const humanClearance = latestHumanClearance(comments);
     if (humanClearance?.sha === humanClearedSha) {
-      const numbered = applyNumberingCarry({ humanClearance, headSha, headDiffSha: headSha, headDiff: netDiffText.text });
+      const numbered = applyNumberingCarry({ humanClearance, humanClearanceSource: humanClearanceSource(comments), headSha, headDiffSha: headSha, headDiff: netDiffText.text });
       if (numbered?.carried?.recorded) return { humanClearedSha: headSha, carried: true,
         reason: numbered.carried.mechanicalReason, retryable: false };
       if (numbered?.action === 'defer') return unchanged(numbered.reason, true);
@@ -776,8 +781,8 @@ export function carryHumanClearanceOnIdenticalDiff({ setting, comments, reviews 
 }
 
 /** The production tamper-park callback, shared with the carry wiring regression tests. */
-export function createTamperParkCarryCallback({ pr, repo, exec, dryRun = false, ...options } = {}) {
-  return evidence => applyHumanClearanceCarry({ ...options, evidence, pr, repo, exec, dryRun,
+export function createTamperParkCarryCallback({ pr, repo, exec, dryRun = false, readLedgerEvents = readClearanceLedgerEvents, ...options } = {}) {
+  return evidence => applyHumanClearanceCarry({ ...options, evidence, pr, repo, exec, dryRun, readLedgerEvents,
     numberingOnly: !!evidence.humanClearance && !evidence.humanClearance.diff && !evidence.humanClearance.contribution,
     readNumberingLiveEvidence: options.readNumberingLiveEvidence
       ?? (() => readLiveDrainCarryEvidence({ pr, repo, exec })),
@@ -846,6 +851,8 @@ export function readDrainAcceptance({ pr, repo, cwd, local = false, exec = execF
   const lapse = humanClearanceLapse(d.comments, d.headRefOid);
   evidence.humanClearanceLapsed = lapse.lapsed;
   evidence.humanClearanceLapseReason = lapse.reason;
+  evidence.humanClearanceBaseSha = lapse.baseSha;
+  evidence.humanClearanceSource = humanClearanceSource(d.comments);
   const headSha = evidence.headSha;
   const moved = !!evidence.acceptedSha && !headSha.startsWith(evidence.acceptedSha) && !evidence.acceptedSha.startsWith(headSha);
   // The PR's formal reviews, read at most once per call and only when a moved head would be covered by diff identity.
@@ -945,7 +952,9 @@ export function drainPinnedCwd(repo, { isLocalRepo, siblingCloneDir }) {
   return typeof dir === 'string' && dir ? dir : undefined;
 }
 /** Waivers disable escalation only; an unreadable or lapsed clearance never admits a merge. Read-only. */
-export function decideWaiverClearanceLapse({ pr, repo, expectedHeadSha, exec = execFileSync, readComments = readCompletePrComments }) {
+export function decideWaiverClearanceLapse({ pr, repo, expectedHeadSha, exec = execFileSync, readComments = readCompletePrComments,
+  readLedgerEvents = readClearanceLedgerEvents, cwd, successor = false, log,
+}) {
   try {
     if (typeof expectedHeadSha !== 'string' || !/^[0-9a-f]{40}$/i.test(expectedHeadSha)) {
       throw new Error('missing or malformed pass-start head');
@@ -962,6 +971,15 @@ export function decideWaiverClearanceLapse({ pr, repo, expectedHeadSha, exec = e
     const comments = readComments(pr, { repo, exec });
     if (!Array.isArray(comments)) throw new Error('incomplete PR comments verification response');
     const lapse = humanClearanceLapse(comments, head);
+    if (successor && lapse.baseSha) { lapse.lapsed = false; lapse.reason = null; }
+    if (lapse.applies && !lapse.lapsed) {
+      const ledgerRepo = repo || localRepoSlug({ cwd, exec });
+      const proof = proveClearanceHead({ repo: ledgerRepo, pr, headSha: lapse.baseSha, readEvents: readLedgerEvents });
+      logClearanceProof({ proof, repo: ledgerRepo, pr, headSha: lapse.baseSha, log });
+      if (proof.status === 'unreadable') return { action: 'defer', applyLabel: null,
+        reason: `human clearance unproven (verdict ledger: ${proof.reason}) — merge deferred this pass` };
+      if (proof.status !== 'proven') { lapse.lapsed = true; lapse.reason = `no clear-human ledger rows for ${String(lapse.baseSha).slice(0, 9)}`; }
+    }
     if (lapse.lapsed) return { action: 'park', applyLabel: null, humanRequired: true,
       reason: `review:human — human clearance lapsed — ${lapse.reason}; a re-clear of this head is required` };
     return { action: 'merge' };
@@ -969,6 +987,27 @@ export function decideWaiverClearanceLapse({ pr, repo, expectedHeadSha, exec = e
     return { action: 'defer', applyLabel: null,
       reason: `review acceptance verification unreadable — merge deferred this pass: ${error?.message || error}` };
   }
+}
+
+/** Point-of-use evidence must bypass the pass's GitHub memo, including prepared enqueues. */
+export function drainClearanceAtWrite({ pr, repo, headSha, exec, ...options } = {}) {
+  return decideWaiverClearanceLapse({ ...options, pr, repo, expectedHeadSha: headSha, exec: createMqLiveReader(exec) });
+}
+
+/** The queued-card sweep may rewrite only a successor of a ledger-proven original clearance. */
+export function licenseOnProvenClearance({ readLedgerEvents = readClearanceLedgerEvents,
+  readComments = readCompletePrComments, proveHumanOnlyLicense: license = proveHumanOnlyLicense,
+  exec, log, ...options } = {}) {
+  try {
+    exec = createMqLiveReader(exec);
+    const comments = readComments(options.pr, { repo: options.repo, exec });
+    if (!Array.isArray(comments)) throw Error('complete clearance comments unreadable');
+    const headSha = humanClearanceLapse(comments, options.headSha).baseSha;
+    const proof = proveClearanceHead({ repo: options.repo, pr: options.pr, headSha, readEvents: readLedgerEvents });
+    logClearanceProof({ proof, repo: options.repo, pr: options.pr, headSha, log });
+    if (proof.status !== 'proven') return { licensed: false, reason: `human clearance unproven: ${proof.reason}; operator must re-approve or restore ledger access` };
+    return license({ ...options, exec, readComments });
+  } catch (error) { return { licensed: false, reason: `human clearance unreadable: ${sanitizeActor(error?.message)}; operator must restore ledger access` }; }
 }
 
 /** Unreadable verification defers this pass before any review-label writer runs. */
@@ -982,6 +1021,18 @@ export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
     catch (error) {
       return { action: 'defer', applyLabel: null,
         reason: `review acceptance verification unreadable — merge deferred this pass: ${error.message || error}` };
+    }
+  }
+  if (evidence.humanClearanceBaseSha && !evidence.humanClearanceLapsed) {
+    const repo = readOptions.repo || localRepoSlug({ cwd: readOptions.cwd, exec: readOptions.exec ?? execFileSync });
+    const proof = proveClearanceHead({ repo, pr: readOptions.pr, headSha: evidence.humanClearanceBaseSha,
+      readEvents: readOptions.readLedgerEvents ?? readClearanceLedgerEvents });
+    logClearanceProof({ proof, repo, pr: readOptions.pr, headSha: evidence.humanClearanceBaseSha, log: readOptions.log });
+    if (proof.status === 'unreadable') return { action: 'defer', applyLabel: null,
+      reason: `human clearance unproven (verdict ledger: ${proof.reason}) — merge deferred this pass` };
+    if (proof.status !== 'proven') {
+      evidence.humanClearanceLapsed = true;
+      evidence.humanClearanceLapseReason = `no clear-human ledger rows for ${evidence.humanClearanceBaseSha.slice(0, 9)}`;
     }
   }
   // Exact-head ceremony only: inspect the SAME acceptance reader's SHA before carry-forward can rebind it.
@@ -1028,6 +1079,8 @@ export function decideDrainReviewGate({ labels, ...gateInputs }, readOptions) {
   // A workflow clearance may move over proven numbering or exact tree identity here. General refresh equivalence does not
   // waive the exact-head workflow ceremony. Record the carry before any gate can honour it.
   const carry = applyHumanClearanceCarry({ evidence, pr: readOptions?.pr, repo: readOptions?.repo,
+    readLedgerEvents: readOptions?.readLedgerEvents ?? readClearanceLedgerEvents,
+    ledgerRepo: readOptions?.repo || (evidence.humanClearance ? localRepoSlug({ cwd: readOptions?.cwd, exec: readOptions?.exec ?? execFileSync }) : null),
     cwd: readOptions?.cwd, exec: readOptions?.exec ?? execFileSync, dryRun: !!readOptions?.dryRun,
     readNumberingLiveEvidence: () => readLiveDrainCarryEvidence(readOptions), ...readOptions?.carry,
     numberingOnly: workflow.hold === true || (!!evidence.humanClearance && !evidence.humanClearance.diff && !evidence.humanClearance.contribution) });
@@ -5315,6 +5368,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], throttle: { personalRoute: false } });
         const log = line => process.stderr.write(`  ${line}\n`);
         try {
+          const clearance = drainClearanceAtWrite({ pr: c.num, repo, headSha: sha });
+          if (clearance.action !== 'merge') { log(clearance.reason); return false; }
           const comments = readCompletePrComments(c.num, { repo, exec });
           if (!Array.isArray(comments)) throw Error('complete comments unreadable');
           const safety = readDrainQueueSafety({ log });
@@ -5360,8 +5415,12 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
     const result = mergeStrategy.enqueue(c, sha, { ...options,
       // The early queued bypass authorizes bookkeeping only. If membership disappears during the
       // strategy's other checks, require fresh timeline admission immediately before any mutation.
-      sameHeadAdmission: () => mqSameHeadGuard({ repo: c.repo ?? localSlug, pr: c.num, head: sha,
-        allowAlreadyQueued: false, refresh, dryRun: DRY_RUN, log: line => process.stderr.write(`${line}\n`) }) });
+      sameHeadAdmission: () => {
+        const clearance = drainClearanceAtWrite({ pr: c.num, repo: c.repo ?? localSlug, headSha: sha });
+        if (clearance.action !== 'merge') return { hold: true, cause: 'unknown', line: clearance.reason };
+        return mqSameHeadGuard({ repo: c.repo ?? localSlug, pr: c.num, head: sha,
+          allowAlreadyQueued: false, refresh, dryRun: DRY_RUN, log: line => process.stderr.write(`${line}\n`) });
+      } });
     if (result?.enqueued === true) {
       try { shadow?.recordActual({ repo: c.repo || localSlug, num: c.num, headSha: sha }); } catch { /* Timing only. */ }
     }
@@ -5908,6 +5967,15 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         expectedHead: headSha, exec: (file, args, opts) => file === 'gh'
           ? (strict ? createMqLiveReader((_file, argv, options) => readGh(argv, options))('gh', args, opts) : readGh(args, opts))
           : execFileSync(file, args, { ...opts, cwd }) });
+      if (decision.hold) {
+        const clearance = drainClearanceAtWrite({ pr: v.num, repo: v.repo || localSlug, headSha, successor: true });
+        if (clearance.action === 'park') return false;
+        if (clearance.action !== 'merge') {
+          if (strict) throw Error(clearance.reason);
+          process.stderr.write(`  approved-head retained: ${clearance.reason}\n`);
+          return true;
+        }
+      }
       if (decision.hold && !AS_JSON) process.stderr.write(`  ⏸ PR ${repoTag(v.repo)}${v.num}: ${decision.reason}\n`);
       return decision.hold;
     } catch (e) {
@@ -6994,6 +7062,11 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             // pointed at another commit than `tamperHeadSha`; the carry needs the live head's own diff, read at its SHA.
             const carried = carryHumanClearanceOnIdenticalDiff({
               setting: resolveAcceptCarryForward().value, comments: evidence.comments, reviews: evidence.reviews,
+              proveClearance: input => {
+                const proof = proveClearanceHead({ ...input, repo: slug, pr: v.num, readEvents: readClearanceLedgerEvents });
+                logClearanceProof({ proof, repo: slug, pr: v.num, headSha: input.headSha });
+                return proof;
+              },
               humanClearedSha, headSha: tamperHeadSha, pinnedHeadSha: v.listedHeadSha || v.headSha || null,
               readHeadDiff: (sha) => (diffExec ? readNetDiffAtHead({ exec: diffExec, headSha: sha, headRef: v.headRef }) : null),
               applyNumberingCarry: createTamperParkCarryCallback({ pr: v.num, repo: slug, exec: diffExec, dryRun: candidateDryRun }),
@@ -7651,6 +7724,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   const numberingOnBranch = numberCardsBeforeEnqueue && mergeStrategy.enqueues(null) && mainAcceptsBranchNumbering();
   if (numberCardsBeforeEnqueue && mergeStrategy.enqueues(null) && !numberingOnBranch) process.stderr.write("  merge-queue: numberCardsBeforeEnqueue=on but main's CI does not yet accept drain-numbered cards (contract drain-branch-numbering-ci-v1 missing on origin/main) — numbering at land (post-land push) this pass\n");
   if (numberingOnBranch && !DRY_RUN) sweepQueuedHashCards({ repo: localSlug, cwd: process.cwd(), isOpen: (repo, num) => openReservationPr(openPrContext, repo, num),
+    proveHumanOnlyLicense: licenseOnProvenClearance,
     // Dequeue is cancellation; only the subsequent branch rewrite requires admission.
     prepare: options => {
       const refusal = assertCapability(localSlug, 'review');

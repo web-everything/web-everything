@@ -5,6 +5,7 @@ import { run } from '../human-clearance-carry-cli.mjs';
 import { applyHumanClearanceCarry } from '../../lib/human-clearance-carry.mjs';
 import { liveCarryFingerprints } from '../../lib/carry-equivalence.mjs';
 import { completeCommentReadFixture } from '../../__tests__/fixtures/complete-comment-read-fixture.mjs';
+import { clearanceLedgerRows } from '../../lib/__tests__/fixtures/clearance-ledger-rows.mjs';
 
 vi.mock('../../lib/human-clearance-carry.mjs', async importOriginal => {
   const actual = await importOriginal();
@@ -35,6 +36,7 @@ function cliFixture({ headSha = toSha, reviews = [], labels = [], objection = fa
   if (objection) comments.push({ ...trusted('Please stop: this still needs changes.'),
     id: 'objection', createdAt: '2026-10-02T00:00:00Z' });
   const evidence = { humanClearance: { sha: fromSha, diff: fingerprint, actor: 'chalbert', sourceId: 'clearance' },
+    humanClearanceSource: { id: 'clearance', sha: fromSha, diff: fingerprint },
     headSha: toSha, headDiffSha: toSha, headDiff: fingerprint };
   const readEvidence = vi.fn(() => evidence);
   let proofFinished = false;
@@ -79,6 +81,7 @@ function cliFixture({ headSha = toSha, reviews = [], labels = [], objection = fa
   });
   const write = vi.fn();
   const options = { ...job, cwd: '.', exec, readEvidence, write, log: vi.fn(),
+    readLedgerEvents: () => clearanceLedgerRows({ ...job, headSha: fromSha, reviewedDiff: evidence.humanClearanceSource.diff }),
     carryOptions: { mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, setting: { value: true, source: 'test' }, netPatchSetting: { value: false, source: 'test' },
       equivalence: 'contribution' } };
   return { exec, readEvidence, evidence, comments, options, write,

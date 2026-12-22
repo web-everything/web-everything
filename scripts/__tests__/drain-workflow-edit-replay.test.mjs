@@ -1,3 +1,4 @@
+import { clearanceDrainFixture } from '../lib/__tests__/fixtures/clearance-ledger-rows.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { classifyPr, decideDrainReviewGate, applyEscalationRelief, buildDrainVerdicts } from '../merge-ai-prs.mjs';
@@ -16,12 +17,12 @@ function replay(pr, { setting, clearance, author = 'chalbert', ...extra } = {}) 
   if (clearance) comments.push({ author: { login: author }, body: `<!-- reviewed-sha: ${clearance} -->\n<!-- cleared-human: operator -->` });
   const repo = 'web-everything/web-everything';
   const [v] = buildDrainVerdicts({ defaultBranchOf: () => 'main', prsByRepo: new Map([[repo, [pr]]]), repos: [repo], readOf: () => ({}) });
-  return decideDrainReviewGate({ labels: v.prLabels, escalate: true }, {
+  return decideDrainReviewGate({ labels: v.prLabels, escalate: true }, clearanceDrainFixture({
     pr: pr.number, repo, readComments: () => comments, local: true, cwd: '/fixture', defaultBranch: 'trunk', files: v.listedFiles, filesComplete: v.listedFilesComplete,
     workflowEditSetting: setting, listedHeadSha: v.listedHeadSha,
     exec: (cmd, args) => cmd === 'gh' ? JSON.stringify({ headRefOid: pr.headRefOid, comments })
       : args[0] === 'diff' ? pr.files.join('\0') + '\0' : '', ...extra,
-  });
+  }));
 }
 describe('live workflow-edit replay', () => {
   const blockedPr = (extra = {}) => ({ baseRefName: 'main', ...fixtures[1], body: 'Workflow update', mergeable: 'MERGEABLE',

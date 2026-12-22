@@ -1,3 +1,4 @@
+import { clearanceDrainFixture } from './fixtures/clearance-ledger-rows.mjs';
 /** The #5025 regression: only proven drain numbering can carry a recorded acceptance. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -1567,12 +1568,12 @@ describe('#5414 human clearance through the drain gate', () => {
       if (args[1] === 'comment') { posted.push(args[args.indexOf('--body') + 1]); return ''; }
       throw Error(`unexpected command ${cmd} ${args}`);
     };
-    const result = decideDrainReviewGate({ labels: ['review:accepted'], escalate: true, humanRequired: true, permissionChange: true }, {
+    const result = decideDrainReviewGate({ labels: ['review:accepted'], escalate: true, humanRequired: true, permissionChange: true }, clearanceDrainFixture({
       pr: 5414, repo: 'web-everything/web-everything', cwd: r.cwd, local: true, exec,
       files: [workflow ? '.github/workflows/ci.yml' : 'scripts/app.mjs'], filesComplete: true, listedHeadSha: head,
       netDiff: () => ({ scored: true, text: 'numbered diff', rev: head, revSha: head }),
       carry: { ...(mechanicalCarry ? { mechanicalCarry } : {}), log: () => {}, ...(numberingSetting ? { numberingSetting } : {}) },
-    });
+    }));
     return { result, posted, views, from: r.base, head };
   }
   it.each([false, true])('records clear-human carry across numbering but parks the moved head (workflow: %s)', workflow => {

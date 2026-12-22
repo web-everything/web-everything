@@ -1,3 +1,4 @@
+import { clearanceCarryFixture } from './fixtures/clearance-ledger-rows.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { isNumberingTolerableLaterBody, planNumberingRestamp } from '../numbering-carry.mjs';
 import { applyHumanClearanceCarry, latestHumanClearance } from '../human-clearance-carry.mjs';
@@ -99,7 +100,7 @@ function applyWithLiveThread(liveComments) {
   }));
   const exec = vi.fn(() => '');
   const readNumberingLiveEvidence = vi.fn(() => ({ headSha: TO, comments: liveComments, reviews: [] }));
-  const result = applyHumanClearanceCarry({
+  const result = applyHumanClearanceCarry(clearanceCarryFixture({
     mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr: 5759, numberingOnly: true, equivalence: 'strict',
     setting: ON, numberingSetting: ON, netPatchSetting: { value: false, source: 'test' },
     evidence: {
@@ -107,7 +108,7 @@ function applyWithLiveThread(liveComments) {
       headSha: TO, headDiffSha: TO, headDiff: AFTER,
     },
     exec, proveNumbering, readNumberingLiveEvidence, log: () => {},
-  });
+  }));
   // These assertions distinguish live-thread rejection from a fixture/proof failure.
   expect(proveNumbering).toHaveBeenCalledTimes(1);
   expect(proveNumbering.mock.calls[0][0]).toMatchObject({ fromSha: FROM, toSha: TO });
@@ -119,7 +120,7 @@ describe('#5759 numbering move after human clearance', () => {
   it('default refuses a proven numbering carry without recording it', () => {
     const exec = vi.fn(() => '');
     const log = vi.fn();
-    const result = applyHumanClearanceCarry({
+    const result = applyHumanClearanceCarry(clearanceCarryFixture({
       pr: 5759, numberingOnly: true, equivalence: 'strict',
       setting: ON, numberingSetting: ON, netPatchSetting: { value: false, source: 'test' },
       evidence: { humanClearance: latestHumanClearance(acceptedThread()),
@@ -127,7 +128,7 @@ describe('#5759 numbering move after human clearance', () => {
       proveNumbering: () => ({ ok: true, reason: 'only numbering changed' }),
       readLiveEvidence: () => ({ headSha: TO, comments: acceptedThread(), reviews: [] }),
       exec, log,
-    });
+    }));
     expect(result).toBeNull();
     expect(log.mock.calls.some(([line]) => line.includes('humanClearance.mechanicalCarry=refuse'))).toBe(true);
     expect(exec).not.toHaveBeenCalled();

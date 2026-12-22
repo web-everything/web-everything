@@ -1,3 +1,4 @@
+import { clearanceDrainFixture } from '../lib/__tests__/fixtures/clearance-ledger-rows.mjs';
 /**
  * @file scripts/__tests__/merge-ai-prs-acceptance-restamp-and-review-coverage.test.mjs
  * @description Part of the merge-ai-prs.test.mjs split (originally one 4650-line file — see git history for the
@@ -385,9 +386,9 @@ describe('#3184 — the drain records a fingerprint READ MISS instead of collaps
     expect(evidence.headDiff).toBe(null);
     if (mode === 'missing clone' || mode === 'missing ref') expect(netDiff).not.toHaveBeenCalled();
     // The explicit signal reaches the gate: an unread fingerprint is never proven staleness.
-    const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, {
+    const gate = decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, clearanceDrainFixture({
       ...acceptanceOptions(view), local: mode !== 'missing clone', netDiff,
-    });
+    }));
     expect(gate.action).toBe('park');
     expect(gate.reason).toContain('could not be read');
   });
@@ -426,7 +427,7 @@ describe('#3184 — the drain records a fingerprint READ MISS instead of collaps
     const evidence = readDrainAcceptance({ ...acceptanceOptions(view), netDiff });
     expect(evidence.headDiff).toBe(null);
     expect(evidence.headReadFailed).toBe(true);
-    expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, { ...acceptanceOptions(view), netDiff }).action).toBe('park');
+    expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, clearanceDrainFixture({ ...acceptanceOptions(view), netDiff })).action).toBe('park');
   });
 
   it('a suppressed re-park is STILL not waivable by the relief valve — staleAcceptance carries it', () => {
@@ -683,7 +684,7 @@ describe('readDrainAcceptance — soak trust path through the stateful fake GitH
         files: ['docs/fixture.md'], filesComplete: true, listedHeadSha: head,
         workflowEditSetting: 'on', carry: viewerCarryDisabled };
       expect.soft(readDrainAcceptance(options).acceptedSha).toBe(head);
-      expect.soft(decideDrainReviewGate(viewerGateInputs, options).action).toBe('merge');
+      expect.soft(decideDrainReviewGate(viewerGateInputs, clearanceDrainFixture(options)).action).toBe('merge');
     }
     expect(exec.mock.calls.some(([, args]) => args[0] === 'api' && args.includes('--paginate'))).toBe(true);
     expect(exec.mock.calls.some(([, args]) => args[1] === 'graphql')).toBe(true);
@@ -701,19 +702,19 @@ describe('readDrainAcceptance — viewer authorship survives the complete read (
     const thread = [viewerAcceptRow({ author: { login } })];
     const options = viewerReadOptions(root(), thread, { comments: [{ id, viewerDidAuthor }] });
     expect(readDrainAcceptance(options).acceptedSha).toBe(acceptedSha);
-    expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe(action);
+    expect(decideDrainReviewGate(viewerGateInputs, clearanceDrainFixture(options)).action).toBe(action);
     expect(thread[0]).not.toHaveProperty('viewerDidAuthor');
   });
   it.each([undefined, null, {}, 'x'])('view without a comments key, or with a non-array comments value (%j): no flag, no throw, unlisted login parks', comments => {
     const options = viewerReadOptions(root(), [viewerAcceptRow()], comments === undefined ? {} : { comments });
     expect(readDrainAcceptance(options).acceptedSha).toBeNull();
-    expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe('park');
+    expect(decideDrainReviewGate(viewerGateInputs, clearanceDrainFixture(options)).action).toBe('park');
   });
   it.each(['true', 1, null, {}])('non-boolean viewerDidAuthor on a matching id is not copied (%j)', viewerDidAuthor => {
     const thread = [viewerAcceptRow()], view = [{ id: 'IC_fake_1', viewerDidAuthor }];
     const options = viewerReadOptions(root(), thread, { comments: view });
     expect(readDrainAcceptance(options).acceptedSha).toBeNull();
-    expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe('park');
+    expect(decideDrainReviewGate(viewerGateInputs, clearanceDrainFixture(options)).action).toBe('park');
     expect(mergeAiPrs.withViewerAuthorship(thread, view)).toEqual(thread);
   });
   it.each([true, false])('matching id with conflicting view body, author and date: only the boolean transfers (%j)', viewerDidAuthor => {
@@ -731,13 +732,13 @@ describe('readDrainAcceptance — viewer authorship survives the complete read (
     expect(thread).toEqual(before);
     const options = viewerReadOptions(root(), thread, { comments: view });
     expect(readDrainAcceptance(options).acceptedSha).toBeNull();
-    expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe('park');
+    expect(decideDrainReviewGate(viewerGateInputs, clearanceDrainFixture(options)).action).toBe('park');
   });
   it('a failed complete read still defers', () => {
     const options = { ...viewerReadOptions(root(), [viewerAcceptRow()], { comments: [{ id: 'IC_fake_1', viewerDidAuthor: true }] }),
       readComments: () => { throw Error('complete thread unavailable'); } };
     expect(() => readDrainAcceptance(options)).toThrow('complete thread unavailable');
-    expect(decideDrainReviewGate(viewerGateInputs, options)).toMatchObject({ action: 'defer', applyLabel: null,
+    expect(decideDrainReviewGate(viewerGateInputs, clearanceDrainFixture(options))).toMatchObject({ action: 'defer', applyLabel: null,
       reason: expect.stringContaining('complete thread unavailable') });
     expect(options.exec.mock.calls.some(([, args]) => args.includes('edit') || args.includes('comment'))).toBe(false);
   });
@@ -758,7 +759,7 @@ describe('readDrainAcceptance — viewer authorship never makes a human clearanc
     for (const field of ['humanClearance', 'humanClearedSha', 'operatorClearance', 'humanClearanceLapsed', 'humanClearanceLapseReason']) {
       expect(evidence[field]).toEqual(withoutFlag[field]);
     }
-    expect(decideDrainReviewGate({ ...viewerGateInputs, permissionChange: true }, options).action).not.toBe('merge');
+    expect(decideDrainReviewGate({ ...viewerGateInputs, permissionChange: true }, clearanceDrainFixture(options)).action).not.toBe('merge');
   });
   it('matching viewerDidAuthor true cannot override a lapse', async () => {
     const { buildVerdictComment } = await import('../review-set-label.mjs');
@@ -774,7 +775,7 @@ describe('readDrainAcceptance — viewer authorship never makes a human clearanc
     expect(baseline.humanClearanceLapsed).toBe(true);
     expect(evidence.humanClearanceLapsed).toBe(true);
     expect(evidence.humanClearanceLapseReason).toBe(baseline.humanClearanceLapseReason);
-    expect(decideDrainReviewGate(viewerGateInputs, options).action).not.toBe('merge');
+    expect(decideDrainReviewGate(viewerGateInputs, clearanceDrainFixture(options)).action).not.toBe('merge');
   });
 });
 
@@ -789,7 +790,7 @@ describe('PR #4631 round 11 — the drain never covers a moved head past a stand
     const evidence = readDrainAcceptance(options);
     expect(evidence.standingChangesRequested).toBe(true);
     expect(acceptanceCoversHead(evidence).covers).toBe(false);
-    expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, options).action).not.toBe('merge');
+    expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, clearanceDrainFixture(options)).action).not.toBe('merge');
     const spawn = vi.fn(() => ({ ok: true }));
     expect(reconcileDrainReviewPending({ currentLabels: labels, ...options }, { spawn }).ok).toBe(false);
     expect(spawn).not.toHaveBeenCalled();
@@ -801,13 +802,13 @@ describe('PR #4631 round 11 — the drain never covers a moved head past a stand
     for (const readReviews of [() => [], () => [...standing()(), { state: 'APPROVED', submitted_at: '2020-01-02T00:00:00Z', user: { login: 'plateau-reviewer[bot]' } }]]) {
       const options = { ...acceptanceOptions(view), readReviews };
       expect(acceptanceCoversHead(readDrainAcceptance(options)).covers).toBe(true);
-      expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, options).action).toBe('merge');
+      expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, clearanceDrainFixture(options)).action).toBe('merge');
     }
   });
   it('unreadable reviews DEFER the pass (no label write) and skip the re-accept, never "no review stands"', () => {
     for (const readReviews of [() => { throw new Error('gh api failed'); }, () => null]) {
       const options = { ...acceptanceOptions(), readReviews };
-      expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, options)).toMatchObject({ action: 'defer', applyLabel: null });
+      expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, clearanceDrainFixture(options))).toMatchObject({ action: 'defer', applyLabel: null });
       const spawn = vi.fn(() => ({ ok: true }));
       expect(reconcileDrainReviewPending({ currentLabels: labels, ...options }, { spawn }).ok).toBe(false);
       expect(spawn).not.toHaveBeenCalled();
@@ -850,14 +851,14 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
       expect(evidence.headSha).toBe(REBASED);
       expect(normalizeDiffFingerprint(evidence.headDiff)).toBe(evidence.acceptedDiff);
       expect(normalizeContributionFingerprint(evidence.headContribution)).toBe(evidence.acceptedContribution);
-      const gate = decideDrainReviewGate({ labels, escalate: true }, options);
+      const gate = decideDrainReviewGate({ labels, escalate: true }, clearanceDrainFixture(options));
       expect(gate.action).toBe('merge');
       expect(gate.applyLabel).toBeUndefined();
       const spawn = vi.fn(() => ({ ok: true }));
       expect(reconcileDrainReviewPending({ currentLabels: labels, ...options }, { spawn }).ok).toBe(true);
       expect(spawn).toHaveBeenCalledOnce();
       expect(spawn.mock.calls[0][0].to).toBe('accepted');
-      expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, options).action).toBe('merge');
+      expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, clearanceDrainFixture(options)).action).toBe('merge');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -872,7 +873,7 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
     });
     const options = { ...acceptanceOptions(), exec,
       ...(failure === 'missing comments' ? { readComments: () => undefined } : {}) };
-    const gate = decideDrainReviewGate({ labels, escalate: true }, options);
+    const gate = decideDrainReviewGate({ labels, escalate: true }, clearanceDrainFixture(options));
     expect(gate).toMatchObject({ action: 'defer', applyLabel: null });
     expect(gate.reason).toContain('merge deferred this pass');
     if (failure === 'ENOBUFS' || failure === 'network unavailable') expect(gate.reason).toContain(failure);
@@ -890,7 +891,7 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
     const spawn = vi.fn();
     expect(reconcileDrainReviewPending({ currentLabels: labels, ...options }, { spawn }).ok).toBe(false);
     expect(spawn).not.toHaveBeenCalled();
-    expect(decideDrainReviewGate({ labels, escalate: true }, options).action).toBe('park');
+    expect(decideDrainReviewGate({ labels, escalate: true }, clearanceDrainFixture(options)).action).toBe('park');
   });
 
   it('uses SHA coverage without a diff read and keeps dry-run free of writes', () => {
@@ -908,13 +909,13 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
     const view = acceptanceView();
     view.headRefOid = REVIEWED;
     const inputs = { labels: [REVIEW_LABELS.accepted], escalate: true, deviation: 'changed delivery scope' };
-    expect(decideDrainReviewGate(inputs, acceptanceOptions(view)).action).toBe('park');
+    expect(decideDrainReviewGate(inputs, clearanceDrainFixture(acceptanceOptions(view))).action).toBe('park');
     view.comments[0].body += '\n<!-- cleared-human: operator -->';
     view.comments[0].author = { login: 'chalbert' };
-    expect(decideDrainReviewGate(inputs, acceptanceOptions(view)).action).toBe('merge');
+    expect(decideDrainReviewGate(inputs, clearanceDrainFixture(acceptanceOptions(view))).action).toBe('merge');
     view.comments[0].viewerDidAuthor = false;
     view.comments[0].author = { login: 'untrusted-worker' };
-    expect(decideDrainReviewGate(inputs, acceptanceOptions(view)).action).toBe('park');
+    expect(decideDrainReviewGate(inputs, clearanceDrainFixture(acceptanceOptions(view))).action).toBe('park');
   });
 
   it('wires unreadable verification to a logged skip before the label-writing gate branches', () => {
@@ -938,7 +939,7 @@ describe('PR #4446 — permission-change hold: score -> drain gate hand-off', ()
   const diff4318 = readFileSync(join(FIXTURES, 'pr4318-workflow-permissions.diff'), 'utf8');
   const scoreOf = (files, diffHunks) => scoreEscalation({ changedFiles: files, diffLines: 30, diffHunks });
   const drain = (score, view, extra = {}) => decideDrainReviewGate(
-    drainGateInputs({ score, labels: [REVIEW_LABELS.accepted], ...extra }), acceptanceOptions(view));
+    drainGateInputs({ score, labels: [REVIEW_LABELS.accepted], ...extra }), clearanceDrainFixture(acceptanceOptions(view)));
   const reviewedView = () => { const view = acceptanceView(); view.headRefOid = REVIEWED; return view; };
 
   it('maps the #4318 score to a permissionChange gate input, and a plain score to none', () => {
@@ -981,7 +982,7 @@ describe('#6027 — fresh net score de-escalation through the drain handoff', ()
   // Explicit false exercises the dormant de-escalation seam, not evidence of hold ownership.
   const inputs = (extra = {}) => ({ score, labels: [REVIEW_LABELS.human],
     netScored: true, humanPinned: false, ...extra });
-  const drain = (extra = {}) => decideDrainReviewGate(drainGateInputs(inputs(extra)), acceptanceOptions());
+  const drain = (extra = {}) => decideDrainReviewGate(drainGateInputs(inputs(extra)), clearanceDrainFixture(acceptanceOptions()));
   const expectKept = (gate) => {
     expect(gate).toMatchObject({ action: 'park', applyLabel: REVIEW_LABELS.human, humanRequired: true });
     expect(gate.deescalatedHuman).not.toBe(true);
@@ -1097,7 +1098,7 @@ describe('#6027 — fresh net score de-escalation through the drain handoff', ()
     delete candidate.humanPinned;
     const gateInputs = drainGateInputs(candidate);
     expect(gateInputs).toMatchObject({ humanScoreFresh: true, humanPinned: true });
-    const gate = decideDrainReviewGate(gateInputs, acceptanceOptions());
+    const gate = decideDrainReviewGate(gateInputs, clearanceDrainFixture(acceptanceOptions()));
     expectKept(gate);
     const exec = vi.fn();
     applyDrainParkLabel({ gate, labels: candidate.labels, dryRun: false, pr: 6027 }, { exec });
@@ -1108,7 +1109,7 @@ describe('#6027 — fresh net score de-escalation through the drain handoff', ()
     const exec = vi.fn(() => { throw new Error('comments unavailable'); });
     const gate = decideDrainReviewGate(drainGateInputs(inputs({
       humanPinned: undefined, labels: [REVIEW_LABELS.human, REVIEW_LABELS.accepted],
-    })), { ...acceptanceOptions(), exec });
+    })), clearanceDrainFixture({ ...acceptanceOptions(), exec }));
     expect(exec).toHaveBeenCalled();
     expect(gate).toMatchObject({ action: 'defer', applyLabel: null });
     expect(gate.deescalatedHuman).not.toBe(true);
@@ -1153,7 +1154,7 @@ describe('#6027 — fresh net score de-escalation through the drain handoff', ()
     view.headRefOid = REVIEWED;
     const gate = decideDrainReviewGate(drainGateInputs(inputs({
       labels: [REVIEW_LABELS.human, REVIEW_LABELS.accepted],
-    })), acceptanceOptions(view));
+    })), clearanceDrainFixture(acceptanceOptions(view)));
     // A valid acceptance retains its existing precedence; no label removal is authorized.
     expect(gate.action).toBe('merge');
     expect(gate.deescalatedHuman).not.toBe(true);
@@ -1192,7 +1193,7 @@ describe('clearance carry holes on main — production drain reader', () => {
       files: [workflowOnly ? '.github/workflows/fixture.yml' : 'docs/fixture.md'], filesComplete: true, listedHeadSha: head,
       workflowOnly, carry: disabledCarry };
   }
-  const gate = (comments, opts = {}, inputs = {}) => decideDrainReviewGate({ labels: ['review:accepted'], escalate: true, humanRequired: false, ...inputs }, options(comments, opts));
+  const gate = (comments, opts = {}, inputs = {}) => decideDrainReviewGate({ labels: ['review:accepted'], escalate: true, humanRequired: false, ...inputs }, clearanceDrainFixture(options(comments, opts)));
   it.each(['numbering-restamp', 'cleared-from', 'human-clearance-carried'].flatMap(name => [
     [name, 'keeps H cleared'], [name, 'refuses a reset to C plus plain accept'],
   ]))('quoted %s in a clearance reason %s', async (name, scenario) => {
@@ -1203,7 +1204,7 @@ describe('clearance carry holes on main — production drain reader', () => {
     const thread = [original(), latest];
     const decide = (comments, head) => decideDrainReviewGate(
       { labels: ['review:accepted'], escalate: true, humanRequired: false },
-      { ...options(comments, { head }), workflowEditSetting: 'on' });
+      clearanceDrainFixture({ ...options(comments, { head }), workflowEditSetting: 'on' }));
     if (scenario === 'keeps H cleared') {
       expect(decide(thread, H)).toMatchObject({ action: 'merge' });
       return;
@@ -1239,7 +1240,7 @@ describe('clearance carry holes on main — production drain reader', () => {
   it('lapse: waiver workflowOnly carried workflow hold', () => {
     const opts = options([original()], { workflowOnly: true });
     vi.spyOn(clearanceCarry, 'applyHumanClearanceCarry').mockReturnValue({ carried: { fromSha: C, toSha: H, recorded: true } });
-    const g = decideDrainReviewGate({ labels: ['review:accepted'], escalate: false }, opts);
+    const g = decideDrainReviewGate({ labels: ['review:accepted'], escalate: false }, clearanceDrainFixture(opts));
     expect(g).toMatchObject({ action: 'park', applyLabel: 'review:human' });
     expect(g.reason).toContain('human clearance lapsed');
   });
@@ -1248,7 +1249,7 @@ describe('clearance carry holes on main — production drain reader', () => {
     ['lapse: count read failure defers', { countError: true }],
   ])('%s', (_name, opts) => {
     const read = options([comment(H)], opts);
-    const g = decideDrainReviewGate({ labels: ['review:accepted'], escalate: false }, read);
+    const g = decideDrainReviewGate({ labels: ['review:accepted'], escalate: false }, clearanceDrainFixture(read));
     expect(g).toMatchObject({ action: 'defer', applyLabel: null });
     expect(g.reason).toContain('verification unreadable');
     expect(read.exec.mock.calls.some(([, args]) => args.includes('edit') || args.includes('comment'))).toBe(false);

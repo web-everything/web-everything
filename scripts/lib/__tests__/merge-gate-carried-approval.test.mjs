@@ -1,3 +1,4 @@
+import { clearanceCarryFixture } from './fixtures/clearance-ledger-rows.mjs';
 // @vitest-environment node
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -70,10 +71,10 @@ describe('shared carry proof against real git', () => {
       if (cmd === 'git' && args[0] === 'patch-id') return `${(++patchReads === 1 ? 'a' : 'b').repeat(40)} ${'0'.repeat(40)}\n`;
       return cmd === 'git' ? execFileSync(cmd, args, opts) : writer(cmd, args);
     };
-    const result = applyHumanClearanceCarry({ evidence, exec, cwd: r.cwd, pr: 5414,
+    const result = applyHumanClearanceCarry(clearanceCarryFixture({ evidence, exec, cwd: r.cwd, pr: 5414,
       mechanicalCarry: { value: 'trust-drain-record', source: 'test' },
       setting: { value: true, source: 'test' }, netPatchSetting: { value: netPatch, source: 'test' }, log: () => {},
-      readNumberingLiveEvidence: () => ({ headSha: head, comments: [comment], reviews: [] }) });
+      readNumberingLiveEvidence: () => ({ headSha: head, comments: [comment], reviews: [] }) }));
     expect(patchReads).toBe(netPatch ? 2 : 0);
     if (changed) {
       expect(result).toBeNull(); expect(writer).not.toHaveBeenCalled();
@@ -91,9 +92,9 @@ describe('shared carry proof against real git', () => {
     if (kind === 'mismatched head') evidence.headDiffSha = r.a;
     if (kind === 'unknown head') evidence.headSha = null;
     if (kind === 'unreadable diff') evidence.headDiff = null;
-    const result = applyHumanClearanceCarry({ evidence, cwd: r.cwd, pr: 5414, exec: writer,
+    const result = applyHumanClearanceCarry(clearanceCarryFixture({ evidence, cwd: r.cwd, pr: 5414, exec: writer,
       ...(kind === 'unknown equivalence' ? { equivalence: 'unknown' } : {}),
-      setting: { value: true, source: 'test' }, log: () => {} });
+      setting: { value: true, source: 'test' }, log: () => {} }));
     expect(result).toBeNull(); expect(writer).not.toHaveBeenCalled();
   });
   it('fails closed on absent fingerprints, mismatched heads and unreadable git', () => {

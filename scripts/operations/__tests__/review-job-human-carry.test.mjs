@@ -5,6 +5,7 @@ import { laneGitHardeningEnv } from '../../lib/lane-git-hardening.mjs';
 import { parseRedTeamComment, redTeamGateMarker, redTeamResultId } from '../../lib/red-team-gate.mjs';
 import { liveCarryFingerprints } from '../../lib/carry-equivalence.mjs';
 import { run as runCarryCli } from '../../conveyor/human-clearance-carry-cli.mjs';
+import { clearanceLedgerRows } from '../../lib/__tests__/fixtures/clearance-ledger-rows.mjs';
 
 const fromSha = 'a'.repeat(40), toSha = 'b'.repeat(40), fingerprint = 'c'.repeat(64);
 const job = { pr: 1, repo: 'web-everything/web-everything' };
@@ -90,9 +91,10 @@ describe('review job human-clearance carry across mechanical head moves', () => 
     io.carryHumanClearance = () => {
       let result;
       expect(runCarryCli({ ...job, exec, readEvidence: () => ({
+        humanClearanceSource: { id: 'clearance', sha: fromSha, diff: fingerprint },
         humanClearance: { sha: fromSha, diff: fingerprint, actor: 'chalbert', sourceId: 'clearance' },
         headSha: toSha, headDiffSha: toSha, headDiff: fingerprint,
-      }), carryOptions: { mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, setting: { value: true, source: 'test' }, netPatchSetting: { value: false, source: 'test' },
+      }), readLedgerEvents: () => clearanceLedgerRows({ ...job, headSha: fromSha, reviewedDiff: fingerprint }), carryOptions: { mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, setting: { value: true, source: 'test' }, netPatchSetting: { value: false, source: 'test' },
         proveNumbering: () => ({ ok: false, reason: 'not numbering-only' }) },
       log: io.log, write: line => { result = JSON.parse(line); } })).toBe(0);
       return result;
@@ -133,9 +135,10 @@ describe('review job human-clearance carry across mechanical head moves', () => 
     io.carryHumanClearance = () => {
       let result;
       runCarryCli({ ...job, exec, readEvidence: () => ({
+        humanClearanceSource: { id: 'clearance', sha: fromSha, diff: clearance.diff },
         humanClearance: { sha: fromSha, ...clearance, actor: 'chalbert', sourceId: 'clearance' },
         headSha: toSha, headDiffSha: toSha, headDiff,
-      }), carryOptions: { ...(timing === 'default refuse' ? {} : { mechanicalCarry: { value: 'trust-drain-record', source: 'test' } }), setting: { value: true, source: 'test' }, netPatchSetting: { value: false, source: 'test' } },
+      }), readLedgerEvents: () => clearanceLedgerRows({ ...job, headSha: fromSha, reviewedDiff: clearance.diff }), carryOptions: { ...(timing === 'default refuse' ? {} : { mechanicalCarry: { value: 'trust-drain-record', source: 'test' } }), setting: { value: true, source: 'test' }, netPatchSetting: { value: false, source: 'test' } },
       log: io.log, write: line => { result = JSON.parse(line); } });
       return result;
     };

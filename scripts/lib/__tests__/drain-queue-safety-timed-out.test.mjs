@@ -315,7 +315,7 @@ describe('same-head checks_timed_out hold-only retry gates', () => {
           sameHeadAdmission: options.sameHeadAdmission });
         return { enqueued: result.ok === true };
       }) };
-      const deps = { assertCapability: () => null, localSlug: repo, DRY_RUN: false,
+      const deps = { drainClearanceAtWrite: () => ({ action: 'merge' }), assertCapability: () => null, localSlug: repo, DRY_RUN: false,
         createMqSameHeadRefreshOptions: () => undefined, mqSameHeadRefreshStore: {},
         mqSameHeadGuard: vi.fn(options => f.guard(options)), mergeStrategy: strategy,
         process: { stderr: { write: vi.fn() } } };
