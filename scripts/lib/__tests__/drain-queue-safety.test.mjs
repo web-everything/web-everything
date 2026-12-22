@@ -1998,6 +1998,35 @@ function queueIo({ confirm = true, errors = false, membershipError = false, conf
 }
 
 describe('confirmed dequeue', () => {
+  it.each(['unclassified', null])('DR-producer unknown cause %s refuses before any external call', cause => {
+    const exec = vi.fn();
+    expect(() => dequeueSentBack({ repo: 'o/r', pr: 9, reason: 'mechanical failure', cause, exec }))
+      .toThrow('dequeue: unknown removal cause');
+    expect(exec).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['stuck', 'a'.repeat(40), 'a'.repeat(40), 'a'.repeat(40)],
+    ['stuck', 'a'.repeat(40), 'b'.repeat(40), 'unknown'],
+    ['stuck', null, null, 'unknown'],
+    ['stuck', 'invalid', 'invalid', 'unknown'],
+    ['stuck', 'a'.repeat(40) + '\n', 'a'.repeat(40) + '\n', 'unknown'],
+    [undefined, 'a'.repeat(40), 'a'.repeat(40), 'a'.repeat(40)],
+  ])('DR-producer cause %s with heads %s/%s always posts a bound or unknown marker', (cause, before, after, bound) => {
+    let reads = 0;
+    const comments = [];
+    const exec = (cmd, args) => {
+      expect(cmd).toBe('gh');
+      if (args.some(a => a.includes('isInMergeQueue'))) return JSON.stringify({ data: { repository: { pullRequest: {
+        isInMergeQueue: ++reads === 1, headRefOid: reads === 1 ? before : after,
+      } } } });
+      if (args[1] === 'view') return JSON.stringify({ id: 'PR_fixture' });
+      if (args.some(a => a.includes('dequeuePullRequest'))) return JSON.stringify({ data: { dequeuePullRequest: {} } });
+      if (args[1] === 'comment') { comments.push(args.at(-1)); return ''; }
+      throw Error('unexpected IO');
+    };
+    expect(dequeueSentBack({ repo: 'o/r', pr: 9, reason: 'mechanical failure', cause, exec })).toEqual({ dequeued: true });
+    expect(comments).toEqual([`Removed from the merge queue: mechanical failure.\n\n<!-- drain-queue-removal: pr=9 head=${bound} cause=${cause ?? 'send-back'} -->`]);
+  });
   it('send-back uses schema dequeue id and confirms absence', () => {
     const q = queueIo();
     expect(q.remove()).toEqual({ dequeued: true });
@@ -2008,7 +2037,7 @@ describe('confirmed dequeue', () => {
     expect(q.calls[0].join(' ')).toContain('isInMergeQueue');
     expect(q.calls[mutation + 1].join(' ')).toContain('isInMergeQueue');
     expect(q.calls[mutation + 2]).toEqual(['pr', 'comment', '5283', '--repo', 'web-everything/web-everything',
-      '--body', 'Removed from the merge queue: state is review:changes.']);
+      '--body', `Removed from the merge queue: state is review:changes.\n\n<!-- drain-queue-removal: pr=5283 head=${head} cause=send-back -->`]);
     expect(q.isQueued()).toBe(false);
     expect(q.logs).toEqual(['merge-queue: dequeued web-everything/web-everything#5283: state is review:changes (isInMergeQueue=false)']);
   });

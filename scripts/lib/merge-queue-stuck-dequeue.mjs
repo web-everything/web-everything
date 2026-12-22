@@ -100,7 +100,7 @@ export function sweepStuckEntries({ repo, exec = execFileSync, max, nowMs = Date
   const dequeued = [];
   for (const d of decision.dequeue) {
     try {
-      if (!dequeueSentBack({ repo, pr: d.num, reason: d.reason, exec, log }).dequeued) continue;
+      if (!dequeueSentBack({ repo, pr: d.num, reason: d.reason, cause: 'stuck', exec, log }).dequeued) continue;
       dequeued.push(d.num);
       const event = { kind: 'queue-entry-dequeued', repo, pr: d.num,
         detail: { reason: d.reason, state: queue.entries.find(e => e.num === d.num).state, kind: d.kind } };

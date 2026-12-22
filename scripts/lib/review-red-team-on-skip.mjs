@@ -36,6 +36,7 @@ import { failedRedTeamRetry, redTeamStatusWithoutRun, completedRedTeamSeat, rule
 
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { isLaterVerdictBody, latestAcceptRecord, laterReviewHold } from './accept-carry-forward.mjs';
+import { drainRemovalOnlySupersession } from './drain-removal-supersession.mjs';
 import { restampRecord, strandedNumberingRecords } from './numbering-carry.mjs';
 import { parseClearedHumanProse } from './review-escalation.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
@@ -952,7 +953,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         && effEvidence.completedRecorded !== true && effEvidence.cleanRecorded !== true
         && (effEvidence.status == null || (isRealHead(effEvidence.status.head) && effEvidence.status.head !== head))
         && (staleNotOwed ? effStatus : readStatus({ repo, pr, head })) == null;
-      const fullReviewDecision = (why, { referralsRuled = false } = {}) => {
+      const fullReviewDecision = (why, { referralsRuled = false, drainRemovals = false } = {}) => {
         // R640: pending is a merge hold, and does not prevent the full review.
         // Once every refused referral is ruled, the daemon's own "referrals need a ruling" pause notice (trusted author
         // only) is settled, and the parked run's retained review:pending is the resume's own label. Every other hold stands.
@@ -962,6 +963,22 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         const context = { labels: rawPr.labels, acceptance: guardAcceptance, comments: guardComments, reviews,
           settlesPending: true, settlesReviewPending: referralsRuled };
         const refusal = publishableClearGuard(context);
+        // Pending ship/working-model v0.1.21 AX: this exception owes only a fresh full review.
+        // Failed proofs retain the original row and refusal precedence for this exact input.
+        if (drainRemovals && refusal === 'later verdict or hold supersedes acceptance') {
+          const removal = drainRemovalOnlySupersession({ comments: rawPr.comments, reviews,
+            labels: rawPr.labels, pr, head, now });
+          if (!removal.ok) return { ...guardedSkip(refusal), ...(removal.reason === 'cap' ? {
+            escalationContext: `repeated stuck-queue removals (${removal.removals} > 3); needs a human look`,
+          } : {}) };
+          const clean = latestAcceptRecord(removal.comments, reviews);
+          if (publishableClearGuard({ ...context, acceptance: clean, comments: rawPr.comments })) return guardedSkip(refusal);
+          let neverReviewed = false;
+          try { neverReviewed = headNeverReviewed({ repo, pr, head }) === true; } catch { /* Unknown run evidence keeps today's hold. */ }
+          if (!neverReviewed) return guardedSkip(refusal);
+          return dispatchDecision({ action: 'review',
+            why: `${why}; acceptance superseded only by stuck-queue removal(s)`, drainRemovals: removal.removals });
+        }
         if (refusal) return guardedSkip(refusal);
         // Formal holds apply even without an acceptance comment. No timestamp
         // floor: a missing acceptance cannot establish that a review was cleared.
@@ -969,7 +986,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         if (laterReviewHold(reviews)) return skip('formal review hold prevents full review; inspect formal reviews');
         return dispatchDecision({ action: 'review', why });
       };
-      if (needsReview) return fullReviewDecision('unprovable head move needs a full review');
+      if (needsReview) return fullReviewDecision('unprovable head move needs a full review', { drainRemovals: true });
       if (verdict === VERDICTS.NEEDS_HUMAN && storedHead === head) {
         let ruled = false;
         try {
@@ -1294,6 +1311,21 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
       }
       return rawPr;
     };
+    const freshDrainRemovalReview = row => {
+      try {
+        const live = provider.readPrState(repo, row.prNumber);
+        const comments = readComments({ repo, pr: row.prNumber });
+        const reviews = readCompleteReviews ? readCompleteReviews({ repo, pr: row.prNumber })
+          : readCompletePrReviews({ repo, pr: row.prNumber, env });
+        if (live?.headRefOid !== row.head || !Array.isArray(live.labels)
+          || !Array.isArray(comments) || !Array.isArray(reviews)) throw Error('unreadable fresh evidence');
+        const refusal = refusals.find(r => r.kind === 'already-reviewed-head' && Number(r.prNumber) === row.prNumber);
+        const [fresh] = planRedTeamOnSkip({ ...planningOptions, refusals: refusal ? [refusal] : [],
+          rawPrs: [{ ...live, number: row.prNumber, comments, reviews }], now: now() });
+        if (fresh?.action !== 'review' || fresh.head !== row.head || fresh.why !== row.why
+          || fresh.drainRemovals !== row.drainRemovals) throw Error('fresh plan changed');
+      } catch { throw new PreStartDispatchRefusalError('evidence changed before fresh review'); }
+    };
     const publicationAttempts = new Set();
     for (const row of rows) {
       if (row.settleError) note(`review-daemon: ${repo}#${row.prNumber} ${row.settleError}`);
@@ -1440,6 +1472,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
           if (reserved) budget.left--;
           try {
             if (row.staleRecovery && !abandon({ repo, pr: row.prNumber, head: row.head }).ok) throw new PreStartDispatchRefusalError('stale abandonment refused');
+            if (row.drainRemovals) freshDrainRemovalReview(row);
             const result = dispatch({ pr: row.prNumber, repo,
               ...(row.carryOnly ? { carryOnly: true } : {}),
               ...(row.head ? { expectedHead: row.head } : {}),
