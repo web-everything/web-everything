@@ -6,12 +6,23 @@ import { clearanceLedgerRows, withClearanceRepository, CLEARANCE_REPO as repo } 
 import { ledgerGitPath } from '../verdict-ledger-io.mjs';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { findRawPushes } from '../push-gate-lint.mjs';
+import pushGateAllowlist from '../../push-gate-allowlist.json';
 
 const H = 'abcdef0123456789'.repeat(2) + 'abcdef01', pr = 9;
 const FP = 'd'.repeat(64), OTHER = 'e'.repeat(64);
 const rows = (reviewedDiff = FP) => clearanceLedgerRows({ repo, pr, headSha: H, reviewedDiff });
 const prove = (events = rows(), options = {}) => proveClearanceHead({ repo, pr, headSha: H, readEvents: () => events, ...options });
 afterEach(() => vi.restoreAllMocks());
+
+it('refuses same-count raw-push substitutions in the clearance ledger reader', () => {
+  const file = 'scripts/lib/clearance-ledger-proof.mjs';
+  const entry = pushGateAllowlist.entries[file];
+  const source = "import { execFileSync } from 'node:child_process';\n"
+    + Array.from({ length: entry.sites }, () => "execFileSync('git', ['push', remote, head]);").join('\n');
+  expect(findRawPushes(source, file)).toHaveLength(entry.sites);
+  expect(() => findRawPushes(source, file, entry.commands)).toThrow(/not pinned/);
+});
 
 describe('clear-human head proof', () => {
   it('CMT8 append order wins over reversed or equal timestamps', () => {

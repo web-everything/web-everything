@@ -10,9 +10,31 @@ import { readLedgerFromGit } from './verdict-ledger-io.mjs';
 import { drainLedgerReadStore } from './drain-ledger-facts.mjs';
 import { canonicalizeSlug } from './constellation-repos.mjs';
 
-const git = (args, options) => execFileSync('git', args, {
-  encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024, ...options, timeout: 60_000,
-});
+// Literal command sites let the push gate pin each read independently of the allowed site count.
+function git(args, { cwd, env, encoding = 'utf8', stdio = ['ignore', 'pipe', 'pipe'], maxBuffer = 1024 * 1024 } = {}) {
+  if (args.length === 3 && args[0] === 'remote' && args[1] === 'get-url' && args[2] === 'origin') {
+    return execFileSync('git', ['remote', 'get-url', 'origin'], { cwd, env, encoding, stdio, maxBuffer, timeout: 60_000 });
+  }
+  if (args.length === 2 && args[0] === 'rev-parse' && args[1] === '--git-common-dir') {
+    return execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd, env, encoding, stdio, maxBuffer, timeout: 60_000 });
+  }
+  if (args.length === 4 && args[0] === 'fetch' && args[1] === '--quiet' && args[2] === 'origin') {
+    return execFileSync('git', ['fetch', '--quiet', 'origin', args[3]], { cwd, env, encoding, stdio, maxBuffer, timeout: 60_000 });
+  }
+  if (args.length === 5 && args[0] === 'ls-tree' && args[1] === '--name-only' && args[3] === '--') {
+    return execFileSync('git', ['ls-tree', '--name-only', args[2], '--', args[4]], { cwd, env, encoding, stdio, maxBuffer, timeout: 60_000 });
+  }
+  if (args.length === 4 && args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === '--quiet') {
+    return execFileSync('git', ['rev-parse', '--verify', '--quiet', args[3]], { cwd, env, encoding, stdio, maxBuffer, timeout: 60_000 });
+  }
+  if (args.length === 3 && args[0] === 'cat-file' && args[1] === '-s') {
+    return execFileSync('git', ['cat-file', '-s', args[2]], { cwd, env, encoding, stdio, maxBuffer, timeout: 60_000 });
+  }
+  if (args.length === 3 && args[0] === 'cat-file' && args[1] === 'blob') {
+    return execFileSync('git', ['cat-file', 'blob', args[2]], { cwd, env, encoding, stdio, maxBuffer, timeout: 60_000 });
+  }
+  throw Error('unsupported clearance ledger Git read; inspect the reader and retry');
+}
 const reasonOf = error => String(error?.message ?? error).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 500);
 
 function strictEvents(text) {
