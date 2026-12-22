@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, utimes, access, readdir, rm, rename, symlink, appendFile, readFile, open } from 'node:fs/promises';
 import { join, resolve, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
-import { archiveRetention, archiveSettings } from '../archive-retention.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { archiveRetention, archiveSettings, redactArchiveText } from '../archive-retention.mjs';
 import { runArchiveRetentionTick } from '../../conveyor/archive-retention-tick.mjs';
 import trackedTool from '../../settings/archive-retention.json';
 import trackedPlatform from '../delivery-platform-preferences.json';
@@ -23,6 +26,151 @@ async function exists(p) { return access(p).then(() => true, () => false); }
 // Tests with live/uncoordinated writers explicitly remove it.
 const fixtureWriterExclusion = async (_path, criticalSection) => criticalSection();
 const run = (extra = {}) => archiveRetention({ withSourceWriterExclusion: fixtureWriterExclusion, runEligible: () => true, kind: 'runs', driveRoot: drive, runsDir: runs, sessionsDir: sessions, stateDir, now, emit: () => {}, env: { WE_PLATFORM_PREFERENCES_FILE: join(root, 'policy.json') }, ...extra });
+describe('archive destination output redaction', () => {
+  const clock = Date.parse('2030-06-01T12:00:00Z'), token = '[archive-drive]';
+  let env;
+  beforeEach(async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(clock);
+    const policy = join(root, 'redaction-policy.json');
+    await writeFile(policy, '{}');
+    env = { WE_PLATFORM_PREFERENCES_FILE: policy, WE_ARCHIVE_DRIVE_ROOT: drive };
+  });
+  const invoke = extra => run({ now: clock, driveRoot: undefined, tool: {}, env, ...extra });
+  const source = (kind = 'runs') => file(kind === 'runs' ? join(runs, 'redaction.json') : join(sessions, 'project', 'redaction.jsonl'), new Date(clock - 45 * 86400000));
+  function hidden(value, forms = [drive]) {
+    for (const form of forms) expect(JSON.stringify(value).includes(form)).toBe(false);
+  }
+  async function bundlesExist(out, destination, directory) {
+    expect(out.bundles.length).toBeGreaterThan(0);
+    for (const bundle of out.bundles) {
+      expect(bundle.startsWith(`${token}/${directory}/`)).toBe(true);
+      expect(bundle).not.toMatch(/^\[archive-drive\][^/]/);
+      await expect(access(join(destination, bundle.slice(`${token}/`.length)))).resolves.toBeUndefined();
+    }
+  }
+  it.each(['env', 'platform'])('T1 result hides the destination from %s and preserves other policy values', async layer => {
+    await source();
+    if (layer === 'platform') {
+      await writeFile(env.WE_PLATFORM_PREFERENCES_FILE, JSON.stringify({ archive: { driveRoot: drive } }));
+      delete env.WE_ARCHIVE_DRIVE_ROOT;
+    }
+    const out = await invoke();
+    expect(out.status).toBe('archived'); expect(out.filesArchived).toBe(1);
+    expect(out.policy.value.driveRoot).toBe(token); expect(out.policy.sources.driveRoot).toBe(layer);
+    expect(out.policy.value.runsMinAgeDays).toBe(7);
+    hidden(out);
+  });
+  it.each([['runs', false], ['runs', true], ['sessions', true]])('T2 bundles and event are relative to the token (%s, trailing slash %s)', async (kind, trailing) => {
+    await source(kind);
+    env.WE_ARCHIVE_DRIVE_ROOT = drive + (trailing ? '/' : '');
+    const events = [], internal = [];
+    const out = await invoke({ kind, emit: event => events.push(structuredClone(event)), afterBundle: path => internal.push(path) });
+    expect(out.errors).toEqual([]); expect(out.filesArchived).toBe(1);
+    await bundlesExist(out, drive, kind === 'runs' ? 'runs' : 'claude-sessions');
+    expect(internal).toHaveLength(1); expect(internal[0].startsWith(drive + '/')).toBe(true);
+    const manifest = JSON.parse(await readFile(join(stateDir, `${kind}.manifest.json`), 'utf8'));
+    expect(manifest.drive).toBe(drive);
+    expect(events).toHaveLength(1); expect(events[0].detail.policy.value.driveRoot).toBe(token);
+    hidden(out, [drive, env.WE_ARCHIVE_DRIVE_ROOT]); hidden(events, [drive, env.WE_ARCHIVE_DRIVE_ROOT]);
+  });
+  it.each([false, true])('T3 missing destination error is redacted (trailing slash %s)', async trailing => {
+    const original = await source(), missing = join(root, 'missing-drive');
+    env.WE_ARCHIVE_DRIVE_ROOT = missing + (trailing ? '/' : '');
+    const out = await invoke();
+    expect(out.status).toBe('skipped'); expect(out.errors.length).toBeGreaterThan(0);
+    expect(out.errors.join()).toContain(token); hidden(out, [missing, env.WE_ARCHIVE_DRIVE_ROOT]);
+    expect(await readFile(original, 'utf8')).toBe('record');
+    await expect(access(stateDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+  it('T4 cascade line hides only the destination and returns the real resolution', () => {
+    const lines = [];
+    const out = archiveSettings({ env: { ...env, WE_ARCHIVE_RUNS_KEEP_DAYS: '7' }, tool: {}, log: line => lines.push(line) });
+    expect(lines).toHaveLength(1); expect(lines[0]).toContain(`driveRoot="${token}" (env)`);
+    expect(lines[0]).toContain('runs={"keepDays":7} (env)'); hidden(lines);
+    expect(out.value.driveRoot).toBe(drive); expect(out.leafValues.driveRoot).toBe(drive);
+  });
+  it('T5 dry-run and rate-limited early exits are redacted', async () => {
+    await source();
+    const dry = await invoke({ dryRun: true });
+    expect(dry.status).toBe('dry-run'); expect(dry.policy.value.driveRoot).toBe(token); hidden(dry);
+    expect((await invoke()).filesArchived).toBe(1);
+    const limited = await invoke({ now: clock + 1 });
+    expect(limited.status).toBe('rate-limited'); expect(limited.policy.value.driveRoot).toBe(token); hidden(limited);
+  });
+  async function cli(preferences = {}) {
+    const home = join(root, 'fake-home-s1f'), preload = join(root, 'clock.mjs');
+    await mkdir(home);
+    const prefs = join(drive, 'prefs.json');
+    await writeFile(prefs, JSON.stringify(preferences));
+    await writeFile(preload, `Date.now = () => ${clock};`);
+    const cliPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../archive-retention.mjs');
+    const result = await promisify(execFile)(process.execPath, ['--import', preload, cliPath, '--dry-run', '--kind=runs'], {
+      cwd: root, timeout: 30000, maxBuffer: 1024 * 1024,
+      env: { HOME: home, TMPDIR: root, WE_PLATFORM_PREFERENCES_FILE: prefs, WE_ARCHIVE_DRIVE_ROOT: drive, OPERATION_RUNS_DIR: runs },
+    });
+    expect(await readdir(home)).toEqual([]);
+    return result;
+  }
+  it('T6 CLI prints no destination on stdout or stderr', async () => {
+    const { stdout, stderr } = await cli();
+    hidden([stdout, stderr]); expect(JSON.parse(stdout).policy.value.driveRoot).toBe(token);
+    expect(stderr).toContain(`driveRoot="${token}"`);
+  });
+  it('T7 replaces all occurrences, longest first, and ignores empty or non-string secrets', () => {
+    expect(redactArchiveText(`${drive}/runs ${drive}/sessions`, [drive])).toBe(`${token}/runs ${token}/sessions`);
+    expect(redactArchiveText(`${drive}/sub ${drive}`, [drive, drive + '/sub'])).toBe(`${token} ${token}`);
+    expect(redactArchiveText('unchanged', ['', undefined, null, 42, {}])).toBe('unchanged');
+    const object = {};
+    for (const text of [undefined, null, 42, object]) expect(redactArchiveText(text, [drive])).toBe(text);
+  });
+  it.each(['relative/archive', '/invalid' + String.fromCharCode(1)])('T8 invalid policy names keys only (%j)', async value => {
+    env.WE_ARCHIVE_DRIVE_ROOT = value;
+    const out = await invoke();
+    expect(out.status).toBe('skipped'); expect(out.errors).toEqual(['invalid archive policy: driveRoot']);
+    hidden(out.errors, [value]);
+  });
+  it('T9 tick error is redacted', async () => {
+    const missing = join(root, 'missing-drive');
+    env.WE_ARCHIVE_DRIVE_ROOT = missing + '/';
+    const tick = await runArchiveRetentionTick({ now: clock, log: () => {}, archive: options => invoke(options) });
+    expect(tick.results).toHaveLength(2); expect(tick.error).toContain(token);
+    hidden(tick, [missing, env.WE_ARCHIVE_DRIVE_ROOT]);
+  });
+  async function overrideFixture() {
+    await source();
+    const driveB = join(root, 'override-drive'); await mkdir(driveB);
+    return { driveB, rawB: dirname(driveB) + '/./' + basename(driveB) };
+  }
+  it('T13 configured and override destinations are both hidden', async () => {
+    const { driveB, rawB } = await overrideFixture(), events = [];
+    const out = await invoke({ driveRoot: rawB, emit: event => events.push(structuredClone(event)) });
+    expect(out.status).toBe('archived'); expect(out.filesArchived).toBe(1);
+    expect(out.policy.value.driveRoot).toBe(token); expect(out.policy.sources.driveRoot).toBe('env');
+    await bundlesExist(out, driveB, 'runs');
+    expect(events).toHaveLength(1); expect(events[0].detail.policy.value.driveRoot).toBe(token);
+    hidden(out, [drive, driveB, rawB]); hidden(events, [drive, driveB, rawB]);
+  });
+  it.each(['sync', 'async'])('T14 emitter failure text is redacted (%s)', async mode => {
+    const { driveB, rawB } = await overrideFixture();
+    const fail = () => { throw Error(`${driveB} ${rawB}`); };
+    const out = await invoke({ driveRoot: rawB, emit: mode === 'sync' ? fail : async () => fail() });
+    expect(out.filesArchived).toBe(1); expect(out.errors).toEqual([`event emit failed: ${token} ${token}`]);
+    hidden(out.errors, [drive, driveB, rawB]);
+  });
+  it.each(['directory', 'malformed'])('T15 settings failure hides the env destination (%s)', async failure => {
+    const prefs = join(drive, 'prefs.json');
+    if (failure === 'directory') await mkdir(prefs); else await writeFile(prefs, '{invalid');
+    env.WE_PLATFORM_PREFERENCES_FILE = prefs;
+    const events = [], out = await invoke({ emit: event => events.push(structuredClone(event)) });
+    expect(out.status).toBe('skipped'); expect(out.errors.length).toBeGreaterThan(0);
+    expect(out.errors.join()).toContain(token); hidden(out);
+    expect(events).toHaveLength(1); expect(events[0].detail.errors.join()).toContain(token); hidden(events);
+  });
+  it('T16 preference warnings do not carry the destination', async () => {
+    const { stderr } = await cli({ routingOverrides: {} });
+    hidden(stderr, [drive, drive.slice(0, 40)]);
+  });
+});
 it('archive_standard_has_no_destination', async () => {
   const policy = join(root, 'empty-platform.json');
   await writeFile(policy, '{}');
