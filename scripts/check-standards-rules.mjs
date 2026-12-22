@@ -42,7 +42,8 @@ const requireCjs = createRequire(import.meta.url);
  * Only completed realpath of the script argument clears it; await completes promise realpath.
  * Branches union origins; && can return other, and ||/?? select fallback when other is possible.
  * Follow lexical const/unwritten let bindings, at most three names including callee destructures.
- * Unknown helpers/bindings are other (unlike the old spelling-only matcher); no cross-file flow,
+ * The original spelling-only matcher remains a minimum detection floor regardless of bindings.
+ * Beyond that floor, unknown helpers/bindings are other; no cross-file flow,
  * var flow, arbitrary destructured values, require aliases or helper bodies are followed.
  */
 export function scanUnrealpathedCliGuards(docs) {
@@ -100,6 +101,12 @@ export function scanUnrealpathedCliGuards(docs) {
     };
     writes(tree);
     const unwrap = n => n && ts.isParenthesizedExpression(n) ? unwrap(n.expression) : n;
+    // Preserve every original syntactic match even when origin analysis cannot follow a binding.
+    // Apply this only to parsed comparison operands so comments and quoted examples stay inert.
+    const text = node => unwrap(node).getText(tree).replace(/\s/g, '');
+    const isArgvUrl = node => /^pathToFileURL\(resolve\(process\.argv\[1\](?:\|\|(?:''|""|'\.'|"\."))?\)\)\.href$/.test(text(node));
+    const basePredicate = node => (text(node.left) === 'import.meta.url' && isArgvUrl(node.right))
+      || (text(node.right) === 'import.meta.url' && isArgvUrl(node.left));
     const property = (object, name) => {
       if (!object) return null;
       if (['posix', 'win32'].includes(name) && object.mod === 'path' && object.name === '*') return object;
@@ -176,7 +183,7 @@ export function scanUnrealpathedCliGuards(docs) {
     const visit = node => {
       if (ts.isBinaryExpression(node) && [K.EqualsEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(node.operatorToken.kind)) {
         const left = origin(node.left), right = origin(node.right), unresolved = xs => xs.some(x => ['script-raw', 'script-pending'].includes(x));
-        if ((left.includes('module') && unresolved(right)) || (right.includes('module') && unresolved(left))) findings.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 });
+        if (basePredicate(node) || (left.includes('module') && unresolved(right)) || (right.includes('module') && unresolved(left))) findings.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 });
       }
       ts.forEachChild(node, visit);
     };

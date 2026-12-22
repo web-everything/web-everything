@@ -4,7 +4,11 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { scanUnrealpathedCliGuards } from '../check-standards-rules.mjs';
 
-const scan = content => scanUnrealpathedCliGuards([{ file: 'scripts/example.mjs', content }]);
+const scannedFixtures = new Set();
+const scan = content => {
+  scannedFixtures.add(content);
+  return scanUnrealpathedCliGuards([{ file: 'scripts/example.mjs', content }]);
+};
 describe('CLI realpath standards rule', () => {
   it.each(['===', '==', '!==', '!='])('rejects unresolved comparisons in either order: %s', operator => {
     const url = 'pathToFileURL(resolve(process.argv[1])).href';
@@ -178,8 +182,11 @@ for (const [name, from, to, affected] of mutations) it(`${name} breaks its pinne
   expect(survivors).toEqual([]);
 });
 
+// Frozen f03242db reference, independent of the production classifier.
+const baseScanner = new Function('requireCjs', `return (${"function scanUnrealpathedCliGuards(docs) {\n  const ts = requireCjs('typescript');\n  const findings = [];\n  for (const { file, content } of docs) {\n    if (!/\\.[cm]?js$/.test(file)) continue;\n    const tree = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);\n    const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;\n    const text = node => unwrap(node).getText(tree).replace(/\\s/g, '');\n    const isArgvUrl = node => /^pathToFileURL\\(resolve\\(process\\.argv\\[1\\](?:\\|\\|(?:''|\"\"|'\\.'|\"\\.\"))?\\)\\)\\.href$/.test(text(node));\n    const visit = node => {\n      if (ts.isBinaryExpression(node)\n        && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken,\n          ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)\n        && ((text(node.left) === 'import.meta.url' && isArgvUrl(node.right))\n          || (text(node.right) === 'import.meta.url' && isArgvUrl(node.left)))) {\n        findings.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 });\n      }\n      ts.forEachChild(node, visit);\n    };\n    visit(tree);\n  }\n  return findings;\n}\n\n"});`)(requireFixture);
+
 it('M1 base matcher breaks every formerly missed row', () => {
-  const scanner = new Function('requireCjs', `return (${"function scanUnrealpathedCliGuards(docs) {\n  const ts = requireCjs('typescript');\n  const findings = [];\n  for (const { file, content } of docs) {\n    if (!/\\.[cm]?js$/.test(file)) continue;\n    const tree = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);\n    const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;\n    const text = node => unwrap(node).getText(tree).replace(/\\s/g, '');\n    const isArgvUrl = node => /^pathToFileURL\\(resolve\\(process\\.argv\\[1\\](?:\\|\\|(?:''|\"\"|'\\.'|\"\\.\"))?\\)\\)\\.href$/.test(text(node));\n    const visit = node => {\n      if (ts.isBinaryExpression(node)\n        && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken,\n          ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)\n        && ((text(node.left) === 'import.meta.url' && isArgvUrl(node.right))\n          || (text(node.right) === 'import.meta.url' && isArgvUrl(node.left)))) {\n        findings.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 });\n      }\n      ts.forEachChild(node, visit);\n    };\n    visit(tree);\n  }\n  return findings;\n}\n\n"});`)(requireFixture);
+  const scanner = baseScanner;
   for (const [group, rows] of [['E1', E1], ['E4', { mixed: E4 }], ['E5', E5]]) {
     for (const [id, content] of Object.entries(rows)) {
       expect(scanner([{ file: 'scripts/example.mjs', content }]).length, `${group}.${id}`).toBe(group === 'E1' && id === 'a' ? 1 : 0);
@@ -214,4 +221,51 @@ it.each([
   ['loop', 'for (entry of others) {}'],
 ])('does not follow let after %s write', (_, write) => {
   expect(scan(`let entry = ${A}; ${write}; ${comparison('entry')}`)).toEqual([]);
+});
+
+const G = `${U} === pathToFileURL(resolve(${A})).href`;
+const F1 = Object.fromEntries(Object.entries({
+  a: "import path from 'node:path'; const resolve = path.resolve;",
+  b: "import url from 'node:url'; const pathToFileURL = url.pathToFileURL; import { resolve } from 'node:path';",
+  c: "const { resolve } = require('node:path'); const { pathToFileURL } = require('node:url');",
+  d: "const process = require('node:process');",
+  e: "import { default as process } from 'node:process';",
+  f: "import { createRequire } from 'node:module'; const process = createRequire(import.meta.url)('node:process');",
+  g: 'const process = globalThis.process;',
+  h: 'var process = globalThis.process;',
+  i: 'function resolve(p) { return p; }',
+}).map(([id, prefix]) => [id, `${prefix} ${G}`]));
+F1.j = `pathToFileURL(resolve(${A})).href === ${U}`;
+F1.k = `${U} === pathToFileURL(resolve(${A} || '')).href`;
+const F2 = `import { resolve } from 'node:path'; import { pathToFileURL } from 'node:url'; ${G}`;
+const floorMisses = scanner => Object.entries(F1).filter(([, content]) =>
+  scanner([{ file: 'scripts/example.mjs', content }]).length !== 1).map(([id]) => id);
+it('F1 base-form guards are reported under every binding', () => {
+  Object.values(F1).forEach(scan);
+  expect(floorMisses(scanUnrealpathedCliGuards), 'missed F1 row ids').toEqual([]);
+});
+it('F2 floor and classifier hits count once', () => {
+  expect(scan(F2)).toEqual([{ file: 'scripts/example.mjs', line: 1 }]);
+});
+const belowBase = (scanner, fixtures) => [...fixtures].flatMap(content => {
+  const docs = [{ file: 'scripts/example.mjs', content }];
+  const actual = scanner(docs).map(hit => hit.line);
+  return baseScanner(docs).filter(hit => !actual.includes(hit.line)).map(hit => ({ content, line: hit.line }));
+});
+it('F3 never below base', () => {
+  // Earlier cases register their source strings, including inline and parameterized fixtures.
+  const fixtures = new Set([...scannedFixtures, ...Object.values(E1), ...Object.values(E2),
+    ...Object.values(E3), E4, ...Object.values(E5), ...Object.values(F1), F2]);
+  expect(belowBase(scanUnrealpathedCliGuards, fixtures)).toEqual([]);
+});
+it('M22 removing the floor breaks F1 and F3', () => {
+  const scanner = mutate('basePredicate(node) || ', '');
+  // Rows j/k are also classifier hits; the binding regressions a–i expose the removed floor.
+  expect(floorMisses(scanner)).toEqual(['a', 'b', 'c', 'd', 'f', 'g', 'h', 'i']);
+  expect(belowBase(scanner, Object.values(F1)).length).toBeGreaterThan(0);
+});
+it('M23 reporting floor and classifier separately breaks F2', () => {
+  const scanner = mutate('const left = origin(node.left)',
+    'if (basePredicate(node)) findings.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1 }); const left = origin(node.left)');
+  expect(scanner([{ file: 'scripts/example.mjs', content: F2 }])).toHaveLength(2);
 });
