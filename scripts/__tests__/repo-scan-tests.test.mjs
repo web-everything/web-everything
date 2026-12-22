@@ -690,7 +690,7 @@ describe('#3887 regression: a NEW file with a repo literal is caught by the veri
   // The violating file lives ONLY in a throwaway tree (VERIFY_SCAN_ROOT): written into the live scripts/lib it would be
   // visible, for the whole child vitest run, to any other worker scanning the real tree in parallel (PR #3890 review).
   // Reuses the outer admission lease; standalone runs still enter the host queue.
-  const run = (scanDir, gitEnv) => spawnSync(process.execPath, ['scripts/readiness/heavy-admission.mjs', 'run', '--wait-ms=900000', '--',
+  const run = (scanDir, gitEnv) => spawnSync(process.execPath, ['scripts/readiness/heavy-admission.mjs', 'run', '--local', '--wait-ms=900000', '--',
     'npx', 'vitest', 'run', MULTI, '-t', 'keeps every scanned source', '--reporter=dot'], {
     cwd: root, encoding: 'utf8',
     env: { ...process.env, ...gitEnv, [SCAN_FILES_ENV]: JSON.stringify([rel]), [SCAN_ROOT_ENV]: scanDir },
@@ -720,6 +720,7 @@ describe('#3887 regression: a NEW file with a repo literal is caught by the veri
       const scoped = run(fixture, overlay.env);
       expect(scoped.status, scoped.stdout + scoped.stderr).not.toBe(0);
       expect(scoped.stdout + scoped.stderr).toContain(rel);
+      expect(scoped.stderr).toContain('location=local reason=--local');
       expect(existsSync(join(root, rel))).toBe(false);
 
       // and with the offending file gone the same scoped scan is green (the failure was the file, not the scoping)
