@@ -193,6 +193,20 @@ describe('Forge bad-record isolation and durability',()=>{
     const prepared=await server.prepare({nonce});
     await expect(server.finish({run:prepared.run,nonce})).resolves.toBeNull();
   });
+  it('does not accept another file that carries the run id in place of the run’s own unreadable record',async()=>{
+    let broken=true;
+    const {server,receipts}=telemetryFixture({testSync:async(kind,path)=>{
+      if(!broken||kind!=='file'||!/\.telemetry-[a-f0-9]{16}$/.test(path))return;
+      writeFileSync(join(receipts,recordName(9)),readFileSync(path));
+      writeFileSync(path,'');
+    }});
+    const nonce='b'.repeat(32);
+    await expect(server.prepare({nonce})).rejects.toThrow('Run telemetry unreadable after write');
+    expect(readdirSync(receipts).filter(name=>/\.(prepared|running)$/.test(name))).toEqual([]);
+    broken=false;
+    const prepared=await server.prepare({nonce});
+    await expect(server.finish({run:prepared.run,nonce})).resolves.toBeNull();
+  });
   it('keeps reply and saved keys unchanged, samples live and reports again after prepare rewrites the cache',async()=>{
     const {server,receipts,stderr,spy}=telemetryFixture();
     const initial=await server.telemetry(),keys=Object.keys(initial).sort();

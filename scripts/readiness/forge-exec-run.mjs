@@ -1057,12 +1057,13 @@ export function createRunner({testRoot, testDrainStat, testDeployStatePath, test
   async function publishTelemetry(record, {allowCacheFailure = false, onSkipped} = {}) {
     if(record)await atomicJSON(statePath(record.runId,'telemetry'),record);
     const names=await readdir(receipts);
-    const recent=[],skipped=[];
+    const recent=[],skipped=[];let own;
     for(const name of names.filter(n=>/^r-[a-f0-9]{32}\.telemetry$/.test(n))) {
       try {
         const entry=JSON.parse(await readPinned(join(receipts,name)));
         if(!validRecent(entry))throw new Error('Invalid telemetry record');
         recent.push(entry);
+        if(record&&name===record.runId+'.telemetry')own=entry;
       } catch(error) {
         // A concurrent retention pass may have removed it since the listing.
         if(error.code!=='ENOENT')skipped.push(name);
@@ -1070,7 +1071,7 @@ export function createRunner({testRoot, testDrainStat, testDeployStatePath, test
     }
     onSkipped?.(skipped);
     // Another run's bad record is history. Our own, just written, proves whether the store works now.
-    if(record&&!recent.some(r=>r.runId===record.runId))throw new Error('Run telemetry unreadable after write; use local fallback and inspect the receipts folder');
+    if(record&&JSON.stringify(own)!==JSON.stringify(record))throw new Error('Run telemetry unreadable after write; use local fallback and inspect the receipts folder');
     recent.sort((a,b)=>Date.parse(b.startedAtET)-Date.parse(a.startedAtET)||a.runId.localeCompare(b.runId));
     const cores=cpus().length;
     const active=await stableActiveRunIds(()=>readdir(receipts));
