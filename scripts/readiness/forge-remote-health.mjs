@@ -102,7 +102,7 @@ export async function checkRemoteHealth({root,settings,clock=Date.now,readTeleme
   };
   try{return finish(await transaction(root,async state=>{
     const now=clock();
-    let probeDetail='';
+    let probeDetail='',answered=false;
     if(now<state.backoffUntil){
       // A short unreachable backoff is lifted by the next good quick probe. Load/RAM/stale backoffs are never lifted this way.
       let lifted=false;
@@ -121,6 +121,7 @@ export async function checkRemoteHealth({root,settings,clock=Date.now,readTeleme
       state.lastReadAt=now;
       try{state.telemetry=parseTelemetry(JSON.stringify(await readTelemetry({host})));}
       catch(error){
+        answered=error?.answered===true;
         probeDetail=String(error?.detail||error?.message||error).slice(0,200);
         // A reachable host (quick ping) earns exactly ONE fresh re-read. The ping is never health evidence; the retry
         // still passes the freshness/skew and load/RAM checks below. No last-good sample is ever kept.
@@ -130,7 +131,7 @@ export async function checkRemoteHealth({root,settings,clock=Date.now,readTeleme
         try{reachable=error?.message==='forge-unreachable'&&error.transport===true&&(await ping({host}))===true;}catch{reachable=false;}
         if(reachable){
           try{state.telemetry=parseTelemetry(JSON.stringify(await readTelemetry({host})));}
-          catch{state.telemetry=null;}
+          catch(error){state.telemetry=null;answered=error?.answered===true;probeDetail=String(error?.detail||error?.message||error).slice(0,200);}
         }
       }
     }
@@ -145,7 +146,8 @@ export async function checkRemoteHealth({root,settings,clock=Date.now,readTeleme
       // Repeated failures grow 15s,30s,60s... up to the full backoff, so a truly down Forge is not probed in a storm.
       state.backoffUntil=clock()+(trigger==='forge-unreachable'?Math.min(settings.backoffMs,UNREACHABLE_BACKOFF_MS*2**(state.failures-1)):settings.backoffMs);
       state.trigger=trigger;
-      return probeDetail&&trigger==='forge-unreachable'?{ok:false,reason:trigger,detail:probeDetail}:{ok:false,reason:trigger};
+      const reason=trigger==='forge-unreachable'&&answered?'telemetry-unreadable':trigger;
+      return probeDetail&&trigger==='forge-unreachable'?{ok:false,reason,detail:probeDetail}:{ok:false,reason};
     }
     if(state.trigger==='forge-unreachable'){state.trigger='';state.failures=0;}
     return {ok:true};

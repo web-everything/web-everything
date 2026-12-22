@@ -2,6 +2,7 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, existsSync, readdirSync, utimesSync} from 'node:fs';
 import {join} from 'node:path';
+import * as os from 'node:os';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
@@ -11,8 +12,10 @@ import * as runner from '../forge-exec-run.mjs';
 import {isAllowedCommand, verifyReceipt, runRemote} from '../remote-exec.mjs';
 import {resolveAdmissionPolicy, formatAdmissionPolicy, runWithRemoteDecision, heldSlots} from '../heavy-admission.mjs';
 import {main as telemetryCli, readForgeTelemetry} from '../forge-telemetry.mjs';
-import {checkRemoteHealth} from '../forge-remote-health.mjs';
+import {checkRemoteHealth, remoteHealthFile} from '../forge-remote-health.mjs';
 import {keepAliveScript} from '../../lib/test-keepalive.mjs';
+
+vi.mock('node:os',async importOriginal=>({...await importOriginal()}));
 
 const roots = [];
 const scratch = () => {const root=mkdtempSync(join(process.env.TMPDIR,'forge-controls-')); roots.push(root); return root;};
@@ -72,10 +75,12 @@ describe('Forge telemetry contracts', () => {
     time++;expect(await check()).toEqual({ok:true});
     expect(exec).toHaveBeenCalledTimes(5);
   });
-  it('fails closed when live sampling finds unreadable run evidence', async () => {
-    const root=scratch(),receipts=join(root,'receipts');mkdirSync(receipts,{mode:0o700});
-    writeFileSync(join(receipts,'r-'+'a'.repeat(32)+'.telemetry'),'{}');
-    await expect(runner.createRunner({testRoot:root}).telemetry()).rejects.toThrow();
+  it('skips and reports a record with an invalid recent-entry shape', async () => {
+    const {server,receipts,stderr}=telemetryFixture();
+    const name=recordName(1);writeFileSync(join(receipts,name),'{}');
+    expect((await server.telemetry()).recent).toEqual([]);
+    expect(stderr()).toBe(`forge-exec-run: telemetry-skipped count=1 names=${name}\n`);
+    expect(readFileSync(join(receipts,name),'utf8')).toBe('{}');
   });
   it('strictly parses and formats bounded Eastern telemetry', () => {
     const value=sample();
@@ -135,6 +140,170 @@ describe('Forge telemetry contracts', () => {
     expect(value.recent).toHaveLength(50);
     expect(value.recent[0].runId).toBe('r-'+'0'.repeat(32));
     expect(value.recent.at(-1).runId).toBe('r-'+(49).toString(16).padStart(32,'0'));
+  });
+});
+
+const recordName=i=>'r-'+i.toString(16).padStart(32,'0')+'.telemetry';
+function telemetryFixture(options={}) {
+  vi.spyOn(os,'cpus').mockReturnValue(Array(8).fill({}));
+  vi.spyOn(os,'loadavg').mockReturnValue([1,1,1]);
+  vi.spyOn(os,'freemem').mockReturnValue(96);
+  vi.spyOn(os,'totalmem').mockReturnValue(100);
+  const root=scratch(),receipts=join(root,'receipts');mkdirSync(receipts,{mode:0o700});
+  writeFileSync(join(receipts,'cache-prune-status.json'),JSON.stringify({consecutiveRefused:0,lastRefusal:''}),{mode:0o600});
+  const spy=vi.spyOn(process.stderr,'write').mockImplementation(()=>true);
+  const server=runner.createRunner({testRoot:root,clock:()=>now,
+    testDrainStat:async()=>{throw Object.assign(new Error('absent'),{code:'ENOENT'});},
+    testDiskStat:async()=>({blocks:100,bfree:80,bavail:80}),...options});
+  return {root,receipts,server,spy,stderr:()=>spy.mock.calls.map(([text])=>text).join('')};
+}
+const healthSettings={maxLoadPerCore:100,minFreeRamPct:0,backoffMs:120000};
+
+describe('Forge bad-record isolation and durability',()=>{
+  it('publishes the good records when one is empty and one is truncated',async()=>{
+    const {server,receipts,stderr}=telemetryFixture();
+    const files=[[recordName(1),''],[recordName(2),'{"runId":'],[recordName(3),JSON.stringify(sample().recent[0])]];
+    for(const [name,bytes] of files)writeFileSync(join(receipts,name),bytes);
+    expect((await server.telemetry()).recent).toEqual(sample().recent);
+    expect(stderr()).toBe(`forge-exec-run: telemetry-skipped count=2 names=${recordName(1)},${recordName(2)}\n`);
+    for(const [name,bytes] of files)expect(readFileSync(join(receipts,name),'utf8')).toBe(bytes);
+  });
+  it('prepare and finish succeed quietly beside another run’s bad record; consumed names cannot be reused',async()=>{
+    const {server,receipts,stderr}=telemetryFixture();
+    writeFileSync(join(receipts,recordName(1)),'');
+    const nonce='b'.repeat(32),prepared=await server.prepare({nonce});
+    await expect(server.finish({run:prepared.run,nonce})).resolves.toBeNull();
+    expect(stderr()).toBe('');
+    const consumed=join(receipts,prepared.run+'.consumed');
+    writeFileSync(consumed,'');
+    await expect(server.finish({run:prepared.run,nonce})).rejects.toThrow();
+    expect(existsSync(join(receipts,prepared.run+'.running'))).toBe(false);
+    expect(readFileSync(consumed,'utf8')).toBe('');
+  });
+  it('refuses a run whose own new record cannot be read back, and the leftover bad record blocks nobody',async()=>{
+    let broken=true;
+    const {server,receipts}=telemetryFixture({testSync:async(kind,path)=>{
+      if(broken&&kind==='file'&&/\.telemetry-[a-f0-9]{16}$/.test(path))writeFileSync(path,'');
+    }});
+    const nonce='b'.repeat(32);
+    await expect(server.prepare({nonce})).rejects.toThrow('Run telemetry unreadable after write');
+    expect(readdirSync(receipts).filter(name=>/\.(prepared|running)$/.test(name))).toEqual([]);
+    expect(readdirSync(receipts).filter(name=>name.endsWith('.telemetry'))).toHaveLength(1);
+    broken=false;
+    const prepared=await server.prepare({nonce});
+    await expect(server.finish({run:prepared.run,nonce})).resolves.toBeNull();
+  });
+  it('does not accept another file that carries the run id in place of the run’s own unreadable record',async()=>{
+    let broken=true;
+    const {server,receipts}=telemetryFixture({testSync:async(kind,path)=>{
+      if(!broken||kind!=='file'||!/\.telemetry-[a-f0-9]{16}$/.test(path))return;
+      writeFileSync(join(receipts,recordName(9)),readFileSync(path));
+      writeFileSync(path,'');
+    }});
+    const nonce='b'.repeat(32);
+    await expect(server.prepare({nonce})).rejects.toThrow('Run telemetry unreadable after write');
+    expect(readdirSync(receipts).filter(name=>/\.(prepared|running)$/.test(name))).toEqual([]);
+    broken=false;
+    const prepared=await server.prepare({nonce});
+    await expect(server.finish({run:prepared.run,nonce})).resolves.toBeNull();
+  });
+  it('keeps reply and saved keys unchanged, samples live and reports again after prepare rewrites the cache',async()=>{
+    const {server,receipts,stderr,spy}=telemetryFixture();
+    const initial=await server.telemetry(),keys=Object.keys(initial).sort();
+    writeFileSync(join(receipts,'telemetry.json'),JSON.stringify({...initial,activeRuns:9,activeRunIds:undefined}));
+    writeFileSync(join(receipts,recordName(1)),'');spy.mockClear();
+    const live=await server.telemetry();
+    expect(live.activeRuns).toBe(0);
+    for(const value of [live,JSON.parse(readFileSync(join(receipts,'telemetry.json'),'utf8'))]){
+      expect(Object.keys(value).sort()).toEqual(keys);
+      expect(runner.parseTelemetry(JSON.stringify(value))).toEqual(value);
+    }
+    expect(stderr()).toContain('telemetry-skipped count=1');spy.mockClear();
+    const prepared=await server.prepare({nonce:'b'.repeat(32)});
+    expect(stderr()).toBe('');
+    expect((await server.telemetry()).activeRunIds).toEqual([prepared.run]);
+    expect(stderr()).toContain('telemetry-skipped count=1');
+  });
+  it('keeps a live running name active even when its telemetry record is bad',async()=>{
+    const {server,receipts}=telemetryFixture();
+    const id=recordName(1).replace('.telemetry','');
+    writeFileSync(join(receipts,id+'.running'),'{}');
+    writeFileSync(join(receipts,id+'.telemetry'),'');
+    expect(await server.telemetry()).toMatchObject({activeRuns:1,activeRunIds:[id],recent:[]});
+  });
+  it('bounds seven skipped records to five names and accepts that report on the Studio',async()=>{
+    const {server,receipts,stderr,spy}=telemetryFixture();
+    for(let i=1;i<=7;i++)writeFileSync(join(receipts,recordName(i)),'');
+    const value=await server.telemetry(),report=stderr();
+    const names=Array.from({length:5},(_,i)=>recordName(i+1)).join(',');
+    expect(report).toBe(`forge-exec-run: telemetry-skipped count=7 names=${names}\n`);
+    spy.mockClear();
+    expect(await readForgeTelemetry({host:'mesa-01',exec:(_f,_a,_o,done)=>done(null,JSON.stringify(value),report)})).toEqual(value);
+    expect(stderr()).toBe(`forge-telemetry: mesa-01 skipped 7 unreadable telemetry record(s): ${names}\n`);
+  });
+  it('syncs the temporary bytes before rename and preserves the old target with no temp on sync failure',async()=>{
+    let fail=false;const events=[];
+    const {server,receipts}=telemetryFixture({testSync:async(kind,path)=>{
+      events.push(kind);
+      if(kind==='file'){
+        expect(path).not.toBe(join(receipts,'telemetry.json'));
+        expect(existsSync(path)).toBe(true);
+        if(existsSync(join(receipts,'telemetry.json')))expect(readFileSync(join(receipts,'telemetry.json'),'utf8')).toBe('old target');
+        expect(JSON.parse(readFileSync(path,'utf8')).activeRuns).toBe(0);
+        if(fail)throw new Error('sync failed');
+      }
+    }});
+    await server.telemetry();expect(events).toEqual(['file']);
+    writeFileSync(join(receipts,'telemetry.json'),'old target');fail=true;
+    await server.telemetry();
+    expect(events).toEqual(['file','file']);
+    expect(readFileSync(join(receipts,'telemetry.json'),'utf8')).toBe('old target');
+    expect(readdirSync(receipts)).toEqual(['cache-prune-status.json','telemetry.json']);
+  });
+  it.each([false,true])('syncs the consumed rename before returning a receipt, sync failure=%s',async fail=>{
+    let request,folderSynced=false;
+    const {server,receipts}=telemetryFixture({testSync:async(kind,path)=>{
+      if(kind!=='directory')return;
+      expect(path).toBe(receipts);
+      expect(existsSync(join(receipts,request.run+'.consumed'))).toBe(true);
+      expect(existsSync(join(receipts,request.run+'.prepared'))).toBe(false);
+      folderSynced=true;
+      if(fail)throw new Error('directory sync failed');
+    }});
+    request={...await server.prepare({nonce:'b'.repeat(32)}),nonce:'b'.repeat(32)};
+    const receipt={v:1,run:request.run,nonce:request.nonce};
+    writeFileSync(join(receipts,request.run+'.receipt'),JSON.stringify(receipt));
+    if(fail)await expect(server.finish(request)).rejects.toThrow('directory sync failed');
+    else expect(await server.finish(request)).toEqual(receipt);
+    expect(folderSynced).toBe(true);
+  });
+  it.each([
+    ['exit 254',Object.assign(new Error('bad record'),{code:254}),'','telemetry-unreadable'],
+    ['invalid reply',null,'{}','telemetry-unreadable'],
+    ['exit 255',Object.assign(new Error('offline'),{code:255}),'','forge-unreachable'],
+    ['timeout',Object.assign(new Error('timeout'),{code:'ETIMEDOUT',killed:true}),'','forge-unreachable'],
+  ])('names answered telemetry faults and preserves transport faults: %s',async(_name,error,stdout,reason)=>{
+    const root=scratch(),exec=(_f,_a,_o,done)=>done(error,stdout,'remote detail');
+    const result=await checkRemoteHealth({root,settings:healthSettings,clock:()=>now,ping:async()=>false,
+      readTelemetry:options=>readForgeTelemetry({...options,exec})});
+    expect(result).toEqual({ok:false,reason,detail:expect.any(String)});
+    expect(result.detail.length).toBeGreaterThan(0);
+    expect(JSON.parse(readFileSync(remoteHealthFile(root),'utf8'))).toMatchObject({trigger:'forge-unreachable',backoffUntil:now+15000});
+  });
+  it.each([
+    ['valid',`forge-exec-run: telemetry-skipped count=2 names=${recordName(1)},${recordName(2)}\n`,
+      `forge-telemetry: mesa-01 skipped 2 unreadable telemetry record(s): ${recordName(1)},${recordName(2)}\n`],
+    ['zero',`forge-exec-run: telemetry-skipped count=0 names=${recordName(1)}\n`,'malformed'],
+    ['bad name','forge-exec-run: telemetry-skipped count=1 names=private\u001b[31m\n','malformed'],
+    ['six names',`forge-exec-run: telemetry-skipped count=6 names=${Array.from({length:6},(_,i)=>recordName(i)).join(',')}\n`,'malformed'],
+    ['missing',undefined,''],['other','unrelated warning\n',''],
+  ])('prints only a validated skip report after a valid reply and stores no report: %s',async(_name,report,expected)=>{
+    const root=scratch(),spy=vi.spyOn(process.stderr,'write').mockImplementation(()=>true),value=sample();
+    const readTelemetry=options=>readForgeTelemetry({...options,exec:(_f,_a,_o,done)=>done(null,JSON.stringify(value),report)});
+    const check=()=>checkRemoteHealth({root,host:'mesa-01',settings:healthSettings,clock:()=>now,ping:async()=>false,readTelemetry});
+    expect(await check()).toEqual({ok:true});expect(await check()).toEqual({ok:true});
+    expect(spy.mock.calls.map(([s])=>s).join('')).toBe(expected==='malformed'?'forge-telemetry: mesa-01 sent an unreadable skip report\n':expected);
+    expect(JSON.parse(readFileSync(remoteHealthFile(root,'mesa-01'),'utf8'))).toEqual({v:1,lastReadAt:now,telemetry:value,failures:0,backoffUntil:0,trigger:''});
   });
 });
 

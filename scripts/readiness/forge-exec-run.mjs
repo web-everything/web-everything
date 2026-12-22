@@ -248,6 +248,17 @@ function failureTail(stderr) {
   while(start<bytes.length && (bytes[start]&0xc0)===0x80) start++;
   return bytes.subarray(start).toString('utf8');
 }
+// The persisted run record and the wire recent entry share one strict contract.
+function validRecent(r) {
+  return !(!(exactKeys(r,'code,runId,stageMs,startedAtET')
+      || exactKeys(r,'code,prewarmed,runId,stageMs,startedAtET')
+      || exactKeys(r,'code,failureTail,runId,stageMs,startedAtET')
+      || exactKeys(r,'code,failureTail,prewarmed,runId,stageMs,startedAtET'))
+      || ('prewarmed' in r && typeof r.prewarmed!=='boolean')
+      || ('failureTail' in r && (typeof r.failureTail!=='string' || Buffer.byteLength(r.failureTail)>FAILURE_TAIL_BYTES || !r.code))
+      || !runName(r.runId) || !validET(r.startedAtET) || !exactKeys(r.stageMs,'install,run')
+      || !duration(r.stageMs.install) || !duration(r.stageMs.run) || !(r.code===null || (duration(r.code)&&r.code<=255)));
+}
 export function parseTelemetry(text) {
   if ((!Buffer.isBuffer(text) && typeof text !== 'string') || Buffer.byteLength(text)>65536
     || (Buffer.isBuffer(text) && !Buffer.from(text.toString('utf8')).equals(text))) throw new Error('Invalid telemetry size or encoding');
@@ -264,14 +275,7 @@ export function parseTelemetry(text) {
     || ('deploy' in v && !validDeploy(v.deploy))
     || (withIds&&(!Array.isArray(v.activeRunIds)||v.activeRunIds.length!==v.activeRuns
       ||v.activeRunIds.some(id=>!runName(id))||new Set(v.activeRunIds).size!==v.activeRunIds.length))
-    || !Array.isArray(v.recent) || v.recent.length>50 || v.recent.some(r=>!(exactKeys(r,'code,runId,stageMs,startedAtET')
-      || exactKeys(r,'code,prewarmed,runId,stageMs,startedAtET')
-      || exactKeys(r,'code,failureTail,runId,stageMs,startedAtET')
-      || exactKeys(r,'code,failureTail,prewarmed,runId,stageMs,startedAtET'))
-      || ('prewarmed' in r && typeof r.prewarmed!=='boolean')
-      || ('failureTail' in r && (typeof r.failureTail!=='string' || Buffer.byteLength(r.failureTail)>FAILURE_TAIL_BYTES || !r.code))
-      || !runName(r.runId) || !validET(r.startedAtET) || !exactKeys(r.stageMs,'install,run')
-      || !duration(r.stageMs.install) || !duration(r.stageMs.run) || !(r.code===null || (duration(r.code)&&r.code<=255))))
+    || !Array.isArray(v.recent) || v.recent.length>50 || v.recent.some(r=>!validRecent(r)))
     throw new Error('Invalid telemetry schema');
   return v;
 }
@@ -889,7 +893,7 @@ async function unitActive(unit) {
 }
 // Deploy drain (designs/forge-self-deploy.md 2.6): fixed path, never taken from a request.
 export const DRAIN_MARKER='/run/forge-deploy/drain';
-export function createRunner({testRoot, testDrainStat, testDeployStatePath, testPath, testReapProbe, testCleanupExec, testIdExec, testWorkerIdentity, testSlotStat, testWorkerExec, testOwnershipExec, testGitExec, testEgressProbe, testExecute, testLimits, testDiskStat, clock=Date.now} = {}) {
+export function createRunner({testRoot, testDrainStat, testDeployStatePath, testPath, testReapProbe, testCleanupExec, testIdExec, testWorkerIdentity, testSlotStat, testWorkerExec, testOwnershipExec, testGitExec, testEgressProbe, testExecute, testLimits, testDiskStat, testSync, clock=Date.now} = {}) {
   const bases=testRoot ? join(testRoot,'bases') : '/srv/forge-base';
   const runs = testRoot ? join(testRoot,'runs') : '/srv/forge-exec';
   const receipts = testRoot ? join(testRoot,'receipts') : '/srv/forge-receipts';
@@ -1039,15 +1043,35 @@ export function createRunner({testRoot, testDrainStat, testDeployStatePath, test
   }
   async function atomicJSON(file,value) {
     const pending=file+'-'+randomBytes(8).toString('hex');
-    try {await writeFile(pending,JSON.stringify(value),{flag:'wx',mode:0o600});await rename(pending,file);}
+    try {
+      const handle=await open(pending,'wx',0o600);
+      try {
+        await handle.writeFile(JSON.stringify(value));
+        if(testRoot&&testSync)await testSync('file',pending);
+        await handle.sync();
+      } finally {await handle.close();}
+      await rename(pending,file);
+    }
     finally {await rm(pending,{force:true});}
   }
-  async function publishTelemetry(record, {allowCacheFailure = false} = {}) {
+  async function publishTelemetry(record, {allowCacheFailure = false, onSkipped} = {}) {
     if(record)await atomicJSON(statePath(record.runId,'telemetry'),record);
     const names=await readdir(receipts);
-    const recent=[];
-    for(const name of names.filter(n=>/^r-[a-f0-9]{32}\.telemetry$/.test(n)))
-      recent.push(JSON.parse(await readPinned(join(receipts,name))));
+    const recent=[],skipped=[];let own;
+    for(const name of names.filter(n=>/^r-[a-f0-9]{32}\.telemetry$/.test(n))) {
+      try {
+        const entry=JSON.parse(await readPinned(join(receipts,name)));
+        if(!validRecent(entry))throw new Error('Invalid telemetry record');
+        recent.push(entry);
+        if(record&&name===record.runId+'.telemetry')own=entry;
+      } catch(error) {
+        // A concurrent retention pass may have removed it since the listing.
+        if(error.code!=='ENOENT')skipped.push(name);
+      }
+    }
+    onSkipped?.(skipped);
+    // Another run's bad record is history. Our own, just written, proves whether the store works now.
+    if(record&&JSON.stringify(own)!==JSON.stringify(record))throw new Error('Run telemetry unreadable after write; use local fallback and inspect the receipts folder');
     recent.sort((a,b)=>Date.parse(b.startedAtET)-Date.parse(a.startedAtET)||a.runId.localeCompare(b.runId));
     const cores=cpus().length;
     const active=await stableActiveRunIds(()=>readdir(receipts));
@@ -1415,7 +1439,9 @@ export function createRunner({testRoot, testDrainStat, testDeployStatePath, test
       // actual host on every SSH request; the Mac health cache bounds reads.
       await init();
       await reap();
-      const value = await publishTelemetry(undefined, {allowCacheFailure: true});
+      const value = await publishTelemetry(undefined, {allowCacheFailure: true,onSkipped:names=>{
+        if(names.length)process.stderr.write(`forge-exec-run: telemetry-skipped count=${names.length} names=${names.slice(0,5).join(',')}\n`);
+      }});
       if (request?.capabilities?.deploy === 1) {
         const state = await readDeployState(testDeployStatePath ?? '/var/lib/forge-deploy/state.json');
         if (state) value.deploy = {...value.deploy,...state};
@@ -1776,6 +1802,12 @@ export function createRunner({testRoot, testDrainStat, testDeployStatePath, test
       const remaining=await lstat(container).then(()=>true,error=>{if(error.code==='ENOENT') return false; throw error;});
       if(remaining) throw new Error('Run cleanup incomplete; use local fallback and inspect protected run state');
       await rename(statePath(request.run,phase),statePath(request.run,'consumed'));
+      // The consumed name is the replay barrier, even if its saved bytes are lost.
+      const folder=await open(receipts,constants.O_RDONLY|constants.O_DIRECTORY);
+      try {
+        if(testRoot&&testSync)await testSync('directory',receipts);
+        await folder.sync();
+      } finally {await folder.close();}
       await rm(statePath(request.run,'receipt'),{force:true});
       const rejected = await readPinned(statePath(request.run,'rejected')).then(bytes => JSON.parse(bytes),error => {if(error.code !== 'ENOENT') throw error;});
       await rm(statePath(request.run,'rejected'),{force:true});
