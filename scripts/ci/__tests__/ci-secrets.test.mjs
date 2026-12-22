@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
 
 // Runner guard (WE-CI-RUNNER-GUARD.S1, S2): a job that holds a repo secret runs only on a literal, GitHub-hosted
@@ -68,7 +71,14 @@ const privileged = (text) => {
   return names.filter((t) => ['pull_request_target', 'workflow_run'].includes(t));
 };
 
-const live = (f) =>readFileSync(new URL(`../../../.github/workflows/${f}`, import.meta.url), 'utf8');
+const WORKFLOWS = new URL('../../../.github/workflows/', import.meta.url);
+const reader = (dir) => (f) => readFileSync(new URL(f, dir), 'utf8');
+const live = reader(WORKFLOWS);
+const list = (dir) => readdirSync(dir).filter((f) => /\.ya?ml$/.test(f));
+// Only top-level workflow files run; subdirectories and composite actions (no `secrets` context) are not scanned.
+const uncovered = (dir) => list(dir).filter((f) => !FILES.includes(f) && mentions(yaml.load(reader(dir)(f)))).sort();
+const RUNNERS = ['self-hosted', '[self-hosted, linux]', '${{ vars.RUNNER }}', '{ group: g }', '${{ matrix.os }}'];
+const mutations = (files) => files.flatMap((f) => RUNNERS.map((r) => [f, r]));
 const HELD = '    steps:\n      - run: x\n        env:\n          T: ${{ secrets.X }}\n';
 const fixture = (runsOn, body = HELD) => `on: push\njobs:\n  bad:\n${runsOn ? `    runs-on: ${runsOn}\n` : ''}${body}`;
 const flagged = (text) => checkSecretRunners(text).violations;
@@ -89,9 +99,13 @@ describe('secret-holding jobs run on literal hosted runners (live)', () => {
     expect(Object.keys(yaml.load(text).jobs)).toHaveLength(keys.length);
   });
 
-  it.each(FILES)('%s is flagged once its runner stops being a hosted literal', (file) => {
-    const mutated = live(file).replace(/runs-on: .*|uses: \.\/.*ci\.yml/g, 'runs-on: ${{ vars.RUNNER }}');
+  it.each(mutations(FILES))('%s is flagged with runs-on: %s', (file, runner) => {
+    const mutated = live(file).replace(/runs-on: .*|uses: \.\/.*ci\.yml/g, `runs-on: ${runner}`);
     expect(flagged(mutated).length).toBeGreaterThan(0);
+  });
+
+  it('derives the mutation list from FILES', () => {
+    expect(mutations([...FILES, 'dummy.yml']).map(([f]) => f)).toContain('dummy.yml');
   });
 
   it('ci.yml keeps at least 10 jobs and has no privileged trigger', () => {
@@ -100,14 +114,29 @@ describe('secret-holding jobs run on literal hosted runners (live)', () => {
   });
 
   it('pins the workflow files: listed ones exist, and no new one mentions secrets unnoticed', () => {
-    const all = readdirSync(new URL('../../../.github/workflows/', import.meta.url)).filter((f) => /\.ya?ml$/.test(f));
+    const all = list(WORKFLOWS);
     expect(all).toEqual(expect.arrayContaining(FILES));
-    expect(all.filter((f) => !FILES.includes(f) && mentions(yaml.load(live(f)))).sort()).toEqual(
-      ['apply-review-request.yml', 'publish-contracts.yml', 'release-please.yml', 'stage-pr-view.yml'], // not covered
-    );
+    expect(uncovered(WORKFLOWS)).toEqual([]);
     expect(all.filter((f) => live(f).includes('RUNNER_ENVIRONMENT'))).toEqual([]); // no self-reported vouch
     expect(() => checkWorkflow('absent.yml')).toThrow();
     expect(() => checkWorkflow('x.yml', () => 'on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n')).toThrow(/no secret/);
+  });
+
+  it('on a scratch copy: new secret mentions are listed and a removed listed file fails', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ci-secrets-'));
+    try {
+      cpSync(WORKFLOWS, tmp, { recursive: true });
+      const added = { 'a.yaml': '${{ secrets.X }}', 'b.yml': '${{secrets.X}}', 'c.yml': "${{ secrets['X'] }}" };
+      for (const [f, v] of Object.entries(added)) writeFileSync(join(tmp, f), `on: push\nenv: { T: "${v}" }\n`);
+      writeFileSync(join(tmp, 'd.yml'), 'on: push\njobs:\n  a:\n    uses: ./x.yml\n    secrets: inherit\n');
+      rmSync(join(tmp, 'publish-contracts.yml'));
+      const dir = pathToFileURL(`${tmp}/`);
+      expect(uncovered(dir)).toEqual([...Object.keys(added), 'd.yml']);
+      expect(list(dir)).not.toEqual(expect.arrayContaining(FILES));
+      expect(() => checkWorkflow('publish-contracts.yml', reader(dir))).toThrow();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -126,16 +155,50 @@ describe('the local reusable-workflow exemption', () => {
     './.github/workflows/deploy.yml', 'owner/repo/.github/workflows/ci.yml@main', `${CI}@main`, `${CI}@0a1b2c3`,
     './.github/workflows/../workflows/ci.yml', './.github/workflows/ci.yml.evil', '../ci.yml',
     './.github/workflows/other/ci.yml', './.github/workflows/CI.yml', `'${CI} '`, '${{ vars.W }}', `[${CI}]`, '1',
+    '.github/workflows/ci.yml', `${CI}.bak`,
   ])('flags a call to %s', (uses) => {
-    expect(flagged(call(uses))).toEqual([expect.stringContaining('bad')]);
+    for (const extra of ['', '    with: {}\n', '    strategy: {}\n']) {
+      expect(flagged(call(uses, extra))).toEqual([expect.stringContaining('bad')]);
+    }
   });
 
   it.each([
     ['a runner expression', '    runs-on: ${{ vars.X }}\n'],
     ['a null runner', '    runs-on:\n'],
     ['a strategy', '    strategy: { matrix: { a: [1] } }\n'],
+    ['a secret in with', '    with: { t: "${{ secrets.X }}" }\n'],
+    ['an empty with', '    with:\n'],
+    ['an empty-mapping with', '    with: {}\n'],
+    ['a null with', '    with: null\n'],
+    ['a quoted with key', '    "with": {}\n'],
+    ['a merge-key with', '    <<: { with: { t: v } }\n'],
+    ['an expression-string with', '    with: ${{ fromJSON(vars.W) }}\n'],
   ])('flags the exact call with %s', (_name, extra) => {
     expect(flagged(call(CI, extra))).toEqual([expect.stringContaining('bad')]);
+  });
+
+  // `secrets:` to ci.yml is out of scope by design: ci.yml's own jobs are held to the hosted-runner rule.
+  const viaNeeds = (extra) => `on: push
+jobs:
+  src:
+    runs-on: ubuntu-latest
+    env: { S: "\${{ secrets.X }}" }
+    outputs: { o: "\${{ env.S }}" }
+  bad:
+    needs: src
+    uses: ${CI}
+${extra}`;
+
+  it('flags the exact call whose with takes a secret-derived needs output', () => {
+    expect(flagged(viaNeeds('    with: { t: "${{ needs.src.outputs.o }}" }\n'))).toEqual([expect.stringContaining('bad')]);
+  });
+
+  it.each([
+    ['inherit', call(CI)],
+    ['a mapped toJSON(secrets)', fixture('', `    uses: ${CI}\n    secrets: { a: "\${{ toJSON(secrets) }}" }\n`)],
+    ['a mapped needs output', viaNeeds('    secrets: { a: "${{ needs.src.outputs.o }}" }\n')],
+  ])('out of scope, accepted: the exact call passing %s', (_name, text) => {
+    expect(flagged(text)).toEqual([]);
   });
 });
 
