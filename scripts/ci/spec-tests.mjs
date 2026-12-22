@@ -47,21 +47,42 @@ export const KNOWN_LOADS = Object.freeze({
 });
 
 const MODULE = /\.(?:m?js|cjs|[mc]?tsx?)$/;
+/** The import.meta members that load nothing. */
+const META = /^(?:url|dirname|filename|env|main|resolve|vitest)$/;
 const isTestSupport = file => /(?:^|\/)(?:__tests__|__fixtures__|fixtures)\//.test(file);
 
-/** Literal import/require specifiers of one module, and whether it also loads a computed target. */
+/**
+ * Literal import/require specifiers of one module, and whether it may load anything else (`computed`).
+ * CLOSED LIST of understood forms: static import/export; and import(), require(), a const made by createRequire(),
+ * createRequire()() and importActual/requireActual, each called with one fixed string. Any other use of these
+ * loaders, or of import.meta beyond META, is doubt, and doubt runs the test. A loader under any other name
+ * (eval, vm, new Function, module.require) is the decided limit: the full run on main covers it.
+ */
 export function moduleLoads(file, text) {
   const out = { specs: new Set(), computed: false };
-  if (!MODULE.test(file) || !/\b(?:import|require|export|importActual|requireActual)\b/.test(text)) return out;
+  if (!MODULE.test(file) || !/\b(?:import|require|export|createRequire|importActual|requireActual)\b/.test(text)) return out;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const isCreate = node => ts.isCallExpression(node) && /(?:^|\.)createRequire$/.test(node.expression.getText(source));
   const requires = new Set(['require']);
+  const own = new Set(); // names this module declares itself: a `require` parameter is not the loader
   const visit = (node, fn) => { fn(node); ts.forEachChild(node, child => visit(child, fn)); };
   visit(source, node => {
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name) && isCreate(node.initializer)) requires.add(node.name.text);
+    else if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) && node.name.getText(source) === 'require') own.add('require');
   });
+  const understood = node => { // is this mention of a loader a call, a member such as require.resolve, or only a name?
+    const up = node.parent;
+    return ((ts.isCallExpression(up) || ts.isPropertyAccessExpression(up)) && up.expression === node) || ts.isTypeOfExpression(up)
+      || ((ts.isVariableDeclaration(up) || ts.isPropertyAccessExpression(up) || ts.isPropertyAssignment(up) || ts.isMethodDeclaration(up)
+        || ts.isMethodSignature(up) || ts.isPropertySignature(up)) && up.name === node)
+      || ((ts.isImportSpecifier(up) || ts.isBindingElement(up)) && !up.propertyName && up.name === node);
+  };
   visit(source, node => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) out.specs.add(node.moduleSpecifier.text);
+    if (ts.isIdentifier(node) && (node.text === 'createRequire' || (requires.has(node.text) && !own.has(node.text))) && !understood(node)) out.computed = true;
+    if (isCreate(node) && !understood(node) && !(ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name))) out.computed = true;
+    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword
+      && !(ts.isPropertyAccessExpression(node.parent) && META.test(node.parent.name.text))) out.computed = true;
     if (!ts.isCallExpression(node)) return;
     const callee = node.expression;
     const loads = callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && requires.has(callee.text))
@@ -100,7 +121,8 @@ export function pickSpecTests(files, { repoRoot = REPO_ROOT, read = path => read
     if (!loads.has(file)) {
       const { specs, computed } = moduleLoads(file, textOf(file));
       const { targets } = scan(file);
-      loads.set(file, { doubt: computed && !Object.hasOwn(KNOWN_LOADS, file), imports: [...specs].map(spec => targets.get(spec)).filter(Boolean) });
+      const lost = [...specs].some(spec => /^[./]/.test(spec) && !targets.has(spec)); // a local target we cannot find is doubt too
+      loads.set(file, { doubt: (computed || lost) && !Object.hasOwn(KNOWN_LOADS, file), imports: [...specs].map(spec => targets.get(spec)).filter(Boolean) });
     }
     return loads.get(file);
   };

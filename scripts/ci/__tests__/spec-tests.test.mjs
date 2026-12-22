@@ -92,12 +92,38 @@ describe('spec test picker', () => {
     ['a computed import in the test', { 'odd.test.mjs': 'const p = "x"; await import(p);' }],
     ['a computed import in a deep helper', { 'odd.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': 'import "./b.mjs";', 'lib/b.mjs': 'export const get = p => import(p);' }],
     ['a computed require through createRequire', { 'odd.test.mjs': 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load(name);' }],
+    ['import.meta.glob', { 'odd.test.mjs': 'const all = import.meta.glob("./data/*.json");' }],
+    ['import.meta passed on', { 'odd.test.mjs': 'const meta = import.meta;' }],
+    ['require under another name', { 'odd.test.mjs': 'const load = require; load("./x.cjs");' }],
+    ['a createRequire result under another name', { 'odd.test.mjs': 'import { createRequire } from "node:module"; const a = createRequire(import.meta.url); const b = a; b(name);' }],
+    ['a createRequire result passed on', { 'odd.test.mjs': 'import { createRequire } from "node:module"; run({ require: createRequire(import.meta.url) });' }],
+    ['createRequire imported under another name', { 'odd.test.mjs': 'import { createRequire as make } from "node:module"; make(import.meta.url)(name);' }],
+    ['a local import the scan cannot find', { 'odd.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': 'import "./reader+spec.mjs";', 'lib/reader+spec.mjs': 'const p = "src/_data/x.json";' }],
   ])('runs a test with %s, because its target is unknown', (_, tree) => {
     expect(list({ ...seed, ...tree })).toEqual(['direct.test.mjs', 'odd.test.mjs']);
   });
 
   it('does not treat a literal createRequire load as doubt', () => {
     expect(list({ ...seed, 'ok.test.mjs': 'import { createRequire } from "node:module"; createRequire(import.meta.url)("./x.cjs");', 'x.cjs': 'module.exports = 1;' })).toEqual(['direct.test.mjs']);
+  });
+
+  it('does not treat understood loader uses, or an own name called require, as doubt', () => {
+    expect(list({ ...seed, 'ok.test.mjs': 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("./x.cjs"); load.resolve("./x.cjs"); const here = import.meta.dirname;',
+      'late.test.mjs': 'const { createRequire } = await import("node:module"); createRequire(import.meta.url)("./x.cjs");',
+      'own.test.mjs': 'const check = (require) => require || 1; check(true);', 'x.cjs': 'module.exports = 1;' })).toEqual(['direct.test.mjs']);
+  });
+
+  it('keeps its exception lists true on the real tree', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { CARD_LOADER, NAME_ONLY, KNOWN_LOADS, moduleLoads } = await import('../spec-tests.mjs');
+    const text = path => readFileSync(resolve(import.meta.dirname, '../../..', path), 'utf8');
+    expect([...text(CARD_LOADER).matchAll(/loadDataRegistry\(([^)]*)\)/g)].map(m => m[1])).toEqual(["'projects'"]);
+    for (const path of Object.keys(NAME_ONLY)) {
+      expect(text(path), path).toContain('_data');
+      // explore-io.mjs builds one such path, only to publish a topic.
+      if (path !== 'scripts/operations/explore-io.mjs') expect(text(path), path).not.toMatch(/\b(?:join|resolve|URL|readFileSync|readdirSync|require|import)\([^)\n]*_data/);
+    }
+    for (const path of Object.keys(KNOWN_LOADS)) expect(moduleLoads(path, text(path)).computed, path).toBe(true);
   });
 
   it('sees code after a block comment that closes on the same line', () => {
