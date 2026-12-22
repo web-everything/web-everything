@@ -27,6 +27,53 @@ function ticks(smells, probesPerTick, { stepMs = 5 * MINUTE } = {}) {
 
 const pool = (repo, health) => ({ repo, health, at: NOW - MINUTE });
 
+describe('lane-starvation free-lane floor (DIRTY-LANES-NEVER-FREED)', () => {
+  const probes = (free, { repo = 'we', at = NOW, total = 83 } = {}) => ({
+    daemonLogs: [],
+    lanePools: [{ repo, at, health: { total, acquirable: free, leased: 21, dirtyUnleased: total - free - 21 } }],
+  });
+  const key = 'lane-starvation::lane-pool:we';
+
+  it('C1 opens high severity after two readings of 9 free lanes, without daemon demand', () => {
+    const r = ticks([laneStarvation], [probes(9), probes(9)]);
+    expect(r.transitions).toContainEqual({ type: 'opened', key, episode: r.state.episodes[key] });
+    expect(r.state.episodes[key]).toMatchObject({ status: 'open', severity: 'high' });
+    expect(r.state.episodes[key].summary).toMatch(/9 acquirable.*21 leased.*53 dirty/);
+  });
+
+  it('C2 10 free lanes never breach and one low reading does not open', () => {
+    expect(ticks([laneStarvation], [probes(10), probes(10)]).transitions).toEqual([]);
+    expect(ticks([laneStarvation], [probes(9)]).transitions).toEqual([]);
+    expect(ticks([laneStarvation], [probes(9), probes(10)]).transitions).toEqual([]);
+  });
+
+  it('C3 opens when the newest WE reading is over 30 minutes old, naming its age', () => {
+    const stale = probes(54, { at: NOW - 31 * MINUTE });
+    const r = ticks([laneStarvation], [stale, stale]);
+    expect(r.transitions).toContainEqual({ type: 'opened', key, episode: r.state.episodes[key] });
+    expect(r.state.episodes[key].summary).toMatch(/36m.*old/);
+    expect(r.state.episodes[key].recommendation).toMatch(/watch|reading|scan/);
+  });
+
+  it('C4 pools of 8 or 20 lanes have no absolute floor', () => {
+    for (const [repo, total] of [['frontierui', 8], ['plateau-app', 20]]) {
+      const r = ticks([laneStarvation], [probes(8, { repo, total }), probes(8, { repo, total })]);
+      expect(r.evaluations[0].results[0].breach).toBe(false);
+      expect(r.transitions).toEqual([]);
+    }
+  });
+
+  it('holds WE health as unavailable when counts or the reading timestamp are missing or invalid', () => {
+    for (const reading of [{ repo: 'we', at: NOW }, { ...probes(54).lanePools[0], at: null },
+      { ...probes(54).lanePools[0], at: NOW + HOUR },
+      { repo: 'we', at: NOW, health: { acquirable: '54' } }]) {
+      const r = ticks([laneStarvation], [{ lanePools: [reading], daemonLogs: [] }, { lanePools: [reading], daemonLogs: [] }]);
+      expect(r.state.episodes[key]).toMatchObject({ status: 'open' });
+      expect(r.state.episodes[key].summary).toMatch(/unavailable/);
+    }
+  });
+});
+
 describe('lane-pool-growth', () => {
   it('mirrors lane-pool.mjs ACQUIRE_HARD_MAX (90 / 30 / 30)', () => {
     expect(LANE_HARD_CAP).toEqual({ we: 90, frontierui: 30, 'plateau-app': 30 });

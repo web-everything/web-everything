@@ -624,15 +624,30 @@ export function probeLanePools(logsDir) {
     const path = join(logsDir, `lane-pool-health-watch-${key}.log`);
     if (!existsSync(path)) continue;
     const st = statSync(path);
-    const text = readRange(path, Math.max(0, st.size - 512 * 1024), st.size);
+    // Stream line prefixes: large result lines keep health at their start, outside a small tail read.
+    // Retain only 8 KiB per line; later fields never participate in this probe.
+    let prefix = '';
+    let last = null;
+    const consume = () => {
+      const match = prefix.match(/^(?:(\S+) )?\{"checked":true,"health":(\{[^}]*\})(?:,"workerWithoutLease":(\[[\d,]*\]|null))?/);
+      if (match) last = match;
+      prefix = '';
+    };
+    for (let offset = 0; offset < st.size; offset += 64 * 1024) {
+      const chunk = readRange(path, offset, Math.min(st.size, offset + 64 * 1024));
+      const parts = chunk.split('\n');
+      for (let i = 0; i < parts.length; i++) {
+        prefix += parts[i].slice(0, Math.max(0, 8192 - prefix.length));
+        if (i < parts.length - 1) consume();
+      }
+    }
+    if (prefix) consume();
     // #4370 — `workerWithoutLease` (lane numbers with a live worker but no lease) rides right after `health`
     // on the same line; absent on a line written before #4370 or on a tick whose whois scan did not run.
-    const matches = [...text.matchAll(/\{"checked":true,"health":(\{[^}]*\})(?:,"workerWithoutLease":(\[[\d,]*\]|null))?/g)];
-    if (!matches.length) continue;
+    if (!last) continue;
     try {
-      const last = matches.at(-1);
-      const reading = { repo: key, health: JSON.parse(last[1]), at: st.mtimeMs };
-      if (last[2] && last[2] !== 'null') reading.workerWithoutLease = JSON.parse(last[2]);
+      const reading = { repo: key, health: JSON.parse(last[2]), at: last[1] ? Date.parse(last[1]) : st.mtimeMs };
+      if (last[3] && last[3] !== 'null') reading.workerWithoutLease = JSON.parse(last[3]);
       out.push(reading);
     } catch { /* skip */ }
   }

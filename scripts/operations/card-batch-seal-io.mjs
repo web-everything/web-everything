@@ -90,6 +90,18 @@ export async function publishBatch(input, opts = {}) {
     };
     if (state.sealFailure) { retire(); return { action: 'held', state }; }
     if (state.seal?.step === 'label-on-green') { retire(); return { action: 'sealed', state }; }
+    // Resumed seals may outlive their PR. Resolve terminal state before taking a lane or publishing.
+    if (state.pr && state.sealedAt) {
+      const view = JSON.parse(await gh(['pr', 'view', String(state.pr), '--repo', repo, '--json', 'state']));
+      if (!['OPEN', 'CLOSED', 'MERGED'].includes(view?.state)) throw new Error('PR state unavailable; retry next tick');
+      if (view.state !== 'OPEN') {
+        if (view.state === 'CLOSED') state.sealFailure = { reason: `PR #${state.pr} was closed without merging` };
+        else state.seal = { ...state.seal, step: 'label-on-green' };
+        save();
+        retire();
+        return { action: view.state === 'CLOSED' ? 'held' : 'sealed', state };
+      }
+    }
     // A capacity pause is honoured by every caller until `sealDueBatches` re-arms it (that is where the free-slot check lives).
     if (state.verifyRetryAfter) return { action: 'deferred', state };
     const restoreProtection = async () => {

@@ -5,10 +5,12 @@
  *   for the episode-model mechanics (pending, flap cap, tracked silence, reminder) and the rendering helpers.
  *   Never asserts a whole tick/memory object with toEqual — only the fields each behavior actually turns on.
  */
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { dirname, resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { probeLanePools } from '../health-watch.mjs';
 import {
   MINUTE, HOUR, DEFAULT_HEALTH_CONFIG, BLOCKING_REFUSALS, parseDaemonLog, tickIsUnproductive, foldDaemonMemory,
   emptyHealthState, stepEpisodes, planActions, scrubText, fmtAge, renderEpisodeReport, renderHealthSection,
@@ -29,6 +31,41 @@ import claudeAuthExpired from '../health-smells/claude-auth-expired.mjs';
 import dispatchTrustRefused from '../health-smells/dispatch-trust-refused.mjs';
 
 const sample = (name, text, over = {}) => ({ name, mtimeMs: 0, sizeBytes: text.length, text, bootstrap: false, defaultIntervalMs: 120_000, ...over });
+
+describe('lane pool reading probe (DIRTY-LANES-NEVER-FREED)', () => {
+  let dir;
+  const now = Date.parse('2026-12-22T12:00:00Z');
+  const health = { total: 83, leased: 21, acquirable: 9, dirtyUnleased: 53 };
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lane-pool-probe-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  function write(text) {
+    const path = join(dir, 'lane-pool-health-watch-we.log');
+    writeFileSync(path, text); utimesSync(path, now / 1000, now / 1000);
+  }
+  const line = (stamp, padding = '') => `${stamp ? `${stamp} ` : ''}${JSON.stringify({ checked: true, health,
+    workerWithoutLease: [11], padding })}\n`;
+
+  it('C5 finds the health counts at the start of a 1 MB result line', () => {
+    write(line(new Date(now).toISOString(), 'x'.repeat(1024 * 1024)));
+    expect(probeLanePools(dir)).toEqual([{ repo: 'we', health, workerWithoutLease: [11], at: now }]);
+  });
+
+  it('C6 preserves an old reading timestamp in a freshly written log', () => {
+    const at = now - 45 * MINUTE;
+    write(line(new Date(at).toISOString()) + `${new Date(now).toISOString()} starting next scan\n`);
+    expect(probeLanePools(dir)[0].at).toBe(at);
+  });
+
+  it('uses the latest reading and falls back to mtime only for an unstamped line', () => {
+    write(line(new Date(now - HOUR).toISOString()) + line(''));
+    expect(probeLanePools(dir)[0].at).toBe(now);
+  });
+
+  it('does not borrow a timestamp from a preceding line', () => {
+    write(`${new Date(now - HOUR).toISOString()} beginning scan\n` + line(''));
+    expect(probeLanePools(dir)[0].at).toBe(now);
+  });
+});
 
 // ── 1. parseDaemonLog / tickIsUnproductive ──────────────────────────────────────────────────────────────────
 
@@ -445,10 +482,10 @@ describe('smell: lane-starvation', () => {
     state = r.state;
     expect(r.transitions.some((t) => t.type === 'opened' && t.key === 'lane-starvation::lane-pool:we')).toBe(true);
 
-    // 30+ minutes later: lanes free, no recent no-lane refusal, demand gone (a productive tick).
+    // 30+ minutes later: lanes free above the WE floor, no recent refusal, demand gone.
     const t3 = 32 * MINUTE;
     r = runHealthTick(state, {
-      lanePools: [{ repo: 'we', health: { total: 2, leased: 0, acquirable: 2, dirtyUnleased: 0 }, at: t3 }],
+      lanePools: [{ repo: 'we', health: { total: 10, leased: 0, acquirable: 10, dirtyUnleased: 0 }, at: t3 }],
       daemonLogs: [sample('fix-dispatch-daemon', 'fix-dispatch-daemon: tick (3) — dispatched 1, refused 0', { mtimeMs: t3 })],
     }, [laneStarvation], t3);
     state = r.state;
@@ -456,7 +493,7 @@ describe('smell: lane-starvation', () => {
 
     const t4 = t3 + MINUTE;
     r = runHealthTick(state, {
-      lanePools: [{ repo: 'we', health: { total: 2, leased: 0, acquirable: 2, dirtyUnleased: 0 }, at: t4 }],
+      lanePools: [{ repo: 'we', health: { total: 10, leased: 0, acquirable: 10, dirtyUnleased: 0 }, at: t4 }],
       daemonLogs: [sample('fix-dispatch-daemon', 'fix-dispatch-daemon: tick (4) — dispatched 1, refused 0', { mtimeMs: t4 })],
     }, [laneStarvation], t4);
     state = r.state;
@@ -464,7 +501,7 @@ describe('smell: lane-starvation', () => {
 
     const t5 = t4 + MINUTE;
     r = runHealthTick(state, {
-      lanePools: [{ repo: 'we', health: { total: 2, leased: 0, acquirable: 2, dirtyUnleased: 0 }, at: t5 }],
+      lanePools: [{ repo: 'we', health: { total: 10, leased: 0, acquirable: 10, dirtyUnleased: 0 }, at: t5 }],
       daemonLogs: [sample('fix-dispatch-daemon', 'fix-dispatch-daemon: tick (5) — dispatched 1, refused 0', { mtimeMs: t5 })],
     }, [laneStarvation], t5);
     expect(r.transitions.some((t) => t.type === 'closed' && t.key === 'lane-starvation::lane-pool:we')).toBe(true);
@@ -909,7 +946,7 @@ describe('lane-starvation credits demand to the repo each refusal names', () => 
     const now = Date.parse('2026-09-25T12:00:00.000Z');
     const daemons = { fix: { lastTick: { noLane: ['frontier-ui/frontierui', 'frontier-ui/frontierui'] }, noLaneTimes: [] } };
     const pools = [
-      { repo: 'we', health: { total: 10, leased: 9, acquirable: 1, dirtyUnleased: 0 }, at: now },
+      { repo: 'we', health: { total: 19, leased: 9, acquirable: 10, dirtyUnleased: 0 }, at: now },
       { repo: 'frontierui', health: { total: 2, leased: 2, acquirable: 0, dirtyUnleased: 0 }, at: now },
     ];
     const out = laneStarvation.evaluate({ lanePools: pools }, { now, daemons });
@@ -972,7 +1009,7 @@ describe('round 2: attribution and benign-only ticks', () => {
     expect(p.ticks[0].noLane).toEqual([{ repo: null }, { repo: null }]);
     const now = Date.parse('2026-09-25T12:00:00.000Z');
     const daemons = { review: { lastTick: { noLane: [null, null] }, noLaneTimes: [{ at: now, repo: null }, { at: now, repo: null }] } };
-    const out = laneStarvation.evaluate({ lanePools: [{ repo: 'we', health: { total: 3, leased: 2, acquirable: 1, dirtyUnleased: 0 }, at: now }] }, { now, daemons });
+    const out = laneStarvation.evaluate({ lanePools: [{ repo: 'we', health: { total: 12, leased: 2, acquirable: 10, dirtyUnleased: 0 }, at: now }] }, { now, daemons });
     expect(out[0].breach).toBe(false);
     expect(out[0].measure).toMatchObject({ demandNow: 0, noLaneRefusals30m: 0, unattributedNoLane30m: 2 });
   });

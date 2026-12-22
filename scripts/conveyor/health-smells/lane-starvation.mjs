@@ -42,13 +42,22 @@ export default {
       const d = demand[p.repo] || 0;
       const r = recent[p.repo] || 0;
       const h = p.health || {};
-      const breach = (d > 0 && (h.acquirable ?? 0) < d) || r >= this.minNoLane;
+      const we = (repoKeyForSlug(p.repo) ?? p.repo) === 'we';
+      const unavailable = we && (!['total', 'leased', 'acquirable', 'dirtyUnleased'].every(k => Number.isInteger(h[k]) && h[k] >= 0)
+        || !Number.isFinite(p.at) || p.at > now);
+      const age = Number.isFinite(p.at) ? Math.round((now - p.at) / MINUTE) : null;
+      const stale = we && !unavailable && now - p.at > this.windowMs;
+      const breach = unavailable || stale || (we && h.acquirable < 10)
+        || (d > 0 && (h.acquirable ?? 0) < d) || r >= this.minNoLane;
       return {
         subject: `lane-pool:${p.repo}`,
         breach,
         measure: { ...h, demandNow: d, noLaneRefusals30m: r, unattributedNoLane30m: unattributed, healthLineAgeMin: p.at ? Math.round((now - p.at) / MINUTE) : null },
-        summary: `lane pool ${p.repo}: ${h.acquirable ?? '?'} acquirable of ${h.total ?? '?'} (${h.leased ?? '?'} leased, ${h.dirtyUnleased ?? '?'} dirty); ${r} no-lane refusal(s) in 30m.`,
-        recommendation: r > 0 && (h.acquirable ?? 0) >= 5
+        summary: unavailable ? `lane pool ${p.repo}: health reading unavailable.`
+          : stale ? `lane pool ${p.repo}: health reading ${age}m old.`
+          : `lane pool ${p.repo}: ${h.acquirable ?? '?'} acquirable of ${h.total ?? '?'} (${h.leased ?? '?'} leased, ${h.dirtyUnleased ?? '?'} dirty); ${r} no-lane refusal(s) in 30m.`,
+        recommendation: unavailable || stale ? 'Inspect the lane-pool health watcher and restore a fresh complete scan reading.'
+          : r > 0 && (h.acquirable ?? 0) >= 5
           ? `Daemons were refused a lane ${r} time(s) in 30m while the ${p.repo} pool reports ${h.acquirable} acquirable — the acquire path and the pool's own count disagree (lease contention, or acquire's per-call wait too short); investigate acquire, not pool size.`
           : (h.dirtyUnleased ?? 0) > (h.acquirable ?? 0)
           ? `Most free lanes in ${p.repo} are dirty (${h.dirtyUnleased}) — the fix is teaching the lane-pool litter allowlist / reclaim what those lanes hold, then they become acquirable.`

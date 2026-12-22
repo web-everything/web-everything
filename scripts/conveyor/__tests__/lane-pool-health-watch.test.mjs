@@ -4,12 +4,13 @@
  * `we:scripts/conveyor/__tests__/duplicate-pr-watch.test.mjs`'s own shape), plus a small real-git integration
  * check that a litter-only unleased lane is genuinely reaped on disk.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, chmodSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { cleanLaneLitter } from '../../lib/lane-litter.mjs';
+import { salvageLane } from '../../lib/lane-salvage.mjs';
 
 import {
   DISABLE_ENV_VAR,
@@ -19,6 +20,7 @@ import {
   defaultListLaneStatus,
   defaultListAcquirable,
   defaultReclaimLane,
+  defaultListWhois,
   defaultReadPorcelain,
   defaultIsLeasedNow,
   defaultIsLiveNow,
@@ -859,7 +861,7 @@ describe('low-pool preserved recovery', () => {
     ].map((r) => ({ exists: true, verdict: 'unknown-work', ...r }));
     const calls = [];
     const result = runLanePoolHealthWatch({
-      env: {}, dryRun, lowWater: 2,
+      env: {}, dryRun, lowWater: 2, salvageEnabled: false,
       listStatus: () => ({ lanes: rows.map((r) => ({ lane: r.lane, path: `/pool/lane-${r.lane}`, exists: true, leased: !!r.lease })) }),
       readPorcelain: () => ' M work.txt\n', trimPool: () => null,
       listAcquirable: () => new Set(), writeFreeLaneList: () => null,
@@ -888,5 +890,167 @@ describe('low-pool preserved recovery', () => {
     expect(argv).toContain('--lane=14');
     expect(argv).not.toContain('--override');
     expect(argv).not.toContain('--salvage');
+  });
+});
+
+describe('direct salvage before whois (DIRTY-LANES-NEVER-FREED)', () => {
+  let dir;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'direct-salvage-')); });
+  afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
+
+  function fixture({ numbers = [11], free = 12, ...overrides } = {}) {
+    const events = [], calls = [], logs = [];
+    let time = 0;
+    const lanes = numbers.map(lane => {
+      const path = join(dir, `lane-${lane}`);
+      mkdirSync(join(path, '.git'), { recursive: true });
+      return { lane, path, exists: true, leased: false };
+    });
+    const freeLanes = Array.from({ length: free }, (_, i) => ({ lane: i + 100,
+      path: join(dir, `lane-${i + 100}`), exists: true, leased: false, clean: true }));
+    const options = {
+      root: dir, repo: dir, now: () => time, salvageEnabled: true,
+      listStatus: () => ({ repo: 'fixture', root: dir, lanes: [...lanes, ...freeLanes] }),
+      readPorcelain: () => ' M work.txt\n', rereadClean: false,
+      isLeasedNow: () => false, isLiveNow: () => false,
+      reap: () => { throw Error('unexpected litter reap'); },
+      trimPool: () => null, retention: null,
+      listAcquirable: () => new Set(Array.from({ length: free }, (_, i) => i + 100)),
+      writeFreeLaneList: () => { events.push('published'); return null; },
+      listWhois: () => { events.push('whois'); return null; },
+      reclaimLane: o => { events.push('salvage'); calls.push(o); return { reclaimed: false, salvaged: false, keptReason: 'live owner' }; },
+      log: line => logs.push(line), ...overrides,
+    };
+    return { options, lanes, calls, events, logs, setTime: value => { time = value; },
+      run: extra => watchLanePoolHealth({ ...options, ...extra }) };
+  }
+
+  it('B1 salvages a dirty unleased lane after publishing even when the scan returns nothing', () => {
+    const f = fixture();
+    const result = f.run();
+    expect(f.events).toEqual(['published', 'salvage', 'whois']);
+    expect(f.calls).toEqual([expect.objectContaining({ lane: 11, salvage: true, dryRun: false, timeoutMs: 90_000 })]);
+    expect(result.directSalvage).toEqual([{ lane: 11, reclaimed: false, salvaged: false, keptReason: 'live owner' }]);
+    expect(f.logs.join('\n')).toMatch(/lane-11.*kept.*live owner/);
+  });
+
+  it('B2 salvage still runs with fewer than 5 free lanes', () => {
+    const f = fixture({ free: 0 });
+    expect(f.run().health.acquirable).toBe(0);
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].salvage).toBe(true);
+  });
+
+  it('B3 a failed scratch save preserves files and HEAD; a verified save permits a clean reset', () => {
+    const lane = join(dir, 'lane-11'), home = join(dir, 'home');
+    mkdirSync(lane); mkdirSync(home);
+    vi.stubEnv('HOME', home); vi.stubEnv('GIT_CONFIG_GLOBAL', join(home, 'no-config'));
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_CONFIG_COUNT', '0');
+    vi.stubEnv('GIT_AUTHOR_DATE', '2026-12-22T12:00:00Z');
+    vi.stubEnv('GIT_COMMITTER_DATE', '2026-12-22T12:00:00Z');
+    const git = args => execFileSync('git', ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+    { cwd: lane, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 }).trim();
+    git(['init', '-q', '--initial-branch=main']);
+    writeFileSync(join(lane, 'work.txt'), 'base\n'); git(['add', '.']); git(['commit', '-qm', 'base']);
+    git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    writeFileSync(join(lane, 'work.txt'), 'committed work\n'); git(['commit', '-qam', 'work']);
+    writeFileSync(join(lane, 'work.txt'), 'unsaved work\n');
+    writeFileSync(join(lane, 'notes.txt'), 'untracked work\n');
+    const head = git(['rev-parse', 'HEAD']), status = git(['status', '--porcelain']);
+    const saveRoot = join(dir, 'save-root'); writeFileSync(saveRoot, 'blocked destination');
+    // Inject reclaim's IO boundary; exercise the existing real saver over a throwaway git lane.
+    const f = fixture({ reclaimLane: ({ lane: number, salvage }) => {
+      expect(salvage).toBe(true);
+      let saved;
+      try { saved = salvageLane({ dir: lane, lane: number, pool: 'fixture', branchRef: 'origin/main',
+        salvageRoot: saveRoot, now: new Date('2026-12-22T12:00:00Z') }); }
+      catch (error) { return { reclaimed: false, salvaged: false, keptReason: `save failed: ${error.message}` }; }
+      git(['bundle', 'verify', saved.bundle]);
+      git(['reset', '--hard', 'origin/main']); git(['clean', '-fd']);
+      return { reclaimed: true, salvaged: true, salvage: saved };
+    } });
+    expect(f.run().directSalvage[0]).toMatchObject({ reclaimed: false, salvaged: false, keptReason: expect.stringContaining('save failed') });
+    expect(git(['rev-parse', 'HEAD'])).toBe(head); expect(git(['status', '--porcelain'])).toBe(status);
+    expect(readFileSync(join(lane, 'work.txt'), 'utf8')).toBe('unsaved work\n');
+    expect(readFileSync(join(lane, 'notes.txt'), 'utf8')).toBe('untracked work\n');
+    rmSync(saveRoot); mkdirSync(saveRoot);
+    const result = f.run().directSalvage[0];
+    expect(result).toMatchObject({ reclaimed: true, salvaged: true });
+    expect(git(['bundle', 'list-heads', result.salvage.bundle])).toContain(head);
+    expect(git(['status', '--porcelain'])).toBe('');
+    expect(git(['rev-parse', 'HEAD'])).toBe(git(['rev-parse', 'origin/main']));
+    expect(f.logs.join('\n')).toContain(result.salvage.bundle);
+  });
+
+  it('B4 skips leased lanes and any keep marker, while reporting a live-owner refusal', () => {
+    const f = fixture({ numbers: [11, 12, 13] });
+    f.lanes[0].leased = true;
+    writeFileSync(join(f.lanes[1].path, '.git', '.lane-keep'), 'malformed old marker');
+    const result = f.run();
+    expect(f.calls.map(o => o.lane)).toEqual([13]);
+    expect(result.directSalvage).toContainEqual(expect.objectContaining({ lane: 13, keptReason: 'live owner' }));
+    expect(f.logs.join('\n')).toMatch(/lane-12.*keep marker/);
+  });
+
+  it('fails closed on an unreadable keep marker check, an unavailable child, or a thrown child', () => {
+    const f = fixture();
+    expect(f.run({ hasKeepMarker: () => { throw Error('EACCES'); } }).directSalvage[0])
+      .toMatchObject({ reclaimed: false, keptReason: expect.stringContaining('EACCES') });
+    expect(f.calls).toEqual([]);
+    for (const reclaimLane of [() => null, () => { throw Error('child timed out'); }]) {
+      const result = f.run({ reclaimLane });
+      expect(result.directSalvage[0]).toMatchObject({ reclaimed: false, salvaged: false, keptReason: expect.any(String) });
+    }
+  });
+
+  it('B5 starts no new lane after 100 seconds and limits the scan to the remaining pass budget', () => {
+    const f = fixture({ numbers: [11, 12, 13] }), calls = [], scans = [];
+    const result = f.run({ reclaimLane: o => { calls.push(o); f.setTime(calls.length * 50_000); return { reclaimed: false }; },
+      listWhois: o => { scans.push(o); return null; } });
+    expect(calls.map(o => o.lane)).toEqual([11, 12]);
+    expect(scans[0].timeoutMs).toBe(170_000);
+    expect(result.directSalvage).toHaveLength(2);
+    expect(f.logs.join('\n')).toMatch(/direct salvage.*budget.*next pass/);
+  });
+
+  it('B5 skips an unavailable scan with under 60 seconds left since the pass began', () => {
+    const f = fixture({ numbers: [11, 12] }), scans = [];
+    const result = f.run({ listStatus: () => { f.setTime(150_000); return { lanes: f.lanes }; },
+      reclaimLane: () => { f.setTime(240_000); return { reclaimed: false }; },
+      listWhois: o => { scans.push(o); return null; } });
+    expect(scans).toEqual([]);
+    expect(result.reclaim.verdicts).toBeNull();
+    expect(f.logs.join('\n')).toMatch(/whois.*budget.*unavailable/);
+  });
+
+  it('B6 rotates the first lane on successive five-minute passes and honors the attempt cap', () => {
+    const f = fixture({ numbers: [11, 12, 13], salvageMax: 1 });
+    for (const time of [0, 300_000, 600_000]) { f.setTime(time); f.run(); }
+    expect(f.calls.map(o => o.lane)).toEqual([11, 12, 13]);
+  });
+
+  it('does not retry direct attempts in either later reclaim path, and forwards dry-run', () => {
+    const f = fixture({ dryRun: true, free: 0 });
+    f.run({ listWhois: () => ({ lanes: [{ lane: 11, exists: true, preserved: true, verdict: 'unknown-work' }] }) });
+    f.run({ lowWater: 0, listWhois: () => ({ lanes: [{ lane: 11, exists: true, verdict: 'unknown-work' }] }) });
+    expect(f.calls).toHaveLength(2);
+    expect(f.calls.every(o => o.salvage && o.dryRun)).toBe(true);
+  });
+
+  it('does no direct salvage when disabled, with a zero cap, or after a failed porcelain read', () => {
+    const f = fixture();
+    for (const extra of [{ reclaimEnabled: false }, { salvageEnabled: false }, { salvageMax: 0 }, { readPorcelain: () => null }]) f.run(extra);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('injects child timeouts into the existing reclaim and whois commands', () => {
+    const calls = [];
+    const exec = (_cmd, argv, options) => { calls.push({ argv, options }); return '{"lanes":[],"reclaimed":false}'; };
+    defaultReclaimLane({ root: dir, repo: dir, lane: 11, salvage: true, timeoutMs: 90_000, exec });
+    defaultListWhois({ root: dir, repo: dir, timeoutMs: 75_000, exec });
+    expect(calls.map(c => c.options.timeout)).toEqual([90_000, 75_000]);
+    expect(calls[0].argv).toContain('--salvage');
   });
 });
