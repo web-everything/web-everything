@@ -166,6 +166,36 @@ describe('the directory scan, on a scratch copy', () => {
     });
   });
 
+  it.each([
+    'toJSON(github)', 'toJSON(true && github)', 'toJSON(false || github)', 'toJSON(github || null)',
+  ])('checks an unlisted read-only workflow serializing %s', (expression) => {
+    scratch((tmp) => {
+      const file = 'unlisted-context.yml';
+      expect(REQUIRED).not.toContain(file);
+      const doc = {
+        on: 'push',
+        permissions: 'read-all',
+        jobs: {
+          probe: {
+            'runs-on': 'self-hosted',
+            env: { CONTEXT: `\${{ ${expression} }}` },
+            steps: [{ run: 'true' }],
+          },
+        },
+      };
+      for (const runner of RUNNERS) {
+        doc.jobs.probe['runs-on'] = yaml.load(runner);
+        writeFileSync(join(tmp, file), yaml.dump(doc));
+        expect(checkDir(tmp)).toEqual([expect.stringContaining(`${file} job probe: runs-on is `)]);
+      }
+      for (const runner of ALLOWED) {
+        doc.jobs.probe['runs-on'] = runner;
+        writeFileSync(join(tmp, file), yaml.dump(doc));
+        expect(checkDir(tmp)).toEqual([]);
+      }
+    });
+  });
+
   it.each(REQUIRED)('fails when %s is missing or renamed', (file) => {
     scratch((tmp) => {
       renameSync(join(tmp, file), join(tmp, `${file}.bak`));
