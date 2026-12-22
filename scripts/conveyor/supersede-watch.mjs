@@ -9,6 +9,13 @@
  *
  * Setting off (`supersede-settings.json` / `WE_SUPERSEDE_HOLD`) = no read, no write. Every read is bounded; a failed
  * list/planning failure blocks dispatch; a body-edit failure skips only its PR. Apply failures are reported per hold.
+ *
+ * SW-INVENTORY-1 — Open inventory count proof: only a tagged within-scan count mismatch
+ * (rows versus before-count, or before-count versus after-count) retries the complete open reader once,
+ * inside the same call budget. Discard all first-attempt rows, counts and scans: only two agreeing
+ * scans of the second attempt can prove completeness, including membership. Membership disagreement,
+ * every other inventory refusal, any second-attempt failure and every closed-inventory failure block.
+ * Second-attempt errors retain their refusal message with "after retry" appended.
  * Usage as a one-off: `node supersede-watch.mjs
  * [--repo=<owner/name>] [--apply]` (dry run without `--apply`).
  */
@@ -88,7 +95,7 @@ function readPullPages({ repo, state, exec, since, requireComplete = false, conf
         const indexed = readCount();
         if (indexed > uniqueCount) throw incomplete(`${uniqueCount} unique merged rows but search indexes ${indexed}`);
       } else if (requireComplete && (uniqueCount !== expected || readCount() !== expected)) {
-        throw incomplete(`${uniqueCount} unique of claimed ${expected}, or count changed`);
+        throw Object.assign(incomplete(`${uniqueCount} unique of claimed ${expected}, or count changed`), { code: 'inventory-count-mismatch' });
       }
       if (requireComplete && confirm) {
         const confirmed = readPullPages({ repo, state, exec, since, requireComplete, confirm: false });
@@ -210,6 +217,7 @@ export function runSupersedeWatch({
   readMergedPrs, readOpenNumbers, readPr, postHold, readBodyEdit, exec = execFileSync,
 } = {}) {
   if (!settings?.hold) return { repo, holds: [], applied: [], skipped: 'supersede hold is off' };
+  let afterRetry = false;
   try {
     let calls = 0;
     const boundedExec = (...args) => {
@@ -222,7 +230,13 @@ export function runSupersedeWatch({
     readPr ??= args => defaultReadPr({ ...args, exec: boundedExec });
     postHold ??= args => defaultPostHold({ ...args, exec: boundedExec });
     const evidence = [];
-    const openNumbers = readOpenNumbers({ repo });
+    let openNumbers;
+    try { openNumbers = readOpenNumbers({ repo }); }
+    catch (e) {
+      if (e?.code !== 'inventory-count-mismatch') throw e;
+      try { openNumbers = readOpenNumbers({ repo }); }
+      catch (retryError) { afterRetry = true; throw retryError; }
+    }
     const { rows: mergedPrs, failures: bodyEditFailures } = withBodyEdits({
       repo, mergedPrs: readMergedPrs({ repo, lookbackDays: settings.lookbackDays, now }), openNumbers, readBodyEdit, now });
     const candidates = supersedeCandidates({ mergedPrs, openNumbers });
@@ -268,7 +282,9 @@ export function runSupersedeWatch({
       ? describeSpawnFailure(e, { label: 'gh', maxChars: 500 }) : String(e?.message || e).split('\n')[0];
     // The helper bounds/redacts stderr; status fields and plain errors also need redaction BEFORE the total bound.
     const safe = redactSpawnText(diagnostic).replace(/\s*\r?\n\s*/g, ' | ');
-    return { repo, holds: [], applied: [], blocked: true, error: safe.length > 521 ? `${safe.slice(0, 520)}…` : safe };
+    const suffix = afterRetry ? ' after retry' : '';
+    const limit = 521 - suffix.length;
+    return { repo, holds: [], applied: [], blocked: true, error: (safe.length > limit ? `${safe.slice(0, limit - 1)}…` : safe) + suffix };
   }
 }
 

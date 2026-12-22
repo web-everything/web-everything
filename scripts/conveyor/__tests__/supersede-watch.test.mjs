@@ -724,3 +724,163 @@ describe('closed completeness paths', () => {
     expect(opts.postHold).not.toHaveBeenCalled();
   });
 });
+
+// Queued evidence is entirely synthetic. No subprocess, clock or checkout discovery is used.
+describe('open inventory retry scope', () => {
+  const rows = numbers => numbers.map(number => ({ number }));
+  const mismatch = { before: 2, after: 3 };
+  const setup = ({ scans = [{}, {}], openSize, closedSize = 1, closedCount = closedSize } = {}) => {
+    const source = { ...hardSource(), number: 1120, id: 'PR_1120' };
+    const closed = Array.from({ length: closedSize }, (_, i) => ({ number: 1120 + i,
+      body: i ? '' : source.body, user: source.author, merged_at: source.mergedAt, updated_at: source.updatedAt }));
+    const defaultRows = openSize ? rows(Array.from({ length: openSize }, (_, i) => i + 1)) : rows([10, 11]);
+    const trace = [];
+    let scanIndex = 0, current, before = true;
+    const routeExec = vi.fn((command, args) => {
+      expect(command).toBe('gh');
+      if (args[1] === 'graphql') {
+        if (args.some(a => a.startsWith('q='))) {
+          trace.push('closed count');
+          return JSON.stringify({ data: { search: { issueCount: closedCount } } });
+        }
+        if (args.some(a => a.startsWith('p='))) throw new Error('unexpected snapshot query');
+        trace.push('open count');
+        if (before) current = scans[scanIndex++] ?? {};
+        const phase = before ? 'before' : 'after';
+        before = !before;
+        if (current.countThrow) throw Object.assign(new Error(current.countMessage ?? 'count unavailable'),
+          current.stderr === undefined ? {} : { stderr: current.stderr, status: 1 });
+        return JSON.stringify({ data: { repository: { pullRequests: {
+          totalCount: Object.hasOwn(current, phase) ? current[phase] : defaultRows.length,
+        } } }, ...(current.graphqlErrors ? { errors: [{ message: 'partial' }] } : {}) });
+      }
+      const url = new URL(args[1], 'https://fixture.invalid');
+      const page = Number(url.searchParams.get('page'));
+      const state = url.searchParams.get('state');
+      trace.push(`${state} page ${page}`);
+      if (state === 'closed') return JSON.stringify(closed.slice((page - 1) * 100, page * 100));
+      if (current.pageThrow) throw new Error('page unavailable');
+      if (current.badJson) return 'not json';
+      const batch = (current.rows ?? defaultRows).slice((page - 1) * 100, page * 100);
+      // A row mismatch skips the after-count, so the next count begins a fresh scan.
+      if (batch.length < 100 && (current.rows ?? defaultRows).length !== (current.before ?? defaultRows.length)) before = true;
+      return JSON.stringify(batch);
+    });
+    const readBodyEdit = vi.fn(() => source);
+    const readPr = vi.fn(() => hardTarget());
+    const postHold = vi.fn(({ hold: h }) => {
+      readPr.mockReturnValue({ ...hardTarget(), comments: [{ author: source.author, body: buildSupersededStandDownComment(h) }] });
+      return { ok: true, labeled: true };
+    });
+    const options = { repo: 'fixture/project', now: hardNow, settings: { hold: true, lookbackDays: 14 },
+      exec: routeExec, readBodyEdit, readPr, postHold };
+    return { options, trace, routeExec, readBodyEdit, readPr, postHold,
+      run: () => runSupersedeWatch(options), counts: () => trace.filter(x => x === 'open count').length };
+  };
+  const blocked = (f, result, message) => {
+    expect(result).toMatchObject({ blocked: true, error: expect.stringMatching(message), holds: [], applied: [] });
+    expect(f.postHold).not.toHaveBeenCalled();
+    expect(f.readBodyEdit).not.toHaveBeenCalled();
+    expect(f.readPr).not.toHaveBeenCalled();
+  };
+  it('open inventory count changes once mid-scan: one fresh retry completes the pass', () => {
+    const f = setup({ scans: [mismatch, {}, {}] });
+    const result = f.run();
+    expect(result.blocked, result.error).toBeUndefined();
+    expect(result.applied).toEqual([expect.objectContaining({ pr: 10, by: 1120, ok: true })]);
+    expect(f.postHold).toHaveBeenCalledTimes(1);
+    expect(f.counts()).toBe(6);
+    expect(f.trace.filter(x => x === 'open page 1')).toHaveLength(3);
+  });
+  it('row-count mismatch then retry skips the first after-count', () => {
+    const f = setup({ scans: [{ rows: rows([10, 11, 12]) }, {}, {}] });
+    expect(f.run().applied).toEqual([expect.objectContaining({ ok: true })]);
+    expect(f.counts()).toBe(5);
+    expect(f.trace.slice(0, 3)).toEqual(['open count', 'open page 1', 'open count']);
+  });
+  it('second mismatch blocks after exactly one retry', () => {
+    const f = setup({ scans: [mismatch, mismatch] });
+    const result = f.run();
+    blocked(f, result, /incomplete open PR list in fixture\/project: 2 unique of claimed 2, or count changed/);
+    expect(result.error).toContain('after retry');
+    expect(f.trace).toEqual(['open count', 'open page 1', 'open count', 'open count', 'open page 1', 'open count']);
+  });
+  it('first-attempt rows are discarded', () => {
+    const f = setup({ scans: [mismatch, { before: 1, after: 1, rows: rows([11]) }, { before: 1, after: 1, rows: rows([11]) }] });
+    const result = f.run();
+    expect(result.blocked, result.error).toBeUndefined();
+    expect(result).toMatchObject({ holds: [], applied: [] });
+    expect(f.postHold).not.toHaveBeenCalled();
+    expect(f.readBodyEdit).not.toHaveBeenCalled();
+    expect(f.readPr).not.toHaveBeenCalled();
+    expect(f.counts()).toBe(6);
+  });
+  const failures = [
+    ['count throws', { countThrow: true }, /count unavailable/, ['open count']],
+    ['multiline count error', { countThrow: true, countMessage: 'count unavailable\nprivate detail' }, /count unavailable/, ['open count']],
+    ['structured command error', { countThrow: true, stderr: 'fixture transport denied' }, /fixture transport denied/, ['open count']],
+    ['long count error', { countThrow: true, countMessage: 'count unavailable '.repeat(50) }, /count unavailable/, ['open count']],
+    ['GraphQL errors', { graphqlErrors: true }, /unreadable count proof/, ['open count']],
+    ...[null, undefined, -1, '2', 1.5, 2 ** 53].map(value => [
+      `unsafe count ${String(value)}`, { before: value }, /unreadable count proof/, ['open count'],
+    ]),
+    ['page throws', { pageThrow: true }, /page unavailable/, ['open count', 'open page 1']],
+    ['malformed JSON', { badJson: true }, /JSON|Unexpected token/, ['open count', 'open page 1']],
+    ['malformed row', { rows: [{}] }, /unreadable open PR list/, ['open count', 'open page 1']],
+    ['duplicate identity', { rows: rows([10, 10]) }, /duplicate #10; 1 unique rows so far/, ['open count', 'open page 1']],
+    ['page cap bound', { before: 10000 }, /PR list page cap reached.*operator must narrow/, ['open count']],
+    ['page exhaustion', { before: 9999, rows: rows(Array.from({ length: 10000 }, (_, i) => i + 1)) },
+      /PR list page cap reached.*operator must narrow/, ['open count', ...Array.from({ length: 100 }, (_, i) => `open page ${i + 1}`)]],
+  ];
+  const scanTrace = ['open count', 'open page 1', 'open count'];
+  it.each(failures.flatMap(([name, failure, message, tail]) => [
+    ['attempt 1 scan 1', [], name, failure, message, tail],
+    ['attempt 1 scan 2', [{}], name, failure, message, tail],
+    ['attempt 2 scan 1', [mismatch], name, failure, message, tail],
+    ['attempt 2 scan 2', [mismatch, {}], name, failure, message, tail],
+  ]))('non-mismatch open failures are not retried: %s, %j, %s', (placement, prefix, _name, failure, message, tail) => {
+    const f = setup({ scans: [...prefix, failure] });
+    const result = f.run();
+    blocked(f, result, message);
+    expect(result.error.includes('after retry')).toBe(placement.startsWith('attempt 2'));
+    expect(result.error.length).toBeLessThanOrEqual(521);
+    expect(f.trace).toEqual([...prefix.flatMap(() => scanTrace), ...tail]);
+  });
+  it('closed inventory failure is not retried', () => {
+    const f = setup({ closedCount: 2 });
+    blocked(f, f.run(), /incomplete closed PR list.*1 unique merged rows but search indexes 2/);
+    expect(f.counts()).toBe(4);
+    expect(f.trace).toEqual([...scanTrace, ...scanTrace, 'closed page 1', 'closed count']);
+  });
+  it.each([false, true])('retry shares the 256-call cap: mismatch=%s', retry => {
+    const f = setup({ openSize: 6000, closedSize: 5000, scans: retry ? [{ before: 6000, after: 6001 }, {}, {}] : [{}, {}] });
+    const result = f.run();
+    if (retry) {
+      blocked(f, result, /supersede evidence call cap reached; operator must inspect the inventory and retry next tick/);
+      expect(f.routeExec).toHaveBeenCalledTimes(256);
+    } else {
+      expect(result.blocked, result.error).toBeUndefined();
+      expect(result.applied).toEqual([expect.objectContaining({ ok: true })]);
+      expect(f.routeExec).toHaveBeenCalledTimes(230);
+    }
+  });
+  it.each([false, true])('daemon predicate blocks only a failed retry: second mismatch=%s', fails => {
+    const f = setup({ scans: [mismatch, fails ? mismatch : {}, {}] });
+    const result = runSupersedeAllRepos({ repos: [f.options.repo], ...f.options });
+    expect(Boolean(result.repos[0].error || result.repos[0].blocked)).toBe(fails);
+  });
+  it('membership disagreement in attempt 1 is not retried', () => {
+    const f = setup({ scans: [{}, { rows: rows([10, 12]) }] });
+    const result = f.run();
+    blocked(f, result, /inventory changed between scans/);
+    expect(result.error).not.toContain('after retry');
+    expect(f.trace).toEqual([...scanTrace, ...scanTrace]);
+  });
+  it('balanced replacement during the retry still blocks', () => {
+    const f = setup({ scans: [mismatch, {}, { rows: rows([11, 12]) }] });
+    const result = f.run();
+    blocked(f, result, /inventory changed between scans/);
+    expect(result.error).toContain('after retry');
+    expect(f.trace).toEqual([...scanTrace, ...scanTrace, ...scanTrace]);
+  });
+});
