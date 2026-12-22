@@ -1136,7 +1136,7 @@ describe('H10 heavy-default verify phase placement', () => {
     const policy = resolveAdmissionPolicy({platform:{remote:{enabled:true,mode:'heavy-default',loadPerCoreThreshold:0.6}},env});
     try {
       const result = await decidePhaseRemote({cwd,env,policy,argv:['npm','run','check:standards'],loadPerCore:()=>load,checkHealth});
-      expect(result).toEqual(offline ? {remote:false,reason:'local-container'} : {remote:true,reason:'remote.enabled=true (platform); mode=heavy-default kind=standards'});
+      expect(result).toEqual(offline ? {remote:false,reason:'sandbox-network-off'} : {remote:true,reason:'remote.enabled=true (platform); mode=heavy-default kind=standards'});
       expect(checkHealth).toHaveBeenCalledTimes(offline ? 0 : 1);
     } finally { rmSync(root,{recursive:true,force:true}); }
   });

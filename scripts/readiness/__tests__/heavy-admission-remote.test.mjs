@@ -6,7 +6,7 @@ import { readdirSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, existsSy
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { main, localReasonFor, recordLocalReason, decideRemote, runWithRemoteDecision, adaptLegacyRemoteResult, resolveAdmissionPolicy, loadAdmissionPolicy, formatAdmissionPolicy, heldSlots, shellQuoteWord, DEFAULT_ADMISSION_CEILING_MS, DEFAULT_FAST_RUN_TIMEOUT_MS } from '../heavy-admission.mjs';
-import { isLocalByDesignReason } from '../../lib/remote-fallback-log.mjs';
+import { isLocalByDesignReason, summarize } from '../../lib/remote-fallback-log.mjs';
 import { remoteHealthFile } from '../forge-remote-health.mjs';
 import { DEFAULT_REMOTE_HOSTS } from '../remote-target.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
@@ -905,7 +905,7 @@ describe('runWithRemoteDecision', () => {
     expect(await runWithRemoteDecision(options)).toEqual({handled:false});
     if (networkDisabled === '1') {
       expect(onDecision).toHaveBeenCalledTimes(1);
-      expect(onDecision).toHaveBeenCalledWith({remote:false, reason:'local-container'});
+      expect(onDecision).toHaveBeenCalledWith({remote:false, reason:'sandbox-network-off'});
       expect(f.remoteExec).not.toHaveBeenCalled();
       // Like main(), the caller records local-by-design decisions; no remote fallback ran.
       const decisionReason = onDecision.mock.calls[0][0].reason;
@@ -914,7 +914,7 @@ describe('runWithRemoteDecision', () => {
       expect(f.remoteExec).toHaveBeenCalledTimes(1);
     }
     const row = JSON.parse(readFileSync(join(f.lockRoot, 'remote-fallbacks.jsonl'), 'utf8').trim());
-    expect(row.reason).toBe(networkDisabled === '1' ? 'local-container' : 'copy-failed');
+    expect(row.reason).toBe(networkDisabled === '1' ? 'sandbox-network-off' : 'copy-failed');
     expect(row.sandbox).toEqual({CODEX_SANDBOX:('seatbelt??' + 'x'.repeat(1000)).slice(0,256),
       CODEX_SANDBOX_NETWORK_DISABLED:networkDisabled, SANDBOX_RUNTIME:'runtime?name'});
     expect(row).toMatchObject({pid:process.pid, ppid:process.ppid});
@@ -1758,10 +1758,10 @@ describe('Mesa first heavy-default placement', () => {
   it.each(['heavy-default','always','above-threshold'])('H4 network off stays local in %s', mode => {
     const f = mesaFixture(); f.policy = policyFor({mode});
     for (const load of [0.1,0.9,NaN]) for (const argv of [['npm','run','test:unit'],files(1)]) {
-      expect(decision(f,argv,load,{CODEX_SANDBOX_NETWORK_DISABLED:'1'})).toEqual({remote:false,reason:'local-container'});
+      expect(decision(f,argv,load,{CODEX_SANDBOX_NETWORK_DISABLED:'1'})).toEqual({remote:false,reason:'sandbox-network-off'});
     }
     process.env.CODEX_SANDBOX_NETWORK_DISABLED = '1';
-    expect(decideRemote({policy:f.policy,argv:files(1),cwd:f.cwd,loadPerCore:10})).toEqual({remote:false,reason:'local-container'});
+    expect(decideRemote({policy:f.policy,argv:files(1),cwd:f.cwd,loadPerCore:10})).toEqual({remote:false,reason:'sandbox-network-off'});
   });
   it.each(['heavy-default','above-threshold'].flatMap(mode => [true,false].flatMap(ambient => [true,false].map(standards => [mode,ambient,standards]))))(
     'H4 overload cannot upgrade network-off mode=%s ambient=%s standards=%s', async (mode,ambient,standards) => {
@@ -1772,16 +1772,24 @@ describe('Mesa first heavy-default placement', () => {
       f.hostOverloaded = () => true;
       const onDecision = vi.fn();
       expect(await runWithRemoteDecision({...f,onDecision})).toEqual({handled:false});
-      expect(onDecision).toHaveBeenCalledWith({remote:false,reason:'local-container'});
+      expect(onDecision).toHaveBeenCalledWith({remote:false,reason:'sandbox-network-off'});
       expect(f.readTelemetry).not.toHaveBeenCalled();
       expect(f.targetExec).not.toHaveBeenCalled();
       expect(f.remoteExec).not.toHaveBeenCalled();
       expect(existsSync(join(f.cwd,'remote'))).toBe(false);
     });
-  it('H4 local-container logged reason is local by design', () => {
-    const reason = localReasonFor({decisionReason:'local-container'});
-    expect(reason).toBe('local-container');
-    expect(isLocalByDesignReason(reason)).toBe(true);
+  it('H4 network-off runs have their own real count', () => {
+    const reason = localReasonFor({decisionReason:'sandbox-network-off'});
+    expect(reason).toBe('sandbox-network-off');
+    expect(isLocalByDesignReason(reason)).toBe(false);
+    const containerReason = localReasonFor({useContainer:true});
+    expect(containerReason).toBe('local-container');
+    expect(summarize([{reason}, {reason:containerReason}])).toEqual({
+      total:2, real:1, advisory:1,
+      byReason:{'sandbox-network-off':1},
+      advisoryByReason:{'local-container':1},
+      topReal:{reason:'sandbox-network-off', count:1},
+    });
   });
   it('heavy-default sends a standards run to Mesa at load 0.1', async () => {
     const f = mesaFixture(); f.remoteExec.mockResolvedValue({mode:'remote',code:7});

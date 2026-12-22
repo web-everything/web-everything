@@ -108,7 +108,7 @@
  * Standard heavy-default placement sends FULL, coverage, soak, standards, selected and files with at least
  * 10 targets remote regardless of local load. Other commands retain threshold routing. Classification uses
  * a fixed file-count cap so caller overrides cannot shift the 10-target edge; unreadable commands use the threshold.
- * CODEX_SANDBOX_NETWORK_DISABLED=1 keeps every mode local, including under host overload (local-container).
+ * CODEX_SANDBOX_NETWORK_DISABLED=1 keeps every mode local, including under host overload (sandbox-network-off).
  * Missing or unreadable canonical preferences require local execution; invalid remote.enabled also disables remote.
  * Only { mode: 'remote', code: <integer 0..254> } exits with that code. Local admission may follow only
  * { mode: 'not-started', terminated: true } or { mode: 'cancelled', terminated: true }. After a timeout,
@@ -874,7 +874,7 @@ export function decideRemote({ policy, loadPerCore, argv, cwd, runnerBundleOk = 
   const remote = policy.settings.remote;
   const enabled = `remote.enabled=${remote.enabled} (${policy.sources['remote.enabled'] ?? 'standard'})`;
   if (!remote.enabled) return { remote: false, reason: enabled };
-  if (env.CODEX_SANDBOX_NETWORK_DISABLED === '1') return { remote: false, reason: 'local-container' };
+  if (env.CODEX_SANDBOX_NETWORK_DISABLED === '1') return { remote: false, reason: 'sandbox-network-off' };
   if (remote.mode === 'always') return withNeedsGit({ remote: true, reason: `${enabled}; mode=always` }, argv, cwd, bundleKeepsRemote(remote, runnerBundleOk), remote.manifest);
   if (remote.mode === 'heavy-default') {
     const heavy = heavyRemoteKind(argv, env);
@@ -1281,7 +1281,7 @@ export function localReasonFor({ useContainer = false, forceLocal = false, bypas
   if (forceLocal) return 'local-flag';
   if (useContainer) return 'local-container';
   if (bypass) return `local-admission-${bypass}`;
-  if (decisionReason === 'local-container') return 'local-container';
+  if (decisionReason === 'sandbox-network-off') return 'sandbox-network-off';
   if (decisionReason) return /load-unreadable/.test(decisionReason) ? 'local-load-unreadable'
     : /remote\.enabled=false/.test(decisionReason) ? 'local-remote-disabled'
     : /<=/.test(decisionReason) ? 'local-below-threshold' : 'local-by-policy';
@@ -1372,7 +1372,7 @@ export async function runWithRemoteDecision({
   const route = runnerBundleOk => {
     let decision = decideRemote({policy,loadPerCore:load,argv,cwd,runnerBundleOk,env});
     if (!decision.remote && !decision.needsGit && policy.settings.remote.enabled && policy.settings.remote.mode !== 'always'
-      && decision.reason !== 'local-container' && Number.isFinite(load) && isOverloaded()) decision = withNeedsGit({remote:true,reason:`${decision.reason}; host overloaded`},argv,cwd,bundleKeepsRemote(policy.settings.remote,runnerBundleOk),policy.settings.remote.manifest);
+      && decision.reason !== 'sandbox-network-off' && Number.isFinite(load) && isOverloaded()) decision = withNeedsGit({remote:true,reason:`${decision.reason}; host overloaded`},argv,cwd,bundleKeepsRemote(policy.settings.remote,runnerBundleOk),policy.settings.remote.manifest);
     return decision;
   };
   let targetMissing = false;
