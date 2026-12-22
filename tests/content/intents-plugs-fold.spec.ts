@@ -3,10 +3,10 @@ import { resolve } from 'node:path';
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { ELEVENTY_ORIGIN, WCAG_TAGS } from '../a11y/sitemap-routes';
+import { foldPlugIds } from '../../scripts/lib/intents-plugs-fold-contracts.mjs';
 
 test.use({ baseURL: ELEVENTY_ORIGIN });
 const read = (path: string) => JSON.parse(readFileSync(resolve(path), 'utf8'));
-const baseline = read('scripts/__tests__/fixtures/intents-plugs-fold-baseline.json');
 
 for (const id of ['action', 'modal']) {
   test(`${id} research renders every imported system, component, insight and reference in order`, async ({ page }) => {
@@ -27,10 +27,10 @@ for (const id of ['action', 'modal']) {
 
 test('plugs catalog renders all ten current summaries', async ({ page }) => {
   await page.goto('/plugs/');
-  for (const id of Object.keys(baseline.plugs)) {
+  for (const id of foldPlugIds) {
     const plug = read(`src/_data/plugs/${id}.json`);
     const card = page.locator('.plug-tile').filter({ has: page.locator(`a[href="/plugs/${id}/"]`) });
-    await expect(card).toContainText(plug.summary);
+    await expect(card.locator('p')).toHaveText(plug.summary);
   }
 });
 

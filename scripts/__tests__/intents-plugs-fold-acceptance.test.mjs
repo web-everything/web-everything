@@ -1,56 +1,45 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { onlyFieldsChanged, researchMatchesSource } from '../lib/intents-plugs-fold-contracts.mjs';
+import { foldPlugIds, validResearch } from '../lib/intents-plugs-fold-contracts.mjs';
 
 const read = (path) => JSON.parse(readFileSync(resolve(path), 'utf8'));
-const baseline = read('scripts/__tests__/fixtures/intents-plugs-fold-baseline.json');
 
-describe('intents/plugs fold acceptance', () => {
-  // This is the reviewed import, NOT independent upstream behavioral evidence.
-  it.each(['action', 'modal'])('%s research preserves the reviewed import and all other intent fields', (id) => {
-    const actual = read(`src/_data/intents/${id}.json`);
-    const { original, reviewedResearch } = baseline.intents[id];
-    expect(researchMatchesSource(actual.designSystemResearch, reviewedResearch)).toBe(true);
-    expect(onlyFieldsChanged(actual, original, ['designSystemResearch'])).toBe(true);
+describe('intent research and plug summary contracts', () => {
+  it.each(['action', 'modal'])('%s research has complete entries and HTTPS references', (id) => {
+    expect(validResearch(read(`src/_data/intents/${id}.json`).designSystemResearch)).toBe(true);
   });
 
-  it.each(Object.keys(baseline.plugs))('%s fold changes only summary and preserves key order', (id) => {
-    const actual = read(`src/_data/plugs/${id}.json`);
-    expect(onlyFieldsChanged(actual, baseline.plugs[id], ['summary'])).toBe(true);
-    expect(Object.keys(actual)).toEqual(Object.keys(baseline.plugs[id]));
-    expect(actual.summary.trim()).not.toBe('');
+  it.each(foldPlugIds)('%s summary is nonempty plain text', (id) => {
+    const { summary } = read(`src/_data/plugs/${id}.json`);
+    expect(typeof summary).toBe('string');
+    expect(summary.trim()).not.toBe('');
+    // These ten summaries need no markup; they render through Nunjucks | safe.
+    expect(summary).not.toMatch(/[<>]/);
   });
 
-  const source = baseline.intents.action.reviewedResearch;
-  it('research oracle accepts exact source equality', () => {
-    expect(researchMatchesSource(structuredClone(source), source)).toBe(true);
+  const entry = {
+    system: 'Example system', components: ['Button'],
+    keyInsight: 'An editable research observation.', reference: 'https://example.org/button',
+  };
+
+  it('accepts later research edits, additions and reordered entries without a baseline', () => {
+    const edited = { ...entry, keyInsight: 'A corrected observation.', components: ['Link'] };
+    expect(validResearch([edited, entry])).toBe(true);
+    expect(validResearch([entry, edited])).toBe(true);
   });
 
   it.each([
     ['absent', undefined], ['null', null], ['empty', []], ['non-array', {}],
-    ['missing entry', source.slice(1)], ['reordered entries', [...source].reverse()],
-    ['duplicate entry', [...source, source[0]]],
-    ['altered insight', source.map((entry, i) => i ? entry : { ...entry, keyInsight: 'unverified' })],
-    ['missing component', source.map((entry, i) => i ? entry : { ...entry, components: [] })],
-    ['unexpected field', source.map((entry, i) => i ? entry : { ...entry, extra: true })],
-    ['changed reference', source.map((entry, i) => i ? entry : { ...entry, reference: 'https://example.org/' })],
-  ])('research oracle rejects %s', (_name, actual) => {
-    expect(researchMatchesSource(actual, source)).toBe(false);
-  });
-
-  it.each([undefined, null, [], {}, [null], [{ system: 'incomplete' }]])('research oracle refuses malformed source %j', (invalid) => {
-    expect(researchMatchesSource(source, invalid)).toBe(false);
-    expect(researchMatchesSource(invalid, invalid)).toBe(false);
-  });
-
-  it('scope oracle rejects changed metadata, added fields, removed fields and reordered fields', () => {
-    const original = baseline.plugs.customcomment;
-    expect(onlyFieldsChanged({ ...original, summary: 'corrected' }, original, ['summary'])).toBe(true);
-    expect(onlyFieldsChanged({ ...original, status: 'concept' }, original, ['summary'])).toBe(false);
-    expect(onlyFieldsChanged({ ...original, extra: true }, original, ['summary'])).toBe(false);
-    const { projects, ...missing } = original;
-    expect(onlyFieldsChanged(missing, original, ['summary'])).toBe(false);
-    expect(onlyFieldsChanged(Object.fromEntries(Object.entries(original).reverse()), original, ['summary'])).toBe(false);
+    ['null entry', [null]], ['array entry', [[]]], ['incomplete', [{ system: 'Example' }]],
+    ['blank system', [{ ...entry, system: ' ' }]],
+    ['missing components', [{ ...entry, components: [] }]],
+    ['blank component', [{ ...entry, components: [' '] }]],
+    ['blank insight', [{ ...entry, keyInsight: ' ' }]],
+    ['unsafe reference', [{ ...entry, reference: 'javascript:alert(1)' }]],
+    ['relative reference', [{ ...entry, reference: '/button' }]],
+    ['missing host', [{ ...entry, reference: 'https://' }]],
+  ])('rejects malformed research: %s', (_name, entries) => {
+    expect(validResearch(entries)).toBe(false);
   });
 });
