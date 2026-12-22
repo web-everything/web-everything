@@ -386,6 +386,10 @@ describe('jobs holding the GitHub token', () => {
     ['no permissions at all', BARE],
     ['job write over workflow {}', perms('{ contents: write }'), 'permissions: {}\n'],
     ['an alias to write', perms('*p'), 'x: &p { contents: write }\n'],
+    ['an empty string', perms("''")],
+    ['a boolean', perms('true')],
+    ['a null scope value', perms('{ contents: }')],
+    ['a quoted write', perms("{ contents: 'write' }")],
   ])('flags permissions: %s', (_name, body, top) => {
     expect(flagged(job(body, top))).toEqual([expect.stringContaining('bad')]);
   });
@@ -409,6 +413,7 @@ describe('jobs holding the GitHub token', () => {
     '${{ github.token }}', '${{ github . token }}', "${{ github['token'] }}", '${{ github[ "token" ] }}',
     "${{ github['to'+'ken'] }}", '${{ GITHUB.TOKEN }}', '>-\n        ${{\n        github.token }}',
     '${{ toJSON(github) }}', '${{ toJson( github ) }}', "${{ format('{0}', github) }}", '${{ github }}', '${{ github.* }}',
+    '${{ github["token"] }}', "${{ github['TOKEN'] }}", '${{ github .token }}', "${{ contains(toJSON( github ), 'x') }}",
   ])('flags a job naming the token as %s', (value) => {
     expect(flagged(named(value))).toEqual([expect.stringContaining('bad')]);
   });
@@ -416,15 +421,56 @@ describe('jobs holding the GitHub token', () => {
   it.each([
     '${{ github.ref }}', '${{ github.tokenx }}', '${{ github.token_type }}', "${{ github['ref'] }}",
     '${{ toJSON(github.event) }}', 'https://github.com/x', '.github/workflows', 'x # github.token',
+    '${{ github.tokenizer }}', '${{ mygithub.token }}',
   ])('does not treat %s as the token', (value) => {
     expect(flagged(named(value))).toEqual([]);
   });
 
-  it('flags the token at workflow level and in an input default', () => {
-    const env = 'env: { T: "${{ github.token }}" }\npermissions: {}\n';
-    expect(flagged(job(BARE, env))).toEqual([expect.stringContaining('workflow env')]);
+  it.each([
+    ['run', '    steps:\n      - run: echo ${{ github.token }}\n'],
+    ['with', '    steps:\n      - uses: ./a\n        with:\n          t: ${{ github.token }}\n'],
+    ['if', "    if: github.token != ''\n"],
+    ['a shell comment in a block scalar', '    steps:\n      - run: |\n          # ${{ github.token }}\n'],
+  ])('sees the token in %s', (_name, body) => {
+    expect(flagged(job(body, 'permissions: {}\n'))).toEqual([expect.stringContaining('bad')]);
+  });
+
+  it.each([
+    ['env', 'env: { T: "${{ github.token }}" }\n'],
+    ['run-name', 'run-name: ${{ toJSON(github) }}\n'],
+    ['defaults', 'defaults:\n  run:\n    shell: ${{ github.token }}\n'],
+    ['concurrency', 'concurrency: ${{ github.token }}\n'],
+    ['run-name block scalar holding jobs:', 'run-name: |\n  jobs:\n  ${{ github.token }}\n'],
+  ])('makes every job a holder when workflow-level %s names the token', (_name, top) => {
+    const text = job(BARE, `${top}permissions: {}\n`);
+    expect(checkSecretRunners(text)).toEqual({ violations: [expect.stringContaining('job bad:')], holders: ['bad'] });
+    const hosted = text.replace('self-hosted', 'ubuntu-latest');
+    expect(checkSecretRunners(hosted)).toEqual({ violations: [], holders: ['bad'] });
+  });
+
+  it('flags the token in an input default, and judges a job whatever its id', () => {
     const on = 'on:\n  workflow_dispatch:\n    inputs:\n      t:\n        default: ${{ github.token }}\n';
     expect(flagged(job(BARE, 'permissions: {}\n').replace('on: push\n', on))).toContainEqual(expect.stringContaining('input'));
+    expect(flagged(job(perms('write-all')).replace('  bad:', '  on:'))).toEqual([expect.stringContaining('job on:')]);
+  });
+
+  it('needs a stated permission for a job with no credential to pass', () => {
+    expect(flagged(job(BARE, 'permissions: {}\n'))).toEqual([]);
+    expect(flagged(job(BARE))).toEqual([expect.stringContaining('bad')]);
+  });
+
+  it.each(FILES)('%s: exactly the holders are flagged when moved alone to self-hosted', (file) => {
+    const { holders } = checkSecretRunners(live(file));
+    for (const id of Object.keys(yaml.load(live(file)).jobs)) {
+      const doc = yaml.load(live(file));
+      doc.jobs[id]['runs-on'] = 'self-hosted';
+      expect(flagged(yaml.dump(doc))).toHaveLength(holders.includes(id) ? 1 : 0);
+    }
+  });
+
+  it('pins the live holders that never say secrets', () => {
+    expect(checkSecretRunners(live('release-please.yml')).holders).toContain('release-please');
+    expect(checkSecretRunners(live('drain-verdict.yml')).holders).toEqual(['classify']);
   });
 
   it.each(['self-hosted', '[self-hosted, linux]', '${{ inputs.runner }}', '{ group: g }', "'ubuntu-latest '", ''])(
@@ -432,6 +478,7 @@ describe('jobs holding the GitHub token', () => {
       const one = (id, r) => `  ${id}:\n${r ? `    runs-on: ${r}\n` : ''}    permissions: { contents: write }\n`;
       const text = `on: push\njobs:\n${one('a', 'ubuntu-latest')}${one('mid', runsOn)}${one('z', 'macos-latest')}`;
       expect(flagged(text)).toEqual([expect.stringContaining('job mid:')]);
+      expect(flagged(text.replaceAll('{ contents: write }', '{}'))).toEqual([]);
     });
 
   it('flags the live release-please job alone moved to self-hosted', () => {
@@ -471,18 +518,21 @@ describe('jobs holding the GitHub token', () => {
       const added = {
         'UP.YML': writes, 'cache-hygiene.yml#.yml': secret, 'foo.yaml': writes, 'new.yml': writes,
         'q?%.yml': secret, 'token.yml': 'on: push\nenv: { T: "${{ github.token }}" }\n',
-        'drain-verdict.yml': `${live('drain-verdict.yml')}\n  zz:\n    runs-on: ubuntu-latest\n    permissions: write-all\n`,
       };
+      symlinkSync(join(tmp, 'new.yml'), join(tmp, 'zz-link.yml'));
       for (const [f, text] of Object.entries(added)) writeFileSync(join(tmp, f), text);
       for (const sub of ['dir.yml', 'nested']) mkdirSync(join(tmp, sub));
       writeFileSync(join(tmp, 'nested', 'x.yml'), writes);
-      expect(uncovered(tmp)).toEqual(Object.keys(added).sort());
+      expect(uncovered(tmp)).toEqual([...Object.keys(added), 'zz-link.yml'].sort());
+      expect(() => reader(tmp)('../x.yml')).toThrow(/not a workflow file name/);
+      expect(() => reader(tmp)(join(tmp, 'new.yml'))).toThrow(/not a workflow file name/);
     });
   });
 
   it.each([
     ['a workflow with no jobs', (path) => writeFileSync(path, 'on: push\n')],
     ['a dangling symlink', (path) => symlinkSync(`${path}.gone`, path)],
+    ['invalid YAML', (path) => writeFileSync(path, 'jobs: [unclosed')],
   ])('on a scratch copy: the uncovered scan throws on %s', (_name, make) => {
     scratch((tmp) => {
       make(join(tmp, 'broken.yml'));
