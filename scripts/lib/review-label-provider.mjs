@@ -131,6 +131,10 @@ export const GH_ARGV = Object.freeze({
   // file's documented reason for avoiding `reconcile-core.mjs#assessLiveness` — a heavy load-time import chain
   // is exactly the hazard both sides are keeping out of each other's graph).
   // One JSON string per line (`tojson`): a path holding a newline or padding stays ONE exact path (the card-only pending drop).
+  readPrFileMetadata: (repo, pr) => ['api', '--method', 'GET', `repos/${repo}/pulls/${pr}`,
+    '--jq', '{state, head: {sha: .head.sha}, changed_files, base: {ref: .base.ref, sha: .base.sha, repo: {full_name: .base.repo.full_name, default_branch: .base.repo.default_branch}}}'],
+  readPrFileRowsJson: (repo, pr) => ['api', '--paginate', '--method', 'GET', '-F', 'per_page=100', `repos/${repo}/pulls/${pr}/files`,
+    '--jq', '.[] | {filename, previous_filename} | tojson'],
   readPrFilesJson: (repo, pr) => ['api', '--paginate', '--method', 'GET', '-F', 'per_page=100', `repos/${repo}/pulls/${pr}/files`, '--jq', '.[] | (.filename, (.previous_filename // empty)) | tojson'],
   readPrFiles: (repo, pr) => ['api', '--paginate', '--method', 'GET', '-F', 'per_page=100', `repos/${repo}/pulls/${pr}/files`, '--jq', '.[] | .filename, (.previous_filename // empty)'],
   // The PR's formal reviews (PR #4631 round 3): `gh pr view --json comments` never returns them, so a "Request changes"

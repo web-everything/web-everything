@@ -1,0 +1,6 @@
+{
+  "description": "Time-limited review deferral for non-strict private PRs; built-in off, switched on through operator preferences.",
+  "owner": "scripts/lib/delivery-platform-preferences.json",
+  "changeVia": "operator-prefs",
+  "instant": true
+}

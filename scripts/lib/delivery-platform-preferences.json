@@ -1,4 +1,8 @@
 {
+  "reviewAfterLand": {
+    "mode": "off",
+    "until": null
+  },
   "mergeDelivery": {
     "strategy": "drain-direct",
     "batchSize": 3,

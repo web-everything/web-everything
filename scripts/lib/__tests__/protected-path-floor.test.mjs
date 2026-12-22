@@ -35,6 +35,8 @@ function dataOnly(source) {
 }
 
 describe('shared protected-path floor', () => {
+  it.each(['daemon.plist', 'tools/publisher/daemon.plist', 'wrangler.toml', 'nested/wrangler.toml'])(
+    'protects operator configuration %s', path => expect(matchesSome(path, shared.GUARD_FLOOR)).toBe(true));
   it.each(['scripts/ci/mq-result-reuse.mjs', 'scripts/ci-card-only.mjs', 'scripts/conveyor/soak/soak-scope.mjs'])(
     'protects the independently pinned CI skip-verdict producer %s', path => {
       const workflow = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../.github/workflows/ci.yml'), 'utf8');
