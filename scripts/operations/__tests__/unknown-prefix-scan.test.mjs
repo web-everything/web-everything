@@ -254,13 +254,18 @@ describe('UNKNOWN-PREFIX-SCAN-PARITY', () => {
   });
   it('UPS19 loader child env sets the corpus dir and index off and drops an inherited index dir', () => {
     const envFile = join(root, 'env.json');
+    const canary = 'ups19-canary-value'; vi.stubEnv('UPS19_CANARY', canary);
     const index = join(root, 'index'); vi.stubEnv('WE_BACKLOG_INDEX_DIR', index);
-    const childModulePath = childModule(`fs.writeFileSync(${JSON.stringify(envFile)}, JSON.stringify(process.env)); export function loadBacklogScoped() { return [{ id: '1-fixture', scope: ['we:a'] }]; }`);
+    // Record only the asserted names, because the inherited environment can hold secrets.
+    const childModulePath = childModule(`const { WE_BACKLOG_DIR, WE_BACKLOG_INDEX, WE_BACKLOG_INDEX_DIR } = process.env; fs.writeFileSync(${JSON.stringify(envFile)}, JSON.stringify({ WE_BACKLOG_DIR, WE_BACKLOG_INDEX, WE_BACKLOG_INDEX_DIR })); export function loadBacklogScoped() { return [{ id: '1-fixture', scope: ['we:a'] }]; }`);
     fixture('1');
     const lines = [];
     expect(runUnknownPrefixScan([corpus], { childModulePath, write: s => lines.push(s) })).toBe(0);
     expect(JSON.parse(lines[0]).parsedFiles).toEqual([join(corpus, '1-fixture.md')]);
-    const env = JSON.parse(fs.readFileSync(envFile, 'utf8'));
+    const raw = fs.readFileSync(envFile, 'utf8');
+    expect(raw.includes(canary)).toBe(false);
+    const env = JSON.parse(raw);
+    expect(Object.keys(env).sort()).toEqual(['WE_BACKLOG_DIR', 'WE_BACKLOG_INDEX']);
     expect(env.WE_BACKLOG_DIR).toBe(corpus); expect(env.WE_BACKLOG_INDEX).toBe('0');
     expect(env.WE_BACKLOG_INDEX_DIR).toBeUndefined();
   });
