@@ -80,6 +80,34 @@ export function reviewRunEvidence(run, { requireVerdict = false } = {}) {
     }
   } catch { /* Unreadable effects cannot prove a safe record retry. */ }
   const head = read?.netBasis?.rev ?? (suspendedReferralEffect ? run.input?.head : undefined);
+  // SEAT-TIMEOUT-KEEP-ANSWERS: spend the one additional drive before it starts, including if it dies without
+  // an end record. Unreadable counters are spent; an unreadable timestamp keeps the existing cooldown floor.
+  let seatResumes = 0;
+  let seatResumedAt = null;
+  try {
+    if (Object.hasOwn(run, 'seatTimeoutResume')) {
+      seatResumes = 1;
+      const resume = run.seatTimeoutResume;
+      if (Number.isSafeInteger(resume?.attempts) && resume.attempts > 0) seatResumes = resume.attempts;
+      const at = typeof resume?.at === 'string' ? Date.parse(resume.at) : NaN;
+      if (Number.isFinite(at)) seatResumedAt = at;
+    }
+  } catch { seatResumes = 1; }
+  let seatResumeReady = false;
+  try {
+    const { pending: seat, prefilledSeats: answers, seatTimeouts: timeouts } = run;
+    seatResumeReady = seatResumes === 0 && !run.resumeOf && !run.verdict && seat?.kind === 'judge'
+      && Number.isSafeInteger(run.cursor) && run.cursor >= 0 && seat.stepIndex === run.cursor
+      && typeof seat.step === 'string' && seat.step.length > 0
+      && Array.isArray(timeouts) && timeouts.some(t => t?.step === seat.step && t.head === head)
+      && Array.isArray(answers) && answers.length > 0
+      && answers.every(a => Number.isSafeInteger(a?.stepIndex) && a.stepIndex > run.cursor
+        && typeof a.step === 'string' && a.step.length > 0 && a.step !== seat.step
+        && a.request && typeof a.request === 'object' && !Array.isArray(a.request)
+        && a.value && typeof a.value === 'object' && !Array.isArray(a.value))
+      && new Set(answers.map(a => a.step)).size === answers.length
+      && new Set(answers.map(a => a.stepIndex)).size === answers.length;
+  } catch { /* Unreadable seat evidence starts a full panel. */ }
   // A rewind drops the referral result. Use the saved pass until this pass finishes referralVerdict; an unrelated
   // advisory failure must not hide a successful persist behind the saved persistence failure (PR #5771).
   const ownAdvise = run.stepTimings?.find(t => t?.step === 'advise')?.finishedAt;
@@ -133,6 +161,8 @@ export function reviewRunEvidence(run, { requireVerdict = false } = {}) {
       ...(suspendedReferralEffect ? { suspendedReferralEffect: true } : {}),
       ...(retryableRecordEffect ? { retryableRecordEffect: true } : {}),
       ...(ciHeldRecordRetry ? { ciHeldRecordRetry } : {}),
+      ...(seatResumes ? { seatResumes, seatResumedAt } : {}),
+      ...(seatResumeReady ? { seatResumeReady: true } : {}),
       incomplete: true, quotaOnly, parked: false, attempted: false, persistenceFailed: false, count: 0,
       pending: ['review-incomplete'], rulings: [] };
   }
@@ -177,6 +207,7 @@ export function reviewRunEvidence(run, { requireVerdict = false } = {}) {
   } catch { /* Unreadable run evidence cannot prove refused verdict publication. */ }
   return { id: run.id, repo: read.repo, pr: Number(read.pr), head, startedAt, completedAt,
     quotaOnly,
+    ...(seatResumes ? { seatResumes, seatResumedAt } : {}),
     ...(humanRaceRecordRefused ? { humanRaceRecordRefused: true } : {}),
     ...(retryableRecordEffect ? { retryableRecordEffect: true } : {}),
     ...(ciHeldRecordRetry ? { ciHeldRecordRetry } : {}),
@@ -411,7 +442,16 @@ export function findResumableParkedRun(pr, runs, { repo, cardReadable, ciHeldRec
   const ciHeldRetry = ciHeldRecordRetryMax > 0 && ciHeldRecordRetryCountersValid(last?.ciHeldRecordRetry)
     && last.ciHeldRecordRetry.attempts <= ciHeldRecordRetryMax
     && last.ciHeldRecordRetry.resumeAttempts < RESUME_MAX_ATTEMPTS;
-  if ((!last?.parked && !last?.resumeAdvise && !last?.suspendedReferralEffect && !last?.retryableRecordEffect && !ciHeldRetry) || last.head !== pr.headRefOid) return null;
+  if ((!last?.parked && !last?.resumeAdvise && !last?.suspendedReferralEffect && !last?.retryableRecordEffect && !ciHeldRetry && !last?.seatResumeReady) || last.head !== pr.headRefOid) return null;
+  // Any unreadable thread or wake since this attempt began owes a fresh panel, rather than saved seat answers.
+  if (last.seatResumeReady) {
+    try {
+      if (!Array.isArray(pr.comments) || pr.comments.some(c => !c || typeof c.body !== 'string'
+        || typeof c.author?.login !== 'string' || !c.author.login.trim()
+        || !Number.isFinite(Date.parse(c.updatedAt ?? c.createdAt)))) return null;
+      return wakeTime(pr, last) > last.startedAt ? null : { id: last.id, head: last.head };
+    } catch { return null; }
+  }
   // A saved record retry only replays its label swap, but an operator comment after the run began (e.g. "run a fresh
   // review") asks for a fresh look on this head, so it is never answered by resuming the stale verdict (PR #6784).
   // Automated wakes (the run's own write-up, a re-arm) do not count: they cannot turn a record retry into a panel.
@@ -578,7 +618,8 @@ export function decideSameHeadHold(pr, runs, { repo, env = process.env, now = Da
     if (!(r.startedAt >= wake && (noVerdict || Number.isFinite(r.completedAt)))) return false;
     return !(noVerdict && r.ciHeld && ciHeldFree++ < CI_HELD_FREE_RUNS);
   });
-  const count = attempts.length;
+  // Continuing saved answers spends another attempt even though the run id stays the same.
+  const count = attempts.reduce((n, r) => n + 1 + (r.seatResumes ?? 0), 0);
   if (count < max) return null;
   if (noVerdict && count < max + VERDICT_RETRY_EXTRA) return null;
   let retryAt = null;
@@ -591,7 +632,7 @@ export function decideSameHeadHold(pr, runs, { repo, env = process.env, now = Da
     const latestCompletedAt = history.reduce((latest, r) => Math.max(latest,
       Number.isFinite(r.completedAt) ? r.completedAt : 0), 0);
     const latestAttemptAt = attempts.reduce((latest, r) => Math.max(latest,
-      Number.isFinite(r.completedAt) ? r.completedAt : r.startedAt), latestCompletedAt);
+      Number.isFinite(r.completedAt) ? r.completedAt : r.startedAt, r.seatResumedAt ?? 0), latestCompletedAt);
     retryAt = latestAttemptAt + cooldown;
     if (now >= retryAt) return null;
   }
