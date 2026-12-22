@@ -1352,7 +1352,7 @@ describe('ledger plan follow-up: the git store accepts every v2 event type (dual
     'review-run': { headSha: SHA, phase: 'completed', posted: false },
     hold: { reasonCode: 'load-flake', holdSource: 'drain' },
     release: { reasonCode: 'load-flake', holdSource: 'drain' },
-    approval: { approval: 'clear-human' },
+    approval: { approval: 'clear-human', source: 'review-set-label', headSha: SHA },
     'send-back': { cause: 'block-ruling' },
     author: { author: 'agent-1' },
     'label-input': { label: 'review:human', sender: 'op', change: 'added' },
@@ -1528,7 +1528,9 @@ describe('PR 4311 operator ruling: the default dual reaches git in production, a
       const clearing = VERDICT_VALUES.filter((v) => verdictClears(v));
       expect(clearing.length).toBeGreaterThan(0);
       for (const [i, verdict] of clearing.entries()) {
-        const r = appendVerdict(mk(verdict, 70 + i), { store: 'dual', board: '/board', gitAppend: missing, warn: () => {} });
+        const row = mk(verdict, 70 + i);
+        if (verdict === 'clear-human') { row.source = 'review-set-label'; row.coverage.headSha = 'a'.repeat(40); }
+        const r = appendVerdict(row, { store: 'dual', board: '/board', gitAppend: missing, warn: () => {} });
         expect(r.ok, verdict).toBe(false);
         expect(r.ledgerWriteMiss, verdict).toBe(true);
       }
