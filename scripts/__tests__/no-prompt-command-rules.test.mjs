@@ -26,6 +26,7 @@ describe('no-prompt command rules scope', () => {
       '- `rm -rf` only on plain scratch names in the current lane; never `rm -r` on anything else.',
       '- Never `pkill`, `killall` or `kill -9` (use TaskStop or `kill <pid>`).',
       '- Never `git reset --hard`, `git push --force` or `git clean`.',
+      '- Never search from `/` or the home folder; search only inside the current checkout.',
       '<!-- no-prompt-command-rules:end -->',
     ].join('\n'));
   });
