@@ -476,6 +476,12 @@ boundary observe the difference?*
    preserve them. Expression-like values and keys stay literal; neither server rendering nor client hydration
    (including an explicit upgrade) parses them a second time. The exact text is in the wire format; the escaping
    vectors pin the bytes for every represented directive, including deferred placeholders and resolved resources.
+7. **Escaping is not enough in three kinds of place.** An address that holds an expression is checked against a
+   short list of schemes, and a refused one loses its attribute; the template's own `&` never joins with a value. A template with an expression where code stands
+   (script, style, event handler, tag name, the file of an SVG `use` and the like) is refused with `UnsafeTemplateExpression`, before any
+   data is read, whatever the data is. A renderer that cannot tell the place refuses too. No option turns this
+   off. No value is written into an inner template that the renderer does not expand, because a client would read
+   it as an expression. The `refusals` of the vector file pin which templates are refused.
 
 **Lineage:** #3534/#3678 (point 6: follows from the rule of Web Expressions that a server emits values as plain
 text) · #2030 (foundational call — the five prepped "forks" collapse: four are conforming black-box
