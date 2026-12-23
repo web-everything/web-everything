@@ -46,7 +46,7 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  *   node scripts/lane-pool.mjs adopt   --lane=N [--force] [--json]   # #2997 r2 the dispatcher → worker OCCUPANCY hand-off: declare the CALLING session the agent working in lane-N (stamps `workerSession`), which is what arms guard-lane.mjs's Edit/Write refusal against every OTHER session. `ownerSession` cannot do this job — it records whoever RAN `acquire`, which for a dispatched lane is the dispatcher, not the worker. Idempotent; a lane already declared-occupied by a different LIVE session needs --force (a deliberate takeover, which names who is displaced).
  *   node scripts/lane-pool.mjs renew   --lane=N --session=<holder> [--ttl-minutes=M] [--exact-ttl] [--json] # extend the current holder's lease, even if expired; marker only, no reset or acquire. TTL overrides cap at 1440 and floor at 240 unless --exact-ttl.
  *   node scripts/lane-pool.mjs release (--lane=N | --all | --all-pools (--session=<slug> | --item=<num>)) [--session=<slug>] [--pool=<name>] [--force] [--release-reserved] [--discard]   # #2275 hand a leased lane back to the pool (own lease, or --force); refuses unpushed commits or tracked changes unless --discard explicitly accepts their loss; #2350 --release-reserved is the deliberate un-reserve for a PERMANENT reserved lane (--force alone never drops one); #2667 --all-pools --session sweeps EVERY pool under POOL_ROOT and releases that session's leases (cross-locus couple cleanup in one call), and --pool=<name> selects a pool by dir-name (no checkout path needed); #2748 --all-pools --item=<num> is the by-ITEM sweep the drain's release-on-land uses (matches every lease whose session encodes that item number — needs no exact slug); #2997 a CONTESTED lease (another live lease — in ANY pool under POOL_ROOT, per r2 — shares its ownerSession, i.e. a sibling agent of yours holds a lane) is never released on the ownerSession match alone — pass `--session=<the holder slug acquire printed>` or `--force`. A STALE lease is never contested (r2): a dead holder has nothing to prove, so an expired lease releases without --force exactly as on main.
- *   node scripts/lane-pool.mjs remove  (--lane=N | --all) [--dry-run] # tear down lane(s); #2350 REFUSES a reserved lane (even --all/--force) — deliberate teardown is `remove --lane=N --release-reserved`
+ *   node scripts/lane-pool.mjs remove  (--lane=N | --all) [--dry-run] # tear down lane(s); #2350 REFUSES a reserved lane (even --all/--force) — deliberate teardown is `remove --lane=N --release-reserved`; keeps a lane another copy still borrows from (exit 1)
  *   node scripts/lane-pool.mjs salvage-unpushed [--dry-run]  # park free lanes’ branch/HEAD/stash tips on origin, verify all SHAs, then reset; never touches live leases
  *   node scripts/lane-pool.mjs trim    [--max=N] [--dry-run] [--json]  # #4025 shrink the pool toward a cap (default per-repo, `LANE_POOL_TRIM_MAX` overridable): deletes HIGHEST-numbered lane dirs first among those with no live (or provably dead) lease, never reserved, nothing uncommitted beyond the scratch allowlist, and every ahead commit provably pushed — a lane with real unpushed/uncommitted work is reported, never removed. Crash-safe (rename to `.trash-<n>` then delete). Wired into `scripts/conveyor/lane-pool-health-watch.mjs`'s periodic pass.
  *   node scripts/lane-pool.mjs map     --lane=N --item=NNN[,NNN…]   # register item(s) → lane page-port (#2139 proxy)
@@ -100,6 +100,7 @@ import { join, basename, resolve, dirname, sep, isAbsolute } from 'node:path';
 import { resolveReal } from './guard-lane.mjs';
 import { readGit, execRead } from './lib/proc-read.mjs';
 import { createBuildOutputCleaner } from './lib/lane-build-output.mjs';
+import { borrowerLookLimitMs, borrowerPlaces, findLaneBorrowers } from './lib/lane-borrowers.mjs';
 import { boundedGitCommand, BOUNDED_GIT_GRACE_MS } from './lib/git-bounded.mjs';
 import { canonicalRepoSlug, ensureLaneAlternates, findPrimaryForPool, poolNameFromLanePath } from './lib/lane-alternates.mjs';
 import { CONSTELLATION_REPOS } from './lib/constellation-repos.mjs';
@@ -5237,16 +5238,133 @@ function cmdRemove(repo) {
     }
     return true;
   });
-  if (flags['dry-run']) {
-    for (const n of removable) log(`would remove lane-${n} (${laneDir(repo, n)})`);
+  const dryRun = !!flags['dry-run'];
+  const present = removable.filter((n) => existsSync(laneDir(repo, n)));
+  const leases = new Map();
+  const unreadableLeases = new Map();
+  for (const n of present) {
+    try { leases.set(n, readRemovalLease(laneDir(repo, n))); }
+    catch (error) { unreadableLeases.set(n, `its lease file cannot be read (${error.message}); inspect it before retrying`); }
+  }
+  const keep = (n, reason) => {
+    log(`  lane-${n}: kept — ${reason}`);
+    if (!dryRun) process.exitCode = 1;
+  };
+  const why = whyBorrowed(repo, present);
+  const free = present.filter((n) => {
+    if (unreadableLeases.has(n)) { keep(n, unreadableLeases.get(n)); return false; }
+    const borrowed = why(n);
+    if (borrowed) keep(n, borrowed.reason);
+    return !borrowed;
+  });
+  if (dryRun) {
+    for (const n of free) log(`would remove lane-${n} (${laneDir(repo, n)})`);
     return;
   }
-  unmapLanes(repo, removable); // a torn-down lane must stop receiving proxied page requests (#2139); a skipped reserved lane still serves
-  for (const n of removable) {
-    const dir = laneDir(repo, n);
-    if (existsSync(dir)) {
-      rmSync(dir, { recursive: true, force: true });
-      log(`removed lane-${n} (${dir})`);
+  trimTestBarrier('evaluated');
+  // A live lease is the lane's lock already. An expired one is not: `acquire` may take it over, so we do that first.
+  const { trashed, kept } = moveUnborrowedToTrash(repo, free.map((lane) => {
+    const lease = leases.get(lane);
+    return isLeaseStale(lease, Date.now(), ttlMsFromFlags()) ? { lane, expired: lease } : { lane, lease };
+  }));
+  for (const [n, { reason }] of kept) keep(n, reason);
+  // A torn-down lane must stop receiving proxied page requests (#2139); a kept lane still serves.
+  unmapLanes(repo, removable.filter((n) => trashed.has(n) || !present.includes(n)));
+  for (const [n, trashDir] of trashed) {
+    rmSync(trashDir, { recursive: true, force: true });
+    log(`removed lane-${n} (${laneDir(repo, n)})`);
+  }
+}
+
+// ── borrowed lanes — `remove` and `trim` delete a lane only when no other copy borrows from it ──
+//
+// The order: look, take the lane's own lock (a new borrower is refused from then on), look again, and only then move
+// and delete. Until the second answer is there, a lane stays in its place, so no borrower ever loses its files.
+
+/** One look for all `laneNums`. The answer: `n => null` (nobody borrows from it) or why lane n stays. A look that
+ *  could not finish keeps every lane; `failed` then says why. */
+function whyBorrowed(repo, laneNums) {
+  if (!laneNums.length) return Object.assign(() => null, { failed: null });
+  let found;
+  try {
+    const limitMs = borrowerLookLimitMs();
+    log(`  borrower look: limit=${limitMs}ms (${process.env.LANE_POOL_BORROWER_LOOK_MS === undefined ? 'standard' : 'LANE_POOL_BORROWER_LOOK_MS, capped at standard'})`);
+    found = findLaneBorrowers({ lanes: laneNums.map((n) => laneDir(repo, n)), ...borrowerPlaces(POOL_ROOT), limitMs });
+  } catch (error) {
+    found = { ok: false, reason: `borrower places unreadable: ${error.message}; inspect the named place before retrying` };
+  }
+  if (!found.ok) log(`  ⚠ no lane removed: ${found.reason}`);
+  return Object.assign((n) => {
+    if (!found.ok) return { kind: 'unknown', reason: `not known whether another copy borrows from it (${found.reason})` };
+    const copies = found.borrowers.get(laneDir(repo, n)) || [];
+    if (!copies.length) return null;
+    return { kind: 'borrowed', reason: `borrowed by ${copies.slice(0, 3).join(', ')}${copies.length > 3 ? ` and ${copies.length - 3} more` : ''}` };
+  }, { failed: found.ok ? null : found.reason });
+}
+
+/** Lock the lanes, look again, and move those that nobody borrows from. A lane is locked by our own claim, which may
+ *  replace the `expired` lease it was judged with, or by the live `lease` it already has (`remove` only). Our claims
+ *  come off again from every lane that stays, also when something throws.
+ *  @param {Array<{lane: number, expired?: object|null, lease?: object|null}>} picks
+ *  @returns {{trashed: Map<number, string>, kept: Map<number, {kind: string, reason: string}>, failed: string|null}} */
+function moveUnborrowedToTrash(repo, picks, remoteShasBox = null) {
+  const trashed = new Map();
+  const kept = new Map();
+  const held = [];
+  try {
+    for (const { lane, expired = null, lease = null } of picks) {
+      const claim = lease ? { lease } : claimLaneForRemoval(repo, lane, expired, remoteShasBox);
+      if (claim.keep) kept.set(lane, claim.keep);
+      else { held.push({ lane, ...claim }); trimTestBarrier('claimed'); }
+    }
+    const why = whyBorrowed(repo, held.map((h) => h.lane));
+    trimTestBarrier('looked');
+    for (const hold of held) {
+      const { lane } = hold;
+      const stays = why(lane) || (remoteShasBox && newWorkIn(repo, lane, remoteShasBox))
+        || (stillHeld(laneDir(repo, lane), hold) ? null : TRIM_REACQUIRED);
+      const moved = stays ? { keep: stays } : moveClaimedLaneToTrash(repo, lane, hold);
+      if (moved.keep) kept.set(lane, moved.keep);
+      else trashed.set(lane, moved.trashDir);
+    }
+    return { trashed, kept, failed: why.failed };
+  } finally {
+    for (const { lane, session } of held) if (session && !trashed.has(lane)) dropOwnClaim(laneDir(repo, lane), session, lane);
+  }
+}
+
+/** Is the lane still locked the way we locked it: by our claim (`session`), or by the `lease` it had? */
+function stillHeld(dir, { session, lease }) {
+  const now = readLease(dir);
+  return lease ? sameLeaseVersion(now, lease) : now?.session === session;
+}
+
+/** Destruction requires readable, complete lease evidence; a missing marker alone means unclaimed. */
+function readRemovalLease(dir) {
+  const lease = readLease(dir, (error) => { throw error; });
+  if (lease && (typeof lease.session !== 'string' || !lease.session.trim()
+    || typeof lease.acquiredAt !== 'string' || !Number.isFinite(Date.parse(lease.acquiredAt)))) {
+    throw new Error('incomplete lease identity or acquisition time');
+  }
+  return lease;
+}
+
+/** Take our own claim off a lane that stays. Another command may hold the short mutation lock just then, so try again
+ *  for two seconds; a claim that is left behind would keep the lane out of use until it expires. Neither that nor a
+ *  mutation lock that could not be released stops the run, whose moved lanes must still be deleted, but it exits 1. */
+function dropOwnClaim(dir, session, n) {
+  for (let i = 0; stillHeld(dir, { session }); i++) {
+    if (i === 10) {
+      process.exitCode = 1;
+      return log(`  ⚠ lane-${n}: our own lock could not be taken off; it ends by itself`);
+    }
+    if (i) sleepSyncMs(200);
+    try {
+      // owner-operation: abandon this run's own temporary hold, the lane stays.
+      takeMarkerIf(dir, (moved) => moved?.session === session, n);
+    } catch (error) {
+      log(`  lane-${n}: ${error.message}`);
+      if (error.code === 'ELEASEMUTATIONRELEASE') process.exitCode = 1;
     }
   }
 }
@@ -5268,7 +5386,8 @@ function cmdRemove(repo) {
 //   • nothing uncommitted beyond the shared `we:scripts/lib/lane-litter.mjs` scratch allowlist;
 //   • every commit ahead of `origin/<branch>` is provably pushed or patch-equivalent (the SAME bounded
 //     `aheadIsProvablyPushed`/`effectiveDirtyOrAhead` machinery `list --acquirable` and `provision --acquirable`
-//     already use — never a second, unbounded check).
+//     already use — never a second, unbounded check);
+//   • no other copy borrows its git data or its `node_modules` (see `moveUnborrowedToTrash` above).
 // A lane failing any of these is left in place and reported — "N lanes hold unpushed/uncommitted work: lane-X…"
 // — never silently skipped with no trace.
 //
@@ -5427,12 +5546,15 @@ function growPoolOnEmpty(repo, lanes, remoteProbeFailed) {
 /**
  * Is lane `n` safe to physically remove right now? See the `trim` section header above for the full rule.
  * Returns a `kind` alongside `eligible`/`reason` so `cmdTrim` can bucket its report (reserved / leased / work /
- * ok) without re-deriving the classification from the prose reason string.
+ * ok) without re-deriving the classification from the prose reason string. `cmdTrim` adds `borrowed` and `unknown`,
+ * from one look for borrowers over all lanes.
  * @returns {{eligible:boolean, kind:'reserved'|'leased'|'work'|'ok', reason:string}}
  */
 function laneRemovalEligibility(repo, n, { remoteShasBox, nowMs, ttlMs, deadReasonByLane }) {
   const dir = laneDir(repo, n);
-  const lease = readLease(dir);
+  let lease;
+  try { lease = readRemovalLease(dir); }
+  catch (error) { return { eligible: false, kind: 'unknown', reason: `its lease file cannot be read (${error.message}); inspect it before retrying` }; }
   if (isReservedLease(lease)) {
     return { eligible: false, kind: 'reserved', reason: `${describeLease(lease)} — a PERMANENT reserved lane; trim never removes it` };
   }
@@ -5473,7 +5595,16 @@ const renewalVersion = value => JSON.stringify(value);
 const sameLeaseVersion = (a, b) => sameLease(a, b) && renewalVersion(a.renewedAt) === renewalVersion(b.renewedAt);
 const sameStaleLease = (moved, judged, ttlMs) => sameLeaseVersion(moved, judged) && isLeaseStale(moved, Date.now(), ttlMs);
 
-const TRIM_REACQUIRED = { kind: 'leased', reason: 're-leased after trim evaluated it — a live hold now owns it, kept' };
+const TRIM_REACQUIRED = { kind: 'leased', reason: `re-leased after ${cmd} evaluated it — a live hold now owns it, kept` };
+
+/** Work that appeared in a lane since it was judged, or null. */
+function newWorkIn(repo, n, remoteShasBox) {
+  const { dirty, ahead } = effectiveDirtyOrAhead(laneDir(repo, n), repo.branch, () => {
+    if (remoteShasBox.value === null) remoteShasBox.value = liveRemoteShas(repo);
+    return remoteShasBox.value;
+  });
+  return dirty || ahead > 0 ? { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } : null;
+}
 
 /** Move lane `dir`'s lease marker aside atomically (only one renamer wins) and keep it gone ONLY if `isMine`
  *  accepts what was moved; otherwise put it back without clobbering a marker written meanwhile (`link` fails if
@@ -5512,6 +5643,7 @@ function takeMarkerIf(dir, isMine, n) {
  * removeClaimedLane} then re-confirms the marker is still trim's own after the directory is out of reach, since
  * `tryClaimLane`'s stale-reclaim and own-lease rewrite paths can replace a marker without O_EXCL.
  * A trim killed after claiming leaves only an ordinary TTL lease, which expires like any other.
+ * `remove` passes no `remoteShasBox`: it takes the lane whatever work is in it.
  * @returns {{session:string} | {keep:{kind:'leased'|'work', reason:string}}}
  */
 function claimLaneForRemoval(repo, n, evaluatedLease, remoteShasBox) {
@@ -5520,29 +5652,28 @@ function claimLaneForRemoval(repo, n, evaluatedLease, remoteShasBox) {
   if (evaluatedLease) {
     if (!sameStaleLease(readLease(dir), evaluatedLease, ttlMsFromFlags())) return { keep: TRIM_REACQUIRED }; // cheap pre-check
     if (!takeMarkerIf(dir, (moved) => sameStaleLease(moved, evaluatedLease, ttlMsFromFlags()), n)) return { keep: TRIM_REACQUIRED };
-    journalLaneEvent(dir, { action: 'lease-expire', leaseSession: evaluatedLease.session, reason: 'stale lease claimed by trim' });
+    journalLaneEvent(dir, { action: 'lease-expire', leaseSession: evaluatedLease.session, reason: `stale lease claimed by ${cmd}` });
   }
-  const session = `lane-pool-trim-${process.pid}-${randomBytes(4).toString('hex')}`;
+  const session = `lane-pool-${cmd}-${process.pid}-${randomBytes(4).toString('hex')}`;
   const body = JSON.stringify(leaseBody({
-    session, purpose: 'lane-pool-trim', acquiredAt: new Date().toISOString(),
+    session, purpose: `lane-pool-${cmd}`, acquiredAt: new Date().toISOString(),
     host: hostname(), pid: process.pid, ownerSession: process.env.CLAUDE_CODE_SESSION_ID || null,
   }), null, 2) + '\n';
   try {
     withLaneLeaseMutation(file, () => writeFileSync(file, body, { flag: 'wx' }));
   } catch (error) {
     if (error.code === 'ELEASEMUTATIONRELEASE') throw error;
-    return { keep: TRIM_REACQUIRED };
+    if (error.code === 'EEXIST' && readLease(dir)) return { keep: TRIM_REACQUIRED };
+    return { keep: { kind: 'leased', reason: `its lock could not be taken (${error.code === 'EEXIST' ? 'its lease file cannot be read' : error.message}), kept` } };
   }
-  const getRemoteShas = () => {
-    if (remoteShasBox.value === null) remoteShasBox.value = liveRemoteShas(repo);
-    return remoteShasBox.value;
-  };
-  const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas);
-  if (dirty || ahead > 0) {
+  let work;
+  try { work = remoteShasBox && newWorkIn(repo, n, remoteShasBox); }
+  catch (error) { dropOwnClaim(dir, session, n); throw error; }
+  if (work) {
     // Hand the lane back as it was — no lease, its new work intact — dropping only a marker that is still ours.
     // owner-operation: abandon this trim's temporary hold after work appeared.
-    takeMarkerIf(dir, (moved) => moved?.session === session, n);
-    return { keep: { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } };
+    dropOwnClaim(dir, session, n);
+    return { keep: work };
   }
   return { session };
 }
@@ -5552,32 +5683,38 @@ function claimLaneForRemoval(repo, n, evaluatedLease, remoteShasBox) {
  *  final: if it is no longer trim's own claim (`session`), a concurrent acquire replaced it and the lane is
  *  renamed back and kept. A process killed mid-`rmSync` leaves an inert `.trash-*` directory — never a
  *  half-deleted `lane-N` that `laneIndicesIn`'s `/^lane-\d+$/` match could misread — which the next trim run's
- *  {@link sweepLeftoverTrash} finishes. Returns the trash dir to delete, or `{keep}`. */
-function moveClaimedLaneToTrash(repo, n, session) {
+ *  {@link sweepLeftoverTrash} finishes. `hold` is our claim (`session`) or, for `remove`, the live `lease` the lane had.
+ *  Returns the trash dir to delete, or `{keep}`. */
+function moveClaimedLaneToTrash(repo, n, hold) {
+  trimTestBarrier('checked');
   const dir = laneDir(repo, n);
-  const trashDir = join(repo.poolDir, `.trash-${n}-${Date.now()}`);
-  try {
-    renameSync(dir, trashDir);
-  } catch (e) {
-    // owner-operation: abandon this trim's hold after its rename failed.
-    takeMarkerIf(dir, (moved) => moved?.session === session, n);
-    return { keep: { kind: 'leased', reason: `rename-to-trash failed (${e.message}), kept` } };
+  try { return withLaneLeaseMutation(LEASE_MARKER(dir), () => {
+    if (!stillHeld(dir, hold)) return { keep: TRIM_REACQUIRED };
+    const trashDir = join(repo.poolDir, `.trash-${n}-${Date.now()}`);
+    try {
+      renameSync(dir, trashDir);
+    } catch (e) {
+      return { keep: { kind: 'leased', reason: `rename-to-trash failed (${e.message}), kept` } };
+    }
+    if (stillHeld(trashDir, hold)) {
+      // #4370 — the lane is gone from the pool; the journal (next to the pool, not in the lane) keeps the record.
+      // `trim` only ever claims a lane whose work is provably pushed, so this is never an unpushed-work loss.
+      journalLaneEvent(dir, { action: `${cmd}-remove`, reason: `${cmd === 'trim' ? 'trim over the pool cap' : 'removed by command'} → ${basename(trashDir)}` });
+      return { trashDir };
+    }
+    try {
+      renameSync(trashDir, dir);
+    } catch (e) {
+      // Never leave a live lane under a `.trash-*` name the next sweep would delete.
+      const parked = join(repo.poolDir, `.kept-lane-${n}-${Date.now()}`);
+      try { renameSync(trashDir, parked); } catch { /* best-effort */ }
+      log(`  ⚠ lane-${n}: re-leased mid-trim but could not be moved back (${e.message}) — parked intact at ${parked}`);
+    }
+    return { keep: TRIM_REACQUIRED };
+  }); } catch (error) {
+    if (error.code === 'ELEASEMUTATIONRELEASE') throw error;
+    return { keep: { kind: 'leased', reason: `removal lock failed (${error.message}), kept; inspect the lane before retrying` } };
   }
-  if (readLease(trashDir)?.session === session) {
-    // #4370 — the lane is gone from the pool; the journal (next to the pool, not in the lane) keeps the record.
-    // `trim` only ever claims a lane whose work is provably pushed, so this is never an unpushed-work loss.
-    journalLaneEvent(dir, { action: 'trim-remove', reason: `trim over the pool cap → ${basename(trashDir)}` });
-    return { trashDir };
-  }
-  try {
-    renameSync(trashDir, dir);
-  } catch (e) {
-    // Never leave a live lane under a `.trash-*` name the next sweep would delete.
-    const parked = join(repo.poolDir, `.kept-lane-${n}-${Date.now()}`);
-    try { renameSync(trashDir, parked); } catch { /* best-effort */ }
-    log(`  ⚠ lane-${n}: re-leased mid-trim but could not be moved back (${e.message}) — parked intact at ${parked}`);
-  }
-  return { keep: TRIM_REACQUIRED };
 }
 
 /** Finish any `.trash-*` directory an earlier trim left behind (killed mid-delete). Real (non-dry-run) only —
@@ -5655,7 +5792,7 @@ function cmdTrim(repo) {
   if (total <= max) {
     log(`lane-pool trim "${repo.name}": ${total} lane(s), at/under the cap of ${max} — nothing to trim`);
     // Same key set as the compute path below, so a consumer never reads `remaining`/`overCap` as undefined.
-    if (flags.json) process.stdout.write(JSON.stringify({ repo: repo.name, root: repo.poolDir, total, max, dryRun, removed: [], kept: [], remaining: total, overCap: 0 }, null, 2) + '\n');
+    if (flags.json) process.stdout.write(JSON.stringify({ repo: repo.name, root: repo.poolDir, total, max, dryRun, removed: [], kept: [], remaining: total, overCap: 0, lookFailed: null }, null, 2) + '\n');
     return;
   }
 
@@ -5671,25 +5808,28 @@ function cmdTrim(repo) {
   // stable), even when the pool's top end is mostly busy and eligible lanes turn up further down.
   const descending = [...laneNums].sort((a, b) => b - a);
   const decisions = descending.map((n) => ({ lane: n, ...laneRemovalEligibility(repo, n, { remoteShasBox, nowMs, ttlMs, deadReasonByLane }) }));
+  const why = whyBorrowed(repo, decisions.filter((d) => d.eligible).map((d) => d.lane));
+  let lookFailed = why.failed;
+  for (const d of decisions) {
+    const borrowed = d.eligible ? why(d.lane) : null;
+    if (borrowed) Object.assign(d, { eligible: false, ...borrowed });
+  }
   const eligibleDesc = decisions.filter((d) => d.eligible);
   const toRemoveSet = new Set(eligibleDesc.slice(0, excess).map((d) => d.lane));
 
   // #4025 r2 — the batch verdict above is a snapshot; each lane is re-claimed and re-checked right before its
-  // deletion (`claimLaneForRemoval` → `moveClaimedLaneToTrash`), and one that changed hands or gained work since
-  // is kept instead.
+  // deletion (`claimLaneForRemoval` → `moveUnborrowedToTrash`), and one that changed hands, gained work or found a
+  // borrower since is kept instead.
   const lostRace = new Map();
   if (!dryRun) {
     trimTestBarrier('evaluated');
-    const trashed = [];
-    for (const d of decisions) {
-      if (!toRemoveSet.has(d.lane)) continue;
-      const claim = claimLaneForRemoval(repo, d.lane, d.lease, remoteShasBox);
-      if (!claim.keep) trimTestBarrier('claimed');
-      const moved = claim.keep ? claim : moveClaimedLaneToTrash(repo, d.lane, claim.session);
-      if (moved.keep) { lostRace.set(d.lane, moved.keep); toRemoveSet.delete(d.lane); } else trashed.push(moved.trashDir);
-    }
+    const picks = decisions.filter((d) => toRemoveSet.has(d.lane)).map((d) => ({ lane: d.lane, expired: d.lease }));
+    const { trashed, kept, failed } = moveUnborrowedToTrash(repo, picks, remoteShasBox);
+    lookFailed ??= failed;
+    for (const [n, keep] of kept) lostRace.set(n, keep);
+    for (const n of lostRace.keys()) toRemoveSet.delete(n);
     unmapLanes(repo, [...toRemoveSet]); // stop proxying a lane before its files are deleted (#2139)
-    for (const t of trashed) rmSync(t, { recursive: true, force: true });
+    for (const t of trashed.values()) rmSync(t, { recursive: true, force: true });
     for (const t of toRemoveSet) touchFreeList(repo, t, false);
     invalidateListCache(repo); // #xn432dz — the pool shape changed
   }
@@ -5723,7 +5863,7 @@ function cmdTrim(repo) {
       repo: repo.name, root: repo.poolDir, total, max, dryRun,
       removed: rows.filter((r) => r.action === 'removed' || r.action === 'would-remove').map((r) => r.lane),
       kept: rows.filter((r) => r.action === 'keep').map(({ lane, kind, reason }) => ({ lane, kind, reason })),
-      remaining, overCap: Math.max(0, remaining - max),
+      remaining, overCap: Math.max(0, remaining - max), lookFailed,
     }, null, 2) + '\n');
   }
 }
