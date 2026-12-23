@@ -99,6 +99,7 @@ import { dispatchReviewJob, dispatchReviewByMode } from '../../scripts/operation
 import { reviewSessionSlug } from '../../scripts/conveyor/review-session-slug.mjs';
 import { diagnoseEndedJob, summarizeDiagnosis, writeEndedJobDiagnosis } from '../../scripts/operations/review-job-end-diagnosis.mjs';
 import { hostLoadAdmission } from '../../scripts/lib/host-load.mjs';
+import { diskFloorAdmission } from '../../scripts/lib/disk-floor.mjs';
 import { pidAlive } from '../../scripts/lib/pid-alive.mjs';
 import { sampleHost } from '../../scripts/lib/host-sample.mjs';
 import { DEFAULT_MAX_REVIEW_DISPATCH_PER_TICK, loadHostOverloadSettings } from '../../scripts/lib/host-overload-settings.mjs';
@@ -1498,11 +1499,13 @@ export function priorityNamesForLiveProcessPrs(liveProcessPrs) {
 /** verify-admission (2026-10-20) — the real daemon's review host admission: the shared background-work check
  *  (we:scripts/lib/host-load.mjs — host load per core, then free memory + swap headroom) plus the per-tick
  *  dispatch cap, all from the host-overload cascade (sources logged by the loader). Fails closed: an unreadable
- *  policy or host reading admits nothing, so owed reviews wait for the next tick. */
+ *  policy or host reading admits nothing, so owed reviews wait for the next tick. The disk floor holds them the same way. */
 export function defaultReviewHostAdmission({ env = process.env, admission = hostLoadAdmission, loadPolicy = loadHostOverloadSettings,
-  loadFloor = loadRedTeamQueueFloor, readCpuIdlePct = () => sampleHost().idlePct, log = console.error } = {}) {
+  loadFloor = loadRedTeamQueueFloor, readCpuIdlePct = () => sampleHost().idlePct, log = console.error, diskFloor = diskFloorAdmission } = {}) {
   let policy;
   try { policy = loadPolicy({ env }); } catch (e) { return { admitted: false, reason: `host policy unreadable: ${String(e?.message ?? e).split('\n')[0]}` }; }
+  const disk = diskFloor({ gate: 'review-daemon', kind: 'review', env });
+  if (!disk.admit) return { admitted: false, reason: disk.why, maxPerTick: policy.settings.host.maxReviewDispatchPerTick };
   const verdict = admission({ policy, env, interactive: false });
   let maxPerTick = policy.settings.host.maxReviewDispatchPerTick;
   if (verdict.admitted) {

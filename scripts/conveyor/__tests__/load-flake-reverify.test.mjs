@@ -51,6 +51,13 @@ describe('quiet-host reverify', () => {
       expect(io.push).not.toHaveBeenCalled(); expect(io.release).toHaveBeenCalled();
     }
   });
+  it('disk floor: takes no lane and posts nothing, so the hold stays and no attempt is used', async () => {
+    const { io } = fixture(); io.diskFloor = () => ({ admit: false, why: 'disk-floor: 59.0 GiB free' });
+    expect(await runLoadFlakeReverify({}, io)).toEqual({ deferred: 'disk-floor', why: 'disk-floor: 59.0 GiB free' });
+    expect(io.acquire).not.toHaveBeenCalled(); expect(io.comment).not.toHaveBeenCalled();
+    io.diskFloor = () => ({ admit: true });
+    expect(await runLoadFlakeReverify({}, io)).toMatchObject({ result: 'pushed' });
+  });
   it('respects cooloff', async () => {
     const { io } = fixture([red('2026-10-04T21:45:00Z')]);
     expect(await runLoadFlakeReverify({}, io)).toMatchObject({ deferred: 'no-candidate' });
