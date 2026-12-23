@@ -3392,6 +3392,20 @@ retains the directory and redirect with a run-identifying diagnostic. The review
 never deletes or registers this probe directory for exit/signal cleanup: removal belongs
 only to the tmp-hygiene sweeper, after its separate holder-detection and activation gate.
 
+**One tree for planted errors.** A reviewer of a web-everything PR that has a shell and a scratch folder runs all its planted errors one at a time in one active tree, counts a result only when that tree passed a check against its own saved clean state at the pinned head commit before the error was planted, and may replace a tree that cannot be put back exactly once; it stops planting errors only when the replacement cannot be put back either. The active tree is `$TMPDIR/tree`, or `$TMPDIR/tree2` once that exists; each has its own saved state, `tree.clean` or `tree2.clean`. The only setup difference allowed is a link named `node_modules`, saved with its target. A tree left by an earlier attempt without a saved state cannot be used. The commands are in `PROBE_TREE_SCRIPT` in `scripts/lib/judge-spawn.mjs`, and `probe.log` in the scratch folder records each start, end and check.
+
+Every audit-log append must succeed before a command is accepted or announces `CLEAN` or
+`TESTS ENDED`; an append failure refuses with exit 97. Repair logging, then use `back` to
+recover and repeat the affected run; an unrecorded start or end never counts. `end` accepts
+only exit codes 0 and 1, the two that finished tests give. Every other code means that the tests
+did not run to their end: 75, 124 and 125 from the heavy-admission queue, 126 and 127 from the shell,
+128 and more for a stopped runner. Return with `back` and repeat the error. Of two starts at the
+same moment at most one is accepted, and a log that cannot be read refuses a check. The hermetic `failed audit-log writes
+refuse every command without accepting a result` and `end refuses real runner-launch
+failures without counting the error` tests in `judge-spawn-probe-dir.test.mjs` cover these
+closed paths. The saved clean state also names the files and folders that git ignores: a new one is a
+leftover. A changed file inside an ignored folder that was there at `save` is not seen.
+
 Review seats use independent shallow pinned checkouts: a released lane's objects cannot be
 borrowed safely across reset/GC. Own the scratch immediately after allocation, clean failed
 setup as well as the run's `finally`, and register catchable signal/exit cleanup. SIGKILL and

@@ -92,8 +92,101 @@ import { quotaHoldRow } from './provider-quota-hold.mjs';
 import { killProcessTree, listMarkedPids } from './bounded-child.mjs';
 import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
 
+export const PROBE_TREE_SCRIPT = String.raw`H=<head commit>
+N=tree; if [ -e "$TMPDIR/tree2" ]; then N=tree2; fi
+T="$TMPDIR/$N"; L="$TMPDIR/probe.log"; C="$1"; E="$2"
+log() { printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$N" "$1" >> "$L" || no 'the probe log could not be written'; }
+last() { l=$(tail -n 1 "$L" 2>/dev/null) || return 1; printf '%s\n' "$l" | cut -d' ' -f2-; }
+no() { echo "PROBE REFUSED ($N): $1"; exit 97; }
+dirty() { log "not clean: $1"; no "$1"; }
+state() {
+  h=$(git -C "$T" rev-parse HEAD) || return 1
+  [ "$h" = "$H" ] || return 1
+  s=$(git -C "$T" status --porcelain --untracked-files=all) || return 1
+  i=$(git -C "$T" ls-files --others --ignored --exclude-standard --directory) || return 1
+  printf '%s\n' "$h"
+  [ -z "$i" ] || printf 'ignored %s\n' "$i"
+  [ -n "$s" ] || return 0
+  printf '%s\n' "$s" | while IFS= read -r l; do
+    case "$l" in '?? node_modules'|'?? '*/node_modules) ;; *) exit 1 ;; esac
+    p=$(printf '%s\n' "$l" | cut -c4-)
+    t=$(readlink "$T/$p") || exit 1
+    printf '%s -> %s\n' "$p" "$t"
+  done
+}
+check() {
+  [ -s "$T.clean" ] || dirty 'no saved clean state'
+  S=$(state) || dirty 'git failed, another commit is checked out, or a file differs'
+  [ "$S" = "$(cat "$T.clean")" ] || dirty 'the tree differs from its saved clean state; git status --ignored shows added files'
+  log "$C ok"; echo "CLEAN ($N)"
+}
+case "$C" in
+  save)
+    [ ! -e "$T.clean" ] || no 'a clean state is already saved'
+    S=$(state) || dirty 'only node_modules links may differ from the head commit'
+    (set -C; printf '%s\n' "$S" > "$T.clean") || no 'the clean state could not be saved'
+    log saved ;;
+  check)
+    p=; [ ! -e "$L" ] || p=$(last) || no 'the probe log could not be read'
+    case "$p" in *' start '*) no 'a run has not ended' ;; esac
+    check ;;
+  back)
+    git -C "$T" checkout --quiet --force --detach "$H" || dirty 'git could not go back to the head commit'
+    check ;;
+  start)
+    p=$(last)
+    case "$p" in "$N check ok"|"$N back ok") ;; *) no 'no clean check since the last run' ;; esac
+    log "start $E"
+    [ "$(tail -n 2 "$L" | head -n 1 | cut -d' ' -f2-)" = "$p" ] || no 'another command used the log at the same moment' ;;
+  end)
+    case "$3" in 0|1) ;; *) no 'only exit code 0 or 1 can come from finished tests, so there is no run to end' ;; esac
+    [ "$(last)" = "$N start $E" ] || no 'this is not the run that was started last'
+    log "end $E exit $3"; echo "TESTS ENDED ($E): exit $3"; exit "$3" ;;
+  *) no 'unknown command' ;;
+esac`;
+
+export const PROBE_ONE_TREE_RULE = [
+  'ONE TREE FOR PLANTED ERRORS. When you need to run code, make one copy of the repository, "$TMPDIR/tree", at the',
+  "PR's head commit, and use it for every test run of this review. Do not make a copy for each planted error, and do",
+  'not make more copies, full or partial, to run tests side by side. The only thing you may add to the tree during',
+  'setup is a link named node_modules.',
+  '',
+  'Save the script below as "$TMPDIR/probe.sh". Change only its first line: put in the full head commit. It always',
+  'uses the active tree: "$TMPDIR/tree", or "$TMPDIR/tree2" as soon as that exists. When the tree is ready, run',
+  '`sh "$TMPDIR/probe.sh" save` once, and then `sh "$TMPDIR/probe.sh" check`.',
+  '',
+  'Plant one error at a time, never two at once, and only after a check that printed CLEAN. For each error:',
+  '1. Change only the files that error needs.',
+  '2. Go to the active tree and run the tests that cover them in one command, with a short name for the error:',
+  '`sh "$TMPDIR/probe.sh" start e1 && npx vitest run <test file>; sh "$TMPDIR/probe.sh" end e1 $?`',
+  '3. Wait until the tests have ended. Delete the files you added, then run `sh "$TMPDIR/probe.sh" back`. It returns',
+  'the tree to the head commit and checks it. Do this after the last error too.',
+  'Use the same start and end around a run without an error, with the name clean. If you need the base version, check',
+  'it out in the active tree after a clean check, use the name base, and return with back.',
+  '',
+  'Give each error its own name: e1, e2, e3 and so on. If you repeat an error, use its old name again. An error counts',
+  'as run, once, when the script accepted a start and an end for it; every other error you planned is left out.',
+  '',
+  'Exit code 97 with PROBE REFUSED means that the script refused. It is never a test result. Exit code 1 shows a caught',
+  'error only if the output names a failed test, and exit code 0 counts only if the output shows that tests ran.',
+  'If the tree is not clean, delete what you or the tests added, also files that git ignores, or repair the',
+  'node_modules link, and run back again. A result counts only if the script',
+  'accepted its start and its end; otherwise run that error again.',
+  'If "$TMPDIR/tree" cannot be put back, make one fresh tree, "$TMPDIR/tree2", the same way, run save and check for it,',
+  'and go on there. If "$TMPDIR/tree2" cannot be put back either, plant no more errors and make no third tree.',
+  'If a tree is already there from an earlier attempt, keep probe.sh and run back first. If that tree has no saved',
+  'clean state, do not save one now: treat it as a tree that cannot be put back.',
+  '',
+  'Plant as many errors as you would have planted with more copies. If you run out of time, name the errors you left',
+  'out. When you planted errors, end your summary with: "Planted errors: <n> run, <n> left out, one tree", or',
+  '"Planted errors: <n> run, <n> left out, fresh tree because <reason>", or',
+  '"Planted errors: <n> run, <n> left out, stopped because <reason>".',
+  '',
+  PROBE_TREE_SCRIPT,
+].join('\n');
+
 /** Probe copies are retained for the tmp-hygiene sweeper; the juror owns no deletion lifecycle. */
-export const PROBE_DIR_RULE = "Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.";
+export const PROBE_DIR_RULE = "Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp." + '\n\n' + PROBE_ONE_TREE_RULE;
 
 /** Allocate once, after validation. Failure leaves today's spawn behavior intact and names the reason. */
 function allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, lens, sessionId, log }) {
