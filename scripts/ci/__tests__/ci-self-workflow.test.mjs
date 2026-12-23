@@ -45,13 +45,30 @@ describe('ci-self.yml', () => {
     expect(strategy.matrix).toEqual({ flags: ['', '--ignore-scripts --ignore-pnpmfile'] });
     expect(steps.map((s) => s.run ?? s.uses)).toEqual([
       'actions/checkout@v4',
+      'sh scripts/ci/fetch-main-history.sh',
       'actions/setup-node@v4',
       'node scripts/ci/setup-pnpm.mjs',
       'pnpm install --frozen-lockfile ${{ matrix.flags }}',
       'npx --no-install vitest run scripts/ci/__tests__/setup-pnpm.test.mjs scripts/__tests__/apply-review-request.test.mjs scripts/__tests__/drain-verdict.test.mjs scripts/lib/__tests__/merge-gate-ci.test.mjs',
       'npm run check:standards',
     ]);
-    expect(steps.filter((s) => s.if).map((s) => s.run)).toEqual(['npm run check:standards']);
+    // Standards is the only step that needs main's history, so both run in the same half of the matrix.
+    expect(steps.filter((s) => s.if).map((s) => [s.run, s.if])).toEqual([
+      ['sh scripts/ci/fetch-main-history.sh', "${{ matrix.flags == '' }}"],
+      ['npm run check:standards', "${{ matrix.flags == '' }}"],
+    ]);
+  });
+
+  it('the pnpm rehearsal fetches as little as ci.yml does, and a hanging fetch leaves time for the checks', () => {
+    const { steps, 'timeout-minutes': limit } = load('ci-self.yml').jobs['pnpm-rehearsal'];
+    const standards = load('ci.yml').jobs.standards.steps.find((s) => s.with?.path === 'web-everything');
+    expect(steps[0].with).toEqual({ 'fetch-depth': 50, 'persist-credentials': false });
+    expect(steps[0].with['fetch-depth']).toBe(standards.with['fetch-depth']);
+    // Checkout, main's history, Node, pnpm, install: every step that uses the network. The two checks have the rest.
+    const own = steps.map((s) => s['timeout-minutes']);
+    expect(own).toEqual([3, 4, 1, 2, 2, undefined, undefined]);
+    expect(limit).toBe(15);
+    expect(limit - own.slice(0, 5).reduce((a, b) => a + b)).toBeGreaterThanOrEqual(3);
   });
 
   it('never shadows a required check name (job id or display name)', () => {

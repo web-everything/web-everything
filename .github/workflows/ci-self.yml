@@ -32,16 +32,26 @@ jobs:
       matrix:
         flags: ['', '--ignore-scripts --ignore-pnpmfile']
     steps:
+      # Never the whole repository: with all branches and old files, checkout alone used up the 15 minutes. Each step
+      # that uses the network has its own limit, so a hanging one fails by name; 3 minutes always stay for the rest.
       - uses: actions/checkout@v4
+        timeout-minutes: 3
         with:
-          fetch-depth: 0
+          fetch-depth: 50 # as in ci.yml: Standards compares this branch with origin/main
           persist-credentials: false
+      - name: Fetch main history (blobless)
+        if: ${{ matrix.flags == '' }}
+        timeout-minutes: 4
+        run: sh scripts/ci/fetch-main-history.sh
       - uses: actions/setup-node@v4
+        timeout-minutes: 1
         with:
           node-version: 22
       - name: Set up pnpm
+        timeout-minutes: 2
         run: node scripts/ci/setup-pnpm.mjs
       - name: Install
+        timeout-minutes: 2
         run: pnpm install --frozen-lockfile ${{ matrix.flags }}
       - name: The scripts of the gates load and pass their tests
         run: npx --no-install vitest run scripts/ci/__tests__/setup-pnpm.test.mjs scripts/__tests__/apply-review-request.test.mjs scripts/__tests__/drain-verdict.test.mjs scripts/lib/__tests__/merge-gate-ci.test.mjs
