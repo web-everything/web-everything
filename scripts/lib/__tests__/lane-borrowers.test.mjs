@@ -143,13 +143,15 @@ describe('where it looks', () => {
     expect(of(lane, { uid: statSync(base).uid + 1 })).toEqual([]);
   });
 
-  it('the places: the workspace around the pool and the explicitly supplied review folder', () => {
+  it('the places: the workspace around the pool and the temp folder; a test with a made-up pool has its own', () => {
     const tmp = join(base, 'tmp');
     const pool = join(tmp, 'x', 'pool');
     mkdirSync(pool, { recursive: true });
-    expect(borrowerPlaces(poolRoot, { tmp })).toEqual({ poolRoot, around, reviews: tmp });
-    expect(borrowerPlaces(pool, { tmp })).toEqual({ poolRoot: pool, around: join(tmp, 'x'), reviews: tmp });
-    expect(borrowerPlaces(join(tmp, 'x'), { tmp }).around).toBe(tmp);
+    expect(borrowerPlaces(poolRoot, { env: {}, tmp })).toEqual({ poolRoot, around, reviews: realpathSync('/tmp') });
+    expect(borrowerPlaces(pool, { env: {}, tmp }).reviews).toBe(realpathSync('/tmp'));
+    expect(borrowerPlaces(poolRoot, { env: { VITEST: 'true' }, tmp }).reviews).toBe(realpathSync('/tmp'));
+    expect(borrowerPlaces(pool, { env: { VITEST: 'true' }, tmp })).toEqual({ poolRoot: pool, around: join(tmp, 'x'), reviews: join(tmp, 'x') });
+    expect(borrowerPlaces(join(tmp, 'x'), { env: { VITEST: 'true' }, tmp }).around).toBe(join(tmp, 'x'));
   });
 });
 

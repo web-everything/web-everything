@@ -17,8 +17,10 @@
  * has its working folder in the lane.
  */
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { parseGitAlternates } from './lane-git-diet-cleanup.mjs';
+import { isUnderTest } from './under-test.mjs';
 
 export const BORROWER_LOOK_MS = 5 * 60_000;
 /** `LANE_POOL_BORROWER_LOOK_MS` can only shorten the limit: a shorter look keeps lanes, a longer one could run into
@@ -43,10 +45,14 @@ function canonical(path) {
   }
 }
 
-/** Known places, with explicit path injection for callers exercising a fixture. */
-export function borrowerPlaces(poolRoot, { tmp = '/tmp' } = {}) {
+/** Where the known places are. A test's made-up pool in the temp folder has its own: the folder around that pool, or
+ *  only the pool if it lies directly in the temp folder. */
+export function borrowerPlaces(poolRoot, { env = process.env, tmp = tmpdir() } = {}) {
   const pool = canonical(poolRoot);
-  return { poolRoot, around: dirname(pool), reviews: canonical(tmp) }; // /private/tmp on macOS
+  const temp = canonical(tmp);
+  if (!isUnderTest(env) || !inside(pool, temp)) return { poolRoot, around: dirname(pool), reviews: canonical('/tmp') }; // /private/tmp on macOS
+  const own = dirname(pool) === temp ? pool : dirname(pool);
+  return { poolRoot, around: own, reviews: own };
 }
 
 /**

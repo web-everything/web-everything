@@ -44,9 +44,9 @@ const borrow = (n, name = 'review') => {
 /** Stop a run at `stage` ('evaluated': after the first look; 'claimed': the first one, lane 2, is locked, before the second look;
  *  'looked': after it, before the move;
  *  'checked': its lock was checked for the last time), do `during`, let it go on. */
-const pausedAt = async (stage, args, during) => {
+const pausedAt = async (stage, args, during, extra) => {
   const barrier = join(base, 'barrier');
-  const child = spawn(process.execPath, ['--import', preload, ...argv(args)], { cwd: base, timeout: 40_000, killSignal: 'SIGKILL', env: env({ LANE_POOL_TRIM_TEST_BARRIER: barrier, LANE_POOL_TRIM_TEST_BARRIER_AT: stage }) });
+  const child = spawn(process.execPath, ['--import', preload, ...argv(args)], { cwd: base, timeout: 40_000, killSignal: 'SIGKILL', env: env({ LANE_POOL_TRIM_TEST_BARRIER: barrier, LANE_POOL_TRIM_TEST_BARRIER_AT: stage, ...extra }) });
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', () => {});
@@ -59,12 +59,19 @@ const pausedAt = async (stage, args, during) => {
 beforeAll(() => {
   fixtureRoot = mkdtempSync(join(tmpdir(), 'lane-borrowers-fixture-'));
   preload = join(fixtureRoot, 'inject.mjs');
-  // Native module injection keeps fixture paths and host IO out of production branches.
+  // A fixed clock and host name, and no command but git. The look itself is the real one, in the fixture's own folders.
   writeFileSync(preload, `
-import { registerHooks, syncBuiltinESMExports } from 'node:module';
+import { syncBuiltinESMExports } from 'node:module';
 import cp from 'node:child_process';
 import os from 'node:os';
-import { readdirSync } from 'node:fs';
+import fs, { existsSync, readdirSync } from 'node:fs';
+// FIXTURE_LOCK_STUCK: lane 2's mutation lock cannot be released once the lane has no lease file any more.
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  if (process.env.FIXTURE_LOCK_STUCK && String(to).includes('.lane-2.lease-mutation-lock.released-')
+    && !existsSync(String(from).replace('.lane-2.lease-mutation-lock', 'lane-2/.git/.lane-lease'))) throw Error('made-up release fault');
+  return rename(from, to);
+};
 const clockStart = performance.now();
 const NativeDate = Date;
 globalThis.Date = class extends NativeDate {
@@ -86,17 +93,6 @@ cp.execFileSync = (command, args, options) => {
   return execute(command, args, { ...options, env: { ...process.env, ...options?.env } });
 };
 syncBuiltinESMExports();
-registerHooks({ load(url, context, next) {
-  if (url.endsWith('/lane-borrowers.mjs')) return { format: 'module', shortCircuit: true, source:
-    'export * from ' + JSON.stringify(url + '?fixture-original') + ';' +
-    'import { findLaneBorrowers as find } from ' + JSON.stringify(url + '?fixture-original') + ';' +
-    'import { dirname } from "node:path"; import { statSync } from "node:fs";' +
-    'export const borrowerPlaces = poolRoot => ({ poolRoot, around: dirname(poolRoot), reviews: dirname(poolRoot) });' +
-    'export const findLaneBorrowers = o => { let t = 0; return find({ ...o, uid: statSync(process.env.HOME).uid, now: () => t++ }); };' };
-  if (url.endsWith('/gh-rest-read.mjs')) return { format: 'module', shortCircuit: true,
-    source: 'export const ghRestGetPaged = () => []; export const ghRestGetJson = () => { throw Error("fixture gh unavailable"); };' };
-  return next(url, context);
-} });
 `);
   origin = join(fixtureRoot, 'origin.git');
   reference = join(fixtureRoot, 'reference');
@@ -233,6 +229,15 @@ describe('trim', () => {
     });
     expect(existsSync(lane(2))).toBe(true);
     expect(existsSync(marker(2))).toBe(false);
+  }, 60_000);
+
+  it('exits 1 when a mutation lock is left behind, and still finishes the other lanes', async () => {
+    const { status, out } = await pausedAt('evaluated', ['trim', '--max=0', '--json'], () => writeFileSync(join(lane(2), 'work.txt'), 'new'), { FIXTURE_LOCK_STUCK: '1' });
+    expect(status).toBe(1);
+    expect(JSON.parse(out).removed).toEqual([1]);
+    expect(existsSync(join(lane(2), 'work.txt'))).toBe(true);
+    expect(existsSync(join(poolDir(), '.lane-2.lease-mutation-lock'))).toBe(true);
+    nothingLeft();
   }, 60_000);
 
   it('a new borrower is refused while the lane is locked', async () => {
