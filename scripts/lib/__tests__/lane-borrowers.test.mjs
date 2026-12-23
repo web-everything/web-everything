@@ -258,6 +258,31 @@ describe('where it looks', () => {
     expect(of(lane)).toEqual([tree]);
   });
 
+  it('a link in the lane that any part of a path goes through: in the middle, behind a slash, in a git store', () => {
+    const out = join(base, 'elsewhere');
+    mkdirSync(join(out, 'sub'), { recursive: true });
+    link(out, join(lane, 'out'));
+    link(join(lane, 'out'), join(base, 'mid'));
+    link(`${join(base, 'mid')}/`, join(reviews, 'rev9.slash'));
+    link(join(base, 'mid', 'sub'), join(reviews, 'rev9.parent'));
+    link(join(lane, 'out'), join(review, 'store', '.git', 'objects'));
+    link(join(base, 'loop-b'), join(review, 'loop', 'node_modules'));
+    link(join(review, 'loop', 'node_modules'), join(base, 'loop-b'));
+    put(join(lane, 'alternates'));
+    link(join(lane, 'alternates'), join(review, 'listed', '.git', 'objects', 'info', 'alternates'));
+    expect(of(lane)).toEqual([join(review, 'listed'), join(review, 'store'), join(reviews, 'rev9.parent'), join(reviews, 'rev9.slash')].sort());
+  });
+
+  it('a linked worktree listed below a link that goes through the lane', () => {
+    const out = join(base, 'elsewhere');
+    put(join(out, 'tree', '.git'), 'gitdir: x\n');
+    link(out, join(lane, 'out'));
+    link(join(lane, 'out'), join(base, 'mid'));
+    put(join(lane, '.git', 'worktrees', 'w', 'gitdir'), `${join(base, 'mid', 'tree', '.git')}\n`);
+    // Listed at all, it needs the lane's git data; the path it is listed by is a second thing that would break.
+    expect(of(lane)).toEqual([join(out, 'tree'), join(base, 'mid', 'tree')].sort());
+  });
+
   it('not in other folders of the temp place', () => {
     link(join(lane, 'node_modules'), join(reviews, 'something', 'node_modules'));
     expect(of(lane)).toEqual([]);

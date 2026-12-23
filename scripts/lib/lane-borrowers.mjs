@@ -22,7 +22,7 @@
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { parseGitAlternates } from './lane-git-diet-cleanup.mjs';
 import { isUnderTest } from './under-test.mjs';
 
@@ -113,7 +113,7 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       }
     };
     const names = lanes.map((lane) => ({ lane, paths: [...new Set([resolve(lane), canonical(resolve(lane))])], id: followed(resolve(lane)) }));
-    const note = (copy, target, forms = [target, canonical(target)], shut = false) => {
+    const note = (copy, target, forms = [...passed(target), canonical(target)], shut = false) => {
       const through = new Set(forms.flatMap((f) => [...above(f, followed, shut)]));
       let own; // read only when needed. A copy that is a link into the lane is not the lane's own: the link is read.
       for (const { lane, paths, id } of names) {
@@ -131,21 +131,31 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
     // The path a link or a git file names. It is not tidied as text before it is followed: behind a link, `..` steps
     // back from where that link leads.
     const named = (from, text) => (isAbsolute(text) ? text : `${from}${sep}${text}`);
-    // Every path a link goes by, first to last: removing a lane on any of them breaks the link.
-    const hops = (path) => {
+    // What a look-up of a path passes, walked part by part as the system does, each link followed where it is met (also
+    // in the middle, or before a last slash): removing a lane at any of these breaks the path.
+    const passed = (path) => {
       const seen = [resolve(path)];
-      for (let p = path; seen.length <= 40 && there(p)?.isSymbolicLink();) {
-        const text = ifThere(() => readlinkSync(p));
-        if (text === null) break;
-        p = named(dirname(p), text);
-        seen.push(resolve(p));
+      let dir = parse(path).root;
+      const todo = path.split(sep).filter(Boolean);
+      for (let links = 0; todo.length;) {
+        const part = todo.shift();
+        if (part === '.') continue;
+        if (part === '..') { seen.push(dir); dir = dirname(dir); continue; }
+        const next = join(dir, part);
+        const text = there(next)?.isSymbolicLink() ? ifThere(() => readlinkSync(next)) : null;
+        if (text === null) { dir = next; continue; }
+        if (++links > 40) break; // the system gives up too
+        seen.push(next);
+        if (isAbsolute(text)) dir = parse(text).root;
+        todo.unshift(...text.split(sep).filter(Boolean));
       }
+      seen.push(dir);
       return seen;
     };
     // Follow it to the end and note where it leads, what it says and what it passes through.
     const follow = (copy, path) => {
       const real = canonical(path);
-      note(copy, real, [...hops(path), real]);
+      note(copy, real, [...passed(path), real]);
       return real;
     };
     // Follow a store's alternates to the end: a store in another place can itself borrow from a lane.
@@ -155,6 +165,7 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       for (const from of chain) {
         at = from;
         checkTime();
+        note(copy, join(from, 'info', 'alternates')); // the file, too, can be a link into a lane
         const text = plainFile(join(from, 'info', 'alternates'));
         for (const line of text ? parseGitAlternates(text) : []) {
           checkTime(); // one file can hold very many lines
@@ -240,9 +251,10 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
         if (text === undefined) continue;
         if (!/^[^\r\n\0]+\r?\n?$/.test(text)) throw new Error('a worktree gitdir file that names no folder');
         const listed = dirname(named(join(admin, name), text.replace(/\r?\n$/, '')));
-        if (there(listed)?.isSymbolicLink()) link(listed); // before it is resolved, as in `look`
         const copy = canonical(listed);
-        if (there(copy)) note(copy, lane);
+        if (!there(copy)) continue;
+        note(copy, lane);
+        follow(resolve(listed), listed); // the listed path can itself go through a lane, as in `look`
       }
     }
     // Lanes and other checkouts below `dir`, `deep` levels down.
