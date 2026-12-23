@@ -3,7 +3,7 @@
   "name": "CustomComment",
   "status": "active",
   "type": "Global",
-  "summary": "Base class for enhanced comments with lifecycle callbacks for comment-based directives.",
+  "summary": "Base class for enhanced comment nodes with lifecycle callbacks, used by comment-based directives. Extends Comment, stores parsed options and declares optional connected and disconnected callbacks invoked by the customComments registry. optionsChangedCallback is declared but is not invoked by the registry.",
   "projects": [
     "webdirectives"
   ]

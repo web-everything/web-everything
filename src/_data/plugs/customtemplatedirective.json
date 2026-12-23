@@ -3,7 +3,7 @@
   "name": "CustomTemplateDirective",
   "status": "concept",
   "type": "Global",
-  "summary": "Base class for template directives that control template instantiation and projection.",
+  "summary": "Deprecated and retired base class extending HTMLTemplateElement with options and lifecycle callbacks for template directives. Use CustomTemplateType for new directives. On connection, reflects the constructor name as a kebab-case is attribute and appends children supplied in options to the template content.",
   "projects": [
     "webdirectives"
   ]

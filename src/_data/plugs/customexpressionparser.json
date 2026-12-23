@@ -3,7 +3,7 @@
   "name": "CustomExpressionParser",
   "status": "active",
   "type": "Global",
-  "summary": "Standardizes how strings are parsed into executable expressions for use in data bindings.",
+  "summary": "Base contract for composable expression parsers used by attribute parsers to process expression content. tryParse returns parsed expression data and remaining text, or null when input does not match; an optional previous expression supports combinators such as pipes. Parsed expressions describe context and magic-value queries and may provide an evaluate method.",
   "projects": [
     "webexpressions"
   ]

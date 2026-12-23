@@ -3,7 +3,7 @@
   "name": "CustomAttribute",
   "status": "active",
   "type": "Global",
-  "summary": "Base class for creating behaviors, similar to HTMLElement, with lifecycle callbacks for attribute-based components.",
+  "summary": "Base class for attribute-driven behaviors with lifecycle callbacks similar to Custom Elements. Stores options, exposes the owner element, name and value, and synchronizes value changes to the attached element. Declares attachment, connection, activation, adoption, attribute-change and form lifecycle hooks; resolves its local name through the nearest customAttributes registry.",
   "projects": [
     "webbehaviors"
   ]

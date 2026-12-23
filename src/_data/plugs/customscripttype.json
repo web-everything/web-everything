@@ -3,7 +3,7 @@
   "name": "CustomScriptType",
   "status": "experimental",
   "type": "Global",
-  "summary": "Base class extending HTMLScriptElement with lifecycle callbacks for custom script types.",
+  "summary": "Base class extending HTMLScriptElement with lifecycle callbacks for custom script types. Stores parsed options and declares optional connected and disconnected callbacks invoked by the customScriptTypes registry. adoptedCallback is declared but is not invoked by the registry. Uses typed, inert script data blocks as declarative directive carriers, matched by their type value.",
   "projects": [
     "webinjectors",
     "webcontexts"
