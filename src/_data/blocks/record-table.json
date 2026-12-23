@@ -31,6 +31,7 @@
     { "name": "trend-text-hidden", "type": "boolean", "description": "On we-record-column. Hides the text beside a trend line from sight only." }
   ],
   "properties": [
+    { "name": "keys", "type": "array", "description": "On we-record-table. Optional. The host's key of each record, to find it again after a redraw. Never shown." },
     { "name": "values", "type": "array", "description": "On we-record-column. One value per record, in the order shown." },
     { "name": "absences", "type": "array", "description": "On we-record-column. Why a value is missing, at the same places as values." },
     { "name": "tones", "type": "array", "description": "On we-record-column. neutral, info, success, warning or error, at the same places." },

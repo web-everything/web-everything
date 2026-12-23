@@ -47,7 +47,7 @@
   ],
   "properties": [
     { "name": "link", "type": "object", "description": "On we-record-row. A view link object, an address, null or false." },
-    { "name": "absence", "type": "object", "description": "On tile and group. Why the value or heading is missing." },
+    { "name": "absence", "type": "object", "description": "On row, tile and group. Why the title, value or heading is missing." },
     { "name": "coverage", "type": "object", "description": "On we-record-tile. The used, of and missing counts of a figure." },
     { "name": "items", "type": "array", "description": "On we-record-items. The texts." }
   ],

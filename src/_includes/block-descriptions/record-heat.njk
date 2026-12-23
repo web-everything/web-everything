@@ -5,9 +5,16 @@
 <h3 id="record-heat-rules">Rules</h3>
 <ul>
   <li id="rh-1"><strong>RH-1 A table.</strong> The grid MUST be a table named by <code>caption</code>, with column and row headers, inside a named region the keyboard can reach and scroll. <code>row-label</code> and <code>column-label</code> say what the headers are. The <code>unit</code> stays visible even with <code>caption-hidden</code>. (WCAG 2.2 2.1.1)</li>
-  <li id="rh-2"><strong>RH-2 Input.</strong> <code>rows</code>, <code>columns</code>, <code>values</code>, <code>texts</code> and <code>absences</code> match by position and are set before the grid is connected. Rows and columns come in order of first appearance. The part MUST NOT sum or average records.</li>
+  <li id="rh-2"><strong>RH-2 Input.</strong> <code>rows</code>, <code>columns</code>, <code>values</code>, <code>texts</code> and <code>absences</code> match by position; <code>keys</code> are optional (RV-16). Rows and columns come in order of first appearance. The part MUST NOT sum or average records.</li>
   <li id="rh-3"><strong>RH-3 The number is written.</strong> Every value MUST be written in its cell, so the grid reads without the fill. The fill runs from none at zero to darkest at the largest value of this grid. The grid MUST say what value the darkest shade stands for, and the text stays readable on every shade. A wording in <code>texts</code> MUST state the same number. (WCAG 2.2 1.4.1, 1.4.3)</li>
   <li id="rh-4"><strong>RH-4 Gaps.</strong> A cell with no record or no value MUST say so (RV-1) and has no fill.</li>
   <li id="rh-5"><strong>RH-5 What has no place.</strong> A record with no row or column name MUST be counted on the grid. When two records name one cell, the grid shows the first; it MUST say that the others are not shown and count them, as in <em>2 records left out; 1 repeat ignored</em>. A value below zero or not a number is unreadable (RV-3).</li>
   <li id="rh-6"><strong>RH-6 Empty and places.</strong> With no cell the grid says its caption and the <code>empty</code> text, plus the counts of RH-5. A cell with a record carries <code>data-record</code> (RV-13).</li>
+</ul>
+
+<h3 id="record-heat-properties">Custom properties</h3>
+<p>Besides those of <a href="/blocks/record-table/#record-properties">all parts</a>:</p>
+<ul>
+  <li><code>--record-cell-padding</code>: space inside cells.</li>
+  <li><code>--series-1</code>: colour of the shade.</li>
 </ul>

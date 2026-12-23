@@ -7,10 +7,20 @@
   <li id="rl-1"><strong>RL-1 Lists.</strong> A record list and a set of tiles MUST be a list to assistive technology, named by <code>label</code>. Each row or tile is a list item, read from its own text and given no other name.</li>
   <li id="rl-2"><strong>RL-2 Rows and tiles.</strong> A row reads title, note, state word, then <code>end</code>. A tile reads label, value, partial count, then note. The title carries the row's link: <code>link</code> when given, else refused when <code>link-refused</code> is there, else <code>href</code>. So <code>href</code> never brings back a refused link.</li>
   <li id="rl-3"><strong>RL-3 Groups.</strong> A group MUST be named by a visible heading (<code>heading-level</code> 2 to 6, default 3) and hold its rows as a list. Its <code>count</code> stands beside the heading and is not part of the name. When a limit cut the group (<code>shown</code> below <code>count</code>), it MUST read <em>{shown} of {count}</em>, for example <em>2 of 12</em>. (UI-VIEW-070)</li>
-  <li id="rl-4"><strong>RL-4 Never blank.</strong> A missing tile value or group heading MUST be said with its reason (<code>absence</code>, RV-1). A missing row title MUST be said to be missing; rows have no input for its reason yet.</li>
-  <li id="rl-5"><strong>RL-5 Empty.</strong> A list, tile set or group with no record MUST say so, with <code>empty</code> or the part's own words for nothing, and MUST still say which list it is.</li>
+  <li id="rl-4"><strong>RL-4 Never blank.</strong> A missing row title, tile value or group heading MUST be said with its reason (<code>absence</code>, RV-1).</li>
+  <li id="rl-5"><strong>RL-5 Empty.</strong> A list, tile set or group with no record MUST say so, with <code>empty</code> or the part's own words for nothing. An empty list or tile set is no list to assistive technology but a group, still named by <code>label</code>.</li>
   <li id="rl-6"><strong>RL-6 Every record, in order.</strong> A part MUST show every record given, in that order. It MUST NOT sort, filter or merge; a search beside it may hide records (RV-14).</li>
-  <li id="rl-7"><strong>RL-7 Short texts.</strong> <code>we-record-items</code> lists the texts of <code>items</code> under its <code>label</code>. With <code>more</code> above 0 it MUST end by saying how many are not listed (<em>and 3 more</em>, or <em>3 not shown</em> when it lists none). With nothing at all it says <code>empty</code> or the part's own words for none. An item it cannot show MUST be counted or said (RV-3).</li>
-  <li id="rl-8"><strong>RL-8 Show more.</strong> When a limit cut records, the control MUST be one button the keyboard reaches, named with the number of records and with <code>of</code> when given, for example <em>Show 3 more in Open</em>. It MUST NOT be offered when nothing was cut. It stands outside the list it belongs to. (UI-VIEW-088)</li>
+  <li id="rl-7"><strong>RL-7 Short texts.</strong> <code>we-record-items</code> lists the texts of <code>items</code> under its <code>label</code>. With <code>more</code> above 0 it MUST end by saying how many are not listed (<em>and 3 more</em>, or <em>3 not shown</em> when it lists none). With nothing at all it says <code>empty</code> or the part's own words for none. An item it cannot show MUST be said in its place (RV-3). A <code>more</code> it cannot read is said as an unknown number.</li>
+  <li id="rl-8"><strong>RL-8 Show more.</strong> When a limit cut records, the control MUST be one button the keyboard reaches, named with the number of records and with <code>of</code> when given, for example <em>Show 3 more in Open</em>. It MUST NOT be offered when nothing was cut. A <code>count</code> it cannot read is said as unknown, and the button stays. It stands outside the list it belongs to. (UI-VIEW-088)</li>
   <li id="rl-9"><strong>RL-9 After show more.</strong> A press sends <code>record-more</code> (bubbling, composed, no detail). The host then shows the cut records after those shown, in order, and moves focus to the first one added, which it makes able to take focus. The opened state is not saved. (UI-VIEW-088)</li>
+</ul>
+
+<h3 id="record-list-properties">Custom properties</h3>
+<p>Besides those of <a href="/blocks/record-table/#record-properties">all parts</a>:</p>
+<ul>
+  <li><code>--record-gap</code>: space between rows and tiles, and between the pieces of a row.</li>
+  <li><code>--record-padding</code>: space inside a row or tile.</li>
+  <li><code>--record-heading-size</code>: text size of a group heading.</li>
+  <li><code>--record-value-size</code>: text size of a tile's value.</li>
+  <li><code>--record-note-size</code>: text size of notes and partial counts.</li>
 </ul>

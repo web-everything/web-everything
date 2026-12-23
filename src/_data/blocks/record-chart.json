@@ -30,7 +30,8 @@
     { "name": "notes", "type": "array", "description": "A short note per record." },
     { "name": "coverage", "type": "array", "description": "The used, of and missing counts of a figure." },
     { "name": "absences", "type": "array", "description": "Why a value is missing." },
-    { "name": "labelAbsences", "type": "array", "description": "Why a label is missing." }
+    { "name": "labelAbsences", "type": "array", "description": "Why a label is missing." },
+    { "name": "keys", "type": "array", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." }
   ],
   "webStandards": {
     "nonTextContent": {
