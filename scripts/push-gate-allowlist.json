@@ -183,7 +183,7 @@
     "scripts/lib/daemon-rebuild/adopt.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":15},
     "scripts/lib/daemon-rebuild/advisory-merge.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":17},
     "scripts/lib/daemon-rebuild/audited-tip.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":3},
-    "scripts/lib/daemon-rebuild/candidate.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":5},
+    "scripts/lib/daemon-rebuild/candidate.mjs": {"status":"pending-migration","reason":"S2: five existing unresolved git calls; worktree add now uses named gitAdd with its own checkout timeout instead of the shared git wrapper. It replaces the prior add call, preserving five reviewed sites; no push is introduced.","sites":5},
     "scripts/lib/daemon-rebuild/edge-fetch.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":6},
     "scripts/lib/daemon-rebuild/local-state.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":10},
     "scripts/lib/daemon-rebuild/overlay-main-sync.mjs": {"status":"pending-migration","reason":"S2: inspect existing raw or unresolved git calls and migrate push paths to authorized push.","sites":23},
