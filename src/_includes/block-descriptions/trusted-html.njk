@@ -12,14 +12,6 @@
 <p>
     Uses Custom Comments (e.g. <code>&lt;!-- trusted:html --&gt;</code>) to wrap content zones. All HTML injected within this boundary must pass through the specified policy. This integrates with the existing <code>Element.innerHTML</code> patch and <code>HTMLInjector</code> scope propagation.
 </p>
-<p>
-    The directive admits approved HTML and does not transform it. Trust makes that HTML the author's own
-    text, so a policy approving HTML from data MUST itself remove templates, comments, directive attributes
-    and binding attributes using an allowlist. This also applies to a <code>raw</code> paste.
-    An implementation may remove these parts from trusted HTML as well.
-    The directive's body is not read as expressions. Data in its template MUST be escaped text or sanitized
-    HTML: raw <code>&lt;/template&gt;</code> can end the body early.
-</p>
 
 <h3>Usage Example</h3>
 <we-code-view><pre><code class="language-html">&lt;!-- trusted:html policy="sanitize-user-content" --&gt;
@@ -32,17 +24,17 @@
 <p>
     Policies can be scoped hierarchically through the <code>HTMLInjector</code> system. A <code>CustomTrustedTypesRegistry</code> holds named policies, allowing different application zones to enforce different sanitization rules.
 </p>
-<we-code-view><pre><code class="language-typescript">// Register a policy in the injector
+<we-code-view><pre><code class="language-typescript">// Register a policy in the injector.
+// Approved HTML counts as your own text, so a policy for user content also removes what could start
+// a directive or an expression. The default options of DOMPurify keep templates and data-* attributes.
 trustedTypesRegistry.define('sanitize-user-content', {
-    // Default DOMPurify allowlist removes directive attributes and comments.
-    // Also remove templates and all data attributes (including hydration bindings).
     createHTML: (input) => DOMPurify.sanitize(input, {
         FORBID_TAGS: ['template'],
         ALLOW_DATA_ATTR: false
     })
 });
 
-// Author-owned HTML only; this policy MUST NOT approve HTML from data
+// Strict policy for admin zones. It approves its input unchanged, so pass it only HTML that you wrote.
 trustedTypesRegistry.define('admin-only', {
     createHTML: (input) => {
         if (!isAdmin()) throw new Error('Unauthorized');
