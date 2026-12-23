@@ -480,6 +480,53 @@ describe('PR-bound juror probe directories', () => {
       expect(result.status).toBe(Number(code)); expect(result.stdout).toBe(`TESTS ENDED (e1): exit ${code}\n`);
       expect(logText()).toContain(`tree end e1 exit ${code}\n`);
     });
+    it('failed audit-log writes refuse every command without accepting a result', () => {
+      const clock = '#!/bin/sh\nprintf \'%s\\n\' \'2026-12-01T20:00:00Z\'\n';
+      function refusesAppend(...args) {
+        const logPath = join(scratch, 'probe.log');
+        const before = fs.existsSync(logPath) ? logText() : null;
+        // Keep the log readable for last(), then cause a real append failure at the clock call.
+        // A directory refuses writes even when the test runner has elevated permissions.
+        shim('date', `#!/bin/sh
+if [ -f "$TMPDIR/probe.log" ]; then
+  mv "$TMPDIR/probe.log" "$TMPDIR/probe.log.before-write" || exit 1
+fi
+mkdir "$TMPDIR/probe.log" || exit 1
+printf '%s\\n' '2026-12-01T20:00:00Z'
+`);
+        try {
+          const result = refused(...args);
+          expect(result.stdout).toContain('the probe log could not be written');
+          expect(result.stdout).not.toContain('TESTS ENDED');
+          expect(statSync(logPath).isDirectory()).toBe(true);
+          if (before !== null) expect(readFileSync(join(scratch, 'probe.log.before-write'), 'utf8')).toBe(before);
+        } finally {
+          fs.rmdirSync(logPath);
+          if (before !== null) fs.renameSync(join(scratch, 'probe.log.before-write'), logPath);
+          shim('date', clock);
+        }
+      }
+      refusesAppend('save'); refused('start', 'e1'); ok('back');
+      refusesAppend('check'); refusesAppend('back'); refusesAppend('start', 'e1');
+      ok('start', 'e1'); refusesAppend('end', 'e1', '0'); refusesAppend('end', 'e1', '1');
+      refused('check'); refused('start', 'e2'); ok('end', 'e1', '0'); ok('back');
+      writeFileSync(join(tree, 'file.txt'), 'error\n'); refusesAppend('check'); ok('back');
+    });
+    it('end refuses real runner-launch failures without counting the error', () => {
+      saved();
+      writeFileSync(join(env.HOME, 'blocked-runner'), '#!/bin/sh\nprintf ran > "$HOME/tests-ran"\n', { mode: 0o644 });
+      function refusesLaunch(command, code) {
+        ok('start', 'e1'); const before = logText();
+        const launch = exec('sh', ['-c', command]); expect(launch.status).toBe(code);
+        const result = refused('end', 'e1', String(launch.status));
+        expect(result.stdout).not.toContain('TESTS ENDED'); expect(logText()).toBe(before);
+        expect(fs.existsSync(join(env.HOME, 'tests-ran'))).toBe(false);
+        refused('check'); refused('start', 'e2'); ok('back');
+      }
+      refusesLaunch('"$HOME/blocked-runner"', 126);
+      refusesLaunch('"$HOME/missing-runner"', 127);
+      ok('start', 'e1'); ok('end', 'e1', '0'); ok('back');
+    });
     it.each([undefined, '97', 'word'])('end refuses an invalid test exit code: %s', code => {
       saved(); ok('start', 'e1'); const before = logText();
       refused('end', 'e1', ...(code === undefined ? [] : [code])); expect(logText()).toBe(before);

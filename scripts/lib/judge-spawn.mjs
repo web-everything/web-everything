@@ -94,7 +94,7 @@ import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
 export const PROBE_TREE_SCRIPT = String.raw`H=<head commit>
 N=tree; if [ -e "$TMPDIR/tree2" ]; then N=tree2; fi
 T="$TMPDIR/$N"; L="$TMPDIR/probe.log"; C="$1"; E="$2"
-log() { printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$N" "$1" >> "$L"; }
+log() { printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$N" "$1" >> "$L" || no 'the probe log could not be written'; }
 last() { tail -n 1 "$L" 2>/dev/null | cut -d' ' -f2-; }
 no() { echo "PROBE REFUSED ($N): $1"; exit 97; }
 dirty() { log "not clean: $1"; no "$1"; }
@@ -133,7 +133,10 @@ case "$C" in
     case "$(last)" in "$N check ok"|"$N back ok") ;; *) no 'no clean check since the last run' ;; esac
     log "start $E" ;;
   end)
-    case "$3" in ''|97|*[!0-9]*) no 'the tests did not run, so there is no run to end' ;; esac
+    case "$3" in
+      ''|97|*[!0-9]*) no 'the tests did not run, so there is no run to end' ;;
+      126|127) no 'the test command could not be launched, so there is no run to end' ;;
+    esac
     [ "$(last)" = "$N start $E" ] || no 'this is not the run that was started last'
     log "end $E exit $3"; echo "TESTS ENDED ($E): exit $3"; exit "$3" ;;
   *) no 'unknown command' ;;
