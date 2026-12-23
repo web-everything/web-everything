@@ -283,7 +283,7 @@ describe('PR-bound juror probe directories', () => {
       'sh "$TMPDIR/probe.sh" back', 'Do this after the last error too.', 'with the name clean', 'use the name base',
       'Give each error its own name: e1, e2, e3', 'If you repeat an error, use its old name again.',
       'once, when the script accepted a start and an end', 'every other error you planned is left out',
-      'Exit code 97 with PROBE REFUSED', '"$TMPDIR/tree2"', 'make no third tree',
+      'Exit code 97 with PROBE REFUSED', 'only if the output names a failed test', 'also files that git ignores', '"$TMPDIR/tree2"', 'make no third tree',
       'already there from an earlier attempt', 'no saved', 'do not save one now',
       'Plant as many errors as you would have planted with more copies.', 'name the errors you left',
       'Planted errors: <n> run, <n> left out, one tree',
@@ -422,7 +422,7 @@ describe('PR-bound juror probe directories', () => {
       writeFileSync(join(tree, 'file.txt'), 'error\n'); refused('check'); expect(readFileSync(cleanFile())).toEqual(bytes);
       refused('save'); expect(readFileSync(cleanFile())).toEqual(bytes);
     });
-    it.each(['rev-parse', 'status', 'checkout'])('a failed git command is not clean: %s', operation => {
+    it.each(['rev-parse', 'status', 'ls-files', 'checkout'])('a failed git command is not clean: %s', operation => {
       // An empty legitimate status makes an empty failed status indistinguishable without its exit code.
       if (operation === 'status') fs.unlinkSync(join(tree, 'node_modules'));
       saved();
@@ -527,6 +527,37 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       refusesLaunch('"$HOME/missing-runner"', 127);
       ok('start', 'e1'); ok('end', 'e1', '0'); ok('back');
     });
+    it('a new file that git ignores is reported until it is deleted', () => {
+      mkdirSync(join(tree, 'build')); writeFileSync(join(tree, 'build/before.js'), 'made before save\n');
+      fs.appendFileSync(join(tree, '.git/info/exclude'), 'build/\nout/\n');
+      saved(); expect(readFileSync(cleanFile(), 'utf8')).toContain('ignored build/\n');
+      ok('start', 'e1'); mkdirSync(join(tree, 'out')); writeFileSync(join(tree, 'out/made.js'), 'built from e1\n'); ok('end', 'e1', '0');
+      refused('back'); refused('check'); refused('start', 'e2');
+      rmSync(join(tree, 'out'), { recursive: true }); ok('back'); ok('start', 'e2');
+    });
+    it('a check refuses when the probe log cannot be read, so an open run stays open', () => {
+      saved(); ok('start', 'e1'); const before = logText();
+      shim('tail', '#!/bin/sh\nexit 1\n');
+      expect(refused('check').stdout).toContain('the probe log could not be read'); refused('start', 'e2');
+      expect(logText()).toBe(before); fs.unlinkSync(join(root, 'bin/tail')); ok('end', 'e1', '0');
+    });
+    it('two starts at the same moment never give two accepted runs', () => {
+      saved();
+      // The other start appends its line between this start's look at the log and its own line.
+      shim('date', `#!/bin/sh
+printf '%s\\n' '2026-12-01T20:00:00Z tree start e2' >> "$TMPDIR/probe.log"
+printf '%s\\n' '2026-12-01T20:00:00Z'
+`);
+      expect(refused('start', 'e1').stdout).toContain('at the same moment');
+      expect(logText()).toMatch(/tree check ok\n.*tree start e2\n.*tree start e1\n$/);
+      refused('end', 'e2', '1'); refused('end', 'e1', '97'); refused('start', 'e3');
+      shim('date', "#!/bin/sh\nprintf '%s\\n' '2026-12-01T20:00:00Z'\n"); ok('back'); ok('start', 'e1');
+    });
+    it.each(['2', '75', '124', '125', '130', '137', '143', '255', '256', '257', '99999999999999999999'])('end refuses an exit code that finished tests do not give: %s', code => {
+      saved(); ok('start', 'e1'); const before = logText();
+      expect(refused('end', 'e1', code).stdout).not.toContain('TESTS ENDED'); expect(logText()).toBe(before);
+      ok('end', 'e1', '0');
+    });
     it.each([undefined, '97', 'word'])('end refuses an invalid test exit code: %s', code => {
       saved(); ok('start', 'e1'); const before = logText();
       refused('end', 'e1', ...(code === undefined ? [] : [code])); expect(logText()).toBe(before);
@@ -559,7 +590,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       ['M12', 'interrupted-run recovery is distinguishable from an ordinary check'],
     ])('%s turns the named script guarantee red: %s', id => {
       const replacements = {
-        M3: ['case "$(last)" in "$N check ok"|"$N back ok") ;; *) no \'no clean check since the last run\' ;; esac', ':'],
+        M3: ['case "$p" in "$N check ok"|"$N back ok") ;; *) no \'no clean check since the last run\' ;; esac', ':'],
         M4: [' --untracked-files=all', ''],
         M5: [' --force', ''],
         M6: ['N=tree; if [ -e "$TMPDIR/tree2" ]; then N=tree2; fi', 'N=tree'],
@@ -567,7 +598,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
         M8: ["[ -s \"$T.clean\" ] || dirty 'no saved clean state'", '[ -s "$T.clean" ] || { S=$(state); printf \'%s\\n\' "$S" > "$T.clean"; }'],
         M9: ['printf \'%s -> %s\\n\' "$p" "$t"', 'printf \'%s\\n\' "$p"'],
         M10: ['s=$(git -C "$T" status --porcelain --untracked-files=all) || return 1', 's=$(git -C "$T" status --porcelain --untracked-files=all)'],
-        M11: ["''|97|*[!0-9]*)", "''|*[!0-9]*)"],
+        M11: ['0|1) ;;', '0|1|97) ;;'],
         M12: ['log "$C ok"', 'log "check ok"'],
       };
       const [from, to] = replacements[id];

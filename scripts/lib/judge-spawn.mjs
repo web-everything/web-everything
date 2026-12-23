@@ -95,14 +95,16 @@ export const PROBE_TREE_SCRIPT = String.raw`H=<head commit>
 N=tree; if [ -e "$TMPDIR/tree2" ]; then N=tree2; fi
 T="$TMPDIR/$N"; L="$TMPDIR/probe.log"; C="$1"; E="$2"
 log() { printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$N" "$1" >> "$L" || no 'the probe log could not be written'; }
-last() { tail -n 1 "$L" 2>/dev/null | cut -d' ' -f2-; }
+last() { l=$(tail -n 1 "$L" 2>/dev/null) || return 1; printf '%s\n' "$l" | cut -d' ' -f2-; }
 no() { echo "PROBE REFUSED ($N): $1"; exit 97; }
 dirty() { log "not clean: $1"; no "$1"; }
 state() {
   h=$(git -C "$T" rev-parse HEAD) || return 1
   [ "$h" = "$H" ] || return 1
   s=$(git -C "$T" status --porcelain --untracked-files=all) || return 1
+  i=$(git -C "$T" ls-files --others --ignored --exclude-standard --directory) || return 1
   printf '%s\n' "$h"
+  [ -z "$i" ] || printf 'ignored %s\n' "$i"
   [ -n "$s" ] || return 0
   printf '%s\n' "$s" | while IFS= read -r l; do
     case "$l" in '?? node_modules'|'?? '*/node_modules) ;; *) exit 1 ;; esac
@@ -114,7 +116,7 @@ state() {
 check() {
   [ -s "$T.clean" ] || dirty 'no saved clean state'
   S=$(state) || dirty 'git failed, another commit is checked out, or a file differs'
-  [ "$S" = "$(cat "$T.clean")" ] || dirty 'the tree differs from its saved clean state'
+  [ "$S" = "$(cat "$T.clean")" ] || dirty 'the tree differs from its saved clean state; git status --ignored shows added files'
   log "$C ok"; echo "CLEAN ($N)"
 }
 case "$C" in
@@ -124,19 +126,19 @@ case "$C" in
     (set -C; printf '%s\n' "$S" > "$T.clean") || no 'the clean state could not be saved'
     log saved ;;
   check)
-    case "$(last)" in *' start '*) no 'a run has not ended' ;; esac
+    p=; [ ! -e "$L" ] || p=$(last) || no 'the probe log could not be read'
+    case "$p" in *' start '*) no 'a run has not ended' ;; esac
     check ;;
   back)
     git -C "$T" checkout --quiet --force --detach "$H" || dirty 'git could not go back to the head commit'
     check ;;
   start)
-    case "$(last)" in "$N check ok"|"$N back ok") ;; *) no 'no clean check since the last run' ;; esac
-    log "start $E" ;;
+    p=$(last)
+    case "$p" in "$N check ok"|"$N back ok") ;; *) no 'no clean check since the last run' ;; esac
+    log "start $E"
+    [ "$(tail -n 2 "$L" | head -n 1 | cut -d' ' -f2-)" = "$p" ] || no 'another command used the log at the same moment' ;;
   end)
-    case "$3" in
-      ''|97|*[!0-9]*) no 'the tests did not run, so there is no run to end' ;;
-      126|127) no 'the test command could not be launched, so there is no run to end' ;;
-    esac
+    case "$3" in 0|1) ;; *) no 'only exit code 0 or 1 can come from finished tests, so there is no run to end' ;; esac
     [ "$(last)" = "$N start $E" ] || no 'this is not the run that was started last'
     log "end $E exit $3"; echo "TESTS ENDED ($E): exit $3"; exit "$3" ;;
   *) no 'unknown command' ;;
@@ -164,8 +166,10 @@ export const PROBE_ONE_TREE_RULE = [
   'Give each error its own name: e1, e2, e3 and so on. If you repeat an error, use its old name again. An error counts',
   'as run, once, when the script accepted a start and an end for it; every other error you planned is left out.',
   '',
-  'Exit code 97 with PROBE REFUSED means that the script refused. It is never a test result. If the tree is not clean,',
-  'delete what you added or repair the node_modules link, and run back again. A result counts only if the script',
+  'Exit code 97 with PROBE REFUSED means that the script refused. It is never a test result. Exit code 1 shows a caught',
+  'error only if the output names a failed test, and exit code 0 counts only if the output shows that tests ran.',
+  'If the tree is not clean, delete what you or the tests added, also files that git ignores, or repair the',
+  'node_modules link, and run back again. A result counts only if the script',
   'accepted its start and its end; otherwise run that error again.',
   'If "$TMPDIR/tree" cannot be put back, make one fresh tree, "$TMPDIR/tree2", the same way, run save and check for it,',
   'and go on there. If "$TMPDIR/tree2" cannot be put back either, plant no more errors and make no third tree.',

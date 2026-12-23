@@ -3396,12 +3396,15 @@ only to the tmp-hygiene sweeper, after its separate holder-detection and activat
 
 Every audit-log append must succeed before a command is accepted or announces `CLEAN` or
 `TESTS ENDED`; an append failure refuses with exit 97. Repair logging, then use `back` to
-recover and repeat the affected run; an unrecorded start or end never counts. `end` also
-refuses shell launch failures 126 (cannot execute) and 127 (command not found): repair the
-runner, return with `back`, and repeat the error. The hermetic `failed audit-log writes
+recover and repeat the affected run; an unrecorded start or end never counts. `end` accepts
+only exit codes 0 and 1, the two that finished tests give. Every other code means that the tests
+did not run to their end: 75, 124 and 125 from the heavy-admission queue, 126 and 127 from the shell,
+128 and more for a stopped runner. Return with `back` and repeat the error. Of two starts at the
+same moment at most one is accepted, and a log that cannot be read refuses a check. The hermetic `failed audit-log writes
 refuse every command without accepting a result` and `end refuses real runner-launch
 failures without counting the error` tests in `judge-spawn-probe-dir.test.mjs` cover these
-closed paths. Ignored files remain outside the saved clean-state check, as the design accepts.
+closed paths. The saved clean state also names the files and folders that git ignores: a new one is a
+leftover. A changed file inside an ignored folder that was there at `save` is not seen.
 
 Review seats use independent shallow pinned checkouts: a released lane's objects cannot be
 borrowed safely across reset/GC. Own the scratch immediately after allocation, clean failed
