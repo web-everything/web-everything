@@ -42,7 +42,8 @@ it can never go stale.
 For every vector in the array, a conformance harness MUST:
 
 1. Invoke the candidate renderer with `input` (the directive-region source) and `data` (the render context)
-   and capture its emitted output as a string.
+   and capture its emitted output as a string. Only when the renderer does not implement the directive of the
+   vector may the harness skip it, and then it MUST report the vector as skipped, never as passed.
 2. Compare that output to `expectedHtml` with **strict byte/codepoint equality** — not semantic HTML
    equivalence, not a DOM diff, not whitespace-insensitive comparison. A single differing byte (including
    marker space-padding, line endings, or attribute-quote style) is a **failure**, not a near-pass.
@@ -51,14 +52,68 @@ For every vector in the array, a conformance harness MUST:
 4. Treat every vector independently — the suite has no ordering dependency and no shared renderer state
    across vectors (each is a fresh `(input, data) → output` call).
 5. Report **all** failing vector `id`s, not just the first — a harness run's result is
-   `{ passed: string[], failed: { id: string, got: string, want: string }[] }` or equivalent; a renderer is
-   conformant iff `failed` is empty.
+   `{ passed: string[], failed: { id: string, got: string, want: string }[], skipped: string[] }` or
+   equivalent; a renderer is conformant for the directives it implements iff `failed` is empty and `passed` is
+   not. A claim of conformance MUST name the skipped directives.
 
-Nothing beyond producing `expectedHtml` bytes from `(input, data)` is graded here — the wire-format grammar
+The golden-vector comparison grades the `expectedHtml` bytes from `(input, data)` — the wire-format grammar
 itself (marker space-padding, `data-key`, the `count`/`key-hash`/`condition`/`value` state-token layout) is
 already baked into `expectedHtml`; a harness does not need to re-derive or separately validate it (that is
 `assertSsrWireSuite`'s job on the WE/TS side, already run before this file is generated — see
 `webdirectives-ssr.vectors.ts`).
+
+## Reference: escaping of values
+
+Every value written from `data` is escaped (except by a directive that admits markup by name, such as
+`trusted:html`, and only after the check that this directive states), in text, in attribute values and in `data-key`, with exactly six
+replacements, `&` first: `&` to `&amp;`, `<` to `&lt;`, `>` to `&gt;`, `"` to `&quot;`, `'` to `&#39;`, and
+carriage return (U+000D) to `&#13;`. Do not normalize line endings: CRLF becomes `&#13;` followed by
+the original LF (U+000A), and a literal `&#13;` in data becomes `&amp;#13;`. This preserves key identity
+through HTML parsing, which would otherwise normalize raw CR and CRLF to LF. The
+template's own markup is not escaped. `key-hash` is computed over the keys **before** escaping.
+Projected keys must contain only Unicode scalar values and no U+0000. A renderer must report an error
+before emitting a keyed region containing NUL or isolated UTF-16 surrogates, which HTML cannot preserve.
+`webdirectives-ssr/for-each/values-and-keys-escaped` and `webdirectives-ssr/if/value-escaped` pin the bytes.
+`webdirectives-ssr/switch/value-escaped`, `webdirectives-ssr/resource-loader/value-escaped` and
+`webdirectives-ssr/defer/placeholder-value-escaped` also pin escaping in both text and attributes, including CR
+and literal entity text. The suite coverage test requires an interpolated value containing all five HTML
+metacharacters for every represented directive.
+`webdirectives-ssr/for-each/carriage-returns-preserved` and `webdirectives-ssr/if/carriage-returns-preserved`
+also pin CR, LF, CRLF and literal character-reference text in keys, text and attribute values.
+The `if/value-escaped` vector also requires quotes around an initially unquoted attribute containing a
+data value with spaces. This format states an expected output only: that a value must not be written
+inside a script, for example, has no vector yet.
+Expression-like data is literal: neither the server nor the hydrating client may parse server-emitted values
+or keys as expressions, including during an explicit upgrade. `webdirectives-ssr/for-each/expression-like-data`
+pins literal expression delimiters in values and keys; it does not grade the client hydration implementation.
+
+## Required implementation gates beyond the golden bytes
+
+Harness and renderer implementations MUST also supply the following named executable tests. These are
+implementation-owned gates, not assertions made by WE's golden-schema tests:
+
+- **supported directive failures cannot be skipped**: declare `if` supported, return incorrect bytes and
+  separately throw a rendering error; both runs must report the vector id as failed, never skipped.
+- **an all-skipped suite is not conformant**: declare no directives supported; every id must be skipped,
+  none passed, and the conformance verdict must be false.
+- **conformance reports identify skipped directives**: mix a passing supported `if` vector with an
+  unsupported `resource:loader` vector; report its skipped id and directive, and restrict the conformance
+  claim to `if`. An unsupported directive must never be reported as passed.
+- **rejects invalid projected keys before emitting keyed-region bytes**: capture every write for NUL,
+  isolated high-surrogate and isolated low-surrogate keys, with a valid row before the invalid row as well
+  as with the invalid row first. Assert a rendering error and zero region bytes, including opening markers.
+  A string-returning renderer must throw without returning a partial region. Valid surrogate pairs remain valid.
+- **escaping cannot be disabled**: run the escaping vectors through every supported renderer configuration,
+  including legacy escaping or raw-output options; require identical escaped bytes, or explicit rejection
+  of the prohibited configuration before rendering. An accepted configuration cannot bypass escaping.
+- **unchecked markup directives escape or report unsupported**: exercise both `trusted:html` and
+  `sanitize:content` with missing and failing checks. A renderer unable to perform the required check must
+  emit escaped text or explicitly report the directive unsupported, never unchecked markup. If the renderer
+  performs the check and the value fails it, assert rejection or escaped output, never unchecked markup.
+
+The current vector schema encodes successful HTML only. Expected-error vectors and their transport for
+NUL and isolated-surrogate keys remain tracked as `SSR-EXPECTED-ERROR` in backlog 3534; until that extension
+lands, the capture-writes gate above is still required. Running WE's schema validator alone cannot satisfy it.
 
 ## Reference: the `key-hash` algorithm
 

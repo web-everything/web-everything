@@ -1,0 +1,4 @@
+{
+  "$comment": "Private policy transport only. Provision an owner-only file outside checkouts; no tracked path or fallback. No caller is wired until S3.",
+  "privatePublishPolicy": { "transport": "env", "envVar": "WE_PRIVATE_PUBLISH_POLICY_FILE" }
+}

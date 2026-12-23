@@ -455,7 +455,7 @@ boundary observe the difference?*
    per-language client.
 3. **Conformance vectors are WE-owned data, not impl** (the `#817/#899` protocol-plus-vectors pattern): a
    fixture set `(input tree + data) → exact expected HTML bytes` (markers incl. space-padding, `data-key`,
-   state tokens). **Every** language's renderer passes the same vectors; that — not code reuse — is what
+   state tokens). **Every** language's renderer passes the same vectors for the directives it implements; that — not code reuse — is what
    makes renderers interchangeable. A **reference renderer** (Node first) defines the vectors and is their
    oracle; later languages validate against them.
 4. **Render internals are a per-impl black box.** How a given server builds the tree before emitting the
@@ -466,8 +466,19 @@ boundary observe the difference?*
 5. **Per-impl ≠ standard change.** Escalating an internal encoding to something observable (e.g. moving
    state from in-marker tokens to a `<script type="application/json">` side-channel) is a *standard*
    amendment (+ vector update), not a silent per-impl move.
+6. **A value from data is text, never markup.** Every renderer escapes it in text, in attribute values and in
+   `data-key`, with the same six replacements in every position and no option to turn that off. Carriage return
+   (U+000D) is written as `&#13;`, preserving CR, LF and CRLF as distinct values through HTML parsing. Only a
+   directive that admits markup by name (`trusted:html`, `sanitize:content`) writes a value as markup, and only
+   after the check that it states; a renderer that cannot do the check escapes the value or does not implement it.
+   `key-hash` is computed over the keys before escaping and without normalizing line endings. Projected keys
+   containing NUL or isolated UTF-16 surrogates are rejected before the keyed region is emitted; HTML cannot
+   preserve them. Expression-like values and keys stay literal; neither server rendering nor client hydration
+   (including an explicit upgrade) parses them a second time. The exact text is in the wire format; the escaping
+   vectors pin the bytes for every represented directive, including deferred placeholders and resolved resources.
 
-**Lineage:** #2030 (foundational call — the five prepped "forks" collapse: four are conforming black-box
+**Lineage:** #3534/#3678 (point 6: follows from the rule of Web Expressions that a server emits values as plain
+text) · #2030 (foundational call — the five prepped "forks" collapse: four are conforming black-box
 impl, the external I/O is the standard) · #1971/#2005 (webdirectives SSR epic + foundational surface) ·
 #817/#899 (protocol-plus-vectors, data-not-impl) · #1282 ([WE holds zero implementation](#constellation-placement)).
 

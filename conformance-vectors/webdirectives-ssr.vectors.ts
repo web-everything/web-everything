@@ -10,7 +10,8 @@
  * boundary — not the render code, which doesn't port. So — unlike the interaction-script behavioral vectors
  * (`schema.ts`) and like the `webdocs` Doc-Spec suite — each vector is a declarative
  * input + expected-output-bytes pair ({@link SsrWireVector}): a conforming renderer is conformant iff its
- * emitted string equals `expectedHtml` byte-for-byte for every vector.
+ * emitted string equals `expectedHtml` byte-for-byte for every vector
+ * of a directive it implements.
  *
  * WE owns the vectors + the structural schema validator (this file); the runtime *renderer/oracle* that
  * produces the bytes is FUI's Node reference renderer (#2064) and, later, per-language natives (#2069) —
@@ -112,6 +113,127 @@ export const webdirectivesSsrSuite: SsrWireVectorSuite = {
       expectedHtml:
         '<!-- control:for-each items="users" key="id" count="0" -->\n' +
         '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/for-each/values-and-keys-escaped',
+      description:
+        'Every value is text, never markup: `&`, `<`, `>`, `"` and `\'` are escaped (`&` first) in text, in an ' +
+        'attribute value and in `data-key`, and a value that already looks escaped is escaped again. `key-hash` ' +
+        'is computed over the keys BEFORE escaping (#3534).',
+      input:
+        '<template is="for-each" items="users" key="id">' +
+        '<div class="user-row" title="{{name}}">{{name}}</div>' +
+        '</template>',
+      data: {
+        users: [
+          { id: 'k"<1>', name: '<b title="x">A & B\'s</b>' },
+          { id: "k'&2", name: '&lt;' },
+        ],
+      },
+      // key-hash: DJB2 of the unescaped keys, `k"<1>,k'&2` = 59599f4b
+      expectedHtml:
+        '<!-- control:for-each items="users" key="id" count="2" key-hash="59599f4b" -->\n' +
+        '<div class="user-row" title="&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;" ' +
+        'data-key="k&quot;&lt;1&gt;">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;</div>\n' +
+        '<div class="user-row" title="&amp;lt;" data-key="k&#39;&amp;2">&amp;lt;</div>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/if/value-escaped',
+      description:
+        'A value inside a live `if` branch is escaped in text and in an initially unquoted attribute, whose output must be quoted. Kept apart ' +
+        'because some renderers own `if` and not `for-each` (#3534).',
+      input:
+        '<template is="if" condition="show">' +
+        '<p title={{note}}>{{note}}</p>' +
+        '</template>',
+      data: { show: true, note: '<b title="x">A & B\'s</b>' },
+      expectedHtml:
+        '<!-- control:if condition="show" -->\n' +
+        '<p title="&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;">' +
+        '&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;</p>\n' +
+        '<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/switch/value-escaped',
+      description: 'The selected switch branch escapes resolved values in text and attributes, including CR and literal entity text; inactive branches remain absent.',
+      input:
+        '<template is="switch" value="status">' +
+        '<case when="active"><p title="{{note}}">{{note}}</p></case>' +
+        '<case when="idle"><p>INACTIVE</p></case></template>',
+      data: { status: 'active', note: '<b title="x">A & B\'s</b>\r&amp;' },
+      expectedHtml:
+        '<!-- control:switch value="status" -->\n' +
+        '<p title="&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;">' +
+        '&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</p>\n' +
+        '<!-- /control:switch -->',
+    },
+    {
+      id: 'webdirectives-ssr/resource-loader/value-escaped',
+      description: 'Resolved resource data is escaped in text and attributes, including CR and literal entity text.',
+      input:
+        '<template is="resource:loader" name="user-profile">' +
+        '<user-card title="{{profile.name}}">{{profile.name}}</user-card></template>',
+      data: { profile: { name: '<b title="x">A & B\'s</b>\r&amp;' } },
+      expectedHtml:
+        '<!-- resource:loader name="user-profile" -->\n' +
+        '<user-card title="&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;">' +
+        '&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</user-card>\n' +
+        '<!-- /resource:loader -->',
+    },
+    {
+      id: 'webdirectives-ssr/defer/placeholder-value-escaped',
+      description: 'The server-rendered defer placeholder escapes values in text and attributes, including CR and literal entity text; deferred content remains absent.',
+      input:
+        '<template is="defer" on="visible">' +
+        '<placeholder><p title="{{note}}">{{note}}</p></placeholder>' +
+        '<content><article>DEFERRED</article></content></template>',
+      data: { note: '<b title="x">A & B\'s</b>\r&amp;' },
+      expectedHtml:
+        '<!-- defer on="visible" -->\n' +
+        '<p title="&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;">' +
+        '&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</p>\n' +
+        '<!-- /defer -->',
+    },
+    {
+      id: 'webdirectives-ssr/for-each/expression-like-data',
+      description: 'Expression-like keys and values, including delimiters assembled from adjacent values, are emitted verbatim in text and attributes, never evaluated a second time.',
+      input: '<template is="for-each" items="users" key="id"><p title="{{name}}">{{name}}|{{left}}{{right}}</p></template>',
+      data: {
+        users: [{ id: '{{otherField}}', name: '{{otherField}}', left: '{', right: '{otherField}}', otherField: 'SECOND_PASS' }],
+        otherField: 'SECOND_PASS',
+      },
+      expectedHtml:
+        '<!-- control:for-each items="users" key="id" count="1" key-hash="aae9a3e3" -->\n' +
+        '<p title="{{otherField}}" data-key="{{otherField}}">{{otherField}}|{{otherField}}</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/for-each/carriage-returns-preserved',
+      description:
+        'CR, LF, CRLF and literal character-reference text retain distinct identities in keys, text and attributes. ' +
+        'CR is written as &#13;, LF is unchanged, and key-hash uses the original keys without line-ending normalization.',
+      input: '<template is="for-each" items="xs" key="id"><p title="{{id}}">{{id}}</p></template>',
+      data: { xs: [{ id: 'a\rb' }, { id: 'a\nb' }, { id: 'a\r\nb' }, { id: 'a&#13;b' }] },
+      // DJB2 of the original keys, including their original CR/LF code units.
+      expectedHtml:
+        '<!-- control:for-each items="xs" key="id" count="4" key-hash="bc262bf5" -->\n' +
+        '<p title="a&#13;b" data-key="a&#13;b">a&#13;b</p>\n' +
+        '<p title="a\nb" data-key="a\nb">a\nb</p>\n' +
+        '<p title="a&#13;\nb" data-key="a&#13;\nb">a&#13;\nb</p>\n' +
+        '<p title="a&amp;#13;b" data-key="a&amp;#13;b">a&amp;#13;b</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/if/carriage-returns-preserved',
+      description:
+        'An if-only renderer also preserves CR, LF, CRLF and literal character-reference text in text and attributes.',
+      input: '<template is="if" condition="show"><p title={{note}}>{{note}}</p></template>',
+      data: { show: true, note: '\r|\n|\r\n|&#13;' },
+      expectedHtml:
+        '<!-- control:if condition="show" -->\n' +
+        '<p title="&#13;|\n|&#13;\n|&amp;#13;">&#13;|\n|&#13;\n|&amp;#13;</p>\n' +
+        '<!-- /control:if -->',
     },
     {
       id: 'webdirectives-ssr/if/true-branch-emitted',
@@ -277,6 +399,26 @@ export function djb2KeyHash(keySequence: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
+/** The six replacements of the wire format, `&` first; preserve CR through HTML parsing (#3534). */
+const escapeValue = (text: string): string =>
+  text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/\r/g, '&#13;');
+
+/** Undo the six replacements of the wire format (`&amp;` last), so a `data-key` reads as the key it was written from. */
+const unescapeValue = (text: string): string =>
+  text
+    .replace(/&#13;/g, '\r')
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+
 /**
  * Dependency-free structural validator — the WE half of the kit's "schema + verifier" for the SSR wire
  * format. Asserts the suite is well-formed AND that each golden's `expectedHtml` obeys the normative marker
@@ -291,7 +433,9 @@ export function djb2KeyHash(keySequence: string): string {
  *     so a vector can't accidentally pin output-as-input;
  *   - **state-token layout (#2065):** a `control:for-each` open marker MUST carry a `count="N"` token (item
  *     count), and when the list is non-empty MUST carry a `key-hash="<hex8>"` token (DJB2 of the
- *     comma-joined `data-key` values extracted from the golden's `expectedHtml`).
+ *     comma-joined `data-key` values extracted from the golden's `expectedHtml`, read back to the keys
+ *     before escaping, #3534); every `data-key` is escaped with exactly the six replacements.
+ *     Keys cannot contain NUL or isolated UTF-16 surrogates, which HTML cannot preserve.
  *
  * Validates *shape + grammar*, never renders — grading a renderer's emitted bytes against `expectedHtml` is
  * the renderer/oracle's job (#2064).
@@ -347,7 +491,14 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
       if (!countMatch)
         throw new SsrWireSchemaError(label, `vector "${v.id}" \`control:for-each\` open marker missing \`count\` state token`);
       const count = Number(countMatch[1]);
-      const dataKeys = [...v.expectedHtml.matchAll(/\bdata-key="([^"]*)"/g)].map((m) => m[1]);
+      const writtenKeys = [...v.expectedHtml.matchAll(/\bdata-key="([^"]*)"/g)].map((m) => m[1]);
+      const dataKeys = writtenKeys.map(unescapeValue);
+      // In Unicode mode, a surrogate pair is one scalar value and does not match this range.
+      if (dataKeys.some((key) => /[\u0000\uD800-\uDFFF]/u.test(key)))
+        throw new SsrWireSchemaError(label, `vector "${v.id}" \`data-key\` contains NUL or an isolated UTF-16 surrogate, which HTML cannot preserve`);
+      const badKey = writtenKeys.find((written, i) => written !== escapeValue(dataKeys[i]));
+      if (badKey !== undefined)
+        throw new SsrWireSchemaError(label, `vector "${v.id}" \`data-key\` "${badKey}" is not escaped as the wire format states`);
       if (count !== dataKeys.length)
         throw new SsrWireSchemaError(label, `vector "${v.id}" \`count\` state token (${count}) does not match data-key count (${dataKeys.length})`);
       if (count > 0) {
