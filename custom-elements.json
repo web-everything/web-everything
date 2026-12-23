@@ -1285,7 +1285,7 @@
               },
               "apgTreeGrid": {
                 "status": "W3C WAI-ARIA APG",
-                "pattern": "`role=\"treegrid\"` — a grid whose rows form a hierarchy: each row carries `aria-level`, expandable parent rows carry `aria-expanded`, and Right/Left arrow expand/collapse before falling back to cell movement",
+                "pattern": "`role=\"treegrid\"` — a grid whose rows form a hierarchy: each row carries `aria-level`, expandable parent rows carry `aria-expanded`, and Right/Left arrow expand/collapse the row that has focus; when a cell has focus they move one cell",
                 "adoption": "Treegrid is a HIERARCHY PROJECTION on this same grid (#1411, not a new block): the rows are the Hierarchy intent's flatten-to-visible projection (each row carries `aria-level` + `aria-expanded`), the grid switches `role=\"grid\"`→`role=\"treegrid\"`, and the movement engine layers the Right/Left arbitration rule below over the unchanged cell-navigation model",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/treegrid/"
               }

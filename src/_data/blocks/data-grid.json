@@ -41,7 +41,7 @@
     },
     "apgTreeGrid": {
       "status": "W3C WAI-ARIA APG",
-      "pattern": "`role=\"treegrid\"` — a grid whose rows form a hierarchy: each row carries `aria-level`, expandable parent rows carry `aria-expanded`, and Right/Left arrow expand/collapse before falling back to cell movement",
+      "pattern": "`role=\"treegrid\"` — a grid whose rows form a hierarchy: each row carries `aria-level`, expandable parent rows carry `aria-expanded`, and Right/Left arrow expand/collapse the row that has focus; when a cell has focus they move one cell",
       "adoption": "Treegrid is a HIERARCHY PROJECTION on this same grid (#1411, not a new block): the rows are the Hierarchy intent's flatten-to-visible projection (each row carries `aria-level` + `aria-expanded`), the grid switches `role=\"grid\"`→`role=\"treegrid\"`, and the movement engine layers the Right/Left arbitration rule below over the unchanged cell-navigation model",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/treegrid/"
     }
@@ -74,9 +74,9 @@
       "default": "hierarchy projection on this block, role=treegrid"
     },
     "rightLeftArbitration": {
-      "description": "Right/Left arrows arbitrate between hierarchy expand/collapse and cell movement: on a COLLAPSED parent row's first interactive position, Right expands (and Left on an EXPANDED parent collapses); otherwise Right/Left fall back to the grid's cell-movement",
-      "rationale": "The APG treegrid rule: Right on a collapsed parent expands it; Right on an already-expanded parent (or a leaf) moves to the next cell; Left on an expanded parent collapses it, Left on a collapsed/leaf row moves to the previous cell (and, at the row start, to the parent row). This makes one key set serve both the tree axis and the grid axis without a mode switch — the single net-new behaviour over the base grid. Conformance vector: `treegrid-arbitration`.",
-      "default": "expand/collapse when the focused parent's state changes; else cell-movement fallback"
+      "description": "Right/Left arrows arbitrate between hierarchy expand/collapse and cell movement: with focus in the hierarchy column, Right on a COLLAPSED parent row expands it and Left on an EXPANDED parent row collapses it; everywhere else Right/Left are the grid's cell-movement. The hierarchy column is the one whose cells show the nesting. A grid MUST find it in this order: the column that the author set; else the column whose cells hold the expand control; else the first column",
+      "rationale": "In the hierarchy column: Right on a collapsed parent expands it; Right on an already-expanded parent (or a leaf) moves to the next cell; Left on an expanded parent collapses it, Left on a collapsed/leaf row moves to the previous cell (and, at the row start, to the parent row). APG lets the arrows expand and collapse when a row has focus, and only move when a cell has focus. This grid focuses cells only, so the cell in the hierarchy column takes the row's part; this is an addition of this standard. For a grid that focuses cells only, APG folds with Enter on the cell that carries the expanded state; a grid may offer Enter in the hierarchy column too. In another column an arrow that folds the row would be a surprise: the user is reading along the row, and Left would hide its children instead of moving. This makes one key set serve both the tree axis and the grid axis without a mode switch — the single net-new behaviour over the base grid. Conformance vector: `treegrid-arbitration`.",
+      "default": "expand/collapse from the hierarchy column when the focused parent's state changes; else cell-movement fallback"
     }
   },
   "frameworkComparison": {
