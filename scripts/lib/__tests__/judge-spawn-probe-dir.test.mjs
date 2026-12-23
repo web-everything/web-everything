@@ -1,7 +1,7 @@
 /** @repo-scanning-test scope=files — the dependency pin reads an injected temporary source tree. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter, once } from 'node:events';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs, { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -48,7 +48,7 @@ function sourceFixture(root, moduleSource, { failAttribution = false } = {}) {
 // Compile the actual module, then inject every dependency and process/clock port. No test-only
 // branch or IO bypass is added to production, and no generated module needs Vite's temp-path resolver.
 const compiled = transformSync(source, { format: 'cjs', platform: 'node', logLevel: 'silent' }).code;
-function loadJudge({ root, driver, processPort, failAttribution = false }) {
+function loadJudge({ root, driver, processPort, failAttribution = false, compiledSource = compiled }) {
   const modules = {
     'node:fs': { ...fs, existsSync: () => false, writeFileSync: (...args) => {
       if (failAttribution && String(args[0]).endsWith('/.we-probe.json')) {
@@ -69,7 +69,7 @@ function loadJudge({ root, driver, processPort, failAttribution = false }) {
   };
   Object.assign(processPort, { cwd: () => driver, execPath: join(root, 'fake-node'), env: {}, stderr: { write() {} } });
   const module = { exports: {} };
-  runInNewContext(compiled, { module, exports: module.exports, require: specifier => {
+  runInNewContext(compiledSource, { module, exports: module.exports, require: specifier => {
     if (!Object.hasOwn(modules, specifier)) throw new Error(`unprovided fixture dependency: ${specifier}`);
     return modules[specifier];
   }, process: processPort, Date, Math, setTimeout, clearTimeout, Buffer });
@@ -253,7 +253,7 @@ describe('PR-bound juror probe directories', () => {
     expect(fake.calls[0].opts.env.TMPDIR).not.toBe(other.calls[0].opts.env.TMPDIR); expect(dirs(root)).toHaveLength(2);
   });
   it('PROBE_DIR_RULE is appended only after successful allocation and the session id is unchanged', async () => {
-    expect(judge.PROBE_DIR_RULE).toBe("Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.");
+    expect(judge.PROBE_DIR_RULE).toBe("Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp." + '\n\n' + judge.PROBE_ONE_TREE_RULE);
     await judge.judgeSpawn({ ...request, sessionId: undefined });
     expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_DIR_RULE);
     expect(fake.calls[0].argv[fake.calls[0].argv.indexOf('--session-id') + 1]).toBe(judge.deriveSessionId(judge.sessionSeed([request.runId, request.lens])));
@@ -262,6 +262,619 @@ describe('PR-bound juror probe directories', () => {
     await judge.judgeSpawn(request);
     // DISK-HYGIENE.S3 review-copy regex; keep this compatibility subset literal.
     expect(basename(fake.calls[0].opts.env.TMPDIR)).toMatch(/^(rev|rv|review)(\d{3,6})[a-z]?([.-][A-Za-z0-9.-]{1,40})?$/);
+  });
+
+  it('an eligible reviewer is told to use one tree, one planted error at a time, with a clean check in between', async () => {
+    await judge.judgeSpawn(request);
+    expect(judge.PROBE_ONE_TREE_RULE).toEqual(expect.any(String));
+    const instructions = prompt(fake.calls[0]);
+    const oldRule = "Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.";
+    expect(instructions).toBe(request.mandate + '\n\n' + oldRule + '\n\n' + judge.PROBE_ONE_TREE_RULE);
+    expect(instructions.split(judge.PROBE_ONE_TREE_RULE)).toHaveLength(2);
+    expect(fake.calls[0].opts.env.TMPDIR).toBe(fake.calls[0].opts.env.TMP);
+  });
+
+  it('the one-tree rule names every part', async () => {
+    await judge.judgeSpawn(request);
+    const instructions = prompt(fake.calls[0]);
+    for (const part of [
+      'ONE TREE FOR PLANTED ERRORS.', '"$TMPDIR/tree"', 'one error at a time, never two at once',
+      'not make more copies, full or partial, to run tests side by side', 'a link named node_modules',
+      'sh "$TMPDIR/probe.sh" save', 'sh "$TMPDIR/probe.sh" check',
+      'sh "$TMPDIR/probe.sh" start e1 && npx vitest run <test file>; sh "$TMPDIR/probe.sh" end e1 $?',
+      'sh "$TMPDIR/probe.sh" back', 'Do this after the last error too.', 'with the name clean', 'use the name base',
+      'Give each error its own name: e1, e2, e3', 'If you repeat an error, use its old name again.',
+      'once, when the script accepted a start and an end', 'every other error you planned is left out',
+      'Exit code 97 with PROBE REFUSED', 'only if the output names a failed test', 'also files that git ignores', '"$TMPDIR/tree2"', 'make no third tree',
+      'already there from an earlier attempt', 'no saved', 'do not save one now',
+      'Plant as many errors as you would have planted with more copies.', 'name the errors you left',
+      'Planted errors: <n> run, <n> left out, one tree',
+      'Planted errors: <n> run, <n> left out, fresh tree because <reason>',
+      'Planted errors: <n> run, <n> left out, stopped because <reason>',
+      'H=<head commit>',
+    ]) expect(instructions).toContain(part);
+  });
+
+  it.each([
+    ['M1', " + '\\n\\n' + PROBE_ONE_TREE_RULE", '', {}, 'eligible reviewer receives the one-tree rule'],
+    ['M2', "probeDir ? mandate + '\\n\\n' + PROBE_DIR_RULE : mandate", "mandate + '\\n\\n' + PROBE_DIR_RULE",
+      { allowedTools: ['Read'] }, 'a reviewer without a shell keeps its mandate'],
+  ])('%s turns the named instruction guarantee red: %s', async (id, from, to, overrides) => {
+    expect(source.split(from)).toHaveLength(2);
+    const compiledSource = transformSync(source.replace(from, to), { format: 'cjs', platform: 'node', logLevel: 'silent' }).code;
+    const mutant = loadJudge({ root, driver, processPort, compiledSource });
+    await mutant.judgeSpawn({ ...request, ...overrides });
+    const guarantee = () => id === 'M1'
+      ? expect(prompt(fake.calls[0])).toContain(judge.PROBE_ONE_TREE_RULE)
+      : expect(prompt(fake.calls[0])).toBe(request.mandate);
+    expect(guarantee).toThrow();
+  });
+
+  // Each test starts many real git and sh processes; on a loaded host one start takes seconds.
+  describe('one-tree script from reviewer instructions', { timeout: 120_000 }, () => {
+    let scratch, tree, script, env, head, base;
+    function exec(command, args, overrides = {}) {
+      const result = spawnSync(command, args, { cwd: root, env, encoding: 'utf8', timeout: 30_000,
+        maxBuffer: 256 * 1024, ...overrides });
+      if (result.error) throw result.error;
+      expect(result.signal).toBeNull();
+      return result;
+    }
+    function gitAt(dir, ...args) {
+      const result = exec('git', ['-C', dir, ...args]);
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    }
+    function createTree(name) {
+      const dir = join(scratch, name); mkdirSync(dir);
+      gitAt(dir, 'init', '--quiet', '--initial-branch=fixture');
+      writeFileSync(join(dir, '.gitignore'), 'node_modules/\n');
+      writeFileSync(join(dir, 'file.txt'), 'base\n');
+      writeFileSync(join(dir, 'delete.txt'), 'keep\n');
+      mkdirSync(join(dir, 'src')); writeFileSync(join(dir, 'src/file.js'), 'kept\n');
+      gitAt(dir, 'add', '.'); gitAt(dir, 'commit', '--quiet', '-m', 'base');
+      const treeBase = gitAt(dir, 'rev-parse', 'HEAD');
+      writeFileSync(join(dir, 'file.txt'), 'head\n');
+      gitAt(dir, 'commit', '--quiet', '-am', 'head');
+      fs.symlinkSync(join(root, 'deps'), join(dir, 'node_modules'));
+      return { dir, base: treeBase, head: gitAt(dir, 'rev-parse', 'HEAD') };
+    }
+    function run(...args) { return exec('sh', [script, ...args]); }
+    function ok(...args) {
+      const result = run(...args); expect(result.status, result.stderr + result.stdout).toBe(0);
+      return result;
+    }
+    function refused(...args) {
+      const result = run(...args);
+      expect(result.status, result.stderr + result.stdout).toBe(97);
+      expect(result.stdout).toContain('PROBE REFUSED');
+      expect(result.stdout).not.toContain('CLEAN (');
+      return result;
+    }
+    const cleanFile = () => join(scratch, fs.existsSync(join(scratch, 'tree2')) ? 'tree2.clean' : 'tree.clean');
+    const logText = () => readFileSync(join(scratch, 'probe.log'), 'utf8');
+    function saved() { ok('save'); expect(ok('check').stdout).toBe('CLEAN (tree)\n'); }
+    function shim(name, text) { writeFileSync(join(root, 'bin', name), text, { mode: 0o755 }); }
+
+    beforeEach(async () => {
+      await judge.judgeSpawn(request);
+      const instructions = prompt(fake.calls[0]);
+      const start = instructions.indexOf('H=<head commit>\n');
+      expect(start, 'the reviewer must receive the runnable script').toBeGreaterThanOrEqual(0);
+      scratch = fake.calls[0].opts.env.TMPDIR;
+      mkdirSync(join(root, 'home')); mkdirSync(join(root, 'bin')); mkdirSync(join(root, 'deps'));
+      writeFileSync(join(root, 'gitconfig'), '');
+      env = { HOME: join(root, 'home'), TMPDIR: scratch, TMP: scratch, TEMP: scratch,
+        PATH: `${join(root, 'bin')}:/usr/bin:/bin`, LC_ALL: 'C', TZ: 'UTC',
+        GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: join(root, 'gitconfig'), GIT_CONFIG_GLOBAL: join(root, 'gitconfig'),
+        GIT_CEILING_DIRECTORIES: root, GIT_TERMINAL_PROMPT: '0',
+        GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+        GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+        GIT_AUTHOR_DATE: NOW, GIT_COMMITTER_DATE: NOW };
+      // The script's clock and all Git configuration are fixture-owned, independent of the host.
+      shim('date', "#!/bin/sh\nprintf '%s\\n' '2026-12-01T20:00:00Z'\n");
+      ({ dir: tree, head, base } = createTree('tree'));
+      script = join(scratch, 'probe.sh');
+      writeFileSync(script, instructions.slice(start).replace('H=<head commit>', `H=${head}`));
+    }, 60_000);
+
+    it('a clean tree with a linked node_modules passes', () => {
+      saved(); expect(ok('back').stdout).toBe('CLEAN (tree)\n');
+      expect(readFileSync(cleanFile(), 'utf8')).toBe(`${head}\nnode_modules -> ${join(root, 'deps')}.\n`);
+    });
+    it.each(['changed', 'staged', 'added', 'deleted', 'another commit'])('each leftover is reported: %s', kind => {
+      if (kind === 'added') gitAt(tree, 'config', 'status.showUntrackedFiles', 'no');
+      saved();
+      if (kind === 'changed' || kind === 'staged') writeFileSync(join(tree, 'file.txt'), 'error\n');
+      if (kind === 'staged') gitAt(tree, 'add', 'file.txt');
+      if (kind === 'added') {
+        writeFileSync(join(tree, 'added.txt'), 'error\n');
+      }
+      if (kind === 'deleted') fs.unlinkSync(join(tree, 'delete.txt'));
+      if (kind === 'another commit') gitAt(tree, 'checkout', '--quiet', '--detach', base);
+      refused('check'); expect(logText()).toContain('tree not clean:');
+    });
+    it.each(['changed', 'staged', 'deleted', 'added'])('back clears every leftover that git tracks: %s', kind => {
+      saved();
+      if (kind === 'changed' || kind === 'staged') writeFileSync(join(tree, 'file.txt'), 'error\n');
+      if (kind === 'staged') gitAt(tree, 'add', 'file.txt');
+      if (kind === 'deleted') fs.unlinkSync(join(tree, 'delete.txt'));
+      if (kind === 'added') {
+        writeFileSync(join(tree, 'added.txt'), 'error\n'); refused('back'); fs.unlinkSync(join(tree, 'added.txt'));
+      }
+      expect(ok('back').stdout).toBe('CLEAN (tree)\n');
+      expect(readFileSync(join(tree, 'file.txt'), 'utf8')).toBe('head\n');
+      expect(readFileSync(join(tree, 'delete.txt'), 'utf8')).toBe('keep\n');
+    });
+    it('base to head: back returns to the pinned head', () => {
+      saved(); gitAt(tree, 'checkout', '--quiet', '--detach', base);
+      writeFileSync(join(tree, 'file.txt'), 'base error\n');
+      ok('start', 'base'); ok('end', 'base', '0'); ok('back');
+      expect(gitAt(tree, 'rev-parse', 'HEAD')).toBe(head); ok('check');
+    });
+    it.each(['tracked', 'untracked', 'node_modules file', 'another commit', 'other link'])('save refuses a tree that is already dirty: %s', kind => {
+      if (kind === 'tracked') writeFileSync(join(tree, 'file.txt'), 'error\n');
+      if (kind === 'untracked') writeFileSync(join(tree, 'extra.txt'), 'error\n');
+      if (kind === 'node_modules file') { fs.unlinkSync(join(tree, 'node_modules')); writeFileSync(join(tree, 'node_modules'), 'error\n'); }
+      if (kind === 'another commit') gitAt(tree, 'checkout', '--quiet', '--detach', base);
+      if (kind === 'other link') fs.symlinkSync(join(root, 'deps'), join(tree, 'other-link'));
+      refused('save'); expect(fs.existsSync(cleanFile())).toBe(false);
+    });
+    it.each(['node_modules/', 'node_modules'])('ignored dependency link retargeting refuses CLEAN: %s', rule => {
+      fs.appendFileSync(join(tree, '.git/info/exclude'), `${rule}\n`);
+      saved(); fs.unlinkSync(join(tree, 'node_modules')); mkdirSync(join(root, 'other-deps'));
+      fs.symlinkSync(join(root, 'other-deps'), join(tree, 'node_modules'));
+      refused('check'); refused('back'); refused('start', 'e1');
+    });
+    it.each(['node_modules/', 'node_modules'])('dependency link targets preserve trailing newlines: %s', rule => {
+      fs.appendFileSync(join(tree, '.git/info/exclude'), `${rule}\n`); saved();
+      fs.unlinkSync(join(tree, 'node_modules')); fs.symlinkSync(`${join(root, 'deps')}\n`, join(tree, 'node_modules'));
+      refused('check'); refused('back');
+    });
+    it.each(['modified', 'added', 'deleted', 'retargeted', 'nested', 'empty directory'])('existing ignored content changes refuse CLEAN: %s', kind => {
+      const build = join(tree, 'build'); mkdirSync(build);
+      writeFileSync(join(build, 'before.js'), 'saved\n');
+      fs.symlinkSync(join(root, 'deps'), join(build, 'link'));
+      fs.appendFileSync(join(tree, '.git/info/exclude'), 'build/\n'); saved();
+      if (kind === 'modified') writeFileSync(join(build, 'before.js'), 'changed\n');
+      if (kind === 'added') writeFileSync(join(build, 'after.js'), 'added\n');
+      if (kind === 'deleted') fs.unlinkSync(join(build, 'before.js'));
+      if (kind === 'retargeted') { fs.unlinkSync(join(build, 'link')); fs.symlinkSync(join(root, 'home'), join(build, 'link')); }
+      if (kind === 'nested') { mkdirSync(join(build, 'nested')); writeFileSync(join(build, 'nested/file'), 'added\n'); }
+      if (kind === 'empty directory') mkdirSync(join(build, 'empty'));
+      refused('check'); refused('back'); refused('start', 'e1');
+    });
+    it.each([
+      ['executable removed', 'build/helper', 0o755, 0o644],
+      ['executable added', 'build/helper', 0o644, 0o755],
+      ['directory mode', 'build', 0o755, 0o700],
+    ])('existing ignored executable-mode changes refuse CLEAN: %s', (_kind, target, before, after) => {
+      mkdirSync(join(tree, 'build')); writeFileSync(join(tree, 'build/helper'), 'saved\n');
+      fs.appendFileSync(join(tree, '.git/info/exclude'), 'build/\n');
+      fs.chmodSync(join(tree, target), before); saved();
+      fs.chmodSync(join(tree, target), after);
+      refused('check'); refused('back'); refused('start', 'e1');
+      fs.chmodSync(join(tree, target), before); ok('back'); ok('start', 'e1');
+    });
+    it.each([
+      ['empty folder', () => mkdirSync(join(tree, 'src/new')), () => fs.rmdirSync(join(tree, 'src/new'))],
+      ['tracked file mode', () => fs.chmodSync(join(tree, 'src/file.js'), 0o444), () => fs.chmodSync(join(tree, 'src/file.js'), 0o644)],
+      ['tracked folder mode', () => fs.chmodSync(join(tree, 'src'), 0o555), () => fs.chmodSync(join(tree, 'src'), 0o755)],
+    ])('leftovers that git status never lists refuse CLEAN: %s', (_kind, change, repair) => {
+      saved();
+      // A non-empty folder without write permission would break the fixture teardown.
+      try { change(); refused('check'); refused('back'); refused('start', 'e1'); } finally { repair(); }
+      ok('back'); ok('start', 'e1');
+    });
+    it('a run started just before the lock is taken refuses the racing check', () => {
+      saved();
+      // The other command runs completely just before this check takes probe.lock.
+      shim('mkdir', `#!/bin/sh
+case "$1" in */probe.lock)
+  if [ ! -e "$TMPDIR/race" ]; then
+    printf started > "$TMPDIR/race"
+    sh "$TMPDIR/probe.sh" start e1 > "$TMPDIR/raced-start"
+    printf '%s\\n' "$?" > "$TMPDIR/raced-status"
+  fi ;;
+esac
+exec /bin/mkdir "$@"
+`);
+      expect(refused('check').stdout).toContain('a run has not ended');
+      expect(readFileSync(join(scratch, 'raced-status'), 'utf8')).toBe('0\n');
+      refused('start', 'e2'); ok('end', 'e1', '0');
+    });
+    it.each(['missing', 'empty'])('missing or empty audit log refuses check after save: %s', kind => {
+      saved(); ok('start', 'e1');
+      const audit = join(scratch, 'probe.log');
+      if (kind === 'missing') fs.unlinkSync(audit); else writeFileSync(audit, '');
+      refused('check'); refused('back'); refused('start', 'e2');
+      expect(fs.existsSync(audit) ? readFileSync(audit, 'utf8') : '').toBe('');
+    });
+    it('check racing with start cannot authorize another run', () => {
+      saved();
+      shim('date', `#!/bin/sh
+if [ ! -e "$TMPDIR/race" ]; then
+  printf started > "$TMPDIR/race"
+  sh "$TMPDIR/probe.sh" start e1 > "$TMPDIR/raced-start"
+  printf '%s\\n' "$?" > "$TMPDIR/raced-status"
+fi
+printf '%s\\n' '2026-12-01T20:00:00Z'
+`);
+      ok('check');
+      expect(readFileSync(join(scratch, 'raced-status'), 'utf8')).toBe('97\n');
+      expect(readFileSync(join(scratch, 'raced-start'), 'utf8')).toContain('probe.lock');
+      ok('start', 'e1'); refused('start', 'e2'); refused('check');
+    });
+    it('a stale lock refuses without changing history or removing another holder', () => {
+      saved(); const before = logText(); mkdirSync(join(scratch, 'probe.lock'));
+      refused('check'); refused('back'); refused('start', 'e1');
+      expect(logText()).toBe(before); expect(statSync(join(scratch, 'probe.lock')).isDirectory()).toBe(true);
+      fs.rmdirSync(join(scratch, 'probe.lock')); ok('check');
+    });
+    it('saving a replacement cannot recreate lost audit history', () => {
+      saved(); ok('start', 'e1'); fs.unlinkSync(join(scratch, 'probe.log')); createTree('tree2');
+      refused('save'); expect(fs.existsSync(cleanFile())).toBe(false); refused('back');
+    });
+    it('a missing clean state is not clean', () => {
+      refused('check'); refused('back'); refused('start', 'e1'); expect(fs.existsSync(cleanFile())).toBe(false);
+    });
+    it('a check never changes the saved clean state', () => {
+      saved(); const bytes = readFileSync(cleanFile()); ok('check'); expect(readFileSync(cleanFile())).toEqual(bytes);
+      writeFileSync(join(tree, 'file.txt'), 'error\n'); refused('check'); expect(readFileSync(cleanFile())).toEqual(bytes);
+      refused('save'); expect(readFileSync(cleanFile())).toEqual(bytes);
+    });
+    it.each(['rev-parse', 'status', 'ls-files', 'checkout'])('a failed git command is not clean: %s', operation => {
+      // An empty legitimate status makes an empty failed status indistinguishable without its exit code.
+      if (operation === 'status') fs.unlinkSync(join(tree, 'node_modules'));
+      saved();
+      // Only local fixture Git operations may run; this stand-in returns no output on failure.
+      shim('git', `#!/bin/sh\ncase "$3" in ${operation}) exit 1 ;; esac\nexec /usr/bin/git "$@"\n`);
+      refused(operation === 'checkout' ? 'back' : 'check'); refused('start', 'e1');
+    });
+    it.each(['retargeted', 'removed', 'replaced by file'])('a changed dependency link is reported: %s', kind => {
+      saved(); fs.unlinkSync(join(tree, 'node_modules'));
+      if (kind === 'retargeted') { mkdirSync(join(root, 'other-deps')); fs.symlinkSync(join(root, 'other-deps'), join(tree, 'node_modules')); }
+      if (kind === 'replaced by file') writeFileSync(join(tree, 'node_modules'), 'error\n');
+      refused('check'); refused('back');
+    });
+    it('with tree2 every command uses tree2 and its own clean state', () => {
+      saved(); writeFileSync(join(tree, 'file.txt'), 'first tree error\n');
+      const second = createTree('tree2'); expect(second.head).toBe(head);
+      ok('save'); expect(ok('check').stdout).toBe('CLEAN (tree2)\n');
+      ok('start', 'e1'); ok('end', 'e1', '0'); ok('back');
+      expect(readFileSync(join(tree, 'file.txt'), 'utf8')).toBe('first tree error\n');
+      expect(readFileSync(join(scratch, 'tree2.clean'), 'utf8')).toBe(`${head}\nnode_modules -> ${join(root, 'deps')}.\n`);
+      gitAt(tree, 'checkout', '--quiet', '--force', '--detach', head);
+      writeFileSync(join(second.dir, 'file.txt'), 'second tree error\n'); refused('check'); refused('start', 'e2');
+      ok('back');
+      fs.unlinkSync(join(scratch, 'tree2.clean')); refused('back'); refused('start', 'e2');
+    });
+    it('when tree2 cannot be put back no run can start', () => {
+      saved(); const second = createTree('tree2'); ok('save'); ok('check');
+      writeFileSync(join(second.dir, 'leftover.txt'), 'error\n'); refused('back'); refused('start', 'e1');
+      expect(gitAt(tree, 'status', '--porcelain', '--untracked-files=all')).toBe('?? node_modules');
+    });
+    it('a second attempt finds the same active tree', () => {
+      saved(); ok('start', 'e1'); writeFileSync(join(tree, 'file.txt'), 'interrupted error\n');
+      refused('check'); expect(ok('back').stdout).toBe('CLEAN (tree)\n'); ok('start', 'e1');
+      createTree('tree2'); refused('back'); refused('start', 'e1');
+      ok('save'); ok('check'); ok('start', 'e1'); refused('check');
+      expect(ok('back').stdout).toBe('CLEAN (tree2)\n'); ok('start', 'e1');
+    });
+    it('no second run without an end and a clean check', () => {
+      ok('save'); refused('start', 'e1'); ok('check'); ok('start', 'e1'); refused('start', 'e2');
+      refused('end', 'e2', '0'); ok('end', 'e1', '0'); refused('start', 'e2');
+      ok('check'); ok('start', 'e2'); ok('end', 'e2', '0'); ok('back'); ok('start', 'e3');
+    });
+    it('refused duplicate start neither executes tests nor closes the existing run', () => {
+      saved(); ok('start', 'e1'); const before = logText();
+      shim('probe-tests', '#!/bin/sh\nprintf ran > "$HOME/tests-ran"\n');
+      const command = prompt(fake.calls[0]).match(/`(sh .* start e1 && npx vitest run <test file>; sh .* end e1 \$\?)`/);
+      expect(command).not.toBeNull();
+      const result = exec('sh', ['-c', command[1].replace('npx vitest run <test file>', 'probe-tests')]);
+      expect(result.status).toBe(97); expect(logText()).toBe(before);
+      expect(fs.existsSync(join(env.HOME, 'tests-ran'))).toBe(false);
+      ok('end', 'e1', '0');
+    });
+    it.each(['0', '1'])('end keeps the exit code of the tests: %s', code => {
+      saved(); ok('start', 'e1'); const result = run('end', 'e1', code);
+      expect(result.status).toBe(Number(code)); expect(result.stdout).toBe(`TESTS ENDED (e1): exit ${code}\n`);
+      expect(logText()).toContain(`tree end e1 exit ${code}\n`);
+    });
+    it('failed audit-log writes refuse every command without accepting a result', () => {
+      const clock = '#!/bin/sh\nprintf \'%s\\n\' \'2026-12-01T20:00:00Z\'\n';
+      function refusesAppend(...args) {
+        const logPath = join(scratch, 'probe.log');
+        const before = fs.existsSync(logPath) ? logText() : null;
+        // Keep the log readable for last(), then cause a real append failure at the clock call.
+        // A directory refuses writes even when the test runner has elevated permissions.
+        shim('date', `#!/bin/sh
+if [ -f "$TMPDIR/probe.log" ]; then
+  mv "$TMPDIR/probe.log" "$TMPDIR/probe.log.before-write" || exit 1
+fi
+mkdir "$TMPDIR/probe.log" || exit 1
+printf '%s\\n' '2026-12-01T20:00:00Z'
+`);
+        try {
+          const result = refused(...args);
+          expect(result.stdout).toContain('the probe log could not be written');
+          expect(result.stdout).not.toContain('TESTS ENDED');
+          expect(statSync(logPath).isDirectory()).toBe(true);
+          if (before !== null) expect(readFileSync(join(scratch, 'probe.log.before-write'), 'utf8')).toBe(before);
+        } finally {
+          fs.rmdirSync(logPath);
+          if (before !== null) fs.renameSync(join(scratch, 'probe.log.before-write'), logPath);
+          shim('date', clock);
+        }
+      }
+      refusesAppend('save'); expect(fs.existsSync(cleanFile())).toBe(false); refused('start', 'e1'); saved();
+      refusesAppend('check'); refusesAppend('back'); refusesAppend('start', 'e1');
+      ok('start', 'e1'); refusesAppend('end', 'e1', '0'); refusesAppend('end', 'e1', '1');
+      refused('check'); refused('start', 'e2'); ok('end', 'e1', '0'); ok('back');
+      writeFileSync(join(tree, 'file.txt'), 'error\n'); refusesAppend('check'); ok('back');
+    });
+    it('end refuses real runner-launch failures without counting the error', () => {
+      saved();
+      writeFileSync(join(env.HOME, 'blocked-runner'), '#!/bin/sh\nprintf ran > "$HOME/tests-ran"\n', { mode: 0o644 });
+      function refusesLaunch(command, code) {
+        ok('start', 'e1'); const before = logText();
+        const launch = exec('sh', ['-c', command]); expect(launch.status).toBe(code);
+        const result = refused('end', 'e1', String(launch.status));
+        expect(result.stdout).not.toContain('TESTS ENDED'); expect(logText()).toBe(before);
+        expect(fs.existsSync(join(env.HOME, 'tests-ran'))).toBe(false);
+        refused('check'); refused('start', 'e2'); ok('back');
+      }
+      refusesLaunch('"$HOME/blocked-runner"', 126);
+      refusesLaunch('"$HOME/missing-runner"', 127);
+      ok('start', 'e1'); ok('end', 'e1', '0'); ok('back');
+    });
+    it('a new file that git ignores is reported until it is deleted', () => {
+      mkdirSync(join(tree, 'build')); writeFileSync(join(tree, 'build/before.js'), 'made before save\n');
+      fs.appendFileSync(join(tree, '.git/info/exclude'), 'build/\nout/\n');
+      saved(); expect(readFileSync(cleanFile(), 'utf8')).toContain('ignored build/\n');
+      ok('start', 'e1'); mkdirSync(join(tree, 'out')); writeFileSync(join(tree, 'out/made.js'), 'built from e1\n'); ok('end', 'e1', '0');
+      refused('back'); refused('check'); refused('start', 'e2');
+      rmSync(join(tree, 'out'), { recursive: true }); ok('back'); ok('start', 'e2');
+    });
+    it('a check refuses when the probe log cannot be read, so an open run stays open', () => {
+      saved(); ok('start', 'e1'); const before = logText();
+      shim('tail', '#!/bin/sh\nexit 1\n');
+      expect(refused('check').stdout).toContain('the probe log could not be read'); refused('start', 'e2');
+      expect(logText()).toBe(before); fs.unlinkSync(join(root, 'bin/tail')); ok('end', 'e1', '0');
+    });
+    it('two starts at the same moment never give two accepted runs', () => {
+      saved();
+      // The other start appends its line between this start's look at the log and its own line.
+      shim('date', `#!/bin/sh
+printf '%s\\n' '2026-12-01T20:00:00Z tree start e2' >> "$TMPDIR/probe.log"
+printf '%s\\n' '2026-12-01T20:00:00Z'
+`);
+      expect(refused('start', 'e1').stdout).toContain('at the same moment');
+      expect(logText()).toMatch(/tree check ok\n.*tree start e2\n.*tree start e1\n$/);
+      refused('end', 'e2', '1'); refused('end', 'e1', '97'); refused('start', 'e3');
+      shim('date', "#!/bin/sh\nprintf '%s\\n' '2026-12-01T20:00:00Z'\n"); ok('back'); ok('start', 'e1');
+    });
+    it.each(['2', '75', '124', '125', '130', '137', '143', '255', '256', '257', '99999999999999999999'])('end refuses an exit code that finished tests do not give: %s', code => {
+      saved(); ok('start', 'e1'); const before = logText();
+      expect(refused('end', 'e1', code).stdout).not.toContain('TESTS ENDED'); expect(logText()).toBe(before);
+      ok('end', 'e1', '0');
+    });
+    it.each([undefined, '97', 'word'])('end refuses an invalid test exit code: %s', code => {
+      saved(); ok('start', 'e1'); const before = logText();
+      refused('end', 'e1', ...(code === undefined ? [] : [code])); expect(logText()).toBe(before);
+      ok('end', 'e1', '0');
+    });
+    it('interrupted-run recovery is distinguishable from an ordinary check', () => {
+      saved(); ok('start', 'e1'); const before = logText(); refused('check'); expect(logText()).toBe(before);
+      ok('back'); expect(logText()).toContain('tree start e1\n2026-12-01T20:00:00Z tree back ok\n');
+      ok('check'); expect(logText()).toMatch(/tree check ok\n$/);
+    });
+    it('a repeated error counts once', () => {
+      saved(); ok('start', 'e1'); ok('back'); ok('start', 'e1'); expect(run('end', 'e1', '1').status).toBe(1);
+      ok('back'); ok('start', 'e1'); ok('end', 'e1', '0'); ok('back'); ok('start', 'e2'); ok('back');
+      const ended = [...logText().matchAll(/ tree end (e\d+) exit /g)].map(match => match[1]);
+      expect(ended).toEqual(['e1', 'e1']); expect(new Set(ended)).toEqual(new Set(['e1']));
+    });
+
+    // Mutate only the script extracted from the fake reviewer's prompt, in its temp fixture.
+    // Each named acceptance assertion must throw under its mutant; no production file is changed.
+    const replacements = {
+      M3: ['case "$p" in "$N check ok"|"$N back ok") ;; *) no \'no clean check since the last run\' ;; esac', ':'],
+      M4: [' --untracked-files=all', ''],
+      M5: [' --force', ''],
+      M6: ['N=tree; if [ -e "$TMPDIR/tree2" ]; then N=tree2; fi', 'N=tree'],
+      M7: ['"$T.clean"', '"$TMPDIR/tree.clean"'],
+      M8: ["[ -s \"$T.clean\" ] || dirty 'no saved clean state'", '[ -s "$T.clean" ] || { S=$(state); printf \'%s\\n\' "$S" > "$T.clean"; }'],
+      M9: ['printf \'%s -> %s\\n\' "$p" "$t"', 'printf \'%s\\n\' "$p"'],
+      M10: ['s=$(git -C "$T" status --porcelain --untracked-files=all) || return 1', 's=$(git -C "$T" status --porcelain --untracked-files=all)'],
+      M11: ['case "$3" in 0|1) ;; *) no \'only exit code 0 or 1 can come from finished tests, so there is no run to end\' ;; esac', 'case "$3" in 0|1|97) ;; *) no \'only exit code 0 or 1 can come from finished tests, so there is no run to end\' ;; esac'],
+      M12: ['log "$C ok"', 'log "check ok"'],
+    };
+    it.each([
+      ['M3', 'no second run without an end and a clean check'],
+      ['M4', 'each leftover is reported: added'],
+      ['M5', 'back clears every leftover that git tracks: changed'],
+      ['M6', 'with tree2 every command uses tree2 and its own clean state'],
+      ['M7', 'with tree2 every command uses tree2 and its own clean state'],
+      ['M8', 'a missing clean state is not clean'],
+      ['M9', 'a changed dependency link is reported: retargeted'],
+      ['M10', 'a failed git command is not clean: status'],
+      ['M11', 'end refuses an invalid test exit code: 97'],
+      ['M12', 'interrupted-run recovery is distinguishable from an ordinary check'],
+    ])('%s turns the named script guarantee red: %s', id => {
+      const [from, to] = replacements[id];
+      const original = readFileSync(script, 'utf8'); expect(original).toContain(from);
+      writeFileSync(script, original.replaceAll(from, to));
+      let guarantee;
+      if (id === 'M3') {
+        ok('save'); guarantee = () => refused('start', 'e1');
+      } else if (id === 'M4') {
+        gitAt(tree, 'config', 'status.showUntrackedFiles', 'no'); saved();
+        writeFileSync(join(tree, 'added.txt'), 'error\n'); guarantee = () => refused('check');
+      } else if (id === 'M5') {
+        saved(); writeFileSync(join(tree, 'file.txt'), 'error\n'); guarantee = () => ok('back');
+      } else if (id === 'M6' || id === 'M7') {
+        saved(); createTree('tree2'); guarantee = () => { ok('save'); ok('check'); };
+      } else if (id === 'M8') {
+        saved(); fs.unlinkSync(cleanFile());
+        guarantee = () => refused('check');
+      } else if (id === 'M9') {
+        saved(); fs.unlinkSync(join(tree, 'node_modules')); mkdirSync(join(root, 'other-deps'));
+        fs.symlinkSync(join(root, 'other-deps'), join(tree, 'node_modules')); guarantee = () => refused('check');
+      } else if (id === 'M10') {
+        fs.unlinkSync(join(tree, 'node_modules')); saved();
+        shim('git', '#!/bin/sh\ncase "$3" in status) exit 1 ;; esac\nexec /usr/bin/git "$@"\n');
+        guarantee = () => refused('check');
+      } else if (id === 'M11') {
+        saved(); ok('start', 'e1'); guarantee = () => refused('end', 'e1', '97');
+      } else if (id === 'M12') {
+        saved(); ok('start', 'e1'); ok('back'); guarantee = () => expect(logText()).toContain('tree back ok\n');
+      }
+      expect(guarantee).toThrow();
+    });
+
+    // A refusal-line inventory is checked below. Each row runs its assertion against both
+    // the shipped prompt and a fixture-only mutant, so a mapped but surviving mutant fails CI.
+    const guardMutations = [
+      ['M13', 'save refuses a tree that is already dirty: another commit', '[ "$h" = "$H" ] || return 1', ':', 'wrong-head'],
+      ['M14', 'save refuses a tree that is already dirty: other link', "case \"$l\" in '?? node_modules'|'?? '*/node_modules) ;; *) exit 1 ;; esac", ':', 'other-link'],
+      ['M15', 'a stale lock refuses without changing history', "|| no 'another command holds probe.lock; if it crashed, confirm it stopped before removing the lock'", '|| :', 'lock'],
+      ['M16', 'missing or empty audit log refuses check after save', "p=$(last) || no 'the probe log could not be read or is missing or empty'", 'p=$(last) || :', 'lost-log'],
+      ['M17', 'an unreadable audit log refuses check', 'last() { [ -s "$L" ] || return 1; l=$(tail -n 1 "$L" 2>/dev/null) || return 1; [ -n "$l" ] || return 1;', 'last() { l=$(tail -n 1 "$L" 2>/dev/null);', 'unreadable-log'],
+      ['M18', 'save refuses an unreadable dependency link', 't=$(readlink -n "$T/$p" && printf .) || return 1', 't=$(readlink -n "$T/$p" && printf .) || :', 'readlink'],
+      ['M19', 'save refuses a failed head read', 'h=$(git -C "$T" rev-parse HEAD) || return 1', 'h=$(git -C "$T" rev-parse HEAD) || :', 'rev-parse'],
+      ['M20', 'save refuses a failed ignored-path read', 'i=$(git -C "$T" ls-files --others --ignored --exclude-standard --directory) || return 1', 'i=$(git -C "$T" ls-files --others --ignored --exclude-standard --directory) || :', 'ls-files'],
+      ['M21', 'save refuses a failed ignored-directory walk', 'entries=$(find "$T/$p" -print) || exit 1', 'entries=$(find "$T/$p" -print) || :', 'find'],
+      ['M22', 'save propagates dependency-link read failures', 'link || exit 1', 'link || :', 'readlink'],
+      ['M22-ignored', 'save propagates ignored dependency-link read failures', 'link || exit 1', 'link || :', 'ignored-readlink'],
+      ['M23', 'save refuses a failed ignored-file hash', 'digest=$(git -C "$T" hash-object --no-filters -- "$f") || exit 1', 'digest=$(git -C "$T" hash-object --no-filters -- "$f") || :', 'hash-object'],
+      ['M24', 'save refuses an unsupported ignored file type', '\n          exit 1\n', '\n          :\n', 'fifo'],
+      ['M25', 'save propagates failures within an ignored directory', 'done || exit 1', 'done || :', 'ignored-readlink'],
+      ['M26', 'save propagates failures across ignored directories', 'done || return 1', 'done || :', 'ignored-readlink'],
+      ['M27', 'check refuses a failed state even when its output matches', "S=$(state) || dirty 'git failed, another commit is checked out, or a file differs'", 'S=$(state) || :', 'partial-state'],
+      ['M28', 'check compares the saved dependency target', '[ "$S" = "$(cat "$T.clean")" ] || dirty \'the tree differs from its saved clean state; see git status --ignored, then look for empty folders and changed permissions\'', ':', 'retargeted'],
+      ['M29', 'save refuses to replace an existing snapshot', '[ ! -e "$T.clean" ] || no \'a clean state is already saved\'', ':', 'saved-state'],
+      ['M30', 'save propagates a failed state read', "S=$(state) || dirty 'only node_modules links may differ from the head commit'", 'S=$(state) || :', 'wrong-head'],
+      ['M31', 'save refuses a failed snapshot write', "|| no 'the clean state could not be saved'", '|| :', 'snapshot-write'],
+      ['M32', 'no clean check while a run remains open', 'case "$p" in *\' start \'*) no \'a run has not ended\' ;; esac', ':', 'open-run'],
+      ['M33', 'back refuses a failed checkout', "|| dirty 'git could not go back to the head commit'", '|| :', 'checkout'],
+      ['M34', 'start refuses a concurrent external log append', '|| no \'another command used the log at the same moment\'', '|| :', 'external-append'],
+      ['M35', 'end refuses a different run identifier', '[ "$(last)" = "$N start $E" ] || no \'this is not the run that was started last\'', ':', 'wrong-run'],
+      ['M36', 'unknown commands refuse', "*) no 'unknown command' ;;", '*) : ;;', 'unknown'],
+      ['M37', 'save refuses an audit-log write failure', "|| no 'the probe log could not be written'", '|| :', 'log-write'],
+      ['M38', 'refusals exit with 97', 'exit 97; }', 'exit 0; }', 'wrong-head'],
+      ['M39', 'dirty trees stop before any clean authorization', 'dirty() { log "not clean: $1"; no "$1"; }', 'dirty() { log "not clean: $1"; :; }', 'wrong-head'],
+      ['M40', 'save refuses a failed ignored-entry sort', 'entries=$(printf \'%s\\n\' "$entries" | LC_ALL=C sort) || exit 1', 'entries=$(printf \'%s\\n\' "$entries" | LC_ALL=C sort) || :', 'sort'],
+      ['M41', 'save refuses a failed permission read', 'm=$(ls -ld "$f") || exit 1', 'm=$(ls -ld "$f") || :', 'ls'],
+      ['M42', 'check refuses a changed ignored-file permission', "'file %.10s", "'file %.1s", 'file-mode'],
+      ['M43', 'check refuses a changed ignored-directory permission', "'directory %.10s", "'directory %.1s", 'directory-mode'],
+      ['M44', 'a run started just before the lock refuses the racing check', ...lockOrder(), 'lock-order'],
+      ['M45', 'check refuses a leftover empty folder', ' -o -type d -empty -print', '', 'empty-folder'],
+      ['M46', 'check refuses a changed folder permission', ' -o -type d ! -perm -700 -print', '', 'folder-mode'],
+      ['M47', 'check refuses a changed tracked-file permission', ' -o -type f ! -perm -600 -print', '', 'tracked-mode'],
+      ['M48', 'save refuses a failed leftover search', '-type f ! -perm -600 -print) || return 1', '-type f ! -perm -600 -print) || :', 'leftover-find'],
+      ['M49', 'save refuses a failed leftover sort', 'odd=$(printf \'%s\\n\' "$odd" | LC_ALL=C sort) || return 1', 'odd=$(printf \'%s\\n\' "$odd" | LC_ALL=C sort) || :', 'leftover-sort'],
+    ];
+    // The order mutation for "the lock is held from before the audit log is read": move the read above it.
+    // Cut from the module text: the prompt script is not loaded yet when these rows are built.
+    function lockOrder() {
+      const lockAt = source.indexOf('mkdir "$TMPDIR/probe.lock"'), readAt = source.indexOf('if [ "$C" != save ]');
+      const lock = source.slice(lockAt, readAt), read = source.slice(readAt, source.indexOf('link() {'));
+      return [lock + read, read + lock];
+    }
+    it('every refusal line has a mutation row that reddens a named guarantee', () => {
+      const targets = [...Object.values(replacements).filter(([from]) => /\|\||\*\)/.test(from)),
+        // The order row quotes the whole lock and log-read block, so it must not stand in for their own rows.
+        ...guardMutations.filter(row => row[4] !== 'lock-order').map(([, , from, to]) => [from, to])];
+      const lines = judge.PROBE_TREE_SCRIPT.split('\n').filter(line =>
+        /\|\|\s*(?:no\b|dirty\b|return 1\b|exit 1\b)|\*\)\s*(?:no\b|exit 1\b)|^\s*exit 1\b|exit 97; }|no "\$1"/.test(line));
+      expect(lines.length).toBeGreaterThan(20);
+      expect(lines.filter(line => !targets.some(([from]) => line.includes(from.trim()) || from.includes(line.trim())))).toEqual([]);
+    });
+    function refusalScenario(scenario) {
+      const failedGit = operation => shim('git', `#!/bin/sh\nif [ "$3" = "${operation}" ]; then /usr/bin/git "$@"; exit 1; fi\nexec /usr/bin/git "$@"\n`);
+      const ignored = () => {
+        mkdirSync(join(tree, 'build')); writeFileSync(join(tree, 'build/file'), 'saved\n');
+        fs.appendFileSync(join(tree, '.git/info/exclude'), 'build/\n');
+      };
+      if (scenario === 'wrong-head') gitAt(tree, 'checkout', '--quiet', '--detach', base);
+      else if (scenario === 'other-link') fs.symlinkSync(join(root, 'deps'), join(tree, 'other-link'));
+      else if (scenario === 'readlink') shim('readlink', '#!/bin/sh\n/usr/bin/readlink "$@"\nexit 1\n');
+      else if (scenario === 'rev-parse' || scenario === 'ls-files') failedGit(scenario);
+      // The leftover search is the only find whose first argument is ".".
+      else if (scenario === 'find') { ignored(); shim('find', '#!/bin/sh\n/usr/bin/find "$@"\n[ "$1" = . ] && exit 0\nexit 1\n'); }
+      else if (scenario === 'leftover-find') shim('find', '#!/bin/sh\n/usr/bin/find "$@" || exit 1\n[ "$1" != . ]\n');
+      else if (scenario === 'leftover-sort') { mkdirSync(join(tree, 'src/new')); shim('sort', '#!/bin/sh\n/usr/bin/sort "$@"\nexit 1\n'); }
+      else if (['empty-folder', 'folder-mode', 'tracked-mode'].includes(scenario)) {
+        return () => {
+          saved();
+          const target = join(tree, scenario === 'tracked-mode' ? 'src/file.js' : scenario === 'folder-mode' ? 'src' : 'src/new');
+          if (scenario === 'empty-folder') mkdirSync(target); else fs.chmodSync(target, scenario === 'folder-mode' ? 0o555 : 0o444);
+          try { refused('check'); } finally { if (scenario === 'folder-mode') fs.chmodSync(target, 0o755); }
+        };
+      }
+      else if (scenario === 'sort') { ignored(); shim('sort', '#!/bin/sh\n/usr/bin/sort "$@"\nexit 1\n'); }
+      else if (scenario === 'hash-object') { ignored(); failedGit('hash-object'); }
+      else if (scenario === 'ls') { ignored(); shim('ls', '#!/bin/sh\n/bin/ls "$@"\nexit 1\n'); }
+      else if (scenario === 'file-mode' || scenario === 'directory-mode') {
+        ignored();
+        const target = join(tree, scenario === 'file-mode' ? 'build/file' : 'build');
+        fs.chmodSync(target, 0o755);
+        // Save inside the guarantee: the mutant must write and compare its own snapshot.
+        return () => { saved(); fs.chmodSync(target, 0o700); refused('check'); };
+      } else if (scenario === 'lock-order') {
+        saved();
+        shim('mkdir', `#!/bin/sh
+case "$1" in */probe.lock)
+  if [ ! -e "$TMPDIR/race" ]; then
+    printf started > "$TMPDIR/race"
+    sh "$TMPDIR/probe.sh" start e1 > "$TMPDIR/raced-start"
+  fi ;;
+esac
+exec /bin/mkdir "$@"
+`);
+        return () => refused('check');
+      }
+      else if (scenario === 'fifo') { ignored(); expect(exec('mkfifo', [join(tree, 'build/pipe')]).status).toBe(0); }
+      else if (scenario === 'ignored-readlink') {
+        ignored(); fs.unlinkSync(join(tree, 'node_modules')); fs.symlinkSync(join(root, 'deps'), join(tree, 'build/link'));
+        shim('readlink', '#!/bin/sh\nexit 1\n');
+      } else if (scenario === 'snapshot-write') {
+        shim('date', '#!/bin/sh\nmkdir "$TMPDIR/tree.clean"\nprintf clock\n');
+      } else if (scenario === 'log-write') mkdirSync(join(scratch, 'probe.log'));
+      else {
+        saved();
+        if (scenario === 'lock') mkdirSync(join(scratch, 'probe.lock'));
+        else if (scenario === 'lost-log') fs.unlinkSync(join(scratch, 'probe.log'));
+        else if (scenario === 'unreadable-log') shim('tail', '#!/bin/sh\nexit 1\n');
+        else if (scenario === 'partial-state') shim('git', '#!/bin/sh\n/usr/bin/git "$@"\nif [ "$3" = status ]; then printf "?? other-link\\n"; fi\n');
+        else if (scenario === 'retargeted') {
+          fs.unlinkSync(join(tree, 'node_modules')); fs.symlinkSync(join(root, 'home'), join(tree, 'node_modules'));
+        } else if (scenario === 'saved-state') {
+          shim('git', '#!/bin/sh\nif [ "$3" = rev-parse ]; then rm "$TMPDIR/tree.clean"; fi\nexec /usr/bin/git "$@"\n');
+        } else if (scenario === 'open-run' || scenario === 'wrong-run') ok('start', 'e1');
+        else if (scenario === 'checkout') failedGit('checkout');
+        else if (scenario === 'external-append') shim('date', '#!/bin/sh\nprintf "clock tree start e2\\n" >> "$TMPDIR/probe.log"\nprintf clock\n');
+        if (scenario === 'saved-state') return () => refused('save');
+        if (scenario === 'checkout') return () => refused('back');
+        if (scenario === 'external-append') return () => refused('start', 'e1');
+        if (scenario === 'wrong-run') return () => refused('end', 'e2', '0');
+        if (scenario === 'unknown') return () => refused('unknown');
+        return () => refused('check');
+      }
+      return () => {
+        refused('save');
+        if (scenario === 'snapshot-write') expect(statSync(cleanFile()).isDirectory()).toBe(true);
+        else expect(fs.existsSync(cleanFile())).toBe(false);
+      };
+    }
+    it.each(guardMutations.flatMap(row => ['original', 'mutant'].map(mode => [...row, mode])))('%s guards %s (%s → %s; %s, %s)', (_id, _name, from, to, scenario, mode) => {
+      const guarantee = refusalScenario(scenario);
+      if (mode === 'mutant') {
+        const original = readFileSync(script, 'utf8'); expect(original).toContain(from);
+        writeFileSync(script, original.replaceAll(from, to)); expect(guarantee).toThrow();
+      } else guarantee();
+    });
   });
   it.each([
     ['invalid retries refuse before allocation', { retries: -1 }, /retries/],
