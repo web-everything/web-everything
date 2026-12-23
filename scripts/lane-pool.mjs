@@ -5685,9 +5685,10 @@ function claimLaneForRemoval(repo, n, evaluatedLease, remoteShasBox) {
  *  half-deleted `lane-N` that `laneIndicesIn`'s `/^lane-\d+$/` match could misread — which the next trim run's
  *  {@link sweepLeftoverTrash} finishes. `hold` is our claim (`session`) or, for `remove`, the live `lease` the lane had.
  *  Returns the trash dir to delete, or `{keep}`. */
-function moveClaimedLaneToTrash(repo, n, hold) {
+export function moveClaimedLaneToTrash(repo, n, hold) {
   trimTestBarrier('checked');
   const dir = laneDir(repo, n);
+  let moved = null;
   try { return withLaneLeaseMutation(LEASE_MARKER(dir), () => {
     if (!stillHeld(dir, hold)) return { keep: TRIM_REACQUIRED };
     const trashDir = join(repo.poolDir, `.trash-${n}-${Date.now()}`);
@@ -5697,10 +5698,12 @@ function moveClaimedLaneToTrash(repo, n, hold) {
       return { keep: { kind: 'leased', reason: `rename-to-trash failed (${e.message}), kept` } };
     }
     if (stillHeld(trashDir, hold)) {
+      // Keep the confirmed move even if releasing the mutex throws: the batch must still unmap and delete it.
+      moved = { trashDir };
       // #4370 — the lane is gone from the pool; the journal (next to the pool, not in the lane) keeps the record.
       // `trim` only ever claims a lane whose work is provably pushed, so this is never an unpushed-work loss.
       journalLaneEvent(dir, { action: `${cmd}-remove`, reason: `${cmd === 'trim' ? 'trim over the pool cap' : 'removed by command'} → ${basename(trashDir)}` });
-      return { trashDir };
+      return moved;
     }
     try {
       renameSync(trashDir, dir);
@@ -5712,7 +5715,11 @@ function moveClaimedLaneToTrash(repo, n, hold) {
     }
     return { keep: TRIM_REACQUIRED };
   }); } catch (error) {
-    if (error.code === 'ELEASEMUTATIONRELEASE') throw error;
+    if (error.code === 'ELEASEMUTATIONRELEASE') {
+      process.exitCode = 1;
+      log(`  lane-${n}: ${error.message}`);
+      if (moved) return moved;
+    }
     return { keep: { kind: 'leased', reason: `removal lock failed (${error.message}), kept; inspect the lane before retrying` } };
   }
 }

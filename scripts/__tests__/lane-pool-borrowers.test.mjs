@@ -47,13 +47,13 @@ const borrow = (n, name = 'review') => {
 const pausedAt = async (stage, args, during, extra) => {
   const barrier = join(base, 'barrier');
   const child = spawn(process.execPath, ['--import', preload, ...argv(args)], { cwd: base, timeout: 40_000, killSignal: 'SIGKILL', env: env({ LANE_POOL_TRIM_TEST_BARRIER: barrier, LANE_POOL_TRIM_TEST_BARRIER_AT: stage, ...extra }) });
-  let out = '';
+  let out = '', err = '';
   child.stdout.on('data', (d) => { out += d; });
-  child.stderr.on('data', () => {});
+  child.stderr.on('data', (d) => { err += d; });
   const done = new Promise((res) => child.on('exit', res));
   for (let i = 0; i < 600 && !existsSync(`${barrier}.ready`); i++) await new Promise((r) => setTimeout(r, 50));
   try { expect(existsSync(`${barrier}.ready`)).toBe(true); during(); } finally { writeFileSync(`${barrier}.go`, ''); }
-  return { status: await done, out };
+  return { status: await done, out, err };
 };
 
 beforeAll(() => {
@@ -65,11 +65,12 @@ import { syncBuiltinESMExports } from 'node:module';
 import cp from 'node:child_process';
 import os from 'node:os';
 import fs, { existsSync, readdirSync } from 'node:fs';
-// FIXTURE_LOCK_STUCK: lane 2's mutation lock cannot be released once the lane has no lease file any more.
+// FIXTURE_LOCK_STUCK: the selected lane's mutation lock cannot be released after its lease disappears or moves.
 const rename = fs.renameSync;
 fs.renameSync = (from, to) => {
-  if (process.env.FIXTURE_LOCK_STUCK && String(to).includes('.lane-2.lease-mutation-lock.released-')
-    && !existsSync(String(from).replace('.lane-2.lease-mutation-lock', 'lane-2/.git/.lane-lease'))) throw Error('made-up release fault');
+  const lane = process.env.FIXTURE_LOCK_STUCK_LANE || '2';
+  if (process.env.FIXTURE_LOCK_STUCK && String(to).includes('.lane-' + lane + '.lease-mutation-lock.released-')
+    && !existsSync(String(from).replace('.lane-' + lane + '.lease-mutation-lock', 'lane-' + lane + '/.git/.lane-lease'))) throw Error('made-up release fault');
   return rename(from, to);
 };
 const clockStart = performance.now();
@@ -268,7 +269,69 @@ it.each(['trim --max=0', 'remove --lane=2'])('%s puts a lane back that changed h
   nothingLeft();
 }, 60_000);
 
+describe.each(['trim --max=0 --json', 'remove --all'])('%s removal safeguards', (command) => {
+  it('exits 1 after a moved lane leaves a mutation lock, and still deletes and unmaps every selected lane', () => {
+    const registry = join(reference, '.claude', 'lane-ports.json');
+    mkdirSync(join(reference, '.claude'), { recursive: true });
+    const unrelated = { lane: 1, repo: 'other-pool' };
+    writeFileSync(registry, JSON.stringify({
+      first: { lane: 1, repo: 'borrowtest' }, second: { lane: 2, repo: 'borrowtest' }, unrelated,
+    }));
+    // Fail on the first move, so the test also requires a later lane to finish.
+    const first = command.startsWith('trim') ? 2 : 1;
+    const r = run(command.split(' '), { FIXTURE_LOCK_STUCK: '1', FIXTURE_LOCK_STUCK_LANE: String(first) });
+    expect(r.status, r.stderr).toBe(1);
+    expect([1, 2].map((n) => existsSync(lane(n))), r.stderr).toEqual([false, false]);
+    nothingLeft();
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual({ unrelated });
+    expect(existsSync(join(poolDir(), `.lane-${first}.lease-mutation-lock`))).toBe(true);
+    if (command.startsWith('trim')) expect(JSON.parse(r.stdout).removed).toEqual([1, 2]);
+  });
+
+  it.each(['odd', '{}', '{"session":"holder"}', '{"session":"holder","acquiredAt":"invalid"}'])('keeps an unreadable or incomplete lease without rewriting it: %s', (body) => {
+    writeFileSync(marker(1), body);
+    const before = lastMove(1);
+    const r = run(command.split(' '));
+    expect(r.status, r.stderr).toBe(command.startsWith('trim') ? 0 : 1);
+    expect(lastMove(1)).toBe(before);
+    expect(readFileSync(marker(1), 'utf8')).toBe(body);
+    expect(existsSync(lane(2))).toBe(false);
+    if (command.startsWith('trim')) expect(kept(JSON.parse(r.stdout), 1).kind).toBe('unknown');
+    expect(r.stderr + r.stdout).toContain('its lease file cannot be read');
+    nothingLeft();
+  });
+
+  it('keeps the lane without moving it when the mutation lock is held at the final check', async () => {
+    const target = command.startsWith('trim') ? 2 : 1;
+    // A live lease on remove avoids a later claim cleanup masking the move result.
+    if (command.startsWith('remove')) leased(target, 'holder', LIVE_AT);
+    const before = lastMove(target);
+    const { status, out, err } = await pausedAt('checked', command.split(' '), () => {
+      mkdirSync(join(poolDir(), `.lane-${target}.lease-mutation-lock`));
+    });
+    expect(status).toBe(1);
+    expect(lastMove(target)).toBe(before);
+    expect(existsSync(join(lane(target), 'file.txt'))).toBe(true);
+    expect(out + err).toContain('removal lock failed');
+    expect(existsSync(lane(target === 1 ? 2 : 1))).toBe(false);
+    nothingLeft();
+  }, 60_000);
+});
+
 describe('remove', () => {
+  it.each(['evaluated', 'claimed', 'looked', 'checked'])('keeps a lane renewed by its existing holder during remove (%s)', async (stage) => {
+    leased(1, 'holder', LIVE_AT);
+    const lease = JSON.parse(readFileSync(marker(1), 'utf8'));
+    const renewed = JSON.stringify({ ...lease, renewedAt: '2030-01-01T00:01:00.000Z' }) + '\n';
+    const before = lastMove(1);
+    const { status } = await pausedAt(stage, ['remove', '--lane=1'], () => writeFileSync(marker(1), renewed));
+    expect(status).toBe(1);
+    expect(lastMove(1)).toBe(before);
+    bothThere();
+    expect(readFileSync(marker(1), 'utf8')).toBe(renewed);
+    nothingLeft();
+  }, 60_000);
+
   it.each(['--lane=2', '--lane=2 --force', '--all', '--all --force'])('keeps a borrowed lane and exits 1: %s', (flags) => {
     const args = flags.split(' ');
     borrow(2);
