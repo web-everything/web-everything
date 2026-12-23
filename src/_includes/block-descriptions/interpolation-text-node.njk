@@ -36,11 +36,12 @@
     const injector = injectors.getInjectorOf(document);
     injector.set('customContexts:state', { name: 'World' });
 
-    // Clone and upgrade
+    // Hand over an unfilled author template; insert before reading expressions
     const tpl = document.getElementById('greeting');
     const clone = tpl.content.cloneNode(true);
-    customTextNodes.upgrade(clone);
-    document.body.appendChild(clone);
+    customTextNodes.stampTemplate(clone, () => {
+        document.body.appendChild(clone);
+    });
     // Renders: "Hello, World!"
 </script>
 {% endhighlight %}

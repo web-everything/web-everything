@@ -41,7 +41,7 @@
                 <h4 class="text-lg font-bold text-emerald-800 m-0">Plugged</h4>
             </div>
             <p class="text-sm text-emerald-900 mb-3">
-                Monkey patches the browser's native APIs to simulate a real specification. The DOM self-upgrades automatically in every situation.
+                Monkey patches the browser's native APIs to simulate a real specification. Text expressions require template stamping or an explicit <code>customTextNodes.upgrade(el)</code> call.
             </p>
             <div class="text-xs text-emerald-700 space-y-1">
                 <div class="flex items-start gap-2">
@@ -50,11 +50,11 @@
                 </div>
                 <div class="flex items-start gap-2">
                     <span class="text-emerald-500">✓</span>
-                    <span>Automatic DOM upgrades on insertion, parsing, innerHTML</span>
+                    <span>Automatic DOM upgrades where the activated plug's contract permits them</span>
                 </div>
                 <div class="flex items-start gap-2">
                     <span class="text-emerald-500">✓</span>
-                    <span>No manual intervention required</span>
+                    <span>Loading or inserting HTML does not read text expressions</span>
                 </div>
             </div>
         </div>
@@ -88,7 +88,7 @@
 
     <div style="margin-top: 1.5rem; padding: 1rem; background: #eff6ff; border-radius: 0.5rem; border: 1px solid #bfdbfe;">
         <p class="text-sm text-blue-800 m-0">
-            <strong>Note:</strong> In unplugged mode, a single <code class="text-xs bg-blue-100 px-1 rounded">upgrade(root)</code> call processes the DOM tree based on which plugs have been activated for your project. This provides a unified entry point regardless of the specific features you're using.
+            <strong>Note:</strong> In unplugged mode, a general <code class="text-xs bg-blue-100 px-1 rounded">upgrade(root)</code> call processes the DOM tree based on which plugs have been activated for your project. It does not read text expressions, except through a template that a directive stamps. In both modes, author text expressions need template stamping or an explicit <code>customTextNodes.upgrade(el)</code> call, following the <a href="/projects/webexpressions/#expression-upgrade-triggers">Web Expressions trust rules</a>.
         </p>
     </div>
 {{ pc.endStandardSection() }}

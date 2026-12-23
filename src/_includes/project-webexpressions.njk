@@ -29,7 +29,7 @@
     <div class="mt-4">
         <h4 class="font-semibold text-gray-800 mb-2">1. Text Node Parsing</h4>
         <p class="text-gray-600 text-sm mb-4">
-            When HTML is parsed, text containing expressions (e.g., <code>Hello {{ '{{' }}name{{ '}}' }}</code>) is split into regular text nodes and <strong>UndeterminedTextNodes</strong>.
+            When an author's template is stamped, or code explicitly calls <code>customTextNodes.upgrade(el)</code>, eligible text containing expressions (e.g., <code>Hello {{ '{{' }}name{{ '}}' }}</code>) is split into regular text nodes and <strong>UndeterminedTextNodes</strong>.
             These undetermined nodes are then upgraded to specific <code>CustomTextNode</code> implementations based on the registered parser.
         </p>
 
@@ -50,8 +50,11 @@
 {{ pc.standardSection('id="upgrade-triggers"') }}
     <h3 id="expression-upgrade-triggers">Expression Upgrade Triggers</h3>
     <p class="text-gray-600 text-sm mb-4">
-        Rather than observing every DOM mutation (which would be expensive), expressions are upgraded at specific, well-defined moments.
-        The table below lists all DOM update scenarios and indicates when expression parsing is applied.
+        Nothing reads text expressions automatically. Only a template stamped by a block or an explicit
+        <code>customTextNodes.upgrade(el)</code> call opts in. These rules apply to every expression reader,
+        in either registry and in both plugged and unplugged modes. A general <code>upgrade(root)</code>
+        does not read text expressions, except through a template that a directive stamps.
+        Delimited expressions in ordinary attributes, such as <code>title="[[user.name]]"</code>, follow the same rules as text.
     </p>
     <div class="comparison-table-wrapper mt-4">
         <we-data-table><table class="comparison-table">
@@ -65,38 +68,43 @@
             <tbody>
                 <tr>
                     <td><code>DOMContentLoaded</code></td>
-                    <td><strong>Yes</strong></td>
-                    <td>Initial page load — all static HTML is parsed</td>
+                    <td>No</td>
+                    <td>Page source may contain values written by a server or script</td>
                 </tr>
                 <tr>
                     <td><code>template.content.cloneNode()</code></td>
+                    <td>No</td>
+                    <td>Cloning alone does not opt in to expression parsing</td>
+                </tr>
+                <tr>
+                    <td>Template stamped by a block</td>
                     <td><strong>Yes</strong></td>
-                    <td>Templates are explicitly instantiated for use</td>
+                    <td>Only the template's own text, unchanged after insertion, is read</td>
                 </tr>
                 <tr>
                     <td><code>element.innerHTML = ...</code></td>
-                    <td><strong>Yes</strong></td>
-                    <td>Explicit HTML insertion implies intent to render</td>
+                    <td>No</td>
+                    <td>Inserted HTML may contain data</td>
                 </tr>
                 <tr>
                     <td><code>element.outerHTML = ...</code></td>
-                    <td><strong>Yes</strong></td>
-                    <td>Explicit HTML replacement of the element itself</td>
+                    <td>No</td>
+                    <td>Replacement HTML may contain data</td>
                 </tr>
                 <tr>
                     <td><code>insertAdjacentHTML()</code></td>
-                    <td><strong>Yes</strong></td>
-                    <td>Explicit HTML insertion</td>
+                    <td>No</td>
+                    <td>Inserted HTML may contain data</td>
                 </tr>
                 <tr>
                     <td><code>element.setHTMLUnsafe()</code></td>
-                    <td><strong>Yes</strong></td>
-                    <td>Explicit HTML insertion (Sanitizer API)</td>
+                    <td>No</td>
+                    <td>HTML insertion does not opt in to expression parsing</td>
                 </tr>
                 <tr>
                     <td><code>Range.createContextualFragment()</code></td>
-                    <td><strong>Yes</strong></td>
-                    <td>Creates DocumentFragment from HTML string</td>
+                    <td>No</td>
+                    <td>Creating a fragment does not opt in to expression parsing</td>
                 </tr>
                 <tr>
                     <td><code>DOMParser.parseFromString()</code></td>
@@ -106,7 +114,7 @@
                 <tr>
                     <td><code>document.write()</code></td>
                     <td>No</td>
-                    <td>Legacy API — not intercepted; use at document parse time</td>
+                    <td>Writing HTML does not opt in to expression parsing</td>
                 </tr>
                 <tr>
                     <td><code>document.createElement()</code></td>
@@ -120,23 +128,23 @@
                 </tr>
                 <tr>
                     <td><code>element.append(node)</code></td>
-                    <td>No*</td>
-                    <td>Node already exists; upgrade at creation point</td>
+                    <td>No</td>
+                    <td>Appending a node does not read its text</td>
                 </tr>
                 <tr>
                     <td><code>element.appendChild(node)</code></td>
-                    <td>No*</td>
-                    <td>Node already exists; upgrade at creation point</td>
+                    <td>No</td>
+                    <td>Appending a node does not read its text</td>
                 </tr>
                 <tr>
                     <td><code>element.insertBefore(node, ref)</code></td>
-                    <td>No*</td>
-                    <td>Node already exists; upgrade at creation point</td>
+                    <td>No</td>
+                    <td>Inserting a node does not read its text</td>
                 </tr>
                 <tr>
                     <td><code>element.replaceChild(new, old)</code></td>
-                    <td>No*</td>
-                    <td>Node already exists; upgrade at creation point</td>
+                    <td>No</td>
+                    <td>Replacing a node does not read its text</td>
                 </tr>
                 <tr>
                     <td><code>node.textContent = ...</code></td>
@@ -144,39 +152,61 @@
                     <td>Direct assignment — expressions would be unexpected</td>
                 </tr>
                 <tr>
-                    <td><code>customExpressions.upgrade(el)</code></td>
+                    <td><code>customTextNodes.upgrade(el)</code></td>
                     <td><strong>Yes</strong></td>
-                    <td>Explicit opt-in for manual control</td>
+                    <td>Reads eligible author text once, skipping output regions</td>
                 </tr>
             </tbody>
         </table></we-data-table>
     </div>
-    <p class="text-sm text-gray-500 mt-3">* Nodes cloned from templates are already upgraded at clone time.</p>
+    <p class="text-gray-600 text-sm mt-3">
+        <strong>Stamping:</strong> Blocks, author components and scripts use
+        <code>customTextNodes.stampTemplate(fragment, insert)</code>, including inside an output region.
+        The caller MUST hand over an unfilled clone of the author's template. The registry records its text,
+        calls <code>insert</code>, then reads only template text that is unchanged after insertion.
+        An element may write data as text while connecting; that text MUST NOT be read as an expression.
+        Put data into the clone during <code>insert</code> or later, never before handing it over.
+        Expression results are text and MUST NOT be parsed again, even if they contain delimiters.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        <strong>Explicit upgrade is a statement of trust:</strong> It reads the named tree as it is at that moment,
+        once; it does not watch later insertions. Code MUST NOT name a tree containing data outside a region.
+        It MUST skip output between the markers of any directive or expression, and in an element with
+        <code>data-expr</code>, as well as attributes named by <code>data-bind-*</code>.
+        A call naming an element inside such a region MUST read nothing.
+        These skips are a second safeguard, not a way to distinguish all data from author text:
+        <code>normalize()</code> or a copy of the tree can turn a shown value back into ordinary text.
+        Authors MUST NOT upgrade such output again.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        <strong>Templates hold author text, not data:</strong> A template that will be stamped MUST NOT contain
+        server-written values. The exceptions are declarative shadow DOM and the body of a content directive:
+        these templates are not read as expressions and may hold data. The bodies of
+        <code>sanitize:content</code> and <code>trusted:html</code> MUST NOT be read as expressions.
+        Data in these bodies MUST be escaped text or sanitized HTML; raw HTML containing
+        <code>&lt;/template&gt;</code> can end the body early.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        Expressions without delimiters, including directive attributes such as <code>on:click</code> and
+        <code>items</code>, hydration markers and <code>&lt;template&gt;</code> itself, keep their own rules.
+        HTML from data MUST be made inert at insertion using an allowlist: no templates, comments, directive
+        attributes or binding attributes may remain. A value MUST NOT be placed in an expression attribute;
+        the browser decodes HTML escaping before that expression is read.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        <strong>Migration:</strong> Pages with author expressions in the body need an explicit
+        <code>customTextNodes.upgrade(el)</code> call on the author's tree. Code that relied on
+        <code>innerHTML</code> being read needs that call too. A general <code>upgrade(root)</code> is insufficient.
+    </p>
 {{ pc.endStandardSection() }}
 
 {{ pc.standardSection('id="escaping"') }}
     <h3 id="escaping-expressions">Escaping Expressions</h3>
     <p class="text-gray-600 text-sm mb-4">
-        To output literal delimiter characters without triggering expression parsing, use HTML character entities.
-        The browser's HTML parser converts entities before expression parsing occurs, so delimiters are never matched.
-    </p>
-
-    <h4 class="font-semibold text-gray-800 mt-4 mb-2">HTML Character Entities</h4>
-    <p class="text-gray-600 text-sm mb-3">
-        Escape the opening delimiter using numeric or named entities:
-    </p>
-<we-code-view><pre><code class="language-html">&lt;!-- Renders literally as: {{ '{{' }}name{{ '}}' }} --&gt;
-&lt;span&gt;&amp;#123;&amp;#123;name&amp;#125;&amp;#125;&lt;/span&gt;
-
-&lt;!-- Renders literally as: [[value]] --&gt;
-&lt;span&gt;&amp;#91;&amp;#91;value&amp;#93;&amp;#93;&lt;/span&gt;
-
-&lt;!-- Only the opening delimiter needs escaping --&gt;
-&lt;span&gt;&amp;#123;{name}}&lt;/span&gt;</code></pre></we-code-view>
-
-    <p class="text-gray-600 text-sm mt-3">
-        Common character codes: <code>&amp;#123;</code> = <code>{{ '{' }}</code>, <code>&amp;#125;</code> = <code>{{ '}' }}</code>,
-        <code>&amp;#91;</code> = <code>[</code>, <code>&amp;#93;</code> = <code>]</code>
+        Text from data stays text, including delimiter characters. Keep it outside the trees explicitly named
+        for expression upgrade, or inside an output region as described above.
+        HTML entities do not prevent expression parsing: the browser decodes
+        <code>&amp;#123;&amp;#123;</code> to <code>{{ '{{' }}</code> before an expression reader sees it.
     </p>
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Excluded Elements</h4>
@@ -192,15 +222,15 @@
     excludedElements = ['code', 'pre', 'script', 'style', 'textarea'];
 }</code></pre></we-code-view>
     <p class="text-gray-600 text-sm mt-3">
-        With this configuration, <code>&lt;code&gt;{{ '{{' }}name{{ '}}' }}&lt;/code&gt;</code> renders literally without needing character entities.
-        To opt back in, use <code>customExpressions.upgrade(el)</code> on the specific element.
+        With this configuration, <code>&lt;code&gt;{{ '{{' }}name{{ '}}' }}&lt;/code&gt;</code> renders literally.
+        Excluded elements are an authoring convenience; they do not replace the trust rules for explicit upgrade.
     </p>
 {{ pc.endStandardSection() }}
 
 {{ pc.standardSection('id="fouc"') }}
     <h3 id="avoiding-fouc">Avoiding Flash of Unparsed Content</h3>
     <p class="text-gray-600 text-sm mb-4">
-        When expressions are present in visible HTML, users may briefly see raw syntax like <code>{{ '{{' }}name{{ '}}' }}</code> before the parser upgrades them.
+        When author expressions are present in visible HTML and code explicitly opts in to reading them, users may briefly see raw syntax like <code>{{ '{{' }}name{{ '}}' }}</code> before the parser upgrades them.
         The right strategy depends on where expressions appear and how content is rendered.
     </p>
 
@@ -218,27 +248,27 @@
                 <tr>
                     <td><strong>Document HTML</strong><br><span class="text-xs text-gray-500">Expressions in initial HTML source</span></td>
                     <td>High</td>
-                    <td>SSR with hydration, or CSS cloak</td>
+                    <td>SSR with explicit hydration, or CSS cloak until an explicit upgrade</td>
                 </tr>
                 <tr>
                     <td><strong>Template instantiation</strong><br><span class="text-xs text-gray-500">Expressions inside <code>&lt;template&gt;</code></span></td>
                     <td>None</td>
-                    <td>No action needed — templates are inert until cloned</td>
+                    <td>Stamp the template; cloning alone does not read expressions</td>
                 </tr>
                 <tr>
                     <td><strong>Component shadow DOM</strong><br><span class="text-xs text-gray-500">Expressions in custom element internals</span></td>
                     <td>None*</td>
-                    <td>Render in <code>connectedCallback</code> after data is ready</td>
+                    <td>Stamp the author's template after data is ready</td>
                 </tr>
                 <tr>
                     <td><strong>Dynamic insertion</strong><br><span class="text-xs text-gray-500"><code>innerHTML</code>, <code>insertAdjacentHTML</code></span></td>
-                    <td>Low</td>
-                    <td>Expressions upgrade synchronously at insertion</td>
+                    <td>Depends on opt-in</td>
+                    <td>Text stays literal unless code explicitly upgrades the author's tree</td>
                 </tr>
                 <tr>
                     <td><strong>Lazy-loaded content</strong><br><span class="text-xs text-gray-500">HTML fetched via AJAX</span></td>
-                    <td>Low</td>
-                    <td>Upgrade before inserting, or insert into hidden container</td>
+                    <td>Depends on opt-in</td>
+                    <td>Insert author content into a hidden container, then explicitly upgrade it</td>
                 </tr>
             </tbody>
         </table></we-data-table>
@@ -285,9 +315,15 @@
 
 &lt;script&gt;
     const template = document.getElementById('user-template');
-    const clone = template.content.cloneNode(true); // Expressions upgrade here
-    document.getElementById('user-card').append(clone);
+    const clone = template.content.cloneNode(true);
+    customTextNodes.stampTemplate(clone, () => {
+        document.getElementById('user-card').append(clone);
+    });
 &lt;/script&gt;</code></pre></we-code-view>
+    <p class="text-gray-600 text-sm mt-3">
+        Insert before reading: expressions find their parsers and data through their parents.
+        The clone handed to <code>stampTemplate</code> contains only the author's template text.
+    </p>
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Strategy 3: Server-Side Rendering</h4>
     <p class="text-gray-600 text-sm mb-3">
@@ -786,7 +822,7 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
     <h3 id="ssr-contract">SSR Contract</h3>
     <p>
         This section defines the server-side rendering contract for <strong>Web Expressions</strong>.
-        A compliant SSR implementation MUST resolve expressions at render time and emit hydration markers
+        A compliant SSR implementation MUST resolve expressions at render time and SHOULD emit hydration markers
         so the client can rebind reactive updates without re-rendering.
     </p>
 
@@ -837,10 +873,10 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
 
     <h4 id="ssr-hydration-expectations">Client Hydration Expectations</h4>
     <ul class="list-disc ml-6 text-gray-600 text-sm">
-        <li><strong>Marker scanning:</strong> Client scans the DOM for hydration markers (comment nodes matching <code>&lt;!--expr:...--&gt;</code>, <code>data-expr</code> attributes, or JSON hydration maps) and associates them with reactive bindings.</li>
+        <li><strong>Marker scanning:</strong> Hydration MUST be requested for an explicitly named tree. Only within that tree does the client associate hydration markers (comment nodes matching <code>&lt;!--expr:...--&gt;</code>, <code>data-expr</code> attributes, or JSON hydration maps) with reactive bindings. It MUST NOT bind markers inside another marked region.</li>
         <li><strong>Parser registration:</strong> Expression parsers (<code>CustomTextNodeParser</code>, <code>CustomExpressionParser</code>) MUST be registered before hydration begins.</li>
         <li><strong>No re-render:</strong> If the server output matches the current data, the client MUST NOT re-render — it only attaches listeners for future updates.</li>
-        <li><strong>Values stay literal:</strong> The client MUST NOT parse server-emitted values or keys as expressions, even when they contain expression delimiters, including on HTML insertion or an explicit expression upgrade; bindings come from the authoring source and hydration markers.</li>
+        <li><strong>Values stay literal:</strong> A server-emitted value or key is data, even when it contains expression delimiters. The client MUST NOT read it as an expression on page load, HTML insertion, marker binding or explicit upgrade. Upgrade MUST skip every output region, and code MUST NOT name a tree containing such values outside a region. Bindings come from the authoring source and hydration markers. The server MUST NOT write data into a template that will be stamped, or into an expression attribute; escaping HTML does not stop expression parsing there.</li>
         <li><strong>Cloak removal:</strong> If the server used the CSS cloak strategy as a fallback, the client removes <code>[cloak]</code> attributes after upgrade (same as client-only flow).</li>
     </ul>
 
@@ -855,7 +891,7 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
         <li><strong>Parser registration:</strong> <code>customTextNodeParsers.define()</code>, <code>customExpressionParsers.define()</code></li>
         <li><strong>Dynamic expression changes:</strong> Programmatic updates to expression values or re-parsing</li>
         <li><strong>Custom parser plugins:</strong> Adding new delimiter syntaxes or expression types at runtime</li>
-        <li><strong>Expression upgrade triggers:</strong> <code>innerHTML</code>, <code>cloneNode</code>, and other DOM mutation-based upgrades</li>
+        <li><strong>Expression upgrade triggers:</strong> Template stamping via <code>customTextNodes.stampTemplate(fragment, insert)</code> and explicit <code>customTextNodes.upgrade(el)</code></li>
     </ul>
 
     <div class="comparison-block" style="background: rgba(251, 191, 36, 0.1); padding: 1.25rem; border-radius: 8px; border-left: 4px solid #f59e0b; margin: 1.5rem 0;">
