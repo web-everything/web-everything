@@ -272,15 +272,22 @@ const unfinishedSince = run => {
 // only when that ONE effect is `pending` (never in-flight/refused), every other effect is applied, the run is not
 // refused, and the verdict is a recognised string. Anything missing or unknown stays unfinished (fails closed).
 // Accept-class only, and only when the confirmation also accepted, and the write-up and label swap are present and applied.
+// The same step may hold ONE more additive effect, last: the scoped re-review shadow, which only observes. It may be
+// open beside the ledger effect, or alone once that one is applied. Any other effect, order or status stays unfinished.
 const trailingLedgerOnly = run => {
   if (run?.outcome === 'refused' || run?.pending?.kind !== 'effect' || run.pending.step !== 'ledgerEvents') return false;
   if (!['accept', 'prevention-outstanding'].includes(verdictOf(run)) || run.findings?.confirm !== 'accept' || !Array.isArray(run.effects)) return false;
   for (const type of ['review.write-up', 'review.label-swap', 'verdict-ledger.append']) {
     if (!run.effects.some(effect => effect?.type === type && effect.status === 'applied')) return false;
   }
-  const open = run.effects.filter(effect => effect?.step === 'ledgerEvents' || effect?.type === 'review.ledger-events');
-  if (open.length !== 1 || open[0].type !== 'review.ledger-events' || open[0].step !== 'ledgerEvents' || open[0].status !== 'pending') return false;
-  return run.effects.every(effect => effect === open[0] || effect?.status === 'applied');
+  const open = run.effects.filter(effect => effect?.step === 'ledgerEvents'
+    || (effect?.type === 'review.ledger-events' && effect.status !== 'applied'));
+  const [ledger, shadow] = open;
+  if (![1, 2].includes(open.length) || open.some(effect => effect.step !== 'ledgerEvents') || ledger.type !== 'review.ledger-events') return false;
+  if (shadow === undefined ? ledger.status !== 'pending'
+    : shadow.type !== 'review.scoped-rereview-shadow' || !['declared', 'pending'].includes(shadow.status)
+      || !['pending', 'applied'].includes(ledger.status)) return false;
+  return run.effects.every(effect => open.includes(effect) || effect?.status === 'applied');
 };
 const hasOpenEffect = run => !trailingLedgerOnly(run) && (run.outcome === 'refused'
   || run.effects?.some(effect => ['pending', 'in-flight', 'refused'].includes(effect?.status)));
