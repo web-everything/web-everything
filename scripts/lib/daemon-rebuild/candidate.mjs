@@ -34,6 +34,14 @@ export function candidateWorktreePath(root, env = process.env, token = `manual-$
 }
 
 /**
+ * Limit for the FIRST checkout of a rebuild (`git worktree add`, ~18,000 files). Live 2026-12-22: under load it took
+ * 124-411 s, and the 120 s limit killed rebuilds whose checkout then finished on its own. Still a limit: a hung
+ * checkout is killed, well inside the 20 min build lease. Later checkouts of the same rebuild keep 120 s: they start
+ * when little of the shared smoke budget may be left.
+ */
+export const FIRST_CANDIDATE_ADD_TIMEOUT_MS = 10 * 60_000;
+
+/**
  * Check `sha` out into a disposable `git worktree` at `path` (default {@link candidateWorktreePath}) — a SECOND working copy of
  * the SAME `root` repository (`git worktree add` shares the object database; this never fetches or copies a
  * single object, unlike {@link dryRunRebuild}'s separate scratch-bare-repo trick, which exists only because a
@@ -56,12 +64,18 @@ export function candidateWorktreePath(root, env = process.env, token = `manual-$
  * per-worktree; git resolves it from `--git-common-dir`, confirmed empirically — a PRIVATE per-worktree
  * `info/exclude` file is never even read), so every worktree's status reads the symlink as ignored, exactly
  * like the tracked `.gitignore` already treats the real directory.
- * @param {{root:string, sha:string, run:typeof gitRun, env?:NodeJS.ProcessEnv, path?:string}} o
+ * `addTimeoutMs` defaults to 120_000 and must be a positive integer no greater than
+ * {@link FIRST_CANDIDATE_ADD_TIMEOUT_MS}. Invalid limits refuse before any Git call or candidate cleanup.
+ * @param {{root:string, sha:string, run:typeof gitRun, env?:NodeJS.ProcessEnv, path?:string, addTimeoutMs?:number}} o
  * @returns {{ok:true, path:string}|{ok:false, reason:string}}
  */
 export function materializeCandidate({
   root, sha, run, env, path = candidateWorktreePath(root, env), pidAlive = defaultPidAlive, rm = rmSync, log,
+  addTimeoutMs = 120_000,
 }) {
+  if (!Number.isSafeInteger(addTimeoutMs) || addTimeoutMs <= 0 || addTimeoutMs > FIRST_CANDIDATE_ADD_TIMEOUT_MS) {
+    return { ok: false, reason: `invalid-add-timeout: expected an integer from 1 to ${FIRST_CANDIDATE_ADD_TIMEOUT_MS} ms` };
+  }
   const git = makeGit({ run, cwd: root, env, timeoutMs: 120_000 });
   // Live 2026-10-26 (wev-fix-daemon): a killed attempt left its candidate LOCKED ("initializing"), and the rebuild
   // could never adopt again. Reclaim OUR OWN dead-owner leftovers first; a live or unknown owner is never touched.
@@ -71,7 +85,8 @@ export function materializeCandidate({
   try { rm(path, { recursive: true, force: true }); } catch { /* best-effort teardown of a stale attempt */ }
   git(['worktree', 'prune']);
   mkdirSync(dirname(path), { recursive: true });
-  const add = git(['worktree', 'add', '--detach', '--quiet', path, sha]);
+  const gitAdd = makeGit({ run, cwd: root, env, timeoutMs: addTimeoutMs });
+  const add = gitAdd(['worktree', 'add', '--detach', '--quiet', path, sha]);
   if (add.status !== 0) {
     const msg = String(add.stderr || add.stdout || '').trim().split('\n').find((l) => l.trim())
       || `git worktree add exited ${add.status} with no output (timeout or kill?)`;
