@@ -883,13 +883,17 @@ describe('merge-gate CI-heal admission annotation', () => {
   });
   it('test-gaming plus a missing red-team check is review work without workflow files too, red-team alone on a candidate is not', () => {
     const missing = hold('red-team', 'hold', 'no red-team check run on head');
-    const pass = (holds, labels = ['review:pending']) => {
+    const pass = (holds, labels = ['review:pending'], comments = []) => {
       const verdict = proof(results(...holds));
-      const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels })], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict }), verdict);
+      const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels, comments })], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict }), verdict);
       return pr.statusCheckRollup.find(r => r.name === 'merge-gate');
     };
     expect(pass([hold('test-gaming'), missing])).toMatchObject({ conclusion: 'FAILURE',
       mergeGateReviewHold: { holds: expect.arrayContaining(['test-gaming', 'red-team']), jobId: 123 }, mergeGateAdmission: { class: 'review' } });
+    // Comments that were never read cannot show that the review still has to come: the repair keeps the PR.
+    const unread = pass([hold('test-gaming'), missing], ['review:pending'], null);
+    expect(unread).toMatchObject({ conclusion: 'FAILURE', mergeGateAdmission: { class: 'real' } });
+    expect(unread).not.toHaveProperty('mergeGateReviewHold');
     const candidate = pass([missing], ['review:pending', 'ready-to-merge']);
     expect(candidate).toMatchObject({ conclusion: 'FAILURE', mergeGateAdmission: { class: 'real' } });
     expect(candidate).not.toHaveProperty('mergeGateReviewHold');
@@ -903,18 +907,20 @@ describe('merge-gate CI-heal admission annotation', () => {
     const sets = GATE_IDS.flatMap((a, i) => [[a], ...GATE_IDS.slice(i + 1).flatMap((b, j) =>
       [[a, b], ...GATE_IDS.slice(i + j + 2).map(c => [a, b, c])])]);
     let held = 0;
-    for (const protectedEdit of [false, true]) for (const labels of [['review:pending'], ['review:pending', 'ready-to-merge']]) {
+    const reviewed = [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${sha} -->` }];
+    for (const protectedEdit of [false, true]) for (const [labels, comments] of [[['review:pending'], []], [['review:pending', 'ready-to-merge'], []],
+      [['review:pending', 'ready-to-merge'], reviewed], [['review:accepted', 'ready-to-merge'], []]]) {
       for (const status of ['hold', 'fail-closed']) for (const ids of sets) {
         if (protectedEdit && !ids.includes('review-acceptance')) continue;
         // Only the last gate of a set may be unreadable, so that readable neighbours cannot hide it.
         const holds = ids.map((id, i) => hold(id, i === ids.length - 1 ? status : 'hold', id === 'review-acceptance' && protectedEdit ? workflow : reason[id] ?? 'fixture hold'));
         if (protectedEdit && holds.find(h => h.id === 'review-acceptance').status !== 'hold') continue;
         const verdict = proof(results(...holds), protectedEdit ? { workflowEditProtection: true } : {});
-        const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels })], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict,
+        const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels, comments })], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict,
           readFreeze: () => ({ frozen: true }) }), verdict);
         const gate = pr.statusCheckRollup.find(r => r.name === 'merge-gate');
         if (gate.mergeGateHoldExcused) continue;
-        const name = `${ids.join('+')} last=${status} workflow=${protectedEdit} ${labels}`;
+        const name = `${ids.join('+')} last=${status} workflow=${protectedEdit} ${labels} comments=${comments.length}`;
         expect(gate.conclusion, name).toBe('FAILURE');
         expect(gate.mergeGateAdmission.class === 'review', name).toBe(Boolean(gate.mergeGateReviewHold));
         if (gate.mergeGateReviewHold) held++;

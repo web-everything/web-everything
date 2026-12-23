@@ -13,6 +13,8 @@ import { PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
 import { readDeclaredSettings } from './settings-files.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { ciJobLogApiArgs } from './gh-ci-log.mjs';
+import { advisoryCoversHead, latestAdvisory, trustedAdvisoryComments } from './advisory-labels.mjs';
+import { ADVISORY_NOTE_MARKER } from '../conveyor/advisory-round-count.mjs';
 
 const statuses = new Set(['pass', 'hold', 'fail-closed', 'queue', 'enqueue', 'skipped-by-policy']);
 const gates = new Set(GATE_IDS);
@@ -33,11 +35,37 @@ const isWorkflowTouchHold = r => r.id === 'review-acceptance' && r.status === 'h
 const isHumanReviewHold = r => r.status === 'hold' && HUMAN_REVIEW_HOLD_GATES.includes(r.id);
 /**
  * The one rule both classifiers below share: does this blocking row wait only for the review or its clearance?
- * A missing or pending red-team check is produced by that same review, so it counts beside a human review hold.
- * On its own it keeps the candidacy rules (`classifyMergeGateHold`). Two copies of this rule once disagreed: the
- * planner then owed such a PR neither a review nor a repair (PR #7927), or a repair no code change could satisfy.
+ * A missing or pending red-team check is produced by that same review, so it counts beside a human review hold: always
+ * with workflow-edit proof (no repair can clear that hold), otherwise only when nothing else holds and the review will
+ * really start (`reviewStarts`). In every other case the repair keeps the PR. On its own such a check keeps the
+ * candidacy rules (`classifyMergeGateHold`). Two copies of this rule once disagreed: the planner then owed such a PR
+ * neither a review nor a repair (PR #7927), or a repair no code change could satisfy.
  */
-const reviewOwnedAmong = holds => r => isHumanReviewHold(r) || (isRedTeamMissing(r) && holds.some(isHumanReviewHold));
+const reviewOwnedAmong = (holds, { workflowProof = false, reviewStarts = false } = {}) => {
+  const redTeamToo = holds.some(isHumanReviewHold)
+    && (workflowProof || (reviewStarts && holds.every(r => isHumanReviewHold(r) || isRedTeamMissing(r))));
+  return r => isHumanReviewHold(r) || (redTeamToo && isRedTeamMissing(r));
+};
+const hasLabel = (labels, ...names) => Array.isArray(labels) && labels.some(l => names.includes(typeof l === 'string' ? l : l?.name));
+/** The planner starts a review for a held gate only under these labels; labelled findings belong to the fixer. */
+const hasOpenReviewLabel = labels => hasLabel(labels, 'review:pending', 'review:human')
+  && !hasLabel(labels, 'review:changes', 'advisory:changes');
+const HEAD_MARKER = /<!--\s*reviewed-sha:\s*([0-9a-f]+)\s*-->|^Net basis: `[0-9a-f]+\.\.([0-9a-f]+)`/gim;
+/**
+ * Does a trusted review comment already cover this head? The planner starts no second review then, so its findings
+ * belong to the repair even before `review:changes` lands. An advisory that names no head stops the review as well.
+ * Read loosely on purpose, and unread comments count as covered: in doubt the repair keeps the PR.
+ */
+function headAlreadyReviewed({ comments, headRefOid }) {
+  if (!Array.isArray(comments)) return true;
+  let unpinned = false;
+  for (const c of trustedAdvisoryComments(comments)) {
+    const body = String(c?.body ?? '');
+    if ([...body.matchAll(HEAD_MARKER)].some(m => advisoryCoversHead({ head: m[1] ?? m[2] }, headRefOid))) return true;
+    if (body.trimStart().startsWith(ADVISORY_NOTE_MARKER)) unpinned = !latestAdvisory([c]);
+  }
+  return unpinned;
+}
 // The evaluator wraps both main-CI failures and manual freezes in `(freeze: ...)`.
 // Only combineRedMain's explicit manual origin can be cleared by the shared document.
 const manualFreeze = r => r.id === 'red-main-freeze' && r.status === 'hold'
@@ -174,7 +202,7 @@ export function latestFailingMergeGate(rows) {
 }
 
 /** Pure except injected readers. A lazy freeze reader lets an entire pass share one fresh read. */
-export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdict, freeze, setting } = {}) {
+export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdict, freeze, setting, headReviewed = false } = {}) {
   const unchanged = { rows, excused: false };
   try {
     if ((typeof setting === 'string' ? setting : setting?.value) !== 'on') return unchanged;
@@ -190,9 +218,11 @@ export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdi
     if (verdict.workflowEditProtection === true) {
       const holds = verdict.results?.filter(blocking);
       // Other holds may stand beside it only when they too wait for the review; any other hold is a real blocker.
+      // Under `review:changes` the fixer has the PR: only the workflow-touch hold and the red-team check are excused then.
       if (!Array.isArray(labels) || labels.some(l => typeof (typeof l === 'string' ? l : l?.name) !== 'string')
         || !holds?.length || holds.filter(isWorkflowTouchHold).length !== 1
-        || !holds.every(reviewOwnedAmong(holds))) return unchanged;
+        || !holds.every(reviewOwnedAmong(holds, { workflowProof: true }))
+        || (hasLabel(labels, 'review:changes') && !holds.every(h => isWorkflowTouchHold(h) || isRedTeamMissing(h)))) return unchanged;
       const replacement = { ...row, mergeGateReviewHold: {
         holds: [...holds.map(r => r.id), 'workflow-edit-protection'], jobId,
       } };
@@ -203,7 +233,7 @@ export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdi
     if (!classification.excused) {
       const holds = verdict.results?.filter(blocking) ?? [];
       // Card 273, #5157: annotation rides on candidacyHoldIsNotCiFailure; off never annotates.
-      if (holds.length && holds.every(reviewOwnedAmong(holds))) {
+      if (holds.length && holds.every(reviewOwnedAmong(holds, { reviewStarts: hasOpenReviewLabel(labels) && !headReviewed }))) {
         const replacement = { ...row, mergeGateReviewHold: { holds: holds.map(r => r.id), jobId } };
         return { rows: rows.map(r => r === row ? replacement : r), excused: false, reviewHold: true };
       }
@@ -257,7 +287,8 @@ export function annotateMergeGateAdmission(prs, { repo, readMergeGateVerdict: re
           && verdict.head_sha.toLowerCase() === pr.headRefOid.toLowerCase() && verdict.ok === false
           && Array.isArray(results) && results.length && results.every(r => r && statuses.has(r.status) && gates.has(r.id))) {
           const holds = results.filter(blocking);
-          const review = reviewOwnedAmong(holds);
+          const review = reviewOwnedAmong(holds, { workflowProof: verdict.workflowEditProtection === true,
+            reviewStarts: hasOpenReviewLabel(pr.labels) && !headAlreadyReviewed(pr) });
           if (holds.length) {
             const real = holds.some(r => r.id !== 'red-main-freeze' && !review(r));
             const cls = real ? 'real' : holds.some(r => r.id === 'red-main-freeze') ? 'main' : 'review';
@@ -363,7 +394,7 @@ export function excusePrMergeGateHolds(prs, { repo, readMergeGateVerdict: readVe
     };
     return prs.map(pr => {
       const out = excuseMergeGateRows(pr.statusCheckRollup, { prNumber: pr.number, headSha: pr.headRefOid, labels: pr.labels,
-        readVerdict: args => readVerdict({ ...args, repo }), freeze: lazyFreeze, setting });
+        headReviewed: headAlreadyReviewed(pr), readVerdict: args => readVerdict({ ...args, repo }), freeze: lazyFreeze, setting });
       return out.excused || out.reviewHold ? { ...pr, statusCheckRollup: out.rows } : pr;
     });
   } catch { return prs; }
