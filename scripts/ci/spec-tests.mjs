@@ -79,9 +79,10 @@ const isTestSupport = file => /(?:^|\/)(?:__tests__|__fixtures__|fixtures)\//.te
  */
 export function moduleLoads(file, text) {
   const out = { specs: new Set(), computed: false };
-  if (!MODULE.test(file) || !/\b(?:import|require|export|createRequire|importActual|requireActual|importMock|requireMock)\b|\\[ux]/.test(text)) return out;
+  if (!MODULE.test(file) || !/\b(?:import|require|export|createRequire|importActual|requireActual|importMock|requireMock)\b|\\/.test(text)) return out;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const isCreate = node => ts.isCallExpression(node) && /(?:^|\.)createRequire$/.test(node.expression.getText(source));
+  // By parsed name, not source text: an escaped identifier or a comment inside `m.createRequire` must not hide it.
+  const isCreate = node => ts.isCallExpression(node) && (node.expression.name ?? node.expression).text === 'createRequire';
   const requires = new Set(['require']);
   const own = new Set(); // the functions and blocks that declare their own `require`: only inside them it is not the loader
   const scopeOf = node => { // a parameter belongs to its function, any other name to the block around it
@@ -94,11 +95,19 @@ export function moduleLoads(file, text) {
   const isOwn = node => { for (let up = node; up; up = up.parent) if (own.has(up)) return true; return false; };
   const visit = (node, fn) => { fn(node); ts.forEachChild(node, child => visit(child, fn)); };
   const used = new Set(); // every name the file mentions apart from the declaration that introduces it
+  const keys = new Set(); // the names used as a computed member key
+  const read = new Set(); // the names used for more than a `.has()` membership test
   visit(source, node => {
+    if (ts.isIdentifier(node) && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)
+      && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node && node.parent.name.text === 'has')) read.add(node.text);
     if (ts.isIdentifier(node) && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) used.add(node.text);
+    if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.argumentExpression)) keys.add(node.argumentExpression.text);
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name) && isCreate(node.initializer)) requires.add(node.name.text);
-    else if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) && node.name.getText(source) === 'require') own.add(scopeOf(node));
+    // A variable with no value (`declare const require: any`) declares the loader's type; it does not replace it.
+    else if (((ts.isVariableDeclaration(node) && node.initializer) || ts.isParameter(node) || ts.isBindingElement(node))
+      && node.name.getText(source) === 'require') own.add(scopeOf(node));
   });
+  const exported = declaration => Boolean(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export);
   const understood = node => { // is this mention of a loader a call, a member such as require.resolve, or only a name?
     const up = node.parent;
     return (ts.isCallExpression(up) && up.expression === node) || ts.isTypeOfExpression(up)
@@ -107,12 +116,22 @@ export function moduleLoads(file, text) {
         || ts.isMethodSignature(up) || ts.isPropertySignature(up)) && up.name === node)
       || ((ts.isImportSpecifier(up) || ts.isBindingElement(up)) && !up.propertyName && up.name === node);
   };
-  const comparedOnly = node => { // `x === 'name'`, `case 'name'` and `['name'].includes(x)` yield no loader
-    const up = node.parent;
-    return (ts.isBinaryExpression(up) && EQUALITY.has(up.operatorToken.kind)) || ts.isCaseClause(up)
-      || (ts.isArrayLiteralExpression(up) && ts.isPropertyAccessExpression(up.parent) && up.parent.expression === up
-        && up.parent.name.text === 'includes' && ts.isCallExpression(up.parent.parent));
+  const membershipSet = node => { // `const names = new Set(['name'])`, only ever asked `names.has(x)`
+    const made = node.parent, held = made?.parent;
+    return ts.isNewExpression(made) && made.expression.getText(source) === 'Set' && ts.isVariableDeclaration(held)
+      && ts.isIdentifier(held.name) && !read.has(held.name.text) && !exported(held);
   };
+  const comparedOnly = node => { // `x === 'name'`, `case 'name'`, `['name'].includes(x)` and a membership Set yield no loader
+    const up = node.parent;
+    const other = ts.isBinaryExpression(up) && (up.left === node ? up.right : up.left);
+    return (ts.isBinaryExpression(up) && EQUALITY.has(up.operatorToken.kind) && !(ts.isIdentifier(other) && keys.has(other.text)))
+      || ts.isCaseClause(up)
+      || (ts.isArrayLiteralExpression(up) && (membershipSet(up) || (ts.isPropertyAccessExpression(up.parent)
+        && up.parent.expression === up && up.parent.name.text === 'includes' && ts.isCallExpression(up.parent.parent))));
+  };
+  /** Does the expression itself write `_data` in a string? A comment inside it does not count. */
+  const spellsData = node => ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node))
+    && node.text.includes('_data')) || Boolean(ts.forEachChild(node, spellsData));
   visit(source, node => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) out.specs.add(node.moduleSpecifier.text);
     if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
@@ -127,14 +146,17 @@ export function moduleLoads(file, text) {
       const member = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : null;
       if (!member || !ts.isCallExpression(member.parent) || member.parent.expression !== member) out.computed = true;
     }
-    if (ts.isStringLiteralLike(node) && ACTUAL.test(node.text)) {
+    if (ts.isStringLiteralLike(node) && (ACTUAL.test(node.text) || node.text === 'createRequire')) {
       const up = node.parent;
-      const label = ts.isVariableDeclaration(up) && up.initializer === node && ts.isIdentifier(up.name) && !used.has(up.name.text);
+      const label = ts.isVariableDeclaration(up) && up.initializer === node && ts.isIdentifier(up.name)
+        && !used.has(up.name.text) && !exported(up);
       if (!label && !comparedOnly(node)) out.computed = true;
     }
     if (ts.isIdentifier(node) && (node.text === 'createRequire' || (requires.has(node.text) && !(node.text === 'require' && isOwn(node)))) && !understood(node)) out.computed = true;
     if (ts.isPropertyAccessExpression(node) && node.name.text === 'createRequire' && !understood(node)) out.computed = true;
-    if (isCreate(node) && !understood(node) && !(ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name))) out.computed = true;
+    // An exported loader is called from a file that cannot tell it is one.
+    if (isCreate(node) && !understood(node)
+      && !(ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name) && !exported(node.parent))) out.computed = true;
     if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword
       && !(ts.isPropertyAccessExpression(node.parent) && META.test(node.parent.name.text))) out.computed = true;
     if (!ts.isCallExpression(node)) return;
@@ -144,7 +166,7 @@ export function moduleLoads(file, text) {
     const target = node.arguments[0];
     if (!loads || !target) return;
     if (ts.isStringLiteralLike(target)) out.specs.add(target.text);
-    else if (!target.getText(source).includes('_data')) out.computed = true; // a named _data path is judged by its text
+    else if (!spellsData(target)) out.computed = true; // a named _data path is judged by its text
   });
   return out;
 }
@@ -213,8 +235,8 @@ export function pickSpecTests(files, { repoRoot = REPO_ROOT, read = path => read
     if (!loads.has(file)) {
       const { specs, computed } = moduleLoads(file, textOf(file));
       const { targets } = scan(file);
-      // A local target we cannot find is doubt too: a path, or a `#` subpath import of this package.
-      const lost = [...specs].some(spec => /^[./#]/.test(spec) && !targets.has(spec));
+      // A local target we cannot find is doubt too: a path, a `#` subpath import, a file: URL or a root alias.
+      const lost = [...specs].some(spec => /^(?:[./#]|file:|[@~]\/)/.test(spec) && !targets.has(spec));
       loads.set(file, { doubt: (computed || lost) && !Object.hasOwn(KNOWN_LOADS, file), imports: [...specs].map(spec => targets.get(spec)).filter(Boolean) });
     }
     return loads.get(file);

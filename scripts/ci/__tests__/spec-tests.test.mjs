@@ -223,6 +223,7 @@ describe('spec test picker', () => {
     'if (text === "importActual" || "importMock" !== text) found();',
     'switch (text) { case "requireActual": found(); }',
     'const hit = ["importActual", "importMock"].includes(node.text);',
+    'const names = new Set(["createRequire", "eval"]); const hit = names.has(node.text);',
   ])('does not doubt a loader name that is only compared against: %s', async code => {
     const { moduleLoads } = await import('../spec-tests.mjs');
     expect(moduleLoads('helper.mjs', code).computed).toBe(false);
@@ -267,6 +268,46 @@ describe('spec test picker', () => {
     expect(viaHelper('a.cjs', code)).toEqual(bothTests);
   });
 
+  it('doubts a helper that exports a createRequire result, whatever it is called', () => {
+    for (const name of ['load', 'require']) {
+      expect(viaHelper('a.mjs', 'import { load } from "./b.mjs"; load(target);', {
+        'lib/b.mjs': `import { createRequire } from "node:module"; export const ${name} = createRequire(import.meta.url);`,
+      }), name).toEqual(bothTests);
+    }
+  });
+
+  it.each([
+    ['an escaped createRequire call', 'cr\\u0065ateRequire(import.meta.url)(target);'],
+    ['createRequire on the next line', 'm.\ncreateRequire(import.meta.url)(target);'],
+    ['createRequire after a comment', 'm./* c */createRequire(import.meta.url)(target);'],
+    ['createRequire as a key', 'm["createRequire"](import.meta.url)(target);'],
+    ['createRequire in a quoted pattern', 'const { "createRequire": make } = m; make(import.meta.url)(target);'],
+    ['createRequire imported by a string', 'import { "createRequire" as make } from "node:module"; make(import.meta.url)(target);'],
+    ['createRequire reflected', 'Reflect.get(m, "createRequire")(import.meta.url)(target);'],
+    ['a declared require, bound', 'declare const require: any; require.bind(null)("./reader.cjs");'],
+    ['a declared require, called', 'declare const require: any; require.call(null, target);'],
+    ['a globally declared require', 'declare global { const require: any; } const load = require; load(target);'],
+    ['an own require made by createRequire, bound', 'const require = createRequire(import.meta.url); const load = require.bind(null); load(target);'],
+    ['an exported loader name', 'export const key = "importActual";'],
+    ['a set of names that is then read out', 'const names = new Set(["importActual"]); for (const k of names) vi[k](target);'],
+    ['a compared name that is then used as a key','for (const k in vi) if (k === "importActual") vi[k](target);'],
+  ])('doubts %s', async (_shape, code) => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('helper.ts', code).computed).toBe(true);
+  });
+
+  it.each([
+    ['an octal or useless escape in a file with no load word', 'vi["imp\\ortActual"](target);'],
+    ['a comment inside the target that names the data folder', 'const p = import(target +\n// _data\n"");'],
+  ])('doubts %s', async (_shape, code) => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('helper.mjs', code).computed).toBe(true);
+  });
+
+  it.each(['file:///lib/reader.cjs', '@/reader', '~/reader'])('retains a test whose helper loads %s, which the scan cannot follow', spec => {
+    expect(viaHelper('a.mjs', `import reader from "${spec}";`)).toEqual(bothTests);
+  });
+
   it('keeps the members that load nothing understood', async () => {
     const { moduleLoads } = await import('../spec-tests.mjs');
     expect(moduleLoads('a.cjs', 'require.resolve("./x"); delete require.cache[key]; createRequire(u).resolve("x"); const r = createRequire(u); r.cache; r?.resolve("x");').computed).toBe(false);
@@ -281,8 +322,11 @@ describe('spec test picker', () => {
       const source = ts.createSourceFile(path, readFileSync(join(top, path), 'utf8'), ts.ScriptTarget.Latest, true);
       const found = [];
       const visit = node => {
-        if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText(source) === 'require')
+        if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+          || /^require$|\.(?:importActual|requireActual|importMock|requireMock)$|^import\.meta\.glob$/.test(node.expression.getText(source)))
           && !ts.isStringLiteralLike(node.arguments[0])) found.push(node.arguments[0].getText(source));
+        // Any new way to make a loader in an exempt file needs the same audit.
+        if (ts.isIdentifier(node) && node.text === 'createRequire') found.push('createRequire');
         ts.forEachChild(node, visit);
       };
       visit(source);
