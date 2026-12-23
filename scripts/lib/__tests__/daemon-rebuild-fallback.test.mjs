@@ -24,6 +24,7 @@ import {
   candidateWorktreePath, failsSameChecks, DISPATCH_CWD_ROOT_ENV,
 } from '../daemon-rebuild.mjs';
 import { budgetedRunChild, smokeCheckOfChild, smokeFailureFiles, attributeSmokeFailure } from '../daemon-rebuild/smoke.mjs';
+import { gitRun } from '../main-staleness.mjs';
 import { runLiveSmoke, SMOKE_CHECKS, DISPATCH_DRY_RUN_SCRIPT } from '../daemon-live-smoke.mjs';
 import { buildEntryBootScript } from '../daemon-boot-smoke.mjs';
 import { addOverlay, readOverlays, removeOverlay } from '../daemon-overlays.mjs';
@@ -692,6 +693,28 @@ async function loadFixture(ref = 'lane/verify-pool-scan-non-dir', pr = 3903) {
   return { ...fx, mainSha, ref };
 }
 
+// New checkout/budget regressions own their host evidence, capacity state and clock.
+function checkoutRebuildOptions({ base, env }, now) {
+  Object.assign(env, {
+    WE_DAEMON_SMOKE_STATE_DIR: join(base, 'smoke-slots'),
+    LANE_POOL_ROOT: join(base, 'lanes'),
+    [DISPATCH_CWD_ROOT_ENV]: join(base, 'dispatch'),
+    WE_SMOKE_HOST_LOAD1: '0', WE_SMOKE_HOST_CORES: '30',
+    WE_REBUILD_SMOKE_TOTAL_MS: String(50 * 60_000),
+    WE_REBUILD_SMOKE_FALLBACK_MIN_MS: String(5 * 60_000),
+    WE_DAEMON_OVERLAY_FOLLOW_TIP: 'follow',
+  });
+  return {
+    run: gitRun, now, asJob: false, versions: null, skipCheck: null, entries: [],
+    spawnerOwners: () => [], readerStartTimeOf: () => null,
+    dispatchSmoke: {
+      settings: { dispatchSmoke: 'off' }, match: () => [],
+      run: async () => { throw new Error('unexpected dispatch smoke'); },
+    },
+    log: { error: vi.fn() },
+  };
+}
+
 describe('load-shaped smoke failure: an overlay is blamed only by a same-run differential', () => {
   it('A fails under load, plain main passes, A re-smoked passes: adopts A and KEEPS the overlay', async () => {
     const { cloneDir, env, ref } = await loadFixture();
@@ -733,6 +756,53 @@ describe('load-shaped smoke failure: an overlay is blamed only by a same-run dif
     const again = await rebuildClone({ root: cloneDir, env, runSmoke, prState: async () => null, lockOpts: LOCK_OPTS, now: () => t + 1000 });
     expect(again.reason).toBe('still-rejected');
     expect(runSmoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('a confirm smoke that runs out of budget blames no overlay: adopts plain main, keeps the overlay, backs off A', async () => {
+    const fixture = await loadFixture();
+    const { cloneDir, env, ref, mainSha } = fixture;
+    let t = 5_000_000;
+    const options = checkoutRebuildOptions(fixture, () => t);
+    // Load below twice the cores: the budget refusal alone does not read as load.
+    Object.assign(env, { WE_SMOKE_HOST_LOAD1: '52', WE_SMOKE_HOST_CORES: '30' });
+    let aCalls = 0;
+    const runSmoke = vi.fn(async ({ root, runChild }) => {
+      t = Math.min(t + 20 * 60_000, runChild.deadline);
+      if (!existsSync(join(root, 'overlay.txt'))) return PASS();
+      aCalls += 1;
+      return aCalls === 1 ? loadFail() : { verdict: 'code', attempts: 1, smoke: { results: [{ ok: false, name: 'dispatch-dry-run', ms: 0, mayBeTransient: false, detail: 'skipped: rebuild smoke budget exhausted (0ms left)' }] } };
+    });
+    const result = await rebuildClone({ ...options, root: cloneDir, env, runSmoke, prState: async () => null, lockOpts: LOCK_OPTS });
+
+    expect(runSmoke).toHaveBeenCalledTimes(3); // A, B (plain main), A again
+    expect(result).toMatchObject({ adopted: true, reason: 'smoke-env-load' });
+    expect(gitOk(cloneDir, ['rev-parse', 'HEAD']).trim()).toBe(mainSha);
+    expect(readOverlays(cloneDir, { env }).map((o) => o.ref)).toEqual([ref]);
+    const kinds = result.alerts.map((a) => a.kind);
+    expect(kinds).not.toContain('overlay-dropped-smoke-failed');
+    expect(kinds).toContain('smoke-budget-exhausted');
+    expect(readRebuildState(cloneDir, env).rejected).toMatchObject({ envLoad: true, attempts: 1 });
+  });
+
+  it('a confirm checkout killed at its limit with budget left blames no overlay: adopts plain main, keeps the overlay, backs off A', async () => {
+    const fixture = await loadFixture();
+    const { cloneDir, env, ref, mainSha } = fixture;
+    const options = checkoutRebuildOptions(fixture, () => 5_000_000);
+    let adds = 0;
+    const run = (args, opts) => {
+      if (args[0] === 'worktree' && args[1] === 'add' && ++adds === 3) return { status: 1, stdout: '', stderr: '' };
+      return gitRun(args, opts);
+    };
+    const runSmoke = vi.fn(async ({ root }) => (existsSync(join(root, 'overlay.txt')) ? loadFail() : PASS()));
+    const result = await rebuildClone({ ...options, root: cloneDir, env, run, runSmoke, prState: async () => null, lockOpts: LOCK_OPTS });
+
+    expect(adds).toBe(3); // A, B (plain main), A again
+    expect(runSmoke).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ adopted: true, reason: 'smoke-env-load' });
+    expect(gitOk(cloneDir, ['rev-parse', 'HEAD']).trim()).toBe(mainSha);
+    expect(readOverlays(cloneDir, { env }).map((o) => o.ref)).toEqual([ref]);
+    expect(result.alerts.map((a) => a.kind)).not.toContain('overlay-dropped-smoke-failed');
+    expect(readRebuildState(cloneDir, env).rejected).toMatchObject({ envLoad: true, attempts: 1 });
   });
 
   it('A and plain main both fail under load: environment hold with backoff — no last-good control, no harness-broken, overlay kept', async () => {
@@ -821,6 +891,66 @@ describe('rebuild smoke budget and fail-fast', () => {
     const budget = result.alerts.filter((a) => a.kind === 'smoke-budget-exhausted').map((a) => a.detail.stage);
     expect(budget).toEqual(['plain-main', 'last-good']);
     expect(result.alerts.find((a) => a.kind === 'smoke-budget-exhausted').detail).toMatchObject({ totalMs: 30 * 60_000, source: { totalMs: 'env' } });
+  });
+
+  /** main has a commit that fails reconcile-dry-run, plus one harmless overlay; last-good is healthy. Each checkout
+   *  needs `checkoutsMs[n]` (killed when its limit is shorter), each smoke `smokeMs`; the clock is a stand-in. */
+  const slowRebuild = async ({ checkoutsMs, smokeMs, env: extra = {} }) => {
+    const fixture = makeFixture();
+    const { originDir, cloneDir, env } = fixture;
+    let t = 1_000_000;
+    const options = checkoutRebuildOptions(fixture, () => t);
+    Object.assign(env, extra);
+    const prevHead = gitOk(cloneDir, ['rev-parse', 'HEAD']).trim();
+    advanceMain(originDir, (dir) => writeFile(dir, 'broken.txt', 'y\n'));
+    pushBranch(originDir, 'lane/harmless', (dir) => writeFile(dir, 'harmless.txt', 'x\n'));
+    addOverlay(cloneDir, { ref: 'lane/harmless' }, { env });
+    const limits = [];
+    const run = (args, opts) => {
+      if (args[0] === 'worktree' && args[1] === 'add') {
+        const need = checkoutsMs[limits.length] ?? checkoutsMs.at(-1);
+        limits.push(opts.timeout);
+        t += Math.min(need, opts.timeout);
+        if (need >= opts.timeout) return { status: 1, stdout: '', stderr: '' };
+      }
+      return gitRun(args, opts);
+    };
+    const smoked = [];
+    const runSmoke = vi.fn(async ({ root, runChild }) => {
+      const broken = existsSync(join(root, 'broken.txt'));
+      const left = runChild.deadline - t;
+      smoked.push(broken ? 'broken' : 'last-good');
+      t += Math.min(smokeMs, Math.max(0, left));
+      if (left < smokeMs) return { verdict: 'code', attempts: 1, smoke: { results: [{ ok: false, name: 'reconcile-dry-run', detail: 'skipped: rebuild smoke budget exhausted (0ms left)' }] } };
+      return broken ? codeFail() : { verdict: 'pass', attempts: 1, smoke: { results: [] } };
+    });
+    const result = await rebuildClone({ ...options, root: cloneDir, env, run, runSmoke, prState: async () => null, lockOpts: LOCK_OPTS });
+    return { result, limits, smoked, onLastGood: gitOk(cloneDir, ['rev-parse', 'HEAD']).trim() === prevHead, held: readRebuildState(cloneDir, env).held };
+  };
+
+  it('only the first checkout of a rebuild may take longer; the comparison checkouts keep the 120 s limit', async () => {
+    const r = await slowRebuild({ checkoutsMs: [411_000, 100_000, 100_000], smokeMs: 60_000 });
+    expect(r.limits).toEqual([600_000, 120_000, 120_000]);
+    expect(r.smoked).toEqual(['broken', 'broken', 'last-good']);
+    expect(r.result.reason).toBe('smoke-rejected');
+    expect(r.onLastGood).toBe(true);
+  });
+
+  it('a slow last-good checkout late in the budget never gets a failing build adopted', async () => {
+    const r = await slowRebuild({ checkoutsMs: [100_000, 100_000, 411_000], smokeMs: 20 * 60_000 });
+    expect(r.smoked).toEqual(['broken', 'broken']);
+    expect(r.result).toMatchObject({ moved: false, reason: 'smoke-rejected' });
+    expect(r.onLastGood).toBe(true);
+    expect(r.held).toMatchObject({ reason: 'smoke-rejected' });
+  });
+
+  it('a last-good smoke that runs out of budget is no proof of a broken harness: the failing build is not adopted', async () => {
+    const r = await slowRebuild({ checkoutsMs: [411_000, 100_000, 100_000], smokeMs: 16 * 60_000 });
+    expect(r.smoked).toEqual(['broken', 'broken', 'last-good']);
+    expect(r.result).toMatchObject({ moved: false, reason: 'smoke-rejected' });
+    expect(r.result.alerts.filter((a) => a.kind === 'smoke-budget-exhausted').map((a) => a.detail.stage)).toEqual(['last-good']);
+    expect(r.onLastGood).toBe(true);
+    expect(r.held).toMatchObject({ reason: 'smoke-rejected' });
   });
 
   it.each([
