@@ -1262,6 +1262,27 @@ describe('verify-only infra retries', () => {
     expect(h.calls.rerequest).toHaveLength(1);
     expect(h.calls.resume).toHaveLength(0);
   });
+  it('disk floor: a verify held for a day uses no retry and never ends the round; its clock restarts when starts resume', async () => {
+    const DAY = 24 * 60 * 60_000;
+    for (const infraRetry of [undefined, { attempts: 3, exhausted: true, freshVerify: { requestedAt: new Date(T0).toISOString() } }]) {
+      const h = harness({ records: [rec({ retries: 2, ...(infraRetry ? { infraRetry } : {}) })] });
+      h.state.marker = marker('running');
+      h.io.diskHeld = () => true;
+      let result;
+      for (let at = T0; at <= T0 + DAY; at += 30 * 60_000) result = await tick(h, at);
+      expect(result.rows[0]).toMatchObject({ action: 'wait', reason: 'running' });
+      expect(h.calls).toMatchObject({ rerequest: [], resume: [], push: [] });
+      const waiting = h.store.get(rec().sessionId);
+      expect(waiting.retries).toBe(2);
+      expect(waiting.infraRetry?.attempts).toBe(infraRetry?.attempts);
+      expect(classifyAwaitVerify({ record: waiting, session: { sessionId: rec().sessionId }, nowMs: T0 + DAY, ttlMs: TTL }).awaiting).toBe(true);
+      h.io.diskHeld = () => false;
+      expect((await tick(h, T0 + DAY + 60 * 60_000)).rows[0].action).toBe(infraRetry ? 'infra-fresh-verify' : 'wait');
+      h.state.marker = marker('green');
+      await tick(h, T0 + DAY + 61 * 60_000);
+      expect(h.calls.push).toHaveLength(1);
+    }
+  });
   const exhausted = (infraRetry = {}) => {
     const h = blocked();
     h.store.set(rec().sessionId, rec({ retries: 2, infraRetry: { attempts: 3, ...infraRetry } }));

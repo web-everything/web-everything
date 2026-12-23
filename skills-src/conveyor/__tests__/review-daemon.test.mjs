@@ -1331,6 +1331,16 @@ describe('runReviewTick — #3383 bug 3: dispatch is capped by acquirableLanes, 
       statusCandidates: () => [], acquirableLanes: () => 10, hostAdmission: low });
     expect(dispatch).not.toHaveBeenCalled();
     expect(out.deferredForHost).toBe(2);
+    // The disk floor holds reviews the same way on an otherwise quiet host: none starts, all stay owed.
+    const full = () => defaultReviewHostAdmission({ env: {}, admission,
+      loadPolicy: () => ({ settings: { host: { maxReviewDispatchPerTick: 3 } } }),
+      loadFloor: () => ({ minConcurrent: 4, idlePct: 10, reviewStartsPerTick: 4 }), readCpuIdlePct: () => 90,
+      diskFloor: () => ({ admit: false, why: 'disk-floor: 59.0 GiB free' }) });
+    expect(full()).toEqual({ admitted: false, reason: 'disk-floor: 59.0 GiB free', maxPerTick: 3 });
+    const heldOut = runReviewTick({ reconcile: () => reviewsPlan(2), dispatch, tagRound: () => {}, tagStatus: () => {},
+      statusCandidates: () => [], acquirableLanes: () => 10, hostAdmission: full });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(heldOut).toMatchObject({ deferredForHost: 2, failed: [] });
     // An unreadable policy admits nothing, and the host is never sampled.
     const sampled = vi.fn();
     expect(defaultReviewHostAdmission({ env, admission: sampled, loadPolicy: () => { throw Error('host-overload: bad json\nmore'); } }))

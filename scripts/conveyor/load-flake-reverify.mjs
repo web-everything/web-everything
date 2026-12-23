@@ -17,6 +17,7 @@ import { enrichPrsWithCompleteComments } from './pr-comments-complete.mjs';
 import { redactSecrets } from './ci-heal-mark.mjs';
 import { RUNNER_LOCK_ROOT } from '../../skills-src/conveyor/runner-lock.mjs';
 import { admit, shadowAdmission } from '../lib/resource-admission.mjs';
+import { diskFloorAdmission } from '../lib/disk-floor.mjs';
 import { resolveCutoverMode } from '../lib/resource-gate.mjs';
 
 export const VERIFY_ENV_ALLOWLIST = Object.freeze([
@@ -241,6 +242,9 @@ async function reverifyCandidate({ candidate, key, slug, config, load, cores, ad
   }
   const refused = assertCapability(key, 'fix', { resolveProfile });
   if (refused) return { deferred: 'unsupported-repo', ...refused };
+  // Disk floor: no new lane or verify run while the disk is nearly full. The hold stays live and no attempt is used.
+  const floor = io.diskFloor?.();
+  if (floor?.admit === false) return { deferred: 'disk-floor', why: floor.why };
   // Lease at the saved alt BRANCH (lane-pool resolves origin/<ref>); the head check below pins the exact sha.
   const lane = await io.acquire(hold.alt.branch, pr.number, key);
   try {
@@ -310,6 +314,7 @@ export function defaultReverifyIo({ run = execFileSync, runVerification = runBou
   const lanePool = (...args) => command(process.execPath, [resolve(root, 'scripts/lane-pool.mjs'), ...args]);
   return {
     now: Date.now, loadavg: os.loadavg, cpuCount: () => os.cpus().length,
+    diskFloor: () => diskFloorAdmission({ gate: 'load-flake-reverify', kind: 'verify', env }),
     // x9xkupj: the shared resource service decides kind `load-flake-rearm` (stale/missing snapshot = hold). The old
     // load rule rides along as the logged comparison (shadow.jsonl + a stderr line in the pass log). With
     // WE_RESOURCE_SHADOW=off the comparison is skipped but the decision still comes from admit(). Under the rollback

@@ -1,0 +1,4 @@
+{
+  "$comment": "Disk floor (scripts/lib/disk-floor.mjs). Below minFreeGib GiB free on the work volume no daemon starts a new review, fix round, verify run, build or lane clone; starts resume at resumeFreeGib. Running work and merges go on. The defaults (off, 60, 65) are in that module. This block stays empty on purpose: a value here wins over the host's own platform preferences file, where a host turns the floor on with {\"diskFloor\":{\"enabled\":true}} and may set both numbers. Env: WE_DISK_FLOOR (on/off), WE_DISK_FLOOR_MIN_FREE_GIB, WE_DISK_FLOOR_RESUME_GIB, WE_DISK_FLOOR_STATE_DIR.",
+  "diskFloor": {}
+}
