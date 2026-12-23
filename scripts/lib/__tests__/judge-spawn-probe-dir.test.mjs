@@ -310,10 +310,11 @@ describe('PR-bound juror probe directories', () => {
     expect(guarantee).toThrow();
   });
 
-  describe('one-tree script from reviewer instructions', () => {
+  // Each test starts many real git and sh processes; on a loaded host one start takes seconds.
+  describe('one-tree script from reviewer instructions', { timeout: 120_000 }, () => {
     let scratch, tree, script, env, head, base;
     function exec(command, args, overrides = {}) {
-      const result = spawnSync(command, args, { cwd: root, env, encoding: 'utf8', timeout: 3000,
+      const result = spawnSync(command, args, { cwd: root, env, encoding: 'utf8', timeout: 30_000,
         maxBuffer: 256 * 1024, ...overrides });
       if (result.error) throw result.error;
       expect(result.signal).toBeNull();
@@ -374,11 +375,11 @@ describe('PR-bound juror probe directories', () => {
       ({ dir: tree, head, base } = createTree('tree'));
       script = join(scratch, 'probe.sh');
       writeFileSync(script, instructions.slice(start).replace('H=<head commit>', `H=${head}`));
-    });
+    }, 60_000);
 
     it('a clean tree with a linked node_modules passes', () => {
       saved(); expect(ok('back').stdout).toBe('CLEAN (tree)\n');
-      expect(readFileSync(cleanFile(), 'utf8')).toBe(`${head}\nnode_modules -> ${join(root, 'deps')}\n.\n`);
+      expect(readFileSync(cleanFile(), 'utf8')).toBe(`${head}\nnode_modules -> ${join(root, 'deps')}.\n`);
     });
     it.each(['changed', 'staged', 'added', 'deleted', 'another commit'])('each leftover is reported: %s', kind => {
       if (kind === 'added') gitAt(tree, 'config', 'status.showUntrackedFiles', 'no');
@@ -442,6 +443,35 @@ describe('PR-bound juror probe directories', () => {
       if (kind === 'empty directory') mkdirSync(join(build, 'empty'));
       refused('check'); refused('back'); refused('start', 'e1');
     });
+    it.each([
+      ['executable removed', 'build/helper', 0o755, 0o644],
+      ['executable added', 'build/helper', 0o644, 0o755],
+      ['directory mode', 'build', 0o755, 0o700],
+    ])('existing ignored executable-mode changes refuse CLEAN: %s', (_kind, target, before, after) => {
+      mkdirSync(join(tree, 'build')); writeFileSync(join(tree, 'build/helper'), 'saved\n');
+      fs.appendFileSync(join(tree, '.git/info/exclude'), 'build/\n');
+      fs.chmodSync(join(tree, target), before); saved();
+      fs.chmodSync(join(tree, target), after);
+      refused('check'); refused('back'); refused('start', 'e1');
+      fs.chmodSync(join(tree, target), before); ok('back'); ok('start', 'e1');
+    });
+    it('a run started just before the lock is taken refuses the racing check', () => {
+      saved();
+      // The other command runs completely just before this check takes probe.lock.
+      shim('mkdir', `#!/bin/sh
+case "$1" in */probe.lock)
+  if [ ! -e "$TMPDIR/race" ]; then
+    printf started > "$TMPDIR/race"
+    sh "$TMPDIR/probe.sh" start e1 > "$TMPDIR/raced-start"
+    printf '%s\\n' "$?" > "$TMPDIR/raced-status"
+  fi ;;
+esac
+exec /bin/mkdir "$@"
+`);
+      expect(refused('check').stdout).toContain('a run has not ended');
+      expect(readFileSync(join(scratch, 'raced-status'), 'utf8')).toBe('0\n');
+      refused('start', 'e2'); ok('end', 'e1', '0');
+    });
     it.each(['missing', 'empty'])('missing or empty audit log refuses check after save: %s', kind => {
       saved(); ok('start', 'e1');
       const audit = join(scratch, 'probe.log');
@@ -502,7 +532,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       ok('save'); expect(ok('check').stdout).toBe('CLEAN (tree2)\n');
       ok('start', 'e1'); ok('end', 'e1', '0'); ok('back');
       expect(readFileSync(join(tree, 'file.txt'), 'utf8')).toBe('first tree error\n');
-      expect(readFileSync(join(scratch, 'tree2.clean'), 'utf8')).toBe(`${head}\nnode_modules -> ${join(root, 'deps')}\n.\n`);
+      expect(readFileSync(join(scratch, 'tree2.clean'), 'utf8')).toBe(`${head}\nnode_modules -> ${join(root, 'deps')}.\n`);
       gitAt(tree, 'checkout', '--quiet', '--force', '--detach', head);
       writeFileSync(join(second.dir, 'file.txt'), 'second tree error\n'); refused('check'); refused('start', 'e2');
       ok('back');
@@ -700,7 +730,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       ['M15', 'a stale lock refuses without changing history', "|| no 'another command holds probe.lock; if it crashed, confirm it stopped before removing the lock'", '|| :', 'lock'],
       ['M16', 'missing or empty audit log refuses check after save', "p=$(last) || no 'the probe log could not be read or is missing or empty'", 'p=$(last) || :', 'lost-log'],
       ['M17', 'an unreadable audit log refuses check', 'last() { [ -s "$L" ] || return 1; l=$(tail -n 1 "$L" 2>/dev/null) || return 1; [ -n "$l" ] || return 1;', 'last() { l=$(tail -n 1 "$L" 2>/dev/null);', 'unreadable-log'],
-      ['M18', 'save refuses an unreadable dependency link', 't=$(readlink "$T/$p" && printf .) || return 1', 't=$(readlink "$T/$p" && printf .) || :', 'readlink'],
+      ['M18', 'save refuses an unreadable dependency link', 't=$(readlink -n "$T/$p" && printf .) || return 1', 't=$(readlink -n "$T/$p" && printf .) || :', 'readlink'],
       ['M19', 'save refuses a failed head read', 'h=$(git -C "$T" rev-parse HEAD) || return 1', 'h=$(git -C "$T" rev-parse HEAD) || :', 'rev-parse'],
       ['M20', 'save refuses a failed ignored-path read', 'i=$(git -C "$T" ls-files --others --ignored --exclude-standard --directory) || return 1', 'i=$(git -C "$T" ls-files --others --ignored --exclude-standard --directory) || :', 'ls-files'],
       ['M21', 'save refuses a failed ignored-directory walk', 'entries=$(find "$T/$p" -print) || exit 1', 'entries=$(find "$T/$p" -print) || :', 'find'],
@@ -724,7 +754,18 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       ['M38', 'refusals exit with 97', 'exit 97; }', 'exit 0; }', 'wrong-head'],
       ['M39', 'dirty trees stop before any clean authorization', 'dirty() { log "not clean: $1"; no "$1"; }', 'dirty() { log "not clean: $1"; :; }', 'wrong-head'],
       ['M40', 'save refuses a failed ignored-entry sort', 'entries=$(printf \'%s\\n\' "$entries" | LC_ALL=C sort) || exit 1', 'entries=$(printf \'%s\\n\' "$entries" | LC_ALL=C sort) || :', 'sort'],
+      ['M41', 'save refuses a failed permission read', 'm=$(ls -ld "$f") || exit 1', 'm=$(ls -ld "$f") || :', 'ls'],
+      ['M42', 'check refuses a changed ignored-file permission', "'file %.10s", "'file %.1s", 'file-mode'],
+      ['M43', 'check refuses a changed ignored-directory permission', "'directory %.10s", "'directory %.1s", 'directory-mode'],
+      ['M44', 'a run started just before the lock refuses the racing check', ...lockOrder(), 'lock-order'],
     ];
+    // The order mutation for "the lock is held from before the audit log is read": move the read above it.
+    // Cut from the module text: the prompt script is not loaded yet when these rows are built.
+    function lockOrder() {
+      const lockAt = source.indexOf('mkdir "$TMPDIR/probe.lock"'), readAt = source.indexOf('if [ "$C" != save ]');
+      const lock = source.slice(lockAt, readAt), read = source.slice(readAt, source.indexOf('link() {'));
+      return [lock + read, read + lock];
+    }
     it('every refusal line has a mutation row that reddens a named guarantee', () => {
       const targets = [...Object.values(replacements).filter(([from]) => /\|\||\*\)/.test(from)),
         ...guardMutations.map(([, , from, to]) => [from, to])];
@@ -746,6 +787,26 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       else if (scenario === 'find') { ignored(); shim('find', '#!/bin/sh\n/usr/bin/find "$@"\nexit 1\n'); }
       else if (scenario === 'sort') { ignored(); shim('sort', '#!/bin/sh\n/usr/bin/sort "$@"\nexit 1\n'); }
       else if (scenario === 'hash-object') { ignored(); failedGit('hash-object'); }
+      else if (scenario === 'ls') { ignored(); shim('ls', '#!/bin/sh\n/bin/ls "$@"\nexit 1\n'); }
+      else if (scenario === 'file-mode' || scenario === 'directory-mode') {
+        ignored();
+        const target = join(tree, scenario === 'file-mode' ? 'build/file' : 'build');
+        fs.chmodSync(target, 0o755);
+        // Save inside the guarantee: the mutant must write and compare its own snapshot.
+        return () => { saved(); fs.chmodSync(target, 0o700); refused('check'); };
+      } else if (scenario === 'lock-order') {
+        saved();
+        shim('mkdir', `#!/bin/sh
+case "$1" in */probe.lock)
+  if [ ! -e "$TMPDIR/race" ]; then
+    printf started > "$TMPDIR/race"
+    sh "$TMPDIR/probe.sh" start e1 > "$TMPDIR/raced-start"
+  fi ;;
+esac
+exec /bin/mkdir "$@"
+`);
+        return () => refused('check');
+      }
       else if (scenario === 'fifo') { ignored(); expect(exec('mkfifo', [join(tree, 'build/pipe')]).status).toBe(0); }
       else if (scenario === 'ignored-readlink') {
         ignored(); fs.unlinkSync(join(tree, 'node_modules')); fs.symlinkSync(join(root, 'deps'), join(tree, 'build/link'));

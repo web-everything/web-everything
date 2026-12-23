@@ -3408,11 +3408,13 @@ after a saved state exists, including `back` and saving a replacement tree: rest
 audit history before continuing. The hermetic `failed audit-log writes
 refuse every command without accepting a result` and `end refuses real runner-launch
 failures without counting the error` tests in `judge-spawn-probe-dir.test.mjs` cover these
-closed paths. The saved clean state records ignored directory entries, file content hashes and
-symlink targets without following links. Added, deleted or changed ignored content is a leftover,
-including retargeted dependency links under both `node_modules/` and `node_modules` ignore rules.
-The named ignored-content, lost-log and check/start race regressions exercise the real prompt
-script. Each refusal line in `PROBE_TREE_SCRIPT` must have a mutation row that makes a named
+closed paths. The saved clean state records ignored directory entries, file and directory
+permissions, file content hashes and symlink targets without following links. Added, deleted or
+changed ignored content, or a changed permission on it, is a leftover (`back` does not restore
+it), including retargeted dependency links under both `node_modules/` and `node_modules` ignore
+rules. The named ignored-content, ignored executable-mode, lost-log and check/start race
+regressions exercise the real prompt script; one of them starts a run just before the lock is
+taken, and its mutation row moves the log read above the lock. Each refusal line in `PROBE_TREE_SCRIPT` must have a mutation row that makes a named
 guarantee fail; the test suite checks that the mapping covers every refusal line.
 
 Review seats use independent shallow pinned checkouts: a released lane's objects cannot be

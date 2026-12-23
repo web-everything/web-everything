@@ -107,7 +107,8 @@ if [ "$C" != save ] || [ -e "$TMPDIR/tree.clean" ] || [ -e "$TMPDIR/tree2.clean"
 fi
 link() {
   # Keep a suffix so command substitution cannot discard newlines in the target.
-  t=$(readlink "$T/$p" && printf .) || return 1
+  # -n: without it macOS prints the same bytes for a target with and without one trailing newline.
+  t=$(readlink -n "$T/$p" && printf .) || return 1
   printf '%s -> %s\n' "$p" "$t"
 }
 offset=$(printf '%s' "$T/" | wc -c); offset=$((offset + 1))
@@ -127,10 +128,12 @@ state() {
         if [ -L "$f" ]; then
           link || exit 1
         elif [ -d "$f" ]; then
-          printf 'directory %s\n' "$p"
+          m=$(ls -ld "$f") || exit 1
+          printf 'directory %.10s %s\n' "$m" "$p"
         elif [ -f "$f" ]; then
+          m=$(ls -ld "$f") || exit 1
           digest=$(git -C "$T" hash-object --no-filters -- "$f") || exit 1
-          printf 'file %s %s\n' "$p" "$digest"
+          printf 'file %.10s %s %s\n' "$m" "$p" "$digest"
         else
           exit 1
         fi
