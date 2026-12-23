@@ -2,7 +2,7 @@
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { proveCardOnlyHeadMove } from '../lib/card-only-head-move.mjs';
 import { settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
+import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, ABANDONED_REVIEW_AFTER_MS, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
 import { pidNamespace } from '../lib/pid-alive.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
@@ -197,6 +197,16 @@ export const LOOP_TIMEOUT_ENV = 'WE_REVIEW_JOB_TIMEOUT_MS';
 export function resolveLoopTimeoutMs(env = process.env) {
   const n = Number(env?.[LOOP_TIMEOUT_ENV]);
   return Number.isFinite(n) && n >= 60_000 ? n : DEFAULT_LOOP_TIMEOUT_MS;
+}
+
+/** The limit a review job really runs under. A record that is quiet for ABANDONED_REVIEW_AFTER_MS may be cleared as
+ *  abandoned, by a process that does not see this job's environment. So a limit above that horizon is refused, with the
+ *  reason in the log, and the default applies. To allow longer reviews, raise both constants.
+ *  @param {number} timeoutMs @param {(line: string) => void} [log] @returns {number} */
+export function boundedLoopTimeoutMs(timeoutMs, log = () => {}) {
+  if (!(timeoutMs > ABANDONED_REVIEW_AFTER_MS)) return timeoutMs;
+  log(`review-job: refused a review limit of ${timeoutMs}ms (${LOOP_TIMEOUT_ENV}): a review quiet for ${ABANDONED_REVIEW_AFTER_MS}ms can be cleared as abandoned; using ${DEFAULT_LOOP_TIMEOUT_MS}ms`);
+  return DEFAULT_LOOP_TIMEOUT_MS;
 }
 
 /** @param {object} [env] @returns {'job'|'session'} — anything unrecognised reads as the default `job`. */
@@ -1565,6 +1575,7 @@ function runReviewArc({
   const planned = planReviewDispatch({ pr, repo });
   const slug = planned.sessionSlug;
   onSessionSlug?.(slug);
+  loopTimeoutMs = boundedLoopTimeoutMs(loopTimeoutMs, io.log);
   const t0 = io.now();
   const timings = { acquireMs: null, loopMs: null, totalMs: 0 };
   const result = (fields) => ({

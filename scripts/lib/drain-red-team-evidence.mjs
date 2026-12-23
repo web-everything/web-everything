@@ -412,6 +412,7 @@ export const RUN_MTIME_SLACK_MS = 2000;
 // neither is a rewound resume (`resumeOf`): the review loop resumes that run, which may still reject.
 // Never below the whole-review limit (DEFAULT_LOOP_TIMEOUT_MS in we:scripts/operations/review-job.mjs, 75 min): a juror
 // writes nothing to the record while it runs, so a quiet record inside that limit can still be a live review.
+// WE_REVIEW_JOB_TIMEOUT_MS cannot break that: the review job refuses a limit above this horizon (boundedLoopTimeoutMs there).
 export const ABANDONED_REVIEW_AFTER_MS = 75 * 60 * 1000;
 // The bounded scan's predicate is unchanged (a `resumedAt` stamp alone does not keep a record in it); only the
 // complete same-head read additionally requires `resumedAt == null` (abandonableReview).

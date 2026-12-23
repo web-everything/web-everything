@@ -2322,6 +2322,11 @@ describe('abandoned and start-less review runs have a defined outcome', () => {
     expect(result.ok).not.toBe(false);
     expect(result.newest ?? result.loopPayload).toEqual(accepted);
   });
+  it.each(both)('%s still holds that run one millisecond before the limit', (_name, reader) => {
+    const f = fixture();
+    const { args } = setup(f, a => ({ ...a, verdict: null, ...started(15_000) }), 20_000);
+    expect(reader({ ...args, now: 20_000 + ABANDONED_REVIEW_AFTER_MS - 1 })).toEqual({ ok: false, reason: 'review-unfinished' });
+  });
   // Each non-verdict clause of the unfinished check, alone: the newer run already carries a verdict,
   // so only its pending step or pending/in-flight effect can hold it (a verdict-null fixture would mask them).
   const withWork = [['a pending step', { pending: { kind: 'judge' } }], ['a pending effect', { effects: [{ status: 'pending' }] }],
@@ -2490,6 +2495,11 @@ describe('settleUnknownEvidenceByComment: result older than the unfinished revie
   });
   it('holds when the unfinished run is not quiet', () => {
     expect(settle(unknown({ unfinishedActiveAt: T + 2 * 3600e3 - 60e3 }), [result(), accept()])).toMatchObject({ ok: false });
+  });
+  it('holds one millisecond before the limit although the complete read is clean, and settles at the limit', () => {
+    const quietFor = ms => unknown({ unfinishedActiveAt: T + 2 * 3600e3 - ms });
+    expect(settle(quietFor(ABANDONED_REVIEW_AFTER_MS - 1), [result(), accept()])).toMatchObject({ ok: false, reason: 'review-unfinished' });
+    expect(settle(quietFor(ABANDONED_REVIEW_AFTER_MS), [result(), accept()])).toMatchObject({ ok: true, settledByComment: 'review-unfinished' });
   });
   it('holds when the complete read is blocked or incomplete', () => {
     expect(settle(unknown({ completeHeadRead: () => ({ complete: true, blocked: true }) }), [result(), accept()])).toMatchObject({ ok: false });
