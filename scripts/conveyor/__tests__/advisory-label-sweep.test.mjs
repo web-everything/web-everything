@@ -1,4 +1,5 @@
 /** @file The `advisory:*` staleness sweep — labels come off a PR whose head moved, and only those. No `gh`. */
+import { ABANDONED_REVIEW_AFTER_MS } from '../../lib/drain-red-team-evidence.mjs';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -330,7 +331,7 @@ describe('unknown red-team evidence settlement during sweep', () => {
     p.ensureLabel = () => {};
     const evidence = { ok: false, reason: 'review-unfinished', settleBounds: {
       unfinishedStartedAt: startedAt, unfinishedActiveAt: startedAt,
-      evaluatedAt: startedAt + (active ? 30 : 61) * 60_000, unfinishedUndecided: true,
+      evaluatedAt: startedAt + (active ? 30 * 60_000 : ABANDONED_REVIEW_AFTER_MS + 60_000), unfinishedUndecided: true,
       completeHeadRead: () => ({ complete: !incomplete, blocked: false }),
     } };
     // Only the complete live thread and live head can settle the unknown evidence.
