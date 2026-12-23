@@ -408,6 +408,16 @@ describe('remove', () => {
     nothingLeft();
   });
 
+  it('keeps a lane that a review folder link points straight at', () => {
+    const alias = join(base, 'rev123.alias');
+    symlinkSync(lane(1), alias);
+    const r = run(['remove', '--lane=1']);
+    expect(r.status).toBe(1);
+    expect(r.stderr + r.stdout).toMatch(/lane-1: kept .*rev123\.alias/);
+    expect(existsSync(join(alias, 'file.txt'))).toBe(true);
+    nothingLeft();
+  });
+
   it('keeps the lane when the look runs out of time', () => {
     expect(run(['remove', '--lane=1'], { LANE_POOL_BORROWER_LOOK_MS: '0' }).status).toBe(1);
     bothThere();

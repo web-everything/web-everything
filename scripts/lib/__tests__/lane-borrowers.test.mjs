@@ -208,6 +208,31 @@ describe('where it looks', () => {
     expect(of(lane)).toEqual([join(base, 'elsewhere', 'node_modules')]);
   });
 
+  it.each([
+    ['straight at the lane', () => lane],
+    ['by a relative path', () => '../work/.lanes/one/lane-1'],
+    ['at a folder below the lane', () => join(lane, 'src')],
+    ['through a second link', () => { link(lane, join(base, 'second')); return join(base, 'second'); }],
+    ['at a link in the lane that leads out again', () => { link(join(base, 'elsewhere'), join(lane, 'out')); return join(lane, 'out'); }],
+  ])('a review folder link %s is itself a borrower', (_name, target) => {
+    mkdirSync(join(lane, 'src'), { recursive: true });
+    mkdirSync(join(base, 'elsewhere'), { recursive: true });
+    link(target(), join(reviews, 'rev9.alias'));
+    expect(of(lane)).toEqual([join(reviews, 'rev9.alias')]);
+  });
+
+  it('a link to a lane among the checkouts and in a pool folder is itself a borrower; a lane that is a link is not', () => {
+    mkdirSync(join(lane, '.git'), { recursive: true });
+    const copies = [join(around, 'shortcut'), join(poolRoot, 'two', 'lane-4'), join(poolRoot, 'two', 'current')];
+    for (const copy of copies) link(lane, copy);
+    expect(of(lane)).toEqual([...copies].sort());
+    for (const copy of copies) rmSync(copy);
+    mkdirSync(join(base, 'disk', '.git'), { recursive: true });
+    rmSync(other, { recursive: true, force: true });
+    link(join(base, 'disk'), other);
+    expect(of(other)).toEqual([]);
+  });
+
   it('not in other folders of the temp place', () => {
     link(join(lane, 'node_modules'), join(reviews, 'something', 'node_modules'));
     expect(of(lane)).toEqual([]);

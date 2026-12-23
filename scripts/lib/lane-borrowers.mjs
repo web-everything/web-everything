@@ -195,6 +195,10 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
     // copies themselves are looked at. Any other folder is searched completely, and so is a review folder (`whole`),
     // whatever lies in its root. The real path is used from the start: relative links are read from there.
     const look = (place, whole = false) => {
+      at = place;
+      // A place that is itself a link borrows what it leads to. Asked before the path is resolved: behind it, a lane's
+      // files would all pass as the lane's own.
+      if (there(place)?.isSymbolicLink()) link(place);
       const top = canonical(place);
       const todo = [top];
       while (todo.length) {
