@@ -71,7 +71,8 @@ export function reviewRunEvidence(run, { requireVerdict = false } = {}) {
       if (outstanding.length > 0 && outstanding.every(e => e?.type === 'review.label-swap'
         && e.status === 'failed' && (run.ciHeldRecord === true
           || typeof e.error === 'string' && (/CI still pending on reviewed head/.test(e.error)
-            || e.error.includes(EFFECT_DEADLINE_DEFERRED))))) {
+            // Only the first-publish guard proves this deadline failure happened before any write.
+            || e.error === `${EFFECT_DEADLINE_DEFERRED}: before publish checks`)))) {
         const resumeAttempts = Object.hasOwn(run, 'recordEffectResumeAttempts') ? run.recordEffectResumeAttempts : 0;
         ciHeldRecordRetry = { attempts: outstanding.every(e => ciHeldRecordRetryCountersValid({
           attempts: e.unknownAttempts, resumeAttempts,
