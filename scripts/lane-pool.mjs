@@ -137,6 +137,7 @@ import {
   isDeliveredLease,
   laneAuthoredSince,
 } from './lib/lane-lease.mjs';
+import { pidIdentityStamp } from './lib/pid-alive.mjs';
 import { retryTransientGit } from './lib/git-fetch-retry.mjs';
 import { healLaneRefs, diagnoseLane, quarantineLane, looksLikeCorruption, looksLikeCommitGraphError, healSharedCommitGraph } from './lib/lane-repair.mjs';
 // #4122 — the free-lane list `acquire`'s auto-pick reads as a fast pre-filter before paying for its own scan
@@ -2272,6 +2273,15 @@ function cmdRefresh(repo) {
 // clone: held ⇒ refresh/provision won't reset it out from under the drain (item 2's "a lane may sit on main"
 // is just the reset-to-origin/main state below, now protected by the hold).
 
+// `acquire --holder-pid=<n>`: the caller names the long-lived process that will work in the lane, so the lease reaper
+// can ask about that process. The start time is read once per command; the value was checked in cmdAcquire.
+let holderProcessStamp;
+function holderProcessFromFlags() {
+  if (flags['holder-pid'] === undefined) return undefined;
+  const pid = Number(flags['holder-pid']);
+  return (holderProcessStamp ??= { pid, start: pidIdentityStamp(pid).runnerStart });
+}
+
 // Try to claim a specific lane's marker atomically (O_EXCL). Returns the claim's minted HOLDER SLUG (a truthy
 // string, #2997) iff THIS call created the marker, else null. A live lease owned by someone else ⇒ null (taken
 // — #2337(b), NOT overridable by `--force`; the deliberate override is `release --force` then re-acquire, per
@@ -2323,6 +2333,7 @@ function tryClaimLane(dir, session, nowMs, ttlMs, { allowReacquire = false } = {
       // either, because `checkout -B <repo.branch> <baseRef>` below leaves the lane on a branch named `main`
       // whatever it was based on. `laneBaseRef` is the reader.
       base: typeof flags.base === 'string' ? flags.base : undefined,
+      holderProcess: holderProcessFromFlags(),
     }),
     null, 2,
   ) + '\n';
@@ -2835,6 +2846,10 @@ async function cmdAcquire(repo) {
       fail(`${basename(dir)}: expected lease holder ${expected}, found ${current || 'no lease holder'} — refusing acquire; inspect the current lease before retrying.`);
     }
   };
+  if (flags['holder-pid'] !== undefined
+    && !(/^[1-9]\d*$/.test(String(flags['holder-pid'])) && Number.isSafeInteger(Number(flags['holder-pid'])))) {
+    fail('--holder-pid requires the process number of the process that will work in the lane');
+  }
   if (flags['expect-holder'] !== undefined) {
     if (flags.lane === undefined) fail('--expect-holder requires an explicit --lane=N');
     assertExpectedHolder(laneDir(repo, Number(flags.lane)));
@@ -6271,7 +6286,7 @@ const KNOWN_FLAGS = new Set([
   'max-behind',
   'acquirable', 'adopt', 'all', 'all-pools', 'at', 'base', 'branch', 'count', 'discard', 'force', 'item', 'json', 'lane',
   'name', 'no-install', 'no-reap', 'no-reset', 'origin', 'pool', 'purpose', 'reference', 'release-reserved',
-  'repo', 'reserve', 'scope', 'session', 'expect-holder', 'ttl-minutes', 'exact-ttl', 'wait-ms',
+  'repo', 'reserve', 'scope', 'session', 'expect-holder', 'holder-pid', 'ttl-minutes', 'exact-ttl', 'wait-ms',
   // #xn432dz — list --acquirable's single-flight cache / early-stop / bounded-scan knobs.
   'limit', 'no-cache', 'cache-ttl-ms', 'scan-timeout-ms', 'list-contention-grace-ms',
   // list --acquirable's per-lane "holds un-pushed work" memo (see VERDICT_MEMO_FILE).
