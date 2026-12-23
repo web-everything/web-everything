@@ -24,12 +24,17 @@
 <p>
     Policies can be scoped hierarchically through the <code>HTMLInjector</code> system. A <code>CustomTrustedTypesRegistry</code> holds named policies, allowing different application zones to enforce different sanitization rules.
 </p>
-<we-code-view><pre><code class="language-typescript">// Register a policy in the injector
+<we-code-view><pre><code class="language-typescript">// Register a policy in the injector.
+// Approved HTML counts as your own text, so a policy for user content also removes what could start
+// a directive or an expression. The default options of DOMPurify keep templates and data-* attributes.
 trustedTypesRegistry.define('sanitize-user-content', {
-    createHTML: (input) => DOMPurify.sanitize(input)
+    createHTML: (input) => DOMPurify.sanitize(input, {
+        FORBID_TAGS: ['template'],
+        ALLOW_DATA_ATTR: false
+    })
 });
 
-// Strict policy for admin zones
+// Strict policy for admin zones. It approves its input unchanged, so pass it only HTML that you wrote.
 trustedTypesRegistry.define('admin-only', {
     createHTML: (input) => {
         if (!isAdmin()) throw new Error('Unauthorized');

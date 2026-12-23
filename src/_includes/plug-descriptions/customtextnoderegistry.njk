@@ -11,8 +11,17 @@ interface CustomTextNodeRegistry extends HTMLRegistry<
 > {
     readonly localName = 'customTextNodes';
     define(name: string, TextNode: ImplementedTextNode): void;
+
+    // Reads the expressions of a clone of an author's template. Call it with the clone unfilled;
+    // `insert` puts the clone into the page. Text in a nested <template> is not read.
+    // When `insert` throws, nothing is read and the error is passed on.
+    stampTemplate(fragment: DocumentFragment, insert: () => void): void;
+
+    // Reads the expressions of a tree that is in the page. Name only a tree whose text you wrote.
+    upgrade(root: Node): void;
 }
 {% endhighlight %}
+<p>When text is read as an expression, and when not: <a href="/projects/webexpressions/#expression-upgrade-triggers">Expression Upgrade Triggers</a>.</p>
 
 <h3 id="usage-example">Usage Example</h3>
 
