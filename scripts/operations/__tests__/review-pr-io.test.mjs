@@ -4765,7 +4765,8 @@ describe('strict accept publish wait ignores verdict-dependent required checks',
 
 describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
   const NOW = '2026-12-22T12:00:00.000Z';
-  usePolicyFixture(NOW);
+  // Journal files live under the fixture root: it refuses reads of anything else.
+  const policy = usePolicyFixture(NOW);
   const H = 'b'.repeat(40);
   const SHADOW = REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW;
   const facts = () => ({ head: H, liveVerdict: 'accept', humanRequired: false, cardPaths: [],
@@ -4834,7 +4835,7 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
   });
 
   it.each([0, 3])('a lost receipt and a fresh sink keep one journal observation and stable row identities (%s findings)', async count => {
-    const journal = join(root, 'shadow.jsonl');
+    const journal = join(policy.root, 'shadow.jsonl');
     const batches = [];
     const make = () => createSinks({ root, cwd: root, env: { WE_SCOPED_REREVIEW_JOURNAL: journal },
       runStore: createMemoryRunStore(), readLedgerRows: () => [], out: () => {},
@@ -4860,7 +4861,7 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
   });
 
   it('a busy or orphaned journal lock is preserved and reports a telemetry miss', async () => {
-    const journal = join(root, 'shadow.jsonl');
+    const journal = join(policy.root, 'shadow.jsonl');
     writeFileSync(`${journal}.lock`, 'held');
     const lines = [];
     const sink = createSinks({ root, env: { WE_SCOPED_REREVIEW_JOURNAL: journal },
@@ -4878,7 +4879,7 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
     ['incomplete', '{"id":"older"}', /incomplete last line/],
     ['oversized line', `${JSON.stringify({ padding: 'x'.repeat(1024 * 1024) })}\n`, /line exceeds 1 MiB/],
   ])('a %s journal cannot silently admit another observation', (_name, content, error) => {
-    const journal = join(root, 'shadow.jsonl');
+    const journal = join(policy.root, 'shadow.jsonl');
     writeFileSync(journal, content);
     expect(() => labelIo.appendScopedRereviewJournal({ id: 'new-observation' },
       { env: { WE_SCOPED_REREVIEW_JOURNAL: journal } })).toThrow(error);
@@ -4887,7 +4888,7 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
   });
 
   it('an oversized journal asks for archival without reading or rewriting its history', () => {
-    const journal = join(root, 'shadow.jsonl');
+    const journal = join(policy.root, 'shadow.jsonl');
     writeFileSync(journal, '');
     truncateSync(journal, 64 * 1024 * 1024 + 1);
     expect(() => labelIo.appendScopedRereviewJournal({ id: 'new-observation' },
@@ -4897,7 +4898,7 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
   });
 
   it('an oversized outgoing observation cannot poison replay history', () => {
-    const journal = join(root, 'shadow.jsonl');
+    const journal = join(policy.root, 'shadow.jsonl');
     const content = '{"id":"prior-observation"}\n';
     writeFileSync(journal, content);
     expect(() => labelIo.appendScopedRereviewJournal({ id: 'new-observation', padding: 'x'.repeat(1024 * 1024) },
