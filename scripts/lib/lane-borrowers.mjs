@@ -11,7 +11,11 @@
  * ONE RULE: whatever cannot be read, understood or finished in time gives `ok: false`, and the caller keeps every
  * lane. Only something that is not there (any more) counts as nothing.
  *
- * Not seen: a copy in any other place (a session's scratch folder, a subfolder of a checkout's own subfolder); a link
+ * A copy names a lane when the path text says so, or when a folder on that path IS the lane (same device and file
+ * number): one folder can have two paths that no `realpath` joins, as with macOS's `/System/Volumes/Data` alias.
+ *
+ * Not seen: a mount that shows only a folder below a lane under another path; a copy in any other place (a session's
+ * scratch folder, a subfolder of a checkout's own subfolder); a link
  * deeper inside a real `node_modules` than one package; a link inside a git folder other than `objects`; a link of
  * another name that reaches a lane only through a second link; a process that borrows through its environment or only
  * has its working folder in the lane.
@@ -33,6 +37,15 @@ export const borrowerLookLimitMs = (env = process.env) => {
 const NOT_THERE = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']); // a link that loops leads nowhere
 const ifThere = (read) => { try { return read(); } catch (error) { if (NOT_THERE.has(error.code)) return null; throw error; } };
 const inside = (path, dir) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
+const CLOSED = new Set(['EACCES', 'EPERM', 'ENAMETOOLONG']);
+
+/** A git file's content; `null`: not there. A pipe or a device is never opened, as the read could block for ever. */
+function gitFile(path) {
+  const stat = ifThere(() => statSync(path));
+  if (!stat) return null;
+  if (!stat.isFile() || stat.size > 2 ** 20) throw new Error('git data that is not an ordinary file of at most 1 MiB; inspect it before retrying');
+  return ifThere(() => readFileSync(path));
+}
 
 /** The path with every link resolved. A last part that does not exist stays as written. */
 function canonical(path) {
@@ -57,10 +70,10 @@ export function borrowerPlaces(poolRoot, { env = process.env, tmp = tmpdir() } =
 
 /**
  * @param {{lanes: string[], poolRoot: string, around: string, reviews: string, limitMs?: number, now?: () => number,
- *   uid?: number}} o  `lanes`: the lanes asked about.
+ *   uid?: number, stats?: {stat: typeof statSync, lstat: typeof lstatSync}}} o  `lanes`: the lanes asked about.
  * @returns {{ok: true, borrowers: Map<string, string[]>, folders: number} | {ok: false, reason: string}}
  */
-export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = BORROWER_LOOK_MS, now = Date.now, uid = process.getuid?.() }) {
+export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = BORROWER_LOOK_MS, now = Date.now, uid = process.getuid?.(), stats = { stat: statSync, lstat: lstatSync } }) {
   const start = now();
   const borrowers = new Map(lanes.map((lane) => [lane, []]));
   let folders = 0;
@@ -72,11 +85,36 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       if (!Number.isFinite(elapsed) || elapsed < 0) throw new Error('unreadable borrower look clock; inspect the clock before retrying');
       if (elapsed > limitMs || limitMs === 0) throw new Error(`not finished after ${Math.round(limitMs / 1000)} s; inspect the named place before retrying`);
     };
-    const names = lanes.map((lane) => ({ lane, paths: [...new Set([resolve(lane), canonical(resolve(lane))])] }));
-    const note = (copy, target, forms = [target, canonical(target)]) => {
-      for (const { lane, paths } of names) {
-        if (!forms.some((f) => paths.some((p) => inside(f, p)))) continue;
-        if (paths.some((p) => inside(copy, p))) continue; // the lane's own links to itself
+    // Which folder a path is, however it is spelled; `null`: not there. `followed` reads what a link leads to, the
+    // other one the link itself.
+    const reader = (stat) => {
+      const seen = new Map();
+      return (path) => {
+        if (!seen.has(path)) {
+          const s = ifThere(() => stat(path, { bigint: true }));
+          seen.set(path, s ? `${s.dev}:${s.ino}` : null);
+        }
+        return seen.get(path);
+      };
+    };
+    const followed = reader(stats.stat);
+    const itself = reader(stats.lstat);
+    // The folders a path goes through, itself included. In doubt the look fails, except where `shut` allows a part
+    // that may not be read: that part is then no match by identity.
+    const above = (path, idOf, shut = false) => {
+      const ids = new Set();
+      for (let p = path; ; p = dirname(p)) {
+        try { ids.add(idOf(p)); } catch (error) { if (!shut || !CLOSED.has(error.code)) throw error; }
+        if (dirname(p) === p) return ids;
+      }
+    };
+    const names = lanes.map((lane) => ({ lane, paths: [...new Set([resolve(lane), canonical(resolve(lane))])], id: followed(resolve(lane)) }));
+    const note = (copy, target, forms = [target, canonical(target)], shut = false) => {
+      const through = new Set(forms.flatMap((f) => [...above(f, followed, shut)]));
+      let own; // read only when needed. A copy that is a link into the lane is not the lane's own: the link is read.
+      for (const { lane, paths, id } of names) {
+        if (!forms.some((f) => paths.some((p) => inside(f, p))) && !(id && through.has(id))) continue;
+        if (paths.some((p) => inside(copy, p)) || (id && (own ??= above(copy, itself)).has(id))) continue; // the lane's own links to itself
         if (!borrowers.get(lane).includes(copy)) borrowers.get(lane).push(copy);
       }
     };
@@ -102,7 +140,7 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       for (const from of chain) {
         at = from;
         checkTime();
-        const text = ifThere(() => readFileSync(join(from, 'info', 'alternates')));
+        const text = gitFile(join(from, 'info', 'alternates'));
         for (const line of text ? parseGitAlternates(text) : []) {
           const path = named(from, line);
           chain.add(follow(copy, path));
@@ -113,8 +151,8 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
     const inspectObjectDirectory = (copy, dir) => {
       note(copy, dir);
       store(copy, join(dir, 'objects'));
-      const common = ifThere(() => readFileSync(join(dir, 'commondir'), 'utf8'));
-      if (common === null) return;
+      const common = gitFile(join(dir, 'commondir'))?.toString('utf8');
+      if (common === undefined) return;
       if (!/^[^\r\n\0]+\r?\n?$/.test(common)) throw new Error('a commondir file that names no git folder');
       store(copy, join(follow(copy, named(canonical(dir), common.replace(/\r?\n$/, ''))), 'objects'));
     };
@@ -125,20 +163,20 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       if (!stat) return; // a link that leads nowhere
       if (stat.isDirectory()) return inspectObjectDirectory(copy, path);
       if (!stat.isFile()) return; // a device or a pipe: git cannot use it, and reading it could hang
-      const text = ifThere(() => readFileSync(path, 'utf8'));
-      if (text === null) return;
+      const text = gitFile(path)?.toString('utf8');
+      if (text === undefined) return;
       const gitdir = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(text)?.[1]; // git drops every line end at the end
       if (gitdir === undefined) throw new Error('a .git file that names no git folder');
       inspectObjectDirectory(copy, follow(copy, named(copy, gitdir)));
     };
     // Links that carry packages or git data are followed to their end. Any other link (test folders are full of links
     // to system tools) counts only if it names a lane itself.
-    const link = (path, followed = true) => {
+    const link = (path, toEnd = true) => {
       const text = ifThere(() => readlinkSync(path));
       if (text === null) return;
       const target = named(dirname(path), text);
-      if (followed) follow(path, target);
-      else note(path, resolve(target), [resolve(target)]);
+      if (toEnd) follow(path, target);
+      else note(path, resolve(target), [resolve(target)], true);
     };
     // Installed packages: the links, one level deep and in scopes, not what is inside a package.
     const packages = (dir) => {
@@ -147,7 +185,7 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
         else if (entry.isDirectory() && entry.name.startsWith('@')) packages(join(dir, entry.name));
       }
     };
-    const there = (path) => ifThere(() => lstatSync(path));
+    const there = (path) => ifThere(() => stats.lstat(path));
     // A copy (a checkout, a bare store, a package) is not searched as a whole. Of its folders, only those that are
     // copies themselves are looked at. Any other folder is searched completely, and so is a review folder (`whole`),
     // whatever lies in its root. The real path is used from the start: relative links are read from there.
@@ -178,8 +216,8 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       const admin = join(canonical(lane), '.git', 'worktrees');
       for (const { name } of list(admin)) {
         at = join(admin, name);
-        const text = ifThere(() => readFileSync(join(admin, name, 'gitdir'), 'utf8'));
-        if (text === null) continue;
+        const text = gitFile(join(admin, name, 'gitdir'))?.toString('utf8');
+        if (text === undefined) continue;
         if (!/^[^\r\n\0]+\r?\n?$/.test(text)) throw new Error('a worktree gitdir file that names no folder');
         const copy = canonical(dirname(named(join(admin, name), text.replace(/\r?\n$/, ''))));
         if (there(copy)) note(copy, lane);

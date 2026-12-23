@@ -3,7 +3,7 @@
  * @description The look for copies that borrow from a lane, on made-up folders; the real pool is never read.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { borrowerLookLimitMs, borrowerPlaces, BORROWER_LOOK_MS, findLaneBorrowers } from '../lane-borrowers.mjs';
@@ -128,6 +128,39 @@ describe('what counts as borrowing', () => {
   });
 });
 
+describe('another spelling of the same folder', () => {
+  // Every way a copy can name a lane, and the lane's own worktree recorded the same way.
+  const nameIt = (spelled) => {
+    const there = spelled(lane);
+    link(there, join(review, 'root', 'node_modules', 'web-everything'));
+    link(join(there, 'node_modules', 'a'), join(review, 'below', 'node_modules', 'a'));
+    alternates(join(review, 'store'), join(there, '.git', 'objects'));
+    put(join(review, 'file', '.git'), `gitdir: ${join(there, '.git')}\n`);
+    link(there, join(review, 'plain', 'tool')); // a link of another name, not followed
+    put(join(lane, 'own', '.git'), 'gitdir: x\n');
+    put(join(lane, '.git', 'worktrees', 'own', 'gitdir'), `${join(there, 'own', '.git')}\n`);
+    return [join(review, 'below', 'node_modules', 'a'), join(review, 'file'), join(review, 'plain', 'tool'), join(review, 'root', 'node_modules', 'web-everything'), join(review, 'store')];
+  };
+
+  it('counts when only the file system knows the two are one folder', () => {
+    const alias = join(base, 'alias'); // on no disk: only the reads below know it
+    const seen = (path) => (path === alias || path.startsWith(`${alias}/`) ? `${poolRoot}${path.slice(alias.length)}` : path);
+    const stats = { stat: (path, o) => statSync(seen(path), o), lstat: (path, o) => lstatSync(seen(path), o) };
+    const expected = nameIt((path) => `${alias}${path.slice(poolRoot.length)}`);
+    expect(of(lane, { stats })).toEqual(expected);
+    expect(of(other, { stats })).toEqual([]);
+  });
+
+  it.skipIf(process.platform !== 'darwin')('counts through the /System/Volumes/Data alias of macOS', () => {
+    const alias = (path) => `/System/Volumes/Data${path}`;
+    const [plain, aliased] = [statSync(lane), statSync(alias(lane))];
+    expect([aliased.dev, aliased.ino]).toEqual([plain.dev, plain.ino]);
+    const expected = nameIt(alias);
+    expect(of(lane)).toEqual(expected);
+    expect(of(other)).toEqual([]);
+  });
+});
+
 describe('where it looks', () => {
   it('in review folders by name or mark, at any depth', () => {
     const marked = join(reviews, 'odd-name');
@@ -220,6 +253,19 @@ describe('in doubt there is no answer', () => {
   it.each(['', '\n', 'a\nb\n'])("a worktree in the lane's own list that names no folder: %j", (text) => {
     put(join(lane, '.git', 'worktrees', 'w', 'gitdir'), text);
     doubt('gitdir file that names no folder');
+  });
+  // A pipe would block the read for ever. A link to a device stands in for it: it cannot hang the test.
+  it.each([
+    ['alternates', () => join(review, 'x', '.git', 'objects', 'info', 'alternates')],
+    ['commondir', () => join(review, 'x', '.git', 'commondir')],
+    ['worktree gitdir', () => join(lane, '.git', 'worktrees', 'w', 'gitdir')],
+  ])('git data that is no ordinary file is never read: %s', (_, at) => {
+    link('/dev/null', at());
+    doubt('not an ordinary file');
+  });
+  it('git data far larger than git writes is not read', () => {
+    alternates(join(review, 'x'), 'x'.repeat(2 ** 20));
+    doubt('not an ordinary file');
   });
   it('git data that cannot be understood', () => {
     alternates(join(review, 'x'), '"/never closed');
