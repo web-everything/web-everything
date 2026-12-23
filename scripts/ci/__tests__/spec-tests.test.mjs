@@ -107,6 +107,46 @@ describe('spec test picker', () => {
     expect(list({ ...seed, 'ok.test.mjs': 'import { createRequire } from "node:module"; createRequire(import.meta.url)("./x.cjs");', 'x.cjs': 'module.exports = 1;' })).toEqual(['direct.test.mjs']);
   });
 
+  const actualAliases = name => [
+    ['assigned member', `const load = vi.${name}; load(target);`],
+    ['destructured member', `const { ${name}: load } = vi; load(target);`],
+    ['destructured shorthand', `const { ${name} } = vi; ${name}(target);`],
+    ['renamed import', `import { ${name} as load } from "vitest"; load(target);`],
+    ['assigned bare loader', `import { ${name} } from "vitest"; const load = ${name}; load(target);`],
+    ['passed member', `run(vi.${name});`],
+    ['returned member', `const make = () => vi.${name}; make()(target);`],
+    ['computed member alias', `const load = vi["${name}"]; load(target);`],
+    ['quoted destructuring', `const { "${name}": load } = vi; load(target);`],
+    ['wrapped member', `(0, vi.${name})(target);`],
+    ['parenthesized member', `(vi.${name})(target);`],
+    ['computed member call', `vi["${name}"](target);`],
+    ['optional member alias', `const load = vi?.${name}; load?.(target);`],
+    ['bound member', `const load = vi.${name}.bind(vi); load(target);`],
+    ['escaped identifier alias', `const load = vi.\\u${name.charCodeAt(0).toString(16).padStart(4, '0')}${name.slice(1)}; load(target);`],
+    ['escaped quoted alias', `const load = vi["${name.replace('Actual', '\\u0041ctual')}"]; load(target);`],
+  ];
+
+  it.each(['importActual', 'requireActual'].flatMap(name => actualAliases(name).map(([shape, code]) => ({ name, shape, code }))))(
+    'CLI retains unknown dependencies from $name via $shape in a deep helper', ({ code }) => {
+      expect(list({ ...seed, 'odd.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': 'import "./b.mjs";',
+        'lib/b.mjs': code })).toEqual(['direct.test.mjs', 'odd.test.mjs']);
+    });
+
+  it.each(['importActual', 'requireActual'])('follows literal %s loads while retaining computed and escaped ones', async name => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    const literal = moduleLoads('helper.mjs', `vi.${name}("./reader.mjs");`);
+    expect([...literal.specs]).toEqual(['./reader.mjs']);
+    expect(literal.computed).toBe(false);
+    expect(moduleLoads('helper.mjs', `vi.${name}(target);`).computed).toBe(true);
+    expect(moduleLoads('helper.mjs', `vi /* loader */ . ${name}(target);`).computed).toBe(true);
+    expect(moduleLoads('helper.mjs', `const label = "${name}";`).computed).toBe(false);
+    for (const [, code] of actualAliases(name)) expect(moduleLoads('helper.mjs', code).computed, code).toBe(true);
+    expect(list({ ...seed, 'deep.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': `vi.${name}("./reader.mjs");`,
+      'lib/reader.mjs': 'const data = "src/_data/x.json";' })).toEqual(['deep.test.mjs', 'direct.test.mjs']);
+    expect(list({ ...seed, 'ok.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': `vi.${name}("./plain.mjs");`,
+      'lib/plain.mjs': 'export const value = 1;' })).toEqual(['direct.test.mjs']);
+  });
+
   it('does not treat understood loader uses, or an own name called require, as doubt', () => {
     expect(list({ ...seed, 'ok.test.mjs': 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("./x.cjs"); load.resolve("./x.cjs"); const here = import.meta.dirname;',
       'late.test.mjs': 'const { createRequire } = await import("node:module"); createRequire(import.meta.url)("./x.cjs");',

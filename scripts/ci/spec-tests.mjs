@@ -49,18 +49,20 @@ export const KNOWN_LOADS = Object.freeze({
 const MODULE = /\.(?:m?js|cjs|[mc]?tsx?)$/;
 /** The import.meta members that load nothing. */
 const META = /^(?:url|dirname|filename|env|main|resolve|vitest)$/;
+const ACTUAL = /^(?:importActual|requireActual)$/;
 const isTestSupport = file => /(?:^|\/)(?:__tests__|__fixtures__|fixtures)\//.test(file);
 
 /**
  * Literal import/require specifiers of one module, and whether it may load anything else (`computed`).
  * CLOSED LIST of understood forms: static import/export; and import(), require(), a const made by createRequire(),
- * createRequire()() and importActual/requireActual, each called with one fixed string. Any other use of these
+ * createRequire()() and dotted importActual/requireActual, each called with one fixed string. Escaping an actual
+ * loader (assignment, destructuring, renamed import or passing it on) is doubt without resolving its aliases. Any other use of these
  * loaders, or of import.meta beyond META, is doubt, and doubt runs the test. A loader under any other name
  * (eval, vm, new Function, module.require) is the decided limit: the full run on main covers it.
  */
 export function moduleLoads(file, text) {
   const out = { specs: new Set(), computed: false };
-  if (!MODULE.test(file) || !/\b(?:import|require|export|createRequire|importActual|requireActual)\b/.test(text)) return out;
+  if (!MODULE.test(file) || !/\b(?:import|require|export|createRequire|importActual|requireActual)\b|\\u/.test(text)) return out;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const isCreate = node => ts.isCallExpression(node) && /(?:^|\.)createRequire$/.test(node.expression.getText(source));
   const requires = new Set(['require']);
@@ -79,6 +81,13 @@ export function moduleLoads(file, text) {
   };
   visit(source, node => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) out.specs.add(node.moduleSpecifier.text);
+    // Only a direct dotted call keeps an actual loader within the understood forms. All escapes retain the test,
+    // including quoted destructuring / element access; unrelated string values are not loader references.
+    if ((ts.isIdentifier(node) || (ts.isStringLiteralLike(node) && (ts.isBindingElement(node.parent)
+      || ts.isElementAccessExpression(node.parent) || ts.isImportSpecifier(node.parent) || ts.isExportSpecifier(node.parent)))) && ACTUAL.test(node.text)) {
+      const member = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : null;
+      if (!member || !ts.isCallExpression(member.parent) || member.parent.expression !== member) out.computed = true;
+    }
     if (ts.isIdentifier(node) && (node.text === 'createRequire' || (requires.has(node.text) && !own.has(node.text))) && !understood(node)) out.computed = true;
     if (isCreate(node) && !understood(node) && !(ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name))) out.computed = true;
     if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword
@@ -86,7 +95,7 @@ export function moduleLoads(file, text) {
     if (!ts.isCallExpression(node)) return;
     const callee = node.expression;
     const loads = callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && requires.has(callee.text))
-      || isCreate(callee) || /\.(?:importActual|requireActual)$/.test(callee.getText(source));
+      || isCreate(callee) || (ts.isPropertyAccessExpression(callee) && ACTUAL.test(callee.name.text));
     const target = node.arguments[0];
     if (!loads || !target) return;
     if (ts.isStringLiteralLike(target)) out.specs.add(target.text);
