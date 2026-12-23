@@ -26,6 +26,15 @@ it can never go stale.
       "data": { "...": "the resolved render context — a plain JSON object" },
       "expectedHtml": "the exact HTML bytes a conformant renderer MUST emit"
     }
+  ],
+  "refusals": [
+    {
+      "id": "webdirectives-ssr/refused/<case>",
+      "description": "human-facing note on what is refused",
+      "input": "a template with an expression in a place that takes no value",
+      "data": { "...": "data that the renderer must not need" },
+      "expectedError": "UnsafeTemplateExpression"
+    }
   ]
 }
 ```
@@ -36,6 +45,8 @@ it can never go stale.
 - `data` is a plain JSON value — every vector in this suite ships a JSON object (never `null`, an array, or a
   primitive) — the render context the renderer evaluates `input` against.
 - `expectedHtml` is the oracle: the exact bytes a conformant renderer emits for that `(input, data)` pair.
+- `refusals` are templates that a conformant renderer refuses. They are a list of their own, so that a harness
+  that reads only `vectors` keeps working; such a harness has not graded the refusals, and MUST say so.
 
 ## The grading protocol (byte-for-byte)
 
@@ -55,6 +66,11 @@ For every vector in the array, a conformance harness MUST:
    `{ passed: string[], failed: { id: string, got: string, want: string }[], skipped: string[] }` or
    equivalent; a renderer is conformant for the directives it implements iff `failed` is empty and `passed` is
    not. A claim of conformance MUST name the skipped directives.
+
+For every entry of `refusals`, the harness invokes the renderer in the same way. It passes only when the
+renderer reports the error of `expectedError`, by that name and in the way of its language (thrown or
+returned), and gives no output. Any output is a failure, and so is another error. The skip rule of step 1
+holds here too. Refusals are reported with the vectors, by `id`.
 
 The golden-vector comparison grades the `expectedHtml` bytes from `(input, data)` — the wire-format grammar
 itself (marker space-padding, `data-key`, the `count`/`key-hash`/`condition`/`value` state-token layout) is
@@ -81,8 +97,10 @@ metacharacters for every represented directive.
 `webdirectives-ssr/for-each/carriage-returns-preserved` and `webdirectives-ssr/if/carriage-returns-preserved`
 also pin CR, LF, CRLF and literal character-reference text in keys, text and attribute values.
 The `if/value-escaped` vector also requires quotes around an initially unquoted attribute containing a
-data value with spaces. This format states an expected output only: that a value must not be written
-inside a script, for example, has no vector yet.
+data value with spaces.
+
+Where escaping is not enough, the vectors `webdirectives-ssr/if/address-*` pin which addresses are kept, and
+`refusals` pins which templates are refused. They are examples of the rules on the Web Directives page, not all of them.
 Expression-like data is literal: neither the server nor the hydrating client may parse server-emitted values
 or keys as expressions, including during an explicit upgrade. `webdirectives-ssr/for-each/expression-like-data`
 pins literal expression delimiters in values and keys; it does not grade the client hydration implementation.
@@ -111,8 +129,8 @@ implementation-owned gates, not assertions made by WE's golden-schema tests:
   emit escaped text or explicitly report the directive unsupported, never unchecked markup. If the renderer
   performs the check and the value fails it, assert rejection or escaped output, never unchecked markup.
 
-The current vector schema encodes successful HTML only. Expected-error vectors and their transport for
-NUL and isolated-surrogate keys remain tracked as `SSR-EXPECTED-ERROR` in backlog 3534; until that extension
+Beside successful HTML, the vector schema encodes one refusal, `UnsafeTemplateExpression`. Expected-error vectors for
+NUL and isolated-surrogate keys, which depend on the data, remain tracked as `SSR-EXPECTED-ERROR` in backlog 3534; until that extension
 lands, the capture-writes gate above is still required. Running WE's schema validator alone cannot satisfy it.
 
 ## Reference: the `key-hash` algorithm

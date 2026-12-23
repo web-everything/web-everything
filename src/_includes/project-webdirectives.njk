@@ -521,12 +521,98 @@ declare const customComments: CustomCommentRegistry;
             so that the bytes are the same in every language. A value that already looks escaped is escaped again, because it is text. The
             template's own markup is not data and is not escaped. A renderer MUST NOT offer an option that turns this
             off. <code>key-hash</code> is computed over the keys before escaping. An attribute that
-            holds a value MUST be written with quotes. Data containing expression delimiters such as
+            holds a value MUST be written with double quotes, whatever the template used. In such an attribute the template's own
+            text is written so that it cannot join with a value: a complete character reference stays as it is (a numeric one
+            without its <code>;</code> gets one), and every other <code>&amp;</code>, and every <code>&quot;</code>,
+            <code>&lt;</code> and <code>&gt;</code>, is escaped. A reference is complete when it is numeric
+            (<code>&amp;#58</code>, <code>&amp;#x3a</code>) or a name of letters and digits with its <code>;</code>, known or not, and it never reaches into a value:
+            <code>href="{{ '{{' }}a{{ '}}' }}&amp;{{ '{{' }}b{{ '}}' }}"</code> is written with <code>&amp;amp;</code>, or the values
+            <code>javascript</code> and <code>colon;…</code> would become a script link. Data containing expression delimiters such as
             <code>{% raw %}{{otherField}}{% endraw %}</code> MUST remain literal text: neither the server nor the
             hydrating client may parse server-emitted values or keys as expressions, including during an explicit upgrade.
-            Escaping does not make a value safe everywhere: for example, not in
-            a script, a style, an event handler attribute, a link address, <code>srcdoc</code>, a tag name or an attribute
-            name.
+            Escaping does not make a value safe everywhere: the items &quot;Addresses are checked&quot; and
+            &quot;Some places take no value&quot; say where a value is checked and where none may stand.
+        </li>
+        <li>
+            <strong>The template's own text stays what it is.</strong> Where a renderer writes a part of the template, a browser
+            MUST read the author's text, attributes and comments in it as it reads them in the template, apart from the expressions
+            that are filled in and what this format adds, such as <code>data-key</code>. A branch that is not taken and a refused
+            address are not written. One exception: in an attribute that holds a value, a name without its <code>;</code>, such as
+            <code>&amp;copy</code>, is written as plain text, as the item before says. So <code>&amp;lt;script&gt;</code> in a template never becomes a tag. A comment is written as a comment or
+            left out: what it holds MUST NOT be written as text or markup.
+        </li>
+        <li>
+            <strong>Addresses are checked.</strong> Escaping does not stop <code>javascript:</code> in a link. A renderer MUST check
+            the value of these attributes when the template has an expression in them (here and in the next item, element and attribute
+            names are compared without regard to ASCII case, so <code>HREF</code> is checked too): <code>href</code>,
+            <code>xlink:href</code>, <code>action</code>, <code>formaction</code>, <code>src</code> and <code>poster</code>, except
+            in the places that the next item refuses. It checks the whole value, after every expression in it is filled in and
+            before escaping, because <code>href="{{ '{{' }}a{{ '}}' }}{{ '{{' }}b{{ '}}' }}"</code> can build a scheme from two harmless parts. For the check,
+            these references in the template's own text are decoded: the numeric ones, and <code>&amp;colon;</code>,
+            <code>&amp;Tab;</code>, <code>&amp;NewLine;</code>, <code>&amp;amp;</code>, <code>&amp;lt;</code>, <code>&amp;gt;</code>,
+            <code>&amp;quot;</code> and <code>&amp;apos;</code>. Any other name stays as text, which can only lead to a refusal. A
+            reference in the data is text:
+            <ol class="list-decimal ml-6">
+                <li>For the check only, take a copy without the characters U+0000 to U+0020 and U+007F to U+009F, wherever they stand.</li>
+                <li>An empty copy is refused.</li>
+                <li>A copy with no <code>:</code>, or with <code>/</code>, <code>?</code> or <code>#</code> before its first
+                    <code>:</code>, has no scheme and is allowed.</li>
+                <li>Otherwise the text before the first <code>:</code>, without regard to ASCII case, MUST be <code>http</code>,
+                    <code>https</code>, <code>mailto</code> or <code>tel</code>. For <code>src</code> on <code>img</code>,
+                    <code>audio</code>, <code>video</code>, <code>source</code>, <code>track</code> and <code>input</code>, and for
+                    <code>poster</code>, a copy that starts with <code>data:image/</code>, again
+                    without regard to case, is allowed too.</li>
+            </ol>
+            When the value is refused, the renderer MUST leave out the attribute and MUST write the element, its content and its
+            other attributes as usual; this is not an error. An allowed value is not changed: only escaped, once. An attribute
+            without an expression is the author's own and is not checked. A renderer MUST NOT offer an option that turns the check off.
+        </li>
+        <li>
+            <strong>Some places take no value.</strong> What stands there is code, or decides where code comes from, so no check of
+            the value makes it safe. A renderer MUST refuse a template that has an expression in one of these places:
+            <ul class="list-disc ml-6">
+                <li>a tag name or an attribute name;</li>
+                <li>the content of <code>script</code> or <code>style</code>, or an HTML comment;</li>
+                <li>an attribute whose name starts with <code>on</code>, or <code>srcdoc</code>;</li>
+                <li><code>src</code> on <code>script</code> and <code>embed</code>, and <code>data</code> on <code>object</code>;</li>
+                <li><code>href</code> on <code>base</code>, <code>link</code> and <code>script</code>, and <code>xlink:href</code> on <code>script</code>;</li>
+                <li><code>href</code> and <code>xlink:href</code> on <code>use</code>, unless the template's own text before the first
+                    expression holds a <code>#</code> that is not part of a character reference: <code>use</code> copies elements of
+                    another file into the page, with their event handlers. So <code>/icons.svg#{{ '{{' }}name{{ '}}' }}</code> is a good template and
+                    <code>{{ '{{' }}file{{ '}}' }}#name</code> is refused;</li>
+                <li><code>content</code> on a <code>meta</code> that has <code>http-equiv</code>;</li>
+                <li><code>attributeName</code>, <code>to</code>, <code>from</code>, <code>by</code> and <code>values</code> on
+                    <code>animate</code>, <code>animateTransform</code>, <code>animateMotion</code> and <code>set</code>, which can write
+                    an address into a link after the page has loaded.</li>
+            </ul>
+            A renderer MUST also refuse every template that holds a <code>plaintext</code> tag, wherever it stands, also in an inner
+            template and also without an expression: for a browser everything that follows this tag is its text, end tags too, so
+            values and even the next row of a list would land in another place than the renderer sees.
+            A renderer that cannot tell in which place an expression stands MUST refuse the template too. To refuse is to report the
+            error <code>UnsafeTemplateExpression</code>, by that name in every language, with no output, and for the check of the source before any data is read;
+            whether it is thrown or returned is up to the language. The message MAY name the element and the attribute and MUST NOT
+            hold a value from the data. The mistake is the author's, so the answer of this check MUST NOT depend on the data: everything that a
+            directive could write is checked, also a branch that is not taken. The check MUST be made on the source
+            of the template: an HTML parser turns <code>&lt;{{ '{{' }}tag{{ '}}' }}&gt;</code> into text without a word. A renderer MAY
+            refuse as well for content that the directive can never write, and MAY check a second time on its finished output, before any
+            value is written into it, and refuse then; that second answer may depend on the branch that was taken. A directive that the
+            renderer does not implement is passed through with its expressions unread, so apart from <code>plaintext</code> it is not checked; the same holds
+            for an inner <code>template</code>. To expand a template is to write its markers and its content in its place. A renderer
+            MUST pass an inner <code>template</code> that it does not expand through with its expressions unread, because a client that
+            stamps it reads its text, and a value written there would be read as an expression. The one exception is a
+            <code>template</code> without <code>is</code> whose <code>shadowrootmode</code> is <code>open</code> or
+            <code>closed</code>, without regard to ASCII case, and that stands in no template that is passed through: it is filled and
+            checked like the rest. Put it only where the browser makes a shadow root of it.
+            The attributes of a directive's own <code>template</code>, an inner one too, are its options: an expression in them is not
+            read. An author MUST NOT put a value in an attribute that a client reads as an expression without delimiters, such as
+            <code>items</code>, <code>data-expr</code> or <code>data-bind-*</code> (see
+            <a href="/projects/webexpressions/#expression-upgrade-triggers">Expression Upgrade Triggers</a>). Apart from <code>plaintext</code>, a template that holds
+            the same places without an expression is not refused.
+            <br>Not settled yet: whether a renderer must expand an inner directive that it implements; and <code>srcset</code>,
+            <code>ping</code> and the <code>style</code> attribute, which are only escaped. A
+            <code>style</code> value can carry further declarations. An allowed address can still lead to any site: use a content
+            security policy to limit that. A file that a user uploaded to the page's own site can reach the page from an <code>iframe</code>:
+            serve such files from another site.
         </li>
         <li>
             <strong>Zero-JS progressive baseline.</strong> All structural content between the markers is fully
@@ -548,7 +634,7 @@ declare const customComments: CustomCommentRegistry;
     </ol>
     <p class="text-gray-600 text-sm mt-2">
         <strong>Conformance vectors.</strong> This wire format is pinned by a WE-owned, language-agnostic vector
-        set — <code>(input directive tree + data) → exact expected HTML bytes</code> — that every renderer passes for the directives it implements
+        set — <code>(input directive tree + data) → exact expected HTML bytes</code>, or the refusal of the template — that every renderer passes for the directives it implements
         (the <a href="/backlog/817-constellation-placement-of-guard-validity-merge-validator-re/">#817</a>/<a href="/backlog/899-behavioral-conformance-vectors-in-browser-implementer-valida/">#899</a>
         protocol-plus-vectors, data-not-impl pattern). The vectors live at
         <code>we:conformance-vectors/webdirectives-ssr.vectors.ts</code>; WE ships the vectors + the structural

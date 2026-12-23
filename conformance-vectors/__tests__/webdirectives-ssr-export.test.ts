@@ -33,6 +33,15 @@ describe('webdirectives-ssr.vectors.json (language-neutral export, #2354)', () =
     );
   });
 
+  it('carries the refusals, each with the name of the error and no output', () => {
+    const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'));
+    expect(parsed.refusals.map((r: { id: string }) => r.id)).toEqual(webdirectivesSsrSuite.refusals!.map((r) => r.id));
+    for (const r of parsed.refusals) {
+      expect(r.expectedError, r.id).toBe('UnsafeTemplateExpression');
+      expect(r, r.id).not.toHaveProperty('expectedHtml');
+    }
+  });
+
   it('every vector carries a plain-JSON `data` object and a byte-exact `expectedHtml` string', () => {
     const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'));
     for (const v of parsed.vectors) {
