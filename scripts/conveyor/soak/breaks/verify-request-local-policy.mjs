@@ -76,7 +76,7 @@ export default {
           isQueueScopeEnabled: () => false, resolveSupersedePolicy: () => 'newer',
           poolsToScan: () => ['fixture'], laneIndicesIn: () => [1], tryGit: () => 'head',
           markerFor: () => current, laneNeedsVerifyDispatch, countDispatchesInFlight,
-          sameVerifyRequest, inFlightSuperseded,
+          sameVerifyRequest, inFlightSuperseded, diskFloorAdmission: () => ({ admit: true }),
         });
         const options = {
           poolRoot: sourceRoot, inFlight, maxInFlight: 1, spawnGate: async () => {},

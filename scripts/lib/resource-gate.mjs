@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { admit, decideAdmission, readSnapshot, shadowAdmission } from './resource-admission.mjs';
 import { countLiveFixSessions, gateHost, isPidAlive, resolveFixDispatchMaxConcurrent } from './dispatch-throttle.mjs';
 import { LEGACY_SETTINGS_PATH, readDeclaredSettings } from './settings-files.mjs';
+import { diskFloorAdmission } from './disk-floor.mjs';
 // A cycle (heavy-admission imports this module's cut-over step); safe because neither side calls the other at load time.
 import { resolveLiveQueueBaseline, loadMemoryPressureSettings } from '../readiness/heavy-admission.mjs';
 
@@ -204,11 +205,18 @@ const summary = (d) => ({ verdict: d.verdict, reason: d.reason, snapshotAge: d.s
 /**
  * THE cut-over step. `legacy` is the old gate's `{admit, why?, note?, kind?}`. Logs old | new (via
  * `shadowAdmission`), then: `enforce` → the shared verdict decides (`admit` only on verdict `admit`); `shadow` →
- * the legacy result stands. Never throws; unavailable shared decisions refuse in enforce mode.
+ * the legacy result stands. Never throws; unavailable shared decisions refuse in enforce mode. The disk floor
+ * (we:scripts/lib/disk-floor.mjs, off unless this host configured it) refuses before either.
  * @returns {{admit:boolean, decidedBy:'admit'|'legacy', why?:string, note?:string, kind?:string, admission?:object}}
  */
 export function cutoverDecision({ gate, kind, legacy = { admit: true }, mode = 'enforce', env = process.env, nowMs = Date.now(),
-  root, shadow = shadowAdmission, admitFn = admit, log } = {}) {
+  root, shadow = shadowAdmission, admitFn = admit, log, diskFloor = diskFloorAdmission } = {}) {
+  // The disk floor holds a new start in BOTH modes: `enforce` ignores the legacy refusal and `shadow` ignores admit().
+  const floor = diskFloor({ gate, kind, env, nowMs, ...(log ? { log } : {}) });
+  if (!floor.admit) {
+    return { admit: false, decidedBy: 'admit', kind: 'host-load', signal: 'disk-floor', why: floor.why,
+      admission: { verdict: 'hold', reason: floor.why, snapshotAge: null, unknown: false } };
+  }
   const oldVerdict = legacy?.admit === false ? 'hold' : 'admit';
   const oldReason = legacy?.why ?? legacy?.note ?? (legacy?.admit === false ? (legacy?.kind ?? 'refused') : 'admitted');
   let decision;
@@ -325,6 +333,7 @@ export function createResourceFixThrottle({
   readSnap = () => readSnapshot(root ? { root } : {}), readHeavyWait = () => readLiveHeavyWaitMinutes({ env }), gate, log = (line) => process.stderr.write(line),
   resolveFloor = () => { const r = loadHostOverloadSettings({ env, log: () => {} }); return { snapshotClockSkewMs: r.settings.host.capacity.snapshotClockSkewMs, snapshotMaxFreshMs: r.settings.host.capacity.snapshotMaxFreshMs, metric: r.settings.host.capacity.memoryMetric, floorMb: r.settings.host.capacity.memAvailableFloorMb, source: r.sources['host.capacity.memAvailableFloorMb'] ?? 'standard' }; },
   sample, loadavg, cpuCount, // forwarded to the legacy gate (the logged comparison)
+  diskFloor = diskFloorAdmission,
 } = {}) {
   sendBackReservedSlots ??= resolveHandoffSettings('fix', { env }).value.sendBackReservedSlots;
   const resolved = settings ? { settings, sources: {}, invalid: [] } : loadResourceGateSettings({ env });
@@ -381,6 +390,9 @@ export function createResourceFixThrottle({
       }
     },
     tryAdmit(kind = 'fix', { sendBack = false } = {}) {
+      // Before the cap: red-main work may pass a full fixer cap without asking the host gate, but never the disk floor.
+      const disk = diskFloor({ gate: 'fix-throttle', kind, env });
+      if (!disk.admit) return disk;
       if (live === null) { try { live = countLiveFixSessions(listClaims(), { alive }); } catch { live = 0; } }
       // R553/R559 hard floor, before any cap arithmetic. The memory reading is re-read on EVERY admission (never the
       // pass-start copy) and the floor comes from THIS process's own policy cascade, never from the sampler's snapshot.

@@ -1,5 +1,5 @@
 // Per-tick backstop for abandoned read-only review checkouts and their backlog caches.
-import { lstatSync, readdirSync, readFileSync, rmSync, statfsSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { readBusyTopLevel } from './tmp-sweep.mjs';
 import { isReviewScratchName, reviewScratchOwnerPath } from '../lib/review-scratch.mjs';
@@ -61,8 +61,5 @@ export function sweepReviewTmp({ tmpRoot, config = {}, now = Date.now(), busy, d
   log(`review-tmp: ${dryRun ? 'would free' : 'freed'} ${result.bytesFreed} bytes, ${result.directories} directories, ${result.files} cache files; busy ${result.busy}, errors ${result.errors}`);
   return result;
 }
-export function probeDiskSpace({ path = process.cwd(), statfs = statfsSync } = {}) {
-  // Probe the checkout's filesystem: on macOS this is the writable data volume.
-  const stat = statfs(path);
-  return { freeGb: Number(stat.bavail) * Number(stat.bsize) / 1024 ** 3 };
-}
+// The one free-space reading lives beside the floor that refuses starts on it.
+export { probeDiskSpace } from '../lib/disk-floor.mjs';

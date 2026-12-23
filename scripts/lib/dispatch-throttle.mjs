@@ -27,6 +27,7 @@ import os from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sampleHost } from './host-sample.mjs';
+import { diskFloorAdmission } from './disk-floor.mjs';
 
 export const CPU_IDLE_MIN_BUILT_IN = Object.freeze({ fix: 8, 'ci-heal': 8, build: 15, prepare: 20, review: 10 });
 export const DISPATCH_SETTINGS_BUILT_IN = Object.freeze({ heavyAdmissionCap: 3, fixDispatchMaxConcurrent: 2, maxLoadPerCore: 2.0, memFreeMinPct: 15 });
@@ -118,10 +119,13 @@ export function hostLoadGate({
 }
 
 /** Resolve every knob, take the cached host sample, and decide. `sample` is injectable (`() => {ok, idlePct, memFreePct}`).
- *  Never throws: a failed sample falls back to load average. */
+ *  Never throws: a failed sample falls back to load average. The disk floor (we:scripts/lib/disk-floor.mjs) is asked first. */
 export function gateHost({
   kind = 'fix', env = process.env, sample = () => sampleHost(), loadavg = () => os.loadavg()[0], cpuCount = () => os.cpus().length,
+  diskFloor = diskFloorAdmission,
 } = {}) {
+  const floor = diskFloor({ gate: 'host', kind, env });
+  if (!floor.admit) return { admit: false, kind: 'host-load', signal: 'disk-floor', why: floor.why };
   let s = null;
   try { s = sample(); } catch { s = null; }
   const usable = s?.ok && Number.isFinite(s.idlePct);
@@ -172,7 +176,7 @@ export function countLiveFixSessions(claims = [], { alive = isPidAlive, identity
  */
 export function createDispatchThrottle({
   listClaims = () => [], env = process.env, loadavg = () => os.loadavg()[0], cpuCount = () => os.cpus().length,
-  alive = isPidAlive, sample = () => sampleHost(),
+  alive = isPidAlive, sample = () => sampleHost(), diskFloor = diskFloorAdmission,
 } = {}) {
   let live = null;
   return {
@@ -186,6 +190,9 @@ export function createDispatchThrottle({
       }
     },
     tryAdmit(kind = 'fix') {
+      // Before the cap: the main-red owner may pass a full fixer cap, but never the disk floor.
+      const disk = diskFloor({ gate: 'dispatch-throttle', kind, env });
+      if (!disk.admit) return disk;
       const cap = resolveFixDispatchMaxConcurrent({ env });
       if (live === null) { try { live = countLiveFixSessions(listClaims(), { alive }); } catch { live = 0; } }
       if (live >= cap) {
