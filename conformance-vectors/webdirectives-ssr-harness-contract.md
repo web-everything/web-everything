@@ -86,7 +86,9 @@ replacements, `&` first: `&` to `&amp;`, `<` to `&lt;`, `>` to `&gt;`, `"` to `&
 carriage return (U+000D) to `&#13;`. Do not normalize line endings: CRLF becomes `&#13;` followed by
 the original LF (U+000A), and a literal `&#13;` in data becomes `&amp;#13;`. This preserves key identity
 through HTML parsing, which would otherwise normalize raw CR and CRLF to LF. The
-template's own markup is not escaped. `key-hash` is computed over the keys **before** escaping.
+template's own markup is not escaped, except an option value in an open marker, which is written so that it cannot end
+the comment: `webdirectives-ssr/if/marker-option-cannot-end-marker` and `webdirectives-ssr/if/marker-option-one-line`
+pin its bytes, and no vector grades the client that reads it. `key-hash` is computed over the keys **before** escaping.
 Projected keys must contain only Unicode scalar values and no U+0000. A renderer must report an error
 before emitting a keyed region containing NUL or isolated UTF-16 surrogates, which HTML cannot preserve.
 `webdirectives-ssr/for-each/values-and-keys-escaped` and `webdirectives-ssr/if/value-escaped` pin the bytes.

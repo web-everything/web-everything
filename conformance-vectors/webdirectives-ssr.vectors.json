@@ -304,6 +304,26 @@
       "expectedHtml": "<!-- control:if condition=\"show\" -->\n&lt;i &amp;lt;<p title=\"&quot; onclick=&quot;x\">&lt;script src=x ok</p>\n<!-- /control:if -->"
     },
     {
+      "id": "webdirectives-ssr/if/marker-option-cannot-end-marker",
+      "description": "The value of a directive attribute is written into the open marker so that it cannot close the comment: quotes, angle brackets and a bare ampersand are escaped, a second hyphen is a reference, and a complete reference of the author stays as it is.",
+      "input": "<template is=\"if\" condition=\"show\" note='--&gt;<img src=\"x\"> --!> --- a&b &copy; &copy x &#38 &quot;'><p>{{a}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "ok"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" note=\"-&#45;&gt;&lt;img src=&quot;x&quot;&gt; -&#45;!&gt; -&#45;&#45; a&amp;b &copy; &amp;copy x &#38; &quot;\" -->\n<p>ok</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/marker-option-one-line",
+      "description": "A tab and a line break in a directive attribute are references in the marker, which stays on one line; spaces and an apostrophe stay, and an attribute without a value gets an empty one.",
+      "input": "<template is=\"if\" condition=\"show\" note=\"a\tb\nc\r\nd\re  it's\" lazy><p>{{a}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "ok"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" note=\"a&#9;b&#10;c&#10;d&#10;e  it's\" lazy=\"\" -->\n<p>ok</p>\n<!-- /control:if -->"
+    },
+    {
       "id": "webdirectives-ssr/if/svg-use-fragment-kept",
       "description": "A `use` whose file the template names itself may take the name of the part from the data.",
       "input": "<template is=\"if\" condition=\"show\"><svg><use href=\"/icons.svg#{{name}}\"></use></svg></template>",
