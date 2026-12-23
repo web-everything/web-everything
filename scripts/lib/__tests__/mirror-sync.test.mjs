@@ -644,6 +644,77 @@ describe('resolveMirrorSyncPolicy', () => {
 
 describe('mirrorSyncForTick', () => {
   it.each([
+    ['environment equal to tick budget', {}, {}, { WE_HEALTH_TICK_KILL_CEILING_MS: '60000' }, 30_000],
+    ['environment below tick budget', {}, {}, { WE_HEALTH_TICK_KILL_CEILING_MS: '50000' }, 25_000],
+    ['tool ceiling', { tickKillCeilingMs: 50_000 }, {}, {}, 25_000],
+    ['platform ceiling', {}, { tickKillCeilingMs: 50_000 }, {}, 25_000],
+    ['oversized tick budget', { tickBudgetMs: 2_147_483_647 }, {}, {}, 270_000],
+    ['smallest accepted ceiling', {}, {}, { WE_HEALTH_TICK_KILL_CEILING_MS: '1' }, 1],
+  ])('%s leaves bounded mirror work and persists successful sync', async (_label, rawConfig, platform, extraEnv, budget) => {
+    const f = fixture();
+    const prefs = join(f.stateDir, 'preferences.json');
+    writeFileSync(prefs, JSON.stringify({ healthWatchTickWatchdog: platform }));
+    writeFileSync(join(f.stateDir, 'config.json'), JSON.stringify(rawConfig));
+    f.expectedFetchTimeoutMs = Math.min(TIMEOUT, budget);
+    expect(await mirrorSyncForTick({
+      now: START, config: { tickBudgetMs: 60_000, ...rawConfig },
+      env: { WE_POLICY_CASCADE_LOG: '0', WE_PLATFORM_PREFERENCES_FILE: prefs, WE_MIRROR_PATH: f.mirrorPath, ...extraEnv },
+      deps: { stateDir: f.stateDir, run: f.run, log: vi.fn(), emit: f.emit, uptime: () => 0 },
+    })).toEqual({ status: 'synced' });
+    expect(f.run.mock.calls.map(([, options]) => options.timeoutMs)).toEqual(Array(4).fill(f.expectedFetchTimeoutMs));
+    expect(state(f).value).toEqual({ lastSyncAt: START, lastPackAt: START });
+    expect(readdirSync(f.stateDir).sort()).toEqual(['config.json', 'mirror-sync.json', 'preferences.json']);
+  });
+
+  it.each([10, 25])('a short ceiling subtracts %ss worker uptime without granting a fresh budget', async uptime => {
+    const f = fixture();
+    f.expectedFetchTimeoutMs = 15_000;
+    const result = await mirrorSyncForTick({
+      now: START, env: {
+        WE_POLICY_CASCADE_LOG: '0', WE_PLATFORM_PREFERENCES_FILE: join(f.stateDir, 'absent.json'),
+        WE_MIRROR_PATH: f.mirrorPath, WE_HEALTH_TICK_KILL_CEILING_MS: '50000',
+      },
+      deps: { stateDir: f.stateDir, run: f.run, log: vi.fn(), emit: f.emit, uptime: () => uptime },
+    });
+    if (uptime === 10) {
+      expect(result).toEqual({ status: 'synced' });
+      expect(f.run.mock.calls.map(([, options]) => options.timeoutMs)).toEqual(Array(4).fill(15_000));
+      expect(state(f).value).toEqual({ lastSyncAt: START, lastPackAt: START });
+    } else {
+      expect(result).toMatchObject({ status: 'failed' });
+      expect(f.run).not.toHaveBeenCalled();
+      expect(readdirSync(f.stateDir)).toEqual([]);
+    }
+  });
+
+  it('a short ceiling shares its budget across fetch and packing while preserving cleanup time', async () => {
+    const f = fixture();
+    let uptime = 5;
+    f.expectedFetchTimeoutMs = 20_000;
+    const run = f.run.getMockImplementation();
+    f.run.mockImplementation(async (args, options) => {
+      if (args.includes('fetch')) uptime += 10;
+      if (args.includes('maintenance')) {
+        expect(options.timeoutMs).toBe(10_000);
+        uptime += options.timeoutMs / 1000;
+      }
+      return run(args, options);
+    });
+    expect(await mirrorSyncForTick({
+      now: START, env: {
+        WE_POLICY_CASCADE_LOG: '0', WE_PLATFORM_PREFERENCES_FILE: join(f.stateDir, 'absent.json'),
+        WE_MIRROR_PATH: f.mirrorPath, WE_HEALTH_TICK_KILL_CEILING_MS: '50000',
+      },
+      deps: { stateDir: f.stateDir, run: f.run, log: vi.fn(), emit: f.emit, uptime: () => uptime },
+    })).toEqual({ status: 'synced' });
+    expect(f.run.mock.calls.map(([, options]) => options.timeoutMs)).toEqual([20_000, 20_000, 10_000]);
+    expect(uptime).toBe(25);
+    expect(state(f).value).toEqual({ lastSyncAt: START });
+    expect(readdirSync(f.stateDir)).toEqual(['mirror-sync.json']);
+    expect(f.emit).toHaveBeenCalledWith({ type: 'mirror-pack-failed', reason: 'pack failed' });
+  });
+
+  it.each([
     ['platform budget', {}, {}, 40_000],
     ['explicit tool budget', { tickBudgetMs: 10_000 }, {}, 20_000],
     ['environment ceiling', {}, { WE_HEALTH_TICK_KILL_CEILING_MS: '50000' }, 30_000],

@@ -188,17 +188,20 @@ export async function mirrorSyncForTick({ dryRun, fixtureTick, now, config, env,
   try { watchdogConfig = JSON.parse(readFileSync(join(deps.stateDir, 'config.json'), 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   // Load can only extend the parent's deadline. Use the idle lower bound and reserve
-  // one normal tick budget for state persistence, lease cleanup and the remaining work.
+  // up to one normal tick budget for persistence, cleanup and the remaining work.
   const watchdog = resolveTickWatchdogLimit({
     config: watchdogConfig, env, readLoad: () => ({ load1: 0, cores: 1 }),
     log: line => (deps.log ?? console.error)(`mirror-sync budget: ${line}`),
   });
+  // Short ceilings must leave room for mirror work too. Reserve at most half the
+  // watchdog window; floor keeps even the smallest accepted ceiling usable.
+  const reserveMs = Math.min(watchdog.value.tickBudgetMs, Math.floor(watchdog.killAfterMs / 2));
   const uptime = deps.uptime ?? (() => process.uptime());
   return (deps.syncMirror ?? syncMirror)({
     ...value, now, stateDir: deps.stateDir,
     // Worker uptime includes module loading and probes before this call; cadence's
     // injected wall clock must never grant extra watchdog time.
-    remainingMs: () => watchdog.killAfterMs - watchdog.value.tickBudgetMs - uptime() * 1000,
+    remainingMs: () => watchdog.killAfterMs - reserveMs - uptime() * 1000,
     ...(deps.run ? { run: deps.run } : {}),
     ...(deps.exists ? { exists: deps.exists } : {}),
     ...(deps.log ? { log: deps.log } : {}),
