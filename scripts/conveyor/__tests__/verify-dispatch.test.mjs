@@ -26,6 +26,11 @@ import { formatBudgetLine, parseBudgetLine, gateCeilingFor } from '../../lib/ver
 import { selectionNotice, summarizeSelection } from '../../lib/verify-selection-log.mjs';
 import { describeGate, unquoteGitPath } from '../../lib/verify-lane-gate.mjs';
 import { decideLocalSelection } from '../../readiness/test-selection.mjs';
+import recoveryDiskFloor from '../soak/breaks/verify-recovery-disk-floor.mjs';
+
+it('disk floor: real boot and tick recovery retain queued and retry jobs until admission clears', async () => {
+  expect(recoveryDiskFloor.judge(await recoveryDiskFloor.run())).toEqual([]);
+});
 
 describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
   const sized = { ms: 3000, source: 'sized', reason: null, testCount: 1, needMs: 3000, floorMs: 1000, capMs: 7200000, workers: null };
@@ -1458,6 +1463,30 @@ describe('#4135 — job mode: a pending lane is handed to launchGate, never spaw
     }
     expect(spawnGate).not.toHaveBeenCalled();
     expect(launchGate).not.toHaveBeenCalled();
+  });
+
+  it('disk floor: a held request is deferred with its reason in both modes, keeps its marker, and starts once the floor clears', async () => {
+    expect(runVerifyLane(['request', `--repo=${laneDir}`, '--gate=true', '--json'], laneDir).code).toBe(0);
+    const markerFile = join(laneDir, '.git', '.lane-verify');
+    const before = readFileSync(markerFile, 'utf8');
+    const spawnGate = vi.fn(() => new Promise(() => {}));
+    const launchGate = vi.fn(() => ({ id: 'j' }));
+    const why = 'disk-floor: 59.0 GiB free';
+    for (const mode of [{}, { launchGate }]) {
+      const inFlight = new Map();
+      const result = await runVerifyDispatch({ poolRoot, spawnGate, inFlight, awaitSettle: false, ...mode, diskFloor: () => ({ admit: false, why }) });
+      expect(result).toMatchObject({ dispatched: [], failures: [] });
+      expect(result.deferred).toEqual([expect.objectContaining({ lane: 1, reason: 'disk-floor', why })]);
+      expect(inFlight.size).toBe(0);
+    }
+    expect(spawnGate).not.toHaveBeenCalled();
+    expect(launchGate).not.toHaveBeenCalled();
+    expect(readFileSync(markerFile, 'utf8')).toBe(before);
+    const log = { error: vi.fn() };
+    buildCliDaemonEffects({ log }).onTick({ deferred: [{ reason: 'disk-floor' }] });
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('deferred 1 (disk floor)'));
+    const resumed = await runVerifyDispatch({ poolRoot, spawnGate, inFlight: new Map(), awaitSettle: false, launchGate, diskFloor: () => ({ admit: true }) });
+    expect(resumed.dispatched).toHaveLength(1);
   });
 
   it('rollback end to end: when the job holding the lane ends, another job\'s surviving gate keeps it held — no in-process gate beside it', async () => {

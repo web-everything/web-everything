@@ -213,6 +213,7 @@ import { pinDeveloperDir, dropGitLocationEnv, laneGitHardeningEnv, scrubGitLocat
 import { laneMaskingConfig, laneRedirectConfig, wellFormedConfigList, withHonestReportingPins } from './lib/health-watch-lane-scan.mjs';
 import { readGitIdentity, laneIdentityReport, ensureLaneHooksPath, resolveGitIdentityPlaceholders, GIT_IDENTITY_FIX_HINT } from './lib/git-identity.mjs';
 import { renewLeaseMarker, withLaneLeaseMutation } from './lib/lane-lease-io.mjs';
+import { diskFloorAdmission } from './lib/disk-floor.mjs';
 
 // #2560 — `--scope=a,b,c` → a normalized, repo-qualified array (empty when the flag is absent/blank).
 const parseScopeFlag = (v) => (typeof v === 'string' && v ? normScope(v.split(',')) : []);
@@ -5407,6 +5408,9 @@ function growPoolOnEmpty(repo, lanes, remoteProbeFailed) {
     );
     return [];
   }
+  // Disk floor (./lib/disk-floor.mjs, off unless this host configured it): existing lanes stay usable, no new clone.
+  const floor = diskFloorAdmission({ gate: 'lane-pool', kind: 'lane', log: () => {} });
+  if (!floor.admit) { log(`  ⚠ not growing pool "${repo.name}" — ${floor.why}`); return []; }
   const maxNew = acquireGrowthMaxNew();
   const numbers = nextLaneNumbers(valid, hardMax, maxNew);
   const toAdd = numbers.length;
