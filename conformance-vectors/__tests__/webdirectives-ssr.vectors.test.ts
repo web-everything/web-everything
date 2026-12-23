@@ -282,6 +282,25 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     expect(written).toEqual(Object.values(values).map((x) => String(x).replace(/&/g, '&amp;')));
   });
 
+  it('writes a marker option that a browser cannot end early, and that reads back as the author wrote it', () => {
+    const value = (html: string, selector: string) => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      return doc.querySelector(selector)!.getAttribute('note');
+    };
+    for (const [id, meant] of [
+      ['marker-option-cannot-end-marker', '--><img src="x"> --!> --- a&b \u00a9 &copy x & "'],
+      ['marker-option-one-line', 'a\tb\nc\nd\ne  it\'s'],
+    ]) {
+      const golden = webdirectivesSsrSuite.vectors.find((x) => x.id === `webdirectives-ssr/if/${id}`)!;
+      const [marker, ...rest] = golden.expectedHtml.split('\n');
+      const written = /^<!-- control:if condition="show" note="([^"]*)"(?: lazy="")? -->$/.exec(marker)?.[1];
+      expect(written, id).toBeDefined();
+      expect(written, id).not.toMatch(/[<>\t\r]|--/);
+      expect(value(`<i note="${written}"></i>`, 'i'), id).toBe(meant);
+      expect(rest, id).toEqual(['<p>ok</p>', '<!-- /control:if -->']);
+    }
+  });
+
   it('covers every kind of place that takes no value, and judges the template and not the data', () => {
     const refused = webdirectivesSsrSuite.refusals!;
     const inputs = refused.map((r) => r.input).join('\n');

@@ -287,7 +287,7 @@ customCommentParsers.define('my-parser', {
     {% endhighlight %}
     <ul class="text-sm text-gray-600 mt-2">
         <li><strong>Namespace:</strong> Groups related directives (e.g., <code>control:</code>, <code>resource:</code>, <code>trusted:</code>)</li>
-        <li><strong>Options:</strong> Key-value pairs parsed from the comment body</li>
+        <li><strong>Options:</strong> Key-value pairs parsed from the comment body. The character references in a value are decoded once, after its quotes are found: see <a href="#ssr-wire-format">Wire Format</a>, &quot;The value of a marker option cannot end the marker&quot;</li>
         <li><strong>Closing marker:</strong> <code>/namespace:name</code> marks the directive boundary</li>
     </ul>
     <p class="text-sm text-gray-600 mt-3">
@@ -630,6 +630,28 @@ declare const customComments: CustomCommentRegistry;
             parser breakout/injection. Large or shared state is a future, measured
             <code>&lt;script type="application/json"&gt;</code> side-channel — and if adopted becomes a
             <em>standard</em> addition, not a per-renderer one.
+        </li>
+        <li>
+            <strong>The value of a marker option cannot end the marker.</strong> A browser decodes nothing in a comment, so a value
+            that is copied as the author meant it can close the comment, and the rest of it becomes live markup:
+            <code>note="--&amp;gt;&lt;img src=x&gt;"</code> is an example. A renderer MUST write the value of an attribute of the directive into
+            the open marker in double quotes, whatever the template used, made from the text of the template in this way:
+            <ol class="list-decimal ml-6">
+                <li>As in an attribute that holds a value (see &quot;Values are text, never markup&quot;), a complete character reference stays as
+                    it is, a numeric one without its <code>;</code> gets one, and every other <code>&amp;</code>, and every
+                    <code>&quot;</code>, <code>&lt;</code> and <code>&gt;</code>, is escaped.</li>
+                <li>A tab is written as <code>&amp;#9;</code>, and a line break (CRLF, CR or LF) as one <code>&amp;#10;</code>. Spaces in a
+                    value stay as they are, also several in a row, and so does an apostrophe.</li>
+                <li>A <code>-</code> that comes directly after a <code>-</code> is written as <code>&amp;#45;</code>, so <code>--</code> never stands in a value.</li>
+            </ol>
+            An attribute without a value is written with an empty one: <code>note=""</code>.
+            A client that reads an option MUST first take the text between the quotes, and MUST then decode its character references
+            once, as a browser does in an attribute value. The result is the value that the author
+            wrote; only a name without its <code>;</code>, such as <code>&amp;copy</code>, has become plain text, because the renderer escaped its <code>&amp;</code>. It is text: a client MUST NOT insert it as
+            markup. A client that writes markers itself MUST write the values so that they are read back the same way.
+            A client reads the options of a directive that an author
+            wrote as a comment in the same way, because it cannot tell that comment from a marker. A renderer that writes such a directive writes the values
+            in the same way too, but leaves an option without a value as it is.
         </li>
     </ol>
     <p class="text-gray-600 text-sm mt-2">

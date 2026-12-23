@@ -476,6 +476,8 @@ boundary observe the difference?*
    preserve them. Expression-like values and keys stay literal; neither server rendering nor client hydration
    (including an explicit upgrade) parses them a second time. The exact text is in the wire format; the escaping
    vectors pin the bytes for every represented directive, including deferred placeholders and resolved resources.
+   The author's own option values in an open marker are escaped too, so that none can end the comment; a client
+   decodes them once when it reads the marker.
 7. **Escaping is not enough in three kinds of place.** An address that holds an expression is checked against a
    short list of schemes, and a refused one loses its attribute; the template's own `&` never joins with a value. A template with an expression where code stands
    (script, style, event handler, tag name, the file of an SVG `use` and the like) is refused with `UnsafeTemplateExpression`, before any
