@@ -1,0 +1,44 @@
+{
+  "id": "record-heat",
+  "name": "Record Heat",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A read-only heat grid: rows, columns and a number in each cell, with a fill that follows the number. Every figure is written in its cell, and records that have no place in the grid are counted. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/record-heat/index.ts",
+  "exports": [
+    "RecordHeatElement",
+    "registerRecordHeat"
+  ],
+  "tagName": "we-record-heat",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "caption", "type": "string", "description": "The name of the grid. Required." },
+    { "name": "row-label", "type": "string", "description": "What the rows are." },
+    { "name": "column-label", "type": "string", "description": "What the columns are." },
+    { "name": "unit", "type": "string", "description": "The unit of the values." },
+    { "name": "empty", "type": "string", "description": "What to say when there is no cell. Without it the part uses its own words." },
+    { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only; the unit stays visible." }
+  ],
+  "properties": [
+    { "name": "rows", "type": "array", "description": "The row name of each record." },
+    { "name": "columns", "type": "array", "description": "The column name of each record, at the same places." },
+    { "name": "values", "type": "array", "description": "The number of each record, zero or more." },
+    { "name": "texts", "type": "array", "description": "The host's own wording of a value. It states the same number." },
+    { "name": "absences", "type": "array", "description": "Why a value is missing." }
+  ],
+  "webStandards": {
+    "apgTable": {
+      "status": "W3C WAI-ARIA APG",
+      "pattern": "A static table with column and row headers",
+      "usage": "The grid is a native table in a named region that the keyboard can scroll",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+    },
+    "wcag22": {
+      "status": "W3C Recommendation",
+      "pattern": "1.4.1 Use of Color, 1.4.3 Contrast (Minimum), 2.1.1 Keyboard",
+      "usage": "The number is in the cell; the fill only repeats it and keeps the text readable",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}

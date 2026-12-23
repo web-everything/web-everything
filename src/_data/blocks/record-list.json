@@ -1,0 +1,76 @@
+{
+  "id": "record-list",
+  "name": "Record List",
+  "status": "draft",
+  "type": "Component",
+  "summary": "Read-only lists of records that the host has already chosen and ordered: rows, named groups with counts, count tiles, a short list of texts and a control that asks for the records a limit cut. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/record-list/index.ts",
+  "exports": [
+    "RecordListElement",
+    "RecordRowElement",
+    "RecordGroupElement",
+    "RecordTilesElement",
+    "RecordTileElement",
+    "RecordMoreElement",
+    "RecordItemsElement",
+    "registerRecordList"
+  ],
+  "tagName": [
+    { "tag": "we-record-list", "class": "RecordListElement" },
+    { "tag": "we-record-row", "class": "RecordRowElement" },
+    { "tag": "we-record-group", "class": "RecordGroupElement" },
+    { "tag": "we-record-tiles", "class": "RecordTilesElement" },
+    { "tag": "we-record-tile", "class": "RecordTileElement" },
+    { "tag": "we-record-more", "class": "RecordMoreElement" },
+    { "tag": "we-record-items", "class": "RecordItemsElement" }
+  ],
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "composesWith": ["record-table"],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count." },
+    { "name": "empty", "type": "string", "description": "On list, group, tiles and items: what to say when there is nothing." },
+    { "name": "title", "type": "string", "description": "On we-record-row. The text that names the record." },
+    { "name": "note", "type": "string", "description": "On row and tile. A second line." },
+    { "name": "state", "type": "string", "description": "On we-record-row. The state word." },
+    { "name": "tone", "type": "string", "description": "On row and tile: neutral, info, success, warning or error." },
+    { "name": "end", "type": "string", "description": "On we-record-row. Trailing text." },
+    { "name": "href", "type": "string", "description": "On we-record-row. A plain address for the title." },
+    { "name": "link-refused", "type": "boolean", "description": "On we-record-row. The host refused the link." },
+    { "name": "heading", "type": "string", "description": "On we-record-group. The name of the group." },
+    { "name": "heading-level", "type": "number", "description": "On we-record-group. 2 to 6, default 3." },
+    { "name": "count", "type": "number", "description": "On group: records in the group. On more: records the limit cut." },
+    { "name": "shown", "type": "number", "description": "On we-record-group. Records shown when a limit cut the group." },
+    { "name": "value", "type": "string", "description": "On we-record-tile. The count, as written by the host." },
+    { "name": "of", "type": "string", "description": "On we-record-more. Which list or group the control belongs to." },
+    { "name": "more", "type": "number", "description": "On we-record-items. How many texts are not listed." }
+  ],
+  "properties": [
+    { "name": "link", "type": "object", "description": "On we-record-row. A view link object, an address, null or false." },
+    { "name": "absence", "type": "object", "description": "On tile and group. Why the value or heading is missing." },
+    { "name": "coverage", "type": "object", "description": "On we-record-tile. The used, of and missing counts of a figure." },
+    { "name": "items", "type": "array", "description": "On we-record-items. The texts." }
+  ],
+  "events": {
+    "record-more": {
+      "description": "A reader asked for the records a limit cut. Sent by we-record-more; it bubbles, crosses shadow roots and has no detail."
+    }
+  },
+  "slots": [
+    { "name": "", "description": "Rows in a list or group; tiles in a tile set." }
+  ],
+  "webStandards": {
+    "namesAndDescriptions": {
+      "status": "W3C WAI-ARIA APG",
+      "pattern": "Lists and groups take a name where it helps; list items are not named",
+      "usage": "A list is named by label, a group by its heading; rows and tiles are read from their text",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/practices/names-and-descriptions/"
+    },
+    "wcag22": {
+      "status": "W3C Recommendation",
+      "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 2.1.1 Keyboard",
+      "usage": "Native lists, headings and a button for show more",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}

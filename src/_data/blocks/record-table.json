@@ -1,0 +1,59 @@
+{
+  "id": "record-table",
+  "name": "Record Table",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A read-only table of records that the host has already filtered and ordered. The host hands it one list of values per column; the table shows every record, in that order, and says what is missing, partial, refused or unreadable. A table that sorts or filters is Data Table. Its page also holds the rules all record parts share (Record values).",
+  "implementedBy": "@frontierui/blocks/record-table/index.ts",
+  "exports": [
+    "RecordTableElement",
+    "RecordColumnElement",
+    "registerRecordTable"
+  ],
+  "tagName": [
+    { "tag": "we-record-table", "class": "RecordTableElement" },
+    { "tag": "we-record-column", "class": "RecordColumnElement" }
+  ],
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "composesWith": ["data-table"],
+  "attributes": [
+    { "name": "caption", "type": "string", "description": "On we-record-table. The name of the table. Required." },
+    { "name": "empty", "type": "string", "description": "On we-record-table. What to say when there is no record. Without it the part uses its own words." },
+    { "name": "caption-hidden", "type": "boolean", "description": "On we-record-table. Hides the name from sight only." },
+    { "name": "empty-hidden", "type": "boolean", "description": "On we-record-table. Hides the empty text from sight only, for a page that says it beside the table." },
+    { "name": "zone", "type": "string", "description": "On we-record-table. The time zone in which times are written, an IANA name." },
+    { "name": "key", "type": "string", "description": "On we-record-column. The column's name for styling." },
+    { "name": "label", "type": "string", "description": "On we-record-column. The column header." },
+    { "name": "format", "type": "string", "description": "On we-record-column. text (default), number, date-time or status." },
+    { "name": "duration", "type": "string", "description": "On we-record-column. Numbers are whole or part seconds, written as largest (default when the attribute is empty), two or clock." },
+    { "name": "wide-only", "type": "boolean", "description": "On we-record-column. The column may move out of the narrow layout." },
+    { "name": "trend-text-hidden", "type": "boolean", "description": "On we-record-column. Hides the text beside a trend line from sight only." }
+  ],
+  "properties": [
+    { "name": "values", "type": "array", "description": "On we-record-column. One value per record, in the order shown." },
+    { "name": "absences", "type": "array", "description": "On we-record-column. Why a value is missing, at the same places as values." },
+    { "name": "tones", "type": "array", "description": "On we-record-column. neutral, info, success, warning or error, at the same places." },
+    { "name": "links", "type": "array", "description": "On we-record-column. A view link object, an address, null (no link) or false (refused), at the same places." },
+    { "name": "notes", "type": "array", "description": "On we-record-column. A second line of text, at the same places." },
+    { "name": "trends", "type": "array", "description": "On we-record-column. A list of readings, or null, at the same places." },
+    { "name": "coverage", "type": "array", "description": "On we-record-column. The used, of and missing counts of a figure, at the same places." }
+  ],
+  "slots": [
+    { "name": "", "description": "The we-record-column elements, one per column, in column order." }
+  ],
+  "webStandards": {
+    "apgTable": {
+      "status": "W3C WAI-ARIA APG",
+      "pattern": "A static table: table, row, column header, row header and cell; no keyboard interaction of its own",
+      "usage": "A native table named by its caption; column headers and a row header in the first column",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+    },
+    "wcag22": {
+      "status": "W3C Recommendation",
+      "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 1.4.10 Reflow, 2.1.1 Keyboard, 3.1.2 Language of Parts",
+      "usage": "The record value rules and the table rules below",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}
