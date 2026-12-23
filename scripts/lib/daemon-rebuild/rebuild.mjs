@@ -45,7 +45,7 @@ const lastBlockedAlert = new Map();
 export const FAILURE_REASONS = new Set([
   'candidate-worktree-failed', 'deps-job-queue-failed', 'dispatch-smoke-failed',
   'drop-pending-unsettled', 'established-overlay-conflict', 'existing-overlays-unresolved', 'fetch-failed', 'force-adopt-refused',
-  'git-common-dir-failed', 'git-dir-unreadable', 'head-unresolved', 'launch-failed',
+  'git-common-dir-failed', 'git-dir-unreadable', 'head-unresolved', 'invalid-add-timeout', 'launch-failed',
   'main-unresolved', 'merge-tree-failed', 'no-origin-url', 'not-built',
   'overlay-removal-refused', 'overlay-state-corrupt', 'pinned-overlay-conflict', 'pinned-overlay-hold-marker-failed', 'pinned-overlay-unavailable',
   'pinned-unparsable', 'pinned-unreadable', 'pinned-write-failed', 'quarantined',
