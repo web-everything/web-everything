@@ -225,6 +225,8 @@ export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', '
   'scripts/conveyor/health-responder-state.mjs',
   // Landed on main since: the lane dependency installer (a no-clobber link create).
   'scripts/lib/lane-deps-installer.mjs',
+  // The lane borrower check only reads, but the hold scan matches its `link(` helper; lane removal trusts its answer.
+  'scripts/lib/lane-borrowers.mjs',
   // The ruled-weakened waiver store: a locked append/prune/rewrite (an exclusive create).
   'scripts/operations/ruled-weakened-store.mjs',
   // Landed on main since: the fetch-only mirror sync (an exclusive create, a lock directory and a lock file name).
