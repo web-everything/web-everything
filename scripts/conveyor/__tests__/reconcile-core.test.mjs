@@ -5146,8 +5146,11 @@ describe('a merge-gate red that only waits for the review does not stop the revi
   usePolicyFixture(NOW);
   const GAMING = ['test-gaming', 'test-gaming suspected: tests-removed: scripts/a.test.mjs (net 2 test case(s) removed)'];
   const NO_RED_TEAM = ['red-team', 'no red-team check run on head'];
+  const PENDING_RED_TEAM = ['red-team', 'red-team check run in progress or incomplete'];
+  const headFinding = { author: AUTOMATION, createdAt: '2026-08-26T17:30:00Z',
+    body: `🔁 review — changes requested\n\nRecorded by agent via ${REVIEW_PR_CHANNEL}.\n\nRepair the removed assertions.\n\n---\n\nNet basis: \`${'0'.repeat(40)}..${HEAD}\` — 1 net changed file(s) vs current main\n\n_Recorded through ${REVIEW_PR_CHANNEL}._` };
   /** The daemon's own order: excuse, then annotate, then plan. */
-  const plan = ({ holds, workflow = true, test = 'SUCCESS', mutate = () => {} }) => {
+  const plan = ({ holds, workflow = true, test = 'SUCCESS', comments = [], mutate = () => {} }) => {
     const evidence = workflowEvidence();
     if (!workflow) evidence.log = evidence.log.replace(/ {2}hold {2}review-acceptance {2}[^\n]+/, '  pass  review-acceptance  ok');
     for (const [id, why] of holds) evidence.log = evidence.log.replace(`pass  ${id}  ok`, `hold  ${id}  ${why}`);
@@ -5156,7 +5159,7 @@ describe('a merge-gate red that only waits for the review does not stop the revi
       readMergeGateVerdict: args => readMergeGateVerdict({ ...args, cache: new Map(),
         runGh: argv => argv.at(-1).endsWith('/logs') ? evidence.log : JSON.stringify(evidence.job) }) };
     const prs = annotateMergeGateAdmission(excusePrMergeGateHolds([pr1563({ number: 7106, headRefOid: HEAD,
-      labels: lbl('review:pending'), comments: [], statusCheckRollup: [workflowRow,
+      labels: lbl('review:pending'), comments, statusCheckRollup: [workflowRow,
         { name: 'test', status: 'COMPLETED', conclusion: test }] })], options), options);
     expect(prs[0].statusCheckRollup[0].conclusion).toBe('FAILURE');
     const verdictSettings = { recheckNotCiBreak: true, voidNeedsHumanWhenCiGreen: true };
@@ -5169,10 +5172,22 @@ describe('a merge-gate red that only waits for the review does not stop the revi
   const kinds = result => result.dispatch.map(row => row.kind);
   it.each([
     ['workflow edit, removed tests, no red-team check yet', { holds: [GAMING, NO_RED_TEAM] }],
+    ['workflow edit, removed tests, pending red-team check', { holds: [GAMING, PENDING_RED_TEAM] }],
     ['workflow edit and removed tests', { holds: [GAMING] }],
     ['removed tests and no red-team check yet, no workflow file', { holds: [GAMING, NO_RED_TEAM], workflow: false }],
+    ['removed tests and pending red-team check, no workflow file', { holds: [GAMING, PENDING_RED_TEAM], workflow: false }],
   ])('dispatches the review and no repair: %s', (_name, input) => {
     expect(kinds(plan(input))).toEqual(['review']);
+  });
+  it.each([
+    ['missing', NO_RED_TEAM, false],
+    ['pending', PENDING_RED_TEAM, false],
+    ['missing beside workflow protection', NO_RED_TEAM, true],
+    ['pending beside workflow protection', PENDING_RED_TEAM, true],
+  ])('dispatches a fixer for unlabelled head findings beside review-owned holds: %s red-team', (_name, redTeam, workflow) => {
+    const result = plan({ holds: [GAMING, redTeam], workflow, comments: [headFinding] });
+    expect(kinds(result)).toEqual(['fix']);
+    expect(result.dispatch[0]).toMatchObject({ findings: 1, headRefOid: HEAD, attempts: 0 });
   });
   it.each([
     ['a failing test beside it', { holds: [GAMING, NO_RED_TEAM], test: 'FAILURE' }],

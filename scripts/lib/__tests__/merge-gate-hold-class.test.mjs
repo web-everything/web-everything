@@ -881,16 +881,19 @@ describe('merge-gate CI-heal admission annotation', () => {
     }
     expect(reader).not.toHaveBeenCalled();
   });
-  it('test-gaming plus a missing red-team check is review work without workflow files too, red-team alone on a candidate is not', () => {
-    const missing = hold('red-team', 'hold', 'no red-team check run on head');
+  it.each([
+    ['missing', 'no red-team check run on head'],
+    ['pending', 'red-team check run in progress or incomplete'],
+  ])('test-gaming plus a %s red-team check is review work without workflow files too, red-team alone on a candidate is not', (_name, reason) => {
+    const redTeam = hold('red-team', 'hold', reason);
     const pass = (holds, labels = ['review:pending']) => {
       const verdict = proof(results(...holds));
       const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels })], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict }), verdict);
       return pr.statusCheckRollup.find(r => r.name === 'merge-gate');
     };
-    expect(pass([hold('test-gaming'), missing])).toMatchObject({ conclusion: 'FAILURE',
+    expect(pass([hold('test-gaming'), redTeam])).toMatchObject({ conclusion: 'FAILURE',
       mergeGateReviewHold: { holds: expect.arrayContaining(['test-gaming', 'red-team']), jobId: 123 }, mergeGateAdmission: { class: 'review' } });
-    const candidate = pass([missing], ['review:pending', 'ready-to-merge']);
+    const candidate = pass([redTeam], ['review:pending', 'ready-to-merge']);
     expect(candidate).toMatchObject({ conclusion: 'FAILURE', mergeGateAdmission: { class: 'real' } });
     expect(candidate).not.toHaveProperty('mergeGateReviewHold');
     const failed = pass([hold('test-gaming'), hold('red-team', 'hold', 'red-team check failed on head')]);
