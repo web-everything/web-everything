@@ -4762,3 +4762,124 @@ describe('strict accept publish wait ignores verdict-dependent required checks',
     expect(f.runNode).not.toHaveBeenCalled();
   });
 });
+
+describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
+  const NOW = '2026-12-22T12:00:00.000Z';
+  usePolicyFixture(NOW);
+  const H = 'b'.repeat(40);
+  const SHADOW = REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW;
+  const facts = () => ({ head: H, liveVerdict: 'accept', humanRequired: false, cardPaths: [],
+    findings: ['a', 'b', 'c'].map(name => ({ finding: {
+      file: `src/${name}.mjs`, line: 2, category: 'correctness/fail-open', summary: `nit ${name}`,
+      verdict: 'PLAUSIBLE', impactIfUnfixed: 'cosmetic',
+    }, heldVerdict: false, deferred: true })),
+  });
+  const view = (mode = 'shadow', over = {}) => ({ input: { repo: 'o/r', pr: 7 },
+    findings: { read: { scopedRereview: mode, netBasis: { rev: H }, labels: [] } },
+    verdict: { verdict: 'accept', humanRequired: false, findings: [], admittedFindings: [], deferredAdvisory: [] }, ...over,
+  });
+  const step = name => reviewPrOperation({ readPr: () => ({}) }).steps.find(s => s.name === name).step;
+
+  function sinkFixture(options = {}) {
+    const { env = {}, now = Date.parse(NOW), batch } = options;
+    const afterPublish = Object.hasOwn(options, 'afterPublish') ? options.afterPublish : true;
+    const appendShadowRows = vi.fn(batch ?? (rows => rows.map(() => ({ ok: true }))));
+    const readLedgerRows = vi.fn(() => []);
+    const appendShadowJournal = vi.fn();
+    const lines = [];
+    const sinks = createSinks({ root, cwd: root, env, now: () => now, runStore: createMemoryRunStore(),
+      shadowGitExec: () => 'export function run() {\n return 1;\n}', readLedgerRows, appendShadowRows,
+      appendLedgerRow: () => { throw Error('unexpected single-row append'); }, appendShadowJournal,
+      out: line => lines.push(line),
+    });
+    return { appendShadowRows, readLedgerRows, appendShadowJournal, lines,
+      run: () => sinks[SHADOW]({ repo: 'o/r', pr: 7, roundFacts: facts(),
+        ...(afterPublish === undefined ? {} : { afterPublish }) }),
+    };
+  }
+
+  it('ledgerEvents declares the shadow last, with this run head and verdict, including zero findings', () => {
+    expect(step('advise').effects(view())).toEqual([]);
+    const effects = step('ledgerEvents').effects(view());
+    expect(effects.map(e => e.type)).toEqual([REVIEW_EFFECTS.LEDGER_EVENTS, SHADOW]);
+    expect(effects[1]).toMatchObject({ idempotent: true, payload: {
+      repo: 'o/r', pr: 7, afterPublish: true, roundFacts: { head: H, liveVerdict: 'accept', findings: [] },
+    } });
+    expect(step('ledgerEvents').reads).toContain('verdict');
+  });
+
+  it.each(['off', 'on', null])('ledgerEvents declares no shadow for %s (unset means off)', mode => {
+    expect(step('ledgerEvents').effects(view(mode)).map(e => e.type)).toEqual([REVIEW_EFFECTS.LEDGER_EVENTS]);
+  });
+
+  it.each([true, false])('never twice: an applied advise shadow is not repeated (recorded=%s)', recorded => {
+    const v = view();
+    v.findings.advise = { effects: [{ type: SHADOW, status: 'applied', result: { recorded } }] };
+    expect(step('ledgerEvents').effects(v).map(e => e.type)).toEqual([REVIEW_EFFECTS.LEDGER_EVENTS]);
+  });
+
+  it("'on' declares the check in advise without afterPublish", () => {
+    const effects = step('advise').effects(view('on'));
+    expect(effects).toHaveLength(1);
+    expect(effects[0]).toMatchObject({ type: SHADOW, idempotent: true });
+    expect(effects[0].payload).not.toHaveProperty('afterPublish');
+  });
+
+  it.each(['off', null])('advise declares nothing for %s even when a person must confirm', mode => {
+    const v = view(mode);
+    v.verdict.humanRequired = true;
+    expect(step('advise').effects(v)).toEqual([]);
+  });
+
+  it('a person-required shadow stays in advise even when the read did not require a person', () => {
+    const v = view();
+    v.verdict.humanRequired = true;
+    const effects = step('advise').effects(v);
+    expect(effects).toHaveLength(1);
+    expect(effects[0].type).toBe(SHADOW);
+    expect(effects[0].payload).not.toHaveProperty('afterPublish');
+  });
+
+  it('all finding rows go to one batch in input order', async () => {
+    const f = sinkFixture();
+    const result = await f.run();
+    expect(result).toMatchObject({ recorded: true, summary: { findingRows: 3, findingRowsMissed: 0 } });
+    expect(f.appendShadowRows).toHaveBeenCalledTimes(1);
+    expect(f.appendShadowRows.mock.calls[0][0].map(row => [row.type, row.path, row.headSha]))
+      .toEqual(['a', 'b', 'c'].map(name => ['finding', `src/${name}.mjs`, H]));
+    expect(f.appendShadowJournal).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['partial', () => [{ ok: true }, { ok: true, ledgerWriteMiss: true }], 2],
+    ['throwing', () => { throw Error('ledger unavailable'); }, 3],
+    ['missing', () => undefined, 3],
+    ['malformed', () => ({ ok: true }), 3],
+  ])('a %s batch counts every unwritten row as missed', async (_name, batch, missed) => {
+    const f = sinkFixture({ batch });
+    expect(await f.run()).toMatchObject({ recorded: true, summary: { findingRows: 3, findingRowsMissed: missed } });
+    expect(f.appendShadowRows).toHaveBeenCalledTimes(1);
+    expect(f.lines.join('\n')).toContain(`${missed} finding row(s) not written`);
+  });
+
+  it('past the label cutoff the shadow is marked missing without ledger reads or writes', async () => {
+    const f = sinkFixture({ env: { WE_REVIEW_LOOP_DEADLINE_AT: String(Date.parse(NOW) + 15 * 60_000) } });
+    expect(await f.run()).toEqual({ recorded: false, missing: 'job-deadline-near' });
+    expect(f.readLedgerRows).not.toHaveBeenCalled();
+    expect(f.appendShadowRows).not.toHaveBeenCalled();
+    expect(f.appendShadowJournal).not.toHaveBeenCalled();
+    expect(f.lines).toEqual([expect.stringMatching(/^scoped-rereview-shadow-miss: o\/r#7 job deadline near/)]);
+  });
+
+  it.each([undefined, false])('an effect without afterPublish ignores the job-limit cutoff (%s)', async afterPublish => {
+    const f = sinkFixture({ afterPublish, env: { WE_REVIEW_LOOP_DEADLINE_AT: String(Date.parse(NOW) + 60_000) } });
+    expect(await f.run()).toMatchObject({ recorded: true, summary: { findingRowsMissed: 0 } });
+    expect(f.appendShadowRows).toHaveBeenCalledTimes(1);
+  });
+
+  it('the post-publish shadow still records just before the cutoff', async () => {
+    const f = sinkFixture({ env: { WE_REVIEW_LOOP_DEADLINE_AT: String(Date.parse(NOW) + 15 * 60_000 + 1) } });
+    expect(await f.run()).toMatchObject({ recorded: true });
+    expect(f.appendShadowRows).toHaveBeenCalledTimes(1);
+  });
+});

@@ -67,7 +67,7 @@ import { createReferralGhProvider } from '../lib/review-comment-edit.mjs';
 // (`planAdvisoryLabels`) lives in the leaf, the writes go through the same provider port as the note above.
 import { ADVISORY_LABELS, ADVISORY_OUTCOMES, ADVISORY_LABEL_META, advisoryCoversHead, labelNames, planAdvisoryLabels } from '../lib/advisory-labels.mjs';
 // #3007 — the real verdict ledger, behind the reserved `verdict-ledger.append` seam. See the LEDGER sink.
-import { EVENT_TYPES, appendVerdict, buildLedgerEvent, buildVerdictRecord, foldRepo, parseLedgerEvents, verdictForLabelTarget, verdictLedgerPath } from '../lib/verdict-ledger.mjs';
+import { EVENT_TYPES, appendVerdict, appendVerdictBatch, buildLedgerEvent, buildVerdictRecord, foldRepo, parseLedgerEvents, verdictForLabelTarget, verdictLedgerPath } from '../lib/verdict-ledger.mjs';
 import { ledgerFindingKey, REFERRAL_RETIRED_CHANNEL } from '../lib/pr-state/referrals.mjs';
 // Re-read passes the mandatory ruling ledger sync may take before a still-moving thread parks the run.
 const MANDATORY_LEDGER_SYNC_PASSES = 3;
@@ -588,7 +588,10 @@ const SAFE_GIT_PATH = /^(?!-)(?!\/)[\w.@+\/-]+$/;
  * which is the full review (edge 4: fail closed).
  * @returns {object|null} the round summary, or null on a miss.
  */
-export function recordScopedRereviewShadow({ payload, exec, readLedgerRows, appendLedgerRow, appendJournal, out = () => {}, now = () => new Date().toISOString() }) {
+export function recordScopedRereviewShadow({ payload, exec, readLedgerRows, appendLedgerRow,
+  appendShadowRows = rows => rows.map(row => {
+    try { return appendLedgerRow(row); } catch { return { ok: false }; }
+  }), appendJournal, out = () => {}, now = () => new Date().toISOString() }) {
   const { repo, pr } = payload ?? {};
   try {
     const facts = payload.roundFacts;
@@ -631,14 +634,12 @@ export function recordScopedRereviewShadow({ payload, exec, readLedgerRows, appe
     const result = shadowRound({ repo, pr: Number(pr), head, round, scope, findings, prior,
       liveVerdict: facts.liveVerdict, humanRequired: facts.humanRequired === true });
     const at = now();
-    const missed = [];
-    for (const row of result.rows) {
-      try {
-        const res = appendLedgerRow(buildLedgerEvent({ type: EVENT_TYPES.FINDING, repo, pr: Number(pr), at, source: 'review-pr',
-          channel: 'review-pr', session: currentActorId(), headSha: head, ...row }));
-        if (!res?.ok || res.ledgerWriteMiss) missed.push(row.findingId);
-      } catch { missed.push(row.findingId); }
-    }
+    const findingRows = result.rows.map(row => buildLedgerEvent({ type: EVENT_TYPES.FINDING, repo, pr: Number(pr), at,
+      source: 'review-pr', channel: 'review-pr', session: currentActorId(), headSha: head, ...row }));
+    let writes;
+    try { writes = appendShadowRows(findingRows); } catch { /* every row is counted as missed below */ }
+    const missed = result.rows.filter((_row, i) => !Array.isArray(writes)
+      || writes[i]?.ok !== true || writes[i]?.ledgerWriteMiss);
     const summary = { ...result.summary, priorHead, priorHeadSource, ledger, findingRows: result.rows.length, findingRowsMissed: missed.length };
     appendJournal({ v: 1, kind: 'we.scoped-rereview-shadow', at, repo, pr: Number(pr), head, priorHead, priorHeadSource, round,
       scope: { kind: scope.kind, reason: scope.reason, files: Object.keys(scope.files ?? {}).length, carried: scope.carried, acceptance: scope.acceptance },
@@ -1178,6 +1179,7 @@ export function createReviewPrSinks({
   shadowGitExec = execFileIn(root),
   readLedgerRows = defaultReadLedgerRows,
   appendLedgerRow = (row) => appendVerdict(row),
+  appendShadowRows = (rows) => appendVerdictBatch(rows),
   appendShadowJournal = (entry) => appendScopedRereviewJournal(entry, { env }),
  } = {}) {
   const labelSwapCutoff = resolveLabelSwapCutoff(env);
@@ -2038,7 +2040,11 @@ export function createReviewPrSinks({
     // ── Card 5469 — THE SCOPED RE-REVIEW SHADOW: finding-identity ledger rows + the would-block / would-card journal.
     // SHADOW ONLY: it changes no comment, label or verdict, and it never throws (a miss is one loud line).
     [REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW]: async (payload) => {
-      const summary = recordScopedRereviewShadow({ payload, exec: shadowGitExec, readLedgerRows, appendLedgerRow, appendJournal: appendShadowJournal, out });
+      if (payload.afterPublish === true && labelSwapCutoff !== null && now() >= labelSwapCutoff) {
+        out(`scoped-rereview-shadow-miss: ${payload.repo}#${payload.pr} job deadline near; observation missing; inspect the run before retrying telemetry`);
+        return { recorded: false, missing: 'job-deadline-near' };
+      }
+      const summary = recordScopedRereviewShadow({ payload, exec: shadowGitExec, readLedgerRows, appendShadowRows, appendJournal: appendShadowJournal, out });
       return { recorded: summary !== null, ...(summary ? { summary } : {}) };
     },
 
