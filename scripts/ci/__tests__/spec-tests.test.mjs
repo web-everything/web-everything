@@ -205,6 +205,101 @@ describe('spec test picker', () => {
       'lib/plain.mjs': 'export const value = 1;' })).toEqual(['direct.test.mjs']);
   });
 
+  it.each(['importActual', 'requireActual'].flatMap(name => [
+    ['quoted assignment pattern', `({ "${name}": load } = vi); load(target);`],
+    ['computed property name', `const { ["${name}"]: load } = vi; load(target);`],
+    ['parenthesized key', `vi[("${name}")](target);`],
+    ['asserted key', `vi["${name}" as const](target);`],
+    ['reflected member', `const load = Reflect.get(vi, "${name}"); load(target);`],
+    ['key held in a variable', `const key = "${name}"; vi[key](target);`],
+    ['key held in a list', `const [key] = ["${name}"]; vi[key](target);`],
+  ].map(([shape, code]) => ({ name, shape, code }))))('doubts a $name named by a string: $shape', async ({ code }) => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('helper.ts', code).computed).toBe(true);
+  });
+
+  // Detector code spells the loaders to recognise them. Doubting it would select most of the suite.
+  it.each([
+    'if (text === "importActual" || "importMock" !== text) found();',
+    'switch (text) { case "requireActual": found(); }',
+    'const hit = ["importActual", "importMock"].includes(node.text);',
+  ])('does not doubt a loader name that is only compared against: %s', async code => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('helper.mjs', code).computed).toBe(false);
+  });
+
+  it.each(['importMock', 'requireMock'])('treats %s as a loader: it loads the real module to mock it', async name => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('helper.mjs', `vi.${name}(target);`).computed).toBe(true);
+    expect(moduleLoads('helper.mjs', `const load = vi.${name}; load(target);`).computed).toBe(true);
+    expect([...moduleLoads('helper.mjs', `vi.${name}("./reader.mjs");`).specs]).toEqual(['./reader.mjs']);
+  });
+
+  const viaHelper = (helper, code, extra = {}) => list({ ...seed, 'odd.test.mjs': `import "./lib/${helper}";`, [`lib/${helper}`]: code,
+    'lib/reader.cjs': 'module.exports = "src/_data/x.json";', ...extra });
+  const bothTests = ['direct.test.mjs', 'odd.test.mjs'];
+
+  it.each([
+    ['a subpath import the scan cannot resolve', 'a.ts', 'import reader = require("#reader"); export default reader;'],
+    ['the same through a static import', 'a.mjs', 'import reader from "#reader"; export default reader;'],
+    ['an extensionless target', 'a.ts', 'import reader = require("./reader"); export default reader;'],
+    ['an emitted-extension target', 'a.ts', 'import reader = require("./other.js"); export default reader;'],
+    ['a re-exporting import-equals', 'a.cts', 'export import reader = require("./reader.cjs");'],
+    ['a computed target', 'a.ts', 'import reader = require(`./${name}.cjs`); export default reader;'],
+    ['a .jsx helper', 'a.jsx', 'export * from "./reader.cjs";'],
+  ])('retains a spec reader behind a helper with %s', (_shape, helper, code) => {
+    expect(viaHelper(helper, code, { 'lib/other.ts': 'export default "src/_data/x.json";' })).toEqual(bothTests);
+  });
+
+  it.each([
+    ['bound require', 'const load = require.bind(null); load("./reader.cjs");'],
+    ['bound require, computed target', 'const load = require.bind(null); load(target);'],
+    ['require.call', 'require.call(null, "./reader.cjs");'],
+    ['require.apply', 'require.apply(null, [target]);'],
+    ['require.main.require', 'require.main.require(target);'],
+    ['a bound createRequire result', 'const r = createRequire(import.meta.url); const load = r.bind(null); load(target);'],
+    ['a called createRequire()', 'createRequire(import.meta.url).call(null, target);'],
+    ['bound createRequire', 'const make = createRequire.bind(null); make(import.meta.url)(target);'],
+    ['called m.createRequire', 'm.createRequire.call(null, import.meta.url)(target);'],
+  ])('doubts a loader member call: %s', async (_shape, code) => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('helper.mjs', code).computed).toBe(true);
+    expect(viaHelper('a.cjs', code)).toEqual(bothTests);
+  });
+
+  it('keeps the members that load nothing understood', async () => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('a.cjs', 'require.resolve("./x"); delete require.cache[key]; createRequire(u).resolve("x"); const r = createRequire(u); r.cache; r?.resolve("x");').computed).toBe(false);
+  });
+
+  it('pins the target of every computed load that is exempt from doubt', async () => {
+    const { readFileSync, readdirSync } = await import('node:fs');
+    const { default: ts } = await import('typescript');
+    const { KNOWN_LOADS } = await import('../spec-tests.mjs');
+    const top = resolve(import.meta.dirname, '../../..');
+    const computedLoads = path => {
+      const source = ts.createSourceFile(path, readFileSync(join(top, path), 'utf8'), ts.ScriptTarget.Latest, true);
+      const found = [];
+      const visit = node => {
+        if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText(source) === 'require')
+          && !ts.isStringLiteralLike(node.arguments[0])) found.push(node.arguments[0].getText(source));
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+      return found;
+    };
+    // A changed or added load in an exempt file must be re-audited: it stays exempt only if it cannot read spec data.
+    expect(Object.fromEntries(Object.keys(KNOWN_LOADS).map(path => [path, computedLoads(path)]))).toEqual({
+      'scripts/readiness/remote-client-import.cjs': ['specifier'],
+      'scripts/operations/run.mjs': ["`${pathToFileURL(join(homedir(), 'workspace/.daemon-host-gate')).href}/scripts/lib/daemon-host-guard.mjs`"],
+    });
+    // `specifier` comes from the caller, so the callers are pinned too.
+    const users = readdirSync(join(top, 'scripts'), { recursive: true }).map(String)
+      .filter(path => /\.(?:m?js|cjs|ts)$/.test(path) && !/__tests__|node_modules/.test(path) && path !== 'ci/spec-tests.mjs')
+      .filter(path => readFileSync(join(top, 'scripts', path), 'utf8').includes('remote-client-import'));
+    expect(users).toEqual(['readiness/heavy-admission.mjs']);
+  });
+
   it('does not treat understood loader uses, or an own name called require, as doubt', () => {
     expect(list({ ...seed, 'ok.test.mjs': 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("./x.cjs"); load.resolve("./x.cjs"); const here = import.meta.dirname;',
       'late.test.mjs': 'const { createRequire } = await import("node:module"); createRequire(import.meta.url)("./x.cjs");',

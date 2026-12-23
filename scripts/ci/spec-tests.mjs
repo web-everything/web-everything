@@ -56,23 +56,30 @@ export const KNOWN_LOADS = Object.freeze({
   'scripts/operations/run.mjs': 'the pinned host guard, outside the repository',
 });
 
-const MODULE = /\.(?:m?js|cjs|[mc]?tsx?)$/;
+const MODULE = /\.(?:m?js|cjs|jsx|[mc]?tsx?)$/;
 /** The import.meta members that load nothing. */
 const META = /^(?:url|dirname|filename|env|main|resolve|vitest)$/;
-const ACTUAL = /^(?:importActual|requireActual)$/;
+/** The members of `require` (or of a createRequire result) that load nothing. */
+const INERT = /^(?:resolve|cache)$/;
+/** The test runner's loaders of a real module; the mock forms load it to shape the mock. */
+const ACTUAL = /^(?:importActual|requireActual|importMock|requireMock)$/;
+const EQUALITY = new Set(['EqualsEqualsToken', 'EqualsEqualsEqualsToken', 'ExclamationEqualsToken', 'ExclamationEqualsEqualsToken']
+  .map(name => ts.SyntaxKind[name]));
 const isTestSupport = file => /(?:^|\/)(?:__tests__|__fixtures__|fixtures)\//.test(file);
 
 /**
  * Literal import/require specifiers of one module, and whether it may load anything else (`computed`).
  * CLOSED LIST of understood forms: static import/export; TypeScript `import x = require()`; and import(), require(), a const made by createRequire(),
- * createRequire()() and dotted importActual/requireActual, each called with one fixed string. Escaping an actual
- * loader (assignment, destructuring, renamed import or passing it on) is doubt without resolving its aliases. Any other use of these
- * loaders, or of import.meta beyond META, is doubt, and doubt runs the test. A loader under any other name
- * (eval, vm, new Function, module.require) is the decided limit: the full run on main covers it.
+ * createRequire()() and dotted importActual/requireActual/importMock/requireMock, each called with one fixed string.
+ * Escaping such a test-runner loader (assignment, destructuring, renamed import, passing it on, or naming it by a
+ * string) is doubt without resolving its aliases. Any other use of these loaders (including a member beyond INERT,
+ * such as require.bind), or of import.meta beyond META, is doubt, and doubt runs the test. A loader under any other
+ * name (eval, vm, new Function, module.require, a name built from pieces) is the decided limit: the full run on main
+ * covers it.
  */
 export function moduleLoads(file, text) {
   const out = { specs: new Set(), computed: false };
-  if (!MODULE.test(file) || !/\b(?:import|require|export|createRequire|importActual|requireActual)\b|\\u/.test(text)) return out;
+  if (!MODULE.test(file) || !/\b(?:import|require|export|createRequire|importActual|requireActual|importMock|requireMock)\b|\\[ux]/.test(text)) return out;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const isCreate = node => ts.isCallExpression(node) && /(?:^|\.)createRequire$/.test(node.expression.getText(source));
   const requires = new Set(['require']);
@@ -86,16 +93,25 @@ export function moduleLoads(file, text) {
   };
   const isOwn = node => { for (let up = node; up; up = up.parent) if (own.has(up)) return true; return false; };
   const visit = (node, fn) => { fn(node); ts.forEachChild(node, child => visit(child, fn)); };
+  const used = new Set(); // every name the file mentions apart from the declaration that introduces it
   visit(source, node => {
+    if (ts.isIdentifier(node) && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) used.add(node.text);
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name) && isCreate(node.initializer)) requires.add(node.name.text);
     else if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) && node.name.getText(source) === 'require') own.add(scopeOf(node));
   });
   const understood = node => { // is this mention of a loader a call, a member such as require.resolve, or only a name?
     const up = node.parent;
-    return ((ts.isCallExpression(up) || ts.isPropertyAccessExpression(up)) && up.expression === node) || ts.isTypeOfExpression(up)
+    return (ts.isCallExpression(up) && up.expression === node) || ts.isTypeOfExpression(up)
+      || (ts.isPropertyAccessExpression(up) && up.expression === node && INERT.test(up.name.text))
       || ((ts.isVariableDeclaration(up) || ts.isPropertyAccessExpression(up) || ts.isPropertyAssignment(up) || ts.isMethodDeclaration(up)
         || ts.isMethodSignature(up) || ts.isPropertySignature(up)) && up.name === node)
       || ((ts.isImportSpecifier(up) || ts.isBindingElement(up)) && !up.propertyName && up.name === node);
+  };
+  const comparedOnly = node => { // `x === 'name'`, `case 'name'` and `['name'].includes(x)` yield no loader
+    const up = node.parent;
+    return (ts.isBinaryExpression(up) && EQUALITY.has(up.operatorToken.kind)) || ts.isCaseClause(up)
+      || (ts.isArrayLiteralExpression(up) && ts.isPropertyAccessExpression(up.parent) && up.parent.expression === up
+        && up.parent.name.text === 'includes' && ts.isCallExpression(up.parent.parent));
   };
   visit(source, node => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) out.specs.add(node.moduleSpecifier.text);
@@ -104,12 +120,17 @@ export function moduleLoads(file, text) {
       if (from && ts.isStringLiteralLike(from)) out.specs.add(from.text);
       else out.computed = true;
     }
-    // Only a direct dotted call keeps an actual loader within the understood forms. All escapes retain the test,
-    // including quoted destructuring / element access; unrelated string values are not loader references.
-    if ((ts.isIdentifier(node) || (ts.isStringLiteralLike(node) && (ts.isBindingElement(node.parent)
-      || ts.isElementAccessExpression(node.parent) || ts.isImportSpecifier(node.parent) || ts.isExportSpecifier(node.parent)))) && ACTUAL.test(node.text)) {
+    // Only a direct dotted call keeps an actual loader within the understood forms. All escapes retain the test.
+    // A string that spells a loader can reach it in too many ways to list (keys, patterns, Reflect), so every such
+    // string is doubt, except one that is only compared against, or a variable's value that nothing in the file reads.
+    if (ts.isIdentifier(node) && ACTUAL.test(node.text)) {
       const member = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : null;
       if (!member || !ts.isCallExpression(member.parent) || member.parent.expression !== member) out.computed = true;
+    }
+    if (ts.isStringLiteralLike(node) && ACTUAL.test(node.text)) {
+      const up = node.parent;
+      const label = ts.isVariableDeclaration(up) && up.initializer === node && ts.isIdentifier(up.name) && !used.has(up.name.text);
+      if (!label && !comparedOnly(node)) out.computed = true;
     }
     if (ts.isIdentifier(node) && (node.text === 'createRequire' || (requires.has(node.text) && !(node.text === 'require' && isOwn(node)))) && !understood(node)) out.computed = true;
     if (ts.isPropertyAccessExpression(node) && node.name.text === 'createRequire' && !understood(node)) out.computed = true;
@@ -192,7 +213,8 @@ export function pickSpecTests(files, { repoRoot = REPO_ROOT, read = path => read
     if (!loads.has(file)) {
       const { specs, computed } = moduleLoads(file, textOf(file));
       const { targets } = scan(file);
-      const lost = [...specs].some(spec => /^[./]/.test(spec) && !targets.has(spec)); // a local target we cannot find is doubt too
+      // A local target we cannot find is doubt too: a path, or a `#` subpath import of this package.
+      const lost = [...specs].some(spec => /^[./#]/.test(spec) && !targets.has(spec));
       loads.set(file, { doubt: (computed || lost) && !Object.hasOwn(KNOWN_LOADS, file), imports: [...specs].map(spec => targets.get(spec)).filter(Boolean) });
     }
     return loads.get(file);
