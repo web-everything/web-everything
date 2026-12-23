@@ -3,8 +3,8 @@
  * Usage: spec-tests.mjs --list | --part=<i>/<N> [--root=<checkout>]
  * Incomplete or empty evidence is an error: callers must run the full suite instead.
  */
-import { readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { join, posix, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { createPathScan } from './coverage-reach.mjs';
@@ -54,7 +54,7 @@ const isTestSupport = file => /(?:^|\/)(?:__tests__|__fixtures__|fixtures)\//.te
 
 /**
  * Literal import/require specifiers of one module, and whether it may load anything else (`computed`).
- * CLOSED LIST of understood forms: static import/export; and import(), require(), a const made by createRequire(),
+ * CLOSED LIST of understood forms: static import/export; TypeScript `import x = require()`; and import(), require(), a const made by createRequire(),
  * createRequire()() and dotted importActual/requireActual, each called with one fixed string. Escaping an actual
  * loader (assignment, destructuring, renamed import or passing it on) is doubt without resolving its aliases. Any other use of these
  * loaders, or of import.meta beyond META, is doubt, and doubt runs the test. A loader under any other name
@@ -81,6 +81,11 @@ export function moduleLoads(file, text) {
   };
   visit(source, node => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) out.specs.add(node.moduleSpecifier.text);
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      const from = node.moduleReference.expression;
+      if (from && ts.isStringLiteralLike(from)) out.specs.add(from.text);
+      else out.computed = true;
+    }
     // Only a direct dotted call keeps an actual loader within the understood forms. All escapes retain the test,
     // including quoted destructuring / element access; unrelated string values are not loader references.
     if ((ts.isIdentifier(node) || (ts.isStringLiteralLike(node) && (ts.isBindingElement(node.parent)
@@ -105,6 +110,33 @@ export function moduleLoads(file, text) {
 }
 
 /**
+ * The fixed strings that end each join() or resolve() call: `join(ROOT, 'scripts', 'x.mjs')` gives `scripts/x.mjs`.
+ * A path held in a variable is not followed; the full run on main covers it.
+ */
+export function joinedPaths(file, text) {
+  const out = new Set();
+  if (!MODULE.test(file) || !/\b(?:join|resolve)\b/.test(text)) return out;
+  const isJoin = node => ts.isCallExpression(node) && /^(?:join|resolve)$/.test((node.expression.name ?? node.expression).text ?? '');
+  const tail = node => { // the trailing fixed pieces, and whether they are the whole path
+    if (ts.isStringLiteralLike(node)) return { pieces: [node.text], whole: true };
+    if (!isJoin(node)) return { pieces: [], whole: false };
+    const pieces = [];
+    for (const arg of [...node.arguments].reverse()) {
+      const part = tail(arg);
+      pieces.unshift(...part.pieces);
+      if (!part.whole) return { pieces, whole: false };
+    }
+    return { pieces, whole: true };
+  };
+  const visit = node => {
+    if (isJoin(node)) { const { pieces } = tail(node); if (pieces.length) out.add(pieces.join('/')); }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+  return out;
+}
+
+/**
  * A test is picked when it, or any file it points to directly, names `_data`; when a module it loads at any depth
  * reads spec data; or when such a module loads a target we cannot see (doubt runs the test, it never skips it).
  * Depth follows real imports only: following every path-like string reaches most of the suite.
@@ -118,6 +150,17 @@ export function pickSpecTests(files, { repoRoot = REPO_ROOT, read = path => read
   const textOf = file => {
     if (!texts.has(file)) texts.set(file, read(join(repoRoot, file)));
     return texts.get(file);
+  };
+  const isFile = path => { try { return statSync(join(repoRoot, path)).isFile(); } catch { return false; } };
+  const pointed = new Map();
+  /** The files a test or its support names: paths written whole, and paths joined from the root or its own folder. */
+  const pointsTo = file => {
+    if (!pointed.has(file)) {
+      const joined = [...joinedPaths(file, textOf(file))].flatMap(path => [posix.normalize(path), posix.join(posix.dirname(file), path)])
+        .filter(path => !/^(?:\.\.?(?:\/|$)|\/|node_modules\/)/.test(path) && path !== file && isFile(path));
+      pointed.set(file, [...new Set([...scan(file).deps, ...joined])]);
+    }
+    return pointed.get(file);
   };
   const names = new Map();
   const mentions = file => {
@@ -142,13 +185,13 @@ export function pickSpecTests(files, { repoRoot = REPO_ROOT, read = path => read
       if (reads(file)) return true;
       const { doubt, imports } = loadsOf(file);
       if (doubt) return true;
-      for (const dep of file === test || isTestSupport(file) ? scan(file).deps : imports) seen.add(dep);
+      for (const dep of file === test || isTestSupport(file) ? pointsTo(file) : imports) seen.add(dep);
     }
     return false;
   };
   const picked = files.filter(file => {
     // Read every direct dependency, so an unreadable one fails instead of being skipped.
-    const direct = [file, ...scan(file).deps].map(mentions);
+    const direct = [file, ...pointsTo(file)].map(mentions);
     return direct.includes(true) || /^src\/_data\/(?:[^/]+\/)*__tests__\//.test(file) || reaches(file);
   });
   if (!picked.length) throw new Error('spec-tests: empty spec test list; run the full suite');

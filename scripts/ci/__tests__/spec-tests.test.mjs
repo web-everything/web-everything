@@ -83,6 +83,39 @@ describe('spec test picker', () => {
       'lib/more.mjs': 'const known = ["lib/c.mjs"];' })).toEqual(['direct.test.mjs', 'spawn.test.mjs']);
   });
 
+  it('follows a TypeScript import-equals load in a helper, and doubts one it cannot read', async () => {
+    expect(list({ ...seed, 'equals.test.mjs': 'import "./lib/a.ts";', 'lib/a.ts': 'import reader = require("./reader.cjs"); export default reader;',
+      'lib/reader.cjs': 'module.exports = "src/_data/intents/x.json";', 'other.test.mjs': 'import "./lib/plain.ts";',
+      'lib/plain.ts': 'import x = require("./x.cjs"); export default x;', 'lib/x.cjs': 'module.exports = 1;' })).toEqual(['direct.test.mjs', 'equals.test.mjs']);
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('a.ts', 'import x = require(`./${name}.cjs`);').computed).toBe(true);
+    expect(moduleLoads('a.ts', 'import x = Space.Name;')).toEqual({ specs: new Set(), computed: false });
+  });
+
+  it.each([
+    ['from the root', "const cli = join(ROOT, 'lib', 'cli.mjs');"],
+    ['with resolve', "const cli = path.resolve(ROOT, 'lib', 'cli.mjs');"],
+    ['from the test folder', "const cli = join(import.meta.dirname, '..', 'lib', 'cli.mjs');"],
+    ['in one piece after the root', "const cli = join(ROOT, 'lib/cli.mjs');"],
+    ['nested', "const cli = join(ROOT, join('lib', 'cli.mjs'));"],
+  ])('follows a script path joined from pieces: %s', (_name, code) => {
+    const tree = { ...seed, 'lib/cli.mjs': 'import "./b.mjs";', 'lib/b.mjs': 'const data = "src/_data/intents/x.json";' };
+    expect(list({ ...tree, 'unit/joined.test.mjs': code })).toEqual(['direct.test.mjs', 'unit/joined.test.mjs']);
+    expect(list({ ...tree, 'unit/support.test.mjs': 'import "./__tests__/run.mjs";',
+      'unit/__tests__/run.mjs': code.replace("'..'", "'../..'") })).toEqual(['direct.test.mjs', 'unit/support.test.mjs']);
+  });
+
+  it('ignores joined pieces that name no file here', () => {
+    expect(list({ ...seed, 'lib/cli.mjs': 'const data = "src/_data/x.json";', 'none.test.mjs':
+      "const a = join(ROOT, 'lib', name); const b = join(ROOT, 'lib', 'gone.mjs'); const c = join(ROOT, '..', '..', 'out.mjs'); const d = ['x'].join('/');" })).toEqual(['direct.test.mjs']);
+  });
+
+  it('picks the real tests that run check-standards.mjs by a joined path', async () => {
+    const { pickSpecTests } = await import('../spec-tests.mjs');
+    const joined = ['scripts/__tests__/citation-gate-dedup.test.mjs', 'scripts/lib/__tests__/standards-sections.test.mjs'];
+    expect(pickSpecTests(joined)).toEqual(joined);
+  });
+
   it('does not count the card loader or a name-only helper as a spec reader', () => {
     expect(list({ ...seed, 'cards.test.mjs': 'import "./lib/a.mjs";', 'lib/a.mjs': 'import "./cards.mjs";', 'lib/cards.mjs': "const p = join(root, 'src', '_data', 'backlog.js');",
       'policy.test.mjs': 'import "./lib/p.mjs";', 'lib/p.mjs': 'import "../scripts/lib/provider-routing.mjs";', 'scripts/lib/provider-routing.mjs': 'const dirs = ["src/_data/"];' })).toEqual(['direct.test.mjs']);
