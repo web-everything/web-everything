@@ -21,3 +21,30 @@ jobs:
     # Only the one secret ci.yml reads for the private FUI checkout; never `inherit`, never the fleet App key.
     secrets:
       FUI_READ_TOKEN: ${{ secrets.FUI_READ_TOKEN }}
+
+  # Proves on Linux that this branch installs with pnpm, before any other workflow uses it. The matrix covers both
+  # install lines: with the seven allowed build scripts, and the line of the jobs that run none. No secret.
+  pnpm-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        flags: ['', '--ignore-scripts --ignore-pnpmfile']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set up pnpm
+        run: node scripts/ci/setup-pnpm.mjs
+      - name: Install
+        run: pnpm install --frozen-lockfile ${{ matrix.flags }}
+      - name: The scripts of the gates load and pass their tests
+        run: npx --no-install vitest run scripts/ci/__tests__/setup-pnpm.test.mjs scripts/__tests__/apply-review-request.test.mjs scripts/__tests__/drain-verdict.test.mjs scripts/lib/__tests__/merge-gate-ci.test.mjs
+      - name: Standards
+        if: ${{ matrix.flags == '' }}
+        run: npm run check:standards

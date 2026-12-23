@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import yaml from 'js-yaml';
 import { compareLockfiles, readLockfileParity } from '../check-lockfile-parity.mjs';
 
 // Fixture integrity defaults to a value derived from name@version, so matching fixtures agree.
@@ -243,5 +244,56 @@ ${entry('@scope/b@2')}${entry('plain@3')}snapshots:
   });
   it('real repo files agree', () => {
     expect(readLockfileParity(process.cwd())).toMatchObject({ ok: true });
+  });
+});
+
+// Parity compares the installed packages. A package that is declared but already came in through another one, or a
+// changed range, leaves that set equal, and a frozen pnpm install then refuses it after the merge.
+describe('declared ranges', () => {
+  const read = (file) => readFileSync(resolve(file), 'utf8');
+  const real = () => ({
+    manifest: JSON.parse(read('package.json')),
+    npmLock: JSON.parse(read('package-lock.json')),
+    pnpmLock: yaml.loadAll(read('pnpm-lock.yaml')).at(-1),
+  });
+  /** Every declared range that package-lock.json or pnpm-lock.yaml does not hold in the same words. */
+  function rangeProblems({ manifest, npmLock, pnpmLock }) {
+    const problems = [];
+    for (const kind of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+      const declared = manifest[kind] ?? {};
+      const locked = {
+        'package-lock.json': npmLock.packages[''][kind] ?? {},
+        'pnpm-lock.yaml': Object.fromEntries(Object.entries(pnpmLock.importers['.'][kind] ?? {})
+          .map(([name, entry]) => [name, entry.specifier])),
+      };
+      for (const [file, ranges] of Object.entries(locked)) {
+        for (const name of new Set([...Object.keys(declared), ...Object.keys(ranges)])) {
+          if (declared[name] !== ranges[name]) problems.push(`${file}: ${kind}.${name}`);
+        }
+      }
+    }
+    return problems;
+  }
+
+  it('the ranges of this repository agree in all three files', () => {
+    const files = real();
+    expect(Object.keys(files.manifest.devDependencies).length).toBeGreaterThan(20);
+    expect(rangeProblems(files)).toEqual([]);
+  });
+  it.each([
+    ['package-lock.json', (files) => { delete files.npmLock.packages[''].devDependencies.prismjs; }],
+    ['pnpm-lock.yaml', (files) => { delete files.pnpmLock.importers['.'].devDependencies.prismjs; }],
+  ])('a declared package missing in one lock file is found although the packages are equal: %s', (file, forget) => {
+    const files = real();
+    forget(files);
+    const packages = Object.fromEntries(Object.entries(files.pnpmLock.packages)
+      .map(([key, entry]) => [key, { integrity: entry.resolution.integrity }]));
+    expect(compareLockfiles(files.npmLock, { packages }).ok).toBe(true);
+    expect(rangeProblems(files)).toEqual([`${file}: devDependencies.prismjs`]);
+  });
+  it('a changed range is found in both lock files', () => {
+    const files = real();
+    files.manifest.devDependencies.vite = '^99.0.0';
+    expect(rangeProblems(files)).toEqual(['package-lock.json: devDependencies.vite', 'pnpm-lock.yaml: devDependencies.vite']);
   });
 });
