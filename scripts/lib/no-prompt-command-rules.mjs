@@ -13,7 +13,8 @@ const NO_PROMPT_COMMAND_RULES_BODY = `## No-prompt command rules
 - No \`sed -i\` / \`perl -i\` (use the Edit tool).
 - \`rm -rf\` only on plain scratch names in the current lane; never \`rm -r\` on anything else.
 - Never \`pkill\`, \`killall\` or \`kill -9\` (use TaskStop or \`kill <pid>\`).
-- Never \`git reset --hard\`, \`git push --force\` or \`git clean\`.`;
+- Never \`git reset --hard\`, \`git push --force\` or \`git clean\`.
+- Never search from \`/\` or the home folder; search only inside the current checkout.`;
 export const NO_PROMPT_COMMAND_RULES = `${NO_PROMPT_COMMAND_RULES_SENTINEL}\n${NO_PROMPT_COMMAND_RULES_BODY}\n${NO_PROMPT_COMMAND_RULES_END}`;
 
 /** Validate the task itself before the builder adds any instructions. */

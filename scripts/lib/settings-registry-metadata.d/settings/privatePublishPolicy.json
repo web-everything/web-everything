@@ -1,0 +1,6 @@
+{
+  "description": "Private policy transport; provision via the environment only, outside checkouts. Missing or invalid evidence refuses with a closed reason.",
+  "owner": "scripts/settings/private-publish-policy.json",
+  "changeVia": "env",
+  "instant": true
+}

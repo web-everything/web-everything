@@ -76,7 +76,7 @@
  */
 
 import { CLAUDE_HELPER_MODEL_DEFAULT, resolveClaudeHelperRoute } from './claude-helper-route.mjs';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { execFileSync, spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve as resolvePath, dirname, join, basename } from 'node:path';
@@ -89,6 +89,7 @@ import { markWorkerEnv } from '../operations/session-role.mjs';
 // like any other worker, so it gets the same treatment as every other spawn site.
 import { sanitizeSpawnEnv } from './gh-app-shim.mjs';
 import { quotaHoldRow } from './provider-quota-hold.mjs';
+import { killProcessTree, listMarkedPids } from './bounded-child.mjs';
 import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
 
 export const PROBE_TREE_SCRIPT = String.raw`H=<head commit>
@@ -327,6 +328,104 @@ export const JUDGE_TIMEOUT_MS = 20 * 60 * 1000;
  * uncatchable, so `close` normally fires within milliseconds; this is the belt, not the braces.
  */
 export const JUDGE_TIMEOUT_GRACE_MS = 2000;
+
+/** How long what a stopped juror had started may take to end after SIGTERM, before SIGKILL. A queued remote test run needs
+ *  this time to cancel itself (14 s seen live, card x40a9dk). It is spent only while something is still running. */
+export const JUDGE_CHILDREN_GRACE_MS = 20_000;
+
+const listing = (bin, args) => execFileSync(bin, args, { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 << 20 });
+/** pid → start time of every process, so that a reused pid is never taken for the process we signalled. */
+const startTimes = () => new Map([...listing('ps', ['-A', '-o', 'pid=,lstart=']).matchAll(/^\s*(\d+)\s+(.+?)\s*$/gm)].map((m) => [Number(m[1]), m[2]]));
+
+/** The start time of one process now, '' when it is gone. */
+const startOf = (pid) => { try { return listing('ps', ['-o', 'lstart=', '-p', String(pid)]).trim(); } catch { return ''; } };
+
+/** Capture ancestry and identity together, before stopping the reviewer can reparent its children. */
+function processSnapshot() {
+  const text = listing('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart=']);
+  const rows = new Map();
+  for (const match of text.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/gm)) {
+    rows.set(Number(match[1]), { ppid: Number(match[2]), pgid: Number(match[3]), start: match[4] });
+  }
+  return { text, rows };
+}
+
+/** macOS appends environment to command=. Remove the separately read command before trusting a marker. */
+function hasEnvironmentMarker(pid, marker) {
+  if (process.platform !== 'darwin') return true; // listMarkedPids reads /proc/<pid>/environ on Linux.
+  try {
+    const args = ['-ww', '-o', 'command=', '-p', String(pid)];
+    const command = listing('ps', args).trimEnd();
+    const expanded = listing('ps', ['-E', ...args]).trimEnd();
+    return command.length > 0 && expanded.startsWith(`${command} `)
+      && ` ${expanded.slice(command.length).trim()} `.includes(` ${marker} `);
+  } catch { return false; }
+}
+
+/** Those of `pids` whose working folder is `dir` or below it. Unreadable means not ours. */
+function pidsWorkingIn(dir, pids) {
+  if (!pids.length) return [];
+  let text; // lsof exits 1 when one of the pids has ended; its listing of the others is still valid.
+  try { text = listing('lsof', ['-a', '-d', 'cwd', '-p', pids.join(','), '-F', 'pn']); } catch (e) { text = typeof e?.stdout === 'string' ? e.stdout : ''; }
+  const root = realpathSync(dir);
+  return [...text.matchAll(/^p(\d+)\n(?:f.*\n)?n(.*)$/gm)].filter((m) => m[2] === root || m[2].startsWith(`${root}/`)).map((m) => Number(m[1]));
+}
+
+/**
+ * REVIEWER-KILL-ENDS-CHILDREN — stop a juror at its time limit together with what it started. The CLI puts every shell
+ * command in a process group of its own, so killing the juror's group would miss them all; `killProcessTree` follows the
+ * parent links instead. A process whose parent has already ended is taken only when BOTH hold: it inherited this juror's own
+ * scratch folder as TEMP, and it works inside that folder. A shared helper that works elsewhere is left alone.
+ * The juror itself gets SIGKILL at once, as before. The others get SIGTERM, and SIGKILL if they are still there after the grace.
+ * `killProcessTree` does not check whether a pid still belongs to the process it was listed for, and finding orphans takes
+ * seconds. Capture one ancestry/start snapshot, kill the juror, then check children. EVERY signal goes through
+ * `checked`: start time and process group must still match; the parent may only stay the same or become init.
+ * The juror goes through its own ChildProcess handle, which never signals a pid after the exit was seen.
+ * Never throws: whatever cannot be read is not signalled. `io` is for tests.
+ */
+export async function stopJurorTree(child, { probeDir, graceMs, log, io = {} }) {
+  const starts = io.startTimes ?? startTimes; const startNow = io.startOf ?? startOf; const send = io.kill ?? ((pid, signal) => process.kill(pid, signal));
+  // Retain the existing split-reader IO contract for callers supplying their own identity evidence.
+  const combined = !io.startTimes && !io.listProcesses;
+  let snapshot;
+  const checked = (recorded) => (pid, signal) => {
+    if (pid === child.pid) { if (!combined) child.kill('SIGKILL'); return; }
+    if (!recorded.has(pid) || startNow(pid) !== recorded.get(pid)) throw new Error('not the recorded process');
+    if (combined) {
+      const original = snapshot?.rows.get(pid);
+      const current = listing('ps', ['-o', 'ppid=,pgid=,lstart=', '-p', String(pid)]).trim();
+      const match = /^(\d+)\s+(\d+)\s+(.+)$/.exec(current);
+      if (!original || !match || match[3] !== original.start || Number(match[2]) !== original.pgid
+        || (Number(match[1]) !== original.ppid && Number(match[1]) !== 1)) throw new Error('process ownership changed');
+    }
+    send(pid, signal);
+  };
+  const listProcesses = combined ? { listProcesses: () => snapshot?.text ?? '' }
+    : io.listProcesses ? { listProcesses: io.listProcesses } : {};
+  try {
+    const began = Date.now();
+    let born = new Map();
+    try {
+      if (combined) {
+        snapshot = processSnapshot();
+        born = new Map([...snapshot.rows].map(([pid, row]) => [pid, row.start]));
+      } else born = starts();
+    } catch { /* then only the juror is stopped */ }
+    if (combined) child.kill('SIGKILL');
+    const signalled = killProcessTree(child.pid, 'SIGTERM', {
+      ...listProcesses, kill: checked(born),
+      ...(probeDir ? { marker: `TEMP=${probeDir}`, listMarked: io.listMarked ?? ((marker) =>
+        pidsWorkingIn(probeDir, listMarkedPids(marker).filter((pid) => hasEnvironmentMarker(pid, marker)))) } : {}),
+    }).filter((pid) => pid !== child.pid);
+    if (!signalled.length) return;
+    let now;
+    const left = () => { now = starts(); return signalled.filter((pid) => now.get(pid) === born.get(pid)); };
+    let alive = left();
+    while (alive.length && Date.now() - began < graceMs) { await new Promise((r) => { setTimeout(r, 200); }); alive = left(); }
+    for (const pid of alive) killProcessTree(pid, 'SIGKILL', { ...listProcesses, kill: checked(now) });
+    log(`judge-spawn: juror stopped at its time limit; ${signalled.length} process(es) it had started were stopped too, ${alive.length} of them with SIGKILL`);
+  } catch (error) { log(`judge-spawn: could not stop everything the juror had started (${error?.code ?? error?.message})`); }
+}
 
 /** Bounded retry policy for transient loss of the juror's final stdout. */
 export const UNPARSEABLE_RETRY_SETTING = Object.freeze({
@@ -986,6 +1085,7 @@ export function loadedContextTokens(usage = {}) {
  * @param {object} [opts.env] - environment for the spawn; defaults to the caller's.
  * @param {string} [opts.cli] - the binary to run.
  * @param {number} [opts.timeoutMs] - kill the juror after this long.
+ * @param {number} [opts.childrenGraceMs] - whole milliseconds from 0 to 20000; invalid values refuse the run.
  * @param {number} [opts.retries] - retries for unparseable stdout; otherwise resolved from settings.
  * @param {(line: string) => void} [opts.log] - retry diagnostics.
  * @param {Function} [opts.spawnFn] - injectable `child_process.spawn`, for tests.
@@ -1013,6 +1113,7 @@ export async function judgeSpawn({
   env = process.env,
   cli = JUDGE_CLI,
   timeoutMs = JUDGE_TIMEOUT_MS,
+  childrenGraceMs = JUDGE_CHILDREN_GRACE_MS,
   allowedTools = null,
   spawnFn = nodeSpawn,
   retries,
@@ -1020,6 +1121,11 @@ export async function judgeSpawn({
 } = {}) {
   if (typeof input !== 'string' || !input.trim()) {
     throw new TypeError('judge-spawn: `input` must be a non-empty string — there is nothing to judge');
+  }
+  // Callers may shorten cleanup for fixtures, but may never extend the design's 20-second grace.
+  // Refuse before allocating scratch space or starting any reviewer; callers must supply a bounded value.
+  if (!Number.isInteger(childrenGraceMs) || childrenGraceMs < 0 || childrenGraceMs > JUDGE_CHILDREN_GRACE_MS) {
+    throw new RangeError(`judge-spawn: \`childrenGraceMs\` must be an integer from 0 to ${JUDGE_CHILDREN_GRACE_MS}; supply a value in that range`);
   }
   // A run id + lens names the juror DETERMINISTICALLY, so its transcript is findable from the run record
   // and the actor that judged is recorded. With neither supplied there is nothing stable to derive from,
@@ -1081,17 +1187,23 @@ export async function judgeSpawn({
       let grace = null;
       let killed = false;
       let settled = false;
+      let stopping = null;
       // `close` and the grace timer can both fire; whichever is first wins and the other is inert.
       const settle = (r) => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
         if (grace) clearTimeout(grace);
-        resolve(r);
+        if (stopping) stopping.then(() => resolve(r)); else resolve(r);
       };
       if (timeoutMs > 0) {
         timer = setTimeout(() => {
           killed = true;
+          if (Number.isInteger(child.pid)) {
+            // Observe rejection immediately, even if close never arrives. A diagnostic failure must not
+            // strand settlement or replace the timeout/partial-answer outcome after cleanup finishes.
+            stopping = stopJurorTree(child, { probeDir, graceMs: childrenGraceMs, log }).catch(() => {});
+          }
           try { child.kill('SIGKILL'); } catch { /* already gone */ }
           // Settling on `close` rather than here is what preserves the partial output: Node delivers the
           // buffered `data` events first. The grace timer only covers a `close` that never arrives.

@@ -2,12 +2,13 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
-  existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync,
+  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { cascadePolicy } from './policy-cascade.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
+import { resolveTickWatchdogLimit } from '../conveyor/health-watch-tick-limit.mjs';
 
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const nonemptyPath = value => typeof value === 'string' && value.trim().length > 0
@@ -16,28 +17,45 @@ const runGit = (args, { timeoutMs }) => spawnSync('git', args, {
   encoding: 'utf8', timeout: timeoutMs, maxBuffer: 1024 * 1024, shell: false,
 });
 
+const PACK_BATCH = 50_000;
+/** Paths of the loose objects; throws when the object store cannot be read. */
+const looseObjects = mirrorPath => {
+  const objects = join(mirrorPath, 'objects');
+  return readdirSync(objects).filter(dir => /^[0-9a-f]{2}$/.test(dir))
+    .flatMap(dir => readdirSync(join(objects, dir))
+      .filter(name => /^([0-9a-f]{38}|[0-9a-f]{62})$/.test(name)).map(name => join(objects, dir, name)));
+};
+
 export function resolveMirrorSyncPolicy({ config = {}, env = process.env, platform, log } = {}) {
   return cascadePolicy('mirrorSync', config.mirrorSync, {
     standard: {
-      intervalMs: 300_000, fetchTimeoutMs: 120_000,
+      intervalMs: 300_000, fetchTimeoutMs: 120_000, packIntervalMs: 21_600_000,
       mirrorPath: join(homedir(), 'workspace', '.mirrors', 'web-everything.git'),
     },
     envValues: {
       intervalMs: env.WE_MIRROR_SYNC_INTERVAL_MS === undefined ? undefined : Number(env.WE_MIRROR_SYNC_INTERVAL_MS),
       fetchTimeoutMs: env.WE_MIRROR_SYNC_TIMEOUT_MS === undefined ? undefined : Number(env.WE_MIRROR_SYNC_TIMEOUT_MS),
+      packIntervalMs: env.WE_MIRROR_PACK_INTERVAL_MS === undefined ? undefined : Number(env.WE_MIRROR_PACK_INTERVAL_MS),
       mirrorPath: env.WE_MIRROR_PATH,
     },
-    valid: { intervalMs: positiveInteger, fetchTimeoutMs: positiveInteger, mirrorPath: nonemptyPath },
+    valid: {
+      intervalMs: positiveInteger, fetchTimeoutMs: positiveInteger, packIntervalMs: positiveInteger,
+      mirrorPath: nonemptyPath,
+    },
     platform, env, log,
   });
 }
 
-/** Git IO is exclusively run(args, { timeoutMs }); no shell or maintenance commands. */
+/**
+ * Git IO is exclusively run(args, { timeoutMs }); no shell. The only maintenance command is
+ * `--task=loose-objects`: lanes and daemon clones borrow this mirror's objects, so nothing may drop one.
+ */
 export async function syncMirror({
   mirrorPath, stateDir, now = Date.now(), intervalMs = 300_000, fetchTimeoutMs = 120_000,
-  // Both sequential Git calls may consume their full timeout before the lease is released.
-  lockStale = 2 * fetchTimeoutMs + 60_000, run = runGit, exists = existsSync,
-  log = console.error, emit = () => {},
+  packIntervalMs = 21_600_000,
+  // Four sequential Git calls may each consume their full timeout before the lease is released.
+  lockStale = 4 * fetchTimeoutMs + 60_000, run = runGit, exists = existsSync,
+  log = console.error, emit = () => {}, remainingMs = () => Infinity,
 } = {}) {
   let owned = false;
   let result;
@@ -46,6 +64,14 @@ export async function syncMirror({
   const lockPath = join(stateDir, 'mirror-sync.lock');
   const guardPath = `${lockPath}.guard`;
   const statePath = join(stateDir, 'mirror-sync.json');
+  // Share the caller's remaining budget across the probe, fetch and both pack passes.
+  // A zero spawnSync timeout means unlimited, so refuse exhausted/invalid budgets.
+  const gitTimeoutMs = () => {
+    const timeoutMs = Math.min(fetchTimeoutMs, Math.floor(remainingMs()));
+    if (!positiveInteger(timeoutMs)) throw new Error('mirror refresh deadline exhausted');
+    return timeoutMs;
+  };
+  const runWithinBudget = args => run(args, { timeoutMs: gitTimeoutMs() });
   const finish = async (status, reason) => {
     result = { status };
     // Never log child output: authentication failures may contain credentials.
@@ -54,9 +80,31 @@ export async function syncMirror({
     else if (status === 'failed') await emit({ type: 'mirror-sync-failed', reason });
     return result;
   };
+  // The first run packs the loose objects; the second removes the loose copies now in a pack.
+  // A failure never fails the sync and is retried after the next successful fetch.
+  const packLooseObjects = async () => {
+    try {
+      const args = [`--git-dir=${mirrorPath}`, 'maintenance', 'run', '--task=loose-objects', '--quiet'];
+      gitTimeoutMs(); // Do not scan the object store when maintenance is already out of time.
+      const before = looseObjects(mirrorPath);
+      let packed = true;
+      for (let pass = 0; packed && pass < 2; pass += 1) {
+        const outcome = await runWithinBudget([...args]);
+        packed = !outcome?.error && outcome?.status === 0;
+      }
+      // Git skips a locked repository and still exits 0, so exit status alone proves nothing:
+      // the loose files must be gone, up to the one batch git packs per run.
+      if (packed && before.filter(existsSync).length <= Math.max(0, before.length - PACK_BATCH)) return true;
+    } catch { /* Git output may contain credentials; report the fixed message only. */ }
+    log('mirror-sync: pack failed; retry after next fetch');
+    try { await emit({ type: 'mirror-pack-failed', reason: 'pack failed' }); }
+    catch { /* The fetch succeeded; a lost event must not undo it. */ }
+    return false;
+  };
   try {
     if (!nonemptyPath(mirrorPath) || !positiveInteger(intervalMs)
-      || !positiveInteger(fetchTimeoutMs) || !positiveInteger(lockStale) || !Number.isFinite(now)) {
+      || !positiveInteger(fetchTimeoutMs) || !positiveInteger(packIntervalMs)
+      || !positiveInteger(lockStale) || !Number.isFinite(now)) {
       return await finish('failed', 'invalid settings');
     }
     mkdirSync(stateDir, { recursive: true });
@@ -84,7 +132,8 @@ export async function syncMirror({
     } finally { rmdirSync(guardPath); }
     if (contended) return await finish('locked');
     let lastSyncAt;
-    try { lastSyncAt = JSON.parse(readFileSync(statePath, 'utf8')).lastSyncAt; }
+    let lastPackAt;
+    try { ({ lastSyncAt, lastPackAt } = JSON.parse(readFileSync(statePath, 'utf8'))); }
     catch (error) {
       if (error.code && error.code !== 'ENOENT') throw error;
       // Torn JSON is not evidence of a completed fetch.
@@ -94,14 +143,19 @@ export async function syncMirror({
     }
     if (!exists(mirrorPath)) return await finish('skipped-missing', 'missing');
     const args = [`--git-dir=${mirrorPath}`, '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'];
-    const bare = await run([...args, 'rev-parse', '--is-bare-repository'], { timeoutMs: fetchTimeoutMs });
+    const bare = await runWithinBudget([...args, 'rev-parse', '--is-bare-repository']);
     if (bare?.error || bare?.status !== 0 || String(bare.stdout).trim() !== 'true') {
       return await finish('skipped-invalid', 'invalid');
     }
-    const fetched = await run([...args, 'fetch', '--prune', '--no-auto-gc'], { timeoutMs: fetchTimeoutMs });
+    const fetched = await runWithinBudget([...args, 'fetch', '--prune', '--no-auto-gc']);
     if (fetched?.error || fetched?.status !== 0) return await finish('failed', 'fetch failed; retry next tick');
+    // Absent, unreadable or future timestamps are not evidence of a pack.
+    if (!Number.isFinite(lastPackAt) || lastPackAt > now) lastPackAt = undefined;
+    if (lastPackAt === undefined || now - lastPackAt >= packIntervalMs) {
+      if (await packLooseObjects()) lastPackAt = now;
+    }
     temporary = `${statePath}.${token}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify({ lastSyncAt: now })}\n`, { flag: 'wx', mode: 0o600 });
+    writeFileSync(temporary, `${JSON.stringify({ lastSyncAt: now, lastPackAt })}\n`, { flag: 'wx', mode: 0o600 });
     renameSync(temporary, statePath);
     temporary = undefined;
     return await finish('synced');
@@ -128,8 +182,26 @@ export async function syncMirror({
 export async function mirrorSyncForTick({ dryRun, fixtureTick, now, config, env, deps = {} } = {}) {
   if (dryRun || fixtureTick) return null;
   const { value } = resolveMirrorSyncPolicy({ config, env, log: deps.log });
+  // Match the parent's raw settings: the tick's merged defaults can mask a shorter
+  // platform watchdog budget. Missing config uses the same standard/platform policy.
+  let watchdogConfig = {};
+  try { watchdogConfig = JSON.parse(readFileSync(join(deps.stateDir, 'config.json'), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  // Load can only extend the parent's deadline. Use the idle lower bound and reserve
+  // up to one normal tick budget for persistence, cleanup and the remaining work.
+  const watchdog = resolveTickWatchdogLimit({
+    config: watchdogConfig, env, readLoad: () => ({ load1: 0, cores: 1 }),
+    log: line => (deps.log ?? console.error)(`mirror-sync budget: ${line}`),
+  });
+  // Short ceilings must leave room for mirror work too. Reserve at most half the
+  // watchdog window; floor keeps even the smallest accepted ceiling usable.
+  const reserveMs = Math.min(watchdog.value.tickBudgetMs, Math.floor(watchdog.killAfterMs / 2));
+  const uptime = deps.uptime ?? (() => process.uptime());
   return (deps.syncMirror ?? syncMirror)({
     ...value, now, stateDir: deps.stateDir,
+    // Worker uptime includes module loading and probes before this call; cadence's
+    // injected wall clock must never grant extra watchdog time.
+    remainingMs: () => watchdog.killAfterMs - reserveMs - uptime() * 1000,
     ...(deps.run ? { run: deps.run } : {}),
     ...(deps.exists ? { exists: deps.exists } : {}),
     ...(deps.log ? { log: deps.log } : {}),

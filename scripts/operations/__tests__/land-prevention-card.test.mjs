@@ -195,6 +195,8 @@ describe('landPreventionCard — canonical audit before publication', () => {
     let defaulted = 0;
     const forwarded = [];
     const explicitPolicies = [];
+    const intercepted = [];
+    let armed = false;
     const base = 'b'.repeat(40), fingerprint = 'd'.repeat(64);
     const home = posix.join('/', 'nonexistent', 'card-audit-fixture', 'home');
     const prefs = posix.join('/', 'nonexistent', 'card-audit-fixture', 'prefs.json');
@@ -219,29 +221,44 @@ describe('landPreventionCard — canonical audit before publication', () => {
           return real.findAudit(records, { ...options, priorQuestionHashes });
         } };
       });
+      vi.doMock('node:fs', async importOriginal => {
+        const real = await importOriginal();
+        const guard = (owner, name, label = name) => (...args) => {
+          if (!armed) return owner[name](...args);
+          intercepted.push([label, String(args[0])]);
+          throw new Error('unexpected real filesystem read');
+        };
+        const stubs = Object.fromEntries(['readFileSync', 'existsSync', 'statSync']
+          .map(name => [name, guard(real.default, name)]));
+        const promises = { ...real.default.promises,
+          readFile: guard(real.default.promises, 'readFile', 'promises.readFile') };
+        return { ...real, ...stubs, promises, default: { ...real.default, ...stubs, promises } };
+      });
       vi.resetModules();
       ({ checkCanonicalAuditForOpen } = await import('../canonical-audit-gate.mjs'));
     });
     afterAll(() => {
-      vi.doUnmock('../codex-audit.mjs'); vi.resetModules();
+      vi.doUnmock('../codex-audit.mjs'); vi.doUnmock('node:fs'); vi.resetModules();
       rmSync(repo, { recursive: true, force: true });
     });
     beforeEach(() => {
+      intercepted.length = 0;
       policy.mockClear(); defaulted = 0; forwarded.length = 0; explicitPolicies.length = 0;
       clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-20T00:00:00Z'));
       const forbidden = () => { throw new Error('unexpected real filesystem read'); };
       spies = ['readFileSync', 'existsSync', 'statSync'].map(name => vi.spyOn(fs, name).mockImplementation(forbidden));
       spies.push(vi.spyOn(fs.promises, 'readFile').mockImplementation(forbidden));
       syncBuiltinESMExports();
+      armed = true;
     });
-    afterEach(() => { spies.forEach(spy => spy.mockRestore()); clock.mockRestore(); syncBuiltinESMExports(); });
+    afterEach(() => { armed = false; spies.forEach(spy => spy.mockRestore()); clock.mockRestore(); syncBuiltinESMExports(); });
     const gitForms = () => [
       ['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${head}^{commit}`],
       ['-C', repo, 'rev-list', '--parents', '-n', '1', head],
       ['-C', repo, 'merge-base', '--all', '--end-of-options', 'origin/main', head],
       ['-C', repo, 'diff', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--end-of-options', base, head],
     ];
-    function fixture({ records = [], unreadable = false } = {}) {
+    function fixture({ records = [], unreadable = false, injectRead = true } = {}) {
       const reads = [], calls = [];
       const files = new Map([[writer, JSON.stringify({ auditRecordPath: posix.join('~', 'audit.jsonl') })],
         [prefs, '{}'], [ledger, records.map(record => JSON.stringify(record)).join('\n')], ...paths.slice(3).map(path => [path, ''])]);
@@ -259,11 +276,12 @@ describe('landPreventionCard — canonical audit before publication', () => {
         return [head, `${head} ${base}`, base][form];
       };
       const result = checkCanonicalAuditForOpen({ repo, ref: 'lane/card', sha: head,
-        env: { HOME: home, WE_PLATFORM_PREFERENCES_FILE: prefs }, readFile, exec,
+        env: { HOME: home, WE_PLATFORM_PREFERENCES_FILE: prefs }, ...(injectRead ? { readFile } : {}), exec,
         fetchMain: () => {}, ancestor: () => true, liveFingerprint: () => fingerprint, warn: () => {} });
       return { result, reads, calls };
     }
     function assertInjectedOnly(calls, reads) {
+      expect(intercepted).toEqual([]);
       spies.forEach(spy => expect(spy).not.toHaveBeenCalled());
       reads.forEach(path => expect(paths).toContain(path));
       calls.forEach(([command, args]) => { expect(command).toBe('git'); expect(gitForms()).toContainEqual(args); });
@@ -302,6 +320,27 @@ describe('landPreventionCard — canonical audit before publication', () => {
       expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing', sha: head });
       assertInjectedOnly(calls, reads);
     });
+    it("the filesystem guard intercepts the gate's own named node:fs import", () => {
+      const { result, reads } = fixture({ records: [green], injectRead: false });
+      expect(intercepted[0]).toEqual(['readFileSync', writer]);
+      expect(result).toMatchObject({ ok: false, reason: 'canonical-audit-missing', sha: head });
+      expect(reads).toEqual([]);
+    });
+    it('the filesystem guard covers named and default access to every guarded function', async () => {
+      const mocked = await import('node:fs');
+      const path = join(home, 'guard-probe'), expected = [];
+      for (const name of ['readFileSync', 'existsSync', 'statSync']) {
+        for (const owner of [mocked, mocked.default]) {
+          expect(() => owner[name](path)).toThrow('unexpected real filesystem read');
+          expected.push([name, path]);
+        }
+      }
+      for (const owner of [mocked, mocked.default]) {
+        expect(() => owner.promises.readFile(path)).toThrow('unexpected real filesystem read');
+        expected.push(['promises.readFile', path]);
+      }
+      expect(intercepted).toEqual(expected);
+    });
     it('the canonical gate check reads no file outside the fixture', () => {
       for (const records of [[], [{ ...green, verdict: 'WEAKENED', findings: ['missing guard'] }], [green]]) {
         policy.mockClear(); defaulted = 0; forwarded.length = 0; explicitPolicies.length = 0;
@@ -319,8 +358,7 @@ describe('landPreventionCard — canonical audit before publication', () => {
         }
       }
       expect(policy).toHaveBeenCalled();
-      // Probe the spied property directly: Vitest can retain the original named import
-      // even after syncBuiltinESMExports(), which would read the host instead.
+      // This probe covers the default-object spy; the dedicated gate probe covers named imports.
       expect(() => fs.readFileSync(join(home, 'guard-probe'))).toThrow('unexpected real filesystem read');
       expect(spies[0]).toHaveBeenCalledOnce();
     });

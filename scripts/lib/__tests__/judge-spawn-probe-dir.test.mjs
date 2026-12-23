@@ -40,6 +40,7 @@ function sourceFixture(root, moduleSource, { failAttribution = false } = {}) {
   }));
   writeFileSync(join(lib, 'gh-app-shim.mjs'), `export const sanitizeSpawnEnv = ${sanitizeSpawnEnv.toString()};`);
   writeFileSync(join(lib, 'provider-quota-hold.mjs'), 'export const quotaHoldRow = () => null;');
+  writeFileSync(join(lib, 'bounded-child.mjs'), 'export const killProcessTree = () => []; export const listMarkedPids = () => [];');
   writeFileSync(join(lib, 'constellation-repos.mjs'), `export const CONSTELLATION_REPOS = ${JSON.stringify(CONSTELLATION_REPOS)};`);
   return join(lib, 'judge-spawn.mjs');
 }
@@ -63,6 +64,7 @@ function loadJudge({ root, driver, processPort, failAttribution = false, compile
     }) },
     './gh-app-shim.mjs': { sanitizeSpawnEnv },
     './provider-quota-hold.mjs': { quotaHoldRow: () => null },
+    './bounded-child.mjs': {}, // used only when a juror with a real pid is stopped
     './constellation-repos.mjs': { CONSTELLATION_REPOS },
   };
   Object.assign(processPort, { cwd: () => driver, execPath: join(root, 'fake-node'), env: {}, stderr: { write() {} } });
@@ -659,7 +661,8 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
     const inspected = readFileSync(join(repoRoot, 'scripts/lib/judge-spawn.mjs'), 'utf8');
     const specifiers = [...inspected.matchAll(/^import[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/gm)].map(match => match[1]);
     expect(specifiers.sort()).toEqual(['./claude-helper-route.mjs', 'node:child_process', 'node:crypto', 'node:url',
-      'node:path', 'node:fs', '../operations/session-role.mjs', './gh-app-shim.mjs', './provider-quota-hold.mjs', './constellation-repos.mjs'].sort());
+      'node:path', 'node:fs', '../operations/session-role.mjs', './gh-app-shim.mjs', './provider-quota-hold.mjs', './constellation-repos.mjs',
+      './bounded-child.mjs'].sort()); // REVIEWER-KILL-ENDS-CHILDREN: the shared process-tree stop
     expect(inspected).not.toContain('web-everything/web-everything');
   });
   it('ai-routing pins still hold', () => {

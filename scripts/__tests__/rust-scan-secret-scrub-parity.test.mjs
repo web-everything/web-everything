@@ -169,3 +169,114 @@ describe.skipIf(!hasCargo)('we-scan secret-scrub — cross-language parity with 
     expect(normalize(runRust(ROOT, [], { WE_SCAN_MAX_WORKERS: '2' }))).toEqual(js);
   });
 });
+
+
+import { afterAll as privateAfterAll } from 'vitest';
+import { realpathSync as privateRealpath } from 'node:fs';
+import privateCargo from '../rust-scan/Cargo.toml?raw';
+import privateLock from '../rust-scan/Cargo.lock?raw';
+import privateMain from '../rust-scan/src/main.rs?raw';
+import privateMatcher from '../rust-scan/src/private_match.rs?raw';
+import privateBacklog from '../rust-scan/src/backlog_meta.rs?raw';
+import privateCitation from '../rust-scan/src/citation_check.rs?raw';
+import privateLocus from '../rust-scan/src/locus_prefix.rs?raw';
+import privateSecret from '../rust-scan/src/secret_scrub.rs?raw';
+import privateStdout from '../rust-scan/src/stdout_flush.rs?raw';
+
+// Private policy transport is independent of the existing repository scanner tests.
+describe('we-scan private-match parity', () => {
+  const email = ['synthetic-mailbox', 'example.invalid'].join('@');
+  const service = 'kiln.example.invalid';
+  const policy = { version: 1, patterns: [{ category: 'email', value: email }, { category: 'service', value: service }] };
+  const bytes = (p = policy) => Buffer.from(typeof p === 'string' ? p : JSON.stringify(p));
+  let api, privateRoot, privateBin;
+  beforeAll(async () => {
+    api = await import('../lib/private-publish-policy.mjs');
+    if (!hasCargo) return; // P0 fails explicitly; no new test is skipped.
+    privateRoot = privateRealpath(mkdtempSync(join(tmpdir(), 'private-parity-')));
+    mkdirSync(join(privateRoot, 'src'));
+    for (const [path, source] of Object.entries({ 'Cargo.toml': privateCargo, 'Cargo.lock': privateLock,
+      'src/main.rs': privateMain, 'src/private_match.rs': privateMatcher, 'src/backlog_meta.rs': privateBacklog,
+      'src/citation_check.rs': privateCitation, 'src/locus_prefix.rs': privateLocus,
+      'src/secret_scrub.rs': privateSecret, 'src/stdout_flush.rs': privateStdout })) writeFileSync(join(privateRoot, path), source);
+    privateBin = join(privateRoot, 'target', 'release', 'we-scan');
+    execFileSync('cargo', ['build', '--release', '--offline', '--locked'], { cwd: privateRoot, stdio: 'pipe', timeout: 180000, maxBuffer: 1048576 });
+  }, 180000);
+function row(category, value) { return { category, value }; }
+function changedRow(value, category = 'service') { return { ...policy, patterns: [policy.patterns[0], row(category, value)] }; }
+function byteCases() {
+  const raw = JSON.stringify(policy);
+  const invalid = [
+    raw.replace('kiln.example.invalid', '\\u00e9.invalid'),
+    '{', '\ufeff' + raw, Buffer.from([255]), raw.replace('"version":1', '"version":1,"version":1'),
+    raw.replace('"category":"email"', '"category":"email","category":"email"'),
+    raw.replace('"version":1', '"extra":0,"version":1'), raw.replace('"category":"email"', '"extra":0,"category":"email"'),
+    { ...policy, version: 2 }, { ...policy, version: '1' }, { ...policy, patterns: {} },
+    { ...policy, patterns: [] }, { ...policy, patterns: [policy.patterns[0]] }, { ...policy, patterns: [policy.patterns[1]] },
+    { ...policy, patterns: [null, policy.patterns[1]] }, changedRow(service, 'other'),
+    ...['A.invalid', 'a .invalid', 'a\n.invalid', 'é.invalid', '\ud800.invalid', 'aa', 'a'.repeat(255),
+      'a'.repeat(64) + '.invalid', '-a.invalid', 'a-.invalid', 'single'].map(v => changedRow(v)),
+    ...[['a', 'b', 'c'].join('@'), ['','b'].join('@'), ['a',''].join('@')].map(v => changedRow(v, 'email')),
+    { ...policy, patterns: [...policy.patterns, policy.patterns[0]] },
+    [1, policy.patterns.map(p => [p.category, p.value])],
+    [1, policy.patterns],
+    { ...policy, patterns: [['email', email], policy.patterns[1]] },
+    { ...policy, patterns: [policy.patterns[0], ['service', service]] },
+    [1, Array.from({ length: 129 }, (_, i) => i ? row('service', `s${i}.invalid`) : policy.patterns[0])],
+  ];
+  const cases = invalid.map((p, i) => ({ name: `invalid-${i}`, policyBytes: Buffer.isBuffer(p) ? p : bytes(p), textBytes: Buffer.from('clean'), reason: 'invalid' }));
+  for (const version of ['1.0', '1e0']) cases.push({ name: version, policyBytes: bytes(raw.replace('"version":1', `"version":${version}`)), textBytes: Buffer.from('clean') });
+  for (const value of ['a'.repeat(63) + '.invalid', 'a'.repeat(63) + '.' + 'b'.repeat(63) + '.' + 'c'.repeat(63) + '.' + 'd'.repeat(62)])
+    cases.push({ name: 'valid-value-boundary', policyBytes: bytes(changedRow(value)), textBytes: Buffer.from('clean') });
+  for (const [count, total] of [[128, null], [129, null], [128, 16384], [128, 16385]]) {
+    const patterns = [policy.patterns[0]];
+    for (let i = 1; i < count; i++) patterns.push(row('service', `s${i}.invalid`));
+    if (total) {
+      let remaining = total - patterns.reduce((n, p) => n + p.value.length, 0);
+      for (let i = 1; remaining && i < count; i++) {
+        const extra = Math.min(remaining, 240 - patterns[i].value.length); remaining -= extra;
+        patterns[i].value = ('a'.repeat(50) + '.').repeat(Math.floor(extra / 51)) + 'b'.repeat(extra % 51) + patterns[i].value;
+      }
+      expect(remaining).toBe(0);
+    }
+    cases.push({ name: `limit-${count}-${total}`, policyBytes: bytes({ version: 1, patterns }), textBytes: Buffer.from('clean'), reason: count > 128 || total > 16384 ? 'limit' : undefined });
+  }
+  cases.push({ name: 'limit-129-positional', policyBytes: bytes({ version: 1, patterns: Array.from({ length: 129 }, (_, i) => i ? ['service', `s${i}.invalid`] : ['email', email]) }), textBytes: Buffer.from('clean'), reason: 'limit' });
+  return cases;
+}
+
+  privateAfterAll(() => { if (privateRoot) rmSync(privateRoot, { recursive: true, force: true }); });
+  const run = input => spawnSync(privateBin ?? 'missing-private-match-binary', ['private-match'], { input, cwd: privateRoot ?? tmpdir(), env: {}, encoding: 'utf8', timeout: 10000, maxBuffer: 1048576 });
+  it('private_parity_cargo_required', () => expect(hasCargo).toBe(true));
+  it('private_policy_cross_language_table', () => {
+    const rows = byteCases();
+    for (const text of [email.toUpperCase(), `x${email}y`, `https://${service}/x`, `${service} ${email}`, 'clean', service.replace('k', 'K'), service.replace('i', 'İ'), 'ｋｉｌｎ.example.invalid', 'x'.repeat(1048576), 'x'.repeat(1048577)])
+      rows.push({ policyBytes: bytes(), textBytes: Buffer.from(text) });
+    rows.push({ policyBytes: bytes(), textBytes: Buffer.from([255]) });
+    const classes = new Set(); let encoderChecked = false;
+    for (const { policyBytes, textBytes } of rows) {
+      let status, reasons, stderr = '';
+      try {
+        const p = api.parsePrivatePolicy(policyBytes);
+        let text; try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(textBytes); }
+        catch { throw new api.PrivatePolicyError('private-input-refused', 'input-invalid'); }
+        reasons = api.privateReasons(text, p); status = reasons.length ? 1 : 0;
+      } catch (e) { status = 2; stderr = `${e.code} ${e.reason}\n`; }
+      const frame = Buffer.concat([Buffer.from(`${policyBytes.length}\n`), policyBytes, textBytes]);
+      if (!encoderChecked && policyBytes.equals(bytes()) && status !== 2) {
+        expect(frame).toEqual(api.encodePrivatePolicyFrame(api.parsePrivatePolicy(policyBytes), textBytes.toString())); encoderChecked = true;
+      }
+      const result = run(frame); classes.add(status);
+      expect(result.stderr).toBe(stderr); expect(result.status).toBe(status);
+      if (status === 2) expect(result.stdout).toBe(''); else expect(JSON.parse(result.stdout)).toEqual(reasons);
+    }
+    expect([...classes].sort()).toEqual([0, 1, 2]); expect(encoderChecked).toBe(true);
+  });
+  it('private_frame_refuses', () => {
+    for (const [input, error] of [['', 'private-input-refused frame'], ...['0','065536','abc','123456'].map(h => [h+'\n', 'private-input-refused frame']),
+      ['65537\n', 'private-policy-unavailable limit'], ['10\n{}', 'private-policy-unavailable invalid'],
+      [Buffer.concat([Buffer.from(`${bytes().length}\n`), bytes(), Buffer.from([255])]), 'private-input-refused input-invalid']]) {
+      const result = run(input); expect(result.status).toBe(2); expect(result.stdout).toBe(''); expect(result.stderr).toBe(error+'\n');
+    }
+  });
+});
