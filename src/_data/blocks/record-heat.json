@@ -25,7 +25,8 @@
     { "name": "columns", "type": "array", "description": "The column name of each record, at the same places." },
     { "name": "values", "type": "array", "description": "The number of each record, zero or more." },
     { "name": "texts", "type": "array", "description": "The host's own wording of a value. It states the same number." },
-    { "name": "absences", "type": "array", "description": "Why a value is missing." }
+    { "name": "absences", "type": "array", "description": "Why a value is missing." },
+    { "name": "keys", "type": "array", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." }
   ],
   "webStandards": {
     "apgTable": {

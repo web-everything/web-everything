@@ -30,6 +30,8 @@
     { "name": "opens", "type": "array", "description": "true when a record is still running." },
     { "name": "clips", "type": "array", "description": "none, start, end or both: the window edges a span crosses." },
     { "name": "labels", "type": "array", "description": "The name of each record." },
+    { "name": "absences", "type": "array", "description": "Why the label of a record is missing." },
+    { "name": "keys", "type": "array", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." },
     { "name": "texts", "type": "array", "description": "A second text per record." },
     { "name": "tones", "type": "array", "description": "neutral, info, success, warning or error." },
     { "name": "links", "type": "array", "description": "The link of each record, as on a table column." },

@@ -4,15 +4,23 @@
 
 <h3 id="record-chart-rules">Rules</h3>
 <ul>
-  <li id="rc-1"><strong>RC-1 Name and input.</strong> The chart MUST be a figure named by <code>label</code>; <code>caption-hidden</code> hides the name from sight only. It takes <code>labels</code>, <code>values</code>, <code>tones</code>, <code>texts</code>, <code>notes</code>, <code>coverage</code>, <code>absences</code> and <code>labelAbsences</code>, matched by position, set before it is connected. A missing label is said to be missing, with its reason.</li>
+  <li id="rc-1"><strong>RC-1 Name and input.</strong> The chart MUST be a figure named by <code>label</code>; <code>caption-hidden</code> hides the name from sight only. It takes <code>labels</code>, <code>values</code>, <code>tones</code>, <code>texts</code>, <code>notes</code>, <code>coverage</code>, <code>absences</code> and <code>labelAbsences</code>, matched by position, and optional <code>keys</code> (RV-16). A missing label is said to be missing, with its reason.</li>
   <li id="rc-2"><strong>RC-2 Readable without the drawing.</strong> The drawing is hidden from assistive technology. The label and value of every record MUST also be given as text, in order: a list for bars and parts, a table behind a keyboard control for columns and line. Parts with more than six records, a note or a partial count have the table too. A line also writes its latest value, with that record's label when it is not the last one. (WCAG 2.2 1.1.1)</li>
   <li id="rc-3"><strong>RC-3 Honest scale.</strong> Bars, columns, lines and the target MUST be drawn from zero, on one scale for all records. Parts show shares of the whole. A very small value above zero MAY get a smallest size that can be seen.</li>
   <li id="rc-4"><strong>RC-4 Gaps.</strong> A missing value has no mark. A line MUST break at a value that is missing or cannot be drawn; a value with gaps on both sides is still marked. Where a gap and a zero look alike in the drawing, the text MUST tell them apart.</li>
   <li id="rc-5"><strong>RC-5 Cannot draw.</strong> A value the chart cannot draw, such as one below zero, keeps its number in the text, and the chart MUST say which records are not drawn.</li>
   <li id="rc-6"><strong>RC-6 Partial counts.</strong> The partial count stands with the value. Where the values are behind a control (columns, line, parts), the chart MUST also say which records have missing values, without opening it.</li>
-  <li id="rc-7"><strong>RC-7 Other.</strong> In parts, records without a tone after the sixth MAY be drawn as one part, named as the rest (<em>Other</em>) with the number of records. It MUST NOT take in a toned record, and it MUST give its partial count when a record in it has no value.</li>
+  <li id="rc-7"><strong>RC-7 Other.</strong> In parts, records without a tone that come after the sixth part without a tone MAY be drawn as one part, named as the rest (<em>Other</em>) with the number of records. It MUST NOT take in a toned record, and it MUST give its partial count when a record in it has no value.</li>
   <li id="rc-8"><strong>RC-8 Target.</strong> On columns and line, <code>mark</code> draws a target and the chart MUST also write it with its name (<code>mark-label</code>), for example <em>Target: 20</em>. A mark it cannot use is said to be not shown.</li>
-  <li id="rc-9"><strong>RC-9 No colour alone.</strong> What a colour says in the drawing MUST also be visible in words or shapes without opening anything. In parts, each part and its list item MUST carry the same <code>data-series</code> and a visible sign that is not colour alone. Toned parts count in <code>data-series</code>. When a part is too narrow for the sign, the list says it by its order and words. (WCAG 2.2 1.4.1)</li>
+  <li id="rc-9"><strong>RC-9 No colour alone.</strong> What a colour says in the drawing MUST also be visible in words or shapes without opening anything. In parts, each part and its list item MUST carry the same <code>data-series</code> and a visible sign that is not colour alone. <code>data-series</code> is the part's place, toned parts counted. <code>--series-1</code> to <code>--series-6</code> colour only the parts without a tone, so the two numbers can differ. Where a mark is too narrow for its sign, a line beside the drawing MUST explain it. (WCAG 2.2 1.4.1)</li>
   <li id="rc-10"><strong>RC-10 Places.</strong> A drawn bar, column or part, and a list item or table row, carry <code>data-record</code> (RV-13). A line carries it on a point for each record it draws.</li>
   <li id="rc-11"><strong>RC-11 Empty and host text.</strong> With no record the chart says its name and the <code>empty</code> text. A host wording in <code>texts</code> replaces the written number, MUST state the same number and never changes the drawing.</li>
+</ul>
+
+<h3 id="record-chart-properties">Custom properties</h3>
+<p>Besides those of <a href="/blocks/record-table/#record-properties">all parts</a>:</p>
+<ul>
+  <li><code>--record-note-size</code>: text size of notes and partial counts.</li>
+  <li><code>--series-1</code> to <code>--series-6</code>: colours of the marks without a tone.</li>
+  <li><code>--series-other</code>: colour of the part named as the rest.</li>
 </ul>
