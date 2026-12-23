@@ -310,6 +310,23 @@ describe('PR-bound juror probe directories', () => {
     expect(guarantee).toThrow();
   });
 
+  it('the reviewer is told to make its copy with review-copy.mjs, never from GitHub, and what to do when that fails', () => {
+    for (const part of ['git clone --quiet --shared --no-checkout . "$TMPDIR/tree" && node scripts/review-copy.mjs tree <head commit>', 'COPY READY', 'write tree2 instead of tree', 'Do not clone or fetch from GitHub',
+      'is missing or prints COPY FAILED', 'git -C "$TMPDIR/tree" checkout --force --detach <head commit>', 'say in your summary']) expect(judge.PROBE_ONE_TREE_RULE).toContain(part);
+  });
+  it('the reviewer\'s environment says nothing about git, because its test runs inherit it', async () => {
+    await judge.judgeSpawn(request); expect(Object.keys(fake.calls[0].opts.env).filter(name => name.startsWith('GIT_'))).toEqual([]);
+  });
+  it.each([['ok', 'an answer'], ['timeout', 'a time limit'], ['bad', 'an unreadable answer']])('what review-copy.mjs said is in the output of the review run, once: after %s', async outcome => {
+    const run = fakeSpawn([outcome]);
+    const spawnFn = (...args) => { const own = join(args[2].env.TMPDIR, 'own'); mkdirSync(own, { recursive: true });
+      if (!run.calls.length) writeFileSync(join(own, 'copy.log'), 'COPY READY, IN FULL tree: block clones failed (No space left on device) after 3 of 9 files\nsomething else\n');
+      return run.spawnFn(...args); };
+    await judge.judgeSpawn({ ...request, spawnFn, timeoutMs: 50, retries: outcome === 'bad' ? 1 : 0 }).catch(() => {});
+    const told = log.mock.calls.flat().filter(line => line.includes('COPY') || line.includes('something else'));
+    expect(told).toEqual([`judge-spawn: probe-dir ${dirs(root)[0]} COPY READY, IN FULL tree: block clones failed (No space left on device) after 3 of 9 files`]);
+  });
+
   // Each test starts many real git and sh processes; on a loaded host one start takes seconds.
   describe('one-tree script from reviewer instructions', { timeout: 120_000 }, () => {
     let scratch, tree, script, env, head, base;
@@ -578,7 +595,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
     });
     it.each(['0', '1'])('end keeps the exit code of the tests: %s', code => {
       saved(); ok('start', 'e1'); const result = run('end', 'e1', code);
-      expect(result.status).toBe(Number(code)); expect(result.stdout).toBe(`TESTS ENDED (e1): exit ${code}\n`);
+      expect(result.status).toBe(Number(code)); expect(result.stdout).toBe(`TESTS ENDED (e1): exit ${code}\n${code === '1' ? 'This is a caught error only if the output of the tests names a failed test.\n' : ''}`);
       expect(logText()).toContain(`tree end e1 exit ${code}\n`);
     });
     it('failed audit-log writes refuse every command without accepting a result', () => {

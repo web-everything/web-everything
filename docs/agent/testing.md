@@ -3421,6 +3421,12 @@ access lists, extended attributes, modification times, git settings or index fla
 change, the contents of `.git`, and files behind the `node_modules` link. Each refusal line in `PROBE_TREE_SCRIPT` must have a mutation row that makes a named
 guarantee fail; the test suite checks that the mapping covers every refusal line.
 
+**A reviewer's copy shares its disk space.** `scripts/review-copy.mjs` fills an empty `git clone --shared` from the review lane: files with the same
+content id are block clones (APFS copy-on-write), git hashes every one of them in the copy against the head commit and writes
+those that differ, so a changed lane never changes what is judged. If block clones fail, git writes the files in full and the
+last line says `IN FULL`; `judge-spawn` repeats each such line in the output of the review run. A reviewer needs
+nothing from GitHub: the lane already holds the pinned head. The tool overwrites and removes nothing.
+
 Review seats use independent shallow pinned checkouts: a released lane's objects cannot be
 borrowed safely across reset/GC. Own the scratch immediately after allocation, clean failed
 setup as well as the run's `finally`, and register catchable signal/exit cleanup. SIGKILL and
