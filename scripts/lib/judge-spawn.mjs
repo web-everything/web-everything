@@ -96,22 +96,52 @@ export const PROBE_TREE_SCRIPT = String.raw`H=<head commit>
 N=tree; if [ -e "$TMPDIR/tree2" ]; then N=tree2; fi
 T="$TMPDIR/$N"; L="$TMPDIR/probe.log"; C="$1"; E="$2"
 log() { printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$N" "$1" >> "$L" || no 'the probe log could not be written'; }
-last() { l=$(tail -n 1 "$L" 2>/dev/null) || return 1; printf '%s\n' "$l" | cut -d' ' -f2-; }
+last() { [ -s "$L" ] || return 1; l=$(tail -n 1 "$L" 2>/dev/null) || return 1; [ -n "$l" ] || return 1; printf '%s\n' "$l" | cut -d' ' -f2-; }
 no() { echo "PROBE REFUSED ($N): $1"; exit 97; }
 dirty() { log "not clean: $1"; no "$1"; }
+mkdir "$TMPDIR/probe.lock" 2>/dev/null || no 'another command holds probe.lock; if it crashed, confirm it stopped before removing the lock'
+trap 'rmdir "$TMPDIR/probe.lock" 2>/dev/null' 0
+trap 'exit 97' 1 2 15
+if [ "$C" != save ] || [ -e "$TMPDIR/tree.clean" ] || [ -e "$TMPDIR/tree2.clean" ]; then
+  p=$(last) || no 'the probe log could not be read or is missing or empty'
+fi
+link() {
+  # Keep a suffix so command substitution cannot discard newlines in the target.
+  t=$(readlink "$T/$p" && printf .) || return 1
+  printf '%s -> %s\n' "$p" "$t"
+}
+offset=$(printf '%s' "$T/" | wc -c); offset=$((offset + 1))
 state() {
   h=$(git -C "$T" rev-parse HEAD) || return 1
   [ "$h" = "$H" ] || return 1
   s=$(git -C "$T" status --porcelain --untracked-files=all) || return 1
   i=$(git -C "$T" ls-files --others --ignored --exclude-standard --directory) || return 1
   printf '%s\n' "$h"
-  [ -z "$i" ] || printf 'ignored %s\n' "$i"
+  if [ -n "$i" ]; then
+    printf '%s\n' "$i" | while IFS= read -r p; do
+      printf 'ignored %s\n' "$p"
+      entries=$(find "$T/$p" -print) || exit 1
+      entries=$(printf '%s\n' "$entries" | LC_ALL=C sort) || exit 1
+      printf '%s\n' "$entries" | while IFS= read -r f; do
+        p=$(printf '%s\n' "$f" | cut -b"$offset"-)
+        if [ -L "$f" ]; then
+          link || exit 1
+        elif [ -d "$f" ]; then
+          printf 'directory %s\n' "$p"
+        elif [ -f "$f" ]; then
+          digest=$(git -C "$T" hash-object --no-filters -- "$f") || exit 1
+          printf 'file %s %s\n' "$p" "$digest"
+        else
+          exit 1
+        fi
+      done || exit 1
+    done || return 1
+  fi
   [ -n "$s" ] || return 0
   printf '%s\n' "$s" | while IFS= read -r l; do
     case "$l" in '?? node_modules'|'?? '*/node_modules) ;; *) exit 1 ;; esac
     p=$(printf '%s\n' "$l" | cut -c4-)
-    t=$(readlink "$T/$p") || exit 1
-    printf '%s -> %s\n' "$p" "$t"
+    link || exit 1
   done
 }
 check() {
@@ -124,10 +154,9 @@ case "$C" in
   save)
     [ ! -e "$T.clean" ] || no 'a clean state is already saved'
     S=$(state) || dirty 'only node_modules links may differ from the head commit'
-    (set -C; printf '%s\n' "$S" > "$T.clean") || no 'the clean state could not be saved'
-    log saved ;;
+    log saved
+    (set -C; printf '%s\n' "$S" > "$T.clean") || no 'the clean state could not be saved' ;;
   check)
-    p=; [ ! -e "$L" ] || p=$(last) || no 'the probe log could not be read'
     case "$p" in *' start '*) no 'a run has not ended' ;; esac
     check ;;
   back)

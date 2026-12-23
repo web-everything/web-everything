@@ -3400,11 +3400,20 @@ recover and repeat the affected run; an unrecorded start or end never counts. `e
 only exit codes 0 and 1, the two that finished tests give. Every other code means that the tests
 did not run to their end: 75, 124 and 125 from the heavy-admission queue, 126 and 127 from the shell,
 128 and more for a stopped runner. Return with `back` and repeat the error. Of two starts at the
-same moment at most one is accepted, and a log that cannot be read refuses a check. The hermetic `failed audit-log writes
+same moment at most one is accepted. All commands hold the same scratch-local `probe.lock`
+from before reading the audit log until their final append, so a racing check cannot authorize
+a second run. Lock contention refuses immediately; after a crash, confirm the old helper has
+stopped before removing its stale lock. Missing, empty or unreadable logs refuse all commands
+after a saved state exists, including `back` and saving a replacement tree: restore the complete
+audit history before continuing. The hermetic `failed audit-log writes
 refuse every command without accepting a result` and `end refuses real runner-launch
 failures without counting the error` tests in `judge-spawn-probe-dir.test.mjs` cover these
-closed paths. The saved clean state also names the files and folders that git ignores: a new one is a
-leftover. A changed file inside an ignored folder that was there at `save` is not seen.
+closed paths. The saved clean state records ignored directory entries, file content hashes and
+symlink targets without following links. Added, deleted or changed ignored content is a leftover,
+including retargeted dependency links under both `node_modules/` and `node_modules` ignore rules.
+The named ignored-content, lost-log and check/start race regressions exercise the real prompt
+script. Each refusal line in `PROBE_TREE_SCRIPT` must have a mutation row that makes a named
+guarantee fail; the test suite checks that the mapping covers every refusal line.
 
 Review seats use independent shallow pinned checkouts: a released lane's objects cannot be
 borrowed safely across reset/GC. Own the scratch immediately after allocation, clean failed
