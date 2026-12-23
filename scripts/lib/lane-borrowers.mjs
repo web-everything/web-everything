@@ -131,10 +131,21 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
     // The path a link or a git file names. It is not tidied as text before it is followed: behind a link, `..` steps
     // back from where that link leads.
     const named = (from, text) => (isAbsolute(text) ? text : `${from}${sep}${text}`);
-    // Follow it to the end and note both where it leads and what it says.
+    // Every path a link goes by, first to last: removing a lane on any of them breaks the link.
+    const hops = (path) => {
+      const seen = [resolve(path)];
+      for (let p = path; seen.length <= 40 && there(p)?.isSymbolicLink();) {
+        const text = ifThere(() => readlinkSync(p));
+        if (text === null) break;
+        p = named(dirname(p), text);
+        seen.push(resolve(p));
+      }
+      return seen;
+    };
+    // Follow it to the end and note where it leads, what it says and what it passes through.
     const follow = (copy, path) => {
       const real = canonical(path);
-      note(copy, real, [resolve(path), real]);
+      note(copy, real, [...hops(path), real]);
       return real;
     };
     // Follow a store's alternates to the end: a store in another place can itself borrow from a lane.
@@ -228,7 +239,9 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
         const text = plainFile(join(admin, name, 'gitdir'))?.toString('utf8');
         if (text === undefined) continue;
         if (!/^[^\r\n\0]+\r?\n?$/.test(text)) throw new Error('a worktree gitdir file that names no folder');
-        const copy = canonical(dirname(named(join(admin, name), text.replace(/\r?\n$/, ''))));
+        const listed = dirname(named(join(admin, name), text.replace(/\r?\n$/, '')));
+        if (there(listed)?.isSymbolicLink()) link(listed); // before it is resolved, as in `look`
+        const copy = canonical(listed);
         if (there(copy)) note(copy, lane);
       }
     }
@@ -237,6 +250,8 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       for (const entry of list(dir)) {
         const path = join(dir, entry.name);
         const lane = /^lane-\d+$/.test(entry.name);
+        at = path;
+        if (entry.isSymbolicLink()) link(path, false); // also one to a folder below a lane, which holds no `.git`
         if (lane || there(join(path, '.git'))) look(path);
         if (deep && !lane && !entry.isFile()) checkouts(path, deep - 1);
       }
@@ -252,6 +267,7 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       // Reviewers run as this user, so a folder of another user is not a review folder.
       const stat = there(dir);
       if (!stat || (uid !== undefined && stat.uid !== uid)) continue;
+      if (linked) link(dir); // also one that ends at a file
       if (linked && !ifThere(() => stats.stat(dir))?.isDirectory()) continue;
       if (/^rev\d+\./.test(entry.name) || there(join(dir, '.we-probe.json'))) look(dir, true);
     }

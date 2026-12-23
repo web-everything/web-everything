@@ -233,6 +233,31 @@ describe('where it looks', () => {
     expect(of(other)).toEqual([]);
   });
 
+  it('a review folder link that only passes through the lane on its way out, or ends at a file in it', () => {
+    mkdirSync(join(base, 'elsewhere'), { recursive: true });
+    link(join(base, 'elsewhere'), join(lane, 'out'));
+    link(join(lane, 'out'), join(base, 'mid'));
+    link(join(base, 'mid'), join(reviews, 'rev9.through'));
+    put(join(lane, 'file.txt'));
+    link(join(lane, 'file.txt'), join(reviews, 'rev9.file'));
+    expect(of(lane)).toEqual([join(reviews, 'rev9.file'), join(reviews, 'rev9.through')]);
+  });
+
+  it('a link to a folder below a lane, among the checkouts and in a pool folder', () => {
+    const copies = [join(around, 'shortcut'), join(poolRoot, 'two', 'tool')];
+    mkdirSync(join(lane, 'src'), { recursive: true });
+    for (const copy of copies) link(join(lane, 'src'), copy);
+    expect(of(lane)).toEqual([...copies].sort());
+  });
+
+  it("a linked worktree whose listed folder is a link into the lane", () => {
+    const tree = join(base, 'elsewhere');
+    mkdirSync(join(lane, 'own'), { recursive: true });
+    link(join(lane, 'own'), tree);
+    put(join(lane, '.git', 'worktrees', 'w', 'gitdir'), `${join(tree, '.git')}\n`);
+    expect(of(lane)).toEqual([tree]);
+  });
+
   it('not in other folders of the temp place', () => {
     link(join(lane, 'node_modules'), join(reviews, 'something', 'node_modules'));
     expect(of(lane)).toEqual([]);
