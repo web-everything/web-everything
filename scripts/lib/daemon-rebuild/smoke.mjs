@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, posix } from 'node:path';
 import { makeGit, verifyRev, OVERLAY_EDGE_RESOLVE_ENV } from './shared.mjs';
-import { candidateSmokeEnv, materializeCandidate, removeCandidate } from './candidate.mjs';
+import { FIRST_CANDIDATE_ADD_TIMEOUT_MS, candidateSmokeEnv, materializeCandidate, removeCandidate } from './candidate.mjs';
 import { hostname } from 'node:os';
 import { pinnedStatus, planRebuild } from './plan.mjs';
 import { makeAuditedTipGate } from './audited-tip.mjs';
@@ -402,6 +402,16 @@ export async function smokeAndAdopt({
     });
     return false;
   };
+  /** Did a comparison smoke fail because the shared budget ran out? Then it judged nothing: no proof for or against any build. */
+  const ranOutOfBudget = (stage, smokeResult) => {
+    const failed = smokeResult ? failedRows(smokeResult) : [];
+    if (!failed.length || !(now() >= deadline || failed.some((r) => /rebuild smoke budget exhausted/.test(String(r.detail))))) return false;
+    alert('smoke-budget-exhausted', {
+      stage, remainingMs: Math.max(0, deadline - now()), totalMs: budget.totalMs, fallbackMinMs: budget.fallbackMinMs, source: budget.source,
+      message: `the ${stage} smoke ran out of the rebuild smoke budget: its result is not used`,
+    });
+    return true;
+  };
   const adoptedState = readRebuildState(root, stEnv).adopted ?? null;
   const adoptedHead = adoptedState?.head ?? null;
 
@@ -486,7 +496,7 @@ export async function smokeAndAdopt({
     if (proven) log.error?.(`daemon-rebuild: smoke reused from ${proven.passedAt} on tree ${identity.tree} (env checks re-run)`);
     // Every smoke of this build (A, then B / C) reuses the lease's own unique path, one after another.
     const candidate = materializeCandidate({
-      root, sha, run, env, path: lease.path, log,
+      root, sha, run, env, path: lease.path, log, ...(freshComparison ? {} : { addTimeoutMs: FIRST_CANDIDATE_ADD_TIMEOUT_MS }),
     });
     if (!candidate.ok) return { worktreeFailed: candidate.reason };
     let smokeResult = null;
@@ -954,7 +964,7 @@ export async function smokeAndAdopt({
         }
         const failedA2 = a2.smokeResult ? failedRows(a2.smokeResult) : [];
         const failedNamesA = new Set(failedA.map((r) => r.name));
-        const reproduced = failedA2.some((r) => failedNamesA.has(r.name) && !isLoadShapedRow(r, env));
+        const reproduced = !ranOutOfBudget('confirm', a2.smokeResult) && failedA2.some((r) => failedNamesA.has(r.name) && !isLoadShapedRow(r, env));
         if (!reproduced) {
           envLoadAlert({ plainMain: 'passed', confirm: failedA2.map((r) => r.name).join(',') || (a2.budgetSkipped ? 'skipped: budget' : a2.worktreeFailed ? `worktree: ${a2.worktreeFailed}` : 'threw') });
           // Plain main passed: adopt it so the clone stays current, keep every overlay, back A off.
@@ -992,7 +1002,7 @@ export async function smokeAndAdopt({
 
   // ── (c) control: smoke the LAST-GOOD build itself — does the harness fail it the same way? ────────────
   const c = budgetAllows('last-good') ? await smokeSha(prevHead, null, 'last-good') : { budgetSkipped: true };
-  const cFailed = c.smokeResult ? failedRows(c.smokeResult) : null;
+  const cFailed = c.smokeResult && !ranOutOfBudget('last-good', c.smokeResult) ? failedRows(c.smokeResult) : null;
   const harnessBroken = !!(cFailed && failsSameChecks(failedA, cFailed));
   if (harnessBroken) {
     if (!c.reused && env[HARNESS_BROKEN_ADOPT_NOT_WORSE_ENV] !== '0') {

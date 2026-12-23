@@ -42,6 +42,7 @@ import * as cloneLocks from '../daemon-clone-lock.mjs';
 import * as rebuildState from '../daemon-rebuild/state.mjs';
 import * as leases from '../daemon-rebuild/lease.mjs';
 import * as adoptions from '../overlay-adoption.mjs';
+import { FIRST_CANDIDATE_ADD_TIMEOUT_MS } from '../daemon-rebuild/candidate.mjs';
 import * as policyCascade from '../policy-cascade.mjs';
 
 // Pre-dates daemonRebuild.skipUnrelated: these tests assert a smoke runs for non-code moves, so pin the knob off.
@@ -1876,6 +1877,61 @@ describe('materializeCandidate — node_modules symlink never reads as tree dirt
     const excludeText = readFileSync(join(cloneDir, '.git', 'info', 'exclude'), 'utf8');
     const lines = excludeText.split('\n').filter((l) => l.trim() === 'node_modules');
     expect(lines.length).toBe(1);
+  });
+});
+
+// Live 2026-12-22: on a busy host the checkout needed 124-411 s; the 120 s limit killed it and threw the rebuild away.
+describe('materializeCandidate — time limit of the checkout', () => {
+  /** A host where the checkout needs `needMs`: git is killed (no output) when its limit is shorter. */
+  const busyHost = (needMs, calls = []) => (args, opts) => {
+    calls.push({ cmd: args.slice(0, 2).join(' '), timeout: opts.timeout, killSignal: opts.killSignal });
+    if (args[0] === 'worktree' && args[1] === 'add' && !(opts.timeout > needMs)) return { status: 1, stdout: '', stderr: '' };
+    return gitRun(args, opts);
+  };
+
+  it('rejects invalid or oversized checkout timeouts before any Git call or candidate cleanup', () => {
+    const root = mktemp('we-candidate-timeout-');
+    const path = join(root, 'candidate');
+    const env = { ...process.env, WE_DAEMON_STATE_DIR: root };
+    writeFile(path, 'keep.txt', 'existing candidate\n');
+    const run = vi.fn(() => ({ status: 1, stdout: '', stderr: 'unexpected Git call' }));
+    const rm = vi.fn();
+
+    [0, -1, 1.5, NaN, Infinity, -Infinity, FIRST_CANDIDATE_ADD_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER, '120000', null, false, {}].forEach((addTimeoutMs) => {
+      const result = materializeCandidate({ root, sha: 'HEAD', run, env, path, rm, addTimeoutMs });
+      expect(result).toEqual({
+        ok: false,
+        reason: `invalid-add-timeout: expected an integer from 1 to ${FIRST_CANDIDATE_ADD_TIMEOUT_MS} ms`,
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(rm).not.toHaveBeenCalled();
+      expect(readFileSync(join(path, 'keep.txt'), 'utf8')).toBe('existing candidate\n');
+      expect(readdirSync(root)).toEqual(['candidate']);
+    });
+  });
+
+  it('a checkout that needs 411 s (the slowest seen live) is not killed', () => {
+    const { cloneDir, env } = makeFixture();
+    const sha = gitOk(cloneDir, ['rev-parse', 'HEAD']).trim();
+    const result = materializeCandidate({ root: cloneDir, sha, run: busyHost(411_000), env, addTimeoutMs: FIRST_CANDIDATE_ADD_TIMEOUT_MS });
+    expect(result).toMatchObject({ ok: true });
+    expect(gitOk(result.path, ['rev-parse', 'HEAD']).trim()).toBe(sha);
+    removeCandidate({ root: cloneDir, path: result.path, run: gitRun, env });
+  });
+
+  it('a hung checkout is still killed inside the build lease, and the other git calls keep the short limit', () => {
+    const { cloneDir, env } = makeFixture();
+    const calls = [];
+    const result = materializeCandidate({ root: cloneDir, sha: 'HEAD', run: busyHost(Infinity, calls), env, addTimeoutMs: FIRST_CANDIDATE_ADD_TIMEOUT_MS });
+    expect(result).toMatchObject({ ok: false, reason: expect.stringMatching(/^worktree-add-failed: .*timeout or kill/) });
+    const add = calls.filter((c) => c.cmd === 'worktree add');
+    expect(add).toHaveLength(1);
+    expect(add[0].killSignal).toBe('SIGKILL');
+    expect(add[0].timeout).toBeLessThanOrEqual(leases.DEFAULT_REBUILD_LEASE_STALE_MS / 2);
+    const others = calls.filter((c) => c.cmd !== 'worktree add');
+    expect(others.length).toBeGreaterThan(0);
+    for (const c of others) expect(c.timeout).toBeLessThanOrEqual(120_000);
   });
 });
 
