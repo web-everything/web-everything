@@ -1,0 +1,49 @@
+{
+  "id": "record-chart",
+  "name": "Record Chart",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A read-only chart of one series of records: bars, columns, a line or parts of a whole. Every figure it draws can also be read as text, and a gap in the data stays a gap. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/record-chart/index.ts",
+  "exports": [
+    "RecordChartElement",
+    "registerRecordChart"
+  ],
+  "tagName": "we-record-chart",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of the chart. Required." },
+    { "name": "form", "type": "string", "description": "bars (default), columns, line or parts." },
+    { "name": "unit", "type": "string", "description": "The unit written after numbers." },
+    { "name": "duration", "type": "string", "description": "Values are seconds, written as largest, two or clock." },
+    { "name": "empty", "type": "string", "description": "What to say when there is no record. Without it the part uses its own words." },
+    { "name": "mark", "type": "number", "description": "A target line on columns and line." },
+    { "name": "mark-label", "type": "string", "description": "The name of the target." },
+    { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only." }
+  ],
+  "properties": [
+    { "name": "labels", "type": "array", "description": "One name per record, in the order shown." },
+    { "name": "values", "type": "array", "description": "One number per record, at the same places." },
+    { "name": "tones", "type": "array", "description": "neutral, info, success, warning or error." },
+    { "name": "texts", "type": "array", "description": "The host's own wording of a value. It states the same number." },
+    { "name": "notes", "type": "array", "description": "A short note per record." },
+    { "name": "coverage", "type": "array", "description": "The used, of and missing counts of a figure." },
+    { "name": "absences", "type": "array", "description": "Why a value is missing." },
+    { "name": "labelAbsences", "type": "array", "description": "Why a label is missing." }
+  ],
+  "webStandards": {
+    "nonTextContent": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+      "usage": "The drawing is hidden from assistive technology and the same figures are given as a list or a table",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    },
+    "apgTable": {
+      "status": "W3C WAI-ARIA APG",
+      "pattern": "A static table for the values",
+      "usage": "Columns and line give a table of label and value behind a native show and hide control",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+    }
+  }
+}
