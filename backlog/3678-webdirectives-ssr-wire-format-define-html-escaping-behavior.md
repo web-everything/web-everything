@@ -38,7 +38,7 @@ they can pass the previous vectors, which contain no CR.
 Each task below requires the full proposed JSON suite for every supported directive, reports skipped
 directives honestly, and records the passing revision before this rollout is considered complete:
 
-- [ ] **FUI-SSR-NODE-CR**: update `plugs/webdirectives/ssr/nodeReferenceRenderer.ts` to preserve CR in
+- [ ] **FUI-SSR-NODE-CR**: update `frontierui:plugs/webdirectives/ssr/nodeReferenceRenderer.ts` to preserve CR in
   values and keys as `&#13;`, hash original keys, reject NUL/isolated-surrogate keys before any region write,
   and keep expression-like data literal. Reproduce the two reported failures and grade all new vectors.
 - [ ] **FUI-SSR-GO-ESCAPING**: audit the Go renderer (#2755), fix any six-character escaping or invalid-key
