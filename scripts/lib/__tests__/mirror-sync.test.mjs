@@ -59,7 +59,7 @@ function assertNoGc(f) {
       expect(args).toEqual(expect.arrayContaining(['-c', 'gc.auto=0', 'maintenance.auto=false']));
       expect(args[args.indexOf('gc.auto=0') - 1]).toBe('-c');
       expect(args[args.indexOf('maintenance.auto=false') - 1]).toBe('-c');
-      expect(options).toMatchObject({ timeoutMs: f.fetchTimeoutMs });
+      expect(options).toMatchObject({ timeoutMs: f.expectedFetchTimeoutMs ?? f.fetchTimeoutMs });
     }
   }
 }
@@ -298,6 +298,78 @@ const packCalls = f => f.run.mock.calls.filter(([args]) => args.includes('mainte
 const seed = (f, value) => writeFileSync(join(f.stateDir, 'mirror-sync.json'), JSON.stringify(value));
 
 describe('syncMirror loose-object packing', () => {
+  it('90s fetch plus a 100s pack shares the remaining tick budget and releases the lease', async () => {
+    const f = fixture();
+    let elapsed = 0;
+    const run = f.run.getMockImplementation();
+    f.run.mockImplementation(async (args, options) => {
+      const duration = args.includes('fetch') ? 90_000 : args.includes('maintenance') ? 100_000 : 0;
+      elapsed += Math.min(duration, options.timeoutMs);
+      if (duration > options.timeoutMs) return { status: null, error: new Error('ETIMEDOUT') };
+      return run(args, options);
+    });
+    expect(await f.sync({ remainingMs: () => 120_000 - elapsed }, { logLines: 2 }))
+      .toEqual({ status: 'synced' });
+    expect(packCalls(f)).toHaveLength(1);
+    expect(packCalls(f)[0][1]).toEqual({ timeoutMs: 30_000 });
+    expect(elapsed).toBe(120_000);
+    expect(state(f).value).toEqual({ lastSyncAt: START });
+    expect(readdirSync(f.stateDir)).toEqual(['mirror-sync.json']);
+    expect(f.emit).toHaveBeenCalledWith({ type: 'mirror-pack-failed', reason: 'pack failed' });
+    f.run.mockImplementation(run);
+    f.now += INTERVAL;
+    await f.sync({ remainingMs: () => 120_000 });
+    expect(state(f).value).toEqual({ lastSyncAt: f.now, lastPackAt: f.now });
+  });
+
+  it('a slow probe reduces the fetch timeout and leaves no lease or sync state on exhaustion', async () => {
+    const f = fixture();
+    let elapsed = 0;
+    f.expectedFetchTimeoutMs = 75_000;
+    f.run.mockImplementation(async (args, options) => {
+      if (args.includes('rev-parse')) {
+        elapsed += 45_000;
+        return f.bare;
+      }
+      elapsed += Math.min(90_000, options.timeoutMs);
+      return { status: null, error: new Error('ETIMEDOUT') };
+    });
+    expect(await f.sync({ remainingMs: () => 120_000 - elapsed })).toMatchObject({ status: 'failed' });
+    expect(fetchCalls(f)[0][1]).toEqual({ timeoutMs: 75_000 });
+    expect(packCalls(f)).toHaveLength(0);
+    expect(elapsed).toBe(120_000);
+    expect(readdirSync(f.stateDir)).toEqual([]);
+  });
+
+  it('both pack passes can succeed with decreasing timeouts inside one budget', async () => {
+    const f = fixture();
+    let remaining = 40_000;
+    f.fetchTimeoutMs = 40_000;
+    f.onPack = () => { remaining -= 10_000; return f.packResult; };
+    expect(await f.sync({ remainingMs: () => remaining })).toEqual({ status: 'synced' });
+    expect(packCalls(f).map(([, options]) => options.timeoutMs)).toEqual([40_000, 30_000]);
+    expect(state(f).value).toEqual({ lastSyncAt: START, lastPackAt: START });
+  });
+
+  it('recomputes the budget before the second pack and never turns an exhausted budget into an unlimited timeout', async () => {
+    const f = fixture();
+    let remaining = 40_000;
+    f.onPack = () => { remaining = 0; return f.packResult; };
+    // Fetch is immediate; its timeout must share the same bound as maintenance.
+    f.fetchTimeoutMs = 40_000;
+    expect(await f.sync({ remainingMs: () => remaining }, { logLines: 2 })).toEqual({ status: 'synced' });
+    expect(packCalls(f)).toHaveLength(1);
+    expect(state(f).value).toEqual({ lastSyncAt: START });
+    expect(readdirSync(f.stateDir)).toEqual(['mirror-sync.json']);
+  });
+
+  it.each([0, 0.5, -1, NaN])('no Git call starts with an exhausted or invalid remaining budget (%s)', async remaining => {
+    const f = fixture();
+    expect(await f.sync({ remainingMs: () => remaining })).toMatchObject({ status: 'failed' });
+    expect(f.run).not.toHaveBeenCalled();
+    expect(readdirSync(f.stateDir)).toEqual([]);
+  });
+
   it('due: exactly two pack calls after the fetch, exact args and timeout, then records lastPackAt', async () => {
     const f = fixture();
     f.onPack = () => {
@@ -572,6 +644,83 @@ describe('resolveMirrorSyncPolicy', () => {
 
 describe('mirrorSyncForTick', () => {
   it.each([
+    ['platform budget', {}, {}, 40_000],
+    ['explicit tool budget', { tickBudgetMs: 10_000 }, {}, 20_000],
+    ['environment ceiling', {}, { WE_HEALTH_TICK_KILL_CEILING_MS: '50000' }, 30_000],
+  ])('uses the parent watchdog settings for %s, even when the tick has merged defaults', async (_label, rawConfig, extraEnv, budget) => {
+    const f = fixture();
+    const prefs = join(f.stateDir, 'preferences.json');
+    writeFileSync(prefs, JSON.stringify({ healthWatchTickWatchdog: { tickBudgetMs: 20_000 } }));
+    writeFileSync(join(f.stateDir, 'config.json'), JSON.stringify(rawConfig));
+    f.expectedFetchTimeoutMs = budget;
+    expect(await mirrorSyncForTick({
+      now: START, config: { tickBudgetMs: 60_000, ...rawConfig },
+      env: { WE_POLICY_CASCADE_LOG: '0', WE_PLATFORM_PREFERENCES_FILE: prefs, WE_MIRROR_PATH: f.mirrorPath, ...extraEnv },
+      deps: { stateDir: f.stateDir, run: f.run, log: vi.fn(), emit: f.emit, uptime: () => 0 },
+    })).toEqual({ status: 'synced' });
+    expect(f.run.mock.calls.map(([, options]) => options.timeoutMs)).toEqual([budget, budget, budget, budget]);
+    expect(state(f).value).toEqual({ lastSyncAt: START, lastPackAt: START });
+  });
+
+  it('an already spent worker budget defers the mirror without Git or a stranded lease', async () => {
+    const f = fixture();
+    expect(await mirrorSyncForTick({
+      now: START, env: {
+        WE_POLICY_CASCADE_LOG: '0', WE_PLATFORM_PREFERENCES_FILE: join(f.stateDir, 'absent.json'),
+        WE_MIRROR_PATH: f.mirrorPath,
+      },
+      deps: { stateDir: f.stateDir, run: f.run, log: vi.fn(), emit: f.emit, uptime: () => 121 },
+    })).toMatchObject({ status: 'failed' });
+    expect(f.run).not.toHaveBeenCalled();
+    expect(readdirSync(f.stateDir)).toEqual([]);
+  });
+
+  it('unreadable watchdog settings cannot grant a fresh mirror budget', async () => {
+    const f = fixture();
+    writeFileSync(join(f.stateDir, 'config.json'), '{torn');
+    await expect(mirrorSyncForTick({
+      now: START, env: {
+        WE_POLICY_CASCADE_LOG: '0', WE_PLATFORM_PREFERENCES_FILE: join(f.stateDir, 'absent.json'),
+        WE_MIRROR_PATH: f.mirrorPath,
+      },
+      deps: { stateDir: f.stateDir, run: f.run, log: vi.fn(), emit: f.emit, uptime: () => 0 },
+    })).rejects.toThrow();
+    expect(f.run).not.toHaveBeenCalled();
+    expect(readdirSync(f.stateDir)).toEqual(['config.json']);
+  });
+
+  it('wires the idle watchdog budget through real sync, including worker startup and earlier probes', async () => {
+    const f = fixture();
+    let uptime = 85;
+    const run = f.run.getMockImplementation();
+    f.run.mockImplementation(async (args, options) => {
+      expect(options.timeoutMs).toBeLessThanOrEqual(35_000);
+      if (args.includes('fetch')) uptime += 10;
+      if (args.includes('maintenance')) {
+        expect(options.timeoutMs).toBe(25_000);
+        uptime += options.timeoutMs / 1000;
+        return { status: null, error: new Error('ETIMEDOUT') };
+      }
+      return run(args, options);
+    });
+    // The watchdog is 180s on an idle host. Reserve 60s for the rest of the tick.
+    // Startup/prior probes have already spent 85s, leaving 35s for the mirror.
+    f.fetchTimeoutMs = 35_000;
+    expect(await mirrorSyncForTick({
+      now: START, config: {}, env: {
+        WE_POLICY_CASCADE_LOG: '0',
+        WE_PLATFORM_PREFERENCES_FILE: join(f.stateDir, 'absent-preferences.json'),
+        WE_MIRROR_PATH: f.mirrorPath,
+      },
+      deps: { stateDir: f.stateDir, run: f.run, log: vi.fn(), emit: f.emit, uptime: () => uptime },
+    })).toEqual({ status: 'synced' });
+    expect(uptime).toBe(120);
+    expect(packCalls(f)).toHaveLength(1);
+    expect(state(f).value).toEqual({ lastSyncAt: START });
+    expect(readdirSync(f.stateDir)).toEqual(['mirror-sync.json']);
+  });
+
+  it.each([
     ['dryRun', { dryRun: true, fixtureTick: false }],
     ['fixtureTick', { dryRun: false, fixtureTick: true }],
   ])('%s: returns null and calls nothing, including policy resolution', async (_label, mode) => {
@@ -594,15 +743,16 @@ describe('mirrorSyncForTick', () => {
         WE_PLATFORM_PREFERENCES_FILE: join(f.stateDir, 'absent-preferences.json'),
         WE_MIRROR_PATH: f.mirrorPath, WE_MIRROR_SYNC_INTERVAL_MS: '6000', WE_MIRROR_SYNC_TIMEOUT_MS: '7000',
       },
-      deps: { syncMirror: sync, stateDir: f.stateDir, run: f.run, exists: f.exists, log, emit: f.emit },
+      deps: { syncMirror: sync, stateDir: f.stateDir, run: f.run, exists: f.exists, log, emit: f.emit, uptime: () => 0 },
     });
     expect(result).toEqual({ status: 'synced' });
-    expect(cascadePolicy).toHaveBeenCalledTimes(1);
+    expect(cascadePolicy).toHaveBeenCalledTimes(2);
     expect(sync).toHaveBeenCalledTimes(1);
     expect(sync).toHaveBeenCalledWith(expect.objectContaining({
       mirrorPath: f.mirrorPath, intervalMs: 6000, fetchTimeoutMs: 7000, now: f.now,
       stateDir: f.stateDir, run: f.run, exists: f.exists, log, emit: f.emit,
     }));
+    expect(sync.mock.calls[0][0].remainingMs()).toBe(120_000);
     expect(f.run).not.toHaveBeenCalled();
   });
 
@@ -616,11 +766,11 @@ describe('mirrorSyncForTick', () => {
         WE_PLATFORM_PREFERENCES_FILE: join(f.stateDir, 'absent-preferences.json'),
         WE_MIRROR_PATH: f.mirrorPath,
       },
-      deps: { stateDir: f.stateDir, run: f.run, exists: f.exists, log, emit: f.emit },
+      deps: { stateDir: f.stateDir, run: f.run, exists: f.exists, log, emit: f.emit, uptime: () => 0 },
     })).toMatchObject({ status: 'synced' });
     expect(fetchCalls(f)).toHaveLength(1);
     expect(state(f).value.lastSyncAt).toBe(START);
-    expect(log).toHaveBeenCalledTimes(1);
-    expect(log.mock.calls[0][0]).toContain('synced');
+    expect(log).toHaveBeenCalledTimes(3);
+    expect(log.mock.calls.at(-1)[0]).toContain('synced');
   });
 });

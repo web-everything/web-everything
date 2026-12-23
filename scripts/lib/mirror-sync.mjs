@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { cascadePolicy } from './policy-cascade.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
+import { resolveTickWatchdogLimit } from '../conveyor/health-watch-tick-limit.mjs';
 
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const nonemptyPath = value => typeof value === 'string' && value.trim().length > 0
@@ -54,7 +55,7 @@ export async function syncMirror({
   packIntervalMs = 21_600_000,
   // Four sequential Git calls may each consume their full timeout before the lease is released.
   lockStale = 4 * fetchTimeoutMs + 60_000, run = runGit, exists = existsSync,
-  log = console.error, emit = () => {},
+  log = console.error, emit = () => {}, remainingMs = () => Infinity,
 } = {}) {
   let owned = false;
   let result;
@@ -63,6 +64,14 @@ export async function syncMirror({
   const lockPath = join(stateDir, 'mirror-sync.lock');
   const guardPath = `${lockPath}.guard`;
   const statePath = join(stateDir, 'mirror-sync.json');
+  // Share the caller's remaining budget across the probe, fetch and both pack passes.
+  // A zero spawnSync timeout means unlimited, so refuse exhausted/invalid budgets.
+  const gitTimeoutMs = () => {
+    const timeoutMs = Math.min(fetchTimeoutMs, Math.floor(remainingMs()));
+    if (!positiveInteger(timeoutMs)) throw new Error('mirror refresh deadline exhausted');
+    return timeoutMs;
+  };
+  const runWithinBudget = args => run(args, { timeoutMs: gitTimeoutMs() });
   const finish = async (status, reason) => {
     result = { status };
     // Never log child output: authentication failures may contain credentials.
@@ -76,10 +85,11 @@ export async function syncMirror({
   const packLooseObjects = async () => {
     try {
       const args = [`--git-dir=${mirrorPath}`, 'maintenance', 'run', '--task=loose-objects', '--quiet'];
+      gitTimeoutMs(); // Do not scan the object store when maintenance is already out of time.
       const before = looseObjects(mirrorPath);
       let packed = true;
       for (let pass = 0; packed && pass < 2; pass += 1) {
-        const outcome = await run([...args], { timeoutMs: fetchTimeoutMs });
+        const outcome = await runWithinBudget([...args]);
         packed = !outcome?.error && outcome?.status === 0;
       }
       // Git skips a locked repository and still exits 0, so exit status alone proves nothing:
@@ -133,11 +143,11 @@ export async function syncMirror({
     }
     if (!exists(mirrorPath)) return await finish('skipped-missing', 'missing');
     const args = [`--git-dir=${mirrorPath}`, '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'];
-    const bare = await run([...args, 'rev-parse', '--is-bare-repository'], { timeoutMs: fetchTimeoutMs });
+    const bare = await runWithinBudget([...args, 'rev-parse', '--is-bare-repository']);
     if (bare?.error || bare?.status !== 0 || String(bare.stdout).trim() !== 'true') {
       return await finish('skipped-invalid', 'invalid');
     }
-    const fetched = await run([...args, 'fetch', '--prune', '--no-auto-gc'], { timeoutMs: fetchTimeoutMs });
+    const fetched = await runWithinBudget([...args, 'fetch', '--prune', '--no-auto-gc']);
     if (fetched?.error || fetched?.status !== 0) return await finish('failed', 'fetch failed; retry next tick');
     // Absent, unreadable or future timestamps are not evidence of a pack.
     if (!Number.isFinite(lastPackAt) || lastPackAt > now) lastPackAt = undefined;
@@ -172,8 +182,23 @@ export async function syncMirror({
 export async function mirrorSyncForTick({ dryRun, fixtureTick, now, config, env, deps = {} } = {}) {
   if (dryRun || fixtureTick) return null;
   const { value } = resolveMirrorSyncPolicy({ config, env, log: deps.log });
+  // Match the parent's raw settings: the tick's merged defaults can mask a shorter
+  // platform watchdog budget. Missing config uses the same standard/platform policy.
+  let watchdogConfig = {};
+  try { watchdogConfig = JSON.parse(readFileSync(join(deps.stateDir, 'config.json'), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  // Load can only extend the parent's deadline. Use the idle lower bound and reserve
+  // one normal tick budget for state persistence, lease cleanup and the remaining work.
+  const watchdog = resolveTickWatchdogLimit({
+    config: watchdogConfig, env, readLoad: () => ({ load1: 0, cores: 1 }),
+    log: line => (deps.log ?? console.error)(`mirror-sync budget: ${line}`),
+  });
+  const uptime = deps.uptime ?? (() => process.uptime());
   return (deps.syncMirror ?? syncMirror)({
     ...value, now, stateDir: deps.stateDir,
+    // Worker uptime includes module loading and probes before this call; cadence's
+    // injected wall clock must never grant extra watchdog time.
+    remainingMs: () => watchdog.killAfterMs - watchdog.value.tickBudgetMs - uptime() * 1000,
     ...(deps.run ? { run: deps.run } : {}),
     ...(deps.exists ? { exists: deps.exists } : {}),
     ...(deps.log ? { log: deps.log } : {}),
