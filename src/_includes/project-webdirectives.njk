@@ -521,7 +521,10 @@ declare const customComments: CustomCommentRegistry;
             so that the bytes are the same in every language. A value that already looks escaped is escaped again, because it is text. The
             template's own markup is not data and is not escaped. A renderer MUST NOT offer an option that turns this
             off. <code>key-hash</code> is computed over the keys before escaping. An attribute that
-            holds a value MUST be written with quotes. Escaping does not make a value safe everywhere: for example, not in
+            holds a value MUST be written with quotes. Data containing expression delimiters such as
+            <code>{% raw %}{{otherField}}{% endraw %}</code> MUST remain literal text: neither the server nor the
+            hydrating client may parse server-emitted values or keys as expressions, including during an explicit upgrade.
+            Escaping does not make a value safe everywhere: for example, not in
             a script, a style, an event handler attribute, a link address, <code>srcdoc</code>, a tag name or an attribute
             name.
         </li>

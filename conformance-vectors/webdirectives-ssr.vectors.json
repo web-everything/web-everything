@@ -58,6 +58,54 @@
       "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;</p>\n<!-- /control:if -->"
     },
     {
+      "id": "webdirectives-ssr/switch/value-escaped",
+      "description": "The selected switch branch escapes resolved values in text and attributes, including CR and literal entity text; inactive branches remain absent.",
+      "input": "<template is=\"switch\" value=\"status\"><case when=\"active\"><p title=\"{{note}}\">{{note}}</p></case><case when=\"idle\"><p>INACTIVE</p></case></template>",
+      "data": {
+        "status": "active",
+        "note": "<b title=\"x\">A & B's</b>\r&amp;"
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/resource-loader/value-escaped",
+      "description": "Resolved resource data is escaped in text and attributes, including CR and literal entity text.",
+      "input": "<template is=\"resource:loader\" name=\"user-profile\"><user-card title=\"{{profile.name}}\">{{profile.name}}</user-card></template>",
+      "data": {
+        "profile": {
+          "name": "<b title=\"x\">A & B's</b>\r&amp;"
+        }
+      },
+      "expectedHtml": "<!-- resource:loader name=\"user-profile\" -->\n<user-card title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</user-card>\n<!-- /resource:loader -->"
+    },
+    {
+      "id": "webdirectives-ssr/defer/placeholder-value-escaped",
+      "description": "The server-rendered defer placeholder escapes values in text and attributes, including CR and literal entity text; deferred content remains absent.",
+      "input": "<template is=\"defer\" on=\"visible\"><placeholder><p title=\"{{note}}\">{{note}}</p></placeholder><content><article>DEFERRED</article></content></template>",
+      "data": {
+        "note": "<b title=\"x\">A & B's</b>\r&amp;"
+      },
+      "expectedHtml": "<!-- defer on=\"visible\" -->\n<p title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</p>\n<!-- /defer -->"
+    },
+    {
+      "id": "webdirectives-ssr/for-each/expression-like-data",
+      "description": "Expression-like keys and values, including delimiters assembled from adjacent values, are emitted verbatim in text and attributes, never evaluated a second time.",
+      "input": "<template is=\"for-each\" items=\"users\" key=\"id\"><p title=\"{{name}}\">{{name}}|{{left}}{{right}}</p></template>",
+      "data": {
+        "users": [
+          {
+            "id": "{{otherField}}",
+            "name": "{{otherField}}",
+            "left": "{",
+            "right": "{otherField}}",
+            "otherField": "SECOND_PASS"
+          }
+        ],
+        "otherField": "SECOND_PASS"
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users\" key=\"id\" count=\"1\" key-hash=\"aae9a3e3\" -->\n<p title=\"{{otherField}}\" data-key=\"{{otherField}}\">{{otherField}}|{{otherField}}</p>\n<!-- /control:for-each -->"
+    },
+    {
       "id": "webdirectives-ssr/for-each/carriage-returns-preserved",
       "description": "CR, LF, CRLF and literal character-reference text retain distinct identities in keys, text and attributes. CR is written as &#13;, LF is unchanged, and key-hash uses the original keys without line-ending normalization.",
       "input": "<template is=\"for-each\" items=\"xs\" key=\"id\"><p title=\"{{id}}\">{{id}}</p></template>",

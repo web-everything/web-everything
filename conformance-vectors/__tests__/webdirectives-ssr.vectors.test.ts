@@ -55,6 +55,44 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     }
   });
 
+  const directives = [...new Set(webdirectivesSsrSuite.vectors.map((v) => /<template is="([^"]+)"/.exec(v.input)![1]))];
+  it.each(directives)('every interpolating directive has a metacharacter escaping golden: %s', (directive) => {
+    const vectors = webdirectivesSsrSuite.vectors.filter((v) => v.input.startsWith(`<template is="${directive}"`));
+    const interpolating = vectors.filter((v) => /{{[^}]+}}/.test(v.input));
+    expect(interpolating.length, `${directive}: add an interpolating case before claiming escaping coverage`).toBeGreaterThan(0);
+    const covered = interpolating.filter((v) => {
+      // for-each expressions resolve against each item; other directives use the render context.
+      const items = v.data[/\bitems="([^"]+)"/.exec(v.input)?.[1] ?? ''];
+      const contexts = directive === 'for-each' && Array.isArray(items) ? items : [v.data];
+      const paths = [...v.input.matchAll(/{{\s*([\w.]+)\s*}}/g)].map((m) => m[1].split('.'));
+      return paths.some((path) => contexts.some((context) => {
+        const value = path.reduce<unknown>((current, key) =>
+          current !== null && typeof current === 'object' ? (current as Record<string, unknown>)[key] : undefined, context);
+        if (typeof value !== 'string' || !['&', '<', '>', '"', "'"].every((c) => value.includes(c))) return false;
+        const escaped = value.replace(/[&<>"'\r]/g, (c) =>
+          ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '\r': '&#13;' })[c]!);
+        expect(v.expectedHtml, v.id).toContain(escaped);
+        expect(v.expectedHtml, v.id).not.toContain(value);
+        return true;
+      }));
+    });
+    expect(covered.length, `${directive}: missing interpolated data containing &, <, >, double and single quotes`).toBeGreaterThan(0);
+  });
+
+  it('expression-like values and keys are emitted verbatim without a second interpolation pass', () => {
+    const vector = webdirectivesSsrSuite.vectors.find((v) => v.id === 'webdirectives-ssr/for-each/expression-like-data')!;
+    expect(vector).toBeDefined();
+    expect(vector.data).toEqual({
+      users: [{ id: '{{otherField}}', name: '{{otherField}}', left: '{', right: '{otherField}}', otherField: 'SECOND_PASS' }],
+      otherField: 'SECOND_PASS',
+    });
+    expect(vector.expectedHtml).toBe(
+      `<!-- control:for-each items="users" key="id" count="1" key-hash="${djb2KeyHash('{{otherField}}')}" -->\n` +
+      '<p title="{{otherField}}" data-key="{{otherField}}">{{otherField}}|{{otherField}}</p>\n<!-- /control:for-each -->',
+    );
+    expect(vector.expectedHtml).not.toContain('SECOND_PASS');
+  });
+
   it('every keyed for-each item carries a data-key attribute (the only key channel)', () => {
     const feKeyed = webdirectivesSsrSuite.vectors.find(
       (v) => v.id === 'webdirectives-ssr/for-each/keyed-items-expanded',

@@ -473,7 +473,9 @@ boundary observe the difference?*
    after the check that it states; a renderer that cannot do the check escapes the value or does not implement it.
    `key-hash` is computed over the keys before escaping and without normalizing line endings. Projected keys
    containing NUL or isolated UTF-16 surrogates are rejected before the keyed region is emitted; HTML cannot
-   preserve them. The exact text is in the wire format; the escaping vectors pin the bytes.
+   preserve them. Expression-like values and keys stay literal; neither server rendering nor client hydration
+   (including an explicit upgrade) parses them a second time. The exact text is in the wire format; the escaping
+   vectors pin the bytes for every represented directive, including deferred placeholders and resolved resources.
 
 **Lineage:** #3534/#3678 (point 6: follows from the rule of Web Expressions that a server emits values as plain
 text) · #2030 (foundational call — the five prepped "forks" collapse: four are conforming black-box

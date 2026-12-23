@@ -840,6 +840,7 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
         <li><strong>Marker scanning:</strong> Client scans the DOM for hydration markers (comment nodes matching <code>&lt;!--expr:...--&gt;</code>, <code>data-expr</code> attributes, or JSON hydration maps) and associates them with reactive bindings.</li>
         <li><strong>Parser registration:</strong> Expression parsers (<code>CustomTextNodeParser</code>, <code>CustomExpressionParser</code>) MUST be registered before hydration begins.</li>
         <li><strong>No re-render:</strong> If the server output matches the current data, the client MUST NOT re-render — it only attaches listeners for future updates.</li>
+        <li><strong>Values stay literal:</strong> The client MUST NOT parse server-emitted values or keys as expressions, even when they contain expression delimiters, including on HTML insertion or an explicit expression upgrade; bindings come from the authoring source and hydration markers.</li>
         <li><strong>Cloak removal:</strong> If the server used the CSS cloak strategy as a fallback, the client removes <code>[cloak]</code> attributes after upgrade (same as client-only flow).</li>
     </ul>
 
