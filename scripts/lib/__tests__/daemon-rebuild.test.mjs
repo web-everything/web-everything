@@ -1889,6 +1889,28 @@ describe('materializeCandidate — time limit of the checkout', () => {
     return gitRun(args, opts);
   };
 
+  it('rejects invalid or oversized checkout timeouts before any Git call or candidate cleanup', () => {
+    const root = mktemp('we-candidate-timeout-');
+    const path = join(root, 'candidate');
+    const env = { ...process.env, WE_DAEMON_STATE_DIR: root };
+    writeFile(path, 'keep.txt', 'existing candidate\n');
+    const run = vi.fn(() => ({ status: 1, stdout: '', stderr: 'unexpected Git call' }));
+    const rm = vi.fn();
+
+    [0, -1, 1.5, NaN, Infinity, -Infinity, FIRST_CANDIDATE_ADD_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER, '120000', null, false, {}].forEach((addTimeoutMs) => {
+      const result = materializeCandidate({ root, sha: 'HEAD', run, env, path, rm, addTimeoutMs });
+      expect(result).toEqual({
+        ok: false,
+        reason: `invalid-add-timeout: expected an integer from 1 to ${FIRST_CANDIDATE_ADD_TIMEOUT_MS} ms`,
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(rm).not.toHaveBeenCalled();
+      expect(readFileSync(join(path, 'keep.txt'), 'utf8')).toBe('existing candidate\n');
+      expect(readdirSync(root)).toEqual(['candidate']);
+    });
+  });
+
   it('a checkout that needs 411 s (the slowest seen live) is not killed', () => {
     const { cloneDir, env } = makeFixture();
     const sha = gitOk(cloneDir, ['rev-parse', 'HEAD']).trim();

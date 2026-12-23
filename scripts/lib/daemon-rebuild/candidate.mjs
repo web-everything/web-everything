@@ -64,13 +64,18 @@ export const FIRST_CANDIDATE_ADD_TIMEOUT_MS = 10 * 60_000;
  * per-worktree; git resolves it from `--git-common-dir`, confirmed empirically — a PRIVATE per-worktree
  * `info/exclude` file is never even read), so every worktree's status reads the symlink as ignored, exactly
  * like the tracked `.gitignore` already treats the real directory.
- * @param {{root:string, sha:string, run:typeof gitRun, env?:NodeJS.ProcessEnv, path?:string}} o
+ * `addTimeoutMs` defaults to 120_000 and must be a positive integer no greater than
+ * {@link FIRST_CANDIDATE_ADD_TIMEOUT_MS}. Invalid limits refuse before any Git call or candidate cleanup.
+ * @param {{root:string, sha:string, run:typeof gitRun, env?:NodeJS.ProcessEnv, path?:string, addTimeoutMs?:number}} o
  * @returns {{ok:true, path:string}|{ok:false, reason:string}}
  */
 export function materializeCandidate({
   root, sha, run, env, path = candidateWorktreePath(root, env), pidAlive = defaultPidAlive, rm = rmSync, log,
   addTimeoutMs = 120_000,
 }) {
+  if (!Number.isSafeInteger(addTimeoutMs) || addTimeoutMs <= 0 || addTimeoutMs > FIRST_CANDIDATE_ADD_TIMEOUT_MS) {
+    return { ok: false, reason: `invalid-add-timeout: expected an integer from 1 to ${FIRST_CANDIDATE_ADD_TIMEOUT_MS} ms` };
+  }
   const git = makeGit({ run, cwd: root, env, timeoutMs: 120_000 });
   // Live 2026-10-26 (wev-fix-daemon): a killed attempt left its candidate LOCKED ("initializing"), and the rebuild
   // could never adopt again. Reclaim OUR OWN dead-owner leftovers first; a live or unknown owner is never touched.
