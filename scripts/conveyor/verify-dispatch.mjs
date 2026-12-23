@@ -133,6 +133,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { homedir, loadavg, cpus } from 'node:os';
 import { smokeLoadFactor } from '../lib/daemon-live-smoke.mjs';
+import { diskFloorAdmission } from '../lib/disk-floor.mjs';
 import { loadVerifyRecoverySettings } from '../lib/verify-recovery-settings.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { readVerifyMarker, VERIFY_FILENAME, verifyFinishBody, verificationInfrastructureFailure, VERIFY_MARKER_NONCE_ENV, markerNonceSuffix } from '../lib/lane-verify.mjs';
@@ -865,7 +866,7 @@ export function readLaneState(dir) {
  */
 export async function runVerifyDispatch({ dryRun = false, spawnGate = spawnGateBounded, poolRoot = POOL_ROOT,
   inFlight = null, awaitSettle = true, maxInFlight = resolveMaxInFlight(process.env), onSettled = null,
-  launchGate = null, killJobGate = null, laneHeld = null,
+  launchGate = null, killJobGate = null, laneHeld = null, diskFloor = diskFloorAdmission,
 } = {}) {
   const deferred = [];
   const superseded = [];
@@ -955,7 +956,14 @@ export async function runVerifyDispatch({ dryRun = false, spawnGate = spawnGateB
   // PR 4764 round 10 — the budget is spent only by gates actually started this sweep: a lane deferred as held below
   // takes no slot from the healthy lane after it. Once the budget is full the rest wait for a later tick unchecked.
   let started = 0;
+  // Disk floor: one question per sweep. A held request keeps its marker, so the next sweep asks again; nothing failed.
+  const floor = diskFloor({ gate: 'verify-dispatch', kind: 'verify' });
+  if (!floor.admit) log(`  ⏸ ${pending.length} verify request(s) wait — ${floor.why}`);
   const settlements = pending.map(({ pool, lane, dir, headSha, suites, marker }) => {
+    if (!floor.admit) {
+      deferred.push({ pool, lane, sha: headSha, reason: 'disk-floor', why: floor.why });
+      return Promise.resolve();
+    }
     if (started >= budget) {
       deferred.push({ pool, lane, sha: headSha, reason: 'max-in-flight' });
       return Promise.resolve();

@@ -1347,7 +1347,7 @@ export async function tick(flags = {}, { collectInventory = collectCredentialInv
   // xegykal — the session watchdog (its own interval, every-tick probe; see probeSessionWatchdog).
   probes.sessionWatchdog = attempt('sessionWatchdog', () => probeSessionWatchdog({ dir, now, config, processes: probes.processes, flags }));
   if (probes.sessionWatchdog?.configError) probeErrors.sessionWatchdogConfig = probes.sessionWatchdog.configError;
-  probes.diskSpace = attempt('diskSpace', () => probeDiskSpace({ path: REPO_ROOT }));
+  probes.diskSpace = attempt('diskSpace', () => probeDiskSpace({ path: REPO_ROOT, floor: true }));
   probes.machineLoad = attempt('machineLoad', () => (flags['machine-load-fixture']
     ? JSON.parse(readFileSync(flags['machine-load-fixture'], 'utf8'))
     : probeMachineLoad()));
