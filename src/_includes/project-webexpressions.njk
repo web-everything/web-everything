@@ -849,7 +849,7 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
     <h3 id="ssr-contract">SSR Contract</h3>
     <p>
         This section defines the server-side rendering contract for <strong>Web Expressions</strong>.
-        A compliant SSR implementation MUST resolve expressions at render time and emit hydration markers
+        A compliant SSR implementation MUST resolve expressions at render time, and SHOULD emit hydration markers
         so the client can rebind reactive updates without re-rendering.
     </p>
 

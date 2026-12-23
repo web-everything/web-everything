@@ -27,6 +27,8 @@
 <we-code-view><pre><code class="language-typescript">// Register a policy in the injector.
 // Approved HTML counts as your own text, so a policy for user content also removes what could start
 // a directive or an expression. The default options of DOMPurify keep templates and data-* attributes.
+// One thing stays: expression delimiters in text and in attributes. So never name a tree that holds
+// this HTML in an explicit upgrade, such as customTextNodes.upgrade(el).
 trustedTypesRegistry.define('sanitize-user-content', {
     createHTML: (input) => DOMPurify.sanitize(input, {
         FORBID_TAGS: ['template'],
