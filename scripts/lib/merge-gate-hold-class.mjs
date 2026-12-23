@@ -13,7 +13,8 @@ import { PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
 import { readDeclaredSettings } from './settings-files.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { ciJobLogApiArgs } from './gh-ci-log.mjs';
-import { advisoryCoversHead, latestAdvisory, trustedAdvisoryComments } from './advisory-labels.mjs';
+import { advisoryCoversHead, latestAdvisory } from './advisory-labels.mjs';
+import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
 import { ADVISORY_NOTE_MARKER } from '../conveyor/advisory-round-count.mjs';
 
 const statuses = new Set(['pass', 'hold', 'fail-closed', 'queue', 'enqueue', 'skipped-by-policy']);
@@ -59,7 +60,7 @@ const HEAD_MARKER = /<!--\s*reviewed-sha:\s*([0-9a-f]+)\s*-->|^Net basis: `[0-9a
 function headAlreadyReviewed({ comments, headRefOid }) {
   if (!Array.isArray(comments)) return true;
   let unpinned = false;
-  for (const c of trustedAdvisoryComments(comments)) {
+  for (const c of comments.filter(c => isTrustedMarkerAuthor(c))) {
     const body = String(c?.body ?? '');
     if ([...body.matchAll(HEAD_MARKER)].some(m => advisoryCoversHead({ head: m[1] ?? m[2] }, headRefOid))) return true;
     if (body.trimStart().startsWith(ADVISORY_NOTE_MARKER)) unpinned = !latestAdvisory([c]);
