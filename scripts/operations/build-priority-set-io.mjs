@@ -33,7 +33,7 @@ const GUARD_DEPENDENCY_BASENAMES = new Set([
   'build-queue.mjs', 'command-redact.mjs', 'constellation-repos.mjs',
   'container-exec.mjs', 'coordination-root.mjs', 'daemon-clone-layout.mjs',
   'daemon-events.mjs', 'daemon-last-good.mjs', 'declared-homes.mjs',
-  'delivery-priority.mjs', 'dispatch-lane.mjs', 'dispatch-task-type.mjs',
+  'delivery-priority.mjs', 'disk-floor.mjs', 'dispatch-lane.mjs', 'dispatch-task-type.mjs',
   'dispatch-throttle.mjs', 'drain-lock.mjs', 'file-locks.mjs',
   'finished-ci-cache.mjs', 'forge-cache-prune.mjs', 'forge-exec-bases.mjs',
   'forge-exec-limits.mjs', 'forge-exec-manifest.mjs', 'forge-exec-run.mjs',

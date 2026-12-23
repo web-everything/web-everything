@@ -49,6 +49,7 @@ import { readFixDispatchClaim } from './fix-claim-store.mjs';
 import { listWrappedWorkerAgents, requestWrappedResume } from '../operations/worker-wrapper-launch.mjs';
 import { AGENT_GONE_STATES } from './lease-reaper.mjs';
 import { loadVerifyRecoverySettings } from '../lib/verify-recovery-settings.mjs';
+import { diskFloorAdmission } from '../lib/disk-floor.mjs';
 import { loadFixPushPolicy, formatFixPushPolicyLine } from '../lib/fix-push-policy.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
 import { fixPushGate } from '../lib/review-timing.mjs';
@@ -151,10 +152,10 @@ export function isStaleLoadRerunRed(record, marker) {
 /**
  * The one decision for one record. Pure.
  * @param {{record:object, marker:object|null, lane:{head:string|null, dirty:boolean, treeHash:string|null}|null,
- *   nowMs:number, ttlMs:number, limits?:object, loadHigh?:boolean, loadMaxAttempts?:number}} input
+ *   nowMs:number, ttlMs:number, limits?:object, loadHigh?:boolean, loadMaxAttempts?:number, diskHeld?:boolean}} input
  * @returns {{action:'skip'|'wait'|'push'|'rerequest'|'resume', reason:string, resume?:string}}
  */
-export function classifyAwaitVerdict({ record, marker, lane, nowMs, ttlMs, limits = AWAIT_VERIFY_LIMITS, loadHigh = false, loadMaxAttempts = 3 }) {
+export function classifyAwaitVerdict({ record, marker, lane, nowMs, ttlMs, limits = AWAIT_VERIFY_LIMITS, loadHigh = false, loadMaxAttempts = 3, diskHeld = false }) {
   if (!isHarnessRecord(record)) return { action: 'skip', reason: 'not-harness-record' };
   if (record.pendingResume?.kind) return { action: 'resume', reason: 'pending-resume', resume: record.pendingResume.kind };
   if (!lane || !lane.head) return { action: 'resume', reason: 'lane-unreadable', resume: 'void' };
@@ -173,6 +174,8 @@ export function classifyAwaitVerdict({ record, marker, lane, nowMs, ttlMs, limit
     return isNoPushRecord(record) ? { action: 'resume', reason: 'green', resume: 'green' } : { action: 'push', reason: 'green' };
   }
   if (v.status === 'running') {
+    // The disk floor holds new verify runs, so the request is late through no fault of this round: it never goes overdue.
+    if (diskHeld) return { action: 'wait', reason: 'running', diskWait: true };
     const age = nowMs - Date.parse(record.requestedAt);
     return age > ttlMs ? rerequest('verify-overdue') : { action: 'wait', reason: 'running' };
   }
@@ -620,7 +623,9 @@ export async function runAwaitVerifyPass({
       let loadHigh = false;
       try { loadHigh = io.loadHigh?.() === true; } catch { /* Unknown load follows the normal red ladder. */ }
       const loadMaxAttempts = recovery.value.loadRetry?.maxAttempts ?? 3;
-      const loadInput = { loadHigh, loadMaxAttempts };
+      let diskHeld = false;
+      try { diskHeld = io.diskHeld?.() === true; } catch { /* Unknown disk state follows the normal retry limit. */ }
+      const loadInput = { loadHigh, loadMaxAttempts, diskHeld };
       let d = classifyAwaitVerdict({ record, marker, lane: record.pendingResume ? { head: record.sha } : lane, nowMs, ttlMs, limits, ...loadInput });
       if (pendingNoOp) {
         // A deferred no-op is not a verify verdict. Red/void/infra recovery takes precedence over hand-back,
@@ -705,6 +710,13 @@ export async function runAwaitVerifyPass({
         }
         rows.push(row); continue;
       }
+      // A disk-held wait keeps its clocks fresh: the session reaper and the infra ladder below both count from them, and
+      // the verify gets its full time once starts resume. The request itself stays pending in the lane; nothing is re-sent.
+      if (d.diskWait && !(nowMs - Date.parse(record.requestedAt) <= ttlMs / 10)) {
+        const at = new Date(nowMs).toISOString();
+        persist({ ...record, requestedAt: at, ...(record.infraRetry?.freshVerify
+          ? { infraRetry: { ...record.infraRetry, freshVerify: { ...record.infraRetry.freshVerify, requestedAt: at } } } : {}) });
+      }
       // Either CI fallback may await remote reads. Snapshot the evidence behind the local infra decision,
       // including in-place mutations, so rejection cannot fall through to an obsolete terminal infra exit.
       const infraLocalEvidence = record?.kind === 'fix' && !record.pendingResume
@@ -735,7 +747,7 @@ export async function runAwaitVerifyPass({
         rows.push({ ...row, action: 'wait', reason: 'infra-local-evidence-changed' });
         continue;
       }
-      if (record?.kind === 'fix' && d.resume !== 'ci-red' && (d.resume === 'infra'
+      if (record?.kind === 'fix' && !d.diskWait && d.resume !== 'ci-red' && (d.resume === 'infra'
         || (record.infraRetry?.scheduled && d.action === 'wait')
         || (record.infraRetry?.freshVerify && ['wait', 'rerequest'].includes(d.action)))) {
         const { maxAttempts, backoffMinutes } = recovery.value.infraRetry;
@@ -1147,6 +1159,7 @@ export async function defaultAwaitVerifyIo({
       try { return !legacyLoadQuiet(loadavg(), cpus().length, reverifyConfig(env)); }
       catch { return false; }
     },
+    diskHeld: () => !diskFloorAdmission({ gate: 'await-verify', kind: 'verify', env }).admit,
     // Match fix-end: missing is allowed; unreadable/malformed must retain the waiter and report the error.
     readSelfReview: (record) => readSelfReview({ repo: record.repo, pr: record.pr }, { dir: selfReviewStoreDir(env), strict: true }),
     listRecords: () => listStoredAwaitVerify(),

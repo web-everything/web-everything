@@ -1,0 +1,6 @@
+{
+  "description": "Free-space floor below which this host's daemons start no new work, and the level at which starts resume.",
+  "owner": "scripts/settings/disk-floor.json",
+  "changeVia": "pr",
+  "instant": false
+}

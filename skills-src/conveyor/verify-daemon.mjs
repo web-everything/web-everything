@@ -442,7 +442,7 @@ export function buildCliDaemonEffects({ intervalMs = DEFAULT_INTERVAL_MS, isAliv
       // A lane that only holds its slot is shown apart: it is no dispatch and never spends the in-flight cap.
       const running = countDispatchesInFlight(inFlight);
       const held = inFlight.size - running;
-      log.error(`verify-daemon: tick — dispatched ${dispatched.length}, in flight ${running}${held ? `, lanes held ${held}` : ''}${draining ? ' (draining)' : ''}, deferred ${deferred.length}, failed ${settledFailures}${orphaned.length ? `, orphaned ${orphaned.length}` : ''}`);
+      log.error(`verify-daemon: tick — dispatched ${dispatched.length}, in flight ${running}${held ? `, lanes held ${held}` : ''}${draining ? ' (draining)' : ''}, deferred ${deferred.length}${deferred.some((d) => d.reason === 'disk-floor') ? ' (disk floor)' : ''}, failed ${settledFailures}${orphaned.length ? `, orphaned ${orphaned.length}` : ''}`);
       settledFailures = 0;
     },
     onTickError: (error) => {

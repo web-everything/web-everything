@@ -28,9 +28,9 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { writeFileSync, readFileSync, existsSync, mkdtempSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const SCRIPT = resolve(process.cwd(), 'scripts/lane-pool.mjs');
+const SCRIPT = fileURLToPath(new URL('../lane-pool.mjs', import.meta.url));
 
 function git(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -40,6 +40,7 @@ let base, originDir, referenceDir, poolRoot, shimDir;
 
 function runPool(args, extraEnv = {}) {
   const r = spawnSync('node', [SCRIPT, ...args], {
+    cwd: base,
     encoding: 'utf8',
     timeout: 30_000,
     killSignal: 'SIGKILL',
@@ -215,6 +216,55 @@ process.stderr.write = (chunk, ...args) => {
     expect(r.err).toMatch(/growth cap is 0/);
     expect(r.err).toMatch(/no free lane in pool "growacq" \(1 all held\/dirty\)/);
     expect(listLanes([])).toEqual([1]); // nothing new cloned
+  });
+
+  it('disk floor: below it no new lane is cloned, a free existing lane is still handed out, and above it growth is unchanged', () => {
+    const preload = join(base, 'disk-evidence.mjs');
+    writeFileSync(preload, `
+import childProcess from 'node:child_process';
+import os from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
+const exec = childProcess.execFileSync;
+const spawn = childProcess.spawnSync;
+const hostProbe = bin => ['ps', 'pgrep', 'launchctl'].includes(String(bin).split('/').at(-1));
+childProcess.execFileSync = (bin, args, options) => {
+  if (bin === '/bin/df') return 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/fixture 209715200 104857600 83886080 50% /fixture\\n';
+  if (hostProbe(bin)) return '';
+  return exec(bin, args, options);
+};
+childProcess.spawnSync = (bin, args, options) => hostProbe(bin)
+  ? { status: 1, stdout: '', stderr: 'fixture: no host processes' } : spawn(bin, args, options);
+os.loadavg = () => [0, 0, 0];
+os.cpus = () => Array.from({ length: 4 }, () => ({ model: 'fixture' }));
+os.freemem = () => 16 * 1024 ** 3;
+os.userInfo = () => ({ homedir: process.env.HOME, username: 'fixture', uid: 501, gid: 20 });
+const NativeDate = Date;
+globalThis.Date = class extends NativeDate {
+  constructor(...args) { super(...(args.length ? args : [Date.now()])); }
+  static now() { return 1797930000000 + Math.floor(performance.now()); }
+};
+syncBuiltinESMExports();
+`);
+    const isolated = {
+      HOME: base, TMPDIR: base, WE_PLATFORM_PREFERENCES_FILE: join(base, 'prefs.json'),
+      WE_PLATFORM_PREFERENCES: join(base, 'prefs.json'), WE_DISK_FLOOR_STATE_DIR: join(base, 'floor'),
+      CONVEYOR_RUNNER_LOCK_ROOT: join(base, 'runner-locks'),
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+    };
+    writeFileSync(join(base, 'prefs.json'), '{}');
+    const initial = runPool(['provision', '--count=1', ...REPO()], isolated);
+    expect(initial.code, initial.err).toBe(0);
+    const floor = min => ({ ...isolated, WE_DISK_FLOOR: 'on', WE_DISK_FLOOR_MIN_FREE_GIB: min, WE_DISK_FLOOR_RESUME_GIB: min });
+    // The child sees only the injected 80 GiB reading, at either threshold.
+    const low = floor('1000000000');
+    const free = runPool(['acquire', ...REPO(), '--session=picker'], low);
+    expect(free.code, free.err).toBe(0);
+    const r = runPool(['acquire', ...REPO(), '--session=picker-2'], low);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/not growing pool "growacq" — disk-floor: .* below the 1000000000 GiB floor/);
+    expect(listLanes([])).toEqual([1]);
+    expect(runPool(['acquire', ...REPO(), '--session=picker-2', '--growth-max-new=1'], floor('0.001')).code).toBe(0);
+    expect(listLanes([])).toEqual([1, 2]);
   });
 
   it('never grows past the hard cap — once there, acquire fails with the ORIGINAL message, unchanged', () => {
