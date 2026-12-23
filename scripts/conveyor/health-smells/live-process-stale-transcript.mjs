@@ -9,7 +9,7 @@
  * Joins two readings: the `reconcile-refused live-process <repo> PR #<n>` lines in the daemon logs since the last
  * health tick (the refusal as it actually happened), and `probes.liveBindings`
  * (`health-watch.mjs#probeLiveBindings` — review jobs + PR-bound sessions with their last-activity age). A PR
- * breaches when its FRESHEST binding has been idle past `staleMs`; a refused PR with no readable binding is
+ * breaches when every readable binding has been idle past its limit (`staleMs`, for a review job `reviewJobStaleMs`); a refused PR with no readable binding is
  * reported clean with `bindings: 0` (nothing to judge), never guessed stale.
  */
 import { MINUTE, fmtAge } from '../health-watch-core.mjs';
@@ -42,6 +42,9 @@ export default {
   action: 'investigate',
   // Past the reaper's own 30-minute hung threshold, with margin.
   staleMs: 45 * MINUTE,
+  // A review job writes no log line while a juror runs, so its own log may stay quiet for the whole-review limit
+  // (DEFAULT_LOOP_TIMEOUT_MS in we:scripts/operations/review-job.mjs, 75 min). A test ties the two numbers.
+  reviewJobStaleMs: 75 * MINUTE,
   recommendationHint: 'A PR is refused `live-process` behind a binding that has not done anything in a long time — nobody is working it.',
   evaluate({ daemonLogs, liveBindings }) {
     return liveProcessRefusals(daemonLogs).map(({ repo, pr, count }) => {
@@ -49,7 +52,9 @@ export default {
       const ages = bound.map((b) => b.lastActivityAgeMs).filter(Number.isFinite);
       const freshest = ages.length ? Math.min(...ages) : null;
       const top = bound.find((b) => b.lastActivityAgeMs === freshest) ?? bound[0] ?? null;
-      const breach = freshest != null && freshest >= this.staleMs;
+      // Every readable binding must be past its own limit; one that is still inside it may be working.
+      const stale = (b) => b.lastActivityAgeMs >= (b.source === 'review-job' ? this.reviewJobStaleMs : this.staleMs);
+      const breach = freshest != null && bound.filter((b) => Number.isFinite(b.lastActivityAgeMs)).every(stale);
       return {
         subject: `pr:${repo}#${pr}`,
         breach,

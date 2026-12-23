@@ -231,6 +231,17 @@ export const JUDGE_CLI = resolveJudgeCli();
 export const JUDGE_TIMEOUT_MS = 20 * 60 * 1000;
 
 /**
+ * The bound for a juror WITH TOOLS, re-derived 2026-12-23 from the last 97 real security spawns
+ * (12-21 17:02Z to 12-23 04:00Z): 74 finished, longest 1179 s; 23 were killed at the 20-minute wall.
+ * DERIVATION, as above: 2x the longest surviving run (1179 s) = 2358 s, rounded UP to the next whole five
+ * minutes = 40 minutes. The 23 kills make 1179 s a lower bound on the real tail. Diff size is NOT an input:
+ * a 4-line PR was killed three times and a 3574-line PR finished in 61 s.
+ * It must fit the whole review: see DEFAULT_LOOP_TIMEOUT_MS in we:scripts/operations/review-job.mjs.
+ * RE-DERIVE after 50 security spawns that ran under PROBE_ONE_TREE_RULE.
+ */
+export const JUDGE_TOOL_TIMEOUT_MS = 40 * 60 * 1000;
+
+/**
  * How long to wait for `close` after the kill before returning what the streams already delivered. SIGKILL is
  * uncatchable, so `close` normally fires within milliseconds; this is the belt, not the braces.
  */
@@ -409,7 +420,7 @@ export class JudgeTimeoutError extends Error {
     super(
       `judge-spawn: the juror exceeded ${timeoutMs}ms and was killed (ran ${wallMs}ms). `
       + 'Its output did not parse, so no partial verdict is available — but this is a BOUND being hit, not a '
-      + `crash: see JUDGE_TIMEOUT_MS for what the bound was derived from.\n`
+      + `crash: see JUDGE_TIMEOUT_MS and JUDGE_TOOL_TIMEOUT_MS for what the bound was derived from.\n`
       + `stdout[0..600]: ${String(stdout).slice(0, 600)}\n`
       + `stderr[-600..]: ${String(stderr).trim().slice(-600) || '<empty>'}`,
     );
@@ -991,7 +1002,8 @@ export function loadedContextTokens(usage = {}) {
  *   defaulted to `null` rather than `process.cwd()` — see {@link assertLaneCwd}.
  * @param {object} [opts.env] - environment for the spawn; defaults to the caller's.
  * @param {string} [opts.cli] - the binary to run.
- * @param {number} [opts.timeoutMs] - kill the juror after this long.
+ * @param {number} [opts.timeoutMs] - kill the juror after this long; omitted, it is {@link JUDGE_TOOL_TIMEOUT_MS} for a
+ *   juror with tools and {@link JUDGE_TIMEOUT_MS} for one without. An explicit value wins, 0 (no limit) included.
  * @param {number} [opts.childrenGraceMs] - whole milliseconds from 0 to 20000; invalid values refuse the run.
  * @param {number} [opts.retries] - retries for unparseable stdout; otherwise resolved from settings.
  * @param {(line: string) => void} [opts.log] - retry diagnostics.
@@ -1019,7 +1031,7 @@ export async function judgeSpawn({
   cwd = null,
   env = process.env,
   cli = JUDGE_CLI,
-  timeoutMs = JUDGE_TIMEOUT_MS,
+  timeoutMs,
   childrenGraceMs = JUDGE_CHILDREN_GRACE_MS,
   allowedTools = null,
   spawnFn = nodeSpawn,
@@ -1064,6 +1076,8 @@ export async function judgeSpawn({
   const setting = retries === undefined ? resolveUnparseableRetries({ env }) : { value: retries, source: 'caller' };
   retries = setting.value;
   const total = 1 + retries;
+  // Not a parameter default: `allowedTools` comes after `timeoutMs` in the list, so reading it there would throw.
+  timeoutMs ??= allowedTools?.length ? JUDGE_TOOL_TIMEOUT_MS : JUDGE_TIMEOUT_MS;
   const failedAttempts = [];
   let wallMs = 0;
   for (let attempt = 1; attempt <= total; attempt += 1) {

@@ -2,7 +2,7 @@
 import { standingRulingScope } from '../conveyor/standing-ruling-io.mjs';
 import { proveCardOnlyHeadMove } from '../lib/card-only-head-move.mjs';
 import { settleGhFor, syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
+import { recordRedTeamStatus, readDrainRedTeamEvidence, readRedTeamStatus, redTeamStatusDir, readRecoveryWitness, ABANDONED_REVIEW_AFTER_MS, restoreRecoveryWriter, createCarriedCheckPublisher, markCarriedCheckUnpublished, statusOwesPublication } from '../lib/drain-red-team-evidence.mjs';
 import { pidNamespace } from '../lib/pid-alive.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { resolveTimingPolicy } from '../lib/review-timing-settings.mjs';
@@ -185,15 +185,28 @@ export const DEFERRED_NO_LANE = 'deferred-no-lane';
 export const BLOCKED_ON_INFRA = 'blocked-on-infra';
 const LANE_DEFERRALS_LABEL = 'lane-deferrals:';
 
-/** Hard ceiling on one review-loop round. Measured jurors: correctness ~333s, security ~112s on average; the
- *  slowest recent wrapper sessions ran ~21 min end to end. 45 min is a hang, not a slow review. */
-export const DEFAULT_LOOP_TIMEOUT_MS = 45 * 60 * 1000;
+/** Hard ceiling on one review-loop round, derived 2026-12-23: 40 min (a juror with tools, JUDGE_TOOL_TIMEOUT_MS in
+ *  we:scripts/lib/judge-spawn.mjs) + 20 min (the advisory shadow that follows it, JUDGE_TIMEOUT_MS) + 15 min (the label
+ *  reserve, LABEL_SWAP_DEADLINE_RESERVE_MS in we:scripts/operations/review-pr-io.mjs) = 75 min. The label cutoff then
+ *  falls at 60 min, after both jurors. The former 45 min killed a review whose jurors had already answered.
+ *  Never raise one of these numbers alone; the readers that call an older review stuck or abandoned follow this one. */
+export const DEFAULT_LOOP_TIMEOUT_MS = 75 * 60 * 1000;
 export const LOOP_TIMEOUT_ENV = 'WE_REVIEW_JOB_TIMEOUT_MS';
 
 /** @param {object} [env] @returns {number} */
 export function resolveLoopTimeoutMs(env = process.env) {
   const n = Number(env?.[LOOP_TIMEOUT_ENV]);
   return Number.isFinite(n) && n >= 60_000 ? n : DEFAULT_LOOP_TIMEOUT_MS;
+}
+
+/** The limit a review job really runs under. A record that is quiet for ABANDONED_REVIEW_AFTER_MS may be cleared as
+ *  abandoned, by a process that does not see this job's environment. So a limit above that horizon is refused, with the
+ *  reason in the log, and the default applies. To allow longer reviews, raise both constants.
+ *  @param {number} timeoutMs @param {(line: string) => void} [log] @returns {number} */
+export function boundedLoopTimeoutMs(timeoutMs, log = () => {}) {
+  if (!(timeoutMs > ABANDONED_REVIEW_AFTER_MS)) return timeoutMs;
+  log(`review-job: refused a review limit of ${timeoutMs}ms (${LOOP_TIMEOUT_ENV}): a review quiet for ${ABANDONED_REVIEW_AFTER_MS}ms can be cleared as abandoned; using ${DEFAULT_LOOP_TIMEOUT_MS}ms`);
+  return DEFAULT_LOOP_TIMEOUT_MS;
 }
 
 /** @param {object} [env] @returns {'job'|'session'} — anything unrecognised reads as the default `job`. */
@@ -1563,6 +1576,7 @@ function runReviewArc({
   const planned = planReviewDispatch({ pr, repo });
   const slug = planned.sessionSlug;
   onSessionSlug?.(slug);
+  loopTimeoutMs = boundedLoopTimeoutMs(loopTimeoutMs, io.log);
   const t0 = io.now();
   const timings = { acquireMs: null, loopMs: null, totalMs: 0 };
   const result = (fields) => ({

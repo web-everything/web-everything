@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { driveRun, outcomePayload, renderOutcome } from '../cli-adapter.mjs';
+import { createDefaultJudge, driveRun, outcomePayload, renderOutcome } from '../cli-adapter.mjs';
+import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
 import { classifyReviewLoopOutcome } from '../review-job.mjs';
 import { advance, startRun } from '../engine.mjs';
 import { notApplied, retryableWarning } from '../effect-executor.mjs';
 import { createRegistry, op } from '../registry.mjs';
 import { createMemoryRunStore, isRunRecordTerminal } from '../run-store.mjs';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { judgeSpawn } from '../../lib/judge-spawn.mjs';
 import { judge as judgeStep, effect } from '../step-kinds.mjs';
 
@@ -159,6 +163,107 @@ describe('driveRun permanent guard refusal', () => {
     expect(context.store.read(context.run.id)).toEqual(result.run);
     expect(guard).toHaveBeenCalledTimes(1);
     expect(note).not.toHaveBeenCalled();
+  });
+});
+
+it('a juror with tools killed at its own 40-minute bound without a complete answer ends the review without a verdict, never as an accept', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'juror-bound-'));
+  const lane = join(base, '.lanes', 'web-everything', 'lane-3');
+  mkdirSync(lane, { recursive: true });
+  vi.useFakeTimers();
+  try {
+    const registry = createRegistry();
+    registry.register(op('tool-seat', { input: { head: { type: 'string' } }, judge: judgeStep({ request: () => ({ lens: 'security',
+      providerName: 'claude', model: 'sonnet', mandate: 'check', input: 'diff', shape: { type: 'object' }, allowedTools: ['Read'] }) }) }));
+    const store = createMemoryRunStore();
+    const run = startRun({ op: 'tool-seat', id: 'tool-run', input: { head: 'a'.repeat(40) }, registry });
+    const kill = vi.fn();
+    const spawnFn = () => {
+      const child = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), { end() {} });
+      child.kill = signal => { kill(signal); queueMicrotask(() => child.emit('close', null, 'SIGKILL')); };
+      return child;
+    };
+    const ended = driveRun({ run, registry, store, judge: r => judgeSpawn({ ...r, cwd: lane, spawnFn, retries: 0, log() {} }), log() {} });
+    await vi.advanceTimersByTimeAsync(40 * 60_000 - 1);
+    expect(kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const out = await ended;
+    expect(kill).toHaveBeenCalledWith('SIGKILL');
+    expect(out.stopped).toBe('juror-timeout');
+    expect(store.read(run.id).seatTimeouts).toEqual([expect.objectContaining({ lens: 'security', timeoutMs: 40 * 60_000 })]);
+    const seat = store.read(run.id).seatTimeouts[0];
+    expect(classifyReviewLoopOutcome({ stopped: out.stopped, runId: run.id, ...seat }))
+      .toMatchObject({ outcome: 'blocked-on-infra', reason: 'juror-timeout', verdict: null, timeoutMs: 40 * 60_000 });
+  } finally { vi.useRealTimers(); rmSync(base, { recursive: true, force: true }); }
+});
+
+// Today's behaviour, pinned: the kill bounds the process, not the answer. What counts is whether the whole answer was out.
+describe('the security juror of a real review is cut off at its 40-minute bound', () => {
+  const head = 'd'.repeat(40), file = 'scripts/operations/review-pr.mjs';
+  const readPr = ({ pr, repo }) => ({ state: 'OPEN', clearerId: undefined, createdAt: '', headRefName: 'lane/thing', body: 'the PR description',
+    detail: { pr, repo, title: 'a PR', url: `https://example.invalid/${pr}`, labels: ['review:pending'], humanRequired: false, reviewClass: 'pending',
+      disposition: { mode: 'converge', autoLand: false }, escalationReason: [], advisoryComment: null, humanComment: null,
+      diffStat: [{ path: file, additions: 1, deletions: 0 }] },
+    net: { paths: [file], base: 'abc123', rev: head, scored: true }, diff: { text: '--- a/x\n+++ b/x\n+one line\n', scored: true } });
+  const ACCEPT = JSON.stringify({ type: 'result', is_error: false, session_id: 'aaaaaaaa-bbbb-8ccc-9ddd-eeeeeeeeeeee',
+    structured_output: { summary: 'read the diff, nothing blocking', findings: [] } });
+
+  async function review(printed) {
+    const base = mkdtempSync(join(tmpdir(), 'juror-cut-off-'));
+    const lane = join(base, '.lanes', 'web-everything', 'lane-3');
+    mkdirSync(lane, { recursive: true });
+    vi.useFakeTimers();
+    try {
+      const registry = createRegistry();
+      registry.register(reviewPrOperation({ readPr }));
+      const store = createMemoryRunStore();
+      const run = startRun({ op: 'review-pr', id: 'review-pr-cut-off', input: { pr: 10, repo: 'web-everything/web-everything' }, registry });
+      const kill = vi.fn();
+      // Every other juror answers and exits. The security juror prints what the case says and never exits by itself.
+      const provider = r => judgeSpawn({ ...r, retries: 0, log() {}, spawnFn: () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stdin = Object.assign(new EventEmitter(), { end() {} });
+        child.kill = signal => { kill(r.lens, signal); queueMicrotask(() => child.emit('close', null, 'SIGKILL')); };
+        queueMicrotask(() => {
+          child.stdout.emit('data', r.lens === 'security' ? printed : ACCEPT);
+          if (r.lens !== 'security') child.emit('close', 0, null);
+        });
+        return child;
+      } });
+      // The review also needs one answer from a juror of another provider; that one is not what this test is about.
+      const resolveProvider = name => name === 'claude' ? provider : async () => ({ value: { summary: 'a second opinion, nothing blocking', findings: [] } });
+      const sinks = Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => ({ ok: true })]));
+      const ended = driveRun({ run, registry, store, sinks, log() {},
+        judge: createDefaultJudge({ cwd: lane, resolveProvider, checkProviderHold: () => null, logGracefulOutcome() {} }) });
+      await vi.advanceTimersByTimeAsync(40 * 60_000 - 1);
+      expect(kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      const out = await ended;
+      expect(kill.mock.calls).toEqual([['security', 'SIGKILL']]);
+      return { out, record: store.read(run.id) };
+    } finally { vi.useRealTimers(); rmSync(base, { recursive: true, force: true }); }
+  }
+
+  it('after it printed a complete accept: the answer counts, marked timedOut, and the verdict of the review is accept', async () => {
+    const { out, record } = await review(ACCEPT);
+    expect(record.seatTimeouts).toBeUndefined();
+    expect(record.telemetry.filter(t => t.timedOut === true).map(t => t.lens)).toEqual(['security']);
+    // The run stands at its usual confirm step, with the accept as the verdict of the whole review.
+    expect(out.stopped).toBe('confirm');
+    expect(record.verdict).toMatchObject({ verdict: 'accept', lensVerdicts: { security: 'accept' }, findings: [], loop: { outcome: 'converged' } });
+  });
+  it.each([
+    ['half of that accept', ACCEPT.slice(0, -2)],
+    ['prose that says accept', 'ACCEPT: nothing blocking\n'],
+    ['nothing', ''],
+  ])('after it printed %s: no verdict, never an accept', async (_name, printed) => {
+    const { out, record } = await review(printed);
+    expect(out.stopped).toBe('juror-timeout');
+    expect(record.verdict ?? null).toBeNull();
+    expect(record.seatTimeouts).toEqual([expect.objectContaining({ lens: 'security', timeoutMs: 40 * 60_000 })]);
+    expect(classifyReviewLoopOutcome({ ...outcomePayload(out), ...record.seatTimeouts[0] })).toMatchObject({ outcome: 'blocked-on-infra', reason: 'juror-timeout', verdict: null });
   });
 });
 

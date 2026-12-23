@@ -701,6 +701,20 @@ describe('antigravityJudgeSpawn — exercised over an injected spawn (real temp 
         .rejects.toThrow(JudgeTimeoutError);
     });
 
+    it('keeps the 20-minute default: only a Claude juror with tools gets the longer bound', async () => {
+      vi.useFakeTimers();
+      try {
+        const kill = vi.fn();
+        const ended = antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, spawnFn: () => ({ ...neverEndingSpawn()(), kill }) })
+          .then(() => null, (e) => e);
+        await vi.advanceTimersByTimeAsync(20 * 60_000 - 1);
+        expect(kill).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(5001);
+        expect(kill).toHaveBeenCalled();
+        expect((await ended).timeoutMs).toBe(20 * 60_000);
+      } finally { vi.useRealTimers(); }
+    });
+
     it('recovers a partial answer if the killed stream happens to be parseable', async () => {
       const partialJsonl = resultJsonl({ ...OK_RESULT, conversation_id: 'killed-sess', structured_output: { verdict: 'accept', finding: 'recovered' } });
       const fn = () => ({

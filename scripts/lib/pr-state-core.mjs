@@ -4,7 +4,9 @@
  */
 export const PR_STATE_PHASES = Object.freeze(['WAITING-CI', 'IN-REVIEW', 'FIXING', 'HANDED-OFF',
   'NEEDS-RULING', 'NEEDS-OPERATOR', 'READY-TO-MERGE', 'STUCK', 'MERGED', 'CLOSED']);
-export const DEFAULTS = Object.freeze({ dispatchGraceMin: 10, reviewStaleMin: 45, handoffStaleMin: 60 });
+// reviewStaleMin is the whole-review limit (DEFAULT_LOOP_TIMEOUT_MS in we:scripts/operations/review-job.mjs): below it a
+// running review would be called stuck. This file stays free of that import; a test ties the two numbers.
+export const DEFAULTS = Object.freeze({ dispatchGraceMin: 10, reviewStaleMin: 75, handoffStaleMin: 60 });
 export function settingsFromEnv(env = {}) {
   return Object.fromEntries(Object.entries({ dispatchGraceMin: 'WE_STATE_DISPATCH_GRACE_MIN',
     reviewStaleMin: 'WE_STATE_REVIEW_STALE_MIN', handoffStaleMin: 'WE_STATE_HANDOFF_STALE_MIN' })
