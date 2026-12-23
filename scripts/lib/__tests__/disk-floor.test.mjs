@@ -211,6 +211,54 @@ describe('settings: off unless this host configured it', () => {
     expect(h.lines[0]).toMatch(/settings unreadable .*keeping the last known floor 60\/65/);
   });
   it.each([
+    ['on', 'saved'], ['  TRUE ', 'saved'], ['1', 'saved'],
+    [undefined, 'saved'], ['', 'saved'], ['typo', 'saved'],
+    ['on', 'restarted'], ['on', 'unsaved'],
+  ])('settings read errors retain configured thresholds with switch %s and %s state', (switched, state) => {
+    const prefs = join(dir, 'prefs.json');
+    const thresholds = { minFreeGib: 100, resumeFreeGib: 105 };
+    writeFileSync(prefs, JSON.stringify({ diskFloor: { enabled: true, ...thresholds } }));
+    // The tool can keep the floor enabled even after the platform layer fails.
+    writeFileSync(join(dir, 'tool.json'), JSON.stringify({ diskFloor: { enabled: true } }));
+    const env = { WE_DISK_FLOOR_STATE_DIR: dir, ...(switched === undefined ? {} : { WE_DISK_FLOOR: switched }) };
+    let memory = createDiskFloorMemory();
+    let nowMs = Date.now();
+    const lines = [];
+    const at = free => diskFloorAdmission({ env, memory, read: () => free,
+      settings: options => loadDiskFloorSettings({ ...options, ambient: {} }),
+      nowMs: (nowMs += DISK_READ_FAILED_CACHE_MS + 1000), log: line => lines.push(line) });
+    if (state === 'unsaved') {
+      host({ settings: () => ({ ...ON, minFreeGib: 10, resumeFreeGib: 15 }) }).at(80);
+      fixtureIo.full = true;
+    }
+    expect(at(80)).toMatchObject({ admit: false, enabled: true, freeGib: 80 });
+    if (state === 'restarted') memory = createDiskFloorMemory();
+    writeFileSync(prefs, '{bad json');
+    expect(at(80)).toMatchObject({ admit: false, enabled: true, freeGib: 80 });
+    expect(memory.state).toMatchObject({ ...thresholds, low: true, held: true });
+    expect(lines.join('\n')).toMatch(/settings unreadable .*keeping the last known floor 100\/105/);
+    expect(at(104).admit).toBe(false);
+    fixtureIo.full = false;
+    expect(at(105).admit).toBe(true);
+    expect(JSON.parse(readFileSync(join(dir, 'disk-floor.json'), 'utf8'))).toMatchObject({ ...thresholds, held: false });
+    // A successful settings read can replace the retained thresholds.
+    writeFileSync(prefs, JSON.stringify({ diskFloor: { enabled: true, minFreeGib: 110, resumeFreeGib: 115 } }));
+    expect(at(105).admit).toBe(false);
+    expect(memory.state).toMatchObject({ minFreeGib: 110, resumeFreeGib: 115 });
+  });
+  it.each(['off', '  FALSE ', '0'])('an explicit %s switch bypasses unreadable settings without changing saved thresholds', switched => {
+    const h = host({ settings: () => ({ ...ON, minFreeGib: 100, resumeFreeGib: 105 }) });
+    h.at(80);
+    const before = h.state();
+    writeFileSync(join(dir, 'prefs.json'), '{bad json');
+    const read = vi.fn();
+    expect(diskFloorAdmission({ env: { WE_DISK_FLOOR_STATE_DIR: dir, WE_DISK_FLOOR: switched }, read,
+      settings: options => loadDiskFloorSettings({ ...options, ambient: {} }), memory: createDiskFloorMemory() }))
+      .toMatchObject({ admit: true, enabled: false });
+    expect(read).not.toHaveBeenCalled();
+    expect(h.state()).toEqual(before);
+  });
+  it.each([
     ['absent', false], ['stale', false], ['absent', true], ['stale', true],
   ])('unreadable settings retain the unsaved in-memory floor over %s disk state after ENOSPC (throws=%s)', (saved, throws) => {
     if (saved === 'stale') host({ settings: () => ({ ...ON, minFreeGib: 10, resumeFreeGib: 15 }) }).at(80);

@@ -141,16 +141,17 @@ export function diskFloorAdmission({ gate = 'start', kind = 'start', env = proce
   const path = stateFile(env);
   const saved = readState(path);
   const prev = memory.unsaved ? memory.state : saved ?? memory.state;
-  const switchedOff = env.WE_DISK_FLOOR !== undefined;
-  if (!s.enabled && !switchedOff && s.errors?.length && positive(prev?.minFreeGib) && positive(prev?.resumeFreeGib)) {
-    // This host had the floor on and its settings cannot be read now: keep the last known numbers.
+  const envSwitch = env.WE_DISK_FLOOR !== undefined;
+  const switchedOff = ['off', '0', 'false'].includes(String(env.WE_DISK_FLOOR ?? '').trim().toLowerCase());
+  if (!switchedOff && s.errors?.length && positive(prev?.minFreeGib) && positive(prev?.resumeFreeGib)) {
+    // An enable switch can survive a settings read failure while its thresholds fall back: keep the last known numbers.
     const note = `settings unreadable (${s.errors.join('; ')}); keeping the last known floor ${prev.minFreeGib}/${prev.resumeFreeGib} GiB`;
     if (memory.settingsNote !== note) { memory.settingsNote = note; say(note); }
     s = { enabled: true, minFreeGib: prev.minFreeGib, resumeFreeGib: prev.resumeFreeGib };
   }
   if (!s.enabled) {
     // A floor switched off in the host's settings leaves no old numbers behind. One process's env switch touches nothing.
-    if (!switchedOff && !s.errors?.length) {
+    if (!envSwitch && !s.errors?.length) {
       if (saved) { try { unlinkSync(path); } catch { /* next call */ } }
       memory.state = null;
       memory.unsaved = false;
