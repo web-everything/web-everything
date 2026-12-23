@@ -201,6 +201,13 @@ describe('where it looks', () => {
     expect(of(lane)).toEqual([join(review, 'c', 'inner', 'node_modules')]);
   });
 
+  it('in a review folder that is itself a link', () => {
+    link(join(lane, 'node_modules'), join(base, 'elsewhere', 'node_modules'));
+    link(join(base, 'elsewhere'), join(reviews, 'rev9.linked'));
+    link(join(base, 'gone'), join(reviews, 'rev8.dangling'));
+    expect(of(lane)).toEqual([join(base, 'elsewhere', 'node_modules')]);
+  });
+
   it('not in other folders of the temp place', () => {
     link(join(lane, 'node_modules'), join(reviews, 'something', 'node_modules'));
     expect(of(lane)).toEqual([]);
@@ -266,6 +273,17 @@ describe('in doubt there is no answer', () => {
   it('git data far larger than git writes is not read', () => {
     alternates(join(review, 'x'), 'x'.repeat(2 ** 20));
     doubt('not an ordinary file');
+  });
+  it('one long alternates file consumes the look time limit too', () => {
+    alternates(join(review, 'x'), Array(200).fill(join(base, 'store')).join('\n'));
+    let t = 0;
+    doubt('not finished', { limitMs: 100, now: () => t++ });
+  });
+  it('a plain link whose target cannot be looked up is no doubt', () => {
+    const odd = join(base, 'odd'); // as a link to /dev/fd/99 does on macOS
+    link(odd, join(review, 'x', 'tool'));
+    const stat = (path, o) => { if (path === odd) throw Object.assign(new Error('EBADF'), { code: 'EBADF' }); return statSync(path, o); };
+    expect(look({ stats: { stat, lstat: lstatSync } }).ok).toBe(true);
   });
   it('git data that cannot be understood', () => {
     alternates(join(review, 'x'), '"/never closed');

@@ -18,9 +18,9 @@
  * scratch folder, a subfolder of a checkout's own subfolder); a link
  * deeper inside a real `node_modules` than one package; a link inside a git folder other than `objects`; a link of
  * another name that reaches a lane only through a second link; a process that borrows through its environment or only
- * has its working folder in the lane.
+ * has its working folder in the lane; a review folder that is a link and known only by its `.we-probe.json`.
  */
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { parseGitAlternates } from './lane-git-diet-cleanup.mjs';
@@ -37,14 +37,18 @@ export const borrowerLookLimitMs = (env = process.env) => {
 const NOT_THERE = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']); // a link that loops leads nowhere
 const ifThere = (read) => { try { return read(); } catch (error) { if (NOT_THERE.has(error.code)) return null; throw error; } };
 const inside = (path, dir) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
-const CLOSED = new Set(['EACCES', 'EPERM', 'ENAMETOOLONG']);
+const CLOSED = new Set(['EACCES', 'EPERM', 'ENAMETOOLONG', 'EBADF']); // EBADF: a link into /dev/fd
 
-/** A git file's content; `null`: not there. A pipe or a device is never opened, as the read could block for ever. */
+/** A git file's content; `null`: not there. A pipe or a device is never read, as that could block for ever. It is
+ *  opened without waiting and the open file is checked, so nothing can take its place in between. */
 function gitFile(path) {
-  const stat = ifThere(() => statSync(path));
-  if (!stat) return null;
-  if (!stat.isFile() || stat.size > 2 ** 20) throw new Error('git data that is not an ordinary file of at most 1 MiB; inspect it before retrying');
-  return ifThere(() => readFileSync(path));
+  const fd = ifThere(() => openSync(path, constants.O_RDONLY | constants.O_NONBLOCK));
+  if (fd === null) return null;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 2 ** 20) throw new Error('git data that is not an ordinary file of at most 1 MiB; inspect it before retrying');
+    return readFileSync(fd);
+  } finally { closeSync(fd); }
 }
 
 /** The path with every link resolved. A last part that does not exist stays as written. */
@@ -142,6 +146,7 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
         checkTime();
         const text = gitFile(join(from, 'info', 'alternates'));
         for (const line of text ? parseGitAlternates(text) : []) {
+          checkTime(); // one file can hold very many lines
           const path = named(from, line);
           chain.add(follow(copy, path));
           chain.add(canonical(resolve(path))); // also the store the tidied text names
@@ -236,11 +241,14 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
     checkouts(around, 0);
     for (const entry of list(reviews)) {
       const dir = join(reviews, entry.name);
-      if (!entry.isDirectory()) continue;
+      // A link counts too when it has a review folder's name.
+      const linked = entry.isSymbolicLink() && /^rev\d+\./.test(entry.name);
+      if (!entry.isDirectory() && !linked) continue;
       at = dir;
       // Reviewers run as this user, so a folder of another user is not a review folder.
       const stat = there(dir);
       if (!stat || (uid !== undefined && stat.uid !== uid)) continue;
+      if (linked && !ifThere(() => stats.stat(dir))?.isDirectory()) continue;
       if (/^rev\d+\./.test(entry.name) || there(join(dir, '.we-probe.json'))) look(dir, true);
     }
     checkTime(); // the last folder counts too
