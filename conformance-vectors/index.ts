@@ -39,7 +39,7 @@ export {
   SsrWireSchemaError,
   djb2KeyHash,
 } from './webdirectives-ssr.vectors.js';
-export type { SsrWireVector, SsrWireVectorSuite } from './webdirectives-ssr.vectors.js';
+export type { SsrWireVector, SsrRefusalVector, SsrWireVectorSuite } from './webdirectives-ssr.vectors.js';
 
 import type { ConformanceVectorSuite } from './schema.js';
 import { validatorResolutionSuite } from './validator-resolution.vectors.js';

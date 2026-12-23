@@ -47,7 +47,7 @@ export { referralSeatDisabled } from './review-seat-policy.mjs';
 
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, openSync, unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readSync, fstatSync, statSync, unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,7 +67,7 @@ import { createReferralGhProvider } from '../lib/review-comment-edit.mjs';
 // (`planAdvisoryLabels`) lives in the leaf, the writes go through the same provider port as the note above.
 import { ADVISORY_LABELS, ADVISORY_OUTCOMES, ADVISORY_LABEL_META, advisoryCoversHead, labelNames, planAdvisoryLabels } from '../lib/advisory-labels.mjs';
 // #3007 — the real verdict ledger, behind the reserved `verdict-ledger.append` seam. See the LEDGER sink.
-import { EVENT_TYPES, appendVerdict, buildLedgerEvent, buildVerdictRecord, foldRepo, parseLedgerEvents, verdictForLabelTarget, verdictLedgerPath } from '../lib/verdict-ledger.mjs';
+import { EVENT_TYPES, appendVerdict, appendVerdictBatch, buildLedgerEvent, buildVerdictRecord, foldRepo, parseLedgerEvents, verdictForLabelTarget, verdictLedgerPath } from '../lib/verdict-ledger.mjs';
 import { ledgerFindingKey, REFERRAL_RETIRED_CHANNEL } from '../lib/pr-state/referrals.mjs';
 // Re-read passes the mandatory ruling ledger sync may take before a still-moving thread parks the run.
 const MANDATORY_LEDGER_SYNC_PASSES = 3;
@@ -568,11 +568,56 @@ export function scopedRereviewJournalPath(env = process.env) {
   return named || join(dirname(sharedRunsDir(env)), 'ledger-shadow', 'scoped-rereview.jsonl');
 }
 
-/** Append one journal entry. Throws on a write failure; the caller reports it. */
+/** Bounded replay lookup under the journal's write lock. Unknown history cannot prove an observation is new. */
+function hasShadowObservation(path, id) {
+  let fd;
+  try { fd = openSync(path, 'r'); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  try {
+    if (fstatSync(fd).size > 64 * 1024 * 1024) throw new Error('shadow journal exceeds 64 MiB; archive it before retrying telemetry');
+    const buffer = Buffer.alloc(64 * 1024);
+    let tail = ''; let total = 0;
+    for (;;) {
+      const count = readSync(fd, buffer, 0, buffer.length, null);
+      if (!count) break;
+      total += count;
+      if (total > 64 * 1024 * 1024) throw new Error('shadow journal exceeds 64 MiB; archive it before retrying telemetry');
+      const lines = (tail + buffer.toString('utf8', 0, count)).split('\n');
+      tail = lines.pop();
+      for (const line of lines) {
+        if (Buffer.byteLength(line) > 1024 * 1024) throw new Error('shadow journal line exceeds 1 MiB; inspect it before retrying telemetry');
+        if (line && JSON.parse(line).id === id) return true;
+      }
+      if (Buffer.byteLength(tail) > 1024 * 1024) throw new Error('shadow journal line exceeds 1 MiB; inspect it before retrying telemetry');
+    }
+    if (tail) throw new Error('shadow journal has an incomplete last line; inspect it before retrying telemetry');
+    return false;
+  } finally { closeSync(fd); }
+}
+
+/** Append once per observation identity. A busy/orphaned lock or unreadable history is a loud telemetry miss. */
 export function appendScopedRereviewJournal(entry, { env = process.env } = {}) {
+  const serialized = JSON.stringify(entry);
+  const bytes = Buffer.byteLength(serialized);
+  if (bytes > 1024 * 1024) throw new Error('shadow journal entry exceeds 1 MiB; reduce it before retrying telemetry');
   const path = scopedRereviewJournalPath(env);
   mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, `${JSON.stringify(entry)}\n`);
+  const lockPath = `${path}.lock`;
+  let lock;
+  try {
+    try { lock = openSync(lockPath, 'wx'); }
+    catch (error) {
+      if (error.code === 'EEXIST') throw new Error('shadow journal lock busy; inspect its writer before retrying telemetry');
+      throw error;
+    }
+    if (!entry.id || !hasShadowObservation(path, entry.id)) {
+      let size = 0;
+      try { size = statSync(path).size; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (size + bytes + 1 > 64 * 1024 * 1024) throw new Error('shadow journal would exceed 64 MiB; archive it before retrying telemetry');
+      appendFileSync(path, `${serialized}\n`);
+    }
+  } finally {
+    if (lock !== undefined) { closeSync(lock); unlinkSync(lockPath); }
+  }
   return path;
 }
 
@@ -588,7 +633,10 @@ const SAFE_GIT_PATH = /^(?!-)(?!\/)[\w.@+\/-]+$/;
  * which is the full review (edge 4: fail closed).
  * @returns {object|null} the round summary, or null on a miss.
  */
-export function recordScopedRereviewShadow({ payload, exec, readLedgerRows, appendLedgerRow, appendJournal, out = () => {}, now = () => new Date().toISOString() }) {
+export function recordScopedRereviewShadow({ payload, exec, readLedgerRows, appendLedgerRow,
+  appendShadowRows = rows => rows.map(row => {
+    try { return appendLedgerRow(row); } catch { return { ok: false }; }
+  }), appendJournal, out = () => {}, now = () => new Date().toISOString() }) {
   const { repo, pr } = payload ?? {};
   try {
     const facts = payload.roundFacts;
@@ -631,16 +679,17 @@ export function recordScopedRereviewShadow({ payload, exec, readLedgerRows, appe
     const result = shadowRound({ repo, pr: Number(pr), head, round, scope, findings, prior,
       liveVerdict: facts.liveVerdict, humanRequired: facts.humanRequired === true });
     const at = now();
-    const missed = [];
-    for (const row of result.rows) {
-      try {
-        const res = appendLedgerRow(buildLedgerEvent({ type: EVENT_TYPES.FINDING, repo, pr: Number(pr), at, source: 'review-pr',
-          channel: 'review-pr', session: currentActorId(), headSha: head, ...row }));
-        if (!res?.ok || res.ledgerWriteMiss) missed.push(row.findingId);
-      } catch { missed.push(row.findingId); }
-    }
+    const findingRows = result.rows.map((row, index) => ({ ...buildLedgerEvent({ type: EVENT_TYPES.FINDING, repo, pr: Number(pr), at,
+      source: 'review-pr', channel: 'review-pr', session: currentActorId(), headSha: head, ...row }),
+      ...(payload.observationId ? { id: `${payload.observationId}:finding:${index}` } : {}),
+    }));
+    let writes;
+    try { writes = appendShadowRows(findingRows); } catch { /* every row is counted as missed below */ }
+    const missed = result.rows.filter((_row, i) => !Array.isArray(writes)
+      || writes[i]?.ok !== true || writes[i]?.ledgerWriteMiss);
     const summary = { ...result.summary, priorHead, priorHeadSource, ledger, findingRows: result.rows.length, findingRowsMissed: missed.length };
-    appendJournal({ v: 1, kind: 'we.scoped-rereview-shadow', at, repo, pr: Number(pr), head, priorHead, priorHeadSource, round,
+    appendJournal({ ...(payload.observationId ? { id: payload.observationId } : {}),
+      v: 1, kind: 'we.scoped-rereview-shadow', at, repo, pr: Number(pr), head, priorHead, priorHeadSource, round,
       scope: { kind: scope.kind, reason: scope.reason, files: Object.keys(scope.files ?? {}).length, carried: scope.carried, acceptance: scope.acceptance },
       summary, entries: result.entries });
     const verdictWord = round < 2 ? 'round 1 (full review; identities recorded)'
@@ -1178,6 +1227,7 @@ export function createReviewPrSinks({
   shadowGitExec = execFileIn(root),
   readLedgerRows = defaultReadLedgerRows,
   appendLedgerRow = (row) => appendVerdict(row),
+  appendShadowRows = (rows) => appendVerdictBatch(rows),
   appendShadowJournal = (entry) => appendScopedRereviewJournal(entry, { env }),
  } = {}) {
   const labelSwapCutoff = resolveLabelSwapCutoff(env);
@@ -2017,7 +2067,8 @@ export function createReviewPrSinks({
           out(`ledger-write-skip: ${payload.repo}#${payload.pr} block-sync skipped (${reason}); referral and review-run rows will still be recorded`);
         }
       }
-      if (payload.headSha) rows.push({ type: EVENT_TYPES.REVIEW_RUN, headSha: payload.headSha, phase: 'completed', posted: payload.posted === true });
+      if (payload.headSha) rows.push({ type: EVENT_TYPES.REVIEW_RUN, headSha: payload.headSha,
+        phase: payload.phase === 'started' ? 'started' : 'completed', posted: payload.posted === true });
       // An unpinned or degraded read names no head, so there is nothing to key a row on. That is a skipped write,
       // not a quiet success: say so loudly, the same way a write miss does, so the undercount is never silent.
       if (!payload.headSha) out(`ledger-write-skip: ${payload.repo}#${payload.pr} no pinned head, so no review-run row was recorded for this run (it will not count toward the visit cap); comments, labels and decisions are unaffected`);
@@ -2037,8 +2088,29 @@ export function createReviewPrSinks({
 
     // ── Card 5469 — THE SCOPED RE-REVIEW SHADOW: finding-identity ledger rows + the would-block / would-card journal.
     // SHADOW ONLY: it changes no comment, label or verdict, and it never throws (a miss is one loud line).
-    [REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW]: async (payload) => {
-      const summary = recordScopedRereviewShadow({ payload, exec: shadowGitExec, readLedgerRows, appendLedgerRow, appendJournal: appendShadowJournal, out });
+    [REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW]: async (payload, ctx) => {
+      // The loop's fallback and a later declared effect belong to the same run/head observation.
+      // Consult the executor's store when supplied; it may differ from the sink factory's store.
+      if (ctx?.runId) {
+        try {
+          const run = ctx.readRun ? ctx.readRun(ctx.runId) : runStore.read(ctx.runId);
+          const receipt = run?.findings?.read?.scopedRereviewShadow;
+          if (receipt?.head === payload.roundFacts?.head && receipt?.result?.recorded === true) {
+            return { ...receipt.result, reconciled: true };
+          }
+        } catch { /* unreadable receipts cannot establish a completed observation */ }
+      }
+      if (payload.afterPublish === true && labelSwapCutoff !== null && now() >= labelSwapCutoff) {
+        out(`scoped-rereview-shadow-miss: ${payload.repo}#${payload.pr} job deadline near; observation missing; inspect the run before retrying telemetry`);
+        return { recorded: false, missing: 'job-deadline-near' };
+      }
+      // Identity follows the run and pinned head across fallback, resume and a lost receipt write. It does
+      // not depend on effect key, timestamp, publication status or the finding rows' changing bytes.
+      const head = typeof payload.roundFacts?.head === 'string' ? payload.roundFacts.head.toLowerCase() : null;
+      const observationId = ctx?.runId ? `review-pr:shadow:${createHash('sha256')
+        .update(JSON.stringify([payload.repo, Number(payload.pr), ctx.runId, head])).digest('hex')}` : null;
+      const summary = recordScopedRereviewShadow({ payload: { ...payload, observationId }, exec: shadowGitExec,
+        readLedgerRows, appendShadowRows, appendJournal: appendShadowJournal, out });
       return { recorded: summary !== null, ...(summary ? { summary } : {}) };
     },
 

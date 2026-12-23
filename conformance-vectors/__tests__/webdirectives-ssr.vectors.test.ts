@@ -272,6 +272,47 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     );
   });
 
+  it('writes no refused address, and writes a kept one as it is, escaped once', () => {
+    const golden = (id: string) => webdirectivesSsrSuite.vectors.find((x) => x.id === `webdirectives-ssr/if/${id}`)!;
+    for (const id of ['address-scheme-refused', 'address-other-attributes'])
+      expect(golden(id).expectedHtml, id).not.toMatch(/(?:href|action|src|poster)=/);
+    const kept = golden('address-kept');
+    const written = [...kept.expectedHtml.matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
+    const { show: _show, ...values } = kept.data;
+    expect(written).toEqual(Object.values(values).map((x) => String(x).replace(/&/g, '&amp;')));
+  });
+
+  it('covers every kind of place that takes no value, and judges the template and not the data', () => {
+    const refused = webdirectivesSsrSuite.refusals!;
+    const inputs = refused.map((r) => r.input).join('\n');
+    for (const place of [
+      '<{{x}}>', '<b {{x}}=', '<script>{{x}}', '<style>{{x}}', '<!-- {{x}}', 'ONCLICK="{{x}}"', 'srcdoc="{{x}}"',
+      '<script src="{{x}}"', '<embed src="{{x}}"', '<object data="{{x}}"', '<base href="{{x}}"', '<link href="{{x}}"',
+      '<script href="{{x}}"', '<script xlink:href="{{x}}"', 'content="{{x}}" http-equiv=',
+      '<use href="{{x}}', '<use xlink:href="{{x}}"', '<use href="/&#105;/{{x}}"', '<use href="/&#x69;/{{x}}"', '<plaintext></plaintext><b>{{x}}', '{{x}}</b><plaintext>', '<plaintext></template><b>{{x}}', 'attributeName="{{x}}"', ' to="{{x}}"', ' from="{{x}}"', ' by="{{x}}"', ' values="{{x}}"',
+    ]) expect(inputs, place).toContain(place);
+    expect(refused.some((r) => r.data.show === false)).toBe(true);
+    expect(refused.some((r) => r.input.includes('{{missing}}') && !('missing' in r.data))).toBe(true);
+  });
+
+  it('refuses a refusal that is malformed', () => {
+    const r = webdirectivesSsrSuite.refusals![0];
+    const suite = (refusals: unknown) => ({ ...webdirectivesSsrSuite, refusals }) as typeof webdirectivesSsrSuite;
+    expect(() => assertSsrWireSuite(suite([r]))).not.toThrow();
+    for (const [why, bad] of [
+      ['another error', { ...r, expectedError: 'Error' }],
+      ['an output', { ...r, expectedHtml: '<b></b>' }],
+      ['no expression', { ...r, input: '<template is="if" condition="show"><b>a</b></template>' }],
+      ['no template', { ...r, input: '<b>{{x}}</b>' }],
+      ['no data', { ...r, data: undefined }],
+      ['no id', { ...r, id: '' }],
+      ['no description', { ...r, description: '' }],
+      ['nothing', null],
+      ['the id of a vector', { ...r, id: webdirectivesSsrSuite.vectors[0].id }],
+    ] as const) expect(() => assertSsrWireSuite(suite([bad])), why).toThrow(SsrWireSchemaError);
+    for (const list of [{}, []]) expect(() => assertSsrWireSuite(suite(list))).toThrow(SsrWireSchemaError);
+  });
+
   it('empty `control:for-each` open marker carries `count="0"` and no `key-hash` token', () => {
     const feEmpty = webdirectivesSsrSuite.vectors.find(
       (v) => v.id === 'webdirectives-ssr/for-each/empty-list-markers-only',

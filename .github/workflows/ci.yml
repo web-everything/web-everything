@@ -1086,6 +1086,11 @@ jobs:
       # chromium at the exact `@playwright/test` version, so smoke no longer runs `apt` / depends on the
       # Ubuntu mirror (every merge-queue batch failed on azure.archive.ubuntu.com resolution).
 
+      - name: Rendered content and accessibility
+        if: ${{ needs.changes.outputs.light != 'true' }}
+        working-directory: web-everything
+        run: node scripts/readiness/heavy-admission.mjs run -- node node_modules/@playwright/test/cli.js test --config=tests/content/playwright.config.ts
+
       - name: Interaction lane
         if: ${{ needs.changes.outputs.light != 'true' }}
         working-directory: web-everything

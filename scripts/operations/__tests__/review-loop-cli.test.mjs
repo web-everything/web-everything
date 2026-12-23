@@ -27,6 +27,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import * as debugFs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
@@ -36,20 +37,22 @@ import { createRegistry, op } from '../registry.mjs';
 import { compute, judge, effect } from '../step-kinds.mjs';
 import { NAME_RE, createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome, parseOperationArgv } from '../cli-adapter.mjs';
+import { notApplied } from '../effect-executor.mjs';
 import { fileItemOperation } from '../file-item.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
-import { buildPreventionFilingInput, buildRoundCardsFilingInput, roundCardsFindingsFingerprint, postAcceptAdvisoryShadowReport } from '../../lib/review-loop-policy.mjs';
+import { buildPreventionFilingInput, buildRoundCardsFilingInput, roundBudgetDecision, roundCardsFindingsFingerprint, postAcceptAdvisoryShadowReport } from '../../lib/review-loop-policy.mjs';
 import {
   runReviewLoopCliOnce, createReviewPassPrReader, defaultFindResumableRun, RESUME_MAX_ATTEMPTS, applyUnattendedActorDefault, buildFileItemArgv, fileItemForPrevention, fileItemForPreventionViaLandingJob,
   findFiledPreventionCard, findFiledRoundCardsCard, findRetainedRoundCardsReceipt, QUEUED_RECEIPT_TTL_MS, retainedRoundCardsReceipt,
   runReviewLoopOnce as driveReviewLoopOnceRaw, UNATTENDED_REVIEW_ACTOR,
   writeErrorDebugLog,
 } from '../review-loop-cli.mjs';
-import { recordPostAcceptAdvisoryShadow, recordPostAcceptAdvisoryLoops, recordPostAcceptAdvisoryRating, createReviewPrSinks } from '../review-pr-io.mjs';
+import { recordPostAcceptAdvisoryShadow, recordPostAcceptAdvisoryLoops, recordPostAcceptAdvisoryRating, createReviewPrSinks, readReviewRound } from '../review-pr-io.mjs';
 import { planRedTeamOnSkip } from '../../lib/review-red-team-on-skip.mjs';
 import { reviewRunEvidence } from '../../conveyor/review-referral-hold.mjs';
 import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 
+import { readDrainRedTeamEvidence } from '../../lib/drain-red-team-evidence.mjs';
 import { buildOperatorRulingComment, mandatoryReferralReviewer, normalizeFinding, referralFindingKey,
   renderReferralRecord } from '../../lib/jury-core.mjs';
 
@@ -2637,5 +2640,345 @@ describe('REVIEW-CLI-ERROR-CLASS-HARDEN', () => {
   it('an incomplete debug write refuses instead of reporting a saved diagnostic', () => {
     const f = fixture({ io: { writeSync: () => 1 } });
     expect(f.log('fixture', new Error(SECRET))).toEqual({ ok: false, reason: 'debug-log-write-refused' });
+  });
+});
+
+describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
+  const NOW = '2026-12-22T12:00:00.000Z';
+  const policy = usePolicyFixture(NOW);
+  const SHADOW = REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW;
+  const ANSWER = { summary: 'accepted with an advisory nit', findings: [{
+    file: NET_PATHS[0], line: 1, summary: 'name could be clearer', disposition: 'nit', impactIfUnfixed: 'cosmetic',
+    introduced: true, worseThanBase: true, parallelizable: true,
+  }] };
+
+  const CHANGES = { summary: 'one late, non-broken finding', findings: [{
+    summary: 'a retry message could name the PR', file: NET_PATHS[0], line: 3, disposition: 'blocker', impactIfUnfixed: 'degraded',
+  }] };
+  const owedLines = f => f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'));
+  const checks = f => f.seen.filter(e => e.type === SHADOW);
+
+  it('resume tests pair negative completion assertions with a positive stop reason or effect', async () => {
+    const { default: ts } = await import('typescript');
+    const lint = source => {
+      const file = ts.createSourceFile('resume-tests.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+      const violations = [];
+      const visit = node => {
+        if (ts.isCallExpression(node) && /^it(?:\.|$)/.test(node.expression.getText(file))) {
+          const callback = node.arguments.find(arg => ts.isArrowFunction(arg) || ts.isFunctionExpression(arg));
+          if (callback?.getText(file).includes('--resume')) {
+            const assertions = [];
+            const collect = child => {
+              if (ts.isCallExpression(child) && child.expression.getText(file).startsWith('expect(')) assertions.push(child.getText(file));
+              ts.forEachChild(child, collect);
+            };
+            collect(callback);
+            const negative = assertions.some(a => /^expect\([^)]*\.stopped\)\.not\.toBe\(['"]complete['"]\)$/.test(a));
+            const positive = assertions.some(a => /^expect\([^)]*\.stopped\)\.toBe\(['"][^'"]+['"]\)$/.test(a)
+              || (a.includes('.effects') && /status:\s*['"](?:applied|failed|refused|pending)['"]/.test(a)));
+            if (negative && !positive) violations.push(node.arguments[0].getText(file));
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(file);
+      return violations;
+    };
+    const weak = "it('weak', async () => { drive({ argv: ['--resume=r'] }); expect(out.stopped).not.toBe('complete'); });";
+    expect(lint(weak)).toHaveLength(1);
+    expect(lint(weak.replace("expect(out.stopped).not.toBe('complete')", "expect(out.stopped).toBe('effect-halted')"))).toEqual([]);
+    expect(lint(readFileSync(fileURLToPath(import.meta.url), 'utf8'))).toEqual([]);
+  });
+
+  function fixture({ mode = 'shadow', human = false, failAt, answer = ANSWER, extra = {}, fileItem } = {}) {
+    const { declaration, registry } = registryFor({ rev: HEAD_A,
+      labels: human ? ['review:human'] : ['review:pending'], extra: { scopedRereview: mode, ...extra } });
+    const store = createMemoryRunStore();
+    const seen = [];
+    const logs = [];
+    const sinks = recordingSinks(seen);
+    sinks[SHADOW] = async payload => {
+      seen.push({ type: SHADOW, payload });
+      return { recorded: true, summary: { round: 1 } };
+    };
+    if (failAt) sinks[failAt] = async () => {
+      seen.push({ type: failAt, refused: true });
+      throw notApplied('reviewed head moved; publish refused');
+    };
+    const options = {
+      declaration, registry, store, sinks, argv: [...BASE_ARGV, `--cwd=${policy.root}`],
+      makeJudge: cannedJudge(answer), mintRunId: () => 'r-shadow-order',
+      now: () => NOW, clock: () => Date.parse(NOW), advisoryLog: line => logs.push(line),
+      acceptPolicy: { value: { unattendedAcceptRequiresCleanReferrals: false } },
+      appendLearning: () => { throw Error('unexpected learning write'); },
+      fileItem: fileItem ?? (() => { throw Error('unexpected card write'); }),
+      readResumePr: () => { throw Error('unexpected resume read'); },
+    };
+    return { options, store, seen, logs };
+  }
+
+  it.each([ANSWER, CLEAN_ANSWER])('publishes accept before the shadow starts, and records the shadow after it', async answer => {
+    const f = fixture({ answer });
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).toBe('complete');
+    const types = f.seen.map(e => e.type);
+    expect(types.indexOf(REVIEW_EFFECTS.LABEL)).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf(SHADOW)).toBeGreaterThan(types.indexOf(REVIEW_EFFECTS.LABEL));
+    expect(types.indexOf(SHADOW)).toBeGreaterThan(types.indexOf(REVIEW_EFFECTS.LEDGER_EVENTS));
+    expect(out.run.effects.filter(e => e.type === SHADOW)).toMatchObject([
+      { step: 'ledgerEvents', status: 'applied', payload: { afterPublish: true, roundFacts: { head: HEAD_A, liveVerdict: 'accept' } } },
+    ]);
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
+  });
+
+  it('a job killed inside the shadow leaves a published verdict and a pending shadow', async () => {
+    const f = fixture();
+    let checkpoint;
+    f.options.sinks[SHADOW] = async () => {
+      checkpoint = f.store.read('r-shadow-order');
+      throw Error('simulated kill inside shadow');
+    };
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).toBe('effect-halted');
+    expect(checkpoint.effects).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: REVIEW_EFFECTS.LABEL, status: 'applied' }),
+      expect.objectContaining({ type: SHADOW, step: 'ledgerEvents', status: 'pending' }),
+    ]));
+    expect(out.run.effects.find(e => e.type === SHADOW).status).toBe('pending');
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
+  });
+
+  it.each([REVIEW_EFFECTS.LEDGER_EVENTS, SHADOW])('a job killed inside %s after the publish reads as a finished review for the red team', async type => {
+    const f = fixture({ answer: CLEAN_ANSWER });
+    let killed;
+    const sink = f.options.sinks[type];
+    f.options.sinks[type] = async (...args) => { killed = structuredClone(f.store.read('r-shadow-order')); return sink(...args); };
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).toBe('complete');
+    expect(killed.pending).toMatchObject({ kind: 'effect', step: 'ledgerEvents' });
+    expect(killed.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).status).toBe('applied');
+    expect(killed.effects.find(e => e.type === type && e.step === 'ledgerEvents').status).toBe('pending');
+    const runsDir = mkdtempSync(join(policy.root, 'killed-run-'));
+    const evidence = run => readDrainRedTeamEvidence({ repo: 'web-everything/web-everything', pr: 1234, head: HEAD_A, runsDir,
+      env: { WE_SHARED_RUNS_DIR: runsDir, HOME: runsDir }, readScorecards: () => [],
+      list: () => ['review-pr-1'], stat: () => ({ mtimeMs: Date.parse(NOW), size: 1 }), read: () => run });
+    expect(evidence(killed)).not.toMatchObject({ ok: false });
+    // The same record before its label swap landed is still held.
+    const unpublished = structuredClone(killed);
+    unpublished.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).status = 'pending';
+    expect(evidence(unpublished)).toMatchObject({ ok: false, reason: 'review-unfinished' });
+  });
+
+  it.each(['shadow', 'off', 'on', undefined])('a refused publish runs the check once, after the label attempt, only in shadow mode (%s)', async mode => {
+    const f = fixture({ mode: mode ?? null, failAt: REVIEW_EFFECTS.LABEL });
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).not.toBe('complete');
+    expect(out.run.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).status).toBe('failed');
+    expect(checks(f)).toHaveLength(mode === 'shadow' || mode === 'on' ? 1 : 0);
+    expect(owedLines(f)).toEqual([]);
+    const types = f.seen.map(e => e.type);
+    if (mode === 'shadow') {
+      expect(types.indexOf(SHADOW)).toBeGreaterThan(types.indexOf(REVIEW_EFFECTS.LABEL));
+      expect(checks(f)[0].payload).toMatchObject({ pr: 1234, repo: 'web-everything/web-everything',
+        roundFacts: { head: HEAD_A, liveVerdict: 'accept', findings: expect.arrayContaining([
+          expect.objectContaining({ finding: expect.objectContaining({ file: NET_PATHS[0], summary: 'name could be clearer' }) })]) } });
+      expect(checks(f)[0].payload).not.toHaveProperty('afterPublish');
+      expect(out.run.effects.some(e => e.type === SHADOW)).toBe(false);
+    }
+    if (mode === 'on') {
+      expect(types.indexOf(SHADOW)).toBeLessThan(types.indexOf(REVIEW_EFFECTS.LABEL));
+      expect(out.run.effects.find(e => e.type === SHADOW)).toMatchObject({ step: 'advise', status: 'applied' });
+    }
+  });
+
+  it('a stop at stageVerdict runs the check once and logs nothing owed', async () => {
+    const f = fixture({ failAt: REVIEW_EFFECTS.WRITE_UP });
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).not.toBe('complete');
+    expect(f.seen.some(e => e.type === REVIEW_EFFECTS.LABEL)).toBe(false);
+    expect(checks(f)).toHaveLength(1);
+    expect(checks(f)[0].payload).not.toHaveProperty('afterPublish');
+    expect(owedLines(f)).toEqual([]);
+  });
+
+  it.each([
+    ['throws', async () => { throw Error('ledger unavailable'); }],
+    ['returns recorded: false', async () => ({ recorded: false })],
+  ])('a check that %s after a refused publish logs one owed line and changes nothing else', async (_name, sink) => {
+    const good = fixture({ failAt: REVIEW_EFFECTS.LABEL });
+    const expected = await driveReviewLoopOnce(good.options);
+    const f = fixture({ failAt: REVIEW_EFFECTS.LABEL });
+    f.options.sinks[SHADOW] = sink;
+    const out = await driveReviewLoopOnce(f.options);
+    const shown = o => ({ code: o.code, stopped: o.stopped, lines: o.lines.map(l => l.replace(/^correlation-id: .*/, 'correlation-id')) });
+    expect(shown(out)).toEqual(shown(expected));
+    expect(owedLines(f)).toHaveLength(1);
+    expect(owedLines(f)[0]).toContain('r-shadow-order');
+    f.options.advisoryLog = () => { throw Error('log unavailable'); };
+    f.options.mintRunId = () => 'r-shadow-log-down';
+    expect((await driveReviewLoopOnce(f.options)).code).toBe(expected.code);
+  });
+
+  it.each([
+    ['round-cards', CHANGES, { roundBudget: 3, reviewRound: 4 }],
+    ['prevention', PREVENTION_ANSWER, {}],
+  ])('a %s accept applies the label before the check starts, checks once and logs nothing owed', async (_name, answer, extra) => {
+    const filed = [];
+    const f = fixture({ answer, extra, fileItem: async input => {
+      filed.push(input);
+      return { code: 0, lines: [JSON.stringify({ verdict: { num: 7001, rel: 'backlog/7001-card.md' } })] };
+    } });
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).toBe('complete');
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(filed).toHaveLength(1);
+    const types = f.seen.map(e => e.type);
+    expect(types).toContain(REVIEW_EFFECTS.LABEL);
+    expect(types.indexOf(SHADOW)).toBeGreaterThan(types.indexOf(REVIEW_EFFECTS.LABEL));
+    expect(checks(f)).toHaveLength(1);
+    expect(owedLines(f)).toEqual([]);
+  });
+
+  it('a card that cannot be filed leaves the run parked and checked once', async () => {
+    const f = fixture({ answer: CHANGES, extra: { roundBudget: 3, reviewRound: 4 }, fileItem: async () => ({ code: 1, lines: ['lane pool exhausted'] }) });
+    const out = await driveReviewLoopOnce(f.options);
+    expect(out.stopped).toBe('confirm');
+    expect(checks(f)).toHaveLength(1);
+    expect(owedLines(f)).toEqual([]);
+  });
+
+  it.each(['explicit', 'automatic'])('a parked card filing followed by resume records the shadow only once (%s)', async resume => {
+    const f = fixture({ answer: CHANGES, extra: { roundBudget: 3, reviewRound: 4 },
+      fileItem: async () => ({ code: 1, lines: ['lane pool exhausted'] }) });
+    const parked = await driveReviewLoopOnce(f.options);
+    expect(parked.stopped).toBe('confirm');
+    expect(checks(f)).toHaveLength(1);
+    expect(f.store.read(parked.run.id).findings.read.scopedRereviewShadow).toMatchObject({ head: HEAD_A, result: { recorded: true } });
+    const resumed = await driveReviewLoopOnce({ ...f.options,
+      ...(resume === 'explicit' ? { argv: [`--resume=${parked.run.id}`, '--answer=changes', `--cwd=${policy.root}`] }
+        : { findResumableRun: () => parked.run.id,
+          readResumePr: () => ({ state: 'OPEN', headRefOid: HEAD_A, labels: ['review:pending'], comments: [] }),
+          fileItem: async () => ({ code: 0, lines: [JSON.stringify({ verdict: { num: 7001, rel: 'backlog/7001-card.md' } })] }),
+        }),
+    });
+    expect(resumed.stopped).toBe('complete');
+    expect(resumed.run.effects).toContainEqual(expect.objectContaining({ type: REVIEW_EFFECTS.LABEL, status: 'applied' }));
+    expect(checks(f)).toHaveLength(1);
+    expect(owedLines(f)).toEqual([]);
+  });
+
+  it('a kill snapshot inside LABEL already counts the pinned head toward the next round', async () => {
+    const f = fixture({ answer: CLEAN_ANSWER });
+    const rows = [];
+    const real = createReviewPrSinks({ root: policy.root, cwd: policy.root, env: {}, runStore: f.store,
+      appendLedgerRow: row => { rows.push(row); return { ok: true }; }, out: () => {} });
+    f.options.sinks[REVIEW_EFFECTS.LEDGER_EVENTS] = real[REVIEW_EFFECTS.LEDGER_EVENTS];
+    let snapshot;
+    f.options.sinks[REVIEW_EFFECTS.LABEL] = async () => {
+      snapshot = { run: structuredClone(f.store.read('r-shadow-order')), rows: structuredClone(rows) };
+      return { ok: true };
+    };
+    expect((await driveReviewLoopOnce(f.options)).stopped).toBe('complete');
+    expect(snapshot.run.effects).toContainEqual(expect.objectContaining({ type: REVIEW_EFFECTS.LABEL, status: 'pending' }));
+    expect(snapshot.rows).toContainEqual(expect.objectContaining({ type: 'review-run', headSha: HEAD_A, posted: false, phase: 'started' }));
+    expect(readReviewRound({ repo: 'web-everything/web-everything', pr: 1234, head: HEAD_B,
+      readLedgerRows: () => snapshot.rows })).toBe(2);
+  });
+
+  it('an early refusal that never drives runs no check, on the same saved run', async () => {
+    const f = fixture({ failAt: REVIEW_EFFECTS.LABEL });
+    await driveReviewLoopOnce(f.options);
+    const before = checks(f).length;
+    for (const argv of [['--resume=r-shadow-order', '--answer=accept'], ['--resume=r-no-such-run'], ['--no-such-flag']]) {
+      const out = await driveReviewLoopOnce({ ...f.options, argv });
+      expect(out.stopped).toBe('refused');
+    }
+    expect(checks(f)).toHaveLength(before);
+    expect(owedLines(f)).toEqual([]);
+  });
+
+  it('a drive that throws after the verdict still checks the saved run, reports a missing receipt and passes on the error', async () => {
+    const f = fixture();
+    const { store } = f;
+    let broken = false;
+    f.options.sinks[REVIEW_EFFECTS.LABEL] = async () => { broken = true; return { ok: true }; };
+    f.options.store = { ...store, read: id => store.read(id), write: run => { if (broken) throw Error('disk full'); return store.write(run); } };
+    await expect(driveReviewLoopOnce(f.options)).rejects.toThrow('disk full');
+    expect(checks(f)).toHaveLength(1);
+    expect(owedLines(f)).toHaveLength(1);
+    expect(owedLines(f)[0]).toContain('shadow recorded but its receipt could not be saved');
+  });
+
+  // With 3 published heads and 2 refused ones, losing the refused heads reads as round 4, which IS accepted with a card.
+  it.each([[0, 5], [3, 2]])('GATE: %s published heads and %s heads whose publish was refused all count, so round 6 is past the cap and is not accepted with a card', async (published) => {
+    const dir = mkdtempSync(join(policy.root, 'round-count-'));
+    const saved = Object.fromEntries(['WE_VERDICT_LEDGER_DIR', 'WE_VERDICT_LEDGER_STORE'].map(k => [k, process.env[k]]));
+    process.env.WE_VERDICT_LEDGER_DIR = dir;
+    process.env.WE_VERDICT_LEDGER_STORE = 'home';
+    try {
+      const repo = 'web-everything/web-everything';
+      const real = createReviewPrSinks({ root: policy.root, cwd: policy.root, env: {}, runStore: createMemoryRunStore(),
+        shadowGitExec: () => 'export function run() {\n return 1;\n}', appendShadowJournal: () => {}, out: () => {} });
+      let verdict;
+      for (const [i, digit] of ['1', '2', '3', '4', '5'].entries()) {
+        const f = fixture({ answer: CHANGES, ...(i < published ? {} : { failAt: REVIEW_EFFECTS.LABEL }) });
+        const { declaration, registry } = registryFor({ rev: digit.repeat(40), extra: { scopedRereview: 'shadow' } });
+        f.options.sinks[SHADOW] = real[SHADOW];
+        f.options.sinks[REVIEW_EFFECTS.LEDGER_EVENTS] = real[REVIEW_EFFECTS.LEDGER_EVENTS];
+        const out = await driveReviewLoopOnce({ ...f.options, declaration, registry, mintRunId: () => `r-gate-${i}` });
+        expect(out.stopped === 'complete').toBe(i < published);
+        verdict = out.run.verdict;
+      }
+      const round = readReviewRound({ repo, pr: 1234, head: '6'.repeat(40) });
+      expect(roundBudgetDecision({ verdict, round: 4, budget: 3 })).toMatchObject({ apply: true });
+      expect(round).toBe(6);
+      expect(roundBudgetDecision({ verdict, round, budget: 3 })).toMatchObject({ apply: false, reason: 'round-cap' });
+    } finally {
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+  });
+
+  it('a person-required stop at confirm logs nothing owed; saved shadow mode survives resume and a refused publish', async () => {
+    const f = fixture({ human: true });
+    const parked = await driveReviewLoopOnce(f.options);
+    expect(parked.stopped).toBe('confirm');
+    expect(f.seen.filter(e => e.type === SHADOW)).toHaveLength(1);
+    expect(parked.run.effects.find(e => e.type === SHADOW)).toMatchObject({ step: 'advise', status: 'applied' });
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
+    const resumed = await driveReviewLoopOnce({ ...f.options,
+      argv: [`--resume=${parked.run.id}`, '--answer=changes', '--reason=fixture clearance', `--cwd=${policy.root}`],
+      sinks: { ...f.options.sinks, [REVIEW_EFFECTS.LABEL]: async () => { throw notApplied('head moved'); } },
+      readResumePr: () => ({ state: 'OPEN', headRefOid: HEAD_A, labels: ['review:human'], comments: [] }),
+    });
+    expect(resumed.stopped).toBe('effect-halted');
+    expect(resumed.run.effects).toContainEqual(expect.objectContaining({ type: REVIEW_EFFECTS.LABEL, status: 'failed' }));
+    expect(f.seen.filter(e => e.type === SHADOW)).toHaveLength(1);
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
+  });
+
+  it.each([[true, 0], [false, 1]])('a run that dies between reduce and advise is checked only when no person is required (person required: %s)', async (human, expected) => {
+    const f = fixture({ human });
+    const { store } = f;
+    let withVerdict = 0;
+    f.options.store = { ...store, read: id => store.read(id), write: run => {
+      if (run.verdict && ++withVerdict > 1) throw Error('disk full');
+      return store.write(run);
+    } };
+    await expect(driveReviewLoopOnce(f.options)).rejects.toThrow('disk full');
+    const saved = store.read('r-shadow-order');
+    expect(saved.verdict).toBeTruthy();
+    expect((saved.effects ?? []).some(e => e.type === SHADOW)).toBe(false);
+    expect(checks(f)).toHaveLength(expected);
+    expect(owedLines(f)).toHaveLength(expected);
+    if (expected) expect(owedLines(f)[0]).toContain('shadow recorded but its receipt could not be saved');
+  });
+
+  it('a stop before reduce runs no check and logs nothing owed; the error is passed on as before', async () => {
+    const f = fixture();
+    f.options.makeJudge = () => async () => { throw Error('judge unavailable before reduce'); };
+    await expect(driveReviewLoopOnce(f.options)).rejects.toThrow('judge unavailable before reduce');
+    expect(f.store.read('r-shadow-order').verdict).toBeFalsy();
+    expect(f.seen.some(e => e.type === SHADOW)).toBe(false);
+    expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
   });
 });

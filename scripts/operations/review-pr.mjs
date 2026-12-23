@@ -3264,11 +3264,22 @@ export function reviewPrOperation({
       reads: ['input.pr', 'input.repo', 'findings.read', 'verdict'],
       effects: (view) => {
         const read = view.findings.read;
-        // Card 5469 — THE SCOPED RE-REVIEW SHADOW rides the LAST effect of this step, so it runs on EVERY reviewed round
-        // (a run parked at `confirm` never reaches `ledgerEvents`) and only after any advisory note/labels landed. It
-        // records finding identities and journals would-block / would-card; it never touches a comment, label or verdict,
-        // and its sink never throws. Absent when the setting is `off` (the built-in), so `off` is exactly today.
-        const shadow = read.scopedRereview === 'shadow' || read.scopedRereview === 'on' ? [{
+        // Explicitly unattended rounds publish before shadow telemetry, including changes that the
+        // round-cards policy may mechanically accept. Unknown/historical human state stays pre-confirm.
+        // Human confirmation and live `on` checks still need the observation here.
+        const deferShadow = read.scopedRereview === 'shadow'
+          && (read.humanRequired === false || view.verdict.humanRequired === false)
+          && read.humanRequired !== true && view.verdict.humanRequired !== true;
+        const observed = read.scopedRereviewShadow?.result?.recorded === true
+          && read.scopedRereviewShadow.head === read.netBasis?.rev;
+        // Counting the pinned head is cheap and must survive a kill during publication. This non-clearing
+        // started row is separate from the expensive observation deferred to ledgerEvents.
+        const shadow = deferShadow ? [{
+          type: REVIEW_EFFECTS.LEDGER_EVENTS,
+          payload: { pr: view.input.pr, repo: view.input.repo, headSha: read.netBasis?.rev ?? null,
+            posted: false, referralKeys: [], phase: 'started' },
+          idempotent: true,
+        }] : !observed && (read.scopedRereview === 'shadow' || read.scopedRereview === 'on') ? [{
           type: REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW,
           payload: { pr: view.input.pr, repo: view.input.repo, roundFacts: scopedRereviewFacts(read, view.verdict) },
           idempotent: true,
@@ -3517,14 +3528,14 @@ export function reviewPrOperation({
     // ── 9. ledgerEvents (ledger plan slice E2, #verdict-ledger-pr-state-store) ───────────────────────────────
     // ADDITIVE ONLY. Runs after `record` and writes `referral` and `review-run{posted}` rows to the ledger. It
     // never changes a comment, a label or a decision: those were all settled by the steps above. It always
-    // declares ONE effect, so a run that posted nothing (abstain, same-head re-run) still leaves its
+    // declares a ledger effect, so a run that posted nothing (abstain, same-head re-run) still leaves its
     // `review-run{posted:false}` row, which is what the visit cap counts (#3988) — WHEN THE HEAD IS PINNED.
     // An unpinned or degraded read (`netBasis.rev` null) has no head to key a row on: the sink then writes
     // nothing and prints a loud `ledger-write-skip` line instead.
     // `posted` = a comment actually landed in this run: the advisory note, or the verdict write-up swap.
     // IDEMPOTENT: TRUE. Both events are non-clearing, so a replay can at worst add one visit to a counter.
     ledgerEvents: effectStep({
-      reads: ['input.pr', 'input.repo', 'findings.read', 'findings.reduce', 'findings.advise', 'findings.record'],
+      reads: ['input.pr', 'input.repo', 'findings.read', 'findings.reduce', 'findings.advise', 'findings.record', 'verdict'],
       effects: (view) => {
         const read = view.findings.read;
         const landed = (finding, type) => (finding?.effects ?? []).some((e) => e.type === type && e.status === 'applied');
@@ -3535,11 +3546,23 @@ export function reviewPrOperation({
         for (const f of view.findings.reduce?.referrals ?? []) {
           try { referralKeys.push(referralFindingKey(f.seat, f.original)); } catch { /* an unkeyable referral is skipped, never fatal */ }
         }
-        return [{
+        const effects = [{
           type: REVIEW_EFFECTS.LEDGER_EVENTS,
           payload: { pr: view.input.pr, repo: view.input.repo, headSha: read?.netBasis?.rev ?? null, posted, referralKeys, syncMandatoryRulings: true },
           idempotent: true,
         }];
+        // Never repeat an observation already completed before confirmation, including a recorded miss.
+        const observed = read.scopedRereviewShadow;
+        if (read.scopedRereview === 'shadow' && !landed(view.findings.advise, REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW)
+          && !(observed?.result?.recorded === true && observed.head === read.netBasis?.rev)) {
+          effects.push({
+            type: REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW,
+            payload: { pr: view.input.pr, repo: view.input.repo, afterPublish: true,
+              roundFacts: scopedRereviewFacts(read, view.verdict) },
+            idempotent: true,
+          });
+        }
+        return effects;
       },
     }),
   });

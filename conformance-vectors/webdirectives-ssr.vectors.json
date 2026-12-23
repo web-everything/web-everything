@@ -221,6 +221,480 @@
         "theme": "dark"
       },
       "expectedHtml": "<!-- control:switch value=\"theme\" -->\n<body class=\"dark\"></body>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-scheme-refused",
+      "description": "An address with a scheme that is not on the list loses its attribute; the element, its content and its other attributes stay. Capitals, a tab inside the scheme and a leading space do not hide it, and an empty address is refused too.",
+      "input": "<template is=\"if\" condition=\"show\"><a class=\"k\" href=\"{{a}}\">go</a><a class=\"k\" href=\"{{b}}\">go</a><a class=\"k\" href=\"{{c}}\">go</a><a class=\"k\" href=\"{{d}}\">go</a><a class=\"k\" href=\"{{e}}\">go</a><a class=\"k\" href=\"{{f}}\">go</a><a class=\"k\" href=\"{{g}}\">go</a></template>",
+      "data": {
+        "show": true,
+        "a": "javascript:alert(1)",
+        "b": "JaVaScRiPt:alert(1)",
+        "c": "java\tscript:alert(1)",
+        "d": " javascript:alert(1)",
+        "e": "vbscript:x",
+        "f": "data:text/html,x",
+        "g": ""
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-kept",
+      "description": "The four schemes and every address without a scheme are kept, written as they are and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
+      "input": "<template is=\"if\" condition=\"show\"><a href=\"{{a}}\">go</a><a href=\"{{b}}\">go</a><a href=\"{{c}}\">go</a><a href=\"{{d}}\">go</a><a href=\"{{e}}\">go</a><a href=\"{{f}}\">go</a><a href=\"{{g}}\">go</a><a href=\"{{h}}\">go</a></template>",
+      "data": {
+        "show": true,
+        "a": "https://a.example/?a=1&b=2",
+        "b": "HTTP://a.example/",
+        "c": "mailto:a@b.example",
+        "d": "tel:+1",
+        "e": "/path",
+        "f": "?q=a:b",
+        "g": "#a:b",
+        "h": "a/b:c"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"https://a.example/?a=1&amp;b=2\">go</a><a href=\"HTTP://a.example/\">go</a><a href=\"mailto:a@b.example\">go</a><a href=\"tel:+1\">go</a><a href=\"/path\">go</a><a href=\"?q=a:b\">go</a><a href=\"#a:b\">go</a><a href=\"a/b:c\">go</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-built-from-parts",
+      "description": "The whole value is checked: a scheme built from two values, or from the template's own character reference and a value, is refused, and a value behind a path is only a part of the path.",
+      "input": "<template is=\"if\" condition=\"show\"><a href=\"{{a}}{{b}}\">one</a><a href=\"java&#115;cript:{{c}}\">two</a><a href=\"java&#x73;cript:{{c}}\">three</a><a href=\"javascript&colon;{{c}}\">four</a><a href=\"/u/{{d}}\">five</a></template>",
+      "data": {
+        "show": true,
+        "a": "java",
+        "b": "script:alert(1)",
+        "c": "alert(1)",
+        "d": "javascript:x"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a>one</a><a>two</a><a>three</a><a>four</a><a href=\"/u/javascript:x\">five</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/template-text-joins-no-value",
+      "description": "The template's own `&` cannot make a character reference together with a value, so no scheme appears after the check; a complete reference of the template stays as it is.",
+      "input": "<template is=\"if\" condition=\"show\"><a href=\"{{a}}&{{b}}\">one</a><a href=\"{{a}}&#{{c}}\">two</a><a href=\"/a?b=1&c={{d}}\">three</a><b title=\"&eacute;{{d}}\">four</b><a href=\"{{a}}&#5{{e}}\">five</a></template>",
+      "data": {
+        "show": true,
+        "a": "javascript",
+        "b": "colon;alert(1)",
+        "c": "58;alert(1)",
+        "d": "2",
+        "e": "8;alert(1)"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"javascript&amp;colon;alert(1)\">one</a><a href=\"javascript&amp;#58;alert(1)\">two</a><a href=\"/a?b=1&amp;c=2\">three</a><b title=\"&eacute;2\">four</b><a href=\"javascript&#5;8;alert(1)\">five</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-names-in-capitals",
+      "description": "Attribute names are compared without regard to case, so an address in capitals is checked too, and so is the start of an image address.",
+      "input": "<template is=\"if\" condition=\"show\"><a HREF=\"{{a}}\">go</a><iframe SrC=\"{{a}}\"></iframe><img src=\"{{b}}\"></template>",
+      "data": {
+        "show": true,
+        "a": "javascript:alert(1)",
+        "b": "DATA:Image/png;base64,AA"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a>go</a><iframe></iframe><img src=\"DATA:Image/png;base64,AA\">\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/author-text-stays-escaped",
+      "description": "What the author escaped stays escaped, at the top level, in an element and in an attribute.",
+      "input": "<template is=\"if\" condition=\"show\">&lt;i &amp;lt;<p title=\"&quot; onclick=&quot;x\">&lt;script src=x {{a}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "ok"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n&lt;i &amp;lt;<p title=\"&quot; onclick=&quot;x\">&lt;script src=x ok</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/svg-use-fragment-kept",
+      "description": "A `use` whose file the template names itself may take the name of the part from the data.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><use href=\"/icons.svg#{{name}}\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "name": "star"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<svg><use href=\"/icons.svg#star\"></use></svg>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/inner-template-unread",
+      "description": "An inner template that the renderer does not expand keeps its expressions unread, on its own tag and in its content, because a client that stamps it would read a value there as an expression. What stands beside it is filled.",
+      "input": "<template is=\"if\" condition=\"show\"><p>{{a}}</p><template is=\"unknown\" data-from=\"{{b}}\"><b title=\"{{a}}\">{{a}}</b><template shadowrootmode=\"open\"><i>{{a}}</i></template></template><template><i>{{a}}</i></template><template is=\"unknown\" shadowrootmode=\"open\">{{a}}</template><template shadowrootmode=\"on\">{{a}}</template><p>{{b}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "{{@secrets.token}}",
+        "b": "rows"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>{{@secrets.token}}</p><template is=\"unknown\" data-from=\"{{b}}\"><b title=\"{{a}}\">{{a}}</b><template shadowrootmode=\"open\"><i>{{a}}</i></template></template><template><i>{{a}}</i></template><template is=\"unknown\" shadowrootmode=\"open\">{{a}}</template><template shadowrootmode=\"on\">{{a}}</template><p>rows</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/declared-shadow-root-filled",
+      "description": "The browser makes a shadow root of a `template` with `shadowrootmode`, so its content is filled and escaped like the rest.",
+      "input": "<template is=\"if\" condition=\"show\"><div><template shadowrootmode=\"open\"><b title=\"{{a}}\">{{a}}</b></template></div></template>",
+      "data": {
+        "show": true,
+        "a": "<i>&"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<div><template shadowrootmode=\"open\"><b title=\"&lt;i&gt;&amp;\">&lt;i&gt;&amp;</b></template></div>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-other-attributes",
+      "description": "`action`, `formaction`, `xlink:href`, `src` on `iframe` and `poster` follow the same rule as `href`.",
+      "input": "<template is=\"if\" condition=\"show\"><form action=\"{{a}}\"><button formaction=\"{{a}}\">go</button></form><svg><a xlink:href=\"{{a}}\"></a></svg><iframe src=\"{{a}}\"></iframe><video poster=\"{{a}}\"></video></template>",
+      "data": {
+        "show": true,
+        "a": "javascript:alert(1)"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<form><button>go</button></form><svg><a></a></svg><iframe></iframe><video></video>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-image-data",
+      "description": "`data:image/` is allowed where only an image, sound or film is loaded, not in a link or an `iframe`; other `data:` addresses are refused everywhere.",
+      "input": "<template is=\"if\" condition=\"show\"><img src=\"{{a}}\"><img src=\"{{b}}\"><a href=\"{{a}}\">go</a><iframe src=\"{{a}}\"></iframe><video poster=\"{{a}}\"></video></template>",
+      "data": {
+        "show": true,
+        "a": "data:image/png;base64,AA",
+        "b": "data:text/html,x"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<img src=\"data:image/png;base64,AA\"><img><a>go</a><iframe></iframe><video poster=\"data:image/png;base64,AA\"></video>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/value-attribute-double-quotes",
+      "description": "An attribute that holds a value is written with double quotes, whatever the template used, and the template's own quotes inside it are escaped.",
+      "input": "<template is=\"if\" condition=\"show\"><b title='say \"hi\" {{note}}'>a</b><b title={{note}}>b</b></template>",
+      "data": {
+        "show": true,
+        "note": "it's"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<b title=\"say &quot;hi&quot; it&#39;s\">a</b><b title=\"it&#39;s\">b</b>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/author-code-kept",
+      "description": "The template's own code is not data: a place that takes no value is written as the author wrote it when it holds no expression.",
+      "input": "<template is=\"if\" condition=\"show\"><b onclick=\"go()\">{{note}}</b><script>go()</script></template>",
+      "data": {
+        "show": true,
+        "note": "a"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<b onclick=\"go()\">a</b><script>go()</script>\n<!-- /control:if -->"
+    }
+  ],
+  "refusals": [
+    {
+      "id": "webdirectives-ssr/refused/tag-name",
+      "description": "Refused: an expression as a tag name.",
+      "input": "<template is=\"if\" condition=\"show\"><{{x}}>a</{{x}}></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/attribute-name",
+      "description": "Refused: an expression as an attribute name.",
+      "input": "<template is=\"if\" condition=\"show\"><b {{x}}=\"a\">a</b></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/script-content",
+      "description": "Refused: inside `script`.",
+      "input": "<template is=\"if\" condition=\"show\"><script>{{x}}</script></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/style-content",
+      "description": "Refused: inside `style`.",
+      "input": "<template is=\"if\" condition=\"show\"><style>{{x}}</style></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/comment",
+      "description": "Refused: inside an HTML comment.",
+      "input": "<template is=\"if\" condition=\"show\"><!-- {{x}} --></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/event-handler",
+      "description": "Refused: an event handler attribute, also in capitals.",
+      "input": "<template is=\"if\" condition=\"show\"><A ONCLICK=\"{{x}}\">a</A></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/srcdoc",
+      "description": "Refused: `srcdoc`.",
+      "input": "<template is=\"if\" condition=\"show\"><iframe srcdoc=\"{{x}}\"></iframe></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/script-src",
+      "description": "Refused: `src` on `script`.",
+      "input": "<template is=\"if\" condition=\"show\"><script src=\"{{x}}\"></script></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/embed-src",
+      "description": "Refused: `src` on `embed`.",
+      "input": "<template is=\"if\" condition=\"show\"><embed src=\"{{x}}\"></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/object-data",
+      "description": "Refused: `data` on `object`.",
+      "input": "<template is=\"if\" condition=\"show\"><object data=\"{{x}}\"></object></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/base-href",
+      "description": "Refused: `href` on `base`.",
+      "input": "<template is=\"if\" condition=\"show\"><base href=\"{{x}}\"></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/link-href",
+      "description": "Refused: `href` on `link`.",
+      "input": "<template is=\"if\" condition=\"show\"><link href=\"{{x}}\"></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/svg-script-href",
+      "description": "Refused: `href` on an SVG `script`.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><script href=\"{{x}}\"></script></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/svg-script-xlink-href",
+      "description": "Refused: `xlink:href` on an SVG `script`.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><script xlink:href=\"{{x}}\"></script></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/svg-use-href",
+      "description": "Refused: `href` on an SVG `use`: the file could be one that a user uploaded.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><use href=\"{{x}}#star\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/svg-use-xlink-href",
+      "description": "Refused: `xlink:href` on an SVG `use`.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><use xlink:href=\"{{x}}\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/svg-use-reference",
+      "description": "Refused: a `#` that is only part of a character reference names no file.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><use href=\"/&#105;/{{x}}\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/after-plaintext",
+      "description": "Refused: whatever follows a `plaintext` tag is its text for a browser, end tags too.",
+      "input": "<template is=\"if\" condition=\"show\"><plaintext></plaintext><b>{{x}}</b></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/before-plaintext",
+      "description": "Refused: the position does not matter: in a list, the next row comes after the tag.",
+      "input": "<template is=\"if\" condition=\"show\"><b>{{x}}</b><plaintext></plaintext></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/after-plaintext-in-inner-template",
+      "description": "Refused: a browser never sees the end of this inner template, so the value would land in it.",
+      "input": "<template is=\"if\" condition=\"show\"><template is=\"unknown\"><plaintext></template><b>{{x}}</b></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/svg-use-hex-reference",
+      "description": "Refused: the same with a hexadecimal reference.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><use href=\"/&#x69;/{{x}}\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/meta-http-equiv-content",
+      "description": "Refused: `content` on a `meta` with `http-equiv`, whatever the order of the two.",
+      "input": "<template is=\"if\" condition=\"show\"><meta content=\"{{x}}\" http-equiv=\"refresh\"></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/animate-to",
+      "description": "Refused: `to` on `animate`.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><animate to=\"{{x}}\"></animate></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/set-attribute-name",
+      "description": "Refused: `attributeName` on `set`.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><set attributeName=\"{{x}}\"></set></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/animate-transform-values",
+      "description": "Refused: `values` on `animateTransform`.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><animateTransform values=\"{{x}}\"></animateTransform></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/animate-motion-from",
+      "description": "Refused: `from` on `animateMotion`.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><animateMotion from=\"{{x}}\"></animateMotion></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/set-by",
+      "description": "Refused: `by` on `set`.",
+      "input": "<template is=\"if\" condition=\"show\"><svg><set by=\"{{x}}\"></set></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/unquoted-handler",
+      "description": "Refused: an event handler without quotes, after a slash.",
+      "input": "<template is=\"if\" condition=\"show\"><img src=\"x\"/onerror={{x}}></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/comment-closed-early",
+      "description": "Refused: an event handler behind a comment that ends earlier than it seems.",
+      "input": "<template is=\"if\" condition=\"show\"><!--><img src=x title=\"-->\" onerror={{x}}></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/branch-not-taken",
+      "description": "Refused although the branch is not taken: the answer does not depend on the data.",
+      "input": "<template is=\"if\" condition=\"show\"><b onclick=\"{{x}}\">a</b></template>",
+      "data": {
+        "show": false,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/case-not-taken",
+      "description": "Refused although another case is taken.",
+      "input": "<template is=\"switch\" value=\"kind\"><case when=\"a\">one</case><case when=\"b\"><b onclick=\"{{x}}\">two</b></case></template>",
+      "data": {
+        "kind": "a",
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/refused/value-missing",
+      "description": "Refused although the data has no such value: the template is judged before any data is read.",
+      "input": "<template is=\"if\" condition=\"show\"><script>{{missing}}</script></template>",
+      "data": {
+        "show": true
+      },
+      "expectedError": "UnsafeTemplateExpression"
     }
   ]
 }

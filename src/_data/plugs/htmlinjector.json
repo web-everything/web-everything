@@ -3,7 +3,7 @@
   "name": "HTMLInjector",
   "status": "active",
   "type": "Global",
-  "summary": "Injector instance bound to a specific DOM node, providing hierarchical dependency resolution.",
+  "summary": "Injector instance bound to a DOM node, with an optional parent injector for hierarchical dependency resolution. Extends Injector and exposes isQuerierValid to check containment within its target subtree; consume() does not call it.",
   "projects": [
     "webinjectors"
   ]

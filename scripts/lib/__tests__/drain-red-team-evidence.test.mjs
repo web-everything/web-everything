@@ -1935,6 +1935,36 @@ describe('bounded review evidence scans', () => {
       holds(f, run(f, { verdict: {} }));
       holds(f, run(f, { verdict: '' }));
     });
+    const shadow = status => eff('ledgerEvents', status, 'review.scoped-rereview-shadow');
+    it('an applied pre-publication visit row leaves the trailing shadow check eligible as finished evidence', () => {
+      const f = fixture();
+      const visit = { ...eff('advise', 'applied', 'review.ledger-events'), payload: { phase: 'started', posted: false } };
+      accepted(f, run(f, { ...accepting(f), effects: [visit, ...done, ledger('applied'), shadow('pending')] }));
+      holds(f, run(f, { ...accepting(f), effects: [{ ...visit, status: 'pending' }, ...done, ledger('applied'), shadow('pending')] }));
+    });
+    it.each([['pending', 'declared'], ['pending', 'pending'], ['applied', 'declared'], ['applied', 'pending']])(
+      'the shadow check may be the last open effect beside the ledger effect (ledger %s, shadow %s)', (l, s) => {
+        const f = fixture();
+        accepted(f, run(f, { ...accepting(f), effects: [...done, ledger(l), shadow(s)] }));
+      });
+    it('a shadow check excuses no other open shape', () => {
+      const f = fixture();
+      const held = (effects, extra = {}) => holds(f, run(f, { ...accepting(f), effects, ...extra }));
+      for (const s of ['in-flight', 'refused', 'failed', 'weird', 'applied']) held([...done, ledger('pending'), shadow(s)]);
+      for (const l of ['declared', 'in-flight', 'refused', 'failed']) held([...done, ledger(l), shadow('pending')]);
+      held([...done, shadow('pending')]);
+      held([...done, { ...ledger('pending'), step: 'record' }]);
+      held([...done, { ...ledger('pending'), step: 'record' }, shadow('pending')]);
+      held([...done, shadow('pending'), ledger('pending')]);
+      held([...done, ledger('applied'), shadow('pending'), shadow('pending')]);
+      held([...done, ledger('applied'), eff('ledgerEvents', 'pending', 'review.label')]);
+      held([...done, ledger('applied'), { ...shadow('pending'), step: 'advise' }]);
+      held([eff('write-up', 'applied'), ledger('applied'), shadow('pending')]);
+      held([eff('write-up', 'applied'), eff('label-swap', 'pending'), eff('verdict-ledger.append', 'applied'), ledger('applied'), shadow('pending')]);
+      held([...done, ledger('applied'), shadow('pending')], { outcome: 'refused' });
+      held([...done, ledger('applied'), shadow('pending')], { findings: { confirm: 'abstain', read: { netBasis: { rev: f.head } } } });
+      held([...done, ledger('applied'), shadow('pending')], { verdict: { verdict: 'changes' } });
+    });
     it('a changes or needs-human run with only the ledger effect open still holds', () => {
       const f = fixture();
       holds(f, run(f, { verdict: { verdict: 'changes' } }));
