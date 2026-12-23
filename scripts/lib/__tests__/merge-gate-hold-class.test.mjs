@@ -1,3 +1,4 @@
+import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { HEAD, workflowRow, workflowEvidence } from '../../conveyor/soak/fixtures/workflow-edit-protection.mjs';
 // @vitest-environment node
 import { completeCheckRows } from './helpers/complete-check-rows.mjs';
@@ -15,6 +16,9 @@ import { reviewHoldGatesOnlyRed } from '../../conveyor/reconcile-core.mjs';
 import { realRequiredFailures } from '../../conveyor/exhausted-retry.mjs';
 import { summarize } from '../check-state-predicate.mjs';
 import { GATE_IDS } from '../merge-gate-inventory.mjs';
+import { HUMAN_REVIEW_HOLD_GATES } from '../merge-gate-verdict.mjs';
+import { classifyPr } from '../../merge-ai-prs.mjs';
+import { aiPr } from '../../__tests__/fixtures/merge-ai-prs-fixtures.mjs';
 
 // Real merge-gate tables list the whole gate inventory; abridged fixtures are completed with passing rows so they
 // stay readable. Raw (incomplete) tables are exercised through rawParse and must be refused.
@@ -649,6 +653,7 @@ describe('review-hold annotation (card 273, #5157)', () => {
 
 
 describe('workflow-edit protection uses PR 7106 job-backed rollup evidence', () => {
+  usePolicyFixture(Date.parse('2026-12-22T23:00:00Z'));
   function probe(mutate = () => {}, rows = [workflowRow]) {
     const evidence = workflowEvidence();
     mutate(evidence);
@@ -673,10 +678,30 @@ describe('workflow-edit protection uses PR 7106 job-backed rollup evidence', () 
     const { out } = probe(e => { e.log = e.log.split('\n').filter(l => !l.startsWith('merge-gate:')).concat('merge-gate: HOLD — held').join('\n'); });
     expect(out.statusCheckRollup[0].mergeGateReviewHold).toBeTruthy();
   });
-  it('keeps workflow protection plus test-gaming and missing red-team red without review ownership', () => {
-    expect(probe(e => {
+  it('keeps review ownership, and the red, for workflow protection plus test-gaming and missing red-team (live PR #7927)', () => {
+    const { out } = probe(e => {
       e.log = e.log.replace('pass  test-gaming  ok', 'hold  test-gaming  test-gaming suspected: tests-removed')
         .replace('pass  red-team  ok', 'hold  red-team  no red-team check run on head');
+    });
+    expect(out.statusCheckRollup).toEqual([{ ...workflowRow, mergeGateReviewHold: {
+      holds: expect.arrayContaining(['review-acceptance', 'test-gaming', 'red-team', 'workflow-edit-protection']), jobId: 123 } }]);
+  });
+  it.each(['test-gaming', 'ledger', 'candidate-label', 'producer-certified', 'review-hold-labels'])(
+    'keeps review ownership when the human review gate %s holds beside workflow protection', id => {
+      const { out } = probe(e => { e.log = e.log.replace(`pass  ${id}  ok`, `hold  ${id}  waits for the review`); });
+      expect(out.statusCheckRollup[0]).toMatchObject({ conclusion: 'FAILURE',
+        mergeGateReviewHold: { holds: expect.arrayContaining([id, 'workflow-edit-protection']) } });
+    });
+  it.each([
+    ['a failed red-team check', 'red-team', 'hold', 'red-team check failed on head'],
+    ['a CodeQL failure', 'codeql', 'hold', 'CodeQL failed'],
+    ['a baseline hold', 'manifest-baseline', 'hold', 'baseline differs'],
+    ['a red main', 'red-main-freeze', 'hold', 'main is RED'],
+    ['an unreadable gate', 'ledger', 'fail-closed', 'unreadable'],
+  ])('keeps workflow protection plus test-gaming red without review ownership beside %s', (_name, id, status, reason) => {
+    expect(probe(e => {
+      e.log = e.log.replace('pass  test-gaming  ok', 'hold  test-gaming  test-gaming suspected: tests-removed')
+        .replace(`pass  ${id}  ok`, `${status}  ${id}  ${reason}`);
     }).out.statusCheckRollup).toEqual([workflowRow]);
   });
   it.each([
@@ -692,8 +717,10 @@ describe('workflow-edit protection uses PR 7106 job-backed rollup evidence', () 
       e.log = e.log.replace('pass  red-team  ok', 'hold  red-team  red-team check failed on head');
     }).out.statusCheckRollup).toEqual([workflowRow]);
   });
+  // A hold on a human review gate waits for the same review; its fail-closed form is unreadable evidence.
   it.each(GATE_IDS.filter(id => id !== 'review-acceptance').flatMap(id =>
-    ['hold', 'fail-closed'].map(status => [id, status])))('keeps workflow protection plus %s %s red', (id, status) => {
+    ['hold', 'fail-closed'].filter(status => status !== 'hold' || !HUMAN_REVIEW_HOLD_GATES.includes(id))
+      .map(status => [id, status])))('keeps workflow protection plus %s %s red', (id, status) => {
     expect(probe(e => {
       e.log = e.log.replace(`pass  ${id}  ok`, `${status}  ${id}  additional blocker`);
     }).out.statusCheckRollup).toEqual([workflowRow]);
@@ -762,6 +789,7 @@ describe('workflow-edit protection uses PR 7106 job-backed rollup evidence', () 
 
 
 describe('merge-gate CI-heal admission annotation', () => {
+  usePolicyFixture(Date.parse('2026-12-22T23:00:00Z'));
   const results = (...holds) => GATE_IDS.map(id => holds.find(r => r.id === id)
     ?? { id, status: 'pass', reason: 'fixture pass' });
   const hold = (id, status = 'hold', reason = 'fixture hold') => ({ id, status, reason });
@@ -852,6 +880,71 @@ describe('merge-gate CI-heal admission annotation', () => {
       expect(annotate(input, undefined, { readMergeGateVerdict: reader })).toEqual(input);
     }
     expect(reader).not.toHaveBeenCalled();
+  });
+  it('test-gaming plus a missing red-team check is review work without workflow files too, red-team alone on a candidate is not', () => {
+    const missing = hold('red-team', 'hold', 'no red-team check run on head');
+    const pass = (holds, labels = ['review:pending'], comments = []) => {
+      const verdict = proof(results(...holds));
+      const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels, comments })], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict }), verdict);
+      return pr.statusCheckRollup.find(r => r.name === 'merge-gate');
+    };
+    expect(pass([hold('test-gaming'), missing])).toMatchObject({ conclusion: 'FAILURE',
+      mergeGateReviewHold: { holds: expect.arrayContaining(['test-gaming', 'red-team']), jobId: 123 }, mergeGateAdmission: { class: 'review' } });
+    // Comments that were never read cannot show that the review still has to come: the repair keeps the PR.
+    const unread = pass([hold('test-gaming'), missing], ['review:pending'], null);
+    expect(unread).toMatchObject({ conclusion: 'FAILURE', mergeGateAdmission: { class: 'real' } });
+    expect(unread).not.toHaveProperty('mergeGateReviewHold');
+    const candidate = pass([missing], ['review:pending', 'ready-to-merge']);
+    expect(candidate).toMatchObject({ conclusion: 'FAILURE', mergeGateAdmission: { class: 'real' } });
+    expect(candidate).not.toHaveProperty('mergeGateReviewHold');
+    const failed = pass([hold('test-gaming'), hold('red-team', 'hold', 'red-team check failed on head')]);
+    expect(failed).toMatchObject({ conclusion: 'FAILURE', mergeGateAdmission: { class: 'real' } });
+    expect(failed).not.toHaveProperty('mergeGateReviewHold');
+  });
+  it('both classifiers agree on every set of up to three holds: review class exactly when the row carries the review hold', () => {
+    const reason = { 'red-team': 'no red-team check run on head', ledger: 'ledger: pending' };
+    const workflow = `human-only: the diff at ${sha.slice(0, 9)} touches .github/workflows/ci.yml — workflow files decide the required checks`;
+    const sets = GATE_IDS.flatMap((a, i) => [[a], ...GATE_IDS.slice(i + 1).flatMap((b, j) =>
+      [[a, b], ...GATE_IDS.slice(i + j + 2).map(c => [a, b, c])])]);
+    let held = 0;
+    const reviewed = [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${sha} -->` }];
+    for (const protectedEdit of [false, true]) for (const [labels, comments] of [[['review:pending'], []], [['review:pending', 'ready-to-merge'], []],
+      [['review:pending', 'ready-to-merge'], reviewed], [['review:accepted', 'ready-to-merge'], []]]) {
+      for (const status of ['hold', 'fail-closed']) for (const ids of sets) {
+        if (protectedEdit && !ids.includes('review-acceptance')) continue;
+        // Only the last gate of a set may be unreadable, so that readable neighbours cannot hide it.
+        const holds = ids.map((id, i) => hold(id, i === ids.length - 1 ? status : 'hold', id === 'review-acceptance' && protectedEdit ? workflow : reason[id] ?? 'fixture hold'));
+        if (protectedEdit && holds.find(h => h.id === 'review-acceptance').status !== 'hold') continue;
+        const verdict = proof(results(...holds), protectedEdit ? { workflowEditProtection: true } : {});
+        const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels, comments })], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict,
+          readFreeze: () => ({ frozen: true }) }), verdict);
+        const gate = pr.statusCheckRollup.find(r => r.name === 'merge-gate');
+        if (gate.mergeGateHoldExcused) continue;
+        const name = `${ids.join('+')} last=${status} workflow=${protectedEdit} ${labels} comments=${comments.length}`;
+        expect(gate.conclusion, name).toBe('FAILURE');
+        expect(gate.mergeGateAdmission.class === 'review', name).toBe(Boolean(gate.mergeGateReviewHold));
+        if (gate.mergeGateReviewHold) held++;
+      }
+    }
+    expect(held).toBeGreaterThan(50);
+  });
+  it('the merge side reads the same red: an annotated review hold never becomes a merge, and no hold is deferred', () => {
+    const holds = [hold('review-acceptance', 'hold', `human-only: the diff at ${sha.slice(0, 9)} touches .github/workflows/ci.yml — workflow files decide the required checks`),
+      hold('test-gaming'), hold('red-team', 'hold', 'no red-team check run on head')];
+    const verdict = proof(results(...holds), { workflowEditProtection: true });
+    const input = sourcePr({ labels: ['review:pending', 'ready-to-merge'] });
+    const [marked] = excusePrMergeGateHolds([input], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict });
+    expect(marked.statusCheckRollup[0].mergeGateReviewHold).toBeTruthy();
+    const { mergeGateReviewHold, ...bare } = holdClass.latestFailingMergeGate(marked.statusCheckRollup);
+    expect(bare).toEqual(holdClass.latestFailingMergeGate(input.statusCheckRollup));
+    const deferred = deferCandidacyHoldsOnPrEvent({ num: 4965, ok: false, results: verdict.results, blocking: holds }, { mergeEvent: 'pull_request', setting: 'on' });
+    expect(deferred.ok).toBe(false);
+    expect(deferred.blocking.map(r => r.id).sort()).toEqual(['red-team', 'review-acceptance', 'test-gaming']);
+    const drain = pr => classifyPr(aiPr({ headRefOid: pr.headRefOid, statusCheckRollup: pr.statusCheckRollup, mergeStateStatus: 'BLOCKED',
+      labels: pr.labels.map(name => ({ name })) }), { queueRequiredChecks: ['test', 'merge-gate'],
+      defaultBranch: 'main', blockOnCodeQL: true });
+    expect(drain(marked)).toEqual(drain(input));
+    expect(drain(marked).decision).not.toBe('merge');
   });
   it('annotation never changes conclusion: merge-path predicates are identical with and without the annotation', () => {
     const strip = value => JSON.parse(JSON.stringify(value, (key, v) => key === 'mergeGateAdmission' ? undefined : v));
