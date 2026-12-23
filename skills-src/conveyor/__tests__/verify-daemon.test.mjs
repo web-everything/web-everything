@@ -1362,9 +1362,9 @@ describe('#4135 — rollback (WE_VERIFY_GATE_AS_JOB=0) still sees running gate j
   it('rollback builds the store with launchJobs off; every tick hands the dispatch the store\'s laneHeld check (PR 4764 round 7)', async () => {
     const create = vi.fn(() => ({ id: 'store' }));
     wireGateJobs({ WE_VERIFY_GATE_AS_JOB: '0' }, create);
-    expect(create).toHaveBeenLastCalledWith({ launchJobs: false });
+    expect(create).toHaveBeenLastCalledWith({ launchJobs: false, reattach: expect.any(Function) });
     wireGateJobs({}, create);
-    expect(create).toHaveBeenLastCalledWith({ launchJobs: true });
+    expect(create).toHaveBeenLastCalledWith({ launchJobs: true, reattach: expect.any(Function) });
     for (const gateAsJob of [true, false]) {
       const gateJobs = { sync: vi.fn(async () => {}), launch: vi.fn(), killJobGate: vi.fn(), laneHeld: vi.fn(() => 'held') };
       const runVerify = vi.fn(async (o) => ({ held: o.laneHeld?.('/lane'), dispatched: [], deferred: [], failures: [] }));

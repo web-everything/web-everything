@@ -20,16 +20,22 @@ import landSource from '../../pr-land.mjs?raw';
 import contractSource from './disk-floor.test.mjs?raw';
 import { buildReverseImportGraph, selectRelatedTests } from '../related-test-selection.mjs';
 
-const fixtureIo = vi.hoisted(() => ({ root: null }));
+const fixtureIo = vi.hoisted(() => ({ root: null, full: false }));
 // Gate settings and preferences are fixture inputs, including calls through the real cascade.
 vi.mock('node:fs', async original => {
   const actual = await original();
-  return { ...actual, readFileSync: (path, ...args) => {
+  const read = (path, ...args) => {
     const name = String(path);
     const fixture = name.endsWith('/scripts/dispatch-settings.json') ? 'dispatch.json'
       : name.endsWith('/scripts/settings/disk-floor.json') ? 'tool.json' : null;
     return actual.readFileSync(fixture ? `${fixtureIo.root}/${fixture}` : path, ...args);
-  } };
+  };
+  const write = (path, ...args) => {
+    if (fixtureIo.full && String(path).includes('disk-floor.json.')) throw Object.assign(Error('ENOSPC'), { code: 'ENOSPC' });
+    return actual.writeFileSync(path, ...args);
+  };
+  return { ...actual, readFileSync: read, writeFileSync: write,
+    default: { ...actual.default, readFileSync: read, writeFileSync: write } };
 });
 vi.mock('../policy-cascade.mjs', async original => {
   const actual = await original();
@@ -46,6 +52,7 @@ let dir;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'disk-floor-'));
   fixtureIo.root = dir;
+  fixtureIo.full = false;
   writeFileSync(join(dir, 'dispatch.json'), '{}');
   writeFileSync(join(dir, 'prefs.json'), '{}');
   writeFileSync(join(dir, 'tool.json'), shippedSource);
@@ -203,11 +210,53 @@ describe('settings: off unless this host configured it', () => {
     expect(h.at(59).admit).toBe(false);
     expect(h.lines[0]).toMatch(/settings unreadable .*keeping the last known floor 60\/65/);
   });
+  it.each([
+    ['absent', false], ['stale', false], ['absent', true], ['stale', true],
+  ])('unreadable settings retain the unsaved in-memory floor over %s disk state after ENOSPC (throws=%s)', (saved, throws) => {
+    if (saved === 'stale') host({ settings: () => ({ ...ON, minFreeGib: 10, resumeFreeGib: 15 }) }).at(80);
+    const memory = createDiskFloorMemory();
+    let broken = false;
+    const h = host({ memory, settings: () => {
+      if (broken && throws) throw Error('prefs: bad json');
+      if (broken) return { ...ON, enabled: false, errors: ['prefs: bad json'] };
+      return ON;
+    } });
+    fixtureIo.full = true;
+    expect(h.at(1)).toMatchObject({ admit: false, enabled: true });
+    expect(memory.unsaved).toBe(true);
+    broken = true;
+    expect(h.at(1)).toMatchObject({ admit: false, enabled: true });
+    expect(h.at(62)).toMatchObject({ admit: false, enabled: true });
+    expect(memory.state).toMatchObject({ minFreeGib: 60, resumeFreeGib: 65, low: true });
+    expect(h.lines.join('\n')).toMatch(/settings unreadable .*keeping the last known floor 60\/65/);
+    fixtureIo.full = false;
+    expect(h.at(65)).toMatchObject({ admit: true, enabled: true });
+    expect(memory.unsaved).toBe(false);
+    expect(h.state()).toMatchObject({ minFreeGib: 60, resumeFreeGib: 65, held: false });
+  });
   it('switching the floor off on purpose ends the hold and removes the old state', () => {
     host().at(59);
     const h = host({ settings: () => ({ ...ON, enabled: false }) });
     expect(h.at(59)).toMatchObject({ admit: true, enabled: false });
     expect(existsSync(join(dir, 'disk-floor.json'))).toBe(false);
+  });
+  it('a successful settings disable clears unsaved memory before a later settings error', () => {
+    const memory = createDiskFloorMemory();
+    let settings = ON;
+    const h = host({ memory, settings: () => settings });
+    fixtureIo.full = true;
+    expect(h.at(1).admit).toBe(false);
+    expect(memory.unsaved).toBe(true);
+    expect(diskFloorAdmission({ env: { WE_DISK_FLOOR_STATE_DIR: dir, WE_DISK_FLOOR: 'off' },
+      memory, settings: () => ({ ...ON, enabled: false, errors: ['prefs unreadable'] }) }))
+      .toMatchObject({ admit: true, enabled: false });
+    expect(memory.unsaved).toBe(true); // An environment override leaves the host's state alone.
+    settings = { ...ON, enabled: false };
+    expect(h.at(1)).toMatchObject({ admit: true, enabled: false });
+    expect(memory.state).toBeNull();
+    expect(memory.unsaved).toBe(false);
+    settings = { ...settings, errors: ['prefs unreadable'] };
+    expect(h.at(1)).toMatchObject({ admit: true, enabled: false });
   });
 });
 

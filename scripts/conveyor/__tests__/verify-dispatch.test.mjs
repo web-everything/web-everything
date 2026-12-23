@@ -26,6 +26,11 @@ import { formatBudgetLine, parseBudgetLine, gateCeilingFor } from '../../lib/ver
 import { selectionNotice, summarizeSelection } from '../../lib/verify-selection-log.mjs';
 import { describeGate, unquoteGitPath } from '../../lib/verify-lane-gate.mjs';
 import { decideLocalSelection } from '../../readiness/test-selection.mjs';
+import recoveryDiskFloor from '../soak/breaks/verify-recovery-disk-floor.mjs';
+
+it('disk floor: real boot and tick recovery retain queued and retry jobs until admission clears', async () => {
+  expect(recoveryDiskFloor.judge(await recoveryDiskFloor.run())).toEqual([]);
+});
 
 describe('PHASE-BUDGET-1 authenticated dispatch budget', () => {
   const sized = { ms: 3000, source: 'sized', reason: null, testCount: 1, needMs: 3000, floorMs: 1000, capMs: 7200000, workers: null };

@@ -73,6 +73,8 @@ import { loadVerifySettingsFile, resolveVerifySettings } from '../../scripts/lib
 import { installDaemonLog } from './daemon-log.mjs';
 import { createVerifyGateJobs, resolveGateAsJob } from '../../scripts/conveyor/verify-gate-job.mjs';
 import { createFixHandoffSleep, verifyHandoffDir } from '../../scripts/lib/fix-handoff.mjs';
+import { diskFloorAdmission } from '../../scripts/lib/disk-floor.mjs';
+import { reattachTick } from '../../scripts/lib/daemon-jobs-runtime.mjs';
 
 /** This daemon's own lease key — distinct from the Dispatcher's default sentinel and from the Fix-dispatch
  *  and Review daemons' own keys (#3870, #3876), so none of them ever contend on the same lock dir (#3877).
@@ -468,11 +470,18 @@ function settleKilledAdopted(entry, ceilingMs) {
  * or relaunched); the store and its lane claims are still read each tick, so a detached gate that is still running
  * (or cannot be proven gone) holds its lane instead of getting an in-process gate started beside it.
  * @param {Record<string,string|undefined>} env
- * @param {(o:{launchJobs:boolean}) => object} create builds the store handle ({@link createVerifyGateJobs})
+ * @param {(o:{launchJobs:boolean, reattach:Function}) => object} create builds the store handle ({@link createVerifyGateJobs})
  */
-export function wireGateJobs(env, create) {
+export function wireGateJobs(env, create, recovery = {}) {
   const gateAsJob = resolveGateAsJob(env);
-  return { gateJobs: create({ launchJobs: gateAsJob }), gateAsJob };
+  return { gateJobs: create({ launchJobs: gateAsJob,
+    reattach: options => reattachVerifyGateJobs(options, { ...recovery, env }) }), gateAsJob };
+}
+
+/** Boot and every sync reconcile existing jobs even while the disk floor holds NEW supervisor launches. */
+export function reattachVerifyGateJobs(options, { env = process.env, diskFloor = diskFloorAdmission, reattach = reattachTick } = {}) {
+  const floor = diskFloor({ gate: 'verify-recovery', kind: 'verify', env });
+  return reattach({ ...options, ...(!floor.admit ? { launch: () => null } : {}) });
 }
 
 /** #65 — the declared `restartInFlight` setting: `adopt` (default) or `kill` (the old teardown). */
