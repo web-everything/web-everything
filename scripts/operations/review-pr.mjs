@@ -3270,7 +3270,16 @@ export function reviewPrOperation({
         const deferShadow = read.scopedRereview === 'shadow'
           && (read.humanRequired === false || view.verdict.humanRequired === false)
           && read.humanRequired !== true && view.verdict.humanRequired !== true;
-        const shadow = !deferShadow && (read.scopedRereview === 'shadow' || read.scopedRereview === 'on') ? [{
+        const observed = read.scopedRereviewShadow?.result?.recorded === true
+          && read.scopedRereviewShadow.head === read.netBasis?.rev;
+        // Counting the pinned head is cheap and must survive a kill during publication. This non-clearing
+        // started row is separate from the expensive observation deferred to ledgerEvents.
+        const shadow = deferShadow ? [{
+          type: REVIEW_EFFECTS.LEDGER_EVENTS,
+          payload: { pr: view.input.pr, repo: view.input.repo, headSha: read.netBasis?.rev ?? null,
+            posted: false, referralKeys: [], phase: 'started' },
+          idempotent: true,
+        }] : !observed && (read.scopedRereview === 'shadow' || read.scopedRereview === 'on') ? [{
           type: REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW,
           payload: { pr: view.input.pr, repo: view.input.repo, roundFacts: scopedRereviewFacts(read, view.verdict) },
           idempotent: true,
@@ -3543,7 +3552,9 @@ export function reviewPrOperation({
           idempotent: true,
         }];
         // Never repeat an observation already completed before confirmation, including a recorded miss.
-        if (read.scopedRereview === 'shadow' && !landed(view.findings.advise, REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW)) {
+        const observed = read.scopedRereviewShadow;
+        if (read.scopedRereview === 'shadow' && !landed(view.findings.advise, REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW)
+          && !(observed?.result?.recorded === true && observed.head === read.netBasis?.rev)) {
           effects.push({
             type: REVIEW_EFFECTS.SCOPED_REREVIEW_SHADOW,
             payload: { pr: view.input.pr, repo: view.input.repo, afterPublish: true,

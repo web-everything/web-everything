@@ -280,7 +280,8 @@ const trailingLedgerOnly = run => {
   for (const type of ['review.write-up', 'review.label-swap', 'verdict-ledger.append']) {
     if (!run.effects.some(effect => effect?.type === type && effect.status === 'applied')) return false;
   }
-  const open = run.effects.filter(effect => effect?.step === 'ledgerEvents' || effect?.type === 'review.ledger-events');
+  const open = run.effects.filter(effect => effect?.step === 'ledgerEvents'
+    || (effect?.type === 'review.ledger-events' && effect.status !== 'applied'));
   const [ledger, shadow] = open;
   if (![1, 2].includes(open.length) || open.some(effect => effect.step !== 'ledgerEvents') || ledger.type !== 'review.ledger-events') return false;
   if (shadow === undefined ? ledger.status !== 'pending'

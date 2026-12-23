@@ -2658,6 +2658,38 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
   const owedLines = f => f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'));
   const checks = f => f.seen.filter(e => e.type === SHADOW);
 
+  it('resume tests pair negative completion assertions with a positive stop reason or effect', async () => {
+    const { default: ts } = await import('typescript');
+    const lint = source => {
+      const file = ts.createSourceFile('resume-tests.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+      const violations = [];
+      const visit = node => {
+        if (ts.isCallExpression(node) && /^it(?:\.|$)/.test(node.expression.getText(file))) {
+          const callback = node.arguments.find(arg => ts.isArrowFunction(arg) || ts.isFunctionExpression(arg));
+          if (callback?.getText(file).includes('--resume')) {
+            const assertions = [];
+            const collect = child => {
+              if (ts.isCallExpression(child) && child.expression.getText(file).startsWith('expect(')) assertions.push(child.getText(file));
+              ts.forEachChild(child, collect);
+            };
+            collect(callback);
+            const negative = assertions.some(a => /^expect\([^)]*\.stopped\)\.not\.toBe\(['"]complete['"]\)$/.test(a));
+            const positive = assertions.some(a => /^expect\([^)]*\.stopped\)\.toBe\(['"][^'"]+['"]\)$/.test(a)
+              || (a.includes('.effects') && /status:\s*['"](?:applied|failed|refused|pending)['"]/.test(a)));
+            if (negative && !positive) violations.push(node.arguments[0].getText(file));
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(file);
+      return violations;
+    };
+    const weak = "it('weak', async () => { drive({ argv: ['--resume=r'] }); expect(out.stopped).not.toBe('complete'); });";
+    expect(lint(weak)).toHaveLength(1);
+    expect(lint(weak.replace("expect(out.stopped).not.toBe('complete')", "expect(out.stopped).toBe('effect-halted')"))).toEqual([]);
+    expect(lint(readFileSync(fileURLToPath(import.meta.url), 'utf8'))).toEqual([]);
+  });
+
   function fixture({ mode = 'shadow', human = false, failAt, answer = ANSWER, extra = {}, fileItem } = {}) {
     const { declaration, registry } = registryFor({ rev: HEAD_A,
       labels: human ? ['review:human'] : ['review:pending'], extra: { scopedRereview: mode, ...extra } });
@@ -2725,7 +2757,7 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
     expect(out.stopped).toBe('complete');
     expect(killed.pending).toMatchObject({ kind: 'effect', step: 'ledgerEvents' });
     expect(killed.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).status).toBe('applied');
-    expect(killed.effects.find(e => e.type === type).status).toBe('pending');
+    expect(killed.effects.find(e => e.type === type && e.step === 'ledgerEvents').status).toBe('pending');
     const runsDir = mkdtempSync(join(policy.root, 'killed-run-'));
     const evidence = run => readDrainRedTeamEvidence({ repo: 'web-everything/web-everything', pr: 1234, head: HEAD_A, runsDir,
       env: { WE_SHARED_RUNS_DIR: runsDir, HOME: runsDir }, readScorecards: () => [],
@@ -2815,6 +2847,44 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
     expect(owedLines(f)).toEqual([]);
   });
 
+  it.each(['explicit', 'automatic'])('a parked card filing followed by resume records the shadow only once (%s)', async resume => {
+    const f = fixture({ answer: CHANGES, extra: { roundBudget: 3, reviewRound: 4 },
+      fileItem: async () => ({ code: 1, lines: ['lane pool exhausted'] }) });
+    const parked = await driveReviewLoopOnce(f.options);
+    expect(parked.stopped).toBe('confirm');
+    expect(checks(f)).toHaveLength(1);
+    expect(f.store.read(parked.run.id).findings.read.scopedRereviewShadow).toMatchObject({ head: HEAD_A, result: { recorded: true } });
+    const resumed = await driveReviewLoopOnce({ ...f.options,
+      ...(resume === 'explicit' ? { argv: [`--resume=${parked.run.id}`, '--answer=changes', `--cwd=${policy.root}`] }
+        : { findResumableRun: () => parked.run.id,
+          readResumePr: () => ({ state: 'OPEN', headRefOid: HEAD_A, labels: ['review:pending'], comments: [] }),
+          fileItem: async () => ({ code: 0, lines: [JSON.stringify({ verdict: { num: 7001, rel: 'backlog/7001-card.md' } })] }),
+        }),
+    });
+    expect(resumed.stopped).toBe('complete');
+    expect(resumed.run.effects).toContainEqual(expect.objectContaining({ type: REVIEW_EFFECTS.LABEL, status: 'applied' }));
+    expect(checks(f)).toHaveLength(1);
+    expect(owedLines(f)).toEqual([]);
+  });
+
+  it('a kill snapshot inside LABEL already counts the pinned head toward the next round', async () => {
+    const f = fixture({ answer: CLEAN_ANSWER });
+    const rows = [];
+    const real = createReviewPrSinks({ root: policy.root, cwd: policy.root, env: {}, runStore: f.store,
+      appendLedgerRow: row => { rows.push(row); return { ok: true }; }, out: () => {} });
+    f.options.sinks[REVIEW_EFFECTS.LEDGER_EVENTS] = real[REVIEW_EFFECTS.LEDGER_EVENTS];
+    let snapshot;
+    f.options.sinks[REVIEW_EFFECTS.LABEL] = async () => {
+      snapshot = { run: structuredClone(f.store.read('r-shadow-order')), rows: structuredClone(rows) };
+      return { ok: true };
+    };
+    expect((await driveReviewLoopOnce(f.options)).stopped).toBe('complete');
+    expect(snapshot.run.effects).toContainEqual(expect.objectContaining({ type: REVIEW_EFFECTS.LABEL, status: 'pending' }));
+    expect(snapshot.rows).toContainEqual(expect.objectContaining({ type: 'review-run', headSha: HEAD_A, posted: false, phase: 'started' }));
+    expect(readReviewRound({ repo: 'web-everything/web-everything', pr: 1234, head: HEAD_B,
+      readLedgerRows: () => snapshot.rows })).toBe(2);
+  });
+
   it('an early refusal that never drives runs no check, on the same saved run', async () => {
     const f = fixture({ failAt: REVIEW_EFFECTS.LABEL });
     await driveReviewLoopOnce(f.options);
@@ -2827,7 +2897,7 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
     expect(owedLines(f)).toEqual([]);
   });
 
-  it('a drive that throws after the verdict still checks the saved run, and the error is passed on', async () => {
+  it('a drive that throws after the verdict still checks the saved run, reports a missing receipt and passes on the error', async () => {
     const f = fixture();
     const { store } = f;
     let broken = false;
@@ -2835,7 +2905,8 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
     f.options.store = { ...store, read: id => store.read(id), write: run => { if (broken) throw Error('disk full'); return store.write(run); } };
     await expect(driveReviewLoopOnce(f.options)).rejects.toThrow('disk full');
     expect(checks(f)).toHaveLength(1);
-    expect(owedLines(f)).toEqual([]);
+    expect(owedLines(f)).toHaveLength(1);
+    expect(owedLines(f)[0]).toContain('shadow recorded but its receipt could not be saved');
   });
 
   // With 3 published heads and 2 refused ones, losing the refused heads reads as round 4, which IS accepted with a card.
@@ -2875,11 +2946,12 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
     expect(parked.run.effects.find(e => e.type === SHADOW)).toMatchObject({ step: 'advise', status: 'applied' });
     expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
     const resumed = await driveReviewLoopOnce({ ...f.options,
-      argv: [`--resume=${parked.run.id}`, '--answer=accept', '--actor=fixture-human', '--reason=fixture clearance', `--cwd=${policy.root}`],
+      argv: [`--resume=${parked.run.id}`, '--answer=changes', '--reason=fixture clearance', `--cwd=${policy.root}`],
       sinks: { ...f.options.sinks, [REVIEW_EFFECTS.LABEL]: async () => { throw notApplied('head moved'); } },
       readResumePr: () => ({ state: 'OPEN', headRefOid: HEAD_A, labels: ['review:human'], comments: [] }),
     });
-    expect(resumed.stopped).not.toBe('complete');
+    expect(resumed.stopped).toBe('effect-halted');
+    expect(resumed.run.effects).toContainEqual(expect.objectContaining({ type: REVIEW_EFFECTS.LABEL, status: 'failed' }));
     expect(f.seen.filter(e => e.type === SHADOW)).toHaveLength(1);
     expect(f.logs.filter(line => line.startsWith('scoped-rereview-shadow-owed:'))).toEqual([]);
   });
@@ -2897,7 +2969,8 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT', () => {
     expect(saved.verdict).toBeTruthy();
     expect((saved.effects ?? []).some(e => e.type === SHADOW)).toBe(false);
     expect(checks(f)).toHaveLength(expected);
-    expect(owedLines(f)).toEqual([]);
+    expect(owedLines(f)).toHaveLength(expected);
+    if (expected) expect(owedLines(f)[0]).toContain('shadow recorded but its receipt could not be saved');
   });
 
   it('a stop before reduce runs no check and logs nothing owed; the error is passed on as before', async () => {

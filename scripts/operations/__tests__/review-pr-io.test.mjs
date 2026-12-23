@@ -20,7 +20,7 @@ import { reviewLoopAutoConfirm } from '../../lib/review-loop-policy.mjs';
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { drainScoredGit } from '../../__tests__/fixtures/drain-scored-git.mjs';
-import { mkdtempSync, symlinkSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync, writeFileSync, realpathSync, statSync } from 'node:fs';
+import { mkdtempSync, symlinkSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync, writeFileSync, realpathSync, statSync, truncateSync } from 'node:fs';
 import { checkBodyFileLocation, bodyFileRoots } from '../../review-set-label.mjs';
 import { assertOperatorCliFresh, OPERATOR_CLI_STALE_MARKER, STALE_MAIN_REFUSAL_MARKER } from '../../lib/main-staleness.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -4793,13 +4793,14 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
       out: line => lines.push(line),
     });
     return { appendShadowRows, readLedgerRows, appendShadowJournal, lines,
-      run: () => sinks[SHADOW]({ repo: 'o/r', pr: 7, roundFacts: facts(),
-        ...(afterPublish === undefined ? {} : { afterPublish }) }),
+      run: ctx => sinks[SHADOW]({ repo: 'o/r', pr: 7, roundFacts: facts(),
+        ...(afterPublish === undefined ? {} : { afterPublish }) }, ctx),
     };
   }
 
   it('ledgerEvents declares the shadow last, with this run head and verdict, including zero findings', () => {
-    expect(step('advise').effects(view())).toEqual([]);
+    expect(step('advise').effects(view())).toMatchObject([{ type: REVIEW_EFFECTS.LEDGER_EVENTS,
+      payload: { headSha: H, posted: false, referralKeys: [], phase: 'started' }, idempotent: true }]);
     const effects = step('ledgerEvents').effects(view());
     expect(effects.map(e => e.type)).toEqual([REVIEW_EFFECTS.LEDGER_EVENTS, SHADOW]);
     expect(effects[1]).toMatchObject({ idempotent: true, payload: {
@@ -4816,6 +4817,93 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
     const v = view();
     v.findings.advise = { effects: [{ type: SHADOW, status: 'applied', result: { recorded } }] };
     expect(step('ledgerEvents').effects(v).map(e => e.type)).toEqual([REVIEW_EFFECTS.LEDGER_EVENTS]);
+  });
+
+  it.each([[H, true, true], ['c'.repeat(40), true, false], [H, false, false]])
+  ('only a successful fallback receipt for this head deduplicates declarations and the sink (head=%s, recorded=%s)', async (head, recorded, deduplicated) => {
+    const v = view();
+    const result = { recorded, summary: { round: 1 } };
+    v.findings.read.scopedRereviewShadow = { head, result };
+    expect(step('ledgerEvents').effects(v).filter(e => e.type === SHADOW)).toHaveLength(deduplicated ? 0 : 1);
+    const f = sinkFixture();
+    const observed = await f.run({ runId: 'r-receipt', readRun: () => v });
+    expect(observed.recorded).toBe(true);
+    expect(f.appendShadowJournal).toHaveBeenCalledTimes(deduplicated ? 0 : 1);
+    expect(f.appendShadowRows).toHaveBeenCalledTimes(deduplicated ? 0 : 1);
+    if (deduplicated) expect(observed).toEqual({ ...result, reconciled: true });
+  });
+
+  it.each([0, 3])('a lost receipt and a fresh sink keep one journal observation and stable row identities (%s findings)', async count => {
+    const journal = join(root, 'shadow.jsonl');
+    const batches = [];
+    const make = () => createSinks({ root, cwd: root, env: { WE_SCOPED_REREVIEW_JOURNAL: journal },
+      runStore: createMemoryRunStore(), readLedgerRows: () => [], out: () => {},
+      shadowGitExec: () => 'export function run() {\n return 1;\n}',
+      appendShadowRows: rows => { batches.push(rows); return rows.map(() => ({ ok: true })); },
+    })[SHADOW];
+    const roundFacts = { ...facts(), findings: facts().findings.slice(0, count) };
+    const ctx = { runId: 'r-lost-receipt', key: 'fallback', readRun: () => null };
+    expect(await make()({ repo: 'o/r', pr: 7, roundFacts }, ctx)).toMatchObject({ recorded: true });
+    expect(await make()({ repo: 'o/r', pr: 7, roundFacts, afterPublish: true }, { ...ctx, key: 'declared' }))
+      .toMatchObject({ recorded: true });
+    expect(readFileSync(journal, 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(batches[0].map(row => row.id)).toEqual(batches[1].map(row => row.id));
+    expect(batches[0]).toHaveLength(count);
+    await make()({ repo: 'o/r', pr: 7, roundFacts }, { ...ctx, runId: 'r-other' });
+    await make()({ repo: 'o/r', pr: 7, roundFacts: { ...roundFacts, head: 'c'.repeat(40) } }, ctx);
+    const entries = readFileSync(journal, 'utf8').trim().split('\n').map(JSON.parse);
+    expect(new Set(entries.map(entry => entry.id)).size).toBe(3);
+    if (count) {
+      expect(batches[2][0].id).not.toBe(batches[0][0].id);
+      expect(batches[3][0].id).not.toBe(batches[0][0].id);
+    }
+  });
+
+  it('a busy or orphaned journal lock is preserved and reports a telemetry miss', async () => {
+    const journal = join(root, 'shadow.jsonl');
+    writeFileSync(`${journal}.lock`, 'held');
+    const lines = [];
+    const sink = createSinks({ root, env: { WE_SCOPED_REREVIEW_JOURNAL: journal },
+      runStore: createMemoryRunStore(), readLedgerRows: () => [], appendShadowRows: () => [],
+      shadowGitExec: () => '', out: line => lines.push(line),
+    })[SHADOW];
+    expect(await sink({ repo: 'o/r', pr: 7, roundFacts: facts() }, { runId: 'r-lock' })).toEqual({ recorded: false });
+    expect(readFileSync(`${journal}.lock`, 'utf8')).toBe('held');
+    expect(existsSync(journal)).toBe(false);
+    expect(lines.join('\n')).toContain('shadow journal lock busy; inspect its writer');
+  });
+
+  it.each([
+    ['malformed', '{\n', /JSON/],
+    ['incomplete', '{"id":"older"}', /incomplete last line/],
+    ['oversized line', `${JSON.stringify({ padding: 'x'.repeat(1024 * 1024) })}\n`, /line exceeds 1 MiB/],
+  ])('a %s journal cannot silently admit another observation', (_name, content, error) => {
+    const journal = join(root, 'shadow.jsonl');
+    writeFileSync(journal, content);
+    expect(() => labelIo.appendScopedRereviewJournal({ id: 'new-observation' },
+      { env: { WE_SCOPED_REREVIEW_JOURNAL: journal } })).toThrow(error);
+    expect(readFileSync(journal, 'utf8')).toBe(content);
+    expect(existsSync(`${journal}.lock`)).toBe(false);
+  });
+
+  it('an oversized journal asks for archival without reading or rewriting its history', () => {
+    const journal = join(root, 'shadow.jsonl');
+    writeFileSync(journal, '');
+    truncateSync(journal, 64 * 1024 * 1024 + 1);
+    expect(() => labelIo.appendScopedRereviewJournal({ id: 'new-observation' },
+      { env: { WE_SCOPED_REREVIEW_JOURNAL: journal } })).toThrow('archive it before retrying telemetry');
+    expect(statSync(journal).size).toBe(64 * 1024 * 1024 + 1);
+    expect(existsSync(`${journal}.lock`)).toBe(false);
+  });
+
+  it('an oversized outgoing observation cannot poison replay history', () => {
+    const journal = join(root, 'shadow.jsonl');
+    const content = '{"id":"prior-observation"}\n';
+    writeFileSync(journal, content);
+    expect(() => labelIo.appendScopedRereviewJournal({ id: 'new-observation', padding: 'x'.repeat(1024 * 1024) },
+      { env: { WE_SCOPED_REREVIEW_JOURNAL: journal } })).toThrow('entry exceeds 1 MiB');
+    expect(readFileSync(journal, 'utf8')).toBe(content);
+    expect(existsSync(`${journal}.lock`)).toBe(false);
   });
 
   it("'on' declares the check in advise without afterPublish", () => {
@@ -4838,6 +4926,24 @@ describe('SHADOW-CHECK-HOLDS-ACCEPT: declarations and batch sink', () => {
     expect(effects).toHaveLength(1);
     expect(effects[0].type).toBe(SHADOW);
     expect(effects[0].payload).not.toHaveProperty('afterPublish');
+  });
+
+  it.each([undefined, null, false, true].flatMap(readHuman =>
+    [undefined, null, false, true].map(verdictHuman => [readHuman, verdictHuman])))
+  ('unknown human state keeps the shadow in advise (read=%s, verdict=%s)', (readHuman, verdictHuman) => {
+    const v = view();
+    v.findings.read.netChangedFiles = [];
+    if (readHuman !== undefined) v.findings.read.humanRequired = readHuman;
+    if (verdictHuman === undefined) delete v.verdict.humanRequired;
+    else v.verdict.humanRequired = verdictHuman;
+    const deferred = (readHuman === false || verdictHuman === false) && readHuman !== true && verdictHuman !== true;
+    const before = step('advise').effects(v).filter(e => e.type === SHADOW);
+    expect(before).toHaveLength(deferred ? 0 : 1);
+    if (!deferred) expect(before[0].payload).not.toHaveProperty('afterPublish');
+    v.findings.advise = { effects: before.map(e => ({ ...e, status: 'applied' })) };
+    const after = step('ledgerEvents').effects(v).filter(e => e.type === SHADOW);
+    expect(after).toHaveLength(deferred ? 1 : 0);
+    if (deferred) expect(after[0].payload.afterPublish).toBe(true);
   });
 
   it('all finding rows go to one batch in input order', async () => {

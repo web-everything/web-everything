@@ -1936,6 +1936,12 @@ describe('bounded review evidence scans', () => {
       holds(f, run(f, { verdict: '' }));
     });
     const shadow = status => eff('ledgerEvents', status, 'review.scoped-rereview-shadow');
+    it('an applied pre-publication visit row leaves the trailing shadow check eligible as finished evidence', () => {
+      const f = fixture();
+      const visit = { ...eff('advise', 'applied', 'review.ledger-events'), payload: { phase: 'started', posted: false } };
+      accepted(f, run(f, { ...accepting(f), effects: [visit, ...done, ledger('applied'), shadow('pending')] }));
+      holds(f, run(f, { ...accepting(f), effects: [{ ...visit, status: 'pending' }, ...done, ledger('applied'), shadow('pending')] }));
+    });
     it.each([['pending', 'declared'], ['pending', 'pending'], ['applied', 'declared'], ['applied', 'pending']])(
       'the shadow check may be the last open effect beside the ledger effect (ledger %s, shadow %s)', (l, s) => {
         const f = fixture();
