@@ -1020,6 +1020,21 @@ function stampFinish(run, stepIndex, clock) {
 }
 
 /**
+ * RESUME-ASKS-SKIPPED-SEATS: A SAVED SKIP IS NOT AN ANSWER. A seat whose provider crashed, ran out of time, had no quota or
+ * was unavailable is recorded with `value.skipped` (the field `reduce` reads too). Returns the run without those saved
+ * entries, so the drive asks these seats again; real answers stay. PURE; the same object when there is nothing to drop.
+ * @param {object} run
+ * @returns {object}
+ */
+export function dropSkippedSavedSeats(run) {
+  if (!Array.isArray(run?.prefilledSeats)) return run;
+  const kept = run.prefilledSeats.filter((saved) => !saved?.value?.skipped);
+  if (kept.length === run.prefilledSeats.length) return run;
+  const { prefilledSeats: _drop, ...without } = run;
+  return kept.length ? { ...without, prefilledSeats: kept } : without;
+}
+
+/**
  * DRIVE A RUN to its next stop. The whole adapter, in one loop.
  *
  * @param {object} o
@@ -1048,7 +1063,11 @@ export async function driveRun({
   // lane of its own (absent: it waits for the primary lane). `log` reports seat starts/ends (stderr by default).
   parallelJudges = false, seatLanes = null, log = (line) => { try { process.stderr.write(`${line}\n`); } catch { /* best effort */ } },
 } = {}) {
-  let current = run;
+  let current = dropSkippedSavedSeats(run);
+  if (current !== run) {
+    const again = run.prefilledSeats.filter((saved) => !current.prefilledSeats?.includes(saved));
+    log(`saved seats: run ${run.id} asks ${again.length} skipped seat(s) again (${again.map((saved) => saved.step).join(', ')})`);
+  }
   // jury-core pulls in markdown-it; lightweight CLIs also import this adapter from
   // scripts-only clones. Load the verdict helper only for review seat observations.
   const deriveVerdict = run.op === 'review-pr' ? (await import('../lib/jury-core.mjs')).deriveVerdict : null;
@@ -1087,7 +1106,7 @@ export async function driveRun({
   // byte-for-byte request check guards them) instead of spawning them again. Their spend was recorded when they
   // ran, so `telemetryRecorded` keeps it from being counted a second time.
   const prefilled = new Map();
-  for (const saved of Array.isArray(run?.prefilledSeats) ? run.prefilledSeats : []) {
+  for (const saved of Array.isArray(current?.prefilledSeats) ? current.prefilledSeats : []) {
     prefilled.set(saved.step, {
       step: saved.step, stepIndex: saved.stepIndex, request: saved.request, ok: true, value: judgeOutcome(saved.value, null),
       startedAt: Date.parse(saved.startedAt) || clock(), finishedAt: Date.parse(saved.finishedAt) || clock(), telemetryRecorded: true,

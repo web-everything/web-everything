@@ -792,7 +792,8 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
 
     <h4 id="ssr-server-output">Server Output Requirements</h4>
     <p class="text-gray-600 text-sm mb-3">
-        The server MUST resolve all expression values and emit the result as plain text.
+        The server MUST resolve all expression values and emit the result as plain text, escaped as the
+        <a href="/projects/webdirectives/#ssr-wire-format">Web Directives wire format</a> states.
         To enable client-side hydration, the server SHOULD also emit hydration markers using one of the following strategies:
     </p>
     <div class="comparison-table-wrapper mt-4">
@@ -839,6 +840,7 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
         <li><strong>Marker scanning:</strong> Client scans the DOM for hydration markers (comment nodes matching <code>&lt;!--expr:...--&gt;</code>, <code>data-expr</code> attributes, or JSON hydration maps) and associates them with reactive bindings.</li>
         <li><strong>Parser registration:</strong> Expression parsers (<code>CustomTextNodeParser</code>, <code>CustomExpressionParser</code>) MUST be registered before hydration begins.</li>
         <li><strong>No re-render:</strong> If the server output matches the current data, the client MUST NOT re-render — it only attaches listeners for future updates.</li>
+        <li><strong>Values stay literal:</strong> The client MUST NOT parse server-emitted values or keys as expressions, even when they contain expression delimiters, including on HTML insertion or an explicit expression upgrade; bindings come from the authoring source and hydration markers.</li>
         <li><strong>Cloak removal:</strong> If the server used the CSS cloak strategy as a fallback, the client removes <code>[cloak]</code> attributes after upgrade (same as client-only flow).</li>
     </ul>
 

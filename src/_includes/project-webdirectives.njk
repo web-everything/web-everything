@@ -480,7 +480,7 @@ declare const customComments: CustomCommentRegistry;
     <h4 id="ssr-wire-format">Wire Format (normative — byte-exact)</h4>
     <p class="text-gray-600 text-sm">
         The externally-observable SSR output is a <strong>language-agnostic wire format</strong>: a renderer in
-        any language (Node, Go, Rust, PHP, …) is conformant iff it emits these exact bytes, so the single JS
+        any language (Node, Go, Rust, PHP, …) is conformant iff it emits these exact bytes for the directives it implements, so the single JS
         client hydrates every server's output identically (per
         <a href="/backlog/2030-foundational-ssr-hydration-surface-for-comment-anchor-direct/">#2030</a>).
         The wire format — not the render code — is the swap boundary.
@@ -500,8 +500,33 @@ declare const customComments: CustomCommentRegistry;
         <li>
             <strong><code>data-key</code> keyed diffing.</strong> Every item element emitted by a keyed
             <code>for-each</code> MUST carry a <code>data-key="<var>key</var>"</code> attribute whose value is the
-            item's key projected to a string. The client reads <code>data-key</code> for keyed reconciliation; it
+            item's key projected to a string. A projected key MUST contain only Unicode scalar values and MUST NOT
+            contain U+0000: HTML cannot preserve NUL or isolated UTF-16 surrogates. A renderer MUST reject such a
+            key with an error before emitting the keyed region. The client reads <code>data-key</code> for keyed reconciliation; it
             is the only key channel (keys are never serialized into comment text — see the state token below).
+        </li>
+        <li>
+            <strong>Values are text, never markup.</strong> A renderer MUST escape every value that it writes from
+            data, in text, in an attribute value and in <code>data-key</code>. The only exception is a value written by a
+            directive that admits markup by name, after the check that this directive states: a trusted value for
+            <code>trusted:html</code>, sanitized content for <code>sanitize:content</code>. A renderer that cannot do the
+            check MUST escape the value or not implement the directive. A renderer MUST
+            replace exactly these six characters, <code>&amp;</code> first, and no others: <code>&amp;</code> with
+            <code>&amp;amp;</code>, <code>&lt;</code> with <code>&amp;lt;</code>, <code>&gt;</code> with
+            <code>&amp;gt;</code>, <code>&quot;</code> with <code>&amp;quot;</code> and <code>&#39;</code> with
+            <code>&amp;#39;</code>, and carriage return (U+000D) with <code>&amp;#13;</code>.
+            Carriage returns MUST NOT be normalized to line feeds (U+000A); a CRLF pair becomes
+            <code>&amp;#13;</code> followed by the original line feed. This preserves distinct key identities
+            when HTML parsing normalizes literal carriage returns. The same replacement applies in every position,
+            so that the bytes are the same in every language. A value that already looks escaped is escaped again, because it is text. The
+            template's own markup is not data and is not escaped. A renderer MUST NOT offer an option that turns this
+            off. <code>key-hash</code> is computed over the keys before escaping. An attribute that
+            holds a value MUST be written with quotes. Data containing expression delimiters such as
+            <code>{% raw %}{{otherField}}{% endraw %}</code> MUST remain literal text: neither the server nor the
+            hydrating client may parse server-emitted values or keys as expressions, including during an explicit upgrade.
+            Escaping does not make a value safe everywhere: for example, not in
+            a script, a style, an event handler attribute, a link address, <code>srcdoc</code>, a tag name or an attribute
+            name.
         </li>
         <li>
             <strong>Zero-JS progressive baseline.</strong> All structural content between the markers is fully
@@ -523,7 +548,7 @@ declare const customComments: CustomCommentRegistry;
     </ol>
     <p class="text-gray-600 text-sm mt-2">
         <strong>Conformance vectors.</strong> This wire format is pinned by a WE-owned, language-agnostic vector
-        set — <code>(input directive tree + data) → exact expected HTML bytes</code> — that every renderer passes
+        set — <code>(input directive tree + data) → exact expected HTML bytes</code> — that every renderer passes for the directives it implements
         (the <a href="/backlog/817-constellation-placement-of-guard-validity-merge-validator-re/">#817</a>/<a href="/backlog/899-behavioral-conformance-vectors-in-browser-implementer-valida/">#899</a>
         protocol-plus-vectors, data-not-impl pattern). The vectors live at
         <code>we:conformance-vectors/webdirectives-ssr.vectors.ts</code>; WE ships the vectors + the structural
