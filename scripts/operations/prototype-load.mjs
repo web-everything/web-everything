@@ -3,6 +3,7 @@
  * WHY (incident 2026-10-22): combined tops repeated tests, reverted main fixes three times,
  * and removed registrations before replacement admission. Keep comparisons explicit and swaps ordered.
  */
+import { SPEC_TESTS_MARKER } from '../lib/lane-verify.mjs';
 import { op } from './registry.mjs';
 import { compute, effect } from './step-kinds.mjs';
 import { QUESTION_HASH, findAudit, hasConflictingVerdict, isAcceptedQuestionHash, resolvePriorQuestionHashes } from './codex-audit.mjs';
@@ -26,14 +27,23 @@ export const TEST_CHECK_APP_ID = 15368;
 export function testCheckEvidence(data, sha) {
   if (!Number.isInteger(data?.total_count) || data.total_count < 0 || data.total_count > 100
     || !Array.isArray(data.check_runs) || data.check_runs.length !== data.total_count) return null;
+  const markers = data.check_runs.filter((r) => SPEC_TESTS_MARKER.test(r?.name));
+  if (markers.some((r) => !Number.isSafeInteger(r.check_suite?.id))) return null;
+  const lightSuites = new Set(markers.map((r) => r.check_suite.id));
   const runs = data.check_runs.filter((r) => r?.name === 'test' && r.head_sha === sha && r.app?.id === TEST_CHECK_APP_ID);
   if (!runs.length || runs.some((r) => !Number.isSafeInteger(r.id) || !Number.isSafeInteger(r.check_suite?.id))) return null;
   // Latest run per check suite (a rerun supersedes only its own suite); another workflow's success never hides a failure.
   const bySuite = new Map();
   for (const r of runs) if (!bySuite.has(r.check_suite.id) || r.id > bySuite.get(r.check_suite.id).id) bySuite.set(r.check_suite.id, r);
+  // Light successes cannot supply proof, but their suites still require workflow binding.
+  const suiteIds = [...bySuite.keys()].sort((a, b) => a - b);
+  for (const [id, r] of bySuite) {
+    if (lightSuites.has(id) && r.status === 'completed' && r.conclusion === 'success') bySuite.delete(id);
+  }
   const latests = [...bySuite.values()];
+  if (!latests.length) return null;
   const latest = latests.find((r) => r.status !== 'completed' || r.conclusion !== 'success') ?? latests.sort((x, y) => y.id - x.id)[0];
-  return { sha: latest.head_sha, name: latest.name, status: latest.status, conclusion: latest.conclusion, id: latest.id, appId: latest.app.id, suiteIds: [...bySuite.keys()].sort((a, b) => a - b) };
+  return { sha: latest.head_sha, name: latest.name, status: latest.status, conclusion: latest.conclusion, id: latest.id, appId: latest.app.id, suiteIds };
 }
 /** Every suite behind the `test` evidence must belong to a workflow run of the expected workflow file on this exact sha.
  *  Unreadable, truncated or foreign evidence is false (fail closed). */

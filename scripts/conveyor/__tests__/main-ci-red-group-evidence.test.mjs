@@ -1,19 +1,21 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as core from '../main-ci-red-core.mjs';
 import * as io from '../main-ci-red-io.mjs';
 import smell from '../health-smells/main-ci-red.mjs';
 
 // card 303: replay the recorded episode without touching live GitHub or ledgers.
-const episode = JSON.parse(readFileSync('scripts/conveyor/__tests__/fixtures/main-ci-red-2026-10-14-group-evidence.json'));
+const episode = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures/main-ci-red-2026-10-14-group-evidence.json')));
 const group = episode.mergeGroupRuns[0];
 const tipSha = episode.mainRuns[0].headSha;
 const isolated = { mainCiRedRerunCancelledTip: false, mainCiRedFlakeSignaturePattern: '' };
 const settings = core.mainCiRedSettings(isolated);
+const wholeJobs = (rows) => rows == null ? null : ({ complete: true, count: rows.length, failed: rows.filter(j => j.conclusion === 'failure').map(j => j.name), passed: rows.filter(j => j.conclusion === 'success').map(j => j.name) });
 const find = (extra = {}) => core.findMergeGroupFlakeEvidence({ groupRuns: [group], tipSha,
-  failedJobs: ['integration', 'test'], jobsOf: (id) => episode.jobs[id] ?? null, settings, ...extra });
+  failedJobs: ['integration', 'test'], jobsOf: (id) => wholeJobs(episode.jobs[id]), settings, ...extra });
 
 function host(t = '2026-10-14T06:26:00Z', overrides = {}) {
   return vi.fn((bin, args) => {
@@ -70,15 +72,15 @@ describe('card 303 merge-group evidence', () => {
     expect(find({ tipSha: tipSha.toUpperCase() })).not.toBeNull();
     expect(find({ tipSha: tipSha.slice(0, 7) })).not.toBeNull();
     for (const sha of [tipSha.slice(0, 6), 'a'.repeat(40), `${tipSha}0`]) expect(find({ tipSha: sha })).toBeNull();
-    for (const jobs of [null, [], [{ name: 'integration', conclusion: 'skipped' }]]) expect(find({ jobsOf: () => jobs })).toBeNull();
+    for (const jobs of [null, [], [{ name: 'integration', conclusion: 'skipped' }]]) expect(find({ jobsOf: () => wholeJobs(jobs) })).toBeNull();
     expect(find({ failedJobs: ['test', 'daemon-soak'] })).toBeNull();
     expect(find({ groupRuns: [{ ...group, status: 'in_progress' }] })).toBeNull();
     expect(find({ groupRuns: [{ ...group, conclusion: 'failure' }] })).toBeNull();
     expect(find({ groupRuns: [{ ...group, attempt: 2 }] })).not.toBeNull();
     expect(find({ settings: { ...settings, mainCiRedMergeGroupFlakeEvidence: false } })).toBeNull();
     const newer = { ...group, databaseId: 42, updatedAt: '2026-10-14T06:27:00Z' };
-    expect(find({ groupRuns: [group, newer], jobsOf: () => episode.jobs[group.databaseId] }).runId).toBe(42);
-    expect(find({ groupRuns: [newer, group], jobsOf: (id) => id === 42 ? null : episode.jobs[id] }).runId).toBe(group.databaseId);
+    expect(find({ groupRuns: [group, newer], jobsOf: () => wholeJobs(episode.jobs[group.databaseId]) }).runId).toBe(42);
+    expect(find({ groupRuns: [newer, group], jobsOf: (id) => id === 42 ? null : wholeJobs(episode.jobs[id]) }).runId).toBe(group.databaseId);
   });
   it('keeps rerun guards ahead of evidence', async () => {
     const evidence = { runId: group.databaseId };
@@ -126,5 +128,22 @@ describe('card 303 merge-group evidence', () => {
     for (const value of [null, undefined, 'true', 1]) expect(core.mainCiRedSettingSource({ [key]: value }, key)).toBe('standard');
     expect(core.mainCiRedSettingSource({ mainCiRedMergeGroupRunLimit: 2 }, 'mainCiRedMergeGroupRunLimit')).toBe('health');
     expect(core.mainCiRedSettingSource({}, 'unknown')).toBe('standard');
+  });
+});
+
+
+describe('full merge-group evidence only', () => {
+  it('refuses successful light runs and raw job arrays', () => {
+    expect(find({ jobsOf: () => ({ complete: true, passed: ['integration', 'spec-tests (1)'] }) })).toBeNull();
+    expect(find({ jobsOf: () => [{ name: 'integration', conclusion: 'success' }] })).toBeNull();
+  });
+  it.each(['failure', 'timed_out', 'cancelled', null, undefined])('refuses a light run concluded %s even if receipts passed', conclusion => {
+    expect(find({ groupRuns: [{ ...group, conclusion }], jobsOf: () => ({ complete: true, passed: ['integration'] }) })).toBeNull();
+  });
+  it.each([false, undefined])('refuses job evidence with complete=%s', complete => {
+    expect(find({ jobsOf: () => ({ complete, passed: ['integration'] }) })).toBeNull();
+  });
+  it('accepts a complete full group with a skipped bare spec-tests', () => {
+    expect(find({ jobsOf: () => wholeJobs([{ name: 'integration', conclusion: 'success' }, { name: 'spec-tests', conclusion: 'skipped' }]) })).not.toBeNull();
   });
 });

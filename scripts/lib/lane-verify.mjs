@@ -744,6 +744,9 @@ export function ciQueuedSinceMs(w) {
   return latest;
 }
 
+// Matrix jobs mark light CI; the bare skipped job belongs to full runs.
+export const SPEC_TESTS_MARKER = /^spec-tests \(\d+\)$/;
+
 /**
  * A completed, successful REQUIRED check-run on EXACTLY `headSha` is an accepted verification source. Pure, fail
  * closed: unreadable input, a missing/different-sha/pending/cancelled/failed run all refuse. When a check has several
@@ -796,10 +799,14 @@ export function ciGreenOnSha({ headSha, checkRuns, workflowRuns, required = CI_R
   // Only a GREEN ci.yml run's suite can supply the required check-runs.
   const suiteIds = new Set(green.map((w) => w.check_suite_id));
   if (!Array.isArray(required) || required.length === 0) return { ok: false, detail: 'no required CI checks configured' };
-  const sources = [];
-  // `test` is ALWAYS required: a caller may add siblings but can never swap it out.
-  for (const name of [...new Set([...CI_REQUIRED_CHECKS, ...required])]) {
-    const mine = checkRuns.filter((r) => r && typeof r === 'object' && r.name === name && r.head_sha === headSha && r.app?.id === CI_TRUSTED_APP_ID && suiteIds.has(r.check_suite?.id));
+  const requiredNames = new Set([...CI_REQUIRED_CHECKS, ...required]);
+  const relevant = checkRuns.filter((r) => r && typeof r === 'object');
+  if (relevant.some((r) => (SPEC_TESTS_MARKER.test(r.name) || requiredNames.has(r.name)) && !Number.isSafeInteger(r.check_suite?.id)))
+    return { ok: false, detail: 'CI marker or required check has an unreadable suite id' };
+  const lightSuites = new Set(relevant.filter((r) => SPEC_TESTS_MARKER.test(r.name)).map((r) => r.check_suite.id));
+  // Validate the newest required rows across every green suite before ignoring light proof.
+  const newestRequired = (name, suites) => {
+    const mine = checkRuns.filter((r) => r && typeof r === 'object' && r.name === name && r.head_sha === headSha && r.app?.id === CI_TRUSTED_APP_ID && suites.has(r.check_suite?.id));
     if (!mine.length) return { ok: false, detail: `no "${name}" check-run on ${headSha.slice(0, 8)}` };
     // Ordering needs trustworthy ids: any non-positive-integer or duplicated id among this check's runs refuses.
     const ids = mine.map((r) => r.id);
@@ -807,6 +814,19 @@ export function ciGreenOnSha({ headSha, checkRuns, workflowRuns, required = CI_R
     const newest = mine.reduce((a, b) => (b.id > a.id ? b : a));
     if (newest.status !== 'completed') return { ok: false, detail: `"${name}" check-run ${newest.id} on ${headSha.slice(0, 8)} is ${newest.status}, not completed` };
     if (newest.conclusion !== 'success') return { ok: false, detail: `"${name}" check-run ${newest.id} on ${headSha.slice(0, 8)} concluded ${newest.conclusion}` };
+    return newest;
+  };
+  // `test` is ALWAYS required: a caller may add siblings but can never swap it out.
+  for (const name of requiredNames) {
+    const newest = newestRequired(name, suiteIds);
+    if (newest.ok === false) return newest;
+  }
+  const fullSuiteIds = new Set([...suiteIds].filter((id) => !lightSuites.has(id)));
+  if (!fullSuiteIds.size) return { ok: false, detail: 'CI run was light; a full run or local verification is required' };
+  const sources = [];
+  for (const name of requiredNames) {
+    const newest = newestRequired(name, fullSuiteIds);
+    if (newest.ok === false) return newest;
     sources.push({ name, runId: newest.id, sha: headSha });
   }
   return { ok: true, detail: sources.map((x) => `${x.name} run ${x.runId} @ ${x.sha.slice(0, 8)}`).join(', '), sources };

@@ -8,7 +8,8 @@ import { HEAD as ESC_HEAD, NOW as ESC_NOW,
   rawRun, comment as threadComment, scenario } from '../soak/breaks/review-human-escalated-head-no-advisory.mjs';
 import { afterEach, vi } from 'vitest';
 import { HEAD, workflowRow, workflowEvidence } from '../soak/fixtures/workflow-edit-protection.mjs';
-import { excusePrMergeGateHolds, readMergeGateVerdict } from '../../lib/merge-gate-hold-class.mjs';
+import { annotateMergeGateAdmission, excusePrMergeGateHolds, readMergeGateVerdict } from '../../lib/merge-gate-hold-class.mjs';
+import * as ciHealVerdictSettings from '../ci-heal-verdict-recheck.mjs';
 /**
  * @file scripts/conveyor/__tests__/reconcile-core.test.mjs
  * @description Pins the resident reconcile pass (WE #3296) — the dispatch and, mostly, its FOUR REFUSALS.
@@ -5139,6 +5140,71 @@ it('admits PR 7106 workflow-edit protection on review:pending without a ci-heal'
     advisoryReviewOnHumanHandoff: 'on' });
   expect(plan.dispatch).toContainEqual(expect.objectContaining({ kind: 'review', prNumber: 7106 }));
   expect(plan.dispatch.some(d => d.kind === 'ci-heal')).toBe(false);
+});
+
+describe('a merge-gate red that only waits for the review does not stop the review (live PR #7927)', () => {
+  usePolicyFixture(NOW);
+  const GAMING = ['test-gaming', 'test-gaming suspected: tests-removed: scripts/a.test.mjs (net 2 test case(s) removed)'];
+  const NO_RED_TEAM = ['red-team', 'no red-team check run on head'];
+  const RED_TEAM_PENDING = ['red-team', 'red-team check run in progress or incomplete'];
+  /** The review's own "changes requested" comment, as review-pr posts it, for one head. */
+  const findingsOn = head => ({ author: AUTOMATION, createdAt: '2026-08-26T15:00:00Z',
+    body: `🔁 review — changes requested\n\nRecorded by agent (unattended review-loop) via ${REVIEW_PR_CHANNEL}.\n\n### Findings\n- bad\n\n---\n\nNet basis: \`${'0'.repeat(40)}..${head}\` — 3 net changed file(s) vs current main (#2450), not \`gh pr diff\`'s three-dot list.\n\n${REVIEW_PR_FOOTER}` });
+  /** The daemon's own order: excuse, then annotate, then plan. */
+  const plan = ({ holds, workflow = true, test = 'SUCCESS', mutate = () => {}, labels = ['review:pending'], comments = [], draft = false }) => {
+    const evidence = workflowEvidence();
+    if (!workflow) evidence.log = evidence.log.replace(/ {2}hold {2}review-acceptance {2}[^\n]+/, '  pass  review-acceptance  ok');
+    for (const [id, why] of holds) evidence.log = evidence.log.replace(`pass  ${id}  ok`, `hold  ${id}  ${why}`);
+    mutate(evidence);
+    const options = { repo: 'owner/repo', mergeGateSetting: 'on',
+      readMergeGateVerdict: args => readMergeGateVerdict({ ...args, cache: new Map(),
+        runGh: argv => argv.at(-1).endsWith('/logs') ? evidence.log : JSON.stringify(evidence.job) }) };
+    const prs = annotateMergeGateAdmission(excusePrMergeGateHolds([pr1563({ number: 7106, headRefOid: HEAD,
+      labels: lbl(...labels), comments, isDraft: draft, statusCheckRollup: [workflowRow,
+        { name: 'test', status: 'COMPLETED', conclusion: test }] })], options), options);
+    expect(prs[0].statusCheckRollup[0].conclusion).toBe('FAILURE');
+    const verdictSettings = { recheckNotCiBreak: true, voidNeedsHumanWhenCiGreen: true };
+    const settings = vi.spyOn(ciHealVerdictSettings, 'resolveCiHealVerdictSettings').mockReturnValue(verdictSettings);
+    try {
+      return planReconcile({ prs, requiredChecks: ['test', 'merge-gate'], now: NOW, agents: [],
+        verdictSettings, advisoryReviewOnHumanHandoff: 'on' });
+    } finally { settings.mockRestore(); }
+  };
+  const kinds = result => result.dispatch.map(row => row.kind);
+  it.each([
+    ['workflow edit, removed tests, no red-team check yet', { holds: [GAMING, NO_RED_TEAM] }],
+    ['workflow edit and removed tests', { holds: [GAMING] }],
+    ['removed tests and no red-team check yet, no workflow file', { holds: [GAMING, NO_RED_TEAM], workflow: false }],
+    ['workflow edit, removed tests, red-team check pending', { holds: [GAMING, RED_TEAM_PENDING] }],
+    ['removed tests and a pending red-team check, no workflow file', { holds: [GAMING, RED_TEAM_PENDING], workflow: false }],
+    ['the same under review:human', { holds: [GAMING, RED_TEAM_PENDING], workflow: false, labels: ['review:human'] }],
+    ['findings on an older head only', { holds: [GAMING, NO_RED_TEAM], workflow: false, comments: [findingsOn('b'.repeat(40))] }],
+    ['findings nobody trusted wrote', { holds: [GAMING, NO_RED_TEAM], workflow: false, comments: [{ ...findingsOn(HEAD), author: { login: 'someone' } }] }],
+  ])('dispatches the review and no repair: %s', (_name, input) => {
+    expect(kinds(plan(input))).toEqual(['review']);
+  });
+  describe.each([['missing', NO_RED_TEAM], ['pending', RED_TEAM_PENDING]])('red-team check %s, no workflow file', (_state, redTeam) => {
+    const fixer = (input, kind = 'ci-heal') => expect(kinds(plan({ holds: [GAMING, redTeam], workflow: false, ...input }))).toEqual([kind]);
+    it('starts a fixer for findings without review:changes', () => fixer({ comments: [findingsOn(HEAD)] }, 'fix'));
+    it('starts a fixer for an admitted advisory finding', () => fixer({ labels: ['review:human', 'advisory:changes'] }));
+    it('starts a fixer when the review already accepted this head', () => fixer({ comments: [{ author: AUTOMATION, body: buildReviewedShaMarker(HEAD) }] }));
+    it('starts a fixer when the newest advisory names no head', () => fixer({ comments: [{ author: AUTOMATION, body: ADVISORY_NOTE_MARKER }] }));
+    it.each([[[]], [['review:accepted']], [['review:held-mechanical']]])('starts a fixer without an open review label: %j', labels => fixer({ labels }));
+    it('keeps the fixer of a draft under review:changes, workflow edit included', () => {
+      for (const workflow of [false, true]) fixer({ workflow, draft: true, labels: ['review:changes'], comments: [findingsOn(HEAD)] }, 'fix');
+    });
+    it('starts a fixer when main is red too', () => fixer({ holds: [GAMING, redTeam, ['red-main-freeze', 'main is RED']] }));
+  });
+  it.each([
+    ['a failing test beside it', { holds: [GAMING, NO_RED_TEAM], test: 'FAILURE' }],
+    ['a failed red-team check', { holds: [GAMING, ['red-team', 'red-team check failed on head']] }],
+    ['a CodeQL hold', { holds: [GAMING, NO_RED_TEAM, ['codeql', 'CodeQL failed']] }],
+    ['an unreadable job log', { holds: [GAMING, NO_RED_TEAM], mutate: e => { e.log = 'runner lost'; } }],
+    ['a verdict from another head', { holds: [GAMING, NO_RED_TEAM], mutate: e => { e.job.head_sha = 'b'.repeat(40); } }],
+    ['another failed job step', { holds: [GAMING, NO_RED_TEAM], mutate: e => { e.job.steps[0].conclusion = 'failure'; } }],
+  ])('still dispatches no review: %s', (_name, input) => {
+    expect(kinds(plan(input))).not.toContain('review');
+  });
 });
 
 describe('hydrated rows gate review dispatch', () => {

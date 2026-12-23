@@ -51,13 +51,17 @@ export function resolveSeatFailureRateMax({ env = process.env, readFile = (p) =>
   return { value: SEAT_FAILURE_RATE_SETTING.builtIn, source: 'default' };
 }
 
+/** How long a seat may still be running: a juror with tools (40 min, JUDGE_TOOL_TIMEOUT_MS) plus the advisory shadow in the
+ *  same seat (20 min, JUDGE_TIMEOUT_MS), both in we:scripts/lib/judge-spawn.mjs. A test ties the numbers. */
+export const SEAT_IN_FLIGHT_MS = 60 * MINUTE;
+
 const isJudgeStep = (step) => typeof step === 'string' && step.startsWith('judge');
 
 /**
  * PURE: count seats, failed seats and retried seats over the window's review runs.
  * @returns {{seats: number, failed: number, retried: number, runs: number, failedByStep: Record<string, number>}}
  */
-export function summarizeSeatFailures(operationRuns, { now, windowMs = 3 * HOUR, inFlightMs = 30 * MINUTE } = {}) {
+export function summarizeSeatFailures(operationRuns, { now, windowMs = 3 * HOUR, inFlightMs = SEAT_IN_FLIGHT_MS } = {}) {
   const s = { seats: 0, failed: 0, retried: 0, runs: 0, failedByStep: {} };
   const fail = (step) => { s.failed += 1; s.failedByStep[step] = (s.failedByStep[step] || 0) + 1; };
   for (const run of operationRuns ?? []) {
@@ -91,7 +95,7 @@ export default {
   severity: 'high',
   action: 'investigate',
   windowMs: 3 * HOUR,
-  inFlightMs: 30 * MINUTE,
+  inFlightMs: SEAT_IN_FLIGHT_MS,
   minSeats: 20,
   recommendationHint: 'Review juror seats are failing faster than the retry absorbs; each failure stops a review blocked-on-infra.',
   evaluate({ operationRuns }, { now, env = process.env, readSettings } = {}) {

@@ -664,6 +664,20 @@ describe('codexJudgeSpawn — exercised over an injected spawn (real temp files,
         .rejects.toThrow(JudgeTimeoutError);
     });
 
+    it('keeps the 20-minute default: only a Claude juror with tools gets the longer bound', async () => {
+      vi.useFakeTimers();
+      try {
+        const kill = vi.fn();
+        const ended = codexJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, spawnFn: () => ({ ...neverEndingSpawn()(), kill }) })
+          .then(() => null, (e) => e);
+        await vi.advanceTimersByTimeAsync(20 * 60_000 - 1);
+        expect(kill).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(5001);
+        expect(kill).toHaveBeenCalled();
+        expect((await ended).timeoutMs).toBe(20 * 60_000);
+      } finally { vi.useRealTimers(); }
+    });
+
     it('recovers a partial answer if the killed stream happens to be parseable (probe 6: JSONL survives a kill)', async () => {
       const partialJsonl = [
         JSON.stringify({ type: 'thread.started', thread_id: 'killed-sess' }),

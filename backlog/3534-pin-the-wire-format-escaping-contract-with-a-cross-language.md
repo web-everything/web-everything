@@ -1,12 +1,16 @@
 ---
 bornAs: xesc4pv
 kind: task
-status: open
+status: resolved
 dateOpened: "2026-09-06"
+dateStarted: "2026-12-22"
+dateResolved: "2026-12-22"
+graduatedTo: none
 tags: []
 scope:
   - we:conformance-vectors/
   - we:src/_includes/project-webdirectives.njk
+  - we:src/_includes/project-webexpressions.njk
   - fui:plugs/webdirectives/ssr/
 ---
 
@@ -56,3 +60,28 @@ leaving it underived is what does not.
 Changing the Rust port's behaviour alone. frontierui#43 deliberately did not, and said why: parity with its
 twins is the property it was built for, and one port diverging is strictly worse than three agreeing on an
 unstated rule.
+
+## Open review prevention work (PR 7929)
+
+These follow-up tasks remain open; resolving the escaping decision does not certify downstream renderers.
+
+- [ ] **SSR-EXPECTED-ERROR** (WE vectors + every Frontier UI harness): add a mutually exclusive
+  `expectedError` outcome alongside successful `expectedHtml`, with NUL, isolated high-surrogate and
+  isolated low-surrogate projected keys. Preserve isolated code units in the JSON transport. Grade a rendering
+  error and zero emitted keyed-region bytes (including its opening marker), testing an invalid first row and
+  a valid row followed by an invalid one. Do not count golden-schema rejection as renderer evidence.
+- [ ] **SSR-CONFIG-GATES** (Frontier UI renderers): implement the required `escaping cannot be disabled`
+  and `unchecked markup directives escape or report unsupported` tests from the harness contract for every
+  supported configuration, legacy raw-output path, missing check and failed check.
+- [ ] **FUI-SSR-SKIP-CHECK** (every Frontier UI harness): implement `supported directive failures cannot
+  be skipped`, `an all-skipped suite is not conformant` and `conformance reports identify skipped directives`.
+  Include throwing supported renderers and byte mismatches. Fail when an allegedly unsupported directive's
+  marker is emitted rather than silently crediting a skip. Preserve skipped ids and directive names in reports.
+- [ ] **SSR-REFERENCE-PREFLIGHT** (WE CI): on changes to the JSON vectors, run the Frontier UI Node
+  reference renderer against the proposed file before landing. Pin and report the renderer revision, report
+  every failing vector id, and fail when the renderer checkout/run or report is unavailable. Coordinate the
+  prerequisite Frontier UI fixes recorded in backlog 3678 before enabling or landing the new vectors.
+
+Delivered in this repair: escaping vectors for `switch`, `resource:loader` and `defer` placeholders, a
+per-directive interpolation coverage gate, and literal expression-like data/key bytes. Renderer and client
+execution is owned by Frontier UI and has not been certified by WE's golden tests.

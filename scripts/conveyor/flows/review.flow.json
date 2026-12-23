@@ -1,7 +1,7 @@
 {
   "id": "review",
   "title": "Review (job model)",
-  "summary": "The review daemon ticks every 120s, discovers PRs owed an independent review (or re-armed after a fix), and dispatches each as a detached, deterministic job (not a Claude wrapper session): claim a job slot, acquire a lane, run one review-loop-cli.mjs round under a hard 45-minute timeout, classify the outcome, swap the PR's review:* label, release the lane, and — only after that arc fully finishes — run advisory non-Claude extra seats. Round-cap exhaustion, a review:human park, an infra timeout, and a hard-killed job are real states with weak or missing ownership; see the notes on round-cap-exhausted, human-hold, blocked-on-infra and job-died-silently.",
+  "summary": "The review daemon ticks every 120s, discovers PRs owed an independent review (or re-armed after a fix), and dispatches each as a detached, deterministic job (not a Claude wrapper session): claim a job slot, acquire a lane, run one review-loop-cli.mjs round under a hard 75-minute timeout, classify the outcome, swap the PR's review:* label, release the lane, and — only after that arc fully finishes — run advisory non-Claude extra seats. Round-cap exhaustion, a review:human park, an infra timeout, and a hard-killed job are real states with weak or missing ownership; see the notes on round-cap-exhausted, human-hold, blocked-on-infra and job-died-silently.",
   "derivedFrom": {
     "commit": "f264b7f81",
     "date": "2026-09-26"
@@ -192,7 +192,7 @@
       "ownerCite": "scripts/operations/review-job.mjs:229-238,380-384; scripts/operations/review-loop-cli.mjs:125-190",
       "wait": {
         "for": "the review-loop-cli.mjs child process to exit",
-        "timeout": "2700000ms default (DEFAULT_LOOP_TIMEOUT_MS), overridable via WE_REVIEW_JOB_TIMEOUT_MS",
+        "timeout": "4500000ms default (DEFAULT_LOOP_TIMEOUT_MS), overridable via WE_REVIEW_JOB_TIMEOUT_MS",
         "onTimeout": "blocked-on-infra",
         "cite": "scripts/operations/review-job.mjs:117-126,229-238,386-387"
       },

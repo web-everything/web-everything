@@ -17,6 +17,7 @@ import { recordWaivers } from '../ruled-weakened-record.mjs';
 import { createPrototypeLoader, defaultDeps } from '../prototype-load-io.mjs';
 import { netDiffFingerprint } from '../../lib/net-diff-fingerprint.mjs';
 import { resolveDaemonKey, changedPaths, comparePaths, nextMergeRef, prototypeLoadOperation, PROTOTYPE_LOAD_EFFECT } from '../prototype-load.mjs';
+import { urgentSweep } from '../urgent-sweep.mjs';
 import { urgentSignature } from '../urgent-verify-marker.mjs';
 import shippedDaemonSettings from '../../settings/prototype-load.json';
 const urgentKey = Buffer.alloc(32, 7);
@@ -813,7 +814,7 @@ describe('prototype-load ruled-WEAKENED admission', () => {
 
 describe('prototype-load canonical audit admission', () => {
   it('has no tool-file mode: admission always refuses without canonical evidence', () => {
-    const shipped = JSON.parse(nodeFs.readFileSync(join(process.cwd(), 'scripts/settings/prototype-load.json'), 'utf8'));
+    const shipped = JSON.parse(nodeFs.readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../settings/prototype-load.json'), 'utf8'));
     expect(shipped).not.toHaveProperty('canonicalAuditMode');
   });
   it.each([
@@ -1548,7 +1549,7 @@ describe('prototype-load', () => {
     },
   );
   it('sanitizes and bounds thrown combined-test errors in every persisted refusal field', async () => {
-    const repoPath = process.cwd().replace(/\/$/, '');
+    const repoPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
     const raw = `unavailable \u0000${repoPath}/private.mjs /home/test/secret /tmp/private-log \n` + 'x'.repeat(400);
     const f = fixture({ list: ['lane/old'], conflicts: ['lane/old'],
       combinedTest: () => { throw new Error(raw); } });
@@ -3511,7 +3512,7 @@ describe('refuse-only safety properties P1–P9', () => {
     expect(f.calls.some((c) => c.args[0] === 'push')).toBe(false);
   });
   it('real settings R786 (#6588), R790 (a7200c728), R796 (166689d) pass the canonical ruled gate using fake IO', async () => {
-    const shipped = JSON.parse(nodeFs.readFileSync('scripts/settings/prototype-load.json', 'utf8'));
+    const shipped = JSON.parse(nodeFs.readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../settings/prototype-load.json'), 'utf8'));
     for (const ruling of ['R786', 'R790', 'R796']) {
       const entry = shipped.ruledWeakened.find((e) => e.ruling === ruling);
       expect(entry, ruling).toBeDefined();
@@ -3692,6 +3693,25 @@ describe('default test check-run reader (production wiring)', () => {
   });
   it('names an unreadable repository identity', async () => {
     await refused(ghFixture({ repositoryRaw: '{}' }), 'ci-repository-unreadable');
+  });
+  it.each([false, true])('refuses a light-only production check page for urgent=%s', async urgent => {
+    const root = mkdtempSync(join(tmpdir(), 'light-load-'));
+    try {
+      const f = ghFixture({ root, checks: { total_count: 2, check_runs: [run(), run({ id: 2, name: 'spec-tests (1)' })] } });
+      expect(await f.run({ urgent, reason: 'Critical daemon repair' })).toMatchObject({ ok: false, stopReason: 'no-ready', detail: 'ci-test-check-missing' });
+      expect(mutations(f, 'add')).toHaveLength(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it.each([false, true])('a light marker cannot bypass production workflow binding for urgent=%s', async urgent => {
+    const root = mkdtempSync(join(tmpdir(), 'light-binding-load-'));
+    try {
+      const f = ghFixture({ root,
+        checks: { total_count: 3, check_runs: [run(), run({ id: 2, name: 'spec-tests (1)' }), run({ id: 3, check_suite: { id: 8 } })] },
+        runs: { total_count: 2, workflow_runs: [wf({ path: '.github/workflows/other.yml' }), wf({ check_suite_id: 8 })] } });
+      expect(await f.run({ urgent, reason: 'Critical daemon repair' })).toMatchObject({ ok: false, stopReason: 'no-ready', detail: 'ci-workflow-unbound' });
+      expect(f.readyWrites).toEqual([]);
+      expect(mutations(f, 'add')).toHaveLength(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
   const urgentReceipt = () => {
     const marker = { sha: SHA, fuiSha: SHA, fuiRepo: 'https://github.com/frontier-ui/frontierui', suite: 'full', shards: 1, result: 'green', startedAt: new Date(-2000).toISOString(), finishedAt: new Date(-1000).toISOString(), host: 'test-host', repo: `https://github.com/${REPO_SLUG}`, steps: ['fetch-main-history', 'install-fui', 'install', 'unit:unit:1/1', 'coverage', 'hostPaths', 'integration', 'standards'] };
@@ -3979,5 +3999,87 @@ describe('recorder-to-load same-diff waiver admission', () => {
       expect(await make(FP, [{ ...audit, findings: ['changed findings'] }]).run())
         .toMatchObject({ ok: false, stopReason: 'no-canonical-audit' });
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+
+describe('light suite prototype evidence and urgent monitoring', () => {
+  const row = (name = 'test', extra = {}) => ({ id: 10, name, head_sha: SHA, status: 'completed', conclusion: 'success', app: { id: 15368 }, check_suite: { id: 7 }, ...extra });
+  const lightRows = () => [row(), row('spec-tests (1)', { id: 11 })];
+  const page = rows => ({ total_count: rows.length, check_runs: rows });
+  it('refuses a light success and a marker without suite identity', () => {
+    expect(prototypeLoad.testCheckEvidence(page(lightRows()), SHA)).toBeNull();
+    expect(prototypeLoad.testCheckEvidence(page([row(), row('spec-tests (1)', { id: 11, check_suite: undefined })]), SHA)).toBeNull();
+  });
+  it('retains a full failure beside light success and a light failure alone', () => {
+    expect(prototypeLoad.testCheckEvidence(page([...lightRows(), row('test', { id: 12, conclusion: 'failure', check_suite: { id: 8 } })]), SHA)).toMatchObject({ conclusion: 'failure', suiteIds: [7, 8] });
+    expect(prototypeLoad.testCheckEvidence(page([row('test', { conclusion: 'failure' }), lightRows()[1]]), SHA)).toMatchObject({ conclusion: 'failure' });
+  });
+  it('binds every test suite including an ignored light success from another workflow', () => {
+    const evidence = prototypeLoad.testCheckEvidence(page([...lightRows(), row('test', { id: 1, check_suite: { id: 8 } })]), SHA);
+    const runs = { total_count: 2, workflow_runs: [
+      { check_suite_id: 7, head_sha: SHA, path: '.github/workflows/other.yml' },
+      { check_suite_id: 8, head_sha: SHA, path: '.github/workflows/ci.yml' },
+    ] };
+    expect(prototypeLoad.testWorkflowBound(evidence, runs, SHA)).toBe(false);
+    expect(evidence.suiteIds).toEqual([7, 8]);
+  });
+  it('keeps the full proof and both suite bindings for a real light run beside a full run', () => {
+    const evidence = prototypeLoad.testCheckEvidence(page([...lightRows(), row('test', { id: 1, check_suite: { id: 8 } })]), SHA);
+    expect(evidence).toMatchObject({ conclusion: 'success', id: 1, suiteIds: [7, 8] });
+    expect(prototypeLoad.testWorkflowBound(evidence, { total_count: 2, workflow_runs: [7, 8].map(check_suite_id =>
+      ({ check_suite_id, head_sha: SHA, path: '.github/workflows/ci.yml' })) }, SHA)).toBe(true);
+  });
+  it('retains a newer light failure beside a full success', () => {
+    expect(prototypeLoad.testCheckEvidence(page([row('test', { id: 1, check_suite: { id: 8 } }),
+      row('test', { conclusion: 'failure' }), lightRows()[1]]), SHA)).toMatchObject({ conclusion: 'failure' });
+  });
+  it('keeps urgent monitoring pending when a light test belongs to another workflow', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'light-binding-sweep-'));
+    try {
+      const at = '2026-11-18T12:00:00Z';
+      const load = { type: 'prototype-load.urgent', trackingId: 'binding-load', at, ref: 'lane/repair', sha: SHA, repo: 'https://example.com/o/r', clone: root,
+        registration: { clone: root, ref: 'lane/repair-m1', sha: TREE } };
+      const state = [], remove = vi.fn(), escalate = vi.fn();
+      const deps = { loads: () => [load], state: () => state, now: () => at, required: () => ['test'],
+        containsOverlay: () => true, mergedOverlay: () => false,
+        overlayState: () => ({ corrupt: false, overlays: [{ ref: load.registration.ref }] }),
+        checks: () => ({ ...page([...lightRows(), row('test', { id: 1, check_suite: { id: 8 } })]),
+          workflows: { total_count: 2, workflow_runs: [
+            { check_suite_id: 7, head_sha: SHA, path: '.github/workflows/other.yml' },
+            { check_suite_id: 8, head_sha: SHA, path: '.github/workflows/ci.yml' },
+          ] } }), remove, event: () => {}, settle: e => state.push(e), escalate };
+      expect(await urgentSweep({}, deps)).toMatchObject({ results: [{ status: 'pending' }] });
+      expect(state.some(r => r.status === 'monitoring-green')).toBe(false);
+      expect(remove).not.toHaveBeenCalled(); expect(escalate).not.toHaveBeenCalled();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  it('resolves the latest light rerun before ignoring its success', () => {
+    expect(prototypeLoad.testCheckEvidence(page([row('test', { id: 1, conclusion: 'failure' }), ...lightRows()]), SHA)).toBeNull();
+  });
+  it.each([false, true])('monitors light-only CI through escalation and expiry (rerun=%s)', async rerun => {
+    const root = mkdtempSync(join(tmpdir(), 'light-sweep-'));
+    try {
+      const at = '2026-11-18T12:00:00Z';
+      const load = { type: 'prototype-load.urgent', trackingId: 'light-load', at, ref: 'lane/repair', sha: SHA, repo: 'https://example.com/o/r', clone: root,
+        registration: { clone: root, ref: 'lane/repair-m1', sha: TREE } };
+      const rows = [...(rerun ? [row('test', { id: 1, conclusion: 'failure' })] : []), ...lightRows()];
+      const state = [], alerts = [], remove = vi.fn(() => ({ retired: true }));
+      let time = at;
+      const deps = { loads: () => [load], state: () => state, now: () => time, required: () => ['test'],
+        containsOverlay: () => true, mergedOverlay: () => false,
+        overlayState: () => ({ corrupt: false, overlays: [{ ref: load.registration.ref }] }),
+        checks: () => ({ ...page(rows), workflows: { total_count: 1, workflow_runs: [{ check_suite_id: 7, head_sha: SHA, path: '.github/workflows/ci.yml' }] } }),
+        remove, event: () => {}, settle: e => state.push(e), escalate: e => alerts.push(e) };
+      expect(await urgentSweep({}, deps)).toMatchObject({ results: [{ status: 'pending' }] });
+      expect(state.some(r => r.status === 'monitoring-green')).toBe(false);
+      expect(alerts).toEqual([]); expect(remove).not.toHaveBeenCalled();
+      time = '2026-11-18T18:01:00Z';
+      expect(await urgentSweep({}, deps)).toMatchObject({ results: [{ status: 'pending' }] });
+      expect(alerts).toContainEqual(expect.objectContaining({ evidence: ['urgent load has no CI verdict after 6h'] }));
+      time = '2026-11-19T12:01:00Z';
+      expect(await urgentSweep({}, deps)).toMatchObject({ results: [{ status: 'unloaded-pending-adoption' }] });
+      expect(remove).toHaveBeenCalledTimes(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

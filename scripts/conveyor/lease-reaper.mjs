@@ -76,6 +76,8 @@
  *     (its `session` name, matched against the real `claude agents` registry) is the trustworthy liveness signal
  *     that actually exists today.
  * RESERVED (permanent memory, #2350) leases are NEVER reaped, on every axis.
+ * A lease that names its HOLDER PROCESS (`holderProcess`, written by `acquire --holder-pid`) is kept on the PR and
+ * session axes until that process is proven gone; only ttl-stale still applies ({@link holderProcessAliveForLease}).
  */
 
 import { readGit } from '../lib/proc-read.mjs';
@@ -117,6 +119,7 @@ import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 // so a lease's POOL (ground truth) and a `fix-<tag>-<id>` session's own tag both resolve through the ONE source
 // every other conveyor script already keys off, never a private re-derivation here.
 import { CONSTELLATION_REPOS, repoKeyForDir } from '../lib/constellation-repos.mjs';
+import { pidIdentity } from '../lib/pid-alive.mjs';
 import { isCherryOutputAllPatchEquivalent } from '../lib/git-patch-equivalence.mjs';
 import { LANE_JOURNAL_ACTOR_ENV } from '../lib/lane-history.mjs';
 import { timestampLines } from '../lib/log-timestamp.mjs';
@@ -710,14 +713,18 @@ export function prTerminalPredatesLease(detail, lease) {
  *   `sessionGone` = whether the lease's owning delivery-agent SESSION is confirmed gone — absent from a fresh
  *     `claude agents --json --all` listing, or present in a terminal state (null = unknown/no dispatcher-minted
  *     session name to check → axis dormant for this lease, see {@link sessionGoneForLease});
- *   `pidAlive` = whether the owning agent process is alive (null = unknown/untrustworthy → axis dormant).
+ *   `pidAlive` = whether the owning agent process is alive (null = unknown/untrustworthy → axis dormant);
+ *   `holderAlive` = true while the lease's own `holderProcess` is not proven gone. It can only keep a lease: the PR
+ *     and session axes are skipped, TTL-stale is not. false/null = the axes decide as they do without it.
  * @returns {{reap:boolean, reason:('pr-merged'|'pr-closed'|'session-gone'|'ttl-stale'|'pid-dead'|'reserved'|null)}}
  */
-export function classifyReap(lease, { nowMs, ttlMs = DEFAULT_LEASE_TTL_MINUTES * 60_000, prState = null, sessionGone = null, pidAlive = null } = {}) {
+export function classifyReap(lease, { nowMs, ttlMs = DEFAULT_LEASE_TTL_MINUTES * 60_000, prState = null, sessionGone = null, pidAlive = null, holderAlive = null } = {}) {
   if (!lease || typeof lease !== 'object') return { reap: false, reason: null };
   // #2350 — a RESERVED (permanent) lane is the durable memory slot; it is off-limits to reclamation on EVERY
   // axis. Short-circuit BEFORE any other test so no signal can ever collect it.
   if (isReservedLease(lease)) return { reap: false, reason: 'reserved' };
+  // Someone is still working in this lane, whatever its PR or a session listing says. Only the TTL below may end it.
+  if (holderAlive === true) { prState = null; sessionGone = null; }
   // PR-terminal wins: the work is done (merged) or abandoned (closed), so the lane is free even pre-TTL.
   if (prState === 'merged') return { reap: true, reason: 'pr-merged' };
   if (prState === 'closed') return { reap: true, reason: 'pr-closed' };
@@ -1211,6 +1218,7 @@ export function reapPlan(candidates, { nowMs, ttlMs = DEFAULT_LEASE_TTL_MINUTES 
       prState: extra.prState ?? null,
       sessionGone: extra.sessionGone ?? null,
       pidAlive: extra.pidAlive ?? null,
+      holderAlive: extra.holderAlive ?? null,
     });
     if (verdict.reap) reap.push({ ...c, reason: verdict.reason });
     else keep.push({ ...c, reason: verdict.reason });
@@ -1303,6 +1311,32 @@ export function pidAliveForLease(lease) {
   } catch (e) {
     return e && e.code === 'ESRCH' ? false : null; // ESRCH = gone; EPERM/other = can't tell → unknown
   }
+}
+
+/** A start time the way ps prints it. Anything else says nothing about a process, so it must not read as "another start". */
+const PS_START = /^[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}$/;
+
+/**
+ * Is the process that holds this lane still running? Answers for a lease that names it (`holderProcess`), such as a
+ * review job: a plain process that no `claude agents` listing ever shows, so the session axis read every review
+ * longer than the listing grace window as gone and gave its lane away while it was working.
+ *   null  — the lease names no process: nothing changes for it.
+ *   false — proven gone: no such process, a zombie, or one that started at another time (the number was reused).
+ *   true  — everything else: unreadable, unknown, or a stored number or start time that is not one. The TTL still
+ *           ends such a lease. A stored start of null is no fault: it could not be read, only the number is asked for.
+ * Never a reason to reap by itself: what a killed job started can outlive it, so the other axes decide, as before.
+ * @param {object|null} lease
+ * @param {{host?:string, identity?:(pid:number, o:object)=>{alive:boolean|null}}} [o]
+ * @returns {boolean|null}
+ */
+export function holderProcessAliveForLease(lease, { host = hostname(), identity = pidIdentity } = {}) {
+  const held = lease?.holderProcess;
+  if (held === undefined || held === null) return null;
+  if (!Number.isSafeInteger(held.pid) || held.pid <= 0) return true;
+  const start = held.start ?? null;
+  if (start !== null && !(typeof start === 'string' && PS_START.test(start) && !Number.isNaN(Date.parse(start)))) return true;
+  if (lease.host && lease.host !== host) return true; // process numbers mean nothing on another host
+  try { return identity(held.pid, { expectStart: start }).alive !== false; } catch { return true; }
 }
 
 /**
@@ -1475,7 +1509,7 @@ function defaultPidCommand(pid) {
  * `ownerAlive` is computed BEFORE item resolution so it can veto the branch-derived PR-terminal fallback.
  * `isPidAlive` defaults to the driver's existence-and-identity probe; tests can inject both IO seams.
  */
-export function buildLeaseSignalsFor({ prStatesByRepo, sessionStates, sessionPidAlive, sessionAgents, wrapperPids, claimRunnerPids = new Map(), staleTerminalNames = new Set(), pidCommand = defaultPidCommand, nowMs, isPidAlive = defaultIsPidAlive }) {
+export function buildLeaseSignalsFor({ prStatesByRepo, sessionStates, sessionPidAlive, sessionAgents, wrapperPids, claimRunnerPids = new Map(), staleTerminalNames = new Set(), pidCommand = defaultPidCommand, nowMs, isPidAlive = defaultIsPidAlive, holderIdentity = pidIdentity }) {
   return (c) => {
     // #x5wm9ot — an item-kind session (`conveyor-`/`prepare-`/`prepare-decision-`) checks `byItem` by its item
     // number; a PR_KIND session (`review-`/`fix-`/`ci-heal-`/`inspect-`) checks `byPr` by its OWN PR number —
@@ -1520,6 +1554,7 @@ export function buildLeaseSignalsFor({ prStatesByRepo, sessionStates, sessionPid
       prState,
       sessionGone: sessionGoneForLease(c.lease, sessionStates, { nowMs, pidAlive: sessionPidAliveNow, wrapperAlive, ownerAlive, claimRunnerAlive, staleTerminalRows }),
       pidAlive: pidAliveForLease(c.lease),
+      holderAlive: holderProcessAliveForLease(c.lease, { identity: holderIdentity }),
     };
   };
 }
