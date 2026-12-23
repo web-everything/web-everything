@@ -71,6 +71,39 @@ const pr = (overrides = {}) => ({ rowsComplete: true, rowsHead: overrides.headRe
   statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...overrides });
 const evidence = opts => reviewRunEvidence(run(opts));
 
+describe('RESUME-WAIT-KNOWN-FAILED prep reason gate', () => {
+  // Synthetic first-publish records: no host state, wall clock, or policy reads.
+  const firstPublish = error => ({
+    id: 'review-pr-resume-wait-fixture', op: 'review-pr',
+    findings: {
+      read: { repo: 'fixture/review', pr: 7, netBasis: { rev: head } },
+      referralVerdict: { verdict: 'accept', pendingReferrals: [] },
+    },
+    stepTimings: [
+      { step: 'read', startedAt: iso(at - 60_000), finishedAt: iso(at - 59_000) },
+      { step: 'advise', startedAt: iso(at - 1), finishedAt: iso(at) },
+    ],
+    pending: { kind: 'effect', step: 'record', stepIndex: 13 },
+    effects: [{ type: 'review.label-swap', status: 'failed', unknownAttempts: 1, error }],
+  });
+
+  it.each([
+    'review held: CI still pending on reviewed head',
+    'effect deferred: job deadline near: before publish checks',
+  ])('recognizes the ruled first-publish failure: %s', error => {
+    expect(reviewRunEvidence(firstPublish(error)).ciHeldRecordRetry)
+      .toEqual({ attempts: 1, resumeAttempts: 0 });
+  });
+
+  it.each([
+    'network timeout',
+    'wrapped: effect deferred: job deadline near: before publish checks',
+    'effect deferred: job deadline near',
+  ])('does not prove a first-publish retry outside the ruled reasons: %s', error => {
+    expect(reviewRunEvidence(firstPublish(error)).ciHeldRecordRetry).toBeUndefined();
+  });
+});
+
 describe('retryable record effects', () => {
   const saved = () => ({ ...run(), pending: { kind: 'effect', step: 'record', stepIndex: 13 },
     findings: { ...run().findings, referralVerdict: { verdict: 'accept', pendingReferrals: [] } },
