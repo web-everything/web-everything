@@ -5697,6 +5697,7 @@ export function moveClaimedLaneToTrash(repo, n, hold) {
     } catch (e) {
       return { keep: { kind: 'leased', reason: `rename-to-trash failed (${e.message}), kept` } };
     }
+    trimTestBarrier('moved');
     if (stillHeld(trashDir, hold)) {
       // Keep the confirmed move even if releasing the mutex throws: the batch must still unmap and delete it.
       moved = { trashDir };
@@ -5753,7 +5754,8 @@ function pauseForTestBarrier(path) {
 /** Test-only seam: `LANE_POOL_TRIM_TEST_BARRIER=<path>` makes a real trim write `<path>.ready` at `stage`, then
  *  wait (≤30s) for `<path>.go` — so a test can land a real `acquire` exactly inside a race window. `stage` is
  *  `evaluated` (after the batch verdict, before any claim — the default) or `claimed` (after a lane is claimed,
- *  before it is moved to trash), picked by `LANE_POOL_TRIM_TEST_BARRIER_AT`. Unset (production) ⇒ a no-op. */
+ *  before it is moved to trash), `looked`, `checked` or `moved` (in the trash, hold not yet confirmed), picked by
+ *  `LANE_POOL_TRIM_TEST_BARRIER_AT`. Unset (production) ⇒ a no-op. */
 function trimTestBarrier(stage) {
   const p = process.env.LANE_POOL_TRIM_TEST_BARRIER;
   if (!p || (process.env.LANE_POOL_TRIM_TEST_BARRIER_AT || 'evaluated') !== stage) return;

@@ -86,6 +86,23 @@ describe('what counts as borrowing', () => {
     expect(of(lane)).toEqual([join(base, 'elsewhere', 'node_modules'), join(review, 'x')]);
   });
 
+  it('a .git link to a file that names a git folder, also through a second link', () => {
+    put(join(base, 'pointer'), `gitdir: ${join(lane, '.git')}\n`);
+    link(join(base, 'pointer'), join(base, 'second'));
+    link(join(base, 'second'), join(review, 'x', '.git'));
+    expect(of(lane)).toEqual([join(review, 'x')]);
+  });
+
+  it('a path that steps back with `..` behind a link, as the file system reads it', () => {
+    const spare = join(poolRoot, 'one', 'spare');
+    mkdirSync(spare);
+    for (const copy of ['file', 'common', 'packages']) link(spare, join(review, copy, 'via'));
+    put(join(review, 'file', '.git'), 'gitdir: via/../lane-1/.git\n');
+    put(join(review, 'common', '.git', 'commondir'), '../via/../lane-1/.git\n');
+    link('via/../lane-1/node_modules', join(review, 'packages', 'node_modules'));
+    expect(of(lane)).toEqual([join(review, 'common'), join(review, 'file'), join(review, 'packages', 'node_modules')]);
+  });
+
   it('a copy that names the lane through another path', () => {
     link(poolRoot, join(base, 'alias'));
     alternates(join(review, 'x'), join(base, 'alias', 'one', 'lane-1', '.git', 'objects'));

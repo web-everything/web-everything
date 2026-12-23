@@ -8,7 +8,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../lane-pool.mjs', import.meta.url));
@@ -43,7 +43,8 @@ const borrow = (n, name = 'review') => {
 };
 /** Stop a run at `stage` ('evaluated': after the first look; 'claimed': the first one, lane 2, is locked, before the second look;
  *  'looked': after it, before the move;
- *  'checked': its lock was checked for the last time), do `during`, let it go on. */
+ *  'checked': its lock was checked for the last time; 'moved': it lies in the trash, not yet confirmed), do `during`,
+ *  let it go on. */
 const pausedAt = async (stage, args, during, extra) => {
   const barrier = join(base, 'barrier');
   const child = spawn(process.execPath, ['--import', preload, ...argv(args)], { cwd: base, timeout: 40_000, killSignal: 'SIGKILL', env: env({ LANE_POOL_TRIM_TEST_BARRIER: barrier, LANE_POOL_TRIM_TEST_BARRIER_AT: stage, ...extra }) });
@@ -72,6 +73,12 @@ fs.renameSync = (from, to) => {
   if (process.env.FIXTURE_LOCK_STUCK && String(to).includes('.lane-' + lane + '.lease-mutation-lock.released-')
     && !existsSync(String(from).replace('.lane-' + lane + '.lease-mutation-lock', 'lane-' + lane + '/.git/.lane-lease'))) throw Error('made-up release fault');
   return rename(from, to);
+};
+// FIXTURE_PROBE_THROWS: the remote probe cannot clean up after itself, so it throws instead of answering.
+const remove = fs.rmSync;
+fs.rmSync = (path, options) => {
+  if (process.env.FIXTURE_PROBE_THROWS && String(path).includes('lane-remote-probe-')) throw Error('made-up probe fault');
+  return remove(path, options);
 };
 const clockStart = performance.now();
 const NativeDate = Date;
@@ -269,6 +276,58 @@ it.each(['trim --max=0', 'remove --lane=2'])('%s puts a lane back that changed h
   nothingLeft();
 }, 60_000);
 
+it.each([
+  ['trim --max=0', 'absolute'], ['trim --max=0', 'relative'], ['remove --lane=2', 'absolute'], ['remove --lane=2', 'relative'],
+])('%s keeps a lane referenced through a symlinked gitdir file (%s path)', (args, kind) => {
+  const copy = join(review, 'linked');
+  mkdirSync(copy);
+  // git reads a relative `gitdir:` from the folder of the link, not of the file it leads to.
+  const target = join(lane(2), '.git');
+  writeFileSync(join(base, 'pointer'), `gitdir: ${kind === 'absolute' ? target : relative(copy, target)}\n`);
+  symlinkSync(join(base, 'pointer'), join(copy, '.git'));
+  run(args.split(' '));
+  expect(existsSync(join(lane(2), 'file.txt'))).toBe(true);
+  expect(git(['log', '--oneline'], copy)).toContain('v1');
+});
+
+/** A lease that changes while the lane lies in the trash, as a writer without the mutation lock can do. */
+const renewInTrash = () => {
+  const [trash] = readdirSync(poolDir()).filter((e) => e.startsWith('.trash-2-'));
+  writeFileSync(join(poolDir(), trash, '.git', '.lane-lease'), JSON.stringify({ session: 'second', acquiredAt: LIVE_AT, ttlMinutes: 240 }));
+};
+
+it.each(['trim --max=0', 'remove --lane=2'])('%s moves a lane back out of the trash when its lease changed during the move', async (args) => {
+  leased(2, 'first', args.startsWith('trim') ? undefined : LIVE_AT);
+  await pausedAt('moved', args.split(' '), renewInTrash);
+  expect(existsSync(join(lane(2), 'file.txt'))).toBe(true);
+  expect(readFileSync(marker(2), 'utf8')).toContain('second');
+  nothingLeft();
+}, 60_000);
+
+it.each(['trim --max=0', 'remove --lane=2'])('%s parks a renewed lane it cannot move back, and never deletes it', async (args) => {
+  leased(2, 'first', args.startsWith('trim') ? undefined : LIVE_AT);
+  await pausedAt('moved', args.split(' '), () => {
+    renewInTrash();
+    mkdirSync(join(lane(2), 'in-the-way'), { recursive: true }); // the move back cannot replace a folder that is not empty
+  });
+  const [parked] = readdirSync(poolDir()).filter((e) => e.startsWith('.kept-lane-2-'));
+  expect(readFileSync(join(poolDir(), parked, '.git', '.lane-lease'), 'utf8')).toContain('second');
+  expect(existsSync(join(poolDir(), parked, 'file.txt'))).toBe(true);
+}, 60_000);
+
+it('trim takes its lock off when the work check of a locked lane throws', async () => {
+  // A commit made after the first look sends the second look to the remote, and that probe breaks off.
+  const { status, err } = await pausedAt('evaluated', ['trim', '--max=0', '--json'], () => {
+    writeFileSync(join(lane(2), 'work.txt'), 'new');
+    git(['add', 'work.txt'], lane(2));
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'work'], lane(2));
+  }, { FIXTURE_PROBE_THROWS: '1' });
+  expect(status).not.toBe(0);
+  expect(err).toContain('made-up probe fault');
+  bothThere();
+  expect(existsSync(marker(2))).toBe(false);
+}, 60_000);
+
 describe.each(['trim --max=0 --json', 'remove --all'])('%s removal safeguards', (command) => {
   it('exits 1 after a moved lane leaves a mutation lock, and still deletes and unmaps every selected lane', () => {
     const registry = join(reference, '.claude', 'lane-ports.json');
@@ -334,12 +393,18 @@ describe('remove', () => {
 
   it.each(['--lane=2', '--lane=2 --force', '--all', '--all --force'])('keeps a borrowed lane and exits 1: %s', (flags) => {
     const args = flags.split(' ');
+    const registry = join(reference, '.claude', 'lane-ports.json');
+    mkdirSync(join(reference, '.claude'), { recursive: true });
+    const ports = { first: { lane: 1, repo: 'borrowtest' }, second: { lane: 2, repo: 'borrowtest' } };
+    writeFileSync(registry, JSON.stringify(ports));
     borrow(2);
     const r = run(['remove', ...args]);
     expect(r.status).toBe(1);
     expect(r.stderr + r.stdout).toMatch(/lane-2: kept .*rev123/);
     expect(existsSync(join(lane(2), 'file.txt'))).toBe(true);
     expect(existsSync(lane(1))).toBe(args[0] !== '--all');
+    // A kept lane still serves: only a removed lane loses its page mapping.
+    expect(JSON.parse(readFileSync(registry, 'utf8'))).toEqual(args[0] === '--all' ? { second: ports.second } : ports);
     nothingLeft();
   });
 

@@ -16,7 +16,7 @@
  * another name that reaches a lane only through a second link; a process that borrows through its environment or only
  * has its working folder in the lane.
  */
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { parseGitAlternates } from './lane-git-diet-cleanup.mjs';
@@ -101,23 +101,44 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
         }
       }
     };
+    // The path a link or a git file names. It is not tidied as text before it is followed: behind a link, `..` steps
+    // back from where that link leads.
+    const named = (from, text) => (isAbsolute(text) ? text : `${from}${sep}${text}`);
+    // Follow it to the end and note both where it leads and what it says.
+    const follow = (copy, path) => {
+      const real = canonical(path);
+      note(copy, real, [resolve(path), real]);
+      return real;
+    };
     const inspectObjectDirectory = (copy, dir) => {
       note(copy, dir);
       store(copy, join(dir, 'objects'));
       const common = ifThere(() => readFileSync(join(dir, 'commondir'), 'utf8'));
       if (common === null) return;
       if (!/^[^\r\n\0]+\r?\n?$/.test(common)) throw new Error('a commondir file that names no git folder');
-      const target = resolve(canonical(dir), common.replace(/\r?\n$/, ''));
-      note(copy, target);
-      store(copy, join(target, 'objects'));
+      store(copy, join(follow(copy, named(canonical(dir), common.replace(/\r?\n$/, ''))), 'objects'));
+    };
+    // A copy's `.git`: a git folder, or a file that names one, either of them perhaps behind a link. Git reads a
+    // relative name from the folder that holds `.git`, also when `.git` is a link to a file elsewhere.
+    const dotGit = (copy, path) => {
+      const stat = ifThere(() => statSync(path));
+      if (!stat) return; // a link that leads nowhere
+      if (stat.isDirectory()) return inspectObjectDirectory(copy, path);
+      if (!stat.isFile()) throw new Error('a .git that is neither a folder nor a file');
+      const text = ifThere(() => readFileSync(path, 'utf8'));
+      if (text === null) return;
+      const gitdir = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(text)?.[1];
+      if (gitdir === undefined) throw new Error('a .git file that names no git folder');
+      inspectObjectDirectory(copy, follow(copy, named(copy, gitdir)));
     };
     // Links that carry packages or git data are followed to their end. Any other link (test folders are full of links
     // to system tools) counts only if it names a lane itself.
-    const link = (path, follow = true) => {
+    const link = (path, followed = true) => {
       const text = ifThere(() => readlinkSync(path));
       if (text === null) return;
-      const target = resolve(dirname(path), text);
-      note(path, target, follow ? undefined : [target]);
+      const target = named(dirname(path), text);
+      if (followed) follow(path, target);
+      else note(path, resolve(target), [resolve(target)]);
     };
     // Installed packages: the links, one level deep and in scopes, not what is inside a package.
     const packages = (dir) => {
@@ -143,17 +164,10 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
         for (const entry of entries) {
           const path = join(dir, entry.name);
           at = path;
-          if (entry.isSymbolicLink()) {
-            link(path, entry.name === '.git' || entry.name === 'node_modules');
-            if (entry.name === '.git') inspectObjectDirectory(dir, canonical(path));
-          } else if (entry.name === '.git' && entry.isFile()) {
-            const text = ifThere(() => readFileSync(path, 'utf8'));
-            const target = text === null ? null : /^gitdir: ([^\r\n]+)\r?\n?$/.exec(text)?.[1];
-            if (target === undefined) throw new Error('a .git file that names no git folder');
-            if (target) inspectObjectDirectory(dir, resolve(dir, target));
-          } else if (entry.isDirectory()) {
-            if (entry.name === '.git') inspectObjectDirectory(dir, path);
-            else if (entry.name === 'node_modules') packages(path);
+          if (entry.isSymbolicLink()) link(path, entry.name === '.git' || entry.name === 'node_modules');
+          if (entry.name === '.git') dotGit(dir, path);
+          else if (entry.isDirectory()) {
+            if (entry.name === 'node_modules') packages(path);
             else if (!copy || there(join(path, '.git')) || there(join(path, 'node_modules'))) todo.push(path);
           }
         }
