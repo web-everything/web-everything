@@ -153,25 +153,25 @@ describe('planMainRedAlert — recovery requires affirmative conclusions or opti
       };
       if (checksTotal === undefined) delete observation.tip.checksTotal;
       const state = mainRedState(observation.runs, { tip: observation.tip });
-      expect(state.status).toBe('green');
-      if (via === 'tip-required-checks') expect(state.via).toBe(via);
-      else {
+      expect(state.status).toBe(via === 'tip-required-checks' ? 'red' : 'green');
+      if (via !== 'tip-required-checks') {
         expect(state.via).not.toBe('tip-required-checks');
         expect(state.latestGreen.sha).toBe(observation.tip.sha);
       }
 
       const red = plan();
       const unknown = plan({ ...observation, prev: red.next });
-      expect.soft(kinds(unknown)).toEqual(['main-status-unknown']);
+      expect.soft(kinds(unknown)).toEqual(via === 'tip-required-checks' ? [] : ['main-status-unknown']);
+      expect(kinds(unknown)).not.toContain('main-green');
       expect.soft(unknown.next.fingerprint).toBe(red.next.fingerprint);
       expect.soft(unknown.next.fingerprintParts).toEqual(red.next.fingerprintParts);
-      expect.soft(unknown.next.unknownEmitted).toBe(true);
+      expect.soft(unknown.next.unknownEmitted).toBe(via !== 'tip-required-checks');
 
       const repeated = plan({ ...observation, prev: unknown.next, now: START + 31 * MINUTE });
       expect.soft(repeated.items).toEqual([]);
       expect.soft(repeated.next.fingerprint).toBe(red.next.fingerprint);
       expect.soft(repeated.next.fingerprintParts).toEqual(red.next.fingerprintParts);
-      expect.soft(repeated.next.unknownEmitted).toBe(true);
+      expect.soft(repeated.next.unknownEmitted).toBe(via !== 'tip-required-checks');
     });
 
     it.each(['success', 'neutral'])('clears only when every tip check is completed with success or neutral (%s)', (conclusion) => {

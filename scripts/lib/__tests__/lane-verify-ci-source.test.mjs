@@ -287,3 +287,47 @@ describe('repoSlugFromRemote', () => {
     for (const u of ['', null, 'https://example.com/o/r.git', 'git@github.com:o', 'https://github.com/o/r/extra/more']) expect(repoSlugFromRemote(u)).toBeNull();
   });
 });
+
+
+describe('light CI verification reuse', () => {
+  const marker = run({ id: 102, name: 'spec-tests (1)' });
+  it('refuses light-only green evidence with an operator-visible light reason', () => {
+    const v = ciGreenOnSha({ headSha: SHA, workflowRuns: WF, checkRuns: [run(), marker], nowMs: 0 });
+    expect(v.ok).toBe(false); expect(v.detail).toMatch(/light/i);
+  });
+  it('accepts a full green suite beside a light suite on the same sha', () => {
+    expect(ciGreenOnSha({ headSha: SHA, workflowRuns: [...WF, wf({ id: 901, check_suite_id: 501 })],
+      checkRuns: [run(), marker, run({ id: 103, check_suite: { id: 501 } })], nowMs: 0 }).ok).toBe(true);
+  });
+  it.each([
+    ['failure', 'completed', 'failure', /check-run 110.*concluded failure/],
+    ['running', 'in_progress', null, /check-run 110.*not completed/],
+  ])('refuses the newest light test when %s despite green workflow summaries', (_, status, conclusion, detail) => {
+    const v = ciGreenOnSha({ headSha: SHA, nowMs: 0,
+      workflowRuns: [...WF, wf({ id: 901, check_suite_id: 501 })],
+      checkRuns: [run({ id: 1, check_suite: { id: 501 } }), marker, run({ id: 110, status, conclusion })] });
+    expect(v).toMatchObject({ ok: false, detail: expect.stringMatching(detail) });
+  });
+  it('refuses a full failure even when a newer light test succeeds', () => {
+    const v = ciGreenOnSha({ headSha: SHA, nowMs: 0,
+      workflowRuns: [...WF, wf({ id: 901, check_suite_id: 501 })],
+      checkRuns: [run({ id: 1, check_suite: { id: 501 } }), run({ id: 2, conclusion: 'failure', check_suite: { id: 501 } }), marker, run({ id: 110 })] });
+    expect(v).toMatchObject({ ok: false, detail: expect.stringMatching(/check-run 2.*concluded failure/) });
+  });
+  it('names only full evidence when a newer light test succeeds', () => {
+    const v = ciGreenOnSha({ headSha: SHA, nowMs: 0,
+      workflowRuns: [...WF, wf({ id: 901, check_suite_id: 501 })],
+      checkRuns: [run({ id: 1, check_suite: { id: 501 } }), marker, run({ id: 110 })] });
+    expect(v).toMatchObject({ ok: true, sources: [{ name: 'test', runId: 1, sha: SHA }] });
+  });
+  it('a marker on another workflow cannot hide the failing ci.yml test', () => {
+    const v = ciGreenOnSha({ headSha: SHA, nowMs: 0,
+      workflowRuns: [...WF, wf({ id: 901, check_suite_id: 777, path: '.github/workflows/other.yml' })],
+      checkRuns: [run({ id: 1, conclusion: 'failure' }), run({ id: 110, check_suite: { id: 777 } }), { ...marker, check_suite: { id: 777 } }] });
+    expect(v.ok).toBe(false);
+  });
+  it.each(['marker', 'failed test'])('refuses a %s without a suite even beside full green evidence', missing => {
+    const bad = missing === 'marker' ? { ...marker, check_suite: undefined } : run({ id: 103, conclusion: 'failure', check_suite: undefined });
+    expect(ciGreenOnSha({ headSha: SHA, workflowRuns: WF, checkRuns: [run(), bad], nowMs: 0 }).ok).toBe(false);
+  });
+});

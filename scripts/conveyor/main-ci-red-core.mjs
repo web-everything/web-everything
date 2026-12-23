@@ -19,6 +19,7 @@
  * last-N-runs-across-all-workflows window (card xfrjlsi: busy other workflows push main's CI runs out of that window).
  */
 
+import { SPEC_TESTS_MARKER } from '../lib/lane-verify.mjs';
 import { createHash } from 'node:crypto';
 import { isTrustedMarkerAuthor, AUTOMATION_LOGINS } from '../lib/marker-authorship.mjs';
 import { isNonCodeFile } from '../lib/merge-queue-affected.mjs';
@@ -152,10 +153,9 @@ export function findMergeGroupFlakeEvidence({ groupRuns, tipSha, failedJobs, job
     const baseSha = parseMergeGroupBase(run.headBranch, settings.mainCiRedBranch);
     if (!baseSha || !baseSha.toLowerCase().startsWith(tipSha.toLowerCase())) continue;
     const jobs = jobsOf(run.databaseId);
-    // Accept a complete raw list or readRunJobs' complete success projection.
-    const passed = Array.isArray(jobs) ? jobs.filter((j) => j.conclusion === 'success').map((j) => j.name)
-      : jobs?.complete === true && Array.isArray(jobs.passed) ? jobs.passed : null;
-    if (!passed || !coveredJobs.every((name) => passed.includes(name))) continue;
+    // Only readRunJobs' explicitly complete projection proves the marker is absent.
+    const passed = !Array.isArray(jobs) && jobs?.complete === true && Array.isArray(jobs.passed) ? jobs.passed : null;
+    if (!passed || passed.some((name) => SPEC_TESTS_MARKER.test(name)) || !coveredJobs.every((name) => passed.includes(name))) continue;
     return { runId: run.databaseId, headBranch: run.headBranch, baseSha, completedAt: run.updatedAt, coveredJobs };
   }
   return null;
@@ -302,14 +302,30 @@ const pick = (r) => (r ? { sha: String(r.headSha ?? ''), runId: r.databaseId ?? 
  * @returns {Map<string, 'green'|'red'|'pending'|'other'>}
  */
 export function latestCheckVerdicts(checkRuns) {
+  const lightSuites = new Set((checkRuns || []).filter((c) => SPEC_TESTS_MARKER.test(c?.name)).map((c) => c.suite));
+  const lightLatest = new Map();
+  for (const check of checkRuns || []) {
+    if (!check?.name || !lightSuites.has(check.suite)) continue;
+    if (!lightLatest.has(check.suite)) lightLatest.set(check.suite, new Map());
+    const names = lightLatest.get(check.suite);
+    if (!names.has(check.name) || check.id > names.get(check.name).id) names.set(check.name, check);
+  }
   const latest = new Map();
   for (const check of checkRuns || []) {
     if (!check?.name) continue;
+    if (lightSuites.has(check.suite)) {
+      if (lightLatest.get(check.suite)?.get(check.name) !== check) continue;
+      if (check.status === 'completed' && check.conclusion === 'success') continue;
+    }
     if (!latest.has(check.name) || check.id > latest.get(check.name).id) latest.set(check.name, check);
   }
   return new Map([...latest].map(([name, check]) => [name, check.status !== 'completed' ? 'pending'
     : check.conclusion === 'success' ? 'green' : RED.has(check.conclusion) ? 'red' : 'other']));
 }
+
+const completeCheckPage = (rows, total) => Array.isArray(rows) && Number.isInteger(total) && total === rows.length;
+const hasLightSuite = (rows) => rows.some((c) => SPEC_TESTS_MARKER.test(c?.name));
+const unboundLightSuite = (rows) => hasLightSuite(rows) && rows.some((c) => !Number.isSafeInteger(c?.suite));
 
 /** Required checks on the tip: a finished run may omit checks that only run on PRs. PURE.
  * @returns {'green'|'red'|'pending'|'unknown'}
@@ -319,6 +335,8 @@ export function tipRequiredVerdict(tip) {
   const verdicts = latestCheckVerdicts(tip.checkRuns);
   const present = tip.requiredChecks.filter((name) => verdicts.has(name));
   if (present.some((name) => verdicts.get(name) === 'red')) return 'red';
+  if (unboundLightSuite(tip.checkRuns) || !completeCheckPage(tip.checkRuns, tip.checksTotal)
+    || (hasLightSuite(tip.checkRuns) && present.length !== tip.requiredChecks.length)) return 'pending';
   if (present.length && present.every((name) => verdicts.get(name) === 'green')
     && (tip.runStatus === 'completed' || present.length === tip.requiredChecks.length)) return 'green';
   return 'pending';
@@ -337,10 +355,24 @@ export function mainRedState(runs, { tip } = {}) {
   if (verdict === 'green') return {
     status: 'green', latestGreen: { sha: tip.sha, runId: null, createdAt: null, updatedAt: null }, via: 'tip-required-checks',
   };
-  if (verdict === 'pending' && s.status === 'red' && s.latestRed.sha !== tip.sha && Array.isArray(tip.redCheckRuns)) {
+  if (verdict === 'pending' && s.status === 'red' && s.latestRed.sha !== tip.sha && completeCheckPage(tip.checkRuns, tip.checksTotal)
+    && completeCheckPage(tip.redCheckRuns, tip.redChecksTotal)
+    && !unboundLightSuite(tip.checkRuns) && !unboundLightSuite(tip.redCheckRuns)) {
     const redNames = [...latestCheckVerdicts(tip.redCheckRuns)].filter(([, v]) => v === 'red').map(([name]) => name);
     const nonSummary = redNames.filter((name) => !MAIN_CI_RED_DEFAULTS.mainCiRedSummaryJobs.includes(name));
-    const causes = nonSummary.length ? nonSummary : redNames;
+    const newest = new Map();
+    for (const check of tip.redCheckRuns) {
+      if (!check?.name) continue;
+      if (!newest.has(check.name) || check.id > newest.get(check.name).id) newest.set(check.name, check);
+    }
+    // A light success cannot prove recovery, but dropping it can expose an older shard failure.
+    // Keep that failure as a cause without letting it suppress a failed summary: only an
+    // underlying failure that is still the newest attempt can explain the summary away.
+    const hasUnderlyingFailure = nonSummary.some((name) => {
+      const check = newest.get(name);
+      return check.status === 'completed' && RED.has(check.conclusion);
+    });
+    const causes = hasUnderlyingFailure ? nonSummary : redNames;
     const tipVerdicts = latestCheckVerdicts(tip.checkRuns);
     // A check that is not in the required set can already be red on the tip (a different shard failing): the old
     // causes passing proves nothing about it, so any red check on the tip keeps the hold.

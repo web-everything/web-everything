@@ -78,7 +78,7 @@ it('never takes a green merge group as flake proof: it tested the queued PR, whi
   const groupRuns = [{ databaseId: 99, status: 'completed', conclusion: 'success', updatedAt: '2026-10-14T06:25:00Z',
     headBranch: `gh-readonly-queue/main/pr-99-${A}`, headSha: 'b'.repeat(40) }];
   const groupEvidence = findMergeGroupFlakeEvidence({ groupRuns, tipSha: A, failedJobs: ['integration'],
-    jobsOf: () => [{ name: 'integration', conclusion: 'success' }] });
+    jobsOf: () => ({ complete: true, count: 1, failed: [], passed: ['integration'] }) });
   expect(groupEvidence).toMatchObject({ runId: 99, baseSha: A });
   const { out, line } = replay({ mutateRuns: (runs) => {
     runs.runs[0].headSha = A;

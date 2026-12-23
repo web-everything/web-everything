@@ -15,7 +15,7 @@ const runs = [
   { headSha: RED_SHA, databaseId: 38166405992, status: 'completed', conclusion: 'failure', createdAt: '2026-10-11T19:03:32Z', updatedAt: '2026-10-11T19:15:15Z' },
   { headSha: TIP_SHA, databaseId: 38166433535, status: 'completed', conclusion: 'success', createdAt: '2026-10-11T19:03:53Z', updatedAt: '2026-10-11T19:27:10Z' },
 ];
-const check = (name, conclusion = 'success', id = 1) => ({ name, status: 'completed', conclusion, id });
+const check = (name, conclusion = 'success', id = 1) => ({ name, status: 'completed', conclusion, id, suite: 10 });
 const redCheckRuns = ['smoke', 'integration', ...[1, 2, 3, 4, 5].map((n) => `test-shard (${n})`),
   ...[1, 2, 3, 4].map((n) => `soak-shard (${n})`), 'test', 'daemon-soak']
   .map((name, id) => check(name, ['test-shard (3)', 'test'].includes(name) ? 'failure' : 'success', id));
@@ -29,8 +29,8 @@ const completions = [
 function replay(time = '19:24:34') {
   const snapshot = runsAsOf(runs, at(time));
   return { runs: snapshot, tip: { sha: TIP_SHA, runStatus: snapshot.find((r) => r.headSha === TIP_SHA).status,
-    requiredChecks, redCheckRuns, checkRuns: completions.map(([name, done], id) => at(done) <= at(time)
-      ? check(name, 'success', id) : { name, id, status: 'in_progress', conclusion: null }) } };
+    requiredChecks, redCheckRuns, redChecksTotal: redCheckRuns.length, checksTotal: completions.length, checkRuns: completions.map(([name, done], id) => at(done) <= at(time)
+      ? check(name, 'success', id) : { name, id, suite: 10, status: 'in_progress', conclusion: null }) } };
 }
 
 describe('main CI truth follows the tip (2026-10-11 incident)', () => {
@@ -47,6 +47,7 @@ describe('main CI truth follows the tip (2026-10-11 incident)', () => {
     expect(mainRedState(early.runs, { tip: early.tip })).toEqual(mainRedState(early.runs));
     const { runs, tip } = replay();
     tip.checkRuns.push(check('test-shard (3)', 'failure', 100));
+    tip.checksTotal = tip.checkRuns.length;
     expect(mainRedState(runs, { tip }).status).toBe('red');
   });
   it('keeps red when an unrelated, non-required check has already failed on the tip', () => {
@@ -59,6 +60,7 @@ describe('main CI truth follows the tip (2026-10-11 incident)', () => {
     expect(mainRedState(runs, { tip }).status).toBe('red');
     // A later passing rerun of that same shard lifts the hold again.
     tip.checkRuns.push(check('test-shard (2)', 'success', 300));
+    tip.checksTotal = tip.checkRuns.length;
     expect(mainRedState(runs, { tip }).status).toBe('pending');
   });
   it('clears after completion despite the absent PR-only required check', () => {
@@ -70,12 +72,13 @@ describe('main CI truth follows the tip (2026-10-11 incident)', () => {
     const { runs, tip } = replay();
     tip.runStatus = 'completed';
     tip.checkRuns.push(check('smoke', 'failure', 100));
+    tip.checksTotal = tip.checkRuns.length;
     expect(tipRequiredVerdict(tip)).toBe('red');
     expect(mainRedState(runs, { tip })).toEqual(mainRedState(runs));
     expect(mainRedState(runs, { tip: { ...tip, runStatus: 'in_progress', checkRuns: [] } })).toEqual(mainRedState(runs));
   });
   it('uses the highest check id for a same-sha rerun, regardless of list order', () => {
-    const tip = { sha: RED_SHA, runStatus: 'completed', requiredChecks, checkRuns: [
+    const tip = { sha: RED_SHA, runStatus: 'completed', requiredChecks, checksTotal: 4, checkRuns: [
       check('test', 'success', 2), check('test', 'failure', 1),
       check('test-shard (3)', 'failure', 1), check('test-shard (3)', 'success', 2),
     ] };
@@ -94,16 +97,19 @@ describe('main CI truth follows the tip (2026-10-11 incident)', () => {
     expect([...latestCheckVerdicts([check('a'), check('b', 'timed_out'), check('c', 'startup_failure'),
       check('d', 'skipped'), check('e', 'cancelled'), check('f', 'neutral'), { name: 'g', status: 'queued' }]).values()])
       .toEqual(['green', 'red', 'red', 'other', 'other', 'other', 'pending']);
-    const tip = { sha: TIP_SHA, runStatus: 'in_progress', requiredChecks: ['test', 'smoke'], checkRuns: [check('test')] };
+    const tip = { sha: TIP_SHA, runStatus: 'in_progress', requiredChecks: ['test', 'smoke'], checksTotal: 1, checkRuns: [check('test')] };
     expect(tipRequiredVerdict(tip)).toBe('pending');
     tip.checkRuns.push(check('smoke'));
+    tip.checksTotal = tip.checkRuns.length;
     expect(tipRequiredVerdict(tip)).toBe('green');
   });
   it('falls back to summary causes only when no underlying red cause exists', () => {
     const { runs, tip } = replay();
     tip.redCheckRuns = [check('test', 'failure')];
+    tip.redChecksTotal = 1;
     expect(mainRedState(runs, { tip }).status).toBe('red');
     tip.checkRuns.push(check('test', 'success', 100));
+    tip.checksTotal = tip.checkRuns.length;
     expect(mainRedState(runs, { tip })).toMatchObject({ status: 'pending', causes: ['test'] });
     tip.redCheckRuns = [];
     expect(mainRedState(runs, { tip }).status).toBe('red');
@@ -135,7 +141,7 @@ describe('best-effort tip IO', () => {
       expect(bin).toBe('gh');
       if (argv[1] === 'repos/example/repo/commits/main') return `${TIP_SHA}\n`;
       if (argv[1] === `repos/example/repo/commits/${TIP_SHA}/check-runs?per_page=100`) {
-        return JSON.stringify({ total_count: 2, check_runs: [one] });
+        return JSON.stringify({ total_count: 2, check_runs: [{ ...one, check_suite: { id: one.suite } }] });
       }
       throw new Error(`unexpected read: ${argv}`);
     };
@@ -152,8 +158,8 @@ describe('best-effort tip IO', () => {
         expect(argv.slice(2)).toEqual(['--jq', '.sha']);
         return `${TIP_SHA}\n`;
       }
-      if (argv[1] === `repos/example/repo/commits/${TIP_SHA}/check-runs?per_page=100`) return JSON.stringify({ check_runs: tip.checkRuns });
-      if (argv[1] === `repos/example/repo/commits/${RED_SHA}/check-runs?per_page=100`) return JSON.stringify({ check_runs: redCheckRuns });
+      if (argv[1] === `repos/example/repo/commits/${TIP_SHA}/check-runs?per_page=100`) return JSON.stringify({ total_count: tip.checkRuns.length, check_runs: tip.checkRuns.map(c => ({ ...c, check_suite: { id: c.suite } })) });
+      if (argv[1] === `repos/example/repo/commits/${RED_SHA}/check-runs?per_page=100`) return JSON.stringify({ total_count: redCheckRuns.length, check_runs: redCheckRuns.map(c => ({ ...c, check_suite: { id: c.suite } })) });
       throw new Error(`unexpected read: ${argv}`);
     };
     expect(readMainTip({ exec, repoSlug: 'example/repo', runs, readRequired: (o) => {
@@ -201,5 +207,94 @@ describe('tip facts reach the smell and the quarantine safety net', () => {
       expect(withTip.r.plan?.action ?? 'none').toBe('none');
       expect(withTip.r.plan?.firstRedSha ?? null).toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+
+describe('light CI cannot prove a full tip run', () => {
+  it('keeps a failed summary as a recovery cause when a light success resurrects an older shard failure', () => {
+    const row = (id, name, suite, conclusion = 'success', status = 'completed') =>
+      ({ id, name, suite, status, conclusion });
+    const tip = {
+      sha: TIP_SHA, requiredChecks: ['test'], runStatus: 'in_progress',
+      redCheckRuns: [row(1, 'unit (1)', 10, 'failure'), row(2, 'unit (1)', 20),
+        row(3, 'spec-tests (1)', 20), row(4, 'test', 20, 'failure')],
+      redChecksTotal: 4,
+      checkRuns: [row(5, 'unit (1)', 30), row(6, 'test', 30, null, 'in_progress')],
+      checksTotal: 2,
+    };
+    const { runs } = replay();
+    expect(latestCheckVerdicts(tip.redCheckRuns).get('unit (1)')).toBe('red');
+    expect(tipRequiredVerdict(tip)).toBe('pending');
+    expect(mainRedState(runs, { tip }).status).toBe('red');
+    tip.checkRuns[1] = row(7, 'test', 30);
+    expect(mainRedState(runs, { tip })).toMatchObject({ status: 'green', via: 'tip-required-checks' });
+  });
+  const light = (extra = []) => {
+    const checkRuns = [...requiredChecks.map(n => ({ ...check(n), suite: 20 })),
+      { ...check('spec-tests (1)'), suite: 20 }, ...extra];
+    return { sha: TIP_SHA, requiredChecks, runStatus: 'in_progress', checkRuns, checksTotal: checkRuns.length };
+  };
+  it('a light merge-group suite on the tip does not clear an earlier red main while the push run is in progress', () => {
+    const tip = light();
+    expect(mainRedState(replay().runs, { tip }).status).toBe('red');
+    tip.checkRuns.push(...requiredChecks.map(n => check(n, 'success', 100)));
+    tip.checksTotal = tip.checkRuns.length;
+    expect(mainRedState(replay().runs, { tip }).status).toBe('green');
+  });
+  it('requires the missing full test even after the push was cancelled', () => {
+    const tip = light(); tip.runStatus = 'completed';
+    expect(tipRequiredVerdict(tip)).toBe('pending');
+  });
+  it('resolves a light rerun before dropping its success', () => {
+    const tip = light([{ ...check('test', 'failure', 0), suite: 20 }]);
+    expect(tipRequiredVerdict(tip)).toBe('pending');
+    expect(mainRedState(replay().runs, { tip }).status).toBe('red');
+  });
+  it('retains a newer failure even when that suite has a marker', () => {
+    const tip = light([check('test', 'success', 0), { ...check('test', 'failure', 99), suite: 20 }]);
+    expect(tipRequiredVerdict(tip)).toBe('red');
+  });
+  it('a skipped bare spec-tests is a full-run control', () => {
+    const tip = light(); tip.checkRuns.at(-1).name = 'spec-tests'; tip.checkRuns.at(-1).conclusion = 'skipped';
+    expect(tipRequiredVerdict(tip)).toBe('green');
+  });
+  it.each([undefined, null, '4', 4.5, 3, 5])('refuses a malformed or incomplete total %s and uses completed runs', checksTotal => {
+    const tip = { ...light(), checkRuns: requiredChecks.map(n => check(n)), checksTotal };
+    expect(tipRequiredVerdict(tip)).toBe('pending');
+    expect(mainRedState(replay().runs, { tip }).status).toBe('red');
+    const green = mainRedState([{ ...runs[0], conclusion: 'success' }], { tip });
+    expect(green.status).toBe('green'); expect(green.via).not.toBe('tip-required-checks');
+  });
+  it.each(['tip', 'red'])('requires a complete %s page before clearing red causes', page => {
+    for (const total of [undefined, null, '13', 0.5, 0, 100]) {
+      const { tip, runs } = replay();
+      tip[page === 'tip' ? 'checksTotal' : 'redChecksTotal'] = total;
+      expect(mainRedState(runs, { tip }).status).toBe('red');
+    }
+  });
+  it('does not clear causes with receipt-only shards from a cut-short page', () => {
+    const { tip, runs } = replay();
+    tip.checkRuns = tip.checkRuns.map(c => ({ ...c, suite: 20 })); tip.checksTotal += 1;
+    expect(mainRedState(runs, { tip }).status).toBe('red');
+  });
+  it.each(['marker', 'test'])('refuses handmade light facts with no suite on the %s', missing => {
+    const tip = light();
+    delete tip.checkRuns.find(c => c.name === (missing === 'marker' ? 'spec-tests (1)' : 'test')).suite;
+    expect(tipRequiredVerdict(tip)).toBe('pending');
+    expect(mainRedState(replay().runs, { tip }).status).toBe('red');
+  });
+  it.each(['tip', 'red'])('refuses a missing suite on the %s page, including a marker', page => {
+    for (const name of ['test', 'spec-tests (1)']) {
+      const exec = (bin, args) => {
+        expect(bin).toBe('gh');
+        if (args[1] === 'repos/example/repo/commits/main') return TIP_SHA;
+        const isTip = args[1].includes(TIP_SHA);
+        expect(args).toEqual(['api', `repos/example/repo/commits/${isTip ? TIP_SHA : RED_SHA}/check-runs?per_page=100`]);
+        return JSON.stringify({ total_count: 1, check_runs: [{ id: 1, name, status: 'completed', conclusion: 'success',
+          ...((page === 'tip') === isTip ? {} : { check_suite: { id: 10 } }) }] });
+      };
+      expect(readMainTip({ exec, repoSlug: 'example/repo', runs: replay().runs, requiredChecks })).toBeNull();
+    }
   });
 });
