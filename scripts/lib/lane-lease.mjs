@@ -175,8 +175,11 @@ export function chooseFreeLane(laneInfos, nowMs, ttlMs, { excludeLane = null } =
  *  what can. Deliberately a BRANCH NAME (or any ref), NOT the hex-SHA `base` that
  *  `we:scripts/readiness/lane-manifest.mjs` validates: those are two different facts about two different
  *  artifacts (a lease vs. a PR-body manifest) that merely share a word. OMITTED when absent, so a base-less
- *  acquire's marker stays byte-identical to today; a reader keys on `laneBaseRef`. */
-export function leaseBody({ session, purpose, acquiredAt, ttlMinutes = DEFAULT_LEASE_TTL_MINUTES, host, pid, ownerSession, workflowLane, predictedScope, reserved, holder, workerSession, base, at, branch }) {
+ *  acquire's marker stays byte-identical to today; a reader keys on `laneBaseRef`.
+ *  `holderProcess` (`{pid, start}`) is the long-lived process that works in this lane (`acquire --holder-pid=<n>`),
+ *  unlike `pid`, the acquire command itself, which is gone a moment later. `start` is that process's start time, so a
+ *  later process with the same number is not taken for it; null when it could not be read. OMITTED when absent. */
+export function leaseBody({ session, purpose, acquiredAt, ttlMinutes = DEFAULT_LEASE_TTL_MINUTES, host, pid, ownerSession, workflowLane, predictedScope, reserved, holder, workerSession, base, at, branch, holderProcess }) {
   return {
     session, purpose: purpose || null, acquiredAt, ttlMinutes, host: host || null,
     pid: pid ?? null, ownerSession: ownerSession ?? null,
@@ -201,6 +204,7 @@ export function leaseBody({ session, purpose, acquiredAt, ttlMinutes = DEFAULT_L
     // #3637 — the ref this lane was forked from (`acquire --base=<ref>`). Included ONLY when a non-empty
     // string, same omit-when-absent discipline as every field above it.
     ...(typeof base === 'string' && base.trim() ? { base: base.trim() } : {}),
+    ...(holderProcess ? { holderProcess: { pid: holderProcess.pid, start: holderProcess.start ?? null } } : {}),
   };
 }
 

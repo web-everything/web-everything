@@ -804,7 +804,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     acquireLane: ({ laneRepo, slug, actorId, waitMs, lane }) => {
       const r = node([
         'scripts/lane-pool.mjs', 'acquire', `--repo=${laneRepo}`, `--purpose=${REVIEW_LOOP_LANE_PURPOSE}`,
-        `--session=${slug}`, `--wait-ms=${waitMs}`, '--adopt',
+        // This process holds the lane until it exits. No session listing shows a job, so the lease has to name it.
+        `--session=${slug}`, `--wait-ms=${waitMs}`, '--adopt', `--holder-pid=${process.pid}`,
         ...(Number.isInteger(lane) && lane > 0 ? [`--lane=${lane}`] : []),
       ], { actorId, timeoutMs: waitMs + 10 * 60 * 1000 });
       const path = String(r.stdout ?? '').trim().split('\n').filter(Boolean).pop() ?? '';

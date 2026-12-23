@@ -52,6 +52,22 @@ journal the expired session as soon as its marker is taken, including later reco
 Completion signals in acquire's reaper remain gated on TTL expiry (the existing #3283 policy).
 A resolved item or merged PR does not by itself prove the lane's current holder has stopped working.
 
+### The holder process of a lease
+
+`acquire --holder-pid=<n>` names the long-lived process that works in the lane. The lease stores it as
+`holderProcess: { pid, start }`; `start` is that process's start time as `ps` prints it, or null when it could
+not be read; then only the number is asked for, and a reused number keeps the lease until the TTL. The flag takes a positive safe integer only; anything else is refused before a lane is taken.
+A review job names itself this way, because no `claude agents` listing ever shows it.
+
+The lease reaper (`scripts/conveyor/lease-reaper.mjs`, `holderProcessAliveForLease`) asks for that process first:
+
+- Not proven gone: the PR and session signals (merged, closed, session gone) are not used, and the lease stays.
+  "Cannot be read", "written on another host" and a stored number or start time that is not one all count as this.
+- Proven gone (no such process, a zombie, or another start time): the PR and session signals decide as for any lease.
+- No `holderProcess` in the lease: nothing changes, and no process is looked up.
+
+The field can only keep a lease. The TTL still ends it, and reserved lanes are never ended.
+
 `check:standards` parses production JavaScript/TypeScript callers under `scripts/` and `tools/` for
 literal short-TTL acquire argv arrays without `--exact-ttl` (including joined/resolved script paths).
 Dynamic argv construction and shell commands are outside this literal-array check. It also requires
