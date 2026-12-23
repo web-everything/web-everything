@@ -89,7 +89,7 @@ export function createPathScan({ repoRoot = REPO_ROOT } = {}) {
   const edges = new Map();
   function scan(rel) {
     if (edges.has(rel)) return edges.get(rel);
-    const info = { deps: [], targets: new Map(), opaque: false };
+    const info = { deps: [], opaque: false };
     edges.set(rel, info);
     if (!/\.(m?js|cjs|[mc]?tsx?)$/.test(rel)) return info;
     let text;
@@ -106,9 +106,7 @@ export function createPathScan({ repoRoot = REPO_ROOT } = {}) {
       const abs = lit.startsWith('.') ? resolveFile(resolve(dir, lit)) : resolveFile(resolve(repoRoot, lit));
       if (!abs) continue;
       const dep = toRel(repoRoot, abs);
-      if (dep.startsWith('..') || dep.startsWith('node_modules/') || dep === rel) continue;
-      info.targets.set(m[1], dep); // literal -> file, so a caller can tell an import from a path in a list
-      if (seen.has(dep)) continue;
+      if (dep.startsWith('..') || dep.startsWith('node_modules/') || dep === rel || seen.has(dep)) continue;
       seen.add(dep);
       info.deps.push(dep);
     }
