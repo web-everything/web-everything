@@ -58,6 +58,38 @@
       "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;</p>\n<!-- /control:if -->"
     },
     {
+      "id": "webdirectives-ssr/for-each/carriage-returns-preserved",
+      "description": "CR, LF, CRLF and literal character-reference text retain distinct identities in keys, text and attributes. CR is written as &#13;, LF is unchanged, and key-hash uses the original keys without line-ending normalization.",
+      "input": "<template is=\"for-each\" items=\"xs\" key=\"id\"><p title=\"{{id}}\">{{id}}</p></template>",
+      "data": {
+        "xs": [
+          {
+            "id": "a\rb"
+          },
+          {
+            "id": "a\nb"
+          },
+          {
+            "id": "a\r\nb"
+          },
+          {
+            "id": "a&#13;b"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"xs\" key=\"id\" count=\"4\" key-hash=\"bc262bf5\" -->\n<p title=\"a&#13;b\" data-key=\"a&#13;b\">a&#13;b</p>\n<p title=\"a\nb\" data-key=\"a\nb\">a\nb</p>\n<p title=\"a&#13;\nb\" data-key=\"a&#13;\nb\">a&#13;\nb</p>\n<p title=\"a&amp;#13;b\" data-key=\"a&amp;#13;b\">a&amp;#13;b</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/carriage-returns-preserved",
+      "description": "An if-only renderer also preserves CR, LF, CRLF and literal character-reference text in text and attributes.",
+      "input": "<template is=\"if\" condition=\"show\"><p title={{note}}>{{note}}</p></template>",
+      "data": {
+        "show": true,
+        "note": "\r|\n|\r\n|&#13;"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"&#13;|\n|&#13;\n|&amp;#13;\">&#13;|\n|&#13;\n|&amp;#13;</p>\n<!-- /control:if -->"
+    },
+    {
       "id": "webdirectives-ssr/if/true-branch-emitted",
       "description": "A live `if` emits only the matching branch inside its markers; the `condition` resume token rides the open marker (state-token layout).",
       "input": "<template is=\"if\" condition=\"isAdmin\"><button class=\"admin-action\">Delete</button></template>",

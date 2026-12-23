@@ -65,10 +65,17 @@ already baked into `expectedHtml`; a harness does not need to re-derive or separ
 ## Reference: escaping of values
 
 Every value written from `data` is escaped (except by a directive that admits markup by name, such as
-`trusted:html`, and only after the check that this directive states), in text, in attribute values and in `data-key`, with exactly five
-replacements, `&` first: `&` to `&amp;`, `<` to `&lt;`, `>` to `&gt;`, `"` to `&quot;`, `'` to `&#39;`. The
+`trusted:html`, and only after the check that this directive states), in text, in attribute values and in `data-key`, with exactly six
+replacements, `&` first: `&` to `&amp;`, `<` to `&lt;`, `>` to `&gt;`, `"` to `&quot;`, `'` to `&#39;`, and
+carriage return (U+000D) to `&#13;`. Do not normalize line endings: CRLF becomes `&#13;` followed by
+the original LF (U+000A), and a literal `&#13;` in data becomes `&amp;#13;`. This preserves key identity
+through HTML parsing, which would otherwise normalize raw CR and CRLF to LF. The
 template's own markup is not escaped. `key-hash` is computed over the keys **before** escaping.
+Projected keys must contain only Unicode scalar values and no U+0000. A renderer must report an error
+before emitting a keyed region containing NUL or isolated UTF-16 surrogates, which HTML cannot preserve.
 `webdirectives-ssr/for-each/values-and-keys-escaped` and `webdirectives-ssr/if/value-escaped` pin the bytes.
+`webdirectives-ssr/for-each/carriage-returns-preserved` and `webdirectives-ssr/if/carriage-returns-preserved`
+also pin CR, LF, CRLF and literal character-reference text in keys, text and attribute values.
 The `if/value-escaped` vector also requires quotes around an initially unquoted attribute containing a
 data value with spaces. This format states an expected output only: that a value must not be written
 inside a script, for example, has no vector yet.

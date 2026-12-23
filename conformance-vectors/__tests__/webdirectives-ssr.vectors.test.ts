@@ -123,6 +123,85 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     }
   });
 
+  it.each(['a\rb', 'a\r\nb', 'a\r\rb'])('preserves CR in parsed keys and the resume hash: %j', (key) => {
+    const keys = [key, 'a\nb', 'a&#13;b'];
+    const vector = {
+      id: 'webdirectives-ssr/for-each/cr-regression',
+      description: 'CR is a character reference; LF and literal entity text retain their identity.',
+      input: '<template is="for-each" items="xs" key="id"><p>{{id}}</p></template>',
+      data: { xs: keys.map((id) => ({ id })) },
+      expectedHtml:
+        `<!-- control:for-each items="xs" key="id" count="3" key-hash="${djb2KeyHash(keys.join(','))}" -->\n` +
+        keys.map((id) => `<p data-key="${id.replace(/&/g, '&amp;').replace(/\r/g, '&#13;')}">key</p>\n`).join('') +
+        '<!-- /control:for-each -->',
+    };
+    const parsed = document.createElement('div');
+    parsed.innerHTML = vector.expectedHtml;
+    const parsedKeys = [...parsed.querySelectorAll('p')].map((p) => p.getAttribute('data-key')!);
+    expect(parsedKeys).toEqual(keys);
+    expect(new Set(parsedKeys).size).toBe(keys.length);
+    expect(vector.expectedHtml).toContain(`key-hash="${djb2KeyHash(parsedKeys.join(','))}"`);
+    expect(() => assertSsrWireSuite({ ...webdirectivesSsrSuite, vectors: [vector] })).not.toThrow();
+
+    const rawCr = { ...vector, expectedHtml: vector.expectedHtml.replace(/&#13;/g, '\r') };
+    expect(() => assertSsrWireSuite({ ...webdirectivesSsrSuite, vectors: [rawCr] })).toThrow(/is not escaped/);
+    for (const spelling of ['&#xD;', '&#013;']) {
+      const noncanonical = { ...vector, expectedHtml: vector.expectedHtml.replace(/&#13;/g, spelling) };
+      expect(() => assertSsrWireSuite({ ...webdirectivesSsrSuite, vectors: [noncanonical] })).toThrow(/is not escaped/);
+    }
+  });
+
+  it('the CR goldens preserve original data in text, attributes and parsed keys', () => {
+    const list = webdirectivesSsrSuite.vectors.find((v) => v.id === 'webdirectives-ssr/for-each/carriage-returns-preserved')!;
+    const keys = ['a\rb', 'a\nb', 'a\r\nb', 'a&#13;b'];
+    expect(list.data).toEqual({ xs: keys.map((id) => ({ id })) });
+    expect(list.expectedHtml).not.toContain('\r');
+    const parsed = document.createElement('div');
+    parsed.innerHTML = list.expectedHtml;
+    const rows = [...parsed.querySelectorAll('p')];
+    expect(rows.map((p) => p.getAttribute('data-key'))).toEqual(keys);
+    expect(rows.map((p) => p.getAttribute('title'))).toEqual(keys);
+    expect(rows.map((p) => p.textContent)).toEqual(keys);
+    expect(list.expectedHtml).toContain(`key-hash="${djb2KeyHash(keys.join(','))}"`);
+    const normalizedHash = djb2KeyHash(keys.map((key) => key.replace(/\r\n?/g, '\n')).join(','));
+    const normalized = { ...list, expectedHtml: list.expectedHtml.replace(/key-hash="[0-9a-f]{8}"/, `key-hash="${normalizedHash}"`) };
+    expect(() => assertSsrWireSuite({ ...webdirectivesSsrSuite, vectors: [normalized] })).toThrow(/does not match DJB2/);
+
+    const branch = webdirectivesSsrSuite.vectors.find((v) => v.id === 'webdirectives-ssr/if/carriage-returns-preserved')!;
+    expect(branch.data).toEqual({ show: true, note: '\r|\n|\r\n|&#13;' });
+    expect(branch.expectedHtml).not.toContain('\r');
+    parsed.innerHTML = branch.expectedHtml;
+    expect(parsed.querySelector('p')!.getAttribute('title')).toBe(branch.data.note);
+    expect(parsed.querySelector('p')!.textContent).toBe(branch.data.note);
+  });
+
+  it.each(['a\nb', 'a\tb', 'a\u2028b', '`"\'--../\u200bＡ', '&amp;#13;', '😀\uFFFD'])('preserves other key text without normalization: %j', (key) => {
+    const written = key.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const vector = {
+      id: 'webdirectives-ssr/for-each/unchanged-text',
+      description: 'Only the six specified characters are replaced.',
+      input: '<template is="for-each" items="xs" key="id"><p>{{id}}</p></template>',
+      data: { xs: [{ id: key }] },
+      expectedHtml:
+        `<!-- control:for-each items="xs" key="id" count="1" key-hash="${djb2KeyHash(key)}" -->\n` +
+        `<p data-key="${written}">key</p>\n<!-- /control:for-each -->`,
+    };
+    expect(() => assertSsrWireSuite({ ...webdirectivesSsrSuite, vectors: [vector] })).not.toThrow();
+  });
+
+  it.each(['a\u0000b', 'a\uD800b', 'a\uDC00b'])('rejects keys HTML cannot preserve: %j', (key) => {
+    const vector = {
+      id: 'webdirectives-ssr/for-each/unrepresentable-key',
+      description: 'HTML replaces NUL and isolated surrogates, collapsing distinct key identities.',
+      input: '<template is="for-each" items="xs" key="id"><p>{{id}}</p></template>',
+      data: { xs: [{ id: key }] },
+      expectedHtml:
+        `<!-- control:for-each items="xs" key="id" count="1" key-hash="${djb2KeyHash(key)}" -->\n` +
+        `<p data-key="${key}">key</p>\n<!-- /control:for-each -->`,
+    };
+    expect(() => assertSsrWireSuite({ ...webdirectivesSsrSuite, vectors: [vector] })).toThrow(/HTML cannot preserve/);
+  });
+
   it('quotes an initially unquoted data attribute whose value contains spaces (#3534)', () => {
     const branch = webdirectivesSsrSuite.vectors.find((v) => v.id === 'webdirectives-ssr/if/value-escaped')!;
     expect(branch.input).toBe('<template is="if" condition="show"><p title={{note}}>{{note}}</p></template>');

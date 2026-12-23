@@ -155,6 +155,33 @@ export const webdirectivesSsrSuite: SsrWireVectorSuite = {
         '<!-- /control:if -->',
     },
     {
+      id: 'webdirectives-ssr/for-each/carriage-returns-preserved',
+      description:
+        'CR, LF, CRLF and literal character-reference text retain distinct identities in keys, text and attributes. ' +
+        'CR is written as &#13;, LF is unchanged, and key-hash uses the original keys without line-ending normalization.',
+      input: '<template is="for-each" items="xs" key="id"><p title="{{id}}">{{id}}</p></template>',
+      data: { xs: [{ id: 'a\rb' }, { id: 'a\nb' }, { id: 'a\r\nb' }, { id: 'a&#13;b' }] },
+      // DJB2 of the original keys, including their original CR/LF code units.
+      expectedHtml:
+        '<!-- control:for-each items="xs" key="id" count="4" key-hash="bc262bf5" -->\n' +
+        '<p title="a&#13;b" data-key="a&#13;b">a&#13;b</p>\n' +
+        '<p title="a\nb" data-key="a\nb">a\nb</p>\n' +
+        '<p title="a&#13;\nb" data-key="a&#13;\nb">a&#13;\nb</p>\n' +
+        '<p title="a&amp;#13;b" data-key="a&amp;#13;b">a&amp;#13;b</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/if/carriage-returns-preserved',
+      description:
+        'An if-only renderer also preserves CR, LF, CRLF and literal character-reference text in text and attributes.',
+      input: '<template is="if" condition="show"><p title={{note}}>{{note}}</p></template>',
+      data: { show: true, note: '\r|\n|\r\n|&#13;' },
+      expectedHtml:
+        '<!-- control:if condition="show" -->\n' +
+        '<p title="&#13;|\n|&#13;\n|&amp;#13;">&#13;|\n|&#13;\n|&amp;#13;</p>\n' +
+        '<!-- /control:if -->',
+    },
+    {
       id: 'webdirectives-ssr/if/true-branch-emitted',
       description:
         'A live `if` emits only the matching branch inside its markers; the `condition` resume token rides ' +
@@ -318,18 +345,20 @@ export function djb2KeyHash(keySequence: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-/** The five replacements of the wire format, `&` first (#3534). */
+/** The six replacements of the wire format, `&` first; preserve CR through HTML parsing (#3534). */
 const escapeValue = (text: string): string =>
   text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replace(/'/g, '&#39;')
+    .replace(/\r/g, '&#13;');
 
-/** Undo the five replacements of the wire format (`&amp;` last), so a `data-key` reads as the key it was written from. */
+/** Undo the six replacements of the wire format (`&amp;` last), so a `data-key` reads as the key it was written from. */
 const unescapeValue = (text: string): string =>
   text
+    .replace(/&#13;/g, '\r')
     .replace(/&#39;/g, "'")
     .replace(/&quot;/g, '"')
     .replace(/&gt;/g, '>')
@@ -351,7 +380,8 @@ const unescapeValue = (text: string): string =>
  *   - **state-token layout (#2065):** a `control:for-each` open marker MUST carry a `count="N"` token (item
  *     count), and when the list is non-empty MUST carry a `key-hash="<hex8>"` token (DJB2 of the
  *     comma-joined `data-key` values extracted from the golden's `expectedHtml`, read back to the keys
- *     before escaping, #3534); every `data-key` is escaped with exactly the five replacements.
+ *     before escaping, #3534); every `data-key` is escaped with exactly the six replacements.
+ *     Keys cannot contain NUL or isolated UTF-16 surrogates, which HTML cannot preserve.
  *
  * Validates *shape + grammar*, never renders — grading a renderer's emitted bytes against `expectedHtml` is
  * the renderer/oracle's job (#2064).
@@ -409,6 +439,9 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
       const count = Number(countMatch[1]);
       const writtenKeys = [...v.expectedHtml.matchAll(/\bdata-key="([^"]*)"/g)].map((m) => m[1]);
       const dataKeys = writtenKeys.map(unescapeValue);
+      // In Unicode mode, a surrogate pair is one scalar value and does not match this range.
+      if (dataKeys.some((key) => /[\u0000\uD800-\uDFFF]/u.test(key)))
+        throw new SsrWireSchemaError(label, `vector "${v.id}" \`data-key\` contains NUL or an isolated UTF-16 surrogate, which HTML cannot preserve`);
       const badKey = writtenKeys.find((written, i) => written !== escapeValue(dataKeys[i]));
       if (badKey !== undefined)
         throw new SsrWireSchemaError(label, `vector "${v.id}" \`data-key\` "${badKey}" is not escaped as the wire format states`);

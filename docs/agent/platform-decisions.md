@@ -467,11 +467,13 @@ boundary observe the difference?*
    state from in-marker tokens to a `<script type="application/json">` side-channel) is a *standard*
    amendment (+ vector update), not a silent per-impl move.
 6. **A value from data is text, never markup.** Every renderer escapes it in text, in attribute values and in
-   `data-key`, with the same five replacements in every position and no option to turn that off. Only a
+   `data-key`, with the same six replacements in every position and no option to turn that off. Carriage return
+   (U+000D) is written as `&#13;`, preserving CR, LF and CRLF as distinct values through HTML parsing. Only a
    directive that admits markup by name (`trusted:html`, `sanitize:content`) writes a value as markup, and only
    after the check that it states; a renderer that cannot do the check escapes the value or does not implement it.
-   `key-hash` is computed over the keys before escaping. The exact text is in the wire format; two vectors pin
-   the bytes.
+   `key-hash` is computed over the keys before escaping and without normalizing line endings. Projected keys
+   containing NUL or isolated UTF-16 surrogates are rejected before the keyed region is emitted; HTML cannot
+   preserve them. The exact text is in the wire format; the escaping vectors pin the bytes.
 
 **Lineage:** #3534/#3678 (point 6: follows from the rule of Web Expressions that a server emits values as plain
 text) · #2030 (foundational call — the five prepped "forks" collapse: four are conforming black-box

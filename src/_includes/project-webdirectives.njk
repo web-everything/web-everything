@@ -500,7 +500,9 @@ declare const customComments: CustomCommentRegistry;
         <li>
             <strong><code>data-key</code> keyed diffing.</strong> Every item element emitted by a keyed
             <code>for-each</code> MUST carry a <code>data-key="<var>key</var>"</code> attribute whose value is the
-            item's key projected to a string. The client reads <code>data-key</code> for keyed reconciliation; it
+            item's key projected to a string. A projected key MUST contain only Unicode scalar values and MUST NOT
+            contain U+0000: HTML cannot preserve NUL or isolated UTF-16 surrogates. A renderer MUST reject such a
+            key with an error before emitting the keyed region. The client reads <code>data-key</code> for keyed reconciliation; it
             is the only key channel (keys are never serialized into comment text — see the state token below).
         </li>
         <li>
@@ -509,11 +511,14 @@ declare const customComments: CustomCommentRegistry;
             directive that admits markup by name, after the check that this directive states: a trusted value for
             <code>trusted:html</code>, sanitized content for <code>sanitize:content</code>. A renderer that cannot do the
             check MUST escape the value or not implement the directive. A renderer MUST
-            replace exactly these five characters, <code>&amp;</code> first, and no others: <code>&amp;</code> with
+            replace exactly these six characters, <code>&amp;</code> first, and no others: <code>&amp;</code> with
             <code>&amp;amp;</code>, <code>&lt;</code> with <code>&amp;lt;</code>, <code>&gt;</code> with
             <code>&amp;gt;</code>, <code>&quot;</code> with <code>&amp;quot;</code> and <code>&#39;</code> with
-            <code>&amp;#39;</code>. The same replacement applies in every position, so that the bytes are the same in
-            every language. A value that already looks escaped is escaped again, because it is text. The
+            <code>&amp;#39;</code>, and carriage return (U+000D) with <code>&amp;#13;</code>.
+            Carriage returns MUST NOT be normalized to line feeds (U+000A); a CRLF pair becomes
+            <code>&amp;#13;</code> followed by the original line feed. This preserves distinct key identities
+            when HTML parsing normalizes literal carriage returns. The same replacement applies in every position,
+            so that the bytes are the same in every language. A value that already looks escaped is escaped again, because it is text. The
             template's own markup is not data and is not escaped. A renderer MUST NOT offer an option that turns this
             off. <code>key-hash</code> is computed over the keys before escaping. An attribute that
             holds a value MUST be written with quotes. Escaping does not make a value safe everywhere: for example, not in
