@@ -140,6 +140,12 @@ state() {
       done || exit 1
     done || return 1
   fi
+  # git status lists neither empty folders nor permissions other than the execute bit.
+  odd=$(cd "$T" && find . -path ./.git -prune -o -type d -empty -print -o -type d ! -perm -700 -print -o -type f ! -perm -600 -print) || return 1
+  if [ -n "$odd" ]; then
+    odd=$(printf '%s\n' "$odd" | LC_ALL=C sort) || return 1
+    printf 'empty folders and unusual permissions:\n%s\n' "$odd"
+  fi
   [ -n "$s" ] || return 0
   printf '%s\n' "$s" | while IFS= read -r l; do
     case "$l" in '?? node_modules'|'?? '*/node_modules) ;; *) exit 1 ;; esac
@@ -150,7 +156,7 @@ state() {
 check() {
   [ -s "$T.clean" ] || dirty 'no saved clean state'
   S=$(state) || dirty 'git failed, another commit is checked out, or a file differs'
-  [ "$S" = "$(cat "$T.clean")" ] || dirty 'the tree differs from its saved clean state; git status --ignored shows added files'
+  [ "$S" = "$(cat "$T.clean")" ] || dirty 'the tree differs from its saved clean state; see git status --ignored, then look for empty folders and changed permissions'
   log "$C ok"; echo "CLEAN ($N)"
 }
 case "$C" in
@@ -191,7 +197,8 @@ export const PROBE_ONE_TREE_RULE = [
   '1. Change only the files that error needs.',
   '2. Go to the active tree and run the tests that cover them in one command, with a short name for the error:',
   '`sh "$TMPDIR/probe.sh" start e1 && npx vitest run <test file>; sh "$TMPDIR/probe.sh" end e1 $?`',
-  '3. Wait until the tests have ended. Delete the files you added, then run `sh "$TMPDIR/probe.sh" back`. It returns',
+  '3. Wait until the tests have ended. Delete the files and folders you added and restore permissions you changed,',
+  'then run `sh "$TMPDIR/probe.sh" back`. It returns',
   'the tree to the head commit and checks it. Do this after the last error too.',
   'Use the same start and end around a run without an error, with the name clean. If you need the base version, check',
   'it out in the active tree after a clean check, use the name base, and return with back.',
@@ -201,7 +208,8 @@ export const PROBE_ONE_TREE_RULE = [
   '',
   'Exit code 97 with PROBE REFUSED means that the script refused. It is never a test result. Exit code 1 shows a caught',
   'error only if the output names a failed test, and exit code 0 counts only if the output shows that tests ran.',
-  'If the tree is not clean, delete what you or the tests added, also files that git ignores, or repair the',
+  'If the tree is not clean, delete what you or the tests added, also files that git ignores and empty folders,',
+  'restore changed permissions, or repair the',
   'node_modules link, and run back again. A result counts only if the script',
   'accepted its start and its end; otherwise run that error again.',
   'If "$TMPDIR/tree" cannot be put back, make one fresh tree, "$TMPDIR/tree2", the same way, run save and check for it,',

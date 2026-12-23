@@ -331,6 +331,7 @@ describe('PR-bound juror probe directories', () => {
       writeFileSync(join(dir, '.gitignore'), 'node_modules/\n');
       writeFileSync(join(dir, 'file.txt'), 'base\n');
       writeFileSync(join(dir, 'delete.txt'), 'keep\n');
+      mkdirSync(join(dir, 'src')); writeFileSync(join(dir, 'src/file.js'), 'kept\n');
       gitAt(dir, 'add', '.'); gitAt(dir, 'commit', '--quiet', '-m', 'base');
       const treeBase = gitAt(dir, 'rev-parse', 'HEAD');
       writeFileSync(join(dir, 'file.txt'), 'head\n');
@@ -454,6 +455,16 @@ describe('PR-bound juror probe directories', () => {
       fs.chmodSync(join(tree, target), after);
       refused('check'); refused('back'); refused('start', 'e1');
       fs.chmodSync(join(tree, target), before); ok('back'); ok('start', 'e1');
+    });
+    it.each([
+      ['empty folder', () => mkdirSync(join(tree, 'src/new')), () => fs.rmdirSync(join(tree, 'src/new'))],
+      ['tracked file mode', () => fs.chmodSync(join(tree, 'src/file.js'), 0o444), () => fs.chmodSync(join(tree, 'src/file.js'), 0o644)],
+      ['tracked folder mode', () => fs.chmodSync(join(tree, 'src'), 0o555), () => fs.chmodSync(join(tree, 'src'), 0o755)],
+    ])('leftovers that git status never lists refuse CLEAN: %s', (_kind, change, repair) => {
+      saved();
+      // A non-empty folder without write permission would break the fixture teardown.
+      try { change(); refused('check'); refused('back'); refused('start', 'e1'); } finally { repair(); }
+      ok('back'); ok('start', 'e1');
     });
     it('a run started just before the lock is taken refuses the racing check', () => {
       saved();
@@ -741,7 +752,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       ['M25', 'save propagates failures within an ignored directory', 'done || exit 1', 'done || :', 'ignored-readlink'],
       ['M26', 'save propagates failures across ignored directories', 'done || return 1', 'done || :', 'ignored-readlink'],
       ['M27', 'check refuses a failed state even when its output matches', "S=$(state) || dirty 'git failed, another commit is checked out, or a file differs'", 'S=$(state) || :', 'partial-state'],
-      ['M28', 'check compares the saved dependency target', '[ "$S" = "$(cat "$T.clean")" ] || dirty \'the tree differs from its saved clean state; git status --ignored shows added files\'', ':', 'retargeted'],
+      ['M28', 'check compares the saved dependency target', '[ "$S" = "$(cat "$T.clean")" ] || dirty \'the tree differs from its saved clean state; see git status --ignored, then look for empty folders and changed permissions\'', ':', 'retargeted'],
       ['M29', 'save refuses to replace an existing snapshot', '[ ! -e "$T.clean" ] || no \'a clean state is already saved\'', ':', 'saved-state'],
       ['M30', 'save propagates a failed state read', "S=$(state) || dirty 'only node_modules links may differ from the head commit'", 'S=$(state) || :', 'wrong-head'],
       ['M31', 'save refuses a failed snapshot write', "|| no 'the clean state could not be saved'", '|| :', 'snapshot-write'],
@@ -758,6 +769,11 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       ['M42', 'check refuses a changed ignored-file permission', "'file %.10s", "'file %.1s", 'file-mode'],
       ['M43', 'check refuses a changed ignored-directory permission', "'directory %.10s", "'directory %.1s", 'directory-mode'],
       ['M44', 'a run started just before the lock refuses the racing check', ...lockOrder(), 'lock-order'],
+      ['M45', 'check refuses a leftover empty folder', ' -o -type d -empty -print', '', 'empty-folder'],
+      ['M46', 'check refuses a changed folder permission', ' -o -type d ! -perm -700 -print', '', 'folder-mode'],
+      ['M47', 'check refuses a changed tracked-file permission', ' -o -type f ! -perm -600 -print', '', 'tracked-mode'],
+      ['M48', 'save refuses a failed leftover search', '-type f ! -perm -600 -print) || return 1', '-type f ! -perm -600 -print) || :', 'leftover-find'],
+      ['M49', 'save refuses a failed leftover sort', 'odd=$(printf \'%s\\n\' "$odd" | LC_ALL=C sort) || return 1', 'odd=$(printf \'%s\\n\' "$odd" | LC_ALL=C sort) || :', 'leftover-sort'],
     ];
     // The order mutation for "the lock is held from before the audit log is read": move the read above it.
     // Cut from the module text: the prompt script is not loaded yet when these rows are built.
@@ -768,7 +784,8 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
     }
     it('every refusal line has a mutation row that reddens a named guarantee', () => {
       const targets = [...Object.values(replacements).filter(([from]) => /\|\||\*\)/.test(from)),
-        ...guardMutations.map(([, , from, to]) => [from, to])];
+        // The order row quotes the whole lock and log-read block, so it must not stand in for their own rows.
+        ...guardMutations.filter(row => row[4] !== 'lock-order').map(([, , from, to]) => [from, to])];
       const lines = judge.PROBE_TREE_SCRIPT.split('\n').filter(line =>
         /\|\|\s*(?:no\b|dirty\b|return 1\b|exit 1\b)|\*\)\s*(?:no\b|exit 1\b)|^\s*exit 1\b|exit 97; }|no "\$1"/.test(line));
       expect(lines.length).toBeGreaterThan(20);
@@ -784,7 +801,18 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       else if (scenario === 'other-link') fs.symlinkSync(join(root, 'deps'), join(tree, 'other-link'));
       else if (scenario === 'readlink') shim('readlink', '#!/bin/sh\n/usr/bin/readlink "$@"\nexit 1\n');
       else if (scenario === 'rev-parse' || scenario === 'ls-files') failedGit(scenario);
-      else if (scenario === 'find') { ignored(); shim('find', '#!/bin/sh\n/usr/bin/find "$@"\nexit 1\n'); }
+      // The leftover search is the only find whose first argument is ".".
+      else if (scenario === 'find') { ignored(); shim('find', '#!/bin/sh\n/usr/bin/find "$@"\n[ "$1" = . ] && exit 0\nexit 1\n'); }
+      else if (scenario === 'leftover-find') shim('find', '#!/bin/sh\n/usr/bin/find "$@" || exit 1\n[ "$1" != . ]\n');
+      else if (scenario === 'leftover-sort') { mkdirSync(join(tree, 'src/new')); shim('sort', '#!/bin/sh\n/usr/bin/sort "$@"\nexit 1\n'); }
+      else if (['empty-folder', 'folder-mode', 'tracked-mode'].includes(scenario)) {
+        return () => {
+          saved();
+          const target = join(tree, scenario === 'tracked-mode' ? 'src/file.js' : scenario === 'folder-mode' ? 'src' : 'src/new');
+          if (scenario === 'empty-folder') mkdirSync(target); else fs.chmodSync(target, scenario === 'folder-mode' ? 0o555 : 0o444);
+          try { refused('check'); } finally { if (scenario === 'folder-mode') fs.chmodSync(target, 0o755); }
+        };
+      }
       else if (scenario === 'sort') { ignored(); shim('sort', '#!/bin/sh\n/usr/bin/sort "$@"\nexit 1\n'); }
       else if (scenario === 'hash-object') { ignored(); failedGit('hash-object'); }
       else if (scenario === 'ls') { ignored(); shim('ls', '#!/bin/sh\n/bin/ls "$@"\nexit 1\n'); }

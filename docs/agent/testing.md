@@ -3414,7 +3414,11 @@ changed ignored content, or a changed permission on it, is a leftover (`back` do
 it), including retargeted dependency links under both `node_modules/` and `node_modules` ignore
 rules. The named ignored-content, ignored executable-mode, lost-log and check/start race
 regressions exercise the real prompt script; one of them starts a run just before the lock is
-taken, and its mutation row moves the log read above the lock. Each refusal line in `PROBE_TREE_SCRIPT` must have a mutation row that makes a named
+taken, and its mutation row moves the log read above the lock. Anywhere in the tree outside
+`.git`, the saved state also lists empty folders, folders without owner read, write and execute,
+and files without owner read and write, because `git status` shows none of them. Not covered:
+access lists, extended attributes, modification times, git settings or index flags that hide a
+change, the contents of `.git`, and files behind the `node_modules` link. Each refusal line in `PROBE_TREE_SCRIPT` must have a mutation row that makes a named
 guarantee fail; the test suite checks that the mapping covers every refusal line.
 
 Review seats use independent shallow pinned checkouts: a released lane's objects cannot be
