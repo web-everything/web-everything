@@ -231,6 +231,18 @@ describe('trim', () => {
     expect(existsSync(marker(2))).toBe(false);
   }, 60_000);
 
+  it('exits 1 when its own lock stays on a kept lane, and still finishes the other lanes', async () => {
+    const { status, out } = await pausedAt('claimed', ['trim', '--max=0', '--json'], () => {
+      borrow(2);
+      mkdirSync(join(poolDir(), '.lane-2.lease-mutation-lock')); // somebody else's, and it never goes away
+    });
+    expect(status).toBe(1);
+    expect(JSON.parse(out).removed).toEqual([1]);
+    expect(existsSync(join(lane(2), 'file.txt'))).toBe(true);
+    expect(readFileSync(marker(2), 'utf8')).toContain('lane-pool-trim');
+    nothingLeft();
+  }, 60_000);
+
   it('exits 1 when a mutation lock is left behind, and still finishes the other lanes', async () => {
     const { status, out } = await pausedAt('evaluated', ['trim', '--max=0', '--json'], () => writeFileSync(join(lane(2), 'work.txt'), 'new'), { FIXTURE_LOCK_STUCK: '1' });
     expect(status).toBe(1);

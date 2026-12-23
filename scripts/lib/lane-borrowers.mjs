@@ -163,9 +163,12 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
     for (const lane of lanes) {
       const admin = join(canonical(lane), '.git', 'worktrees');
       for (const { name } of list(admin)) {
+        at = join(admin, name);
         const text = ifThere(() => readFileSync(join(admin, name, 'gitdir'), 'utf8'));
-        const copy = text && dirname(resolve(join(admin, name), text.replace(/\r?\n$/, '')));
-        if (copy && there(copy)) note(canonical(copy), lane);
+        if (text === null) continue;
+        if (!/^[^\r\n\0]+\r?\n?$/.test(text)) throw new Error('a worktree gitdir file that names no folder');
+        const copy = dirname(resolve(join(admin, name), text.replace(/\r?\n$/, '')));
+        if (there(copy)) note(canonical(copy), lane);
       }
     }
     // Lanes and other checkouts below `dir`, `deep` levels down.
@@ -188,6 +191,7 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       if (!stat || (uid !== undefined && stat.uid !== uid)) continue;
       if (/^rev\d+\./.test(entry.name) || there(join(dir, '.we-probe.json'))) look(dir, true);
     }
+    checkTime(); // the last folder counts too
     return { ok: true, borrowers, folders };
   } catch (error) {
     return { ok: false, reason: `the look for borrowers failed at ${at || 'its start'}: ${String(error.message).split('\n')[0].slice(0, 300)}` };

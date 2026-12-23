@@ -162,6 +162,12 @@ describe('in doubt there is no answer', () => {
     let t = 0;
     doubt('not finished', { limitMs: 250, now: () => (t += 100) });
   });
+  it('past the time limit only in the last folder', () => {
+    const empty = { lanes: [], poolRoot: join(base, 'e1'), around: join(base, 'e2'), reviews: join(base, 'e3') };
+    const { folders } = look(empty);
+    let reads = 0; // one for the start, one for each folder; every later one is past the limit
+    doubt('not finished', { ...empty, limitMs: 250, now: () => (reads++ <= folders ? 0 : 1000) });
+  });
   it('an alternates chain also consumes the look time limit', () => {
     for (let i = 0; i < 20; i++) put(join(base, `store-${i}`, 'info', 'alternates'), `${join(base, `store-${i + 1}`)}\n`);
     alternates(join(review, 'chain'), join(base, 'store-0'));
@@ -175,6 +181,10 @@ describe('in doubt there is no answer', () => {
   it('a malformed common git directory keeps every lane', () => {
     put(join(review, 'x', '.git', 'commondir'), '\n');
     doubt('commondir file that names no git folder');
+  });
+  it.each(['', '\n', 'a\nb\n'])("a worktree in the lane's own list that names no folder: %j", (text) => {
+    put(join(lane, '.git', 'worktrees', 'w', 'gitdir'), text);
+    doubt('gitdir file that names no folder');
   });
   it('git data that cannot be understood', () => {
     alternates(join(review, 'x'), '"/never closed');

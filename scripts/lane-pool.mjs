@@ -5350,11 +5350,14 @@ function readRemovalLease(dir) {
 }
 
 /** Take our own claim off a lane that stays. Another command may hold the short mutation lock just then, so try again
- *  for two seconds; a claim that is left behind would keep the lane out of use until it expires. A mutation lock that
- *  could not be released never stops the run, whose moved lanes must still be deleted, but the run then exits 1. */
+ *  for two seconds; a claim that is left behind would keep the lane out of use until it expires. Neither that nor a
+ *  mutation lock that could not be released stops the run, whose moved lanes must still be deleted, but it exits 1. */
 function dropOwnClaim(dir, session, n) {
   for (let i = 0; stillHeld(dir, { session }); i++) {
-    if (i === 10) return log(`  ⚠ lane-${n}: our own lock could not be taken off; it ends by itself`);
+    if (i === 10) {
+      process.exitCode = 1;
+      return log(`  ⚠ lane-${n}: our own lock could not be taken off; it ends by itself`);
+    }
     if (i) sleepSyncMs(200);
     try {
       // owner-operation: abandon this run's own temporary hold, the lane stays.
