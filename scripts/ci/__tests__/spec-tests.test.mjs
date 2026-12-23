@@ -19,7 +19,7 @@ const readers = {
   'scripts/reader.mjs': 'const data = "src/_data/intents/x.json";',
   'two.test.mjs': 'import "./scripts/helper.mjs";',
   'scripts/helper.mjs': 'import "./reader.mjs";',
-  'comment.test.mjs': '// _data\n /* _data */\n * _data\nconst x = 1;',
+  'comment.test.mjs': '// _data\n /* _data */\n/*\n * _data\n */\nconst x = 1;',
   'src/_data/intents/__tests__/always.test.mjs': 'const x = 1;',
 };
 
@@ -105,6 +105,31 @@ describe('spec test picker', () => {
       'unit/__tests__/run.mjs': code.replace("'..'", "'../..'") })).toEqual(['direct.test.mjs', 'unit/support.test.mjs']);
   });
 
+  it('reads a line that starts with a star as code, unless a comment is open', () => {
+    expect(list({ ...seed,
+      'generator.test.mjs': 'const o = {\n  *rows() { yield "src/_data/intents/x.json"; },\n};',
+      'product.test.mjs': 'const n = 2\n  * read("src/_data/x.json");',
+      'after.test.mjs': '/**\n * words\n */\nclass A {\n  * rows() { yield "src/_data/x.json"; }\n}',
+      'comment.test.mjs': '/**\n * reads src/_data/x.json\n */\nconst a = 1;',
+      'indented.test.mjs': 'const a = 1;\n  /*\n   * src/_data/x.json\n   */' })).toEqual(['after.test.mjs', 'direct.test.mjs', 'generator.test.mjs', 'product.test.mjs']);
+  });
+
+  it.each([
+    ['a parameter named require elsewhere', 'const f = (require) => 1; const load = require; load(name);'],
+    ['a require of its own in another block', 'function a() { const { require } = tools; return require || 1; } const load = require; load(name);'],
+    ['createRequire taken from its module', 'import * as m from "node:module"; const make = m.createRequire; make(import.meta.url)(name);'],
+    ['createRequire passed on', 'import * as m from "node:module"; use(m.createRequire);'],
+  ])('doubts a loader that escapes: %s', async (_name, code) => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('a.mjs', code).computed).toBe(true);
+  });
+
+  it('does not doubt a dotted createRequire that is called with fixed strings', async () => {
+    const { moduleLoads } = await import('../spec-tests.mjs');
+    expect(moduleLoads('a.mjs', 'import m from "node:module"; const r = m.createRequire(import.meta.url); r("./b.cjs");'))
+      .toEqual({ specs: new Set(['node:module', './b.cjs']), computed: false });
+  });
+
   it('ignores joined pieces that name no file here', () => {
     expect(list({ ...seed, 'lib/cli.mjs': 'const data = "src/_data/x.json";', 'none.test.mjs':
       "const a = join(ROOT, 'lib', name); const b = join(ROOT, 'lib', 'gone.mjs'); const c = join(ROOT, '..', '..', 'out.mjs'); const d = ['x'].join('/');" })).toEqual(['direct.test.mjs']);
@@ -183,7 +208,7 @@ describe('spec test picker', () => {
   it('does not treat understood loader uses, or an own name called require, as doubt', () => {
     expect(list({ ...seed, 'ok.test.mjs': 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("./x.cjs"); load.resolve("./x.cjs"); const here = import.meta.dirname;',
       'late.test.mjs': 'const { createRequire } = await import("node:module"); createRequire(import.meta.url)("./x.cjs");',
-      'own.test.mjs': 'const check = (require) => require || 1; check(true);', 'x.cjs': 'module.exports = 1;' })).toEqual(['direct.test.mjs']);
+      'own.test.mjs': 'const check = (require) => require || 1; const pick = ({ require }) => [require]; function b() { const require = 1; return () => require; } check(true);', 'x.cjs': 'module.exports = 1;' })).toEqual(['direct.test.mjs']);
   });
 
   it('keeps its exception lists true on the real tree', async () => {

@@ -16,7 +16,17 @@ const codeOf = (line) => {
   for (let next; (next = rest.replace(/^\s*\/\*(?:(?!\*\/).)*\*\//, '')) !== rest;) rest = next;
   return /^\s*(?:\/\/|\*|\/\*)/.test(rest) ? '' : rest;
 };
-const namesData = text => text.split(/\r?\n/).some(line => codeOf(line).includes('_data'));
+/** A line that starts with `*` is a comment only while a comment that opened a line is still open; else it is code. */
+const namesData = text => {
+  let open = false;
+  return text.split(/\r?\n/).some(line => {
+    const star = /^\s*\*/.test(line);
+    const code = star && !open ? line : codeOf(line);
+    if (open) open = !line.includes('*/');
+    else if (!star && code === '') open = /^\s*\/\*/.test(line) && line.lastIndexOf('/*') > line.lastIndexOf('*/');
+    return code.includes('_data');
+  });
+};
 
 /** The card loader reads only projects/ and demos/, which are not spec data (see isSpecDataPath). */
 export const CARD_LOADER = 'src/_data/backlog.js';
@@ -66,11 +76,19 @@ export function moduleLoads(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const isCreate = node => ts.isCallExpression(node) && /(?:^|\.)createRequire$/.test(node.expression.getText(source));
   const requires = new Set(['require']);
-  const own = new Set(); // names this module declares itself: a `require` parameter is not the loader
+  const own = new Set(); // the functions and blocks that declare their own `require`: only inside them it is not the loader
+  const scopeOf = node => { // a parameter belongs to its function, any other name to the block around it
+    let up = node.parent;
+    while (ts.isBindingElement(up) || ts.isObjectBindingPattern(up) || ts.isArrayBindingPattern(up)) up = up.parent;
+    if (ts.isParameter(node) || ts.isParameter(up)) return ts.isParameter(node) ? up : up.parent;
+    while (up.parent && !ts.isBlock(up) && !ts.isFunctionLike(up) && !ts.isForStatement(up) && !ts.isForInStatement(up) && !ts.isForOfStatement(up)) up = up.parent;
+    return up;
+  };
+  const isOwn = node => { for (let up = node; up; up = up.parent) if (own.has(up)) return true; return false; };
   const visit = (node, fn) => { fn(node); ts.forEachChild(node, child => visit(child, fn)); };
   visit(source, node => {
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name) && isCreate(node.initializer)) requires.add(node.name.text);
-    else if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) && node.name.getText(source) === 'require') own.add('require');
+    else if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) && node.name.getText(source) === 'require') own.add(scopeOf(node));
   });
   const understood = node => { // is this mention of a loader a call, a member such as require.resolve, or only a name?
     const up = node.parent;
@@ -93,7 +111,8 @@ export function moduleLoads(file, text) {
       const member = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : null;
       if (!member || !ts.isCallExpression(member.parent) || member.parent.expression !== member) out.computed = true;
     }
-    if (ts.isIdentifier(node) && (node.text === 'createRequire' || (requires.has(node.text) && !own.has(node.text))) && !understood(node)) out.computed = true;
+    if (ts.isIdentifier(node) && (node.text === 'createRequire' || (requires.has(node.text) && !(node.text === 'require' && isOwn(node)))) && !understood(node)) out.computed = true;
+    if (ts.isPropertyAccessExpression(node) && node.name.text === 'createRequire' && !understood(node)) out.computed = true;
     if (isCreate(node) && !understood(node) && !(ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name))) out.computed = true;
     if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword
       && !(ts.isPropertyAccessExpression(node.parent) && META.test(node.parent.name.text))) out.computed = true;
