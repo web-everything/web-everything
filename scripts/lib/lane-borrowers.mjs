@@ -1,0 +1,199 @@
+/**
+ * @file scripts/lib/lane-borrowers.mjs
+ * @description Which copies still borrow from a lane? A copy made with `git clone --shared` or `--reference`, a linked
+ * worktree or a `node_modules` link breaks the moment the lane it points at is deleted. Git keeps no list of such
+ * copies, so `lane-pool.mjs trim` and `remove` look for them here, in the KNOWN places only:
+ *   - the review folders: direct children of the temp folder named `rev<PR>.…` or holding `.we-probe.json`;
+ *   - the lanes of every pool, and the daemons' clones that lie in the pool folders;
+ *   - the checkouts next to the pools: more daemons' clones and the main checkouts;
+ *   - the linked worktrees each lane itself lists, wherever they are.
+ *
+ * ONE RULE: whatever cannot be read, understood or finished in time gives `ok: false`, and the caller keeps every
+ * lane. Only something that is not there (any more) counts as nothing.
+ *
+ * Not seen: a copy in any other place (a session's scratch folder, a subfolder of a checkout's own subfolder); a link
+ * deeper inside a real `node_modules` than one package; a link inside a git folder other than `objects`; a link of
+ * another name that reaches a lane only through a second link; a process that borrows through its environment or only
+ * has its working folder in the lane.
+ */
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { parseGitAlternates } from './lane-git-diet-cleanup.mjs';
+import { isUnderTest } from './under-test.mjs';
+
+export const BORROWER_LOOK_MS = 5 * 60_000;
+/** `LANE_POOL_BORROWER_LOOK_MS` can only shorten the limit: a shorter look keeps lanes, a longer one could run into
+ *  the 30 minutes after which the scheduled trim is killed. */
+export const borrowerLookLimitMs = (env = process.env) => {
+  const raw = env.LANE_POOL_BORROWER_LOOK_MS;
+  return raw && /^\d+$/.test(raw) ? Math.min(Number(raw), BORROWER_LOOK_MS) : BORROWER_LOOK_MS;
+};
+
+const NOT_THERE = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']); // a link that loops leads nowhere
+const ifThere = (read) => { try { return read(); } catch (error) { if (NOT_THERE.has(error.code)) return null; throw error; } };
+const inside = (path, dir) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
+
+/** The path with every link resolved. A last part that does not exist stays as written. */
+function canonical(path) {
+  const rest = [];
+  for (let p = path; ; p = dirname(p)) {
+    const real = ifThere(() => realpathSync.native(p));
+    if (real) return join(real, ...rest);
+    if (dirname(p) === p) return path;
+    rest.unshift(basename(p));
+  }
+}
+
+/** Where the known places are. A test's made-up pool in the temp folder has its own: the folder around that pool, or
+ *  only the pool if it lies directly in the temp folder. */
+export function borrowerPlaces(poolRoot, { env = process.env, tmp = tmpdir() } = {}) {
+  const pool = canonical(poolRoot);
+  const temp = canonical(tmp);
+  if (!isUnderTest(env) || !inside(pool, temp)) return { poolRoot, around: dirname(pool), reviews: canonical('/tmp') }; // /private/tmp on macOS
+  const own = dirname(pool) === temp ? pool : dirname(pool);
+  return { poolRoot, around: own, reviews: own };
+}
+
+/**
+ * @param {{lanes: string[], poolRoot: string, around: string, reviews: string, limitMs?: number, now?: () => number,
+ *   uid?: number}} o  `lanes`: the lanes asked about.
+ * @returns {{ok: true, borrowers: Map<string, string[]>, folders: number} | {ok: false, reason: string}}
+ */
+export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = BORROWER_LOOK_MS, now = Date.now, uid = process.getuid?.() }) {
+  const start = now();
+  const borrowers = new Map(lanes.map((lane) => [lane, []]));
+  let folders = 0;
+  let at = '';
+  try {
+    if (!Number.isFinite(limitMs) || limitMs < 0 || limitMs > BORROWER_LOOK_MS) throw new Error('invalid borrower look limit; inspect configuration before retrying');
+    const checkTime = () => {
+      const elapsed = now() - start;
+      if (!Number.isFinite(elapsed) || elapsed < 0) throw new Error('unreadable borrower look clock; inspect the clock before retrying');
+      if (elapsed > limitMs || limitMs === 0) throw new Error(`not finished after ${Math.round(limitMs / 1000)} s; inspect the named place before retrying`);
+    };
+    const names = lanes.map((lane) => ({ lane, paths: [...new Set([resolve(lane), canonical(resolve(lane))])] }));
+    const note = (copy, target, forms = [target, canonical(target)]) => {
+      for (const { lane, paths } of names) {
+        if (!forms.some((f) => paths.some((p) => inside(f, p)))) continue;
+        if (paths.some((p) => inside(copy, p))) continue; // the lane's own links to itself
+        if (!borrowers.get(lane).includes(copy)) borrowers.get(lane).push(copy);
+      }
+    };
+    const list = (dir) => {
+      at = dir;
+      checkTime();
+      folders++;
+      return ifThere(() => readdirSync(dir, { withFileTypes: true })) || [];
+    };
+    // Follow a store's alternates to the end: a store in another place can itself borrow from a lane.
+    const store = (copy, objects) => {
+      note(copy, objects); // the folder itself can be a link into a lane
+      const chain = new Set([canonical(objects)]);
+      for (const from of chain) {
+        at = from;
+        checkTime();
+        const text = ifThere(() => readFileSync(join(from, 'info', 'alternates')));
+        for (const line of text ? parseGitAlternates(text) : []) {
+          const target = isAbsolute(line) ? line : resolve(from, line);
+          note(copy, target);
+          chain.add(canonical(target));
+        }
+      }
+    };
+    const inspectObjectDirectory = (copy, dir) => {
+      note(copy, dir);
+      store(copy, join(dir, 'objects'));
+      const common = ifThere(() => readFileSync(join(dir, 'commondir'), 'utf8'));
+      if (common === null) return;
+      if (!/^[^\r\n\0]+\r?\n?$/.test(common)) throw new Error('a commondir file that names no git folder');
+      const target = resolve(canonical(dir), common.replace(/\r?\n$/, ''));
+      note(copy, target);
+      store(copy, join(target, 'objects'));
+    };
+    // Links that carry packages or git data are followed to their end. Any other link (test folders are full of links
+    // to system tools) counts only if it names a lane itself.
+    const link = (path, follow = true) => {
+      const text = ifThere(() => readlinkSync(path));
+      if (text === null) return;
+      const target = resolve(dirname(path), text);
+      note(path, target, follow ? undefined : [target]);
+    };
+    // Installed packages: the links, one level deep and in scopes, not what is inside a package.
+    const packages = (dir) => {
+      for (const entry of list(dir)) {
+        if (entry.isSymbolicLink()) link(join(dir, entry.name));
+        else if (entry.isDirectory() && entry.name.startsWith('@')) packages(join(dir, entry.name));
+      }
+    };
+    const there = (path) => ifThere(() => lstatSync(path));
+    // A copy (a checkout, a bare store, a package) is not searched as a whole. Of its folders, only those that are
+    // copies themselves are looked at. Any other folder is searched completely, and so is a review folder (`whole`),
+    // whatever lies in its root. The real path is used from the start: relative links are read from there.
+    const look = (place, whole = false) => {
+      const top = canonical(place);
+      const todo = [top];
+      while (todo.length) {
+        const dir = todo.pop();
+        const entries = list(dir);
+        const has = new Set(entries.map((e) => e.name));
+        const bare = has.has('HEAD') && has.has('objects');
+        if (bare) inspectObjectDirectory(dir, dir);
+        const copy = !(whole && dir === top) && (bare || has.has('.git') || has.has('package.json'));
+        for (const entry of entries) {
+          const path = join(dir, entry.name);
+          at = path;
+          if (entry.isSymbolicLink()) {
+            link(path, entry.name === '.git' || entry.name === 'node_modules');
+            if (entry.name === '.git') inspectObjectDirectory(dir, canonical(path));
+          } else if (entry.name === '.git' && entry.isFile()) {
+            const text = ifThere(() => readFileSync(path, 'utf8'));
+            const target = text === null ? null : /^gitdir: ([^\r\n]+)\r?\n?$/.exec(text)?.[1];
+            if (target === undefined) throw new Error('a .git file that names no git folder');
+            if (target) inspectObjectDirectory(dir, resolve(dir, target));
+          } else if (entry.isDirectory()) {
+            if (entry.name === '.git') inspectObjectDirectory(dir, path);
+            else if (entry.name === 'node_modules') packages(path);
+            else if (!copy || there(join(path, '.git')) || there(join(path, 'node_modules'))) todo.push(path);
+          }
+        }
+      }
+    };
+
+    for (const lane of lanes) {
+      const admin = join(canonical(lane), '.git', 'worktrees');
+      for (const { name } of list(admin)) {
+        at = join(admin, name);
+        const text = ifThere(() => readFileSync(join(admin, name, 'gitdir'), 'utf8'));
+        if (text === null) continue;
+        if (!/^[^\r\n\0]+\r?\n?$/.test(text)) throw new Error('a worktree gitdir file that names no folder');
+        const copy = dirname(resolve(join(admin, name), text.replace(/\r?\n$/, '')));
+        if (there(copy)) note(canonical(copy), lane);
+      }
+    }
+    // Lanes and other checkouts below `dir`, `deep` levels down.
+    const checkouts = (dir, deep) => {
+      for (const entry of list(dir)) {
+        const path = join(dir, entry.name);
+        const lane = /^lane-\d+$/.test(entry.name);
+        if (lane || there(join(path, '.git'))) look(path);
+        if (deep && !lane && !entry.isFile()) checkouts(path, deep - 1);
+      }
+    };
+    checkouts(poolRoot, 2); // <pool>/lane-1, <pool>/code, <pool>/<name>/code
+    checkouts(around, 0);
+    for (const entry of list(reviews)) {
+      const dir = join(reviews, entry.name);
+      if (!entry.isDirectory()) continue;
+      at = dir;
+      // Reviewers run as this user, so a folder of another user is not a review folder.
+      const stat = there(dir);
+      if (!stat || (uid !== undefined && stat.uid !== uid)) continue;
+      if (/^rev\d+\./.test(entry.name) || there(join(dir, '.we-probe.json'))) look(dir, true);
+    }
+    checkTime(); // the last folder counts too
+    return { ok: true, borrowers, folders };
+  } catch (error) {
+    return { ok: false, reason: `the look for borrowers failed at ${at || 'its start'}: ${String(error.message).split('\n')[0].slice(0, 300)}` };
+  }
+}

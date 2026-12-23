@@ -54,6 +54,7 @@ export function scheduledLaneMaintenance({
         if (Number.isInteger(max) && max >= 0) args.push(`--max=${max}`);
         trim = JSON.parse(String(exec(process.execPath, args, options)));
         if (!Array.isArray(trim?.removed) || !trim.removed.every(Number.isSafeInteger)) throw Error('invalid trim report');
+        if (trim.lookFailed) errors.push(`trim removed nothing: ${safeMessage(trim.lookFailed)}`);
       } catch (error) { trim = null; errors.push(`trim: ${safeMessage(error)}`); }
       // Schedule only trim, which holds lane claims. GC's host lock does not exclude
       // concurrent lane acquisition, and no shared filesystem claim primitive is exposed.

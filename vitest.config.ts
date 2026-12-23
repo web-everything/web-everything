@@ -260,6 +260,7 @@ export default defineConfig({
       // #4025 — same tier: real throwaway origin/reference/pool, real spawned `lane-pool.mjs trim`/`provision`
       // children.
       'scripts/__tests__/lane-pool-trim.test.mjs',
+      'scripts/__tests__/lane-pool-borrowers.test.mjs', // same tier: real spawned `trim`/`remove` on a throwaway pool
       'scripts/__tests__/lane-pool-acquirable-growth-cap.test.mjs',
       // #3383 — same tier: real throwaway origin/reference/pool, real spawned `lane-pool.mjs` acquire/provision
       // children, a PATH git shim for the remote-probe-failure case (mirrors its growth-cap sibling above).
