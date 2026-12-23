@@ -103,6 +103,24 @@ describe('what counts as borrowing', () => {
     expect(of(lane)).toEqual([join(review, 'common'), join(review, 'file'), join(review, 'packages', 'node_modules')]);
   });
 
+  it('relative alternates and worktree entries that step back with `..` behind a link', () => {
+    const spare = join(poolRoot, 'one', 'spare');
+    mkdirSync(spare);
+    link(spare, join(review, 'x', 'via'));
+    alternates(join(review, 'x'), '../../via/../lane-1/.git/objects');
+    const tree = join(base, 'elsewhere', 'deep', 'tree');
+    put(join(tree, '.git'), 'gitdir: x\n');
+    link(join(base, 'elsewhere', 'deep'), join(lane, '.git', 'worktrees', 'w', 'via'));
+    put(join(lane, '.git', 'worktrees', 'w', 'gitdir'), 'via/../deep/tree/.git\n');
+    expect(of(lane)).toEqual([tree, join(review, 'x')]);
+  });
+
+  it('a .git file that ends in several newlines counts; a .git that leads to a device is no doubt', () => {
+    put(join(review, 'x', '.git'), `gitdir: ${join(lane, '.git')}\r\n\n`);
+    link('/dev/null', join(review, 'y', '.git'));
+    expect(of(lane)).toEqual([join(review, 'x')]);
+  });
+
   it('a copy that names the lane through another path', () => {
     link(poolRoot, join(base, 'alias'));
     alternates(join(review, 'x'), join(base, 'alias', 'one', 'lane-1', '.git', 'objects'));

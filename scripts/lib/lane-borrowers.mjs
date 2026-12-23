@@ -86,6 +86,15 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       folders++;
       return ifThere(() => readdirSync(dir, { withFileTypes: true })) || [];
     };
+    // The path a link or a git file names. It is not tidied as text before it is followed: behind a link, `..` steps
+    // back from where that link leads.
+    const named = (from, text) => (isAbsolute(text) ? text : `${from}${sep}${text}`);
+    // Follow it to the end and note both where it leads and what it says.
+    const follow = (copy, path) => {
+      const real = canonical(path);
+      note(copy, real, [resolve(path), real]);
+      return real;
+    };
     // Follow a store's alternates to the end: a store in another place can itself borrow from a lane.
     const store = (copy, objects) => {
       note(copy, objects); // the folder itself can be a link into a lane
@@ -95,20 +104,11 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
         checkTime();
         const text = ifThere(() => readFileSync(join(from, 'info', 'alternates')));
         for (const line of text ? parseGitAlternates(text) : []) {
-          const target = isAbsolute(line) ? line : resolve(from, line);
-          note(copy, target);
-          chain.add(canonical(target));
+          const path = named(from, line);
+          chain.add(follow(copy, path));
+          chain.add(canonical(resolve(path))); // also the store the tidied text names
         }
       }
-    };
-    // The path a link or a git file names. It is not tidied as text before it is followed: behind a link, `..` steps
-    // back from where that link leads.
-    const named = (from, text) => (isAbsolute(text) ? text : `${from}${sep}${text}`);
-    // Follow it to the end and note both where it leads and what it says.
-    const follow = (copy, path) => {
-      const real = canonical(path);
-      note(copy, real, [resolve(path), real]);
-      return real;
     };
     const inspectObjectDirectory = (copy, dir) => {
       note(copy, dir);
@@ -124,10 +124,10 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
       const stat = ifThere(() => statSync(path));
       if (!stat) return; // a link that leads nowhere
       if (stat.isDirectory()) return inspectObjectDirectory(copy, path);
-      if (!stat.isFile()) throw new Error('a .git that is neither a folder nor a file');
+      if (!stat.isFile()) return; // a device or a pipe: git cannot use it, and reading it could hang
       const text = ifThere(() => readFileSync(path, 'utf8'));
       if (text === null) return;
-      const gitdir = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(text)?.[1];
+      const gitdir = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(text)?.[1]; // git drops every line end at the end
       if (gitdir === undefined) throw new Error('a .git file that names no git folder');
       inspectObjectDirectory(copy, follow(copy, named(copy, gitdir)));
     };
@@ -181,8 +181,8 @@ export function findLaneBorrowers({ lanes, poolRoot, around, reviews, limitMs = 
         const text = ifThere(() => readFileSync(join(admin, name, 'gitdir'), 'utf8'));
         if (text === null) continue;
         if (!/^[^\r\n\0]+\r?\n?$/.test(text)) throw new Error('a worktree gitdir file that names no folder');
-        const copy = dirname(resolve(join(admin, name), text.replace(/\r?\n$/, '')));
-        if (there(copy)) note(canonical(copy), lane);
+        const copy = canonical(dirname(named(join(admin, name), text.replace(/\r?\n$/, ''))));
+        if (there(copy)) note(copy, lane);
       }
     }
     // Lanes and other checkouts below `dir`, `deep` levels down.
