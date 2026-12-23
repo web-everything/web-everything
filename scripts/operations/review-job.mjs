@@ -185,9 +185,12 @@ export const DEFERRED_NO_LANE = 'deferred-no-lane';
 export const BLOCKED_ON_INFRA = 'blocked-on-infra';
 const LANE_DEFERRALS_LABEL = 'lane-deferrals:';
 
-/** Hard ceiling on one review-loop round. Measured jurors: correctness ~333s, security ~112s on average; the
- *  slowest recent wrapper sessions ran ~21 min end to end. 45 min is a hang, not a slow review. */
-export const DEFAULT_LOOP_TIMEOUT_MS = 45 * 60 * 1000;
+/** Hard ceiling on one review-loop round, derived 2026-12-23: 40 min (a juror with tools, JUDGE_TOOL_TIMEOUT_MS in
+ *  we:scripts/lib/judge-spawn.mjs) + 20 min (the advisory shadow that follows it, JUDGE_TIMEOUT_MS) + 15 min (the label
+ *  reserve, LABEL_SWAP_DEADLINE_RESERVE_MS in we:scripts/operations/review-pr-io.mjs) = 75 min. The label cutoff then
+ *  falls at 60 min, after both jurors. The former 45 min killed a review whose jurors had already answered.
+ *  Never raise one of these numbers alone; the readers that call an older review stuck or abandoned follow this one. */
+export const DEFAULT_LOOP_TIMEOUT_MS = 75 * 60 * 1000;
 export const LOOP_TIMEOUT_ENV = 'WE_REVIEW_JOB_TIMEOUT_MS';
 
 /** @param {object} [env] @returns {number} */

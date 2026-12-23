@@ -3,7 +3,7 @@
 // unknown run evidence (review-unfinished / scan-capped). A trusted result comment bound to the exact
 // head settles those two reasons; a recorded break still sends back; missing evidence still fails closed.
 import { describe, expect, it, vi } from 'vitest';
-import { readDrainRedTeamEvidence, settleUnknownEvidenceByComment, UNREAD_SETTLE_MARGIN_MS, RUN_MTIME_SLACK_MS } from '../drain-red-team-evidence.mjs';
+import { readDrainRedTeamEvidence, settleUnknownEvidenceByComment, UNREAD_SETTLE_MARGIN_MS, RUN_MTIME_SLACK_MS, ABANDONED_REVIEW_AFTER_MS } from '../drain-red-team-evidence.mjs';
 import { createDrainMergeStrategy } from '../drain-merge-strategy.mjs';
 import { resolveMergeDeliveryPolicy } from '../merge-delivery-policy.mjs';
 
@@ -414,7 +414,7 @@ describe('R622 abandoned startable crashes after the result comment', () => {
   const HOUR = 3600e3, now = T + 24 * HOUR;
   it.each([
     { name: 'quiet verdictless terminal crash settles without a head', extra: {}, mtime: T + 12 * HOUR, ok: true },
-    { name: 'crash quiet for less than the horizon stays held', extra: {}, mtime: now - HOUR + 1, ok: false },
+    { name: 'crash quiet for less than the horizon stays held', extra: {}, mtime: now - ABANDONED_REVIEW_AFTER_MS + 1, ok: false },
     { name: 'crash with a pending step stays held', extra: { pending: { kind: 'confirm' } }, ok: false },
     { name: 'crash with resumeOf stays held', extra: { resumeOf: 'review-pr-original' }, ok: false },
     { name: 'crash with resumedAt stays held', extra: { resumedAt: new Date(T + 11 * HOUR).toISOString() }, ok: false },
@@ -471,8 +471,8 @@ describe('R622 review follow-ups: decided-run guard, liveness, id universe, cach
     const live = mtime => ({ 'review-pr-live': { mtime, run: rec() } }); // no verdict yet, started 2h before the comment
     it('written within the abandon horizon stays held; quiet for the whole horizon settles; the boundary is inclusive', () => {
       expect(settle(reader(live(T - 60e3)))).toMatchObject({ ok: false, reason: 'review-unfinished' });
-      expect(settle(reader(live(T - HOUR + 1)))).toMatchObject({ ok: false, reason: 'review-unfinished' });
-      expect(settle(reader(live(T - HOUR)))).toMatchObject({ ok: true, settledByComment: 'review-unfinished' });
+      expect(settle(reader(live(T - ABANDONED_REVIEW_AFTER_MS + 1)))).toMatchObject({ ok: false, reason: 'review-unfinished' });
+      expect(settle(reader(live(T - ABANDONED_REVIEW_AFTER_MS)))).toMatchObject({ ok: true, settledByComment: 'review-unfinished' });
       expect(settle(reader(live(T - 3 * HOUR)))).toMatchObject({ ok: true });
     });
     it('one recently written unfinished run among quiet ones keeps the hold', () => {
@@ -611,8 +611,8 @@ describe('R639 present-verdict check, capped-scan settlement through the complet
     });
     it('an unread same-head review that may still be running (no verdict, written inside the abandon horizon) holds; once quiet it settles', () => {
       expect(settle(reader({ ...decoys(), 'review-pr-live': { mtime: T - 60e3, run: rec() } }))).toMatchObject({ ok: false, reason: 'scan-capped' });
-      expect(settle(reader({ ...decoys(), 'review-pr-live': { mtime: T - HOUR + 1, run: rec() } }))).toMatchObject({ ok: false, reason: 'scan-capped' });
-      expect(settle(reader({ ...decoys(), 'review-pr-live': { mtime: T - HOUR, run: rec() } }))).toMatchObject({ ok: true });
+      expect(settle(reader({ ...decoys(), 'review-pr-live': { mtime: T - ABANDONED_REVIEW_AFTER_MS + 1, run: rec() } }))).toMatchObject({ ok: false, reason: 'scan-capped' });
+      expect(settle(reader({ ...decoys(), 'review-pr-live': { mtime: T - ABANDONED_REVIEW_AFTER_MS, run: rec() } }))).toMatchObject({ ok: true });
     });
     it('review-unfinished keeps its own unread-boundary margin', () => {
       const bounds = { unfinishedStartedAt: T - HOUR, unreadBoundaryAt: T - 30 * 60e3 };

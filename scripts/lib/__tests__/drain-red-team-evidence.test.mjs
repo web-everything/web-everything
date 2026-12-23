@@ -2310,7 +2310,7 @@ describe('abandoned and start-less review runs have a defined outcome', () => {
   it.each(both)('%s ignores a run that crashed before its read step once it is abandoned', (_name, reader) => {
     const f = fixture();
     const { accepted, args } = setup(f, a => ({ op: 'review-pr', input: a.input, verdict: null, pending: null, effects: [], findings: {} }), 20_000);
-    const result = reader({ ...args, now: 20_000 + HOUR });
+    const result = reader({ ...args, now: 20_000 + ABANDONED_REVIEW_AFTER_MS });
     expect(result.ok).not.toBe(false);
     expect(result.newest ?? result.loopPayload).toEqual(accepted);
   });
@@ -2318,7 +2318,7 @@ describe('abandoned and start-less review runs have a defined outcome', () => {
     const f = fixture();
     const { accepted, args } = setup(f, a => ({ ...a, verdict: null, ...started(15_000) }), 20_000);
     expect(reader({ ...args, now: 20_000 + 60_000 })).toEqual({ ok: false, reason: 'review-unfinished' });
-    const result = reader({ ...args, now: 20_000 + HOUR });
+    const result = reader({ ...args, now: 20_000 + ABANDONED_REVIEW_AFTER_MS });
     expect(result.ok).not.toBe(false);
     expect(result.newest ?? result.loopPayload).toEqual(accepted);
   });

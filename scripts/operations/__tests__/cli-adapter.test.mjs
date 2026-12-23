@@ -6,6 +6,9 @@ import { notApplied, retryableWarning } from '../effect-executor.mjs';
 import { createRegistry, op } from '../registry.mjs';
 import { createMemoryRunStore, isRunRecordTerminal } from '../run-store.mjs';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { judgeSpawn } from '../../lib/judge-spawn.mjs';
 import { judge as judgeStep, effect } from '../step-kinds.mjs';
 
@@ -160,6 +163,38 @@ describe('driveRun permanent guard refusal', () => {
     expect(guard).toHaveBeenCalledTimes(1);
     expect(note).not.toHaveBeenCalled();
   });
+});
+
+it('a juror with tools killed at its own 40-minute bound ends the review without a verdict, never as an accept', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'juror-bound-'));
+  const lane = join(base, '.lanes', 'web-everything', 'lane-3');
+  mkdirSync(lane, { recursive: true });
+  vi.useFakeTimers();
+  try {
+    const registry = createRegistry();
+    registry.register(op('tool-seat', { input: { head: { type: 'string' } }, judge: judgeStep({ request: () => ({ lens: 'security',
+      providerName: 'claude', model: 'sonnet', mandate: 'check', input: 'diff', shape: { type: 'object' }, allowedTools: ['Read'] }) }) }));
+    const store = createMemoryRunStore();
+    const run = startRun({ op: 'tool-seat', id: 'tool-run', input: { head: 'a'.repeat(40) }, registry });
+    const kill = vi.fn();
+    const spawnFn = () => {
+      const child = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), { end() {} });
+      child.kill = signal => { kill(signal); queueMicrotask(() => child.emit('close', null, 'SIGKILL')); };
+      return child;
+    };
+    const ended = driveRun({ run, registry, store, judge: r => judgeSpawn({ ...r, cwd: lane, spawnFn, retries: 0, log() {} }), log() {} });
+    await vi.advanceTimersByTimeAsync(40 * 60_000 - 1);
+    expect(kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const out = await ended;
+    expect(kill).toHaveBeenCalledWith('SIGKILL');
+    expect(out.stopped).toBe('juror-timeout');
+    expect(store.read(run.id).seatTimeouts).toEqual([expect.objectContaining({ lens: 'security', timeoutMs: 40 * 60_000 })]);
+    const seat = store.read(run.id).seatTimeouts[0];
+    expect(classifyReviewLoopOutcome({ stopped: out.stopped, runId: run.id, ...seat }))
+      .toMatchObject({ outcome: 'blocked-on-infra', reason: 'juror-timeout', verdict: null, timeoutMs: 40 * 60_000 });
+  } finally { vi.useRealTimers(); rmSync(base, { recursive: true, force: true }); }
 });
 
  it.each([false, true])('names a sleeping juror timeout and retains pending seats (parallel=%s)', async parallelJudges => {

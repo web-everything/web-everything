@@ -20,7 +20,10 @@ import {
   classifyReviewLoopOutcome, crashLabelFromLoop, loopFailureLabel, createReviewJobIo, decideJobClaim, dispatchReviewByMode, dispatchReviewJob,
   jobRecordToAgentRow, laneCooloffActive, listAgentsWithReviewJobs, listReviewJobAgents, nextLaneDeferral,
   parseReviewLoopStdout, readJobRecord, resolveReviewDispatchMode, runReviewJob, writeJobRecord,
+  DEFAULT_LOOP_TIMEOUT_MS, resolveLoopTimeoutMs,
 } from '../review-job.mjs';
+import { resolveLabelSwapCutoff } from '../review-pr-io.mjs';
+import { JUDGE_TIMEOUT_MS, JUDGE_TOOL_TIMEOUT_MS } from '../../lib/judge-spawn.mjs';
 import { assessLiveness, bindAgents } from '../../conveyor/reconcile-core.mjs';
 import { deriveReviewStatus, tagReviewStatus } from '../../conveyor/review-status-tag.mjs';
 import { defaultReadAgents } from '../../conveyor/reconcile-pass.mjs';
@@ -785,6 +788,16 @@ describe('CLI exit evidence', () => {
     setSlug('../invalid');
     expect(() => proc.emit('exit', 1)).not.toThrow();
   });
+});
+
+// Nobody may raise one of these numbers alone: a finished answer that no longer fits the review is thrown away.
+it('gives the whole review room for a juror with tools, the shadow after it and the label reserve', () => {
+  const deadline = 1_795_000_000_000;
+  const reserve = deadline - resolveLabelSwapCutoff({ WE_REVIEW_LOOP_DEADLINE_AT: String(deadline), WE_REVIEW_LOOP_TIMEOUT_MS: String(DEFAULT_LOOP_TIMEOUT_MS) });
+  expect(reserve).toBe(15 * 60_000);
+  expect(DEFAULT_LOOP_TIMEOUT_MS).toBeGreaterThanOrEqual(JUDGE_TOOL_TIMEOUT_MS + JUDGE_TIMEOUT_MS + reserve);
+  expect(DEFAULT_LOOP_TIMEOUT_MS).toBe(75 * 60_000);
+  expect(resolveLoopTimeoutMs({})).toBe(DEFAULT_LOOP_TIMEOUT_MS);
 });
 
 it('classifies juror-timeout and writes the named seat to the ended record', () => {
