@@ -24,6 +24,7 @@ export default {
       const { sweepAdvisoryLabels } = await load(SWEEP);
       const { renderRedTeamComment } = await load('scripts/operations/review-extra-seats.mjs');
       const { CONSTELLATION_REPOS } = await load('scripts/lib/constellation-repos.mjs');
+      const { ABANDONED_REVIEW_AFTER_MS } = await load('scripts/lib/drain-red-team-evidence.mjs');
       const repo = CONSTELLATION_REPOS.we.slug, pr = 42;
       const head = 'a'.repeat(40), old = 'b'.repeat(40);
       const startedAt = Date.parse('2026-10-10T10:00:00Z');
@@ -40,7 +41,7 @@ export default {
         const live = { ...listed, state: 'OPEN', headRefOid: head, comments };
         const evidence = { ok: false, reason: 'review-unfinished', settleBounds: {
           unfinishedStartedAt: startedAt, unfinishedActiveAt: startedAt,
-          evaluatedAt: startedAt + (active ? 30 : 61) * 60_000, unfinishedUndecided: true,
+          evaluatedAt: startedAt + (active ? 30 * 60_000 : ABANDONED_REVIEW_AFTER_MS + 60_000), unfinishedUndecided: true,
           completeHeadRead: query => { scans.push(query); return { complete, blocked }; },
         } };
         const out = sweepAdvisoryLabels({ repo, listPrs: () => [listed],
@@ -69,7 +70,7 @@ export default {
             `${name}: pending hold targeted the wrong PR or labels`);
         }
       };
-      replay({ name: 'published clean result after more than one quiet hour' });
+      replay({ name: 'published clean result after more than the quiet limit' });
       replay({ name: 'active unfinished review stays pending', active: true, expected: 'red-team:pending' });
       replay({ name: 'missing result stays pending', comments: [], expected: 'red-team:pending' });
       replay({ name: 'other-head result stays pending', comments: [{ ...result,

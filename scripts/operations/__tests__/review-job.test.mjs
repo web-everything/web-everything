@@ -20,7 +20,11 @@ import {
   classifyReviewLoopOutcome, crashLabelFromLoop, loopFailureLabel, createReviewJobIo, decideJobClaim, dispatchReviewByMode, dispatchReviewJob,
   jobRecordToAgentRow, laneCooloffActive, listAgentsWithReviewJobs, listReviewJobAgents, nextLaneDeferral,
   parseReviewLoopStdout, readJobRecord, resolveReviewDispatchMode, runReviewJob, writeJobRecord,
+  DEFAULT_LOOP_TIMEOUT_MS, LOOP_TIMEOUT_ENV, resolveLoopTimeoutMs,
 } from '../review-job.mjs';
+import { resolveLabelSwapCutoff } from '../review-pr-io.mjs';
+import { JUDGE_TIMEOUT_MS, JUDGE_TOOL_TIMEOUT_MS } from '../../lib/judge-spawn.mjs';
+import { ABANDONED_REVIEW_AFTER_MS } from '../../lib/drain-red-team-evidence.mjs';
 import { assessLiveness, bindAgents } from '../../conveyor/reconcile-core.mjs';
 import { deriveReviewStatus, tagReviewStatus } from '../../conveyor/review-status-tag.mjs';
 import { defaultReadAgents } from '../../conveyor/reconcile-pass.mjs';
@@ -785,6 +789,36 @@ describe('CLI exit evidence', () => {
     setSlug('../invalid');
     expect(() => proc.emit('exit', 1)).not.toThrow();
   });
+});
+
+// Nobody may raise one of these numbers alone: a finished answer that no longer fits the review is thrown away.
+it('gives the whole review room for a juror with tools, the shadow after it and the label reserve', () => {
+  const deadline = 1_795_000_000_000;
+  const reserve = deadline - resolveLabelSwapCutoff({ WE_REVIEW_LOOP_DEADLINE_AT: String(deadline), WE_REVIEW_LOOP_TIMEOUT_MS: String(DEFAULT_LOOP_TIMEOUT_MS) });
+  expect(reserve).toBe(15 * 60_000);
+  expect(DEFAULT_LOOP_TIMEOUT_MS).toBeGreaterThanOrEqual(JUDGE_TOOL_TIMEOUT_MS + JUDGE_TIMEOUT_MS + reserve);
+  expect(DEFAULT_LOOP_TIMEOUT_MS).toBe(75 * 60_000);
+  expect(resolveLoopTimeoutMs({})).toBe(DEFAULT_LOOP_TIMEOUT_MS);
+});
+
+// Another process clears a review record that is quiet for ABANDONED_REVIEW_AFTER_MS, so no review may run past it.
+it.each([
+  ['one millisecond above the horizon', ABANDONED_REVIEW_AFTER_MS + 1, DEFAULT_LOOP_TIMEOUT_MS, true],
+  ['four hours', 240 * 60_000, DEFAULT_LOOP_TIMEOUT_MS, true],
+  ['exactly the horizon', ABANDONED_REVIEW_AFTER_MS, ABANDONED_REVIEW_AFTER_MS, false],
+  ['a shorter limit', 50 * 60_000, 50 * 60_000, false],
+  ['an unreadable value', 'ninety', DEFAULT_LOOP_TIMEOUT_MS, false],
+  ['an endless value', 'Infinity', DEFAULT_LOOP_TIMEOUT_MS, false],
+])('a review started with %s as its limit never runs past the abandoned-review horizon', (_name, value, used, refused) => {
+  const lines = [];
+  const { io, calls } = fakeIo({ log: line => lines.push(line) });
+  vi.stubEnv(LOOP_TIMEOUT_ENV, String(value));
+  try { runReviewJob({ pr: 10, repo: REPO, pid: 99 }, io); } finally { vi.unstubAllEnvs(); }
+  const given = calls.find(c => c[0] === 'loop')[1].timeoutMs;
+  expect(given).toBe(used);
+  expect(given).toBeLessThanOrEqual(ABANDONED_REVIEW_AFTER_MS);
+  expect(calls.find(c => c[0] === 'report' && c[1] === 'started')[2].timeoutMs).toBe(used);
+  expect(lines.filter(line => line.includes(`refused a review limit of ${value}ms`) && line.includes('abandoned'))).toHaveLength(refused ? 1 : 0);
 });
 
 it('classifies juror-timeout and writes the named seat to the ended record', () => {

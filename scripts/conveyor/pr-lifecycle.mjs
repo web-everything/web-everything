@@ -20,7 +20,8 @@ export const LIFECYCLE_STATES = Object.freeze([
     owner: 'ci-queue-watch', maxTimeInState: 2 * HOUR, renderLabels: [] },
   { state: 'IN-REVIEW', derivedFrom: ['review-run', 'verdict:pending', 'facts.sessions'],
     next: ['READY-TO-MERGE', 'NEEDS-RULING', 'NEEDS-OPERATOR', 'FIXING', 'STUCK', 'CLOSED'],
-    owner: 'review-daemon', maxTimeInState: 45 * MIN, renderLabels: ['review:pending'] },
+    // The whole-review limit (DEFAULT_LOOP_TIMEOUT_MS in we:scripts/operations/review-job.mjs); a test ties the two.
+    owner: 'review-daemon', maxTimeInState: 75 * MIN, renderLabels: ['review:pending'] },
   { state: 'FIXING', derivedFrom: ['verdict:changes', 'send-back', 'facts.sessions'],
     next: ['WAITING-CI', 'IN-REVIEW', 'HANDED-OFF', 'STUCK', 'NEEDS-OPERATOR', 'CLOSED'],
     owner: 'fix-dispatch-daemon', maxTimeInState: 2 * HOUR, renderLabels: ['review:changes'] },

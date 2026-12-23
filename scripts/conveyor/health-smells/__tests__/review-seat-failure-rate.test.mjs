@@ -48,7 +48,7 @@ describe('review-seat-failure-rate', () => {
   });
 
   it('counts a legacy stopped seat (no failure row) once it is past the in-flight allowance, but not a seat still running', () => {
-    expect(summarizeSeatFailures([legacyFailedRun(60)], { now, windowMs: 3 * 3_600_000 }).failed).toBe(1);
+    expect(summarizeSeatFailures([legacyFailedRun(62)], { now, windowMs: 3 * 3_600_000 }).failed).toBe(1);
     expect(summarizeSeatFailures([legacyFailedRun(2)], { now, windowMs: 3 * 3_600_000 }).failed).toBe(0);
   });
 

@@ -40,6 +40,7 @@ import {
   judgeSpawn,
   assertLaneCwd,
   JUDGE_TIMEOUT_MS,
+  JUDGE_TOOL_TIMEOUT_MS,
   JudgeTimeoutError,
   JudgeBudgetError,
   laneRootOf,
@@ -880,6 +881,74 @@ describe('judgeSpawn — the one function a `judge` step calls, exercised over a
   it('defaults to a bound at least twice the longest run that survived the old wall', async () => {
     expect(JUDGE_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * 470_000);
     expect(JUDGE_TIMEOUT_MS).toBe(20 * 60 * 1000);
+  });
+
+  // Re-derived 2026-12-23: 23 of the last 97 security spawns died at 20 minutes; the longest that finished took 1179 s.
+  it('gives a juror with tools at least twice the longest run that survived the 20-minute wall', () => {
+    expect(JUDGE_TOOL_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * 1_179_000);
+    expect(JUDGE_TOOL_TIMEOUT_MS).toBe(40 * 60 * 1000);
+  });
+
+  describe('which bound a juror gets when the caller names none', () => {
+    const MIN = 60_000;
+    // A lane on disk that is not the driver's: a juror with tools is refused anywhere else.
+    let base;
+    let lane;
+    beforeEach(() => {
+      base = mkdtempSync(join(tmpdir(), 'judge-bound-'));
+      lane = join(base, '.lanes', 'web-everything', 'lane-3');
+      mkdirSync(lane, { recursive: true });
+      vi.useFakeTimers();
+    });
+    afterEach(() => { vi.useRealTimers(); rmSync(base, { recursive: true, force: true }); });
+
+    const start = (opts) => {
+      const kill = vi.fn();
+      const spawnFn = () => ({
+        stdout: { on: () => {} }, stderr: { on: () => {} }, stdin: { on: () => {}, end: () => {} }, on: () => {}, kill,
+      });
+      const ended = judgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, sessionId: SID, spawnFn, retries: 0, log() {}, ...opts })
+        .then(() => null, (e) => e);
+      return { kill, ended };
+    };
+    const runsFor = async ({ kill, ended }, minutes) => {
+      await vi.advanceTimersByTimeAsync(minutes * MIN - 1);
+      expect(kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(kill).toHaveBeenCalledWith('SIGKILL');
+      await vi.advanceTimersByTimeAsync(5000);
+      const err = await ended;
+      expect(err).toBeInstanceOf(JudgeTimeoutError);
+      expect(err.timeoutMs).toBe(minutes * MIN);
+    };
+
+    it('with tools: alive at 20 minutes, killed at 40', async () => {
+      const juror = start({ cwd: lane, allowedTools: ['Read', 'Bash'] });
+      await vi.advanceTimersByTimeAsync(0);
+      await runsFor(juror, 40);
+    });
+
+    it.each([[null], [undefined]])('without tools (%j): killed at 20 minutes', async (allowedTools) => {
+      await runsFor(start({ allowedTools }), 20);
+    });
+
+    it('an empty tool list never starts a juror, so it gets no bound at all', async () => {
+      const spawnFn = vi.fn();
+      const { ended } = start({ cwd: lane, allowedTools: [], spawnFn });
+      expect((await ended).message).toMatch(/non-empty array, or null/);
+      expect(spawnFn).not.toHaveBeenCalled();
+    });
+
+    it('an explicit bound wins with and without tools', async () => {
+      await runsFor(start({ cwd: lane, allowedTools: ['Read'], timeoutMs: 7 * MIN }), 7);
+      await runsFor(start({ timeoutMs: 50 * MIN }), 50);
+    });
+
+    it('an explicit 0 still means no bound', async () => {
+      const juror = start({ cwd: lane, allowedTools: ['Read'], timeoutMs: 0 });
+      await vi.advanceTimersByTimeAsync(24 * 60 * MIN);
+      expect(juror.kill).not.toHaveBeenCalled();
+    });
   });
 
   it('reports a missing binary as a start failure naming the CLI', async () => {
