@@ -30,6 +30,14 @@ const isRedTeamMissing = result => result?.status === 'hold' && result.id === 'r
 const blocking = r => r.status === 'hold' || r.status === 'fail-closed';
 const isWorkflowTouchHold = r => r.id === 'review-acceptance' && r.status === 'hold'
   && /^human-only: the diff at [0-9a-f]{9} touches \.github\/(?:workflows|actions)\//.test(r.reason);
+const isHumanReviewHold = r => r.status === 'hold' && HUMAN_REVIEW_HOLD_GATES.includes(r.id);
+/**
+ * The one rule both classifiers below share: does this blocking row wait only for the review or its clearance?
+ * A missing or pending red-team check is produced by that same review, so it counts beside a human review hold.
+ * On its own it keeps the candidacy rules (`classifyMergeGateHold`). Two copies of this rule once disagreed: the
+ * planner then owed such a PR neither a review nor a repair (PR #7927), or a repair no code change could satisfy.
+ */
+const reviewOwnedAmong = holds => r => isHumanReviewHold(r) || (isRedTeamMissing(r) && holds.some(isHumanReviewHold));
 // The evaluator wraps both main-CI failures and manual freezes in `(freeze: ...)`.
 // Only combineRedMain's explicit manual origin can be cleared by the shared document.
 const manualFreeze = r => r.id === 'red-main-freeze' && r.status === 'hold'
@@ -177,16 +185,14 @@ export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdi
     const verdict = readVerdict({ jobId, prNumber });
     if (verdict?.error || verdict?.num !== prNumber || !verdict?.head_sha
       || verdict.head_sha.toLowerCase() !== headSha.toLowerCase() || verdict.ok !== false) return unchanged;
-    // Workflow protection is review-owned only with job/step proof and exactly the workflow-touch hold.
+    // Workflow protection is review-owned only with job/step proof and exactly one workflow-touch hold.
     // Keep the failed conclusion: this annotation grants review admission, never merge clearance.
     if (verdict.workflowEditProtection === true) {
       const holds = verdict.results?.filter(blocking);
-      // The review produces the head's red-team check, so a missing or pending red-team check stays review-owned
-      // alongside the workflow-touch hold; any other extra hold is a real blocker.
+      // Other holds may stand beside it only when they too wait for the review; any other hold is a real blocker.
       if (!Array.isArray(labels) || labels.some(l => typeof (typeof l === 'string' ? l : l?.name) !== 'string')
-        || !holds?.length || holds.length > 2
-        || holds.filter(isWorkflowTouchHold).length !== 1
-        || !holds.every(h => isWorkflowTouchHold(h) || isRedTeamMissing(h))) return unchanged;
+        || !holds?.length || holds.filter(isWorkflowTouchHold).length !== 1
+        || !holds.every(reviewOwnedAmong(holds))) return unchanged;
       const replacement = { ...row, mergeGateReviewHold: {
         holds: [...holds.map(r => r.id), 'workflow-edit-protection'], jobId,
       } };
@@ -197,7 +203,7 @@ export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdi
     if (!classification.excused) {
       const holds = verdict.results?.filter(blocking) ?? [];
       // Card 273, #5157: annotation rides on candidacyHoldIsNotCiFailure; off never annotates.
-      if (holds.length && holds.every(r => r.status === 'hold' && HUMAN_REVIEW_HOLD_GATES.includes(r.id))) {
+      if (holds.length && holds.every(reviewOwnedAmong(holds))) {
         const replacement = { ...row, mergeGateReviewHold: { holds: holds.map(r => r.id), jobId } };
         return { rows: rows.map(r => r === row ? replacement : r), excused: false, reviewHold: true };
       }
@@ -251,8 +257,7 @@ export function annotateMergeGateAdmission(prs, { repo, readMergeGateVerdict: re
           && verdict.head_sha.toLowerCase() === pr.headRefOid.toLowerCase() && verdict.ok === false
           && Array.isArray(results) && results.length && results.every(r => r && statuses.has(r.status) && gates.has(r.id))) {
           const holds = results.filter(blocking);
-          const review = r => (r.status === 'hold' && HUMAN_REVIEW_HOLD_GATES.includes(r.id))
-            || (verdict.workflowEditProtection === true && isRedTeamMissing(r));
+          const review = reviewOwnedAmong(holds);
           if (holds.length) {
             const real = holds.some(r => r.id !== 'red-main-freeze' && !review(r));
             const cls = real ? 'real' : holds.some(r => r.id === 'red-main-freeze') ? 'main' : 'review';
