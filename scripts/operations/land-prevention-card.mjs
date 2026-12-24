@@ -668,6 +668,11 @@ export async function landPreventionCard(input, {
       num = filed?.verdict?.num ?? null;
       rel = filed?.verdict?.rel ?? null;
       if (!rel) return fail('file-item', filed?.error || 'file-item produced no card path', { num });
+      // `rel` is the PLANNED path: a refused write still reports it. Live 2026-12-23: the locus-prefix gate refused
+      // the card, and the job read a file that was never written.
+      if ((filed.stopped === 'effect-halted' || filed.error) && !readFileSafe(readFile, join(lane, rel))) {
+        return fail('file-item', filed.error || `file-item halted before ${rel} was written`, { num, rel });
+      }
     } else if (!mentioned.length) {
       // Every finding is already recorded (on an open PR's card, or verbatim on the card from a retried filing).
       write('land-prevention-card: every finding is already on an open card — nothing to file or land\n');
@@ -693,6 +698,10 @@ export async function landPreventionCard(input, {
         result = await batch({ laneDir: lane, cardPath, kind: 'prevention', actor: 'mechanical', idemKey, source },
           { preventionSettings, batchCap, retries, pause: () => wait(30_000) });
       } catch (error) { result = { batched: false, reason: `admission failed: ${errorReason(error)}` }; }
+      // Said before anything below can throw, so the reason is never lost with a crash.
+      if (!result?.batched && result?.disabled !== true) {
+        write(`land-prevention-card: admission of ${cardPath} refused — ${result?.reason ?? 'admission returned no result'}\n`);
+      }
       outcomes.push({ cardId, cardPath, idemKey, source, result, text });
     }
     // Only an explicit opt-out for every member takes the ordinary PR path. Once any
@@ -701,6 +710,7 @@ export async function landPreventionCard(input, {
     if (outcomes.some(({ result }) => result?.batched || result?.disabled !== true)) {
       let heldReason = null;
       let batchRef = null;
+      const lost = []; // members with no text to spool; the others are still handled
       for (const { cardId, cardPath, idemKey, source, result, text } of outcomes) {
         if (result?.batched) {
           batchRef = result.batchRef;
@@ -709,7 +719,12 @@ export async function landPreventionCard(input, {
           continue;
         }
         const reason = result?.reason ?? 'admission returned no result';
-        const content = readFile(join(lane, cardPath));
+        // The text read before the admission; the file may be gone by now. Never spool an empty card.
+        const content = text || readFileSafe(readFile, join(lane, cardPath));
+        if (!content) {
+          lost.push(`${cardPath} (${reason})`);
+          continue;
+        }
         spoolPrevention({ cardId, rel: cardPath, content, idemKey, source, num,
           title: input.title, spooledAt: new Date().toISOString(), reason }, pendingDir);
         handedOn.set(cardPath, content);
@@ -719,6 +734,7 @@ export async function landPreventionCard(input, {
       // Every member is admitted or spooled above; `handedOn` holds the exact text of each. A `deduped` admission
       // matched an existing member by identity only, never by bytes, so its lane copy is left to the salvage pass.
       durable = true;
+      if (lost.length) return fail('batch', `no text left for ${lost.join('; ')}: not admitted and not spooled`, { num, rel });
       return { ok: true, step: heldReason === null ? 'batched' : 'held', num, rel, pr: null, url: null,
         reason: heldReason, ...(batchRef ? { batchRef } : {}), ...(recorded.length ? { mentions: recorded.length } : {}) };
     }

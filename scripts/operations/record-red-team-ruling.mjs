@@ -25,6 +25,7 @@ import { resolveDisposition } from '../lib/red-team-disposition.mjs';
 import { GATE_OUTCOMES, OPERATOR_RULINGS_DEFAULTS, operatorRulingsOnLiveResult, liveResultGateState, readRedTeamDisposition, redTeamGateMarker } from '../lib/red-team-gate.mjs';
 import { FALSE_FINDING_CAUSES } from '../lib/false-finding-causes.mjs';
 import { sanitizeCardField } from '../lib/review-loop-policy.mjs';
+import { cardFindingText } from '../lib/locus-prefix-text.mjs';
 import { boundCardText, CARD_TEXT_CAPS } from './land-prevention-card.mjs';
 import { PREVIEW_DELEGATE_ACTOR } from '../conveyor/standing-ruling-mark.mjs';
 
@@ -258,7 +259,8 @@ export function planRedTeamRuling(read, input) {
   }
   if (ruling === 'card') {
     const cardInput = buildRedTeamCardInput({ repo: input.repo, pr, head, findings: selected });
-    cardInput.digest += `\n\nOperator ruling (${base.actor} via ${base.channel}): carded. Reason: ${sanitizeCardField(reason, 600)}`;
+    // Free text from the ruling: locus-prefix it, or the card write refuses a bare path (#883). Cut first, then prefix.
+    cardInput.digest += `\n\nOperator ruling (${base.actor} via ${base.channel}): carded. Reason: ${cardFindingText(sanitizeCardField(reason, 600), { keepLines: true })}`;
     // No-file findings remain rulable with --card. An empty automatic filing scope
     // must be refused here, before a pending intent can strand the ruling.
     assertRulingCardInputFits(cardInput);
