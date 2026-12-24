@@ -36,9 +36,18 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
+      # Not `fetch-depth: 0`: every branch with its old files takes about 20 minutes (as in ci.yml's standards job).
       - uses: actions/checkout@v4
+        timeout-minutes: 3
         with:
-          fetch-depth: 0 # backlog scope guards need origin/main history
+          fetch-depth: 50 # backlog scope guards need origin/main history
+      - name: Fetch main history (blobless)
+        timeout-minutes: 4
+        run: sh scripts/ci/fetch-main-history.sh
+      # A release branch or its tag can have more than 50 commits of its own since it left main.
+      - name: Fetch this commit's own history (blobless)
+        timeout-minutes: 4
+        run: git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin "$GITHUB_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: 20
