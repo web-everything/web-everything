@@ -58,5 +58,12 @@ export const progressSuite: ConformanceVectorSuite = {
       expect: { role: 'progressbar', name: '<img src=x>', noElement: ['img'], matchers: { noElement: 'deep-equal' } },
       observeVia: ['role', 'name', 'noElement'],
     },
+    {
+      id: 'progress/name/hidden-from-sight', contract,
+      description: 'Faulty samples: a part that ignores label-hidden, one that leaves the name out, and one that hides its words with the name.',
+      steps: [{ do: 'render', attributes: { label: 'Plan', 'label-hidden': '', value: '7', max: '4' } }],
+      expect: { role: 'progressbar', name: 'Plan', text: ['7'], noText: ['Plan'], matchers: { text: 'deep-equal', noText: 'deep-equal' } },
+      observeVia: ['role', 'name', 'text', 'noText'],
+    },
   ],
 };

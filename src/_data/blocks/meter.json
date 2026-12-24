@@ -17,7 +17,8 @@
   "attributes": [
     { "name": "value", "type": "number", "description": "The reading. Required." },
     { "name": "max", "type": "number", "description": "The end of the range. Default 1." },
-    { "name": "label", "type": "string", "description": "The visible name. Required." },
+    { "name": "label", "type": "string", "description": "The name, visible unless label-hidden is set. Required." },
+    { "name": "label-hidden", "type": "boolean", "description": "Hides the name from sight only. Use it only where words in sight beside the part name the same thing." },
     { "name": "valuetext", "type": "string", "description": "The reading in words, for assistive technology." }
   ],
   "webStandards": {
