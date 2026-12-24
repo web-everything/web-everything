@@ -328,7 +328,8 @@ describe('pending freeze beside a summary failed only by cancelled needs (#7496)
         const bound = { run_id: 45637335054, run_attempt: 1, head_sha: mergeCommit, status: 'completed' };
         s.jobs = [s.summary, { ...bound, id: 199, name: 'changes', conclusion: 'success' },
           ...Array.from({ length: 10 }, (_, i) => ({ ...bound, id: 400 + i, name: `test-shard (${i + 1})`, conclusion: 'cancelled' }))];
-        if (name === 'test') s.jobs.push(...['integration', 'standards', 'coverage-merge', 'host-paths'].map((n, i) => ({ ...bound, id: 500 + i, name: n, conclusion: 'success' })));
+        if (name === 'test') s.jobs.push(...['integration', 'standards', 'coverage-merge', 'host-paths'].map((n, i) => ({ ...bound, id: 500 + i, name: n, conclusion: 'success' })),
+          { ...bound, id: 510, name: 'spec-tests', conclusion: 'skipped' });
       });
       expect(f.guard().hold).toBe(false);
     } finally { vi.unstubAllEnvs(); }
@@ -472,8 +473,52 @@ function redSummaryKind(s, name) {
   s.jobs = [s.summary, { ...bound, id: 199, name: 'changes', conclusion: 'success' },
     ...Array.from({ length: 10 }, (_, i) => ({ ...bound, id: 400 + i, name: `test-shard (${i + 1})`, conclusion: 'cancelled' }))];
   if (name === 'test') s.jobs.push(...['integration', 'standards', 'coverage-merge', 'host-paths'].map((n, i) =>
-    ({ ...bound, id: 500 + i, name: n, conclusion: 'success' })));
+    ({ ...bound, id: 500 + i, name: n, conclusion: 'success' })),
+    { ...bound, id: 510, name: 'spec-tests', conclusion: 'skipped' });
 }
+
+describe.each(['P', 'R+S'])('spec-tests freeze proof on %s', branch => {
+  function specFixture(edit = () => {}) {
+    return redSummaryFixture(s => {
+      if (branch === 'P') s.log = fullLog({ pr: 7496 }).replaceAll('43786703233', '45625379144');
+      redSummaryKind(s, 'test');
+      edit(s);
+    });
+  }
+  it('accepts exactly one completed skipped whole job', () => {
+    expect(specFixture().guard().hold).toBe(false);
+  });
+  it.each(['missing', 'duplicate', 'unfinished', 'bare success', 'bare cancelled', 'bare failure', 'mixed matrix', 'partial matrix', 'failed part', 'skipped part', 'extra part'])(
+    'holds %s spec-tests evidence and names manual inspection', kind => {
+      const f = specFixture(s => {
+        const whole = s.jobs.find(j => j.name === 'spec-tests');
+        if (kind === 'missing') s.jobs = s.jobs.filter(j => j !== whole);
+        else if (kind === 'duplicate') s.jobs.push({ ...whole, id: 511 });
+        else if (kind === 'unfinished') whole.status = 'in_progress';
+        else if (kind.startsWith('bare ')) whole.conclusion = kind.slice(5);
+        else {
+          s.jobs = s.jobs.filter(j => j !== whole);
+          s.jobs.push(...[1, 2, 3, 4, 5].map(part => ({ ...whole, id: 510 + part, name: `spec-tests (${part})`, conclusion: 'success' })));
+          if (kind === 'mixed matrix') s.jobs.push(whole);
+          if (kind === 'partial matrix') s.jobs.pop();
+          if (kind === 'extra part') s.jobs.push({ ...whole, id: 516, name: 'spec-tests (6)', conclusion: 'success' });
+          if (kind === 'failed part' || kind === 'skipped part') s.jobs.at(-1).conclusion = kind === 'failed part' ? 'failure' : 'skipped';
+        }
+      });
+      const result = f.guard();
+      expect(result.hold).toBe(true);
+      expect(result.reason).toContain('operator must inspect');
+      expect(f.log.mock.calls.flat().some(line => line.startsWith('mq-same-head-retry:'))).toBe(false);
+    });
+  it('accepts a complete successful or cancelled matrix with a cancelled dependency', () => {
+    const f = specFixture(s => {
+      const whole = s.jobs.find(j => j.name === 'spec-tests');
+      s.jobs = s.jobs.filter(j => j !== whole);
+      s.jobs.push(...[1, 2, 3, 4, 5].map(part => ({ ...whole, id: 510 + part, name: `spec-tests (${part})`, conclusion: part === 3 ? 'cancelled' : 'success' })));
+    });
+    expect(f.guard().hold).toBe(false);
+  });
+});
 
 function secondRedSummary(s, bad = false) {
   // A separate CI run: integration itself is a failed summary in the first run,

@@ -67,7 +67,7 @@ case " \${test_args[*]} " in
 *) echo "full=true" >> "\${GITHUB_OUTPUT:-/dev/null}" ;;
 esac`;
 const mirroredRuns = {
-  changes: ["FRESH_MAIN_SHA=\"\"\nif [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  BASE_SHA=\"$MG_BASE_SHA\"\nfi\nif [ \"$BASE_REF\" = \"main\" ]; then\n  if sh scripts/ci/fetch-main-history.sh; then\n    FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=\"\"\n  else\n    echo \"ci-card-only: main fetch failed; full suite\" >&2\n  fi\nfi\nnode scripts/ci-card-only.mjs --event=\"$EVENT_NAME\" --base=\"$BASE_SHA\" --base-ref=\"$BASE_REF\" --fresh-main-sha=\"$FRESH_MAIN_SHA\" --head=HEAD >> \"$GITHUB_OUTPUT\"",
+  changes: ["SPEC_TIER_ARG=0\nif [ \"$SPEC_TIER\" = \"pr\" ] && [ \"$EVENT_NAME\" = \"pull_request\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    SPEC_TIER_ARG=1\n  fi\nfi\nFRESH_MAIN_SHA=\"\"\nif [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  BASE_SHA=\"$MG_BASE_SHA\"\nfi\nif [ \"$BASE_REF\" = \"main\" ]; then\n  if sh scripts/ci/fetch-main-history.sh; then\n    FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=\"\"\n  else\n    echo \"ci-card-only: main fetch failed; full suite\" >&2\n  fi\nfi\nnode scripts/ci-card-only.mjs --event=\"$EVENT_NAME\" --base=\"$BASE_SHA\" --base-ref=\"$BASE_REF\" --fresh-main-sha=\"$FRESH_MAIN_SHA\" --head=HEAD --spec-tier=\"$SPEC_TIER_ARG\" >> \"$GITHUB_OUTPUT\"",
     // PR ownership admission is checked by GitHub; local urgent runs have no PR event.
     "node scripts/ci/check-timings-bot-only.mjs",
     // Main-only optimization: urgent verification always runs the full local suites.
@@ -186,6 +186,33 @@ if [ "\${{ needs.host-paths.result }}" != "success" ]; then
 echo "::error::Host paths did not succeed."
 exit 1
 fi
+case "\${{ needs.changes.outputs.tier }}" in
+spec)
+if [ "\${{ github.event_name }}" != "pull_request" ]; then
+echo "::error::Spec tier requires a pull request; run full CI."
+exit 1
+fi
+if [ "\${{ needs.changes.outputs.light }}" != "true" ]; then
+echo "::error::Spec tier requires light=true; run full CI."
+exit 1
+fi
+if [ "\${{ needs.spec-tests.result }}" != "success" ]; then
+echo "::error::Spec tests did not succeed."
+exit 1
+fi
+exit 0
+;;
+"")
+if [ "\${{ needs.spec-tests.result }}" != "skipped" ]; then
+echo "::error::Spec tests must be skipped outside the spec tier; run full CI."
+exit 1
+fi
+;;
+*)
+echo "::error::Unknown CI tier; run full CI."
+exit 1
+;;
+esac
 if [ "\${{ needs.changes.outputs.light }}" = "true" ]; then
 echo "Card-only PR or merge-queue reuse (CI-MAIN-REUSE-MQ): unit shards and coverage merge intentionally omitted."
 exit 0
@@ -310,6 +337,7 @@ function mirroredRunContext(job, text) {
     } : job === 'changes' ? {
       EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}',
       MG_BASE_SHA: '${{ github.event.merge_group.base_sha }}', BASE_REF: '${{ github.event.pull_request.base.ref }}',
+      SPEC_TIER: '${{ vars.WE_SPEC_LIGHT_TIER }}',
     } : job === 'integration-part' && index === 1 ? { WE_INTEGRATION_GROUP: '${{ matrix.group }}' } : undefined,
   };
 }
@@ -318,6 +346,13 @@ function mirroredRunContext(job, text) {
 export function ciRequiredJobs(workflow) {
   const jobs = yaml.safeLoad(workflow)?.jobs, seen = new Set(), visiting = new Set();
   const visit = name => {
+    // Urgent verification executes the complete local suites, which include the spec tests.
+    // Exempt only the reviewed conditional job; changed or missing evidence refuses.
+    if (name === 'spec-tests') {
+      if (jobs?.[name]?.if !== "${{ needs.changes.result == 'success' && needs.changes.outputs.tier == 'spec' }}")
+        throw new Error('unreadable-ci-gates: spec-tests condition; update the urgent verification mirror');
+      return;
+    }
     if (visiting.has(name) || !jobs?.[name] || (name !== 'test' && !Object.hasOwn(mirroredRuns, name)))
       throw new Error('unreadable-ci-gates: unknown or cyclic required job');
     if (seen.has(name)) return;

@@ -87,6 +87,7 @@ jobs:
       # (heavy jobs skip, required checks still report). `reuse` is only ever 'true' from mq-result-reuse.mjs.
       light: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.reuse == 'true' && 'true' || steps.detect.outputs.light }}
       reuse: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.reuse || 'false' }}
+      tier: ${{ steps.detect.outputs.tier }}
     permissions:
       contents: read
       pull-requests: read
@@ -107,7 +108,14 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          SPEC_TIER: ${{ vars.WE_SPEC_LIGHT_TIER }}
         run: |
+          SPEC_TIER_ARG=0
+          if [ "$SPEC_TIER" = "pr" ] && [ "$EVENT_NAME" = "pull_request" ]; then
+            if timeout 20 git diff --quiet --no-ext-diff --no-textconv "HEAD^1" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then
+              SPEC_TIER_ARG=1
+            fi
+          fi
           FRESH_MAIN_SHA=""
           if [ "$EVENT_NAME" = "merge_group" ]; then
             BASE_SHA="$MG_BASE_SHA"
@@ -119,7 +127,7 @@ jobs:
               echo "ci-card-only: main fetch failed; full suite" >&2
             fi
           fi
-          node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD >> "$GITHUB_OUTPUT"
+          node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" >> "$GITHUB_OUTPUT"
       - name: Reuse the merge-queue result for this exact sha (main push only)
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -416,6 +424,62 @@ jobs:
           path: web-everything/shard-resources.json
           if-no-files-found: ignore
 
+  # CI-SPEC-LIGHT-TIER.S4: off unless an admin sets WE_SPEC_LIGHT_TIER=pr.
+  # A light PR never certifies main: merge groups still run the complete suites.
+  spec-tests:
+    needs: changes
+    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.tier == 'spec' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      WE_VITEST_MAX_WORKERS: ${{ vars.WE_VITEST_MAX_WORKERS || '2' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    steps:
+      - name: Checkout WE
+        uses: actions/checkout@v4
+        with:
+          path: web-everything
+          fetch-depth: 50
+      - name: Fetch main history (blobless)
+        timeout-minutes: 4
+        working-directory: web-everything
+        run: sh scripts/ci/fetch-main-history.sh
+      - name: Checkout FUI (sibling)
+        uses: actions/checkout@v4
+        with:
+          repository: frontier-ui/frontierui
+          token: ${{ secrets.FUI_READ_TOKEN }}
+          persist-credentials: false
+          path: frontierui
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web-everything/package-lock.json
+            frontierui/package-lock.json
+      - name: Install + build FUI tools
+        working-directory: frontierui
+        run: |
+          npm ci
+          npm run build:tools
+      - name: Install
+        working-directory: web-everything
+        run: npm ci
+      - name: Spec tests part ${{ matrix.part }}/5
+        working-directory: web-everything
+        run: |
+          set -o pipefail
+          list=$(node scripts/ci/spec-tests.mjs --part=${{ matrix.part }}/5) || { echo "::error::spec-tests failed; refusing to run an unfiltered suite; run full CI."; exit 1; }
+          [ -n "$list" ] || { echo "::error::spec-tests returned an empty file list; run full CI."; exit 1; }
+          files=()
+          while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
+          exclusions=$(node scripts/ci/quarantine-skip.mjs) || { echo "::error::quarantine-skip failed; run full CI."; exit 1; }
+          npm run test:unit -- "${files[@]}" $exclusions
+
   # Coverage merging and host-path checks run independently; the required test job only reads results.
   coverage-merge:
     needs: [changes, test-shard]
@@ -466,7 +530,7 @@ jobs:
   # THE required test status: fail closed on all dependencies, including light runs.
   # Only unit shards and their coverage merge may be skipped on the card-only path.
   test:
-    needs: [changes, test-shard, integration, standards, coverage-merge, host-paths]
+    needs: [changes, test-shard, integration, standards, coverage-merge, host-paths, spec-tests]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -491,6 +555,33 @@ jobs:
             echo "::error::Host paths did not succeed."
             exit 1
           fi
+          case "${{ needs.changes.outputs.tier }}" in
+            spec)
+              if [ "${{ github.event_name }}" != "pull_request" ]; then
+                echo "::error::Spec tier requires a pull request; run full CI."
+                exit 1
+              fi
+              if [ "${{ needs.changes.outputs.light }}" != "true" ]; then
+                echo "::error::Spec tier requires light=true; run full CI."
+                exit 1
+              fi
+              if [ "${{ needs.spec-tests.result }}" != "success" ]; then
+                echo "::error::Spec tests did not succeed."
+                exit 1
+              fi
+              exit 0
+              ;;
+            "")
+              if [ "${{ needs.spec-tests.result }}" != "skipped" ]; then
+                echo "::error::Spec tests must be skipped outside the spec tier; run full CI."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Unknown CI tier; run full CI."
+              exit 1
+              ;;
+          esac
           if [ "${{ needs.changes.outputs.light }}" = "true" ]; then
             echo "Card-only PR or merge-queue reuse (CI-MAIN-REUSE-MQ): unit shards and coverage merge intentionally omitted."
             exit 0
@@ -1020,19 +1111,19 @@ jobs:
             echo "changes (card-only detection) did not succeed (result: ${{ needs.changes.result }}) - failing closed."
             exit 1
           fi
-          if [ "${{ needs.changes.outputs.light }}" = "true" ]; then
+          if [ "${{ needs.changes.outputs.light }}" = "true" ] && [ "${{ needs.changes.outputs.tier }}" != "spec" ]; then
             echo "Card-only PR: docs build + interaction lane intentionally not run."
           fi
       # Same sibling layout as `test-shard` / deploy.yml — WE's `build:docs` shells out to FUI's render CLI.
       #   $GITHUB_WORKSPACE/web-everything  (this repo)
       #   $GITHUB_WORKSPACE/frontierui      (the tool sibling)
       - name: Checkout WE
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         uses: actions/checkout@v4
         with:
           path: web-everything
       - name: Checkout FUI (sibling)
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         uses: actions/checkout@v4
         with:
           repository: frontier-ui/frontierui
@@ -1041,7 +1132,7 @@ jobs:
           path: frontierui
 
       - uses: actions/setup-node@v4
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         with:
           node-version: 22
           cache: npm
@@ -1053,14 +1144,14 @@ jobs:
       # `build:docs` calls the pinned component-render CLI produced by build:tools.
       # Fork PRs can restore base-branch caches, so private FUI tools must be built on each run.
       - name: Install + build FUI tools
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         working-directory: frontierui
         run: |
           npm ci
           npm run build:tools
 
       - name: Install
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         working-directory: web-everything
         run: npm ci
 
@@ -1068,12 +1159,12 @@ jobs:
       # gated CI a broken docs build (e.g. the #2184 transforms.cjs mis-wire) merged green and silently
       # broke the deploy. FUI's render CLI is already built above, so this needs no extra setup; ~25s.
       - name: Build WE docs (deploy smoke)
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         working-directory: web-everything
         run: npm run build:docs
 
       - name: Guard full-build asset sizes
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         working-directory: web-everything
         run: |
           node scripts/check-site-asset-size.mjs _site
@@ -1087,12 +1178,12 @@ jobs:
       # Ubuntu mirror (every merge-queue batch failed on azure.archive.ubuntu.com resolution).
 
       - name: Rendered content and accessibility
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         working-directory: web-everything
         run: node scripts/readiness/heavy-admission.mjs run -- node node_modules/@playwright/test/cli.js test --config=tests/content/playwright.config.ts
 
       - name: Interaction lane
-        if: ${{ needs.changes.outputs.light != 'true' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         working-directory: web-everything
         run: npm run test:interaction
         env:

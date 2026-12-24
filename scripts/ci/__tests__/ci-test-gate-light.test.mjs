@@ -1,31 +1,39 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
+import raw from '../../../.github/workflows/ci.yml?raw';
 
-const raw = readFileSync(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const { jobs } = yaml.load(raw);
 const required = ['changes', 'test-shard', 'integration', 'standards', 'coverage-merge', 'host-paths'];
 
-function runGate({ light = 'false', results = {} } = {}) {
+function runGate({ light = 'false', tier = '', event = 'pull_request', spec = 'skipped', results = {} } = {}) {
   const values = Object.fromEntries(required.map((name) => [`needs.${name}.result`, results[name] ?? 'success']));
   values['needs.changes.outputs.light'] = light;
+  values['needs.changes.outputs.tier'] = tier;
+  values['needs.spec-tests.result'] = spec;
+  values['github.event_name'] = event;
   const step = jobs.test.steps.find((s) => s.run);
   expect(step).toBeDefined();
   const script = step.run.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_, expr) => {
     if (!(expr in values)) throw new Error(`Unmodelled gate expression: ${expr}`);
     return values[expr];
   });
-  const r = spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', timeout: 3000, maxBuffer: 1024 * 1024 });
-  expect(r.error).toBeUndefined();
-  return r.status;
+  const cwd = mkdtempSync(join(tmpdir(), 'spec-gate-'));
+  try {
+    const r = spawnSync('/bin/bash', ['-e', '-c', script], { cwd, env: { PATH: '', HOME: cwd }, encoding: 'utf8', timeout: 3000, maxBuffer: 1024 * 1024 });
+    expect(r.error).toBeUndefined();
+    return r.status;
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
 }
 
 describe('ci.yml lightweight required test gate', () => {
   it('keeps the test status name, all dependencies, and !cancelled guard', () => {
     expect(jobs.test.name ?? 'test').toBe('test');
-    expect([...jobs.test.needs].sort()).toEqual([...required].sort());
+    expect([...jobs.test.needs].sort()).toEqual([...required, 'spec-tests'].sort());
     expect(jobs.test.if).toBe('${{ !cancelled() }}');
   });
 
@@ -44,7 +52,7 @@ describe('ci.yml lightweight required test gate', () => {
     expect(diagnostic.if).toBe("${{ always() && github.event_name == 'pull_request' && needs.changes.outputs.light != 'true' }}");
     expect(diagnostic['continue-on-error']).toBe(true);
     expect(JSON.stringify(jobs.test)).not.toMatch(/actions\/(?:checkout|setup-node)|npm ci|frontierui|coverage:merge|check:standards|lint-host-paths/);
-    for (const name of required) expect(step.run).toContain(`needs.${name}.result`);
+    for (const name of [...required, 'spec-tests']) expect(step.run).toContain(`needs.${name}.result`);
   });
 
   it('accepts a full run only when every required job succeeded', () => {
@@ -69,6 +77,29 @@ describe('ci.yml lightweight required test gate', () => {
 
   it.each(['', 'false', 'unknown'])('light=%j does not excuse skipped shards or missing coverage', (light) => {
     for (const name of ['test-shard', 'coverage-merge']) expect(runGate({ light, results: { [name]: 'skipped' } })).not.toBe(0);
+  });
+
+  describe.each(['pull_request', 'merge_group', 'push', 'workflow_dispatch'])('spec tier event=%s', event => {
+    it.each(['', 'spec', 'unknown'])('fails closed for every tier=%j, light and spec result combination', tier => {
+      for (const light of ['true', 'false', '', 'unknown']) {
+        for (const spec of ['success', 'failure', 'cancelled', 'skipped', '', 'unknown']) {
+          const valid = tier === '' ? spec === 'skipped'
+            : tier === 'spec' && event === 'pull_request' && light === 'true' && spec === 'success';
+          expect(runGate({ tier, light, spec, event }), `${tier}/${light}/${spec}/${event}`).toBe(valid ? 0 : 1);
+        }
+      }
+    });
+  });
+
+  it('accepts successful spec tests with skipped unit shards and coverage merge', () => {
+    expect(runGate({ tier: 'spec', light: 'true', spec: 'success', results: { 'test-shard': 'skipped', 'coverage-merge': 'skipped' } })).toBe(0);
+    expect(jobs.test.steps[0].run).toContain('::error::Spec tests did not succeed.');
+  });
+
+  it.each(['changes', 'integration', 'standards', 'host-paths'])('%s remains blocking before the spec return', name => {
+    for (const result of ['failure', 'skipped', 'cancelled', '', 'unknown']) {
+      expect(runGate({ tier: 'spec', light: 'true', spec: 'success', results: { [name]: result } })).toBe(1);
+    }
   });
 });
 

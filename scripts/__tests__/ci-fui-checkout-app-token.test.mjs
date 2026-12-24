@@ -1,6 +1,6 @@
 // @vitest-environment node
 // @repo-scanning-test scope=full
-// S3A: all eight FrontierUI checkouts use the existing read-only token; none loads the fleet key.
+// S3A: all nine FrontierUI checkouts use the existing read-only token; none loads the fleet key.
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -40,7 +40,7 @@ describe('FUI sibling checkout uses FUI_READ_TOKEN only', () => {
     });
   }
 
-  it('covers all 8 checkouts after removing FUI from the test gate, including the independent standards job', () => {
-    expect(total).toBe(8);
+  it('covers all 9 checkouts after removing FUI from the test gate, including the independent standards and spec-tests jobs', () => {
+    expect(total).toBe(9);
   });
 });
