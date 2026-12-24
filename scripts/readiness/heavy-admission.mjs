@@ -1339,10 +1339,11 @@ export function recordLocalReason(args) { recordRemoteFallback(args); }
  * Otherwise a fresh settled per-run telemetry result can confirm termination for a local rerun;
  * missing or incomplete evidence still refuses local reruns with exit 124. */
 const CLIENT_SIGNAL_NUMBERS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
-/** How long a lost or invalid answer is asked about again before the place is held (default and ceiling 30s). */
+/** How long a lost or invalid answer is asked about again before the place is held (default and ceiling). */
+export const CONFIRM_WAIT_MAX_MS = 30000;
 function resolveConfirmWaitMs(env) {
   const raw = (env ?? {}).WE_HEAVY_CONFIRM_WAIT_MS, n = Number(raw);
-  return raw !== undefined && Number.isInteger(n) && n >= 0 ? Math.min(n, 30000) : 30000;
+  return raw !== undefined && Number.isInteger(n) && n >= 0 ? Math.min(n, CONFIRM_WAIT_MAX_MS) : CONFIRM_WAIT_MAX_MS;
 }
 
 /** x40a9dk: how long a killed client waits for its remote cancel to be confirmed (default 90s; the protected finish took 14s live). */
@@ -1456,7 +1457,8 @@ export async function runWithRemoteDecision(options) {
   } finally { ending.disarm(); }
 }
 
-async function decideAndRunRemote({
+// Exported for the gate's time-budget test, which reads this function's source.
+export async function decideAndRunRemote({
   argv, policy, cwd, env, host, clock = Date.now,
   lockRoot = admissionLockRoot(cwd, env), readTelemetry,
   timeoutMs = classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env) === 'files'
