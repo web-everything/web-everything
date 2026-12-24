@@ -85,6 +85,7 @@ import { RESUME_MAX_ATTEMPTS, ciHeldRecordRetryCountersValid, findResumableParke
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
+import { claimCodexAttempt, readCodexUsageLimitHold } from '../conveyor/run-quality-record.mjs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_LENS, REVIEW_EFFECTS, SECURITY_SEAT_STEP, scopedRereviewFacts, seatSecurityForTouchSet, securitySeatFromRun } from './review-pr.mjs';
@@ -574,8 +575,10 @@ function defaultReadResumePr(input) {
  * allow: callers park / refuse on any class). The full text goes only to a 0600 local debug log.
  * Contract: docs/agent/testing/review-loop-error-classes.md#review-loop-cli-error-classes.
  */
-export const ERROR_CLASSES = Object.freeze(['auth', 'network', 'rate-limit', 'not-found', 'parse', 'publish-held', 'publish-void', 'unknown']);
+export const ERROR_CLASSES = Object.freeze(['auth', 'network', 'usage-limit', 'rate-limit', 'not-found', 'parse', 'publish-held', 'publish-void', 'unknown']);
 const ERROR_CLASS_PATTERNS = [
+  // Codex's own wording only. It reaches here wrapped by the seat's error, so it is not anchored.
+  ['usage-limit', /You[’']ve hit your usage limit\b/],
   ['rate-limit', /rate.?limit|\b429\b|too many requests/i],
   ['auth', /\b401\b|\b403\b|unauthori[sz]ed|forbidden|bearer|authorization|credential|bad token/i],
   ['not-found', /\b404\b|not found|ENOENT/i],
@@ -596,6 +599,20 @@ export function classifyErrorClass(error) {
   for (const [cls, re] of ERROR_CLASS_PATTERNS) if (re.test(text)) return cls;
   return 'unknown';
 }
+/**
+ * The wait gate of the required Codex seat: null while there is no usage-limit hold, `{attempt:true}` for the one
+ * caller that claims this hour's try, else `{wait}`. Every input comes off the shared scorecard store.
+ */
+export function createSeatGate({ read, claim = claimCodexAttempt, now = Date.now } = {}) {
+  return () => {
+    const at = now();
+    const hold = readCodexUsageLimitHold(at, read ? { read } : undefined);
+    if (!hold) return null;
+    if (hold.attemptDue && claim(hold, at)) return { attempt: true };
+    return { wait: { provider: 'codex', reason: hold.reason, retryAt: new Date(hold.nextAttemptAt).toISOString() } };
+  };
+}
+
 export function errorDebugLogPath(env = process.env) {
   return env.REVIEW_LOOP_CLI_DEBUG_LOG || join(env.HOME || '.', '.claude', 'review-loop-cli-debug.log');
 }
@@ -767,6 +784,8 @@ async function driveReviewRound({
   // further tool-bearing seat a lane of its own. Both default to the sequential drive, so a caller that passes
   // neither is unchanged; the CLI block below passes the resolved setting and the real lane provider.
   parallelJudges = false, seatLanes = null,
+  // Waiting for a refused required provider (`createSeatGate`). Null: no waiting, as before.
+  seatGate = null,
   readResumePr = createReviewPassPrReader(),
   readAcceptancePr = input => readResumePr(input, { refreshHead: true }), cardReadable = referralCardReadable,
   acceptPolicy = unattendedAcceptPolicy(),
@@ -804,9 +823,10 @@ async function driveReviewRound({
     const resume = acceptHeld ? null : o.resume;
     driven.runId = o.run.id;
     driven.run = null;
-    return driveRun({ ...o, resume, autoConfirm: guardedConfirm, parallelJudges, seatLanes, clock })
+    return driveRun({ ...o, resume, autoConfirm: guardedConfirm, parallelJudges, seatLanes, seatGate, clock })
       .then(async (out) => {
         driven.run = out?.run ?? null;
+        if (out.stopped === 'waiting-provider') return out;
         if (out.error != null) {
           // Classify at the producer before telemetry, rendering, or either filing/accept continuation.
           const stopped = ['effect-halted', 'effect-refused', 'step-refused', 'juror-timeout'].includes(out.stopped)
@@ -1061,6 +1081,14 @@ async function driveReviewRound({
   const outcome = await drive({
     run, registry, store, sinks, judge: activeJudge, resume, autoConfirm, attemptedBy: 'agent',
   });
+
+  // Not a failure: no verdict, no label, nothing published. The review job tries again when the hold allows.
+  if (outcome.stopped === 'waiting-provider') {
+    const { provider, reason, retryAt, at } = outcome.wait;
+    advisoryLog(`review waiting for provider: ${provider} — ${reason}; next attempt at ${retryAt}`);
+    const payload = { runId: outcome.run.id, op: outcome.run.op, stopped: 'waiting-provider', provider, reason, retryAt, at };
+    return { code: 0, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, stopped: 'waiting-provider' };
+  }
 
   if (outcome.stopped === 'juror-timeout') {
     const seat = outcome.run.seatTimeouts.findLast(s => s.step === outcome.run.pending?.step);
@@ -1425,6 +1453,7 @@ if (IS_CLI) {
     findResumableRun: defaultFindResumableRun,
     parallelJudges: parallelSeatsEnabled(),
     seatLanes: Number.isInteger(prFlag) && prFlag > 0 ? createSeatLaneProvider({ pr: prFlag, repo: argvFlag(argv, 'repo') }) : null,
+    seatGate: createSeatGate(),
   })
     .then(({ code, lines }) => {
       writeAllSync(1, `${lines.join('\n')}\n`);

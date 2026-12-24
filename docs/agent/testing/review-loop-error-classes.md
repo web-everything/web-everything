@@ -1,8 +1,8 @@
 ## Review-loop CLI error classes
 
 `scripts/operations/review-loop-cli.mjs` owns the diagnostic contract for review-loop
-failures. `ERROR_CLASSES` is exactly `auth`, `network`, `rate-limit`, `not-found`,
-`parse`, `publish-held`, `publish-void`, and `unknown`. Public error output contains
+failures. `ERROR_CLASSES` is exactly `auth`, `network`, `usage-limit`, `rate-limit`,
+`not-found`, `parse`, `publish-held`, `publish-void`, and `unknown`. Public error output contains
 only `<site>:<class>` and a correlation id, never the raw error message. The full
 message belongs only in the private debug log, opened with mode 0600. An unsafe or
 unwritable log produces a named diagnostic refusal without exposing its contents.
@@ -17,8 +17,10 @@ unwritable log produces a named diagnostic refusal without exposing its contents
    text. A truthy non-boolean flag does not count. This proof check precedes regex
    matching, so a proven refusal retains its publish class even if its suffix
    contains `timed out`, `404`, `401`, `Bearer`, or `rate limit 429`.
-3. Otherwise retain the existing regex order: `rate-limit`, `auth`, `not-found`,
-   `network`, `parse`, then `unknown` when nothing matches. For example, a plain
+3. Otherwise the regex order is `usage-limit`, `rate-limit`, `auth`, `not-found`,
+   `network`, `parse`, then `unknown` when nothing matches. `usage-limit` is only
+   the provider's own sentence `You’ve hit your usage limit` (either apostrophe);
+   a plain rate limit stays `rate-limit`. For example, a plain
    `Error('review held: CI timed out')` remains `network`; the recorded fence
    messages without `notApplied: true` remain `unknown`.
 

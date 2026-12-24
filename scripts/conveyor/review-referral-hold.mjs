@@ -59,6 +59,9 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
  * Misnamed-record recovery requires a recognized review verdict as well as completion timing. */
 export function reviewRunEvidence(run, { requireVerdict = false } = {}) {
   if (run?.op !== 'review-pr') return null;
+  // A run that waited for a refused provider and paid for no seat is no attempt. One that did pay (a refusal in the
+  // middle of a batch) still counts, so the limit on repeated reviews and its alert stay.
+  if (run.providerWait && !run.verdict && !run.resumeOf && !run.seatTimeoutResume && !run.telemetry?.length && !run.prefilledSeats?.length && !run.seatTimeouts?.length && [run.seatTimings ?? []].flat().every((t) => t?.provider === 'codex' && t.verdict === 'error')) return null;
   const read = run.findings?.read;
   const suspendedReferralEffect = !run.resumeOf && run.pending?.kind === 'effect' && run.pending.step === 'mandatoryReferrals';
   let retryableRecordEffect = false;

@@ -354,6 +354,11 @@ export function appendScorecardUnlessJudged(row, io = {}) {
     r?.dispatchKind === 'probation-trial' && (r.handle ?? null) === (row.handle ?? null) && (r.pr ?? null) === (row.pr ?? null)));
 }
 
+/** Append `row` unless `refuse(records)` says no, re-reading under the append lock; a lock failure refuses the write. */
+export function appendScorecardUnless(row, refuse, io = {}) {
+  return appendRowToStore(row, { ...io, requireLock: true }, refuse);
+}
+
 function appendRowToStore(row, io, alreadyJudged = () => false) {
   const stamped = { v: 1, outcome: null, scoredAt: new Date().toISOString(), ...row };
   const verdict = validateScorecard(stamped);

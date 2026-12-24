@@ -633,7 +633,7 @@ export function resolveJudgeProvider(name) {
   if (name === 'antigravity') {
     return (request) => {
       if (!carbonNonShadowAllowed(request.model ?? ANTIGRAVITY_MODEL, { env: request.env ?? process.env })) {
-        throw new Error('Carbon not promoted — non-shadow seat refused');
+        throw Object.assign(new Error('Carbon not promoted — non-shadow seat refused'), { code: 'CARBON_NOT_PROMOTED' });
       }
       return antigravityJudgeSpawn({ model: ANTIGRAVITY_MODEL, ...request });
     };
@@ -923,10 +923,16 @@ export function createDefaultJudge({
       } catch (e) {
         // Antigravity may skip only with explicit provider-unavailability evidence.
         // Missing/malformed output, schema failures and tool denials remain seat failures.
-        if (spawnProviderName === 'antigravity' && ![
+        // A seat that asked to skip when unavailable also skips when Carbon is not promoted for it. Only advisory
+        // and verifier requests ask that; a required seat never reaches this graceful path.
+        if (spawnProviderName === 'antigravity' && e?.code !== 'CARBON_NOT_PROMOTED' && ![
           'skip-provider-unresponsive', 'skip-quota-exhausted', 'skip-quota-hold',
           'skip-backend-mismatch', 'skip-model-mismatch', 'skip-binary-dead',
         ].includes(e?.telemetry?.fallbackDecision)) throw e;
+        if (e?.code === 'CARBON_NOT_PROMOTED') {
+          logGracefulOutcome(`judge seat skipped — ${spawnProviderName}: ${e.message}`);
+          return skipOutcome(e.message, { provider: spawnProviderName });
+        }
         const reason = `spawn failed — ${String(e?.message ?? e).slice(0, 500)}`;
         logGracefulOutcome(`judge seat crashed, recorded as skipped — ${spawnProviderName}: ${reason}`);
         return e?.telemetry
@@ -1062,9 +1068,13 @@ export async function driveRun({
   // sequential drive; the review callers pass the resolved setting. `seatLanes` gives a further tool-bearing seat a
   // lane of its own (absent: it waits for the primary lane). `log` reports seat starts/ends (stderr by default).
   parallelJudges = false, seatLanes = null, log = (line) => { try { process.stderr.write(`${line}\n`); } catch { /* best effort */ } },
+  // WAIT FOR A REFUSED PROVIDER. Asked before a batch holding a REQUIRED Codex seat starts. Returns null (no hold),
+  // `{attempt:true}` (the one hourly try: that seat starts alone first) or `{wait:{provider,reason,retryAt}}`.
+  seatGate = null,
 } = {}) {
   let current = dropSkippedSavedSeats(run);
-  if (current !== run) {
+  if (current?.providerWait) { const { providerWait: _waited, ...resumed } = current; current = resumed; }
+  if (current !== run && current.prefilledSeats !== run.prefilledSeats) {
     const again = run.prefilledSeats.filter((saved) => !current.prefilledSeats?.includes(saved));
     log(`saved seats: run ${run.id} asks ${again.length} skipped seat(s) again (${again.map((saved) => saved.step).join(', ')})`);
   }
@@ -1146,6 +1156,24 @@ export async function driveRun({
     return saved.length ? { ...without, prefilledSeats: saved.sort((a, b) => a.stepIndex - b.stepIndex) } : without;
   };
 
+  // A required seat never skips and never moves provider: it has no graceful path and no answer of its own yet.
+  const isRequiredCodexSeat = (request) => request?.providerName === 'codex' && request.gracefulOnUnavailable !== true
+    && !request.skipSpawn && request.seatProvider == null;
+  let gatePassed = false;
+  /** Stop without a failure: keep what answered, and say who is awaited and until when. */
+  const waitForProvider = (wait) => {
+    current = saveRemainingSeats(current);
+    current = { ...current, providerWait: { ...wait, at: new Date(clock()).toISOString() } };
+    store.write(current);
+    return { run: current, stopped: 'waiting-provider', error: null, applied, wait: current.providerWait };
+  };
+  const refusedByLimit = (error, request) => seatGate != null && error?.usageLimit === true && isRequiredCodexSeat(request);
+  // Only a hold that stands may make a wait. Without one (null here) the caller takes the old error path.
+  const waitAfterRefusal = () => {
+    const wait = seatGate({ provider: 'codex' })?.wait;
+    return wait ? waitForProvider(wait) : null;
+  };
+
   for (let turn = 0; turn < maxTurns; turn += 1) {
     const status = runStatus(current, { registry });
 
@@ -1190,9 +1218,25 @@ export async function driveRun({
       // `review.parallelSeats` — start this seat AND every following independent seat together (`./parallel-judges.mjs`).
       // Their answers wait in `prefilled` and are committed below one at a time, in declared order, through the SAME
       // resume as a sequential spawn, so the record differs only in its step timings (which show the real overlap).
-      if (parallelJudges && !prefilled.has(stepName)) {
+      let attempted = false;
+      if (seatGate && !gatePassed) {
+        const required = planJudgeBatch(current, { registry })
+          .filter((s) => !prefilled.has(s.step) && isRequiredCodexSeat(s.request));
+        const gate = required.length ? seatGate({ provider: 'codex' }) : null;
+        if (gate?.wait) return waitForProvider(gate.wait);
+        if (gate?.attempt) {
+          log(`provider hold: run ${current.id} trying codex once before any other seat starts`);
+          for (const seat of await runJudgeBatch({ batch: required, judge, clock, seatLanes, log, onSeat: recordSeat })) prefilled.set(seat.step, seat);
+          const refused = required.map((s) => prefilled.get(s.step)).find((s) => !s.ok && s.error?.usageLimit === true);
+          const waiting = refused && waitAfterRefusal();
+          if (waiting) return waiting;
+          attempted = true;
+          gatePassed = true;
+        }
+      }
+      if (parallelJudges && (attempted || !prefilled.has(stepName))) {
         // A seat whose answer is already in hand (saved by an earlier drive) is not spawned again.
-        const batch = planJudgeBatch(current, { registry }).filter((s) => s.step === stepName || !prefilled.has(s.step));
+        const batch = planJudgeBatch(current, { registry }).filter((s) => !prefilled.has(s.step));
         if (batch.length > 1) {
           log(`parallel seats: run ${current.id} starting ${batch.length} seats together (${batch.map((s) => s.step).join(', ')})`);
           for (const seat of await runJudgeBatch({ batch, judge, clock, seatLanes, log, onSeat: recordSeat })) prefilled.set(seat.step, seat);
@@ -1211,6 +1255,8 @@ export async function driveRun({
           if (e?.telemetry) {
             current = { ...current, telemetry: [...(current.telemetry ?? []), normalizeJudgeTelemetry({ step: stepName, stepIndex, telemetry: { ...e.telemetry, model: e.telemetry.servedModel, lens: current.pending.request?.lens } })] };
           }
+          const waiting = refusedByLimit(e, pre.request) && waitAfterRefusal();
+          if (waiting) return waiting;
           current = saveRemainingSeats(current);
           store.write(current);
           if (e?.timedOut === true) return { run: current, stopped: 'juror-timeout', error: e, applied };
@@ -1239,6 +1285,8 @@ export async function driveRun({
             current = { ...current, telemetry: [...(current.telemetry ?? []), normalizeJudgeTelemetry({ step: current.pending.step, stepIndex, telemetry: { ...e.telemetry, model: e.telemetry.servedModel, lens: current.pending.request?.lens } })] };
             store.write(current);
           }
+          const waiting = refusedByLimit(e, current.pending.request) && waitAfterRefusal();
+          if (waiting) return waiting;
           if (e?.timedOut === true) return { run: current, stopped: 'juror-timeout', error: e, applied };
           throw e;
         }

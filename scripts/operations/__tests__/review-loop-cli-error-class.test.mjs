@@ -22,7 +22,7 @@ import { createMemoryRunStore } from '../run-store.mjs';
 // miss imports captured before the mock, including the hermetic fs wrappers.
 
 const SOURCE = readFileSync(new NodeURL('../review-loop-cli.mjs', import.meta.url), 'utf8');
-const CLASSES = ['auth', 'network', 'rate-limit', 'not-found', 'parse', 'publish-held', 'publish-void', 'unknown'];
+const CLASSES = ['auth', 'network', 'usage-limit', 'rate-limit', 'not-found', 'parse', 'publish-held', 'publish-void', 'unknown'];
 
 describe('publish refusal classes', () => {
   const NOW = '2026-12-01T12:00:00.000Z';
@@ -129,6 +129,19 @@ describe('classifyErrorClass', () => {
     expect(cli.classifyErrorClass(new Error('API rate limit exceeded (429)'))).toBe('rate-limit');
     expect(cli.classifyErrorClass(new Error('HTTP 404 Not Found'))).toBe('not-found');
     expect(cli.classifyErrorClass(new SyntaxError('Unexpected token < in JSON at position 0'))).toBe('parse');
+  });
+
+  it('the usage-limit sentence has its own class; a rate limit keeps its own', () => {
+    const refusal = 'codex-judge-spawn: the juror failed: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 4:59 PM.';
+    expect(cli.classifyErrorClass(new Error(refusal))).toBe('usage-limit');
+    expect(cli.classifyErrorClass(new Error(refusal.replace('’', '\'')))).toBe('usage-limit');
+    expect(cli.describeErrorClass('error-class', new Error(refusal), { log: () => {} })).toBe('error-class:usage-limit');
+    expect(cli.classifyErrorClass(new Error('API rate limit exceeded (429)'))).toBe('rate-limit');
+    for (const near of ['usage limit reached', 'you have hit a usage limit', 'monthly usage limit']) {
+      expect(cli.classifyErrorClass(new Error(near))).toBe('unknown');
+    }
+    expect(cli.classifyErrorClass(refusal)).toBe('unknown');
+    expect(cli.classifyErrorClass(notApplied(`review held: ${refusal}`))).toBe('publish-held');
   });
 
   it('an unknown error maps to class unknown', () => {

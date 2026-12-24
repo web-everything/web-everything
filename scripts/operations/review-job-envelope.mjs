@@ -23,6 +23,8 @@ import { routeWorkerResult, settleWorkerResult } from './worker-result-router.mj
 export const REVIEW_JOB_LAUNCHER = 'node-job';
 
 /** The review job's own outcome words -> worker-result outcome / blocker kind. Anything unknown fails closed (blocked). */
+// `waiting-provider` is not here: no review finished, so its worker result is a retryable blocker. The record's
+// `outcome` word stays `waiting-provider`, which the scheduler treats as a wait.
 const DONE_OUTCOMES = new Set(['parked', 'auto-cleared', 'bounced', 'carried']);
 
 /**
@@ -87,6 +89,7 @@ export function writeReviewJobDone({ session, pr, repo = null, classified, pid =
       verdict: classified?.loopOutcome ?? null,
       runId: classified?.runId ?? null,
       label: classified?.label ? String(classified.label).slice(0, 500) : null,
+      ...(classified?.retryAt ? { retryAt: classified.retryAt, head: classified.head ?? null } : {}),
     };
     writeCompletion(rec, dir);
     return rec;
