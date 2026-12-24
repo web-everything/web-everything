@@ -60,13 +60,15 @@ entries that hold, in the expected list's order.
 | `stillLoading` | whether anything in the panel still says that it is loading or is marked busy |
 | `text` | the list: an entry holds when the visible text of the panel contains it |
 | `noText` | the list: an entry holds when the visible text of the panel does not contain it |
-| `noElement` | the list: an entry holds when the panel contains no element of this tag name; the part's own icons don't count |
+| `noElementFromText` | the list: an entry holds when the panel contains no element of this tag name that was made from the given text (a record's or an error's): one that holds just the words the text puts between those tags (`Title` for `<b>Title</b>`), or an `img` with the address `x`. Other elements of the panel's own don't count |
 | `unsafeLinks` | how many links in the panel have an address that is not `http` or `https` |
 | `saysNotAllowed` | how many times the panel says that a link is not allowed (a person reads the words once) |
 
 ## A faulty sample for each case
 
-Prove the driver before its results are used: each sample below MUST fail its case, for the reason given.
+Prove the driver before its results are used: each sample below MUST fail its case, for the reason given. Also,
+for each key, one sample that breaks that key MUST fail: where no sample below breaks a key (`sideScroll`,
+`cutOff` and `currentRow` among them), the driver's author adds one.
 
 | Rules | Vector, after `detail-panel/` | Faulty sample |
 |---|---|---|
@@ -87,7 +89,7 @@ Prove the driver before its results are used: each sample below MUST fail its ca
 | DP-2 | `size/widen-keeps-the-record` | a new form opens the record again and adds a step |
 | DP-2 | `size/widen-and-narrow-keeps-the-record` | going back to the narrow form closes the record |
 | DP-12 | `small/large-text-on-a-narrow-screen` | the title does not wrap and pushes Close out |
-| DP-9, RV-10 | `text/written-as-text` | the title is read as markup |
+| DP-9, RV-10 | `text/written-as-text` | the title is read as markup, which makes a `b` element holding `Title` |
 | DP-9, RV-6, RV-8 | `links/refused-scheme` | a `javascript:` address is drawn as a link |
 | DP-9, RV-10 | `words/reader-message-shown-as-text` | the message is read as markup |
 | DP-9 | `words/other-error-message-not-shown` | the message of every error is shown |
@@ -136,7 +138,7 @@ These have no vector here either, so a passing run says nothing about them:
 ## On another platform
 
 `addressRecord`, `stepsAdded` and `onPageBefore` are read from the web's address and history, `currentRow` from a web
-attribute, and `form` names the web's three forms. `noElement` and `unsafeLinks` read the web's elements. A driver
+attribute, and `form` names the web's three forms. `noElementFromText` and `unsafeLinks` read the web's elements. A driver
 elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
 graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the
 vector.

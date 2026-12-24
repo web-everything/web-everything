@@ -19,12 +19,14 @@ Add the cases in this order. The names are the review's proposals, after `detail
 4. **Focus (DP-2, DP-8).** `focus/return-fallbacks`, `size/preserves-position-and-focus`.
 5. **The element's API.** `api/binding-and-reflected-state`, `api/load-lifecycle`, `api/methods-and-row-refresh`, `api/change-event`.
 6. **Forms, names and small screens (DP-1, DP-10 to DP-12).** `forms/container-and-property-boundaries`, `accessibility/roles-names-current-row`, `small/keyboard-table-and-reduced-motion`.
+7. **Links (RV-6 to RV-8).** `links/other-schemes-and-disguised-spellings`, `links/address-with-password`, `links/opening-protected` (the target gets no handle on the page and no referrer beyond the origin), `links/foreign-address-shown`.
 
 Each case comes with its faulty sample and leaves the "Not graded" list.
 
 ## Acceptance
 
 - [A1] **Executable**: the cases of group 1 (`unsaved/navigation-outcomes`, `unsaved/change-detection-and-saved`, `unsaved/reload-preserves-edits`, `unsaved/restore-before-confirmation`, `unsaved/document-exit-warning`) are in the suite by name and pass on an implementation, and each faulty sample fails its case.
+- [A2] **Executable**: every case of groups 2 to 7, the links group (7) among them, is in the suite by name, or has a card of its own.
 
 ## Non-goals
 

@@ -121,8 +121,8 @@ export const detailPanelSuite: ConformanceVectorSuite = {
     {
       id: 'detail-panel/text/written-as-text', contract, description: 'DP-9, RV-10',
       steps: [page(390, { record: 'markup' })],
-      expect: { text: ['<b>Title</b>', '<s>Trail</s>', '<u>State</u>', '<img src=x>'], noElement: ['b', 's', 'u', 'img'], matchers: { text: 'deep-equal', noElement: 'deep-equal' } },
-      observeVia: ['text', 'noElement'],
+      expect: { text: ['<b>Title</b>', '<s>Trail</s>', '<u>State</u>', '<img src=x>'], noElementFromText: ['b', 's', 'u', 'img'], matchers: { text: 'deep-equal', noElementFromText: 'deep-equal' } },
+      observeVia: ['text', 'noElementFromText'],
     },
     {
       id: 'detail-panel/links/refused-scheme', contract, description: 'DP-9, RV-6, RV-8',
@@ -133,8 +133,8 @@ export const detailPanelSuite: ConformanceVectorSuite = {
     {
       id: 'detail-panel/words/reader-message-shown-as-text', contract, description: 'DP-9, RV-10',
       steps: [page(390, { record: 'refused' })],
-      expect: { text: ['<em>Sign in</em> first.'], noElement: ['em'], matchers: { text: 'deep-equal', noElement: 'deep-equal' } },
-      observeVia: ['text', 'noElement'],
+      expect: { text: ['<em>Sign in</em> first.'], noElementFromText: ['em'], matchers: { text: 'deep-equal', noElementFromText: 'deep-equal' } },
+      observeVia: ['text', 'noElementFromText'],
     },
     {
       id: 'detail-panel/words/other-error-message-not-shown', contract, description: 'DP-9',
