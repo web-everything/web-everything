@@ -20,7 +20,7 @@ for PG-6, MT-6 and the page duties of the rules for plain parts.
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, and the judge compares that
 value with the expected one (`exact`, or `deep-equal` for the heading and the lists). The driver gets the vector, so it knows which entries,
-role or texts to look for. It returns one of them only after it has read it in the part, and for every other key it returns what it read, never a value from `expect`. Prove the driver before its results are used: for each key, one sample that breaks that key MUST fail. Every key is read on the last part built. "The part" is the element that was built
+role or texts to look for. It returns one of them only after reading the part, and for every other key it returns what it read, never a value from `expect`. Prove the driver before its results are used: for each key, one sample that breaks that key MUST fail. Every key is read on the last part built. "The part" is the element that was built
 and all that is in it. For a key that was not asked for, or before a part is built, the driver returns nothing.
 
 **Lists.** The driver returns the expected entries that hold, in the expected list's order.
@@ -34,7 +34,7 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `nameInOrder` | the accessible name contains it after the entry before (stop at the first that does not) |
 | `nameLacks` | the accessible name does not contain it |
 | `valueTextHas` | the text that assistive technology gets for the value contains it |
-| `pieces` | the part has a piece of this `data-piece` name |
+| `pieces` | the part has a piece of this `data-piece` name; for the piece named after the part itself (`badge`, `card` and so on), only when the outermost element that the part draws carries it |
 | `pieceWords` | that piece has visible text |
 | `hiddenFromAt` | that piece is hidden from assistive technology |
 | `noElement` | the part contains no element of this tag name |
@@ -49,6 +49,7 @@ them, and an empty list when it does not.
 |---|---|
 | `role` | the expected role when an element of the part has it (given or implicit), else `null` |
 | `noRole` | the expected role when no element of the part has it, else `null` |
+| `anyRole` | the first role in the part, given or implicit, other than `generic`, `none` and `presentation`; `null`: none |
 | `name` | the accessible name of the element with the role (of the control for a disclosure) |
 | `named` | whether that name is not empty |
 | `valueNow`, `valueMax` | the value and the maximum reported to assistive technology; `null`: none |
@@ -64,6 +65,9 @@ them, and an empty list when it does not.
 | `focused` | `control` when the focus is on the control, else `null` |
 | `tone` | the `data-tone` of the outermost piece |
 | `missing` | the `data-missing` of the piece that carries one, or `null` |
+
+**Not graded.** Whether the part's own words mean the right thing (`partWords`, `missingWords`, `pieceWords`): they depend
+on the page's language, so a person has to read them. A result of these suites does not say that they were read.
 
 A runner with a simulated DOM MAY not be able to see a role set through `ElementInternals`, or the native
 behaviour of `details`. Grade those vectors in a real browser and report them as not run elsewhere.

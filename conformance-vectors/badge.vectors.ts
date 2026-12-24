@@ -12,8 +12,8 @@ export const badgeSuite: ConformanceVectorSuite = {
     {
       id: 'badge/label/words-and-tone', contract,
       steps: [{ do: 'render', attributes: { tone: 'error' }, text: 'Broken' }],
-      expect: { text: ['Broken'], tone: 'error', pieces: ['badge'], noRole: 'status', matchers: { text: 'deep-equal', pieces: 'deep-equal' } },
-      observeVia: ['text', 'tone', 'pieces', 'noRole'],
+      expect: { text: ['Broken'], tone: 'error', pieces: ['badge'], anyRole: null, matchers: { text: 'deep-equal', pieces: 'deep-equal' } },
+      observeVia: ['text', 'tone', 'pieces', 'anyRole'],
     },
     {
       id: 'badge/tone/unknown-word-is-neutral', contract,

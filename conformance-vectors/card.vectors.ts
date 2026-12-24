@@ -14,8 +14,8 @@ export const cardSuite: ConformanceVectorSuite = {
     {
       id: 'card/heading/level-and-article', contract,
       steps: [{ do: 'render', part: 'card', attributes: { title: 'Queue', 'heading-level': '2' }, children: body }],
-      expect: { role: 'article', heading: { level: 2, text: 'Queue' }, text: ['Queue', 'Twelve jobs'], pieces: ['card', 'header', 'name', 'body'], matchers: { heading: 'deep-equal', text: 'deep-equal', pieces: 'deep-equal' } },
-      observeVia: ['role', 'heading', 'text', 'pieces'],
+      expect: { role: 'article', heading: { level: 2, text: 'Queue' }, textInOrder: ['Queue', 'Twelve jobs'], pieces: ['card', 'header', 'name', 'body'], matchers: { heading: 'deep-equal', textInOrder: 'deep-equal', pieces: 'deep-equal' } },
+      observeVia: ['role', 'heading', 'textInOrder', 'pieces'],
     },
     {
       id: 'card/heading/broken-level-is-3', contract,

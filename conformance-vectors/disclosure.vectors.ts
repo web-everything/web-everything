@@ -55,14 +55,20 @@ export const disclosureSuite: ConformanceVectorSuite = {
     {
       id: 'disclosure/count/shown-of', contract,
       steps: [render({ summary: 'Jobs', count: '12', shown: '3' })],
-      expect: { nameInOrder: ['Jobs', '3', '12'], matchers: { nameInOrder: 'deep-equal' } },
-      observeVia: ['nameInOrder'],
+      expect: { nameInOrder: ['Jobs', '3', '12'], nameLacks: ['312', '3 12'], matchers: { nameInOrder: 'deep-equal', nameLacks: 'deep-equal' } },
+      observeVia: ['nameInOrder', 'nameLacks'],
     },
     {
       id: 'disclosure/count/shown-not-smaller', contract,
       steps: [render({ summary: 'Jobs', count: '12', shown: '13' })],
       expect: { nameInOrder: ['Jobs', '12'], nameLacks: ['13'], matchers: { nameInOrder: 'deep-equal', nameLacks: 'deep-equal' } },
       observeVia: ['nameInOrder', 'nameLacks'],
+    },
+    {
+      id: 'disclosure/count/empty-is-no-count', contract,
+      steps: [render({ summary: 'Jobs', count: '' })],
+      expect: { missing: null, name: 'Jobs' },
+      observeVia: ['missing', 'name'],
     },
     {
       id: 'disclosure/count/unreadable', contract,
