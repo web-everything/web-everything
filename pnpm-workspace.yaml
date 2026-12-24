@@ -1,4 +1,7 @@
-enableGlobalVirtualStore: true
+virtualStoreType: global
+minimumReleaseAge: 1440
+minimumReleaseAgeIgnoreMissingTime: false
+verifyDepsBeforeRun: false
 allowBuilds:
   "@parcel/watcher": true
   "@swc/core": true

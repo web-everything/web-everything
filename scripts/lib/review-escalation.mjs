@@ -264,6 +264,7 @@ const BLAST_RADIUS = [
   ...STATUTE_PATHS,                          // the statute layer (also forces a human — see scoreEscalation)
   /^src\/_data\/(blocks|plugs|intents|protocols|semantics)\.json$/, // standards definitions — WE-permanent, never relocates
   ...CONFORMANCE_GRADING_PATHS,              // the judge/vectors/bindings that decide conformance — the plateau-app#137 hole
+  /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.[^/]+)$/, // root only: what an install fetches and which code it may run (a pnpmfile runs despite --ignore-scripts)
 ];
 
 /**

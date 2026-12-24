@@ -94,6 +94,21 @@ describe('isBlastRadiusPath', () => {
       expect(isBlastRadiusPath(p)).toBe(false);
     }
   });
+  it('the root pnpm files escalate', () => {
+    for (const p of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', '.pnpmfile.mjs']) {
+      expect(isBlastRadiusPath(p), p).toBe(true);
+      expect(isSensitivePath(p), p).toBe(true);
+      const score = scoreEscalation({ changedFiles: [p], diffLines: 1 });
+      expect(score.escalate, p).toBe(true);
+      expect(score.humanRequired, p).toBe(false);
+    }
+  });
+  it('the same names in a subfolder do not, unless another pattern covers them', () => {
+    for (const p of ['contracts/package.json', 'demos/x/pnpm-lock.yaml', 'demos/x/.pnpmfile.cjs', 'package.json.md']) {
+      expect(isBlastRadiusPath(p), p).toBe(false);
+    }
+    expect(isBlastRadiusPath('scripts/x/package.json')).toBe(true);
+  });
 
   // The conformance-grading surfaces. Regression fixtures for the plateau-app#137 hole: the drain merged the
   // intl grader unreviewed because every pattern above was spelled for WE's layout, so the OTHER TWO repos in
