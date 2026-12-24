@@ -192,6 +192,20 @@ describe('refresh-timings writer compatibility', () => {
     expect(unit).not.toHaveProperty('removed.test.mjs');
   });
 
+  it('drops a dead stored entry on refresh, and that entry does not change the stale ratio', async () => {
+    seed();
+    // files[9] has no stored timing, so it gets the median: dead entries must not move that.
+    const live = Object.fromEntries(files.slice(0, 9).map((file, i) => [file, i + 1]));
+    const dead = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`tests/gone-${i}.test.mjs`, 100]));
+    const run = async (unit) => {
+      writeFileSync(timingsFile, JSON.stringify({ unit, soak: {} }));
+      const result = await refreshFromDir({ dir, timingsFile, repoRoot, total: 3 });
+      expect(Object.keys(JSON.parse(readFileSync(timingsFile, 'utf8')).unit)).toEqual([...files].sort());
+      return result.reason;
+    };
+    expect(await run({ ...live, ...dead })).toBe(await run(live));
+  });
+
   it('writes only currently discovered test files, dropping obsolete report entries', async () => {
     seed();
     // A CI run built before a test file was renamed or deleted still reports the old name.

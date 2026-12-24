@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import yaml from 'js-yaml';
-import { assertTimingsWriter, REPO_ROOT, TIMINGS_FILE, listUnitTestFiles, timingsFromReports, loadTimings, formatUpdatedTimings, median, staleRatio } from './shard-assign.mjs';
+import { assertTimingsWriter, REPO_ROOT, TIMINGS_FILE, listUnitTestFiles, timingsFromReports, loadTimings, formatUpdatedTimings, median, staleRatio, liveTimings } from './shard-assign.mjs';
 
 /** Recursively parse unit reports only; malformed or unreadable evidence throws. Report filenames are appended to `names`. */
 export async function foldReports(dir, names = []) {
@@ -104,7 +104,8 @@ export async function refreshFromDir({ dir, timingsFile = TIMINGS_FILE, repoRoot
     // A fixture repo has no vitest coverage config to classify against, so its files all count as covered.
     const split = io.classify ?? (repoRoot === REPO_ROOT ? classifyTests : async (all) => ({ covered: all }));
     const group = (await split(files)).covered;
-    const ratio = staleRatio(group, all.unit, timings, total);
+    // The old assignment is the one CI makes, so dead entries are left out of it; `obsolete` below still counts them.
+    const ratio = staleRatio(group, liveTimings(all.unit, repoRoot), timings, total);
     // A stored map that no longer measures the current files is stale regardless of its apparent balance.
     const known = new Set(files);
     const obsolete = Object.keys(all.unit).filter(file => !known.has(file)).length;

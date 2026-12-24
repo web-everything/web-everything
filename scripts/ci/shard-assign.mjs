@@ -63,6 +63,20 @@ export function median(values) {
 }
 
 /**
+ * The stored entries whose file is still on disk. An entry of a deleted or renamed file is dead until the bot's
+ * next refresh drops it; it must not move the median that unmeasured files get. Every reader of the committed map
+ * that assigns shards goes through this.
+ */
+export function liveTimings(timings, repoRoot = REPO_ROOT) {
+  return Object.fromEntries(Object.entries(timings).filter(([file]) => existsSync(join(repoRoot, file))));
+}
+
+/** Entries whose file is on disk but in none of `suiteFiles`: that test silently stopped running. */
+export function unassignedTimingKeys(timings, suiteFiles, repoRoot = REPO_ROOT) {
+  return Object.keys(liveTimings(timings, repoRoot)).filter((file) => !suiteFiles.has(file));
+}
+
+/**
  * Greedy longest-first assignment. `files` are repo-relative; `timings` maps file -> seconds (a missing file gets
  * the median of `timings`). Returns an array of `total` arrays (shard index 0-based), each sorted by name.
  * Deterministic: ties break by file name, then lowest shard index.
@@ -257,7 +271,7 @@ async function main(argv) {
   // Keep the soak CLI and its run-shard caller on the same partition (including baseline isolation).
   const mine = suite === 'soak'
     ? (await import('../conveyor/soak/shard-files.mjs')).shardFiles({ shard, total })
-    : assignByTime(files, loadTimings()[suite], total)[shard - 1];
+    : assignByTime(files, liveTimings(loadTimings()[suite]), total)[shard - 1];
   if (suite === 'unit') {
     const bad = ambiguousFilters(mine, universe);
     if (bad.length) throw new Error(`shard-assign: filter is a substring of another test path: ${bad.map(([a, b]) => `${a} in ${b}`).join('; ')}`);

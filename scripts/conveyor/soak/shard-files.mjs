@@ -15,7 +15,7 @@
 import { readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assignByTime, loadTimings } from '../../ci/shard-assign.mjs';
+import { assignByTime, liveTimings, loadTimings } from '../../ci/shard-assign.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..', '..');
@@ -54,7 +54,8 @@ export function shardFiles({ shard, total, breaksDir = BREAKS_DIR, baselineFile 
   const [baseline, ...breaks] = all;
   if (shard === 1) return [baseline];
   // Keep the long soak out of both the worker pool and the fallback timing population for breaks.
-  const breakTimings = Object.fromEntries(Object.entries(timings).filter(([file]) => file !== baseline));
+  // Dead entries (deleted breaks, which the bot keeps in the soak map) are left out of the median too.
+  const breakTimings = Object.fromEntries(Object.entries(liveTimings(timings, repoRoot)).filter(([file]) => file !== baseline));
   return assignByTime(breaks, breakTimings, total - 1)[shard - 2];
 }
 

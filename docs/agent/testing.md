@@ -6669,8 +6669,17 @@ suite's median stored timing and still land in exactly one shard.
 
 When moving a test from unit to the blocking integration suite, leave its old unit
 timing to the bot too. Timing freshness checks require discovery in either blocking
-suite until the next refresh removes that unit entry; a deleted test or a file
-excluded from both suites still fails freshness validation.
+suite until the next refresh removes that unit entry.
+
+A pull request that deletes or renames a timed test also leaves the entry alone. An
+entry whose file is not in the repository is dead: it is allowed until the next
+refresh, and shard assignment ignores it (it does not move the median). An entry
+whose file exists but is in neither blocking suite still fails freshness validation.
+This check therefore does not catch a test deleted by mistake. `scanTestTampering`
+(`scripts/lib/pr-merge-gate.mjs`) does: it parks a pull request that deletes a test
+file, removes test cases, or renames a test to a path that no longer looks like a
+test, until a person has looked. Neither one catches a rename to a test-like path
+that no suite finds. The bot refresh drops dead unit entries; dead soak entries stay.
 
 Added and renamed soak tests need neither a shared timing entry nor a timing sidecar
 for PR admission. The scheduled refresh currently updates unit timings and preserves

@@ -47,6 +47,17 @@ describe('spec test picker', () => {
     expect(new Set(parts.flat()).size).toBe(all.length);
   }), 30000);
 
+  it('CLI parts are the same with and without timing entries of deleted tests', () => fixture(({ write, cli }) => {
+    for (const name of ['a', 'b', 'c', 'new']) write(`${name}.test.mjs`, 'const x = "_data";');
+    const live = { 'a.test.mjs': 9, 'b.test.mjs': 5, 'c.test.mjs': 1 };
+    const dead = { 'gone-1.test.mjs': 100, 'gone-2.test.mjs': 100, 'gone-3.test.mjs': 100 };
+    const run = (unit) => {
+      write('scripts/ci/test-timings.json', JSON.stringify({ unit }));
+      return [1, 2].map(i => lines(cli(`--part=${i}/2`)));
+    };
+    expect(run({ ...live, ...dead })).toEqual(run(live));
+  }), 60000);
+
   it.each([[], ['--part='], ['--part=0/2'], ['--part=2/1'], ['--part=1/0'], ['--part=wat'], ['--part=1/9007199254740992'], ['--list', '--part=1/1']].map(args => ({ args })))('CLI refuses missing/bad/ambiguous mode $args without a list', ({ args }) => fixture(({ write, cli }) => {
     write('direct.test.mjs', readers['direct.test.mjs']);
     const result = cli(...args); expect(result.status).not.toBe(0); expect(result.stdout).toBe('');

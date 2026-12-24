@@ -7,7 +7,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createPathScan } from './coverage-reach.mjs';
-import { REPO_ROOT, listUnitTestFiles, loadTimings, assignByTime, ambiguousFilters } from './shard-assign.mjs';
+import { REPO_ROOT, listUnitTestFiles, loadTimings, liveTimings, assignByTime, ambiguousFilters } from './shard-assign.mjs';
 
 export function pickSpecTests(files, { repoRoot = REPO_ROOT, read = path => readFileSync(path, 'utf8') } = {}) {
   if (files.some(file => typeof file !== 'string' || !file || /\s/.test(file))) {
@@ -42,7 +42,7 @@ export async function main(argv) {
   let selected = pickSpecTests(files, { repoRoot });
   if (part) {
     if (part.total > selected.length) throw new Error('spec-tests: empty part; reduce N or run the full suite');
-    selected = assignByTime(selected, loadTimings(join(repoRoot, 'scripts/ci/test-timings.json')).unit, part.total)[part.index - 1];
+    selected = assignByTime(selected, liveTimings(loadTimings(join(repoRoot, 'scripts/ci/test-timings.json')).unit, repoRoot), part.total)[part.index - 1];
     if (!selected.length) throw new Error('spec-tests: empty part; run the full suite');
   }
   process.stdout.write(`${selected.join('\n')}\n`);

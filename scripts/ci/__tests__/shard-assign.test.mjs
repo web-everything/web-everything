@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT } from '../shard-assign.mjs';
+import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, liveTimings, unassignedTimingKeys, REPO_ROOT } from '../shard-assign.mjs';
+import { shardFiles } from '../../conveyor/soak/shard-files.mjs';
 
 beforeEach(() => {
   vi.stubEnv('GITHUB_ACTIONS', 'true');
@@ -91,16 +92,16 @@ describe('shard-assign — timings from vitest json reports', () => {
 describe('shard-assign — persisted unit timing freshness', () => {
   it('committed unit timing keys match tests discovered in a blocking suite', async () => {
     // A test may move to integration before the bot refresh drops its old unit timing.
-    // Require actual suite discovery: deleted files and files excluded from both still fail.
+    // A deleted or renamed file leaves a dead entry until that refresh too: only the bot may edit the map.
+    // A file that is on disk must be in a blocking suite.
     const files = new Set([
       ...await listUnitTestFiles(),
       ...await listTestFiles(REPO_ROOT, 'vitest.integration.config.ts'),
     ]);
-    const unit = loadTimings().unit;
-    expect(Object.keys(unit).filter(file => !files.has(file))).toEqual([]);
+    expect(unassignedTimingKeys(loadTimings().unit, files)).toEqual([]);
   }, 30_000);
 
-  it('discovers migrated integration tests but rejects deleted or unassigned timing keys', async () => {
+  it('discovers migrated integration tests, allows a deleted file and rejects an unassigned one', async () => {
     const root = mkdtempSync(join(tmpdir(), 'shard-migration-'));
     try {
       mkdirSync(join(root, 'tests'));
@@ -116,11 +117,46 @@ describe('shard-assign — persisted unit timing freshness', () => {
       expect(integration).toEqual(['tests/moved.test.mjs']);
       const files = new Set([...unit, ...integration]);
       const timings = { 'tests/unit.test.mjs': 1, 'tests/moved.test.mjs': 2, 'tests/deleted.test.mjs': 3, 'tests/unassigned.test.mjs': 4 };
-      expect(Object.keys(timings).filter(file => !files.has(file))).toEqual(['tests/deleted.test.mjs', 'tests/unassigned.test.mjs']);
+      expect(unassignedTimingKeys(timings, files, root)).toEqual(['tests/unassigned.test.mjs']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('the unit shard CLI assigns the same files with and without dead entries', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-dead-'));
+    try {
+      for (const dir of ['tests', 'scripts/ci']) mkdirSync(join(root, dir), { recursive: true });
+      symlinkSync(join(REPO_ROOT, 'node_modules'), join(root, 'node_modules'), 'dir');
+      writeFileSync(join(root, 'vitest.config.ts'), 'export default { test: { include: ["tests/*.test.mjs"] } };\n');
+      for (const name of ['a', 'b', 'c', 'new']) writeFileSync(join(root, 'tests', `${name}.test.mjs`), '');
+      const script = join(root, 'scripts/ci/shard-assign.mjs');
+      writeFileSync(script, readFileSync(new URL('../shard-assign.mjs', import.meta.url)));
+      const live = { 'tests/a.test.mjs': 9, 'tests/b.test.mjs': 5, 'tests/c.test.mjs': 1 };
+      const dead = { 'tests/gone-1.test.mjs': 100, 'tests/gone-2.test.mjs': 100, 'tests/gone-3.test.mjs': 100 };
+      const run = (unit) => {
+        writeFileSync(join(root, 'scripts/ci/test-timings.json'), JSON.stringify({ unit }));
+        return [1, 2].map((shard) => execFileSync(process.execPath, [script, '--suite=unit', `--shard=${shard}/2`], { encoding: 'utf8', timeout: 15_000 }));
+      };
+      expect(run({ ...live, ...dead })).toEqual(run(live));
+      expect(liveTimings({ ...live, ...dead }, root)).toEqual(live);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('soak assignment is the same with and without dead entries', () => {
+    const root = mkdtempSync(join(tmpdir(), 'soak-dead-'));
+    try {
+      for (const name of ['a', 'b', 'c', 'new']) writeFileSync(join(root, `${name}.soak.test.mjs`), '');
+      const live = { 'a.soak.test.mjs': 9, 'b.soak.test.mjs': 5, 'c.soak.test.mjs': 1 };
+      const dead = { 'gone-1.soak.test.mjs': 100, 'gone-2.soak.test.mjs': 100, 'gone-3.soak.test.mjs': 100 };
+      const run = (timings) => [2, 3].map((shard) => shardFiles({ shard, total: 3, breaksDir: root, baselineFile: join(root, 'base.soak.test.mjs'), repoRoot: root, timings }));
+      expect(run({ ...live, ...dead })).toEqual(run(live));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it('discovery preserves include/exclude rules without executing tests, setupFiles or globalSetup', async () => {
     const root = mkdtempSync(join(tmpdir(), 'shard-discovery-'));
