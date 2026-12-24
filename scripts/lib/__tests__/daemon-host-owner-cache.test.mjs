@@ -173,14 +173,27 @@ describe('FLOW-DMN-122 shared owner evidence', () => {
     expect(JSON.parse(await fs.readFile(h.name(), 'utf8'))).toEqual(h.envelope());
     expect((await h.names()).filter((n) => n.endsWith('.json'))).toHaveLength(1);
   });
+  // The clock starts right after a window turn, so the 6 s stay inside one window. Across a turn a reader does not
+  // see the earlier leader's reservation and may read a second time. That is accepted: it costs one extra read, while
+  // following that reservation could refuse a reader after one failed leader on each side of the turn, and a refusal
+  // stops a running daemon.
+  // The waiter starts 6 s into the leader's request. Publication is held until the waiter has either slept (right)
+  // or read live (wrong), so the result does not depend on how fast the disk is.
   it('a slow healthy leader (6 s) causes zero waiter live reads', async () => {
     const h = await rig({ sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 2))) });
+    h.advance(TTL - (h.wall() % TTL)); // the first millisecond of the next window
     let release; const blocked = new Promise((r) => { release = r; }); let entered;
-    const started = new Promise((r) => { entered = r; });
-    const leader = h.read({ live: async (...args) => { entered(); await blocked; h.advance(6000); return h.live(...args); } });
+    const started = new Promise((r) => { entered = r; }); let acted;
+    const waiterActed = new Promise((r) => { acted = r; });
+    const leader = h.read({ live: async (...args) => {
+      const readAt = h.wall(); h.advance(6000); entered(); await blocked;
+      return { ...await h.live(...args), readAt };
+    } });
     await started;
-    const waiter = createOwnerCache(h.opts).read({ deadline: h.mono() + 31_000, live: h.live });
-    release(); await Promise.all([leader, waiter]); expect(h.counts()).toEqual([1, 1]);
+    const waiter = createOwnerCache({ ...h.opts, sleep: (ms) => { acted(); return h.opts.sleep(ms); } })
+      .read({ deadline: h.mono() + 31_000, live: (...args) => { acted(); return h.live(...args); } });
+    await waiterActed; release();
+    await Promise.all([leader, waiter]); expect(h.counts()).toEqual([1, 1]);
   });
   it('a healthy two-request transaction that would last over 16 s times out before a concurrent waiter starts another generation', async () => {
     const h = await rig(), pending = [], timeouts = [];

@@ -133,10 +133,17 @@ describe('forge key structure: bounded unclosed object scans fail closed',()=>{
     expect(Date.now()-started).toBeLessThan(2000);
   });
   it('keeps the signal scan linear on bracket-heavy input',()=>{
-    const started=Date.now();
-    expect(keyStructureFinding(Buffer.from('[a]'.repeat(40000)))).toBeNull();
-    expect(Date.now()-started).toBeLessThan(500);
-  });
+    // The best of up to 7 runs must be under 500 ms: load can slow one run, but not all of them. At this size the
+    // scan takes about 25 ms, while a quadratic scan, or a very slow linear one, takes over 2 s.
+    const bytes=Buffer.from('[a]'.repeat(60000));
+    let best=Infinity;
+    for(let run=0;run<7&&best>=500;run++) {
+      const started=performance.now();
+      expect(keyStructureFinding(bytes)).toBeNull();
+      best=Math.min(best,performance.now()-started);
+    }
+    expect(best,'best ms').toBeLessThan(500);
+  },60000);
   it('still blocks a PEM private key inside a large doc',()=>{
     const pem='-----BEGIN '+['PRIVATE','KEY'].join(' ')+'-----\nQUJD\n-----END '+['PRIVATE','KEY'].join(' ')+'-----';
     expect(keyStructureFinding(Buffer.from(truncated+prose+pem))).toBe(FINDING);
