@@ -174,6 +174,38 @@ describe('timeout cancellation delivery', () => {
     } finally {vi.useRealTimers();}
   });
 
+  it('refuses a dispatch after the delivery deadline before its expired timer runs', async () => {
+    vi.useFakeTimers();
+    try {
+      const f=dispatchFixture(),run='r-'+'a'.repeat(32);
+      let now=Date.now(),ready;
+      f.clock=()=>now; f.readTelemetry=healthyRead;
+      f.env={NODE_ENV:'test',WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS:'20',WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS:'30',WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS:'10'};
+      const started=new Promise(resolve=>{ready=resolve;});
+      f.remoteExec.mockImplementation(({onRun,cancelSignal,onCancelDispatched})=>new Promise(resolve=>{
+        onRun(run);
+        cancelSignal.addEventListener('abort',()=>{
+          // Dispatch arrives after expiry while the delivery timer has not run.
+          now+=31;
+          onCancelDispatched();
+          resolve({mode:'cancelled',terminated:true});
+        },{once:true});
+        ready();
+      }));
+      const pending=runWithRemoteDecision({...f,timeoutMs:10});
+      await started;
+      // Admission's capability probe precedes dispatch; no command may follow it locally.
+      expect(f.targetExec).toHaveBeenCalledTimes(1);
+      expect(f.targetExec).toHaveBeenCalledWith(expect.objectContaining({file:'ssh',args:expect.arrayContaining(['test -x /usr/local/libexec/forge-exec-run.mjs'])}));
+      f.targetExec.mockClear();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toEqual({handled:true,exitCode:124});
+      expect(existsSync(join(f.cwd,'remote','slot-0.unconfirmed'))).toBe(true);
+      expect(f.targetExec).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {vi.useRealTimers();}
+  });
+
   it('refuses an already-settled receipt observed after the absolute acknowledgement deadline', async () => {
     vi.useFakeTimers();
     try {

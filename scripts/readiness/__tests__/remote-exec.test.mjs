@@ -256,6 +256,24 @@ describe('timeout cancel phases', () => {
     expect(callsOf(f.exec).filter(isRun)).toHaveLength(0);
   });
 
+  it.each([1,124])('retained cancellation preserves a verified command exit %i without local rerun', async code=>{
+    const f=fixture({runCode:code}), original=f.exec, controller=new AbortController();
+    let retry;
+    f.clock=()=>1000;
+    f.cancelSignal=controller.signal;
+    f.onRetryCancel=fn=>{retry=fn;};
+    f.exec=vi.fn(async call=>{
+      const reply=await original(call);
+      if (isCleanup(call) && !JSON.parse(call.input).cancel) return {code:1,stdout:''};
+      return reply;
+    });
+    expect(await runRemote(f)).toEqual({mode:'unconfirmed',reason:'ambiguous-result'});
+    controller.abort();
+    expect(await retry()).toMatchObject({mode:'remote',code,run:expect.any(String)});
+    expect(f.local).not.toHaveBeenCalled();
+    expect(callsOf(f.exec).filter(isRun)).toHaveLength(1);
+  });
+
   it.each(['valid','bad nonce','bad digest','ambiguous'])('retained cancellation verifies %s and owns cancelling finish once', async kind=>{
     const f=fixture(), original=f.exec, controller=new AbortController();
     let retry, value;

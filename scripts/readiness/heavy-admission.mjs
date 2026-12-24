@@ -1750,7 +1750,8 @@ export async function runWithRemoteDecision({
         log(`heavy-admission: timeout cancel delivery=${deliveryMs}ms (${env?.WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_DELIVERY_WAIT_MS'}), ack=${ackMs}ms (${env?.WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_ACK_WAIT_MS'})\n`);
         if (!executionRun) log('heavy-admission: remote timeout with no known run id; cancel intent recorded\n');
         const deliveryDeadline = clock() + deliveryMs;
-        const withinEvidenceWindow = () => clock() <= (dispatchedAt === null ? deliveryDeadline : dispatchedAt + ackMs);
+        const withinEvidenceWindow = () => (dispatchedAt === null || dispatchedAt <= deliveryDeadline)
+          && clock() <= (dispatchedAt === null ? deliveryDeadline : dispatchedAt + ackMs);
         cancelController.abort();
         const retained = retryCancel ? Promise.resolve().then(() => retryCancel()).catch(() => null) : new Promise(() => {});
         const usable = answer => {
@@ -1776,7 +1777,7 @@ export async function runWithRemoteDecision({
             return new Promise(() => {});
           })();
           try { return await Promise.race([evidence, probe, deadline, signalPromise,
-            ...(delivery ? [cancelDispatched.then(() => ({dispatched:true}))] : [])]); }
+            ...(delivery ? [cancelDispatched.then(() => dispatchedAt <= deliveryDeadline ? {dispatched:true} : new Promise(() => {}))] : [])]); }
           finally {clearTimeout(timer); stop(null); polling.abort();}
         };
         termination = await waitStage(deliveryMs, true);

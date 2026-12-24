@@ -1575,7 +1575,12 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   };
   const retryCancel = async () => {
     const receipt = await cancellingFinish();
-    return verifiedCancellation(receipt) ? {mode:'cancelled',terminated:true,reason:'client-signal'} : ambiguous();
+    if (!verifiedCancellation(receipt)) return ambiguous();
+    const reply = JSON.parse(protocolText(receipt.stdout,4096));
+    // A cancelling finish can recover the command's real failure. Ownership of
+    // the request alone does not prove cancellation caused that exit.
+    if (reply.cancelAck !== true && reply.code !== 0) return {mode:'remote',code:reply.code,run};
+    return {mode:'cancelled',terminated:true,reason:'client-signal'};
   };
   const unconfirmed = () => {
     try {onRetryCancel?.(retryCancel);} catch (error) {log(`retry cancel callback failed: ${manifestFailure(error)}\n`);}
