@@ -53,8 +53,10 @@ jobs:
           node-version: 20
           registry-url: https://registry.npmjs.org
 
+      - name: Set up pnpm
+        run: node scripts/ci/setup-pnpm.mjs
       - name: Install
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Repo health gate
         run: npm run check:standards

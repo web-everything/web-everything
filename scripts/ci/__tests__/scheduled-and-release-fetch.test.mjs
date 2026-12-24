@@ -25,7 +25,7 @@ describe('live-tests.yml', () => {
   it('gives every step a limit of its own, together below the limit of the job', () => {
     const { steps, 'timeout-minutes': limit } = job('live-tests.yml', 'live');
     const own = steps.map((s) => s['timeout-minutes']);
-    expect(own).toEqual([3, 1, 3, 8, 2]);
+    expect(own).toEqual([3, 1, 2, 2, 8, 2]);
     expect(own.reduce((a, b) => a + b)).toBeLessThan(limit);
   });
 

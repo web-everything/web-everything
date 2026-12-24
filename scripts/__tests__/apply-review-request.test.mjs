@@ -347,7 +347,7 @@ describe('the applier workflow can push ledger rows without re-triggering itself
 /**
  * THE WRITE TOKEN'S REACH (PR #4318 review, security/least-privilege). `contents: write` makes GITHUB_TOKEN a
  * push credential. Left in `.git/config` by the checkout it would be readable by every later step, including
- * `npm ci` and every `node` process that loads node_modules. So the checkout must not persist it, and the
+ * the install and every `node` process that loads node_modules. So the checkout must not persist it, and the
  * token may be handed only to the steps that need it, each by name. A new step that mentions the token, or a
  * checkout that persists it again, reddens here.
  */
@@ -384,10 +384,13 @@ describe('the write token is not left lying around for the whole job (C3)', () =
   });
 
   it('keeps the token away from the install step', () => {
-    const install = steps.find((s) => /npm ci/.test(s.run ?? ''));
-    expect(install).toBeDefined();
-    expect(mentionsToken(install)).toBe(false);
-    expect(install.env).toBeUndefined();
+    const install = steps.findIndex((s) => /^pnpm install /.test(s.run ?? ''));
+    expect(install).toBeGreaterThan(0);
+    expect(steps[install - 1].run).toBe('node scripts/ci/setup-pnpm.mjs');
+    for (const step of [steps[install - 1], steps[install]]) {
+      expect(mentionsToken(step)).toBe(false);
+      expect(step.env).toBeUndefined();
+    }
   });
 
   it('gives the apply step a git credential so the ledger push still authenticates', () => {
