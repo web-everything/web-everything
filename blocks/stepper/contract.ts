@@ -3,9 +3,8 @@
  *
  * Types and interfaces only: this module is fully **compile-erased** (no runtime emit) so it can become
  * the `@webeverything/contracts/stepper` entry (#872/#879) that FUI depends on (the FUI→WE arrow),
- * superseding byte-replication. The runtime half — the `StepperBehavior` (locked-progression realization
- * of the navigation intent's `structure: linear`) — lives next door in `./StepperBehavior.ts`, which
- * re-exports this surface (`export type * from './contract'`) so existing importers keep one site.
+ * superseding byte-replication. The runtime half, the `StepperBehavior` (locked-progression realization
+ * of the navigation intent's `structure: linear`), lives in Frontier UI: `fui:blocks/stepper/StepperBehavior.ts`.
  */
 
 export type Progression = 'locked' | 'free';

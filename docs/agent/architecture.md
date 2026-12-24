@@ -53,8 +53,8 @@ registry.parse('save($event) | validate'); // CallParser then PipeParser
 ```
 plugs/      bootstrap.ts · core/ · webstates/ · webinjectors/ · webbehaviors/
             webcontexts/ · webregistries/ · webcomponents/ · webexpressions/ · webdirectives/
-blocks/     stores/ · parsers/ · attributes/ · router/ · view/ · tabs/ · navigation/
-            for-each/ · transient/ · renderers/ · text-nodes/ · resource-loader/
+blocks/     contracts for blocks; runtime is in Frontier UI, apart from renderers/ · adapters/ · trusted-html/
+            router/ (route data and emitters)
 demos/      declarative-spa.html and variants
 ```
 

@@ -154,3 +154,19 @@ This epic's stale `blockedBy: [1353]` + `childlessReason: blocked` were **droppe
 two of the 16 named families. Both are genuinely gated the way the slices section describes (deleting breaks
 a consuming demo and no FUI-hosted equivalent exists yet), so they need one slice per demo as FUI ships it,
 not a blanket blocker on this epic.
+
+### Last copies of the loader and stepper runtime (2026-12-24)
+
+This replaces the "Still residual" paragraph above.
+
+**Done:** the runtime files and tests of `we:blocks/resource-loader/` are removed, with
+`we:blocks/stepper/StepperBehavior.ts` and its test. Frontier UI holds each removed file and each removed test, and its
+CI runs the tests. `we:blocks/stepper/contract.ts` stays: types only.
+
+**Stays:** `we:blocks/renderers/`. Demos, the JSX factory in `we:vite.config.mts` and some tests still import it.
+
+**Stays to be done:** step 3 of the plan above keeps conformance vectors in web-everything. `we:conformance-vectors/`
+has no file for the loader or the stepper, so web-everything now has only prose and types for them.
+
+**Also still code under `we:blocks/`, outside the 16 named families and not examined here:**
+`we:blocks/trusted-html/` (a behavior that works on the page) and `we:blocks/adapters/` (functions over data).
