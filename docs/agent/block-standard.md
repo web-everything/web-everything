@@ -89,28 +89,30 @@ and autodocs consume it directly.
 4. **Wire composition** — `implementsIntent` for the one intent the block *is*; `composesIntents` for the
    ones it *uses*; `traits` mapping each mixin to its intent dimension.
 5. **Graduate by lifecycle** — `concept → draft → experimental → active`. Set `status: active` only with
-   an `implementedBy` reference (the gate enforces it).
+   an `implementedBy` reference (the gate warns when it is missing).
 
 ## Validation (what the gate enforces)
 
 `we:scripts/check-standards.mjs` checks, per block:
 - `status` is in the `LIFECYCLE` enum; `type` is in `BLOCK_TYPES` (else a warning).
-- `status: active` ⇒ `implementedBy` present and pointing at `@frontierui/blocks/…`.
+- `status: active` ⇒ `implementedBy` present (else a warning); at any status, an `implementedBy` that does not
+  point at `@frontierui/blocks/…` is an error.
 - every block has a `block-descriptions/<id>.njk` (else a missing-description finding).
 - export-shape / member-surface drift between the declared CEM surface and the resolved impl (#927/#910).
 
 ## Status lifecycle governance (#1092)
 
 A block's `status` moves along one ordered axis — **`concept → draft → experimental → active`** (the
-`LIFECYCLE` enum at `we:scripts/check-standards-rules.mjs:567`, shared by the script and the entity
-validators via `checkStatus` at `:598`). The stages mean:
+`LIFECYCLE` enum in `we:scripts/check-standards-rules.mjs`, shared by the script and the entity
+validators via `checkStatus` in the same file). This is not the maturity ladder of a project, and `active` is not
+its Stable: see [what a level number means](/project-lifecycle/#stages-and-levels). The stages mean:
 
 | Stage | What it asserts | Typical evidence |
 |---|---|---|
 | `concept` | The block is *named and scoped* — a placeholder protocol with a summary, possibly nothing else. | A spec file with id/name/summary/type; no impl, often no full CEM surface. |
 | `draft` | The contract surface is *being authored* — attributes/properties/events are taking shape but not stable. | A fuller CEM surface; the impl may be in progress in FUI. |
 | `experimental` | The contract is *usable but unstable* — it may change without a deprecation. Safe to demo, not to depend on. | A working `@frontierui/blocks/<id>` impl; demos; surface still moving. |
-| `active` | The contract is *stable and implemented*. This is the only stage the gate ties to an impl. | **`implementedBy` is required** (gate-enforced at `we:scripts/check-standards.mjs:155`). |
+| `active` | The contract is *stable and implemented*. This is the only stage the gate ties to an impl. | **`implementedBy` is required**; the gate warns when it is missing (`we:scripts/check-standards.mjs`, section "Spec ↔ implementation"). The field is a claim: it holds one reference and does not prove that the implementation passes. |
 
 **Graduation criteria (concept→active).** Promote a block only when (1) its CEM surface is settled (no
 expected attribute/property churn), (2) a real `@frontierui/blocks/<id>` impl exists and is named by
@@ -119,12 +121,12 @@ expected attribute/property churn), (2) a real `@frontierui/blocks/<id>` impl ex
 must change reverts to `experimental`), recorded like any reversal (lineage, not erasure).
 
 **Deprecated synonyms.** `implemented`/`stable`/`done` → `active`; `planned` → `concept`; `wip` → `draft`
-(`STATUS_SYNONYMS`, `:598`) — a synonym is auto-fixable to its canonical target; any other value is a hard
+(`STATUS_SYNONYMS` in `we:scripts/check-standards-rules.mjs`) — a synonym is auto-fixable to its canonical target; any other value is a hard
 status error (the validator never *warns* on status — it errors).
 
 **Currently enforced (this section codifies, does not change):** `status ∈ LIFECYCLE` (error on a bad
-value), and `status:active ⇒ implementedBy` — emitted today as a **warning**
-(`we:scripts/check-standards.mjs:155`). Whether to tighten that warning to an **error**, or add a
+value), and `status:active ⇒ implementedBy` — emitted today as a **warning**, for blocks only
+(`we:scripts/check-standards.mjs`, section "Spec ↔ implementation"). Whether to tighten that warning to an **error**, or add a
 *graduation-demo* gate (an `active` block must ship a runnable conformance demo), is a real
 gate-tightening call — **flagged here for a separate `type:decision` follow-up, not decided in this doc.**
 
