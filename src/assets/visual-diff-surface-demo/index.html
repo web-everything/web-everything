@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Visual-diff review surface</title>
@@ -9,20 +10,20 @@
     --panel-2: #eef1f5;
     --ink: #14181f;
     --ink-2: #566072;
-    --ink-3: #8b95a6;
+    --ink-3: #566072;
     --line: #dce1e9;
     --line-strong: #c3cad6;
     --accent: #0d9aa8;            /* teal — UI chrome only, not a disposition */
     --accent-ink: #06636d;
     /* semantic dispositions (review verdict) — distinct from the accent */
-    --rejected: #e5484d;
+    --rejected: #b91c1c;
     --rejected-bg: #fdecec;
-    --accepted: #2fa36b;
+    --accepted: #047a45;
     --accepted-bg: #e7f6ee;
-    --unreviewed: #8b95a6;
+    --unreviewed: #64748b;
     --unreviewed-bg: #eceff3;
     /* nature axis (planned/known vs unplanned) — orthogonal to disposition */
-    --expected: #d9820a;
+    --expected: #8a5d00;
     --expected-bg: #fbf0dd;
     --radius: 10px;
     --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -35,7 +36,7 @@
       --panel-2: #1e242d;
       --ink: #e8ecf2;
       --ink-2: #9aa4b4;
-      --ink-3: #6b7688;
+      --ink-3: #8b95a6;
       --line: #262d38;
       --line-strong: #333c49;
       --accent: #2fc2d0;
@@ -52,14 +53,14 @@
   }
   :root[data-theme="light"] {
     --ground: #f4f6f8; --panel: #ffffff; --panel-2: #eef1f5; --ink: #14181f;
-    --ink-2: #566072; --ink-3: #8b95a6; --line: #dce1e9; --line-strong: #c3cad6;
+    --ink-2: #566072; --ink-3: #566072; --line: #dce1e9; --line-strong: #c3cad6;
     --accent: #0d9aa8; --accent-ink: #06636d;
-    --rejected: #e5484d; --rejected-bg: #fdecec; --accepted: #2fa36b; --accepted-bg: #e7f6ee;
-    --unreviewed: #8b95a6; --unreviewed-bg: #eceff3; --expected: #d9820a; --expected-bg: #fbf0dd;
+    --rejected: #b91c1c; --rejected-bg: #fdecec; --accepted: #047a45; --accepted-bg: #e7f6ee;
+    --unreviewed: #64748b; --unreviewed-bg: #eceff3; --expected: #8a5d00; --expected-bg: #fbf0dd;
   }
   :root[data-theme="dark"] {
     --ground: #0e1116; --panel: #171b22; --panel-2: #1e242d; --ink: #e8ecf2;
-    --ink-2: #9aa4b4; --ink-3: #6b7688; --line: #262d38; --line-strong: #333c49;
+    --ink-2: #9aa4b4; --ink-3: #8b95a6; --line: #262d38; --line-strong: #333c49;
     --accent: #2fc2d0; --accent-ink: #7fe0e9;
     --rejected: #f0595e; --rejected-bg: #2c1618; --accepted: #46b982; --accepted-bg: #132419;
     --unreviewed: #7c8698; --unreviewed-bg: #1c222b; --expected: #eaa233; --expected-bg: #2a1f0e;
@@ -146,7 +147,7 @@
     margin-top: 4px; border: none; border-radius: 7px; color: #fff;
     font: inherit; font-weight: 650; font-size: 14px; cursor: default;
   }
-  .btn-submit.teal { background: #0d9aa8; padding: 11px 16px; }
+  .btn-submit.teal { background: #0f766e; padding: 11px 16px; }
   .btn-submit.blue { background: #3b6fe0; padding: 11px 16px; }
 
   /* diff zones + markers — marker colour = disposition (review verdict) */
@@ -154,7 +155,7 @@
   .dz .marker {
     position: absolute; top: -9px; left: -9px; z-index: 3;
     width: 20px; height: 20px; border-radius: 50%;
-    color: #fff; font-size: 11.5px; font-weight: 700; font-family: var(--mono);
+    color: var(--panel); font-size: 11.5px; font-weight: 700; font-family: var(--mono);
     display: grid; place-items: center; box-shadow: 0 1px 3px rgba(0,0,0,.28);
     border: 2px solid var(--panel-2);
   }
@@ -163,9 +164,12 @@
   .dz[data-disp="rejected"] .marker { background: var(--rejected); }
   .dz[data-disp="accepted"] .marker { background: var(--accepted); }
   .dz[data-disp="unreviewed"] .marker { background: var(--unreviewed); }
-  .dz.sel[data-disp="rejected"] { outline-color: var(--rejected); background: var(--rejected-bg); }
-  .dz.sel[data-disp="accepted"] { outline-color: var(--accepted); background: var(--accepted-bg); }
-  .dz.sel[data-disp="unreviewed"] { outline-color: var(--unreviewed); background: var(--unreviewed-bg); }
+  .dz.sel[data-disp="rejected"] { outline-color: var(--rejected); }
+  .dz.sel[data-disp="accepted"] { outline-color: var(--accepted); }
+  .dz.sel[data-disp="unreviewed"] { outline-color: var(--unreviewed); }
+  .dz.sel[data-disp="rejected"]:not(.btn-submit) { background: var(--rejected-bg); }
+  .dz.sel[data-disp="accepted"]:not(.btn-submit) { background: var(--accepted-bg); }
+  .dz.sel[data-disp="unreviewed"]:not(.btn-submit) { background: var(--unreviewed-bg); }
 
   /* inspector */
   .inspector { display: flex; flex-direction: column; gap: 10px; }
@@ -177,7 +181,7 @@
   .region:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .region.sel { border-color: var(--line-strong); box-shadow: 0 0 0 1px var(--line-strong), 0 6px 18px -10px rgba(0,0,0,.4); }
   .region-top { display: flex; align-items: center; gap: 8px; }
-  .rnum { width: 18px; height: 18px; border-radius: 50%; flex: none; color: #fff; font: 700 11px/1 var(--mono); display: grid; place-items: center; }
+  .rnum { width: 18px; height: 18px; border-radius: 50%; flex: none; color: var(--panel); font: 700 11px/1 var(--mono); display: grid; place-items: center; }
   .region[data-disp="rejected"] .rnum { background: var(--rejected); }
   .region[data-disp="accepted"] .rnum { background: var(--accepted); }
   .region[data-disp="unreviewed"] .rnum { background: var(--unreviewed); }
@@ -264,7 +268,7 @@
         <div id="regions"></div>
         <details class="payload" open>
           <summary>Selected region · contract payload</summary>
-          <pre id="payload"></pre>
+          <pre id="payload" tabindex="0" role="region" aria-label="Selected region payload"></pre>
         </details>
       </aside>
     </div>

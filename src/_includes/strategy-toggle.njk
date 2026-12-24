@@ -26,10 +26,10 @@
 {% macro strategyToggle(id, strategies, declarativeSource) %}
 <div class="mode-selector-container" data-mode-selector="{{ id }}" style="border: 1px solid #e5e7eb; border-radius: 0.375rem; overflow: hidden; margin-bottom: 1rem;">
     <div style="display: flex; align-items: center; justify-content: space-between; padding: 0.5rem 0.75rem; background: #f9fafb; border-bottom: 1px solid #e5e7eb;">
-        <span style="font-size: 0.7rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9ca3af;">Render strategy <span style="font-weight: 400; text-transform: none; letter-spacing: 0;">— Axis-2: how the tree updates</span></span>
+        <span style="font-size: 0.7rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #6b7280;">Render strategy <span style="font-weight: 400; text-transform: none; letter-spacing: 0;">— Axis-2: how the tree updates</span></span>
         <div class="mode-tabs" style="display: flex; gap: 0; border: 1px solid #d1d5db; border-radius: 0.25rem; overflow: hidden;">
             {% for s in strategies %}
-            <button class="mode-tab{% if s.default %} active{% endif %}" data-mode="{{ s.id }}" title="{{ s.summary }}" style="padding: 0.25rem 0.75rem; font-size: 0.75rem; font-weight: 500; background: {% if s.default %}#059669{% else %}white{% endif %}; color: {% if s.default %}white{% else %}#6b7280{% endif %}; border: none;{% if not loop.first %} border-left: 1px solid #d1d5db;{% endif %} cursor: pointer;">{{ s.name }}</button>
+            <button class="mode-tab{% if s.default %} active{% endif %}" data-mode="{{ s.id }}" title="{{ s.summary }}" style="padding: 0.25rem 0.75rem; font-size: 0.75rem; font-weight: 500; background: {% if s.default %}#047a45{% else %}white{% endif %}; color: {% if s.default %}white{% else %}#6b7280{% endif %}; border: none;{% if not loop.first %} border-left: 1px solid #d1d5db;{% endif %} cursor: pointer;">{{ s.name }}</button>
             {% endfor %}
         </div>
     </div>

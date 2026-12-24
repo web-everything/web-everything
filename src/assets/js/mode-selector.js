@@ -14,7 +14,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     t.style.color = '#6b7280';
                     t.classList.remove('active');
                 });
-                this.style.background = '#059669';
+                this.style.background = '#047a45';
                 this.style.color = 'white';
                 this.classList.add('active');
 

@@ -89,7 +89,7 @@
 
 {# A labelled meta pill (e.g. "PARENT #314", "STARTED 2026-06-11") — detail-page header chips. #}
 {% macro metaBadge(label, value, scale='md') %}{# #1208: labelled meta pill → FUI `<we-tag>` (neutral); the inner uppercase label span survives the transient upgrade (TransientElement MOVES childNodes onto the native span, doesn't flatten to text). #}
-<we-tag shape="pill"><span style="text-transform: uppercase; letter-spacing: 0.03em; opacity: 0.7;">{{ label }}</span>&nbsp;{{ value }}</we-tag>
+<we-tag shape="pill"><span style="text-transform: uppercase; letter-spacing: 0.03em;">{{ label }}</span>&nbsp;{{ value }}</we-tag>
 {% endmacro %}
 
 {# The epic-status badge cluster — picks exactly one of: ongoing program / unsliced·why / all slices done /
