@@ -133,10 +133,17 @@ describe('forge key structure: bounded unclosed object scans fail closed',()=>{
     expect(Date.now()-started).toBeLessThan(2000);
   });
   it('keeps the signal scan linear on bracket-heavy input',()=>{
-    const started=Date.now();
-    expect(keyStructureFinding(Buffer.from('[a]'.repeat(40000)))).toBeNull();
-    expect(Date.now()-started).toBeLessThan(500);
-  });
+    // Compare n with 4n, not the clock with a limit, so a slow machine cannot fail it: linear work grows about
+    // 4x, a quadratic scan about 16x. The best of several alternating runs leaves out pauses caused by load.
+    const sizes=[10000,40000].map(n=>Buffer.from('[a]'.repeat(n)));
+    const best=[Infinity,Infinity];
+    for(let run=0;run<7;run++)sizes.forEach((bytes,i)=>{
+      const started=performance.now();
+      expect(keyStructureFinding(bytes)).toBeNull();
+      best[i]=Math.min(best[i],performance.now()-started);
+    });
+    expect(best[1]/best[0],`ms at n and 4n: ${best.map(ms=>ms.toFixed(1)).join(', ')}`).toBeLessThan(8);
+  },60000);
   it('still blocks a PEM private key inside a large doc',()=>{
     const pem='-----BEGIN '+['PRIVATE','KEY'].join(' ')+'-----\nQUJD\n-----END '+['PRIVATE','KEY'].join(' ')+'-----';
     expect(keyStructureFinding(Buffer.from(truncated+prose+pem))).toBe(FINDING);
