@@ -72,6 +72,7 @@ export const MQ_FREEZE_SUMMARY_NEEDS = {
     'test-shard': { members: Array.from({ length: 10 }, (_, i) => String(i + 1)), allow: ['success', 'cancelled'] }, integration: { allow: ['success', 'cancelled'] },
     standards: { allow: ['success', 'cancelled'] }, 'coverage-merge': { allow: ['success', 'cancelled'] },
     'host-paths': { allow: ['success', 'cancelled'] },
+    'spec-tests': { members: ['1', '2', '3', '4', '5'], allow: ['success', 'cancelled'], skippedWhole: true },
   } },
 };
 
@@ -103,6 +104,8 @@ function provePendingFreezeSummary({ check, repo, oid, read, readJobs }) {
   for (const [name, need] of Object.entries(proof.needs)) {
     const expected = need.members ? need.members.map(m => `${name} (${m})`) : [name];
     const found = jobs.filter(j => j.name === name || j.name?.startsWith(`${name} (`));
+    if (need.skippedWhole && found.length === 1 && found[0].name === name
+      && found[0].status === 'completed' && found[0].conclusion === 'skipped') continue;
     if (found.length !== expected.length || expected.some(n => found.filter(j => j.name === n).length !== 1)
       || found.some(j => j.status !== 'completed' || !need.allow.includes(j.conclusion))) return false;
     cancelled ||= found.some(j => j.conclusion === 'cancelled');

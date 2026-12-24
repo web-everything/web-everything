@@ -1,0 +1,196 @@
+// @vitest-environment node
+// @repo-scanning-test scope=files
+// Fixed workflow imported through Vite's dependency graph; shell steps run only in temporary fixtures.
+import { describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import yaml from 'js-yaml';
+import workflowText from '../../../.github/workflows/ci.yml?raw';
+import { ciGreenOnSha } from '../../lib/lane-verify.mjs';
+import { testCheckEvidence } from '../../operations/prototype-load.mjs';
+import { DEFERRED_SCAN_TESTS, REPO_SCAN_TESTS, scopedScanFiles, selectScanTests } from '../../lib/repo-scan-tests.mjs';
+
+const { jobs } = yaml.load(workflowText);
+const detect = jobs.changes.steps.find(s => s.id === 'detect');
+const specCondition = "${{ needs.changes.result == 'success' && needs.changes.outputs.tier == 'spec' }}";
+const smokeCondition = "${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}";
+
+function fixture(run) {
+  const root = mkdtempSync(join(tmpdir(), 'ci-spec-tier-'));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  // Every executable in PATH is fixture-owned; no Git, npm, timeout or host discovery escapes.
+  const program = (name, body) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  const env = { PATH: bin, HOME: root, TMPDIR: root, TRACE: join(root, 'trace'), GITHUB_OUTPUT: join(root, 'output'),
+    EVENT_NAME: 'pull_request', BASE_REF: '', BASE_SHA: 'a'.repeat(40), MG_BASE_SHA: '', SPEC_TIER: '',
+    GIT_STATUS: '0', TIMEOUT_STATUS: '0', PICK_STATUS: '0', PICK_LIST: 'scripts/fixture.test.mjs', NPM_STATUS: '0', QUARANTINE_STATUS: '0' };
+  const shell = script => {
+    const result = spawnSync('/bin/bash', ['-e', '-c', script], { cwd: root, env, encoding: 'utf8', timeout: 3000, maxBuffer: 1024 * 1024 });
+    expect(result.error).toBeUndefined();
+    return result;
+  };
+  const trace = () => existsSync(env.TRACE) ? readFileSync(env.TRACE, 'utf8').trim().split('\n') : [];
+  try { return run({ root, env, program, shell, trace }); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+function runDetect({ value, event = 'pull_request', gitStatus = 0, timeoutStatus = 0 } = {}) {
+  return fixture(({ env, program, shell, trace }) => {
+    if (value === undefined) delete env.SPEC_TIER;
+    else env.SPEC_TIER = value;
+    Object.assign(env, { EVENT_NAME: event, GIT_STATUS: String(gitStatus), TIMEOUT_STATUS: String(timeoutStatus) });
+    program('git', 'printf "git %s\\n" "$*" >> "$TRACE"\nexit "$GIT_STATUS"');
+    program('timeout', 'printf "timeout %s\\n" "$*" >> "$TRACE"\n[ "$TIMEOUT_STATUS" -eq 0 ] || exit "$TIMEOUT_STATUS"\nshift\nexec "$@"');
+    program('node', 'printf "node %s\\n" "$*" >> "$TRACE"');
+    const result = shell(detect.run);
+    expect(result.status, result.stderr).toBe(0);
+    return trace();
+  });
+}
+
+describe('spec tier detect interlock', () => {
+  it('registers the workflow contract as a scoped repository scan', () => {
+    const test = 'scripts/ci/__tests__/ci-spec-light-tier.test.mjs';
+    const entry = REPO_SCAN_TESTS.find(candidate => candidate.test === test);
+    expect(entry).toMatchObject({ scope: 'files', inputs: [test] });
+    expect(DEFERRED_SCAN_TESTS).not.toHaveProperty(test);
+    expect(selectScanTests({ changedFiles: ['.github/workflows/ci.yml'] }).scoped).toContain(entry);
+    expect(selectScanTests({ changedFiles: ['docs/readme.md'] }).scoped).not.toContain(entry);
+    expect(selectScanTests({ changedFiles: [test] }).widened).toContain(entry);
+  });
+
+  it('the detect step passes --spec-tier=1 for pr on a pull request, and 0 for every other value', () => {
+    for (const value of [undefined, '', '0', '1', 'all', 'PR', ' pr', 'pr']) {
+      const calls = runDetect({ value });
+      expect(calls.at(-1)).toContain(`--spec-tier=${value === 'pr' ? 1 : 0}`);
+      expect(calls.filter(c => c.startsWith('git '))).toHaveLength(value === 'pr' ? 1 : 0);
+    }
+  });
+
+  it('binds the repository variable via env and pins the guard before any checkout script', () => {
+    expect(jobs.changes.outputs.tier).toBe('${{ steps.detect.outputs.tier }}');
+    expect(detect.env.SPEC_TIER).toBe('${{ vars.WE_SPEC_LIGHT_TIER }}');
+    expect(detect.run).not.toContain('${{');
+    expect(detect.run.trimStart()).toMatch(/^SPEC_TIER_ARG=0\n/);
+    const calls = runDetect({ value: 'pr' });
+    expect(calls.slice(0, 2)).toEqual([
+      'timeout 20 git diff --quiet --no-ext-diff --no-textconv HEAD^1 HEAD -- scripts .github package.json package-lock.json vitest.config.ts',
+      'git diff --quiet --no-ext-diff --no-textconv HEAD^1 HEAD -- scripts .github package.json package-lock.json vitest.config.ts',
+    ]);
+    expect(detect.run.indexOf('SPEC_TIER_ARG=0')).toBeLessThan(detect.run.indexOf('sh scripts/ci/fetch-main-history.sh'));
+    expect(detect.run).toContain('--base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA"');
+    expect(detect.run).toContain('--head=HEAD --spec-tier="$SPEC_TIER_ARG"');
+  });
+
+  it.each([
+    ['classifier change', 1, 0], ['workflow change', 1, 0], ['package change', 1, 0],
+    ['missing HEAD^1', 128, 0], ['git error', 2, 0], ['timeout', 0, 124], ['timeout error', 0, 127],
+  ])('keeps the tier off for %s', (_name, gitStatus, timeoutStatus) => {
+    const calls = runDetect({ value: 'pr', gitStatus, timeoutStatus });
+    expect(calls.at(-1)).toContain('--spec-tier=0');
+    expect(calls.filter(c => c.startsWith('git '))).toHaveLength(timeoutStatus ? 0 : 1);
+  });
+
+  it.each(['merge_group', 'push', 'workflow_dispatch'])('keeps the tier off for event=%s', event => {
+    expect(runDetect({ value: 'pr', event })).toEqual([expect.stringContaining('--spec-tier=0')]);
+  });
+});
+
+describe('spec-tests job', () => {
+  it('uses exactly five hosted parts without a full-run receipt, coverage or timing upload', () => {
+    const job = jobs['spec-tests'];
+    expect(job).toBeDefined();
+    expect(job.needs).toBe('changes');
+    expect(job.if).toBe(specCondition);
+    expect(job['runs-on']).toBe('ubuntu-latest');
+    expect(job['timeout-minutes']).toBe(25);
+    expect(job.strategy).toEqual({ 'fail-fast': false, matrix: { part: [1, 2, 3, 4, 5] } });
+    expect(job.name).toBeUndefined();
+    expect(job.env).toEqual(jobs['test-shard'].env);
+    for (const step of job.steps) {
+      expect(step.if).toBeUndefined();
+      expect(step['continue-on-error']).toBeUndefined();
+      expect(JSON.stringify(step.env ?? {})).not.toContain('secrets.');
+    }
+    expect(JSON.stringify(job.env)).not.toContain('secrets.');
+    expect(JSON.stringify(job.steps)).not.toMatch(/test:coverage|upload-artifact|timing-unit|Full test run \(no quarantine exclusions\)/);
+    const start = jobs['test-shard'].steps.findIndex(s => s.name === 'Checkout WE');
+    const install = jobs['test-shard'].steps.findIndex(s => s.name === 'Install');
+    const setup = jobs['test-shard'].steps.slice(start, install + 1).map(({ if: _condition, ...step }) => step);
+    expect(job.steps.slice(0, setup.length)).toEqual(setup);
+    expect(job.steps[1]).toMatchObject({ name: 'Fetch main history (blobless)', 'timeout-minutes': 4 });
+    expect(jobs.test.needs).toContain('spec-tests');
+  });
+
+  it.each([
+    ['picker failure', 'scripts/fixture.test.mjs', 7, 0, 1],
+    ['empty list', '', 0, 0, 1],
+    ['test failure', 'scripts/fixture.test.mjs', 0, 9, 9],
+    ['successful list', 'scripts/one.test.mjs\nscripts/two.test.mjs', 0, 0, 0],
+    ['quarantine failure', 'scripts/fixture.test.mjs', 0, 0, 1, 8],
+  ])('executes the actual step with %s', (_name, list, pickStatus, npmStatus, expected, quarantineStatus = 0) => {
+    const job = jobs['spec-tests'];
+    expect(job).toBeDefined();
+    const step = job.steps.find(s => s.run?.includes('node scripts/ci/spec-tests.mjs'));
+    expect(step).toBeDefined();
+    fixture(({ env, program, shell, trace }) => {
+      Object.assign(env, { PICK_LIST: list, PICK_STATUS: String(pickStatus), NPM_STATUS: String(npmStatus), QUARANTINE_STATUS: String(quarantineStatus) });
+      program('node', 'printf "node %s\\n" "$*" >> "$TRACE"\ncase "$1" in\nscripts/ci/spec-tests.mjs) printf "%s" "$PICK_LIST"; exit "$PICK_STATUS" ;;\nscripts/ci/quarantine-skip.mjs) printf "%s" "--exclude=scripts/quarantined.test.mjs"; exit "$QUARANTINE_STATUS" ;;\n*) exit 99 ;;\nesac');
+      program('npm', 'printf "npm %s\\n" "$*" >> "$TRACE"\nexit "$NPM_STATUS"');
+      const result = shell(step.run.replaceAll('${{ matrix.part }}', '3'));
+      expect(result.status, result.stderr).toBe(expected);
+      expect(trace()[0]).toBe('node scripts/ci/spec-tests.mjs --part=3/5');
+      if (pickStatus || !list) {
+        expect(trace()).toHaveLength(1);
+        expect(result.stdout + result.stderr).toContain('::error::');
+      } else if (quarantineStatus) {
+        expect(trace()).toEqual(['node scripts/ci/spec-tests.mjs --part=3/5', 'node scripts/ci/quarantine-skip.mjs']);
+        expect(result.stdout + result.stderr).toContain('::error::');
+      } else {
+        expect(trace().at(-1)).toBe(`npm run test:unit -- ${list.replaceAll('\n', ' ')} --exclude=scripts/quarantined.test.mjs`);
+      }
+    });
+  });
+});
+
+describe('spec smoke and reader interlocks', () => {
+  it('runs every smoke work step for spec and full runs, and omits them for cards', () => {
+    const work = jobs.smoke.steps.slice(1);
+    // Includes the rendered-content step added after the prep baseline.
+    expect(work.length).toBeGreaterThanOrEqual(8);
+    for (const step of work) expect(step.if).toBe(smokeCondition);
+    const gate = jobs.smoke.steps[0].run;
+    for (const [light, tier, omitted] of [['true', 'spec', false], ['true', '', true], ['false', '', false]]) {
+      fixture(({ shell }) => {
+        const result = shell(gate.replaceAll('${{ needs.changes.result }}', 'success')
+          .replaceAll('${{ needs.changes.outputs.light }}', light).replaceAll('${{ needs.changes.outputs.tier }}', tier));
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.includes('intentionally not run')).toBe(omitted);
+      });
+    }
+  });
+
+  it('workflow-generated spec check names cannot certify full CI to either S1 reader', () => {
+    fixture(({ root }) => {
+      mkdirSync(join(root, '.github/workflows'), { recursive: true });
+      writeFileSync(join(root, '.github/workflows/ci.yml'), workflowText);
+      const files = scopedScanFiles(readdirSync(join(root, '.github/workflows')).map(name => `.github/workflows/${name}`));
+      for (const file of files) {
+        const job = yaml.load(readFileSync(join(root, file), 'utf8')).jobs['spec-tests'];
+        expect(job).toBeDefined();
+        const sha = 'a'.repeat(40);
+        const check = (name, id) => ({ id, name, head_sha: sha, status: 'completed', conclusion: 'success', app: { id: 15368 }, check_suite: { id: 500 } });
+        const test = check('test', 100);
+        const workflowRuns = [{ id: 900, path: '.github/workflows/ci.yml', head_sha: sha, check_suite_id: 500, status: 'completed', conclusion: 'success', run_attempt: 1 }];
+        expect(ciGreenOnSha({ headSha: sha, checkRuns: [test], workflowRuns, nowMs: 0 }).ok).toBe(true);
+        expect(testCheckEvidence({ total_count: 1, check_runs: [test] }, sha)).toMatchObject({ conclusion: 'success' });
+        const names = job.strategy.matrix.part.map(part => `${job.name ?? 'spec-tests'} (${part})`);
+        const checkRuns = [test, ...names.map((name, index) => check(name, 101 + index))];
+        expect(ciGreenOnSha({ headSha: sha, checkRuns, workflowRuns, nowMs: 0 })).toMatchObject({ ok: false, detail: expect.stringMatching(/light/i) });
+        expect(testCheckEvidence({ total_count: checkRuns.length, check_runs: checkRuns }, sha)).toBeNull();
+      }
+    });
+  });
+});

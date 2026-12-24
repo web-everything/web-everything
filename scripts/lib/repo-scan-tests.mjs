@@ -44,6 +44,12 @@ const skipped = (file) => /(?:^|\/)(?:__tests__|__fixtures__|node_modules)(?:\/|
 
 /** @type {readonly RepoScanTest[]} */
 export const REPO_SCAN_TESTS = Object.freeze([
+  {
+    test: 'scripts/ci/__tests__/ci-spec-light-tier.test.mjs', scope: 'files',
+    why: 'pins the spec-tier workflow producer and full-CI reader interlock using a temporary workflow fixture',
+    matches: (f) => f === '.github/workflows/ci.yml',
+    inputs: ['scripts/ci/__tests__/ci-spec-light-tier.test.mjs'],
+  },
   ...[
     'scripts/ci/__tests__/ci-fleet-key.test.mjs',
     'scripts/ci/__tests__/ci-timings-refresh-workflow.test.mjs',

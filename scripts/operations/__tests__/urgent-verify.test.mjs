@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
-import { ciUnitPlan, ciGatePlan, urgentMarker, urgentLedger, urgentSignature, urgentKeyPath, normalizeUrgentRepo, urgentFuiRepo } from '../urgent-verify-marker.mjs';
+import { ciUnitPlan, ciGatePlan, ciRequiredJobs, urgentMarker, urgentLedger, urgentSignature, urgentKeyPath, normalizeUrgentRepo, urgentFuiRepo } from '../urgent-verify-marker.mjs';
+import workflowFixtureText from '../../../.github/workflows/ci.yml?raw';
 import { createUrgentDeps, urgentVerify } from '../urgent-verify.mjs';
 import * as urgentRunner from '../urgent-verify.mjs';
 import { ADMISSION_DEFERRED_EXIT, admissionLockRoot, poolRootOf, runUnderAdmission } from '../../readiness/heavy-admission.mjs';
@@ -313,6 +314,32 @@ describe('real adapter contract with injected filesystem and subprocesses', () =
 
 
 describe('CI gate mirroring fails closed', () => {
+  it('accepts the spec workflow while retaining the complete urgent full-suite closure', () => {
+    const doc = yaml.safeLoad(workflowFixtureText);
+    expect(doc.jobs['spec-tests']).toBeDefined();
+    expect(ciGatePlan(workflowFixtureText).requiredJobs).toEqual([
+      'changes', 'test-shard', 'integration-part', 'integration', 'standards', 'coverage-merge', 'host-paths', 'test',
+    ]);
+  });
+  it.each([undefined, '', '${{ true }}', "${{ needs.changes.outputs.tier == 'spec' }}",
+    "${{ needs.changes.result == 'success' && needs.changes.outputs.tier != 'spec' }}"])(
+    'refuses spec-tests with an unmirrored condition %j', condition => {
+      const doc = yaml.safeLoad(workflowFixtureText);
+      expect(doc.jobs['spec-tests']).toBeDefined();
+      if (condition === undefined) delete doc.jobs['spec-tests'].if;
+      else doc.jobs['spec-tests'].if = condition;
+      expect(() => ciRequiredJobs(yaml.safeDump(doc))).toThrow('unreadable-ci-gates');
+      expect(() => ciGatePlan(yaml.safeDump(doc))).toThrow('unreadable-ci-gates');
+    });
+  it('refuses a missing spec-tests job and an unmirrored detect switch binding', () => {
+    const doc = yaml.safeLoad(workflowFixtureText);
+    expect(doc.jobs['spec-tests']).toBeDefined();
+    delete doc.jobs['spec-tests'];
+    expect(() => ciRequiredJobs(yaml.safeDump(doc))).toThrow('unreadable-ci-gates');
+    const changed = yaml.safeLoad(workflowFixtureText);
+    changed.jobs.changes.steps.find(s => s.id === 'detect').env.SPEC_TIER = 'pr';
+    expect(() => ciGatePlan(yaml.safeDump(changed))).toThrow('changes step execution context');
+  });
   const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
   it('accepts every run and uses step in the real CI workflow', () => {
     expect(ciGatePlan(workflow)).toMatchObject({

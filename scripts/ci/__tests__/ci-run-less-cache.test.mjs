@@ -1,13 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
+import workflowText from '../../../.github/workflows/ci.yml?raw';
 
-const { jobs } = yaml.load(readFileSync(
-  new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8',
-));
-const fuiJobs = ['standards', 'test-shard', 'integration-part', 'smoke'];
+const { jobs } = yaml.load(workflowText);
+const fuiJobs = ['standards', 'test-shard', 'integration-part', 'smoke', 'spec-tests'];
 const lightGuard = "needs.changes.outputs.light != 'true'";
+const smokeGuard = "needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec'";
 const integrationGuard = "steps.gate.outputs.run == 'true'";
 const paths = (value) => String(value ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
 
@@ -41,8 +40,8 @@ describe('ci.yml caches beyond the npm download cache', () => {
       expect(jobs[name].steps.indexOf(build)).toBeLessThan(jobs[name].steps.indexOf(install));
       expect(build['working-directory']).toBe('frontierui');
       expect(build.run.trim()).toBe('npm ci\nnpm run build:tools');
-      const guard = name === 'standards' ? undefined
-        : name === 'integration-part' ? integrationGuard : lightGuard;
+      const guard = ['standards', 'spec-tests'].includes(name) ? undefined
+        : name === 'integration-part' ? integrationGuard : name === 'smoke' ? smokeGuard : lightGuard;
       expect(build.if?.replace(/^\$\{\{\s*|\s*\}\}$/g, '').trim()).toBe(guard);
       expect(build.if).toBe(checkout.if);
     });
@@ -61,8 +60,8 @@ describe('ci.yml caches beyond the npm download cache', () => {
     const install = step(name, (s) => s.name === 'Install');
     expect(install['working-directory']).toBe('web-everything');
     expect(install.run.trim()).toBe('npm ci');
-    const guard = name === 'standards' ? undefined
-      : name === 'integration-part' ? integrationGuard : lightGuard;
+    const guard = ['standards', 'spec-tests'].includes(name) ? undefined
+      : name === 'integration-part' ? integrationGuard : name === 'smoke' ? smokeGuard : lightGuard;
     expect(install.if?.replace(/^\$\{\{\s*|\s*\}\}$/g, '').trim()).toBe(guard);
   });
 

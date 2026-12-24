@@ -322,13 +322,15 @@ describe('mq-result-reuse (forge.merge-queue: reuse only for the exact same sha,
   });
   it('pins every required job independently and matches complete workflow matrix expansions', () => {
     expect(REQUIRED_JOBS).toEqual(required);
-    expect(Object.keys(workflow.jobs).sort()).toEqual([...required, 'daemon-soak-scope', 'visual', 'test-shard', 'integration-part', 'soak-shard'].sort());
+    expect(Object.keys(workflow.jobs).sort()).toEqual([...required, 'daemon-soak-scope', 'visual', 'test-shard', 'integration-part', 'soak-shard', 'spec-tests'].sort());
+    expect(REQUIRED_JOBS).not.toContain('spec-tests');
+    expect(workflow.jobs['spec-tests'].strategy.matrix).toEqual({ part: [1, 2, 3, 4, 5] });
     for (const name of required) {
       expect(workflow.jobs).toHaveProperty(name);
       expect(workflow.jobs[name].name, name).toBeUndefined();
     }
     const expanded = Object.entries(workflow.jobs).flatMap(([name, job]) => {
-      if (!job.strategy?.matrix) return [];
+      if (!job.strategy?.matrix || name === 'spec-tests') return [];
       expect(job.name, name).toBeUndefined();
       const { include = [], exclude = [], ...dimensions } = job.strategy.matrix;
       expect(exclude).toEqual([]);
