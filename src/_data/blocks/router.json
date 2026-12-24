@@ -24,6 +24,11 @@
       "description": "On <we-route-view>: cache deactivated route content (ViewEngine hidden modes) instead of destroying it."
     },
     {
+      "name": "entry",
+      "type": "string",
+      "description": "On <we-route-view>: path in the route space (under base) to show when the address at load matches no route, for example when the app is served from /demos/x/index.html. An address that does match wins, also when only a catch-all route matches it. A trailing index.html is removed before matching; when the rest matches a route, the address is replaced by it, whether or not entry is set. Without entry, an address that matches no route is left as it is. With entry, such an address is replaced by the entry path under base, with its query and fragment kept and no new history entry; an entry that names no route still replaces the address, and nothing is shown. Read once, when the element first connects; a later change has no effect."
+    },
+    {
       "name": "name",
       "type": "string",
       "description": "On <we-route-outlet>: the named outlet identifier (empty string for the primary outlet)."
@@ -103,7 +108,12 @@
     {
       "name": "routes",
       "type": "ReadonlyArray<RouteDefinition>",
-      "description": "Gets the read-only list of route definitions parsed from <we-route-view>'s child <template> elements."
+      "description": "Gets the list of routes as RouteDefinition entries, in the order they are tried: the page's own routes (<we-route-view>'s child <template> elements) first, then those given in code, unless the project's configuration says otherwise. Setting it gives the property's own routes, as runtime route objects (RuntimeRouteObject)."
+    },
+    {
+      "name": "entry",
+      "type": "string",
+      "description": "Gets the value of the entry attribute on <we-route-view>, or an empty text. Read-only."
     },
     {
       "name": "currentRoute",
