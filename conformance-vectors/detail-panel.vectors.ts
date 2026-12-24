@@ -1,6 +1,6 @@
 /**
  * Behavioral conformance vectors for the detail panel (rules DP-1 to DP-12 on the master-detail block page).
- * Steps, keys and one faulty sample per case: `detail-panel-harness-contract.md`.
+ * Steps, keys and the faulty samples: `detail-panel-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
 
@@ -11,6 +11,135 @@ const follow = { do: 'follow' };
 const back = { do: 'back' };
 const close = (using = 'Close') => ({ do: 'close', with: using });
 const resize = (width: number) => ({ do: 'resize', width });
+
+// DP-7: typed text
+const type = (text: string, into: 'note' | 'region' = 'note') => ({ do: 'type', into, text });
+const keep = { do: 'decide', with: 'keep' };
+const discard = { do: 'decide', with: 'discard' };
+const saved = { do: 'call', call: 'saved' };
+const reload = { do: 'call', call: 'reload' };
+const pageSets = { do: 'page-sets', text: 'from the page' };
+// DP-9: reading
+const reading = (using: 'normal' | 'held' | 'failing') => ({ do: 'reading', with: using });
+const answerRead = (row: string, using: 'record' | 'failure' | 'nobody' = 'record') => ({ do: 'answer-read', row, with: using });
+const retry = { do: 'retry' };
+const scrollContent = { do: 'scroll-content' };
+
+/** A case given by its steps and what must be seen; `observeVia` is the keys of `expect`, lists compared as lists. */
+function graded(id: string, description: string, steps: Array<Record<string, unknown> & { do: string }>, expect: Record<string, unknown>) {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  return {
+    id: `detail-panel/${id}`, contract, description, steps,
+    expect: lists.length ? { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal'])) } : expect,
+    observeVia: Object.keys(expect),
+  };
+}
+
+/** A sheet or a pane with record 2 open and its note changed. */
+const typed = (width: number) => [page(width), choose('2'), type('new words')];
+const kept = { asked: 1, asking: false, shown: '2', addressRecord: '2', noteText: 'new words' };
+const closed = { asked: 1, asking: false, shown: null, addressRecord: null };
+/** A way of closing: keep, discard, and one Back more after the discard. */
+const closing = (name: string, using: string, width: number) => [
+  graded(`unsaved/navigation-outcomes/${name}-keep`, 'DP-7', [...typed(width), close(using), keep], { ...kept, stepsAdded: 1 }),
+  graded(`unsaved/navigation-outcomes/${name}-discard`, 'DP-7, DP-5', [...typed(width), close(using), discard], closed),
+  graded(`unsaved/navigation-outcomes/${name}-discard-leaves-no-step`, 'DP-7, DP-5',
+    [...typed(width), close(using), discard, back], { asked: 1, onPageBefore: true }),
+];
+/** DP-7 after each way of taking the record away. */
+const unsaved = [
+  ...closing('close', 'Close', 390),
+  graded('unsaved/navigation-outcomes/close-keep-adds-no-step', 'DP-7, DP-5',
+    [...typed(390), close('Close'), keep, close('Close'), discard, back], { asked: 2, onPageBefore: true }),
+  ...closing('escape', 'Escape', 1400),
+  ...closing('beside', 'beside', 390),
+  graded('unsaved/navigation-outcomes/row-keep', 'DP-7', [...typed(1400), choose('5'), keep],
+    { ...kept, currentRow: '2', stepsAdded: 1 }),
+  graded('unsaved/navigation-outcomes/row-discard', 'DP-7, DP-4', [...typed(1400), choose('5'), discard],
+    { asked: 1, asking: false, shown: '5', addressRecord: '5', currentRow: '5', noteText: 'old note', stepsAdded: 1 }),
+  graded('unsaved/navigation-outcomes/link-keep', 'DP-7, DP-4', [...typed(390), follow, keep],
+    { ...kept, stepsAdded: 1 }),
+  graded('unsaved/navigation-outcomes/link-discard', 'DP-7, DP-4', [...typed(390), follow, discard],
+    { asked: 1, asking: false, shown: '3', addressRecord: '3', stepsAdded: 2 }),
+  graded('unsaved/navigation-outcomes/back-keep', 'DP-7', [...typed(390), back, keep], kept),
+  graded('unsaved/navigation-outcomes/back-discard', 'DP-7', [...typed(390), back, discard], closed),
+  graded('unsaved/navigation-outcomes/back-keep-adds-no-step', 'DP-7', [...typed(390), back, keep, back, discard, back],
+    { asked: 2, onPageBefore: true }),
+
+  graded('unsaved/change-detection-and-saved/untouched', 'DP-7', [page(390), choose('2'), close('Close')],
+    { asked: 0, shown: null }),
+  graded('unsaved/change-detection-and-saved/changed-back', 'DP-7', [...typed(390), type('old note'), close('Close')],
+    { asked: 0, shown: null }),
+  graded('unsaved/change-detection-and-saved/changed-by-the-page', 'DP-7', [page(390), choose('2'), pageSets, close('Close')],
+    { asked: 0, shown: null }),
+  graded('unsaved/change-detection-and-saved/region', 'DP-7', [page(390), choose('2'), type('new words', 'region'), close('Close')],
+    { asked: 1, shown: '2', regionText: 'new words' }),
+  graded('unsaved/change-detection-and-saved/region-changed-back', 'DP-7',
+    [page(390), choose('2'), type('new words', 'region'), type('old text', 'region'), close('Close')],
+    { asked: 0, shown: null }),
+  graded('unsaved/change-detection-and-saved/saved', 'DP-7', [...typed(390), saved, close('Close')],
+    { asked: 0, shown: null }),
+  graded('unsaved/change-detection-and-saved/changed-after-saved', 'DP-7',
+    [...typed(390), saved, type('old note'), close('Close')], { asked: 1, shown: '2', noteText: 'old note' }),
+  graded('unsaved/change-detection-and-saved/back-to-what-was-saved', 'DP-7',
+    [...typed(390), saved, type('more words'), type('new words'), close('Close')], { asked: 0, shown: null }),
+
+  graded('unsaved/reload-preserves-edits/field', 'DP-7', [...typed(390), reload],
+    { asked: 0, noteText: 'new words', readsAfterTyping: 0 }),
+  graded('unsaved/reload-preserves-edits/region', 'DP-7', [page(390), choose('2'), type('new words', 'region'), reload],
+    { asked: 0, regionText: 'new words', readsAfterTyping: 0 }),
+
+  graded('unsaved/restore-before-confirmation/back', 'DP-7', [...typed(390), back],
+    { asking: true, shown: '2', addressRecord: '2', noteText: 'new words' }),
+  graded('unsaved/restore-before-confirmation/back-after-a-link', 'DP-7, DP-4',
+    [page(390), choose('4'), follow, type('new words'), back],
+    { asking: true, shown: '5', addressRecord: '5', noteText: 'new words' }),
+  graded('unsaved/restore-before-confirmation/discard-goes-back-after-a-link', 'DP-7, DP-4',
+    [page(390), choose('4'), follow, type('new words'), back, discard],
+    { asked: 1, asking: false, shown: '4', addressRecord: '4' }),
+];
+
+const failedThree = [page(1400), reading('failing'), choose('3')];
+const twoHeld = [page(1400), reading('held'), choose('1'), choose('2')];
+const second = { shown: '2', title: 'Report on job 2', contentOf: '2', addressRecord: '2', stillLoading: false };
+/** DP-9: loading, failure and answers out of order; what stays in sight and in what order. */
+const loading = [
+  graded('loading/failure-and-retry/failed', 'DP-9', failedThree,
+    { saysFailed: true, stillLoading: false, retryOffered: true }),
+  graded('loading/failure-and-retry/retry-shows-the-record', 'DP-9', [...failedThree, reading('normal'), retry],
+    { shown: '3', title: 'Report on job 3', contentOf: '3', saysFailed: false, stillLoading: false }),
+  graded('loading/failure-and-retry/retry-fails-again', 'DP-9', [...failedThree, retry],
+    { saysFailed: true, stillLoading: false, retryOffered: true }),
+
+  graded('loading/late-answer-cannot-replace-current/record', 'DP-9', [...twoHeld, answerRead('2'), answerRead('1')],
+    second),
+  graded('loading/late-answer-cannot-replace-current/failure', 'DP-9', [...twoHeld, answerRead('2'), answerRead('1', 'failure')],
+    { ...second, saysFailed: false }),
+  graded('loading/late-answer-cannot-replace-current/not-there', 'DP-9',
+    [...twoHeld, answerRead('2'), answerRead('1', 'nobody')], { ...second, saysNotThere: false }),
+  graded('loading/late-answer-cannot-replace-current/older-comes-first', 'DP-9', [...twoHeld, answerRead('1')],
+    { title: 'Job 2', contentOf: null, addressRecord: '2', stillLoading: true }),
+
+  graded('loading/title-and-status/while-loading', 'DP-9', [page(390), reading('held'), choose('5')],
+    { title: 'Job 5', stillLoading: true, statusHas: ['loading'] }),
+  graded('loading/title-and-status/read', 'DP-9', [page(390), reading('held'), choose('5'), answerRead('5')],
+    { title: 'Report on job 5', contentOf: '5', stillLoading: false }),
+  graded('loading/title-and-status/failed', 'DP-9', [page(390), reading('failing'), choose('5')],
+    { stillLoading: false, statusHas: ['failed'] }),
+  graded('loading/title-and-status/not-there', 'DP-9', [page(390, { record: 'nobody' })],
+    { statusHas: ['not-there'] }),
+
+  ...([['pane', 1400], ['drawer', 900], ['sheet', 390]] as const).map(([form, width]) =>
+    graded(`content/header-and-list-stay-put/${form}`, 'DP-9', [page(width), choose('6'), scrollContent],
+      { titleInSight: true, closeInSight: true, listStill: true })),
+
+  graded('content/order-and-missing-values/order', 'DP-9', [page(390, { record: 'full' })],
+    { drawnBefore: ['Trail Alpha|Full title', 'Trail Alpha|State Beta', 'Full title|First Gamma', 'State Beta|First Gamma', 'Rest Delta|page-link'] }),
+  graded('content/order-and-missing-values/empty-state', 'DP-9, RV-1', [page(390, { record: 'blank' })],
+    { saysNoValue: true }),
+  graded('content/optional-page-link/given', 'DP-9', [page(390, { record: 'full' })], { pageLink: true }),
+  graded('content/optional-page-link/not-given', 'DP-9', [page(390, { record: 'plain' })], { pageLink: false }),
+];
 
 export const detailPanelSuite: ConformanceVectorSuite = {
   standard: 'detail-panel',
@@ -172,5 +301,7 @@ export const detailPanelSuite: ConformanceVectorSuite = {
       expect: { focusBehind: false, shown: null, focusOn: 'row:2' },
       observeVia: ['focusBehind', 'shown', 'focusOn'],
     },
+    ...unsaved,
+    ...loading,
   ],
 };

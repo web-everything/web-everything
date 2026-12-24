@@ -24,7 +24,17 @@ Add the cases in this order. The names are the review's proposals, after `detail
 8. **Shared rules (PP-3 to PP-5, RV-11).** `shared/plain-parts-and-record-rules`.
 9. **Words.** `words/meaning`.
 
-All names above are **planned**, not implemented or proven. Each case comes with steps, observable assertions and a faulty sample. It leaves the "Not graded" list only when its driver has demonstrated that failure. Device-dependent cases additionally need the device or emulator result; a scripted close is insufficient.
+**Groups 1 and 2 are written** (2026-12-24): their cases are in the suite under the names above, one case for each
+outcome (for example `unsaved/navigation-outcomes/close-keep`), with their steps, keys and faulty samples in the driver
+contract. They are **not yet proven**: A1, and A2 for group 2, need a driver that passes them on an implementation and
+fails each faulty sample. Until then the contract lists both groups there as written, not yet proven, instead of keeping
+them under "Not graded". Groups 3 to 9 are not written.
+
+`unsaved/document-exit-warning` is **not written**: DP-7 gives the warning on leaving the page to the page, so no part
+can be graded by it. **Open question for the rule:** should the part offer the warning, or tell the page that text is
+unsaved? Today the page has no way to ask the part.
+
+All names above are **planned** until a driver has run them, not implemented or proven. Each case comes with steps, observable assertions and a faulty sample. It leaves the "Not graded" list only when its driver has demonstrated that failure. Device-dependent cases additionally need the device or emulator result; a scripted close is insufficient.
 
 ## Observations required by the planned cases
 
@@ -42,7 +52,7 @@ The driver contract must define how to read these observations independently of 
 
 ## Acceptance
 
-- [A1] **Executable**: the cases of group 1 (`unsaved/navigation-outcomes`, `unsaved/change-detection-and-saved`, `unsaved/reload-preserves-edits`, `unsaved/restore-before-confirmation`, `unsaved/document-exit-warning`) are in the suite by name and pass on an implementation, and each faulty sample fails its case.
+- [A1] **Executable**: the cases of group 1 (`unsaved/navigation-outcomes`, `unsaved/change-detection-and-saved`, `unsaved/reload-preserves-edits`, `unsaved/restore-before-confirmation`, `unsaved/document-exit-warning`) are in the suite by name and pass on an implementation, and each faulty sample fails its case. `unsaved/document-exit-warning` waits for the open question above.
 - [A2] **Executable**: every case of groups 2 to 9, the links group (7) among them, is in the suite by name with the observations above and a demonstrated faulty-sample failure, or has a card of its own retaining its name and observations. Record device and reader checks separately; never count an unchecked case as proven.
 
 ## Non-goals

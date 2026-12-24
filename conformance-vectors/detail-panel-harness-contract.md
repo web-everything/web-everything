@@ -21,6 +21,34 @@ Some ids have no row and are reached by their address:
 | `bad-link` | a title, one trail entry `Jobs` with the address `javascript:void(0)`, and `javascript:void(0)` as the record's page |
 | `refused` | a failure with the error name `DetailPanelLoadError` and the message `<em>Sign in</em> first.` |
 | `broken` | an ordinary failure with the message `secret at line 3` |
+| `full` | one trail entry `Trail Alpha`, title `Full title`, state `State Beta`, content a node that the page builds: the text `First Gamma`, then a heading `Rest Delta` with a few words under it; the address of the record's page is `https://example.test/full` |
+| `blank` | a title, a state whose text is empty, and a few words of content |
+| `plain` | a title and a few words of content, nothing else: no trail, no state, no page address, no link |
+
+**For the cases of DP-7 and DP-9.** The row of record `N` is one link that reads `Job N`, with nothing else
+in the row. Its title is `Report on job N` (record `1` may have more words after it). Besides what is said above, the
+content of each numbered record holds the line `Words of job N.`, a text field labelled `Note` with the value
+`old note`, and an editable region (`contenteditable`) whose only child is the text `old text`. Reading a record builds
+its content anew each time. A numbered record is read at once, unless a `reading` step says otherwise.
+
+The driver's author declares these before the run, and reports them with the result:
+
+- `shownWithin`: the longest the part may take, from an action of the driver or an answer it gives, until what follows
+  is drawn and said. At most 5 seconds. This is a limit of the test and not of the rule. For these cases the driver
+  waits this long after every step, the last one too.
+- the question the part asks about unsaved text, with its two controls: the one that discards and the one that keeps
+  editing; and the control that tries a failed read again.
+- the status messages the part can give, each with its kind: `loading`, `not-there`, `failed` or `other`. Somebody else
+  checks the list. A message that is heard and is not in it makes the case not graded until it is added.
+- `readsAhead`: whether the part reads a record before it is chosen. A case with a `reading` step has not been run when
+  no read of every record chosen after it came after that step.
+- `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
+  stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
+  failed read, before it reads a key.
+- `browserBox`: whether the question is the browser's own box. The page cannot be read under it, so the driver counts
+  and answers it through the browser, and says which of its two answers discards. For a case that ends with the question
+  up, it reads `asked` and `asking`, keeps editing, and then reads the other keys. The cases
+  `unsaved/restore-before-confirmation/back` and `back-after-a-link` have then not been run.
 
 ## Steps
 
@@ -35,6 +63,24 @@ Some ids have no row and are reached by their address:
   `Enter`), `Escape` (press `Esc` where the focus is) or `beside` (press on the dimmed page).
 - `resize`: change the window to this `width`.
 - `tab`: press `Tab` as many times as `times` says.
+- `type`: as a reader, replace all that the `Note` field (`into`: `note`) or the editable region (`region`) holds with
+  `text`, and leave the focus there. The region is left holding exactly that text and no other markup.
+- `page-sets`: the page's own script sets the `Note` field to `text`, with no act of the reader.
+- `decide`: press the control of the question that keeps editing (`with`: `keep`) or discards (`discard`). With no
+  question on screen, do nothing and go on.
+- `call`: the page tells the part that the text is saved (`call`: `saved`; on the web `saved()`), or asks it to read the
+  record again (`reload`; `reload()`).
+- `reading`: from now on, reads of records are answered at once (`with`: `normal`), held until an `answer-read` step
+  (`held`), or fail at once with an ordinary failure (`failing`).
+- `answer-read`: answer every read of record `row` that is held, also one the part has given up on, and any later read
+  of it, the same way: `with` the record, a `failure`, or `nobody` (there is no such record).
+- `retry`: press the control that tries again. With no such control, do nothing and go on.
+- `scroll-content`: first check that the end of the record's content is out of sight; if it is in sight, the case has
+  not been run. Then scroll over the panel as a reader does (wheel or touch, not by script) to the end of the content,
+  and then three more turns of one window height each.
+
+A record's row that a case needs out of sight is checked to be out of sight before the first step, row `14` included; if
+it is in sight, the case has not been run.
 
 ## What a driver returns
 
@@ -52,7 +98,7 @@ entries that hold, in the expected list's order.
 | `focusBehind` | whether, after any `Tab`, the focus was on something behind the panel (the page's body does not count) |
 | `listPlace` | `same` when the list is scrolled where it was before the row was activated, else `moved` |
 | `onPageBefore` | whether the browser shows the other page |
-| `stepsAdded` | how many steps the history has grown since the list was opened (not asked after a `back`) |
+| `stepsAdded` | how many steps of Back lead from the current history entry to the one where the list was opened. Entries that only Forward reaches are not counted, so the length of the history does not give it: read the index of the Navigation API's current entry, or count the steps (not asked after a `back`) |
 | `closeInSight` | whether the whole Close control is inside the window |
 | `sideScroll` | whether the page or the panel scrolls sideways |
 | `cutOff` | whether any text of the panel is cut off and cannot be scrolled to |
@@ -63,6 +109,20 @@ entries that hold, in the expected list's order.
 | `noElementFromText` | the list: an entry holds when the panel contains no element of this tag name that was made from the given text (a record's or an error's): one that holds just the words the text puts between those tags (`Title` for `<b>Title</b>`), or an `img` with the address `x`. Other elements of the panel's own don't count |
 | `unsafeLinks` | how many links in the panel have an address that is not `http` or `https` |
 | `saysNotAllowed` | how many times the panel says that a link is not allowed (a person reads the words once) |
+| `asked` | how many times the question about unsaved text has been put since `render`. The driver keeps the count outside the page, so that it survives when the browser shows another page |
+| `asking` | whether that question is on screen now |
+| `noteText`, `regionText` | what the `Note` field, or the editable region, of the record in the panel holds, or `null` when there is none. Read them also while the question covers them |
+| `contentOf` | the `N` of the line `Words of job N.` that the panel shows, or `null` |
+| `readsAfterTyping` | how many times the part has asked the page to read the record since the last `type` step |
+| `title` | the words of the panel's title, without spaces at the ends |
+| `statusHas` | the list: an entry holds when a status message of that kind was given since `render`: its words were in a region whose role is `status`, `alert` or `log`, written or built in (the role of `output` is `status`), or in one with `aria-live` other than `off` |
+| `saysFailed` | whether the panel says in words that the record could not be read (a person reads the words once) |
+| `retryOffered` | whether the control that tries again is in sight and can be used |
+| `titleInSight` | whether the whole title is inside the window |
+| `listStill` | whether the list is scrolled where it was just before the `scroll-content` step |
+| `drawnBefore` | the list: an entry `A\|B` holds when both are drawn and `A` stands before `B` for a reader: higher, or on the same line and further to the start. `A` and `B` are words of the record; `page-link` is the link to the record's page |
+| `pageLink` | whether the panel has a link to the record's own page. With an address given: a link with that address. With none given: a link whose words say that it opens the record's own page (a person reads the words of each link once). Other links of the part's own do not count |
+| `saysNoValue` | whether the panel says in words that there is no value (a person reads the words once). The panel says it itself, also where a badge with an empty label would draw nothing. Words for not known or hidden do not count |
 
 ## A faulty sample for each case
 
@@ -99,6 +159,73 @@ for each key, one sample that breaks that key MUST fail: where no sample below b
 | DP-8 | `keyboard/drawer` | the drawer leaves the page behind reachable |
 | DP-8 | `keyboard/sheet` | the sheet leaves the page behind reachable |
 
+### The cases of DP-7 and DP-9
+
+Each line is one fault and cases that show it. In each case of a line, the faulty sample MUST break every one of the
+line's keys that the case has. It may break other keys and other cases too. A fault has as many lines as it needs. Every
+key of every one of these cases is in at least one line. `__tests__/detail-panel.vectors.test.ts` checks these lines
+against a logic model, which draws nothing and proves no driver.
+
+| Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
+|---|---|---|
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/close-keep`, `unsaved/navigation-outcomes/close-discard-leaves-no-step`, `unsaved/navigation-outcomes/close-keep-adds-no-step`, `unsaved/navigation-outcomes/escape-keep`, `unsaved/navigation-outcomes/escape-discard-leaves-no-step`, `unsaved/navigation-outcomes/beside-keep`, `unsaved/navigation-outcomes/beside-discard-leaves-no-step`, `unsaved/navigation-outcomes/link-keep`, `unsaved/navigation-outcomes/back-keep`, `unsaved/navigation-outcomes/back-keep-adds-no-step`, `unsaved/change-detection-and-saved/region`, `unsaved/change-detection-and-saved/changed-after-saved` | `asked`, `shown`, `addressRecord`, `noteText`, `stepsAdded`, `regionText` |
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/close-discard`, `unsaved/navigation-outcomes/escape-discard`, `unsaved/navigation-outcomes/beside-discard`, `unsaved/navigation-outcomes/row-discard`, `unsaved/navigation-outcomes/link-discard`, `unsaved/navigation-outcomes/back-discard`, `unsaved/restore-before-confirmation/discard-goes-back-after-a-link` | `asked` |
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/row-keep` | `asked`, `shown`, `addressRecord`, `noteText`, `currentRow` |
+| the part does not ask, and takes the record away | `unsaved/restore-before-confirmation/back`, `unsaved/restore-before-confirmation/back-after-a-link` | `asking`, `shown`, `addressRecord`, `noteText` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/navigation-outcomes/close-keep`, `unsaved/navigation-outcomes/escape-keep`, `unsaved/navigation-outcomes/beside-keep`, `unsaved/navigation-outcomes/link-keep`, `unsaved/navigation-outcomes/back-keep` | `shown`, `addressRecord`, `noteText`, `stepsAdded` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/navigation-outcomes/close-keep-adds-no-step`, `unsaved/navigation-outcomes/back-keep-adds-no-step` | `asked` |
+| keeping is ignored: after either answer the part does what was asked | `unsaved/navigation-outcomes/row-keep` | `shown`, `addressRecord`, `noteText`, `currentRow` |
+| keeping reads the record again | `unsaved/navigation-outcomes/close-keep`, `unsaved/navigation-outcomes/escape-keep`, `unsaved/navigation-outcomes/beside-keep`, `unsaved/navigation-outcomes/row-keep`, `unsaved/navigation-outcomes/link-keep`, `unsaved/navigation-outcomes/back-keep` | `noteText` |
+| keeping reads the record again | `unsaved/navigation-outcomes/close-keep-adds-no-step`, `unsaved/navigation-outcomes/back-keep-adds-no-step` | `asked` |
+| keeping adds a step to the history | `unsaved/navigation-outcomes/close-keep`, `unsaved/navigation-outcomes/escape-keep`, `unsaved/navigation-outcomes/beside-keep`, `unsaved/navigation-outcomes/row-keep`, `unsaved/navigation-outcomes/link-keep`, `unsaved/navigation-outcomes/back-keep-adds-no-step` | `stepsAdded`, `onPageBefore` |
+| discarding does nothing | `unsaved/navigation-outcomes/close-discard`, `unsaved/navigation-outcomes/escape-discard`, `unsaved/navigation-outcomes/beside-discard`, `unsaved/navigation-outcomes/row-discard`, `unsaved/navigation-outcomes/back-discard`, `unsaved/restore-before-confirmation/discard-goes-back-after-a-link` | `shown`, `addressRecord`, `currentRow`, `noteText` |
+| discarding does nothing | `unsaved/navigation-outcomes/close-discard-leaves-no-step`, `unsaved/navigation-outcomes/close-keep-adds-no-step`, `unsaved/navigation-outcomes/escape-discard-leaves-no-step`, `unsaved/navigation-outcomes/beside-discard-leaves-no-step`, `unsaved/navigation-outcomes/back-keep-adds-no-step` | `asked`, `onPageBefore` |
+| discarding does nothing | `unsaved/navigation-outcomes/link-discard` | `shown`, `addressRecord`, `stepsAdded` |
+| discarding puts the history right and leaves the panel on the screen | `unsaved/navigation-outcomes/close-discard`, `unsaved/navigation-outcomes/escape-discard`, `unsaved/navigation-outcomes/beside-discard` | `shown` |
+| discarding adds a step to the history | `unsaved/navigation-outcomes/close-discard-leaves-no-step`, `unsaved/navigation-outcomes/close-keep-adds-no-step`, `unsaved/navigation-outcomes/escape-discard-leaves-no-step`, `unsaved/navigation-outcomes/beside-discard-leaves-no-step` | `onPageBefore` |
+| the question stays on screen after an answer | `unsaved/navigation-outcomes/close-keep`, `unsaved/navigation-outcomes/close-discard`, `unsaved/navigation-outcomes/escape-keep`, `unsaved/navigation-outcomes/escape-discard`, `unsaved/navigation-outcomes/beside-keep`, `unsaved/navigation-outcomes/beside-discard`, `unsaved/navigation-outcomes/row-keep`, `unsaved/navigation-outcomes/row-discard`, `unsaved/navigation-outcomes/link-keep`, `unsaved/navigation-outcomes/link-discard`, `unsaved/navigation-outcomes/back-keep`, `unsaved/navigation-outcomes/back-discard`, `unsaved/restore-before-confirmation/discard-goes-back-after-a-link` | `asking` |
+| another row adds a step | `unsaved/navigation-outcomes/row-discard` | `stepsAdded` |
+| a link inside replaces the step | `unsaved/navigation-outcomes/link-discard` | `stepsAdded` |
+| a link inside replaces the step | `unsaved/restore-before-confirmation/discard-goes-back-after-a-link` | `shown`, `addressRecord` |
+| the question is put twice | `unsaved/navigation-outcomes/close-keep`, `unsaved/navigation-outcomes/close-discard`, `unsaved/navigation-outcomes/close-discard-leaves-no-step`, `unsaved/navigation-outcomes/close-keep-adds-no-step`, `unsaved/navigation-outcomes/escape-keep`, `unsaved/navigation-outcomes/escape-discard`, `unsaved/navigation-outcomes/escape-discard-leaves-no-step`, `unsaved/navigation-outcomes/beside-keep`, `unsaved/navigation-outcomes/beside-discard`, `unsaved/navigation-outcomes/beside-discard-leaves-no-step`, `unsaved/navigation-outcomes/row-keep`, `unsaved/navigation-outcomes/row-discard`, `unsaved/navigation-outcomes/link-keep`, `unsaved/navigation-outcomes/link-discard`, `unsaved/navigation-outcomes/back-keep`, `unsaved/navigation-outcomes/back-discard`, `unsaved/navigation-outcomes/back-keep-adds-no-step`, `unsaved/change-detection-and-saved/region`, `unsaved/change-detection-and-saved/changed-after-saved`, `unsaved/restore-before-confirmation/discard-goes-back-after-a-link` | `asked` |
+| a field once touched counts as changed | `unsaved/change-detection-and-saved/changed-back`, `unsaved/change-detection-and-saved/region-changed-back`, `unsaved/change-detection-and-saved/back-to-what-was-saved` | `asked`, `shown` |
+| any difference counts, also one the page made | `unsaved/change-detection-and-saved/changed-by-the-page` | `asked`, `shown` |
+| the part asks before every closing | `unsaved/change-detection-and-saved/untouched`, `unsaved/change-detection-and-saved/changed-back`, `unsaved/change-detection-and-saved/changed-by-the-page`, `unsaved/change-detection-and-saved/region-changed-back`, `unsaved/change-detection-and-saved/saved`, `unsaved/change-detection-and-saved/back-to-what-was-saved` | `asked`, `shown` |
+| `saved()` is not heard | `unsaved/change-detection-and-saved/saved`, `unsaved/change-detection-and-saved/changed-after-saved`, `unsaved/change-detection-and-saved/back-to-what-was-saved` | `asked`, `shown`, `noteText` |
+| what was first shown stays the measure after `saved()` | `unsaved/change-detection-and-saved/changed-after-saved`, `unsaved/change-detection-and-saved/back-to-what-was-saved` | `asked`, `shown`, `noteText` |
+| editable regions are not watched | `unsaved/change-detection-and-saved/region` | `asked`, `shown`, `regionText` |
+| editable regions are not watched | `unsaved/reload-preserves-edits/region` | `regionText`, `readsAfterTyping` |
+| `reload()` reads though text is unsaved | `unsaved/reload-preserves-edits/field`, `unsaved/reload-preserves-edits/region` | `noteText`, `readsAfterTyping`, `regionText` |
+| `reload()` asks | `unsaved/reload-preserves-edits/field`, `unsaved/reload-preserves-edits/region` | `asked` |
+| after a browser Back the question comes up over the list | `unsaved/navigation-outcomes/back-keep`, `unsaved/restore-before-confirmation/back`, `unsaved/restore-before-confirmation/back-after-a-link` | `shown`, `addressRecord`, `noteText` |
+| after a browser Back the question comes up over the list | `unsaved/navigation-outcomes/back-keep-adds-no-step` | `asked` |
+| discard goes back to the list, past the record before the link | `unsaved/restore-before-confirmation/discard-goes-back-after-a-link` | `shown`, `addressRecord` |
+| a failed read stays at loading | `loading/failure-and-retry/failed`, `loading/failure-and-retry/retry-fails-again`, `loading/title-and-status/failed` | `saysFailed`, `stillLoading`, `retryOffered`, `statusHas` |
+| a failed read stays at loading | `loading/failure-and-retry/retry-shows-the-record` | `title`, `contentOf`, `stillLoading` |
+| there is no way to try again | `loading/failure-and-retry/failed`, `loading/failure-and-retry/retry-fails-again` | `retryOffered` |
+| there is no way to try again | `loading/failure-and-retry/retry-shows-the-record` | `title`, `contentOf`, `saysFailed` |
+| trying again does nothing | `loading/failure-and-retry/retry-shows-the-record` | `title`, `contentOf`, `saysFailed` |
+| trying again closes the panel | `loading/failure-and-retry/retry-shows-the-record` | `shown`, `title`, `contentOf` |
+| trying again closes the panel | `loading/failure-and-retry/retry-fails-again` | `saysFailed`, `retryOffered` |
+| the words for loading stay when the record is there | `loading/failure-and-retry/retry-shows-the-record`, `loading/late-answer-cannot-replace-current/record`, `loading/late-answer-cannot-replace-current/failure`, `loading/late-answer-cannot-replace-current/not-there`, `loading/title-and-status/read` | `stillLoading` |
+| the answer that comes last is drawn and put in the address, with its row's words as the title | `loading/late-answer-cannot-replace-current/record`, `loading/late-answer-cannot-replace-current/failure`, `loading/late-answer-cannot-replace-current/not-there` | `shown`, `title`, `contentOf`, `addressRecord`, `saysFailed`, `saysNotThere` |
+| the answer that comes last is drawn and put in the address, with its row's words as the title | `loading/late-answer-cannot-replace-current/older-comes-first` | `title`, `contentOf`, `addressRecord`, `stillLoading` |
+| a late answer replaces only the content | `loading/late-answer-cannot-replace-current/record`, `loading/late-answer-cannot-replace-current/older-comes-first` | `contentOf` |
+| the record's own content is left out | `loading/failure-and-retry/retry-shows-the-record`, `loading/late-answer-cannot-replace-current/record`, `loading/late-answer-cannot-replace-current/failure`, `loading/late-answer-cannot-replace-current/not-there`, `loading/title-and-status/read` | `contentOf` |
+| an older answer takes away the words for loading | `loading/late-answer-cannot-replace-current/older-comes-first` | `stillLoading` |
+| the title is not the row's words while loading | `loading/late-answer-cannot-replace-current/older-comes-first`, `loading/title-and-status/while-loading` | `title` |
+| the row's words stay as the title | `loading/failure-and-retry/retry-shows-the-record`, `loading/late-answer-cannot-replace-current/record`, `loading/late-answer-cannot-replace-current/failure`, `loading/late-answer-cannot-replace-current/not-there`, `loading/title-and-status/read` | `title` |
+| nothing says that it is loading | `loading/late-answer-cannot-replace-current/older-comes-first`, `loading/title-and-status/while-loading` | `stillLoading`, `statusHas` |
+| the words are drawn but are no status message | `loading/title-and-status/while-loading`, `loading/title-and-status/failed`, `loading/title-and-status/not-there` | `statusHas` |
+| the whole panel scrolls, head and all | `content/header-and-list-stay-put/pane`, `content/header-and-list-stay-put/drawer`, `content/header-and-list-stay-put/sheet` | `titleInSight`, `closeInSight` |
+| scrolling past the end moves the list | `content/header-and-list-stay-put/pane`, `content/header-and-list-stay-put/drawer`, `content/header-and-list-stay-put/sheet` | `listStill` |
+| the title stands above the trail | `content/order-and-missing-values/order` | `drawnBefore` |
+| the page link stands above the content | `content/order-and-missing-values/order` | `drawnBefore` |
+| the state stands below the content | `content/order-and-missing-values/order` | `drawnBefore` |
+| an empty state is left out | `content/order-and-missing-values/empty-state` | `saysNoValue` |
+| a given page address draws no link | `content/optional-page-link/given` | `pageLink` |
+| a link to the record's page is drawn with no address given | `content/optional-page-link/not-given` | `pageLink` |
+
 ## Not graded
 
 The cases still to come are listed in the backlog item "Detail panel: the conformance cases still to come"
@@ -107,6 +234,21 @@ The cases still to come are listed in the backlog item "Detail panel: the confor
 A platform's own Back that closes a dialog without moving the history (DP-6) needs a real device or emulator. Until
 then report it as not checked; closing the dialog from a script shows what the implementation does with such a close,
 not that a device sends it.
+
+**Written, not yet proven.** The cases of DP-7 and DP-9 above (`unsaved/`, `loading/`, `content/`) count only once a
+driver has shown that each of their faulty samples fails them. Until then report them apart.
+
+The rules do not decide these, so no case asks for them:
+
+- the words of the question, of loading, of a failed read, of not there and of a missing value;
+- in which order the title and the state stand, and where `Close` stands;
+- how long a read may take before the words for loading appear, within `shownWithin`;
+- what `reload()` does when nothing is unsaved, and whether the part gives up a late read (its signal);
+- whether a record that could not be read, or is not there, keeps the row's words as its title;
+- how a page marks a missing value inside its own content, and a missing trail or title;
+- whether a part holds a move or restores it when the history has already moved;
+- whether the region of a status message was in the page before its words were put in it: the rule on status messages
+  that DP-9 links to does not say so.
 
 These have no vector here either, so a passing run says nothing about them:
 
@@ -119,13 +261,16 @@ These have no vector here either, so a passing run says nothing about them:
 - **DP-5:** the rest of the address, a filter, a reload, a drag, `Esc` with the focus elsewhere, and `Esc` already used
   by something else;
 - **DP-6:** all of it, a screen reader's gesture included;
-- **DP-7:** all of it: asking, `saved()`, `reload()`, editable regions and the warning on leaving the page;
+- **DP-7:** the warning when the reader leaves the page: DP-7 gives it to the page ("the page asks the browser to
+  warn"), so no part can be graded by it. Also: asking in the drawer form, after `Esc` in a sheet or a drawer, for a
+  drag, the panel's own back control, a Forward and the platform's own Back; the focus while the question is open and
+  after its answer; other kinds of field than a text field (boxes, lists, files); closing the question without an answer;
 - **DP-8:** choosing the open row again, another record taking the place of the focused one, a row that is gone or a
   list without rows, the focus on the title of a drawer at opening, the focus left where it is, and scrolling to a row
   that is out of sight, and the focus after a link from a shared address;
-- **DP-9:** the words for loading and for a failed read, a retry, a late or out-of-order answer, the abort signal, the
-  title and Close staying while the content scrolls, a scroll that stays in the panel, the order of the content, status
-  messages, a missing value, and that the link to the record's own page is there only when there is one;
+- **DP-9:** a way to the list from a record that is not there, other than Close; an answer that comes after the panel has
+  closed; a record that is opened again while its first read is still out; a missing value in the trail or the title;
+  the order of what is inside the page's own content;
 - **DP-10:** names, roles and the mark on the open row, except that no row is marked after closing;
 - **DP-11:** gestures, the handle and the edges;
 - **DP-12:** a wide table, the on-screen keyboard and less motion;
