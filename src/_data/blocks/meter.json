@@ -1,0 +1,37 @@
+{
+  "id": "meter",
+  "name": "Meter",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A named bar for a reading inside a range that starts at 0, on the native meter element. A missing or unreadable value is said in words and never drawn as zero.",
+  "implementsIntent": "meter",
+  "implementedBy": "@frontierui/blocks/meter/index.ts",
+  "exports": [
+    "MeterElement",
+    "createMeter",
+    "registerMeter"
+  ],
+  "tagName": "we-meter",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "value", "type": "number", "description": "The reading. Required." },
+    { "name": "max", "type": "number", "description": "The end of the range. Default 1." },
+    { "name": "label", "type": "string", "description": "The visible name. Required." },
+    { "name": "valuetext", "type": "string", "description": "The reading in words, for assistive technology." }
+  ],
+  "webStandards": {
+    "meterElement": {
+      "status": "WHATWG HTML",
+      "pattern": "The meter element",
+      "usage": "The bar is a native meter element",
+      "reference": "https://html.spec.whatwg.org/multipage/form-elements.html#the-meter-element"
+    },
+    "meterRole": {
+      "status": "W3C Recommendation",
+      "pattern": "WAI-ARIA 1.2 meter",
+      "usage": "Name, value, range and value text",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#meter"
+    }
+  }
+}

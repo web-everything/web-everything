@@ -1,0 +1,21 @@
+<h2>Disclosure</h2>
+<p>A section that the reader opens and closes, with an optional count beside its name. It draws the <a href="/intents/disclosure/">disclosure</a> intent on <code>&lt;details&gt;</code> and <code>&lt;summary&gt;</code>.</p>
+<ul>
+  <li>With no count and nothing to say when empty, a plain <code>&lt;details&gt;</code> is enough.</li>
+  <li>For a site's menu of links, use <a href="/blocks/disclosure-nav/">Disclosure Nav</a>.</li>
+</ul>
+<p>The <a href="/blocks/badge/#plain-part-rules">rules for plain parts</a> apply.</p>
+
+<h3 id="disclosure-rules">Rules</h3>
+<ul>
+  <li id="dc-1"><strong>DC-1 Input.</strong> <code>summary</code> (the name), <code>count</code>, <code>shown</code>, <code>open</code>, <code>name</code> and the children, which are the content. Of the sections with the same <code>name</code> in the same tree (one document or one shadow root), opening one closes the others; the host sets <code>open</code> on at most one of them (<a href="https://html.spec.whatwg.org/multipage/interactive-elements.html#the-details-element">HTML</a>). The tag is <code>we-disclosure</code>.</li>
+  <li id="dc-2"><strong>DC-2 Name.</strong> The summary text and the count are one control, named by both. With no summary text the part MUST use its own words (<em>Details</em>).</li>
+  <li id="dc-3"><strong>DC-3 Count.</strong> A count is a whole number, 0 or more; spaces around it do not matter, and an empty one, or only spaces, is no count. The same holds for <code>shown</code>. When <code>shown</code> is a smaller one, the part MUST say <em>{shown} of {count}</em>; a <code>shown</code> that is unreadable, or not smaller, is left out, and only the count is said; for an unreadable one the part SHOULD warn the developer. A count that it cannot read MUST be said to be unreadable. The part MAY also show what was given, marked as not readable (<a href="/blocks/record-table/#rv-3">RV-3</a>); it never stands as the count.</li>
+  <li id="dc-4"><strong>DC-4 Empty.</strong> With no element and no text but spaces inside, the content MUST say that there is nothing to show. With text or an element there, it says nothing of its own.</li>
+  <li id="dc-5"><strong>DC-5 Keyboard and focus.</strong> The control is reached by the keyboard and says whether it is open. Click, <kbd>Enter</kbd> and <kbd>Space</kbd> open and close it, the focus stays on it, and its focus mark is visible. The part never moves the focus. Closed content takes no focus. (<a href="https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/">APG Disclosure</a>)</li>
+  <li id="dc-6"><strong>DC-6 Open.</strong> <code>open</code> says how the section starts. After that the reader decides. A page MAY open or close it by setting <code>open</code> on the <code>disclosure</code> piece.</li>
+  <li id="dc-7"><strong>DC-7 Events.</strong> The part sends none of its own. The native <code>toggle</code> event fires on the <code>disclosure</code> piece and does not bubble.</li>
+</ul>
+
+<h3 id="disclosure-styling">Styling</h3>
+<p>Pieces: <code>disclosure</code> (the native element), <code>control</code> (the summary), <code>count</code> (with <code>data-missing="unreadable"</code> when it cannot be read), <code>body</code>, <code>empty</code>. Custom properties: <code>--color-text</code>, <code>--color-muted</code>, <code>--color-border</code>, <code>--color-focus</code>.</p>

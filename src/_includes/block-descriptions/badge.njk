@@ -1,0 +1,28 @@
+<h2>Badge</h2>
+<p>A short word or two that says a state, with a tone. It is not a control. It draws the <a href="/intents/status-indicator/">status indicator</a> intent as a <code>badge</code> or <code>pill</code>, display only.</p>
+<ul>
+  <li>For a lifecycle state with the moves it allows, use <a href="/blocks/status-indicator/">Status Indicator</a>.</li>
+  <li>For a category with no state, the meaning is the <a href="/intents/tag/">tag</a> intent. For an unread count on the favicon, the page title or the app icon, it is the <a href="/intents/notification-marker/">notification marker</a> intent.</li>
+  <li>For plain words with no tone and no box, use text.</li>
+</ul>
+
+<h3 id="plain-part-rules">Rules for plain parts</h3>
+<p>These hold for Badge, <a href="/blocks/card/">Card</a>, <a href="/blocks/progress/">Progress</a>, <a href="/blocks/meter/">Meter</a> and <a href="/blocks/disclosure/">Disclosure</a>. <a href="/blocks/record-table/#rv-10">RV-10</a> (text is text) and <a href="/blocks/record-table/#rv-11">RV-11</a> (language and number form) hold for them too.</p>
+<ul>
+  <li id="pp-1"><strong>PP-1 Drawn once.</strong> A part is drawn once, from its attributes and, for a badge, its text, set before it is connected. The host defines the elements after the page is parsed, as for the <a href="/blocks/record-table/#record-host">record parts</a>. To change what a part was drawn from, the host replaces the part. What stands in the <code>body</code> of a card or a disclosure is the page's own, and the page MAY change it there.</li>
+  <li id="pp-2"><strong>PP-2 Names for styling.</strong> The outermost element a part draws MUST carry <code>data-piece</code> with the part's name. The pieces inside carry the names listed on the part's page. <code>data-tone</code> and <code>data-missing</code> mean what they mean in <a href="/blocks/record-table/#rs-2">RS-2</a>, but <code>data-missing</code> stands on the piece that says it (<code>value</code> or <code>count</code>), not on an <code>absence</code> piece. A page MAY put its own class on a part's own tag and style that box (place, size, margin), or, where the tag has no box of its own, the outermost piece. What the part draws inside is styled only through these names, these attributes and the custom properties listed for the part; its class names and inner elements are private.</li>
+  <li id="pp-3"><strong>PP-3 Never hidden.</strong> A page MUST NOT hide any word that a rule makes a part say (a badge's label, a note that a value is missing or unreadable, a value out of range, <em>{shown} of {count}</em>), or keep a part's name from assistive technology. It MAY hide a name from sight only when words visible beside the part name the same thing; the hidden name holds those words and MAY say more.</li>
+</ul>
+
+<h3 id="badge-rules">Badge rules</h3>
+<ul>
+  <li id="bg-1"><strong>BG-1 Input.</strong> The label is the element's text. <code>tone</code> is <code>neutral</code> (the default), <code>info</code>, <code>success</code>, <code>warning</code> or <code>error</code>. Any other word is <code>neutral</code>. <code>error</code> is the intent's <code>critical</code>; the intent's <code>progress</code> has no badge tone. <code>icon</code> is an optional short mark before the label. The tag is <code>we-badge</code>.</li>
+  <li id="bg-2"><strong>BG-2 The words carry it.</strong> The label MUST say by itself what the tone says (<a href="/blocks/record-table/#rv-5">RV-5</a>). The icon is hidden from assistive technology, so it never says what the label lacks.</li>
+  <li id="bg-3"><strong>BG-3 Icon is text.</strong> <code>icon</code> MUST be written as text and never read as HTML: text that looks like markup is shown as it is.</li>
+  <li id="bg-4"><strong>BG-4 No label.</strong> With no label, or one that is empty or only spaces, the part MUST draw nothing: no box, no colour, no mark. The host says that a value is missing.</li>
+  <li id="bg-5"><strong>BG-5 No role.</strong> A badge has no role and no name of its own. Its label is read as ordinary text. A change that must be announced is the <a href="/intents/live-region-status/">live region status</a> intent's.</li>
+</ul>
+<p>There are no events and no keyboard behaviour.</p>
+
+<h3 id="badge-styling">Styling</h3>
+<p>Pieces: <code>badge</code> (carries <code>data-tone</code>), <code>marker</code> (the icon), <code>value</code> (the label). Custom properties: <code>--tone-neutral</code>, <code>--tone-info</code>, <code>--tone-success</code>, <code>--tone-warning</code>, <code>--tone-danger</code> (used by <code>error</code>) and <code>--color-surface</code>.</p>

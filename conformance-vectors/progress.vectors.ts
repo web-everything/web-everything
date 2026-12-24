@@ -1,0 +1,62 @@
+/**
+ * Behavioral conformance vectors for the Progress block. Steps and keys: `plain-parts-harness-contract.md`.
+ */
+import type { ConformanceVectorSuite } from './schema.js';
+
+const contract = '@webeverything/progress';
+
+export const progressSuite: ConformanceVectorSuite = {
+  standard: 'progress',
+  contract,
+  vectors: [
+    {
+      id: 'progress/value/named-with-words', contract,
+      description: 'The words beside the bar are the host\'s duty (PG-3) and are not graded here.',
+      steps: [{ do: 'render', attributes: { label: 'Plan', value: '3', max: '4', valuetext: '3 of 4 steps' } }],
+      expect: { role: 'progressbar', name: 'Plan', valueNow: 3, valueMax: 4, valueText: '3 of 4 steps', text: ['Plan'], pieces: ['progress', 'name', 'bar'], matchers: { text: 'deep-equal', pieces: 'deep-equal' } },
+      observeVia: ['role', 'name', 'valueNow', 'valueMax', 'valueText', 'text', 'pieces'],
+    },
+    {
+      id: 'progress/value/none-is-under-way', contract,
+      steps: [{ do: 'render', attributes: { label: 'Upload' } }],
+      expect: { role: 'progressbar', name: 'Upload', valueNow: null, noNativeValue: true },
+      observeVia: ['role', 'name', 'valueNow', 'noNativeValue'],
+    },
+    {
+      id: 'progress/value/empty-is-under-way', contract,
+      steps: [{ do: 'render', attributes: { label: 'Upload', value: '' } }],
+      expect: { role: 'progressbar', name: 'Upload', valueNow: null, noNativeValue: true },
+      observeVia: ['role', 'name', 'valueNow', 'noNativeValue'],
+    },
+    {
+      id: 'progress/range/above-max-keeps-the-words', contract,
+      steps: [{ do: 'render', attributes: { label: 'Plan', value: '5', max: '4' } }],
+      expect: { role: 'progressbar', valueNow: 4, valueMax: 4, valueTextHas: ['5'], text: ['Plan', '5'], matchers: { valueTextHas: 'deep-equal', text: 'deep-equal' } },
+      observeVia: ['role', 'valueNow', 'valueMax', 'valueTextHas', 'text'],
+    },
+    {
+      id: 'progress/range/below-zero-keeps-the-words', contract,
+      steps: [{ do: 'render', attributes: { label: 'Plan', value: '-1', max: '4' } }],
+      expect: { role: 'progressbar', valueNow: 0, valueTextHas: ['-1'], text: ['Plan', '-1'], matchers: { valueTextHas: 'deep-equal', text: 'deep-equal' } },
+      observeVia: ['role', 'valueNow', 'valueTextHas', 'text'],
+    },
+    {
+      id: 'progress/unreadable/value', contract,
+      steps: [{ do: 'render', attributes: { label: 'Plan', value: 'half', max: '4' } }],
+      expect: { noRole: 'progressbar', missing: 'unreadable', text: ['Plan'], partWords: true, matchers: { text: 'deep-equal' } },
+      observeVia: ['noRole', 'missing', 'text', 'partWords'],
+    },
+    {
+      id: 'progress/unreadable/max-zero', contract,
+      steps: [{ do: 'render', attributes: { label: 'Plan', value: '3', max: '0' } }],
+      expect: { noRole: 'progressbar', missing: 'unreadable', text: ['Plan'], partWords: true, matchers: { text: 'deep-equal' } },
+      observeVia: ['noRole', 'missing', 'text', 'partWords'],
+    },
+    {
+      id: 'progress/name/written-as-text', contract,
+      steps: [{ do: 'render', attributes: { label: '<img src=x>', value: '0.5' } }],
+      expect: { role: 'progressbar', name: '<img src=x>', noElement: ['img'], matchers: { noElement: 'deep-equal' } },
+      observeVia: ['role', 'name', 'noElement'],
+    },
+  ],
+};

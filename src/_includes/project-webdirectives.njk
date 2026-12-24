@@ -530,7 +530,7 @@ declare const customComments: CustomCommentRegistry;
             <code>javascript</code> and <code>colon;…</code> would become a script link. Data containing expression delimiters such as
             <code>{% raw %}{{otherField}}{% endraw %}</code> MUST remain literal text: neither the server nor the
             hydrating client may parse server-emitted values or keys as expressions. An explicit upgrade skips them inside a
-            region and in an attribute that a <code>data-bind-*</code> attribute names, but it can't recognise them elsewhere; see &quot;Values stay literal&quot; in
+            region and in an attribute that a <code>data-bind-*</code> attribute names, but it can't recognise them elsewhere, so code MUST NOT ask for an explicit upgrade of a tree that holds one elsewhere: a user's name that contains <code>{% raw %}{{…}}{% endraw %}</code> would be read as an expression. See &quot;Values stay literal&quot; in
             <a href="/projects/webexpressions/#ssr-hydration-expectations">Client Hydration Expectations</a>.
             Escaping does not make a value safe everywhere: the items &quot;Addresses are checked&quot; and
             &quot;Some places take no value&quot; say where a value is checked and where none may stand.

@@ -1,0 +1,43 @@
+{
+  "id": "card",
+  "name": "Card",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A box that groups content: a card for a self-contained item (an article) and a section card for one part of a page (a region when it has a name).",
+  "implementsIntent": "surface",
+  "implementedBy": "@frontierui/blocks/card/index.ts",
+  "exports": [
+    "CardElement",
+    "SectionCardElement",
+    "createCard",
+    "registerCard",
+    "registerSectionCard"
+  ],
+  "tagName": [
+    { "tag": "we-card", "class": "CardElement" },
+    { "tag": "we-section-card", "class": "SectionCardElement" }
+  ],
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "title", "type": "string", "description": "On we-card. The text of the heading." },
+    { "name": "heading-level", "type": "number", "description": "On we-card. 2 to 6, default 3." }
+  ],
+  "slots": [
+    { "name": "", "description": "The body." }
+  ],
+  "webStandards": {
+    "article": {
+      "status": "W3C Recommendation",
+      "pattern": "WAI-ARIA 1.2 article and region roles",
+      "usage": "A card is an article; a named section card is a region",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#region"
+    },
+    "sectionMapping": {
+      "status": "W3C Working Draft",
+      "pattern": "HTML Accessibility API Mappings: section is a region only when it has a name",
+      "usage": "An unnamed section card is not a region",
+      "reference": "https://www.w3.org/TR/html-aam-1.0/"
+    }
+  }
+}
