@@ -747,7 +747,10 @@ describe('MESA-RUN-ENDINGS: a failed bundle names its cause',()=>{
         capabilities:{commandClasses:1,gitWorktree:2,gitBundle:1,gitBundleBase:runnerMain,gitBundleMainAgeMs:0}})};
       return {code:255,stdout:''};
     };
-    const result=await runRemote({cwd:lane,argv:['npm','run','test:unit','--','a.test.mjs'],env:{},transport:'git-bundle',exec:transport,log:()=>{}});
+    const logged=[];
+    const result=await runRemote({cwd:lane,argv:['npm','run','test:unit','--','a.test.mjs'],env:{},transport:'git-bundle',exec:transport,log:text=>logged.push(text)});
+    expect(logged.join('')).toContain('bundle: refused (git-bundle-failed');
+    expect(logged.join('')).not.toContain(secret);
     expect(result).toMatchObject({mode:'not-started',reason:'git-bundle-failed'});
     expect(result.detail).toContain('bundle-create-failed');
     expect(result.detail).toContain('git bundle exit 128: fatal: cannot write pack');

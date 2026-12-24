@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'no
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runWithRemoteDecision, resolveAdmissionPolicy, adaptLegacyRemoteResult, heldSlots } from '../heavy-admission.mjs';
-import { connectionOptions, runRemote } from '../remote-exec.mjs';
+import { connectionOptions, runRemote, safeErrorDetail, defaultExec } from '../remote-exec.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
 import { bindingEvidence } from './fixtures/forge-bound-git.mjs';
 
@@ -155,7 +155,62 @@ describe('one row per ending', () => {
   });
 });
 
+describe('a cause never carries a named value', () => {
+  it.each([
+    ['API_KEY="alpha beta gamma"', ['alpha', 'beta', 'gamma']],
+    ['password=hunter2 and more', ['hunter2']],
+    ['client_secret: "alpha beta"', ['alpha', 'beta']],
+    ['Authorization: Bearer abc.def', ['abc.def']],
+    ['sent Bearer abc.def', ['abc.def']],
+  ])('drops the rest of the line from %s', (line, values) => {
+    const detail = safeErrorDetail(new Error(`fatal: refused ${line}`));
+    expect(detail).toContain('fatal: refused');
+    for (const value of values) expect(detail).not.toContain(value);
+  });
+
+  it('keeps a plain git error readable', () => {
+    expect(safeErrorDetail(new Error('fatal: not a git repository'))).toBe('error: fatal: not a git repository');
+  });
+
+  const stderrOf = async script => (await defaultExec({ file: process.execPath, args: ['-e', script] })).stderr;
+
+  it('throws away a first line whose start, with the name, was cut off', async () => {
+    const stderr = await stderrOf("process.stderr.write('API_KEY=' + 'zz '.repeat(500) + 'tail-value\\nfatal: boom\\n'); process.exit(2)");
+    expect(String(stderr)).toBe('fatal: boom\n');
+  });
+
+  it('keeps nothing when the only line was cut', async () => {
+    expect(await stderrOf("process.stderr.write('API_KEY=' + 'zz '.repeat(500)); process.exit(2)")).toBeUndefined();
+  });
+
+  it('keeps a short output whole', async () => {
+    expect(String(await stderrOf("process.stderr.write('fatal: boom\\n'); process.exit(2)"))).toBe('fatal: boom\n');
+  });
+});
+
 describe('the cause of copy-failed', () => {
+  it('cleans before it cuts, so a name far from its value still hides it', async () => {
+    const cwd = temp();
+    writeFileSync(join(cwd, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+    writeFileSync(join(cwd, 'a.test.mjs'), 'fixture');
+    const exec = async call => {
+      const binding = bindingEvidence(call);
+      if (binding) return binding;
+      if (call.file === 'git') return { code: 0, stdout: Buffer.alloc(0) };
+      if (call.file === 'rsync') return { code: 12, stdout: Buffer.alloc(0), stderr: Buffer.from(`rsync: API_KEY="${'word '.repeat(60)}far-value"\n`) };
+      const action = call.args.at(-1).split(' ').at(-1);
+      if (action === 'true') return { code: 0, stdout: '' };
+      if (action === 'prepare') return { code: 0, stdout: JSON.stringify({ run: 'r-' + JSON.parse(call.input).nonce, capabilities: { commandClasses: 1 } }) };
+      return { code: 254, stdout: '' };
+    };
+    const result = await runRemote({ cwd, argv: ['npm', 'run', 'test:unit', '--', 'a.test.mjs'], env: {}, exec,
+      listFiles: async () => ['package-lock.json', 'a.test.mjs'], log: () => {} });
+    expect(result.detail).toContain('(exit 12)');
+    expect(result.detail).not.toContain('far-value');
+    expect(result.detail).not.toContain('word word');
+  });
+
+
   it('reaches the caller with the exit code and stderr, without values or tokens', async () => {
     const cwd = temp();
     writeFileSync(join(cwd, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
