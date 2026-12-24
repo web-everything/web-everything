@@ -849,13 +849,15 @@ fs.copyFileSync('a.test.mjs','node_modules/fixture/value');
     const f=await setup();
     await fs.writeFile(join(repo,'package.json'),JSON.stringify({name:'fixture',version:'1.0.0'}));
     const lockData=JSON.stringify({lockfileVersion:3,packages:{'':{name:'fixture'}}});await fs.writeFile(join(repo,'package-lock.json'),lockData);
-    // Every real install yields the same packages in different archive bytes.
+    // As on Forge, each install yields identical packages; only their file times, so the archive bytes, differ.
     await fs.writeFile(join(f.server,'bin/npm'),String.raw`#!${process.execPath}
 const fs=require('node:fs');
 if(process.argv[2]==='ci'&&!process.argv.includes('--dry-run')) {
   fs.appendFileSync(${JSON.stringify(join(f.server,'npm.log'))},'install\n');
   fs.mkdirSync('node_modules/fixture',{recursive:true});
-  fs.writeFileSync('node_modules/fixture/value',fs.readFileSync(${JSON.stringify(join(f.server,'npm.log'))}));
+  fs.writeFileSync('node_modules/fixture/value','same package');
+  const when=1_700_000_000+fs.statSync(${JSON.stringify(join(f.server,'npm.log'))}).size;
+  fs.utimesSync('node_modules/fixture/value',when,when);
 }
 `,{mode:0o755});
     git(['add','.']);commit();
@@ -889,7 +891,10 @@ if(process.argv[2]==='ci'&&!process.argv.includes('--dry-run')) {
     const bytes=await fs.readFile(archive),own=await fs.readFile(recorded,'utf8');expect(own).toBe(hash(bytes));
     // 3. The warmer publishes a new shared archive with other bytes.
     await f.runner.warmInstall(repo,main);expect(await installs()).toBe(3);
-    expect((await publishedIndex()).archiveDigest).not.toBe(own);
+    const second=await publishedIndex();expect(second.archiveDigest).not.toBe(own);
+    const packages=async tar=>(await exec({file:'/usr/bin/tar',args:['-xOf',tar,'./node_modules/fixture/value']})).stdout.toString();
+    expect(await packages(archive)).toBe('same package');
+    expect(await packages(join(parent,'dev-v5-'+second.profile,'dependencies.tar'))).toBe('same package');
     // 4. The same run inputs still use their own archive, without another install.
     expect((await attempt()).code).toBe(0);expect(await installs()).toBe(3);
     expect(hash(await fs.readFile(archive))).toBe(own);

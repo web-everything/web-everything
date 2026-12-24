@@ -1383,8 +1383,9 @@ export function createRunner({testRoot, testDrainStat, testDeployStatePath, test
       await mkdir(profile,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});await directory(profile,true,operator);
       const target=join(profile,'dependencies.tar');
       const exists=await lstat(target).then(()=>true,error=>{if(error.code!=='ENOENT')throw error;return false;});
-      // A profile built before this index was published holds the same install in different bytes: check it against
-      // the digest recorded when it was built (never writable by a run). No recorded digest means no reuse.
+      // The profile name binds the whole input snapshot, so its archive holds the same locked packages; tar bytes
+      // still differ per install (file times, owner). Check it against the digest recorded when it was built, in this
+      // operator-only folder no run can write. A missing or invalid recorded digest is refused.
       if(exists){const own=(await readPinned(join(profile,'sha256'))).toString();if(!hex(own)||await archiveDigest(target)!==own)throw new Error('Warm target cache mismatch');}
       else {const pending=join(profile,'pending-'+randomBytes(8).toString('hex'));await copyCacheArchive(join(source,'dependencies.tar'),pending,record.archiveDigest);await writeFile(join(profile,'sha256'),record.archiveDigest,{flag:'wx',mode:0o600});await rename(pending,target);}
     }
