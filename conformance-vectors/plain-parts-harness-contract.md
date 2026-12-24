@@ -13,7 +13,8 @@ for PG-6, MT-6 and the page duties of the rules for plain parts.
 - `render`: build one part (`part` names it where one suite covers two, as `card` and `section-card`) with
   `attributes` (attribute name to text), and as content `text` or `children` (a list of `{ element, text }`, or
   `{ text }` alone). Set everything before the element is connected. Build it the way a host would (the tag, or a
-  factory), and wait until it is drawn. Several `render` steps build several parts in the same tree, in order.
+  factory), and wait until it is drawn. The page's language is `en`, so that numbers are written with the digits 0 to 9; a part
+  that writes them otherwise in another language is not at fault. Several `render` steps build several parts in the same tree, in order.
 - `activate`: act on the control of the last part built. `with` is `click`, `Enter` or `Space`.
 
 ## What a driver returns
@@ -40,8 +41,9 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `noElement` | the part contains no element of this tag name |
 
 **Two lists of their own.** `expandedEach` returns, for every part built and in order, whether it is open.
-`missingWords` returns the given texts when the piece with `data-missing` also says something in words besides
-them, and an empty list when it does not.
+`missingWords` returns the given texts when the piece with `data-missing` says something in words other than
+them, and an empty list when it does not. The piece need not show the given texts: for a part that says only that the
+value is not readable, the driver returns them too.
 
 **Single values.**
 
@@ -68,6 +70,9 @@ them, and an empty list when it does not.
 
 **Not graded.** Whether the part's own words mean the right thing (`partWords`, `missingWords`, `pieceWords`): they depend
 on the page's language, so a person has to read them. A result of these suites does not say that they were read.
+
+Ask for the role of each element by itself. A query on an element that the accessibility tree ignores can return
+nothing, although an element inside it has a role.
 
 A runner with a simulated DOM MAY not be able to see a role set through `ElementInternals`, or the native
 behaviour of `details`. Grade those vectors in a real browser and report them as not run elsewhere.

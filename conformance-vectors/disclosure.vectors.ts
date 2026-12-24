@@ -43,6 +43,15 @@ export const disclosureSuite: ConformanceVectorSuite = {
       observeVia: ['expanded', 'focused'],
     },
     {
+      id: 'disclosure/group/starts-as-set', contract,
+      steps: [
+        render({ summary: 'Open jobs', name: 'jobs', open: '' }),
+        render({ summary: 'Done jobs', name: 'jobs' }),
+      ],
+      expect: { expandedEach: [true, false], matchers: { expandedEach: 'deep-equal' } },
+      observeVia: ['expandedEach'],
+    },
+    {
       id: 'disclosure/group/opening-one-closes-the-other', contract,
       steps: [
         render({ summary: 'Open jobs', name: 'jobs', open: '' }),
