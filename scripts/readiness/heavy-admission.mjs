@@ -1718,7 +1718,8 @@ async function decideAndRunRemote({
   }});
   let exitWatcher;
   const refuseLocal = (reason) => {
-    ending.note(oneLine(reason), causeDetail(reason, ending.state.result?.detail ?? null));
+    const why = ending.state.result?.detail ?? null; // the executor's own text, whatever the reason
+    ending.note(oneLine(reason), why === null || isCauseDetail(why) ? why : 'withheld');
     log(`heavy-admission: remote failed (${oneLine(reason)}) - remote termination unconfirmed; refusing local rerun (exit 124). Confirm remote termination before retrying; remote slot-${slot.slot} retained until its .unconfirmed marker is cleared.\n`);
     return { handled: true, exitCode: 124 };
   };

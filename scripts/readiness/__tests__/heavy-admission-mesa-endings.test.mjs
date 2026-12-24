@@ -239,6 +239,14 @@ describe('only fixed lists reach a row or a log', () => {
       expect(f.endings()).toEqual([expect.objectContaining({ detail: 'withheld' })]);
     });
 
+  it.each([[SECRET, 'withheld'], ['error: copy exit 23 no-space', 'error: copy exit 23 no-space']])(
+    'a run that may still be going keeps only a listed detail: %s', async (detail, kept) => {
+      const f = fixture({ remoteExec: () => ({ mode: 'uncertain', terminated: false, reason: 'unknown-reason', detail }) });
+      expect(await runWithRemoteDecision(f)).toEqual({ handled: true, exitCode: 124 });
+      expect(f.endings()).toEqual([expect.objectContaining({ ending: 'refused-local', detail: kept })]);
+      if (detail === SECRET) expect(everything(f)).not.toContain(detail);
+    });
+
   it.each(['error: copy exit 23 no-space', 'bundle-create-failed: git bundle exit 128 unknown', 'ENOSPC: no-space', 'bundle-copy-failed'])(
     'keeps our own detail: %s', async detail => {
       const f = failing({ detail });
