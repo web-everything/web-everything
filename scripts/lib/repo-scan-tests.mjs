@@ -54,9 +54,10 @@ export const REPO_SCAN_TESTS = Object.freeze([
     'scripts/ci/__tests__/ci-fleet-key.test.mjs',
     'scripts/ci/__tests__/ci-timings-refresh-workflow.test.mjs',
     'scripts/__tests__/ci-fui-checkout-app-token.test.mjs',
+    'scripts/ci/__tests__/pnpm-workflows.test.mjs',
   ].map(test => ({
     test, scope: 'full',
-    why: 'Fleet-key, checkout-count and publication invariants require complete workflow evidence, including unchanged jobs and mutation fixtures',
+    why: 'Fleet-key, checkout-count, publication and install invariants require complete workflow evidence, including unchanged jobs and mutation fixtures',
     matches: f => test.includes('ci-timings-refresh-workflow')
       ? f === '.github/workflows/ci-timings-refresh.yml'
       : /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f),

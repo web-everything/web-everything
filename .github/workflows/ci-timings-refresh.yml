@@ -53,11 +53,12 @@ jobs:
         if: steps.branch.outputs.exists == 'false'
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: web-everything/package-lock.json
+      - name: Set up pnpm
+        if: steps.branch.outputs.exists == 'false'
+        run: node scripts/ci/setup-pnpm.mjs
       - name: Install
         if: steps.branch.outputs.exists == 'false'
-        run: npm ci
+        run: pnpm install --frozen-lockfile
       - name: Refresh from the latest successful main CI push
         if: steps.branch.outputs.exists == 'false'
         env:

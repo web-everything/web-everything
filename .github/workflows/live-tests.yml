@@ -38,11 +38,14 @@ jobs:
         timeout-minutes: 1
         with:
           node-version: 22
-          cache: npm
+
+      - name: Set up pnpm
+        timeout-minutes: 2
+        run: node scripts/ci/setup-pnpm.mjs
 
       - name: Install
-        timeout-minutes: 3
-        run: npm ci
+        timeout-minutes: 2
+        run: pnpm install --frozen-lockfile
 
       - name: Live suite
         id: live

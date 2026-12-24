@@ -79,13 +79,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
 
       # `--ignore-scripts` because this job holds a write token and its actual work is "run one `gh pr view`
       # and commit the answer". Running every package's install hooks is a wider surface than the task needs.
-      # Unlike the applier, nothing on this path imports a markdown parser, so `--omit=dev` would very nearly
-      # work — it is not used only because `cache: npm` above is keyed on the full lockfile install.
-      - run: npm ci --ignore-scripts
+      # A pnpmfile runs despite that flag, so it is ignored too.
+      - name: Set up pnpm
+        run: node scripts/ci/setup-pnpm.mjs
+      - name: Install
+        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
 
       - name: Collect the requests THIS push added
         id: collect

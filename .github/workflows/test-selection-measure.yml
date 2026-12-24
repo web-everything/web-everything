@@ -51,9 +51,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: |
-            web-everything/package-lock.json
-            frontierui/package-lock.json
+          cache-dependency-path: frontierui/package-lock.json
 
       - name: Install + build FUI tools
         working-directory: frontierui
@@ -61,9 +59,13 @@ jobs:
           npm ci
           npm run build:tools
 
+      - name: Set up pnpm
+        working-directory: web-everything
+        run: node scripts/ci/setup-pnpm.mjs
+
       - name: Install
         working-directory: web-everything
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       # The shadow FULL run — the whole unit suite with the json reporter, so the measure step has per-file
       # pass/fail. `|| true`: a red shadow run must still record (the false-green signal LIVES in a red full run).

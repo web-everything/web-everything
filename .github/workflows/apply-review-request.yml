@@ -64,7 +64,7 @@ jobs:
           ref: main
           fetch-depth: 0
           # NOT persisted. With `contents: write` the token is a push credential, and a persisted one sits in
-          # `.git/config` for the whole job: `npm ci` and every `node` process that loads node_modules could
+          # `.git/config` for the whole job: the install and every `node` process that loads node_modules could
           # read it. The two steps that need git network access (collect, apply) attach it themselves, to the
           # one command that uses it. Pinned by `we:scripts/__tests__/apply-review-request.test.mjs`.
           persist-credentials: false
@@ -78,18 +78,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
 
       # THE SINGLE HOME IS NOT A STANDALONE SCRIPT. `review-set-label.mjs` transitively imports
-      # `we:scripts/lib/review-escalation.mjs`, which needs `markdown-it` — and that is a transitive dependency
-      # of a devDependency (`@11ty/eleventy`), so `--omit=dev` does NOT supply it. The first live run
+      # `we:scripts/lib/review-escalation.mjs`, which needs `markdown-it` — a devDependency, so an
+      # install without those does NOT supply it. The first live run
       # (32248646760) collected all four requests correctly and then failed every one of them at module
       # resolution. It failed CLOSED and exited 1, which is the design working; it still applied nothing.
       #
       # `--ignore-scripts` because this job holds a write token and its actual work is "move a label, post a
       # comment". Running every package's install hooks to get a markdown parser is a wider surface than the
-      # task needs, and nothing on this path requires a build step.
-      - run: npm ci --ignore-scripts
+      # task needs, and nothing on this path requires a build step. A pnpmfile runs despite that flag, so it is
+      # ignored too.
+      - name: Set up pnpm
+        run: node scripts/ci/setup-pnpm.mjs
+      - name: Install
+        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
 
       - name: Collect the requests THIS push added
         id: collect
