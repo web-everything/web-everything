@@ -104,7 +104,8 @@ data value with spaces.
 Where escaping is not enough, the vectors `webdirectives-ssr/if/address-*` pin which addresses are kept, and
 `refusals` pins which templates are refused. They are examples of the rules on the Web Directives page, not all of them.
 Expression-like data is literal: neither the server nor the hydrating client may parse server-emitted values
-or keys as expressions, including during an explicit upgrade. `webdirectives-ssr/for-each/expression-like-data`
+or keys as expressions. For an explicit upgrade, the limits are in "Values stay literal" on the Web Expressions page.
+`webdirectives-ssr/for-each/expression-like-data`
 pins literal expression delimiters in values and keys; it does not grade the client hydration implementation.
 
 ## Required implementation gates beyond the golden bytes

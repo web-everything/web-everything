@@ -49,7 +49,7 @@
       "rationale": "An attribute can come from data or be copied without a thought. A method with its own name is a decision that a reviewer can find."
     },
     "neverLoseStoredFormatting": {
-      "description": "When no sanitizer works, `setValue` with markup shows the text only, the editor is read-only, and `value` returns exactly the stored string",
+      "description": "When no sanitizer works, `setValue` with markup shows the text only, the editor is read-only, `value` returns exactly the stored string, and `valueUncleaned` is true",
       "rationale": "Letting the HTML in would be unsafe. Letting only the text in and then saving it would delete the formatting for good. Read-only loses neither."
     },
     "formattingIsAComposedIntent": {
