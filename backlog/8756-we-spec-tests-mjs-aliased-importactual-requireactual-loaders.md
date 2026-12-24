@@ -1,4 +1,5 @@
 ---
+bornAs: x3ptdd1
 kind: story
 size: 2
 status: open
