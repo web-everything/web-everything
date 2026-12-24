@@ -44,6 +44,10 @@ jobs:
       - name: Fetch main history (blobless)
         timeout-minutes: 4
         run: sh scripts/ci/fetch-main-history.sh
+      # A release branch or its tag can have more than 50 commits of its own since it left main.
+      - name: Fetch this commit's own history (blobless)
+        timeout-minutes: 4
+        run: git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin "$GITHUB_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: 20
