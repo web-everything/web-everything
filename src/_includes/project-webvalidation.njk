@@ -39,7 +39,7 @@
   </p>
 
   <h4 id="conformance-model">Conformance Model</h4>
-  <p>Three tiers of conformance, each building on the previous. Implementations declare which tier they meet.</p>
+  <p>Three tiers of conformance, each building on the previous. Implementations declare which tier they meet. A tier is not a maturity stage, and other scales use the same numbers: see <a href="/project-lifecycle/#stages-and-levels">what a level number means</a>.</p>
   <ul>
     <li><strong>Level 0 — Intent-aware:</strong> Honours UX intents (context/level/execution/visibility). Renders messages and timing correctly. No state/event contract required. (&quot;Does the right UX.&quot;)</li>
     <li><strong>Level 1 — State &amp; event conformant:</strong> Observable states (merged validity, interaction, commit, display) via native/attributed surfaces + stable-id events with documented <code>detail</code> shapes. Makes implementations <strong>swappable</strong> — swap one control for another, form behaves identically. Emits events like <code>validation.control.became-valid</code>.</li>

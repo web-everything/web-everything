@@ -7,7 +7,7 @@ title: Project Lifecycle - Web Everything
     <h1>Project Lifecycle</h1>
     <p>Every project in the Web Everything ecosystem moves through a rigorous maturation process. This guide explains what you can expect from each stage.</p>
 
-    <div class="lifecycle-stages">
+    <div class="lifecycle-stages" id="stages">
         <div class="stage-card">
             <div class="stage-header">
                 <h2>Concept</h2>
@@ -68,9 +68,43 @@ title: Project Lifecycle - Web Everything
             <p>The project follows Semantic Versioning. API is locked. Improvements are additive. Safe for mission-critical use.</p>
         </div>
     </div>
+
+    <h2 id="stages-and-levels">What a level number (L0, L1, …) means</h2>
+    <we-data-table><table>
+        <thead><tr><th>Where you saw it</th><th>What it means there</th></tr></thead>
+        <tbody>
+            <tr><td><a href="/projects/webvalidation/#conformance-model">Form validation</a>, L0 to L2</td><td>Implementation level: how much of the standard an implementation meets</td></tr>
+            <tr><td><a href="/projects/webcharts/#protocol-custom-chart-renderer">Charts</a>, L1 to L3</td><td>Implementation level: how much of the chart profile a renderer supports</td></tr>
+            <tr><td>A requirement in <a href="/projects/webcases/">Web Cases</a>, L1 to L3</td><td>Outcome level: lets a test run pick which results to check. The three steps are not defined yet</td></tr>
+            <tr><td><a href="/projects/webprocess/#meta-schemas">Web Process</a>, L0 to L5</td><td>Autonomy: how much an agent may do unattended</td></tr>
+            <tr><td><a href="/projects/webisolation/">Web Isolation</a>, L2 and L3</td><td>Technique: a build step or a runtime polyfill</td></tr>
+            <tr><td>A project's status, in words</td><td>Maturity: how finished it is, in the <a href="#stages">stages above</a></td></tr>
+        </tbody>
+    </table></we-data-table>
+    <p>
+        <strong>Stages are not levels.</strong> A stage says how finished a standard is; a conformance level says how much
+        of it something meets. W3C separates them too: documents have
+        <a href="https://www.w3.org/policies/process/#maturity-stages">maturity stages</a>, web pages have
+        <a href="https://www.w3.org/TR/WCAG22/#cc1">conformance levels</a> A, AA and AAA.
+    </p>
+    <p>
+        <strong>Active is not Stable.</strong> Blocks, plugs, protocols, intents, presets and design systems have their own
+        status list: concept, draft, experimental, active. Active does not prove that an implementation exists. For blocks
+        only, <a href="/projects/webblocks/">the block standard</a>'s check warns when none is named.
+    </p>
+    <p>
+        <strong>Name the scale with the number:</strong> &ldquo;validation L1&rdquo;, not &ldquo;L1&rdquo;. Each standard sets
+        its own implementation levels, so do not read a step on one scale as a step on another. Product levels, also L1 to
+        L3, are proposed in <a href="/backlog/8630-what-does-ship-0-1-cover-metrics-shapes-or-protocols-too/">#8630</a>, not
+        decided.
+    </p>
 </div>
 
 <style>
+    #stages-and-levels {
+        margin-top: 3rem;
+    }
+
     .lifecycle-stages {
         display: grid;
         gap: 2rem;
