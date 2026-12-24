@@ -6,7 +6,8 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -82,7 +83,8 @@ describe('Codex\'s own usage-limit answer', () => {
     // Across the March clock change: the same wall-clock time, one hour earlier in UTC.
     ['America/New_York', REFUSAL.replace('Dec 26th, 2026', 'Mar 15th, 2027'), '2027-03-12T12:00:00Z', '2027-03-15T20:59:00.000Z'],
   ])('reads the reset as local time in %s', (TZ, text, now, expected) => {
-    const module = new URL('../../lib/provider-quota-hold.mjs', import.meta.url).href;
+    // A real file path: under happy-dom, `new URL(…, import.meta.url)` gives an http address the child cannot load.
+    const module = pathToFileURL(resolve('scripts/lib/provider-quota-hold.mjs')).href;
     const script = `const m = await import(${JSON.stringify(module)}); process.stdout.write(new Date(m.codexHoldUntil(${JSON.stringify(text)}, Date.parse('${now}'))).toISOString());`;
     expect(execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TZ }, encoding: 'utf8' })).toBe(expected);
   });
