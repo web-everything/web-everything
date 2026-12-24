@@ -1,4 +1,5 @@
 ---
+bornAs: x410529
 kind: story
 size: 5
 status: open
@@ -11,7 +12,7 @@ tags: []
 
 The advisory review of web-everything/web-everything#7965 requests deterministic prevention for gaps between detail-panel promises and conformance evidence. Planned names do not prove behavior. Add a coverage inventory and a standards check that distinguishes planned, implemented and proven cases, with device and reader verification recorded separately.
 
-The implementation cases and their observable outcomes belong to [we:backlog/x9dp4nl-detail-panel-the-conformance-cases-still-to-come.md](x9dp4nl-detail-panel-the-conformance-cases-still-to-come.md). This card owns the prevention guard requested by the correctness, security, simplicity, codex-correctness and agy-correctness advisory lenses; filing it does not implement that guard or the cases.
+The implementation cases and their observable outcomes belong to [we:backlog/8759-detail-panel-the-conformance-cases-still-to-come.md](8759-detail-panel-the-conformance-cases-still-to-come.md). This card owns the prevention guard requested by the correctness, security, simplicity, codex-correctness and agy-correctness advisory lenses; filing it does not implement that guard or the cases.
 
 ## Deliverables
 

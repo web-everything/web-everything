@@ -1,4 +1,5 @@
 ---
+bornAs: x9dp4nl
 kind: story
 size: 8
 status: open
@@ -46,7 +47,7 @@ The driver contract must define how to read these observations independently of 
 
 ## Non-goals
 
-- [N1] New `check:standards` rules or a manifest that maps rules to cases. That prevention work has its own card: [we:backlog/x410529-detail-panel-require-obligation-to-case-and-proof-mappings.md](x410529-detail-panel-require-obligation-to-case-and-proof-mappings.md).
+- [N1] New `check:standards` rules or a manifest that maps rules to cases. That prevention work has its own card: [we:backlog/8758-detail-panel-require-obligation-to-case-and-proof-mappings.md](8758-detail-panel-require-obligation-to-case-and-proof-mappings.md).
 
 ## Edge cases this change must handle
 
