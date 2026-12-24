@@ -16,6 +16,33 @@
     "selection"
   ],
   "implementedBy": "@frontierui/blocks/master-detail/MasterDetailBehavior.ts",
+  "tagName": [
+    { "tag": "we-detail-panel", "class": "DetailPanelElement" }
+  ],
+  "attributes": [
+    { "name": "for", "type": "string", "description": "On we-detail-panel. The id of the list, in the same tree." },
+    { "name": "prefix", "type": "string", "default": "item-", "description": "On we-detail-panel. Stands before a record's id in the fragment of its address, so a row links to #item-7." },
+    { "name": "data-form", "type": "string", "description": "On we-detail-panel. The part writes it on itself: pane, drawer, sheet or closed." }
+  ],
+  "properties": [
+    { "name": "load", "type": "function", "description": "On we-detail-panel. Given by the page: (id, signal) reads one record and answers at once or later (a promise). signal is an AbortSignal, aborted when the answer is no longer wanted." },
+    { "name": "openId", "type": "string | null", "description": "On we-detail-panel. Says which record is shown; null for none." },
+    { "name": "form", "type": "string", "description": "On we-detail-panel. Says what form is shown." },
+    { "name": "open", "type": "function", "description": "On we-detail-panel. Method open(id): shows the record with that id." },
+    { "name": "close", "type": "function", "description": "On we-detail-panel. Method close(): closes the panel (DP-5)." },
+    { "name": "reload", "type": "function", "description": "On we-detail-panel. Method reload(): reads the record again; does nothing while text is unsaved (DP-7)." },
+    { "name": "saved", "type": "function", "description": "On we-detail-panel. Method saved(): the page says that the text is saved (DP-7)." },
+    { "name": "markRow", "type": "function", "description": "On we-detail-panel. Method markRow(): called after the page has drawn its list again." }
+  ],
+  "events": {
+    "detail-panel-change": {
+      "description": "Sent by we-detail-panel when another record is shown, or none. It bubbles; its detail is { id }, with null for none.",
+      "detail": {
+        "id": "string | null"
+      },
+      "bubbles": true
+    }
+  },
   "webStandards": {
     "ariaApgKeyboard": {
       "usage": "Pairs a master list with a coupled detail region: the active list item is `aria-current`, the detail region is `aria-labelledby` the selection and updated as a `aria-controls` target.",
