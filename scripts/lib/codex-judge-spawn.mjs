@@ -96,7 +96,8 @@ import { JUDGE_TIMEOUT_GRACE_MS, JUDGE_TIMEOUT_MS, JudgeTimeoutError } from './j
 // #3383 mechanical-dispatcher Bug 2 fix — THE missing run-quality recording call for the advisory-review
 // judge seat: `appendScorecard` (`we:scripts/conveyor/run-scorecard-store.mjs`) had zero real callers before
 // this; see `run-quality-record.mjs`'s own header for the full composition this reuses.
-import { recordCodexRunScorecard } from '../conveyor/run-quality-record.mjs';
+import { recordCodexRunScorecard, recordCodexUsageLimit } from '../conveyor/run-quality-record.mjs';
+import { isCodexUsageLimit } from './provider-quota-hold.mjs';
 
 function logJudgeRoutingFailure(error, log) {
   try { (log === false ? console.error : log)(`ai-routing judge: resolver failed, using inherit: ${error?.message ?? error}`); } catch { /* diagnostic only */ }
@@ -482,6 +483,11 @@ function parseInvalidSchemaError(message) {
   return null;
 }
 
+/** Mark an error whose Codex terminal event is Codex's own usage-limit answer. `message` is that event's text only. */
+function markUsageLimit(error, message) {
+  return isCodexUsageLimit(message) ? Object.assign(error, { usageLimit: true, usageLimitMessage: message }) : error;
+}
+
 /**
  * THE OTHER PURE HALF: Codex's raw stdout (+ the `--output-last-message` file's content, if it was written)
  * into a validated result or a throw. Mirrors `parseJudgeOutcome`'s discipline — fail loud, fail with the
@@ -518,11 +524,11 @@ export function parseCodexJudgeOutcome({ stdout, stderr = '', lastMessage = null
     // no stderr is an honest "did not conclude", left for `codexJudgeSpawn`'s caller to interpret (it is also
     // what a killed-before-any-line spawn looks like, though that path is handled before parsing is attempted).
     const tail = String(stderr).trim().slice(-600);
-    throw new Error(
+    throw markUsageLimit(new Error(
       'codex-judge-spawn: the juror produced no terminal `turn.completed`/`turn.failed` event.\n'
       + `stdout[0..600]: ${String(stdout).slice(0, 600)}\n`
       + (tail ? `stderr[-600..]: ${tail}` : 'stderr: <empty>'),
-    );
+    ), lines.filter((l) => l?.type === 'error').at(-1)?.message);
   }
 
   if (terminal.type === 'turn.failed') {
@@ -535,9 +541,9 @@ export function parseCodexJudgeOutcome({ stdout, stderr = '', lastMessage = null
     // Probe 5's auth failure lands here: a 401 buried in transport prose, after a ~30s retry storm this
     // function never sees (it only ever looks at the LAST event).
     const tail = String(stderr).trim().slice(-600);
-    throw new Error(
+    throw markUsageLimit(new Error(
       `codex-judge-spawn: the juror failed: ${message || '<no error message>'}` + (tail ? `\nstderr[-600..]: ${tail}` : ''),
-    );
+    ), message);
   }
 
   // `turn.completed`. The answer is the LAST message, never the first (probe 7) — prefer `--output-last-message`
@@ -723,6 +729,7 @@ export async function codexJudgeSpawn({
   persistTranscript = persistCodexJudgeTranscript,
   // #3383 mechanical-dispatcher Bug 2 fix — see the call site below, right after `wallMs` is known.
   recordScorecard = recordCodexRunScorecard,
+  recordUsageLimit = null,
 } = {}) {
   if (typeof mandate !== 'string' || !mandate.trim()) {
     throw new TypeError('codex-judge-spawn: `mandate` must be a non-empty string');
@@ -827,20 +834,31 @@ export async function codexJudgeSpawn({
     provider: 'codex', model, effort,
   });
 
+  // The one place a usage-limit hold is created: Codex refused this very call.
+  const holdOnLimit = (error) => {
+    if (error?.usageLimit) (recordUsageLimit ?? recordCodexUsageLimit)({ message: error.usageLimitMessage, model, now: Date.now() });
+    return error;
+  };
+
   if (result.timedOut) {
     let outcome = null;
-    try { outcome = parseCodexJudgeOutcome({ stdout: result.stdout, stderr: result.stderr, lastMessage }); } catch { outcome = null; }
+    try { outcome = parseCodexJudgeOutcome({ stdout: result.stdout, stderr: result.stderr, lastMessage }); } catch (e) { holdOnLimit(e); outcome = null; }
     if (!outcome) throw new JudgeTimeoutError({ timeoutMs, wallMs, stdout: result.stdout, stderr: result.stderr });
     return {
       ...outcome, durationMs: wallMs, wallMs, timedOut: true,
       loadedContextTokens: codexLoadedContextTokens(outcome.usage), argv, transcriptFile,
     };
   }
-  const outcome = parseCodexJudgeOutcome({
-    stdout: result.stdout,
-    stderr: result.stderr || (result.code === 0 ? '' : `exit code ${result.code}`),
-    lastMessage,
-  });
+  let outcome;
+  try {
+    outcome = parseCodexJudgeOutcome({
+      stdout: result.stdout,
+      stderr: result.stderr || (result.code === 0 ? '' : `exit code ${result.code}`),
+      lastMessage,
+    });
+  } catch (e) {
+    throw holdOnLimit(e);
+  }
   return {
     ...outcome, durationMs: wallMs, wallMs, timedOut: false,
     loadedContextTokens: codexLoadedContextTokens(outcome.usage), argv, transcriptFile,

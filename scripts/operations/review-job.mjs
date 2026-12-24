@@ -132,6 +132,7 @@ import { rateAndRecordReviewJob } from '../conveyor/run-rating.mjs';
 import { recorderFor, setActiveRecorder } from './telemetry-store.mjs';
 import { ACTOR_ENV } from '../lib/review-independence.mjs';
 import { providerQuotaHold } from '../lib/provider-quota-hold.mjs';
+import { readCodexUsageLimitHold } from '../conveyor/run-quality-record.mjs';
 import { REVIEW_SEAT_PROVIDERS } from '../lib/provider-routing.mjs';
 import { resolveLiveQueueBaseline } from '../readiness/heavy-admission.mjs';
 import { createQueueBudget } from '../readiness/heavy-queue-projection.mjs';
@@ -232,6 +233,11 @@ export function classifyReviewLoopOutcome(parsed) {
   if (parsed?.stopped === 'juror-timeout') {
     const { lens, provider, model, head, timeoutMs, wallMs } = parsed;
     return { outcome: BLOCKED_ON_INFRA, ...base, reason: 'juror-timeout', lens, provider, model, head, timeoutMs, wallMs };
+  }
+  // The required seat's provider refused or is on hold: not a result and not a failure.
+  if (parsed?.stopped === 'waiting-provider') {
+    const { retryAt = null, provider = null, reason = null } = parsed;
+    return { outcome: 'waiting-provider', ...base, retryAt, provider, reason };
   }
   if (parsed?.queued === 'accept-needs-human') return { outcome: 'parked', ...base };
   if (Array.isArray(parsed?.preventionFiled)) return { outcome: 'auto-cleared', ...base };
@@ -803,7 +809,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       if (flags.status === 'started') return writeReviewJobStarted({ session: flags.session, pr: flags.pr, timeoutMs: flags.timeoutMs ?? null });
       return writeReviewJobDone({
         session: flags.session, pr: flags.pr ?? null, repo: flags.repo ?? null,
-        classified: { outcome: flags.outcome, loopOutcome: flags.verdict ?? null, runId: flags.runId ?? null, label: flags.label ?? null },
+        classified: { outcome: flags.outcome, loopOutcome: flags.verdict ?? null, runId: flags.runId ?? null, label: flags.label ?? null,
+          retryAt: flags.retryAt ?? null, head: flags.head ?? null },
       });
     },
     claim: (slug, record) => {
@@ -906,6 +913,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     liveHead: ({ pr, repo }) => {
       try { return JSON.parse(exec('gh', ['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'headRefOid'], { cwd: root, env })).headRefOid ?? null; } catch { return null; }
     },
+    // The standing Codex usage-limit hold off the shared scorecard store, or null.
+    codexLimitHold: () => readCodexUsageLimitHold(Date.now()),
     // Read the existing quota and queue signals; never invent a second outage detector.
     reviewInfraBlock: () => {
       const now = Date.now();
@@ -1726,6 +1735,15 @@ function runReviewArc({
     if (carryOnly) { io.log(`review-job ${slug}: merge-only carry refused (${carryReason}) — fresh review and red team owed`);
       classified = { outcome: 'carry-refused', reason: carryReason }; return result(classified); }
 
+    // Still waiting for the refused provider and this hour's try is not due: take no lane and start no seat.
+    const held = !redTeamOnly && prev?.outcome === 'waiting-provider' ? io.codexLimitHold?.() : null;
+    if (held && !held.attemptDue && (!expectedHead || !prev.head || prev.head === expectedHead)) {
+      classified = { outcome: 'waiting-provider', verdict: null, loopOutcome: null, runId: prev.runId ?? null,
+        provider: 'codex', reason: held.reason, retryAt: new Date(held.nextAttemptAt).toISOString(), head: prev.head ?? null, label: held.reason };
+      io.log(`review-job ${slug}: waiting for provider: codex — ${held.reason}; next attempt at ${classified.retryAt}`);
+      return result({ ...classified });
+    }
+
     // NO pre-release of this slug's lease. The job slot above proves no live JOB owns the slug, but not that no
     // live SESSION does (the `--mode=session` path, or a session dispatched just before a switch-over and not yet
     // in `claude agents --json`) — releasing by slug here would pull a lane out from under it. Live-caught on the
@@ -1898,6 +1916,7 @@ function runReviewArc({
         const [prior] = markSelfReportedDone([{ name: slug, state: 'working', startedAt: 0, sessionId: seatsBox.prevCompletion?.sessionId }],
           () => seatsBox.prevCompletion, io.now());
         const block = prior.awaitingInfraCooloff ? 'review infra cooloff'
+          : io.codexLimitHold?.() ? 'codex usage limit hold'
           : io.reviewInfraBlock?.({ pr: planned.pr, repo: planned.repo, slug });
         if (block) {
           seatsBox.skippedInfra = true;
@@ -1917,7 +1936,7 @@ function runReviewArc({
       try {
         const [prior] = markSelfReportedDone([{ name: slug, state: 'working', startedAt: 0, sessionId: seatsBox.prevCompletion?.sessionId }],
           () => seatsBox.prevCompletion, io.now());
-        const blocked = prior.awaitingInfraCooloff || io.reviewInfraBlock?.({ pr: planned.pr, repo: planned.repo, slug });
+        const blocked = prior.awaitingInfraCooloff || io.codexLimitHold?.() || io.reviewInfraBlock?.({ pr: planned.pr, repo: planned.repo, slug });
         if (!blocked) seatsBox.concurrent = io.startSpeculativeSeats({ pr: planned.pr, repo: planned.repo, lanePath, slug,
           waitMs: loopTimeoutMs, readSink: seatsBox.speculative?.readSink });
       } catch (e) { io.log(`review-job ${slug}: concurrent added seats did not start (${tail(e?.message ?? e, 200)}) — sequential order`); }
@@ -1939,6 +1958,7 @@ function runReviewArc({
       // `step-refused` + the refusal text). The label used to be only `exit 1`, and the added-seats arc then
       // reported "printed no diff" — the outage of 2026-10-03 hid its cause for hours.
       classified = { ...classifyReviewLoopOutcome(parsed), label: loopFailureLabel(parsed, loop.status) };
+      if (classified.outcome === 'waiting-provider') classified = { ...classified, head, label: classified.reason };
     } else {
       classified = {
         outcome: BLOCKED_ON_INFRA, verdict: null, loopOutcome: null, runId: null,
@@ -1952,7 +1972,8 @@ function runReviewArc({
     if (classified.outcome === BLOCKED_ON_INFRA && classified.label) io.log(`review-job ${slug}: loop error — ${classified.label}`);
     io.log(`review-job ${slug}: loop finished in ${timings.loopMs}ms — ${classified.outcome} (verdict ${classified.verdict ?? '-'}, loop ${classified.loopOutcome ?? '-'}, run ${classified.runId ?? '-'})`);
     // #4194 — hand the added seats what they need; they run in `runReviewJob` once this arc has fully finished.
-    return finishArc(parsed && !loop.timedOut ? { pr: planned.pr, repo: planned.repo, lanePath, loopPayload: parsed, slug } : null);
+    // A waiting review judged nothing: no added seats and no red team run on it.
+    return finishArc(parsed && !loop.timedOut && classified.outcome !== 'waiting-provider' ? { pr: planned.pr, repo: planned.repo, lanePath, loopPayload: parsed, slug } : null);
   } catch (e) {
     classified = { outcome: BLOCKED_ON_INFRA, verdict: null, loopOutcome: null, runId: null, label: tail(e?.message ?? e, 500) };
     io.log(`review-job ${slug}: crashed — ${classified.label}`);
@@ -1969,6 +1990,7 @@ function runReviewArc({
         ...(done.loopOutcome ? { verdict: done.loopOutcome } : {}),
         ...(done.runId ? { runId: done.runId } : {}),
         ...(done.label ? { label: String(done.label).slice(0, 500) } : {}),
+        ...(done.retryAt ? { retryAt: done.retryAt, ...(done.head ? { head: done.head } : {}) } : {}),
       });
     } catch (e) { io.log(`review-job ${slug}: FAILED to write the done completion record — ${tail(e?.message ?? e, 200)}`); }
     if (lanePath) { try { io.releaseLane(slug); } catch { /* reported by the lane pool's own reaper */ } }

@@ -47,8 +47,40 @@
  */
 import { scoreCodexJsonStreamStdout, scoreAntigravityJudgeTranscriptFile } from './run-quality-scorer.mjs';
 import { classifySubject } from './run-quality-subject-class.mjs';
-import { appendScorecard } from './run-scorecard-store.mjs';
+import { appendScorecard, appendScorecardUnless, readStore } from './run-scorecard-store.mjs';
 import { liveStatusFor } from '../lib/model-probation.mjs';
+import { codexAttemptRow, codexUsageLimitHold, codexUsageLimitRow } from '../lib/provider-quota-hold.mjs';
+
+/** Did Codex finish a turn in this `--json` stream? Only the event type counts, never anything the model wrote. PURE. */
+export function codexStdoutAnswered(stdout) {
+  return String(stdout ?? '').split('\n').some((line) => {
+    try { return JSON.parse(line)?.type === 'turn.completed'; } catch { return false; }
+  });
+}
+
+/** Store the hold for one Codex usage-limit refusal. `message` is Codex's own terminal event text. Never throws. */
+export function recordCodexUsageLimit({ message, model, now }, { append = appendScorecard } = {}) {
+  try {
+    const row = codexUsageLimitRow({ message, model, now });
+    return row ? append(row) : null;
+  } catch (e) {
+    process.stderr.write(`codex usage limit: the hold could not be written (${String(e?.message ?? e).slice(0, 200)})\n`);
+    return null;
+  }
+}
+
+/** Claim the one attempt of this hour. Two callers at once: one gets the row, the other `null`. Never throws. */
+export function claimCodexAttempt(hold, now = Date.now(), io = {}) {
+  try {
+    return appendScorecardUnless(codexAttemptRow(hold, now),
+      (records) => !codexUsageLimitHold(records, now)?.attemptDue, io);
+  } catch { return null; }
+}
+
+/** The standing Codex usage-limit hold off the shared store, or null. Never throws. */
+export function readCodexUsageLimitHold(now = Date.now(), { read = () => readStore().records } = {}) {
+  try { return codexUsageLimitHold(read(), now); } catch { return null; }
+}
 
 /**
  * Score + record ONE real, completed Codex run. Call this once, right after the run's own spawn call
@@ -98,6 +130,8 @@ export function recordCodexRunScorecard({
       dispatchKind,
       probationStatus,
       outcome: null, // joined later, when the dispatch itself resolves — #3649 Fork 1.
+      // Proof that Codex answers again: it ends a standing usage-limit hold.
+      ...(provider === 'codex' && codexStdoutAnswered(stdout) ? { answered: true } : {}),
     });
   } catch {
     return null; // recording must never turn a real dispatch's own outcome into a failure.

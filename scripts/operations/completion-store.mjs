@@ -215,7 +215,8 @@ export function writeCompletion(record, dir = resolveCompletionsDir(), { expectP
     }
     mkdirSync(dir, { recursive: true });
     let toWrite = record;
-    if (record.status === 'done') {
+    // Waiting for a refused provider is no result at all: like `started`, it carries every streak unchanged.
+    if (record.status === 'done' && record.outcome !== 'waiting-provider') {
       // A `done` write ends every streak but its OWN outcome's — "consecutive" means the same outcome again.
       // `outcome` is agent-supplied free text: `Object.hasOwn`, so `constructor`/`__proto__` cannot reach the prototype.
       const own = Object.hasOwn(STREAK_FIELDS, record.outcome) ? STREAK_FIELDS[record.outcome] : null;
