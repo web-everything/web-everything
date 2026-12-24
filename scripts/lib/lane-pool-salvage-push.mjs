@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpath
 import { homedir } from 'node:os';
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { laneGitHardeningEnv, redactUrlCredentials, scrubGitRepoEnv } from './lane-git-hardening.mjs';
+import { healTrackingRefs, looksLikeIncompleteHistory } from './lane-repair.mjs';
 
 export { redactUrlCredentials };
 
@@ -57,7 +58,7 @@ export async function salvagePushLane({ lane, laneDir, io, now = () => new Date(
  *  there reads no repository config. Exported for its test. */
 export const NO_REPO_CWD = parse(resolve('/')).root;
 
-export function realSalvageIo({ repo, preflightLaneDir, backupRoot = process.env.WE_LANE_BACKUP_ROOT || join(homedir(), 'workspace', '.operations', 'backup'), runGit = execFileSync, accountHome }) {
+export function realSalvageIo({ repo, preflightLaneDir, backupRoot = process.env.WE_LANE_BACKUP_ROOT || join(homedir(), 'workspace', '.operations', 'backup'), runGit = execFileSync, accountHome, log = line => process.stderr.write(`${line}\n`) }) {
   const baseEnv = { ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0' };
   const env = laneGitHardeningEnv(baseEnv);
   // The canonical-origin listing run in the VALIDATED primary only: the operator's own credential helper / askpass
@@ -167,8 +168,14 @@ export function realSalvageIo({ repo, preflightLaneDir, backupRoot = process.env
     if (command === 'fetch' && repo.alternatesReferencePath) {
       try { ensureLaneAlternates({ laneDir: dir, referencePath: repo.alternatesReferencePath, laneOrigin: origin, referenceOrigin: origin }); } catch { /* never blocks the salvage */ }
     }
-    return git(dir, transportArgs, 120_000, true);
+    try { return git(dir, transportArgs, 120_000, true); }
+    catch (error) {
+      if (command === 'fetch' && error instanceof Error) fetchFailures.add(error);
+      throw error;
+    }
   };
+  // Errors of the fetch command itself. A refusal by the checks above never lands here, so it can never start a repair.
+  const fetchFailures = new WeakSet();
   // A fetch writes THROUGH a symbolic ref (PR #6319, R639): a lane-made refs/remotes/origin/main -> refs/heads/work/keep
   // would reset the lane's unpushed branch to the pushed tip. Only the ordinary origin/HEAD alias of a plain origin/*
   // ref is accepted (Git reports a symref's final target, so a chain through another symref is caught too). Unreadable
@@ -217,6 +224,23 @@ export function realSalvageIo({ repo, preflightLaneDir, backupRoot = process.env
       }
     }
   };
+  // A lane that lacks commits it tells the server it has gets deltas it cannot resolve, and every such fetch leaves a
+  // tmp_pack_* file (lane-55, 2026-12-23). One guarded repair (rule: the header of lane-repair.mjs) and one retry, only
+  // after such an error; when nothing was repaired, or the repair itself fails, the caller gets the first error.
+  const withTrackingRepair = (dir, attempt) => {
+    try { return attempt(); }
+    catch (error) {
+      if (!fetchFailures.has(error) || !looksLikeIncompleteHistory(String(error.stderr || '').trim() || error.message)) throw error;
+      let deleted;
+      try {
+        // Again, right before a delete: through a linked refs/remotes/origin it would hit local branches.
+        refuseTrackingSymrefs(dir);
+        ({ deleted } = healTrackingRefs(dir, { originHeads: remoteHeadEntries(), integrationBranch: repo.branch, log }));
+      } catch { throw error; }
+      if (!deleted.length) throw error;
+      return attempt();
+    }
+  };
   // ops/* carries the verdict ledger (huge history, never lane work): the lane's diet config excludes it, and an explicit
   // refspec would otherwise pull ~117k objects on every release (lane-68, 2026-11-01).
   const notOps = '^refs/heads/ops/*';
@@ -224,11 +248,13 @@ export function realSalvageIo({ repo, preflightLaneDir, backupRoot = process.env
   // No FETCH_HEAD (nothing reads it): Git opens it with a plain fopen, so a lane-made `.git/FETCH_HEAD ->
   // refs/heads/<branch>` symlink would overwrite that branch before the release guard looks (PR #6319 self-review).
   // No auto-maintenance either: lane gc.*/maintenance.* config must not expire reflogs, repack or prune during release.
-  const fetchHeads = dir => transportGit(dir, 'fetch', '--recurse-submodules=no', '--no-write-fetch-head', '--no-auto-maintenance',
-    '--prune', '--no-tags', origin, '+refs/heads/*:refs/remotes/origin/*', notOps);
+  const fetchHeads = dir => withTrackingRepair(dir, () => transportGit(dir, 'fetch', '--recurse-submodules=no', '--no-write-fetch-head',
+    '--no-auto-maintenance', '--prune', '--no-tags', origin, '+refs/heads/*:refs/remotes/origin/*', notOps));
   // The release proof needs only the origin's OBJECTS, never its refs: fetch into a fresh private namespace (no
   // FETCH_HEAD, no tracking refs) and delete it again without dereferencing, so no lane-controlled ref is ever written.
-  const fetchVerifyObjects = dir => {
+  // A retry after a repair is a whole new attempt with its own namespace.
+  const fetchVerifyObjects = dir => withTrackingRepair(dir, () => fetchVerifyObjectsOnce(dir));
+  const fetchVerifyObjectsOnce = dir => {
     transport('fetch'); // an unresolved origin refuses before any lane read
     const ns = `refs/release-verify/${randomBytes(8).toString('hex')}`;
     const owned = () => {
@@ -269,22 +295,25 @@ export function realSalvageIo({ repo, preflightLaneDir, backupRoot = process.env
     checkTransportConfig(dir, { primary: !!primaryDir, callEnv });
     return git(primaryDir ? NO_REPO_CWD : dir, args, 120_000, true, callEnv);
   };
+  /** The canonical origin's branches right now as `{ name, sha }` (ops/* excluded), checked against the primary checkout
+   *  and read outside any repository (never the lane).
+   *  Throws on anything but complete `<sha>\trefs/heads/<name>` lines, so a caller can fail closed. */
+  const remoteHeadEntries = () => {
+    const output = listOrigin('refs/heads/*');
+    const entries = [];
+    for (const line of output ? output.split('\n') : []) {
+      const match = /^([a-f0-9]{40}|[a-f0-9]{64})\trefs\/heads\/(.+)$/.exec(line);
+      if (!match) throw new Error('unreadable canonical origin head listing');
+      if (!match[2].startsWith('ops/')) entries.push({ name: match[2], sha: match[1] });
+    }
+    return entries;
+  };
   return {
     fetchHeads,
     fetchVerifyObjects,
-    /** The canonical origin's branch tips right now (ops/* excluded), checked against the primary checkout and read
-     *  outside any repository (never the lane).
-     *  Throws on anything but complete `<sha>\trefs/heads/<name>` lines, so a caller can fail closed. */
-    remoteHeads: () => {
-      const output = listOrigin('refs/heads/*');
-      const shas = [];
-      for (const line of output ? output.split('\n') : []) {
-        const match = /^([a-f0-9]{40}|[a-f0-9]{64})\trefs\/heads\/(.+)$/.exec(line);
-        if (!match) throw new Error('unreadable canonical origin head listing');
-        if (!match[2].startsWith('ops/')) shas.push(match[1]);
-      }
-      return shas;
-    },
+    remoteHeadEntries,
+    /** The tips of {@link remoteHeadEntries}, in the same order. */
+    remoteHeads: () => remoteHeadEntries().map(entry => entry.sha),
     aheadShas: dir => git(dir, ['rev-list', `origin/${repo.branch}..HEAD`]).split('\n').filter(Boolean),
     unmatchedShas: (dir, ahead) => {
       // All branch tips are needed for exact-SHA reachability, but only the integration branch

@@ -17,6 +17,19 @@
  *      dangles). No full `git fsck` (minutes on a big repo).
  *   3. {@link quarantineLane} — move an unhealthy clone aside (NEVER delete) so the caller re-clones a fresh one.
  *
+ * GUARDED LANE REPAIR (LANE-BROKEN-REFS-HEAL). The release and salvage fetches (lane-pool-salvage-push.mjs) use a
+ * separate, stricter repair, because {@link healLaneRefs} looks only at tips and deletes without asking origin.
+ *   RULE: A release or salvage fetch may delete a lane's refs/remotes/origin/* ref only when its tip or history lacks a
+ *   commit, it is not the integration branch's ref, a fresh canonical-origin listing has the same branch at the same full
+ *   hash and the journal line was written first, while any failed, missing or unreadable evidence deletes nothing.
+ *   - {@link looksLikeIncompleteHistory}: which fetch errors allow one repair and one retry.
+ *   - {@link findIncompleteTrackingRefs}: the tracking refs whose tip, or a commit in their history, is missing.
+ *   - {@link healTrackingRefs}: the repair. Its listing is `remoteHeadEntries()` of the salvage module (`{ name, sha }`).
+ *   - Journal action `tracking-ref-repair` carries `ref` and the full hash `sha`. Once the object is back in the lane,
+ *     `git update-ref <ref> <sha>` puts the ref back.
+ *   LIVE CASE (2026-12-23, lane-55): two commits missing in mid-history made every release fetch fail with `pack has 1
+ *   unresolved delta` and leave a tmp_pack_* file behind: about 24 GB. This repair removes no such file.
+ *
  * Pure git/fs, no dependency on lane-pool.mjs (which runs its CLI at import and cannot be unit-tested by import).
  * Callers only ever run this on a lane they hold the lease for (or one with no live lease).
  */
@@ -24,7 +37,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, rmSync, readFileSync, writeFileSync, statSync, lstatSync, copyFileSync, cpSync, realpathSync } from 'node:fs';
 import { join, basename, dirname, resolve } from 'node:path';
 import { inspectCloneLock, defaultOwner } from './daemon-clone-lock.mjs';
-import { laneGitHardeningEnv } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, scrubGitRepoEnv } from './lane-git-hardening.mjs';
+import { journalLaneEvent } from './lane-history.mjs';
 
 const GIT_TIMEOUT_MS = 60_000;
 
@@ -60,6 +74,145 @@ export function probeBrokenRefs(dir) {
   const broken = [];
   rows.forEach((r, i) => { if (/\bmissing\b/.test(lines[i] || '')) broken.push(r); });
   return { broken, probeFailed: false };
+}
+
+/** Does a failed FETCH look like the lane lacks history it told the server it has? Wider than {@link looksLikeCorruption},
+ *  which acquire uses: there, these extra messages must not start a heal or a re-clone. */
+export function looksLikeIncompleteHistory(message) {
+  return looksLikeCorruption(message) || /unresolved delta|invalid index-pack output/i.test(String(message || ''));
+}
+
+/** Git for the guarded repair: inherited repository-location and config variables are removed BEFORE the hardening pins,
+ *  so a caller's GIT_DIR or GIT_OBJECT_DIRECTORY can never aim a probe or a delete at another repository. */
+function runIsolatedGit(args, cwd, input) {
+  const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0' });
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', input, timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, env });
+  return { ok: r.status === 0 && !r.error, out: String(r.stdout || ''), err: String(r.stderr || '') };
+}
+
+/** Does git, run in `dir`, work on `dir`'s own real `.git` directory? A missing or linked `.git` (git then finds an
+ *  enclosing or another repository) and a `commondir` redirect (refs live elsewhere) all say no. */
+function resolvesToOwnGitDir(dir) {
+  try {
+    if (!lstatSync(join(dir, '.git')).isDirectory()) return false;
+    const own = realpathSync(join(dir, '.git'));
+    const r = runIsolatedGit(['rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'], dir);
+    const dirs = r.out.split('\n').filter(Boolean);
+    return r.ok && dirs.length === 2 && dirs.every((d) => realpathSync(d) === own);
+  } catch { return false; }
+}
+
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const TRACKING_PREFIX = 'refs/remotes/origin/';
+
+/**
+ * The `refs/remotes/origin/*` refs whose tip is missing, or whose commit history holds a missing commit. Read-only.
+ * Symbolic refs are skipped. The commit-graph is off: that cache can name a commit whose object is gone. Only missing
+ * COMMITS are found, not missing files or folders inside one.
+ * @returns {{ incomplete: {ref:string, sha:string}[], probeFailed: boolean }} `probeFailed` = could not look, delete nothing
+ */
+export function findIncompleteTrackingRefs(dir) {
+  const failed = { incomplete: [], probeFailed: true };
+  if (!resolvesToOwnGitDir(dir)) return failed;
+  const listing = runIsolatedGit(['for-each-ref', '--format=%(objectname)%00%(refname)%00%(symref)', TRACKING_PREFIX], dir);
+  if (!listing.ok) return failed;
+  const refs = [];
+  for (const line of listing.out.split('\n').filter(Boolean)) {
+    const [sha, ref, symref, extra] = line.split('\0');
+    if (extra !== undefined || symref === undefined || !FULL_SHA.test(sha) || !ref.startsWith(TRACKING_PREFIX)) return failed;
+    if (!symref) refs.push({ ref, sha });
+  }
+  if (!refs.length) return { incomplete: [], probeFailed: false };
+
+  const shas = [...new Set(refs.map((r) => r.sha))];
+  const check = runIsolatedGit(['cat-file', '--batch-check=%(objectname) %(objecttype)'], dir, `${shas.join('\n')}\n`);
+  const types = check.out.split('\n').filter(Boolean);
+  if (!check.ok || types.length !== shas.length) return failed;
+  const bad = new Set();
+  const tips = [];
+  for (const [i, sha] of shas.entries()) {
+    const type = types[i].startsWith(`${sha} `) ? types[i].slice(sha.length + 1) : '';
+    if (type === 'missing') bad.add(sha);
+    else if (type === 'commit') tips.push(sha);
+    else if (!['tag', 'tree', 'blob'].includes(type)) return failed;
+  }
+
+  if (tips.length) {
+    const walk = runIsolatedGit(['-c', 'core.commitGraph=false', 'rev-list', '--missing=print', '--parents', '--stdin'], dir, `${tips.join('\n')}\n`);
+    if (!walk.ok) return failed;
+    const children = new Map();
+    const walked = new Set();
+    const missing = [];
+    for (const line of walk.out.split('\n').filter(Boolean)) {
+      if (line.startsWith('?')) {
+        if (!FULL_SHA.test(line.slice(1))) return failed;
+        missing.push(line.slice(1));
+        continue;
+      }
+      const [commit, ...parents] = line.split(' ');
+      if (![commit, ...parents].every((s) => FULL_SHA.test(s))) return failed;
+      walked.add(commit);
+      for (const parent of parents) {
+        if (children.has(parent)) children.get(parent).push(commit); else children.set(parent, [commit]);
+      }
+    }
+    if (!tips.every((sha) => walked.has(sha))) return failed; // a cut-off walk proves nothing
+    for (const queue = [...missing]; queue.length;) {
+      for (const child of children.get(queue.pop()) || []) {
+        if (!bad.has(child)) { bad.add(child); queue.push(child); }
+      }
+    }
+  }
+  return { incomplete: refs.filter((r) => bad.has(r.sha)), probeFailed: false };
+}
+
+/** The listing as name -> full hash, or null when any part of it is unusable. */
+function originHeadMap(originHeads) {
+  if (!Array.isArray(originHeads)) return null;
+  const map = new Map();
+  for (const head of originHeads) {
+    if (typeof head?.name !== 'string' || !head.name || !FULL_SHA.test(head.sha) || map.has(head.name)) return null;
+    map.set(head.name, head.sha);
+  }
+  return map;
+}
+
+/**
+ * The guarded repair (rule in this file's header). Deletes only cached pointers that origin itself holds at the same
+ * commit, so the next fetch brings them back; every other incomplete ref is kept and named, since it may be the last
+ * pointer to its commit. The caller must have refused symlinked ref directories first (the salvage module does).
+ * @param {string} dir  the lane (`<pool>/lane-N`)
+ * @param {{originHeads:{name:string, sha:string}[], integrationBranch:string, log?:Function}} opts
+ * @returns {{ deleted:{ref:string, sha:string}[], kept:{ref:string, sha:string, reason:string}[], probeFailed:boolean }}
+ */
+export function healTrackingRefs(dir, { originHeads, integrationBranch, log = () => {} } = {}) {
+  const say = (text) => log(`  ⚑ lane-repair ${basename(dir)}: ${text}`);
+  const { incomplete, probeFailed } = findIncompleteTrackingRefs(dir);
+  const out = { deleted: [], kept: [], probeFailed };
+  const keep = ({ ref, sha }, reason) => { out.kept.push({ ref, sha, reason }); say(`kept incomplete ${ref} (${sha}): ${reason}`); };
+  if (probeFailed) { say('could not look for incomplete tracking refs; nothing deleted'); return out; }
+  if (!incomplete.length) return out;
+  const heads = originHeadMap(originHeads);
+  const integrationRef = integrationBranch ? `${TRACKING_PREFIX}${integrationBranch}` : null;
+  const blocked = !integrationRef ? 'no integration branch was given, so nothing is deleted'
+    : incomplete.some((r) => r.ref === integrationRef) ? `${integrationRef} is itself incomplete, so nothing is deleted`
+      : !heads ? 'no usable listing of origin, so nothing is deleted' : null;
+  for (const entry of incomplete) {
+    const { ref, sha } = entry;
+    if (blocked) { keep(entry, blocked); continue; }
+    const there = heads.get(ref.slice(TRACKING_PREFIX.length));
+    if (there !== sha) { keep(entry, there ? `origin has this branch at ${there}` : 'origin does not list this branch'); continue; }
+    // The journal line comes first: it is what puts the ref back.
+    if (journalLaneEvent(dir, { action: 'tracking-ref-repair', reason: 'history incomplete in this lane; origin has the branch at this commit', ref, sha }) !== true) {
+      keep(entry, 'the lane journal could not be written');
+      continue;
+    }
+    const gone = runIsolatedGit(['update-ref', '--no-deref', '-d', ref, sha], dir); // the old hash: a ref that moved stays
+    if (!gone.ok) { keep(entry, `delete refused (${gone.err.trim().split('\n')[0] || 'git failed'})`); continue; }
+    out.deleted.push({ ref, sha });
+    say(`deleted incomplete ${ref} (${sha}); origin has it, the next fetch restores it`);
+  }
+  return out;
 }
 
 /**

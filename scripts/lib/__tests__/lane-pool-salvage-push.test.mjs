@@ -227,6 +227,19 @@ describe('remoteHeads (the release proof) reads the canonical origin from the pr
       for (const [, args, options] of runGit.mock.calls) expect(options.cwd, args.join(' ')).toBe(args.includes('ls-remote') ? NO_REPO_CWD : primary);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  it('remoteHeadEntries names the same tips in the same order; an unreadable line makes both throw', () => {
+    const { dir, primary, sha, io } = setup();
+    try {
+      const next = execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', 'commit-tree', '-p', 'HEAD', '-m', 'next', 'HEAD^{tree}'], { cwd: primary, encoding: 'utf8' }).trim();
+      execFileSync('git', ['push', '-q', 'origin', `${next}:refs/heads/lane/a`], { cwd: primary });
+      expect(io.remoteHeadEntries()).toEqual([{ name: 'lane/a', sha: next }, { name: 'main', sha }]);
+      expect(io.remoteHeads()).toEqual([next, sha]);
+      const garbled = realSalvageIo({ repo: { branch: 'main', originUrl: join(dir, 'origin.git'), referencePath: primary, primaryPath: primary }, backupRoot: join(dir, 'backups'),
+        runGit: (file, args, options) => args.includes('ls-remote') ? `${sha}\trefs/heads/main\n${sha} main` : execFileSync(file, args, options) });
+      expect(() => garbled.remoteHeadEntries()).toThrow(/unreadable canonical origin/);
+      expect(() => garbled.remoteHeads()).toThrow(/unreadable canonical origin/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it('pins lane transports to no credential helper and no askpass; every transport drops inherited askpass / ssh and prompts', () => {
     const { dir, primary } = setup();
     try {
