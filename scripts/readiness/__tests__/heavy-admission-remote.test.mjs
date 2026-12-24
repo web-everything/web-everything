@@ -812,7 +812,8 @@ describe('runWithRemoteDecision', () => {
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0])).toEqual({ts:new Date(now).toISOString(),reason,
       detail:'fixture-file.mjs',lane:'fixture-checkout',kind:'files',
-      pid:process.pid,ppid:process.ppid,sandbox:null});
+      pid:process.pid,ppid:process.ppid,sandbox:null,
+      ending:'local-fallback',step:'dispatch',steps:[],receiptId:null});
   });
 
   it.each(['EPERM', 'EACCES', 'EROFS'])('falls back confined-local on probe %s before health or remote dispatch', async code => {
@@ -1048,7 +1049,7 @@ describe('runWithRemoteDecision', () => {
       const log = vi.fn();
       try {
         const result = await runWithRemoteDecision({
-          argv: ['npm', 'run', 'test:unit', '--', 'a.test.mjs'], cwd, env: {},
+          argv: ['npm', 'run', 'test:unit', '--', 'a.test.mjs'], cwd, env: {WE_HEAVY_CONFIRM_WAIT_MS:'0'},
           lockRoot:join(cwd,'heavy'),targetExec:async()=>({code:0}), readTelemetry:healthyRead,
           policy: policyFor({ mode: 'always' }), loadPerCore: () => 0, log,
           remoteExec: (options) => runRemote({ ...options, exec, listFiles: async () => files }),
@@ -1372,10 +1373,12 @@ describe('runWithRemoteDecision', () => {
             if (!result.handled) local();
             return result;
           });
-          await vi.advanceTimersByTimeAsync(2025);
+          // Without a timeout, an unproven end is asked about again for 30 s before the place is held.
+          await vi.advanceTimersByTimeAsync(31_025);
           expect(await pending).toEqual(refuses ? {handled: true, exitCode: 124} : {handled: false});
           expect(f.remoteExec).toHaveBeenCalledTimes(1);
-          expect(f.readTelemetry).toHaveBeenCalledTimes(evidence === 'no run id' ? 1 : 2);
+          if (refuses && outcome !== 'timeout' && evidence !== 'no run id') expect(f.readTelemetry.mock.calls.length).toBeGreaterThan(2);
+          else expect(f.readTelemetry).toHaveBeenCalledTimes(evidence === 'no run id' ? 1 : 2);
           expect(existsSync(marker)).toBe(refuses);
           expect(local).toHaveBeenCalledTimes(refuses ? 0 : 1);
           const logs = f.log.mock.calls.map(([line]) => line).join('');

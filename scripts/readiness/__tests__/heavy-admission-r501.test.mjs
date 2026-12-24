@@ -64,7 +64,7 @@ describe('R501 remote success record', () => {
     const remoteExec = vi.fn(async () => ({ mode: 'remote', code: 0, receiptId: 'rcpt-1',...(measured?{resources:{...resources,slotCpus:5},runMs:25}: {}) }));
     await expect(main(['run', `--repo=${root}`, '--', 'npm', 'run', 'test:unit', '--', 'plain.test.mjs'], { home: root, remoteExec, targetExec:async()=>({code:0}), readTelemetry: healthy })).rejects.toBe(exited);
     const file = join(pool, '.admission', 'heavy', 'remote-runs.jsonl');
-    expect(JSON.parse(readFileSync(file, 'utf8').trim())).toEqual({ ts:expect.any(String),ms:expect.any(Number),receiptId:'rcpt-1',kind:expect.any(String) });
+    expect(JSON.parse(readFileSync(file, 'utf8').trim())).toEqual({ ts:expect.any(String),ms:expect.any(Number),receiptId:'rcpt-1',kind:expect.any(String),ending:'remote',reason:null,step:'dispatch',steps:[] });
     const usage=join(pool,'.admission','heavy','remote-usage.jsonl');
     expect(existsSync(usage)).toBe(measured);
     if(measured)expect(JSON.parse(readFileSync(usage,'utf8').trim())).toEqual({ts:expect.any(String),kind:expect.any(String),

@@ -65,7 +65,9 @@ const runRemoteCli = options => {
   auxiliary.push(home);
   mkdirSync(join(home, '.claude'));
   writeFileSync(join(home, '.claude', 'platform-preferences.json'), '{}');
-  return remoteCliMain({ home, targetExec:async()=>({code:0}), ...options });
+  // A lost answer is asked about for up to 30 s; these fixtures never prove an end, so keep that wait short.
+  return remoteCliMain({ home, targetExec:async()=>({code:0}), ...options,
+    env:{ WE_HEAVY_CONFIRM_WAIT_MS:'0', ...options.env } });
 };
 beforeEach(() => {
   // Task scratch must stay under the launcher-provided TMPDIR.
@@ -396,13 +398,13 @@ console.log('RESOLVED ' + probe('cache-dependency/package.json').version);
     const f = fixture();
     if (kind === 'directory') mkdirSync(join(cwd,'fixtures'));
     f.listFiles.mockResolvedValue(['package-lock.json','fixtures']);
-    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed'});
+    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed',detail:expect.any(String)});
     expect(callsOf(f.exec).filter(call=>call.file==='rsync')).toHaveLength(0);
   });
   it('rejects dual lockfiles at the client even if shrinkwrap is omitted from the inventory', async () => {
     const f = fixture();
     writeFileSync(join(cwd,'npm-shrinkwrap.json'),'shrinkwrap');
-    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed'});
+    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed',detail:expect.any(String)});
     expect(callsOf(f.exec).filter(call=>call.file==='rsync')).toHaveLength(0);
   });
   it.each(['snapshot', 'stale remote'])('falls back when a %s receipt says 97 and npm ci fails before the command', async (source) => {
@@ -1344,7 +1346,7 @@ describe('runRemote', () => {
     f.argv=['npm','run','check:standards'];
     f.exec=vi.fn(async call=>call.file==='git'&&gitArgs(call).join(' ')==='rev-parse HEAD'
       ?{code:0,stdout:Buffer.from((++reads===1?'a':'b').repeat(40)+'\n')}:execute(call));
-    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed'});
+    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed',detail:expect.any(String)});
     expect(callsOf(f.exec).some(call=>isPrepare(call)||isRun(call)||call.file==='rsync')).toBe(false);
   });
   it('preserves forge-busy from prepare without transferring bytes or asking an unknown run to finish',async()=>{
@@ -1382,7 +1384,7 @@ describe('runRemote', () => {
       expect(copies).toHaveLength(1);
       expect(copies[0].args).toContain('--rsync-path=sudo -u forge-exec-2 rsync');
       expect(copies[0].args.at(-1)).toMatch(/^forge:\/srv\/forge-exec\/slot-2\/r-[a-f0-9]{32}\/work\/$/);
-    }else{expect(result).toEqual({mode:'not-started', terminated:true,reason:'copy-failed'});expect(copies).toHaveLength(0);}
+    }else{expect(result).toEqual({mode:'not-started', terminated:true,reason:'copy-failed',detail:expect.any(String)});expect(copies).toHaveLength(0);}
   });
   it.each(['bound', 'wrong nonce', 'wrong run', 'malformed', 'missing started', 'started', 'unknown reason', 'extra field', 'invalid JSON'])
   ('accepts only bound pre-run protected rejection: %s', async kind => {
@@ -1728,7 +1730,7 @@ describe('runRemote', () => {
     const f = fixture();
     const fake = f.exec;
     f.exec = vi.fn(async call => call.file === 'git' && call.args.includes('-i') ? result : fake(call));
-    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed'});
+    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed',detail:expect.any(String)});
     expect(callsOf(f.exec).some(isPrepare)).toBe(false);
   });
 
@@ -1901,7 +1903,7 @@ describe('runRemote', () => {
   it.each([{code:1,stdout:''},{code:0,stdout:''},{code:0,stdout:'invalid-head'}])('refuses standards before prepare when logical HEAD evidence is unavailable: %j',async evidence=>{
     const f=fixture(),original=f.exec;f.argv=['npm','run','check:standards'];
     f.exec=vi.fn(call=>call.file==='git'&&gitArgs(call).join(' ')==='rev-parse HEAD'?evidence:original(call));
-    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed'});
+    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true,reason:'copy-failed',detail:expect.any(String)});
     expect(callsOf(f.exec).some(c=>isPrepare(c)||c.file==='rsync'||isRun(c))).toBe(false);
   });
   it.each(['0\n', '97\n', `${'f'.repeat(32)}:0\n`])('refuses local rerun for an unbound receipt %j', async (receipt) => {
@@ -1969,7 +1971,7 @@ describe('runRemote', () => {
   });
   it('reports copy-failed and attempts cleanup after an unsuccessful rsync', async () => {
     const f = fixture({ copyCode: 23 });
-    expect(await runRemote(f)).toEqual({ mode: 'not-started', terminated:true, reason: 'copy-failed' });
+    expect(await runRemote(f)).toEqual({ mode: 'not-started', terminated:true, reason: 'copy-failed', detail: expect.stringContaining('Copy failed (exit 23)') });
     expect(callsOf(f.exec).some(isRun)).toBe(false);
     expect(callsOf(f.exec).filter(isCleanup)).toHaveLength(1);
     expect(JSON.parse(callsOf(f.exec).find(isCleanup).input).run).toMatch(/^r-/);
@@ -2829,7 +2831,7 @@ describe('certified snapshot equals selected inventory: client acceptance', () =
       .rejects.toThrow('Input digest mismatch: undecodable test name');
     const f = fixture();
     f.listFiles.mockResolvedValue([path]);
-    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true, reason:'copy-failed'});
+    expect(await runRemote(f)).toEqual({mode:'not-started', terminated:true, reason:'copy-failed',detail:expect.any(String)});
     expect(callsOf(f.exec).some(isPrepare)).toBe(false);
     expect(callsOf(f.exec).some(call => call.file === 'rsync')).toBe(false);
     expect(callsOf(f.exec).some(isRun)).toBe(false);

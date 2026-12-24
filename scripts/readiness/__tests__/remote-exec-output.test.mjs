@@ -182,13 +182,14 @@ describe('bounded persistent Git blob reader',()=>{
 
 describe('SSH multiplexing directory boundary',()=>{
   const directory='private-cm';
+  const base=['-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=4'];
   const safeFs=()=>({mkdirSync:vi.fn(),lstatSync:vi.fn(()=>({
     isDirectory:()=>true,isSymbolicLink:()=>false,mode:0o700,uid:process.getuid(),
   }))});
   it('uses a private directory, short hashed socket name and short persistence',()=>{
     const fs=safeFs(),options=remote.connectionOptions({directory,fs,env:{}});
     expect(fs.mkdirSync).toHaveBeenCalledWith(directory,{mode:0o700});
-    expect(options).toEqual(['-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ControlMaster=auto','-o','ControlPersist=60s','-o',`ControlPath=${directory}/%C`]);
+    expect(options).toEqual([...base,'-o','ControlMaster=auto','-o','ControlPersist=60s','-o',`ControlPath=${directory}/%C`]);
   });
   it.each(['unwritable','symlink','permissions','owner','long path'])('disables reuse for %s directory evidence',fault=>{
     const fs=safeFs();
@@ -196,7 +197,7 @@ describe('SSH multiplexing directory boundary',()=>{
     if(fault==='symlink')fs.lstatSync.mockReturnValue({isDirectory:()=>true,isSymbolicLink:()=>true});
     if(fault==='permissions')fs.lstatSync.mockReturnValue({isDirectory:()=>true,isSymbolicLink:()=>false,mode:0o755});
     if(fault==='owner')fs.lstatSync.mockReturnValue({isDirectory:()=>true,isSymbolicLink:()=>false,mode:0o700,uid:process.getuid()+1});
-    expect(remote.connectionOptions({directory:fault==='long path'?'x'.repeat(101):directory,fs,env:{}})).toEqual(['-o','BatchMode=yes','-o','ConnectTimeout=10']);
+    expect(remote.connectionOptions({directory:fault==='long path'?'x'.repeat(101):directory,fs,env:{}})).toEqual(base);
   });
   it('passes the selected reuse options to the SSH child',async()=>{
     const child=capturedChild(),sshOptions=remote.connectionOptions({directory,fs:safeFs(),env:{}});
@@ -208,7 +209,7 @@ describe('SSH multiplexing directory boundary',()=>{
     beforeEach(()=>vi.spyOn(process,'getuid').mockReturnValue(123));
     afterEach(()=>vi.restoreAllMocks());
     const markers=['CODEX_SANDBOX','CODEX_SANDBOX_NETWORK_DISABLED','SANDBOX_RUNTIME'];
-    const plain=['-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ControlMaster=no','-o','ControlPath=none'];
+    const plain=[...base,'-o','ControlMaster=no','-o','ControlPath=none'];
     it.each(markers)('uses a plain connection inside a sandbox (%s)',marker=>{
       expect(remote.connectionOptions({directory,fs:safeFs(),env:{[marker]:'1'}})).toEqual(plain);
     });
@@ -220,7 +221,7 @@ describe('SSH multiplexing directory boundary',()=>{
     });
     it.each([{},...markers.map(marker=>({[marker]:''}))])('keeps reuse with absent or empty markers (%j)',env=>{
       expect(remote.connectionOptions({directory,fs:safeFs(),env})).toEqual([
-        '-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ControlMaster=auto',
+        ...base,'-o','ControlMaster=auto',
         '-o','ControlPersist=60s','-o',`ControlPath=${directory}/%C`,
       ]);
     });

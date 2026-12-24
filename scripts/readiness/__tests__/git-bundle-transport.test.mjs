@@ -731,6 +731,31 @@ describe('R593 merge-resolution blobs are scanned whatever the user diff config 
 });
 
 
+describe('MESA-RUN-ENDINGS: a failed bundle names its cause',()=>{
+  it('git-bundle-failed carries the error code and cleaned text, never a token',async()=>{
+    await commit(lane,{'package-lock.json':'{"lockfileVersion":3,"packages":{}}\n',
+      'a.test.mjs':"import {execFileSync} from 'node:child_process';\nexecFileSync('git',['status']);\n"},'git spawning test');
+    const secret='ghp_'+'a'.repeat(36);
+    const transport=async call=>{
+      if(call.file==='git')return call.args.includes('bundle')&&call.args.includes('create')
+        ?{code:128,stdout:Buffer.alloc(0),stderr:Buffer.from(`fatal: cannot write pack ${secret}\n`)}:exec(call);
+      if(call.file==='rsync')return {code:0,stdout:''};
+      const action=call.args.at(-1).split(' ').at(-1);
+      if(action==='true')return {code:0,stdout:''};
+      if(action==='bases')return {code:254,stdout:''};
+      if(action==='prepare')return {code:0,stdout:JSON.stringify({run:'r-'+JSON.parse(call.input).nonce,
+        capabilities:{commandClasses:1,gitWorktree:2,gitBundle:1,gitBundleBase:runnerMain,gitBundleMainAgeMs:0}})};
+      return {code:255,stdout:''};
+    };
+    const result=await runRemote({cwd:lane,argv:['npm','run','test:unit','--','a.test.mjs'],env:{},transport:'git-bundle',exec:transport,log:()=>{}});
+    expect(result).toMatchObject({mode:'not-started',reason:'git-bundle-failed'});
+    expect(result.detail).toContain('bundle-create-failed');
+    expect(result.detail).toContain('git bundle exit 128: fatal: cannot write pack');
+    expect(result.detail).not.toContain(secret);
+    expect(result.detail.length).toBeLessThanOrEqual(280);
+  });
+});
+
 describe('R857 advisory bundle credential policy',()=>{
   it.each([
     ['cloneKey.json',JSON.stringify({cloneKey:'q8Zr2LmX9vT4pW7kJ1nB5cY3'}),'high-entropy-cloneKey'],
