@@ -7,10 +7,20 @@ Suite: `detail-panel.vectors.ts`. The rules are DP-1 to DP-12 on the master-deta
 
 The driver's author builds it. A list, long enough to scroll, of records with the ids `1` to `24`, each a row that
 links to its record. Each record has a title, content long enough to scroll, and a link to the next record. The title
-of record `1` is several words and longer than one line at 320 pixels with text at 200 %. No record has the id
-`nobody`. Row `14` is out of sight when the list is at its top. There is one other page before the list in the history.
-The widths where the form changes are set, with the properties of DP-1, to its example values (pane from 960 CSS pixels of room, drawer from 700). The widths in the steps are the room
-of the list and the panel together.
+of record `1` is several words and longer than one line at 320 pixels with text at 200 %. Row `14` is out of sight when
+the list is at its top. There is one other page before the list in the history. The widths where the form changes are
+set, with the properties of DP-1, to its example values (pane from 960 CSS pixels of room, drawer from 700). The widths
+in the steps are the room of the list and the panel together.
+
+Some ids have no row and are reached by their address:
+
+| Id | What reading it gives |
+|---|---|
+| `nobody` | there is no such record |
+| `markup` | title `<b>Title</b>`, one trail entry `<s>Trail</s>`, state `<u>State</u>`, content the text `<img src=x>` |
+| `bad-link` | a title, one trail entry `Jobs` with the address `javascript:void(0)`, and `javascript:void(0)` as the record's page |
+| `refused` | a failure with the error name `DetailPanelLoadError` and the message `<em>Sign in</em> first.` |
+| `broken` | an ordinary failure with the message `secret at line 3` |
 
 ## Steps
 
@@ -24,12 +34,13 @@ of the list and the panel together.
 - `close`: `with` is `Close` (press the Close control), `Close-by-keyboard` (move the focus to it and press
   `Enter`), `Escape` (press `Esc` where the focus is) or `beside` (press on the dimmed page).
 - `resize`: change the window to this `width`.
-- `tab`: press `Tab` this many times.
+- `tab`: press `Tab` as many times as `times` says.
 
 ## What a driver returns
 
-Each name in `observeVia` is a key of `expect`, judged `exact`. The driver returns what it read, never a value from
-`expect`. Keys are read after the last step.
+Each name in `observeVia` is a key of `expect`, judged `exact`, or `deep-equal` for the lists. The driver returns what
+it read, never a value from `expect`. Keys are read after the last step. For a list, the driver returns the expected
+entries that hold, in the expected list's order.
 
 | Key | The driver returns |
 |---|---|
@@ -47,58 +58,85 @@ Each name in `observeVia` is a key of `expect`, judged `exact`. The driver retur
 | `cutOff` | whether any text of the panel is cut off and cannot be scrolled to |
 | `saysNotThere` | whether the panel says in words that the record is not there (a person reads the words once) |
 | `stillLoading` | whether anything in the panel still says that it is loading or is marked busy |
+| `text` | the list: an entry holds when the visible text of the panel contains it |
+| `noText` | the list: an entry holds when the visible text of the panel does not contain it |
+| `noElement` | the list: an entry holds when the panel contains no element of this tag name; the part's own icons don't count |
+| `unsafeLinks` | how many links in the panel have an address that is not `http` or `https` |
+| `saysNotAllowed` | how many times the panel says that a link is not allowed (a person reads the words once) |
 
 ## A faulty sample for each case
 
 Prove the driver before its results are used: each sample below MUST fail its case, for the reason given.
 
-| Case | Vector, after `detail-panel/` | Faulty sample |
+| Rules | Vector, after `detail-panel/` | Faulty sample |
 |---|---|---|
-| D1 | `back/sheet-closes-at-the-same-place` | closing draws the list again, at its top |
-| D2 | `history/one-back-after-several-rows` | every row chosen adds a step |
-| D3 | `history/back-from-a-link-inside-sheet` | in a sheet, a link inside replaces the step |
-| D3 | `history/back-from-a-link-inside-pane` | in a pane, a link inside replaces the step |
+| DP-4, DP-8 | `back/sheet-closes-at-the-same-place` | closing draws the list again, at its top |
+| DP-4 | `history/one-back-after-several-rows` | every row chosen adds a step |
+| DP-4 | `history/back-from-a-link-inside-sheet` | in a sheet, a link inside replaces the step |
+| DP-4 | `history/back-from-a-link-inside-pane` | in a pane, a link inside replaces the step |
 | DP-4 | `history/row-after-a-link-starts-anew` | a row chosen after a link replaces only the current step |
-| D4 | `closing/close-leaves-no-step` | Close adds a step for the list |
-| D4 | `closing/escape-leaves-no-step` | `Esc` goes back one step only |
-| D4 | `closing/press-beside-leaves-no-step` | a press beside does nothing |
-| D4 | `closing/focus-returns-to-the-row-came-from` | the focus goes to the row of the record shown last |
-| D5 | `address/close-from-a-shared-address` | Close calls the browser's Back |
-| D5 | `address/close-after-a-link-from-a-shared-address` | Close goes back one step only |
-| D7 | `size/widen-keeps-the-record` | a new form opens the record again and adds a step |
-| D7 | `size/widen-and-narrow-keeps-the-record` | going back to the narrow form closes the record |
-| D8 | `small/large-text-on-a-narrow-screen` | the title does not wrap and pushes Close out |
-| D9 | `words/no-such-record` | a record that does not exist stays at "Loading" |
-| D9 | `words/list-usable-after-no-such-record` | after a record that is not there, the next row does not load |
-| D10 | `opening/sheet-takes-the-focus-to-the-title` | the focus lands on Close |
-| D10 | `keyboard/pane` | `Esc` in a pane does nothing |
-| D10 | `keyboard/drawer` | the drawer leaves the page behind reachable |
-| D10 | `keyboard/sheet` | the sheet leaves the page behind reachable |
+| DP-8 | `opening/sheet-takes-the-focus-to-the-title` | the focus lands on Close |
+| DP-8 | `opening/pane-leaves-the-focus-on-the-row` | opening a pane moves the focus to the title |
+| DP-5 | `closing/close-leaves-no-step` | Close adds a step for the list |
+| DP-5 | `closing/escape-leaves-no-step` | `Esc` goes back one step only |
+| DP-5 | `closing/press-beside-leaves-no-step` | a press beside does nothing |
+| DP-8 | `closing/focus-returns-to-the-row-came-from` | the focus goes to the row of the record shown last |
+| DP-5, DP-8 | `address/close-from-a-shared-address` | Close calls the browser's Back |
+| DP-5 | `address/close-after-a-link-shows-the-list` | Close goes back one step only |
+| DP-5 | `address/close-after-a-link-from-a-shared-address` | Close adds a step for the list |
+| DP-2 | `size/widen-keeps-the-record` | a new form opens the record again and adds a step |
+| DP-2 | `size/widen-and-narrow-keeps-the-record` | going back to the narrow form closes the record |
+| DP-12 | `small/large-text-on-a-narrow-screen` | the title does not wrap and pushes Close out |
+| DP-9, RV-10 | `text/written-as-text` | the title is read as markup |
+| DP-9, RV-6, RV-8 | `links/refused-scheme` | a `javascript:` address is drawn as a link |
+| DP-9, RV-10 | `words/reader-message-shown-as-text` | the message is read as markup |
+| DP-9 | `words/other-error-message-not-shown` | the message of every error is shown |
+| DP-9 | `words/no-such-record` | a record that does not exist stays at "Loading" |
+| DP-9 | `words/list-usable-after-no-such-record` | after a record that is not there, the next row does not load |
+| DP-5, DP-8 | `keyboard/pane` | `Esc` in a pane does nothing |
+| DP-8 | `keyboard/drawer` | the drawer leaves the page behind reachable |
+| DP-8 | `keyboard/sheet` | the sheet leaves the page behind reachable |
 
 ## Not graded
 
-D6 (a platform's own Back that closes a dialog without moving the history, DP-6) needs a real device or emulator.
-Until then report it as not checked; closing the dialog from a script shows what the implementation does with such a
-close, not that a device sends it.
+The cases still to come are listed in the backlog item "Detail panel: the conformance cases still to come"
+(`x9dp4nl` until it has a number).
+
+A platform's own Back that closes a dialog without moving the history (DP-6) needs a real device or emulator. Until
+then report it as not checked; closing the dialog from a script shows what the implementation does with such a close,
+not that a device sends it.
 
 These have no vector here either, so a passing run says nothing about them:
 
-- the widths themselves and what a form covers or dims (DP-1);
-- the place in the text, typed text and the focus after a change of size (DP-2);
-- opening a row in a new tab (DP-3);
-- a Forward, and the way back shown inside the panel (DP-4);
-- the rest of the address, a filter changed while a record is open, a reload, and `Esc` used by something else (DP-5);
-- typed text (DP-7);
-- the focus when the open row is chosen again, when another record takes its place, or when the row is gone (DP-8);
-- a failed read and its retry, a late answer, status messages, the order of the content and a missing value (DP-9);
-- roles, names and the mark on the open row (DP-10), except that no row is marked after closing;
-- gestures (DP-11);
-- a wide table, the on-screen keyboard and less motion (DP-12);
-- whether words mean the right thing.
+- **DP-1:** where exactly the form changes, the width properties with their defaults and invalid values, what a form
+  covers and dims, the height of a sheet, and that the room, not the window, picks the form;
+- **DP-2:** the place in the text, typed text and the focus after a change of size;
+- **DP-3:** the prefix and its default, a new tab, and that a record with a row is shown as soon as its address is
+  opened;
+- **DP-4:** a Forward, the `back` control, and that there is never a panel on a panel;
+- **DP-5:** the rest of the address, a filter, a reload, a drag, `Esc` with the focus elsewhere, and `Esc` already used
+  by something else;
+- **DP-6:** all of it, a screen reader's gesture included;
+- **DP-7:** all of it: asking, `saved()`, `reload()`, editable regions and the warning on leaving the page;
+- **DP-8:** choosing the open row again, another record taking the place of the focused one, a row that is gone or a
+  list without rows, the focus on the title of a drawer at opening, the focus left where it is, and scrolling to a row
+  that is out of sight, and the focus after a link from a shared address;
+- **DP-9:** the words for loading and for a failed read, a retry, a late or out-of-order answer, the abort signal, the
+  title and Close staying while the content scrolls, a scroll that stays in the panel, the order of the content, status
+  messages, a missing value, and that the link to the record's own page is there only when there is one;
+- **DP-10:** names, roles and the mark on the open row, except that no row is marked after closing;
+- **DP-11:** gestures, the handle and the edges;
+- **DP-12:** a wide table, the on-screen keyboard and less motion;
+- **links:** of RV-6 to RV-8, all but a `javascript:` address;
+- **shared rules:** PP-3 to PP-5 and RV-11;
+- **the element:** its attributes, properties, calls, event, pieces and custom properties, and the other ways `load`
+  can answer;
+- **words:** whether they mean the right thing.
 
 ## On another platform
 
-`addressRecord`, `stepsAdded` and `onPageBefore` are read from the web's address and history, and `currentRow` from a
-web attribute, and `form` names the web's three forms. A driver elsewhere leaves them out, and its own back stands for
-`back`. A Close after `follow` on a page of its own is not graded. A vector with no key left is
-not graded. A result with keys left out does not say that the part passes the vector.
+`addressRecord`, `stepsAdded` and `onPageBefore` are read from the web's address and history, `currentRow` from a web
+attribute, and `form` names the web's three forms. `noElement` and `unsafeLinks` read the web's elements. A driver
+elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
+graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the
+vector.
