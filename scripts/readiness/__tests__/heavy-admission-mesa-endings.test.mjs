@@ -217,11 +217,68 @@ describe('a row and a log carry no error text', () => {
     expect(JSON.stringify(f.endings())).not.toContain(secret);
   });
 
-  it('passes on an older client\'s detail only in the fixed form', () => {
-    const adapt = detail => adaptLegacyRemoteResult({ mode: 'fallback', reason: 'copy-failed', detail }).detail;
-    expect(adapt('error: copy exit 23 no-space')).toBe('error: copy exit 23 no-space');
-    expect(adapt('error: git bundle exit 128 unknown')).toBe('error: git bundle exit 128 unknown');
-    expect(adapt(`rsync: API_KEY=${secret}`)).toBeUndefined();
+});
+
+describe('only fixed lists reach a row or a log', () => {
+  const SECRET = 'error: password maple-river-secret';
+  const CODE = 'EPRIVATEPASSWORD';
+  const RUNS = ['copy-failed', 'git-bundle-failed'];
+  const everything = f => JSON.stringify(f.endings()) + f.log.mock.calls.flat().join('');
+  const failing = extra => fixture({ remoteExec: () => ({ mode: 'not-started', terminated: true, reason: 'copy-failed', ...extra }) });
+
+  it('drops an older client\'s detail, as before', () => {
+    expect(adaptLegacyRemoteResult({ mode: 'fallback', reason: 'copy-failed', detail: SECRET }))
+      .toEqual({ mode: 'not-started', terminated: true, reason: 'copy-failed' });
+  });
+
+  it.each(RUNS.flatMap(reason => [SECRET, `${CODE}: unknown`, 'error: maple-river-secret', 'error: password exit 1 unknown'].map(detail => [reason, detail])))(
+    '%s withholds a detail that is not from the lists: %s', async (reason, detail) => {
+      const f = fixture({ remoteExec: () => ({ mode: 'not-started', terminated: true, reason, detail }) });
+      await runWithRemoteDecision(f);
+      expect(everything(f)).not.toContain(detail);
+      expect(f.endings()).toEqual([expect.objectContaining({ detail: 'withheld' })]);
+    });
+
+  it.each(['error: copy exit 23 no-space', 'bundle-create-failed: git bundle exit 128 unknown', 'ENOSPC: no-space', 'bundle-copy-failed'])(
+    'keeps our own detail: %s', async detail => {
+      const f = failing({ detail });
+      await runWithRemoteDecision(f);
+      expect(f.endings()).toEqual([expect.objectContaining({ detail })]);
+    });
+
+  it('takes an error code only from the fixed list', async () => {
+    expect(safeErrorDetail({ code: CODE, message: 'x' })).toBe('error: unknown');
+    expect(safeErrorDetail({ code: 'ERR_PRIVATE_PASSWORD', message: 'x' })).toBe('error: unknown');
+    expect(safeErrorDetail({ code: 'ERR_STREAM_PREMATURE_CLOSE', message: 'x' })).toBe('ERR_STREAM_PREMATURE_CLOSE: unknown');
+    const thrown = fixture({ remoteExec: () => { throw Object.assign(new Error('x'), { code: CODE }); } });
+    await runWithRemoteDecision(thrown);
+    expect(JSON.stringify(thrown.endings())).not.toContain(CODE);
+    const unreadable = fixture({ remoteExec: () => ({ mode: 'not-started', terminated: true, reason: `remote client override: clientPath unreadable: ${CODE}` }) });
+    await runWithRemoteDecision(unreadable);
+    expect(unreadable.endings()[0].reason).toBe('remote client override: clientPath unreadable: error');
+  });
+
+  it('takes a timing step only by a name our code uses', async () => {
+    const f = failing({ timings: [{ stage: 'password-maple-river-secret', ms: 1 }, { stage: 'rsync', ms: 2 }] });
+    await runWithRemoteDecision(f);
+    expect(f.endings()).toEqual([expect.objectContaining({ steps: [{ stage: 'rsync', ms: 2 }], step: 'rsync' })]);
+  });
+
+  it('keeps a run id only once the marker has accepted it', async () => {
+    const f = fixture({ remoteExec: options => { options.onRun(CODE); return lost; } });
+    await runWithRemoteDecision(f);
+    expect(f.endings()).toEqual([expect.objectContaining({ receiptId: null })]);
+    expect(JSON.stringify(f.endings())).not.toContain(CODE);
+  });
+
+  it('bounds the added fields', async () => {
+    const f = fixture({ remoteExec: () => ({ mode: 'remote', code: 0, run: CODE.repeat(500),
+      timings: Array.from({ length: 50 }, (_, ms) => ({ stage: 'rsync', ms })) }) });
+    await runWithRemoteDecision(f);
+    const [row] = f.endings();
+    expect(row.steps).toHaveLength(20);
+    expect(row.steps.at(-1)).toEqual({ stage: 'rsync', ms: 49 });
+    expect(row.receiptId).toBeNull();
   });
 });
 

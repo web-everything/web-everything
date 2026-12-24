@@ -811,7 +811,7 @@ describe('runWithRemoteDecision', () => {
     const lines = readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8').trim().split('\n');
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0])).toEqual({ts:new Date(now).toISOString(),reason,
-      detail:'fixture-file.mjs',lane:'fixture-checkout',kind:'files',
+      detail:'withheld',lane:'fixture-checkout',kind:'files', // a copy cause not built from the fixed lists
       pid:process.pid,ppid:process.ppid,sandbox:null,
       ending:'local-fallback',step:'dispatch',steps:[],receiptId:null});
   });

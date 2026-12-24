@@ -932,17 +932,50 @@ const LEGACY_REMOTE_PRE_EXECUTION_REASONS = Object.freeze([
   'sibling-unsafe',
 ]);
 
-// An older installed client can put error text in `detail`; only the fixed cause form is passed on.
-const FIXED_CAUSE = /^(?:error|E[A-Z]{2,20}|ERR_[A-Z_]{2,40}|[a-z][a-z-]{2,40}): (?:(?:git )?[a-z][a-z-]{1,20} )?(?:exit \d{1,3} )?[a-z][a-z-]{2,30}$/;
+// A failure cause is built from the fixed lists below and nothing else. The sender (remote-exec.mjs) builds it from
+// them and this wrapper checks it against them. Text from stderr or an error message is matched, never copied; the first
+// match wins, so the general rsync word comes last.
+export const CAUSE_WORDS = [
+  ['not-a-git-repository', /not a git repository/i],
+  ['bad-object', /bad object|bad revision|not a valid object name|unknown revision/i],
+  ['no-space', /no space left|disk quota exceeded|ENOSPC/i],
+  ['permission-denied', /permission denied|operation not permitted|EACCES|EPERM/i],
+  ['connection-refused', /connection refused|ECONNREFUSED/i],
+  ['connection-timed-out', /(?:connection|operation) timed out|timeout, server .* not responding|ETIMEDOUT/i],
+  ['host-unknown', /could not resolve hostname|name or service not known|nodename nor servname|ENOTFOUND/i],
+  ['connection-closed', /connection (?:unexpectedly )?(?:closed|reset)|closed by remote host|broken pipe|EPIPE|ECONNRESET/i],
+  ['output-too-large', /maxBuffer|output limit exceeded/i],
+  ['file-not-found', /no such file or directory|file has vanished|ENOENT/i],
+  ['rsync-partial', /were not transferred|some files vanished|partial transfer/i],
+];
+export const CAUSE_STEPS = new Set(['prepare', 'copy', 'sibling-copy',
+  ...['rev-parse', 'cat-file', 'fetch', 'merge-base', 'update-ref', 'bundle', 'show', 'log', 'ls-tree', 'rev-list'].map((name) => `git ${name}`)]);
+export const CAUSE_CODES = new Set(['copy-failed', 'git-bundle-failed', 'bundle-create-failed', 'bundle-credential-scan-failed',
+  'bundle-tip-mismatch', 'bundle-size-unsupported', 'bundle-self-verify-failed', 'invalid-head']);
+const ERROR_CODES = new Set([...Object.keys(osConstants.errno),
+  'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', 'ERR_STREAM_PREMATURE_CLOSE', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END',
+  'ERR_MODULE_NOT_FOUND', 'ERR_INVALID_ARG_TYPE', 'ERR_OUT_OF_RANGE']);
+/** The only part of a thrown error that reaches a row or a log: a listed error code, else `error`. */
+export const errorCode = (error) => (ERROR_CODES.has(error?.code) ? error.code : 'error');
+const CAUSE_WORD_NAMES = new Set([...CAUSE_WORDS.map(([word]) => word), 'unreadable-reply', 'unknown']);
+/** True only when every part of `code: [step] [exit n] word` is from the lists above. */
+function isCauseDetail(detail) {
+  if (detail === 'bundle-copy-failed') return true;
+  const parts = typeof detail === 'string' && detail.length <= 200 ? /^([^: ]+): (?:(.+?) )??(?:exit \d{1,3} )?([^ ]+)$/.exec(detail) : null;
+  if (!parts) return false;
+  const [, code, step, word] = parts;
+  return (code === 'error' || CAUSE_CODES.has(code) || ERROR_CODES.has(code))
+    && (step === undefined || CAUSE_STEPS.has(step)) && CAUSE_WORD_NAMES.has(word);
+}
+// A copy or bundle cause goes on only when it passes that check.
+const causeDetail = (reason, detail) => (['copy-failed', 'git-bundle-failed'].includes(reason) && detail != null && !isCauseDetail(detail) ? 'withheld' : detail);
+
 // A health detail can quote an error message; only the backoff's remaining time is fixed text.
 const healthDetail = (detail) => (detail == null || /^\d+ms left$/.test(detail) ? detail : 'withheld');
-// The only part of a thrown error that reaches a row or a log: a system error code.
-const errorCode = (error) => (typeof error?.code === 'string' && /^(?:E[A-Z]{2,20}|ERR_[A-Z_]{2,40})$/.test(error.code) ? error.code : 'error');
-
 /** Translate only known pre-execution refusals from the legacy executor into confirmed non-starts. */
 export function adaptLegacyRemoteResult(result) {
   if (result?.mode === 'fallback' && LEGACY_REMOTE_PRE_EXECUTION_REASONS.includes(result.reason)) {
-    return { mode: 'not-started', terminated: true, reason: result.reason, ...(result.reason === 'copy-failed' && FIXED_CAUSE.test(result.detail ?? '') ? {detail:result.detail} : {}), ...(result.timings ? {timings:result.timings}: {}) };
+    return { mode: 'not-started', terminated: true, reason: result.reason, ...(result.timings ? {timings:result.timings}: {}) };
   }
   return result;
 }
@@ -1340,14 +1373,20 @@ const CONFIRM_QUESTION_MS = 5000;
 const OWN_THROWN = ['remote client override import failed', 'remote client override runRemote export is not a function'];
 const rowReason = ({ thrown, reason }) => thrown
   ? OWN_THROWN.find((own) => String(thrown.message ?? '').startsWith(own)) ?? `executor-error (${errorCode(thrown)})`
-  : String(reason ?? 'unknown').replace(/ unreadable: (?!(?:E[A-Z]{2,20}|ERR_[A-Z_]{2,40})$).*/s, ' unreadable: error');
+  : String(reason ?? 'unknown').replace(/ unreadable: (.*)$/s, (_, code) => ` unreadable: ${errorCode({ code })}`);
+
+// The step names our own code uses, and the form a run or receipt id must have.
+const TIMING_STAGES = new Set(['manifest-build', 'mac-stage-and-rehash', 'forge-prepare', 'git-bundle-plan', 'git-bundle', 'rsync',
+  'forge-run', 'forge-install', 'finish-receipt', 'total']);
+const MAX_ROW_STEPS = 20;
+const rowRunId = (id) => (typeof id === 'string' && /^[a-z0-9][a-z0-9-]{5,63}$/.test(id) ? id : null); // validateRunId's form
 
 /** The row never depends on the timings: whatever is not a list, or not a named step, is left out. */
 function endingSteps(state) {
   try {
     const timings = state.result?.timings ?? state.timings?.();
     if (!Array.isArray(timings)) return [];
-    return timings.filter((item) => typeof item?.stage === 'string' && /^[a-z][a-z-]{0,39}$/.test(item.stage))
+    return timings.filter((item) => TIMING_STAGES.has(item?.stage))
       .map(({ stage, ms }) => ({ stage, ...(Number.isFinite(ms) ? { ms } : {}) }));
   } catch { return []; }
 }
@@ -1373,7 +1412,8 @@ function createEndingRecorder({ argv, cwd, env, clock = Date.now, raise = (name)
       const steps = endingSteps(state);
       // `finish-receipt` is cleanup after an earlier failure, except when the receipt itself was what failed.
       const reached = steps.map(s => s.stage).filter(s => s !== 'total' && (ran || reason === 'ambiguous-result' || s !== 'finish-receipt'));
-      const row = { ending, step: reached.at(-1) ?? state.step, steps, receiptId: ran?.receiptId ?? ran?.run ?? state.receiptId };
+      const row = { ending, step: reached.at(-1) ?? state.step, steps: steps.slice(-MAX_ROW_STEPS),
+        receiptId: rowRunId(ran?.receiptId ?? ran?.run) ?? state.receiptId };
       if (!ran) {
         recordRemoteFallback({ lockRoot, reason, detail: outcome?.signal ? outcome.signal : state.detail, cwd, argv, env, clock, extra: row });
         return;
@@ -1678,7 +1718,7 @@ async function decideAndRunRemote({
   }});
   let exitWatcher;
   const refuseLocal = (reason) => {
-    ending.note(oneLine(reason), ending.state.result?.detail ?? null);
+    ending.note(oneLine(reason), causeDetail(reason, ending.state.result?.detail ?? null));
     log(`heavy-admission: remote failed (${oneLine(reason)}) - remote termination unconfirmed; refusing local rerun (exit 124). Confirm remote termination before retrying; remote slot-${slot.slot} retained until its .unconfirmed marker is cleared.\n`);
     return { handled: true, exitCode: 124 };
   };
@@ -1783,8 +1823,7 @@ async function decideAndRunRemote({
       return Promise.resolve(remoteExec({ argv, cwd, env, host, root, onTimings: read => { ending.state.timings = read; }, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
       onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock}),
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
-        ending.state.receiptId = run;
-        if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = run;
+        if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = ending.state.receiptId = run;
       } })).then(answered);
     };
     log(`heavy-admission: location=remote host=${host}\n`);
@@ -1887,7 +1926,7 @@ async function decideAndRunRemote({
       // malformed replies alone may come from an executor whose remote child is still alive.
       if (!terminated) return killedExit() ?? refuseLocal(result?.reason ?? 'unconfirmed remote result');
       reason = result?.reason ?? 'unconfirmed remote result';
-      detail = result?.detail;
+      detail = causeDetail(reason, result?.detail);
     }
   } catch (error) {
     reason = error?.message ?? String(error);

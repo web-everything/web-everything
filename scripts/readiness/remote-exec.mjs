@@ -13,6 +13,7 @@ import {trackedTree, validateTrackedFile, logManifestVerdict, FORGE_MANIFEST_FIL
 export {FORGE_MANIFEST_SIZE_EXCEPTIONS, FORGE_MANIFEST_BINARY_EXTENSIONS} from './forge-manifest-tracked.mjs';
 
 import {validRemoteHosts} from './remote-target.mjs';
+import {CAUSE_WORDS,CAUSE_STEPS,CAUSE_CODES,errorCode} from './heavy-admission.mjs';
 import {BASE_RETENTION} from './forge-exec-bases.mjs';
 import {resolveTransport,runnerSupportsBundle,planBundle,mainFreshness,bundleEvidence,makeBundleDirectory,removeBundleDirectory} from './remote-git-bundle.mjs';
 import {routeNeedsGit,selectionUnproven} from './needs-git-route.mjs';
@@ -1000,29 +1001,9 @@ export async function rankBases({cwd=process.cwd(),exec=defaultExec,env=process.
 export async function selectBase(options={}) {return (await rankBases(options))[0]??null;}
 const manifestFailure=error=>String(error?.message??error??'Base evidence unavailable').replace(/[\x00-\x1f\x7f-\x9f]/g,' ').slice(0,200)||'Base evidence unavailable';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-// A cause is built from fixed parts only. Text from stderr or from an error message is matched against this table and
-// never copied; the first match wins, so the general rsync word comes last.
-const CAUSE_WORDS=[
-  ['not-a-git-repository',/not a git repository/i],
-  ['bad-object',/bad object|bad revision|not a valid object name|unknown revision/i],
-  ['no-space',/no space left|disk quota exceeded|ENOSPC/i],
-  ['permission-denied',/permission denied|operation not permitted|EACCES|EPERM/i],
-  ['connection-refused',/connection refused|ECONNREFUSED/i],
-  ['connection-timed-out',/(?:connection|operation) timed out|timeout, server .* not responding|ETIMEDOUT/i],
-  ['host-unknown',/could not resolve hostname|name or service not known|nodename nor servname|ENOTFOUND/i],
-  ['connection-closed',/connection (?:unexpectedly )?(?:closed|reset)|closed by remote host|broken pipe|EPIPE|ECONNRESET/i],
-  ['output-too-large',/maxBuffer|output limit exceeded/i],
-  ['file-not-found',/no such file or directory|file has vanished|ENOENT/i],
-  ['rsync-partial',/were not transferred|some files vanished|partial transfer/i],
-];
-const CAUSE_STEPS=new Set(['prepare','copy','sibling-copy',
-  ...['rev-parse','cat-file','fetch','merge-base','update-ref','bundle','show','log','ls-tree','rev-list'].map(name=>`git ${name}`)]);
-const CAUSE_CODES=new Set(['copy-failed','git-bundle-failed','bundle-create-failed','bundle-credential-scan-failed',
-  'bundle-tip-mismatch','bundle-size-unsupported','bundle-self-verify-failed','invalid-head']);
-const SYSTEM_CODE=/^(?:E[A-Z]{2,20}|ERR_[A-Z_]{2,40})$/;
-/** Why a step failed: `code: [step] [exit n] word`. The code has a fixed form or is ours, else `error`. */
+/** Why a step failed: `code: [step] [exit n] word`, every part from the fixed lists in heavy-admission.mjs. */
 export function safeErrorDetail(error) {
-  const code=typeof error?.code==='string'&&(SYSTEM_CODE.test(error.code)||CAUSE_CODES.has(error.code))?error.code:'error';
+  const code=CAUSE_CODES.has(error?.code)?error.code:errorCode(error);
   const seen=[error?.code,error?.message??error,error?.detail,error?.stderr].map(part=>String(part??'')).join('\n');
   const word=error?.name==='SyntaxError'?'unreadable-reply':CAUSE_WORDS.find(([,pattern])=>pattern.test(seen))?.[0]??'unknown';
   const step=CAUSE_STEPS.has(error?.step)?error.step:undefined;
