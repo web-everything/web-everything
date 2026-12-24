@@ -932,10 +932,17 @@ const LEGACY_REMOTE_PRE_EXECUTION_REASONS = Object.freeze([
   'sibling-unsafe',
 ]);
 
+// An older installed client can put error text in `detail`; only the fixed cause form is passed on.
+const FIXED_CAUSE = /^(?:error|E[A-Z]{2,20}|ERR_[A-Z_]{2,40}|[a-z][a-z-]{2,40}): (?:(?:git )?[a-z][a-z-]{1,20} )?(?:exit \d{1,3} )?[a-z][a-z-]{2,30}$/;
+// A health detail can quote an error message; only the backoff's remaining time is fixed text.
+const healthDetail = (detail) => (detail == null || /^\d+ms left$/.test(detail) ? detail : 'withheld');
+// The only part of a thrown error that reaches a row or a log: a system error code.
+const errorCode = (error) => (typeof error?.code === 'string' && /^(?:E[A-Z]{2,20}|ERR_[A-Z_]{2,40})$/.test(error.code) ? error.code : 'error');
+
 /** Translate only known pre-execution refusals from the legacy executor into confirmed non-starts. */
 export function adaptLegacyRemoteResult(result) {
   if (result?.mode === 'fallback' && LEGACY_REMOTE_PRE_EXECUTION_REASONS.includes(result.reason)) {
-    return { mode: 'not-started', terminated: true, reason: result.reason, ...(result.reason === 'copy-failed' && result.detail ? {detail:result.detail} : {}), ...(result.timings ? {timings:result.timings}: {}) };
+    return { mode: 'not-started', terminated: true, reason: result.reason, ...(result.reason === 'copy-failed' && FIXED_CAUSE.test(result.detail ?? '') ? {detail:result.detail} : {}), ...(result.timings ? {timings:result.timings}: {}) };
   }
   return result;
 }
@@ -1329,6 +1336,22 @@ function resolveTimeoutCancelWaitMs(env) {
 const CONFIRM_POLL_MS = 2000;
 const CONFIRM_QUESTION_MS = 5000;
 
+// Our own thrown reasons; any other message is replaced in the row, as is one quoted after `unreadable:`.
+const OWN_THROWN = ['remote client override import failed', 'remote client override runRemote export is not a function'];
+const rowReason = ({ thrown, reason }) => thrown
+  ? OWN_THROWN.find((own) => String(thrown.message ?? '').startsWith(own)) ?? `executor-error (${errorCode(thrown)})`
+  : String(reason ?? 'unknown').replace(/ unreadable: (?!(?:E[A-Z]{2,20}|ERR_[A-Z_]{2,40})$).*/s, ' unreadable: error');
+
+/** The row never depends on the timings: whatever is not a list, or not a named step, is left out. */
+function endingSteps(state) {
+  try {
+    const timings = state.result?.timings ?? state.timings?.();
+    if (!Array.isArray(timings)) return [];
+    return timings.filter((item) => typeof item?.stage === 'string' && /^[a-z][a-z-]{0,39}$/.test(item.stage))
+      .map(({ stage, ms }) => ({ stage, ...(Number.isFinite(ms) ? { ms } : {}) }));
+  } catch { return []; }
+}
+
 /**
  * MESA-RUN-ENDINGS: exactly one ending row for a run that chose the remote host. A run that ran goes to
  * remote-runs.jsonl, every other ending to remote-fallbacks.jsonl. Writing never throws and never touches an exit
@@ -1337,7 +1360,7 @@ const CONFIRM_QUESTION_MS = 5000;
 function createEndingRecorder({ argv, cwd, env, clock = Date.now, raise = (name) => process.kill(process.pid, name) }) {
   const startedAt = Date.now();
   let lockRoot, handlers = [], written = false, chosen = false;
-  const state = { step: 'decide', reason: null, detail: null, receiptId: null, timings: null, result: null };
+  const state = { step: 'decide', reason: null, thrown: null, detail: null, receiptId: null, timings: null, result: null };
   const disarm = () => { for (const [name, h] of handlers) process.removeListener(name, h); handlers = []; };
   const write = ({ outcome = null, error = null } = {}) => {
     if (!chosen || written) return;
@@ -1346,9 +1369,8 @@ function createEndingRecorder({ argv, cwd, env, clock = Date.now, raise = (name)
       const ran = !outcome?.signal && outcome?.remoteResult?.mode === 'remote' ? outcome.remoteResult : null;
       const ending = error ? 'error' : outcome.signal ? 'killed' : ran ? 'remote' : !outcome.handled ? 'local-fallback'
         : outcome.exitCode === 124 ? 'refused-local' : 'refused-whole-suite';
-      const reason = ran ? null : String(outcome?.signal ? 'client-signal' : error?.message ?? error ?? state.reason ?? 'unknown');
-      const timings = state.result?.timings ?? state.timings?.() ?? [];
-      const steps = timings.map(({ stage, ms }) => ({ stage, ms }));
+      const reason = ran ? null : String(outcome?.signal ? 'client-signal' : error ? errorCode(error) : rowReason(state));
+      const steps = endingSteps(state);
       // `finish-receipt` is cleanup after an earlier failure, except when the receipt itself was what failed.
       const reached = steps.map(s => s.stage).filter(s => s !== 'total' && (ran || reason === 'ambiguous-result' || s !== 'finish-receipt'));
       const row = { ending, step: reached.at(-1) ?? state.step, steps, receiptId: ran?.receiptId ?? ran?.run ?? state.receiptId };
@@ -1489,8 +1511,10 @@ async function decideAndRunRemote({
     await logManifestVerdict({env,mode:policy.settings.remote.manifest,error:{code:decision.manifestRefusal}});
   }
   if (targetMissing) {
-    ending.note('no-healthy-remote', JSON.stringify(skipped));
-    log(`location=local reason=no-healthy-remote skipped=${JSON.stringify(skipped)}\n`);
+    // Alias and reason only: a skipped target's detail can quote an error message.
+    const targets = JSON.stringify(skipped.map(({ alias, reason }) => ({ alias, reason })));
+    ending.note('no-healthy-remote', targets);
+    log(`location=local reason=no-healthy-remote skipped=${targets}\n`);
   }
   if (!decision.remote) return { handled: false };
   // Caller confinement is local evidence, not a Forge health failure. Exercise writes before
@@ -1503,7 +1527,7 @@ async function decideAndRunRemote({
   const health = () => checkRemoteHealth({root:remoteRoot,settings:policy.settings.remote,clock,readTelemetry,host});
   ending.state.step = 'health';
   const healthy = await health();
-  if (!healthy.ok) return localFallback(healthy.reason, healthy.detail);
+  if (!healthy.ok) return localFallback(healthy.reason, healthDetail(healthy.detail));
   const owner = `remote-${process.pid}-${randomBytes(12).toString('hex')}`;
   const cap = policy.settings.remote.maxConcurrent;
   const slotOptions = {lockRoot:remoteRoot,cap,owner,pid:process.pid};
@@ -1519,7 +1543,7 @@ async function decideAndRunRemote({
   try {
     if (!admissionInt(1)(cap)) throw new Error('Unreadable slot count');
     unitPolicy = resolveRemoteSlotUnits({policy, kind, telemetry: peekRemoteTelemetry({root:remoteRoot,host}), priority});
-  } catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
+  } catch (error) { return localFallback('remote-slot-unreadable', errorCode(error)); }
   const units = unitPolicy.units;
   if (['FULL', 'soak', 'standards'].includes(kind)) log(`${formatAdmissionPolicy(policy)} · remote.slotUnits=${units} (${unitPolicy.source}; ${priority ? 'priority' : 'idle-or-single'})\n`);
   const releaseUnits = () => { for (let i = 0; i < units; i++) releaseOwnedSlot({...slotOptions,fastSlots:0}); };
@@ -1615,13 +1639,13 @@ async function decideAndRunRemote({
         }
         if (nowMs - healthAt >= 10000) {
           const checked = await health();
-          if (!checked.ok) return localFallback(checked.reason, checked.detail);
+          if (!checked.ok) return localFallback(checked.reason, healthDetail(checked.detail));
           healthAt = clock();
         }
       }
       await sleep(waited >= REMOTE_FULL_WAIT_MS ? 1000 : Math.min(1000, REMOTE_FULL_WAIT_MS - waited));
     }
-  } catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
+  } catch (error) { return localFallback('remote-slot-unreadable', errorCode(error)); }
   recordAdmissionWait({ lockRoot, kind, waitMs: Math.max(0, clock() - waitAt), route: 'remote',
     waitReason: admissionWaitReason, owner, lane: lease?.lane ?? null, at: new Date(clock()).toISOString() });
   const heartbeat = setInterval(() => {
@@ -1718,9 +1742,9 @@ async function decideAndRunRemote({
   const timedOut = Symbol('remote-timeout');
   try {
     // Waiting for a remote slot can outlive the cached sample. Recheck before dispatch.
-    if(clock()-waitAt>=10000){const checked=await health();if(!checked.ok)return localFallback(checked.reason,checked.detail);}
+    if(clock()-waitAt>=10000){const checked=await health();if(!checked.ok)return localFallback(checked.reason,healthDetail(checked.detail));}
     try { resolveRemoteSlotUnits({policy,kind,telemetry:peekRemoteTelemetry({root:remoteRoot,host}),priority}); }
-    catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
+    catch (error) { return localFallback('remote-slot-unreadable', errorCode(error)); }
     // Persist dispatch intent BEFORE invoking the executor. SIGKILL bypasses
     // finally, and a dead client PID cannot prove a Forge job has terminated.
     // Exclusive creation also catches a marker created after the slot scan;
@@ -1867,6 +1891,7 @@ async function decideAndRunRemote({
     }
   } catch (error) {
     reason = error?.message ?? String(error);
+    ending.state.thrown = error; // the row gets a fixed word, never the message
     if (!await confirmWithinWait()) { await record({mode:'unconfirmed'}); return killedExit() ?? refuseLocal(reason); }
     await record({mode:'cancelled',terminated:true,reason});
     if (killedExit()) return killedExit();

@@ -1387,7 +1387,7 @@ describe('runWithRemoteDecision', () => {
             expect(logs).toContain('termination confirmed without a verified receipt');
             expect(logs).toContain('falling back to local admission');
             expect(logs).not.toContain('exit 124');
-            const reason = outcome === 'timeout' ? 'remote-timeout' : outcome === 'unconfirmed' ? 'receipt unavailable' : 'transport lost';
+            const reason = outcome === 'timeout' ? 'remote-timeout' : outcome === 'unconfirmed' ? 'receipt unavailable' : 'executor-error (error)'; // the row never carries a thrown message
             expect(JSON.parse(readFileSync(join(f.lockRoot, 'remote-fallbacks.jsonl'), 'utf8'))).toMatchObject({reason});
             const health = JSON.parse(readFileSync(remoteHealthFile(remoteRoot, DEFAULT_REMOTE_HOSTS[0].alias), 'utf8'));
             expect(health).toMatchObject({failures: 0, backoffUntil: 0});

@@ -732,7 +732,7 @@ describe('R593 merge-resolution blobs are scanned whatever the user diff config 
 
 
 describe('MESA-RUN-ENDINGS: a failed bundle names its cause',()=>{
-  it('git-bundle-failed carries the error code and cleaned text, never a token',async()=>{
+  it('git-bundle-failed carries fixed parts only, never a token',async()=>{
     await commit(lane,{'package-lock.json':'{"lockfileVersion":3,"packages":{}}\n',
       'a.test.mjs':"import {execFileSync} from 'node:child_process';\nexecFileSync('git',['status']);\n"},'git spawning test');
     const secret='ghp_'+'a'.repeat(36);
@@ -752,10 +752,9 @@ describe('MESA-RUN-ENDINGS: a failed bundle names its cause',()=>{
     expect(logged.join('')).toContain('bundle: refused (git-bundle-failed');
     expect(logged.join('')).not.toContain(secret);
     expect(result).toMatchObject({mode:'not-started',reason:'git-bundle-failed'});
-    expect(result.detail).toContain('bundle-create-failed');
-    expect(result.detail).toContain('git bundle exit 128: fatal: cannot write pack');
+    expect(result.detail).toBe('bundle-create-failed: git bundle exit 128 unknown');
+    expect(logged.join('')).not.toContain('cannot write pack');
     expect(result.detail).not.toContain(secret);
-    expect(result.detail.length).toBeLessThanOrEqual(280);
   });
 });
 

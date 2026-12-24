@@ -117,10 +117,10 @@ describe('one row per ending', () => {
   });
 
   it('a failed copy names its step and cause', async () => {
-    const f = fixture({ remoteExec: () => ({ mode: 'not-started', terminated: true, reason: 'copy-failed', detail: 'exit-23: Copy failed',
+    const f = fixture({ remoteExec: () => ({ mode: 'not-started', terminated: true, reason: 'copy-failed', detail: 'error: copy exit 23 unknown',
       timings: [{ stage: 'rsync', ms: 4 }, { stage: 'finish-receipt', ms: 1 }, { stage: 'total', ms: 8 }] }) });
     expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
-    expect(f.endings()).toEqual([expect.objectContaining({ ending: 'local-fallback', reason: 'copy-failed', detail: 'exit-23: Copy failed', step: 'rsync' })]);
+    expect(f.endings()).toEqual([expect.objectContaining({ ending: 'local-fallback', reason: 'copy-failed', detail: 'error: copy exit 23 unknown', step: 'rsync' })]);
   });
 
   it('a run killed while running leaves its steps so far', async () => {
@@ -155,41 +155,78 @@ describe('one row per ending', () => {
   });
 });
 
-describe('a cause never carries a named value', () => {
+describe('a cause is built from fixed parts only', () => {
+  const stderr = text => ({ step: 'copy', exitCode: 12, message: 'Copy failed', stderr: Buffer.from(text) });
   it.each([
-    ['API_KEY="alpha beta gamma"', ['alpha', 'beta', 'gamma']],
-    ['password=hunter2 and more', ['hunter2']],
-    ['client_secret: "alpha beta"', ['alpha', 'beta']],
-    ['Authorization: Bearer abc.def', ['abc.def']],
-    ['sent Bearer abc.def', ['abc.def']],
-  ])('drops the rest of the line from %s', (line, values) => {
-    const detail = safeErrorDetail(new Error(`fatal: refused ${line}`));
-    expect(detail).toContain('fatal: refused');
-    for (const value of values) expect(detail).not.toContain(value);
+    ['not-a-git-repository', 'fatal: not a git repository (or any of the parent directories): .git'],
+    ['bad-object', 'fatal: bad object 4b825dc642cb6eb9a060e54bf8d69288fbee4904'],
+    ['no-space', 'rsync: [receiver] write failed on "/srv/x": No space left on device (28)\nrsync error: some files/attrs were not transferred'],
+    ['permission-denied', 'ops@mesa: Permission denied (publickey,password).'],
+    ['connection-refused', 'ssh: connect to host mesa port 22: Connection refused'],
+    ['connection-timed-out', 'ssh: connect to host mesa port 22: Operation timed out'],
+    ['connection-timed-out', 'Timeout, server mesa not responding.'],
+    ['host-unknown', 'ssh: Could not resolve hostname mesa: nodename nor servname provided, or not known'],
+    ['connection-closed', 'rsync: connection unexpectedly closed (0 bytes received so far) [sender]'],
+    ['output-too-large', 'stdout maxBuffer length exceeded'],
+    ['file-not-found', 'rsync: [sender] link_stat "/x" failed: No such file or directory (2)'],
+    ['rsync-partial', 'rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338)'],
+    ['unknown', 'fatal: cannot write pack'],
+  ])('%s', (word, text) => {
+    expect(safeErrorDetail(stderr(text))).toBe(`error: copy exit 12 ${word}`);
   });
 
-  it('keeps a plain git error readable', () => {
-    expect(safeErrorDetail(new Error('fatal: not a git repository'))).toBe('error: fatal: not a git repository');
+  const key = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----';
+  it.each([
+    `fatal: ${key}`, 'API_KEY="alpha beta gamma"', 'Authorization: Bearer abc.def', 'password=hunter2',
+    'client_secret: "alpha beta"', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789',
+  ])('copies nothing from stderr, a message or a detail (%#)', text => {
+    for (const error of [stderr(text), new Error(text), Object.assign(new Error('x'), { detail: text }), { step: text, code: text }]) {
+      expect(safeErrorDetail(error)).toMatch(/^error: (copy exit 12 )?unknown$/);
+    }
   });
 
-  const stderrOf = async script => (await defaultExec({ file: process.execPath, args: ['-e', script] })).stderr;
-
-  it('throws away a first line whose start, with the name, was cut off', async () => {
-    const stderr = await stderrOf("process.stderr.write('API_KEY=' + 'zz '.repeat(500) + 'tail-value\\nfatal: boom\\n'); process.exit(2)");
-    expect(String(stderr)).toBe('fatal: boom\n');
+  it('takes a code only in a fixed form or from our own list', () => {
+    const coded = code => safeErrorDetail({ code, message: 'x' });
+    expect(coded('ghp_abcdefghijklmnopqrstuvwxyz0123456789')).toBe('error: unknown');
+    expect(coded('AKIAABCDEFGHIJKLMNOP')).toBe('error: unknown');
+    expect(coded('ENOSPC')).toBe('ENOSPC: no-space');
+    expect(coded('ERR_CHILD_PROCESS_STDIO_MAXBUFFER')).toBe('ERR_CHILD_PROCESS_STDIO_MAXBUFFER: output-too-large');
+    expect(coded('bundle-create-failed')).toBe('bundle-create-failed: unknown');
   });
 
-  it('keeps nothing when the only line was cut', async () => {
-    expect(await stderrOf("process.stderr.write('API_KEY=' + 'zz '.repeat(500)); process.exit(2)")).toBeUndefined();
+  it('keeps the end of a failed command\'s stderr to recognise the cause', async () => {
+    const result = await defaultExec({ file: process.execPath, args: ['-e', "process.stderr.write('zz '.repeat(3000) + 'Connection refused'); process.exit(2)"] });
+    expect(safeErrorDetail({ stderr: result.stderr })).toBe('error: connection-refused');
+  });
+});
+
+describe('a row and a log carry no error text', () => {
+  const secret = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+
+  it.each([null, 'rsync', [null], [{}, 7, { stage: secret, ms: 1 }]])('writes the row whatever the timings are (%j)', async timings => {
+    const f = fixture({ remoteExec: () => ({ mode: 'not-started', terminated: true, reason: 'copy-failed', timings }) });
+    expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
+    expect(f.endings()).toEqual([expect.objectContaining({ ending: 'local-fallback', reason: 'copy-failed', steps: [] })]);
+    expect(JSON.stringify(f.endings())).not.toContain(secret);
   });
 
-  it('keeps a short output whole', async () => {
-    expect(String(await stderrOf("process.stderr.write('fatal: boom\\n'); process.exit(2)"))).toBe('fatal: boom\n');
+  it('a thrown executor error leaves its system code only', async () => {
+    const f = fixture({ remoteExec: () => { throw Object.assign(new Error(`boom ${secret}`), { code: 'ECONNRESET' }); } });
+    await runWithRemoteDecision(f);
+    expect(f.endings()).toEqual([expect.objectContaining({ reason: 'executor-error (ECONNRESET)' })]);
+    expect(JSON.stringify(f.endings())).not.toContain(secret);
+  });
+
+  it('passes on an older client\'s detail only in the fixed form', () => {
+    const adapt = detail => adaptLegacyRemoteResult({ mode: 'fallback', reason: 'copy-failed', detail }).detail;
+    expect(adapt('error: copy exit 23 no-space')).toBe('error: copy exit 23 no-space');
+    expect(adapt('error: git bundle exit 128 unknown')).toBe('error: git bundle exit 128 unknown');
+    expect(adapt(`rsync: API_KEY=${secret}`)).toBeUndefined();
   });
 });
 
 describe('the cause of copy-failed', () => {
-  it('cleans before it cuts, so a name far from its value still hides it', async () => {
+  it('never carries a value from stderr', async () => {
     const cwd = temp();
     writeFileSync(join(cwd, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
     writeFileSync(join(cwd, 'a.test.mjs'), 'fixture');
@@ -205,7 +242,7 @@ describe('the cause of copy-failed', () => {
     };
     const result = await runRemote({ cwd, argv: ['npm', 'run', 'test:unit', '--', 'a.test.mjs'], env: {}, exec,
       listFiles: async () => ['package-lock.json', 'a.test.mjs'], log: () => {} });
-    expect(result.detail).toContain('(exit 12)');
+    expect(result.detail).toBe('error: copy exit 12 unknown');
     expect(result.detail).not.toContain('far-value');
     expect(result.detail).not.toContain('word word');
   });
@@ -229,8 +266,7 @@ describe('the cause of copy-failed', () => {
     const result = adaptLegacyRemoteResult(await runRemote({ cwd, argv: ['npm', 'run', 'test:unit', '--', 'a.test.mjs'], env: {}, exec,
       listFiles: async () => ['package-lock.json', 'a.test.mjs'], log: () => {} }));
     expect(result).toMatchObject({ mode: 'not-started', reason: 'copy-failed' });
-    expect(result.detail).toContain('Copy failed (exit 23)');
-    expect(result.detail).toContain('No space left');
+    expect(result.detail).toBe('error: copy exit 23 no-space');
     expect(result.detail).not.toContain('hunter2');
     expect(result.detail).not.toContain(token);
   });

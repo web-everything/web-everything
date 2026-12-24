@@ -1971,7 +1971,7 @@ describe('runRemote', () => {
   });
   it('reports copy-failed and attempts cleanup after an unsuccessful rsync', async () => {
     const f = fixture({ copyCode: 23 });
-    expect(await runRemote(f)).toEqual({ mode: 'not-started', terminated:true, reason: 'copy-failed', detail: expect.stringContaining('Copy failed (exit 23)') });
+    expect(await runRemote(f)).toEqual({ mode: 'not-started', terminated:true, reason: 'copy-failed', detail: expect.stringMatching(/^error: copy exit 23 /) });
     expect(callsOf(f.exec).some(isRun)).toBe(false);
     expect(callsOf(f.exec).filter(isCleanup)).toHaveLength(1);
     expect(JSON.parse(callsOf(f.exec).find(isCleanup).input).run).toMatch(/^r-/);

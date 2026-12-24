@@ -13,7 +13,6 @@ import {trackedTree, validateTrackedFile, logManifestVerdict, FORGE_MANIFEST_FIL
 export {FORGE_MANIFEST_SIZE_EXCEPTIONS, FORGE_MANIFEST_BINARY_EXTENSIONS} from './forge-manifest-tracked.mjs';
 
 import {validRemoteHosts} from './remote-target.mjs';
-import {credentialTextFinding} from './forge-exec-manifest.mjs';
 import {BASE_RETENTION} from './forge-exec-bases.mjs';
 import {resolveTransport,runnerSupportsBundle,planBundle,mainFreshness,bundleEvidence,makeBundleDirectory,removeBundleDirectory} from './remote-git-bundle.mjs';
 import {routeNeedsGit,selectionUnproven} from './needs-git-route.mjs';
@@ -216,21 +215,13 @@ export function validateRunId(id) {
 
 // Captures have a hard byte limit; streamed command output is inherited verbatim.
 // @test-only-export-ok: the capture boundary suite exercises this process adapter directly.
-const STDERR_KEPT = 1024;
-// A cut can remove a value's name and leave the value, so an incomplete first line is thrown away.
-function wholeLines(tail) {
-  if (tail.length <= STDERR_KEPT) return tail;
-  const end = tail.indexOf(10);
-  return end < 0 ? Buffer.alloc(0) : tail.subarray(end + 1);
-}
-
 export function defaultExec({ file, args, cwd, input, inherit = false, onOutput, sshOptions, env, signal, timeout }) {
   return new Promise((resolve, reject) => {
     const child = spawn(file, file === 'ssh' ? [...(sshOptions??connectionOptions()), ...args] : args, {
       cwd, env, timeout, killSignal: 'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe', inherit && !onOutput ? 'inherit' : 'pipe'],
     });
     const stdout = [];
-    // The last bytes of stderr are kept only to name the cause of a failed command (see safeErrorDetail).
+    // The end of stderr is kept only to recognise the cause of a failed command; its text is never printed from here.
     let stderrTail = Buffer.alloc(0);
     let bytes = 0;
     let exceeded = false;
@@ -245,8 +236,7 @@ export function defaultExec({ file, args, cwd, input, inherit = false, onOutput,
         bytes += chunk.length;
         if (bytes > LIMIT) { exceeded = true; child.kill('SIGKILL'); return; }
         if (stream === child.stdout) stdout.push(chunk);
-        // One byte more than is kept tells whether the kept part begins at the start of a line.
-        else stderrTail = Buffer.concat([stderrTail, chunk]).subarray(-(STDERR_KEPT + 1));
+        else stderrTail = Buffer.concat([stderrTail, chunk]).subarray(-4096);
       });
     }
     // x40a9dk: an aborted client stops the local ssh; the Forge side is then ended by the protected finish.
@@ -255,7 +245,7 @@ export function defaultExec({ file, args, cwd, input, inherit = false, onOutput,
     child.on('error', reject);
     child.on('close', (code, exitSignal) => exceeded ? reject(new Error('Captured output limit exceeded'))
       : timeout && exitSignal ? reject(new Error(`Execution terminated: ${exitSignal}`))
-      : resolve({ code: code ?? 1, stdout: Buffer.concat(stdout), ...(code !== 0 && wholeLines(stderrTail).length ? { stderr: wholeLines(stderrTail) } : {}) }));
+      : resolve({ code: code ?? 1, stdout: Buffer.concat(stdout), ...(code !== 0 && stderrTail.length ? { stderr: stderrTail } : {}) }));
     if (input !== undefined) {
       child.stdin.on('error', () => {}); // A failed SSH may close stdin before reading.
       child.stdin.end(input);
@@ -1010,28 +1000,36 @@ export async function rankBases({cwd=process.cwd(),exec=defaultExec,env=process.
 export async function selectBase(options={}) {return (await rankBases(options))[0]??null;}
 const manifestFailure=error=>String(error?.message??error??'Base evidence unavailable').replace(/[\x00-\x1f\x7f-\x9f]/g,' ').slice(0,200)||'Base evidence unavailable';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-// Where a value may start: `name=`, a name holding password/token/secret/key and the like before `:` or `=`, or an
-// authorization scheme. Quoting and spaces make the value's end unknowable, so everything after it is dropped.
-const VALUE_START=/[A-Za-z0-9_.-]*(?:passw(?:or)?d|pwd|token|secret|key|credential|auth)[A-Za-z0-9_.-]*["']?\s*[:=]|[A-Za-z_][A-Za-z0-9_.-]*["']?=|\b(?:bearer|authorization)\b/i;
-// Always clean the whole text first and cut it afterwards: a cut can remove the name and leave the value.
-function cleanCause(raw) {
-  let text=String(raw).replaceAll(homedir(),'~').replace(/\/\/[^/\s]*@/g,'//<redacted>@');
-  const at=text.search(VALUE_START);
-  if(at>=0)text=`${text.slice(0,at)}<redacted>`;
-  text=text.replace(/[A-Za-z0-9_+=-]{32,}/g,'<redacted>');
-  return credentialTextFinding(text)?'<redacted: credential-like text>':text;
-}
-/** Why a step failed: the error code plus at most 200 cleaned characters. A parse error quotes its input, so only its
- * class is kept; URL credentials, named values, long token-like runs and the home path never reach a log. */
+// A cause is built from fixed parts only. Text from stderr or from an error message is matched against this table and
+// never copied; the first match wins, so the general rsync word comes last.
+const CAUSE_WORDS=[
+  ['not-a-git-repository',/not a git repository/i],
+  ['bad-object',/bad object|bad revision|not a valid object name|unknown revision/i],
+  ['no-space',/no space left|disk quota exceeded|ENOSPC/i],
+  ['permission-denied',/permission denied|operation not permitted|EACCES|EPERM/i],
+  ['connection-refused',/connection refused|ECONNREFUSED/i],
+  ['connection-timed-out',/(?:connection|operation) timed out|timeout, server .* not responding|ETIMEDOUT/i],
+  ['host-unknown',/could not resolve hostname|name or service not known|nodename nor servname|ENOTFOUND/i],
+  ['connection-closed',/connection (?:unexpectedly )?(?:closed|reset)|closed by remote host|broken pipe|EPIPE|ECONNRESET/i],
+  ['output-too-large',/maxBuffer|output limit exceeded/i],
+  ['file-not-found',/no such file or directory|file has vanished|ENOENT/i],
+  ['rsync-partial',/were not transferred|some files vanished|partial transfer/i],
+];
+const CAUSE_STEPS=new Set(['prepare','copy','sibling-copy',
+  ...['rev-parse','cat-file','fetch','merge-base','update-ref','bundle','show','log','ls-tree','rev-list'].map(name=>`git ${name}`)]);
+const CAUSE_CODES=new Set(['copy-failed','git-bundle-failed','bundle-create-failed','bundle-credential-scan-failed',
+  'bundle-tip-mismatch','bundle-size-unsupported','bundle-self-verify-failed','invalid-head']);
+const SYSTEM_CODE=/^(?:E[A-Z]{2,20}|ERR_[A-Z_]{2,40})$/;
+/** Why a step failed: `code: [step] [exit n] word`. The code has a fixed form or is ours, else `error`. */
 export function safeErrorDetail(error) {
-  const code=typeof error?.code==='string'&&/^[A-Za-z0-9_-]{1,60}$/.test(error.code)?error.code:'error';
-  if(error?.name==='SyntaxError')return `${code}: unreadable reply (SyntaxError)`;
-  const text=[error?.message??error,typeof error?.detail==='string'?error.detail:''].filter(Boolean).join(' ');
-  return `${code}: ${manifestFailure(cleanCause(text))}`;
+  const code=typeof error?.code==='string'&&(SYSTEM_CODE.test(error.code)||CAUSE_CODES.has(error.code))?error.code:'error';
+  const seen=[error?.code,error?.message??error,error?.detail,error?.stderr].map(part=>String(part??'')).join('\n');
+  const word=error?.name==='SyntaxError'?'unreadable-reply':CAUSE_WORDS.find(([,pattern])=>pattern.test(seen))?.[0]??'unknown';
+  const step=CAUSE_STEPS.has(error?.step)?error.step:undefined;
+  const exit=Number.isInteger(error?.exitCode)?`exit ${error.exitCode}`:undefined;
+  return `${code}: ${[step,exit,word].filter(Boolean).join(' ')}`;
 }
-// A failed child command, with its exit code and the end of its stderr as the cause.
-const commandFailure=(message,result)=>Object.assign(new Error(message),{exitCode:result.code,
-  detail:`(exit ${result.code}) ${cleanCause(String(result.stderr??'').trim()).slice(-160)}`.trim()});
+const commandFailure=(step,message,result)=>Object.assign(new Error(message),{step,exitCode:result.code,stderr:result.stderr});
 export async function buildDeltaManifest({cwd=process.cwd(),exec=defaultExec,fs=filesystem,base,head,env=process.env,beginSub=noTiming,onWarning,shadow=false}={}) {
   exec=await bindGit({cwd,env,exec});
   if(!base || digestManifest(base.manifest)!==base.manifestDigest)throw new Error('Base manifest digest mismatch');
@@ -1717,7 +1715,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       if(prepared.code !== 0) {
         // Prepare precedes every byte transfer and cannot have started work.
         try {if(protocolText(prepared.stdout,4096).trim()===JSON.stringify({reason:'forge-busy'}))return {mode:'not-started',terminated:true,reason:'forge-busy'};}catch { /* malformed prepare stays a safe pre-transfer failure */ }
-        throw commandFailure('Prepare failed', prepared);
+        throw commandFailure('prepare','Prepare failed', prepared);
       }
       const preparation = JSON.parse(protocolText(prepared.stdout,4096));
       receiptCapabilities = preparation.receiptCapabilities;
@@ -1740,7 +1738,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
       if(useBundle&&!bundleRefusal){
         const planDone=begin('git-bundle-plan');
         bundleDirectory=await makeBundleDirectory();
-        // planBundle reports its own code only; keep what git itself said, for the refusal's detail.
+        // planBundle reports its own code only; keep which git call failed and how, for the refusal's detail.
         let gitFailure;
         const bundleExec=async call=>{
           const name=`git ${call.args.find(arg=>!arg.startsWith('-'))}`;
@@ -1748,9 +1746,9 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
             const result=await exec(call);
             // A missing runner base makes `cat-file -e` and `fetch` fail as a normal step.
             if(result.code!==0&&!call.args.includes('-e')&&!call.args.includes('fetch'))
-              gitFailure=`${name} exit ${result.code}: ${String(result.stderr??'').trim().split('\n')[0]}`;
+              gitFailure={step:name,exitCode:result.code,stderr:result.stderr};
             return result;
-          }catch(error){gitFailure=`${name}: ${String(error?.message??error).split('\n')[0]}`;throw error;}
+          }catch(error){gitFailure={step:name,message:error?.message};throw error;}
         };
         try{
           bundlePlan=await planBundle({cwd,head:logicalHead,runnerBase:preparation.capabilities.gitBundleBase,exec:bundleExec,directory:bundleDirectory});
@@ -1759,8 +1757,8 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         catch(error){
           bundleRefusal=['bundle-credential-hit','bundle-credential-scan-too-large'].includes(error.code)?error.code:'git-bundle-failed';
           bundleDetail=bundleRefusal==='bundle-credential-hit'?safeFallbackDetail(bundleRefusal,error.detail)
-            :bundleRefusal==='git-bundle-failed'?safeErrorDetail(gitFailure?{code:error.code,message:gitFailure}:error):undefined;
-          // Only the cleaned detail: planBundle's own can carry raw, already-cut stderr.
+            :bundleRefusal==='git-bundle-failed'?safeErrorDetail(gitFailure?{...gitFailure,code:error.code}:error):undefined;
+          // Never planBundle's own detail: it can carry raw stderr.
           log(`bundle: refused (${bundleRefusal}${bundleDetail?': '+bundleDetail:''}); falling back\n`);
         }
         planDone({shipMode:bundlePlan?.mode??'refused'});
@@ -1790,7 +1788,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         ...(presynced?.count?['--checksum',`--copy-dest=${root}/presync/${presynced.key}/`]:[]),
         '--from0','--files-from=-',`--rsync-path=sudo -u ${slot} rsync`,'-e',`ssh ${sshOptions.map(quote).join(' ')}`,
         './',`${host}:${runRoot}/${run}/work/`],cwd:workStage,input:inventory});
-      if(copied.code !== 0) throw commandFailure('Copy failed', copied);
+      if(copied.code !== 0) throw commandFailure('copy','Copy failed', copied);
       if(bundlePlan){
         const bundleDone=begin('git-bundle');
         if(bundlePlan.mode!=='none'){
@@ -1808,7 +1806,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         const siblingsCopied = await exec({file:'rsync',args:['-a','--chmod=Da+rx','--no-recursive','--no-dirs','--no-links','--safe-links','--exclude=.exit-code',
           '--from0','--files-from=-',`--rsync-path=sudo -u ${slot} rsync`,'-e',`ssh ${sshOptions.map(quote).join(' ')}`,
           './',`${host}:${runRoot}/${run}/frontierui/`],cwd:join(staging,'frontierui'),input:inventory});
-        if (siblingsCopied.code !== 0) throw commandFailure('Sibling copy failed', siblingsCopied);
+        if (siblingsCopied.code !== 0) throw commandFailure('sibling-copy','Sibling copy failed', siblingsCopied);
       }
       rsyncDone({shipMode:delta?'delta':'full',fileCount:transferCount,bytesSent:transferBytes,deltaFileCount:delta?selected.length:0,deltaBytes:delta?delta.deltaBytes:0,...(delta?{presyncClaimed:{count:presynced?.count??0,bytes:presynced?.bytes??0}}:{})});
       expected = {v:1,nonce,run,inputDigest,argvDigest:digestArgv(argv),lock,manifestDigest:wireDigest,...(manifest.siblings ? {siblingShas:siblingShas(wire)} : {})};
