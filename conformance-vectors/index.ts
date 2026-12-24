@@ -29,6 +29,7 @@ export { cardSuite } from './card.vectors.js';
 export { progressSuite } from './progress.vectors.js';
 export { meterSuite } from './meter.vectors.js';
 export { disclosureSuite } from './disclosure.vectors.js';
+export { detailPanelSuite } from './detail-panel.vectors.js';
 // The Doc Spec suite (#1163) is a pure (manifest, cases) → DocsSite golden-vector suite, a different shape
 // from the interaction-script ConformanceVectorSuite — exported on its own, not in `conformanceSuites`.
 export { webdocsDocSpecSuite, assertDocSpecSuite, DocSpecSchemaError } from './webdocs.vectors.js';
@@ -67,6 +68,7 @@ import { cardSuite } from './card.vectors.js';
 import { progressSuite } from './progress.vectors.js';
 import { meterSuite } from './meter.vectors.js';
 import { disclosureSuite } from './disclosure.vectors.js';
+import { detailPanelSuite } from './detail-panel.vectors.js';
 
 /** The registry of shipped per-standard suites — what the #899 driver enumerates. */
 export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
@@ -90,4 +92,5 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   progressSuite,
   meterSuite,
   disclosureSuite,
+  detailPanelSuite,
 ];
