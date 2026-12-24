@@ -37,7 +37,7 @@ on every push to `main`:
 3. Builds the WE site (`npm run build:docs`, **not** `npm run build` — the demo build (`build:demo` →
    `vite build`) resolves an alias graph into the sibling FUI repo that a bare single-repo checkout can't
    provide; the public gated site is the self-contained Eleventy docs build).
-4. Deploys via `cloudflare/wrangler-action@v3` (`command: deploy`), pinned to `wranglerVersion: "4.106.0"`
+4. Deploys via `cloudflare/wrangler-action` (named by commit id in the workflow, `command: deploy`), pinned to `wranglerVersion: "4.106.0"`
    — the version verified to honor `run_worker_first = ["/*"]` (see `we:wrangler.toml`'s comment: an
    earlier boolean form leaked ungated content).
 
