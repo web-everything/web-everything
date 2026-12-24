@@ -18,6 +18,11 @@
  *   <salvageRoot>/index.jsonl                              one line per salvaged lane (what, where, why)
  *   refs/salvage/lane-N-<stamp>-head / -wip                 also kept in the lane's own repo
  *
+ * Every run makes its OWN `<stamp>` folder (a second run in the same second takes the next free stamp). The patch
+ * is written by git straight into its file, so its size is not limited by this process. A run that fails removes
+ * that one folder (never another), journals `salvage-failed` once per failure + content, and throws the first
+ * error. The same content already saved completely is not saved again: the earlier record is returned.
+ *
  * A registered worktree under `<lane>/.claude/worktrees/` (litter from the bg-isolation EnterWorktree episode)
  * is snapshotted the same way (`...-wt-<name>-head/-wip`) into the SAME bundle, then removed with
  * `git worktree remove --force` + `git worktree prune` — never an `rm -rf`.
@@ -45,11 +50,14 @@ import { execFileSync } from 'node:child_process';
 import {
   mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, statSync, existsSync, realpathSync,
   readFileSync, readdirSync, lstatSync, copyFileSync, symlinkSync, readlinkSync, constants as fsConstants,
+  openSync, readSync, closeSync, fsyncSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, sep, dirname, relative } from 'node:path';
 import { LEASE_FILENAME } from './lane-lease.mjs';
 import { laneGitHardeningEnv, hardenLaneGitArgs } from './lane-git-hardening.mjs';
+import { journalLaneEvent, readLaneJournalTail, laneOfDir, LANE_JOURNAL_MAX_BYTES } from './lane-history.mjs';
 
 /** Env override for where salvage lands; default `~/.claude/lane-salvage` (the operator's manual location). */
 export const SALVAGE_DIR_ENV = 'WE_LANE_SALVAGE_DIR';
@@ -401,6 +409,7 @@ export function laneLivenessGate({
  * throwaway index gets HEAD + every tracked change + every untracked (non-ignored) file, written as a `wip`
  * commit whose parent is HEAD. Untracked nested repositories are excluded and returned as `nestedRepos`
  * (relative paths) for the caller to copy verbatim, including their git metadata and ignored content.
+ * Without `refs` nothing is written to the repository's refs (the caller names and writes them later).
  */
 export function snapshotWorkTree(dir, { refs, branchRef }) {
   const headSha = git(dir, ['rev-parse', 'HEAD']).trim();
@@ -413,6 +422,7 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
       catch (e) { if (e.code === 'ENOENT') return false; throw e; }
     });
   let wipSha = null;
+  let wipTree = null;
   if (paths.length) {
     const tmp = mkdtempSync(join(tmpdir(), 'lane-salvage-idx-'));
     try {
@@ -420,17 +430,23 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
       git(dir, ['read-tree', 'HEAD'], { env });
       git(dir, ['add', '-A', '--', '.', `:(exclude)${WORKTREE_LITTER_PREFIX.slice(0, -1)}`,
         ...nestedRepos.map((p) => `:(exclude,literal)${p}`)], { env });
-      const tree = git(dir, ['write-tree'], { env }).trim();
+      wipTree = git(dir, ['write-tree'], { env }).trim();
       wipSha = git(dir, ['-c', 'user.name=lane-salvage', '-c', 'user.email=lane-salvage@noreply.local',
-        'commit-tree', tree, '-p', headSha, '-m', `lane-salvage: uncommitted + untracked state of ${dir}`], { env }).trim();
+        'commit-tree', wipTree, '-p', headSha, '-m', `lane-salvage: uncommitted + untracked state of ${dir}`], { env }).trim();
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
   let aheadCount = 0;
   try { aheadCount = Number(git(dir, ['rev-list', '--count', `${branchRef}..${headSha}`]).trim()) || 0; } catch { aheadCount = 0; }
-  // Refs always go into the lane's shared repo (a worktree shares it), so one bundle carries everything.
-  git(dir, ['update-ref', refs.head, headSha]);
-  if (wipSha) git(dir, ['update-ref', refs.wip, wipSha]);
-  return { dir, headSha, wipSha, aheadCount, dirtyCount: paths.length, refs: { head: refs.head, wip: wipSha ? refs.wip : null }, nestedRepos };
+  const snapshot = { dir, headSha, wipSha, wipTree, aheadCount, dirtyCount: paths.length, refs: null, nestedRepos };
+  if (refs) writeSnapshotRefs(dir, snapshot, refs);
+  return snapshot;
+}
+
+/** Refs always go into the lane's shared repo (a worktree shares it), so one bundle carries everything. */
+function writeSnapshotRefs(dir, snapshot, refs) {
+  git(dir, ['update-ref', refs.head, snapshot.headSha]);
+  if (snapshot.wipSha) git(dir, ['update-ref', refs.wip, snapshot.wipSha]);
+  snapshot.refs = { head: refs.head, wip: snapshot.wipSha ? refs.wip : null };
 }
 
 /**
@@ -531,23 +547,152 @@ export function nestedGitMeta(repoDir) {
   return { gitdir: g.external ? g.dir : null, inTreeRel: g.external ? null : g.rel, commondir };
 }
 
+/** An earlier save is only reused while it is younger than this. The index expires rows after 14 days
+ *  (`salvage-index.mjs`), so a reused save always keeps at least a week. */
+export const SALVAGE_REUSE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+const worktreeSlug = (name) => String(name).replace(/[^A-Za-z0-9._-]/g, '_');
+
+/** A file's sha256, read in blocks (a patch can be far larger than a string may be). */
+function fileSha256(path) {
+  const hash = createHash('sha256');
+  const block = Buffer.alloc(1024 * 1024);
+  const fd = openSync(path, 'r');
+  try {
+    let n;
+    while ((n = readSync(fd, block, 0, block.length, null)) > 0) hash.update(block.subarray(0, n));
+  } finally { closeSync(fd); }
+  return hash.digest('hex');
+}
+
+/** git writes the patch straight into the new file: no size limit here, a non-zero exit throws, then flush. */
+function writePatch(dir, path, from, to) {
+  const fd = openSync(path, 'wx');
+  try {
+    if (to) git(dir, ['diff', '--binary', from, to], { stdio: ['ignore', fd, 'pipe'] });
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+}
+
+/** The run's own folder: `mkdir` must NOT find it there, so a second run in the same second takes the next stamp. */
+function claimOutDir(poolDir, now) {
+  mkdirSync(poolDir, { recursive: true });
+  for (let i = 0; i < 600; i++) {
+    const stamp = salvageStamp(new Date(now.getTime() + i * 1000));
+    const outDir = join(poolDir, stamp);
+    try { mkdirSync(outDir); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+    return { stamp, outDir };
+  }
+  throw new Error(`no free salvage folder under ${poolDir}`);
+}
+
+/** Remove the unfinished folder this run made — only if that path still is that very folder, not a link or a new one. */
+function removeOwnDir(outDir, made) {
+  const st = lstatSync(outDir);
+  if (st.isDirectory() && st.dev === made.dev && st.ino === made.ino) rmSync(outDir, { recursive: true, force: true });
+}
+
+/** The bundle's objects, read and checked whole. `git bundle verify` alone only checks the header and the
+ *  prerequisites, so it passes a damaged pack; `unbundle` into a throwaway object store checks the pack itself. */
+function verifyBundleContent(dir, bundle) {
+  git(dir, ['bundle', 'verify', bundle]);
+  const objects = resolve(dir, git(dir, ['rev-parse', '--git-path', 'objects']).trim());
+  const tmp = mkdtempSync(join(tmpdir(), 'lane-salvage-verify-'));
+  try {
+    mkdirSync(join(tmp, 'pack'));
+    git(dir, ['bundle', 'unbundle', bundle], { env: { ...process.env, GIT_OBJECT_DIRECTORY: tmp, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects } });
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+/** Does this index row hold ALL of the content found now? Any doubt (a throw included) is "no". */
+function isCompleteSave(row, { dir, lane, salvageRoot, pool, snapshots, bundled }) {
+  const outDir = join(salvageRoot, pool, row.stamp);
+  if (row.outDir !== outDir || !lstatSync(outDir).isDirectory()) return false;
+  if (row.litter.length || row.nestedRepos.length) return false;
+  if (row.snapshots.length !== snapshots.length || row.patches.length !== snapshots.length) return false;
+  const prefix = join(outDir, `lane-${lane}`);
+  for (const s of snapshots) {
+    const worktree = s.worktree ?? null;
+    const i = row.snapshots.findIndex((o) => o.worktree === worktree);
+    const old = row.snapshots[i];
+    if (!old || old.headSha !== s.headSha || !old.wipSha !== !s.wipSha) return false;
+    const p = worktree ? `${prefix}.wt-${worktreeSlug(worktree)}` : prefix;
+    const patch = `${p}.uncommitted.patch`;
+    if (row.patches[i] !== patch || !lstatSync(patch).isFile() || !lstatSync(`${p}.unpushed.txt`).isFile()) return false;
+    if (fileSha256(patch) !== row.patchSha256[i]) return false;
+  }
+  if (!bundled.length) return true;
+  const bundle = `${prefix}.bundle`;
+  if (row.bundle !== bundle || !lstatSync(bundle).isFile()) return false;
+  const heads = new Map(git(dir, ['bundle', 'list-heads', bundle]).split('\n').filter(Boolean)
+    .map((line) => line.split(' ').reverse()));
+  for (const b of bundled) {
+    const old = heads.get(`refs/salvage/lane-${lane}-${row.stamp}${b.suffix}`);
+    if (!old) return false;
+    // A snapshot commit carries its own time, so it is compared by tree; every other commit must be the same one.
+    if (b.tree ? git(dir, ['rev-parse', `${old}^{tree}`]).trim() !== b.tree : old !== b.sha) return false;
+  }
+  verifyBundleContent(dir, bundle);
+  return true;
+}
+
+/** The newest index row of this pool and lane that already holds this content completely, or `null`. */
+function findCompleteSave({ salvageRoot, pool, lane, now, ...found }) {
+  let lines;
+  try { lines = readFileSync(salvageIndexPath(salvageRoot), 'utf8').split('\n'); } catch { return null; }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      if (!lines[i]) continue;
+      const row = JSON.parse(lines[i]);
+      if (row.pool !== pool || String(row.lane) !== String(lane) || row.expired || row.head !== found.snapshots[0].headSha) continue;
+      const age = now.getTime() - Date.parse(row.ts);
+      if (!(age >= 0 && age < SALVAGE_REUSE_MAX_AGE_MS)) continue;
+      if (isCompleteSave(row, { ...found, salvageRoot, pool, lane })) return row;
+    } catch { /* any doubt: this row proves nothing */ }
+  }
+  return null;
+}
+
+/** Journal a failed save ONCE per lane, failure and content (stamps, shas and temp names change every pass). */
+function tellSalvageFailure(dir, content, error) {
+  const where = laneOfDir(dir);
+  if (!where) return;
+  const first = String(error?.message || error).split('\n')[0]
+    .replace(/\d{8}-\d{6}/g, '<stamp>').replace(/[0-9a-f]{40,64}/g, '<sha>').replace(/lane-salvage-[a-z]+-\w{6}/g, '<tmp>');
+  const salvageKey = createHash('sha256').update(JSON.stringify([first, error?.status ?? null, content])).digest('hex');
+  const told = readLaneJournalTail(where.poolDir, { maxBytes: LANE_JOURNAL_MAX_BYTES })
+    .some((e) => e?.action === 'salvage-failed' && e.lane === where.lane && e.salvageKey === salvageKey);
+  if (told) return;
+  const cause = String(error?.stderr || '').trim().split('\n').pop().slice(0, 300);
+  journalLaneEvent(dir, {
+    action: 'salvage-failed', salvageKey, loud: true,
+    reason: `lane salvage failed, lane not reset: ${first.slice(0, 300)}${cause ? ` | ${cause}` : ''}`,
+  });
+}
+
 /**
  * Salvage a whole lane: snapshot the lane + every litter worktree, copy every UNREGISTERED
  * `.claude/worktrees/` item verbatim (#4273 — it cannot be captured as a git ref; it isn't one), write
  * bundle/patch/unpushed files, VERIFY the bundle carries every salvage ref, and append an index line. Throws
  * on any failure — the caller must not reset a lane whose salvage did not verify. Does NOT remove worktrees
- * or reset (see {@link removeLitterWorktrees}).
+ * or reset (see {@link removeLitterWorktrees}). When an earlier row already holds the same content completely,
+ * that row is returned and nothing new is written.
  * @returns {{stamp:string, outDir:string, bundle:(string|null), refs:string[], snapshots:object[], worktrees:object[], litter:object[]}}
  */
-export function salvageLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false }) {
-  const stamp = salvageStamp(now);
-  const outDir = join(salvageRoot, pool, stamp);
-  mkdirSync(outDir, { recursive: true });
+export function salvageLane(options) {
+  const found = { content: null };
+  try { return saveLane(options, found); }
+  catch (error) {
+    try { tellSalvageFailure(options.dir, found.content, error); } catch { /* the first error is the one thrown */ }
+    throw error;
+  }
+}
+
+function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false }, found) {
   const worktrees = listLitterWorktrees(dir);
   const litter = listUnregisteredWorktreeLitter(dir);
-  const snapshots = [snapshotWorkTree(dir, { refs: salvageRefNames({ lane, stamp }), branchRef })];
+  const snapshots = [snapshotWorkTree(dir, { branchRef })];
   for (const w of worktrees) {
-    const refs = salvageRefNames({ lane, stamp, worktree: w.name });
     try { lstatSync(w.path); } catch (e) {
       if (e.code !== 'ENOENT') throw e;
       // Stale registration: its recorded HEAD can still live in the lane's shared object database.
@@ -555,35 +700,57 @@ export function salvageLane({ dir, lane, pool, branchRef, salvageRoot = resolveS
       try { git(dir, ['cat-file', '-e', w.head]); } catch (e) { if (e?.status === 1) continue; throw e; } // only a genuinely absent object is skippable
       const aheadCount = Number(git(dir, ['rev-list', '--count', `${branchRef}..${w.head}`]).trim());
       if (aheadCount > 0) {
-        git(dir, ['update-ref', refs.head, w.head]);
-        snapshots.push({ worktree: w.name, dir: w.path, headSha: w.head, wipSha: null, aheadCount, dirtyCount: 0, refs: { head: refs.head, wip: null }, nestedRepos: [] });
+        snapshots.push({ worktree: w.name, dir: w.path, headSha: w.head, wipSha: null, wipTree: null, aheadCount, dirtyCount: 0, refs: null, nestedRepos: [] });
       }
       continue;
     }
-    snapshots.push({ worktree: w.name, ...snapshotWorkTree(w.path, { refs, branchRef }) });
+    snapshots.push({ worktree: w.name, ...snapshotWorkTree(w.path, { branchRef }) });
   }
   // Only refs with content not already on origin/<branch> go in the bundle (an all-prerequisite ref would make
   // git refuse or silently drop it). Prerequisites are origin/<branch> commits — never force-pushed, always fetchable.
-  const bundleRefs = [];
+  // Each is named by the suffix its ref takes after `refs/salvage/lane-N-<stamp>`.
+  const bundled = [];
   for (const s of snapshots) {
-    if (s.aheadCount > 0) bundleRefs.push({ ref: s.refs.head, sha: s.headSha });
-    if (s.refs.wip) bundleRefs.push({ ref: s.refs.wip, sha: s.wipSha });
+    const wt = s.worktree ? `-wt-${worktreeSlug(s.worktree)}` : '';
+    if (s.aheadCount > 0) bundled.push({ suffix: `${wt}-head`, sha: s.headSha });
+    if (s.wipSha) bundled.push({ suffix: `${wt}-wip`, sha: s.wipSha, tree: s.wipTree });
   }
   // A clone about to be DELETED (not just reset) also carries every local branch / stash with commits no remote
   // ref has — those die with the directory otherwise.
+  const localRefs = [];
   if (includeLocalBranches) {
-    const { head } = salvageRefNames({ lane, stamp });
-    const base = head.replace(/-head$/, '');
     for (const line of git(dir, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/stash']).split('\n').filter(Boolean)) {
       const [sha, ref] = line.split(' ');
       let unique = 0;
       try { unique = Number(git(dir, ['rev-list', '--count', sha, '--not', '--remotes']).trim()) || 0; } catch { unique = 0; }
-      if (!unique || bundleRefs.some((r) => r.sha === sha)) continue;
-      const salvRef = `${base}-ref-${ref.replace(/^refs\//, '').replace(/[^A-Za-z0-9._-]/g, '_')}`;
-      git(dir, ['update-ref', salvRef, sha]);
-      bundleRefs.push({ ref: salvRef, sha });
+      if (!unique || bundled.some((r) => r.sha === sha)) continue;
+      const local = { suffix: `-ref-${ref.replace(/^refs\//, '').replace(/[^A-Za-z0-9._-]/g, '_')}`, sha };
+      localRefs.push(local);
+      bundled.push(local);
     }
   }
+  found.content = [snapshots.map((s) => [s.worktree ?? null, s.headSha, s.wipTree]), localRefs.map((r) => r.sha), litter.map((i) => i.rel)];
+  if (!litter.length && snapshots.every((s) => !s.nestedRepos.length)) {
+    const saved = findCompleteSave({ dir, salvageRoot, pool, lane, now, snapshots, bundled });
+    if (saved) return { ...saved, worktrees };
+  }
+  const { stamp, outDir } = claimOutDir(join(salvageRoot, pool), now);
+  let made = null;
+  try {
+    made = lstatSync(outDir);
+    return writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, meta, stamp, outDir, worktrees, litter, snapshots, bundled, localRefs });
+  } catch (error) {
+    try { removeOwnDir(outDir, made); } catch { /* the first error is the one thrown */ }
+    throw error;
+  }
+}
+
+/** Everything written into this run's folder, then the index row. */
+function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, meta, stamp, outDir, worktrees, litter, snapshots, bundled, localRefs }) {
+  for (const s of snapshots) writeSnapshotRefs(dir, s, salvageRefNames({ lane, stamp, worktree: s.worktree ?? null }));
+  const base = `refs/salvage/lane-${lane}-${stamp}`;
+  for (const local of localRefs) git(dir, ['update-ref', `${base}${local.suffix}`, local.sha]);
+  const bundleRefs = bundled.map((b) => ({ ref: `${base}${b.suffix}`, sha: b.sha }));
   const prefix = join(outDir, `lane-${lane}`);
   const nestedCopies = snapshots.flatMap((s) => (s.nestedRepos || []).map((p) => {
     // Keep the lane-relative layout for worktree content too, avoiding collisions with the main tree.
@@ -634,11 +801,12 @@ export function salvageLane({ dir, lane, pool, branchRef, salvageRoot = resolveS
       if (!heads.includes(`${r.sha} ${r.ref}`)) throw new Error(`salvage bundle ${bundle} is missing ${r.ref} (${r.sha}) — not resetting lane-${lane}`);
     }
   }
-  for (const s of snapshots) {
-    const p = s.worktree ? `${prefix}.wt-${String(s.worktree).replace(/[^A-Za-z0-9._-]/g, '_')}` : prefix;
-    writeFileSync(`${p}.uncommitted.patch`, s.wipSha ? git(dir, ['diff', '--binary', s.headSha, s.wipSha]) : '');
+  const patches = snapshots.map((s) => {
+    const p = s.worktree ? `${prefix}.wt-${worktreeSlug(s.worktree)}` : prefix;
+    writePatch(dir, `${p}.uncommitted.patch`, s.headSha, s.wipSha);
     writeFileSync(`${p}.unpushed.txt`, s.aheadCount ? git(dir, ['log', '--oneline', `${branchRef}..${s.headSha}`]) : '');
-  }
+    return `${p}.uncommitted.patch`;
+  });
   const changedFiles = new Set();
   for (const s of snapshots) {
     const tip = s.wipSha || s.headSha;
@@ -656,10 +824,11 @@ export function salvageLane({ dir, lane, pool, branchRef, salvageRoot = resolveS
     localRefs: snapshots.flatMap((s) => [s.refs.head, s.refs.wip].filter(Boolean)),
     snapshots: snapshots.map((s) => ({ worktree: s.worktree ?? null, headSha: s.headSha, wipSha: s.wipSha, aheadCount: s.aheadCount, dirtyCount: s.dirtyCount })),
     changedFiles: [...changedFiles].sort(),
-    patches: snapshots.map((s) => `${s.worktree ? `${prefix}.wt-${String(s.worktree).replace(/[^A-Za-z0-9._-]/g, '_')}` : prefix}.uncommitted.patch`),
+    patches,
     litter: litterCopies,
   });
   record.nestedRepos = nestedCopies;
+  record.patchSha256 = patches.map(fileSha256);
   appendSalvageIndex(salvageRoot, record);
   return { ...record, worktrees };
 }
