@@ -354,3 +354,77 @@ describe('merge_group card-only light path', () => {
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 });
+
+
+describe('spec tier (opt-in)', () => {
+  const raw = (path = 'src/_data/intents/x.json', status = 'M', old = '100644', mode = '100644') =>
+    `:${old} ${mode} ${'a'.repeat(40)} ${'b'.repeat(40)} ${status}\0${path}\0`;
+
+  it('allows only the named one-level spec registries and JSON filenames', async () => {
+    const { isSpecDataPath } = await import('../ci-card-only.mjs');
+    for (const registry of ['adapters', 'analytics', 'assemblerPresets', 'blocks', 'designSystems', 'expressiveAssets', 'intents', 'isolationStrategies', 'normativeSpecs', 'plugs', 'protocols', 'references', 'renderStrategies', 'researchTopics', 'resources', 'semantics', 'states']) {
+      expect(isSpecDataPath(`src/_data/${registry}/a-1.x.json`)).toBe(true);
+    }
+    for (const path of [null, 1, '', 'src/_data/backlog.js', 'src/_data/foo.cjs', 'src/_data/intents/x.mjs', 'src/_data/projects/x.json', 'src/_data/demos/x.json', 'src/_data/capabilities/x.json', 'src/_data/capabilityMatrix.json', 'src/_data/adapters/_groups.json', 'src/_data/intents/a/b.json', 'src/_data/intents/x.json\n']) {
+      expect(isSpecDataPath(path)).toBe(false);
+    }
+  });
+
+  it('strict parser accepts additions/modifications with spec plus cards/docs', async () => {
+    const { isSpecOnlyRawDiff } = await import('../ci-card-only.mjs');
+    expect(isSpecOnlyRawDiff(raw() + raw('README.md') + raw('backlog/1-x.md', 'A', '000000'))).toBe(true);
+    expect(isSpecOnlyRawDiff(raw('src/_data/blocks/new.json', 'A', '000000'))).toBe(true);
+  });
+
+  it('strict parser refuses malformed, oversized, empty, non-regular and non-spec evidence; full-suite fallback', async () => {
+    const { isSpecOnlyRawDiff } = await import('../ci-card-only.mjs');
+    for (const input of [undefined, '', raw().slice(0, -1), raw().replace(' M\0', ' M\n\0'), raw() + 'odd\0', raw().repeat(1001), raw('src/_data/intents/' + 'x'.repeat(256 * 1024) + '.json'), raw('scripts/x.mjs'), raw('README.md'), raw(undefined, 'D'), raw(undefined, 'T'), raw(undefined, 'R100'), raw(undefined, 'M', '120000', '120000'), raw(undefined, 'M', '160000', '160000'), raw(undefined, 'M', '100644', '100755'), raw(undefined, 'A'), raw().replace('a'.repeat(40), 'oops')]) {
+      expect(isSpecOnlyRawDiff(input)).toBe(false);
+    }
+  });
+
+  function fixture(run) {
+    const cwd = mkdtempSync(join(tmpdir(), 'spec-tier-'));
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' };
+    const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const write = (path, text = '{}') => { mkdirSync(dirname(join(cwd, path)), { recursive: true }); writeFileSync(join(cwd, path), text); };
+    const commit = () => { git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD'); };
+    try {
+      git('init', '-q', '-b', 'main');
+      write('src/_data/intents/x.json'); write('backlog/1-x.md'); write('scripts/x.json');
+      const base = commit();
+      const cli = (flags = ['--spec-tier=1'], event = 'pull_request', basis = base) => execFileSync(process.execPath,
+        [resolve(import.meta.dirname, '../ci-card-only.mjs'), `--event=${event}`, `--base=${basis}`, ...flags],
+        { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      return run({ git, write, commit, cli, cwd });
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  }
+
+  it('spec tier: a pull request of one intents JSON prints light=true and tier=spec', () => fixture(({ write, commit, cli }) => {
+    write('src/_data/intents/x.json', '{"changed":true}'); commit();
+    expect(cli()).toBe('light=true\ntier=spec\n');
+    write('src/_data/blocks/new.json'); commit();
+    expect(cli()).toBe('light=true\ntier=spec\n');
+    for (const flags of [[], ['--spec-tier='], ['--spec-tier=0'], ['--spec-tier=true'], ['--spec-tier= 1']]) expect(cli(flags)).toBe('light=false\n');
+    for (const event of ['merge_group', 'push', 'schedule']) expect(cli(['--spec-tier=1'], event)).toBe('light=false\n');
+    expect(cli(['--spec-tier=1', '--base-ref=main'])).toBe('light=false\n');
+    expect(cli(['--spec-tier=1'], 'pull_request', 'missing-history')).toBe('light=false\n');
+    write('scripts/code.mjs'); commit(); expect(cli()).toBe('light=false\n');
+  }));
+
+  it.each(['delete', 'rename', 'executable', 'symlink'])('refuses %s of spec evidence', (kind) => fixture(({ git, write, commit, cli, cwd }) => {
+    if (kind === 'delete') git('rm', 'src/_data/intents/x.json');
+    if (kind === 'rename') git('mv', 'scripts/x.json', 'src/_data/intents/new.json');
+    if (kind === 'executable') git('update-index', '--chmod=+x', 'src/_data/intents/x.json');
+    if (kind === 'symlink') { git('rm', 'src/_data/intents/x.json'); mkdirSync(join(cwd, 'src/_data/intents'), { recursive: true }); execFileSync(process.execPath, ['--input-type=module', '-e', "import {symlinkSync} from 'node:fs'; symlinkSync('missing', 'src/_data/intents/x.json');"], { cwd }); }
+    if (kind === 'executable') git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'mode');
+    else commit();
+    expect(cli()).toBe('light=false\n');
+  }));
+
+  it.each(['card', 'docs', 'deleted-card'])('retains legacy output for %s when the strict pass declines', (kind) => fixture(({ git, write, commit, cli }) => {
+    if (kind === 'deleted-card') git('rm', 'backlog/1-x.md');
+    else write(kind === 'card' ? 'backlog/1-x.md' : 'docs/a.md', 'changed');
+    commit(); expect(cli()).toBe(cli([])); expect(cli()).toBe('light=true\n');
+  }));
+});

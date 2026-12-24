@@ -82,13 +82,11 @@ function resolveFile(base) {
 
 const toRel = (repoRoot, abs) => relative(repoRoot, abs).split(sep).join('/');
 
-/**
- * Does `testFile` (repo-relative) reach a covered file ? `cache` memoises per-module
- * edges so the whole suite is scanned once. Returns { reaches, via } with a short reason for the report.
+/** Cached per-file path scan shared by coverage reach and the spec test picker.
+ * Unreadable source is opaque; callers requiring readable evidence must also read it themselves.
  */
-export function createReach({ repoRoot = REPO_ROOT, isCovered }) {
-  const edges = new Map(); // rel -> { deps: string[], opaque: boolean }
-
+export function createPathScan({ repoRoot = REPO_ROOT } = {}) {
+  const edges = new Map();
   function scan(rel) {
     if (edges.has(rel)) return edges.get(rel);
     const info = { deps: [], opaque: false };
@@ -114,6 +112,13 @@ export function createReach({ repoRoot = REPO_ROOT, isCovered }) {
     }
     return info;
   }
+
+  return scan;
+}
+
+/** Does a repo-relative test reach a covered file? */
+export function createReach({ repoRoot = REPO_ROOT, isCovered }) {
+  const scan = createPathScan({ repoRoot });
 
   return function reach(testRel) {
     const seen = new Set([testRel]);
