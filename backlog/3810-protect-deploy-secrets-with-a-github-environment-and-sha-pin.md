@@ -16,6 +16,12 @@ Protect production deploy credentials with a GitHub `production` environment res
 
 ## Progress
 
+**2026-12-24, Web Everything action pins (step WE-3810-PIN-ACTIONS).** The deploy workflow names `actions/checkout` (v4.4.0, both checkouts), `actions/setup-node` (v4.4.0) and `cloudflare/wrangler-action` (v3.15.0) by full commit id, and `we:scripts/__tests__/deploy-security.test.mjs` holds that rule.
+
+- **Already true on main, so the text below is out of date on it:** the Web Everything deploy job declares `environment: production`. Outside the repository, a read-only API call the same day showed that the environment exists and allows the branch `main` only.
+- **Left on this card:** the Plateau slice (environment and pins); where each repository stores its production credentials (environment or repository level, not checked here); tests for the environment binding and the admission checks; the live proofs.
+- **Updates of the pins:** no Dependabot or Renovate configuration is in this repository, so the pins stay until someone changes them.
+
 Prepared against WE `32240fa1b0c13d0c848b496fa295be97892e1390` and Plateau `5e483a481602a512aaa9aacecac1118203a7b965`. Paths beginning `we:../plateau-app/` denote the Plateau source inspected in the primary checkout; machine-readable scope retains the canonical `plateau:` locus.
 
 - **Old premise:** three Plateau repository secrets, mutable Action tags, and an identical WE gap; scope named only two workflows. **Corrected:** Plateau also supplies `WIP_PUBLISH_TOKEN`, the account ID and the sibling read token (we:../plateau-app/.github/workflows/deploy.yml:27-35, :149, :176-202, :264-269). WE consumes the sibling read token, Cloudflare token and account ID (we:.github/workflows/deploy.yml:164, :192-193); do not invent WE gate-secret uploads from Plateau's behavior. Plateau explicitly documents the distinction at we:../plateau-app/.github/workflows/deploy.yml:34-35.
