@@ -1,0 +1,86 @@
+/**
+ * The self-refreshing page suite (QR-1 to QR-4): it is well formed, a sample page that keeps the rules passes every
+ * case, and each case fails on its own faulty sample. No real implementation is graded here.
+ */
+import { describe, it, expect } from 'vitest';
+import { assertConformanceSuite } from '../schema.js';
+import { queryRefreshSuite } from '../query-refresh.vectors.js';
+import { faultsFor, runVector, type Fault, type SampleOptions } from './query-refresh.fixture.js';
+
+const short = (id: string) => id.replace('query-refresh/', '');
+const expected = (expectation: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(expectation).filter(([key]) => key !== 'matchers'));
+
+/** Pages that keep the rules in different ways, at both ends of the declared time and between. */
+const rightPages: SampleOptions[] = [
+  { saidWithin: 0 },
+  { saidWithin: 60 },
+  { saidWithin: 7, retryFor: 7 },
+  { saidWithin: 25, retryFor: 25 },
+  { saidWithin: 60, retryFor: 60 },
+  { saidWithin: 0, serverFilter: true },
+  { saidWithin: 0, readsWhilePaused: true },
+  { saidWithin: 0, readsOnReturn: true },
+  { saidWithin: 0, readsOnChoose: true },
+  { saidWithin: 0, slowestEvery: 120 },
+  { saidWithin: 60, slowestEvery: 3600 },
+  { saidWithin: 0, lostNoticedAfter: 30 },
+  { saidWithin: 0, announceDelay: 1, lostNoticedAfter: 30, answersAfter: 5 },
+  { saidWithin: 7, retryFor: 6, announceDelay: 1, answersAfter: 4 },
+  { saidWithin: 0, handWithin: 0 },
+  { saidWithin: 0, holdsWhileFiltering: true },
+  {
+    saidWithin: 7, retryFor: 7, slowestEvery: 120, lostNoticedAfter: 30, announceDelay: 1, answersAfter: 5,
+    serverFilter: true, readsWhilePaused: true, readsOnReturn: true, readsOnChoose: true,
+  },
+];
+
+describe('query-refresh conformance vectors', () => {
+  it('the suite is well-formed', () => {
+    expect(() => assertConformanceSuite(queryRefreshSuite)).not.toThrow();
+  });
+
+  it('every case has faulty samples, and every key of every case is broken by one of its own', () => {
+    expect(Object.keys(faultsFor).sort()).toEqual(queryRefreshSuite.vectors.map((v) => short(v.id)).sort());
+    for (const vector of queryRefreshSuite.vectors) {
+      const broken = new Set(Object.values(faultsFor[short(vector.id)]).flat());
+      expect([...broken].sort(), vector.id).toEqual([...vector.observeVia].sort());
+    }
+  });
+
+  it('every rule has a case', () => {
+    for (const rule of ['QR-1', 'QR-2', 'QR-3', 'QR-4']) {
+      expect(queryRefreshSuite.vectors.some((v) => v.description?.includes(rule)), rule).toBe(true);
+    }
+  });
+
+  for (const vector of queryRefreshSuite.vectors) {
+    it(`${short(vector.id)}: passes on every sample page that keeps the rules`, () => {
+      for (const page of rightPages) {
+        expect(runVector(vector, undefined, page), JSON.stringify(page)).toEqual(expected(vector.expect));
+      }
+    });
+
+    it(`${short(vector.id)}: each faulty sample breaks its own keys, at both ends of the declared time`, () => {
+      for (const [fault, keys] of Object.entries(faultsFor[short(vector.id)])) {
+        for (const saidWithin of [0, 60]) {
+          const got = runVector(vector, fault as Fault, { saidWithin });
+          const broken = vector.observeVia.filter(
+            (key) => JSON.stringify(got[key]) !== JSON.stringify(vector.expect[key]),
+          );
+          expect(broken.sort(), `${fault} ${saidWithin}`).toEqual([...keys!].sort());
+        }
+      }
+    });
+  }
+
+  it('a page that says a failure 2 s after the time it declares does not pass, by itself or by hand', () => {
+    for (const id of ['said/failure-keeps-data-and-time', 'quiet/failing-said-in-time', 'quiet/failing-again-by-hand']) {
+      const vector = queryRefreshSuite.vectors.find((v) => short(v.id) === id)!;
+      for (const saidWithin of [0, 7, 58]) {
+        const late = runVector(vector, undefined, { saidWithin, retryFor: saidWithin + 2 });
+        expect(late, `${id} ${saidWithin}`).not.toEqual(expected(vector.expect));
+      }
+    }
+  });
+});
