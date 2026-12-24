@@ -57,5 +57,12 @@ export const meterSuite: ConformanceVectorSuite = {
       expect: { role: 'meter', name: '<img src=x>', noElement: ['img'], matchers: { noElement: 'deep-equal' } },
       observeVia: ['role', 'name', 'noElement'],
     },
+    {
+      id: 'meter/name/hidden-from-sight', contract,
+      description: 'Faulty samples: a part that ignores label-hidden, one that leaves the name out, and one that hides its words with the name.',
+      steps: [{ do: 'render', attributes: { label: 'Disk', 'label-hidden': '', value: '7', max: '4' } }],
+      expect: { role: 'meter', name: 'Disk', text: ['7'], noText: ['Disk'], matchers: { text: 'deep-equal', noText: 'deep-equal' } },
+      observeVia: ['role', 'name', 'text', 'noText'],
+    },
   ],
 };

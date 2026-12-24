@@ -40,6 +40,8 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `hiddenFromAt` | that piece is hidden from assistive technology |
 | `noElement` | the part contains no element of this tag name |
 
+Words that are hidden from sight only are not visible text. They can still be part of the accessible name.
+
 **Two lists of their own.** `expandedEach` returns, for every part built and in order, whether it is open.
 `missingWords` returns the given texts when the piece with `data-missing` says something in words other than
 them, and an empty list when it does not. The piece need not show the given texts: for a part that says only that the

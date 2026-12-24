@@ -17,7 +17,8 @@
   "attributes": [
     { "name": "value", "type": "number", "description": "How far the task has come. Without it the bar has no value." },
     { "name": "max", "type": "number", "description": "The end of the task. Default 1." },
-    { "name": "label", "type": "string", "description": "The visible name. Required unless the part is hidden from assistive technology." },
+    { "name": "label", "type": "string", "description": "The name, visible unless label-hidden is set. Required unless the part is hidden from assistive technology." },
+    { "name": "label-hidden", "type": "boolean", "description": "Hides the name from sight only. Use it only where words in sight beside the part name the same thing." },
     { "name": "valuetext", "type": "string", "description": "The reading in words, for assistive technology." }
   ],
   "webStandards": {
