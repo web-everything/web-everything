@@ -529,7 +529,9 @@ declare const customComments: CustomCommentRegistry;
             <code>href="{{ '{{' }}a{{ '}}' }}&amp;{{ '{{' }}b{{ '}}' }}"</code> is written with <code>&amp;amp;</code>, or the values
             <code>javascript</code> and <code>colon;…</code> would become a script link. Data containing expression delimiters such as
             <code>{% raw %}{{otherField}}{% endraw %}</code> MUST remain literal text: neither the server nor the
-            hydrating client may parse server-emitted values or keys as expressions, including during an explicit upgrade.
+            hydrating client may parse server-emitted values or keys as expressions. An explicit upgrade skips them inside a
+            region and in an attribute that a <code>data-bind-*</code> attribute names, but it can't recognise them elsewhere; see &quot;Values stay literal&quot; in
+            <a href="/projects/webexpressions/#ssr-hydration-expectations">Client Hydration Expectations</a>.
             Escaping does not make a value safe everywhere: the items &quot;Addresses are checked&quot; and
             &quot;Some places take no value&quot; say where a value is checked and where none may stand.
         </li>

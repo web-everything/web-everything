@@ -287,12 +287,13 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
       const doc = new DOMParser().parseFromString(html, 'text/html');
       return doc.querySelector(selector)!.getAttribute('note');
     };
-    for (const [id, meant] of [
-      ['marker-option-cannot-end-marker', '--><img src="x"> --!> --- a&b \u00a9 &copy x & "'],
-      ['marker-option-one-line', 'a\tb\nc\nd\ne  it\'s'],
+    for (const [id, exact, meant] of [
+      ['marker-option-cannot-end-marker', String.raw`<!-- control:if condition="show" note="-&#45;&gt;&lt;img src=&quot;x&quot;&gt; -&#45;!&gt; -&#45;&#45; a&amp;b &copy; &amp;copy x &#38; &quot;" -->`, '--><img src="x"> --!> --- a&b \u00a9 &copy x & "'],
+      ['marker-option-one-line', String.raw`<!-- control:if condition="show" note="a&#9;b&#10;c&#10;d&#10;e  it's" lazy="" -->`, 'a\tb\nc\nd\ne  it\'s'],
     ]) {
       const golden = webdirectivesSsrSuite.vectors.find((x) => x.id === `webdirectives-ssr/if/${id}`)!;
       const [marker, ...rest] = golden.expectedHtml.split('\n');
+      expect(marker, id).toBe(exact);
       const written = /^<!-- control:if condition="show" note="([^"]*)"(?: lazy="")? -->$/.exec(marker)?.[1];
       expect(written, id).toBeDefined();
       expect(written, id).not.toMatch(/[<>\t\r]|--/);

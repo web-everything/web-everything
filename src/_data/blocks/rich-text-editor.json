@@ -3,7 +3,7 @@
   "name": "Rich Text Editor",
   "status": "concept",
   "type": "Component",
-  "summary": "The rich-text editing Block of the Web Editing standard (#618). Resolves the swappable CustomEditorEngineRegistry (editor-engine protocol, #629) — native-first contenteditable+InputEvent by default, with ProseMirror/Lexical/Slate/Quill registered as alternative engine impls behind the same interface. Implements the rich-text intent and composes the text-formatting intent (#630) for the formatting surface; composes the sanitizer plug (CustomSanitizerRegistry, #631) on paste so external HTML is normalized before it enters the document model. Decorations (active-format ranges, spellcheck/find marks) paint via the CSS Custom Highlight API by default — no <span> soup in the editable region.",
+  "summary": "The rich-text editing Block of the Web Editing standard (#618). Resolves the swappable CustomEditorEngineRegistry (editor-engine protocol, #629) — native-first contenteditable+InputEvent by default, with ProseMirror/Lexical/Slate/Quill registered as alternative engine impls behind the same interface. Implements the rich-text intent and composes the text-formatting intent (#630) for the formatting surface; composes the sanitizer plug (CustomSanitizerRegistry, #631) on every way in (a stored value, a paste, a drop, a command), so external HTML is normalized before it enters the document model. Decorations (active-format ranges, spellcheck/find marks) paint via the CSS Custom Highlight API by default — no <span> soup in the editable region.",
   "implementsIntent": "rich-text",
   "composesIntents": [
     "text-formatting"
@@ -40,9 +40,17 @@
       "description": "The editor resolves CustomEditorEngineRegistry; the native contenteditable+InputEvent engine is the default",
       "rationale": "editor-engine protocol (#629): swapping the native default for a ProseMirror/Lexical adapter leaves the document model untouched because the engine reads/writes the structured pivot, never a vendor doc format — the spec is the only lock."
     },
-    "sanitizeOnPaste": {
-      "description": "Pasted external HTML passes through the CustomSanitizerRegistry plug before entering the model",
-      "rationale": "Untrusted paste is the primary injection vector for a rich-text surface; routing it through the shared sanitizer plug (#631) keeps the policy swappable and consistent, not re-implemented per editor."
+    "sanitizeEveryWayIn": {
+      "description": "HTML passes through the CustomSanitizerRegistry plug before it enters the model: a value that the host sets, a paste, a drop, or a formatting command, unless the author declares the HTML trusted",
+      "rationale": "Someone else may have written the HTML that a user pastes or drops, and the HTML that the host loads from storage. Each way in is an injection vector; routing them all through the shared sanitizer plug (#631) keeps the policy swappable and consistent, not re-implemented per editor."
+    },
+    "trustIsSaidInCode": {
+      "description": "HTML that the author trusts goes in through its own method, `setTrustedValue(html)`; no attribute turns off the cleaning of `setValue`",
+      "rationale": "An attribute can come from data or be copied without a thought. A method with its own name is a decision that a reviewer can find."
+    },
+    "neverLoseStoredFormatting": {
+      "description": "When no sanitizer works, `setValue` with markup shows the text only, the editor is read-only, `value` returns exactly the stored string, and `valueUncleaned` is true",
+      "rationale": "Letting the HTML in would be unsafe. Letting only the text in and then saving it would delete the formatting for good. Read-only loses neither."
     },
     "formattingIsAComposedIntent": {
       "description": "The toolbar/formatting UX is the composed text-formatting intent (#630), not owned by this block",

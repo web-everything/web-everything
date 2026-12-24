@@ -179,9 +179,22 @@ case "$C" in
   end)
     case "$3" in 0|1) ;; *) no 'only exit code 0 or 1 can come from finished tests, so there is no run to end' ;; esac
     [ "$(last)" = "$N start $E" ] || no 'this is not the run that was started last'
-    log "end $E exit $3"; echo "TESTS ENDED ($E): exit $3"; exit "$3" ;;
+    log "end $E exit $3"; echo "TESTS ENDED ($E): exit $3"
+    [ "$3" = 0 ] || echo 'This is a caught error only if the output of the tests names a failed test.'
+    exit "$3" ;;
   *) no 'unknown command' ;;
 esac`;
+
+/** ONE-REVIEW-ONE-SMALL-TREE: how the juror gets its copy. The command and its answers are in scripts/review-copy.mjs. */
+const PROBE_COPY_RULE = [
+  'Make the tree with this line, in the checkout you started in:',
+  '`git clone --quiet --shared --no-checkout . "$TMPDIR/tree" && node scripts/review-copy.mjs tree <head commit>`',
+  'It ends with COPY READY. The tree is then exactly the head commit, it shares its disk space with that checkout, and the',
+  'node_modules link is in it. For the fresh tree below, write tree2 instead of tree, twice. Copies you make in another way take',
+  'full disk space each. Do not clone or fetch from GitHub: the checkout already holds the head commit, and a clone from',
+  'there takes minutes and 0.6 GB. If review-copy.mjs is missing or prints COPY FAILED, run',
+  '`git -C "$TMPDIR/tree" checkout --force --detach <head commit>`, and say in your summary that you did.',
+];
 
 export const PROBE_ONE_TREE_RULE = [
   'ONE TREE FOR PLANTED ERRORS. When you need to run code, make one copy of the repository, "$TMPDIR/tree", at the',
@@ -189,6 +202,7 @@ export const PROBE_ONE_TREE_RULE = [
   'not make more copies, full or partial, to run tests side by side. The only thing you may add to the tree during',
   'setup is a link named node_modules.',
   '',
+  ...PROBE_COPY_RULE, '',
   'Save the script below as "$TMPDIR/probe.sh". Change only its first line: put in the full head commit. It always',
   'uses the active tree: "$TMPDIR/tree", or "$TMPDIR/tree2" as soon as that exists. When the tree is ready, run',
   '`sh "$TMPDIR/probe.sh" save` once, and then `sh "$TMPDIR/probe.sh" check`.',
@@ -227,6 +241,14 @@ export const PROBE_ONE_TREE_RULE = [
 
 /** Probe copies are retained for the tmp-hygiene sweeper; the juror owns no deletion lifecycle. */
 export const PROBE_DIR_RULE = "Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp." + '\n\n' + PROBE_ONE_TREE_RULE;
+
+/** Repeat what review-copy.mjs said about each copy, so that a full-size or failed one shows in the output of the review run. */
+function tellCopies(dir, told, log) {
+  let lines = [];
+  try { lines = readFileSync(join(dir, 'own', 'copy.log'), 'utf8').split('\n').filter((line) => line.startsWith('COPY ')).slice(0, 20); } catch { /* no copy was made with it */ }
+  for (const line of lines.slice(told)) log(`judge-spawn: probe-dir ${basename(dir)} ${line.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 500)}`);
+  return Math.max(told, lines.length);
+}
 
 /** Allocate once, after validation. Failure leaves today's spawn behavior intact and names the reason. */
 function allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, lens, sessionId, log }) {
@@ -1213,6 +1235,7 @@ export async function judgeSpawn({
   timeoutMs ??= allowedTools?.length ? JUDGE_TOOL_TIMEOUT_MS : JUDGE_TIMEOUT_MS;
   const failedAttempts = [];
   let wallMs = 0;
+  let toldCopies = 0;
   for (let attempt = 1; attempt <= total; attempt += 1) {
     const thisSid = attempt === 1 ? sid : retrySessionId(sid, attempt);
     const argv = buildJudgeArgv({ mandate: spawnMandate, shape, model, effort, budget, sessionId: thisSid, allowedTools });
@@ -1280,6 +1303,7 @@ export async function judgeSpawn({
     });
 
     const thisAttemptMs = Date.now() - startedAt;
+    if (probeDir) toldCopies = tellCopies(probeDir, toldCopies, log);
     wallMs += thisAttemptMs;
     // A KILLED JUROR IS TRIED, NOT DISCARDED. The wall is a bound on runaway, and a juror that emitted its
     // answer and then failed to exit has produced a perfectly good review — the old code threw it away along

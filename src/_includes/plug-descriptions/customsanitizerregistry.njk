@@ -6,7 +6,7 @@
     untrusted markup to an allowed schema. The <strong>native <code>Element.setHTML()</code></strong> is the default —
     the platform floor — with a <strong>DOMPurify adapter</strong> as the production floor for engines that lack it
     (<a href="/backlog/590-graduate-rich-text-editing-the-webediting-project/">#590</a> Fork 7). The editor composes it
-    on the <code>insertFromPaste</code> path so pasted content can never inject script. Sanitizer ownership is
+    on every way in (a value that the host sets, a paste, a drop, a command), so none of them can inject script unless the author declared the HTML trusted. Sanitizer ownership is
     <a href="/projects/webvalidation/">Web Validation</a> (ratified default); Web Editing consumes it as a
     no-leakage client.
 </p>
@@ -42,8 +42,8 @@ interface CustomSanitizerRegistry extends CustomRegistry<CustomSanitizer> {
 <h3 id="design-decisions">Design Decisions</h3>
 <ul class="text-sm text-gray-600 list-disc pl-5">
     <li><strong>Native-first default.</strong> <code>Element.setHTML()</code> is the baseline; DOMPurify is an opt-in adapter, not the floor.</li>
-    <li><strong>Owned by validation, consumed by editing.</strong> Sanitization is input-invalidity territory (Web Validation); the editor is a no-leakage client (only safe HTML crosses the boundary).</li>
-    <li><strong>Composed on paste.</strong> The editor calls the resolved sanitizer on the <code>insertFromPaste</code> path; it is not a standalone editing concern.</li>
+    <li><strong>Owned by validation, consumed by editing.</strong> Sanitization is input-invalidity territory (Web Validation); the editor is a no-leakage client (it brings no cleaner of its own).</li>
+    <li><strong>Composed on every way in.</strong> The editor calls the resolved sanitizer for all HTML that enters it, unless the author declares the HTML trusted (see <a href="/blocks/rich-text-editor/#html-from-data">Rich Text Editor</a>); it is not a standalone editing concern.</li>
 </ul>
 
 <p class="text-sm text-gray-600 mt-4">
