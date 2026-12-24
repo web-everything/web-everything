@@ -1,4 +1,16 @@
 <h2>Record Table</h2>
+<h3 id="record-table-promise">What a reader always gets</h3>
+<ul>
+  <li>Every record given, in order, each value under its column's name, and what is missing said. These must hold on every platform and at every width. Only a search beside the table may hide records, and it says how many match (<a href="#rv-14">RV-14</a>).</li>
+  <li>Every column the host gave. A page may leave out a column whose values are all withheld, if it says what is withheld (<a href="#rv-15">RV-15</a>).</li>
+  <li>The table's name.</li>
+  <li>A figure with values missing says how many of how many.</li>
+  <li>A tone is a word or a shape, never colour alone, and assistive technology gets it in words.</li>
+  <li>A narrow screen may show a record as a row that opens. Every column's values stay reachable. Where a column leaves the layout or a record is a row that opens, the part says where the values are (<a href="#rt-8">RT-8</a>).</li>
+  <li>Missing and unreadable values: <a href="#rv-1">RV-1</a> and <a href="#rv-3">RV-3</a>.</li>
+</ul>
+<h3 id="record-table-web">On the web</h3>
+<p>The rest of this page is written for the web; <a href="/blocks/badge/#pp-6">PP-6</a> says which of it holds on every platform. <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply.</p>
 <p>A read-only table of records. The host has already chosen and ordered them. The host hands over one list of values per column. The table shows them and says what it cannot show.</p>
 <p>A table that sorts or filters is <a href="/blocks/data-table/">Data Table</a>, not this block.</p>
 
@@ -93,7 +105,7 @@
     </table>
     With <code>duration</code>, a text or number column reads seconds as a number that is not negative, or ready text.</li>
   <li id="rt-7"><strong>RT-7 Empty.</strong> With no record, the caption and column headers MUST stay and one cell across them says the <code>empty</code> text, or the part's own words for nothing. With no column, the part says the caption and that text. <code>empty-hidden</code> hides that text from sight only, and is for a page that says it itself beside the table.</li>
-  <li id="rt-8"><strong>RT-8 Narrow space.</strong> A <code>wide-only</code> column MAY leave the narrow layout only if its values can still be reached there. A narrow screen must not take facts away from its reader.</li>
+  <li id="rt-8"><strong>RT-8 Narrow space.</strong> A <code>wide-only</code> column MAY leave the narrow layout only if its values can still be reached there. A narrow screen must not take facts away from its reader. It MAY show a record as a row that opens to the rest of its values, each under its column's name. Every column's values MUST stay reachable. Where a column leaves the layout or a record is a row that opens, the part MUST say where the values are.</li>
   <li id="rt-9"><strong>RT-9 Trend lines.</strong> A trend line is decoration and is hidden from assistive technology. The cell's value MUST be text that says what the line shows. <code>trend-text-hidden</code> hides that text from sight only, never from assistive technology, and never hides a link, a state word or a missing value.</li>
   <li id="rt-10"><strong>RT-10 Trend gaps.</strong> A reading that is missing or cannot be drawn MUST leave a gap and MUST NOT be drawn as zero. A reading that was given and cannot be drawn MUST be said in the cell.</li>
 </ul>

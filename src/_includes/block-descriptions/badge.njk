@@ -1,4 +1,13 @@
 <h2>Badge</h2>
+<h3 id="badge-promise">What a reader always gets</h3>
+<ul>
+  <li>A state said in words. The words are enough on their own; a tone or a mark only repeats them.</li>
+  <li>Nothing to press.</li>
+  <li>With no words, nothing at all: no box, no colour, no mark.</li>
+  <li>A number of things is not a state badge (<a href="#bg-6">BG-6</a>).</li>
+</ul>
+<h3 id="badge-web">On the web</h3>
+<p>The rest of this page is written for the web; <a href="#pp-6">PP-6</a> says which of it holds on every platform. <a href="#pp-4">PP-4</a> (size of a control) and <a href="#pp-5">PP-5</a> (colours) apply.</p>
 <p>A short word or two that says a state, with a tone. It is not a control. It draws the <a href="/intents/status-indicator/">status indicator</a> intent as a <code>badge</code> or <code>pill</code>, display only.</p>
 <ul>
   <li>For a lifecycle state with the moves it allows, use <a href="/blocks/status-indicator/">Status Indicator</a>.</li>
@@ -7,11 +16,14 @@
 </ul>
 
 <h3 id="plain-part-rules">Rules for plain parts</h3>
-<p>These hold for Badge, <a href="/blocks/card/">Card</a>, <a href="/blocks/progress/">Progress</a>, <a href="/blocks/meter/">Meter</a> and <a href="/blocks/disclosure/">Disclosure</a>. <a href="/blocks/record-table/#rv-10">RV-10</a> (text is text) and <a href="/blocks/record-table/#rv-11">RV-11</a> (language and number form) hold for them too.</p>
+<p>These hold for Badge, <a href="/blocks/card/">Card</a>, <a href="/blocks/progress/">Progress</a>, <a href="/blocks/meter/">Meter</a> and <a href="/blocks/disclosure/">Disclosure</a>. <a href="/blocks/record-table/#rv-10">RV-10</a> (text is text) and <a href="/blocks/record-table/#rv-11">RV-11</a> (language and number form) hold for them too. <a href="#pp-4">PP-4</a> (size of a control), <a href="#pp-5">PP-5</a> (colours) and <a href="#pp-6">PP-6</a> (on the web) also hold for <a href="/blocks/tabs/">Tabs</a> and the <a href="/blocks/record-table/#record-values">record parts</a>.</p>
 <ul>
   <li id="pp-1"><strong>PP-1 Drawn once.</strong> A part is drawn once, from its attributes and, for a badge, its text, set before it is connected. The host defines the elements after the page is parsed, as for the <a href="/blocks/record-table/#record-host">record parts</a>. To change what a part was drawn from, the host replaces the part. What stands in the <code>body</code> of a card or a disclosure is the page's own, and the page MAY change it there.</li>
   <li id="pp-2"><strong>PP-2 Names for styling.</strong> The outermost element a part draws MUST carry <code>data-piece</code> with the part's name. The pieces inside carry the names listed on the part's page. <code>data-tone</code> and <code>data-missing</code> mean what they mean in <a href="/blocks/record-table/#rs-2">RS-2</a>, but <code>data-missing</code> stands on the piece that says it (<code>value</code> or <code>count</code>), not on an <code>absence</code> piece. A page MAY put its own class on a part's own tag and style that box (place, size, margin), or, where the tag has no box of its own, the outermost piece. What the part draws inside is styled only through these names, these attributes and the custom properties listed for the part; its class names and inner elements are private.</li>
   <li id="pp-3"><strong>PP-3 Never hidden.</strong> A page MUST NOT hide any word that a rule makes a part say (a badge's label, a note that a value is missing or unreadable, a value out of range, <em>{shown} of {count}</em>), or keep a part's name from assistive technology. It MAY hide a name from sight only when words visible beside the part name the same thing; the hidden name holds those words and MAY say more.</li>
+  <li id="pp-4"><strong>PP-4 Size of a control.</strong> What a reader presses MUST meet <a href="https://www.w3.org/TR/WCAG22/#target-size-minimum">WCAG 2.2 2.5.8 Target Size (Minimum)</a>: at least 24 by 24 CSS pixels, or one of its exceptions. On a platform without CSS pixels, the platform's own density-independent unit stands for them (<a href="https://www.w3.org/TR/wcag2ict-22/">WCAG2ICT</a>). A theme or a policy MAY ask for more, such as a platform's own advice (on iOS <a href="https://developer.apple.com/design/human-interface-guidelines/accessibility">44 points by default, with a stated minimum of 28</a>; on Android <a href="https://support.google.com/accessibility/android/answer/7101858">48 dp</a>) or a <a href="/intents/density/">density</a> level.</li>
+  <li id="pp-5"><strong>PP-5 Colours.</strong> A part takes its colours from named values. A theme or an organisation's policy MAY give a second set for dark. What each colour means, and the contrast that WCAG 2.2 AA asks, hold in both (<a href="/projects/webtheme/">Web Theme</a>).</li>
+  <li id="pp-6"><strong>PP-6 On the web.</strong> These pages are written for the web. What their rules say about words, values, order, what is kept and what is never hidden holds on every platform. So does what they say about links and where they lead (<a href="/blocks/record-table/#rv-6">RV-6</a> to <a href="/blocks/record-table/#rv-8">RV-8</a>), about language and time zone (<a href="/blocks/record-table/#rv-11">RV-11</a>, <a href="/blocks/record-table/#rv-12">RV-12</a>), and that colour is never alone (<a href="/blocks/record-table/#rv-5">RV-5</a>). Tags, attributes, roles, <code>data-</code> names, events, keys and style properties are the web's way; another platform uses its own, with the same result for the reader.</li>
 </ul>
 
 <h3 id="badge-rules">Badge rules</h3>
@@ -21,6 +33,7 @@
   <li id="bg-3"><strong>BG-3 Icon is text.</strong> <code>icon</code> MUST be written as text and never read as HTML: text that looks like markup is shown as it is.</li>
   <li id="bg-4"><strong>BG-4 No label.</strong> With no label, or one that is empty or only spaces, the part MUST draw nothing: no box, no colour, no mark. The host says that a value is missing.</li>
   <li id="bg-5"><strong>BG-5 No role.</strong> A badge has no role and no name of its own. Its label is read as ordinary text. A change that must be announced is the <a href="/intents/live-region-status/">live region status</a> intent's.</li>
+  <li id="bg-6"><strong>BG-6 Not a count.</strong> A state badge says a state in words. A number of things is a count, not a state. Counts are described where they stand: beside a section's name (<a href="/blocks/disclosure/#dc-3">DC-3</a>), beside a group's heading (<a href="/blocks/record-list/#rl-3">RL-3</a>) and, for the favicon, the page title and the app icon, in the <a href="/intents/notification-marker/">notification marker</a> intent.</li>
 </ul>
 <p>There are no events and no keyboard behaviour.</p>
 

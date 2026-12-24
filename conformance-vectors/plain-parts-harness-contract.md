@@ -77,8 +77,33 @@ nothing, although an element inside it has a role.
 A runner with a simulated DOM MAY not be able to see a role set through `ElementInternals`, or the native
 behaviour of `details`. Grade those vectors in a real browser and report them as not run elsewhere.
 
+## On another platform
+
+The keys below are read from the web's tags, attributes, roles and `data-` names. **Only the web can grade them:**
+`role`, `noRole`, `anyRole`, `noElement`, `noNativeValue`, `noTooltip`, `pieces`, `pieceWords`, `hiddenFromAt`,
+`tone`, `missing` and `missingWords`.
+
+A driver on another platform grades the other keys from what its reader gets and maps `attributes` to the inputs
+of its own part. Where a key speaks of "the element with the role", it means the element that a screen reader
+stops on for the part.
+
+Some things a platform may not have:
+
+- A key that it does not report is not graded either, for example `valueNow` where a value is only text, or
+  `heading` where a heading has no level.
+- A vector with an `Enter` or `Space` step needs a keyboard, and `focused` needs a focus. Without them such a
+  vector MAY be reported as not run.
+
+The runner takes the keys that are not graded out of `observeVia` and `expect` before it judges, and reports them.
+A result with keys not graded does not say that the part passes the vector. A vector with no key left is not graded.
+On another platform these are at least `card/heading/no-tooltip`, `disclosure/count/unreadable` and
+`disclosure/empty/says-so`; a person checks what the last two ask. The rules on the block pages still hold for
+what is not graded.
+
 ## Running them against an implementation
 
 The implementation writes one binding: `dispatch` maps `render` to its tag or factory and `activate` to the
 input, and `observe` returns the values above. A runner then drives each vector of the five suites and judges
-it. A JavaScript implementation imports the suites from `@webeverything/conformance-vectors`.
+it. A JavaScript implementation imports the suites from `@webeverything/conformance-vectors`. Any other language
+reads `plain-parts.vectors.json`, which holds the same five suites as plain data. The TypeScript files are the
+source: after a change there, run `pnpm run gen:plain-parts-vectors`. A test fails when the file is out of date.

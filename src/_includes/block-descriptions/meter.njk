@@ -1,4 +1,14 @@
 <h2>Meter</h2>
+<h3 id="meter-promise">What a reader always gets</h3>
+<ul>
+  <li>A reading inside a known range, as a bar with a name, and in words that every reader sees. The words stand in the part or beside it.</li>
+  <li>A value outside the range is drawn at the nearest end, and words say the value that was given.</li>
+  <li>With no value, or with a value or a top of the range that cannot be read, words beside the name say which, and there is no bar. It is never shown as zero.</li>
+  <li>A warning colour or pattern is also said in words.</li>
+  <li>Missing and unreadable values: <a href="/blocks/record-table/#rv-1">RV-1</a> and <a href="/blocks/record-table/#rv-3">RV-3</a>.</li>
+</ul>
+<h3 id="meter-web">On the web</h3>
+<p>The rest of this page is written for the web; <a href="/blocks/badge/#pp-6">PP-6</a> says which of it holds on every platform. <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply.</p>
 <p>A bar for a reading inside a known range: disk used, seats taken, a share of a plan. It draws the <a href="/intents/meter/">meter</a> intent. This block covers a range that starts at 0; the intent's other start, thresholds, zones and gauge form are not part of it yet.</p>
 <ul>
   <li>For how far a task has come, use <a href="/blocks/progress/">Progress</a>.</li>
