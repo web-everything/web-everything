@@ -1411,6 +1411,85 @@ describe('prevention batch landing', () => {
       expect(calls.some(({ args }) => ['commit', 'verify', 'open-pr'].some(op => args.includes(op)))).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  // Live 2026-12-23 (#7939, session red-team-ruling-card-d01885e26e3e): the card was not there when it was read
+  // again after a refused admission, the ENOENT threw, and both the card and the reason were lost.
+  describe('a card that is gone after a failed admission', () => {
+    const REL = 'backlog/x123456-prevention.md';
+    const TEXT = '# Prevention card\nfull text, café\n';
+    let root, lane, pendingDir, lines;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'lpc-gone-'));
+      lane = join(root, 'lane');
+      pendingDir = join(root, 'pending');
+      lines = [];
+      mkdirSync(join(lane, 'backlog'), { recursive: true });
+      vi.stubEnv('WE_CARD_BATCH_STATE_DIR', join(root, 'state'));
+    });
+    afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+    const acquire = () => JSON.stringify({ lane: 7, path: lane, holder: 'h' });
+    const filed = () => { writeFileSync(join(lane, REL), TEXT); return JSON.stringify({ verdict: { rel: REL } }); };
+    const run = (fileItem, batch) => {
+      const { exec, calls } = scriptedExec([acquire(), fileItem, 'released']);
+      return realLandPreventionCard(INPUT, { ...deps, pendingDir, exec, batch, write: (line) => lines.push(line) })
+        .then((result) => ({ result, calls }));
+    };
+    const spooled = () => (existsSync(pendingDir) ? readdirSync(pendingDir) : [])
+      .map((name) => JSON.parse(readFileSync(join(pendingDir, name), 'utf8')));
+
+    it.each(['refuses', 'throws'])('spools the full text and prints the reason when the admission removes the file and %s', async (mode) => {
+      const batch = vi.fn(async (entry) => {
+        rmSync(join(entry.laneDir, entry.cardPath));
+        if (mode === 'throws') throw new Error('admission unavailable');
+        return { batched: false, retryable: true, reason: 'coordinator refused: batch-sealed' };
+      });
+      const { result, calls } = await run(filed, batch);
+      const reason = mode === 'throws' ? 'admission failed: admission unavailable' : 'coordinator refused: batch-sealed';
+      expect(result).toMatchObject({ ok: true, step: 'held', reason });
+      expect(spooled()).toMatchObject([{ cardId: 'x123456', rel: REL, content: TEXT, reason }]);
+      expect(lines.join('')).toContain(`admission of ${REL} refused — ${reason}`);
+      expect(calls.at(-1).args).toContain('release');
+    });
+
+    it('reads the file again only when the first read was empty', async () => {
+      const batch = vi.fn(async (entry) => {
+        writeFileSync(join(entry.laneDir, entry.cardPath), TEXT);
+        return { batched: false, reason: 'coordinator refused: batch-sealed' };
+      });
+      const { result } = await run(JSON.stringify({ verdict: { rel: REL } }), batch);
+      expect(result).toMatchObject({ ok: true, step: 'held' });
+      expect(spooled()).toMatchObject([{ rel: REL, content: TEXT }]);
+    });
+
+    it('stops loudly, naming the card and the reason, and never spools an empty card', async () => {
+      const batch = vi.fn(async () => ({ batched: false, reason: 'coordinator refused: batch-sealed' }));
+      const { result, calls } = await run(JSON.stringify({ verdict: { rel: REL } }), batch);
+      expect(result).toMatchObject({ ok: false, step: 'batch', rel: REL });
+      expect(result.reason).toContain(REL);
+      expect(result.reason).toContain('coordinator refused: batch-sealed');
+      expect(lines.join('')).toContain(`FAILED at batch — no text left for ${REL}`);
+      expect(spooled()).toEqual([]);
+      expect(calls.at(-1).args).toContain('release');
+    });
+
+    // The incident itself: file-item's write was refused, yet its output still names the planned card path.
+    it.each(['exit 0', 'non-zero exit'])('fails at file-item with its own reason when the card was never written (%s)', async (mode) => {
+      const error = `locus-prefix: 1 bare code-path ref(s) in ${REL} lack a <repo>: prefix (#883)`;
+      const out = JSON.stringify({ stopped: 'effect-halted', error, verdict: { rel: REL } });
+      const step = mode === 'exit 0' ? out : () => { throw Object.assign(new Error('Command failed'), { stdout: out }); };
+      const batch = vi.fn(async () => ({ batched: false, reason: 'coordinator refused: batch-sealed' }));
+      const { result } = await run(step, batch);
+      expect(result).toMatchObject({ ok: false, step: 'file-item', reason: error });
+      expect(batch).not.toHaveBeenCalled();
+      expect(spooled()).toEqual([]);
+    });
+
+    it('still files a written card when a later file-item step halted', async () => {
+      const step = () => { writeFileSync(join(lane, REL), TEXT); return JSON.stringify({ stopped: 'effect-halted', error: 'queue write failed', verdict: { rel: REL } }); };
+      const batch = vi.fn(async () => ({ batched: true, batchRef: 'lane/card-batch-prevention-1' }));
+      const { result } = await run(step, batch);
+      expect(result).toMatchObject({ ok: true, step: 'batched' });
+    });
+  });
   it('policy disable opens a labelled single PR', async () => {
     const { exec, calls } = scriptedExec([ACQUIRE_OK, FILE_ITEM_OK, 'added', 'committed', VERIFY_GREEN, 'a'.repeat(40),
       JSON.stringify({ verdict: { ok: true, code: 0, stdout: 'NOT WEAKENED\n', stderr: '' } }),

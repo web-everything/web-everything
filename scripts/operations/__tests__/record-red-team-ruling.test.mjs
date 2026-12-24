@@ -19,6 +19,7 @@ import { parseLandPreventionCardArgv, runLandPreventionCardCli } from '../land-p
 import { parseFilingItems, planDedupe } from '../../lib/card-dedupe.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../../lib/review-escalation.mjs';
 import * as referralRuling from '../record-referral-ruling.mjs';
+import { findUnmarkedLocusRefs } from '../../check-standards-rules.mjs';
 import * as operatorIdentity from '../../lib/operator-identity.mjs';
 import { createRegistry } from '../registry.mjs';
 import { startRun, advanceWhileRunning, runStatus } from '../engine.mjs';
@@ -45,6 +46,41 @@ const CARD = 'we:backlog/x.md';
 const card = { requested: CARD, ref: CARD, readable: true, reason: 'readable' };
 const read = (over = {}) => ({ identity: OP, card, head: HEAD, labels: [{ name: 'review:human' }], comments: thread(), setting: CONFIRMED_BREAKS_DEFAULTS, now: '2026-10-20T20:55:00-04:00', ...over });
 const input = (over = {}) => ({ repo, pr: PR, card: CARD, break: '1', ruling: 'card', actor: 'chalbert', channel: 'claude-code-chat', reason: 'card it, ship the PR', ...over });
+
+// Live 2026-12-23 (#7939): the reason appended to the card named a handoff file bare, so the card write was refused
+// by the locus gate (#883) and the ruling hung in "pending". The text below is a made-up copy of that shape.
+describe('the card carries the reason with its paths prefixed', () => {
+  const plain = { repo: 'o/r', card: undefined };
+  const cardFor = (over) => planRedTeamRuling(read({ card: null, cardAllowNonRegression: { value: 'on' } }), input({ ...plain, ...over })).cardInput;
+  const appended = (over) => cardFor(over).digest.split('carded. Reason: ')[1];
+
+  it.each([
+    ['the reason', { reason: 'see state/judge-793-ruling.md before the next round' }],
+    ['the not-worse-than-main evidence', { reason: 'card it', notWorseThanMain: 'same on main, see state/judge-793-ruling.md' }],
+    ['a full path under scripts', { reason: 'scripts/lib/lane-borrowers.mjs:267 is unchanged' }],
+  ])('the gate accepts a card whose %s names a bare path', (_name, over) => {
+    const { title, digest } = cardFor(over);
+    expect(findUnmarkedLocusRefs(`${title}\n\n${digest}`)).toEqual([]);
+    expect(appended(over)).toMatch(/we:(state\/judge-793-ruling\.md|scripts\/lib\/lane-borrowers\.mjs:267)/);
+  });
+
+  // `sanitizeCardField` already turns backticks into ' and `](` into `] (` before this text reaches the card.
+  it('adds only the prefix: quotes, commands, URLs and already prefixed paths stay as they were', () => {
+    const reason = 'said "see state/judge-793-ruling.md"; ran `node scripts/a.mjs --in=state/b.json`; '
+      + 'https://example.org/x/d.md we:scripts/e.mjs fui:src/f.ts plateau-app:src/g.ts';
+    expect(appended({ reason })).toBe('said "see we:state/judge-793-ruling.md"; ran \'node we:scripts/a.mjs --in=we:state/b.json\'; '
+      + 'https://example.org/x/d.md we:scripts/e.mjs fui:src/f.ts plateau-app:src/g.ts');
+  });
+
+  it('changes nothing when the paths already have their prefix (a second run)', () => {
+    const once = appended({ reason: 'see state/judge-793-ruling.md and `node scripts/a.mjs`' });
+    expect(appended({ reason: once })).toBe(once);
+  });
+
+  it('leaves a reason with no path as it was', () => {
+    expect(appended({ reason: 'card it, ship the PR: it\'s "minor"' })).toBe('card it, ship the PR: it\'s "minor"');
+  });
+});
 
 describe('delegated preview plans', () => {
   const actor = 'orchestrator:r1035', slug = 'web-everything/web-everything';
