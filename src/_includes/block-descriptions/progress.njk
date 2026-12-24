@@ -1,0 +1,21 @@
+<h2>Progress</h2>
+<p>A bar for how far a task has come. It draws the <a href="/intents/progress/">progress</a> intent; that page says what <code>value</code> and <code>max</code> mean and what a bar with no value is.</p>
+<ul>
+  <li>For a reading inside a range (disk used, seats taken), use <a href="/blocks/meter/">Meter</a>.</li>
+  <li>A plain <code>&lt;progress&gt;</code> with a <code>&lt;label&gt;</code> is enough when the value is always a good number and the browser's look will do.</li>
+</ul>
+<p>The <a href="/blocks/badge/#plain-part-rules">rules for plain parts</a> apply.</p>
+
+<h3 id="progress-rules">Rules</h3>
+<ul>
+  <li id="pg-1"><strong>PG-1 Input.</strong> <code>value</code>, <code>max</code> (1 when not given), <code>label</code> and <code>valuetext</code>. No value, or an empty one, means that the task runs and how far it is isn't known; the native bar then has no <code>value</code> attribute at all. The tag is <code>we-progress</code>.</li>
+  <li id="pg-2"><strong>PG-2 Name.</strong> <code>label</code> MUST be given. It names the bar and is visible (<a href="/blocks/badge/#pp-3">PP-3</a>). A page MAY instead hide the whole part from assistive technology when it says the same in words beside it; then no label is needed, and no empty space is kept for one. A part that is given no <code>label</code> still draws the bar, warns the developer (as in <a href="/blocks/record-table/#rv-17">RV-17</a>) and makes up no name.</li>
+  <li id="pg-3"><strong>PG-3 Words.</strong> The reading MUST also stand in words that every reader sees. The part draws them itself only where a rule says so (PG-4, PG-5, and for a meter <a href="/blocks/meter/#mt-4">MT-4</a> and <a href="/blocks/meter/#mt-5">MT-5</a>); otherwise the host has them beside the part. Where the number alone does not say the reading, <code>valuetext</code> gives assistive technology those words.</li>
+  <li id="pg-4"><strong>PG-4 Out of range.</strong> A value below 0 or above <code>max</code> is drawn and reported at the nearest end. The part MUST then draw words that say the value that was given; with no <code>valuetext</code>, it also reports them as the value text.</li>
+  <li id="pg-5"><strong>PG-5 Unreadable.</strong> A value that is not a finite number, or a <code>max</code> that is given and is not a number above 0, is unreadable (<a href="/blocks/record-table/#rv-3">RV-3</a>). The part MUST draw no bar and MUST say so in words beside the label. It MUST NOT look like zero or like work under way.</li>
+  <li id="pg-6"><strong>PG-6 No bar.</strong> A host that does not know whether the task runs, or withholds the value, MUST say that in words and draw no bar.</li>
+</ul>
+<p>There are no events and no keyboard behaviour. The intent's ring, its second track and its <code>valuechange</code> event are not part of this block.</p>
+
+<h3 id="progress-styling">Styling</h3>
+<p>Pieces: <code>progress</code>, <code>name</code> (the label), <code>bar</code> (the native bar), <code>value</code> (words the part draws, with <code>data-missing="unreadable"</code> for PG-5). Custom property: <code>--color-text-secondary</code> (the label).</p>

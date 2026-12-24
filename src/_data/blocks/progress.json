@@ -1,0 +1,37 @@
+{
+  "id": "progress",
+  "name": "Progress",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A named bar for how far a task has come, on the native progress element. It never shows an unreadable value as zero or as work under way.",
+  "implementsIntent": "progress",
+  "implementedBy": "@frontierui/blocks/progress/index.ts",
+  "exports": [
+    "ProgressElement",
+    "createProgress",
+    "registerProgress"
+  ],
+  "tagName": "we-progress",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "value", "type": "number", "description": "How far the task has come. Without it the bar has no value." },
+    { "name": "max", "type": "number", "description": "The end of the task. Default 1." },
+    { "name": "label", "type": "string", "description": "The visible name. Required unless the part is hidden from assistive technology." },
+    { "name": "valuetext", "type": "string", "description": "The reading in words, for assistive technology." }
+  ],
+  "webStandards": {
+    "progressElement": {
+      "status": "WHATWG HTML",
+      "pattern": "The progress element",
+      "usage": "The bar is a native progress element",
+      "reference": "https://html.spec.whatwg.org/multipage/form-elements.html#the-progress-element"
+    },
+    "progressbar": {
+      "status": "W3C Recommendation",
+      "pattern": "WAI-ARIA 1.2 progressbar",
+      "usage": "Name, value and value text",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#progressbar"
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "id": "badge",
+  "name": "Badge",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A short state word with a tone. Not a control. The words carry the meaning; the tone repeats it. Its page also holds the rules that the plain parts share.",
+  "implementsIntent": "status-indicator",
+  "implementedBy": "@frontierui/blocks/badge/index.ts",
+  "exports": [
+    "BadgeElement",
+    "createBadge",
+    "registerBadge"
+  ],
+  "tagName": "we-badge",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "tone", "type": "string", "description": "neutral (default), info, success, warning or error." },
+    { "name": "icon", "type": "string", "description": "A short mark before the label, written as text." }
+  ],
+  "slots": [
+    { "name": "", "description": "The label, as text." }
+  ],
+  "webStandards": {
+    "useOfColor": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.4.1 Use of Color",
+      "usage": "The label says what the tone says",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    },
+    "namingProhibited": {
+      "status": "W3C Recommendation",
+      "pattern": "WAI-ARIA 1.2: the generic role cannot be named",
+      "usage": "A badge has no role and no name of its own",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#generic"
+    }
+  }
+}

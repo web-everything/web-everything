@@ -1,0 +1,20 @@
+<h2>Card</h2>
+<p>A box that groups content. <code>we-card</code> is for a self-contained item and is an article. <code>we-section-card</code> is for one part of a page and is a region when it has a name. The look is the <a href="/intents/surface/">surface</a> intent; a section card also draws the <a href="/intents/sectioning/">sectioning</a> intent.</p>
+<ul>
+  <li>With no need for the look, use <code>&lt;article&gt;</code> or <code>&lt;section&gt;</code>. For a box that means nothing, use <code>&lt;div&gt;</code>.</li>
+  <li>For content that folds away, use <a href="/blocks/disclosure/">Disclosure</a>. For a list of records, use <a href="/blocks/record-list/">Record List</a>.</li>
+</ul>
+<p>The <a href="/blocks/badge/#plain-part-rules">rules for plain parts</a> apply.</p>
+
+<h3 id="card-rules">Rules</h3>
+<ul>
+  <li id="cd-1"><strong>CD-1 Input.</strong> The element's children are the body. They keep their order and are not rewritten. <code>we-card</code> also takes <code>title</code> and <code>heading-level</code>, a whole number from 2 to 6; anything else is 3. <code>we-section-card</code> takes its name from <code>aria-label</code> or <code>aria-labelledby</code>.</li>
+  <li id="cd-2"><strong>CD-2 Heading.</strong> A card with a title MUST show it as a heading of that level, before the body. With no title, or an empty one, there is no heading and no header.</li>
+  <li id="cd-3"><strong>CD-3 No tooltip.</strong> The title MUST NOT also appear as a tooltip over the card, as a <code>title</code> attribute left on the card's own tag or on a drawn element would.</li>
+  <li id="cd-4"><strong>CD-4 Article.</strong> A card is an article. When it has a heading, the heading SHOULD name it.</li>
+  <li id="cd-5"><strong>CD-5 Region.</strong> A section card with a name is a region with that name. Without a name it MUST NOT be a region.</li>
+</ul>
+<p>A card adds no events and no keyboard behaviour. It says nothing about an empty body; the host does.</p>
+
+<h3 id="card-styling">Styling</h3>
+<p>Pieces: <code>card</code> or <code>section-card</code> (the box), <code>header</code>, <code>name</code> (the heading), <code>body</code> (of a card). Custom properties: <code>--color-surface-card</code>, <code>--color-border</code>, <code>--color-border-light</code>, <code>--radius-md</code>, <code>--shadow-sm</code>.</p>

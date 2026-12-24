@@ -1,0 +1,40 @@
+{
+  "id": "disclosure",
+  "name": "Disclosure",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A section that the reader opens and closes, with an optional count beside its name, on the native details element.",
+  "implementsIntent": "disclosure",
+  "implementedBy": "@frontierui/blocks/disclosure/index.ts",
+  "exports": [
+    "DisclosureElement",
+    "registerDisclosure"
+  ],
+  "tagName": "we-disclosure",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "summary", "type": "string", "description": "The name of the section." },
+    { "name": "count", "type": "number", "description": "How many things the section holds." },
+    { "name": "shown", "type": "number", "description": "How many of them it shows, when a limit cut some." },
+    { "name": "open", "type": "boolean", "description": "The section starts open." },
+    { "name": "name", "type": "string", "description": "Sections with the same name open one at a time." }
+  ],
+  "slots": [
+    { "name": "", "description": "The content." }
+  ],
+  "webStandards": {
+    "detailsElement": {
+      "status": "WHATWG HTML",
+      "pattern": "The details and summary elements",
+      "usage": "The part is a native details element with a summary",
+      "reference": "https://html.spec.whatwg.org/multipage/interactive-elements.html#the-details-element"
+    },
+    "apgDisclosure": {
+      "status": "W3C WAI-ARIA APG",
+      "pattern": "Disclosure",
+      "usage": "Enter and Space open and close; the control says its state",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/"
+    }
+  }
+}
