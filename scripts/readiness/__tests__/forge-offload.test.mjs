@@ -845,6 +845,64 @@ fs.copyFileSync('a.test.mjs','node_modules/fixture/value');
     await f.runner.finish(request);
   },15_000);
 
+  it('keeps using a run\'s own intact archive after the shared warm index is rebuilt with other bytes',async()=>{
+    const f=await setup();
+    await fs.writeFile(join(repo,'package.json'),JSON.stringify({name:'fixture',version:'1.0.0'}));
+    const lockData=JSON.stringify({lockfileVersion:3,packages:{'':{name:'fixture'}}});await fs.writeFile(join(repo,'package-lock.json'),lockData);
+    // Every real install yields the same packages in different archive bytes.
+    await fs.writeFile(join(f.server,'bin/npm'),String.raw`#!${process.execPath}
+const fs=require('node:fs');
+if(process.argv[2]==='ci'&&!process.argv.includes('--dry-run')) {
+  fs.appendFileSync(${JSON.stringify(join(f.server,'npm.log'))},'install\n');
+  fs.mkdirSync('node_modules/fixture',{recursive:true});
+  fs.writeFileSync('node_modules/fixture/value',fs.readFileSync(${JSON.stringify(join(f.server,'npm.log'))}));
+}
+`,{mode:0o755});
+    git(['add','.']);commit();
+    const installs=async()=>(await fs.readFile(join(f.server,'npm.log'),'utf8')).trim().split('\n').length;
+    const parent=join(f.server,'cache',hash(lockData)),main=manifestWire(await remote.buildManifest({cwd:repo,exec}));
+    const publishedIndex=async()=>{
+      const names=(await fs.readdir(parent)).filter(n=>n.startsWith('.warm-inputs-'));expect(names).toHaveLength(1);
+      return {name:names[0],...JSON.parse(await fs.readFile(join(parent,names[0]),'utf8'))};
+    };
+    let round=0;
+    const attempt=async()=>{
+      const prepared=await f.runner.prepare({nonce:(++round).toString(16).padStart(32,'0'),siblings:true});
+      const work=join(f.server,'runs',prepared.run,'work'),manifest=structuredClone(main);
+      const primary=await remote.buildManifest({cwd:repo,exec});
+      for(const e of primary.entries)await fs.copyFile(join(repo,e.path.toString()),join(work,e.path.toString()));
+      const sibling=join(f.server,'runs',prepared.run,'frontierui');await fs.mkdir(join(sibling,'plugs'));await fs.writeFile(join(sibling,'plugs/index.js'),'private sibling');
+      manifest.siblings={frontierui:{sha:'a'.repeat(40),...manifestWire({entries:[{path:Buffer.from('plugs/index.js'),sha256:hash('private sibling'),executable:false}],excluded:[]})}};
+      const request={...f.request,nonce:round.toString(16).padStart(32,'0'),run:prepared.run,manifest,manifestDigest:digestManifest(manifest),siblingShas:{frontierui:'a'.repeat(40)},lock:hash(lockData),inputDigest:await digestInput(work)};
+      delete request.baseSha;delete request.baseManifestDigest;delete request.deletions;
+      const {code}=await f.runner.run(request),recent=(await f.runner.telemetry()).recent.find(r=>r.runId===request.run);
+      await f.runner.finish(request);
+      return {code,failure:recent.failureTail,profile:join(parent,'dev-v5-'+request.manifestDigest)};
+    };
+    // 1. The warmer publishes a shared archive; retention later removes it with its index.
+    await f.runner.warmInstall(repo,main);
+    const first=await publishedIndex();
+    await fs.rm(join(parent,first.name));await fs.rm(join(parent,'dev-v5-'+first.profile),{recursive:true});
+    // 2. A run without an index installs and records its own archive.
+    const {code,profile}=await attempt();expect(code).toBe(0);expect(await installs()).toBe(2);
+    const archive=join(profile,'dependencies.tar'),recorded=join(profile,'sha256');
+    const bytes=await fs.readFile(archive),own=await fs.readFile(recorded,'utf8');expect(own).toBe(hash(bytes));
+    // 3. The warmer publishes a new shared archive with other bytes.
+    await f.runner.warmInstall(repo,main);expect(await installs()).toBe(3);
+    expect((await publishedIndex()).archiveDigest).not.toBe(own);
+    // 4. The same run inputs still use their own archive, without another install.
+    expect((await attempt()).code).toBe(0);expect(await installs()).toBe(3);
+    expect(hash(await fs.readFile(archive))).toBe(own);
+    // Damaged bytes, or an archive without a valid recorded digest, are refused.
+    await fs.writeFile(archive,'damaged');
+    expect(await attempt()).toMatchObject({code:97,failure:'Warm target cache mismatch'});
+    await fs.writeFile(archive,bytes);await fs.writeFile(recorded,'not a digest');
+    expect(await attempt()).toMatchObject({code:97,failure:'Warm target cache mismatch'});
+    await fs.rm(recorded);
+    expect(await attempt()).toMatchObject({code:97,failure:expect.stringContaining('ENOENT')});
+    expect(await installs()).toBe(3);
+  },60_000);
+
   // Card 7515: presync ships delta leaves ahead of the run; the run offers them
   // only as an rsync --copy-dest basis, and Forge still verifies every byte.
   describe('presync',()=>{
