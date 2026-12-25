@@ -46,6 +46,11 @@ export const FAULTS = [
   'takes an empty step in a path',
   'refuses an empty key',
   'shows the default for an empty match',
+  'takes $ in the name after as',
+  'takes $ in key',
+  'lists one path for each context',
+  'leaves out the paths of the arguments',
+  'leaves magic names out of the queries',
 ] as const;
 
 export type Fault = (typeof FAULTS)[number];
@@ -57,7 +62,8 @@ interface Env {
   errors: string[];
 }
 
-type Expression = () => unknown;
+/** An expression gives its value when it is called; `paths` are the context queries that it needs. */
+type Expression = (() => unknown) & { paths?: string[] };
 
 /** The form of a path: an optional `@`, then steps of ASCII letters, digits, `_` or `-`, with `.` between them. */
 const PATH = /^@?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
@@ -80,6 +86,7 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
       const pipe = /^\|\s*([A-Za-z]\w*)/.exec(rest);
       const call = /^([A-Za-z]\w*)\(([^()]*)\)/.exec(rest);
       const path = /^[A-Za-z]\w*(\.\w+)*/.exec(rest);
+      const magic = /^\$(event|element|target)(\.\w+)*/.exec(rest);
       const previous = list.at(-1);
       let next: Expression;
       let combines = false;
@@ -87,6 +94,7 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
       if (pipe && previous) {
         const name = pipe[1];
         next = () => env.filters[name](previous());
+        next.paths = [...(previous.paths ?? []), `filters ${name}`];
         combines = !(piped && fault === 'lets only the first pipe of a chain take the place');
         piped = true;
         taken = pipe[0];
@@ -96,7 +104,13 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
       } else if (path) {
         const name = path[0];
         next = () => read(name);
+        // A bare path reads the default context, `state`.
+        next.paths = [`state ${name}`];
         taken = name;
+      } else if (magic) {
+        next = () => undefined;
+        next.paths = fault === 'leaves magic names out of the queries' ? [] : [`$${magic[1]}`];
+        taken = magic[0];
       } else break;
       if (!combines || fault === 'adds a pipe as a further expression') list.push(next);
       else if (fault === 'lets a pipe replace the whole list') list = [next];
@@ -111,7 +125,7 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
   function action(name: string, args: string): Expression {
     const parts = args.trim() ? args.split(',').map((a) => a.trim()) : [];
     const parsed = parts.map((part) => ({ part, ...parse(part) }));
-    return () => {
+    const call = () => {
       const values: unknown[] = [];
       for (const [index, { part, list, success }] of parsed.entries()) {
         const skipped = fault === 'takes the first of an argument' || (index > 0 && fault === 'checks only the first argument');
@@ -121,6 +135,9 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
       if (handlers.has(name)) env.calls.push([name, ...values]);
       return undefined;
     };
+    const read = fault === 'leaves out the paths of the arguments' ? [] : parsed.flatMap(({ list }) => list.flatMap((e) => e.paths ?? []));
+    // The action itself is read from the context `handlers`.
+    return Object.assign(call, { paths: [`handlers ${name}`, ...read] });
   }
 
   function refuse(text: string): undefined {
@@ -198,6 +215,11 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
         const { list, success } = parse(text);
         out.values = fault === 'lists nothing when there is only one' && list.length === 1 ? [] : list.map((e) => e());
         out.success = success;
+        let paths = [...new Set(list.flatMap((e) => e.paths ?? []))];
+        if (fault === 'lists one path for each context') {
+          paths = paths.filter((p, i) => paths.findIndex((q) => q.split(' ')[0] === p.split(' ')[0]) === i);
+        }
+        out.queries = paths.sort();
         break;
       }
       case 'showText':
@@ -254,12 +276,12 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
         const key = step.key as string | undefined;
         const hasKey = key !== undefined && (key.trim() !== '' || fault === 'refuses an empty key');
         if (hasKey && !key.trim()) refuse(key);
-        const keyRefused = path !== undefined && hasKey && fault !== 'does not check key' && (!key.trim() || onePath(key, key) === undefined);
+        const keyRefused = path !== undefined && hasKey && fault !== 'does not check key' && (!key.trim() || onePath(fault === 'takes $ in key' ? key.replaceAll('$', 'x') : key, key) === undefined);
         const name = as?.[2];
         const nameRefused =
           name !== undefined &&
           fault !== 'takes any word as the name after as' &&
-          (!STEP.test(name) || (fault === 'refuses a name with -' && name.includes('-')));
+          (!STEP.test(fault === 'takes $ in the name after as' ? name.replaceAll('$', 'x') : name) || (fault === 'refuses a name with -' && name.includes('-')));
         if (nameRefused) refuse(name);
         const drawn = path !== undefined && !keyRefused && !nameRefused;
         out.items = drawn ? read(path) : [];

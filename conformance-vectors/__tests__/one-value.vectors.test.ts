@@ -23,9 +23,9 @@ const table = contract
   });
 
 describe('one-value conformance vectors', () => {
-  it('is a registered suite of 52 cases', () => {
+  it('is a registered suite of 56 cases', () => {
     expect(conformanceSuites).toContain(oneValueSuite);
-    expect(oneValueSuite.vectors).toHaveLength(52);
+    expect(oneValueSuite.vectors).toHaveLength(56);
   });
 
   it.each(oneValueSuite.vectors.map((v) => [short(v.id), v] as const))('the reference model passes %s', (_id, vector) => {

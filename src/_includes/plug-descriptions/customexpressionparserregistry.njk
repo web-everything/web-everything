@@ -20,7 +20,9 @@ interface CustomExpressionParserRegistry {
 
 interface RegistryParseResult {
     expressions: ParsedExpression[]; // all of them, in order; a limit today: only the last is kept
-    queries: Query[];                // one for each context name (its first path) and magic name
+    queries: Query[];                // MUST list every path that is read:
+                                     // a query for each context name and path, and one for each magic name.
+                                     // A limit today: only one path per context
     remaining: string;               // text no parser fitted
     success: boolean;                // true when no text is left
 }

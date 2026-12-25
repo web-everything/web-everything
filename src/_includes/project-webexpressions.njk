@@ -658,7 +658,7 @@ interface ParseContext {
     /** Original expression string */
     raw: string;
 
-    /** Queries this expression needs */
+    /** Queries this expression needs: MUST list every path that is read: a query for each context name and path, and one for each magic name */
     queries: Query[];
 
     /** Evaluate with resolved values (optional) */
@@ -680,8 +680,14 @@ interface MagicQuery {
 
 type Query = ContextQuery | MagicQuery;</code></pre></we-code-view>
     <p class="text-gray-600 text-sm mt-3">
-        An expression without <code>evaluate()</code> still parses, but has no value and does nothing: a text
-        interpolation shows nothing, an event attribute does not act, and neither reports an error.
+        An expression without <code>evaluate()</code> still parses, but has no value and does nothing. In the reference
+        implementation today a text interpolation shows nothing, an event attribute does not act, and neither reports an
+        error.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        A parser whose expression stands for a value or an action SHOULD give it <code>evaluate()</code>. A consumer
+        that needs a value or an action and finds no <code>evaluate()</code> SHOULD report an error that names the text;
+        the reference implementation does not do so yet.
     </p>
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Query Types</h4>
@@ -792,7 +798,7 @@ type Query = ContextQuery | MagicQuery;</code></pre></we-code-view>
     /** Every expression parsed, in the order of the text; one that combines takes the place of the one before it */
     expressions: ParsedExpression[];
 
-    /** One query per context name and per magic name in what the list holds */
+    /** MUST list every path that is read: a query for each context name and path, and one for each magic name; see below */
     queries: Query[];
 
     /** Any remaining unparsed text */
@@ -809,9 +815,14 @@ type Query = ContextQuery | MagicQuery;</code></pre></we-code-view>
         checks both: <code>success</code>, and a list of exactly one.
     </p>
     <p class="text-gray-600 text-sm mt-3">
-        <strong>A limit today:</strong> where one context is read twice, only the first path is listed. Resolving by
-        context name still works. A subscriber that watches by path hears only that first path: for an expression
-        that reads <code>a</code> and <code>b</code> in one context, a change of <code>b</code> goes unheard.
+        <code>queries</code> MUST list every path that is read: a query for each context name and path, and one for each magic name. The order is free, and the same query MAY stand more than once.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        <strong>A limit today:</strong> the reference implementation does not list every path yet: where one context is
+        read twice, it lists only the first path. Resolving by context name still works. A subscriber that watches by path
+        hears only that first path: for an expression that reads <code>a</code> and <code>b</code> in one context, a
+        change of <code>b</code> made with <code>set()</code> goes unheard. Replacing the context's whole value informs
+        every subscriber.
     </p>
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Consumer Usage</h4>
@@ -842,7 +853,11 @@ for (const query of result.queries) {
 }
 
 // 3. Evaluate
-const returnValue = expression.evaluate?.(resolved);</code></pre></we-code-view>
+if (!expression.evaluate) {
+    console.error(`No evaluate() for: ${text}`);
+    return;
+}
+const returnValue = expression.evaluate(resolved);</code></pre></we-code-view>
     <p class="text-gray-600 text-sm mt-3">
         Context queries come from the injector chain; magic values are runtime values the consumer already has.
     </p>
@@ -860,7 +875,6 @@ const returnValue = expression.evaluate?.(resolved);</code></pre></we-code-view>
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Open Questions</h4>
     <ul class="list-disc ml-6 text-gray-600 text-sm">
         <li>How to handle async evaluation (e.g., async handlers)?</li>
-        <li>Should <code>queries</code> list every path read in a context, not only the first?</li>
         <li>Error handling strategy for missing contexts or magic values?</li>
     </ul>
 {{ pc.endStandardSection() }}

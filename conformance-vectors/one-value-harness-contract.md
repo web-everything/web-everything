@@ -8,7 +8,8 @@ A green test run in this repository proves nothing about any implementation: it 
 
 ## Rules
 
-- **list** - The parse result holds every expression that was parsed, in the order of the text.
+- **list** - The parse result holds every expression that was parsed, in the order of the text. Its `queries` list every
+  path that is read, and every magic name, in any order and once or more.
 - **combine** - A result that builds on the expression before it, such as a pipe, says so and takes that one's place.
   A result that does not say so is a further expression.
 - **refuse** - A place that needs one value (text in `{{…}}`, a bound attribute, `subscribe`, an argument, an event's
@@ -48,6 +49,7 @@ The state is one context, named `state`, and it is the default one.
 |---|---|
 | `values` | the value of each expression in the parse result, in order |
 | `success` | the parse result's `success` |
+| `queries` | the queries of the parse result: a context query written as the context name, a space and the path, a magic query as `$` and its name; sorted, repeats dropped. A bare path reads the context `state`, an action `handlers`, a filter `filters` |
 | `written` | the text shown, or the attribute's value; `null` when the attribute was not written |
 | `received` | the values that the subscriber got after it subscribed |
 | `calls` | the actions that ran, with their arguments |
@@ -57,6 +59,8 @@ The state is one context, named `state`, and it is the default one.
 | `error` | `null`: no error was reported. A text: an error was reported, and its message contains that text |
 
 How an error is reported (an event, a log, a returned value) is the implementation's choice.
+
+No case asks for the error that a consumer SHOULD report when an expression has no `evaluate()`.
 
 ## Faulty samples
 
@@ -77,11 +81,11 @@ cases of its line, and no other.
 | runs every action | refuse | `event/text-left-over-refused` `event/two-actions-refused` |
 | takes the first of an argument | refuse | `argument/text-left-over-refused` `argument/two-refused` `argument/second-refused` |
 | counts only the list | refuse | `text/text-left-over-refused` `event/text-left-over-refused` `argument/text-left-over-refused` `attribute/text-left-over-refused` `subscribe/text-left-over-refused` |
-| refuses without reporting | refuse | `text/text-left-over-refused` `event/text-left-over-refused` `argument/text-left-over-refused` `text/two-refused` `text/pipe-then-more-refused` `attribute/two-refused` `subscribe/two-refused` `event/two-actions-refused` `argument/two-refused` `condition/two-refused` `match/two-refused` `items/two-refused` `items/two-before-as-refused` `attribute/text-left-over-refused` `subscribe/text-left-over-refused` `condition/negated-two-refused` `condition/comma-refused` `match/comma-refused` `items/semicolon-refused` `items/key-two-paths-refused` `argument/second-refused` `text/two-lines-refused` `items/name-with-a-dot-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` |
-| reports an error that does not name the text | refuse | `text/text-left-over-refused` `event/text-left-over-refused` `argument/text-left-over-refused` `text/two-refused` `text/pipe-then-more-refused` `attribute/two-refused` `subscribe/two-refused` `event/two-actions-refused` `argument/two-refused` `condition/two-refused` `match/two-refused` `items/two-refused` `items/two-before-as-refused` `attribute/text-left-over-refused` `subscribe/text-left-over-refused` `condition/negated-two-refused` `condition/comma-refused` `match/comma-refused` `items/semicolon-refused` `items/key-two-paths-refused` `argument/second-refused` `text/two-lines-refused` `items/name-with-a-dot-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` |
-| reports and writes the last anyway | refuse | `text/text-left-over-refused` `event/text-left-over-refused` `text/two-refused` `text/pipe-then-more-refused` `attribute/two-refused` `subscribe/two-refused` `event/two-actions-refused` `condition/two-refused` `match/two-refused` `items/two-refused` `items/two-before-as-refused` `attribute/text-left-over-refused` `subscribe/text-left-over-refused` `match/comma-refused` `items/semicolon-refused` `items/key-two-paths-refused` `text/two-lines-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` |
-| refuses every text with a space | refuse | `text/pipe-is-one-value` `event/two-arguments` `items/path-as-name` `text/two-pipes-are-one-value` `attribute/pipe-is-one-value` `text/space-at-the-ends` `items/name-with-a-hyphen` |
-| refuses every text | refuse | `text/one-value` `text/pipe-is-one-value` `attribute/one-value` `subscribe/one-value` `event/one-action` `event/two-arguments` `condition/one-path` `condition/negated-path` `match/one-path` `items/one-path` `items/path-as-name` `items/key-two-paths-refused` `text/two-pipes-are-one-value` `attribute/pipe-is-one-value` `text/space-at-the-ends` `text/empty` `condition/empty` `condition/step-with-a-hyphen` `items/name-with-a-hyphen` `items/empty-key` `match/empty` |
+| refuses without reporting | refuse | `text/text-left-over-refused` `event/text-left-over-refused` `argument/text-left-over-refused` `text/two-refused` `text/pipe-then-more-refused` `attribute/two-refused` `subscribe/two-refused` `event/two-actions-refused` `argument/two-refused` `condition/two-refused` `match/two-refused` `items/two-refused` `items/two-before-as-refused` `attribute/text-left-over-refused` `subscribe/text-left-over-refused` `condition/negated-two-refused` `condition/comma-refused` `match/comma-refused` `items/semicolon-refused` `items/key-two-paths-refused` `argument/second-refused` `text/two-lines-refused` `items/name-with-a-dot-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` `items/name-with-a-dollar-refused` `items/key-with-a-dollar-refused` |
+| reports an error that does not name the text | refuse | `text/text-left-over-refused` `event/text-left-over-refused` `argument/text-left-over-refused` `text/two-refused` `text/pipe-then-more-refused` `attribute/two-refused` `subscribe/two-refused` `event/two-actions-refused` `argument/two-refused` `condition/two-refused` `match/two-refused` `items/two-refused` `items/two-before-as-refused` `attribute/text-left-over-refused` `subscribe/text-left-over-refused` `condition/negated-two-refused` `condition/comma-refused` `match/comma-refused` `items/semicolon-refused` `items/key-two-paths-refused` `argument/second-refused` `text/two-lines-refused` `items/name-with-a-dot-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` `items/name-with-a-dollar-refused` `items/key-with-a-dollar-refused` |
+| reports and writes the last anyway | refuse | `text/text-left-over-refused` `event/text-left-over-refused` `text/two-refused` `text/pipe-then-more-refused` `attribute/two-refused` `subscribe/two-refused` `event/two-actions-refused` `condition/two-refused` `match/two-refused` `items/two-refused` `items/two-before-as-refused` `attribute/text-left-over-refused` `subscribe/text-left-over-refused` `match/comma-refused` `items/semicolon-refused` `items/key-two-paths-refused` `text/two-lines-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` `items/key-with-a-dollar-refused` |
+| refuses every text with a space | refuse | `text/pipe-is-one-value` `event/two-arguments` `items/path-as-name` `text/two-pipes-are-one-value` `attribute/pipe-is-one-value` `text/space-at-the-ends` `items/name-with-a-hyphen` `items/key-with-a-dollar-refused` |
+| refuses every text | refuse | `text/one-value` `text/pipe-is-one-value` `attribute/one-value` `subscribe/one-value` `event/one-action` `event/two-arguments` `condition/one-path` `condition/negated-path` `match/one-path` `items/one-path` `items/path-as-name` `items/key-two-paths-refused` `text/two-pipes-are-one-value` `attribute/pipe-is-one-value` `text/space-at-the-ends` `text/empty` `condition/empty` `condition/step-with-a-hyphen` `items/name-with-a-hyphen` `items/empty-key` `match/empty` `items/key-with-a-dollar-refused` |
 | reads only the first word of a condition | words | `condition/two-refused` `condition/negated-two-refused` `condition/comma-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` |
 | reads a condition as one name | words | `condition/two-refused` `condition/negated-two-refused` `condition/comma-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` |
 | reads a match as one name | words | `match/two-refused` `match/comma-refused` `match/empty` |
@@ -96,13 +100,18 @@ cases of its line, and no other.
 | refuses space at the ends | refuse | `text/space-at-the-ends` |
 | takes two expressions on two lines | refuse | `text/two-lines-refused` |
 | reports an empty text | refuse | `text/empty` `condition/empty` `match/empty` |
-| takes any text without a space as one path | words | `condition/comma-refused` `match/comma-refused` `items/semicolon-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` |
+| takes any text without a space as one path | words | `condition/comma-refused` `match/comma-refused` `items/semicolon-refused` `condition/dollar-refused` `condition/letter-outside-ascii-refused` `condition/empty-step-refused` `items/key-with-a-dollar-refused` |
 | refuses a path step with - | words | `condition/step-with-a-hyphen` |
-| does not check key | words | `items/key-two-paths-refused` |
+| does not check key | words | `items/key-two-paths-refused` `items/key-with-a-dollar-refused` |
 | refuses a name with - | words | `items/name-with-a-hyphen` |
-| takes any word as the name after as | words | `items/name-with-a-dot-refused` |
-| takes $ in a path | words | `condition/dollar-refused` |
+| takes any word as the name after as | words | `items/name-with-a-dot-refused` `items/name-with-a-dollar-refused` |
+| takes $ in a path | words | `condition/dollar-refused` `items/key-with-a-dollar-refused` |
 | takes letters outside ASCII in a path | words | `condition/letter-outside-ascii-refused` |
 | takes an empty step in a path | words | `condition/empty-step-refused` |
 | refuses an empty key | words | `items/empty-key` |
 | shows the default for an empty match | words | `match/empty` |
+| takes $ in the name after as | words | `items/name-with-a-dollar-refused` |
+| takes $ in key | words | `items/key-with-a-dollar-refused` |
+| lists one path for each context | list | `parse/every-path-is-listed` |
+| leaves out the paths of the arguments | list | `parse/every-path-is-listed` `parse/magic-name-is-listed` |
+| leaves magic names out of the queries | list | `parse/magic-name-is-listed` |

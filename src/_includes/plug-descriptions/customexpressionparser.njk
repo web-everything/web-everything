@@ -52,6 +52,8 @@ class KeypathParser extends CustomExpressionParser {
         const [raw, name, rest = '', bare] = match;
         const context = name ?? 'state';
         const path = bare ?? rest;
+        // queries MUST list every path that is read:
+        // a query for each context name and path, and one for each magic name
         const queries = [{ type: 'context', context, path }];
         // Without evaluate() the expression parses but an interpolation shows nothing
         const evaluate = ({ contexts }) =>
@@ -81,6 +83,8 @@ class KeypathParser extends CustomExpressionParser {
         const [raw, name, rest = '', bare] = match;
         const context = name ?? 'state';
         const path = bare ?? rest;
+        // queries MUST list every path that is read:
+        // a query for each context name and path, and one for each magic name
         const queries = [{ type: 'context', context, path }];
         // Without evaluate() the expression parses but an interpolation shows nothing
         const evaluate = ({ contexts }) =>
