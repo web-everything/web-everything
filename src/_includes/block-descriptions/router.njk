@@ -608,7 +608,7 @@ class RouteViewElement extends HTMLElement {
   /** Navigate forward. Delegates to navigation.forward(). */
   forward(): void;
 
-  /** Throw away everything that was fetched ahead, also what is still being fetched, and the pages that keep-alive holds and that are not shown now. */
+  /** Throw away everything that was fetched ahead, also what is still being fetched, and every page that keep-alive holds. A visit that has not drawn yet starts again. The page on the screen stays, but is not kept once it is hidden. */
   clearPrefetched(): void;
 
   /** @internal Parses child templates, sets up navigate listener */
@@ -792,7 +792,7 @@ const askFirst: RouteLeaveGuardFn = (to) => {
 <p>What a router has to do:</p>
 <ul>
   <li><strong>Order:</strong> The page's guard is asked first; if it refuses, the outlets' guards are not asked and nothing of the page is shown. The page draws only when all guards have answered. An answer that a newer navigation has overtaken changes nothing, on the first load too, where the Navigation API gives no signal.</li>
-  <li><strong>Redirects:</strong> The router MUST count redirects in a row, with nothing shown in between, and stop at a limit of at most 20: it reports an error with the last two addresses and treats the answer as a refusal. The count starts again when something is shown or the person navigates. An answer that is not an <code>http:</code> or <code>https:</code> address (<code>javascript:</code>, <code>data:</code>) is no redirect: it refuses and is reported.</li>
+  <li><strong>Redirects:</strong> The router MUST count redirects in a row, with nothing shown in between, and stop at a limit of at most 20: it reports an error with the last two addresses and treats the answer as a refusal. Restarts of the visit by <a href="#clear-prefetched"><code>clearPrefetched()</code></a> are counted with them. The count belongs to one visit, with its redirects, its restarts and the way back after a refusal; the refusal does not start it again. A new navigation, whoever starts it, is a new visit with its own count. An answer that is not an <code>http:</code> or <code>https:</code> address (<code>javascript:</code>, <code>data:</code>) is no redirect: it refuses and is reported.</li>
   <li><strong>Going back:</strong> The router MUST forget the current route before it goes back, so one refusal leads back at most once. A refusal of the route shown now clears the view and the outlets. Either way no route is current until one is shown.</li>
   <li><strong>Outlets:</strong> The page's own route is matched apart from outlet routes, so an unguarded outlet route never stands in for it. Each outlet asks its own guard and stays empty on anything but <code>true</code>; an address or a thrown error counts as refused, with an error. An address that only outlet routes match is still the router's: the view is empty, no route is current, the leave guard of the page being left is still asked, and nobody is sent back.</li>
   <li><strong>Nothing to show:</strong> A route with <code>route:guard</code> but neither a template nor a component (or a component without a tag, where the project needs one) MUST stay in the list. Its guard is asked as usual, no loader runs, no later route is tried, and the error is reported at each visit. If the guard allows, the view and the outlets are cleared and no route is current; otherwise it is an ordinary refusal or redirect. With neither a guard nor content, a route is left out, with an error.</li>
@@ -884,15 +884,45 @@ const askFirst: RouteLeaveGuardFn = (to) => {
   <li><strong>Still running:</strong> Unless <code>freshWindow</code> is 0, a visit waits for a fetch that is still running, with the usual loading state, and MUST NOT start a second one. A second link to the same address starts none either while a fetch is running or its result is fresh.</li>
   <li><strong>Failed:</strong> A fetch that failed counts as nothing: it is not tried again, sends no <code>route-error</code> and shows the person nothing. The visit runs the loader itself, also when it was waiting for that fetch.</li>
   <li><strong>One visit:</strong> A result counts for one visit; after it, the page's own rules on refreshing apply. A visit that is overtaken before it shows the result has not used it.</li>
-  <li><strong>Thrown away:</strong> From the start of a <a href="/blocks/resource-action/#action-events">Resource Action</a> to its end, no visit uses a result or waits for one: the loader runs (a start that the page cancels does not count). When the action ends, also when it fails, and at a reload, the router MUST throw away every result and every fetch still running; a visit that waits for one runs the loader itself.</li>
+  <li><strong>Thrown away:</strong> When a <a href="/blocks/resource-action/#action-events">Resource Action</a> starts (<code>resource-action-running</code>), a visit that waits for a fetch, or has its result but has not drawn yet, MUST go on at once: it runs the loader itself, as if nothing had been fetched, and the late result is thrown away. While an action runs anywhere in the document, no visit uses a result or waits for one, whatever the rules above say; a view that is added meanwhile reads this from the <a href="/blocks/resource-action/#running-actions">list of running actions</a>. When an action ends (<code>resource-action-settled</code>), and at a reload, the router MUST throw away every result and every fetch still running; a visit that waits for one runs the loader itself. A start that the page cancels changes nothing.</li>
 </ul>
 <p>Prefetching starts after <code>DOMContentLoaded</code>, as the first load does; a router MAY skip it while a Resource Action runs. Where the page's own route at an address is guarded, no loader is run ahead for that address, those of outlets included (<a href="#guard-rules">guard rules</a>).</p>
-<p>What the page does: a loader may run for a visit that never comes, so it only reads; it changes nothing and sends nobody to another page. The page MUST call <code>clearPrefetched()</code> on every <code>&lt;route-view&gt;</code> once the person has signed in, signed out or changed account or language, before the next visit, and after a change to data that no Resource Action made. The call also drops the pages that <code>keep-alive</code> holds and that are not shown now. It does not empty a resource cache; the page does that itself. A change made in another tab is not seen unless the page passes it on.</p>
+<p>What the page does: a loader may run for a visit that never comes, so it only reads; it changes nothing and sends nobody to another page. The page MUST call <code>clearPrefetched()</code> on every <code>&lt;route-view&gt;</code> when the person signs in, signs out or changes account or language (<a href="#account-change">in this order</a>), and after a change to data that no Resource Action made. If that data is in a resource cache, the page first marks it stale there with the provider's <code>invalidate()</code>, which keeps it readable until it is loaded again. A change made in another tab is not seen unless the page passes it on.</p>
+<p id="clear-prefetched">What <code>clearPrefetched()</code> does, in named outlets and nested views too:</p>
+<ul>
+  <li><strong>Ahead and kept:</strong> What was fetched ahead and the pages that <code>keep-alive</code> holds are thrown away.</li>
+  <li><strong>Not drawn yet:</strong> Every visit that has not drawn yet MUST start again, <code>route:guard</code> first, then the loader, also when its result is already there. The <code>signal</code> of the earlier start aborts, and answers to it no longer count. The leave guard is not asked again. The router MUST count these restarts together with the redirects in a row and stop at the same limit (<a href="#guard-rules">guard rules</a>): it reports an error and treats the visit as refused, and no earlier answer is drawn. Do not make the call in a guard or a loader.</li>
+  <li><strong>On the screen:</strong> The call does not change what is on the screen; to replace it, the page navigates or reloads (<code>navigation.reload()</code>). The router MUST NOT keep that page when a later visit hides it: Back loads it anew. Pages drawn after the call are kept as usual.</li>
+  <li><strong>Speculation rules:</strong> The router MUST take out the speculation rules that it wrote. It MAY write them again, but not in the same task: the browser would see no change.</li>
+</ul>
+<p id="account-change">Once the person has signed in, signed out or changed account, the page MUST do this in order, before the next visit. The same steps are due at a change of language, if the data depends on it.</p>
+<ol>
+  <li>Change the resource cache (<a href="/intents/query/">Query Intent</a>), if there is one, to a new, empty provider or to keys that hold the account.</li>
+  <li>Call <code>clearPrefetched()</code> on every <code>&lt;route-view&gt;</code>.</li>
+  <li>Navigate or reload, to replace what is on the screen. The page's own <code>route:guard-leave</code> lets this step pass.</li>
+</ol>
+<we-code-view><pre><code class="language-typescript">// '' = nobody. Set it at page load to what the server says, not to a stored value. The cache's keys begin with account.id.
+let account = { id: '' };
+
+function accountChanged(id: string) { // call it after the server has signed the person in or out
+  if (id === account.id) return; // no change
+  account = { id }; // 1
+  document.querySelectorAll('route-view').forEach((view) =&gt; view.clearPrefetched()); // 2
+  navigation.navigate('/'); // 3
+}</code></pre></we-code-view>
+<p>The page MUST do the steps only when the account or the language really changes: a request that is refused when nobody is signed in is no change. The function above is for the account and returns early when the <code>id</code> is the same, so a change of language runs the three steps itself. At page load the server says whose account it is. What the page itself stores, such as drafts, and answers that a service worker keeps are held per account.</p>
+<p>For whoever writes a loader or a provider: what is still loading for the old account is thrown away. It writes nothing, neither into the new provider or keys nor under the old ones. So a loader checks before each write that no change of account has happened since it started; with the code above, that <code>account</code> is still the same object. Nothing is refreshed under the old keys either.</p>
+<p>What the browser itself keeps:</p>
+<ul>
+  <li><strong>A page brought back whole:</strong> After Back, the browser may show a page as it was left (<a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/pageshow_event"><code>pageshow</code></a> with <code>event.persisted</code>). This can happen also when it was sent with <code>no-store</code>. The page keeps its content hidden, from <code>pagehide</code> on, until it has checked the account; if the account differs, it does the three steps. The same check is due when a page that the browser prepared is shown (<a href="https://developer.mozilla.org/en-US/docs/Web/API/Document/prerenderingchange_event"><code>prerenderingchange</code></a>).</li>
+  <li><strong>Answers:</strong> The server sends data that depends on the person with <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control"><code>Cache-Control: no-store</code></a>, or from an address that holds the account.</li>
+  <li><strong>Pages prepared by speculation rules:</strong> The server clears them with <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Clear-Site-Data"><code>Clear-Site-Data: "prefetchCache", "prerenderCache"</code></a> in its answer to the sign-in, the sign-out or the change, where the browser supports it.</li>
+</ul>
 
 <h3>ViewEngine Integration</h3>
 <p><code>&lt;route-view&gt;</code> delegates show/hide mechanics to <a href="/blocks/view/">ViewEngine</a>. It handles its own structural stamping but uses the engine for:</p>
 <ul>
-  <li><strong>Keep-alive</strong>: Cached routes are hidden via ViewEngine hidden modes inside <code>&lt;route-view&gt;</code> (or named outlet) instead of destroyed</li>
+  <li><strong>Keep-alive</strong>: Cached routes are hidden via ViewEngine hidden modes inside <code>&lt;route-view&gt;</code> (or named outlet) instead of destroyed; <a href="#clear-prefetched"><code>clearPrefetched()</code></a> ends that for the pages loaded before it</li>
   <li><strong>Transitions</strong>: Route changes wrapped in <code>document.startViewTransition()</code></li>
   <li><strong>Events</strong>: <code>beforetoggle</code>/<code>toggle</code> fired on <code>&lt;route-view&gt;</code> (or named outlet) during route changes</li>
 </ul>
