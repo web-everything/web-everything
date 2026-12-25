@@ -30,4 +30,4 @@ Hint: For any receive or write endpoint, specify the body-size cap, rate limit, 
 
 ## Closed 2026-12-24 (backlog review)
 
-Added tests on frozen smoke code; the first is already in we:scripts/lib/__tests__/daemon-live-smoke.test.mjs (child env carries the ledger path).
+Added tests on frozen smoke code; the first is partly covered: the test only matches the ledger file suffix, not that the path is isolated or overrides a configured live ledger.

@@ -2,7 +2,7 @@
 bornAs: xmzpb04
 kind: task
 status: open
-scope: ["we:docs/agent/backlog-workflow.md", "we:skills-src/batch-backlog-items/SKILL.md"]
+scope: ["we:docs/agent/backlog-workflow.md", "we:skills-src/batch-backlog-items/SKILL.md", "we:agent-memory-src/104-feedback_commit_to_default_branch_ok.md"]
 dateOpened: "2026-08-05"
 tags: []
 ---

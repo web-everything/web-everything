@@ -3,11 +3,9 @@ bornAs: xaibdqp
 kind: story
 size: 3
 parent: "4075"
-status: resolved
+status: open
 scope: ["we:scripts/review-set-label.mjs", "we:scripts/__tests__/review-set-label.test.mjs"]
 dateOpened: "2026-09-27"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -26,3 +24,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#2
 ## Resolved 2026-12-24 (backlog review)
 
 Done: the filing call moved to we:scripts/operations/land-prevention-card.mjs, whose file-item error fallbacks use the truthiness form asked for.
+
+## Reopened 2026-12-25 (review of the close)
+
+Still missing: a case in we:scripts/operations/__tests__/land-prevention-card.test.mjs for an empty error string and no card path.

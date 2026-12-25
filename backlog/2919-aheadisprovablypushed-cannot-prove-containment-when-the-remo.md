@@ -2,7 +2,7 @@
 bornAs: x85ftm4
 kind: task
 status: open
-scope: ["we:scripts/lane-pool.mjs"]
+scope: ["we:scripts/lane-pool.mjs", "we:scripts/__tests__/lane-pool-acquire-stale-origin.test.mjs"]
 dateOpened: "2026-08-05"
 relatedTo: ["2452"]
 tags: [lane-pool, infra]

@@ -3,7 +3,7 @@ bornAs: x3dvojd
 kind: story
 size: 3
 status: open
-scope: ["we:scripts/converge-cli.mjs", "we:skills-src/converge/SKILL.md"]
+scope: ["we:scripts/converge-cli.mjs", "we:skills-src/converge/SKILL.md", "we:scripts/lib/review-core.mjs", "we:scripts/lib/__tests__/review-core.test.mjs"]
 dateOpened: "2026-08-06"
 tags: []
 ---
@@ -50,3 +50,5 @@ captured but no longer actionable. This item makes it selectable again.
 - The `--care` flag stays available as an explicit override.
 - The "pick the care level deliberately" warning in we:skills-src/converge/SKILL.md is replaced by a statement of
   what the derivation does — a prose warning is what this item exists to remove.
+
+Update 2026-12-25: the default care level in we:scripts/converge-cli.mjs is now `elevated`, not `low`.
