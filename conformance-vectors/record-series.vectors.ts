@@ -2,7 +2,7 @@
  * Behavioral conformance vectors for the small form of Record Series. Steps and keys:
  * `record-series-harness-contract.md`.
  */
-import type { ConformanceVectorSuite } from './schema.js';
+import type { ConformanceVector, ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/record-series';
 
@@ -47,6 +47,13 @@ const high: Readings = { times: hours('09:00', '10:00'), values: [50, 100] };
 const three: Readings = { times: hours('08:00', '09:00', '10:00'), values: [2, 4, 3] };
 const apart: Readings = { times: hours('08:00', '09:00', '11:00'), values: [40, 50, 60] };
 
+/** A copy of its own: a part that changes a list it is given changes no other case and no expected value. */
+const ownLists = (v: ConformanceVector): ConformanceVector => ({
+  ...v,
+  steps: structuredClone(v.steps),
+  expect: Object.fromEntries(Object.entries(v.expect).map(([key, due]) => [key, structuredClone(due)])),
+});
+
 export const recordSeriesSuite: ConformanceVectorSuite = {
   standard: 'record-series',
   contract,
@@ -64,7 +71,7 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       ],
       expect: {
         strokes: [[0, 1, 2]], nameHas: ['55'],
-        matchers: { strokes: 'deep-equal', nameHas: 'deep-equal' },
+        matchers: { strokes: 'deep-equal' as const, nameHas: 'deep-equal' as const },
       },
       observeVia: ['strokes', 'nameHas'],
     },
@@ -78,15 +85,15 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       nameHas: ['82'], nameTimes: hours('10:00', '09:00'), newestSaid: true,
     }),
     small('name/newest-unreadable-is-said', {}, { times: hours('09:00', '10:00'), values: [82, 'full'] }, {
-      nameHas: ['82'], nameTimes: hours('10:00', '09:00'), newestSaid: true,
+      nameHas: ['82'], nameTimes: hours('10:00', '09:00'), newestSaid: true, newestSaidUnreadable: true,
     }),
     small('name/newest-hidden-is-said', {}, {
       times: hours('09:00', '10:00'), values: [82, 777], texts: ['82', '777'], absences: [null, { reason: 'hidden' }],
     }, {
       nameHas: ['82'], nameTimes: hours('10:00', '09:00'), newestSaid: true, nowhere: ['777'],
     }),
-    small('name/host-wording', {}, { times: hours('10:00'), values: [81920], texts: ['82k'] }, {
-      nameHas: ['82k'], nameLacks: ['81920', '81,920'],
+    small('name/host-wording', {}, { times: hours('10:00'), values: [82000], texts: ['82k'] }, {
+      nameHas: ['82k'], nameLacks: ['82000', '82,000'],
     }),
     small('limit/drawn-and-named', { limit: '90' }, two, {
       nameHas: ['90'], limitDrawn: true, limitDiffers: true, limitOverHigh: 1.5, otherMarks: 0,
@@ -187,5 +194,5 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       noRole: 'img', strokes: [], visibleWords: true,
     }),
     small('series/one-name-draws-the-line', {}, { ...two, series: ['a', 'a'] }, { strokes: [[0, 1]] }),
-  ],
+  ].map(ownLists),
 };

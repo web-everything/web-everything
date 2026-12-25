@@ -24,12 +24,13 @@ const split = (
       {
         do: 'render',
         attributes: { label: 'Reviews', form },
-        properties: { labels: days, partLabels: names, ...properties },
+        // A copy of its own: a part that changes a list it is given changes no other case and no expected value.
+        properties: structuredClone({ labels: days, partLabels: names, ...properties }),
         ...(resize ? { width: 900 } : {}),
       },
       ...(resize ? [{ do: 'resize', width: resize }] : []),
     ],
-    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    expect: { ...Object.fromEntries(Object.entries(expect).map(([key, due]) => [key, structuredClone(due)])), matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
     observeVia: Object.keys(expect),
   };
 };
@@ -77,7 +78,8 @@ export const recordChartSuite: ConformanceVectorSuite = {
     }, {
       marks: [[0], [0, 1, 2, 3], [0]], marksSeen: true, lengths: [0.5, 1, 0.5], signOrName: true,
     }),
-    split('a-record-too-short-for-its-marks', 'columns', { values: [[500, 500], [1, 1], [400, 100]] }, {
+    // Tue is so small beside the others that its two marks make it longer than its total on any plot a page draws.
+    split('a-record-too-short-for-its-marks', 'columns', { values: [[50000, 50000], [1, 1], [40000, 10000]] }, {
       marks: [[0, 1], [0, 1], [0, 1]], marksSeen: true, longerSaid: true,
     }),
     split('a-part-small-in-three-records-is-signed-or-named', 'columns', { values: [[600, 1], [600, 1], [600, 1]] }, {
@@ -111,10 +113,12 @@ export const recordChartSuite: ConformanceVectorSuite = {
     }),
     // The hidden number is large: a part that scales to it draws every other stack as next to nothing.
     split('hidden-part-counts-nowhere', 'columns', {
-      values: [[8, 3], [4, 77777], [6, 0]], texts: [null, ['4', '77,777'], null], absences: [null, [null, { reason: 'hidden' }], null],
+      values: [[8, 3], [4, 77777], [6, 0]], texts: [null, ['4', '77,777', '77,781'], null],
+      absences: [null, [null, { reason: 'hidden' }], null],
     }, {
-      marks: gapMarks, rows: gapRows, totals: [11, 4, 6], partial: [null, [1, 2], null], summarySums: [18, 3], nowhere: ['77777', '77,777'],
-      whyNot: ['hidden'], lengths: [1, 0.36, 0.55], namedBeside: [['Tue', 'Sent back']], drawnLonger: [],
+      marks: gapMarks, rows: gapRows, totals: [11, 4, 6], partial: [null, [1, 2], null], summarySums: [18, 3],
+      nowhere: ['77777', '77,777', '77,781'],
+      whyNot: ['hidden'], lengths: [1, 0.36, 0.55], namedBeside: [['Tue', 'Sent back']], drawnLonger: [], scaleKept: true,
     }),
     split('hidden-true-counts-nowhere', 'bars', {
       values: [[8, 3], [4, 777], [6, 0]], texts: [null, ['4', '777'], null], absences: [null, [null, { hidden: true }], null],
@@ -139,8 +143,8 @@ export const recordChartSuite: ConformanceVectorSuite = {
     split('bars-one-sentence', 'bars', { values: whole }, {
       summaryNames: names, summarySums: [18, 4], summaryPartial: [null, null],
     }),
-    split('host-wording', 'columns', { values: [[8200, 300], [4100, 100], [6000, 0]], texts: [['8k', '300', '8.5k'], null, null] }, {
-      rows: [['Mon', '8k', 300], ['Tue', 4100, 100], ['Wed', 6000, 0]], totals: ['8.5k', 4200, 6000],
+    split('host-wording', 'columns', { values: [[8200, 300], [4100, 100], [6000, 0]], texts: [['8.2k', '300', '8.5k'], null, null] }, {
+      rows: [['Mon', '8.2k', 300], ['Tue', 4100, 100], ['Wed', 6000, 0]], totals: ['8.5k', 4200, 6000],
     }),
     split('toned-parts', 'columns', { values: whole, partTones: ['success', 'warning'], tones: ['error', 'error', 'error'] }, {
       markTones: ['success', 'warning'], signsMatch: true, coloursMatch: true,
@@ -203,7 +207,7 @@ export const recordChartSuite: ConformanceVectorSuite = {
     }, {
       marks: [[0, 1], [], [0]], rows: [['Mon', 8, 3], ['Tue', null, null], ['Wed', 6, 0]], totals: [11, null, 6],
       nowhere: ['777', '781'], whyNot: ['hidden', 'hidden'], lengths: [1, 0, 0.55], summarySums: [14, 3],
-      summaryPartial: [[2, 3], [2, 3]],
+      summaryPartial: [[2, 3], [2, 3]], scaleKept: true,
     }),
     split('a-hidden-part-drops-the-host-total', 'bars', {
       values: [[8, 3], [4, 777], [6, 0]], texts: hostTotal, absences: [null, [null, { hidden: true }], null],
@@ -215,7 +219,13 @@ export const recordChartSuite: ConformanceVectorSuite = {
       values: [[8, 3], [4, 77777], [6, 0]], texts: [null, ['4', '77,777', '77781'], null], absences: [null, { hidden: true }, null],
     }, {
       rows: [['Mon', 8, 3], ['Tue', null, null], ['Wed', 6, 0]], totals: [11, null, 6], nowhere: ['77777', '77,777', '77781'],
-      lengths: [1, 0, 0.55], summarySums: [14, 3], drawnLonger: [],
+      lengths: [1, 0, 0.55], summarySums: [14, 3], drawnLonger: [], scaleKept: true,
+    }),
+    // A small hidden number: a part that adds up the record itself writes 781, with no group sign to hide it.
+    split('a-hidden-record-gives-no-total-of-its-own', 'bars', {
+      values: [[8, 3], [4, 777], [6, 0]], texts: hostTotal, absences: [null, { hidden: true }, null],
+    }, {
+      rows: [['Mon', 8, 3], ['Tue', null, null], ['Wed', 6, 0]], totals: [11, null, 6], nowhere: ['777', '781'],
     }),
     split('a-record-with-no-total-drops-the-host-total', 'bars', {
       values: [[8, 3], null, [6, 0]], texts: [null, ['', '', '9.9k'], null],
@@ -251,6 +261,13 @@ export const recordChartSuite: ConformanceVectorSuite = {
       coverage: [{ used: 9, of: 12, missing: 3 }, { used: 95, of: 154, missing: 59 }, null],
     }, {
       partial: [null, [1, 2], null], covered: [[9, 12], null, null], summaryOwnPartial: [[1, 3]], nowhere: ['95', '154', '59'],
+    }),
+    // A host that keeps a hidden number to itself gives null in its place: the count is withheld all the same.
+    split('a-hidden-null-shows-no-count', 'bars', {
+      values: [[8, 3], null, [6, null]], absences: [null, { hidden: true }, [null, { hidden: true }]],
+      coverage: [null, { used: 95, of: 154, missing: 59 }, { used: 95, of: 154, missing: 59 }],
+    }, {
+      covered: [null, null, null], summaryOwnPartial: [], nowhere: ['95', '154', '59'],
     }),
     // The two spellings of hidden stand the other way round from the two cases above.
     split('columns-give-no-count-of-a-hidden-record', 'columns', {
@@ -302,7 +319,12 @@ export const recordChartSuite: ConformanceVectorSuite = {
       }, {
         rows: [['Mon', 8], ['Tue', null], ['Wed', 6]], whyNot: ['hidden'], nowhere: ['777'],
       })),
-    split('a-wording-that-is-not-a-list-is-none', 'bars',{ values: whole, texts: ['999', null, null] }, {
+    split('a-list-without-a-hidden-item-gives-no-reason', 'bars', {
+      partLabels: [], values: [8, null, 6], absences: [null, [{ reason: 'unknown' }], null],
+    }, {
+      whyNot: ['none'],
+    }),
+    split('a-wording-that-is-not-a-list-is-none', 'bars', { values: whole, texts: ['999', null, null] }, {
       rows: wholeRows, totals: [11, 5, 6], nowhere: ['999'],
     }),
     split('a-list-of-wordings-is-none-on-a-line', 'line', { values: plain, texts: [['999', '998'], null, null] }, {
