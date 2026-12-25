@@ -340,39 +340,134 @@ const textsIn = value => (value !== null && typeof value === 'object'
 // One expression. Quoted text is taken whole, so that a `}}` inside quotes does not end it.
 const EXPRESSION = /\$\{\{(?:'[^']*'|[^'])*?\}\}/g;
 
-/** The names of the secrets the expressions of a part mention; `?` for a mention that names none, as `toJSON`. */
+// The run's own token: `github.token`, or a mention of `github` that is not of one of its other parts, as
+// `github['token']` or `toJSON(github)`. Quoted text is left out first.
+const RUN_TOKEN = /(?<![.\w-])github\b(?!\s*\.\s*(?!token\b)[\w-])/i;
+
+/**
+ * The names of the secrets the expressions of a part mention; `?` for a mention that names none, as `toJSON`, and
+ * `github.token` for the run's own token.
+ */
 const secretsIn = value => [...new Set(textsIn(value)
   .flatMap(text => text.match(EXPRESSION) ?? [])
-  .flatMap(expression => [...expression.matchAll(/\bsecrets\b(?:\s*\.\s*([\w-]+))?/gi)])
-  .map(match => match[1] ?? '?'))].sort();
+  .flatMap(expression => [
+    ...[...expression.matchAll(/\bsecrets\b(?:\s*\.\s*([\w-]+))?/gi)].map(match => match[1] ?? '?'),
+    ...(RUN_TOKEN.test(expression.replace(/'[^']*'/g, '')) ? ['github.token'] : []),
+  ]))].sort();
 
-/** The rights and secrets of a workflow: what stands for all its jobs, and what each job adds. */
-function rightsOf(text, file) {
+/** The names of the events that start a workflow. */
+function triggersIn(on) {
+  const names = typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {});
+  return names.map(name => (/^[a-z_]+$/.test(name) ? String(name) : '?')).sort();
+}
+
+/** What a step is called here: its `name`, else its action without the pin, else the first line of its script. */
+function describedAs(step) {
+  if (step.has('name')) return String(step.get('name'));
+  if (step.has('uses')) return String(step.get('uses')).split('@')[0];
+  return String(step.get('run') ?? 'a step').trim().split('\n')[0];
+}
+
+const numbered = (_step, s) => `step ${s + 1}`;
+
+/** The secrets each step of a job names, by the step's description. A second step of the same one gets a number. */
+function stepSecrets(job, file, where, label) {
+  // A Map, as the descriptions are text of the file: in a plain object `__proto__` would not become a key.
+  const found = new Map();
+  const steps = job.has('steps') ? stepsOf(job.get('steps'), file, '`steps`', where) : [];
+  steps.forEach((step, s) => {
+    // The steps under `parallel` are read on their own.
+    const names = secretsIn([...step].filter(([key]) => key !== 'parallel'));
+    if (names.length === 0) return;
+    const described = label(step, s);
+    let key = described;
+    for (let n = 2; found.has(key); n += 1) key = `${described} (${n})`;
+    found.set(key, names);
+  });
+  return Object.fromEntries(found);
+}
+
+/**
+ * What starts a workflow, the rights and secrets that stand for all its jobs, and what each job adds: the secrets it
+ * names outside its steps, and those each step names. `label` says what a step is called.
+ */
+function rightsOf(text, file, label = describedAs) {
   const root = mapOf(parse(text, file), file, 'the workflow');
   usesKeys(Object.fromEntries(root), file, 'the workflow'); // refuses a part that holds itself
-  const holds = (map, value, where) => ({
+  const holds = (map, outside, where) => ({
     permissions: map.has('permissions') ? rightsIn(map.get('permissions'), file, where) : 'no block',
     // `secrets: inherit` on a call has no expression and hands on every secret.
-    secrets: typeof map.get('secrets') === 'string' ? ['?', ...secretsIn(value)] : secretsIn(value),
+    secrets: typeof map.get('secrets') === 'string' ? ['?', ...secretsIn(outside)] : secretsIn(outside),
+    // A job that calls another workflow. Which one is held by `ACTIONS`, or that file has its own entry.
+    ...(map.has('uses') ? { calls: true } : {}),
   });
+  const holdsJob = (value, where) => {
+    const map = mapOf(value, file, where);
+    const steps = stepSecrets(map, file, where, label);
+    return {
+      ...holds(map, [...map].filter(([key]) => key !== 'steps'), where),
+      ...(Object.keys(steps).length ? { steps } : {}),
+    };
+  };
   return {
+    triggers: triggersIn(root.get('on')),
     // `on` only declares which secrets a caller may pass; every other key outside `jobs` reaches every job.
     workflow: holds(root, [...root].filter(([key]) => key !== 'jobs' && key !== 'on'), 'the workflow'),
     jobs: Object.fromEntries([...mapOf(root.get('jobs'), file, '`jobs`')]
-      .map(([id, value], j) => [id, holds(mapOf(value, file, `job ${j + 1}`), value, `job ${j + 1}`)])),
+      .map(([id, value], j) => [id, holdsJob(value, `job ${j + 1}`)])),
   };
 }
 
-// What `ci.yml` and `deploy.yml` hold today. A job with `no block` gets the workflow's rights. A new job, a wider
-// right or one more secret needs its line changed here, where a reviewer sees it.
+// What every file under `.github/workflows` holds today: what starts it, what its token may do and which secrets it
+// names, for the workflow, for each job and for each step. A job with `no block` gets the workflow's rights; a
+// workflow with `no block` gets the repository's default. A new file, job or trigger, a wider right, one more secret,
+// or one more step that names a secret needs a change here, where a reviewer sees it.
 const job = (permissions, ...secrets) => ({ permissions, secrets });
 const OWN = job('no block');
-const FUI = job('no block', 'FUI_READ_TOKEN');
+/** A job whose secrets are named in its steps: `used` holds the names of each step, by its description. */
+const inSteps = (used, permissions = 'no block') => ({ ...job(permissions), steps: used });
+const SIBLING = 'Checkout FUI (sibling)';
+const FUI = inSteps({ [SIBLING]: ['FUI_READ_TOKEN'] });
+const W = '.github/workflows/';
 const RIGHTS = {
-  '.github/workflows/ci.yml': {
+  [`${W}apply-review-request.yml`]: {
+    triggers: ['push'],
+    workflow: job({ contents: 'write', issues: 'write', 'pull-requests': 'write' }),
+    jobs: {
+      apply: inSteps({
+        'Collect the requests THIS push added': ['GITHUB_TOKEN'], 'Apply each request': ['GITHUB_TOKEN'],
+      }),
+    },
+  },
+  [`${W}cache-hygiene.yml`]: {
+    triggers: ['schedule', 'workflow_dispatch'],
+    workflow: job({ actions: 'write', contents: 'read', 'pull-requests': 'read' }),
+    jobs: { prune: inSteps({ 'Prune caches': ['github.token'] }) },
+  },
+  [`${W}ci-self.yml`]: {
+    triggers: ['workflow_dispatch'],
+    workflow: job({ actions: 'read', contents: 'read', 'pull-requests': 'read' }),
+    jobs: { self: { ...job('no block', 'FUI_READ_TOKEN'), calls: true }, 'pnpm-rehearsal': OWN },
+  },
+  [`${W}ci-timings-refresh.yml`]: {
+    triggers: ['schedule', 'workflow_dispatch'],
+    workflow: job({ actions: 'read', contents: 'read' }),
+    jobs: {
+      measure: inSteps({ 'Refresh from the latest successful main CI push': ['github.token'] }),
+      publish: inSteps({
+        'Mint publication token (GitHub App)': ['WE_APP_PRIVATE_KEY'],
+        'Inspect publication evidence': ['github.token'],
+      }, { actions: 'read', contents: 'read' }),
+    },
+  },
+  [`${W}ci.yml`]: {
+    triggers: ['merge_group', 'pull_request', 'push', 'workflow_call', 'workflow_dispatch'],
     workflow: job({ contents: 'read' }),
     jobs: {
-      changes: job({ contents: 'read', 'pull-requests': 'read', actions: 'read' }),
+      changes: inSteps({
+        'Reuse the merge-queue result for this exact sha (main push only)': ['github.token'],
+        'Enforce bot-owned test timings': ['github.token'],
+      }, { contents: 'read', 'pull-requests': 'read', actions: 'read' }),
       standards: FUI,
       'test-shard': FUI,
       'spec-tests': FUI,
@@ -388,21 +483,135 @@ const RIGHTS = {
       visual: FUI,
     },
   },
+  // Not run by GitHub under this name. Listed so that its content is still known.
+  [`${W}cla.yml.disabled`]: {
+    triggers: ['issue_comment', 'pull_request_target'],
+    workflow: job({ actions: 'write', contents: 'write', 'pull-requests': 'write', statuses: 'write' }),
+    jobs: { cla: inSteps({ 'CLA Assistant': ['GITHUB_TOKEN'] }) },
+  },
+  [`${W}codex-sandbox-proof.yml`]: {
+    triggers: ['workflow_dispatch'], workflow: job({ contents: 'read' }), jobs: { proof: FUI },
+  },
   [WORKFLOW]: {
+    triggers: ['workflow_dispatch', 'workflow_run'],
     workflow: job({ contents: 'read', checks: 'read', statuses: 'read' }),
-    jobs: { deploy: job('no block', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'FUI_READ_TOKEN') },
+    jobs: {
+      deploy: inSteps({
+        'Refuse an unverified SHA': ['github.token'],
+        [SIBLING]: ['FUI_READ_TOKEN'],
+        'Deploy Worker + assets': ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'],
+      }),
+    },
+  },
+  [`${W}drain-verdict.yml`]: {
+    triggers: ['workflow_dispatch'],
+    workflow: job({ checks: 'read', contents: 'read', 'pull-requests': 'read', statuses: 'read' }, 'github.token'),
+    jobs: { classify: OWN },
+  },
+  [`${W}live-tests.yml`]: {
+    triggers: ['schedule', 'workflow_dispatch'],
+    workflow: job({ contents: 'read', issues: 'write' }),
+    jobs: {
+      live: inSteps({
+        'Live suite': ['github.token'],
+        'Report a failure as a health smell (never fails the workflow)': ['github.token'],
+      }),
+    },
+  },
+  [`${W}merge-gate.yml`]: {
+    triggers: ['merge_group', 'pull_request_target', 'workflow_dispatch'],
+    workflow: job({ actions: 'read', checks: 'read', contents: 'read', 'pull-requests': 'read', statuses: 'read' }),
+    jobs: { 'merge-gate': inSteps({ 'Evaluate the drain\'s merge gates': ['github.token'] }) },
+  },
+  [`${W}publish-contracts.yml`]: {
+    triggers: ['push', 'workflow_dispatch'],
+    workflow: job({ contents: 'read', 'id-token': 'write' }),
+    jobs: { publish: inSteps({ Publish: ['NPM_TOKEN'] }) },
+  },
+  [`${W}release-please.yml`]: {
+    triggers: ['push'],
+    workflow: job({ contents: 'write', 'id-token': 'write', 'pull-requests': 'write' }),
+    jobs: { 'release-please': OWN, publish: inSteps({ Publish: ['NPM_TOKEN'] }) },
+  },
+  [`${W}review-gate.yml`]: {
+    triggers: ['pull_request'], workflow: job({ contents: 'read' }), jobs: { 'review-gate': OWN },
+  },
+  [`${W}soak-replay-gate.yml`]: {
+    triggers: ['merge_group', 'pull_request'],
+    workflow: job({ contents: 'read', 'pull-requests': 'read' }),
+    jobs: {
+      'soak-replay-gate': inSteps({
+        'Does this PR fix a live daemon break without a soak replay or a waiver?': ['github.token'],
+        'Merge group — every PR in it, each with its own live body and base/head': ['github.token'],
+      }),
+    },
+  },
+  [`${W}stage-pr-view.yml`]: {
+    triggers: ['push'],
+    workflow: job({ contents: 'write', 'pull-requests': 'read' }),
+    jobs: { stage: inSteps({ 'Produce a view for each request': ['GITHUB_TOKEN'] }) },
+  },
+  [`${W}test-selection-measure.yml`]: {
+    triggers: ['workflow_dispatch'],
+    workflow: job({ contents: 'read' }),
+    jobs: { 'test-selection-measure': FUI },
+  },
+  [`${W}update-visual-baselines.yml`]: {
+    triggers: ['workflow_dispatch'],
+    workflow: job({ contents: 'write', 'pull-requests': 'write' }),
+    jobs: {
+      'update-baselines': inSteps({
+        'Checkout WE': ['GITHUB_TOKEN'], [SIBLING]: ['FUI_READ_TOKEN'], 'Open baseline-refresh PR': ['GITHUB_TOKEN'],
+      }),
+    },
   },
 };
 
-/** One line for the workflow and for each job that differs from `RIGHTS`. */
+const RIGHTS_HELP = 'If this is meant, change the file\'s entry in RIGHTS in scripts/__tests__/deploy-security.test.mjs '
+  + 'in the same pull request and ask its reviewer to look at that line; a new write right or a new secret needs a '
+  + 'security review. `?` is a mention of secrets without a name.';
+
+/** One line for each workflow file of `files` with no entry, with the entry to add, and for each entry with no file. */
+function listDiff(files, load = read) {
+  const found = files.filter(file => file.startsWith(W));
+  return [
+    ...found.filter(file => !Object.hasOwn(RIGHTS, file))
+      // Steps are told by number: a description is text of the file.
+      .map(file => `${file} is not in RIGHTS; add ${JSON.stringify(rightsOf(load(file), file, numbered))}`),
+    ...Object.keys(RIGHTS).filter(file => !found.includes(file)).map(file => `${file} is in RIGHTS and is no file`),
+  ];
+}
+
+/**
+ * One line for the triggers, the workflow and each job that differs from `RIGHTS`. A step that is not written there is
+ * told by its number, not by its description, which is text of the file.
+ */
 function rightsDiff(text, file) {
   const found = rightsOf(text, file);
-  const has = new Map([['(workflow)', found.workflow], ...Object.entries(found.jobs)]);
-  const listed = new Map([['(workflow)', RIGHTS[file].workflow], ...Object.entries(RIGHTS[file].jobs)]);
+  const numbers = rightsOf(text, file, numbered);
+  for (const [id, entry] of Object.entries(found.jobs)) {
+    if (!entry.steps) continue;
+    const written = RIGHTS[file].jobs[id]?.steps ?? {};
+    const told = Object.keys(numbers.jobs[id].steps);
+    entry.steps = Object.fromEntries(Object.entries(entry.steps)
+      .map(([name, names], n) => [Object.hasOwn(written, name) ? name : told[n], names]));
+  }
+  const parts = ({ triggers, workflow, jobs }) => new Map([
+    ['(triggers)', triggers], ['(workflow)', workflow], ...Object.entries(jobs),
+  ]);
+  const has = parts(found);
+  const listed = parts(RIGHTS[file]);
   const shown = entry => (entry ? JSON.stringify(entry) : 'nothing');
   return [...new Set([...listed.keys(), ...has.keys()])]
     .filter(id => !isDeepStrictEqual(has.get(id), listed.get(id)))
     .map(id => `${file} ${id}: has ${shown(has.get(id))}, RIGHTS says ${shown(listed.get(id))}`);
+}
+
+/** A step of a parsed workflow that a sample changes. A new name there stops the sample, and it says so. */
+function stepNamed(doc, id, name) {
+  const found = doc.jobs[id]?.steps?.find(step => step.name === name);
+  need(found, `job ${id}`, `no step named "${name}"; a sample of this test changes it, so give the sample the new name`);
+  return found;
 }
 
 const fixture = uses => `jobs:\n  deploy:\n    steps:\n      - uses: ${uses}\n`;
@@ -438,7 +647,7 @@ const DEPLOY_SHAPE = {
     env: { DEPLOY_SHA: '${{ github.event.workflow_run.head_sha || github.sha }}' },
   },
   jobs: ['deploy'],
-  reads: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'FUI_READ_TOKEN'],
+  reads: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'FUI_READ_TOKEN', 'github.token'],
 };
 
 const ON_PURPOSE = 'deploy.yml differs from DEPLOY_SHAPE in the parts listed. If you changed the workflow on purpose, '
@@ -451,7 +660,8 @@ function changedParts(text) {
   const { name: _jobName, steps: _steps, ...job } = jobs.deploy ?? {};
   // Names are read the same way as for `RIGHTS`, which also refuses a shape it cannot read.
   const held = rightsOf(text, WORKFLOW);
-  const reads = [held.workflow, ...Object.values(held.jobs)].flatMap(part => part.secrets);
+  const reads = [held.workflow, ...Object.values(held.jobs)]
+    .flatMap(part => [...part.secrets, ...Object.values(part.steps ?? {}).flat()]);
   const parts = [];
   for (const [found, listed, prefix, other] of [
     [workflow, DEPLOY_SHAPE.workflow, '', 'a key not listed'],
@@ -708,12 +918,121 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(refusal('jobs: {}\nruns:\n  steps:\n    - uses: o/r@v1\n', file)).toBe(`${file}: a workflow has \`runs\``);
   });
 
-  it.each(Object.keys(RIGHTS))('holds the rights and secrets of %s', file => {
-    const help = 'change this job\'s line in RIGHTS in this file; `?` is a mention of secrets without a name';
-    expect(rightsDiff(read(file), file), help).toEqual([]);
+  it('has an entry in RIGHTS for every workflow file, and no other', () => {
+    expect(listDiff(FILES), RIGHTS_HELP).toEqual([]);
   });
 
-  it.each(Object.keys(RIGHTS).flatMap(file => [
+  it.each(Object.keys(RIGHTS))('holds the triggers, rights and secrets of %s', file => {
+    expect(rightsDiff(read(file), file), RIGHTS_HELP).toEqual([]);
+  });
+
+  const SAMPLED = ['.github/workflows/ci.yml', WORKFLOW];
+
+  it.each(['added.yml', 'added.yaml', 'sub/added.yml', 'added.yml.disabled'])('sees a new file, %s', name => {
+    const added = `${W}${name}`;
+    const said = listDiff([...FILES, added], file => (file === added ? fixture(PIN) : read(file)));
+    expect(said).toHaveLength(1);
+    expect(said[0].startsWith(`${added} is not in RIGHTS; add {"triggers":[],`)).toBe(true);
+  });
+
+  it('sees an entry whose file is gone', () => {
+    const gone = `${W}review-gate.yml`;
+    expect(listDiff(FILES.filter(file => file !== gone))).toEqual([`${gone} is in RIGHTS and is no file`]);
+  });
+
+  const withStep = text => doc => { Object.values(doc.jobs).at(-1).steps.push({ run: './x', env: { T: text } }); };
+  it.each([
+    ['a new trigger', 'review-gate.yml', doc => { doc.on.issue_comment = {}; }],
+    ['another trigger in place of one', 'review-gate.yml', doc => { doc.on = { pull_request_target: {} }; }],
+    ['triggers written as a list', 'review-gate.yml', doc => { doc.on = ['pull_request', 'push']; }],
+    ['a right to ask for an identity token', 'review-gate.yml', doc => { doc.permissions['id-token'] = 'write'; }],
+    ['no rights block at all', 'review-gate.yml', doc => { delete doc.permissions; }],
+    ['a wider right on a job', 'cache-hygiene.yml', doc => { doc.jobs.prune.permissions = 'write-all'; }],
+    ['the run token', 'review-gate.yml', withStep('${{ github.token }}')],
+    ['the run token by index', 'review-gate.yml', withStep('${{ github[\'token\'] }}')],
+    ['the whole `github` value', 'review-gate.yml', withStep('${{ toJSON(github) }}')],
+    ['a secret by index', 'review-gate.yml', withStep('${{ secrets[\'ADDED\'] }}')],
+    ['a secret by a built name', 'review-gate.yml', withStep('${{ secrets[format(\'{0}\', \'ADDED\')] }}')],
+    ['a secret in another letter case', 'review-gate.yml', withStep('${{ Secrets.ADDED }}')],
+    ['every secret handed to a called workflow', 'ci-self.yml', doc => { doc.jobs.self.secrets = 'inherit'; }],
+    ['a job that now calls a workflow', 'review-gate.yml', doc => { doc.jobs['review-gate'].uses = './x.yml'; }],
+  ])('sees %s', (_label, name, change) => {
+    const file = `${W}${name}`;
+    const doc = parse(read(file), file);
+    change(doc);
+    expect(rightsDiff(yaml.dump(doc), file)).not.toEqual([]);
+  });
+
+  it.each([
+    '${{ github.event.pull_request.number }}', '${{ github.ref == \'refs/heads/main\' }}',
+    '${{ hashFiles(\'.github/token\') }}', '${{ inputs.github }}', '${{ env.github_token }}',
+  ])('does not count %s as the run token', text => {
+    expect(secretsIn([text])).toEqual([]);
+  });
+
+  // A name a job already has may not spread to one more of its steps.
+  const NPM = { T: '${{ secrets.NPM_TOKEN }}' };
+  const push = (doc, id, step) => { doc.jobs[id].steps.push(step); };
+  it.each([
+    ['a publish secret at the install step', 'publish-contracts.yml',
+      doc => { stepNamed(doc, 'publish', 'Install').env = NPM; }],
+    ['a secret moved to another step', 'publish-contracts.yml', doc => {
+      delete stepNamed(doc, 'publish', 'Publish').env;
+      stepNamed(doc, 'publish', 'Install').env = NPM;
+    }],
+    ['a second step of the same name', 'publish-contracts.yml',
+      doc => { push(doc, 'publish', { name: 'Publish', run: './x', env: NPM }); }],
+    ['a secret in a step named `__proto__`', 'publish-contracts.yml',
+      doc => { push(doc, 'publish', { name: '__proto__', run: './x', env: NPM }); }],
+    ['a secret in a step under `parallel`', 'publish-contracts.yml',
+      doc => { push(doc, 'publish', { parallel: [{ run: './x', env: NPM }] }); }],
+    ['an app key in a new step', 'ci-timings-refresh.yml',
+      doc => { push(doc, 'publish', { run: './x', env: { T: '${{ secrets.WE_APP_PRIVATE_KEY }}' } }); }],
+    ['the run token in one more step', 'merge-gate.yml',
+      doc => { push(doc, 'merge-gate', { run: './x', env: { T: '${{ github.token }}' } }); }],
+    ['the sibling read secret at a build step', 'deploy.yml',
+      doc => { stepNamed(doc, 'deploy', 'Build WE site').env = { T: '${{ secrets.FUI_READ_TOKEN }}' }; }],
+    ['a Cloudflare secret at a build step', 'deploy.yml',
+      doc => { stepNamed(doc, 'deploy', 'Build WE site').env = { T: '${{ secrets.CLOUDFLARE_API_TOKEN }}' }; }],
+    ['a Cloudflare secret for the job', 'deploy.yml',
+      doc => { doc.jobs.deploy.env.T = '${{ secrets.CLOUDFLARE_API_TOKEN }}'; }],
+    ['every secret at once in a step', 'deploy.yml',
+      doc => { stepNamed(doc, 'deploy', 'Build WE site').env = { T: '${{ toJSON(secrets) }}' }; }],
+  ])('sees %s', (_label, name, change) => {
+    const file = `${W}${name}`;
+    const doc = parse(read(file), file);
+    change(doc);
+    expect(rightsDiff(yaml.dump(doc), file)).toHaveLength(1);
+  });
+
+  it('says which step a sample needs where the workflow has given it another name', () => {
+    const doc = { jobs: { publish: { steps: [{ name: 'made up value' }] } } };
+    expect(() => stepNamed(doc, 'publish', 'Install')).toThrow(new Error(
+      'job publish: no step named "Install"; a sample of this test changes it, so give the sample the new name'));
+  });
+
+  it('describes a step by its name, else its action, else the first line of its script', () => {
+    const steps = `      - name: N\n        env: &e\n          T: \${{ secrets.X }}\n      - uses: o/r@${ID}\n`
+      + '        env: *e\n      - run: |\n          first line\n          second\n        env: *e\n'
+      + '      - parallel:\n          - name: N\n            env: *e\n      - name: quiet\n        run: x\n';
+    expect(rightsOf(`jobs:\n  a:\n    steps:\n${steps}`, 'made-up.yml').jobs.a).toEqual({
+      permissions: 'no block', secrets: [], steps: { N: ['X'], 'o/r': ['X'], 'first line': ['X'], 'N (2)': ['X'] },
+    });
+  });
+
+  it('tells a step that is not listed by its number, with no text of the file', () => {
+    const file = `${W}review-gate.yml`;
+    const doc = parse(read(file), file);
+    push(doc, 'review-gate', { name: 'made up value', env: NPM });
+    const said = rightsDiff(yaml.dump(doc), file).join('\n');
+    expect(said).toContain(`"step ${doc.jobs['review-gate'].steps.length}":["NPM_TOKEN"]`);
+    expect(said).not.toContain('made up value');
+    const added = listDiff([...FILES, `${W}added.yml`],
+      name => (name === `${W}added.yml` ? yaml.dump(doc) : read(name))).join('\n');
+    expect(added).not.toContain('made up value');
+  });
+
+  it.each(SAMPLED.flatMap(file => [
     ['a wider right', file, doc => { doc.permissions.contents = 'write'; }],
     ['one more right', file, doc => { doc.permissions['id-token'] = 'write'; }],
     ['`write-all`', file, doc => { doc.permissions = 'write-all'; }],
@@ -739,7 +1058,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(rightsDiff(yaml.dump(doc), file)).not.toEqual([]);
   });
 
-  it.each(Object.keys(RIGHTS))('takes the word secrets outside an expression in %s', file => {
+  it.each(SAMPLED)('takes the word secrets outside an expression in %s', file => {
     const doc = parse(read(file), file);
     Object.values(doc.jobs).at(-1).steps.push({ name: 'Scan for secrets', run: '# no secrets.X here\n./scan' });
     expect(rightsDiff(yaml.dump(doc), file)).toEqual([]);
@@ -1007,11 +1326,6 @@ describe('deploy: the commit is checked before it is used', () => {
     need(Array.isArray(job?.steps) && job.steps.length > 0, WORKFLOW, 'the deploy job has no list of steps');
     return stepsOf(job.steps, WORKFLOW, '`steps`', '`deploy`');
   };
-  // Each step by its `name`, or by the action it uses, in the order they run.
-  const STEPS = [
-    'Refuse an unverified SHA', 'Checkout WE', 'Checkout FUI (sibling)', 'actions/setup-node', 'Build FUI tools',
-    'Build WE site', 'Guard asset sizes', 'Deploy Worker + assets', 'Record what shipped',
-  ];
   const CHECKOUTS = [
     { path: 'web-everything', ref: '${{ env.DEPLOY_SHA }}' },
     {
@@ -1019,14 +1333,65 @@ describe('deploy: the commit is checked before it is used', () => {
       path: 'frontierui',
     },
   ];
+  // Each step with every key it has, in the order they run. `uses` without its id, which `ACTIONS` holds. The first
+  // step's script is not here: it is run below.
+  const STEPS = [
+    {
+      name: 'Refuse an unverified SHA',
+      env: { GH_TOKEN: '${{ github.token }}', BREAK_GLASS: '${{ inputs.break_glass }}' },
+    },
+    { name: 'Checkout WE', uses: 'actions/checkout', with: CHECKOUTS[0] },
+    { name: 'Checkout FUI (sibling)', uses: 'actions/checkout', with: CHECKOUTS[1] },
+    {
+      uses: 'actions/setup-node',
+      with: {
+        'node-version-file': 'web-everything/.nvmrc', cache: 'npm',
+        'cache-dependency-path': 'web-everything/package-lock.json\nfrontierui/package-lock.json\n',
+      },
+    },
+    { name: 'Build FUI tools', 'working-directory': 'frontierui', run: 'npm ci\nnpm run build:tools\n' },
+    { name: 'Build WE site', 'working-directory': 'web-everything', run: 'npm ci\nnpm run build:docs\n' },
+    {
+      name: 'Guard asset sizes', 'working-directory': 'web-everything',
+      run: 'node scripts/check-site-asset-size.mjs _site',
+    },
+    {
+      name: 'Deploy Worker + assets', uses: 'cloudflare/wrangler-action',
+      with: {
+        apiToken: '${{ secrets.CLOUDFLARE_API_TOKEN }}', accountId: '${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
+        workingDirectory: 'web-everything', wranglerVersion: '4.106.0', command: 'deploy',
+      },
+    },
+    { name: 'Record what shipped', run: 'echo "deployed $DEPLOY_SHA" >> "$GITHUB_STEP_SUMMARY"' },
+  ];
+
+  /** Where the steps of `list` differ from STEPS: numbers and keys written there, no text of the file. */
+  function stepsDiff(list) {
+    return Array.from({ length: Math.max(list.length, STEPS.length) }, (_, n) => {
+      const where = `step ${n + 1}`;
+      if (!list[n]) return [`${where} is missing`];
+      if (!STEPS[n]) return [`${where} is not listed`];
+      const { uses, ...found } = list[n];
+      if (uses !== undefined) found.uses = String(uses).split('@')[0];
+      if (n === 0) delete found.run;
+      return [
+        ...Object.keys(STEPS[n]).filter(key => !isDeepStrictEqual(found[key], STEPS[n][key]))
+          .map(key => `${where}: ${key}`),
+        ...(Object.keys(found).some(key => !Object.hasOwn(STEPS[n], key)) ? [`${where}: a key not listed`] : []),
+      ];
+    }).flat();
+  }
+  const STEPS_HELP = 'If this is meant, change STEPS in scripts/__tests__/deploy-security.test.mjs in the same pull '
+    + 'request. If you did not mean to change the step, undo the change in the workflow.';
   const SHA = 'c'.repeat(40);
   const REPO = 'made-up/made-up';
-  // It answers the two questions the step asks and no other.
+  // It answers the two questions the step asks and no other. An empty answer prints nothing at all, not even a line.
   const GH = `#!/bin/sh
+say() { if [ -n "$1" ]; then printf '%s\\n' "$1"; fi; }
 case "$*" in
-  "api repos/${REPO}/compare/main...${SHA} --jq .status") printf '%s\\n' "$STUB_STATUS"; exit "$STUB_STATUS_EXIT" ;;
+  "api repos/${REPO}/compare/main...${SHA} --jq .status") say "$STUB_STATUS"; exit "$STUB_STATUS_EXIT" ;;
   "api --paginate repos/${REPO}/commits/${SHA}/check-runs?filter=latest&per_page=100")
-    printf '%s\\n' "$STUB_CHECKS"; exit "$STUB_CHECKS_EXIT" ;;
+    say "$STUB_CHECKS"; exit "$STUB_CHECKS_EXIT" ;;
 esac
 exit 64
 `;
@@ -1092,11 +1457,25 @@ exit 64
     expect(conditional, 'numbers of later steps with their own condition').toEqual([]);
   });
 
-  it('has the steps written here, in this order', () => {
-    const found = steps().map(step => step.get('name') ?? String(step.get('uses')).split('@')[0]);
-    const first = STEPS.findIndex((name, n) => found[n] !== name);
-    const differs = first >= 0 ? first + 1 : (found.length > STEPS.length ? STEPS.length + 1 : 0);
-    expect(differs, 'number of the first step that is not as in STEPS; if meant, change STEPS too').toBe(0);
+  it('has each step as written here, in this order', () => {
+    steps(); // says what is wrong where a step cannot be read
+    expect(stepsDiff(job.steps), STEPS_HELP).toEqual([]);
+  });
+
+  it.each([
+    ['a deploy secret in the env of another step', 'Build FUI tools',
+      step => { step.env = { MADE_UP: '${{ secrets.CLOUDFLARE_API_TOKEN }}' }; }, 'step 5: a key not listed'],
+    ['an install that may move the lockfile', 'Build WE site',
+      step => { step.run = step.run.replace('npm ci', 'npm install --no-package-lock'); }, 'step 6: run'],
+    ['a command run before the deploy', 'Deploy Worker + assets',
+      step => { step.with.preCommands = './made-up.sh'; }, 'step 8: with'],
+    ['a Node option on the deploy step', 'Deploy Worker + assets',
+      step => { step.env = { NODE_OPTIONS: '--require ./made-up.js' }; }, 'step 8: a key not listed'],
+  ])('sees %s', (_label, name, change, said) => {
+    const doc = parse(source, WORKFLOW);
+    change(stepNamed(doc, 'deploy', name));
+    // Only its own line is looked for: after a change of the deploy, the case above is the one that says what to do.
+    expect(stepsDiff(doc.jobs.deploy.steps), STEPS_HELP).toContain(said);
   });
 
   it('checks out the checked commit and the sibling repository, each as written here', () => {
