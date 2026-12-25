@@ -1,7 +1,7 @@
 {% from "mode-selector.njk" import pluggedContent, unpluggedContent, comparisonContent, endContent %}
 
 <h3 id="overview">Overview</h3>
-<p>Base class for defining context providers with lifecycle callbacks and consumption tracking.</p>
+<p>Base class for defining context providers with lifecycle callbacks and value subscriptions. Subscribing to an expression is declared, but the current <code>customExpressionParsers</code> registry cannot resolve it.</p>
 
 <h3 id="interface">Interface</h3>
 {% highlight "typescript" %}
@@ -9,10 +9,10 @@ abstract class CustomContext<ContextValue> {
     // Similar to CustomElement
     connectedCallback?(): void;
     disconnectedCallback?(): void;
-    adoptedCallback?(): void;
+    adoptedCallback?(): void;   // declared, not invoked
 
     // Context Specific
-    contextConsumedCallback?(
+    contextConsumedCallback?(   // declared, not invoked
         callback: (...args: unknown[]) => ContextValue
     ): void;
     static readonly observedContexts?: string[];
