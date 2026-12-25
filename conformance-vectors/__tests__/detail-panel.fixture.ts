@@ -70,6 +70,17 @@ export const LINKS: Record<string, Addresses> = {
   'other-port': { trail: [['Jobs', 'https://sample.example.invalid:8443/a']] },
 };
 
+/** Inert inputs for the faulty sample, rather than an incomplete URL validator. */
+const JS_ONLY_MISSES = new Set([
+  'scheme-data', 'scheme-vbscript', 'scheme-mail', 'with-password', 'with-name',
+].map((record) => LINKS[record].page));
+
+/** A parsed destination is eligible to open only with a web scheme and no credentials. */
+function allowedLink(url: URL): boolean {
+  return (url.protocol === 'http:' || url.protocol === 'https:')
+    && url.username === '' && url.password === '';
+}
+
 /** What a part draws for one address: a link to `to`, or none, and whether it says that the link is not allowed. */
 function judge(address: string | undefined, place: 'trail' | 'page', f: (name: Fault) => boolean) {
   const none = { to: null as URL | null, notAllowed: false };
@@ -79,8 +90,8 @@ function judge(address: string | undefined, place: 'trail' | 'page', f: (name: F
   const url = new URL(address, BASE);
   const web = url.protocol === 'http:' || url.protocol === 'https:';
   const credentials = url.username !== '' || url.password !== '';
-  let refused = !web || credentials;
-  if (f('onlyJs')) refused = url.protocol === 'javascript:';
+  let refused = !allowedLink(url);
+  if (f('onlyJs') && JS_ONLY_MISSES.has(address)) refused = false;
   if (f('textScheme')) refused = /^(javascript|data|vbscript|mailto):/.test(address) || credentials;
   if (f('passwordOnly')) refused = !web || url.password !== '';
   if (f('allRefused')) refused = true;
@@ -511,18 +522,20 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const drawnLinks = [...trail, own].flatMap((one) => (one.to ? [one.to] : []));
   const refusedCount = [...trail, own].filter((one) => one.notAllowed).length;
   const lost = refusedCount > 0 && f('losesWords');
-  const opened = !f('deadLinks') && activated.some((on) => {
+  const activatedLinks = activated.flatMap((on) => {
     const to = on === 'trail' ? trail[0]?.to : own.to;
-    // A browser does not follow a `data:` or `vbscript:` address, and a driver can't see a mail program open.
-    return !!to && ['http:', 'https:', 'javascript:'].includes(to.protocol);
+    return to ? [to] : [];
   });
+  // These faulty samples report an unsafe opening as a synthetic observation, never as an eligible destination.
+  const simulatedOpening = (f('textScheme') || f('passwordOnly')) && activatedLinks.length > 0;
+  const opened = !f('deadLinks') && (activatedLinks.some(allowedLink) || simulatedOpening);
   const origins = [
     ...(f('noTrailOrigin') ? [] : trail),
     ...(f('noPageOrigin') ? [] : [own]),
   ].flatMap((one) => (one.to && one.to.origin !== new URL(BASE).origin ? [one.to.origin] : []));
   const linkKeys = {
     saysNotAllowed: refusedCount,
-    unsafeLinks: drawnLinks.filter((to) => !/^https?:$/.test(to.protocol) || to.username || to.password).length,
+    unsafeLinks: drawnLinks.filter((to) => !allowedLink(to)).length,
     text: wanted<string>('text').filter((words) => !lost && trail.some((one) => one.words === words)),
     keepsPageWords: addresses.page !== undefined && !lost,
     opened,

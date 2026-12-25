@@ -89,6 +89,16 @@ describe('detail panel cases on the model', () => {
     expect(given).toEqual(LINKS);
   });
 
+  it.each(cases.filter((v) =>
+    /^detail-panel\/links\/other-schemes-and-disguised-spellings\/(data|vbscript|mail|mixed-case|tab-split)$/.test(v.id)
+    || /^detail-panel\/links\/address-with-password\/(password|name-only)$/.test(v.id),
+  ))('a drawn unsafe address remains ineligible to open: $id', (v) => {
+    for (const fault of ['trailDrawn', 'pageDrawn'] as const) {
+      const got = runVector(v, fault);
+      expect(got).toMatchObject({ unsafeLinks: 1, saysNotAllowed: 1, opened: false });
+    }
+  });
+
   it('no case of history asks for a count of steps after going back', () => {
     const asksAfterBack = cases.filter((v) => keysOf(v).includes('stepsAdded')
       && (v.steps as Array<{ do: string }>).some((step) => /^(back|panel-back|dismiss)$/.test(step.do)))
