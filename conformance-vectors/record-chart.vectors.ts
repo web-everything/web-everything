@@ -237,5 +237,65 @@ export const recordChartSuite: ConformanceVectorSuite = {
       key: ['<b>Passed</b>', '<img src=x>'], partOrder: ['<b>Passed</b>', '<img src=x>'],
       rows: [['Mon', '<i>8</i>', 3], ['Tue', 4, 1], ['Wed', 6, 0]], noElement: ['b', 'i', 'img'],
     }),
+    split('a-hidden-record-shows-no-count', 'bars', {
+      values: whole, absences: [null, { hidden: true }, null],
+      coverage: [null, { used: 95, of: 154, missing: 59 }, null],
+    }, {
+      covered: [null, null, null], summaryOwnPartial: [], nowhere: ['95', '154', '59'],
+    }),
+    split('a-hidden-part-hides-the-count-of-its-record', 'bars', {
+      values: whole, absences: [null, [null, { reason: 'hidden' }], null],
+      coverage: [{ used: 9, of: 12, missing: 3 }, { used: 95, of: 154, missing: 59 }, null],
+    }, {
+      partial: [null, [1, 2], null], covered: [[9, 12], null, null], summaryOwnPartial: [[1, 3]], nowhere: ['95', '154', '59'],
+    }),
+    // The two spellings of hidden stand the other way round from the two cases above.
+    split('columns-give-no-count-of-a-hidden-record', 'columns', {
+      values: whole, absences: [{ reason: 'hidden' }, [null, { hidden: true }], null],
+      coverage: [{ used: 95, of: 154, missing: 59 }, { used: 95, of: 154, missing: 59 }, null],
+    }, {
+      namedBeside: [['Mon'], ['Tue', 'Sent back']], covered: [null, null, null], summaryOwnPartial: [],
+      nowhere: ['95', '154', '59'],
+    }),
+    split('a-count-stays-when-a-figure-is-absent-for-another-reason', 'bars', {
+      values: [[8, 3], [4, null], null], absences: [null, [null, { reason: 'unknown' }], { reason: 'unknown' }],
+      coverage: [null, { used: 43, of: 57, missing: 14 }, { used: 0, of: 5, missing: 5 }],
+    }, {
+      covered: [null, [43, 57], [0, 5]], summaryOwnPartial: [[1, 2]],
+    }),
+    split('columns-name-a-record-once-for-both-counts', 'columns', {
+      values: gap, coverage: [null, { used: 9, of: 12, missing: 3 }, null],
+    }, {
+      namedBeside: [['Tue', 'Sent back']], partial: [null, [1, 2], null], covered: [null, [9, 12], null], countsToldApart: true,
+    }),
+    split('a-hidden-record-tells-nothing-of-its-list', 'bars', {
+      values: [[8, 3], [4, 'many', 555], [6, 'lots']],
+      absences: [null, { reason: 'hidden' }, [null, { hidden: true }]],
+    }, {
+      leftOutCount: 0, whyNot: ['hidden', 'hidden', 'hidden'], nowhere: ['many', '555', 'lots'],
+    }),
+    // The same on columns, with the other spelling of hidden and a wording that is not a list.
+    split('columns-hidden-record-tells-nothing-of-its-list', 'columns', {
+      values: [[8, 3], [4, 'many', 555], [6, 0]], absences: [null, { hidden: true }, null], texts: ['999', null, null],
+    }, {
+      leftOutCount: 0, whyNot: ['hidden', 'hidden'], totals: [11, null, 6], nowhere: ['many', '555', '999'],
+    }),
+    // A line and parts take no list: what was given must still not be shown where an item of the entry says hidden.
+    split('a-line-shows-nothing-given-where-hidden', 'line', {
+      values: [8, [4, 777], [6, 888]], absences: [null, [null, { hidden: true }], { hidden: true }],
+    }, {
+      rows: [['Mon', 8], ['Tue', null], ['Wed', null]], nowhere: ['777', '888'],
+    }),
+    split('parts-show-nothing-given-where-hidden', 'parts', {
+      values: [8, [4, 777], 6], absences: [null, [null, { reason: 'hidden' }], null],
+    }, {
+      rows: [['Mon', 8], ['Tue', null], ['Wed', 6]], nowhere: ['777'],
+    }),
+    split('a-wording-that-is-not-a-list-is-none', 'bars', { values: whole, texts: ['999', null, null] }, {
+      rows: wholeRows, totals: [11, 5, 6], nowhere: ['999'],
+    }),
+    split('a-list-of-wordings-is-none-on-a-line', 'line', { values: plain, texts: [['999', '998'], null, null] }, {
+      rows: plainRows, nowhere: ['999', '998'],
+    }),
   ],
 };

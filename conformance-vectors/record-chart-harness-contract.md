@@ -11,7 +11,7 @@ never asks for class names or a markup shape.
   no styles of your own. A `render` with a `width` uses that box instead. A value written NaN or Infinity in a case is
   that JavaScript number, also when the cases are passed on as JSON, which cannot hold it. The height of the plot is
   the implementation's own, and a driver does not set it. For a `form` of `line` or `parts`, or an empty `partLabels`,
-  the values are plain numbers and the chart is not split.
+  the values are plain numbers, unless a case tests one that is not, and the chart is not split.
 - `resize`: set the width of the box to `width`, with the part in place, and wait until it is drawn again.
 
 ## What a driver returns
@@ -55,8 +55,8 @@ record" has one entry per record, in order. A part is named by its place in `par
 | `toneSaid` | per part, its tone when assistive technology gets words that say it with that part (the tone word, or the implementation's wording for it), else `null` |
 | `foldKeyboard` | whether the values table opens with the keyboard from a closed control |
 
-A case on `line` or `parts`, or with an empty `partLabels`, reads `rows` as each record's name and its one value, and
-`keys` as for any chart.
+A case on `line` or `parts`, or with an empty `partLabels`, reads `rows` as each record's name and its one value, or
+`null` where that value is said to be missing or unreadable, and `keys` as for any chart.
 
 **Web only:** `keys`, `marks`, `markTones`, `noElement`. A driver on another platform takes them out and reports them.
 
@@ -73,7 +73,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | calls a missing part unreadable | `columns-missing-part-is-not-zero` `bars-missing-part-is-not-zero` `a-shorter-list-is-missing` `whole-record-missing` | `whyNot` |
 | draws marks to scale however small | `a-very-small-part-is-seen-and-signed-or-named` `a-record-too-short-for-its-marks` | `marksSeen` |
 | names a part once already at three records | `a-part-small-in-three-records-is-signed-or-named` | `signOrName` |
-| shows a hidden value in a label | `hidden-part-counts-nowhere` `hidden-true-counts-nowhere` `a-hidden-part-drops-the-host-total` `a-hidden-record-drops-the-host-total` | `nowhere` |
+| shows a hidden value in a label | `hidden-part-counts-nowhere` `hidden-true-counts-nowhere` `a-hidden-part-drops-the-host-total` `a-hidden-record-drops-the-host-total` `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` | `nowhere` |
 | takes a number that is not finite as a value | `a-number-that-is-not-finite-counts-nowhere` | `marks` `rows` `totals` |
 | lists the parts in another order | `columns-one-order-one-key` `bars-say-every-part-and-total` `order-kept-when-the-first-part-is-zero` | `key` `marks` |
 | heads the text in another order | `columns-one-order-one-key` `bars-say-every-part-and-total` `order-kept-when-the-first-part-is-zero` | `partOrder` `rows` |
@@ -90,15 +90,23 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | gives a sum of zero for a part with nothing to add | `a-part-with-nothing-to-add-has-no-sum` | `summarySums` |
 | drops a value past the last part without a word | `a-longer-list-is-counted` | `leftOutCount` |
 | reads a single number as the first part | `a-number-is-not-a-list` | `marks` `rows` `totals` |
-| drops the partial count of the host | `coverage-stands-with-the-total` `coverage-beside-a-missing-part` `coverage-on-columns-names-the-record` | `covered` |
+| drops the partial count of the host | `coverage-stands-with-the-total` `coverage-beside-a-missing-part` `coverage-on-columns-names-the-record` `a-hidden-part-hides-the-count-of-its-record` `a-count-stays-when-a-figure-is-absent-for-another-reason` `columns-name-a-record-once-for-both-counts` | `covered` |
+| writes the count of a hidden figure | `a-hidden-record-shows-no-count` `a-hidden-part-hides-the-count-of-its-record` | `covered` `nowhere` |
+| hides the count only when the whole record is hidden | `a-hidden-part-hides-the-count-of-its-record` | `covered` `nowhere` |
+| counts a withheld record as partial | `a-hidden-record-shows-no-count` `a-hidden-part-hides-the-count-of-its-record` `columns-give-no-count-of-a-hidden-record` | `summaryOwnPartial` |
+| hides the count of any absent figure | `a-count-stays-when-a-figure-is-absent-for-another-reason` | `covered` |
+| names a record twice for its two counts | `columns-name-a-record-once-for-both-counts` | `namedBeside` |
+| writes the count of a hidden figure on columns only | `columns-give-no-count-of-a-hidden-record` | `covered` `nowhere` |
+| names a record again for a withheld count | `columns-give-no-count-of-a-hidden-record` | `namedBeside` |
+| reads only one spelling of hidden for the count | `columns-give-no-count-of-a-hidden-record` | `covered` `summaryOwnPartial` `nowhere` |
 | drops the host's count where there is no total | `coverage-beside-a-missing-part` | `covered` |
 | shows the host's count when nothing is missing | `coverage-beside-a-missing-part` | `covered` |
-| gives the host's count as the count of parts | `coverage-stands-with-the-total` `coverage-beside-a-missing-part` | `partial` |
-| writes two bare counts | `coverage-beside-a-missing-part` | `countsToldApart` |
+| gives the host's count as the count of parts | `coverage-stands-with-the-total` `coverage-beside-a-missing-part` `a-hidden-part-hides-the-count-of-its-record` `columns-name-a-record-once-for-both-counts` | `partial` |
+| writes two bare counts | `coverage-beside-a-missing-part` `columns-name-a-record-once-for-both-counts` | `countsToldApart` |
 | names no record for the host's count | `coverage-on-columns-names-the-record` | `namedBeside` |
 | reads only a list of absences | `an-entry-for-the-record-hides-every-part` `a-hidden-record-drops-the-host-total` | `marks` `rows` `totals` `nowhere` `whyNot` |
 | keeps the wide drawing after a resize | `the-key-follows-a-narrower-width` | `signsMatch` |
-| lets a sum with a partial record look whole | `coverage-beside-a-missing-part` `sentence-says-a-record-is-partial` `coverage-on-columns-names-the-record` | `summaryOwnPartial` |
+| lets a sum with a partial record look whole | `coverage-beside-a-missing-part` `sentence-says-a-record-is-partial` `coverage-on-columns-names-the-record` `a-hidden-part-hides-the-count-of-its-record` `a-count-stays-when-a-figure-is-absent-for-another-reason` | `summaryOwnPartial` |
 | says it once for each part | `coverage-beside-a-missing-part` `sentence-says-a-record-is-partial` `coverage-on-columns-names-the-record` | `summaryOwnPartial` |
 | counts a partial record that adds nothing | `coverage-beside-a-missing-part` | `summaryOwnPartial` |
 | says a record is partial when none is | `sentence-says-nothing-when-no-record-is-partial` | `summaryOwnPartial` |
@@ -141,6 +149,13 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | falls back to the tone of the record | `record-tones-give-parts-no-tone` | `markTones` `toneSaid` |
 | reads a part name as markup | `markup-in-host-text-is-text` | `key` `partOrder` `noElement` |
 | reads a host wording as markup | `markup-in-host-text-is-text` | `rows` `noElement` |
+| counts the values left out of a hidden record | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` | `leftOutCount` |
+| says an entry of a hidden record is unreadable | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` | `whyNot` |
+| says a hidden part is unreadable | `a-hidden-record-tells-nothing-of-its-list` | `whyNot` |
+| shows what was given beside a hidden entry | `a-line-shows-nothing-given-where-hidden` `parts-show-nothing-given-where-hidden` | `rows` `nowhere` |
+| reads a wording that is not a list on a split chart | `a-wording-that-is-not-a-list-is-none` `columns-hidden-record-tells-nothing-of-its-list` | `rows` `totals` `nowhere` |
+| reads a list of wordings where the chart is not split | `a-list-of-wordings-is-none-on-a-line` | `rows` `nowhere` |
+| names a mark that is not there | `a-very-small-part-is-seen-and-signed-or-named` | `signOrName` |
 
 The case names are short for `record-chart/split/<name>`. The sample "adds length for the smallest mark" adds, for each
 small mark, 2% of the longest stack. The sample "keeps the wide drawing after a resize" leaves signs cut off or shrunk at
@@ -166,6 +181,10 @@ which have none, and why.
 | RC-12 | on columns, a record with a partial count of the host is named | `coverage-on-columns-names-the-record` |
 | RC-12 | host text is written as text, never read as markup (RV-10) | `markup-in-host-text-is-text` |
 | RC-12 | `line` and `parts` warn the developer (SHOULD) | Not graded: a warning to a developer is nothing a reader or a page observes |
+| RC-12 | a hidden record shows no partial count of the host, and one with a missing part is named once on columns | `a-hidden-record-shows-no-count` `a-hidden-part-hides-the-count-of-its-record` `columns-give-no-count-of-a-hidden-record` `a-count-stays-when-a-figure-is-absent-for-another-reason` `columns-name-a-record-once-for-both-counts` |
+| RC-12 | a record hidden as a whole tells nothing of its list | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` |
+| RC-12 | what was given is not shown where an entry says hidden, on `line` and `parts` too (RV-3, MUST NOT) | `a-line-shows-nothing-given-where-hidden` `parts-show-nothing-given-where-hidden` |
+| RC-12 | a wording of the wrong kind is as none (RC-11) | `a-wording-that-is-not-a-list-is-none` `a-list-of-wordings-is-none-on-a-line` |
 | RC-13 | the order of `partLabels` in the drawing, the key and the text (MUST) | `columns-one-order-one-key` `bars-say-every-part-and-total` `order-kept-when-the-first-part-is-zero` |
 | RC-13 | every part in the key, two parts of one name stay two, no part drawn as the rest | `a-part-zero-everywhere-stays-in-the-key` `two-parts-of-one-name` `a-seventh-part-is-drawn` |
 | RC-13 | a part with no name is said so | Not graded: the pages give no data name for it |

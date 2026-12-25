@@ -37,6 +37,14 @@ export const samples = [
   'gives a seventh part a colour of its own', 'reads an empty list of part names as split',
   'splits a line or parts by the part names', 'falls back to the tone of the record',
   'reads a part name as markup', 'reads a host wording as markup',
+  'writes the count of a hidden figure', 'hides the count only when the whole record is hidden',
+  'counts a withheld record as partial', 'hides the count of any absent figure',
+  'names a record twice for its two counts', 'writes the count of a hidden figure on columns only',
+  'names a record again for a withheld count', 'reads only one spelling of hidden for the count',
+  'counts the values left out of a hidden record', 'says an entry of a hidden record is unreadable',
+  'shows what was given beside a hidden entry', 'reads a wording that is not a list on a split chart',
+  'reads a list of wordings where the chart is not split', 'names a mark that is not there',
+  'says a hidden part is unreadable',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -92,10 +100,22 @@ export function runVector(
     : p.partLabels.length === 0 && !(fault === 'reads an empty list of part names as split');
   // A chart that is not split: one value per record, and no part name anywhere.
   if (unsplit) {
+    const rows = p.labels.map((label, i) => {
+      const value = p.values[i];
+      const said = p.absences?.[i];
+      const hidden = (Array.isArray(said) ? said : [said]).some((e) => e?.hidden === true || e?.reason === 'hidden');
+      // A list is not a value here. What was given may be shown, never where an entry says hidden.
+      if (Array.isArray(value)) return [label, hidden && fault === 'shows what was given beside a hidden entry' ? String(value) : null];
+      const own = p.texts?.[i] as unknown;
+      const read = typeof own === 'string'
+        || (own !== undefined && own !== null && fault === 'reads a list of wordings where the chart is not split');
+      return [label, read ? String(own) : value];
+    });
+    const wrote = JSON.stringify(rows);
     return {
       keys: 0,
-      rows: p.labels.map((label, i) => [label, p.values[i]]),
-      nowhere: (expected.nowhere as string[] | undefined) ?? [],
+      rows,
+      nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),
     };
   }
   // A sign needs a column about this wide. The box is 300 px unless a step says otherwise.
@@ -113,7 +133,12 @@ export function runVector(
   const records = p.labels.map((label, i) => {
     let entry = p.values[i] as unknown[] | null | undefined;
     if (typeof p.values[i] === 'number') entry = is('reads a single number as the first part') ? [p.values[i]] : [];
-    if (entry) past += Math.max(0, entry.length - places.length);
+    const all = p.absences?.[i];
+    // A record hidden as a whole tells nothing of its list.
+    const sealed = !Array.isArray(all) && (all?.hidden === true || all?.reason === 'hidden');
+    if (entry && !(sealed && !is('counts the values left out of a hidden record'))) {
+      past += Math.max(0, entry.length - places.length);
+    }
     const cells = places.map((part) => {
       const given = entry ? entry[part] : undefined;
       const said = p.absences?.[i];
@@ -128,7 +153,9 @@ export function runVector(
       let value = readable && !hidden ? (given as number) : null;
       if (value === null && ((entry && is('takes a missing part for zero')) || (!entry && is('takes a missing record for zeros')))) value = 0;
       // Why there is no number, or null when there is one.
-      const truly = saysHidden ? 'hidden'
+      const spoken = sealed && given !== undefined && !readable && is('says an entry of a hidden record is unreadable');
+      const misread = saysHidden && !sealed && given !== undefined && !readable && is('says a hidden part is unreadable');
+      const truly = spoken || misread ? 'unreadable' : saysHidden ? 'hidden'
         : typeof p.values[i] === 'number' || (given !== undefined && given !== null && given !== '' && !readable) ? 'unreadable'
           : readable ? null : absence?.reason === 'unknown' ? 'unknown' : 'none';
       const why = value !== null || truly === null ? null
@@ -139,7 +166,12 @@ export function runVector(
     });
     const counted = cells.filter((c) => c.counts);
     const total = counted.length ? counted.reduce((sum, c) => sum + (c.value as number), 0) : null;
-    return { label, entry, cells, total, used: counted.length, text: p.texts?.[i] };
+    const own = p.texts?.[i] as unknown;
+    const text = Array.isArray(own) || is('reads a wording that is not a list on a split chart')
+      ? own as string[] | string | null | undefined : undefined;
+    // A text that is read where a list is due stands as the wording of each part and of the total.
+    const read = typeof text === 'string' ? Array<string>(places.length + 1).fill(text) : text;
+    return { label, entry, cells, total, used: counted.length, text: read };
   });
 
   const rawSum = (entry: unknown) => (Array.isArray(entry)
@@ -231,10 +263,28 @@ export function runVector(
   const namedOnce = places
     .filter((part) => once(part) && !is('does not name a part too small for its sign'))
     .map((part) => [tinyIn[part], p.partLabels[part]]);
+  // A record that is hidden, as a whole or in a part, has no count of the host.
+  const hides = (entry: Absence | undefined) => entry?.hidden === true || entry?.reason === 'hidden';
+  const hidden = p.labels.map((_, i) => {
+    const entry = p.absences?.[i];
+    return Array.isArray(entry) ? entry.some(hides) : hides(entry);
+  });
+  // A part that reads only `hidden: true` for a whole record and `reason: 'hidden'` for a part.
+  const oneSpelling = p.labels.map((_, i) => {
+    const entry = p.absences?.[i];
+    return Array.isArray(entry) ? entry.some((one) => one?.reason === 'hidden') : entry?.hidden === true;
+  });
+  const withheld = hidden.map((one, i) => one
+    && !(is('hides the count only when the whole record is hidden') && Array.isArray(p.absences?.[i]))
+    && !(is('reads only one spelling of hidden for the count') && !oneSpelling[i]));
+  const absent = (i: number) => records[i].cells.some((c) => c.why);
   // The host's own partial count of a record, when it is shown.
   const hostCounts = records.map((r, i) => {
     const c = p.coverage?.[i];
     if (!c || is('drops the partial count of the host')) return null;
+    if (withheld[i] && !is('writes the count of a hidden figure')
+      && !(columns && is('writes the count of a hidden figure on columns only'))) return null;
+    if (absent(i) && is('hides the count of any absent figure')) return null;
     if (r.total === null && is("drops the host's count where there is no total")) return null;
     return c.missing > 0 || is("shows the host's count when nothing is missing") ? [c.used, c.of] : null;
   });
@@ -250,7 +300,10 @@ export function runVector(
     const hostOnly = columns && !out.length && (p.coverage?.[i]?.missing ?? 0) > 0
       && !is("names no record for the host's count") && !is('says what is missing only behind the control');
     if (out.length === places.length || hostOnly) return [...tiny, [r.label]];
-    return [...tiny, ...out.map((c) => [r.label, p.partLabels[c.part]])];
+    const again = (hostCounts[i] && is('names a record twice for its two counts'))
+      || (hidden[i] && (p.coverage?.[i]?.missing ?? 0) > 0 && is('names a record again for a withheld count'));
+    const twice = columns && out.length && again ? [[r.label]] : [];
+    return [...tiny, ...out.map((c) => [r.label, p.partLabels[c.part]]), ...twice];
   });
 
   const sums = places.map((part) => {
@@ -263,8 +316,12 @@ export function runVector(
   });
   const said = !is('says no sentence');
   // What the sentence says of records that are partial themselves: `[partial, counted]`, once, or nothing.
-  const adding = records.flatMap((r, i) => (is('counts a partial record that adds nothing') || r.cells.some((c) => c.counts)
-    ? [p.coverage?.[i]?.missing ?? 0] : []));
+  const adding = records.flatMap((r, i) => {
+    const counted = is('counts a partial record that adds nothing') || r.cells.some((c) => c.counts)
+      || (withheld[i] && is('counts a withheld record as partial'));
+    const unsaid = withheld[i] && !is('counts a withheld record as partial');
+    return counted ? [unsaid ? 0 : p.coverage?.[i]?.missing ?? 0] : [];
+  });
   const itself = adding.filter((missing) => missing > 0).length;
   const statements = said && !is('lets a sum with a partial record look whole')
     && (itself > 0 || (is('says a record is partial when none is') && Boolean(p.coverage)))
@@ -293,6 +350,9 @@ export function runVector(
   const smallEach = records.flatMap((r) => r.cells
     .filter((c) => isTiny(c.value) && !once(c.part) && !is('does not name a part too small for its sign'))
     .map((c) => [r.label, p.partLabels[c.part]]));
+  if (is('names a mark that is not there')) {
+    smallEach.push(...records.flatMap((r) => r.cells.filter((c) => !c.value).map((c) => [r.label, p.partLabels[c.part]])));
+  }
   const dueEach = records.flatMap((r) => r.cells
     .filter((c) => isTiny(c.value) && tinyIn[c.part] <= 3).map((c) => [r.label, p.partLabels[c.part]]));
   const dueOnce = places.filter((part) => tinyIn[part] > 3).map((part) => [tinyIn[part], p.partLabels[part]]);
@@ -304,7 +364,7 @@ export function runVector(
   // Everything this part writes, to search for what must be nowhere.
   const hiddenInALabel = is('shows a hidden value in a label')
     ? records.filter((r) => r.cells.some((c) => c.hidden)).map((r) => r.entry) : [];
-  const wrote = JSON.stringify([key, partOrder, rows, totals, sentence, named, toneSaid, markTones, hiddenInALabel,
+  const wrote = JSON.stringify([key, partOrder, rows, totals, sentence, named, toneSaid, markTones, hostCounts, hiddenInALabel,
     hiddenInALabel.length ? records.map((r) => r.text) : []]);
   const made = [
     ...(is('reads a part name as markup') ? p.partLabels.flatMap(tagsIn) : []),

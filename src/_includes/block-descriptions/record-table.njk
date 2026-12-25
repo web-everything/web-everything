@@ -4,7 +4,7 @@
   <li>Every record given, in order, each value under its column's name, and what is missing said. These must hold on every platform and at every width. Only a search beside the table may hide records, and it says how many match (<a href="#rv-14">RV-14</a>).</li>
   <li>Every column the host gave. A page may leave out a column whose values are all withheld, if it says what is withheld (<a href="#rv-15">RV-15</a>).</li>
   <li>The table's name.</li>
-  <li>A figure with values missing says how many of how many.</li>
+  <li>A figure with values missing says how many of how many, unless the figure is hidden.</li>
   <li>A tone is a word or a shape, never colour alone, and assistive technology gets it in words.</li>
   <li>A narrow screen may show a record as a row that opens. Every column's values stay reachable. Where a column leaves the layout or a record is a row that opens, the part says where the values are (<a href="#rt-8">RT-8</a>).</li>
   <li>Missing and unreadable values: <a href="#rv-1">RV-1</a> and <a href="#rv-3">RV-3</a>.</li>
@@ -19,8 +19,8 @@
 <ul>
   <li id="rv-1"><strong>RV-1 Missing.</strong> A missing value MUST be said in words that every reader sees, with its reason: hidden, not known, or no value. The reason comes from the absence entry beside the value: <code>reason: "hidden"</code> or <code>hidden: true</code>, then <code>reason: "unknown"</code>; anything else is no value. A missing value MUST NOT appear as zero, as blank or as a dash alone. An empty text is a missing value. An entry that says hidden wins over a value that is there; any other entry gives way to it. A hidden value counts as not given everywhere in the part: in no scale, darkest shade, total or text. Everywhere, null counts as not given. (UI-VIEW-018, UI-VIEW-127)</li>
   <li id="rv-2"><strong>RV-2 No marks for nothing.</strong> A missing value MUST NOT get a drawn mark, a tone, a link or a trend line. A gap in a series MUST stay a gap: it is not zero and its neighbours are not joined across it. (UI-VIEW-100)</li>
-  <li id="rv-3"><strong>RV-3 Unreadable.</strong> A value the part cannot read (a kind its place does not take, a date that does not exist, a negative duration) MUST be said to be unreadable. The part MAY also show what was given, marked as not readable. It MUST NOT be called missing, drawn as zero or dropped without a word. A record a part leaves out MUST be counted on the part.</li>
-  <li id="rv-4"><strong>RV-4 Partial figures.</strong> Given <code>used</code>, <code>of</code> and <code>missing</code>, a part MUST show <em>{used} of {of}</em>, for example <em>9 of 12</em> (the partial count), with the figure whenever <code>missing</code> is above 0, also when the figure is absent. It MUST NOT say that values are missing when none is. (UI-VIEW-065)</li>
+  <li id="rv-3"><strong>RV-3 Unreadable.</strong> A value the part cannot read (a kind its place does not take, a date that does not exist, a negative duration) MUST be said to be unreadable. The part MAY also show what was given, marked as not readable, but MUST NOT do so where the entry for that value says hidden (<a href="#rv-1">RV-1</a>), also when that entry is a list and only one item of it says so. It MUST NOT be called missing, drawn as zero or dropped without a word. A record a part leaves out MUST be counted on the part.</li>
+  <li id="rv-4"><strong>RV-4 Partial figures.</strong> Given <code>used</code>, <code>of</code> and <code>missing</code>, a part MUST show <em>{used} of {of}</em>, for example <em>9 of 12</em> (the partial count), with the figure whenever <code>missing</code> is above 0, also when the figure is absent for a reason other than hidden. A hidden figure (<a href="#rv-1">RV-1</a>) is said to be hidden and MUST NOT show a partial count, even when <code>missing</code> is above 0. The part MUST NOT give that count anywhere, also not in a name, a tooltip or a table: how many values stand behind a figure can give away what the reader may not see. It MUST NOT say that values are missing when none is. (UI-VIEW-065)</li>
   <li id="rv-5"><strong>RV-5 Tone.</strong> The tone words are <code>neutral</code>, <code>info</code>, <code>success</code>, <code>warning</code> and <code>error</code>. A tone MUST NOT be colour alone: a sighted reader gets a distinct shape or a word. Where no word beside the value says its state, assistive technology MUST get the tone in words. Any other tone word adds nothing. (UI-VIEW-005, UI-VIEW-090; WCAG 2.2 1.3.1, 1.4.1)</li>
   <li id="rv-6"><strong>RV-6 Links.</strong> A link input takes one of these:
     <ul>
@@ -82,7 +82,7 @@
   <li>Define the elements after the page is parsed.</li>
   <li>Order, filter, count and cut to the time window before handing over.</li>
   <li>Give <code>texts</code> that state the same number as <code>values</code>. Give durations in seconds.</li>
-  <li>A host MUST NOT send a value that it withholds, not even beside a hidden entry, because it stays in the page's source. It sends the entry alone.</li>
+  <li>A host MUST NOT send a value that it withholds, not even beside a hidden entry, because it stays in the page's source. It sends the entry alone. A host MUST NOT put a hidden number in a note, a label or another text of its own, because a part writes those as given.</li>
   <li>When the keys of lanes are internal ids, the host MUST give <code>laneLabels</code>, because without any a key is shown as the name (RN-5).</li>
 </ul>
 
