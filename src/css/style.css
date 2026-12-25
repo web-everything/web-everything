@@ -2097,3 +2097,7 @@ we-data-table .data-table-live { position: absolute; width: 1px; height: 1px; ov
 .parity-pending { display: inline; }
 .parity-grounding { margin-top: 0.35rem; font-size: 0.8em; }
 .parity-grounding code { color: var(--color-text-muted); word-break: break-all; }
+
+/* Plug pages: the "Plugged" column label of the compare view (#3122). #047a45 is the success green used above. */
+.plugged-label { font-size: 0.7rem; font-weight: 600; color: #047a45; padding: 0.5rem 1rem; text-transform: uppercase; letter-spacing: 0.05em; background: #f0fdf4; border-bottom: 1px solid #e5e7eb; }
+.plugged-label--bare { padding: 0; margin-bottom: 0.5rem; background: none; border-bottom: 0; }

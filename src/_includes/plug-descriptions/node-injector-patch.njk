@@ -40,7 +40,7 @@
 {{ comparisonContent("injector-api") }}
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
     <div>
-        <div style="font-size: 0.7rem; font-weight: 600; color: #059669; margin-bottom: 0.5rem; text-transform: uppercase; letter-spacing: 0.05em;">Plugged</div>
+        <div class="plugged-label plugged-label--bare">Plugged</div>
         <code class="text-sm" style="display: block; background: #ecfdf5; padding: 0.5rem; border-radius: 0.25rem; margin-bottom: 0.5rem;">node.getClosestInjector()</code>
         <code class="text-sm" style="display: block; background: #ecfdf5; padding: 0.5rem; border-radius: 0.25rem; margin-bottom: 0.5rem;">node.hasOwnInjector()</code>
         <code class="text-sm" style="display: block; background: #ecfdf5; padding: 0.5rem; border-radius: 0.25rem;">node.injectors()</code>
@@ -98,7 +98,7 @@ for (const inj of injectors(element)) {
 {{ comparisonContent("injector-example", code=true) }}
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0;">
     <div>
-        <div style="font-size: 0.7rem; font-weight: 600; color: #059669; padding: 0.5rem 1rem; text-transform: uppercase; letter-spacing: 0.05em; background: #f0fdf4; border-bottom: 1px solid #e5e7eb;">Plugged</div>
+        <div class="plugged-label">Plugged</div>
 {% highlight "javascript" %}
 // Native-like API
 const inj = el.getClosestInjector();

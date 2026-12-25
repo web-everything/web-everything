@@ -1,7 +1,10 @@
 ---
+layout: base.njk
 title: "Module Resolution: The Native-Implied Axis"
 description: How a Web Everything project resolves a bare module specifier — the four native manifests, the single invariant, and the moduleResolution config field.
 ---
+
+<div class="page-sheet">
 
 # Module Resolution: The Native-Implied Axis
 
@@ -58,3 +61,5 @@ The model + materialiser live at [`module-resolution/provider.ts`](https://githu
 `materializeModuleResolution(config)` emits only the URL overrides as importmap entries; `default`
 specifiers are intentionally absent, left to the toolchain's own node-resolution. No resolve-time
 runtime code exists or is needed.
+
+</div>

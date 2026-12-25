@@ -2,7 +2,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const colors = {
         html: '#1e40af',
         jsx: '#7c3aed',
-        template: '#059669'
+        template: '#047a45'
     };
 
     document.querySelectorAll('.format-selector-container').forEach(function(selector) {
