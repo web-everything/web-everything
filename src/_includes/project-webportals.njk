@@ -181,7 +181,7 @@ html`
           <!-- Accesses article's headings context -->
           <h3>In this article</h3>
           <template type="for-each" items="headings">
-            <a href="#{{ id }}" data-bind="text"></a>
+            {% raw %}<a href="#{{@item.id}}">{{@item.text}}</a>{% endraw %}
           </template>
         </nav>
       </template>
@@ -725,7 +725,7 @@ html`
   <!-- Each notification portals to the same outlet -->
   <template type="for-each" items="notifications">
     <template type="portal" target="notification-area">
-      <div class="notification" data-bind="message"></div>
+      {% raw %}<div class="notification">{{@item.message}}</div>{% endraw %}
     </template>
   </template>
 </notification-manager>
@@ -1071,7 +1071,7 @@ function Modal({ children }) {
   <Teleport to="body">
     <div v-if="showModal" class="modal">
       <!-- Full access to component's data and methods -->
-      <p>{{ message }}</p>
+      {% raw %}<p>{{ message }}</p>{% endraw %}
       <button @click="showModal = false">Close</button>
     </div>
   </Teleport>
@@ -1094,7 +1094,7 @@ import { Portal, PortalModule } from '@angular/cdk/portal';
 
 // In template
 <ng-template cdkPortal>
-  <div class="tooltip-content">{{ tooltipText }}</div>
+  {% raw %}<div class="tooltip-content">{{ tooltipText }}</div>{% endraw %}
 </ng-template>
 
 // Attach to overlay

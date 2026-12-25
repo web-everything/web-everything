@@ -6446,8 +6446,9 @@ Fresh revalidation requests metadata without `--json commits`; `check:standards`
     every kind, not only for the review verdict. This rule changes no setting below; each switch does that for its job.
     - **Merge.** It goes through a recorded `merge-intent`. The engine refuses a merge while label events may have been
       missed: it reads all label events and the labels themselves just before, and an incomplete or failed reading
-      refuses. Only a hold that the last complete reading could not show yet is best effort: it is detected after the
-      merge, opens an incident and leads to a revert.
+      refuses. The events are matched as a set and paired by time, then id, not ordered by event id alone. Only a hold
+      that the last complete reading could not show yet is best effort: it is detected after the merge, opens an
+      incident and leads to a revert.
     - **Clear.** It never comes from a label, only from a record that names the reviewed head and is written by an
       approved clearing app; on any other head it is refused. Who may clear or release a hold is checked by GitHub's
       numeric user or app id, never by login name. This does not change who may clear.
