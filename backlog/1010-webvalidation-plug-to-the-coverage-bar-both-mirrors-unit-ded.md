@@ -2,11 +2,9 @@
 kind: story
 size: 3
 parent: "1002"
-status: resolved
+status: open
 dateOpened: "2026-06-19"
 dateStarted: "2026-06-19"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -45,6 +43,8 @@ correct architecture; whether the coverage should have moved with the code was n
 that decision is made rather than assumed — see #3523. The card stays `open` pending that call; if the
 answer is "intentionally retired", resolve it with that recorded rather than silently.
 
-## Resolved 2026-12-24 (backlog review)
+## Coverage review 2026-12-24 — resolution withheld
 
-The reopened seam is now tested in a real browser, both plugged and unplugged. fui:tests/layout/validation.spec.ts "a wrong address is said beside the field, and the form is not sent", "while the check runs the form is not sent, and its answer decides", "an answer that comes late, for an address that was changed since, does not count", "the form without patching leaves the page as it was". Unit suite: fui:plugs/webvalidation/__tests__/AsyncValidatorField.test.ts "versioning drops a superseded generation — a stale answer never reaches the field"; fui:plugs/webvalidation/__tests__/CustomValidatorResolutionRegistry.test.ts "createDefaultValidatorResolutionRegistry ships both strategies, versioning default"; fui:plugs/webvalidation/__tests__/CustomValidityMergeRegistry.test.ts "createDefaultValidityMergeRegistry ships both strategies, source-reduction default"; fui:plugs/webvalidation/__tests__/ValidityMergeField.test.ts "resolves the default strategy from the global registry and drives setValidity"; fui:plugs/webvalidation/__tests__/applyMergedValidity.test.ts "end-to-end: orchestrator output drives the sink (source-reduction strictest-wins)"; fui:plugs/webvalidation/__tests__/unit/webvalidation.unplugged.test.ts "resolves the native-first default strategy through a standalone default registry".
+General form-validation browser cases and registry/field unit cases do not establish coverage of the reopened seam. Keep this card open until repository-qualified browser test files, named cases and observable assertions cover the validity-merge-field and async-validator fixtures in both plugged and unplugged modes, or an explicit decision retires those obligations. No retirement decision is recorded here.
+
+Resolution-evidence prevention: #xrslgat.

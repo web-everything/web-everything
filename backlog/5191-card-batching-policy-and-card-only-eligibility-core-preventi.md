@@ -28,3 +28,7 @@ Pure core for #4703 MVP. A committed policy file (precedent: we:scripts/lib/disp
 - [ ] New we:scripts/lib/card-batch-policy.mjs: `loadCardBatchPolicy`, `validateCardBatchPolicy` (refusing, unlike the per-key fallback in we:scripts/lib/verify-settings.mjs:44), `shouldSeal({count, openedAt, now}, policy)`, `cardOnlyEligibility(nameStatusRows)`.
 - [ ] Reuse `CARD_ONLY_PREFIXES` from we:scripts/ci-card-only.mjs:17; do not fork the prefix list.
 - [ ] Tests first; make them fail on the missing module, then pass.
+
+## Coverage review 2026-12-24 — remains open
+
+The test-file reference above is not a named-case mapping. Before resolution, identify cases and assertions for each invalid-policy refusal with no fallback, and for the actual filing behavior when configuration is omitted. An explicitly enabled fixture does not prove an enabled default. The original acceptance above says filing is disabled; any claim that filing is now enabled by default must explicitly reconcile that change and name the omitted-configuration case defending it. No such default change or completion is established by this backlog review. Resolution-evidence prevention: #xrslgat.

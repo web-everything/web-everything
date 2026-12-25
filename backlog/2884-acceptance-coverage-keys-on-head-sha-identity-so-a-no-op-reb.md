@@ -47,3 +47,7 @@ The second and third keep #2409's safety posture intact, which is why this shoul
 - A parked PR with a valid acceptance converges to a land without an operator valve, in the presence of a drain that rebases it on unrelated `main` traffic.
 - Whichever option is taken, #2409's stated preference is either preserved or explicitly revised in the docblock — the two must not silently disagree.
 - A test reproduces the livelock: accept → unrelated main advance → drain rebase → assert the acceptance still converges.
+
+## Coverage review 2026-12-24 — remains open
+
+A reference to `acceptanceCoversHead` is not convergence evidence. Resolution still requires a repository-qualified test file and named case that drives accept → unrelated main advance → drain rebase, asserts convergence without an operator override, and checks the acceptance requirements against the preserved or explicitly revised #2409 safety preference. Resolution-evidence prevention: #xrslgat.

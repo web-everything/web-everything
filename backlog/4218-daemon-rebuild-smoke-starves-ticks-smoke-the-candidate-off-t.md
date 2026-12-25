@@ -3,11 +3,9 @@ bornAs: xa4qo7n
 kind: story
 size: 5
 parent: "4075"
-status: resolved
+status: open
 scope: ["we:scripts/lib/daemon-live-smoke.mjs", "we:scripts/lib/daemon-rebuild.mjs", "we:scripts/lib/daemon-self-sync.mjs", "we:scripts/lib/daemon-clone-lock.mjs"]
 dateOpened: "2026-09-26"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -17,8 +15,8 @@ Live 2026-09-26 09:32 ET (wev-review-daemon smoke-slow ms:64720, reconcile-dry-r
 
 ## Done when
 
-1. **Executable** — TODO: a command that fails before this item lands and passes after.
+1. **Executable acceptance still owed** — provide a repository-qualified test file and named case that holds candidate smoke pending, runs a reader tick, and asserts the tick completes before smoke is released. Also assert that the writer lock is available during smoke and that a rejected candidate is not adopted. Record the exact command with the test mapping before resolution.
 
-## Resolved 2026-12-24 (backlog review)
+## Coverage review 2026-12-24 — resolution withheld
 
-The candidate is smoked off the writer lock. Smoke runs on a candidate tree, not the live clone, and a rejected one is never adopted: we:scripts/lib/__tests__/daemon-rebuild-smoke.test.mjs "a candidate whose new overlay fails the dispatch smoke is never adopted; the clone stays on last-good". A reader gets the lock during the smoke: we:scripts/lib/__tests__/daemon-rebuild.test.mjs "refreshes the inventory before cached-ready collision checks" (expect inside runSmoke).
+Partial evidence: we:scripts/lib/__tests__/daemon-rebuild-smoke.test.mjs:257, "a candidate whose new overlay fails the dispatch smoke is never adopted; the clone stays on last-good", asserts smoke uses a different tree, adoption is false and HEAD stays at last-good. we:scripts/lib/__tests__/daemon-rebuild.test.mjs:3041, "refreshes the inventory before cached-ready collision checks", asserts `acquireRead(...).ok` is true inside `runSmoke`. Neither named case asserts that a tick completes while slow smoke is pending. Keep the starvation acceptance open until that mapping exists. Resolution-evidence prevention: #xrslgat.

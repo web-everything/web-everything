@@ -39,3 +39,7 @@ Done when: acquire a lane whose `.git/.lane-verify` marker holds a terminal gree
    echo "exit=$?"   # TODAY: exit 3, status:'superseded', detail cites the stale unrelated sha as "an overlapping verify-lane run"
                      # AFTER THE FIX: exit 0 (or 2 on a real gate failure) — never 3/superseded for a marker whose sha is not an ancestor of HEAD
    ```
+
+## Coverage review 2026-12-24 — remains open
+
+The manual recipe and a `clearForeignVerifyMarker` function reference do not establish regression coverage. Resolution requires a repository-qualified integration-test file and named case exercising acquisition followed by verification, asserting that the previous holder's unrelated terminal marker is removed and verification starts without the spurious exit-3/superseded result. Cover both green and red terminal markers and preserve the same-lease overlap protection described above. Resolution-evidence prevention: #xrslgat.
