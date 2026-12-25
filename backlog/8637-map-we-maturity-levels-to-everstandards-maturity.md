@@ -16,9 +16,9 @@ Define evidence-backed exports from WE status to everstandards maturity.
 
 The mapping stands on one page, `we:src/project-lifecycle.njk`, section "Which stage a status can reach".
 
-**Overruled:** the correspondence first proposed in `everstandards-format-2026-11-20` (handoff designs), "experimental ≈ Candidate, active ≈ Stable". D9 (#8631), ratified on 2026-11-21, decides that a stage comes only from test evidence and that a status may hold a stage back, never push it up. So experimental reaches Draft at most, and active alone proves no more than Draft. Concept entries are not exported. D6 (#8623), ratified the same day, sets what Stable needs and when two implementations are independent.
+**Overruled:** the correspondence first proposed in `everstandards-format-2026-11-20` (handoff designs), "experimental ≈ Candidate, active ≈ Stable". D9 (#8631), ratified on 2026-11-21, decides that a stage above Draft comes only from test evidence, that Draft needs a valid record, and that a status may hold a stage back, never push it up. So experimental reaches Draft at most, and active alone proves no more than Draft. Concept entries are not exported. D6 (#8623), ratified the same day, sets what Stable needs and when two implementations are independent.
 
-Checked on 2026-12-25 at main 1d704971be: no code exports a stage yet. D9's prep found experimental has no vector requirement and active can lack implementation evidence. Define evidence-backed ceilings and explicit downgrade/no-stage cases; missing evidence must export no stage. Stable still requires two independent implementations passing a pinned suite.
+Checked on 2026-12-25 at main 1d704971be: no code exports a stage yet. D9's prep found experimental has no vector requirement and active can lack implementation evidence. Define evidence-backed ceilings and explicit downgrade/no-stage cases; missing evidence must export no stage (for Draft, the evidence is the valid record). Stable still requires two independent implementations passing a pinned suite.
 
 ## Acceptance
 
@@ -32,7 +32,7 @@ Renaming WE statuses, granting Stable from a label, changing maturity policy or 
 
 ## Trust boundary and threat model
 
-Status labels and implementation declarations are claims. Only attributed pinned conformance results can support maturity; absence never defaults to a stage.
+Status labels and implementation declarations are claims. Only attributed pinned conformance results can support a stage above Draft. Draft is a check of form: it needs a valid record and claims nothing about behaviour. Absence never defaults to a stage.
 
 Source and proposed artifact filenames (handoff references are by name only):
 
@@ -45,4 +45,4 @@ everstandards-format-2026-11-20.md
 - Gets: a reader can see what evidence a WE status needs before it counts as Draft, Candidate or Stable.
 - Files: a WE documentation page (the card does not name it; we:src/project-lifecycle.njk holds the related level table)
 - Test: documentation review against acceptance A1 (three worked examples) and A2; the card's scoped lint and any mapping proof vectors.
-- Waits for: rulings on 8631 and 8623.
+- Waits for: nothing; the operator has ruled on 8631 and 8623.
