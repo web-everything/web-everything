@@ -86,3 +86,5 @@ Present: we:scripts/__tests__/intents-plugs-fold-acceptance.test.mjs (summary an
 - Files: fui:plugs/webdirectives/__tests__/unit/CustomComment.test.ts, fui:plugs/webdirectives/__tests__/unit/CustomScriptType.test.ts (new), we:scripts/__tests__/documentation-evidence.test.mjs (new), we:scripts/__tests__/intents-plugs-fold-acceptance.test.mjs, we:scripts/check-standards.mjs, we:src/_includes/plug-descriptions/customtemplatedirective.njk
 - Test: the named cases in the card's test plan table, one row per acceptance point.
 - Waits for: nothing. It has 13 acceptance points at size 5, so whoever starts it may want to split it (for example registry tests first).
+
+Update 2026-12-25: the CI run for the five specs in we:blocks/__tests__/e2e is item xq8f6bo.
