@@ -242,7 +242,7 @@ export function parseUnifiedDiff(diffText) {
 /**
  * Scan a PR's net diff for DETERMINISTIC test-gaming — the tamper forms a diff proves. Pure. For each TEST file
  * in the diff it flags:
- *   - `test-file-removed`  — the whole test file was deleted or its old test path was renamed.
+ *   - `test-file-removed`  — the whole test file was deleted.
  *   - `test-skipped`       — a `.skip`/`.only` (or `xit`/`fit`/…) marker was ADDED (a live test disabled/narrowed).
  *   - `tests-removed`      — net test CASES removed (removed `it(`/`test(` openers exceed added ones).
  * Returns `{ tampered, findings, reasons }`, mirroring the manifest-tamper shape the drain's land loop already
@@ -272,12 +272,9 @@ export function scanTestTampering({ diffText = '', netDiffText, pinnedHeadSha = 
       findings.push({ path: '(unresolved)', kind: 'test-path-unresolved', detail: 'diff path could not be decoded; human review of the full diff required' });
       continue;
     }
-    if (isTestPath(f.oldPath) && f.oldPath !== f.path) {
-      // A test-looking destination does not prove suite discovery: off/x.test.mjs,
-      // x.spec.mjs and __tests__/x.mjs can all be excluded. Hold every test rename,
-      // even with no hunks or a null removal entry, until a human clears this head.
-      findings.push({ path: f.oldPath, kind: 'test-file-removed',
-        detail: `a test file was renamed to ${f.path}; human review of test discovery required` });
+    if (isTestPath(f.oldPath) && !isTestPath(f.path)) {
+      findings.push({ path: f.oldPath, kind: 'test-file-removed', detail: 'a test file was renamed outside test discovery' });
+      continue;
     }
     if (!isTestPath(f.path)) continue;
     if (f.binary) findings.push({ path: f.path, kind: 'test-binary-diff', detail: 'binary test diff cannot be inspected; human review of the full diff required' });

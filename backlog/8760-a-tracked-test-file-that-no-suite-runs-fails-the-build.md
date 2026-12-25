@@ -9,17 +9,17 @@ tags: [testing, ci, prevention]
 
 # A tracked test file that no suite runs fails the build
 
-PR #7975's security/guard-weakened review requests two prevention guards: reject tracked tests that no configured suite discovers, and flag renames that take a test out of all suites. The repair now conservatively holds every rename from a test-named path in `scanTestTampering`, including destinations that still look like tests and diffs containing null removal entries. The all-suite discovery gate and discovery-aware classification below remain open; this card does not claim they are implemented.
+PR #7975's security/guard-weakened review requests two prevention guards: reject tracked tests that no configured suite discovers, and flag renames that take a test out of all suites. Both requirements are filed here; neither is implemented by the removal-entry exception.
 
-Also raised by web-everything/web-everything#7975 (2026-12-25 04:43:17Z advisory, `security/guard-weakened`, `we:scripts/ci/__tests__/shard-assign.test.mjs:120`): A1 and A2 capture the requested discovery gate and stranded-rename hold; A3 and its named planned cases cover the reported null-entry renames to `.spec.mjs`, into `off/`, and to a suffixless file inside `__tests__/`. This is the existing prevention filing for that advisory; discovery-based implementation remains open beyond the conservative hold described above.
+Also raised by web-everything/web-everything#7975 (2026-12-25 04:43:17Z advisory, `security/guard-weakened`, `we:scripts/ci/__tests__/shard-assign.test.mjs:120`): A1 and A2 capture the requested discovery gate and stranded-rename hold; A3 and its named planned cases cover the reported null-entry renames to `.spec.mjs`, into `off/`, and to a suffixless file inside `__tests__/`. This is the existing prevention filing for that advisory; implementation remains open.
 
 ## Reproduction and implementation starting points
 
 A timed test can be renamed outside suite discovery and its old path recorded in `we:scripts/ci/removed-tests.json` with `replacedBy: null`. The old path is absent, so the removal checks accept it. The review observed missed renames to `.spec.mjs`, moves into `off/`, and removal of the `.test` suffix inside `__tests__/`.
 
-PR #7975 preserves null entries because a genuine deletion of tested code with its tests has no replacement to name, and the timing bot drops the old entry only after the deletion is on `main`. Refusing null while the test is timed would therefore block every such deletion. Its repair closes automatic admission of test-named renames with a conservative human-review hold; the guards below can later distinguish discovered destinations from stranded tests.
+PR #7975 keeps this limit open on purpose: a genuine deletion of tested code with its tests has no replacement to name, and the timing bot drops the old entry only after the deletion is on `main`. Refusing null while the test is timed would therefore block every such deletion. The guards below close the limit by looking at the rename itself.
 
-Start from the discovery helpers in `we:scripts/ci/shard-assign.mjs` and freshness tests in `we:scripts/ci/__tests__/shard-assign.test.mjs`. The configured suite entry points include `we:vitest.config.ts`, `we:vitest.integration.config.ts`, `we:vitest.soak.config.ts`, and `we:playwright.config.ts`; inventory their imported configuration and additional browser projects too. The scanner is `we:scripts/lib/pr-merge-gate.mjs`, its tests are `we:scripts/__tests__/pr-merge-gate.test.mjs`, and its production caller is `we:scripts/merge-ai-prs.mjs`. The scanner now flags every rename from a test-named path; refine that conservative hold only when actual base/head suite membership proves that discovery is preserved.
+Start from the discovery helpers in `we:scripts/ci/shard-assign.mjs` and freshness tests in `we:scripts/ci/__tests__/shard-assign.test.mjs`. The configured suite entry points include `we:vitest.config.ts`, `we:vitest.integration.config.ts`, `we:vitest.soak.config.ts`, and `we:playwright.config.ts`; inventory their imported configuration and additional browser projects too. The scanner is `we:scripts/lib/pr-merge-gate.mjs`, its tests are `we:scripts/__tests__/pr-merge-gate.test.mjs`, and its production caller is `we:scripts/merge-ai-prs.mjs`. The current scanner already flags renames from a test-named path to a non-test-named path; extend that protection using actual suite membership, since both paths can still look like tests.
 
 ## Acceptance
 
@@ -30,7 +30,7 @@ Start from the discovery helpers in `we:scripts/ci/shard-assign.mjs` and freshne
 
 ## Planned regression coverage
 
-These are planned cases, not claims of implemented protection. Each row binds an executable Acceptance ID to a repository-qualified test file, a case name, and an observable assertion. Existing rename freshness cases now cover empty, named-replacement and null removal entries, requiring the shared scanner to hold the null-entry rename. Required-gate regressions also verify that this hold blocks landing until the current head is human-cleared. They do not implement the all-suite inventory or the discovery-based exemptions below.
+These are planned cases, not claims of implemented protection. Each row binds an executable Acceptance ID to a repository-qualified test file, a case name, and an observable assertion. Existing rename freshness cases cover an empty removal map and a line naming the undiscovered new path, not a null line; they do not implement the all-suite inventory or merge-scanner guarantees below.
 
 | Acceptance | Planned test file | Named planned case | Observable assertion |
 | --- | --- | --- | --- |
@@ -62,7 +62,7 @@ The repair now combines `unfoundTimed` and `removedTestProblems` behind `timingF
 
 Run the new discovery-gate tests and the three existing test files named above through the affected-test gate. As implementation proof, remove each internal refusal or base/head membership check in an isolated mutation run and require its mapped negative case to fail; do not count helper-only tests or the current empty-map rename cases as that proof.
 
-The deterministic card-validation gate requested by PR #7975's coverage findings is tracked in `we:backlog/5360-prevention-add-a-check-standards-rule-that-fails-a-card-movi.md`, including fixtures for each executable Acceptance ID and for the real preparation transition. This card supplies the mappings; the validation gate and full discovery-based runtime guards remain open beyond the conservative rename hold.
+The deterministic card-validation gate requested by PR #7975's coverage findings is tracked in `we:backlog/5360-prevention-add-a-check-standards-rule-that-fails-a-card-movi.md`, including fixtures for each executable Acceptance ID and for the real preparation transition. This card supplies the mappings; neither that validation gate nor this card's runtime guards are implemented here.
 
 ## Non-goals
 

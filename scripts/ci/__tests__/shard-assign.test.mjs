@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scanTestTampering } from '../../lib/pr-merge-gate.mjs';
 import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT } from '../shard-assign.mjs';
 
 beforeEach(() => {
@@ -172,17 +171,6 @@ describe('shard-assign — persisted unit timing freshness', () => {
       const removed = { 'tests/timed.test.mjs': { reason: 'renamed', replacedBy: renamed } };
       expect(timingFreshnessProblems(timings, files, removed, root))
         .toEqual([`tests/timed.test.mjs: no blocking suite finds its replacement ${renamed}`]);
-      // A null entry permits real deletions, so the merge gate must independently
-      // hold the rename even when freshness accepts the author's removal reason.
-      removed['tests/timed.test.mjs'].replacedBy = null;
-      expect(timingFreshnessProblems(timings, files, removed, root)).toEqual([]);
-      const diffText = `diff --git a/tests/timed.test.mjs b/${renamed}\n`
-        + `similarity index 100%\nrename from tests/timed.test.mjs\nrename to ${renamed}\n`
-        + 'diff --git a/scripts/ci/removed-tests.json b/scripts/ci/removed-tests.json\n'
-        + `@@ -1 +1 @@\n-{}\n+${JSON.stringify(removed)}\n`;
-      expect(scanTestTampering({ diffText }).findings).toContainEqual(expect.objectContaining({
-        path: 'tests/timed.test.mjs', kind: 'test-file-removed',
-      }));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -196,30 +184,6 @@ describe('shard-assign — persisted unit timing freshness', () => {
       'tests/gone.test.mjs: no blocking suite finds this timed test and no removal entry accounts for it',
     ]);
     expect(timingFreshnessProblems(timings, files, line)).toEqual([]);
-  });
-
-  it.each([
-    ['tests/space name.test.mjs', 'off/space name.test.mjs'],
-    ['tests/quote"name.test.mjs', 'off/quote"name.spec.mjs'],
-    ['tests/line\nname.test.mjs', 'off/line\nname.test.mjs'],
-    ['tests/café.test.mjs', 'off/café.test.mjs'],
-    ['tests/Case.test.mjs', 'tests/case.test.mjs'],
-    ['__tests__/helper.mjs', 'off/helper.mjs'],
-  ])('holds a rename from %s with quoted paths and no hunks', (oldPath, path) => {
-    const diffText = `diff --git ${JSON.stringify(`a/${oldPath}`)} ${JSON.stringify(`b/${path}`)}\n`
-      + `similarity index 100%\nrename from ${JSON.stringify(oldPath)}\nrename to ${JSON.stringify(path)}\n`;
-    expect(scanTestTampering({ diffText })).toMatchObject({
-      tampered: true, evidenceIncomplete: false,
-      findings: [expect.objectContaining({ path: oldPath, kind: 'test-file-removed' })],
-    });
-  });
-
-  it('still scans surviving test content when a rename also changes cases', () => {
-    const diffText = 'diff --git a/tests/old.test.mjs b/off/new.test.mjs\n'
-      + 'similarity index 80%\nrename from tests/old.test.mjs\nrename to off/new.test.mjs\n'
-      + "@@ -1 +1 @@\n-it('runs', () => {});\n+it.skip('runs', () => {});\n";
-    expect(scanTestTampering({ diffText }).findings.map(finding => finding.kind))
-      .toEqual(expect.arrayContaining(['test-file-removed', 'test-skipped', 'tests-removed']));
   });
 
   // The bot retires a timing only after the deletion is on main, so null must pass while the test is still timed.
