@@ -59,3 +59,7 @@ Plus the rollup consumer: `featureOf(epic)` = nearest `kind: feature` ancestor a
 ## Unparked (2026-12-25)
 
 The proposal to park this was withdrawn: it is the way to the ratified feature tier. The redrawn feature screen does not wait for it.
+
+## Checked 2026-12-25: one thing left
+
+On main: the kind, the two invariants with their tests, the loader sites, the template filter, and the rollup consumer (#3134). Not shown yet: the second line of "Done when". No item of `kind: feature` exists, so nobody has seen one on both views of the backlog page or outside Tier A.
