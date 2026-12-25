@@ -195,7 +195,7 @@ viewInjector.set('customContexts:route', {
   <li><strong>canDeactivate</strong> &mdash; Run current route's <code>route:guard-leave</code> function (looked up from <code>@routeGuard</code> context). If it returns <code>false</code>, call <code>event.preventDefault()</code>. If it returns a string, redirect.</li>
   <li><strong>event.intercept()</strong> &mdash; Commit to the navigation. URL updates. Inside the async handler:</li>
   <li><strong>canActivate</strong> &mdash; Run target route's <code>route:guard</code> function. Only <code>true</code> shows the route (<a href="#guard-rules">guard rules</a>).</li>
-  <li><strong>Loader</strong> &mdash; Run <code>route:loader</code> function with <code>{ params, query, signal: event.signal }</code>. The <code>signal</code> aborts automatically if a new navigation supersedes this one.</li>
+  <li><strong>Loader</strong> &mdash; Run <code>route:loader</code> function with <code>{ params, query, signal: event.signal }</code>. The <code>signal</code> aborts automatically if a new navigation supersedes this one. A fresh result that was fetched ahead takes the loader's place (<a href="#prefetch-rules">prefetch rules</a>).</li>
   <li><strong>Stamp</strong> &mdash; Clone template, set <code>customContexts:route</code> on <code>&lt;route-view&gt;</code>'s injector, append content in-place. For named outlets (<code>route:outlet="name"</code>), stamp into the <code>&lt;route-outlet&gt;</code> instead. Use ViewEngine for transitions and keep-alive.</li>
 </ol>
 
@@ -268,7 +268,7 @@ navigation.addEventListener('navigate', (event) => {
       // Allowed, but nothing to show: no loader, no later route, no current route.
       if (empty) { this.#clearContent(); this.#currentRoute = null; return; }
 
-      // Loader with abort signal
+      // Loader with abort signal. A fresh result that was fetched ahead takes its place: see the prefetch rules below.
       const loader = this.#resolveLoader(matched);
       let data, error;
       if (loader) {
@@ -380,6 +380,7 @@ interface RouteLoaderParams {
   /**
    * AbortSignal from the Navigation API.
    * Aborted automatically if a new navigation supersedes this one.
+   * A loader that runs ahead of a visit gets a signal of the prefetch instead.
    * Pass to fetch() and other abortable APIs.
    */
   signal: AbortSignal;
@@ -520,6 +521,9 @@ class RouteViewElement extends HTMLElement {
 
   /** Navigate forward. Delegates to navigation.forward(). */
   forward(): void;
+
+  /** Throw away everything that was fetched ahead, also what is still being fetched, and the pages that keep-alive holds and that are not shown now. */
+  clearPrefetched(): void;
 
   /** @internal Parses child templates, sets up navigate listener */
   connectedCallback(): void;
@@ -741,6 +745,8 @@ interface NavigationResult {
 &lt;!-- /users/new: new-user-page, and new-user-help in the sidebar. user-nav is not shown. --&gt;
 &lt;!-- /users/42: user-page, and user-nav in the sidebar. --&gt;</code></pre></we-code-view>
 
+<p id="outlet-loaders">The loaders of the page and its outlets run together, and nothing is drawn before the last one has answered; an outlet route without a loader sees the page's data in <code>@route</code>. If an outlet's loader fails, its content shows with its own error, <code>route-error</code> is sent for it, and no boundary is looked for.</p>
+
 <h3>Configuration</h3>
 <we-code-view><pre><code class="language-html">&lt;!-- Scroll restoration --&gt;
 &lt;route-view scroll="auto"&gt;...&lt;/route-view&gt;
@@ -763,6 +769,18 @@ interface NavigationResult {
 &lt;a route:link="/about" route:prefetch="eager"&gt;Prefetch immediately&lt;/a&gt;
 
 &lt;!-- Generates Speculation Rules when API available --&gt;</code></pre></we-code-view>
+
+<p id="prefetch-rules">A visit uses what was fetched ahead, so that the loader does not run twice:</p>
+<ul>
+  <li><strong>Same address:</strong> A visit that would run the loader MUST use the fresh result for the same route, path and query instead (the part after <code>#</code> does not count). Back and forward are visits too; a page kept by <code>keep-alive</code> is shown as it was, and no result replaces it.</li>
+  <li><strong>Fresh:</strong> A result is fresh for <a href="/blocks/prefetch-behavior/#fresh-window"><code>freshWindow</code></a> milliseconds after it arrived, counted in real time, also while the device sleeps. With 0 nothing is fresh; a router MAY also throw a result away earlier.</li>
+  <li><strong>Still running:</strong> Unless <code>freshWindow</code> is 0, a visit waits for a fetch that is still running, with the usual loading state, and MUST NOT start a second one. A second link to the same address starts none either while a fetch is running or its result is fresh.</li>
+  <li><strong>Failed:</strong> A fetch that failed counts as nothing: it is not tried again, sends no <code>route-error</code> and shows the person nothing. The visit runs the loader itself, also when it was waiting for that fetch.</li>
+  <li><strong>One visit:</strong> A result counts for one visit; after it, the page's own rules on refreshing apply. A visit that is overtaken before it shows the result has not used it.</li>
+  <li><strong>Thrown away:</strong> From the start of a <a href="/blocks/resource-action/#action-events">Resource Action</a> to its end, no visit uses a result or waits for one: the loader runs (a start that the page cancels does not count). When the action ends, also when it fails, and at a reload, the router MUST throw away every result and every fetch still running; a visit that waits for one runs the loader itself.</li>
+</ul>
+<p>Prefetching starts after <code>DOMContentLoaded</code>, as the first load does; a router MAY skip it while a Resource Action runs. Where the page's own route at an address is guarded, no loader is run ahead for that address, those of outlets included (<a href="#guard-rules">guard rules</a>).</p>
+<p>What the page does: a loader may run for a visit that never comes, so it only reads; it changes nothing and sends nobody to another page. The page MUST call <code>clearPrefetched()</code> on every <code>&lt;route-view&gt;</code> once the person has signed in, signed out or changed account or language, before the next visit, and after a change to data that no Resource Action made. The call also drops the pages that <code>keep-alive</code> holds and that are not shown now. It does not empty a resource cache; the page does that itself. A change made in another tab is not seen unless the page passes it on.</p>
 
 <h3>ViewEngine Integration</h3>
 <p><code>&lt;route-view&gt;</code> delegates show/hide mechanics to <a href="/blocks/view/">ViewEngine</a>. It handles its own structural stamping but uses the engine for:</p>
@@ -947,7 +965,7 @@ const routeIntent = {
 // 3. Activate loading trait based on strategy
 const cleanup = this.#activateLoadingState(routeIntent);
 
-// 4. Run loader
+// 4. Run loader, or take the fresh result that was fetched ahead (prefetch rules)
 let data, error;
 try {
   data = await loader({ params, query, signal: event.signal });
@@ -1020,7 +1038,7 @@ route-view .loader-skeleton {
         <tr>
             <td><strong>Route-scoped mutations</strong></td>
             <td><a href="/blocks/resource-action/">Resource Action</a></td>
-            <td>Mutations within route content use Resource Action for busy state, double-submit prevention, and optimistic updates. On success, can invalidate route loader cache.</td>
+            <td>Mutations within route content use Resource Action for busy state, double-submit prevention, and optimistic updates. On success, the route's loader can run again; what was fetched ahead is thrown away (<a href="#prefetch-rules">prefetch rules</a>).</td>
         </tr>
         <tr>
             <td><strong>Action triggers</strong></td>
@@ -1089,8 +1107,8 @@ docInjector.set('customContexts:errorRecovery', {
 <ol>
     <li><strong>Eagerness trigger</strong> &mdash; <code>route:prefetch="hover"</code> fires <code>pointerenter</code> (200ms debounce).</li>
     <li><strong>Condition check</strong> &mdash; Prefetch Behavior checks <code>saveData</code>, battery, <code>effectiveType</code>. If suppressed, fires <code>prefetch-suppressed</code> and stops.</li>
-    <li><strong>Loader execution</strong> &mdash; Route's <code>route:loader</code> function is called with a prefetch signal. Result cached in Resource Loader. Never for a guarded route (<a href="#guard-rules">guard rules</a>).</li>
-    <li><strong>Navigation</strong> &mdash; When the user actually navigates, Resource Loader returns the cached result instantly &mdash; no loading state visible.</li>
+    <li><strong>Loader execution</strong> &mdash; Route's <code>route:loader</code> function is called with a prefetch signal. The result is kept for the visit. Never for a guarded route, or at an address whose page is guarded (<a href="#prefetch-rules">prefetch rules</a>).</li>
+    <li><strong>Navigation</strong> &mdash; When the user actually navigates, a fresh result is shown at once, with no loading state (<a href="#prefetch-rules">prefetch rules</a>).</li>
 </ol>
 
 {% highlight "html" %}
@@ -1109,8 +1127,8 @@ docInjector.set('customContexts:errorRecovery', {
 <h4>Route-Scoped Mutations</h4>
 <p>
     Mutations within route content use <a href="/blocks/resource-action/">Resource Action</a>.
-    On mutation success, the action can invalidate the route loader's cached data,
-    triggering a refresh of the route content.
+    On mutation success, the route's loader can run again to refresh the route content.
+    Whatever was fetched ahead is thrown away, also when the mutation fails (<a href="#prefetch-rules">prefetch rules</a>).
 </p>
 
 {% highlight "html" %}
@@ -1139,15 +1157,14 @@ docInjector.set('customContexts:routeLoader', {
   }
 });
 
-// Route-scoped mutation — invalidates loader cache on success
+// Route-scoped mutation — the route loader runs again on success
 docInjector.set('customContexts:resourceAction', {
   async updateUser({ params, formData, signal }) {
     const res = await fetch(`/api/users/${params.id}`, {
       method: 'PUT', body: formData, signal
     });
     if (!res.ok) throw new Error('Update failed');
-    // Returning data signals Resource Loader to invalidate cache
-    // and re-run the route loader
+    // Returning data signals success: the route loader runs again
     return res.json();
   }
 });
@@ -1174,7 +1191,7 @@ docInjector.set('customContexts:resourceAction', {
             <td>2. Loader resolve</td>
             <td><code>customContexts:route.data</code></td>
             <td>Resource Loader</td>
-            <td>Loader result (or cached prefetch)</td>
+            <td>Loader result (or a fresh result that was fetched ahead)</td>
         </tr>
         <tr>
             <td>3. Error (if any)</td>

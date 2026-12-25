@@ -161,7 +161,7 @@
 <ol>
     <li><strong>Resolves</strong> the target URL to a route definition via the Router's route table.</li>
     <li><strong>Checks</strong> suppression conditions (saveData, battery, connection).</li>
-    <li><strong>Prefetches</strong> via <a href="/blocks/resource-loader/">Resource Loader</a>'s cache &mdash; the data is stored so that subsequent navigation gets an instant cache hit.</li>
+    <li><strong>Prefetches</strong> the route's data and keeps it for the visit. The Router says when a visit uses it: <a href="/blocks/router/#prefetch-rules">prefetch rules</a>.</li>
     <li><strong>Optionally</strong> injects <code>&lt;link rel="prefetch"&gt;</code> for sub-resources (CSS, JS) that the route will need.</li>
 </ol>
 
@@ -201,9 +201,16 @@ docInjector.set('customContexts:prefetchConfig', {
   },
   rootMargin: '200px',  // IntersectionObserver margin
   hoverDelay: 200,      // Hover debounce ms
-  maxConcurrent: 2      // Limit concurrent prefetches
+  maxConcurrent: 2,     // Limit concurrent prefetches
+  freshWindow: 30000    // How long a visit may use a result, in ms; 0 = never
 });
 {% endhighlight %}
+<p id="fresh-window">
+    <strong><code>freshWindow</code></strong> says how long a visit may use a result; the start value is 30000 (30 seconds).
+    Set 0 when your loaders read through a resource cache (<a href="/intents/query/">Query Intent</a>): the loader then runs at the visit,
+    and the cache's own <code>freshWindow</code>, which must not be 0, decides what is fresh.
+    Without such a cache, use <code>route:prefetch="none"</code> instead of 0, or the data is fetched twice.
+</p>
 
 <h3>Events</h3>
 <p>
@@ -273,6 +280,7 @@ interface PrefetchConfig {
     rootMargin?: string;       // IntersectionObserver margin
     hoverDelay?: number;       // Debounce ms (default: 200)
     maxConcurrent?: number;    // Limit parallel prefetches
+    freshWindow?: number;      // How long a visit may use a result, in ms (default: 30000; 0 = never)
 }</code></pre></we-code-view>
 
 <h3>Exports</h3>
