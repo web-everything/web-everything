@@ -17,17 +17,16 @@ name: release-please
 # recursion) — so publishing is done inline here, not there. publish-contracts.yml stays as the manual
 # (workflow_dispatch / hand-pushed tag) fallback.
 #
-# Publish resilience (#907, #xjcbsad): the publish job gates on `always() && releases_created == 'true'`,
-# NOT the release-please job's success. Rationale — on the first 0.1.0 release (run 28606668569,
-# 2026-07-02) release-please created the contracts-v0.1.0 tag + GitHub Release *successfully*, then threw on
-# a cosmetic post-release step ("Unable to create comment because issue is locked"), which marked the job
-# `failure`. Under a plain `needs:` gate that failure SKIPPED publish — so `npm publish` never ran and the
-# registry stayed empty despite a real release existing. `always()` decouples the publish from that
-# cosmetic error; `releases_created == 'true'` still fences it to runs where a release was actually cut, so
-# a genuine pre-release failure (no release, empty output) correctly skips publish. The release-please job
-# is left to fail loudly on real problems (we do NOT mask it with continue-on-error). Separately unlocking
-# whatever conversation release-please tries to comment on removes the red-job noise, but is repo state, not
-# a workflow lever — the guard is what guarantees the publish regardless.
+# A release is published even when release-please fails after making it (#907, #xjcbsad). On the first 0.1.0
+# release (run 28606668569, 2026-07-02) the action made the tag and the GitHub Release, then failed on a comment.
+# A failed action reports no release, so `always()` alone did not publish it. The step "Look for this commit's
+# release" asks GitHub and npm itself: a published release, its tag on this commit, and its version not on npm yet.
+# The release-please job still fails on real problems.
+#
+# How it publishes: with the stored token, unless the repository variable NPM_TRUSTED_PUBLISHING is `true`. Then
+# npm's trusted publishing is used and no stored token is given to the step. Set the variable only after npm has
+# been told to trust this file (and publish-contracts.yml); if npm refuses, the publish fails and nothing else is
+# tried.
 
 on:
   push:
@@ -42,27 +41,61 @@ jobs:
       contents: write # release-please pushes the Release PR branch, the tag, and the GitHub Release
       pull-requests: write # it opens and updates the Release PR, and labels and comments on it
     outputs:
-      releases_created: ${{ steps.release.outputs.releases_created }}
+      releases_created: ${{ steps.release.outputs.releases_created == 'true' || steps.tagged.outputs.released == 'true' }}
     steps:
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         id: release
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      # Only when the action reported no release, also after it failed. It reads; it makes and changes nothing.
+      - name: Look for this commit's release
+        id: tagged
+        if: ${{ !cancelled() && steps.release.outputs.releases_created != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Asks GitHub one thing. Prints the answer, or nothing when it is not there; any other failure stops the step.
+          ask() {
+            if answer="$(gh api "$@" 2>gh-error.txt)"; then printf '%s' "$answer"; return 0; fi
+            if grep -q 'HTTP 404' gh-error.txt; then return 0; fi
+            cat gh-error.txt >&2
+            return 1
+          }
+          repo="$GITHUB_REPOSITORY"
+          manifest="$(ask -H 'Accept: application/vnd.github.raw+json' "repos/$repo/contents/.release-please-manifest.json?ref=$GITHUB_SHA")"
+          version="$(printf '%s' "$manifest" | jq -r '.contracts // empty')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::No version for contracts in .release-please-manifest.json at this commit."
+            exit 1
+          fi
+          released=false
+          draft="$(ask "repos/$repo/releases/tags/contracts-v$version" --jq .draft)"
+          if [ "$draft" = false ]; then
+            commit="$(ask "repos/$repo/commits/contracts-v$version" --jq .sha)"
+            if [ "$commit" = "$GITHUB_SHA" ]; then
+              code="$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@webeverything%2Fcontracts/$version")"
+              case "$code" in
+                404) released=true ;;
+                200) echo "The registry has this version already; nothing to publish." ;;
+                *) echo "::error::The registry did not say whether it has this version (HTTP $code)."; exit 1 ;;
+              esac
+            fi
+          fi
+          echo "released=$released" >> "$GITHUB_OUTPUT"
 
-  publish:
+  # Installs, checks and packs. It can read the repository and nothing else.
+  pack:
     needs: release-please
-    # `always()` so a cosmetic post-release failure in the release-please job (e.g. commenting on a locked
-    # conversation) can't skip a publish once a release was actually cut — see the "Publish resilience" note
-    # in the header. `releases_created == 'true'` still fences publish to real releases (empty output on a
-    # genuine pre-release failure → skip). Single-package repo: releases_created is sufficient; when a second
-    # package lands, gate on the per-path output `contracts--release_created` instead.
+    # `always()`: a failure in the release-please job after the release was made does not skip the publish.
+    # `releases_created == 'true'` still holds it to real releases. One package here: when a second one comes, this
+    # output and the step that looks for the release need one answer per package.
     if: always() && needs.release-please.outputs.releases_created == 'true'
     runs-on: ubuntu-latest
-    # The same rights as publish-contracts.yml, which publishes in the same way.
     permissions:
       contents: read # checkout and the history fetch
-      id-token: write # npm provenance (Sigstore OIDC)
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       # Not `fetch-depth: 0`: every branch with its old files takes about 20 minutes (as in ci.yml's standards job).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -75,16 +108,94 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
-          registry-url: https://registry.npmjs.org
       - name: Set up pnpm
         run: node scripts/ci/setup-pnpm.mjs
       - name: Install
         run: pnpm install --frozen-lockfile
       - name: Repo health gate
         run: npm run check:standards
+      - name: Pack the package, and refuse one that is not whole
+        id: pack
+        run: |
+          out="$RUNNER_TEMP/pack"
+          mkdir -p "$out/unpacked"
+          (cd contracts && npm pack --pack-destination "$out")
+          mv "$out"/*.tgz "$out/package.tgz"
+          tar -xzf "$out/package.tgz" -C "$out/unpacked"
+          node scripts/ci/check-packed-package.mjs "$out/unpacked/package"
+          sum="$(sha256sum "$out/package.tgz")"
+          echo "sha256=${sum%% *}" >> "$GITHUB_OUTPUT"
+      - name: Keep the packed file for the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: contracts-package
+          path: ${{ runner.temp }}/pack/package.tgz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Takes the packed file and publishes it. It checks nothing out and installs nothing.
+  publish:
+    needs: [release-please, pack]
+    if: always() && needs.pack.result == 'success' && needs.release-please.outputs.releases_created == 'true'
+    runs-on: ubuntu-latest
+    environment: npm-publish # to be limited to the branch main, in the repository's settings
+    permissions:
+      id-token: write # npm provenance (Sigstore OIDC), and npm's trusted publishing
+    steps:
+      - name: Say how this publishes
+        env:
+          TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
+        run: |
+          case "$TRUSTED_PUBLISHING" in
+            ''|false) echo "This run publishes with the stored token." ;;
+            true) echo "This run publishes with trusted publishing. It is given no stored token." ;;
+            *) echo "::error::The variable NPM_TRUSTED_PUBLISHING must be true, false or unset."; exit 1 ;;
+          esac
+      # Trusted publishing needs Node 22.14 or newer and npm 11.5.1 or newer; Node 24 brings both.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ vars.NPM_TRUSTED_PUBLISHING == 'true' && 24 || 20 }}
+          registry-url: https://registry.npmjs.org
+      - name: Take the packed file
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: contracts-package
+          path: ${{ runner.temp }}/pack
+      - name: Check the packed file is the one that was made
+        env:
+          EXPECTED: ${{ needs.pack.outputs.sha256 }}
+        run: |
+          sum="$(sha256sum "$RUNNER_TEMP/pack/package.tgz")"
+          if [ "${sum%% *}" != "$EXPECTED" ]; then echo "::error::The packed file is not the one that was made."; exit 1; fi
+      # The name and publish settings must be the expected ones. The file is then made again from
+      # the folder that was checked, so that what is published is what was looked at.
+      - name: Check the packed package is the one expected
+        run: |
+          file="$RUNNER_TEMP/pack/package.tgz"
+          dir="$RUNNER_TEMP/expected"
+          # Only ordinary files and folders, all under package/. Looked at before anything is unpacked.
+          kinds="$(tar -tvzf "$file")"
+          names="$(tar -tzf "$file")"
+          if printf '%s\n' "$kinds" | grep -q -v '^[-d]' \
+            || printf '%s\n' "$names" | grep -q -v -E '^package(/|$)' \
+            || printf '%s\n' "$names" | grep -q -E '(^|/)\.\.(/|$)'; then
+            echo "::error::The packed package does not have the name and publish settings that are expected."
+            exit 1
+          fi
+          mkdir "$dir"
+          tar -xzf "$file" -C "$dir" package
+          if ! jq -e -s 'length == 1 and .[0].name == "@webeverything/contracts" and .[0].publishConfig == {"access":"public","provenance":true}' "$dir/package/package.json" > /dev/null 2>&1; then
+            echo "::error::The packed package does not have the name and publish settings that are expected."
+            exit 1
+          fi
+          tar -czf "$file" -C "$dir" package
+      - name: Publish with trusted publishing
+        if: vars.NPM_TRUSTED_PUBLISHING == 'true'
+        run: npm publish "$RUNNER_TEMP/pack/package.tgz" --provenance --access public
       - name: Publish
-        working-directory: contracts
-        # public + provenance (contracts/package.json publishConfig also pins these). prepublishOnly refuses 0.0.0.
-        run: npm publish --provenance --access public
+        if: vars.NPM_TRUSTED_PUBLISHING != 'true'
+        # public + provenance (contracts/package.json publishConfig also pins these).
+        run: npm publish "$RUNNER_TEMP/pack/package.tgz" --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

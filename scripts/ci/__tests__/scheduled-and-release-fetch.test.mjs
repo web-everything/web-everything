@@ -110,7 +110,7 @@ describe('publish-contracts.yml on a release branch', () => {
     expect(main.status, main.stderr).toBe(0);
     expect(run(runner, 'git', ['merge-base', 'origin/main', 'HEAD']).status).toBe(1);
 
-    const step = job('publish-contracts.yml', 'publish').steps.find((s) => s.name === OWN_HISTORY);
+    const step = job('publish-contracts.yml', 'pack').steps.find((s) => s.name === OWN_HISTORY);
     expect(step, `no step named ${OWN_HISTORY}`).toBeDefined();
     const own = run(runner, 'bash', ['-e', '-c', step.run], { GITHUB_SHA: sha });
     expect(own.status, own.stderr).toBe(0);
@@ -119,9 +119,9 @@ describe('publish-contracts.yml on a release branch', () => {
 });
 
 // publish-contracts.yml may run on a release branch or its tag; release-please.yml runs only on main.
-describe.each([['publish-contracts.yml', [OWN_HISTORY]], ['release-please.yml', []]])('the publish job of %s', (file, extra) => {
+describe.each([['publish-contracts.yml', [OWN_HISTORY]], ['release-please.yml', []]])('the pack and publish jobs of %s', (file, extra) => {
   it("fetches 50 commits and main's history without old files, each with a limit, before anything else", () => {
-    const [checkout, history, ...after] = job(file, 'publish').steps;
+    const [checkout, history, ...after] = job(file, 'pack').steps;
     expect(checkout).toEqual({ uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3, with: { 'fetch-depth': 50 } });
     expect(history).toEqual({
       name: 'Fetch main history (blobless)', 'timeout-minutes': 4, run: 'sh scripts/ci/fetch-main-history.sh',
@@ -130,8 +130,8 @@ describe.each([['publish-contracts.yml', [OWN_HISTORY]], ['release-please.yml', 
     expect(own.map((s) => [s.name, s['timeout-minutes']])).toEqual(extra.map((name) => [name, 4]));
     const rest = after.slice(extra.length);
     // The publish step itself has no limit.
-    expect(rest.at(-1).name).toBe('Publish');
-    expect(rest.at(-1)['timeout-minutes']).toBeUndefined();
+    expect(job(file, 'publish').steps.at(-1).name).toBe('Publish');
+    expect(job(file, 'publish').steps.at(-1)['timeout-minutes']).toBeUndefined();
     expect(rest.some((s) => s.run === 'npm run check:standards')).toBe(true);
   });
 });
