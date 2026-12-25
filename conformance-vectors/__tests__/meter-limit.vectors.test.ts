@@ -30,7 +30,7 @@ const lines = contract
 describe('the limit of a meter on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(meterSuite)).not.toThrow();
-    expect(cases).toHaveLength(44);
+    expect(cases).toHaveLength(45);
   });
 
   for (const [how, drawing] of Object.entries(drawings)) {
