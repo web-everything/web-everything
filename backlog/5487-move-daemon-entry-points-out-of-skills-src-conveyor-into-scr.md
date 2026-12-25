@@ -3,10 +3,12 @@ bornAs: xo59v8c
 kind: story
 size: 5
 parent: "5488"
-status: open
+status: closed
 blockedBy: ["5482"]
 scope: ["we:skills-src/conveyor/**", "we:scripts/daemons/**"]
 dateOpened: "2026-10-08"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -23,3 +25,7 @@ Daemon code lives inside skill folders (33 imports from core into skills-src). M
 ## Non-goals
 
 - [N1] Moving skill prompts or skill definition files; only daemon code moves.
+
+## Closed (2026-12-25)
+
+Standards decision D1 (2026-11-21) builds the engine new in Longshore's own repository, and the old delivery code here is frozen until it is deleted. This would rebuild code that is going away.

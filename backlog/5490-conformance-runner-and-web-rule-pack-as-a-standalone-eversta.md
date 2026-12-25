@@ -4,7 +4,6 @@ kind: story
 size: 5
 parent: "5488"
 status: open
-blockedBy: ["5489", "5485"]
 scope: ["we:packages/standard-web/**", "we:scripts/conformance/**"]
 dateOpened: "2026-10-08"
 tags: []
@@ -23,3 +22,7 @@ Ruling S3: the conformance runner and the web rule pack live in everstandards an
 ## Non-goals
 
 - [N1] Creating the everstandards repo or publishing; this makes the package ready to move.
+
+## Waits for D17 (2026-12-25)
+
+5485 and 5489 are closed as overtaken. This now waits for standards decision D17: an outside implementer's report or a foundation's offer.

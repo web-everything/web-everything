@@ -2,8 +2,10 @@
 bornAs: xctsi6q
 kind: decision
 parent: "5488"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: [decision-filing, plateau-app]
 relatedTo: ["5488", "5785"]
 preparedDate: "2026-11-20"
@@ -86,3 +88,7 @@ longshore-conformity-tool-prep.md
 longshore-end-state-2026-11-20.md
 rulings-active.md
 ```
+
+## Ruled (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D3. The card never got the ruling.

@@ -3,10 +3,12 @@ bornAs: x8itmee
 kind: story
 size: 5
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2721"]
 scope: ["plateau-app:src/feature-tracker/states.ts", "plateau-app:src/feature-tracker/scan.ts", "plateau-app:src/feature-tracker/scan.css"]
 dateOpened: "2026-07-27"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -254,3 +256,7 @@ this preparation, by a separately-sessioned reviewer) has NOT been run** — thi
 the checklist, that means "prepared," not yet "build-ready" in the strictest sense. Recommend an independent
 pass before dispatching a build, especially on the header-honesty-extension states and the retry-callback
 interface, the two places this prep made a judgment call beyond what the captured card stated.
+
+## Closed (2026-12-25)
+
+The feature screen was redrawn for the current Plateau. The shell and the Backlog page already have the empty, loading and error states.

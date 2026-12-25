@@ -4,7 +4,7 @@ kind: story
 size: 3
 parent: "2705"
 status: open
-blockedBy: ["2721", "2718"]
+blockedBy: ["2721"]
 scope: ["plateau-app:src/feature-tracker/banner.ts", "plateau-app:src/feature-tracker/banner.css", "plateau-app:src/feature-tracker/mount.ts"]
 relatedTo: ["2705", "2718", "2719", "2721", "2729", "3136"]
 dateOpened: "2026-07-27"
@@ -345,3 +345,7 @@ revised recommendation. Confidence after fixes: **High** — every citation into
 `plateau-app:src/backlog-view/lane-board.ts` and the fetched v3 artifact held up, the render-order-bug claim
 is real and precisely located, and the two substantive defects found were both logic/citation errors
 corrected before landing, not premise failures.
+
+## Step of the redrawn feature screen (2026-12-25): 2 of 4, what to start first
+
+Also takes the demands of 2729 (what waits on what, ranked), as written in backlog/2729. The wait is counted through the whole chain and shown the same on every item page; a banner appears when one item holds 25% or more; a circle of blockers is named and gets no order.

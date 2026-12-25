@@ -2,8 +2,10 @@
 bornAs: xwbafzo
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: [decision-filing, everstandards]
 relatedTo: ["5407", "634"]
 preparedDate: "2026-11-20"
@@ -68,3 +70,7 @@ Source and proposed artifact filenames (handoff references are by name only):
 D8-xwbafzo.md
 everstandards-format-2026-11-20.md
 ```
+
+## Ruled (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D8. The card never got the ruling.

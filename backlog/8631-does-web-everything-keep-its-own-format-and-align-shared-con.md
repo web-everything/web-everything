@@ -2,8 +2,10 @@
 bornAs: xjeammk
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: [decision-filing, web-standards]
 relatedTo: ["5407"]
 preparedDate: "2026-11-20"
@@ -86,3 +88,7 @@ everstandards-format-2026-11-20.md
 - Files: we:backlog/8631-does-web-everything-keep-its-own-format-and-align-shared-con.md
 - Test: none; the ruling is recorded on the card.
 - Waits for: the operator's ruling (the card is prepared with defaults; check existing rulings before asking).
+
+## Ruled (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D9, option b. The card never got the ruling.

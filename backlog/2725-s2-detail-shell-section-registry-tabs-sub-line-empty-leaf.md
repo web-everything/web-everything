@@ -3,10 +3,12 @@ bornAs: xwmr2vr
 kind: story
 size: 3
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2721"]
 scope: ["plateau-app:src/feature-tracker/detail.ts", "plateau-app:src/feature-tracker/detail.css", "plateau-app:src/feature-tracker/detail.test.ts"]
 dateOpened: "2026-07-27"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -437,3 +439,7 @@ precisely). Confidence after fixes: **Medium-High** — the remaining residual i
 (MasterDetailBehavior adoption) this card correctly defers rather than resolves, and the fact that this card's
 own functional gates (vitest, render-conformance) cannot be run from this preparation PR itself (webeverything-
 only), so they are verified by specification and citation here, not by an actual green run.
+
+## Closed (2026-12-25)
+
+The feature screen was redrawn for the current Plateau. The item page exists; beside the list it uses the detail panel.

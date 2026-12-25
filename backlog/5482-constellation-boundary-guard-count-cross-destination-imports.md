@@ -3,10 +3,12 @@ bornAs: x3xrhfl
 kind: story
 size: 3
 parent: "5488"
-status: open
+status: closed
 blockedBy: ["5481"]
 scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/check-standards.mjs", "we:scripts/lib/constellation-boundary.mjs", "we:scripts/lib/__tests__/constellation-boundary.test.mjs", "we:config/constellation-boundary-allowlist.json"]
 dateOpened: "2026-10-08"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -30,3 +32,7 @@ Add a check:standards rule that reads the ownership map and counts import edges 
 - Files: we:scripts/lib/constellation-boundary.mjs (new), we:scripts/lib/__tests__/constellation-boundary.test.mjs (new), we:config/constellation-boundary-allowlist.json (new), we:scripts/check-standards-rules.mjs, we:scripts/check-standards.mjs
 - Test: npm run check:standards fails on a scratch import from a standard path into a delivery path and passes without it; a test shows the count can only go down.
 - Waits for: a yes that the split epic 5488 still stands (the backlog sweep lists it as overtaken). Its own blocker 5481 is resolved.
+
+## Closed (2026-12-25)
+
+Standards decision D1 (2026-11-21) builds the engine new in Longshore's own repository, and the old delivery code here is frozen until it is deleted. This would rebuild code that is going away.

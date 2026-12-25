@@ -3,10 +3,13 @@ bornAs: xizryfp
 kind: story
 size: 5
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2717"]
 scope: ["plateau-app:src/feature-tracker/read-model.ts", "plateau-app:src/feature-tracker/forecast.ts", "plateau-app:src/feature-tracker/read-model.test.ts", "plateau-app:src/feature-tracker/forecast.test.ts"]
 dateOpened: "2026-07-27"
+closedReason: duplicate
+closedInto: "2721"
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -28,3 +31,7 @@ Logic behind the F / K / M / S families (no render of its own).
 
 ## Acceptance
 read-model + forecast fully unit-tested (gatedBy / computeBottleneck(s) / findCycle / remaining); `bottleneckId` derived here with no render-order dependency; the adapter seam renders coherently at epic-level AND feature-level on one fixture (the #2691 re-point is provably localised); no date emitted for blocked/stalled/cycle; boundary fixtures pass on both sides of every cutoff; every `blk=true` feature has `land='gated'`; a whole-feature date is NEVER computed by dividing total open points by a velocity that already excludes blocked epics — only the unblocked remainder may be projected (denominator-honesty guard carried forward from #2687 per #3125).
+
+## Merged (2026-12-25)
+
+Merged into 2721, a step of the redrawn feature screen. Its demands are kept there.

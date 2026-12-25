@@ -4,7 +4,7 @@ kind: story
 size: 5
 parent: "2705"
 status: open
-blockedBy: ["2725", "2686", "2719"]
+blockedBy: ["2721", "2686", "2719"]
 scope: ["plateau-app:src/feature-tracker/velocity.ts", "plateau-app:src/feature-tracker/velocity.css"]
 dateOpened: "2026-07-27"
 tags: []
@@ -259,3 +259,7 @@ filed separately rather than worked around: `we:backlog/3132-decide-the-section-
 supersede the two PROPOSED interfaces with the real ones (task 1 above), and re-run item 9 (independent
 review) before claiming it build-ready. Item 9 has not run and cannot meaningfully run yet — there is
 nothing to independently review until the PROPOSED interfaces are replaced with grounded ones.
+
+## Step of the redrawn feature screen (2026-12-25): 3 of 4, pace and date
+
+Also takes the forecast from 2718 and the demands of 2732 (burn-up and honest forecast), as written in backlog/2718 and backlog/2732. Finished per week over 12 weeks, parts added beside it, a date range only within the limits of ruling 2719; if parts are added faster than finished, no date. The reader leaves out items finished over 90 days ago, so it has to send counts per week for each feature.

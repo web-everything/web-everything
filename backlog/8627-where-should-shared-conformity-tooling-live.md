@@ -64,3 +64,7 @@ Source and proposed artifact filenames (handoff references are by name only):
 D17-x7ubblz.md
 longshore-conformity-tool-prep.md
 ```
+
+## Deferred (recorded 2026-12-25)
+
+Standards decision D17 (2026-11-21) deferred this. It waits for an outside implementer's report or a foundation's offer.

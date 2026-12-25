@@ -2,8 +2,10 @@
 bornAs: xcwzfo3
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: [decision-filing, everstandards]
 relatedTo: ["5407"]
 preparedDate: "2026-11-20"
@@ -61,3 +63,7 @@ D13-xcwzfo3.md
 everstandards-format-2026-11-20.md
 longshore-end-state-2026-11-20.md
 ```
+
+## Ruled (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D13. The card never got the ruling.

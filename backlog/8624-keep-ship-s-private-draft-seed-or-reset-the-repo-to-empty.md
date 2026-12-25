@@ -2,8 +2,10 @@
 bornAs: x419g86
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: [decision-filing, everstandards]
 relatedTo: ["5402"]
 preparedDate: "2026-11-20"
@@ -55,3 +57,7 @@ everstandards-format-2026-11-20.md
 repo-separation-brief-2026-11-20.md
 rulings-active.md
 ```
+
+## Ruled (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D14. The card never got the ruling.

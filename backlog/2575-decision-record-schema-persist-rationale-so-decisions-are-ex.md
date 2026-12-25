@@ -268,4 +268,4 @@ place rather than deferred.
 - Gets: Every ruling stores why it was made in a form tools can read.
 - Files: we:scripts/backlog/ruling-record.mjs (new), we:docs/agent/backlog-workflow.md
 - Test: The validator accepts a complete record and refuses one with no reason.
-- Waits for: A choice: its own format, or the existing ruling record standard that Plateau already reads.
+- Waits for: nothing on the format: reasons go into the existing ruling-record standard. Decisions ruled on 2026-12-25 how ours is stored until its next version.
