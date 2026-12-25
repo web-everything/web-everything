@@ -3,7 +3,9 @@ bornAs: xijz1b4
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/daemon-rebuild/smoke.mjs", "we:scripts/lib/daemon-rebuild/__tests__/smoke.test.mjs"]
 dateOpened: "2026-10-05"
 tags: []
@@ -24,3 +26,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Closed 2026-12-24 (backlog review)
+
+Added tests and hardening on the frozen daemon rebuild smoke cache; no observed fault.

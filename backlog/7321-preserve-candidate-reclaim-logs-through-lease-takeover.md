@@ -1,7 +1,9 @@
 ---
 bornAs: x5osb5c
 kind: story
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 size: 3
 dateOpened: "2026-10-27"
 scope: ["we:scripts/lib/daemon-rebuild/candidate.mjs", "we:scripts/lib/daemon-rebuild/lease.mjs", "we:scripts/lib/daemon-rebuild/rebuild.mjs", "we:scripts/lib/daemon-rebuild/smoke.mjs", "we:scripts/lib/__tests__/daemon-rebuild-stale-candidate.test.mjs"]
@@ -34,3 +36,7 @@ Extend `we:scripts/lib/__tests__/daemon-rebuild-stale-candidate.test.mjs` with t
 ## Non-goals
 
 Changing reclamation eligibility, filesystem fallback behavior, or review labels. Same-process timeout recovery is separate work.
+
+## Closed 2026-12-24 (backlog review)
+
+Added logging and tests on the frozen daemon rebuild; no observed fault.

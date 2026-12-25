@@ -1,7 +1,9 @@
 ---
 bornAs: x19rb8c
 kind: task
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 relatedTo: ["2965", "2971"]
 scope: ["we:scripts/converge-cli.mjs", "we:scripts/lib/converge-core.mjs"]
 dateOpened: "2026-08-07"
@@ -53,3 +55,7 @@ changing a shared export. Greping the name it advertises finds nothing.
 - A valueless `--transport`, `--care`, or `--jurors` exits 2 with a message naming the flag, matching the
   `--lane` precedent.
 - The header cites the real exported name (and either a verifiable rule number or none).
+
+## Closed 2026-12-24 (backlog review)
+
+Small input hardening and a comment fix on the frozen, advisory converge tool; no fault seen in a running service.

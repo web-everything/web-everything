@@ -3,9 +3,11 @@ bornAs: xa4qo7n
 kind: story
 size: 5
 parent: "4075"
-status: open
+status: resolved
 scope: ["we:scripts/lib/daemon-live-smoke.mjs", "we:scripts/lib/daemon-rebuild.mjs", "we:scripts/lib/daemon-self-sync.mjs", "we:scripts/lib/daemon-clone-lock.mjs"]
 dateOpened: "2026-09-26"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -16,3 +18,7 @@ Live 2026-09-26 09:32 ET (wev-review-daemon smoke-slow ms:64720, reconcile-dry-r
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+The candidate is smoked off the writer lock. Smoke runs on a candidate tree, not the live clone, and a rejected one is never adopted: we:scripts/lib/__tests__/daemon-rebuild-smoke.test.mjs "a candidate whose new overlay fails the dispatch smoke is never adopted; the clone stays on last-good". A reader gets the lock during the smoke: we:scripts/lib/__tests__/daemon-rebuild.test.mjs "refreshes the inventory before cached-ready collision checks" (expect inside runSmoke).

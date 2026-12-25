@@ -4,7 +4,9 @@ kind: story
 size: 5
 parent: "3318"
 relatedTo: ["3330", "3887", "3867", "3313"]
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/jury-core.mjs", "we:scripts/operations/review-dispatch.mjs", "we:scripts/lib/judge-panel.mjs"]
 dateOpened: "2026-09-24"
 tags: []
@@ -42,3 +44,7 @@ was opened over. `parkedReason: superseded` was retired 2026-06-22 (`we:src/_dat
 this card through that mechanism instead. Until then this note plus the existing `relatedTo: ["3330"]` is
 the fold record, per `we:skills-src/consolidate-backlog-items/SKILL.md`'s own "fold = report only, no
 mutation, pending the folded-duplicate retirement decision."
+
+## Closed 2026-12-24 (backlog review)
+
+Replaced: its content is folded into open card 3330, which carries the provider default, async footing and cost measurement.

@@ -3,7 +3,9 @@ bornAs: xfyzxye
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/repo-scan-tests.mjs", "we:scripts/__tests__/repo-scan-tests.test.mjs"]
 dateOpened: "2026-10-04"
 tags: []
@@ -23,3 +25,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Closed 2026-12-24 (backlog review)
+
+Duplicate of open item 5084, which covers the same stray scan variable guard and tests.
