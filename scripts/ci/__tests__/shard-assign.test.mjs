@@ -114,13 +114,9 @@ function removedTestProblems(removed, timings, suiteFiles, root = REPO_ROOT) {
     try { assertTimingKeys({ unit: { [file]: 0 } }); } catch { return [`${file}: not a path inside the repository`]; }
     const { reason, replacedBy } = line ?? {};
     if (typeof reason !== 'string' || !reason.trim() || (replacedBy !== null && typeof replacedBy !== 'string')) {
-      return [`${file}: the line needs "reason" and "replacedBy" (a test path, or null after its timing is retired)`];
+      return [`${file}: the line needs "reason" and "replacedBy" (a test path, or null if the tested code is gone)`];
     }
     // Only while the file is still timed: a replacement may itself be moved or deleted later.
-    // Absence at the old path cannot distinguish a deletion from an undiscovered rename.
-    if (Object.hasOwn(timings, file) && replacedBy === null) {
-      return [`${file}: a timed removal needs a discovered replacement; null is allowed only after the timing bot retires its entry`];
-    }
     if (Object.hasOwn(timings, file) && replacedBy !== null && !suiteFiles.has(replacedBy)) {
       return [`${file}: no blocking suite finds its replacement ${replacedBy}`];
     }
@@ -142,15 +138,15 @@ describe('shard-assign — persisted unit timing freshness', () => {
   it('committed unit timing keys match tests discovered in a blocking suite', async () => {
     // A test may move to integration before the bot refresh drops its old unit timing.
     // Require actual suite discovery: deleted files and files excluded from both still fail,
-    // unless a valid removal entry names a replacement found by a blocking suite.
+    // unless the pull request that deleted the test says so in a valid line of removed-tests.json.
     const files = new Set([
       ...await listUnitTestFiles(),
       ...await listTestFiles(REPO_ROOT, 'vitest.integration.config.ts'),
     ]);
     const removed = removedTests();
-    expect(timingFreshnessProblems(loadTimings().unit, files, removed), 'For a deleted or renamed timed test, '
-      + 'scripts/ci/removed-tests.json must name a replacement discovered by a blocking suite. '
-      + 'A null replacement is allowed only after the bot retires the old timing.').toEqual([]);
+    expect(timingFreshnessProblems(loadTimings().unit, files, removed), 'If this pull request deletes or renames a timed test, '
+      + 'add to scripts/ci/removed-tests.json: "<old path>": {"reason": "<one line>", '
+      + '"replacedBy": "<test that now covers it>"}, with null instead if the tested code is gone.').toEqual([]);
   }, 30_000);
 
   it.each([
@@ -172,9 +168,9 @@ describe('shard-assign — persisted unit timing freshness', () => {
       expect(timingFreshnessProblems(timings, files, {}, root)).toEqual([
         'tests/timed.test.mjs: no blocking suite finds this timed test and no removal entry accounts for it',
       ]);
-      const removed = { 'tests/timed.test.mjs': { reason: 'the code it tested is gone', replacedBy: null } };
+      const removed = { 'tests/timed.test.mjs': { reason: 'renamed', replacedBy: renamed } };
       expect(timingFreshnessProblems(timings, files, removed, root))
-        .toEqual(['tests/timed.test.mjs: a timed removal needs a discovered replacement; null is allowed only after the timing bot retires its entry']);
+        .toEqual([`tests/timed.test.mjs: no blocking suite finds its replacement ${renamed}`]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -190,11 +186,11 @@ describe('shard-assign — persisted unit timing freshness', () => {
     expect(timingFreshnessProblems(timings, files, line)).toEqual([]);
   });
 
-  it('refuses even a genuine deletion with null until the bot retires its timing', () => {
+  // The bot retires a timing only after the deletion is on main, so null must pass while the test is still timed.
+  it('passes a deleted timed test whose line says the tested code is gone', () => {
     const line = { 'tests/gone.test.mjs': { reason: 'the code it tested is gone', replacedBy: null } };
-    expect(timingFreshnessProblems({ 'tests/gone.test.mjs': 3 }, new Set(), line)).toEqual([
-      'tests/gone.test.mjs: a timed removal needs a discovered replacement; null is allowed only after the timing bot retires its entry',
-    ]);
+    expect(timingFreshnessProblems({ 'tests/gone.test.mjs': 3 }, new Set(), line)).toEqual([]);
+    // The line stays harmless after the bot has dropped the timing.
     expect(timingFreshnessProblems({}, new Set(), line)).toEqual([]);
   });
 
