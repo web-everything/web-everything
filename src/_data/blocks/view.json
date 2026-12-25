@@ -30,21 +30,20 @@
     "ViewIfDirective": {
       "type": "Directive",
       "attributes": [
-        "view:if",
-        "view:else"
+        "condition"
       ],
       "description": "Structural conditional rendering. Nothing in DOM when false.",
-      "extendsClass": "CustomTemplateDirective"
+      "extendsClass": "CustomTemplateType"
     },
     "ViewSwitchDirective": {
       "type": "Directive",
       "attributes": [
-        "view:switch",
-        "view:case",
-        "view:default"
+        "match",
+        "case",
+        "default"
       ],
       "description": "Multi-branch structural rendering. One branch at a time.",
-      "extendsClass": "CustomTemplateDirective"
+      "extendsClass": "CustomTemplateType"
     }
   },
   "exports": [
@@ -131,7 +130,7 @@
         "statePreservation": "Should component state survive hide/show cycles?",
         "controlModel": "Imperative (commands) vs declarative (expressions)?"
       },
-      "rationale": "Making the DOM-presence question explicit prevents misuse. view:show and view:if look similar but have fundamentally different DOM models."
+      "rationale": "Making the DOM-presence question explicit prevents misuse. view:show and the if directive look similar but have fundamentally different DOM models."
     },
     "exclusiveGroups": {
       "attribute": "name",
@@ -186,8 +185,8 @@
       "collisionRisk": "High — 'beforetoggle' and 'toggle' are shared with Popover API and <details>. Without scoped events, a parent listening for 'toggle' would receive events from both views and popovers."
     },
     "statePreservation": {
-      "attribute": "view:keep-alive",
-      "description": "Caches hidden content state instead of destroying it. Only relevant for directives (behaviors preserve state naturally).",
+      "attribute": "keep-alive",
+      "description": "Proposed, not built. Caches hidden content state instead of destroying it. Only relevant for directives (behaviors preserve state naturally).",
       "options": [
         "max (LRU limit)",
         "include/exclude patterns"

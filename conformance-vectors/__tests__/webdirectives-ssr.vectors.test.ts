@@ -13,6 +13,7 @@
  * The byte-exact space-padding of the markers is the load-bearing invariant: every `expectedHtml` open and
  * close marker has exactly one ASCII space inside each delimiter, asserted directly below.
  */
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   assertSsrWireSuite,
@@ -41,6 +42,93 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     ]) {
       expect(ids.some((id) => id.startsWith(frag)), frag).toBe(true);
     }
+  });
+
+  it('has a `type` twin, with the same data and result, for every `is` case', () => {
+    const { vectors, refusals, typeVectors, typeRefusals } = webdirectivesSsrSuite;
+    for (const [older, typed] of [[vectors, typeVectors!], [refusals!, typeRefusals!]] as const) {
+      const byId = new Map(typed.map((c) => [c.id, c]));
+      for (const c of older) {
+        const id = c.id.replace('webdirectives-ssr/', 'webdirectives-ssr/type/');
+        const { input, ...rest } = byId.get(id)!;
+        const { input: olderInput, ...olderRest } = c;
+        expect(rest, id).toEqual({ ...olderRest, id });
+        expect(input.startsWith('<template type="'), id).toBe(true);
+      }
+    }
+  });
+
+  it('writes the `type` cases the way the client writes a directive', () => {
+    const { typeVectors, typeRefusals } = webdirectivesSsrSuite;
+    for (const c of [...typeVectors!, ...typeRefusals!]) {
+      expect(c.input, c.id).not.toMatch(/<case |<placeholder>|<content>|type="[^"]*:/);
+      if (c.input.startsWith('<template type="switch"')) expect(c.input, c.id).toMatch(/^<template type="switch" match="/);
+      // In a row, a bare name is read from the page, so only the case that says so has one.
+      if (c.input.startsWith('<template type="for-each"') && !/\/(named-item|context-path|row-name-covers-page)$/.test(c.id))
+        expect(c.input, c.id).not.toMatch(/\{\{\w+\}\}/);
+    }
+    expect(typeVectors!.filter((v) => v.input.startsWith('<template type="resource-loader"'))).toHaveLength(2);
+  });
+
+  it('says in the harness contract that a run without the `type` lists has not graded the `type` rule', () => {
+    const contract = readFileSync('conformance-vectors/webdirectives-ssr-harness-contract.md', 'utf8');
+    expect(contract).toContain('MUST report `typeVectors: not graded` and `typeRefusals: not graded`');
+    expect(contract).toContain('MUST NOT claim the `type` rule');
+  });
+
+  it('leaves `is=` inside a `type` case only where the case is about it', () => {
+    const { typeVectors, typeRefusals } = webdirectivesSsrSuite;
+    const held = [...typeVectors!, ...typeRefusals!].filter((c) => /<template [^>]*\bis=/.test(c.input));
+    expect(held.map((c) => c.id.replace('webdirectives-ssr/type/', '')).sort()).toEqual([
+      'if/inner-template-unread', // author content, passed through unread
+      'if/type-leads-over-is',
+      'if/typed-inner-template-unread',
+    ]);
+  });
+
+  it('grades `<template default>` with a hit, without one, and with no value', () => {
+    const ids = webdirectivesSsrSuite.typeVectors!.map((v) => v.id);
+    for (const name of ['default-taken', 'case-over-default', 'missing-value-default', 'no-match-no-default'])
+      expect(ids).toContain(`webdirectives-ssr/type/switch/${name}`);
+    expect(webdirectivesSsrSuite.typeRefusals!.map((r) => r.id)).toContain('webdirectives-ssr/type/refused/default-not-taken');
+  });
+
+  it('grades own entries, in output and in a condition, and the row that covers the page', () => {
+    const byId = new Map(webdirectivesSsrSuite.typeVectors!.map((v) => [v.id.replace('webdirectives-ssr/type/', ''), v]));
+    for (const id of [
+      'if/own-entries-only', 'if/own-entry-with-such-a-name', 'for-each/own-entries-in-a-row',
+      'if/list-length-and-positions', 'if/text-has-no-length-or-positions', 'for-each/row-name-covers-page',
+      'if/not-an-entry-constructor', 'if/not-an-entry-state-__proto__', 'if/condition-list-length',
+      'if/condition-text-length', 'if/negated-true', 'switch/null-value-default', 'switch/empty-text-case',
+    ])
+      expect(byId.has(id), id).toBe(true);
+    for (const id of ['for-each/context-path', 'for-each/row-name-covers-page'])
+      expect(byId.get(id)!.expectedHtml, id).not.toContain('PAGE');
+  });
+
+  it('leaves the `is` lists as they were: 33 vectors and 32 refusals', () => {
+    expect([webdirectivesSsrSuite.vectors.length, webdirectivesSsrSuite.refusals!.length]).toEqual([33, 32]);
+  });
+
+  it('carries the key hash of the named-item case', () => {
+    const v = webdirectivesSsrSuite.typeVectors!.find((x) => x.id === 'webdirectives-ssr/type/for-each/named-item')!;
+    expect(v.expectedHtml).toContain(`key-hash="${djb2KeyHash('1')}"`);
+  });
+
+  it('gives `type` the lead on a template that carries both', () => {
+    const v = webdirectivesSsrSuite.typeVectors!.find((x) => x.id === 'webdirectives-ssr/type/if/type-leads-over-is')!;
+    expect(v.input).toContain('type="if" is="for-each"');
+    expect(v.expectedHtml.startsWith('<!-- control:if condition="show" -->')).toBe(true);
+    expect(v.expectedHtml).not.toMatch(/\b(?:is|type)=|for-each/);
+  });
+
+  it('holds each list to its own spelling', () => {
+    const [older] = webdirectivesSsrSuite.vectors;
+    const [typed] = webdirectivesSsrSuite.typeVectors!;
+    const suite = { ...webdirectivesSsrSuite, typeRefusals: undefined };
+    expect(() => assertSsrWireSuite({ ...suite, typeVectors: [{ ...older, id: 'x' }] })).toThrow(SsrWireSchemaError);
+    expect(() => assertSsrWireSuite({ ...suite, vectors: [typed], typeVectors: undefined })).toThrow(SsrWireSchemaError);
+    expect(() => assertSsrWireSuite({ ...suite, typeVectors: [] })).toThrow(SsrWireSchemaError);
   });
 
   it('every marker in every golden has exactly one ASCII space inside each delimiter (normative padding)', () => {

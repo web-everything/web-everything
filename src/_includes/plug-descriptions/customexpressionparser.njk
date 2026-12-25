@@ -30,8 +30,11 @@ class KeypathParser extends CustomExpressionParser {
         if (!match) return null;
         const [context, ...path] = match[0].split('.');
         const queries = [{ type: 'context', context, path: path.join('.') }];
+        // Without evaluate() the expression parses but an interpolation shows nothing
+        const evaluate = ({ contexts }) =>
+            path.reduce((value, key) => value?.[key], contexts[context]);
         return {
-            parsed: { type: 'keypath', raw: match[0], queries },
+            parsed: { type: 'keypath', raw: match[0], queries, evaluate },
             remaining: input.slice(match[0].length),
         };
     }
@@ -55,8 +58,11 @@ class KeypathParser extends CustomExpressionParser {
         if (!match) return null;
         const [context, ...path] = match[0].split('.');
         const queries = [{ type: 'context', context, path: path.join('.') }];
+        // Without evaluate() the expression parses but an interpolation shows nothing
+        const evaluate = ({ contexts }) =>
+            path.reduce((value, key) => value?.[key], contexts[context]);
         return {
-            parsed: { type: 'keypath', raw: match[0], queries },
+            parsed: { type: 'keypath', raw: match[0], queries, evaluate },
             remaining: input.slice(match[0].length),
         };
     }
