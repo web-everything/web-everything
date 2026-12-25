@@ -40,7 +40,10 @@ eleventyComputed:
     stay plain, NOT nested `weCard`/`weBadge` — the splice is single-pass; see the inline notes below. -#}
 <div class="container block-detail-page">
     <div class="block-body content">
-        {{ weCard("", intent.description, "", "section-card") }}
+        {#- The h2 keeps the order of headings: the text's own headings are h3. -#}
+        {% if intent.description and intent.description | trim %}
+        {{ weCard("", "<h2>Description</h2>" ~ intent.description, "", "section-card") }}
+        {% endif %}
 
         {% if intent.dimensions %}
         {%- set _dimensionsBody %}
