@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
 import {
+  ALWAYS_GROUPED,
   ALWAYS_LISTED,
   deriveScopeCRoutes,
   fetchSitemapPaths,
@@ -71,12 +72,19 @@ it('a violation fails the run on every route: none has opted out (#2379)', () =>
 });
 
 // Written out here a second time on purpose: taking a page off the list must be a decision, not a slip.
-it('the sitemap must list these 25 index surfaces', () => {
+it('the sitemap must list these 28 index surfaces', () => {
   expect([...ALWAYS_LISTED].sort()).toEqual([
-    '/', '/adapters/', '/author/', '/backlog/', '/backlog/resolved/', '/blocks/', '/capabilities/', '/conformance/',
-    '/demos/', '/design-systems/', '/governance/', '/intents/', '/mission/', '/plugs/', '/presets/', '/privacy/',
-    '/project-lifecycle/', '/protocols/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
-    '/validation-rules/', '/web-contexts/',
+    '/', '/adapters/', '/author/', '/backlog/', '/backlog/resolved/', '/blocks/', '/capabilities/', '/compat/',
+    '/conformance/', '/demos/', '/design-systems/', '/governance/', '/intents/', '/mission/', '/module-resolution/',
+    '/plugs/', '/presets/', '/privacy/', '/project-lifecycle/', '/protocols/', '/research/', '/resources/', '/rules/',
+    '/semantics/', '/specs/', '/states/', '/validation-rules/', '/web-contexts/',
+  ]);
+});
+
+it('the sitemap must have a detail page in these 16 groups', () => {
+  expect([...ALWAYS_GROUPED].sort()).toEqual([
+    '/adapters/', '/assets/', '/backlog/', '/blocks/', '/capabilities/', '/cases/', '/demos/', '/governance/',
+    '/intents/', '/plugs/', '/projects/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
   ]);
 });
 
@@ -441,7 +449,13 @@ require('node:http').createServer((req, res) => {
   if (kind === 'no-entries') return res.end(wrap(''));
   if (kind === 'html') return res.end('<!doctype html><title>not a sitemap</title>');
   if (kind === 'cut') return res.end(wrap(entry(1)).slice(0, -12));
-  if (kind === 'whole') return res.end(wrap(${JSON.stringify(ALWAYS_LISTED)}.map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('') + entry(1)));
+  if (kind === 'whole' || kind === 'hollow') {
+    const gone = kind === 'whole' ? [] : ['/backlog/', '/plugs/', '/research/', '/rules/'];
+    const groups = ${JSON.stringify(ALWAYS_GROUPED)}.filter((g) => !gone.includes(g));
+    const own = ['/plugs/parity/', '/research/design-references/'];
+    const listed = ${JSON.stringify(ALWAYS_LISTED)}.concat(own, groups.map((g) => g + 'z/'));
+    return res.end(wrap(listed.map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('') + entry(1)));
+  }
   if (kind === 'one') return res.end(wrap(entry(1)));
   if (kind === 'most') return res.end(many(50000));
   if (kind === 'too-many') return res.end(many(50001));
@@ -510,7 +524,15 @@ describe('reading the live sitemap', () => {
   });
 
   it('measures what the sitemap lists', () => {
-    expect(gatedRoutes(`${site}/whole`)).toEqual([...ALWAYS_LISTED, '/p1/'].sort());
+    // In two groups the page with its own template sorts first and is the one checked: that is no empty group.
+    const own: Record<string, string> = { '/plugs/': 'parity/', '/research/': 'design-references/' };
+    const detail = ALWAYS_GROUPED.map((group) => `${group}${own[group] ?? 'z/'}`);
+    expect(gatedRoutes(`${site}/whole`)).toEqual([...ALWAYS_LISTED, ...detail, '/p1/'].sort());
+  });
+
+  // The archive /backlog/resolved/ and the two pages with their own template are in this sitemap too.
+  it('names each group that has no detail page left', () => {
+    expect(() => gatedRoutes(`${site}/hollow`)).toThrow('has no detail page under /backlog/, /plugs/, /research/, /rules/.');
   });
 
   it('fails when a well-formed sitemap lacks an index surface that is always there', () => {

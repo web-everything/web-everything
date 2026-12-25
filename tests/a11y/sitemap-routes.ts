@@ -33,8 +33,17 @@ export const ALWAYS_LISTED = [
   '/research/', '/backlog/',
   '/author/', '/backlog/resolved/', '/conformance/', '/design-systems/', '/mission/', '/plugs/', '/presets/',
   '/privacy/', '/project-lifecycle/', '/resources/', '/rules/', '/specs/', '/states/', '/validation-rules/',
-  '/web-contexts/',
+  '/web-contexts/', '/compat/', '/module-resolution/', '/semantics/',
 ] as const;
+
+/** Groups that always have a detail page to check. Without one the run would be smaller without a word. */
+export const ALWAYS_GROUPED = [
+  '/adapters/', '/assets/', '/backlog/', '/blocks/', '/capabilities/', '/cases/', '/demos/', '/governance/',
+  '/intents/', '/plugs/', '/projects/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
+] as const;
+
+/** Pages with a template of their own: one of them says nothing about the other detail pages of its group. */
+const OWN_TEMPLATE_PAGES: ReadonlySet<string> = new Set(['/plugs/parity/', '/research/design-references/']);
 
 const withSlash = (p: string): string => (p.endsWith('/') ? p : `${p}/`);
 const segments = (p: string): string[] => p.replace(/^\/|\/$/g, '').split('/').filter(Boolean);
@@ -180,17 +189,32 @@ export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN, maxBytes = SITEMAP_M
 }
 
 /**
- * The gate route set: scope-C over the live sitemap. Throws when the sitemap cannot be read, or lacks an
- * index surface that is always there. That is all it notices: a sitemap that lists those surfaces and lacks
- * other pages, such as every detail page of a group, makes the gate smaller without an error.
+ * The gate route set: scope-C over the live sitemap. Throws when the sitemap cannot be read, lacks an index
+ * surface that is always there, or has no detail page left in a group that always has one. That is all it
+ * notices: which detail page stands for a group is not fixed.
  */
 export function gatedRoutes(origin = ELEVENTY_ORIGIN): string[] {
-  const routes = deriveScopeCRoutes(fetchSitemapPaths(origin));
+  const paths = fetchSitemapPaths(origin);
+  const routes = deriveScopeCRoutes(paths);
   const missing = ALWAYS_LISTED.filter((path) => !routes.includes(path));
   if (missing.length) {
     throw new Error(
       `[a11y routes] ${printable(origin)}/sitemap.xml does not list ${missing.join(', ')}. If a page was removed or renamed on ` +
         `purpose, change its entry in ALWAYS_LISTED in tests/a11y/sitemap-routes.ts.`,
+    );
+  }
+  // The whole sitemap is asked, not the routes: those hold only the first detail page of a group. An archive
+  // such as /backlog/resolved/ is an index surface, so it does not count either.
+  const empty = ALWAYS_GROUPED.filter(
+    (group) =>
+      !paths.some(
+        (path) => path !== group && path.startsWith(group) && !ARCHIVE_INDEX_SURFACES.has(path) && !OWN_TEMPLATE_PAGES.has(path),
+      ),
+  );
+  if (empty.length) {
+    throw new Error(
+      `[a11y routes] ${printable(origin)}/sitemap.xml has no detail page under ${empty.join(', ')}. If a group was ` +
+        `removed or renamed on purpose, change its entry in ALWAYS_GROUPED in tests/a11y/sitemap-routes.ts.`,
     );
   }
   return routes;
