@@ -191,7 +191,7 @@ viewInjector.set('customContexts:route', {
 <h4>Navigation Pipeline</h4>
 <p>When <code>navigation.addEventListener('navigate', ...)</code> fires, <code>&lt;route-view&gt;</code> executes this sequence:</p>
 <ol>
-  <li><strong>Match route</strong> &mdash; URLPattern match against all child <code>&lt;template route="..."&gt;</code> definitions</li>
+  <li><strong>Match route</strong> &mdash; URLPattern match against all route definitions, in order. The first match wins. This holds for the primary view and for each named outlet by itself.</li>
   <li><strong>canDeactivate</strong> &mdash; Run current route's <code>route:guard-leave</code> function (looked up from <code>@routeGuard</code> context). If it returns <code>false</code>, call <code>event.preventDefault()</code>. If it returns a string, redirect.</li>
   <li><strong>event.intercept()</strong> &mdash; Commit to the navigation. URL updates. Inside the async handler:</li>
   <li><strong>canActivate</strong> &mdash; Run target route's <code>route:guard</code> function. If it fails, redirect away.</li>
@@ -215,7 +215,7 @@ navigation.addEventListener('navigate', (event) => {
   }
 
   event.intercept({
-    scroll: this.#scrollMode,
+    scroll: this.#scroll,
     handler: async () => {
       // canActivate runs inside handler (URL has committed)
       const enterGuard = this.#resolveGuard(matched, 'enter');
@@ -436,8 +436,21 @@ class RouteViewElement extends HTMLElement {
   /** Cache deactivated route content instead of destroying. Uses ViewEngine hidden modes. */
   keepAlive: boolean;
 
-  /** All parsed route definitions from child &lt;template&gt; elements */
-  readonly routes: ReadonlyArray&lt;RouteDefinition&gt;;
+  /**
+   * The routes, in the order they are tried: those of the child &lt;template&gt;
+   * elements first, then those given in code, unless the project's
+   * configuration says otherwise.
+   * The page may set this property. The value set is a list of runtime route
+   * objects: { path, guard?, guardLeave?, loader?, outlet?, isErrorBoundary?,
+   * component?, componentTag? }. The &lt;template&gt; routes stay.
+   * By default, a route with component also gives componentTag, unless the
+   * project defines the tag another way.
+   */
+  get routes(): ReadonlyArray&lt;RouteDefinition&gt;;
+  set routes(routes: ReadonlyArray&lt;RuntimeRouteObject&gt;);
+
+  /** Value of the entry attribute, or an empty string */
+  readonly entry: string;
 
   /** Currently matched and active route (null before first navigation) */
   readonly currentRoute: MatchedRoute | null;
@@ -643,6 +656,19 @@ interface NavigationResult {
 &lt;aside&gt;
   &lt;route-outlet name="sidebar"&gt;&lt;/route-outlet&gt;
 &lt;/aside&gt;</code></pre></we-code-view>
+
+<p>Two routes may name the same outlet. Only the first one that matches fills it:</p>
+<we-code-view><pre><code class="language-html">&lt;route-view&gt;
+  &lt;template route="/users/new"&gt;&lt;new-user-page&gt;&lt;/new-user-page&gt;&lt;/template&gt;
+  &lt;template route="/users/:id"&gt;&lt;user-page&gt;&lt;/user-page&gt;&lt;/template&gt;
+
+  &lt;template route="/users/new" route:outlet="sidebar"&gt;&lt;new-user-help&gt;&lt;/new-user-help&gt;&lt;/template&gt;
+  &lt;template route="/users/:id" route:outlet="sidebar"&gt;&lt;user-nav&gt;&lt;/user-nav&gt;&lt;/template&gt;
+&lt;/route-view&gt;
+&lt;route-outlet name="sidebar"&gt;&lt;/route-outlet&gt;
+
+&lt;!-- /users/new: new-user-page, and new-user-help in the sidebar. user-nav is not shown. --&gt;
+&lt;!-- /users/42: user-page, and user-nav in the sidebar. --&gt;</code></pre></we-code-view>
 
 <h3>Configuration</h3>
 <we-code-view><pre><code class="language-html">&lt;!-- Scroll restoration --&gt;
