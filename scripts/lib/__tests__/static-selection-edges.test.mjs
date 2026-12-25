@@ -4,7 +4,7 @@
  *   informs a `shadow` field; it never changes `mode`, `tests` or `complete`, and related-test-selection.mjs stays
  *   byte-identical to main (negative tests per merge-path-checklist lines 2 and 7).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -18,23 +18,74 @@ import { selectTests, SELECTION_FLAG, validateVitestReport, isLocalFullSuiteTrig
 /**
  * Does the time grow with the size, or with its square? A fixed limit in milliseconds also measures how busy the machine is, so this compares
  * two sizes instead: the large input is 4 times the small one, so linear work takes about 4 times as long and quadratic work 16 times.
- * It takes the best of at least 5 runs each, in turn, so that both see the same load. Another process can only make a run slower, so more
- * runs come nearer to the real times; that is why it goes on, up to 25 runs or 10 s, before it says no. Under 5 ms the large input is too
- * fast to judge.
+ * It takes the best of at least 5 runs each, in turn, so that both see the same load, unless the budget expires first. Another process can
+ * only make a run slower, so more runs come nearer to the real times; that is why it retries up to 25 rounds. It stops after any round
+ * that reaches 10 s; a synchronous scan already in progress cannot be interrupted here. Under 5 ms the large input is too fast to judge.
  */
 const GROWTH_LIMIT = 8;
-function timeGrowth(run, small, large, { runs = 25, atLeast = 5, floorMs = 5 } = {}) {
-  const best = { small: Infinity, large: Infinity }, begun = performance.now();
-  const time = (input) => { const t = performance.now(); run(input); return performance.now() - t; };
+function timeGrowth(run, small, large, { runs = 25, atLeast = 5, floorMs = 5, now = () => performance.now() } = {}) {
+  const best = { small: Infinity, large: Infinity }, begun = now();
+  const time = (input) => { const t = now(); run(input); return now() - t; };
   for (let i = 1; i <= runs; i++) {
     best.small = Math.min(best.small, time(small));
     best.large = Math.min(best.large, time(large));
-    if (i >= atLeast && (best.large < floorMs || best.large <= GROWTH_LIMIT * best.small || performance.now() - begun > 10000)) break;
+    if (now() - begun >= 10000) break;
+    if (i >= atLeast && (best.large < floorMs || best.large <= GROWTH_LIMIT * best.small)) break;
   }
   return { ...best, factor: best.large < floorMs ? 0 : best.large / best.small };
 }
 
 const FILES = new Set(['scripts/lib/x.mjs', 'scripts/lib/a.mjs', 'scripts/lib/b.mjs', 'scripts/cli/run.mjs']);
+
+// Each pair is one round's small/large durations; the last pair repeats on retries.
+function controlledGrowth(samples, options = {}) {
+  let elapsed = 0;
+  const calls = [];
+  const growth = timeGrowth((size) => {
+    const round = Math.floor(calls.length / 2);
+    calls.push(size);
+    elapsed += samples[Math.min(round, samples.length - 1)][size === 'small' ? 0 : 1];
+  }, 'small', 'large', { ...options, now: () => elapsed });
+  return { growth, calls };
+}
+
+describe('timeGrowth sampling guarantees', () => {
+  it.each([
+    [4, 0],
+    [5, 4],
+    [6, 4],
+  ])('accepts linear work with large duration %s ms below, at or above the floor', (large, factor) => {
+    expect(controlledGrowth([[large / 4, large]]).growth).toEqual({ small: large / 4, large, factor });
+  });
+  it('takes at least five alternating samples even when work is below the floor', () => {
+    const { calls } = controlledGrowth([[1, 4]]);
+    expect(calls).toEqual(Array.from({ length: 5 }, () => ['small', 'large']).flat());
+  });
+  it('keeps the minimum of each size independently, rather than the last or average duration', () => {
+    const { growth, calls } = controlledGrowth([[3, 32], [8, 12], [5, 20], [6, 24], [7, 28]]);
+    expect(growth).toEqual({ small: 3, large: 12, factor: 4 });
+    expect(calls).toHaveLength(10);
+  });
+  it('retries a failing ratio until a later minimum accepts it', () => {
+    const { growth, calls } = controlledGrowth([...Array(5).fill([1, 16]), [1, 4]]);
+    expect(growth).toEqual({ small: 1, large: 4, factor: 0 });
+    expect(calls).toHaveLength(12);
+  });
+  it('stops a persistently failing ratio after 25 rounds', () => {
+    const { growth, calls } = controlledGrowth([[1, 16]]);
+    expect(growth.factor).toBe(16);
+    expect(calls).toHaveLength(50);
+  });
+  it.each([10000, 10001])('stops at the budget after any round taking %s ms, before minimum sampling', (duration) => {
+    const { growth, calls } = controlledGrowth([[1, duration - 1]]);
+    expect(growth.factor).toBe(duration - 1);
+    expect(calls).toEqual(['small', 'large']);
+  });
+  it('continues below the budget and stops as soon as a later round exhausts it', () => {
+    const { calls } = controlledGrowth([[1, 9998], [1, 16]]);
+    expect(calls).toEqual(['small', 'large', 'small', 'large']);
+  });
+});
 
 describe('static-selection-edges: edges', () => {
   it('finds an import edge behind a multi-line comment between from and the specifier', () => {
@@ -89,11 +140,42 @@ describe('static-selection-edges: bounds', () => {
       vi.resetModules();
     }
   });
-  it('does not scan a 1 MB adversarial input (over the cap) and marks it partial', () => {
-    // The import in front would be found if anything were scanned.
-    const evil = 'import "./x.mjs"; import ' + ' '.repeat(1024 * 1024) + 'from';
-    expect(staticEdgesOf('scripts/lib/a.mjs', 'import "./x.mjs";', FILES).edges).toEqual(['scripts/lib/x.mjs']);
-    expect(staticEdgesOf('scripts/lib/a.mjs', evil, FILES)).toEqual({ edges: [], unknown: true, partial: true });
+  it.each([
+    ['a 1 MB adversarial input', ' '.repeat(1024 * 1024)],
+    ['an input over the UTF-8 byte cap but below the character cap', 'é'.repeat(MAX_INPUT_BYTES / 2)],
+  ])('does not scan %s (over the cap) and marks it partial', (_name, padding) => {
+    const prefix = 'import "./x.mjs"; import ';
+    const evil = prefix + padding + 'from';
+    const fileSet = { has: vi.fn((file) => FILES.has(file)) };
+    // Both lexical passes slice the input. Observe that work, import matching and edge resolution,
+    // so scanning and then discarding results cannot satisfy the over-cap assertion.
+    const slices = vi.spyOn(String.prototype, 'slice');
+    const patterns = vi.spyOn(String.prototype, 'matchAll');
+    let result, lexicalCalls, patternCalls, pathCalls;
+    try {
+      result = staticEdgesOf('scripts/lib/a.mjs', prefix, fileSet);
+      lexicalCalls = slices.mock.calls.length;
+      patternCalls = patterns.mock.calls.length;
+      pathCalls = fileSet.has.mock.calls.length;
+      expect(result.edges).toEqual(['scripts/lib/x.mjs']);
+      expect(lexicalCalls).toBeGreaterThan(0);
+      expect(patternCalls).toBeGreaterThan(0);
+      expect(pathCalls).toBeGreaterThan(0);
+      slices.mockClear();
+      patterns.mockClear();
+      fileSet.has.mockClear();
+      result = staticEdgesOf('scripts/lib/a.mjs', evil, fileSet);
+      lexicalCalls = slices.mock.calls.length;
+      patternCalls = patterns.mock.calls.length;
+      pathCalls = fileSet.has.mock.calls.length;
+    } finally {
+      slices.mockRestore();
+      patterns.mockRestore();
+    }
+    expect(result).toEqual({ edges: [], unknown: true, partial: true });
+    expect(lexicalCalls).toBe(0);
+    expect(patternCalls).toBe(0);
+    expect(pathCalls).toBe(0);
   });
   it.each([
     ['spaces between import and from', (n) => 'import ' + ' '.repeat(4 * n) + 'from'],
@@ -107,10 +189,8 @@ describe('static-selection-edges: bounds', () => {
     expect(growth.factor, JSON.stringify(growth)).toBeLessThanOrEqual(GROWTH_LIMIT);
   });
   it('the linearity check itself refuses quadratic work and accepts linear work', () => {
-    let sink = 0;
-    const work = (steps) => { for (let i = 0; i < steps; i++) sink = (sink * 31 + i) | 0; };
-    expect(timeGrowth((n) => work(n * n), 1000, 4000).factor).toBeGreaterThan(GROWTH_LIMIT);
-    const linear = timeGrowth((n) => work(n * 1000), 1000, 4000);
+    expect(controlledGrowth([[1, 16]], { floorMs: 0 }).growth.factor).toBeGreaterThan(GROWTH_LIMIT);
+    const linear = controlledGrowth([[1, 4]], { floorMs: 0 }).growth;
     expect(linear.factor, JSON.stringify(linear)).toBeLessThanOrEqual(GROWTH_LIMIT);
     expect(linear.factor).toBeGreaterThan(0);
   });
