@@ -45,3 +45,18 @@ it('the diagnostics subdirectory is not a live-job record or incomplete listing'
   expect(rows).toEqual([]);
   expect(rows).not.toHaveProperty('incomplete');
 });
+
+it("a running review's own side files are neither jobs nor damaged records", () => {
+  readdirSync.mockReturnValueOnce(['review-7.json', 'review-7.spec-red-team.read.json', 'review-7.spec-red-team.pass.json',
+    'review-pa-338.spec-seats.read.json', 'review-pa-338.spec-seats.pass.json']);
+  readFileSync.mockImplementationOnce(() => JSON.stringify({ slug: 'review-7', pid: 123, pr: 7 }));
+  const rows = listReviewJobAgents({ dir: 'fixture', isAlive: () => true, readOnly: true });
+  expect(rows.map(row => row.name)).toEqual(['review-7']);
+  expect(rows).not.toHaveProperty('incomplete');
+});
+it.each(['review-7.spec-red-team.json', 'review-7.spec-other.pass.json', 'review-7.pass.json', 'other-7.spec-seats.pass.json'])(
+  'a file without a process that only resembles a side file (%s) still marks the listing incomplete', name => {
+    readdirSync.mockReturnValueOnce([name]);
+    readFileSync.mockImplementationOnce(() => JSON.stringify({ status: 'speculated' }));
+    expect(listReviewJobAgents({ dir: 'fixture', isAlive: () => true, readOnly: true }).incomplete).toEqual(['review-job-unreadable']);
+  });
