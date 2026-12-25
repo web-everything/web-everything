@@ -3,7 +3,10 @@ bornAs: x5o6jm8
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "6697"
+dateResolved: "2026-12-25"
 scope: ["we:backlog/xf0q813-prevention-cards-stop-editing-the-shared-parent-card-the-par.md"]
 dateOpened: "2026-10-18"
 tags: []
@@ -41,3 +44,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #6697, which applies the planning rule this item asks for.

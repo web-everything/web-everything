@@ -42,3 +42,13 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Scope after the 2026-12-25 merge
+
+The rule is written: SHIP-PLN-097 to 099 of the planning standard. What is left: the card check applies it. A ready item has at least one acceptance criterion; each one names the test that shows it, a measurement or a person who looks, or says why there is no test; at closing, each points to its result. Start by telling, not refusing.
+
+Taken over from the merged items:
+
+- #6955: a default guarantee also needs a case with its configuration absent.
+- #6521: keeping data through a migration and staying stable on a repeat run are separate assertions.
+- #4827: at least one numbered criterion.
