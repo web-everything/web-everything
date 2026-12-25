@@ -37,6 +37,9 @@
     { "name": "end", "type": "string", "description": "On we-record-row. Trailing text." },
     { "name": "href", "type": "string", "description": "On we-record-row. A plain address for the title." },
     { "name": "link-refused", "type": "boolean", "description": "On we-record-row. The host refused the link." },
+    { "name": "action", "type": "string", "description": "On we-record-row. The word of an action at the end, such as Review." },
+    { "name": "action-href", "type": "string", "description": "On we-record-row. A plain address for the action." },
+    { "name": "action-of", "type": "string", "description": "On we-record-row. What the action acts on, for its name. Without it, the title." },
     { "name": "heading", "type": "string", "description": "On we-record-group. The name of the group." },
     { "name": "heading-level", "type": "number", "description": "On we-record-group. 2 to 6, default 3." },
     { "name": "count", "type": "number", "description": "On group: records in the group. On more: records the limit cut." },
@@ -47,6 +50,8 @@
   ],
   "properties": [
     { "name": "link", "type": "object", "description": "On we-record-row. A view link object, an address, null or false." },
+    { "name": "actionLink", "type": "object", "description": "On we-record-row. The same for the action." },
+    { "name": "notes", "type": "array", "description": "On we-record-row. More note lines." },
     { "name": "absence", "type": "object", "description": "On row, tile and group. Why the title, value or heading is missing." },
     { "name": "coverage", "type": "object", "description": "On we-record-tile. The used, of and missing counts of a figure." },
     { "name": "items", "type": "array", "description": "On we-record-items. The texts." }
