@@ -3654,7 +3654,7 @@
               "type": {
                 "text": "PrefetchCompleteEvent"
               },
-              "description": "Fired when prefetched data is stored and ready for instant navigation."
+              "description": "Fired when prefetched data is stored. A visit to the same address uses it while it is fresh; the Router's prefetch rules say when."
             }
           ],
           "x-webeverything": {

@@ -367,7 +367,7 @@
         "eager"
       ],
       "integration": "Speculation Rules API when available",
-      "rationale": "Predictive loading for instant navigation feel"
+      "rationale": "Loading ahead, so that a visit soon after can use the result"
     },
     "events": {
       "route-change": {

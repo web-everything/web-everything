@@ -16,7 +16,9 @@
     "ResourceActionStartEvent",
     "ResourceActionEndEvent",
     "ResourceActionErrorEvent",
-    "ResourceActionRevertEvent"
+    "ResourceActionRevertEvent",
+    "ResourceActionRunningEvent",
+    "ResourceActionSettledEvent"
   ],
   "webStandards": {
     "fetchAPI": {
@@ -47,6 +49,7 @@
         "trigger": "HTMLElement"
       },
       "bubbles": true,
+      "composed": false,
       "cancelable": true,
       "class": "ResourceActionStartEvent",
       "provider": "customEvents:resource-action-start"
@@ -59,6 +62,7 @@
         "result": "unknown"
       },
       "bubbles": true,
+      "composed": false,
       "cancelable": false,
       "class": "ResourceActionEndEvent",
       "provider": "customEvents:resource-action-end"
@@ -71,6 +75,7 @@
         "error": "Error"
       },
       "bubbles": true,
+      "composed": false,
       "cancelable": false,
       "class": "ResourceActionErrorEvent",
       "provider": "customEvents:resource-action-error"
@@ -83,9 +88,34 @@
         "previousState": "unknown"
       },
       "bubbles": true,
+      "composed": false,
       "cancelable": false,
       "class": "ResourceActionRevertEvent",
       "provider": "customEvents:resource-action-revert"
+    },
+    "resource-action-running": {
+      "description": "Fired on the document when a mutation has started and was not cancelled. Carries only an id that pairs it with resource-action-settled.",
+      "taxonomy": "notification",
+      "detail": {
+        "id": "string"
+      },
+      "target": "document",
+      "bubbles": true,
+      "cancelable": false,
+      "class": "ResourceActionRunningEvent",
+      "provider": "customEvents:resource-action-running"
+    },
+    "resource-action-settled": {
+      "description": "Fired on the document when a mutation is over, however it ended. Carries only the id of its resource-action-running.",
+      "taxonomy": "notification",
+      "detail": {
+        "id": "string"
+      },
+      "target": "document",
+      "bubbles": true,
+      "cancelable": false,
+      "class": "ResourceActionSettledEvent",
+      "provider": "customEvents:resource-action-settled"
     },
     "rationale": "Typed event classes enable listenForScoped discrimination between multiple concurrent mutations (e.g., save + delete actions on the same form)."
   },
