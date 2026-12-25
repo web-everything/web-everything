@@ -1145,7 +1145,8 @@ exec /bin/mkdir "$@"
     const specifiers = [...inspected.matchAll(/^import[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/gm)].map(match => match[1]);
     expect(specifiers.sort()).toEqual(['./claude-helper-route.mjs', 'node:child_process', 'node:crypto', 'node:url',
       'node:path', 'node:fs', '../operations/session-role.mjs', './gh-app-shim.mjs', './provider-quota-hold.mjs', './constellation-repos.mjs',
-      './bounded-child.mjs'].sort()); // REVIEWER-KILL-ENDS-CHILDREN: the shared process-tree stop
+      './bounded-child.mjs', // REVIEWER-KILL-ENDS-CHILDREN: the shared process-tree stop
+      './lane-git-hardening.mjs'].sort()); // a reviewer with a scratch folder gets no inherited Git paths
     expect(inspected).not.toContain('web-everything/web-everything');
   });
   it('ai-routing pins still hold', () => {
