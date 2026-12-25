@@ -5,7 +5,7 @@ size: 8
 parent: "2705"
 status: parked
 parkedReason: maturityGated
-maturityTrigger: "A screen or a report needs a kind above epics; look again by 2027-03-01."
+maturityTrigger: "adoptionSignal: a screen or a report needs a kind above epics (look again by 2027-03-01)"
 dateParked: "2026-12-25"
 dateOpened: "2026-08-08"
 tags: [backlog, taxonomy, data-model, hierarchy, tooling]
