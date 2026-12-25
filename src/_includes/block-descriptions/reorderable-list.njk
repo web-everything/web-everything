@@ -32,12 +32,24 @@
 <h3>Accessibility is part of the contract</h3>
 <p>Keyboard-reorder is <strong>mandatory</strong>, not an enhancement. A conforming list provides a keyboard path equivalent to the pointer path: a <a href="/intents/focus-delegation/">roving tabindex</a> over items, grab/move/drop keys, and a polite <a href="/intents/live-region-status/">live-region</a> announcement of each move and the final commit (e.g. "Moved item 3 to position 1 of 8"). A pointer-only reorderable list is <strong>non-conforming</strong>, not "partially done".</p>
 
+<h3 id="status-region">Where a move is announced</h3>
+<ul>
+  <li><strong>Outside the list:</strong> The status region MUST NOT be inside the list that it speaks for, or inside any list whose items move, at any depth; a list here is an element with the role <a href="https://www.w3.org/TR/wai-aria-1.2/#list"><code>list</code></a> or <a href="https://www.w3.org/TR/wai-aria-1.2/#listbox"><code>listbox</code></a>. A list is made of list items, and a listbox of options and groups of options.</li>
+  <li><strong>Which region:</strong> Where the page has a shared region (<a href="/intents/live-region-status/">Live Region Status</a>) that is exposed to assistive technology while the list is in use, neither hidden nor inert, the list MUST use it, in the way that intent sets. Otherwise the list MUST have a region of its own with <code>role="status"</code>. The usual form is an element with no role of its own, such as a plain <code>div</code>, that holds the list and, after it, the region. A list in an open modal dialog cannot use a region outside the dialog, which is inert: its region is in the dialog, beside the list.</li>
+  <li><strong>The list's own region</strong> MUST be in the page, empty, before the first move; it MUST NOT be added when a move happens. It MAY be hidden, from sight only: never with <code>display: none</code> or <code>visibility: hidden</code>, which also hide it from assistive technology.</li>
+  <li><strong>Lists that exchange items</strong> MUST share one region.</li>
+</ul>
+
 <h3>Usage</h3>
-<we-code-view><pre><code class="language-html">&lt;ul role="listbox" reorderable&gt;
-  &lt;li role="option" tabindex="-1" preserve-on-move&gt;First&lt;/li&gt;
-  &lt;li role="option" tabindex="-1" preserve-on-move&gt;Second&lt;/li&gt;
-  &lt;li role="option" tabindex="-1" preserve-on-move&gt;Third&lt;/li&gt;
-&lt;/ul&gt;
+<we-code-view><pre><code class="language-html">&lt;div&gt;
+  &lt;ul role="listbox" aria-label="Tasks" reorderable&gt;
+    &lt;li role="option" tabindex="-1" preserve-on-move&gt;First&lt;/li&gt;
+    &lt;li role="option" tabindex="-1" preserve-on-move&gt;Second&lt;/li&gt;
+    &lt;li role="option" tabindex="-1" preserve-on-move&gt;Third&lt;/li&gt;
+  &lt;/ul&gt;
+  &lt;!-- The list's own region, for a page with no shared one; see "Where a move is announced". --&gt;
+  &lt;div role="status"&gt;&lt;/div&gt;
+&lt;/div&gt;
 &lt;!-- Drag an item, or focus one and press Space to grab, Arrow keys to move, Space to drop, Esc to cancel. --&gt;</code></pre></we-code-view>
 
 <h3>Configuration</h3>
