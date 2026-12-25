@@ -212,4 +212,4 @@ longshore-move-plan-2026-11-20.md
 
 ## New route (2026-12-25)
 
-The goal stands: Web Everything keeps standards, delivery goes to Longshore, product to Plateau. The route changed: the engine is built new in Longshore (D1) and the old code here is deleted, so 5485, 5487, 5489 and 5491 are closed. 5482 stays open: nothing else refuses a new import from standards code into delivery code.
+The goal stands: Web Everything keeps standards, delivery goes to Longshore, product to Plateau. The route changed: the engine is built new in Longshore (D1) and the old code here is deleted, so 5485, 5487, 5489 and 5491 are closed. 5482 is delivered: `npm run check:standards` refuses a new import from a standard's definition (`standard-def`, JS and TS files) into delivery code.
