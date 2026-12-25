@@ -44,6 +44,13 @@ describe('picture pair on the model', () => {
     expect(judgePicturePair(v, runVector(v)).passed).toBe(true);
   });
 
+  it('takes out the web-only keys and no other', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    expect(() => judgePicturePair(v, runVector(v), ['pinch', 'modal'])).not.toThrow();
+    expect(() => judgePicturePair(v, runVector(v), ['unseenAfterHold' as 'modal']))
+      .toThrow('unseenAfterHold is not a web-only key');
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
   });

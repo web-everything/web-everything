@@ -89,14 +89,15 @@ For `unseenAfterHold`, a text or file name counts as found when any frame painte
 - **What is written.** It is found when it is in something added, or in an attribute or text value written after the
   mark, also one taken out again at once, in the document or in any shadow tree. For this probe, what stood there before does not count.
   Whatever else was in the document at any moment after the mark counts, however it was taken out again.
-  Nor does the page's own image or text while it is in its own figure. On the web: watch the whole subtree with a
+  Nor does the page's own image or text while it is in its own figure, as things were at that moment. On the web: watch the whole subtree with a
   `MutationObserver` (child lists, attributes and text) that also asks for `attributeOldValue` and
-  `characterDataOldValue`. The first old value of an attribute or text that stood there before the mark does not count;
-  every later one does, and so does every old value of something added after the mark. Note what stands at the mark: any
-  other node that a change names, added or taken out, is read. Wrap `attachShadow` before the
-  part's script runs, and watch each tree from the moment it is made, closed ones too. Elsewhere, use the platform's own
-  notice of changes to its views. `__tests__/picture-pair.write-probe.ts` is a reference for this probe. It also reports
-  a held address written on something that is out of the page by then: that is strict on purpose.
+  `characterDataOldValue`. The browser tells of changes only afterwards, and several at once. So undo them from the last
+  back to the first, and read what every write leaves and what every addition brings in as it was at that moment. A node
+  put back after it was taken out is an addition. What only stood there, or was only taken away, is never read. Wrap
+  `attachShadow` before the part's script runs, and watch each tree from the moment it is made, closed ones too.
+  Elsewhere, use the platform's own notice of changes to its views. `__tests__/picture-pair.write-probe.ts` is a reference
+  for this probe. It also reports a held address written or added on something that is out of the page by then: that is
+  strict on purpose.
 - **What each frame holds.** Observe no sooner than half a second after the mark, and no sooner than its second frame.
   At the very end of every frame from the mark until you observe, read what is drawn, what is read out and what the part
   added to the page, hidden or not. These reads are an approximate look. On the web a `ResizeObserver` on an element of
@@ -113,7 +114,12 @@ For `unseenAfterHold`, a text or file name counts as found when any frame painte
   return `not settled` for the key. A case with a key that is not settled has not passed: the run is not green, and it
   reports the case by name.
 - **What both probes can miss:** what comes and goes between two reads with no such write, as through a stylesheet or a canvas, or in a
-  shadow tree that the page's HTML declares as closed. When a frame paints it, it still counts as found; a driver that cannot see it reports that.
+  shadow tree that the page's HTML declares as closed. The first probe also gets no record of a value set only as a
+  property (as in a form field), of what a frame inside the page holds, of a closed tree attached before it was installed,
+  of a clonable shadow tree copied by cloning its host (closed, or open and emptied in the same go), or of a value
+  written in an open declared tree and taken back in the same go as the tree arrives. It also does not put together a
+  text split over two text nodes. When a frame paints one of these, it still counts as found; a driver that cannot see it
+  reports that.
 
 ## Faulty samples
 

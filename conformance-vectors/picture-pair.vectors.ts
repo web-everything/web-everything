@@ -73,6 +73,9 @@ export function judgePicturePair(
   observed: Readonly<Record<string, unknown>>,
   takenOut: readonly ('pinch' | 'modal')[] = [],
 ) {
+  for (const key of takenOut) {
+    if (key !== 'pinch' && key !== 'modal') throw new Error(`${String(key)} is not a web-only key`);
+  }
   const expected = vector.expect as Readonly<Record<string, unknown>>;
   const keys = vector.observeVia.filter((key) => !(takenOut as readonly string[]).includes(key));
   const notSettled = keys.filter((key) => observed[key] === 'not settled');

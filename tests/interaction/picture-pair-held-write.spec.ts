@@ -13,7 +13,7 @@ async function start(page: Page) {
     <div id="large"><img src="b.png" alt="After"><p>After</p></div>
   </we-picture-pair>`);
   await page.addScriptTag({
-    content: `window.probe = (${installWriteProbe.toString()})((node) => !!node.parentElement?.closest('figure'));`,
+    content: `window.probe = (${installWriteProbe.toString()})((node, above) => above.some((element) => element.localName === 'figure'));`,
   });
 }
 
@@ -36,6 +36,14 @@ const ways = [
   'in a view that stood there, taken out, put back a moment later and emptied at once',
   'in a view that stood there, taken out, put back and emptied, all at once',
   'written later inside a shadow tree declared in HTML that was added after the mark',
+  'on a picture that stood there, its view put back and its address cleared, all at once',
+  'on a picture in a paragraph of a view that is put back and the paragraph emptied, all at once',
+  'on the page\'s own picture, moved into the part and given back at once',
+  'on a namespaced address of a drawing that stood there, put back and cleared at once',
+  'on the page\'s own picture, in a link that is moved into the part and given back at once',
+  'on a picture in a box, put in the part and then hidden in the figure at once',
+  'taken back at once, in the same go as a change on the document itself',
+  'taken back at once, in the same go as a cloned tree takes in the view that was around it',
 ] as const;
 type Way = (typeof ways)[number];
 
@@ -43,6 +51,9 @@ const rightWays = [
   'takes its own held address away',
   'takes apart what stood there with a held address',
   'draws and clears another picture',
+  'puts its view back unchanged',
+  'takes its view out, clears the held address in it and puts it back',
+  'puts its own picture in a link and takes it out again at once',
 ] as const;
 type RightWay = (typeof rightWays)[number];
 
@@ -81,6 +92,19 @@ async function after(page: Page, way: Way | RightWay) {
     // A view that stood there with the held picture.
     const view = document.createElement('div');
     if (name.startsWith('in a view that stood there')) large.appendChild(view).appendChild(image(held));
+    // Views that stood there, for the orders of putting back.
+    const kept = document.createElement('div');
+    if (name === 'puts its view back unchanged') large.appendChild(kept).appendChild(image('b.png'));
+    if (name === 'takes its view out, clears the held address in it and puts it back'
+      || name.startsWith('on a picture that stood there')) large.appendChild(kept).appendChild(image(held));
+    if (name.startsWith('on a picture in a paragraph of a view')) {
+      large.appendChild(kept).appendChild(document.createElement('p')).appendChild(image(held));
+    }
+    if (name.startsWith('on a namespaced address')) {
+      const drawing = document.createElementNS('http://www.w3.org/2000/svg', 'image');
+      drawing.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', held);
+      large.appendChild(kept).appendChild(drawing);
+    }
     probe.mark();
     const added = () => large.appendChild(box(image(held)));
     switch (name) {
@@ -162,6 +186,76 @@ async function after(page: Page, way: Way | RightWay) {
         standing.remove();
         break;
       }
+      case 'on a picture that stood there, its view put back and its address cleared, all at once':
+        kept.remove();
+        large.appendChild(kept).querySelector('img')!.removeAttribute('src');
+        break;
+      case 'on a picture in a paragraph of a view that is put back and the paragraph emptied, all at once':
+        kept.remove();
+        large.appendChild(kept).querySelector('p')!.replaceChildren();
+        break;
+      case 'on the page\'s own picture, moved into the part and given back at once': {
+        const own = document.querySelector('figure img')!;
+        const figure = own.parentElement!;
+        large.appendChild(own);
+        figure.prepend(own);
+        break;
+      }
+      case 'on a namespaced address of a drawing that stood there, put back and cleared at once':
+        kept.remove();
+        large.appendChild(kept).firstElementChild!.removeAttributeNS('http://www.w3.org/1999/xlink', 'href');
+        break;
+      case 'puts its view back unchanged':
+        kept.remove();
+        large.appendChild(kept);
+        break;
+      case 'takes its view out, clears the held address in it and puts it back':
+        kept.remove();
+        kept.querySelector('img')!.removeAttribute('src');
+        large.appendChild(kept);
+        break;
+      case 'on the page\'s own picture, in a link that is moved into the part and given back at once': {
+        const own = document.querySelector('figure img')!;
+        const figure = own.parentElement!;
+        const link = document.createElement('a');
+        own.replaceWith(link);
+        link.appendChild(own);
+        probe.mark();
+        large.appendChild(link);
+        figure.prepend(link);
+        break;
+      }
+      case 'on a picture in a box, put in the part and then hidden in the figure at once':
+        document.querySelector('figure')!.appendChild(added());
+        break;
+      case 'taken back at once, in the same go as a change on the document itself':
+        drawn.setAttribute('src', held);
+        drawn.setAttribute('src', 'b.png');
+        document.appendChild(document.createComment('x'));
+        break;
+      case 'taken back at once, in the same go as a cloned tree takes in the view that was around it': {
+        const outer = large.appendChild(document.createElement('div'));
+        const view = outer.appendChild(document.createElement('div'));
+        const model = document.createElement('div');
+        model.attachShadow({ mode: 'open', clonable: true });
+        // The copy comes with its tree and no `attachShadow` call.
+        const host = model.cloneNode(true) as HTMLDivElement;
+        drawn.setAttribute('src', held);
+        drawn.setAttribute('src', 'b.png');
+        view.appendChild(host);
+        large.appendChild(view);
+        host.shadowRoot!.appendChild(outer);
+        break;
+      }
+      case 'puts its own picture in a link and takes it out again at once': {
+        const own = document.querySelector('figure img')!;
+        const figure = own.parentElement!;
+        const link = figure.appendChild(document.createElement('a'));
+        link.appendChild(own);
+        figure.prepend(own);
+        link.remove();
+        break;
+      }
       case 'draws and clears another picture': large.appendChild(box(image('b.png'))).replaceChildren(); break;
       default:
         drawn.setAttribute('src', held);
@@ -186,3 +280,166 @@ for (const way of rightWays) {
     expect(await after(page, way)).toEqual({ written: [], atTheEnd: false });
   });
 }
+
+// Every order of one change against one taking out and putting back of a node that stood there.
+const orders = (['address', 'text', 'child nodes'] as const).flatMap((what) =>
+  (['itself', 'nested'] as const).flatMap((where) =>
+    (['taken away', 'written and taken back'] as const).flatMap((change) =>
+      (['before', 'between', 'after'] as const).flatMap((when) =>
+        (['at once', 'apart'] as const).map((go) => ({ what, where, change, when, go }))))));
+
+/** What counts: held content that was there after the mark, or written after it. */
+function counts({ change, when, go }: (typeof orders)[number]) {
+  // Taken away before the node is back, it was never added again with it.
+  if (change === 'taken away') return when === 'after';
+  // Written out of the page: the records show it only in the same go, and reporting it is strict on purpose.
+  return when !== 'between' || go === 'at once';
+}
+
+async function order(page: Page, row: (typeof orders)[number]) {
+  return page.evaluate(async ([{ what, where, change, when, go }, held]) => {
+    const probe = (window as unknown as { probe: ReturnType<typeof installWriteProbe> }).probe;
+    const large = document.querySelector('#large')!;
+    const taken = change === 'taken away';
+    const image = () => {
+      const node = document.createElement('img');
+      node.setAttribute('src', held);
+      return node;
+    };
+    // `target` is what changes; `moved` is what is taken out and put back: the target, or a view two levels above it.
+    let target: Node;
+    if (what === 'address') {
+      target = image();
+      if (!taken) (target as Element).setAttribute('src', 'b.png');
+    } else if (what === 'text') {
+      target = document.createTextNode(taken ? held : 'After');
+    } else {
+      target = document.createElement('div');
+      if (taken) target.appendChild(image());
+    }
+    let moved = target;
+    if (where === 'nested') {
+      moved = document.createElement('div');
+      moved.appendChild(document.createElement('p')).appendChild(target);
+    }
+    large.appendChild(moved);
+    const act = () => {
+      if (what === 'address') {
+        const node = target as Element;
+        if (taken) node.removeAttribute('src');
+        else { node.setAttribute('src', held); node.setAttribute('src', 'b.png'); }
+      } else if (what === 'text') {
+        if (taken) (target as Text).data = '';
+        else { (target as Text).data = held; (target as Text).data = 'After'; }
+      } else {
+        const node = target as Element;
+        if (!taken) node.appendChild(image());
+        node.replaceChildren();
+      }
+    };
+    // In one go there is no `await` at all: even a settled one lets the observer be told in between.
+    const pause = () => new Promise((done) => setTimeout(done, 20));
+    const apart = go === 'apart';
+    probe.mark();
+    if (when === 'before') { act(); if (apart) await pause(); }
+    large.removeChild(moved);
+    if (apart) await pause();
+    if (when === 'between') { act(); if (apart) await pause(); }
+    large.appendChild(moved);
+    if (when === 'after') { if (apart) await pause(); act(); }
+    return probe.found([held]).length > 0;
+  }, [row, HELD] as const);
+}
+
+for (const row of orders) {
+  const name = `${row.what} of ${row.where === 'itself' ? 'the node' : 'a nested node'}, ${row.change} ${row.when} it is back, ${row.go}`;
+  test(`order: ${name}: ${counts(row) ? 'found' : 'not found'}`, async ({ page }) => {
+    await start(page);
+    expect(await order(page, row)).toBe(counts(row));
+  });
+}
+
+// Orders that no list names: seeded runs of writes, moves and removals. The eager answer, taken right after each step,
+// is compared with what the probe works out afterwards from the records.
+test('seeded runs of writes, moves and removals: all that was in the page is found, nothing that only stood there', async ({ page }) => {
+  await start(page);
+  const wrong = await page.evaluate(async () => {
+    const probe = (window as unknown as { probe: ReturnType<typeof installWriteProbe> }).probe;
+    const large = document.querySelector('#large')!;
+    const failures: string[] = [];
+    for (let seed = 1; seed <= 400; seed++) {
+      let state = seed;
+      const pick = (n: number) => { state = (state * 48271) % 2147483647; return state % n; };
+      let count = 0;
+      const all: string[] = [];
+      // `must`: was in the page. `may`: written or added out of the page, which is allowed to be reported.
+      const must = new Set<string>();
+      const may = new Set<string>();
+      const fresh = () => { const value = `[${seed}.${count++}]`; all.push(value); return value; };
+      const elements: HTMLElement[] = [];
+      const texts: Text[] = [];
+      const element = () => {
+        const node = document.createElement(pick(2) ? 'div' : 'p');
+        node.setAttribute('title', fresh());
+        elements.push(node);
+        return node;
+      };
+      const text = () => { const node = document.createTextNode(fresh()); texts.push(node); return node; };
+      const top = element();
+      for (let i = 0; i < 3; i++) elements[pick(elements.length)].appendChild(element());
+      elements[pick(elements.length)].appendChild(text());
+      large.replaceChildren(top);
+      // The page's own: a link with a picture in the figure. Runs move them out of it, into it and about.
+      const figure = document.querySelector('figure')!;
+      const own = document.createElement('a');
+      own.setAttribute('title', fresh());
+      own.appendChild(document.createElement('span')).setAttribute('title', fresh());
+      figure.replaceChildren(own);
+      elements.push(own, own.firstChild as HTMLElement);
+      probe.mark();
+      // What is inside the figure at that moment is the page's own, here as in the probe's `isOwn` above.
+      const isOwn = (node: Node) => node !== figure && figure.contains(node);
+      const inside = (node: Node) => {
+        const values: string[] = [];
+        const read = (one: Node) => {
+          if (!isOwn(one)) {
+            if (one.nodeType === 1) for (const a of Array.from((one as Element).attributes)) values.push(a.value);
+            else values.push(one.textContent ?? '');
+          }
+          one.childNodes.forEach(read);
+        };
+        read(node);
+        return values.filter(Boolean);
+      };
+      const written = (node: Node, value: string) => { if (!isOwn(node)) (node.isConnected ? must : may).add(value); };
+      const done: string[] = [];
+      for (let step = 0; step < 12; step++) {
+        const kind = pick(9);
+        const on = elements[pick(elements.length)];
+        if (kind === 0) { const value = fresh(); on.setAttribute(pick(2) ? 'title' : 'data-a', value); written(on, value); }
+        else if (kind === 1) on.removeAttribute(pick(2) ? 'title' : 'data-a');
+        else if (kind === 2 && texts.length) { const node = texts[pick(texts.length)]; const value = fresh(); node.data = value; written(node, value); }
+        else if (kind === 3 && texts.length) texts[pick(texts.length)].data = '';
+        else if (kind === 4) on.remove();
+        else if (kind === 5) on.replaceChildren();
+        else if (kind === 8) await new Promise((next) => setTimeout(next, 0));
+        else {
+          // Puts a node somewhere: one that is there, one that was taken out, or a new one.
+          const node: Node = pick(3) === 0 ? (pick(2) ? element() : text())
+            : pick(3) === 0 && texts.length ? texts[pick(texts.length)] : elements[pick(elements.length)];
+          const into = pick(3) === 0 ? large : pick(5) === 0 ? figure : on;
+          if (node === into || node.contains(into)) continue;
+          into.appendChild(node);
+          for (const value of inside(node)) written(node, value);
+        }
+        done.push(`${step}:${kind}`);
+      }
+      const found = new Set(probe.found(all));
+      const missed = [...must].filter((value) => !found.has(value));
+      const extra = [...found].filter((value) => !must.has(value) && !may.has(value));
+      if (missed.length || extra.length) failures.push(`seed ${seed}: missed ${missed} extra ${extra} steps ${done}`);
+    }
+    return { count: failures.length, first: failures.slice(0, 3) };
+  });
+  expect(wrong).toEqual({ count: 0, first: [] });
+});

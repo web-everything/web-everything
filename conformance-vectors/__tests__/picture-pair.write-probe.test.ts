@@ -8,9 +8,12 @@ import { installWriteProbe } from './picture-pair.write-probe.js';
 
 const held = 'private.png';
 let queue: unknown[] = [];
+/** Hands the queue to the observer's callback, as a browser does between two tasks. */
+let deliver = () => {};
 
-function probe(isOwn?: (node: Node) => boolean) {
+function probe(isOwn?: (node: Node, above: readonly Element[]) => boolean) {
   vi.stubGlobal('MutationObserver', class {
+    constructor(callback: (records: unknown[]) => void) { deliver = () => callback(queue.splice(0)); }
     observe() {}
     disconnect() {}
     takeRecords() { return queue.splice(0); }
@@ -26,7 +29,7 @@ const image = (src: string | null) => {
   return node;
 };
 const changed = (target: Node, oldValue: string | null) =>
-  ({ type: 'attributes', attributeName: 'src', target, oldValue });
+  ({ type: 'attributes', attributeName: 'src', attributeNamespace: null, target, oldValue });
 const children = (target: Node, addedNodes: Node[], removedNodes: Node[] = []) =>
   ({ type: 'childList', target, addedNodes, removedNodes });
 
@@ -42,7 +45,7 @@ describe('picture pair write probe', () => {
   });
 
   it('does not count what stood there before the mark, when it is taken away', () => {
-    const node = document.body.appendChild(image(null));
+    const node = image(null);
     const p = probe();
     queue.push(changed(node, held), children(document.body, [], [node]));
     expect(p.found([held])).toEqual([]);
@@ -67,6 +70,75 @@ describe('picture pair write probe', () => {
     // The image is told of before anything says that its paragraph was added.
     queue.push(children(document.body, [box]), children(paragraph, [], [node]), children(box, [], [paragraph]));
     expect(p.found([held])).toEqual([held]);
+    p.stop();
+  });
+
+  it('reads an addition as it was then: an address cleared after the view is back counts, cleared before it does not', () => {
+    const view = document.createElement('div');
+    const node = view.appendChild(image(null));
+    const out = children(document.body, [], [view]);
+    const back = children(document.body, [view]);
+    const p = probe();
+    queue.push(out, back, changed(node, held));
+    expect(p.found([held])).toEqual([held]);
+    p.mark();
+    queue.push(out, changed(node, held), back);
+    expect(p.found([held])).toEqual([]);
+    p.stop();
+  });
+
+  it('keeps the other records of a delivery that has a change on the document itself', () => {
+    const p = probe((_node, above) => above.some((element) => element.localName === 'figure'));
+    const node = image('b.png');
+    const comment = document.appendChild(document.createComment('x'));
+    queue.push(changed(node, 'b.png'), changed(node, held), children(document, [comment]));
+    expect(p.found([held])).toEqual([held]);
+    comment.remove();
+    p.stop();
+  });
+
+  it('tells `isOwn` what the node was inside at that moment, not what it is inside at the end', () => {
+    const p = probe((_node, above) => above.some((element) => element.localName === 'figure'));
+    const figure = document.body.appendChild(document.createElement('figure'));
+    const large = document.body.appendChild(document.createElement('div'));
+    const box = document.createElement('div');
+    box.appendChild(image(held));
+    // Added to the part, and moved into the figure in the same go.
+    figure.appendChild(box);
+    queue.push(children(large, [box]), children(large, [], [box]), children(figure, [box]));
+    expect(p.found([held])).toEqual([held]);
+    p.stop();
+  });
+
+  it('ends, and keeps the other records, when a tree that arrived attached makes the sketch go round', () => {
+    const p = probe();
+    const large = document.body.appendChild(document.createElement('div'));
+    const outer = large.appendChild(document.createElement('div'));
+    const view = outer.appendChild(document.createElement('div'));
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+    // The host goes into the view, the view out of the outer one, and the outer one into the host's tree.
+    view.appendChild(host);
+    large.appendChild(view);
+    root.appendChild(outer);
+    const node = image('b.png');
+    queue.push(changed(node, 'b.png'), changed(node, held), children(view, [host]),
+      children(outer, [], [view]), children(large, [view]), children(large, [], [outer]));
+    expect(p.found([held])).toEqual([held]);
+    p.stop();
+  });
+
+  it('answers `not settled`, and repeats nothing of the failure, when records could not be read', () => {
+    // Made-up values: in quotes with blanks, a lowercase name, over several lines, cut short.
+    const failure = 'token = "made up value" api_key=madeup\nfirst line\nsecond line password="cut sho';
+    let fail = true;
+    const p = probe(() => { if (fail) throw new Error(failure); return false; });
+    queue.push(children(document.body, [image(held)]));
+    deliver();
+    fail = false;
+    expect(() => p.found([held])).toThrowError(/^not settled: the write probe could not read some change records$/);
+    p.mark();
+    expect(p.found([held])).toEqual([]);
     p.stop();
   });
 
