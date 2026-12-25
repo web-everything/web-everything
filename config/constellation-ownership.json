@@ -820,6 +820,18 @@
       "override": true
     },
     {
+      "glob": "scripts/__tests__/plug-summary-markup.test.mjs",
+      "destination": "standard-def",
+      "note": "Checks the plug records and their description pages, which are standard definitions.",
+      "override": true
+    },
+    {
+      "glob": "scripts/__tests__/browser-test-folders.test.mjs",
+      "destination": "longshore",
+      "note": "Checks which browser test folders the CI workflow runs.",
+      "override": true
+    },
+    {
       "glob": "scripts/__tests__/**",
       "destination": "longshore",
       "note": "Delivery lifecycle entry points, hygiene and regression tests.",

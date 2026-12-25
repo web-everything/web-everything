@@ -3,7 +3,7 @@
   "name": "CustomExpressionParser",
   "status": "active",
   "type": "Global",
-  "summary": "Base contract for composable expression parsers used by attribute parsers to process expression content. tryParse returns parsed expression data and remaining text, or null when input does not match; an optional previous expression supports combinators such as pipes. Parsed expressions describe context and magic-value queries and may provide an evaluate method.",
+  "summary": "Base contract for composable expression parsers. The customExpressionParsers registry tries them in definition order; on:* event attributes and interpolation text nodes parse expression content through it. tryParse returns parsed expression data and remaining text, or null when input does not match; an optional previous expression supports combinators such as pipes. Parsed expressions describe context and magic-value queries and may provide an evaluate method.",
   "projects": [
     "webexpressions"
   ]

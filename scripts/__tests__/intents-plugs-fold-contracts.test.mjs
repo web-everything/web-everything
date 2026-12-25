@@ -12,14 +12,17 @@ describe('plug summary lifecycle contracts', () => {
     expect(summary).toContain('synchronizes value changes to the attached element');
     expect(summary).toContain('Declares attachment, connection, activation, adoption, attribute-change and form lifecycle hooks');
     expect(summary).toContain('resolves its local name through the nearest customAttributes registry');
+    expect(summary).toContain('adoption and form hooks are declared but are not invoked by the registry');
   });
 
   it('CustomContext documents injector attachment, state, subscriptions and cleanup', () => {
     const { summary } = readPlug('customcontext');
-    expect(summary).toContain('lifecycle callbacks and consumption tracking');
+    expect(summary).toContain('lifecycle callbacks and value subscriptions');
     expect(summary).toContain('Attaches to a DOM node through the injector system');
-    expect(summary).toContain('provides state and tracks subscriptions to the full value or expression results');
+    expect(summary).toContain('provides state and tracks subscriptions to the full value');
     expect(summary).toContain('unsubscribe handle for cleanup');
+    expect(summary).toContain('current customExpressionParsers registry cannot resolve it');
+    expect(summary).toContain('detachedCallback, adoptedCallback and contextConsumedCallback are declared but are not invoked');
   });
 
   it('CustomElement documents HTMLElement construction and declared lifecycle hooks', () => {
@@ -32,7 +35,8 @@ describe('plug summary lifecycle contracts', () => {
 
   it('CustomExpressionParser documents parsed and unmatched results, combinators and evaluation', () => {
     const { summary } = readPlug('customexpressionparser');
-    expect(summary).toContain('used by attribute parsers to process expression content');
+    expect(summary).toContain('registry tries them in definition order');
+    expect(summary).toContain('on:* event attributes and interpolation text nodes parse expression content through it');
     expect(summary).toContain('tryParse returns parsed expression data and remaining text, or null when input does not match');
     expect(summary).toContain('optional previous expression supports combinators such as pipes');
     expect(summary).toContain('context and magic-value queries and may provide an evaluate method');
@@ -44,6 +48,7 @@ describe('plug summary lifecycle contracts', () => {
     expect(summary).toContain('optional connected, disconnected, adopted and text-changed callbacks');
     expect(summary).toContain('Builds initial text content from the children option');
     expect(summary).toContain('resolves its local name through the nearest customTextNodes registry');
+    expect(summary).toContain('adoptedCallback is declared but is not invoked by the registry');
   });
 
   it('InjectorRoot documents target maps, roots, lookup, providers and observation', () => {
@@ -51,7 +56,9 @@ describe('plug summary lifecycle contracts', () => {
     expect(summary).toContain('map of DOM targets to HTMLInjector instances');
     expect(summary).toContain('Attaches to document or shadow roots');
     expect(summary).toContain('static lookup helpers that walk the injector chain');
-    expect(summary).toContain('injector creation, provider registration and subtree observation');
+    expect(summary).toContain('injector creation and provider registration');
+    expect(summary).toContain('starts only when upgrade() runs on an element below the root');
+    expect(summary).toContain('attaching to a root alone observes nothing');
   });
 
   it('HTMLInjector distinguishes its containment predicate from consume enforcement', () => {
