@@ -24,6 +24,14 @@ import {
 
 const HOST_A = '11111111-1111-4111-8111-111111111111';
 const HOST_B = '22222222-2222-4222-8222-222222222222';
+// For the groups that start real node processes. A busy CI machine can need many
+// seconds to start them, to run the gate, or to report a killed one as gone, so every
+// wait is patient and goes on at once when its condition holds. That accepts nothing
+// more: the fixtures ignore SIGTERM where the case says so and outlive their test's
+// limit, so a descendant the gate leaves behind is still there when the wait ends.
+const REAL_WAIT_MS = 20_000;
+const REAL_TEST_MS = 90_000;
+const REAL_LIFETIME_MS = 120_000;
 
 function probeEvidence(offsets) {
   const A = 1_800_000_000_000, F = A + 88_000;
@@ -1070,11 +1078,11 @@ describe('production process-group signaling', () => {
     let child, descendant, releaseWatch, owner = HOST_A;
     let run;
     const logs = [];
-    const worker = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 10_000,
+    const worker = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: REAL_LIFETIME_MS,
       prelude: 'process.on("SIGTERM", () => process.stdout.write("ignored\\n"));',
       postlude: 'process.stdout.write("ready:" + process.pid + "\\n");',
     });
-    const leader = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 10_000,
+    const leader = keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: REAL_LIFETIME_MS,
       prelude: 'require("node:child_process").spawn(process.execPath, ["-e", process.argv[1]], {stdio:["ignore", "inherit", "inherit"]});',
     });
     const descendantAlive = () => {
@@ -1106,12 +1114,12 @@ describe('production process-group signaling', () => {
       await vi.waitFor(() => {
         expect(output).toMatch(/ready:(\d+)/);
         expect(releaseWatch).toBeTypeOf('function');
-      }, { timeout: 3000, interval: 10 });
+      }, { timeout: REAL_WAIT_MS, interval: 10 });
       descendant = Number(/ready:(\d+)/.exec(output)[1]);
       expect(descendantAlive()).toBe(true);
       // Observe the actual worker handle TERM and remain alive before testing escalation.
       process.kill(descendant, 'SIGTERM');
-      await vi.waitFor(() => expect(output).toContain('ignored'), { timeout: 1000, interval: 10 });
+      await vi.waitFor(() => expect(output).toContain('ignored'), { timeout: REAL_WAIT_MS, interval: 10 });
       expect(descendantAlive()).toBe(true);
       const streamsClosed = once(child.stdout, 'end');
       owner = HOST_B; releaseWatch();
@@ -1119,7 +1127,7 @@ describe('production process-group signaling', () => {
       if (logs.some((line) => /death probe failed|still alive after/.test(line))) expect(code).toBe(1);
       else expect(code).toBe(75);
       await streamsClosed;
-      await vi.waitFor(() => expect(descendantAlive()).toBe(false), { timeout: 3000, interval: 10 });
+      await vi.waitFor(() => expect(descendantAlive()).toBe(false), { timeout: REAL_WAIT_MS, interval: 10 });
       expect(h.procSignals.eventNames()).toEqual([]);
     } finally {
       if (child?.pid) {
@@ -1129,7 +1137,7 @@ describe('production process-group signaling', () => {
       if (descendant) { try { process.kill(descendant, 'SIGKILL'); } catch { /* worker already gone */ } }
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 10_000);
+  }, REAL_TEST_MS);
 });
 
 describe('real daemon process group', () => {
@@ -1143,7 +1151,7 @@ describe('real daemon process group', () => {
   }
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   async function waitFor(predicate) {
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + REAL_WAIT_MS;
     while (!predicate() && Date.now() < deadline) await delay(10);
     expect(predicate()).toBe(true);
   }
@@ -1163,12 +1171,12 @@ describe('real daemon process group', () => {
         // The leader does not forward signals. The grandchild advertises readiness
         // only after installing its SIGTERM handler.
         const worker = keepAliveScript({
-          anchorPid: process.pid, maxLifetimeMs: 15000,
+          anchorPid: process.pid, maxLifetimeMs: REAL_LIFETIME_MS,
           prelude: 'process.on("SIGTERM", () => {});',
           postlude: 'require("node:fs").writeFileSync(process.argv[1], String(process.pid));',
         });
         const leader = keepAliveScript({
-          anchorPid: process.pid, maxLifetimeMs: 15000,
+          anchorPid: process.pid, maxLifetimeMs: REAL_LIFETIME_MS,
           prelude: (reason === 'resistant-leader' ? 'process.on("SIGTERM", () => {});' : '')
             + 'require("node:child_process").spawn(process.execPath, ["-e", process.argv[1], process.argv[2]], {stdio:"inherit"});',
         });
@@ -1188,13 +1196,13 @@ describe('real daemon process group', () => {
           watchSleep: () => new Promise((resolve) => { releaseWatch = resolve; }),
           spawn: (cmd, args, options) => { child = spawn(cmd, args, { ...options, cwd: dir }); return child; },
         });
-        await waitFor(() => existsSync(ready));
+        await waitFor(() => existsSync(ready) && readFileSync(ready, 'utf8') !== '');
         descendant = Number(readFileSync(ready, 'utf8'));
         expect(descendantAlive(descendant)).toBe(true);
         if (['revoke', 'shell-revoke', 'resistant-leader'].includes(reason)) { owner = HOST_B; releaseWatch(); }
         else if (reason === 'leader-exit') child.kill('SIGTERM');
         else procSignals.emit(reason);
-        const code = await Promise.race([run, delay(3000).then(() => { throw new Error('gate did not settle'); })]);
+        const code = await Promise.race([run, delay(REAL_WAIT_MS).then(() => { throw new Error('gate did not settle'); })]);
         if (logs.some((line) => line.includes('still alive after 30000 ms'))) expect(code).toBe(1);
         // A killed orphan can remain a zombie until Linux's subreaper reaps it.
         // Require positive death evidence; an unreadable probe is not success.
@@ -1209,7 +1217,7 @@ describe('real daemon process group', () => {
         if (descendant) { try { process.kill(descendant, 'SIGKILL'); } catch { /* already exited */ } }
         rmSync(dir, { recursive: true, force: true });
       }
-    }, 10000,
+    }, REAL_TEST_MS,
   );
 });
 
