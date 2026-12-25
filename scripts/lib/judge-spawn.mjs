@@ -256,14 +256,15 @@ const COPIED_TREE_REPOS = Object.freeze([
  * repositories have workspace packages whose node_modules entries are relative links. Through a linked node_modules,
  * an import by package name reads the CHECKOUT's source, so a planted error in the tree is never run. A block copy of
  * the whole checkout (`cp -c`) keeps those links inside the tree and shares the file data. The two links beside the tree
- * are for tests that read a neighbouring repository by a relative path.
+ * are for tests that read a neighbouring repository by a relative path. The copy gets its name only when it is whole, so
+ * a second run of the line never takes a half-made one for finished.
  */
 export const PROBE_COPIED_TREE_RULE = [
   'ONE TREE FOR PLANTED ERRORS. When you need to run code, make one copy of the checkout you started in,',
   '"$TMPDIR/tree", and use it for every test run of this review. Do not make a copy for each planted error, do not make',
   'more copies to run tests side by side, and do not clone or fetch. From the checkout you started in, run these, with',
   'the full head commit:',
-  '`[ -e "$TMPDIR/tree" ] || { [ -d .git ] && [ ! -L .git ] && [ -z "$(git config --get core.worktree)" ] && cp -c -R . "$TMPDIR/tree"; }`',
+  '`[ -e "$TMPDIR/tree" ] || { [ -d .git ] && [ ! -L .git ] && [ -z "$(git config --get core.worktree)" ] && cp -c -R . "$TMPDIR/tree.part" && mv "$TMPDIR/tree.part" "$TMPDIR/tree"; }`',
   '`git -C "$TMPDIR/tree" update-index -q --refresh; git -C "$TMPDIR/tree" checkout --quiet --force --detach <head commit> && git -C "$TMPDIR/tree" status --porcelain`',
   '`for r in frontierui webeverything; do [ ! -d "../$r" ] || [ -e "$TMPDIR/$r" ] || ln -sn "$(cd "../$r" && pwd -P)" "$TMPDIR/$r"; done`',
   'The copy shares its disk space with the checkout, node_modules included, so install nothing. Files that status lists',
@@ -302,8 +303,9 @@ function allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, 
     return null;
   }
   // Why any repository was ever refused (DISK-HYGIENE.S2): a probe folder is named by PR number, and its sweeper asks
-  // about that number in this repository. The marker below carries the repository, and the sweeper keeps every folder
-  // whose marker is missing or names another one, so a listed repository's folder is kept, never judged as ours.
+  // about that number in this repository. The marker below carries the repository, so that a listed repository's folder
+  // is never judged by our PR numbers. The sweeper is a host tool outside this repository; that it keeps a folder whose
+  // marker is missing or names another repository is tested there, not here.
   if (probeRepo !== CONSTELLATION_REPOS.we.slug && !COPIED_TREE_REPOS.includes(probeRepo)) {
     log('judge-spawn: probe-dir none (not-we-repo)');
     return null;

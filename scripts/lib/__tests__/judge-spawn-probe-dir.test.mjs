@@ -180,7 +180,7 @@ describe('PR-bound juror probe directories', () => {
   it('the copied-tree rule keeps the folder sentence and leaves the git-clone recipe out', () => {
     const [folder] = judge.PROBE_DIR_RULE.split('\n\n');
     expect(judge.PROBE_COPIED_DIR_RULE.startsWith(`${folder}\n\nONE TREE FOR PLANTED ERRORS.`)).toBe(true);
-    expect(judge.PROBE_COPIED_DIR_RULE).toContain('cp -c -R . "$TMPDIR/tree"');
+    expect(judge.PROBE_COPIED_DIR_RULE).toContain('cp -c -R . "$TMPDIR/tree.part" && mv "$TMPDIR/tree.part" "$TMPDIR/tree"');
     for (const text of ['passed without it', 'build again after the return', 'do not use the tree']) expect(judge.PROBE_COPIED_DIR_RULE).toContain(text);
     for (const text of ['git clone', 'review-copy', 'probe.sh', 'rm -']) expect(judge.PROBE_COPIED_DIR_RULE).not.toContain(text);
   });
@@ -289,7 +289,12 @@ describe('PR-bound juror probe directories', () => {
     // Root reads every file, so no copy can be made to fail that way.
     it.skipIf(process.getuid?.() === 0)('a failed copy is not used: the line fails and the rule says so', () => {
       writeFileSync(join(checkout, 'node_modules', 'locked'), 'x', { mode: 0 });
-      expect(sh(make).status).not.toBe(0);
+      for (let run = 0; run < 2; run += 1) { // a second try must not take the half-made copy for a finished one
+        expect(sh(make).status).not.toBe(0);
+        expect(sh(settle).status).not.toBe(0);
+        expect(fs.existsSync(tree())).toBe(false);
+      }
+      fs.chmodSync(join(checkout, 'node_modules', 'locked'), 0o600);
       expect(judge.PROBE_COPIED_TREE_RULE).toContain('If cp fails, do not use the tree');
     });
     it.each([
