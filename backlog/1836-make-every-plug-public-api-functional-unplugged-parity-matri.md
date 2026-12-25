@@ -56,4 +56,4 @@ Audit/grounding: `#635` (resolved, the per-plug matrix report). Test backfill: `
 
 ## Coverage review 2026-12-24 — remains open
 
-The backlog review does not establish repair of the four unplugged template types. Before claiming that completion, enumerate all four types and map each to a repository-qualified test file, named case and assertion of its rendered result without patching. The other epic acceptance obligations remain open too. Resolution-evidence prevention: #xrslgat.
+The backlog review does not establish repair of the four unplugged template types. Before claiming that completion, enumerate all four types and map each to a repository-qualified test file, named case and assertion of its rendered result without patching. The other epic acceptance obligations remain open too. Resolution-evidence prevention: #8761.

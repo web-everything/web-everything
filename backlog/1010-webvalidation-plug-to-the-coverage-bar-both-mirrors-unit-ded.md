@@ -47,4 +47,4 @@ answer is "intentionally retired", resolve it with that recorded rather than sil
 
 General form-validation browser cases and registry/field unit cases do not establish coverage of the reopened seam. Keep this card open until repository-qualified browser test files, named cases and observable assertions cover the validity-merge-field and async-validator fixtures in both plugged and unplugged modes, or an explicit decision retires those obligations. No retirement decision is recorded here.
 
-Resolution-evidence prevention: #xrslgat.
+Resolution-evidence prevention: #8761.

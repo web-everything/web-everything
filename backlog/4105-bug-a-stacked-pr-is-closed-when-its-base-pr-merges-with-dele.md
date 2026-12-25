@@ -24,4 +24,4 @@ Incident I-03 (2026-09-24): merging a PR with --delete-branch deleted its branch
 
 The cited helper and source-order cases do not establish dependent-PR preservation through the merge caller. In we:scripts/merge-ai-prs.mjs:5413 the retarget result is not captured, and the failure callback at we:scripts/merge-ai-prs.mjs:5416 warns that dependents may be closed by deletion. Keep this card open until the caller-level acceptance above is demonstrated; no live GitHub preservation probe was run during this text-only review.
 
-Resolution-evidence prevention: #xrslgat.
+Resolution-evidence prevention: #8761.
