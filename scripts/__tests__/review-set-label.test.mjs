@@ -2153,7 +2153,7 @@ process.exit(0);
     expect(comment).toContain('🧑 SELF-CLEAR, not an independent clearance (#2844). The clearing '
       + `actor is this PR's own author (${AUTHOR}) — a subagent inherits its parent's session id, so any clear `
       + 'run from the session that opened the PR reads as a self-clear. `--to=clear-human` is EXEMPT from '
-      + 'the self-clear refusal that binds `--to=accepted`: it is refused unless the PR carries `review:human`, '
+      + 'the self-clear refusal that binds `--to=accepted`: it is refused unless there is a hold to clear, '
       + 'and it requires the explicit actor and the quoted reason above. This record does not show whether a '
       + 'human or an agent acting for one ran it. Read this as "the PR\'s own session cleared it through the '
       + 'sanctioned path", NOT as "a human ceremony cleared it" and NOT as "an independent reviewer cleared it".');
@@ -2202,10 +2202,10 @@ process.exit(0);
       + "be the author (#2439, applying #2398's distinct-fresh-validator bar). Note that a subagent INHERITS its "
       + "parent's CLAUDE_CODE_SESSION_ID, so every agent spawned by the session that opened this PR is this same actor"
       + ' — nothing was changed (#2844). TWO ROUTES ACTUALLY CLEAR THIS PR, and neither is a '
-      + 'flag on this command. (1) THE HUMAN CEREMONY: if the PR carries review:human, re-run with '
+      + 'flag on this command. (1) THE HUMAN CEREMONY: if the PR carries review:human or another hold, re-run with '
       + '--to=clear-human --expect-head=<full 40-hex head SHA> --actor=<name> --reason="<the operator instruction authorising it>" — that target is '
       + 'EXEMPT from this refusal and the durable comment records the clearance as a human ceremony; it is itself '
-      + 'refused when the PR does NOT carry review:human. (2) A DIFFERENT SESSION: run the review, and this '
+      + 'refused when there is no hold to clear. (2) A DIFFERENT SESSION: run the review, and this '
       + 'command, from a session that did not open the PR — its own session id is then the clearing actor and the '
       + 'independence bar is genuinely met. There is no --force.';
     const suffix = (r, a) => `Observed at read, labels only: review-status:reviewing=${r}, review:accepted=${a}. `

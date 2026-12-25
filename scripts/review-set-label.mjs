@@ -26,10 +26,11 @@ import { readReviewRunEvidence } from './conveyor/review-referral-hold.mjs';
  * SUBAGENT INHERITS ITS PARENT'S, so the comparison is SESSION-level and the operator's own `/review` ceremony —
  * which shells this CLI from inside the session that opened the PR — is a self-clear by that measure. Refusing the
  * human ceremony too made NOTHING clearable through the sanctioned path. The exemption is not a weakening: the
- * ceremony is refused unless the PR carries `review:human` and requires an explicit `--actor` plus a quoted
+ * ceremony is refused unless there is a hold to clear (see `decideSetLabel`: a `review:human` or mechanical-park label,
+ * a merge-gate or red-team hold) and requires an explicit `--actor` plus a quoted
  * `--reason`, and the durable comment records a self-clear by the PR's own session, not a human ceremony
  * and not an established-independent agent. THERE IS NO `--force` AND NO FLAG that lifts the `--to=accepted` refusal:
- * the two routes that clear a self-authored PR are the `clear-human` ceremony (on a `review:human` PR) and running
+ * the two routes that clear a self-authored PR are the `clear-human` ceremony (on a held PR) and running
  * the review from a session that did not open the PR. The refusal message names exactly those two.
  *
  * INVARIANT 2 (the whole point): a `review:human` PR is NEVER cleared to `review:accepted` by anything but a
@@ -97,6 +98,8 @@ import {
   // #2766/#2767 follow-up — HEALING an existing contradictory pair (not just preventing a new one). Same
   // re-export reasoning as the two above.
   decideContradictoryVerdictHeal, buildContradictoryVerdictHealComment,
+  // The merge gate's own "does this test-gaming finding still hold the head" rule.
+  shouldReparkForTestTampering,
 } from './lib/review-escalation.mjs';
 // #4140 — `decideRestampHumanClearance` names the carried clearance's actor from TRUSTED comments only, so a later
 // untrusted `cleared-human` marker cannot rename it (the other three parsers it reaches gate themselves).
@@ -173,6 +176,8 @@ import {
 // `runReviewLabelCli` for why that distinction is the whole point). Imported from the CLI that owns it, the same
 // way `we:scripts/fetch-parked.mjs` already does — it is the single home of the #2450 net-diff basis.
 import { readNetDiffAtHead } from './merge-ai-prs.mjs';
+// The merge gate's own anti-test-gaming scan, called (never copied) by `defaultReadTestGamingHold`.
+import { scanTestTampering } from './lib/pr-merge-gate.mjs';
 import { parseDelegationMarker } from './lib/delegation-marker.mjs';
 import { readStore } from './conveyor/run-scorecard-store.mjs';
 import { logDelegationTrial } from './conveyor/log-delegation-trial.mjs';
@@ -266,6 +271,24 @@ export function defaultReadHumanOnlyHold({ headSha, baseRefName, comments, exec 
   const hold = workflowEditHold({ files: read.files, expectedCount: read.files.length });
   return hold.hold === true && hold.humanOnly === true
     && parseLatestHumanClearedSha(comments)?.toLowerCase() !== String(headSha).toLowerCase();
+}
+
+/**
+ * Whether the merge gate's `test-gaming` hold applies at `headSha` and a human clearance of that head would lift it.
+ * The same parts the gate judges with (merge-gate-ci.mjs): the net diff at that exact commit, `scanTestTampering` over
+ * it, and `shouldReparkForTestTampering`, where a clearance counts only beside `review:accepted`. A diff that is
+ * unreadable, incomplete or of another commit is `false` (the gate holds it whatever is cleared), so `clear-human`
+ * keeps refusing a label-less PR. The diff buffer is the gate's own size, so a large diff is read whole.
+ */
+export function defaultReadTestGamingHold({ headSha, headRefName, labels, comments, exec = execFileSync, cwd = process.cwd() }) {
+  const gitExec = (cmd, args, opts) => exec(cmd, args, { cwd, maxBuffer: 256 * 1024 * 1024, ...opts });
+  const netDiffText = readNetDiffAtHead({ exec: gitExec, headSha, headRef: headRefName || null });
+  const gaming = scanTestTampering({ netDiffText, pinnedHeadSha: headSha });
+  if (gaming.evidenceIncomplete) return process.stderr.write('review-set-label: the diff at this head could not be read in full\n') && false;
+  return shouldReparkForTestTampering({
+    tampered: gaming.tampered, netDiffScored: true, headSha,
+    humanClearedSha: hasReviewLabel(labels, REVIEW_LABELS.accepted) ? parseLatestHumanClearedSha(comments) : null,
+  });
 }
 
 /**
@@ -409,8 +432,8 @@ export { decideParkToHuman, findContradictoryReviewVerdicts, decideContradictory
  *   • `rearm` — the #2630 invariant: ONLY a live `review:changes` is re-armable (idempotent — a second call
  *     refuses cleanly); the swap is ALWAYS `review:changes → review:pending`, NEVER `review:accepted`, and
  *     NEVER removes `review:human`. The strongest thing an auto-fix can do is re-arm the review, never clear it.
- *   • `clear-human` — the #2895 gate-self clearance: the ONLY target that removes `review:human` (and the only
- *     one refused when the PR does NOT carry it). Nothing here checks WHO is asking — see below.
+ *   • `clear-human` — the #2895 gate-self clearance: the ONLY target that removes `review:human` (refused when
+ *     there is no hold to clear). Nothing here checks WHO is asking — see below.
  *   • `restamp` — the #x5e2ldj re-stamp: moves NO label at all. It exists because the drain's own
  *     content-preserving rebase moves the head, which makes the acceptance markers stale, which re-parks the
  *     very PR the drain was about to land — clear, rebase, re-park, forever. `review-escalation.mjs` names this
@@ -428,7 +451,7 @@ export { decideParkToHuman, findContradictoryReviewVerdicts, decideContradictory
  *   its CLI also binds OPEN state and the pushed head before writing and verifies the result afterward.
  * @returns {{allowed:boolean, addLabel:string, removeLabels:string[], keepsHuman:boolean, reason:string}}
  */
-export function decideSetLabel({ to, currentLabels, findingCount = null, reason = '', requireLive = null, humanCarry = null, humanOnlyHold = false, redTeamRulingHold = false, sentBackSameHead = false, acceptanceStillCoversHead = false, humanClearedHead = false, operatorRestamp = false } = {}) {
+export function decideSetLabel({ to, currentLabels, findingCount = null, reason = '', requireLive = null, humanCarry = null, humanOnlyHold = false, testGamingHold = false, redTeamRulingHold = false, sentBackSameHead = false, acceptanceStillCoversHead = false, humanClearedHead = false, operatorRestamp = false } = {}) {
   // we:scripts/review-set-label.mjs#decideSetLabel — only the targets in the closed set are valid.
   if (!REVIEW_LABEL_TARGETS.includes(to)) {
     throw new Error(
@@ -463,13 +486,18 @@ export function decideSetLabel({ to, currentLabels, findingCount = null, reason 
   // a barrier.
   if (to === 'clear-human') {
     // The operator may also clear the drain's mechanical park by hand (it is a hold a human resolves when no carry can).
-    if (!isHuman && !isHeldMechanical && !humanOnlyHold && !redTeamRulingHold) {
+    // The test-gaming hold is cleared here only for a head the review already accepted and has not sent back.
+    const gamingClears = testGamingHold && hasReviewLabel(currentLabels, REVIEW_LABELS.accepted)
+      && !hasReviewLabel(currentLabels, REVIEW_LABELS.changes) && !sentBackSameHead && acceptanceStillCoversHead;
+    if (!isHuman && !isHeldMechanical && !humanOnlyHold && !gamingClears && !redTeamRulingHold) {
       return {
         allowed: false,
         addLabel: '',
         removeLabels: [],
         keepsHuman: false,
-        reason: 'no review:human label — nothing to clear (use --to=accepted for an ordinary parked PR)',
+        reason: testGamingHold
+          ? 'merge-gate test-gaming hold: the review has to accept this head first (review:accepted with a reviewed-sha for this head, no review:changes, no same-head red-team send-back) — nothing was changed'
+          : 'no review:human label — nothing to clear (use --to=accepted for an ordinary parked PR)',
       };
     }
     return {
@@ -500,6 +528,8 @@ export function decideSetLabel({ to, currentLabels, findingCount = null, reason 
       keepsHuman: false,
       reason: humanOnlyHold && !isHuman && !isHeldMechanical
         ? 'merge-gate human-only hold at the live head cleared via --to=clear-human'
+        : gamingClears && !isHuman && !isHeldMechanical
+          ? `merge-gate test-gaming hold${redTeamRulingHold ? ' and red-team round-cap ruling' : ''} at the live head cleared via --to=clear-human; re-run the merge-gate check`
         : redTeamRulingHold && !isHuman && !isHeldMechanical
           ? 'red-team round-cap ruling at the live head recorded via --to=clear-human'
           : 'gate-self CLEARED via --to=clear-human — review:human dropped, review:accepted added; drain may merge',
@@ -1185,6 +1215,7 @@ export function runReviewLabelCli({
   refusalResult,
   allowClearHuman = false,
   readHumanOnlyHold = defaultReadHumanOnlyHold,
+  readTestGamingHold = defaultReadTestGamingHold,
   // The findings write-up, so this function can REFUSE an empty bounce (see the `--to=changes` guard below).
   // The rendered comment still gets its body from the caller's `buildComment` closure — this is the same text,
   // handed over separately so the refusal lives with the other pre-flight validation instead of in one CLI
@@ -1520,7 +1551,7 @@ export function runReviewLabelCli({
   //     from inside the session that opened the PR, so refusing `clear-human` too refused the operator's entire
   //     normal workflow and left NOTHING clearable through the sanctioned path. The exemption costs nothing the
   //     guard was buying, because `clear-human` already carries a stronger human signal than a session id: it is
-  //     refused unless the PR actually carries `review:human` (`decideSetLabel`, below — that refusal still
+  //     refused unless there is a hold to clear (`decideSetLabel`, below — that refusal still
   //     stands and is reached precisely because this one no longer fires first), and it demands an explicit
   //     `--actor` plus a quoted `--reason`. `buildVerdictComment` RECORDS the exemption, so the trail says a
   //     self-clear by the PR's own session, not a human ceremony and not an established-independent agent.
@@ -1547,7 +1578,7 @@ export function runReviewLabelCli({
       return true;
     }
   };
-  const sentBackSameHead = to === 'accepted' && sameHeadSendBack(prCommentsReadable ? prComments : null, headSha);
+  let sentBackSameHead = to === 'accepted' && sameHeadSendBack(prCommentsReadable ? prComments : null, headSha);
   const stampsAcceptance = to === 'accepted' || to === 'clear-human' || to === 'restamp';
   const independence = (stampsAcceptance && to !== 'restamp')
     // #3067 WIRED HERE — the module's own header named this as the owed follow-up: the pure decider grew
@@ -1574,10 +1605,10 @@ export function runReviewLabelCli({
       : '';
     failSelfClear(
       `${independence.reason} — nothing was changed (#2844). TWO ROUTES ACTUALLY CLEAR THIS PR, and neither is a `
-      + 'flag on this command. (1) THE HUMAN CEREMONY: if the PR carries review:human, re-run with '
+      + 'flag on this command. (1) THE HUMAN CEREMONY: if the PR carries review:human or another hold, re-run with '
       + '--to=clear-human --expect-head=<full 40-hex head SHA> --actor=<name> --reason="<the operator instruction authorising it>" — that target is '
       + 'EXEMPT from this refusal and the durable comment records the clearance as a human ceremony; it is itself '
-      + 'refused when the PR does NOT carry review:human. (2) A DIFFERENT SESSION: run the review, and this '
+      + 'refused when there is no hold to clear. (2) A DIFFERENT SESSION: run the review, and this '
       + 'command, from a session that did not open the PR — its own session id is then the clearing actor and the '
       + 'independence bar is genuinely met. There is no --force.' + observation,
       observedReview,
@@ -1606,6 +1637,13 @@ export function runReviewLabelCli({
   const humanOnlyHold = to === 'clear-human' && !hasReviewLabel(currentLabels, REVIEW_LABELS.human)
     && !hasReviewLabel(currentLabels, REVIEW_LABELS.heldMechanical)
     && readHumanOnlyHold({ headSha, baseRefName, comments: prComments }) === true;
+  // The gate's test-gaming hold is the other one with no label of its own while the gate check is red. Same label-less
+  // case, same head.
+  const testGamingHold = to === 'clear-human' && !humanOnlyHold && !hasReviewLabel(currentLabels, REVIEW_LABELS.human)
+    && !hasReviewLabel(currentLabels, REVIEW_LABELS.heldMechanical)
+    && readTestGamingHold({ headSha, headRefName, labels: currentLabels, comments: prComments }) === true;
+  // That path asks the same send-back question `--to=accepted` does.
+  if (testGamingHold) sentBackSameHead = sameHeadSendBack(prCommentsReadable ? prComments : null, headSha);
   // PR #5482: RULING NEEDED advertises this ceremony as the not-real ruling on a red-team break held at the round cap.
   // On an accepted PR the ceremony's comment is that ruling. It never manufactures an acceptance: a PR without
   // `review:accepted` still owes its review first. A round-capped thread is long, so read all of it when the page is full.
@@ -1637,6 +1675,16 @@ export function runReviewLabelCli({
     }
     return comments;
   };
+  // The test-gaming path: one decision over one reading of the PR, used on the first read and again before each write.
+  // It ignores the two labels that would allow the ceremony on their own, so only this path's conditions answer.
+  const testGamingDecision = ({ labels, comments, headRefOid }) => {
+    const sentBack = sameHeadSendBack(comments, headRefOid);
+    return decideSetLabel({ to: 'clear-human', testGamingHold: true, sentBackSameHead: sentBack,
+      currentLabels: labels.filter(l => ![REVIEW_LABELS.human, REVIEW_LABELS.heldMechanical].includes(typeof l === 'string' ? l : l.name)),
+      acceptanceStillCoversHead: parseReviewedSha(fullThread(comments, headRefOid).filter(isTrustedMarkerAuthor)) === headRefOid });
+  };
+  const firstRead = { labels: currentLabels, comments: prComments, headRefOid: headSha };
+  const byTestGaming = testGamingHold && testGamingDecision(firstRead).allowed;
   const rearmThread = to === 'rearm' ? fullThread() : null;
   // Capture before either write; a send-back during the swap or comment must not
   // become the verdict this older re-arm claims to have handled.
@@ -1662,9 +1710,10 @@ export function runReviewLabelCli({
     reason: clearReason || bounceEvidence.reason,
     requireLive: onlyIf,
     humanOnlyHold,
+    testGamingHold,
     redTeamRulingHold,
     sentBackSameHead,
-    acceptanceStillCoversHead: parseReviewedSha(prComments.filter(isTrustedMarkerAuthor)) === headSha,
+    acceptanceStillCoversHead: testGamingHold ? byTestGaming : parseReviewedSha(prComments.filter(isTrustedMarkerAuthor)) === headSha,
     humanClearedHead: to === 'rearm' && headEverHumanCleared(rearmThread, headSha.trim()),
     operatorRestamp: to === 'restamp' && actorArg.trim().toLowerCase() === 'operator',
   });
@@ -2141,6 +2190,15 @@ export function runReviewLabelCli({
     }
   };
   try { assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+  // As for an accept: the test-gaming conditions are asked again on fresh state before the ledger row and at the swap.
+  const assertTestGamingStillClears = (fresh) => {
+    if (fresh.headRefOid !== headSha) throw new Error('head changed before the clearance; hold retained');
+    const again = testGamingDecision(fresh);
+    if (!again.allowed) throw new Error(again.reason);
+  };
+  if (byTestGaming) {
+    try { assertTestGamingStillClears(provider.readPrState(repo, pr)); } catch (e) { fail(ghErr(e, 'clearance evidence unreadable'), 1); }
+  }
 
   const ledgerVerdict = verdictForLabelTarget(to);
   let clearingLedgerMiss = false;
@@ -2228,6 +2286,7 @@ export function runReviewLabelCli({
             sentBackSameHead: sameHeadSendBack(fresh.comments, fresh.headRefOid) });
           if (!freshDecision.allowed) throw new Error(freshDecision.reason);
         }
+        if (byTestGaming) assertTestGamingStillClears(fresh);
         // PR #5273: the human-surface sweep can park `review:human` after the first read; this clearance supersedes
         // that park at this head, so remove it too. Any other concurrent hold keeps the first read's view.
         if (to === 'clear-human' && !removals.includes(REVIEW_LABELS.human)
@@ -2630,7 +2689,7 @@ export function buildVerdictComment({
       ? '\n\n🧑 SELF-CLEAR, not an independent clearance (#2844). The clearing '
         + `actor is this PR's own author (${oneLine(clearerId)}) — a subagent inherits its parent's session id, so any clear `
         + 'run from the session that opened the PR reads as a self-clear. `--to=clear-human` is EXEMPT from '
-        + 'the self-clear refusal that binds `--to=accepted`: it is refused unless the PR carries `review:human`, '
+        + 'the self-clear refusal that binds `--to=accepted`: it is refused unless there is a hold to clear, '
         + 'and it requires the explicit actor and the quoted reason above. This record does not show whether a '
         + 'human or an agent acting for one ran it. Read this as "the PR\'s own session cleared it through the '
         + 'sanctioned path", NOT as "a human ceremony cleared it" and NOT as "an independent reviewer cleared it".'
