@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { planRedTeamOnSkip, redTeamSkipNeedsSettlement, runRedTeamOnSkip, planRedTeamRecovery, abandonStaleRedTeamRun, recoveryProbe } from '../../lib/review-red-team-on-skip.mjs';
+import { planRedTeamOnSkip, redTeamSkipNeedsSettlement, runRedTeamOnSkip, planRedTeamRecovery, abandonStaleRedTeamRun, recoveryProbe, clearedPassStateRefusal } from '../../lib/review-red-team-on-skip.mjs';
 import { redTeamForHead, redTeamMarker } from '../../lib/red-team-gate.mjs';
 import { redTeamOwedFor } from '../../lib/review-red-team-policy.mjs';
 import { writeJsonAtomic } from '../../lib/atomic-json-file.mjs';
@@ -3029,7 +3029,10 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
         mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'off', source: 'fixture' },
         readEvidence: key => readDrainRedTeamEvidence({ ...key, env, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => controls.seats }),
         readStatus: key => readRedTeamStatus({ ...key, env }), capacity: { lanes: 1, budget: { left: 1 } },
-        readWitness: key => readRecoveryWitness({ ...key, env, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => controls.seats }),
+        readWitness: key => {
+          const w = readRecoveryWitness({ ...key, env, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => controls.seats });
+          return controls.editWitness?.(w) ?? w;
+        },
         settlePending: vi.fn(), publishCheck: vi.fn(() => ({ ok: true })),
         dispatch: options => { jobs.push(invoke(options.redTeamMode)); return { jobPid: 42 }; } });
       fn({ env, path, live, io, prod, controls, dir, root, owed, jobs, invoke, tick });
@@ -3114,6 +3117,62 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
     expect(f.tick().dispatched).toEqual([]);
     expect(f.invoke().outcome).toBe('red-team-not-owed');
     expect(f.io.runRedTeam).not.toHaveBeenCalled();
+  }, { run: stored({ verdict: blocking }) }));
+
+  /** The status an earlier review of this head left behind: the newest review is the stored needs-human one. */
+  const olderStatus = (f, change) => {
+    discard(f);
+    const status = JSON.parse(readFileSync(f.path, 'utf8'));
+    change(status.loopPayload);
+    writeFileSync(f.path, JSON.stringify(status));
+  };
+  const noVerdict = p => { delete p.verdict; };
+  const spent = suffix => f => writeFileSync(`${f.path}.${suffix}`, '{}');
+  it.each([
+    ['holds no verdict', noVerdict],
+    ['holds accept', p => { p.verdict = { verdict: 'accept' }; }],
+    ['has a spent retry marker', () => {}, spent('retry-1')],
+    ['has a spent redispatch marker', () => {}, spent('stale-redispatch-1')],
+  ])('judges the clearance on the newest review when the discarded status %s', (_name, change, mark) => setup(f => {
+    olderStatus(f, change);
+    mark?.(f);
+    const first = f.tick();
+    expect(first.rows[0]).not.toHaveProperty('settle');
+    expect(first.dispatched).toEqual([{ prNumber: pr, jobPid: 42, mode: 'fresh' }]);
+    expect(f.io.runRedTeam).toHaveBeenCalledOnce();
+    const later = f.tick();
+    expect(later.dispatched).toEqual([]);
+    expect(later.rows[0]).not.toHaveProperty('settle');
+    expect(later.rows[0].action).toBe('skip');
+  }, { run: stored({ verdict: blocking }) }));
+  it.each([
+    ['cannot be read', w => ({ ...w, newest: null })],
+    ['carries no verdict', w => ({ ...w, newest: { ...w.newest, verdict: undefined } })],
+  ])('keeps the hold under a clearance when the newest review %s', (_name, edit) => setup(f => {
+    olderStatus(f, noVerdict);
+    f.controls.editWitness = edit;
+    const row = f.tick().rows[0];
+    expect(row.action).toBe('skip');
+    expect(row).not.toHaveProperty('settle');
+  }, { run: stored({ verdict: blocking }) }));
+  it('a trusted flag over a needs-human review plus a clearance settles nothing', () => setup(f => {
+    olderStatus(f, p => { p.trustedAcceptHead = head; });
+    const row = f.tick().rows[0];
+    expect(row.action).toBe('skip');
+    expect(row).not.toHaveProperty('settle');
+  }, { run: stored({ verdict: blocking }) }));
+  it.each([
+    ['a seat', w => ({ ...w, seats: [{ status: 'error' }] })],
+    ['an earlier flag', w => ({ ...w, rawWriter: { ...w.rawWriter, parsed: { ...w.rawWriter.parsed,
+      loopPayload: { ...w.rawWriter.parsed.loopPayload, operatorClearedHead: head } } } })],
+    ['a trusted flag', w => ({ ...w, rawWriter: { ...w.rawWriter, parsed: { ...w.rawWriter.parsed,
+      loopPayload: { ...w.rawWriter.parsed.loopPayload, trustedAcceptHead: head } } } })],
+    ['a seal', w => ({ ...w, rawWriter: { ...w.rawWriter, parsed: { ...w.rawWriter.parsed, sealedBreaks: ['key'] } } })],
+  ])('a discarded status with %s is not a clean start', (_name, change) => setup(f => {
+    discard(f);
+    const w = readRecoveryWitness({ repo, pr, head, env: f.env, runsDir: f.env.WE_SHARED_RUNS_DIR, readScorecards: () => [] });
+    expect(clearedPassStateRefusal(w, head)).toBeNull();
+    expect(clearedPassStateRefusal(change(w), head)).not.toBeNull();
   }, { run: stored({ verdict: blocking }) }));
 
   it.each(['an unreadable loop file', 'a runner that does not know the flag'])(
