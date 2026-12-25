@@ -46,6 +46,57 @@ const rightWays = [
 ] as const;
 type RightWay = (typeof rightWays)[number];
 
+// Mutate the same node that stood at the mark; emptying its container leaves its old address readable.
+for (const shape of ['image', 'subtree', 'closed shadow', 'text'] as const) {
+  for (const delayed of [false, true]) {
+    for (const replacement of [null, 'b.png']) {
+      test(`reinserted standing ${shape}, delayed=${delayed}, cleared to ${replacement}, is found`, async ({ page }) => {
+        await start(page);
+        const written = await page.evaluate(async ({ shape, delayed, replacement, held }) => {
+          const probe = (window as unknown as { probe: ReturnType<typeof installWriteProbe> }).probe;
+          const large = document.querySelector('#large')!;
+          const node = shape === 'text' ? document.createTextNode(held) : document.createElement('img');
+          if (node instanceof Element) node.setAttribute('src', held);
+          const host = shape === 'image' ? node : document.createElement('div');
+          if (host !== node) {
+            const parent = shape === 'closed shadow' ? (host as Element).attachShadow({ mode: 'closed' }) : host;
+            parent.appendChild(node);
+          }
+          large.appendChild(host);
+          probe.mark();
+          host.parentNode!.removeChild(host);
+          if (delayed) await new Promise((done) => setTimeout(done, 60));
+          large.appendChild(host);
+          if (node instanceof Element) {
+            if (replacement === null) node.removeAttribute('src');
+            else node.setAttribute('src', replacement);
+          } else node.textContent = replacement ?? '';
+          // Also exercise a subtree whose descendants have gone before observer delivery.
+          if (host !== node) node.parentNode!.removeChild(node);
+          return probe.found([held]);
+        }, { shape, delayed, replacement, held: HELD });
+        expect(written).toEqual([HELD]);
+      });
+    }
+  }
+}
+
+test('clearing a standing image before removal and reinsertion is not faulted', async ({ page }) => {
+  await start(page);
+  const written = await page.evaluate((held) => {
+    const probe = (window as unknown as { probe: ReturnType<typeof installWriteProbe> }).probe;
+    const large = document.querySelector('#large')!;
+    const node = large.appendChild(document.createElement('img'));
+    node.setAttribute('src', held);
+    probe.mark();
+    node.removeAttribute('src');
+    node.remove();
+    large.appendChild(node);
+    return probe.found([held]);
+  }, HELD);
+  expect(written).toEqual([]);
+});
+
 /** Does one thing after the mark, then asks the probe and the last look. */
 async function after(page: Page, way: Way | RightWay) {
   return page.evaluate(async ([name, held]) => {
