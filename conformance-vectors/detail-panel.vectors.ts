@@ -435,13 +435,16 @@ const element = [
     api(`load-lifecycle/a-${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysFailed: true, stillLoading: false })),
   ...(['none', 'none-later'] as const).map((how) =>
     api(`load-lifecycle/${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysNotThere: true, stillLoading: false })),
-  api('load-lifecycle/abort-on-another-row', 'load signal', [page(1400), reading('held'), choose('1'), choose('2')],
-    { abortedReads: ['1'], liveReads: ['2'] }),
-  api('load-lifecycle/abort-every-older-read', 'load signal',
-    [page(1400), reading('held'), choose('1'), choose('2'), choose('1'), choose('2')],
-    { readAgain: ['1', '2'], abortedReads: ['1'], liveReads: ['2'] }),
-  api('load-lifecycle/abort-on-close','load signal', [page(390), reading('held'), choose('1'), close('Close')],
-    { abortedReads: ['1'] }),
+  // The rows are not next to each other, so that reading the records beside the one shown takes no part.
+  api('load-lifecycle/abort-on-another-row', 'load signal of a read not yet answered',
+    [page(1400), reading('held'), choose('1'), choose('5')], { abortedReads: ['1'], liveReads: ['5'] }),
+  api('load-lifecycle/abort-every-older-read', 'load signal of a read not yet answered',
+    [page(1400), reading('held'), choose('1'), choose('5'), choose('1'), choose('5')],
+    { readAnew: ['1', '5'], abortedReads: ['1'], liveReads: ['5'] }),
+  api('load-lifecycle/abort-on-close', 'load signal of a read not yet answered',
+    [page(390), reading('held'), choose('1'), close('Close')], { abortedReads: ['1'] }),
+  api('load-lifecycle/chosen-again-is-read-again', 'load: a record that was read is read again when chosen again',
+    [page(1400), choose('2'), choose('5'), choose('2')], { readAnew: ['2'] }),
 
   api('methods-and-row-refresh/open', 'open()', [page(1400), call('open', { id: '5' })], open('5')),
   api('methods-and-row-refresh/open-another', 'open()', [page(1400), choose('2'), call('open', { id: '5' })], open('5')),
@@ -460,7 +463,7 @@ const element = [
   api('methods-and-row-refresh/mark-row', 'markRow(), DP-10', [page(1400), choose('2'), { do: 'redraw-list' }, call('markRow')],
     { currentRow: '2' }),
   api('methods-and-row-refresh/reload', 'reload()', [page(390), choose('2'), reading('failing'), call('reload')],
-    { readAgain: ['2'], saysFailed: true }),
+    { readAnew: ['2'], saysFailed: true }),
 
   ...([
     ['another-row', [page(1400), choose('2'), choose('5')], ['2', '5']],
@@ -553,6 +556,8 @@ const layout = [
   names('sheet', 'DP-10', open2(390), { panelRole: 'dialog', modal: true, namedByTitle: true }),
   names('name-after-a-link', 'DP-10', [page(390), choose('4'), follow], { namedByTitle: true }),
   names('name-while-loading', 'DP-10, DP-9', [page(390), reading('held'), choose('5')], { namedByTitle: true }),
+  names('name-after-a-link-in-a-pane', 'DP-10', [page(1400), choose('4'), follow], { namedByTitle: true }),
+  names('name-while-loading-in-a-pane', 'DP-10, DP-9', [page(1400), reading('held'), choose('5')], { namedByTitle: true }),
   names('current-row-after-another-row', 'DP-10', [page(1400), choose('2'), choose('5')],
     { currentRow: '5', currentRows: 1, currentValue: 'true' }),
   names('current-row-after-a-link', 'DP-10', [page(390), choose('4'), follow], { currentRow: '5', currentRows: 1 }),

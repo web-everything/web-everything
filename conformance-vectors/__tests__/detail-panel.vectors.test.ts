@@ -33,7 +33,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(287);
+    expect(cases).toHaveLength(290);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -44,7 +44,8 @@ describe('detail panel cases on the model', () => {
   });
 
   const kinds: Array<[string, Kind, RegExp | null]> = [
-    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$|\/(name-while-loading|narrow-after-a-failure)$/],
+    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$|\/(name-while-loading(-in-a-pane)?|narrow-after-a-failure|chosen-again-is-read-again)$/],
+    ['reads every row when the page opens, and again when chosen', { readsAllRows: true }, null],
     ['asks with the browser box', { browserBox: true }, /^unsaved\/restore-before-confirmation\/back(-after-a-link)?$/],
     ['builds no drag', { noDrag: true }, /^closing\/drag\//],
     ['was on no device', { noDevice: true }, /\/to-the-(record-before|list|list-leaves-no-step|record-before-adds-no-step)$|\/on-screen-keyboard$/],
@@ -53,7 +54,10 @@ describe('detail panel cases on the model', () => {
     ['gets no focus from a click', { clickGivesNoFocus: true }, null],
     ['makes no touch gestures', { noTouch: true }, /^gestures\/control-handle-and-edges\/(sheet-from-the-left-edge|sheet-from-the-right-edge|drawer-from-the-bottom-edge)$/],
     ['has other widths of its own', { otherOwnWidths: true }, null],
-    ['reads the next record ahead', { readsNextAhead: true }, /^api\/load-lifecycle\/abort-every-older-read$/],
+    ['reads the next record ahead', { readsNextAhead: true }, null],
+    ['reads the records on both sides ahead', { readsNeighbours: true }, null],
+    ['reads three on each side and shows each answer once', { readsThreeBeside: true },
+      /^api\/load-lifecycle\/chosen-again-is-read-again$/],
     ['has own widths below the widths of the rule page', { ownWidths: { pane: 800, drawer: 500 } }, null],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
@@ -118,15 +122,27 @@ describe('detail panel cases on the model', () => {
     const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
     const got = runVector(v, 'readsOnce', { readsNextAhead: true });
     expect(got).not.toBe('not-run');
-    expect(broken(v, got as Record<string, unknown>)).toContain('readAgain');
+    expect(broken(v, got as Record<string, unknown>)).toContain('readAnew');
   });
 
-  it('a part that reads ahead and leaves no read of the record shown last has failed, and is not excused', () => {
-    const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
-    const got = runVector(v, 'takenGivenUp', { readsNextAhead: true });
-    expect(got).not.toBe('not-run');
-    // `readAgain` is what a right part that reads ahead gives too; `liveReads` is what takes the excuse away.
-    expect(broken(v, got as Record<string, unknown>)).toEqual(['readAgain', 'liveReads']);
+  it.each([
+    ['one that reading ahead began', { readsNextAhead: true }, ['1', '2'], '2'],
+    ['one that the record\'s own choice began', { readsNeighbours: true }, ['1', '2', '1'], '1'],
+  ] as const)('a read still under way that the part shares counts, and one it gives up does not: %s', (_, kind, rows, last) => {
+    const source = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
+    const steps = [...(source.steps as Array<{ do: string }>).slice(0, 2), ...rows.map((row) => ({ do: 'choose', row, with: 'click' }))];
+    const expectKeys = { readAnew: [last], liveReads: [last] };
+    const v = { ...source, steps, expect: expectKeys, observeVia: Object.keys(expectKeys) };
+    expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>)).toEqual([]);
+    expect(broken(v, runVector(v, 'takenGivenUp', kind) as Record<string, unknown>)).toEqual(['readAnew', 'liveReads']);
+  });
+
+  it('a read made before reload() is not the read it asks for', () => {
+    const v = cases.find((one) => short(one.id) === 'api/methods-and-row-refresh/reload')!;
+    for (const kind of [{}, { readsAhead: true }, { readsAllRows: true }]) {
+      expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>)).toEqual([]);
+      expect(broken(v, runVector(v, 'reloadDead', kind) as Record<string, unknown>)).toEqual(['readAnew', 'saysFailed']);
+    }
   });
 
   it('a right part asks about unsaved text when the platform closes, and does not lose it', () => {
@@ -228,22 +244,14 @@ describe('detail panel cases on the model', () => {
     }
   });
 
-  /**
-   * A right part that reads the next record ahead is excused on one case by what it did, not by the case's steps. These
-   * are all the faulty samples that the excuse may cover. A new name here is an excuse that has grown.
-   */
-  const EXCUSED_AHEAD = ['the first read of the record shown last is never given up'];
-
   it.each(kinds)('each faulty sample breaks its keys, also in a right part that %s', (_, kind, notRun) => {
     const left: string[] = [];
-    const excused: string[] = [];
     for (const line of lines) {
       for (const name of line.where) {
         const v = cases.find((one) => short(one.id) === name)!;
         const got = runVector(v, samples[line.words], kind);
         if (got === 'not-run') {
           if (!notRun?.test(name)) left.push(`not run: ${line.words} | ${name}`);
-          else if (kind.readsNextAhead) excused.push(line.words);
           continue;
         }
         const row = differs.find((one) => one.way in kind && one.words === line.words && one.where === name);
@@ -254,7 +262,6 @@ describe('detail panel cases on the model', () => {
       }
     }
     expect(left).toEqual([]);
-    expect(excused).toEqual(kind.readsNextAhead ? EXCUSED_AHEAD : []);
   });
 
   it('the model reads the addresses of the link cases as the contract gives them', () => {
@@ -301,6 +308,15 @@ describe('detail panel cases on the model', () => {
     const map: { page: Array<{ block: string; promises: Promised[] }>; shared: Promised[] } =
       JSON.parse(readFileSync(join(here, '../detail-panel.coverage.json'), 'utf8'));
     const rulePage = readFileSync(join(here, '../../src/_includes/block-descriptions/master-detail.njk'), 'utf8');
+    /** The numbers of the record value rules, from the page that states them. */
+    const recordRules = new Set([...readFileSync(join(here, '../../src/_includes/block-descriptions/record-table.njk'), 'utf8')
+      .matchAll(/<li id="rv-(\d+)">/g)].map((match) => Number(match[1])));
+    /** Every rule of each `RV-a to RV-b` in the words. Both ends are known rules before anything is listed. */
+    const inRanges = (words: string) => [...words.matchAll(/RV-(\d+) to RV-(\d+)/g)].flatMap(([range, first, last]) => {
+      const [from, to] = [Number(first), Number(last)];
+      if (!(recordRules.has(from) && recordRules.has(to) && from <= to)) throw new Error(`not a range of known rules: ${range}`);
+      return Array.from({ length: to - from + 1 }, (_, i) => `RV-${from + i}`);
+    });
     const section = rulePage.slice(rulePage.indexOf('<h3 id="detail-panel-promise">'),
       rulePage.indexOf('<h3 id="master-detail-coordinator">'));
     const BLOCK = /<(li|p)\b[^>]*>([\s\S]*?)<\/\1>/g;
@@ -366,10 +382,15 @@ describe('detail panel cases on the model', () => {
       }
     });
 
+    it.each(['RV-6 to RV-999999999999', 'RV-0 to RV-8', 'RV-8 to RV-6', 'RV-6 to RV-99999999999999999999'])(
+      'does not expand %s', (words) => {
+        expect(() => inRanges(words)).toThrow('not a range of known rules');
+      });
+
     it('has an entry for every shared rule the page names', () => {
       const words = plain(section);
-      const ranges = [...words.matchAll(/RV-(\d+) to RV-(\d+)/g)].flatMap((match) => Array.from(
-        { length: Number(match[2]) - Number(match[1]) + 1 }, (_, i) => `RV-${Number(match[1]) + i}`));
+      const ranges = inRanges(words);
+      expect(ranges, at('the range of rules')).not.toEqual([]);
       const shared = map.page.find((block) => block.block === 'web-2')!.promises.map((entry) => entry.text).join(' ');
       const due = [...new Set([...(shared.match(/(PP|RV)-\d+/g) ?? []), ...ranges])];
       expect(due.filter((rule) => !map.shared.some((entry) => entry.rule === rule)), at('shared: rules with no entry')).toEqual([]);
@@ -385,6 +406,14 @@ describe('detail panel cases on the model', () => {
         .filter((rule) => !named(map.page.find((block) => block.block === rule.toLowerCase())!.promises).includes(short(v.id)))
         .map((rule) => `${short(v.id)} ${rule}`));
       expect(missed, at('cases missing under a rule they name')).toEqual([]);
+    });
+
+    it('has each case under every shared rule that the case names and the list holds', () => {
+      const missed = detailPanelSuite.vectors.flatMap((v) => (v.description?.match(/(PP|RV)-\d+/g) ?? [])
+        .filter((rule) => map.shared.some((entry) => entry.rule === rule
+          && !(entry.cases ?? []).includes(short(v.id))))
+        .map((rule) => `${short(v.id)} ${rule}`));
+      expect(missed, at('cases missing under a shared rule they name')).toEqual([]);
     });
 
     it('holds every group of the contract that is not graded', () => {
