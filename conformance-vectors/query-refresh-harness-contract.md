@@ -64,7 +64,8 @@ answers every read at once, unless a step says otherwise. No time is counted fro
 - `wait-before-slowest`: move the clock until 2 seconds before `slowestEvery` has passed since `choose-slowest`.
 - `wait-past-slowest`: move the clock by `slowestEvery` and 1 second.
 - `wait-for-filter`: move the clock a second at a time, at least once, until the page shows the rows that match and has
-  the answer to any read the filter causes; at most `filterWithin` and 1 second.
+  the answer to any read the filter causes; at most `filterWithin` and 1 second. A read the filter causes that is not
+  sent yet counts as not answered.
 - `wait-for-refresh`: move the clock by `handWithin` and 1 second.
 - `change`: the server changes. `amount`: the amount of record `1` becomes 120. `rows-above`: two new records stand
   before record `1`. `many-rows-above`: thirty do, more than fit on the screen. A push page is sent the change.
@@ -136,14 +137,16 @@ Prove the driver before its results are used. For every key of every case, a fau
 that key: judge each key by itself, not only whether the case failed. The table names the main samples.
 `__tests__/query-refresh.fixture.ts` has all of them, each with the keys it must break.
 
-A refresh by hand that starts late sends its read after the time allowed. One that ends late draws after that time what
-the server holds then. Of the samples that take the time of a failed read, one takes it at every failed read and one at
-the first only.
+A refresh by hand that starts late sends its read after the time allowed. One that ends late sends it at once and draws,
+after that time, the answer the server gave then. `pause/stays-paused-after-a-refresh-by-hand` changes the server only
+later, so it cannot tell this one from a page in time; `pause/refresh-by-hand` does. Of the samples that take the time of
+a failed read, one takes it at every failed read and one at the first only.
 
-One exception to the rule above: on a page that shows minutes, a faulty sample cannot break `readTimeTrue` in
+One exception to the rule above: on a page that shows minutes, a faulty sample may be unable to break `readTimeTrue` in
 `said/failure-keeps-data-and-time`, `push/pushed-change-is-drawn` or `push/lost-connection-is-a-failure`, which can look
-less than a minute later. `said/failure-keeps-the-time`, `push/pushed-change-moves-the-time` and
-`push/lost-connection-keeps-the-time` look 120 seconds later and prove it.
+less than a minute later. The key is left out for a sample only when its wrong time and the right one show the same on
+that page; when they show differently, the sample must break it. `said/failure-keeps-the-time`,
+`push/pushed-change-moves-the-time` and `push/lost-connection-keeps-the-time` look 120 seconds later and prove it.
 
 | Vector, after `query-refresh/` | Faulty sample |
 |---|---|
@@ -166,7 +169,7 @@ less than a minute later. `said/failure-keeps-the-time`, `push/pushed-change-mov
 | `pause/holds-timer-changes` | the control says paused and new reads are still drawn |
 | `pause/holds-pushed-changes` | a paused page still draws what the server sends |
 | `pause/refresh-by-hand` | refreshing by hand does nothing while paused; it starts, or ends, too late |
-| `pause/stays-paused-after-a-refresh-by-hand` | a refresh by hand ends the pause; it starts, or ends, too late |
+| `pause/stays-paused-after-a-refresh-by-hand` | a refresh by hand ends the pause; it starts too late |
 | `pause/block-can-be-refreshed-by-hand` | a paused page with a hidden value cannot be refreshed; the refresh starts, or ends, too late |
 | `pause/refused-refresh-by-hand-removes-the-data` | a 403 on a refresh by hand is treated as any failure; the refresh starts, or ends, too late |
 | `pause/gone-refresh-by-hand-removes-the-data` | a 404 on a refresh by hand is treated as any failure; the refresh starts, or ends, too late |
@@ -234,6 +237,8 @@ These are decided by the rules and have no case yet, so a passing run says nothi
 - on a push page: a failed refresh by hand, and one answered `403` or `404`; old data staying away after access ended; a
   pause kept through a filter or the background; a choice of frequency, if the page offers one; `block`;
 - that the reading goes on at the chosen frequency after a filter;
+- while paused or at a chosen frequency, one draw of the page's own between 1 second after the filter and the filter's
+  result, on a page whose filter needs longer than 1 second;
 - under `block`, a page whose failing starts before the value is stale, and that shows the hidden value for a moment at
   a later failed read;
 - old data shown for a moment after a `403` or `404` before any later failure;

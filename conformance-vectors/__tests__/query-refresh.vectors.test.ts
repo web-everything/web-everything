@@ -33,6 +33,7 @@ const rightPages: SampleOptions[] = [
   { saidWithin: 60, serverFilter: true, filterAfter: 5 },
   { saidWithin: 0, showsMinutes: true },
   { saidWithin: 60, retryFor: 60, showsMinutes: true },
+  { saidWithin: 0, clockStartsAt: 55 },
   {
     saidWithin: 7, retryFor: 7, slowestEvery: 120, lostNoticedAfter: 30, announceDelay: 1, answersAfter: 5,
     serverFilter: true, readsWhilePaused: true, readsOnReturn: true, readsOnChoose: true,
@@ -43,10 +44,10 @@ const rightPages: SampleOptions[] = [
 /** The faulty samples are made from these pages: the plain one, times in minutes, and a slow filter. */
 const faultyFrom: SampleOptions[] = [{}, { showsMinutes: true }, { serverFilter: true, filterAfter: 5 }];
 
-/** The cases that can look less than a minute after the time they ask about. */
-const underAMinute = [
-  'said/failure-keeps-data-and-time', 'push/pushed-change-is-drawn', 'push/lost-connection-is-a-failure',
-];
+/** Where an age in whole minutes reads the same for the wrong time and the right one, at 0 s and 60 s declared. */
+const showsTheSameMinute = (id: string, saidWithin: number) =>
+  id === 'push/pushed-change-is-drawn' || id === 'push/lost-connection-is-a-failure'
+  || (id === 'said/failure-keeps-data-and-time' && saidWithin === 0);
 
 describe('query-refresh conformance vectors', () => {
   it('the suite is well-formed', () => {
@@ -79,19 +80,40 @@ describe('query-refresh conformance vectors', () => {
         for (const page of faultyFrom) {
           for (const saidWithin of [0, 60]) {
             const got = runVector(vector, fault as Fault, { ...page, saidWithin });
-            // Under a minute a time in minutes can't show as wrong; the cases that look 120 s later prove it.
+            // Only where both times show the same is the key left out; the cases that look 120 s later prove it.
             const judged = (key: string) =>
-              !(page.showsMinutes && key === 'readTimeTrue' && underAMinute.includes(short(vector.id)));
+              !(page.showsMinutes && key === 'readTimeTrue' && showsTheSameMinute(short(vector.id), saidWithin));
             const broken = vector.observeVia.filter(
               (key) => judged(key) && JSON.stringify(got[key]) !== JSON.stringify(vector.expect[key]),
             );
             expect(broken.sort(), `${fault} ${saidWithin} ${JSON.stringify(page)}`)
               .toEqual(keys!.filter(judged).sort());
+            // A key that is left out reads as in the case, so leaving out more than that goes red.
+            for (const key of vector.observeVia.filter((k) => !judged(k))) {
+              expect(got[key], `${fault} ${saidWithin} ${key}`).toEqual(vector.expect[key]);
+            }
           }
         }
       }
     });
   }
+
+  const caseOf = (id: string) => queryRefreshSuite.vectors.find((v) => short(v.id) === id)!;
+
+  it('a refresh by hand that only draws late shows the answer it got when it was sent', () => {
+    const paused = caseOf('pause/stays-paused-after-a-refresh-by-hand');
+    expect(runVector(paused, 'hand-ends-late')).toEqual(expected(paused.expect));
+    expect(runVector(caseOf('pause/refresh-by-hand'), 'hand-ends-late').amount).toBe(100);
+  });
+
+  it('a clock time to the minute can tell a wrong time from the right one in under a minute', () => {
+    const lost = caseOf('push/lost-connection-is-a-failure');
+    expect(runVector(lost, 'lost-connection-unnoticed', { clockStartsAt: 0 }).readTimeTrue).toBe(false);
+    // Both times in one minute: a model that compared seconds would say false here.
+    expect(runVector(lost, 'lost-connection-unnoticed', { clockStartsAt: 55 }).readTimeTrue).toBe(true);
+    const pushed = caseOf('push/pushed-change-is-drawn');
+    expect(runVector(pushed, 'push-shows-last-change', { clockStartsAt: 50 }).readTimeTrue).toBe(false);
+  });
 
   it('a page that says a failure 2 s after the time it declares does not pass, by itself or by hand', () => {
     for (const id of ['said/failure-keeps-data-and-time', 'quiet/failing-said-in-time', 'quiet/failing-again-by-hand']) {
