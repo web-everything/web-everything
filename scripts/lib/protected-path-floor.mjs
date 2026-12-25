@@ -269,7 +269,9 @@ export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', '
   // The wedge snapshot writer reserves its temp file with an exclusive `wx` create before the rename.
   'scripts/lib/wedge-producer.mjs',
   // The host credential-cutover inventory writer (an exclusive create and a lock directory over its evidence sinks).
-  'scripts/operations/host-credential-cutover.mjs']);
+  'scripts/operations/host-credential-cutover.mjs',
+  // The lane salvage claims its save folder with a non-recursive `mkdir` and writes each patch with an exclusive `wx` create.
+  'scripts/lib/lane-salvage.mjs']);
 /** The imported names that take, renew or give up a hold (`withFileLock`, `withAddGuardLock`, `acquireFixDispatchClaim`,
  *  `tryLease`, …). */
 export const LOCK_API = /^(?:reserve|(?:with|acquire|release|refresh|heartbeat|reserve|try)\w*(?:Claim|Lease|Lock|Hold|Slot|Mutex|Reservation)\w*)$/;
