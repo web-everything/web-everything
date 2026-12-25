@@ -3,7 +3,10 @@ bornAs: xa86gy7
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "5605"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/5034-high-alert-when-agent-jobs-fail-fast-most-review-fix-or-buil.md"]
 dateOpened: "2026-10-03"
 tags: []
@@ -26,3 +29,7 @@ Hint: a card that loosens a refusal needs two Must lines — what happens on err
 ## Also raised by
 
 - Also raised by web-everything/web-everything#5518 (finding 3: `we:backlog/6219-overlap-yield-held.md:1` — Add a check:standards rule that refuses an active card whose Acceptance or edge-case lines still contain the literal 'TODO'.)
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #5605, which carries this card's point.

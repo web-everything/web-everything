@@ -3,7 +3,10 @@ bornAs: x18sjv3
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "6697"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/6411-prevention-add-a-table-driven-test-or-soak-break-that-replay.md", "we:backlog/6413-prevention-give-the-shared-helper-two-named-predicates-one-f.md", "we:backlog/6414-prevention-add-an-integration-test-that-runs-strict-scanlane.md", "we:backlog/6415-prevention-a-memory-write-check-that-when-a-new-memory-menti.md", "we:backlog/6416-red-team-follow-ups-from-web-everything-web-everything-5507.md", "we:backlog/6417-red-team-follow-ups-from-web-everything-web-everything-5472.md", "we:backlog/6418-prevention-add-fixture-tests-where-the-finding-s-scenario-co.md", "we:backlog/6419-prevention-have-readcodexquota-return-the-source-path-and-mt.md", "we:backlog/6420-prevention-when-a-default-policy-changes-a-lint-or-test-that.md"]
 dateOpened: "2026-10-18"
 tags: []
@@ -49,3 +52,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #6697, which carries this card's point.
