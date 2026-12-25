@@ -110,6 +110,7 @@ import { scanUnfencedMandateParams } from './lib/mandate-fence-scan.mjs';
 // #3253 adds the call-site scan beside it: same subject, one module.
 import { findSkillsNamingUndelegatedHomes, findMalformedOperationCalls } from './lib/skill-operation-wiring.mjs';
 import { scanOperationIoFidelity } from './lib/operation-io-fidelity.mjs';
+import { scanConstellationBoundary } from './lib/constellation-boundary.mjs';
 import { DECLARED_HOMES } from './operations/declared-homes.mjs';
 import { parseDeclaredHome } from './operations/registry.mjs';
 // The operation table and the CLI's own control-flag list, IMPORTED not restated (#2644): a second copy of
@@ -3319,6 +3320,17 @@ mark("19. Unfenced mandate params (#2967b)");
 }
 
 mark("19b. Unmanaged keep-alive children (keep-alive leak fix, 2026-10-20)");
+// ── 20. Imports between planned homes (#5482) ──────────────────────────────────
+// we:config/constellation-ownership.json gives every file the repository it will move to. A new import from a
+// standard's definition into delivery code would tie the two together again, so it is an error. The other pairs of
+// homes are counted in the output. The rule, its list and what it cannot see: we:scripts/lib/constellation-boundary.mjs.
+// No try/catch: the scan reports its own failure as an error. That one is added below, after the scoping, so that it
+// blocks in every mode.
+const constellationBoundary = scanConstellationBoundary(ROOT);
+const boundaryScanFailed = (e) => e.descriptor.kind === 'constellation-boundary-failed';
+for (const e of constellationBoundary.errors) if (!boundaryScanFailed(e)) err(e.message, e.descriptor);
+
+mark("20. Imports between planned homes (#5482)");
 // ── Scope attribution (#952, ratified #949 Fork 3-A) ───────────────────────────
 // `--scope=<session>` (alias `--mine=<session>`) partitions errors by ownership: an error on a file THIS
 // session dirtied (per its claim-time baseline, #949 Fork 2-A) BLOCKS; a concurrent/pre-existing red is
@@ -3390,9 +3402,12 @@ if (filesArg || LOCAL_MODE) {
 }
 
 mark("Local / per-lane gating (#1144, consumed by the parallel-batch orchestrator #1147)");
+// Rule 20 could not look: no scope can show that this is somebody else's error.
+for (const e of constellationBoundary.errors) if (boundaryScanFailed(e)) err(e.message, e.descriptor);
 // ── Report ────────────────────────────────────────────────────────────────────
 const summary = {
   diffBranchCoverage,
+  constellationBoundary: { counts: constellationBoundary.counts, testCounts: constellationBoundary.testCounts },
   blocks: blocks.length, plugs: plugs.length, protocols: protocols.length, intents: intents.length,
   capabilities: capabilities.length, terms: semantics.length, research: research.length, backlog: backlog.length,
   errors: errors.length, warnings: warnings.length,
@@ -3435,6 +3450,7 @@ if (JSON_MODE) {
   const RED = '\x1b[31m', YEL = '\x1b[33m', GRN = '\x1b[32m', CYN = '\x1b[36m', DIM = '\x1b[2m', RST = '\x1b[0m';
   console.log(`${DIM}check-standards — Web Everything${RST}`);
   console.log(diffBranchCoverage.message);
+  console.log(constellationBoundary.message);
   if (scopeNote) console.log(`${CYN}  scope${RST} ${DIM}${scopeNote}${RST}`);
   if (localNote) console.log(`${CYN}  local${RST} ${DIM}${localNote}${RST}`);
   if (SCOPE_TO_FILES && sectionGate.skipped.length)

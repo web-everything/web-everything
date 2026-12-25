@@ -13,7 +13,8 @@ const map = JSON.parse(readFileSync(resolve(root, 'config/constellation-ownershi
 const tracked = existingTrackedPaths(execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
   .split('\0').filter(Boolean));
 const proposed = ['config/constellation-ownership.json', 'scripts/lib/constellation-ownership.mjs',
-  'scripts/lib/__tests__/constellation-ownership.test.mjs'];
+  'scripts/lib/__tests__/constellation-ownership.test.mjs', 'config/constellation-boundary-allowlist.json',
+  'scripts/lib/constellation-boundary.mjs', 'scripts/lib/__tests__/constellation-boundary.test.mjs'];
 const paths = [...new Set([...tracked, ...proposed])];
 const baseline = classify(tracked, map);
 const baselineTotals = totals(baseline.files);
@@ -73,6 +74,9 @@ describe('constellation ownership', () => {
       'AGENTS.md': 'repo-local',
       '.github/workflows/example.yml': 'repo-local',
       'config/constellation-ownership.json': 'repo-local',
+      'config/constellation-boundary-allowlist.json': 'repo-local',
+      'scripts/lib/constellation-boundary.mjs': 'longshore',
+      'scripts/lib/__tests__/constellation-boundary.test.mjs': 'longshore',
     };
     for (const file of classify(Object.keys(cases), map).files) expect(file.destination, file.path).toBe(cases[file.path]);
   });
