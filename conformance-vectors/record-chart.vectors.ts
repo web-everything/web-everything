@@ -109,8 +109,11 @@ export const recordChartSuite: ConformanceVectorSuite = {
     split('a-shorter-list-is-missing', 'bars', { values: [[8, 3], [4], [6, 0]] }, {
       rows: gapRows, totals: [11, 4, 6], partial: [null, [1, 2], null], whyNot: ['none'],
     }),
-    split('hidden-part-counts-nowhere', 'columns', { values: [[8, 3], [4, 777], [6, 0]], absences: [null, [null, { reason: 'hidden' }], null] }, {
-      marks: gapMarks, rows: gapRows, totals: [11, 4, 6], partial: [null, [1, 2], null], summarySums: [18, 3], nowhere: ['777'],
+    // The hidden number is large: a part that scales to it draws every other stack as next to nothing.
+    split('hidden-part-counts-nowhere', 'columns', {
+      values: [[8, 3], [4, 77777], [6, 0]], texts: [null, ['4', '77,777'], null], absences: [null, [null, { reason: 'hidden' }], null],
+    }, {
+      marks: gapMarks, rows: gapRows, totals: [11, 4, 6], partial: [null, [1, 2], null], summarySums: [18, 3], nowhere: ['77777', '77,777'],
       whyNot: ['hidden'], lengths: [1, 0.36, 0.55], namedBeside: [['Tue', 'Sent back']], drawnLonger: [],
     }),
     split('hidden-true-counts-nowhere', 'bars', {
@@ -196,10 +199,10 @@ export const recordChartSuite: ConformanceVectorSuite = {
       whyNot: ['unknown', 'unknown'],
     }),
     split('an-entry-for-the-record-hides-every-part', 'columns', {
-      values: [[8, 3], [4, 777], [6, 0]], absences: [null, { hidden: true }, null],
+      values: [[8, 3], [4, 777], [6, 0]], texts: hostTotal, absences: [null, { hidden: true }, null],
     }, {
       marks: [[0, 1], [], [0]], rows: [['Mon', 8, 3], ['Tue', null, null], ['Wed', 6, 0]], totals: [11, null, 6],
-      nowhere: ['777'], whyNot: ['hidden', 'hidden'], lengths: [1, 0, 0.55], summarySums: [14, 3],
+      nowhere: ['777', '781'], whyNot: ['hidden', 'hidden'], lengths: [1, 0, 0.55], summarySums: [14, 3],
       summaryPartial: [[2, 3], [2, 3]],
     }),
     split('a-hidden-part-drops-the-host-total', 'bars', {
@@ -209,10 +212,10 @@ export const recordChartSuite: ConformanceVectorSuite = {
       summarySums: [18, 3],
     }),
     split('a-hidden-record-drops-the-host-total', 'bars', {
-      values: [[8, 3], [4, 777], [6, 0]], texts: hostTotal, absences: [null, { hidden: true }, null],
+      values: [[8, 3], [4, 77777], [6, 0]], texts: [null, ['4', '77,777', '77781'], null], absences: [null, { hidden: true }, null],
     }, {
-      rows: [['Mon', 8, 3], ['Tue', null, null], ['Wed', 6, 0]], totals: [11, null, 6], nowhere: ['777', '781'],
-      lengths: [1, 0, 0.55], summarySums: [14, 3],
+      rows: [['Mon', 8, 3], ['Tue', null, null], ['Wed', 6, 0]], totals: [11, null, 6], nowhere: ['77777', '77,777', '77781'],
+      lengths: [1, 0, 0.55], summarySums: [14, 3], drawnLonger: [],
     }),
     split('a-record-with-no-total-drops-the-host-total', 'bars', {
       values: [[8, 3], null, [6, 0]], texts: [null, ['', '', '9.9k'], null],
@@ -291,7 +294,15 @@ export const recordChartSuite: ConformanceVectorSuite = {
     }, {
       rows: [['Mon', 8], ['Tue', null], ['Wed', 6]], nowhere: ['777'],
     }),
-    split('a-wording-that-is-not-a-list-is-none', 'bars', { values: whole, texts: ['999', null, null] }, {
+    // Wed has a list too, with no item that says hidden: its number is shown.
+    ...([['', 'bars'], ['-on-columns', 'columns'], ['-on-a-line', 'line'], ['-on-parts', 'parts']] as const).map(([on, form]) =>
+      split(`a-hidden-item-hides-a-readable-value${on}`, form, {
+        partLabels: form === 'bars' || form === 'columns' ? [] : names,
+        values: [8, 777, 6], absences: [null, [null, { hidden: true }], [{ reason: 'unknown' }]],
+      }, {
+        rows: [['Mon', 8], ['Tue', null], ['Wed', 6]], whyNot: ['hidden'], nowhere: ['777'],
+      })),
+    split('a-wording-that-is-not-a-list-is-none', 'bars',{ values: whole, texts: ['999', null, null] }, {
       rows: wholeRows, totals: [11, 5, 6], nowhere: ['999'],
     }),
     split('a-list-of-wordings-is-none-on-a-line', 'line', { values: plain, texts: [['999', '998'], null, null] }, {

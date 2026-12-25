@@ -19,7 +19,8 @@ export const samples = [
   'writes a number that is not finite as it comes', 'drops a zero or a no', 'puts the action before the state word',
   'falls back to the other address when one is refused', 'takes action-href over actionLink',
   'makes no link from a link object', 'links a script address', 'leads away without showing where',
-  'refuses another site', 'takes false for no link given',
+  'refuses another site', 'takes false for no link given', 'uses action-href when a link object gives no address',
+  'leaves a refused address clickable', 'blocks script addresses only',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -64,7 +65,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
 
   const word = a.action ?? '';
   const refused = p.actionLink?.state === 'refused' && !is('links a refused address');
-  const fromObject = p.actionLink?.state === 'absent' ? undefined : p.actionLink?.href ?? '/reviews/7';
+  // A refused link comes without its address; the stand-in is what a part that links it anyway would use.
+  const fromObject = p.actionLink?.state === 'absent' ? undefined
+    : p.actionLink?.href ?? (p.actionLink?.state === 'refused' ? '/reviews/7'
+      : is('uses action-href when a link object gives no address') ? a['action-href'] : undefined);
   const fallsBack = refused && is('falls back to the other address when one is refused');
   let address = p.actionLink && !fallsBack ? fromObject : a['action-href'];
   if (p.actionLink && is('takes action-href over actionLink')) address = a['action-href'] ?? address;
@@ -73,7 +77,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const web = resolved !== undefined && (resolved.protocol === 'http:' || resolved.protocol === 'https:');
   const away = web && resolved.origin !== page.origin;
   const linked = word !== '' && address !== undefined && (!refused || fallsBack)
-    && (web || is('links a script address'))
+    && (web || is('links a script address')
+      || (resolved!.protocol !== 'javascript:' && is('blocks script addresses only')))
     && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'))
     && !(away && is('refuses another site'));
   const dead = !linked && is('draws a button that leads nowhere') && (word !== '' || address !== undefined);
@@ -130,7 +135,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     actionWords: wordShown ? shown : '',
     actionPieces: is('names the action piece as a link too') ? ['action', 'link'] : ['action'],
     rowPressIsLink: !is('follows the title from a script on the row'),
-    pressAction: covered || inside || heard ? a.href : is('sends the action to the record') ? (a.href ?? null) : address ?? null,
+    // Without a link a press follows nothing.
+    pressAction: covered || inside || heard ? a.href : is('sends the action to the record') ? (a.href ?? null)
+      : linked || is('leaves a refused address clickable') ? address ?? null : null,
     pressRowSafe: presses.filter((press) => !press.inActionBox).every((press) => !press.followsAction),
     nested: inside,
     actionClear: points.filter((point) => point.inShape).every((point) => point.toAction),

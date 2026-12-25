@@ -44,7 +44,8 @@ export const samples = [
   'counts the values left out of a hidden record', 'says an entry of a hidden record is unreadable',
   'shows what was given beside a hidden entry', 'reads a wording that is not a list on a split chart',
   'reads a list of wordings where the chart is not split', 'names a mark that is not there',
-  'says a hidden part is unreadable',
+  'says a hidden part is unreadable', 'shows a number beside a hidden item',
+  'takes any list in absences as hidden',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -106,6 +107,9 @@ export function runVector(
       const hidden = (Array.isArray(said) ? said : [said]).some((e) => e?.hidden === true || e?.reason === 'hidden');
       // A list is not a value here. What was given may be shown, never where an entry says hidden.
       if (Array.isArray(value)) return [label, hidden && fault === 'shows what was given beside a hidden entry' ? String(value) : null];
+      // An item that says hidden hides the whole value, also one that could be read.
+      if (hidden && fault !== 'shows a number beside a hidden item') return [label, null];
+      if (Array.isArray(said) && fault === 'takes any list in absences as hidden') return [label, null];
       const own = p.texts?.[i] as unknown;
       const read = typeof own === 'string'
         || (own !== undefined && own !== null && fault === 'reads a list of wordings where the chart is not split');
@@ -115,6 +119,7 @@ export function runVector(
     return {
       keys: 0,
       rows,
+      whyNot: rows.flatMap(([, value]) => (value === null ? ['hidden'] : [])),
       nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),
     };
   }
@@ -381,14 +386,16 @@ export function runVector(
     firstColourAgain: !is('gives a seventh part a colour of its own'),
     signOrName: JSON.stringify([smallEach, namedOnce]) === JSON.stringify([dueEach, dueOnce])
       && (!dueOnce.length || saysWhere),
-    // A driver measures each stack: longer than its total by more than a pixel is what must be said.
-    longerSaid: JSON.stringify(records.filter((r) => {
-      if (r.total === null) return false;
+    // A driver measures each stack. One longer than its total by more than a pixel must be said, one that is not longer
+    // must not be, and in between either is right.
+    longerSaid: records.every((r) => {
+      if (r.total === null) return true;
       const due = (r.total / longest) * plot;
       const stack = tooShort.includes(r) ? r.cells.filter((c) => c.value !== null && c.value > 0).length * smallest
         : kind === 'marks on whole pixels' ? Math.round(due) : due;
-      return stack - due > 1;
-    }).map((r) => r.label)) === JSON.stringify(is('does not say that a record is drawn longer') ? [] : tooShort.map((r) => r.label)),
+      const said = !is('does not say that a record is drawn longer') && tooShort.includes(r);
+      return said ? stack > due : stack - due <= 1;
+    }),
     patternsClear: !is('draws patterns that differ only in the width of stripes'),
     signsMatch: !(is('tells the parts apart by colour alone')
       || (signsChange && (is('keeps the old key when the marks change to patterns')

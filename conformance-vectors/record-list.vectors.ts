@@ -65,17 +65,24 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('absent-action-link-is-no-action', { action: 'Review' }, { actionLink: { kind: 'address', state: 'absent' } }, {
       tabStops: [], noText: ['Review'],
     }),
+    row('a-link-object-without-an-address-is-no-action', review, {
+      actionLink: { kind: 'record', state: 'resolved', standard: 'review', id: '7' },
+    }, { tabStops: [], noText: ['Review'] }),
     row('no-word-no-action', { action: '', 'action-href': '/reviews/7' }, {}, { tabStops: [] }),
     row('refused-action-says-so', review, { actionLink: { kind: 'address', state: 'refused', reason: 'policy' } }, {
-      tabStops: [], text: ['Review'], saysRefused: true,
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
     }),
     row('refused-by-false-says-so', review, { actionLink: false }, {
-      tabStops: [], text: ['Review'], saysRefused: true,
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
     }),
     row('action-link-wins-over-action-href',review, {
       actionLink: { kind: 'record', state: 'resolved', href: '/reviews/9', standard: 'review', id: '9' },
     }, { tabStops: [own], pressAction: '/reviews/9' }),
-    row('script-address-is-no-link', { action: 'Review', 'action-href': 'JavaScript:void(0)' }, {}, { tabStops: [] }),
+    row('script-address-is-no-link', { action: 'Review', 'action-href': 'JavaScript:void(0)' }, {}, {
+      tabStops: [], pressAction: null,
+    }),
+    row('mail-address-is-no-link', { action: 'Review', 'action-href': 'mailto:review@example.invalid' }, {}, { tabStops: [] }),
+    row('data-address-is-no-link', { action: 'Review', 'action-href': 'data:text/plain,review' }, {}, { tabStops: [] }),
     row('another-site-shows-its-origin', { action: 'Review', 'action-href': '//other.example/reviews/7' }, {}, {
       tabStops: [own], text: ['https://other.example'],
     }),
