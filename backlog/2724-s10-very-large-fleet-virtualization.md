@@ -3,11 +3,13 @@ bornAs: xpm9rzu
 kind: story
 size: 3
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2721", "2719", "2722"]
 scope: ["plateau-app:src/feature-tracker/scan-virtual.ts", "plateau-app:src/feature-tracker/scan.ts"]
 dateOpened: "2026-07-27"
 preparedDate: "2026-08-15"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -164,3 +166,7 @@ row-creation call `plateau-app:src/feature-tracker/scan-virtual.ts` wires into) 
 until S1b ships — named as Task 1 above rather than guessed. This card is ready to hand to a builder the
 moment `#2721`/`#2722` resolve; it is not ready to build before then, and nothing in this prep should be
 read as saying otherwise.
+
+## Closed (2026-12-25)
+
+The feature screen was redrawn for the current Plateau. The Backlog page already handles long lists ("Show more").

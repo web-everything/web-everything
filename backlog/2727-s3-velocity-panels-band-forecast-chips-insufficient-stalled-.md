@@ -4,7 +4,7 @@ kind: story
 size: 5
 parent: "2705"
 status: open
-blockedBy: ["2725", "2686", "2719"]
+blockedBy: ["2721", "2686", "2719"]
 scope: ["plateau-app:src/feature-tracker/velocity.ts", "plateau-app:src/feature-tracker/velocity.css"]
 dateOpened: "2026-07-27"
 tags: []
@@ -259,3 +259,18 @@ filed separately rather than worked around: `we:backlog/3132-decide-the-section-
 supersede the two PROPOSED interfaces with the real ones (task 1 above), and re-run item 9 (independent
 review) before claiming it build-ready. Item 9 has not run and cannot meaningfully run yet — there is
 nothing to independently review until the PROPOSED interfaces are replaced with grounded ones.
+
+## Step of the redrawn feature screen (2026-12-25): 3 of 4, pace and date
+
+Also takes the forecast from 2718 and the demands of 2732 (burn-up and honest forecast), as written in backlog/2718 and backlog/2732. Finished per week over 12 weeks, parts added beside it, a date range only within the limits of ruling 2719; if parts are added faster than finished, no date. The reader leaves out items finished over 90 days ago, so it has to send counts per week for each feature.
+
+## Checks this step keeps
+
+These are things to test. They add no merge gate of their own: the view files are on the light path (operator setting plateau.deliveryPath.light, 2026-12-19). The required `test` check stays, and CI, credentials, deploys and merge-path files stay on the full path. A failed check, or a difference from the drawing, opens a fix owned by the Plateau lead.
+
+- Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
+- Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
+- After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; no automatic check compares this screen yet (item 2811 covers the console board only).
+- No forecast or date is shown where all parts are resolved or the data does not support one (from 2722).
+- A change to the approved look is still an explicit commit a person approved, never silent.
+- The reader change (weekly counts) is outside the light path and lands on the full path.

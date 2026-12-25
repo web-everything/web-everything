@@ -3,10 +3,12 @@ bornAs: x6x0kxz
 kind: story
 size: 2
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2691", "2998", "2721", "2732", "2726", "2729", "2723"]
 scope: ["plateau-app:tests/visual/baselines/", "plateau-app:src/feature-tracker/feature-tracking.baselines.ts"]
 dateOpened: "2026-07-27"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -26,3 +28,7 @@ Re-anchors existing yes cases to the feature tier (no new render).
 
 ## Acceptance
 The five #2691-touched surfaces are re-baselined together in both themes; the refreeze is an explicit approved-design-change commit (never silent); the post-refreeze golden-master passes; conformance now means feature-tier conformance. This is a human-approved design-change gate (R7).
+
+## Closed (2026-12-25)
+
+The feature screen was redrawn for the current Plateau. No baseline and no feature tier are needed.

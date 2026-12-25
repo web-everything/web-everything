@@ -71,3 +71,7 @@ Source and proposed artifact filenames (handoff references are by name only):
 2026-11-20-ship-benchmark.md
 D7-xrwfs5j.md
 ```
+
+## Ruled, not yet written down (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D7. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.

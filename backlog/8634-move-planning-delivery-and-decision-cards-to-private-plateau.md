@@ -72,3 +72,7 @@ backlog-split.md
 ## Stays open (checked 2026-12-25)
 
 This decision is still open and concerns keeping private and business cards out of public repositories.
+
+## Ruled, not yet written down (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D18. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.

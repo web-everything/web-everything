@@ -4,7 +4,7 @@ kind: story
 size: 5
 parent: "2676"
 status: open
-blockedBy: ["2726", "3123"]
+blockedBy: ["2721", "3123"]
 dateOpened: "2026-07-26"
 tags: []
 ---

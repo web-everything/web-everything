@@ -3,10 +3,13 @@ bornAs: xxmgsqq
 kind: story
 size: 5
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2727", "2718"]
 scope: ["plateau-app:src/feature-tracker/burnup.ts", "plateau-app:src/feature-tracker/burnup.css", "plateau-app:src/feature-tracker/forecast.ts"]
 dateOpened: "2026-07-27"
+closedReason: duplicate
+closedInto: "2727"
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -27,3 +30,7 @@ M4–M7 (+M8 spec); M18–M21 (+M22/M23 spec); K4.
 
 ## Acceptance
 A gated feature caps at the ceiling with a hatched band labelled `gated · no date`, NO date on gated points; M6 draws the delivered curve only with an honest note + own baseline; on-track projects to total; hatch-over-solid is colourblind-distinct; matches baseline in both themes; the honest-forecast DOM guard passes (no date on any blk/gated projection endpoint); chart-anchor conformance.
+
+## Merged (2026-12-25)
+
+Merged into 2727, a step of the redrawn feature screen. Its demands are kept there.

@@ -61,3 +61,7 @@ D13-xcwzfo3.md
 everstandards-format-2026-11-20.md
 longshore-end-state-2026-11-20.md
 ```
+
+## Ruled, not yet written down (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D13. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.

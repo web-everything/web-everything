@@ -3,10 +3,13 @@ bornAs: xvo15ow
 kind: story
 size: 5
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2725", "2718"]
 scope: ["plateau-app:src/feature-tracker/dag.ts", "plateau-app:src/feature-tracker/dag.css"]
 dateOpened: "2026-07-27"
+closedReason: duplicate
+closedInto: "2723"
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -26,3 +29,7 @@ S5, S6; M34–M37 (+M38 spec).
 
 ## Acceptance
 DAG, lead, and ranked table agree on gated features + pts (contradiction test); an isolated node is honest; +N-more is faithful; cross-nav opens the target; M37 renders the cycle card (not a broken graph) with its own baseline; matches baseline in both themes; chart-anchor conformance.
+
+## Merged (2026-12-25)
+
+Merged into 2723, a step of the redrawn feature screen. Its demands are kept there.

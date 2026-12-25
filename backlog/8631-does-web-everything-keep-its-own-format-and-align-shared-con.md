@@ -86,3 +86,7 @@ everstandards-format-2026-11-20.md
 - Files: we:backlog/8631-does-web-everything-keep-its-own-format-and-align-shared-con.md
 - Test: none; the ruling is recorded on the card.
 - Waits for: the operator's ruling (the card is prepared with defaults; check existing rulings before asking).
+
+## Ruled, not yet written down (recorded 2026-12-25)
+
+The operator ruled this on 2026-11-21: standards decision D9, option b. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.

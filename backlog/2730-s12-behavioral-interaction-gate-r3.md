@@ -3,10 +3,12 @@ bornAs: x09lsj3
 kind: story
 size: 3
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2725", "2729", "2723", "2724"]
 scope: ["plateau-app:src/feature-tracker/feature-tracking.behavior.test.ts"]
 dateOpened: "2026-07-27"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -25,3 +27,7 @@ Behavioral coverage — no new render.
 
 ## Acceptance
 Every interaction above is asserted to actually fire (not just present in DOM); runs green in jsdom (or Playwright against the running :4000 dev server, never restarted); the window-edge case passes.
+
+## Closed (2026-12-25)
+
+The feature screen was redrawn for the current Plateau. Each step brings its own tests.

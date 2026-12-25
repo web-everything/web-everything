@@ -526,4 +526,4 @@ Shipped: dismissal (https://github.com/chalbert/plateau-app/pull/194), deep link
 - Gets: A shared link opens the right item on real data, not sample data. On a phone the page does not zoom-lock or slide sideways. You can move between the two work views.
 - Files: plateau:src/wip/glance/glance-mount.ts, plateau:src/wip/, plateau:index.html, plateau:tests/e2e/wip-deeplink.spec.ts
 - Test: A link followed before live data arrives resolves after it arrives; phone-size browser check for sideways scroll and navigation.
-- Waits for: Nothing for 5593, 4997, 4984 and 5377. Phone Flow waits on 4894 and 4900. Open question: whether new work goes on the old work view or the new shell.
+- Waits for: Nothing for 5593, 4997, 4984 and 5377. Phone Flow waits on 4894 and 4900. New work goes into the new shell, not the old work view.

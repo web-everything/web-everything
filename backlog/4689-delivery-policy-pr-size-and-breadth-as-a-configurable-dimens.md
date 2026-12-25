@@ -28,4 +28,4 @@ A non-test line limit is enforced (we:scripts/lib/pr-size-admission.mjs, we:scri
 - Gets: A job too big in files, lines or areas is split or refused before it starts, and you can see which limit applied.
 - Files: we:scripts/lib/pr-size-settings.mjs, we:scripts/lib/pr-size-admission.mjs, we:scripts/pr-size-settings.json, we:skills-src/conveyor/prepare-item-worker-brief.md, a settings view in plateau-app (not yet chosen)
 - Test: Extend we:scripts/lib/__tests__/pr-size-admission.test.mjs with file and area limits, per-project defaults and a split case shaped like the 63-file pull request.
-- Waits for: The choice of what happens over the limit (split at prepare, or refuse with a proposed split) and the limit values.
+- Waits for: Decisions rules it (split or refuse, and the limits). The designer review policy page and Longshore policy work touch it.

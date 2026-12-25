@@ -4,7 +4,7 @@ kind: story
 size: 3
 parent: "2705"
 status: open
-blockedBy: ["2721", "2718"]
+blockedBy: ["2721"]
 scope: ["plateau-app:src/feature-tracker/banner.ts", "plateau-app:src/feature-tracker/banner.css", "plateau-app:src/feature-tracker/mount.ts"]
 relatedTo: ["2705", "2718", "2719", "2721", "2729", "3136"]
 dateOpened: "2026-07-27"
@@ -345,3 +345,17 @@ revised recommendation. Confidence after fixes: **High** — every citation into
 `plateau-app:src/backlog-view/lane-board.ts` and the fetched v3 artifact held up, the render-order-bug claim
 is real and precisely located, and the two substantive defects found were both logic/citation errors
 corrected before landing, not premise failures.
+
+## Step of the redrawn feature screen (2026-12-25): 2 of 4, what to start first
+
+Also takes the demands of 2729 (what waits on what, ranked), as written in backlog/2729. The wait is counted through the whole chain and shown the same on every item page; a banner appears when one item holds 25% or more; a circle of blockers is named and gets no order.
+
+## Checks this step keeps
+
+These are things to test. They add no merge gate of their own: the view files are on the light path (operator setting plateau.deliveryPath.light, 2026-12-19). The required `test` check stays, and CI, credentials, deploys and merge-path files stay on the full path. A failed check, or a difference from the drawing, opens a fix owned by the Plateau lead.
+
+- Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
+- Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
+- After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; no automatic check compares this screen yet (item 2811 covers the console board only).
+- Choosing an item in the ranking selects the target; the banner jump opens what the blocker holds (from 2730).
+- A change to the approved look is still an explicit commit a person approved, never silent.

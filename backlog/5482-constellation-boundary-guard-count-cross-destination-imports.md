@@ -30,3 +30,7 @@ Add a check:standards rule that reads the ownership map and counts import edges 
 - Files: we:scripts/lib/constellation-boundary.mjs (new), we:scripts/lib/__tests__/constellation-boundary.test.mjs (new), we:config/constellation-boundary-allowlist.json (new), we:scripts/check-standards-rules.mjs, we:scripts/check-standards.mjs
 - Test: npm run check:standards fails on a scratch import from a standard path into a delivery path and passes without it; a test shows the count can only go down.
 - Waits for: a yes that the split epic 5488 still stands (the backlog sweep lists it as overtaken). Its own blocker 5481 is resolved.
+
+## Stays open (2026-12-25)
+
+The split route changed (standards decision D1) and the old delivery code is frozen. Closing this was proposed, but nothing else refuses a new import from standards code into delivery code, so the card stays until that code is deleted or the check is replaced.

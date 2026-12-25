@@ -2,10 +2,12 @@
 bornAs: x3hbiy3
 kind: decision
 parent: "2705"
-status: open
+status: closed
 dateOpened: "2026-08-15"
 preparedDate: "2026-08-15"
 relatedTo: ["3136"]
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -139,3 +141,7 @@ Care level: `elevated` (system machinery feeding a 24-open-child epic; predicted
 | security#1 | security | static-review | No untrusted input, secret, auth, or file/network path is left unguarded and the trust boundary is not widened — anything touching those earns an explicit security check. |
 | simplicity#1 | simplicity | static-review | The change is the smallest one that solves the problem — it reuses what already exists and adds no dead code or needless abstraction. |
 | standards-conformance#1 | standards-conformance | static-review | The change follows this repo's conventions and platform-native defaults, and does not diverge from a ratified standard or placement rule. |
+
+## Closed (2026-12-25)
+
+The feature screen was redrawn as one page; no two panels share a row, so the question has no subject left.

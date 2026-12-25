@@ -1,7 +1,6 @@
 ---
 kind: epic
 status: open
-ongoing: true
 dateOpened: "2026-06-20"
 tags: []
 relatedReport: reports/2026-07-01-program-parity-loop.md
@@ -35,3 +34,7 @@ token/intent scaffold alone is a **stub**, not a covered target.
 ## Stays open (checked 2026-12-25)
 
 All nine listed children are resolved, but it is marked ongoing and a person would still get parity checks against new releases of the copied design systems (unsure, so keep).
+
+## What is left (2026-12-25)
+
+The other child items are resolved and each of the five targets has its gap list under we:reports/. The one thing never done is comparing the flavours with the real design systems by picture and structure: item 8764. This epic closes when that does; it is no longer held open as ongoing work.

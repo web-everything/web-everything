@@ -3,10 +3,12 @@ bornAs: xz7aent
 kind: story
 size: 3
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2720"]
 scope: ["plateau-app:tests/visual/baselines/", "plateau-app:src/feature-tracker/feature-tracking.baselines.ts", "plateau-app:src/feature-tracker/feature-tracking.golden.test.ts"]
 dateOpened: "2026-07-27"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -27,3 +29,7 @@ Baseline infra for all yes cases (no new render).
 
 ## Acceptance
 Baselines exist for every yes state in both themes + both viewports; the missing-baseline-hard-fail rule is encoded; chart-anchor semantics are documented + machine-checked; the golden-master spot-check is runnable per milestone.
+
+## Closed (2026-12-25)
+
+The feature screen was redrawn for the current Plateau. The old picture is replaced; no automatic check compares the feature screen with its drawing yet; item 2811 covers the console board only.
