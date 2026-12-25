@@ -3,7 +3,9 @@ bornAs: xllcgox
 kind: story
 size: 2
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 blockedBy: ["4065", "4077", "4045"]
 scope: ["we:scripts/operations/operator-queue.mjs"]
 dateOpened: "2026-09-24"
@@ -27,3 +29,7 @@ health process is one more daemon under it. This slice adds only what the skepti
 1. **Executable** — a test with a frozen last-tick stamp and a fresh heartbeat makes the outside check
    alert; it fails before this lands.
 2. **Live proof** — pausing the health tick on the running fleet raises the outside alert within 3 intervals.
+
+## Closed 2026-12-24 (backlog review)
+
+The ruled outside heartbeat check is carried by open item 4045, including a heartbeat that moves while dispatch stalls; no observed fault here.

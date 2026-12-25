@@ -2,9 +2,11 @@
 bornAs: xwuaosl
 kind: task
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs", "we:scripts/lib/daemon-self-sync.mjs", "we:scripts/conveyor/__tests__/sim/scenario.mjs"]
 dateOpened: "2026-09-24"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -15,3 +17,7 @@ we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs — both A
 ## Done when
 
 1. **Executable** — `node we:scripts/readiness/heavy-admission.mjs run -- npx vitest run we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs` currently fails (`A1`/`A2` both read `undefined` where `true` is expected) and must pass, reproducibly, both standalone and inside the full `test` CI job.
+
+## Resolved 2026-12-24 (backlog review)
+
+Both scenarios are updated and listed in the blocking CI integration tier (we:vitest.integration.config.ts); not re-run here.

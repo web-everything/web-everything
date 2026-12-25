@@ -2,7 +2,9 @@
 bornAs: xx01mzs
 kind: story
 size: 1
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/run.mjs", "we:scripts/operations/__tests__/run*.test.mjs", "we:scripts/operations/__tests__/file-item-cli.test.mjs"]
 dateOpened: "2026-10-01"
 preparedDate: "2026-10-16"
@@ -60,3 +62,7 @@ Capture the real child process's exit status, stdout, stderr, and fixture filesy
 ## Follow-ups
 
 No prerequisite design fork remains. A policy for stderr across all operations or all refusal kinds, and any change to resume guidance for immutable invalid inputs, would be separate work. Neither is necessary to expose this writer refusal correctly.
+
+## Closed 2026-12-24 (backlog review)
+
+Refusal reason is already printed (the card's own probe); only the output stream is left.

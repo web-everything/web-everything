@@ -3,7 +3,9 @@ bornAs: xdu61tj
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/build-dispatch-daemon.mjs", "we:skills-src/conveyor/__tests__/build-dispatch-daemon.test.mjs", "we:scripts/conveyor/tick-core.mjs", "we:scripts/conveyor/__tests__/tick-core.test.mjs"]
 dateOpened: "2026-09-30"
 preparedDate: "2026-10-02"
@@ -57,3 +59,7 @@ Capture the source-matrix failure before repair, including the prior count, reti
 ## Follow-ups
 
 None required for this prevention slice. Durable retry history across daemon restarts, changes to retry/hold policy, and other dispatch families are outside this item's existing in-session attempt contract. If the harness exposes a separate defect, record its evidence for a follow-up rather than expanding this patch into a general retry redesign.
+
+## Closed 2026-12-24 (backlog review)
+
+Retry-count tests on the frozen build daemon; no observed fault.

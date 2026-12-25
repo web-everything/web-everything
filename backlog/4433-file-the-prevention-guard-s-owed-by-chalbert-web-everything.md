@@ -3,7 +3,9 @@ bornAs: xn2tkkx
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/build-dispatch-policy.mjs", "we:scripts/conveyor/__tests__/build-dispatch-policy.test.mjs"]
 dateOpened: "2026-09-28"
 tags: []
@@ -21,3 +23,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#2
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Rule text and branch coverage on the frozen build-dispatch policy.

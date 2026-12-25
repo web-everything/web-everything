@@ -3,7 +3,9 @@ bornAs: xdef7xx
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/land-advance-io.mjs", "we:scripts/operations/land-advance-repair.mjs"]
 dateOpened: "2026-09-20"
 tags: []
@@ -16,3 +18,7 @@ FROM the handlers-1 result (2026-09-20). (1) The dispatch-fix and dispatch-revie
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Hardening and open follow-ups on the frozen land-advance fix dispatcher; nothing shown to stop or wrongly allow a merge.

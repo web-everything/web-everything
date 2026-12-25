@@ -3,7 +3,9 @@ bornAs: x8wzvm7
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 relatedTo: ["3752", "3727", "3730", "3279"]
 scope: ["we:scripts/operations/review-dispatch.mjs", "we:scripts/operations/review-dispatch-wrapper.mjs", "we:scripts/operations/dispatch-lane-io.mjs", "we:scripts/operations/run.mjs"]
 dateOpened: "2026-09-21"
@@ -33,3 +35,7 @@ The orchestrator runs `node we:scripts/operations/review-dispatch.mjs` (a plain 
 
 1. **Executable** — `node we:scripts/operations/run.mjs review-dispatch --pr=<N> --repo=chalbert/web-everything --json` (dry run by default) resolves the operation and prints its plan; today it fails with an unknown operation (`review-dispatch` is not in `we:scripts/operations/run.mjs`). A test in the operations suite asserts the three steps (read, plan, effect), that the effect reuses `defaultSpawnAgent` rather than a second spawn, and that a second dispatch for the same PR while one is in flight is refused by the run-record guard.
 2. **Probed live** — one real review dispatched through the operation appears in `node we:scripts/operations/run.mjs runner-activity` as an in-flight dispatch.
+
+## Closed 2026-12-24 (backlog review)
+
+Daemon reviews now run as recorded jobs (we:scripts/operations/review-job.mjs); the operations-only goal stays under open epic 3029.

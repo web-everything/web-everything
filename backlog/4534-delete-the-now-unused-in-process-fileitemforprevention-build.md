@@ -2,7 +2,9 @@
 bornAs: xwtj36n
 kind: task
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/review-loop-cli.mjs"]
 dateOpened: "2026-09-29"
 tags: []
@@ -18,5 +20,9 @@ tags: []
    `fileItemForPrevention`/`buildFileItemArgv`, then both exports and their dedicated `describe` blocks are
    deleted and the file's existing suite still passes:
    ```
-   npx vitest run scripts/operations/__tests__/review-loop-cli.test.mjs
+   npx vitest run we:scripts/operations/__tests__/review-loop-cli.test.mjs
    ```
+
+## Closed 2026-12-24 (backlog review)
+
+Tidiness whose premise no longer holds: we:scripts/operations/file-held-cards.mjs now imports the function to be deleted.

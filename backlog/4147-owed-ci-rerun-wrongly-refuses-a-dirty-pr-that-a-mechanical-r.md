@@ -2,9 +2,11 @@
 bornAs: xudx8ff
 kind: task
 parent: "4075"
-status: open
+status: resolved
 scope: ["we:scripts/conveyor/reconcile-core.mjs", "we:scripts/conveyor/__tests__/reconcile-core.test.mjs"]
 dateOpened: "2026-09-25"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -15,3 +17,7 @@ we:scripts/conveyor/reconcile-core.mjs's ci-red branch refuses owed-ci-rerun (de
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Fixed: a PR with merge conflicts now skips the rerun refusal (we:scripts/conveyor/reconcile-core.mjs, the mergeDirty check).

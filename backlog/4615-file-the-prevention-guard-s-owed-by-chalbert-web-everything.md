@@ -3,7 +3,9 @@ bornAs: xorgh7m
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/reconcile-pass.mjs", "we:scripts/lib/__tests__/gh-throttle.priority.test.mjs", "we:scripts/conveyor/health-watch.mjs", "we:scripts/conveyor/__tests__/reconcile-pass.test.mjs", "we:scripts/conveyor/__tests__/health-watch.test.mjs"]
 dateOpened: "2026-09-30"
 tags: []
@@ -23,3 +25,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#3
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Added tests and lint ideas on frozen pass reporting and throttling.

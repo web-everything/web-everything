@@ -3,7 +3,9 @@ bornAs: x8i6rsg
 kind: story
 size: 5
 parent: "3718"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 relatedTo: ["3723", "3724", "3722"]
 scope: ["we:scripts/operations/decisions-in-flight.mjs", "we:scripts/operations/decisions-in-flight-io.mjs", "we:.claude/commands/wip.md", "we:.claude/commands/status.md", "we:scripts/operations/__tests__/decisions-in-flight.test.mjs"]
 dateOpened: "2026-09-19"
@@ -43,3 +45,7 @@ The operation reports what bears and what is ready. It does not decide what the 
 1. **Executable** — `npx vitest run we:scripts/operations/__tests__/decisions-in-flight.test.mjs` passes; its cases fail before: a decision in an in-flight item's transitive `blockedBy` chain is reported as **blocks**; a parent epic's decision as **frames**; a prepared decision with parsed forks is ready and an unprepared one is not; a decision prepared on an open PR carries the "pending on PR" annotation; ranking follows class then leverage; the same fixture yields the same output twice; no second card parser exists (a test asserts it imports the shared record builder).
 2. **Probed live** — with the real repo state, the operation lists #3675 as bearing on the work that references it, "pending on PR" before that PR merges and "ready to ratify" after, with no model in the path.
 3. `we:.claude/commands/wip.md` and `we:.claude/commands/status.md` print the operation's output verbatim, and the reconciled deployed copy has no content the source lacks.
+
+## Closed 2026-12-24 (backlog review)
+
+New reporting operation; the operator goal (take this judgment off the session) stays carried by open epic 3718.

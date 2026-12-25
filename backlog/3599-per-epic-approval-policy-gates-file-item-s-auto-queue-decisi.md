@@ -3,7 +3,9 @@ bornAs: xeiyft0
 kind: story
 size: 3
 parent: "3598"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/file-item.mjs", "we:scripts/operations/file-item-io.mjs", "we:scripts/operations/__tests__/file-item.test.mjs", "we:docs/agent/backlog-workflow.md"]
 dateOpened: "2026-09-07"
 tags: []
@@ -62,3 +64,7 @@ Extends we:scripts/operations/file-item.mjs's planQueueing (currently: refuse to
   into `plan.launch` the moment `openBlockers` hits 0. This means gating at file-item's own clear-time (this
   slice's only change) is sufficient for v1 — no separate "re-check on unblock" mechanical pass is needed,
   because none exists today for the ungated case either.
+
+## Closed 2026-12-24 (backlog review)
+
+New queue approval feature; the operator goal behind it stays in open epic 3598.

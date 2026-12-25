@@ -2,7 +2,9 @@
 bornAs: x7bm6nd
 kind: story
 size: 2
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/build-dispatch-daemon.mjs", "we:skills-src/conveyor/__tests__/build-dispatch-daemon.test.mjs"]
 dateOpened: "2026-10-02"
 preparedDate: "2026-10-03"
@@ -64,3 +66,7 @@ Frozen/non-extensible objects, read-only timing properties, hostile proxies, and
 - Corrected premise: the secondary TypeError masks the original failure and drops timings; this is not evidence that the daemon process terminates. `we:skills-src/conveyor/verify-daemon.mjs:103-116` catches tick failures, and `we:skills-src/conveyor/build-dispatch-daemon.mjs:1495-1499` labels them non-fatal and reports timings.
 - Observed with a direct Node import of the real `runBuildDispatchTick` and an injected asynchronous `planTick`: string, null, and undefined each produced a TypeError at the timing assignment with no timings. An ordinary Error retained identity and received `timings.phases.planTick.calls === 1`. This confirms the goal remains undelivered; the correction narrows the claimed failure mode without changing the goal.
 - Source evidence: `we:scripts/lib/phase-timer.mjs` records asynchronous failures via `finally` and synchronous failures via its catch before rethrowing. The fault is the daemon's attachment boundary, not missing measurement. Preparation edits only this card; stamping and delivery checks remain owned by the runner.
+
+## Closed 2026-12-24 (backlog review)
+
+Hardening of the frozen build dispatcher; a failed tick is already caught and reported, so only the error detail is lost.

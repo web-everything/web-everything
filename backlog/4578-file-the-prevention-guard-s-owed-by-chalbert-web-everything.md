@@ -3,7 +3,9 @@ bornAs: xmy3u7x
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/guard-1c-mutation-check.mjs", "we:scripts/conveyor/__tests__/session-reaper.test.mjs", "we:scripts/conveyor/__tests__/guard-1c-mutation-check.test.mjs"]
 dateOpened: "2026-09-30"
 preparedDate: "2026-10-02"
@@ -63,3 +65,7 @@ Run Node on `we:scripts/conveyor/guard-1c-mutation-check.mjs` using its WE-relat
 ## Follow-ups
 
 No prerequisite policy decision or additional item is needed. Broader adoption of the fixture factory across other transcript consumers can be considered separately if a second-file consumer needs it; this item keeps the factory and its tests together in `we:scripts/conveyor/__tests__/session-reaper.test.mjs`. Production parser tolerance, reaper policy, and support for other transcript formats remain outside this prevention scope.
+
+## Closed 2026-12-24 (backlog review)
+
+Tests and a mutation check on frozen session-cleanup code; no observed fault.

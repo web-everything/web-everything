@@ -3,7 +3,9 @@ bornAs: xkm60e4
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/readiness/conveyor-state.mjs", "we:scripts/readiness/__tests__/conveyor-state.test.mjs", "we:scripts/__tests__/lane-pool-status-leased-only.test.mjs"]
 dateOpened: "2026-09-28"
 preparedDate: "2026-09-30"
@@ -63,3 +65,7 @@ Each case fails RED when run against the UNMODIFIED `we:scripts/readiness/convey
 ## Done when
 
 1. **Executable** — `npx vitest run conveyor-state.test lane-pool-status-leased-only -t "read contract|omitted set"` fails when run against the unmodified `we:scripts/readiness/conveyor-state.mjs` (new tests only) and passes once the exports land.
+
+## Closed 2026-12-24 (backlog review)
+
+Added contract tests on delivery pool-status reading; no observed fault.

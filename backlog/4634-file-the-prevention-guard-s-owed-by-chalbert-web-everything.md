@@ -3,7 +3,9 @@ bornAs: xz6ppko
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/build-dispatch-daemon.mjs", "we:skills-src/conveyor/__tests__/build-dispatch-daemon.test.mjs", "we:scripts/operations/probation-build-run.mjs", "we:scripts/conveyor/prepare-failure-policy.mjs", "we:docs/agent/testing.md", "we:scripts/operations/__tests__/probation-build-run.test.mjs", "we:scripts/conveyor/__tests__/prepare-failure-policy.test.mjs"]
 dateOpened: "2026-09-30"
 preparedDate: "2026-10-02"
@@ -91,3 +93,7 @@ RED today:
 
 - Strict 100% line coverage for `runBuildDispatchTick` (guard #9): v8 thresholds apply per file, not per function, so this needs a design (extract the tick into its own file, or a custom branch-hit check). File as its own backlog item when building this one.
 - Generalise guard #3 into a classifier-evidence lint for any future cause label.
+
+## Closed 2026-12-24 (backlog review)
+
+Hardening and tests on frozen preparation failure handling; no observed fault.

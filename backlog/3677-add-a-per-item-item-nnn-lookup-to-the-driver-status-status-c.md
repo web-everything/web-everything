@@ -2,7 +2,9 @@
 bornAs: xuwbjb4
 kind: task
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/driver-status.mjs", "we:scripts/conveyor/__tests__/driver-status.test.mjs"]
 dateOpened: "2026-09-14"
 tags: []
@@ -22,3 +24,7 @@ we:scripts/conveyor/driver-status.mjs (#3521/PR #2196) shows overall driver stat
    `we:scripts/conveyor/driver-status.mjs`'s flag parser, and there is no per-item summary at all.
 2. Passing `--item=NNN` for an item with no trace entries in the scanned window prints a clear
    "nothing found" result rather than an empty/silent success.
+
+## Closed 2026-12-24 (backlog review)
+
+New lookup on a frozen status command (we:scripts/conveyor/driver-status.mjs).

@@ -3,7 +3,9 @@ bornAs: xy43foc
 kind: story
 size: 8
 parent: "3029"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 relatedTo: ["3296", "3247", "3279", "3072", "3283"]
 scope: ["we:scripts/operations/converge-pr.mjs", "we:scripts/operations/converge-pr-io.mjs", "we:scripts/operations/__tests__/converge-pr.test.mjs", "we:scripts/operations/run.mjs"]
 dateOpened: "2026-08-26"
@@ -266,3 +268,7 @@ converges nothing in production.
   operation come to disagree about what a PR is doing.
 - **Zero jobs is the signature, not zero duration alone.** A legitimately fast run can share a timestamp; a run
   with no job has provably executed nothing. Turn the refusal on the job count.
+
+## Closed 2026-12-24 (backlog review)
+
+Replaced by the fix and review daemons: we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs, we:skills-src/conveyor/review-daemon.mjs.

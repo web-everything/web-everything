@@ -3,7 +3,9 @@ bornAs: xzryier
 kind: story
 size: 2
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/host-sampler-episodes.mjs", "we:scripts/readiness/heavy-admission.mjs"]
 dateOpened: "2026-09-23"
 tags: []
@@ -16,3 +18,7 @@ Audit 2026-09-23 of the live sampler data (workspace .operations/telemetry, 2026
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Missing telemetry field for the old capacity reports; no effect on admission itself.

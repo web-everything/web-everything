@@ -3,9 +3,11 @@ bornAs: xuk9o8s
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:scripts/conveyor/session-reaper.mjs", "we:skills-src/conveyor/runner.mjs", "we:skills-src/inspect-agent-health/agent-health.mjs", "we:scripts/operations/completion-cli.mjs"]
 dateOpened: "2026-09-08"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -90,3 +92,7 @@ and only as a manual read.
 3. **Executable** — `npx vitest run we:scripts/conveyor/__tests__/session-reaper.test.mjs` (or the new
    sibling test file, if built as a separate pass) passes with the new coverage.
 4. `npm run check:standards` stays green.
+
+## Resolved 2026-12-24 (backlog review)
+
+Idle and finished sessions are now detected from the transcript and reaped: we:scripts/conveyor/session-reaper.mjs.

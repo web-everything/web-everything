@@ -3,7 +3,9 @@ bornAs: xowehck
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/review-daemon.mjs", "we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs", "we:skills-src/conveyor/verify-daemon.mjs", "we:skills-src/conveyor/pass-daemon.mjs"]
 dateOpened: "2026-09-24"
 tags: []
@@ -16,3 +18,7 @@ Audit: we:reports/2026-09-24-daemon-blocking-antipatterns.md. Finding g-class (j
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+New timing logs on frozen daemons.

@@ -3,10 +3,12 @@ bornAs: xmxjxjz
 kind: story
 size: 5
 parent: "3029"
-status: open
+status: resolved
 relatedTo: ["3094", "3151"]
 scope: ["we:scripts/operations/review-pr.mjs", "we:scripts/operations/__tests__/review-pr.test.mjs", "we:scripts/operations/engine.mjs", "we:scripts/operations/__tests__/engine.test.mjs", "we:scripts/operations/cli-adapter.mjs", "we:scripts/operations/http-adapter.mjs", "we:scripts/operations/__tests__/http-adapter.test.mjs", "we:backlog/3282-the-verdict-write-up-renders-the-juror-s-findings-so-an-oper.md"]
 dateOpened: "2026-08-25"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: [operations, epic-3029, review-pr, bug]
 ---
 
@@ -92,7 +94,7 @@ if (control.resume && Object.keys(raw).length) {
 Fired, not read:
 
 ```
-$ node scripts/operations/run.mjs review-pr --resume=nonexistent-run --answer=changes --actor=someone
+$ node we:scripts/operations/run.mjs review-pr --resume=nonexistent-run --answer=changes --actor=someone
 error: a --resume carries no input: the run record already holds it. Drop the input flags.
 ```
 
@@ -235,3 +237,7 @@ conclude the bounce was a mistake.
    `Decision: \`changes\``. **Measure the "before" figure at implementation time and do not compare against a
    number written on this card** — it grew from 16 to 17 between filing and first review, and grows with
    every override posted.
+
+## Resolved 2026-12-24 (backlog review)
+
+A change with no findings is now refused without a reason, and the reason is rendered: we:scripts/operations/review-pr.mjs, we:scripts/operations/__tests__/review-pr.test.mjs.

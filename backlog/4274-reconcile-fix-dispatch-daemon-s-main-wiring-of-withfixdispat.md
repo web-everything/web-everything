@@ -2,7 +2,9 @@
 bornAs: xxigflm
 kind: task
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs"]
 dateOpened: "2026-09-27"
 tags: []
@@ -23,3 +25,7 @@ Priority: not HIGH (a pure coverage gap protecting an already-shipped wiring; no
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Wiring test only on the frozen fix dispatcher; no observed fault.

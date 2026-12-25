@@ -2,7 +2,9 @@
 bornAs: xyqb9hu
 kind: story
 size: 2
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/reconcile-pass.mjs", "we:scripts/conveyor/__tests__/reconcile-pass.test.mjs"]
 dateOpened: "2026-10-02"
 preparedDate: "2026-10-03"
@@ -70,3 +72,7 @@ If no live PR has both refusals at proof time, say so. Then use the new unit tes
 ## Follow-ups
 
 - None needed. If a future reader also merges refusals from another source, it should follow the same rule: planner first.
+
+## Closed 2026-12-24 (backlog review)
+
+Only the order of reported refusal reasons on the frozen dispatcher; nothing is allowed or blocked differently.

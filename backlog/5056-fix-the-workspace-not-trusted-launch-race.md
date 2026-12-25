@@ -3,9 +3,11 @@ bornAs: x0p1395
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:scripts/operations/dispatch-lane-io.mjs", "we:scripts/bootstrap-session.mjs"]
 dateOpened: "2026-10-04"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -18,3 +20,7 @@ Live 2026-10-03/04: fixer launches (claude --bg ...) intermittently failed with 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: we:scripts/operations/dispatch-lane-io.mjs re-grants trust and retries once on that refusal; test in we:scripts/operations/__tests__/dispatch-lane.test.mjs. Later live passes were not checked.

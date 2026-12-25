@@ -3,10 +3,12 @@ bornAs: x9rppp9
 kind: story
 size: 3
 parent: "3718"
-status: open
+status: resolved
 relatedTo: ["3435", "3469", "3624", "3655", "3720"]
 scope: ["we:scripts/conveyor/session-reaper.mjs", "we:scripts/conveyor/__tests__/session-reaper.test.mjs"]
 dateOpened: "2026-09-19"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -38,3 +40,7 @@ As the first step of the slice, confirm that review and fix agents report `done`
 1. **Executable** — `npx vitest run we:scripts/conveyor/__tests__/session-reaper.test.mjs` carries cases that fail before and pass after: a `review-<PR>` session with a `done` completion record, an OPEN target PR and a live `working` or `blocked` state is reaped; the same session with a `started` record is kept; a missing or unreadable record is kept; a `kind: interactive` row is never reaped whatever its record says.
 2. **Probed live** — `node we:scripts/conveyor/session-reaper.mjs --dry-run --json` against the real `claude agents` listing names the finished-but-alive review sessions as reap candidates and none of the genuinely working ones.
 3. After a real (non-dry) pass, `node we:scripts/conveyor/reconcile-pass.mjs` no longer reports `live-process` for a PR whose only bound session was a finished reviewer.
+
+## Resolved 2026-12-24 (backlog review)
+
+A done completion record now reaps the session: we:scripts/conveyor/session-reaper.mjs (reason completion-record-done).

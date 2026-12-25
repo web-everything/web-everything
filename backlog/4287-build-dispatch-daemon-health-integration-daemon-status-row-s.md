@@ -3,7 +3,9 @@ bornAs: xw24bu0
 kind: story
 size: 3
 parent: "3984"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/health-watch.mjs", "we:scripts/operations/dispatch-lane-io.mjs", "we:skills-src/conveyor/delivery-agent-brief.md"]
 dateOpened: "2026-09-27"
 tags: []
@@ -16,3 +18,7 @@ Wire the build-dispatch daemon (we:skills-src/conveyor/build-dispatch-daemon.mjs
 ## Done when
 
 1. **Executable** — `npx vitest run we:scripts/conveyor/__tests__/build-dispatch-health.test.mjs` passes: a build claim older than its build window with no delivering PR raises the new smell, the daemon-status row lists lease holder / last tick / freeze reasons, and a second dispatcher calling `dispatch-lane` for a claimed num is refused by the claim inside dispatch-lane.
+
+## Closed 2026-12-24 (backlog review)
+
+New health reporting and claim hardening on the frozen build dispatcher; no observed fault.

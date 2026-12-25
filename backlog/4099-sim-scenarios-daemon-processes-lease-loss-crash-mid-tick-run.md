@@ -3,7 +3,9 @@ bornAs: xb6sj32
 kind: story
 size: 8
 parent: "4097"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/runner.mjs", "we:skills-src/conveyor/pass-daemon.mjs", "we:skills-src/conveyor/supervisor.mjs"]
 dateOpened: "2026-09-24"
 tags: []
@@ -16,3 +18,7 @@ Matrix rows N-02, N-03, N-04, N-11, N-23, N-24, N-26, N-29, N-30, N-34, N-35, N-
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Added simulator tests on frozen daemon code.

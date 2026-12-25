@@ -3,7 +3,9 @@ bornAs: x6km5wp
 kind: story
 size: 5
 parent: "3029"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/effect-executor.mjs", "we:scripts/operations/engine.mjs"]
 dateOpened: "2026-08-17"
 tags: [operations, epic-3029, executor, dispatch]
@@ -49,3 +51,7 @@ must keep:
    failure.
 2. The ordering guarantee's scope is stated where it is made (`we:scripts/operations/effect-executor.mjs`'s
    header, guarantee 1): which steps keep strict ordering, which may fan out, and how a declaration says so.
+
+## Closed 2026-12-24 (backlog review)
+
+New speed feature for dispatch fan-out in the old operations engine; no observed fault on a merge.

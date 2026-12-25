@@ -3,7 +3,9 @@ bornAs: xdr24g7
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/probation-launcher.mjs", "we:scripts/operations/dispatch-providers/build.mjs", "we:scripts/lib/dispatch-routing-policy.mjs", "we:scripts/operations/dispatch-lane-io.mjs", "we:scripts/lib/__tests__/probation-launcher.test.mjs", "we:scripts/operations/dispatch-providers/__tests__/build.test.mjs", "we:scripts/lib/__tests__/dispatch-routing-policy.test.mjs", "we:scripts/operations/__tests__/dispatch-lane-io.test.mjs"]
 dateOpened: "2026-10-01"
 preparedDate: "2026-10-03"
@@ -58,3 +60,7 @@ Run the four test files before (new cases RED, failing assertion shown) and afte
 - `check:standards` rule flagging a default effort injected at a launcher boundary (the card's alternative to the table test).
 - A real `antigravity` / `agy-*` delivery provider in `DELIVERY_AGENT_PROVIDERS`, so the policy route need not fall back.
 - Give `PROBATION_WORKERS` entries an explicit effort, or document that the launcher default is intended.
+
+## Closed 2026-12-24 (backlog review)
+
+Hardening and tests on frozen launch tooling; no merge effect.

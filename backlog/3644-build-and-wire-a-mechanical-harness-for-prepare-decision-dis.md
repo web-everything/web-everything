@@ -3,7 +3,9 @@ bornAs: x57lrbu
 kind: story
 size: 5
 parent: "3643"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 deliveryTarget: lane/mechanical-dispatcher
 relatedTo: ["3628"]
 scope: ["we:scripts/operations/dispatch-lane.mjs", "we:scripts/operations/dispatch-lane-io.mjs", "we:skills-src/conveyor/prepare-decision-agent-brief.md", "we:scripts/guard-bash.mjs"]
@@ -20,3 +22,7 @@ Per the 2026-09-12 delegation audit on we:backlog/3383-a-background-mechanical-d
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 2. **Restart-survival preserved** — a runner restart mid-dispatch must not lose or corrupt work this wrapper
    is mid-executing (see the parent epic's own cross-cutting acceptance criterion, 2026-09-12).
+
+## Closed 2026-12-24 (backlog review)
+
+Replaced by open item 3905 (graduate the prepare wrappers).

@@ -3,7 +3,9 @@ bornAs: xe6nenk
 kind: story
 size: 5
 parent: "3369"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/readiness/dispatch-plan.mjs", "we:scripts/conveyor/tick-core.mjs", "we:scripts/operations/dispatch-lane.mjs", "we:scripts/operations/dispatch-lane-io.mjs", "we:skills-src/conveyor/delivery-agent-brief.md", "we:docs/agent/prototype-based-dev.md", "we:docs/agent/backlog-workflow.md"]
 dateOpened: "2026-09-11"
 tags: []
@@ -16,3 +18,7 @@ Sibling of #3567 (kind: investigation), same gap one level over. Confirmed live 
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+New dispatch brief kind on old delivery tooling.

@@ -3,7 +3,9 @@ bornAs: xpazqzm
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/build-dispatch-daemon.mjs", "we:skills-src/conveyor/__tests__/build-dispatch-daemon.test.mjs"]
 dateOpened: "2026-09-29"
 tags: []
@@ -24,3 +26,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#3
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Added tests and hardening for preparation claims on the frozen build dispatcher.

@@ -3,7 +3,9 @@ bornAs: xryfgpi
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/prepare-item-worker-brief.md", "we:skills-src/conveyor/prepare-item-agent-brief.md", "we:skills-src/conveyor/__tests__/prepare-brief-contract.test.mjs"]
 dateOpened: "2026-10-01"
 preparedDate: "2026-10-03"
@@ -62,3 +64,7 @@ Place the worker instruction beside its premise/factual-drift directions. Place 
 
 1. Both prepare briefs explicitly require observed heading evidence for section-targeted instructions and distinguish new headings from existing placement anchors.
 2. The scoped contract cases demonstrate red before the brief edits and green afterward, and the recorded sample reviews show missing and existing headings handled as specified.
+
+## Closed 2026-12-24 (backlog review)
+
+Tidiness rule for a preparation brief; no observed merge fault.

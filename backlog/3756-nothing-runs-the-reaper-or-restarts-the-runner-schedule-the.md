@@ -3,9 +3,11 @@ bornAs: xniui42
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:scripts/conveyor/session-reaper.mjs", "we:scripts/conveyor/tick-once.mjs"]
 dateOpened: "2026-09-20"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -16,3 +18,7 @@ FOUND 2026-09-20. The conveyor runner is not live (no singleton lease), so nothi
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Reaper now runs from we:skills-src/conveyor/review-daemon.mjs; a silent daemon is alerted by we:scripts/conveyor/health-watch.mjs, which replaces the old runner alert.

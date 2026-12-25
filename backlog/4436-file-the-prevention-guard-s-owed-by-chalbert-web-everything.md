@@ -3,7 +3,9 @@ bornAs: xoj2vm2
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/readiness/dispatch-plan.mjs", "we:scripts/conveyor/__tests__/tick-core.test.mjs", "we:scripts/readiness/__tests__/dispatch-plan.test.mjs", "we:scripts/lib/lane-concurrency.mjs"]
 dateOpened: "2026-09-28"
 preparedDate: "2026-09-30"
@@ -68,3 +70,7 @@ Fixture run, not the live queue (which may not produce the shape): drive `we:scr
 
 - Mutation-testing gate for the readiness/conveyor scripts (guard 4 of this card): tool choice (Stryker vs. a lightweight hand-rolled mutant list), scope, CI cost. Nameable as its own backlog item.
 - Audit other CLI print paths that recompute a value the core already computed (same class as guard 1).
+
+## Closed 2026-12-24 (backlog review)
+
+Hint wording and tests on frozen dispatch planning; cannot affect a merge.

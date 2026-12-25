@@ -1,7 +1,9 @@
 ---
 bornAs: xd3dq38
 kind: story
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 size: 3
 parent: "4733"
 scope: ["we:scripts/conveyor/stuck-pr-inspect-dispatch.mjs"]
@@ -22,3 +24,7 @@ The inspector calls the native background adapter. Route provider, model and eff
 ## Follow-ups
 
 The 2026-09-30 launch audit deferred this adapter so repair routing could ship as one reviewable change. Prove its own lifecycle in a bounded dry run before widening defaults; preserve all existing guards.
+
+## Closed 2026-12-24 (backlog review)
+
+New routing feature for a frozen dispatcher.

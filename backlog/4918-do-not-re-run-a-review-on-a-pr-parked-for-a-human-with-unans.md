@@ -2,9 +2,11 @@
 bornAs: xux0rs9
 kind: story
 size: 3
-status: open
+status: resolved
 scope: ["we:scripts/operations/review-dispatch.mjs", "we:scripts/operations/review-pr-io.mjs"]
 dateOpened: "2026-10-03"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -17,3 +19,7 @@ Live 2026-10-02/03: PRs #3481 and #3507 sat review:human with mandatory referral
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: we:scripts/conveyor/review-referral-hold.mjs pauses review on an unchanged head until a new push, ruling or send-back, with one notice.
