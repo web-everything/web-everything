@@ -104,7 +104,7 @@ describe('collectEdges', () => {
     ]);
     const [finding, ...rest] = checkEdges({ edges: collect(files), pairs: { [PAIR]: [] }, mainPairs: null });
     expect(rest).toEqual([]);
-    expect(finding).toMatchObject({ file: 'contracts/__tests__/one.test.ts', files: way });
+    expect(finding).toMatchObject({ file: 'contracts/__tests__/one.test.ts', files: [...way, 'scripts/a.mjs', OWNERSHIP_PATH, ALLOWLIST_PATH] });
     expect(finding.message).toContain([...way, 'contracts/__tests__/one.test.ts'].join(' > '));
   });
 
@@ -129,6 +129,16 @@ describe('checkEdges', () => {
     expect(finding.message).toContain('contracts/x.ts:7 imports scripts/a.mjs');
     expect(finding.message).toContain('Remove the import');
     expect(finding.message).toContain('A comment or text that looks like an import counts too; reword it.');
+  });
+
+  it('fails a run that is limited to the importing file, the imported file, the ownership map or the list', () => {
+    for (const finding of [...check([one], []), ...check([], [entry], { [PAIR]: [entry] })]) {
+      const { message, ...descriptor } = finding;
+      const blocks = (file) => partitionLocal([{ message, descriptor }], { local: true, fileSet: new Set([file]) }).blocking.length === 1
+        && partitionFindings([{ message, descriptor }], new Set([file])).blocking.length === 1;
+      for (const file of ['contracts/x.ts', 'scripts/a.mjs', OWNERSHIP_PATH, ALLOWLIST_PATH]) expect(blocks(file), `${finding.kind} ${file}`).toBe(true);
+      expect(blocks('contracts/other.ts')).toBe(false);
+    }
   });
 
   it('accepts an import that is listed here and on main', () => {
@@ -244,6 +254,21 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     expect(failure()).toBe(ALLOWLIST_PATH);
     rmSync(join(root, '.git'), { recursive: true });
     expect(failure()).toBe(undefined);
+  });
+
+  it('refuses an untracked file with two homes, as the importing and as the imported file', () => {
+    write(OWNERSHIP_PATH, JSON.stringify({ ...MAP, rules: [...MAP.rules, { glob: 'config/**', destination: 'repo-local' }, { glob: '**/both.ts', destination: 'plateau' }] }));
+    const failsAt = (path) => {
+      expect(scan(base).errors).toMatchObject([{ descriptor: { kind: 'constellation-boundary-failed', file: path } }]);
+      expect(scan(base).errors[0].message).toContain(`Double-classified path: ${path}`);
+    };
+    write('contracts/both.ts', "import '../scripts/a.mjs';\n");
+    failsAt('contracts/both.ts');
+    rmSync(join(root, 'contracts/both.ts'));
+    expect(found(scan(base))).toEqual([]);
+    write('scripts/both.ts', '');
+    write('contracts/x.ts', "import '../scripts/both';\n");
+    failsAt('scripts/both.ts');
   });
 
   it('finds the commit that it shares with main by itself', () => {
