@@ -1933,6 +1933,7 @@ If a sibling's primary checkout is missing entirely, provision warns and skips t
 - **Directory**: `src/cases/<protocol-id>/`
 - **Naming**: ordered — `01-registry-standard.html`, `02-edge-case.html`.
 - **Format**: raw HTML fragments. ❌ No `<html>`/`<body>`/`div.wrapper`. ✅ Only the directive/component and its direct children.
+- **Running**: a case page says that it is only markup to read unless its path is in `casesThatRun` (`src/cases/cases.11tydata.json`); add the path only when the page works as shown, by itself or with what it loads.
 
 **Mandatory coverage per protocol:**
 1. **Registry Standard** — happy path using valid registry defaults.
