@@ -2,18 +2,15 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { picturePairSuite } from '../picture-pair.vectors.js';
+import { judgePicturePair, picturePairSuite } from '../picture-pair.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { runVector, samples, type Sample } from './picture-pair.fixture.js';
 
 const short = (id: string) => id.replace('picture-pair/', '');
 const cases = picturePairSuite.vectors;
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The keys of the case that do not come out as expected. */
-function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
-  return v.observeVia.filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key]));
-}
+const broken = (v: (typeof cases)[number], got: Record<string, unknown>) => judgePicturePair(v, got).wrong;
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../picture-pair-harness-contract.md');
 const contract = readFileSync(contractPath, 'utf8');
@@ -35,6 +32,16 @@ describe('picture pair on the model', () => {
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it('does not pass a case with a key that is not settled, and names it', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const got = runVector(v, 'reports a held picture as not settled and calls the case passed');
+    // Whatever the driver says of the case itself is not read.
+    expect(judgePicturePair(v, { ...got, passed: true })).toEqual({
+      id: 'picture-pair/held/marked-while-open', passed: false, wrong: ['unseenAfterHold'], notSettled: ['unseenAfterHold'],
+    });
+    expect(judgePicturePair(v, runVector(v)).passed).toBe(true);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
