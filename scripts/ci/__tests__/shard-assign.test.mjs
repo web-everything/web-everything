@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import micromatch from 'micromatch';
+import ts from 'typescript';
 import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT } from '../shard-assign.mjs';
 import { validateNoDuplicateManifestKeys } from '../../check-standards-rules.mjs';
 import { listAllSoakFiles } from '../../conveyor/soak/shard-files.mjs';
@@ -228,15 +229,22 @@ const NOT_RUN = [
   { file: 'scripts/lib/__tests__/verdict-ledger-store-conformance.mjs', reason: 'helper of listed tests' },
 ];
 
-/** A string (kept), or a comment (dropped), so that a comment sign inside a string opens nothing. */
-const TEXT_OR_COMMENT = /('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|\/\/.*|\/\*[\s\S]*?\*\//g;
-
-/** Does the file at `from` have an import line, outside comments, that leads to `file`? */
+/** Does the file at `from` have a top-level runtime import declaration that leads to `file`? */
 function imports(root, from, file) {
   if (!onDisk(root, from)?.isFile()) return false;
-  const code = readFileSync(join(root, from), 'utf8').replace(TEXT_OR_COMMENT, (_, text) => text ?? '');
-  const lines = code.matchAll(/^[ \t]*import\b[^'"]*['"](\.[^'"]+)['"]/gm);
-  return [...lines].some(([, path]) => join(root, dirname(from), path) === join(root, file));
+  const source = ts.createSourceFile(from, readFileSync(join(root, from), 'utf8'), ts.ScriptTarget.Latest);
+  // The parser recovers nodes from invalid input; those are not evidence of an executable module.
+  if (source.parseDiagnostics.length) return false;
+  return source.statements.some((node) => {
+    if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) return false;
+    const clause = node.importClause;
+    if (clause?.isTypeOnly) return false;
+    const bindings = clause?.namedBindings;
+    if (!clause?.name && bindings && ts.isNamedImports(bindings)
+      && bindings.elements.length && bindings.elements.every((element) => element.isTypeOnly)) return false;
+    const path = node.moduleSpecifier.text;
+    return path.startsWith('.') && join(root, dirname(from), path) === join(root, file);
+  });
 }
 
 /** What is wrong: a test file that no suite runs and no entry names, or an entry that no longer holds. */
@@ -453,6 +461,49 @@ describe('shard-assign — persisted unit timing freshness', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe('via import syntax', () => {
+    const entry = { file: 'lib.test.mjs', via: 'tests/wrapper.test.ts', reason: 'run by wrapper' };
+    const check = (content) => {
+      const root = mkdtempSync(join(tmpdir(), 'shard-via-syntax-'));
+      try {
+        mkdirSync(join(root, 'tests'));
+        writeFileSync(join(root, entry.via), content);
+        return notRunProblems([entry.file], new Set([entry.via]), [entry], root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+
+    it.each([
+      ['multiline template', "const text = `\nimport '../lib.test.mjs';\n`;"],
+      ['tagged template', "const text = String.raw`\nimport '../lib.test.mjs';\n`;"],
+      ['escaped backtick', "const text = `escaped \\`\nimport '../lib.test.mjs';\n`;"],
+      ['nested template', "const text = `outer ${`inner\nimport '../lib.test.mjs';\n`} tail`;"],
+      ['template tail after interpolation', "const text = `head ${1}\nimport '../lib.test.mjs';\n`;"],
+      ['CR and Unicode separators', "const text = `\rimport '../lib.test.mjs';\u2028import '../lib.test.mjs';\u2029`;"],
+      ['continued quoted string', 'const text = "continued\\\nimport \'../lib.test.mjs\';\\\n";'],
+      ['uncalled dynamic import', "function later() {\nimport('../lib.test.mjs');\n}"],
+      ['type-only declaration', "import type { Case } from '../lib.test.mjs';"],
+      ['type-only specifier', "import { type Case } from '../lib.test.mjs';"],
+      ['malformed source', "import '../lib.test.mjs';\nconst broken = `unterminated"],
+    ])('rejects apparent imports in %s', (_, content) => {
+      expect(check(content)).toEqual([
+        'lib.test.mjs: its NOT_RUN entry says tests/wrapper.test.ts runs it, but no suite runs that file or it does not import this one',
+      ]);
+    });
+
+    it.each([
+      "const text = `\nimport '../other.test.mjs';\n`;\nimport '../lib.test.mjs';",
+      "import {\n  value\n} from '../lib.test.mjs';",
+      "import value from '../lib.test.mjs';",
+      "import * as cases from '../lib.test.mjs';",
+      "import { type Case, value } from '../lib.test.mjs';",
+      "import '../lib\\u002etest.mjs';",
+    ])('accepts a real static import: %s', (content) => {
+      expect(check(content)).toEqual([]);
+    });
   });
 
   it('counts only the browser specs that CI runs', async () => {
