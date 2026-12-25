@@ -70,6 +70,67 @@ describe('lift — declarative-static → vdom JSX', () => {
     expect(out.code).toContain('users.map(user =>');
   });
 
+  it.each(['', ' ', '\t', '\n', '\r\n', '\u2028', '\u00a0'])(
+    'lifts alias interpolations with whitespace %j',
+    (space) => {
+      const out = lift(
+        `<template type="for-each" items="@users as user" key="id"><div>{{${space}@user.name${space}}}</div></template>`
+      );
+      expect(out).toEqual({
+        code: `{users.map(user => <div key={user.id}>{user.name}</div>)}`,
+        lossy: false,
+        diagnostics: [],
+      });
+    }
+  );
+
+  it.each([
+    ['type="for-each" items="@users as user"', 'user'],
+    ['is="for-each" items="users" item="user"', 'user'],
+    ['type="for-each" items="@users as $user"', '$user'],
+    ['type="for-each" items="@users as $1"', '$1'],
+    ['type="for-each" items="@users as $$"', '$$'],
+  ])('lifts qualified keys for %s', (attributes, alias) => {
+    const out = lift(
+      `<template ${attributes} key="@${alias}.id"><div>{{ @${alias}.name }}</div></template>`
+    );
+    expect(out).toEqual({
+      code: `{users.map(${alias} => <div key={${alias}.id}>{${alias}.name}</div>)}`,
+      lossy: false,
+      diagnostics: [],
+    });
+  });
+
+  it.each(['profile.id', 'user.profile.id', '@user.profile.id'])(
+    'lifts the item-relative key path %s',
+    (key) => {
+      const out = lift(
+        `<template type="for-each" items="@users as user" key="${key}"><div>{{@user.name}}</div></template>`
+      );
+      expect(out.code).toBe(
+        `{users.map(user => <div key={user.profile.id}>{user.name}</div>)}`
+      );
+    }
+  );
+
+  it('normalizes only the complete loop alias in interpolations', () => {
+    const out = lift(
+      `<template type="for-each" items="@users as user"><div>{{ @user }} {{@user.name}} {{@username}} {{@user$other}}</div></template>`
+    );
+    expect(out.code).toBe(
+      `{users.map(user => <div>{user} {user.name} {@username} {@user$other}</div>)}`
+    );
+  });
+
+  it('uses bracket access for numeric key path steps', () => {
+    const out = lift(
+      `<template type="for-each" items="@users as user" key="@user.ids.0"><div>{{ @user.name }}</div></template>`
+    );
+    expect(out.code).toBe(
+      `{users.map(user => <div key={user.ids["0"]}>{user.name}</div>)}`
+    );
+  });
+
   it('lifts a for-each template back to .map()', () => {
     const out = lift(
       `<template is="for-each" items="users" item="user"><li>{{ user.name }}</li></template>`
