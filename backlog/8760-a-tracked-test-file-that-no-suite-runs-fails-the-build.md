@@ -11,6 +11,8 @@ tags: [testing, ci, prevention]
 
 PR #7975's security/guard-weakened review requests two prevention guards: reject tracked tests that no configured suite discovers, and flag renames that take a test out of all suites. Both requirements are filed here; neither is implemented by the removal-entry exception.
 
+Also raised by web-everything/web-everything#7975 (2026-12-25 04:43:17Z advisory, `security/guard-weakened`, `we:scripts/ci/__tests__/shard-assign.test.mjs:120`): A1 and A2 capture the requested discovery gate and stranded-rename hold; A3 and its named planned cases cover the reported null-entry renames to `.spec.mjs`, into `off/`, and to a suffixless file inside `__tests__/`. This is the existing prevention filing for that advisory; implementation remains open.
+
 ## Reproduction and implementation starting points
 
 A timed test can be renamed outside suite discovery and its old path recorded in `we:scripts/ci/removed-tests.json` with `replacedBy: null`. The old path is absent, so the removal checks accept it. The review observed missed renames to `.spec.mjs`, moves into `off/`, and removal of the `.test` suffix inside `__tests__/`.
