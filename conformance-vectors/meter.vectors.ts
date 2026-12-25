@@ -85,6 +85,20 @@ export const meterSuite: ConformanceVectorSuite = {
       observeVia: ['noRole', 'missing', 'text', 'noText', 'partWords'],
     },
     {
+      id: 'meter/missing/name-hidden-from-sight', contract,
+      description: 'Faulty samples: a part that leaves the label out where there is no bar, one that shows it, and one that hides its words with it.',
+      steps: [{ do: 'render', attributes: { label: 'Archive disk', 'label-hidden': '' } }],
+      expect: { noRole: 'meter', missing: 'none', saidOnce: ['Archive disk'], noText: ['Archive disk'], partWords: true, exposedToAt: ['value'], matchers: { saidOnce: 'deep-equal', noText: 'deep-equal', exposedToAt: 'deep-equal' } },
+      observeVia: ['noRole', 'missing', 'saidOnce', 'noText', 'partWords', 'exposedToAt'],
+    },
+    {
+      id: 'meter/unreadable/name-hidden-from-sight', contract,
+      description: 'Faulty samples: as for meter/missing/name-hidden-from-sight.',
+      steps: [{ do: 'render', attributes: { label: 'Archive disk', 'label-hidden': '', value: 'full' } }],
+      expect: { noRole: 'meter', missing: 'unreadable', saidOnce: ['Archive disk'], noText: ['Archive disk'], partWords: true, exposedToAt: ['value'], matchers: { saidOnce: 'deep-equal', noText: 'deep-equal', exposedToAt: 'deep-equal' } },
+      observeVia: ['noRole', 'missing', 'saidOnce', 'noText', 'partWords', 'exposedToAt'],
+    },
+    {
       id: 'meter/unreadable/value', contract,
       steps: [{ do: 'render', attributes: { label: 'Disk', value: 'full' } }],
       expect: { noRole: 'meter', missing: 'unreadable', text: ['Disk'], partWords: true, matchers: { text: 'deep-equal' } },
@@ -174,6 +188,9 @@ export const meterSuite: ConformanceVectorSuite = {
     limited('said-beside-nothing-there', without(pointing, 'limit-text'), {
       metersHeard: 1, name: 'Free disk', limitAt: null,
     }),
+    limited('said-beside-another-id', without(pointing, 'limit-text'), {
+      metersHeard: 1, name: 'Free disk', limitAt: null,
+    }, { page: { ...beside, id: 'other' } }),
     kept('said-beside-words-empty', { page: { ...beside, text: '  ' } }),
     kept('said-beside-words-hidden-from-at', { page: { ...beside, attributes: { 'aria-hidden': 'true' } } }),
     kept('said-beside-words-inside-hidden', { page: { ...beside, within: { 'aria-hidden': 'true' } } }),

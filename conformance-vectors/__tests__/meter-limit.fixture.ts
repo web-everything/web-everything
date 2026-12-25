@@ -32,6 +32,7 @@ export const samples = [
   'watches only the element for changes', 'keeps the line after the words are gone',
   'hides the note under said-beside', 'says nothing about an unreadable limit where there is no bar',
   'drops the line although the sentence is there', 'calls a limit below 0 unreadable',
+  'takes an element with another id',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -88,6 +89,7 @@ interface Built {
 
 /** An element of the page: the one that `said-beside` names, when it is there. */
 interface PageElement {
+  id: string;
   text: string;
   attributes: Record<string, string>;
   within: Record<string, string>;
@@ -120,7 +122,8 @@ function build(
   const anyHeard = is('does not look whether the words are hidden from assistive technology');
   const onlyItself = is('looks at the element and not around it');
   const there = is('hides the bar without looking') ? saidBeside : saidBeside && named !== undefined
-    && (named.text.trim() !== '' || is('does not look whether the words are empty'))
+    && (named.id === a['said-beside'] || is('takes an element with another id'))
+    &&(named.text.trim() !== '' || is('does not look whether the words are empty'))
     && (!named.around || is('takes an element that holds the part'))
     && (!atHidden(named.attributes) || anyHeard)
     && (!atHidden(named.within) || onlyItself || anyHeard)
@@ -258,11 +261,11 @@ export function observe(vector: ConformanceVector, drawing: Drawing, fault?: Sam
   for (const step of vector.steps) {
     const s = step as unknown as {
       attributes: Record<string, string>; forcedColors?: boolean;
-      text?: string; within?: Record<string, string>; around?: boolean; remove?: boolean;
+      id?: string; text?: string; within?: Record<string, string>; around?: boolean; remove?: boolean;
     };
     if (step.do === 'render') renders.push({ s, then: named });
     else if (step.do === 'page') {
-      named = { text: s.text ?? '', attributes: s.attributes ?? {}, within: s.within ?? {}, around: Boolean(s.around) };
+      named = { id: s.id ?? '', text: s.text ?? '',attributes: s.attributes ?? {}, within: s.within ?? {}, around: Boolean(s.around) };
     } else if (s.remove) named = undefined;
     else if (named) {
       const within = fault === 'watches only the element for changes' ? named.within : { ...named.within, ...s.within };
