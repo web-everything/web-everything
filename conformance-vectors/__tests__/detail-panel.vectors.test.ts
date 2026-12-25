@@ -33,7 +33,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(278);
+    expect(cases).toHaveLength(286);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -53,6 +53,7 @@ describe('detail panel cases on the model', () => {
     ['gets no focus from a click', { clickGivesNoFocus: true }, null],
     ['makes no touch gestures', { noTouch: true }, /^gestures\/control-handle-and-edges\/(sheet-from-the-left-edge|sheet-from-the-right-edge|drawer-from-the-bottom-edge)$/],
     ['has other widths of its own', { otherOwnWidths: true }, null],
+    ['has own widths below the widths of the rule page', { ownWidths: { pane: 800, drawer: 500 } }, null],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
     const skipped: string[] = [];
@@ -70,7 +71,9 @@ describe('detail panel cases on the model', () => {
     'a right part with fractional adjacent default widths fails nothing: $pane/$drawer', (ownWidths) => {
       const defaults = cases.filter((v) => short(v.id).includes('/no-width-given-'));
       expect(defaults).toHaveLength(4);
-      for (const v of defaults) {
+      const invalid = cases.filter((v) => /-width-that-is-no-length-(at|under)-the-own-width$/.test(v.id));
+      expect(invalid).toHaveLength(4);
+      for (const v of [...defaults, ...invalid]) {
         const got = runVector(v, undefined, { ownWidths });
         expect(got).not.toBe('not-run');
         expect(broken(v, got as Record<string, unknown>), v.id).toEqual([]);
@@ -96,6 +99,12 @@ describe('detail panel cases on the model', () => {
       expect(broken(v, got)).toEqual(['failed']);
     },
   );
+
+  it('the model sees only the pieces there are: with no link followed, no control for the record before', () => {
+    const source = cases.find((v) => short(v.id) === 'api/styling-contract/pieces-after-a-link')!;
+    const steps = (source.steps as Array<{ do: string }>).filter((step) => step.do !== 'follow');
+    expect(broken(source, runVector({ ...source, steps }) as Record<string, unknown>)).toEqual(['pieces']);
+  });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect([...new Set(lines.map((line) => line.words))].sort()).toEqual(Object.keys(samples).sort());

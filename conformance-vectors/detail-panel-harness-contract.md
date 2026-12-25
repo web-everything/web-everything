@@ -25,7 +25,7 @@ Some ids have no row and are reached by their address:
 | `blank` | a title, a state whose text is empty, and a few words of content |
 | `plain` | a title and a few words of content, nothing else: no trail, no state, no page address, no link |
 
-**For the cases of DP-7 and DP-9.** The row of record `N` is one link that reads `Job N`, with nothing else
+**For the cases of DP-2 to DP-9.** The row of record `N` is one link that reads `Job N`, with nothing else
 in the row. Its title is `Report on job N` (record `1` may have more words after it). Besides what is said above, the
 content of each numbered record holds the line `Words of job N.`, a text field labelled `Note` with the value
 `old note`, and an editable region (`contenteditable`) whose only child is the text `old text`. Reading a record builds
@@ -63,22 +63,27 @@ The driver's author declares these before the run, and reports them with the res
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before the next step and before it reads a key. With a part that doesn't stop,
   `loading/failure-and-retry/retry-shows-the-record` is run and can fail, but a pass does not show that the control
-  works: the part can read the record by itself once reads are answered again.
+  works: the part can read the record by itself once reads are answered again. For the same reason, with such a part the
+  lines of that case for "there is no way to try again" and "trying again does nothing" need not hold.
 - `ownWidths`: the part's own default widths, which it uses when none of the properties of DP-1 is set: the least room,
   in CSS pixels, at which it then draws a pane, and the least at which it then draws a drawer. The cases that `render`
   with `own` use them. Which widths they are is the part's own. The drawer's width is less than the pane's and more than
   one pixel: DP-1 has three forms on the web, and the room picks among them. A part whose own widths leave out a form has
-  failed those cases, and so has a part for which the author can declare none.
+  failed those cases, and so has a part for which the author can declare none. No case asks for widths that are
+  fractional or close together: that is the part's choice, and the rooms are worked out from what is declared.
 - `browserBox`: whether the question is the browser's own box. The page cannot be read under it, so the driver counts
   and answers it through the browser, and says which of its two answers discards. For a case that ends with the question
   up, it reads `asked` and `asking`, keeps editing, and then reads the other keys. The cases
   `unsaved/restore-before-confirmation/back` and `back-after-a-link` have then not been run.
 
-**A driver written for an earlier form of this suite** adds these, and nothing else: it declares `ownWidths`; it handles
-`render` with `own`; it returns `panelOverList`; it reads `saysFailed` in
-`small/keyboard-table-and-reduced-motion/narrow-after-a-failure` too; it reports as failed a case whose second `close`
-finds no panel or no Close control; and it is proven again with the faulty samples added to the tables, in the first
-table with every key of a line.
+**A driver written for an earlier form of this suite** adds what it lacks. One that knows no `ownWidths` declares them;
+handles `render` with `own`; returns `panelOverList`; reads `saysFailed` in
+`small/keyboard-table-and-reduced-motion/narrow-after-a-failure` too; and reports as failed a case whose second `close`
+finds no panel or no Close control. One that returns no `reached` sets `sizes` also in a `render` with `own`; sets the
+room, not only the window, where a room is no whole number of pixels; returns `reached`, `openedEveryWay` and
+`movedWithSwipe`; and lists an event, counts a current row, reads an aborted read and measures a target as the table of
+keys now says. Either is proven again with the faulty samples added to the tables, in the first table with every key of
+a line.
 
 ## Steps
 
@@ -119,7 +124,8 @@ table with every key of a line.
   if it is not, the case has not been run. With `by: 'a-little'`, scroll it only so far that it has moved and the whole
   row of the record shown is still in sight; if that cannot be done, the case has not been run.
 - `activate`: click the words of the trail entry `Jobs` (`on`: `trail`), or the words the panel shows for the record's
-  own page (`page`), and press `Enter` on them when they can take the focus. Come back to the panel if the page moved.
+  own page (`page`), and press `Enter` on them when they can take the focus. Come back to the panel if the page moved,
+  also between the click and `Enter`, and see for each of the two what it led to.
 - `hover`: put the pointer on those words and leave it for `shownWithin`.
 - `follow` with `Enter`, and `panel-back` with `Enter`: move the focus to the control and press `Enter`.
 - `dismiss`: on the declared device, send the platform's own Back (`by`: `platform-back`), or make the screen reader's
@@ -193,12 +199,13 @@ and `head` holds the title and the Close control.
 **For the cases of DP-1 and DP-10 to DP-12.** Nothing stands above the list, and the list fills the window from its top.
 `width` is the room of the list and the panel together; with `window`, the window is that wide and the room is narrower
 than it. With `height`, the window is that high. With `sizes`, the page sets those custom properties on the panel itself
-in place of the example values. With `own` (`pane`, `drawer` or `between`), the page sets none of the three width
-properties of DP-1, on the panel or around it, and `width` is not given. For `pane` or `drawer`, the window is as wide
-as the declared own width of that form, less `less` CSS pixels. For `between`, it is
-`ownWidths.drawer + (ownWidths.pane - ownWidths.drawer) / 2` CSS pixels wide. This probes the drawer interval even
-when the declared thresholds are less than one CSS pixel apart. With `lessMotion`, the reader's setting that asks
-for less motion is on. Two more ids
+in place of the example values. With `own` (`pane` or `drawer`), the page sets none of the three width properties of
+DP-1, on the panel or around it, beyond those in `sizes`, and `width` is not given: the room is the declared own width of
+that form less `less` CSS pixels. For `pane`, what is taken off is at most half the difference between the two declared
+widths, so that the room stays in the drawer's interval also when they are less than two pixels apart. The window is as
+wide as the room; where the room is no whole number of pixels, the window is the next whole number and what holds the
+list and the panel is set to the room. With `lessMotion`, the reader's setting that asks for less motion is on. Two more
+ids
 without a row: `wide`, whose content holds a wide table that the page builds in a box of its own that scrolls sideways,
 as a record table does (RT-3); and `send`, with content longer than the window, then a text field `Note` and a button
 `Send`.
@@ -232,13 +239,14 @@ keyboard (without one, that case has not been run; a keyboard drawn by the drive
 | `panelRole` | from the accessibility tree: the role, given or implicit, of the nearest element around both the title and the content whose role is `region` or `dialog`; `null` when there is none |
 | `modal` | whether that element was opened by the browser as a modal dialog, or has `aria-modal="true"` |
 | `namedByTitle` | whether the accessible name of that element, from the accessibility tree, is the words of the panel's title |
-| `currentRows` | how many rows of the list have `aria-current` with a value other than `false` |
+| `currentRows` | how many rows of the list have `aria-current` with a value that is neither empty nor `false` |
 | `currentValue` | the value of `aria-current` on the row of the record shown |
 | `closeNamed` | whether the accessible name of the Close control, from the accessibility tree, is a word and not a sign; the letter X as a cross is a sign (a person reads it once) |
 | `tableReached` | whether the last cell of the table can be brought into sight by scrolling as a reader does |
 | `fieldReachable`, `sendReachable` | on the device, with the keyboard up: whether the box of the field, and of the button, can each be scrolled wholly into the part of the window the keyboard leaves (`visualViewport`) |
 | `animated` | whether the panel or its dimming moves, grows or fades over time from the start of the last step: the driver watches from before that step, reads the browser's list of animations and also compares place, size and opacity from frame to frame (a script may move it). A change that is over within one frame does not count, and a single jump, also when the content comes, is no motion |
 | `deadHandle` | whether a drag handle is in sight and dragging it changes nothing: the panel does not close, move or change its size; `false` when no handle is in sight |
+| `movedWithSwipe` | whether the box of the panel changes its place or size, by more than 2 CSS pixels (a tolerance of the measurement), at any time from the start of the `swipe` until `shownWithin` after the finger is lifted: the driver reads the box in every frame. A change that comes with a change of the window's size (a phone's browser hiding its own bars) does not count |
 
 Before it reads `form` in a case under `forms/`, the driver checks that the list and the panel have that room
 (nothing of it taken by a margin, a padding or a scroll bar). If the room is another, the case has not been run.
@@ -261,7 +269,7 @@ cannot clear it. In `__tests__/detail-panel.vectors.test.ts`, the named regressi
 `second close without a panel or Close control fails despite matching final keys` covers both an ignored keep
 answer that closes the panel on the first `close`, and a Close control that disappears after that step. It also
 checks that later steps and observations still run. The named regression
-`a right part with fractional adjacent default widths fails nothing` covers all four `own` probes with each of
+`a right part with fractional adjacent default widths fails nothing` covers all eight cases with `own` with each of
 the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer: 700 }`.
 
 | Key | The driver returns |
@@ -269,7 +277,7 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `shown` | the id of the record the panel shows, or `null` |
 | `form` | `pane`, `drawer` or `sheet`, as drawn |
 | `addressRecord` | the id the address names, or `null` |
-| `currentRow` | the id of the row with `aria-current`, or `null` |
+| `currentRow` | the id of the row with `aria-current`, its value neither empty nor `false`, or `null` |
 | `focusOn` | `row:<id>` for a row's link, `title` for the panel's title, `note` for the `Note` field, `list` for the list itself, `nothing` when no element has it, else `other` |
 | `focusBehind` | whether, after any `Tab`, the focus was on something behind the panel (the page's body does not count) |
 | `listPlace` | `same` when the list is scrolled where it was before the row was activated, else `moved` |
@@ -316,6 +324,8 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `listUnmoved` | whether the list is scrolled where it was just before the last step |
 | `keepsPageWords` | whether the panel still shows words for the record's own page (a person reads the words once) |
 | `opened` | whether an `activate` step led anywhere: the page moved, a tab or window opened, or script from the address ran (`window.ran`) |
+| `openedEveryWay` | whether each activation the `activate` step made, the click and `Enter`, led somewhere. With `opened` `true`, `openerAtTarget` and `referrerBeyondOrigin` are `true` when either activation gives it |
+| `reached` | the address that the activations of the `activate` step led to, as requested, before the browser itself changes it (for example to `https`); `null` when they led nowhere or to different addresses |
 | `linkAddresses` | the list: an entry holds when the panel has a link that leads to that address, resolved against the page |
 | `unlinkedWords` | the list: an entry holds when the panel shows those words and they are in no link |
 | `openerAtTarget` | whether the page that was opened has a handle on the page it was opened from |
@@ -325,12 +335,12 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `dataForm` | the value of the attribute `data-form` on the panel, read from the page |
 | `formProperty`, `openId` | what the element's properties `form` and `openId` give when the page's script reads them |
 | `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
-| `abortedReads`, `liveReads` | the page keeps the signal given with each read; the list: an entry holds when `aborted` is true, or false, on the signal of the read of that record |
-| `changes` | the driver listens for `detail-panel-change` on the document from before the panel is on the page; the whole list of the ids in `detail.id` of the events heard, in order, `null` for none. Unlike the other lists, this one is all that was heard |
+| `abortedReads`, `liveReads` | the page keeps the signal given with each read; the list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it; an entry of `liveReads` when `aborted` is false on the signal of the last read of it |
+| `changes` | the driver listens for `detail-panel-change` on the document from before the panel is on the page; the whole list of the ids in `detail.id` of the events heard, in order, `null` for none. An event that does not bubble, or whose target is not the panel (from a shadow tree: whose path does not hold the panel), is returned as `not from the panel` in its place. Unlike the other lists, this one is all that was heard |
 | `pieces` | the list: an entry holds when an element of the panel has that name in `data-piece` and is what the name says (see the pieces above) |
 | `takesColour` | whether the colour of the `colour` step is drawn: found in a picture of the panel and what it draws behind itself, or as a computed value on something that shows it (text with letters; a background with a size; a border or outline with a width and a style). A listed property for which the author can declare no state gives `false` |
 | `wordsHeard` | whether the words the panel says (for a refused link, for a missing value) are there, in sight (the element that holds them has a size, is not hidden and is not clipped away) and in the browser's accessibility tree; `false` when there are no such words |
-| `smallTargets` | the driver takes all that the part draws and a reader can press or focus, the Close control among them (if Close is not found, the case has failed), and measures each box: how many are smaller than 24 by 24 CSS pixels and meet none of the exceptions of WCAG 2.2 2.5.8. In `targets-of-the-question` the two controls of the question must be found instead, and Close is measured only if it can be pressed then. With `browserBox` the two controls are the browser's and are not measured: the driver measures what the part draws once it has kept editing, Close among them |
+| `smallTargets` | the driver takes all that the part draws and a reader can act on with a pointer (a target in the sense of WCAG 2.2 2.5.8, not what only takes the focus), the Close control among them (if Close is not found, the case has failed), and measures each box: how many are smaller than 24 by 24 CSS pixels and meet none of the exceptions of WCAG 2.2 2.5.8. In `targets-of-the-question` the two controls of the question must be found instead, and Close is measured only if it can be pressed then. With `browserBox` the two controls are the browser's and are not measured: the driver measures what the part draws once it has kept editing, Close among them |
 | `lowContrast` | for each piece of text in the panel, the contrast of its colour with what is behind it, from computed colours or a picture: how many are under 4.5 to 1, or under 3 to 1 for large text (WCAG 2.2 1.4.3). As there, the text of a control that is not active, and of a logo, is not counted |
 
 ## A faulty sample for each case
@@ -591,6 +601,12 @@ As above. A list key is broken when an expected entry doesn't hold.
 | a relative address is not resolved against the page | `links/other-schemes-and-disguised-spellings/allowed-relative` | `saysNotAllowed`, `linkAddresses` |
 | an empty address is drawn as a link | `links/other-schemes-and-disguised-spellings/empty-and-absent` | `unlinkedWords`, `pageLink` |
 | an absent address is said to be not allowed | `links/other-schemes-and-disguised-spellings/empty-and-absent` | `saysNotAllowed` |
+| the trail entry and the link to the record's page lead to each other's address | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin`, `links/opening-protected/same-origin-page` | `reached` |
+| an allowed link does nothing | `links/opening-protected/same-origin-page` | `opened`, `openedEveryWay`, `reached` |
+| a link opens on a click and not by `Enter` | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin`, `links/opening-protected/same-origin-page` | `openedEveryWay` |
+| the opened page is handed the page | `links/opening-protected/same-origin-page` | `openerAtTarget` |
+| the whole address of the page is sent as referrer to its own origin | `links/opening-protected/same-origin`, `links/opening-protected/same-origin-page` | `referrerBeyondOrigin` |
+| the link to the record's page sends the whole address as referrer to the page's own origin | `links/opening-protected/same-origin-page` | `referrerBeyondOrigin` |
 | an allowed link does nothing | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin` | `opened` |
 | the opened page is handed the page | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin` | `openerAtTarget` |
 | the whole address of the page is sent as referrer | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin` | `referrerBeyondOrigin` |
@@ -627,6 +643,16 @@ As above.
 | `null` stays at loading | `api/load-lifecycle/none`, `api/load-lifecycle/none-later` | `stillLoading`, `saysNotThere` |
 | a node is written as its text | `api/load-lifecycle/answer-later` | `nodeKept` |
 | the record's own content is left out | `api/load-lifecycle/answer-later` | `contentOf` |
+| of two reads of one record only the first is ever aborted | `api/load-lifecycle/abort-every-older-read` | `abortedReads` |
+| every signal is aborted | `api/load-lifecycle/abort-every-older-read` | `liveReads` |
+| the event is sent on the document and not from the panel | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
+| keeping is ignored: after either answer the part does what was asked | `api/methods-and-row-refresh/close-asks-then-keeps` | `shown`, `addressRecord`, `noteText`, `stepsAdded` |
+| keeping is ignored: after either answer the part does what was asked | `api/methods-and-row-refresh/open-asks-then-keeps` | `shown`, `addressRecord`, `noteText` |
+| the question stays on screen after an answer | `api/methods-and-row-refresh/close-asks-then-keeps`, `api/methods-and-row-refresh/open-asks-then-keeps` | `asking` |
+| the question is put twice | `api/methods-and-row-refresh/close-asks-then-keeps`, `api/methods-and-row-refresh/open-asks-then-keeps` | `asked` |
+| keeping adds a step to the history | `api/methods-and-row-refresh/close-asks-then-keeps`, `api/methods-and-row-refresh/open-asks-then-keeps` | `stepsAdded` |
+| adds an entry and goes back | `api/methods-and-row-refresh/close-asks-then-keeps`, `api/methods-and-row-refresh/open-asks-then-keeps` | `entriesAdded` |
+| each event is sent from the panel and once more on the document | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
 | no signal is ever aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-on-close` | `abortedReads` |
 | every signal is aborted | `api/load-lifecycle/abort-on-another-row` | `liveReads` |
 | `open()` does nothing | `api/methods-and-row-refresh/open`, `api/methods-and-row-refresh/open-another` | `shown`, `openId` |
@@ -656,7 +682,10 @@ As above.
 
 ### The cases of DP-1 and DP-10 to DP-12
 
-As above.
+As above. One exception, since the widths are the part's own: in a case that sets `--detail-pane-min` or
+`--detail-drawer-min` to a value that is no length and keys `sameAsUnset`, a line of such a value need not hold where,
+with the part's declared widths, the faulty sample leaves form and width as they are with no value set. That fault is
+proven on the cases whose name ends in `the-own-width`.
 
 | Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
 |---|---|---|
@@ -669,6 +698,11 @@ As above.
 | a value that is no length is read as not a number, so that no room is wide enough | `forms/container-and-property-boundaries/pane-width-that-is-no-length-in-a-wide-room`, `forms/container-and-property-boundaries/drawer-width-that-is-no-length-in-a-wide-room` | `sameAsUnset` |
 | the pane lies over the list and dims it | `forms/coverage-and-sheet-height/pane-covers-nothing` | `listCovered`, `behindDimmed` |
 | nothing behind is dimmed | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side`, `forms/coverage-and-sheet-height/sheet-from-the-bottom` | `behindDimmed` |
+| a pane comes a few pixels before the width the part declares for it | `forms/container-and-property-boundaries/no-width-given-just-under-the-own-pane-width` | `form` |
+| a value that is no length is read as not a number, so that no room is wide enough | `forms/container-and-property-boundaries/pane-width-that-is-no-length-at-the-own-width`, `forms/container-and-property-boundaries/drawer-width-that-is-no-length-at-the-own-width` | `form` |
+| a value that is no length is taken for zero | `forms/container-and-property-boundaries/pane-width-that-is-no-length-under-the-own-width`, `forms/container-and-property-boundaries/drawer-width-that-is-no-length-under-the-own-width` | `form` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/current-row-after-another-row`, `accessibility/roles-names-current-row/current-row-after-a-link`, `accessibility/roles-names-current-row/current-row-after-back`, `accessibility/roles-names-current-row/current-row-on-a-shared-address` | `currentRow`, `currentRows` |
+| the panel follows a gesture from the edge of the screen and goes back | `gestures/control-handle-and-edges/sheet-from-the-left-edge`, `gestures/control-handle-and-edges/sheet-from-the-right-edge`, `gestures/control-handle-and-edges/drawer-from-the-bottom-edge` | `movedWithSwipe` |
 | the drawer stands beside the list | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side` | `listCovered`, `panelOverList` |
 | a drawer and a sheet stand clear of the list and only their dimming lies over it | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side`, `forms/coverage-and-sheet-height/sheet-from-the-bottom` | `panelOverList` |
 | a part with no width of its own: with none given, no room is wide enough | `forms/container-and-property-boundaries/no-width-given-just-under-the-own-pane-width`, `forms/container-and-property-boundaries/no-width-given-at-the-own-pane-width`, `forms/container-and-property-boundaries/no-width-given-at-the-own-drawer-width` | `form` |
@@ -803,7 +837,7 @@ These have no vector here either, so a passing run says nothing about them:
   focus on any control of the panel counts as the record's); the focus after a closing by the platform's own Back or a
   drag; a list that scrolls sideways;
 - **DP-9:** a way to the list from a record that is not there, other than Close; an answer that comes after the panel has
-  closed; a record that is opened again while its first read is still out; a missing value in the trail or the title;
+  closed; what is shown when a record is opened again while its first read is still out; a missing value in the trail or the title;
   the order of what is inside the page's own content; whether the control that tries again works, in a part that keeps
   trying by itself;
 - **DP-10:** the name of a panel for a record that is not there or could not be read; the name of the control for the

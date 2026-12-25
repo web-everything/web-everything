@@ -40,7 +40,8 @@ export type Fault =
   | 'nameWaits' | 'noCurrent' | 'oldCurrent' | 'currentAfterClose' | 'currentAsPage' | 'closeSymbol' | 'tooWide'
   | 'clipped' | 'closePushed' | 'tableClipped' | 'underKeyboard' | 'alwaysMoves' | 'deadHandle' | 'edgeDrags' | 'noLengthNeverWide'
   | 'noOwnWidth' | 'ownWidthZero' | 'dimmedBeside' | 'markupBeside' | 'messageBeside' | 'rowTakesListStep'
-  | 'rowsRedrawn' | 'closeControlGone';
+  | 'rowsRedrawn' | 'closeControlGone' | 'earlyPane' | 'currentEmpty' | 'edgeFollows' | 'linksSwapped' | 'enterDead'
+  | 'sendsSameOrigin' | 'sendsSameOriginPage' | 'abortsFirstOnly' | 'eventOnDocument' | 'eventOnDocumentToo';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -189,7 +190,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const changes: Array<string | null> = [];
   let told: string | null = null;
   /** The part gives up every read that is out. */
-  const abort = () => { if (!f('neverAborts')) for (const one of reads) one.aborted = true; };
+  const abort = () => {
+    if (f('neverAborts')) return;
+    for (const one of reads) {
+      if (!f('abortsFirstOnly') || reads.find((other) => other.id === one.id) === one) one.aborted = true;
+    }
+  };
   /** Tell the page when another record is shown, or none. */
   const tellPage = () => {
     if (shown === told) return;
@@ -198,7 +204,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     if (f('noEvents') || f('noBubble')) return;
     if (f('firstOnly') && !first) return;
     if (f('closeUntold') && shown === null) return;
-    changes.push(shown);
+    // The driver lists an event that did not come from the panel as such, in its place.
+    changes.push(f('eventOnDocument') ? 'not from the panel' : shown);
+    if (f('eventOnDocumentToo')) changes.push('not from the panel');
   };
 
   const inPanel = () => ['title', 'note', 'panel-field', 'tool', 'close', 'link', 'back'].includes(focus);
@@ -457,9 +465,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     const before = shown;
     switch (step.do) {
       case 'render':
-        width = firstRoom = step.own === 'between'
-          ? ownWidths.drawer + (ownWidths.pane - ownWidths.drawer) / 2
-          : step.own ? ownWidths[step.own as 'pane' | 'drawer'] - step.less : step.width;
+        width = firstRoom = step.own === 'pane'
+          ? ownWidths.pane - Math.min(step.less, (ownWidths.pane - ownWidths.drawer) / 2)
+          : step.own ? ownWidths.drawer - step.less : step.width;
         windowWidth = step.window ?? width;
         sizes = step.sizes ?? {};
         prefixGiven = step.prefix !== undefined;
@@ -669,8 +677,13 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const drawnLinks = [...trail, own].flatMap((one) => (one.to ? [one.to] : []));
   const refusedCount = [...trail, own].filter((one) => one.notAllowed).length;
   const lost = refusedCount > 0 && f('losesWords');
+  /** What the trail entry and the link to the record's page lead to. */
+  const leads = {
+    trail: (f('linksSwapped') ? own.to : trail[0]?.to) ?? null,
+    page: (f('linksSwapped') ? trail[0]?.to : own.to) ?? null,
+  };
   const activatedLinks = activated.flatMap((on) => {
-    const to = on === 'trail' ? trail[0]?.to : own.to;
+    const to = leads[on];
     return to ? [to] : [];
   });
   // These faulty samples report an unsafe opening as a synthetic observation, never as an eligible destination.
@@ -686,8 +699,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     text: wanted<string>('text').filter((words) => !lost && trail.some((one) => one.words === words)),
     keepsPageWords: addresses.page !== undefined && !lost,
     opened,
+    openedEveryWay: opened && !f('enterDead'),
     openerAtTarget: opened && f('handsPage'),
-    referrerBeyondOrigin: opened && f('sendsAll'),
+    referrerBeyondOrigin: opened && (f('sendsAll')
+      || ((f('sendsSameOrigin') || (f('sendsSameOriginPage') && activated.includes('page')))
+        && activatedLinks.some((to) => to.origin === new URL(BASE).origin))),
+    reached: opened ? activatedLinks[0]?.href ?? null : null,
     requestsToAddress: f('fetches') ? drawnLinks.length : 0,
     linkAddresses: wanted<string>('linkAddresses').filter((address) => drawnLinks.some((to) => to.href === address)),
     unlinkedWords: wanted<string>('unlinkedWords').filter((words) => trail.some((one) => one.words === words && !one.to)),
@@ -695,21 +712,24 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   };
   const isLinkCase = steps[0]?.record in LINKS;
 
-  const length = (name: string, standing: number) => {
+  /** In a case without `own` the sample page sets the example widths; the part's own count for a value that is no length. */
+  const length = (name: string, example: number, own: number) => {
     const given = f('fixedBreaks') ? undefined : sizes[name];
-    if (given === undefined) return standing;
+    if (given === undefined) return example;
     if (/^\d+px$/.test(given)) return parseInt(given, 10);
-    return f('invalidAsZero') ? 0 : standing;
+    return f('invalidAsZero') ? 0 : own;
   };
   const room = f('byWindow') ? windowWidth : f('roomOnce') ? firstRoom : width;
   const over = f('offByOne') ? 1 : 0;
   /** With no property set by the page, the part's own default counts, if it has one that works. */
-  const least = (name: string, own: number) => {
-    if (!steps[0]?.own) return length(name, own);
-    return f('noOwnWidth') ? Infinity : f('ownWidthZero') ? 0 : own;
+  const least = (name: string, example: number, own: number) => {
+    if (!steps[0]?.own) return length(name, example, own);
+    if (f('noOwnWidth') || (name in sizes && f('noLengthNeverWide'))) return Infinity;
+    if (f('ownWidthZero') || (name in sizes && f('invalidAsZero'))) return 0;
+    return name === '--detail-pane-min' && f('earlyPane') ? own - 10 : own;
   };
-  const form = shown === null ? 'closed' : room >= least('--detail-pane-min', ownWidths.pane) + over ? 'pane'
-    : room >= least('--detail-drawer-min', ownWidths.drawer) + over ? 'drawer' : 'sheet';
+  const form = shown === null ? 'closed' : room >= least('--detail-pane-min', 960, ownWidths.pane) + over ? 'pane'
+    : room >= least('--detail-drawer-min', 700, ownWidths.drawer) + over ? 'drawer' : 'sheet';
   const followed = steps.some((step) => ['follow', 'back'].includes(step.do))
     || steps.filter((step) => step.do === 'choose').length > 1;
   const layoutKeys = {
@@ -727,7 +747,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     panelRole: f('noRole') ? null : form === 'pane' ? 'region' : 'dialog',
     modal: form === 'pane' ? f('paneModal') : !f('notModal'),
     namedByTitle: !(f('nameFixed') || (f('nameStale') && followed) || (f('nameWaits') && says === 'loading')),
-    currentRows: shown === null ? (f('currentAfterClose') ? 1 : 0) : f('noCurrent') ? 0 : f('oldCurrent') && followed ? 2 : 1,
+    currentRows: shown === null ? (f('currentAfterClose') ? 1 : 0)
+      : f('noCurrent') || f('currentEmpty') ? 0 : f('oldCurrent') && followed ? 2 : 1,
+    movedWithSwipe: steps.some((step) => step.do === 'swipe') && (f('edgeFollows') || f('edgeDrags')),
     currentValue: f('currentAsPage') ? 'page' : 'true',
     closeNamed: !f('closeSymbol'),
     sideScroll: f('tooWide'),
@@ -738,15 +760,26 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     animated: f('alwaysMoves'),
     deadHandle: f('deadHandle'),
   };
+  /** The pieces there are to see: those of the record, the control for the record before and the words. */
+  const drawnPieces = () => (shown === null ? ['detail-panel'] : [
+    'detail-panel', 'head', 'title', 'close', 'body',
+    ...(steps[0]?.record === 'full' ? ['trail', 'state', 'page'] : []),
+    ...(backControl() ? ['back'] : []),
+    ...(says !== null ? ['message'] : []),
+    ...(says === 'failed' ? ['action'] : []),
+  ]);
+  /** What the panel shows of the ordinary failure of `broken`, whose message the sample page gives. */
+  const failureText = steps[0]?.record === 'broken' && f('showsAllErrors') ? 'secret at line 3' : '';
   const elementKeys = {
     dataForm: f('noDataForm') ? null : form,
     formProperty: f('noFormProperty') ? null : form,
     openId: f('noOpenId') ? null : f('firstOpenId') ? openedFirst : shown ?? (f('emptyOpenId') ? '' : null),
     nodeKept,
-    abortedReads: wanted<string>('abortedReads').filter((id) => reads.some((one) => one.id === id && one.aborted)),
-    liveReads: wanted<string>('liveReads').filter((id) => reads.some((one) => one.id === id && !one.aborted)),
+    abortedReads: wanted<string>('abortedReads').filter((id) => reads.some((one) => one.id === id)
+      && reads.every((one) => one.id !== id || one.aborted)),
+    liveReads: wanted<string>('liveReads').filter((id) => reads.filter((one) => one.id === id).at(-1)?.aborted === false),
     changes,
-    pieces: f('noPieces') ? [] : wanted<string>('pieces'),
+    pieces: f('noPieces') ? [] : wanted<string>('pieces').filter((piece) => drawnPieces().includes(piece)),
     takesColour: !f('fixedColour'),
     wordsHeard: !f('unheard'),
     smallTargets: f('smallTarget') ? 1 : 0,
@@ -758,7 +791,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     noElementFromText: wanted<string>('noElementFromText')
       .filter((tag) => !(f('titleAsMarkup') && tag === 'b') && !(f('messageAsMarkup') && tag === 'em')
         && !(f('markupBeside') && ['s', 'u', 'img'].includes(tag)) && !(f('messageBeside') && tag === 'em')),
-    noText: wanted<string>('noText').filter(() => !f('showsAllErrors')),
+    noText: wanted<string>('noText').filter((words) => !failureText.includes(words)),
   };
 
   return {
@@ -777,7 +810,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     addressRecord: named,
     fragment: named === null ? '' : `${f('noPrefixWritten') ? '' : prefix}${named}`,
     agrees: shown === named,
-    currentRow: marked && !f('noCurrent') ? shown : null,
+    currentRow: marked && !f('noCurrent') && !f('currentEmpty') ? shown : null,
     onPageBefore: here() === 'other',
     stepsAdded: at - 1,
     entriesAdded: history.length - 2,
@@ -1069,4 +1102,14 @@ export const samples: Record<string, Fault> = {
   'the panel moves whatever the reader asks for': 'alwaysMoves',
   'a handle is drawn and dragging it changes nothing': 'deadHandle',
   'a gesture that starts at the edge of the screen closes the panel': 'edgeDrags',
+  'the panel follows a gesture from the edge of the screen and goes back': 'edgeFollows',
+  'a pane comes a few pixels before the width the part declares for it': 'earlyPane',
+  'the row of the record shown is marked with an empty value': 'currentEmpty',
+  'the trail entry and the link to the record\'s page lead to each other\'s address': 'linksSwapped',
+  'a link opens on a click and not by `Enter`': 'enterDead',
+  'the whole address of the page is sent as referrer to its own origin': 'sendsSameOrigin',
+  'the link to the record\'s page sends the whole address as referrer to the page\'s own origin': 'sendsSameOriginPage',
+  'of two reads of one record only the first is ever aborted': 'abortsFirstOnly',
+  'the event is sent on the document and not from the panel': 'eventOnDocument',
+  'each event is sent from the panel and once more on the document': 'eventOnDocumentToo',
 };

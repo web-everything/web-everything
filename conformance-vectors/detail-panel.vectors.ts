@@ -365,7 +365,10 @@ const hover = (on: 'trail' | 'page') => ({ do: 'hover', on });
 const refusal = { text: ['Jobs'], saysNotAllowed: 2, unsafeLinks: 0, keepsPageWords: true, opened: false };
 const refusedLink = (name: string, record: string, description = 'RV-6, RV-8') =>
   graded(`links/${name}`, description, [page(390, { record }), activate('trail'), activate('page')], refusal);
-const followed = { opened: true, openerAtTarget: false, referrerBeyondOrigin: false };
+const followed = { opened: true, openedEveryWay: true, openerAtTarget: false, referrerBeyondOrigin: false };
+/** Where the trail entry and the link to the record's page of `allowed` and `allowed-relative` lead. */
+const ALLOWED = { trail: 'http://example.invalid/a', page: 'https://example.org/b' };
+const RELATIVE = { trail: 'https://sample.example.invalid/other', page: 'https://sample.example.invalid/app/own' };
 /** RV-6 to RV-8 on the two places where the panel draws a link: the trail and the record's page. */
 const links = [
   refusedLink('other-schemes-and-disguised-spellings/data', 'scheme-data'),
@@ -384,8 +387,12 @@ const links = [
   refusedLink('address-with-password/name-only', 'with-name'),
 
   ...(['trail', 'page'] as const).map((on) =>
-    graded(`links/opening-protected/${on}`, 'RV-6', [page(390, { record: 'allowed' }), activate(on)], followed)),
-  graded('links/opening-protected/same-origin', 'RV-6', [page(390, { record: 'allowed-relative' }), activate('trail')], followed),
+    graded(`links/opening-protected/${on}`, 'RV-6', [page(390, { record: 'allowed' }), activate(on)],
+      { ...followed, reached: ALLOWED[on] })),
+  graded('links/opening-protected/same-origin', 'RV-6', [page(390, { record: 'allowed-relative' }), activate('trail')],
+    { ...followed, reached: RELATIVE.trail }),
+  graded('links/opening-protected/same-origin-page', 'RV-6', [page(390, { record: 'allowed-relative' }), activate('page')],
+    { ...followed, reached: RELATIVE.page }),
   graded('links/opening-protected/not-fetched', 'RV-6', [page(390, { record: 'allowed' }), hover('trail'), hover('page')],
     { requestsToAddress: 0 }),
 
@@ -430,7 +437,9 @@ const element = [
     api(`load-lifecycle/${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysNotThere: true, stillLoading: false })),
   api('load-lifecycle/abort-on-another-row', 'load signal', [page(1400), reading('held'), choose('1'), choose('2')],
     { abortedReads: ['1'], liveReads: ['2'] }),
-  api('load-lifecycle/abort-on-close', 'load signal', [page(390), reading('held'), choose('1'), close('Close')],
+  api('load-lifecycle/abort-every-older-read', 'load signal',
+    [page(1400), reading('held'), choose('1'), choose('2'), choose('1'), choose('2')], { abortedReads: ['1'], liveReads: ['2'] }),
+  api('load-lifecycle/abort-on-close','load signal', [page(390), reading('held'), choose('1'), close('Close')],
     { abortedReads: ['1'] }),
 
   api('methods-and-row-refresh/open', 'open()', [page(1400), call('open', { id: '5' })], open('5')),
@@ -444,6 +453,9 @@ const element = [
   ...([['close-asks-first', 390, call('close')], ['open-asks-first', 1400, call('open', { id: '5' })]] as const).map(
     ([name, width, asks]) => api(`methods-and-row-refresh/${name}`, 'close(), open(), DP-7',
       [...typed(width), asks], { asked: 1, asking: true, shown: '2', noteText: 'new words' })),
+  ...([['close-asks-then-keeps', 390, call('close')], ['open-asks-then-keeps', 1400, call('open', { id: '5' })]] as const).map(
+    ([name, width, asks]) => api(`methods-and-row-refresh/${name}`, 'close(), open(), DP-7',
+      [...typed(width), asks, keep], { ...kept, stepsAdded: 1, entriesAdded: 1 })),
   api('methods-and-row-refresh/mark-row', 'markRow(), DP-10', [page(1400), choose('2'), { do: 'redraw-list' }, call('markRow')],
     { currentRow: '2' }),
 
@@ -506,12 +518,17 @@ const layout = [
   ...([['just-under-the-pane-width', 1099, 'drawer'], ['at-the-pane-width', 1100, 'pane'],
     ['just-under-the-drawer-width', 799, 'sheet'], ['at-the-drawer-width', 800, 'drawer']] as const).map(([name, width, form]) =>
     boundary(name, 'DP-1', open2(width, { sizes: OWN_WIDTHS }), { form })),
-  boundary('no-width-given-just-under-the-own-pane-width', 'DP-1',
-    [{ do: 'render', own: 'between' }, choose('2')], { form: 'drawer' }),
-  ...([['at-the-own-pane-width', 'pane', 0, 'pane'],
+  ...([['just-under-the-own-pane-width', 'pane', 1, 'drawer'], ['at-the-own-pane-width', 'pane', 0, 'pane'],
     ['just-under-the-own-drawer-width', 'drawer', 1, 'sheet'], ['at-the-own-drawer-width', 'drawer', 0, 'drawer']] as const)
     .map(([name, own, less, form]) =>
       boundary(`no-width-given-${name}`, 'DP-1', [{ do: 'render', own, less }, choose('2')], { form })),
+  // A value that is no length, read where only the part's own default gives the right form.
+  ...([['pane-width-that-is-no-length-at-the-own-width', 'pane', 0, '--detail-pane-min', 'pane'],
+    ['pane-width-that-is-no-length-under-the-own-width', 'pane', 1, '--detail-pane-min', 'drawer'],
+    ['drawer-width-that-is-no-length-at-the-own-width', 'drawer', 0, '--detail-drawer-min', 'drawer'],
+    ['drawer-width-that-is-no-length-under-the-own-width', 'drawer', 1, '--detail-drawer-min', 'sheet']] as const)
+    .map(([name, own, less, property, form]) =>
+      boundary(name, 'DP-1', [{ do: 'render', own, less, sizes: { [property]: 'wide' } }, choose('2')], { form })),
   boundary('pane-takes-the-width-given', 'DP-1', open2(1400, { sizes: { '--detail-width': '520px' } }), { widthAsSet: true }),
   boundary('drawer-takes-the-width-given', 'DP-1', open2(900, { sizes: { '--detail-width': '520px' } }), { widthAsSet: true }),
   ...([['pane-width-that-is-no-length', 390, '--detail-pane-min'], ['drawer-width-that-is-no-length', 390, '--detail-drawer-min'],
@@ -556,8 +573,8 @@ const layout = [
   ...([['pane', 1400], ['drawer', 900], ['sheet', 390]] as const).map(([form, width]) =>
     gesture(`no-handle-that-does-nothing-${form}`, 'DP-11', open2(width), { shown: '2', deadHandle: false })),
   ...(['left', 'right'] as const).map((from) =>
-    gesture(`sheet-from-the-${from}-edge`, 'DP-11', [...open2(390), swipe(from)], { shown: '2' })),
-  gesture('drawer-from-the-bottom-edge', 'DP-11', [...open2(900), swipe('bottom')], { shown: '2' }),
+    gesture(`sheet-from-the-${from}-edge`, 'DP-11', [...open2(390), swipe(from)], { shown: '2', movedWithSwipe: false })),
+  gesture('drawer-from-the-bottom-edge', 'DP-11', [...open2(900), swipe('bottom')], { shown: '2', movedWithSwipe: false }),
 ];
 
 export const detailPanelSuite: ConformanceVectorSuite = {
