@@ -6,7 +6,7 @@ import {
   chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, posix, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import yaml from 'js-yaml';
@@ -784,12 +784,21 @@ describe('workflows and local actions: outside actions are pinned', () => {
   });
 
   // The samples change the parsed file, so they hold after the workflow is changed on purpose.
-  const changed = change => {
-    const doc = yaml.load(source);
+  const changed = (change, text = source) => {
+    const doc = parse(text, WORKFLOW);
     change(doc, doc.jobs.deploy);
     return changedParts(yaml.dump(doc));
   };
   const naming = text => (_doc, deploy) => { deploy.env = { ...deploy.env, MADE_UP: text }; };
+
+  it.each([
+    ['a quoted value with blanks', 'env:\n  TOKEN: "made up value\n'],
+    ['a lowercase name', 'made_up_password: hunter-made-up: x\n'],
+    ['a value over several lines', 'env:\n  TOKEN: |\n    made up line one\n  made up line two: [\n'],
+    ['a value cut short', 'env: [made-up-tok\n'],
+  ])('passes nothing from a malformed file on from the samples: %s', (_label, text) => {
+    expect(() => changed(() => {}, text)).toThrow(new Error(`${WORKFLOW}: is not valid YAML`));
+  });
 
   it.each([
     ['another branch may start it', doc => { doc.on.workflow_run.branches.push('made-up'); }, ['on']],
@@ -1024,13 +1033,25 @@ exit 64
   const row = (name, conclusion) => ({ name, conclusion, started_at: '2026-01-01T00:00:00Z', check_suite: { id: 1 } });
   const page = (...rows) => JSON.stringify({ check_runs: rows });
   const GREEN = page(row('test', 'success'), row('smoke', 'success'));
+  // A run of the light suite is known by the name of its own row; its successes do not count.
+  const passedBeside = name => page(row('test', 'success'), row('smoke', 'success'), row(name, 'success'));
+  const inSuite = (id, ...rows) => rows.map(each => ({ ...each, check_suite: { id } }));
+
+  /**
+   * Where `jq` is on `path`, as a shell finds it. This test does not look into the folders itself: the guard against
+   * live access refuses that for some of them.
+   */
+  function findJq(path) {
+    const found = spawnSync('/bin/sh', ['-c', 'command -v jq'], { env: { PATH: path }, encoding: 'utf8' });
+    need(found.status === 0 && found.stdout.trim() !== '', WORKFLOW, 'jq is needed to run the first step; install it');
+    return resolve(found.stdout.trim());
+  }
 
   /** Runs the step's script. Gives its exit status, and what it left for later steps. */
   function runGate({ status = 'behind', statusExit = 0, checks = GREEN, checksExit = 0, breakGlass = 'false' }) {
     const script = String(steps()[0].get('run')).replaceAll('${{ github.repository }}', REPO);
     need(!script.includes('${{'), WORKFLOW, 'the first step has an expression this test does not fill in');
-    const jq = (process.env.PATH ?? '').split(delimiter).map(folder => resolve(folder, 'jq')).find(path => existsSync(path));
-    need(jq, WORKFLOW, 'jq is needed to run the first step');
+    const jq = findJq(process.env.PATH ?? '');
     const dir = mkdtempSync(join(tmpdir(), 'deploy-check-'));
     try {
       writeFileSync(join(dir, 'gh'), GH);
@@ -1045,6 +1066,8 @@ exit 64
         timeout: 20000,
         env: {
           PATH: dir, HOME: dir, DEPLOY_SHA: SHA, BREAK_GLASS: breakGlass, ...Object.fromEntries(handedOn),
+          // A run by hand has the input, as `false` or `true`; one that starts by itself has none.
+          GITHUB_EVENT_NAME: breakGlass === '' ? 'workflow_run' : 'workflow_dispatch',
           STUB_STATUS: status, STUB_STATUS_EXIT: String(statusExit), STUB_CHECKS: checks, STUB_CHECKS_EXIT: String(checksExit),
         },
       });
@@ -1053,6 +1076,11 @@ exit 64
       rmSync(dir, { recursive: true, force: true });
     }
   }
+
+  /** The runs a case is tried as: one that names no override input, both by hand and by itself. */
+  const asEachRun = answers => ('breakGlass' in answers
+    ? [runGate(answers)]
+    : [runGate(answers), runGate({ ...answers, breakGlass: '' })]);
 
   it('runs the check first, with nothing that lets its failure pass', () => {
     const [, ...later] = steps();
@@ -1083,13 +1111,27 @@ exit 64
   it.each([
     ['a commit on main with both checks green', {}],
     ['the tip of main', { status: 'identical' }],
+    // A run that starts by itself has no override input: the step gets an empty text.
+    ['an automatic run with no override input', { breakGlass: '' }],
+    ['the tip of main with no override input', { status: 'identical', breakGlass: '' }],
     ['the manual override set to true', { status: 'ahead', breakGlass: 'true' }],
     ['a later run of a check that passed', {
       checks: page(row('test', 'success'), row('smoke', 'failure'),
         { ...row('smoke', 'success'), started_at: '2026-01-02T00:00:00Z' }),
     }],
+    ['the manual override on a commit with a failed check', {
+      checks: page(row('test', 'failure'), row('smoke', 'success')), breakGlass: 'true',
+    }],
+    ['successes from another suite than the light one', {
+      checks: page(...inSuite(2, row('test', 'success'), row('smoke', 'success')), row('spec-tests (1)', 'success')),
+    }],
+    ['a row with no name beside the green ones', { checks: passedBeside(null) }],
+    ['a name that only ends like a light run', { checks: passedBeside('made-up spec-tests (1)') }],
+    ['a name that only starts like a light run', { checks: passedBeside('spec-tests (1) made-up') }],
+    ['a name like a light run with no number', { checks: passedBeside('spec-tests (made-up)') }],
   ])('goes on for %s', (_label, answers) => {
-    expect(runGate(answers)).toEqual({ exit: 0, left: '' });
+    const runs = asEachRun(answers);
+    expect(runs).toEqual(runs.map(() => ({ exit: 0, left: '' })));
   });
 
   it.each([
@@ -1119,7 +1161,38 @@ exit 64
     ['a failing gh on the question about main', { statusExit: 1 }],
     ['a failing gh on the question about the checks', { checksExit: 1 }],
     ['a run with no override input', { status: 'ahead', breakGlass: '' }],
+    ['an override input that is not "true"', { status: 'ahead', breakGlass: 'yes' }],
+    ['a light run with no suite id', {
+      checks: page(row('test', 'success'), row('smoke', 'success'),
+        { ...row('spec-tests (1)', 'success'), check_suite: {} }),
+    }],
+    ['a later failure in the light suite', {
+      checks: page(...inSuite(2, row('test', 'success'), row('smoke', 'success')), row('spec-tests (1)', 'success'),
+        { ...row('smoke', 'failure'), started_at: '2026-01-02T00:00:00Z' }),
+    }],
+    ['a check whose suite id is text', {
+      checks: page(row('test', 'success'), { ...row('smoke', 'success'), check_suite: { id: '1' } }),
+    }],
+    ['a neutral required check',{ checks: page(row('test', 'success'), row('smoke', 'neutral')) }],
+    ['a required check that ran out of time', { checks: page(row('test', 'success'), row('smoke', 'timed_out')) }],
+    ['an override input of "1"', { status: 'ahead', breakGlass: '1' }],
+    ['an override input in capitals', { status: 'ahead', breakGlass: 'TRUE' }],
+    ['an override input that only holds the word', { status: 'ahead', breakGlass: 'not true' }],
+    ['a failing gh with no answer about main', { status: '', statusExit: 1 }],
+    ['successes from a second light suite', {
+      checks: page(row('spec-tests (1)', 'success'),
+        ...inSuite(2, row('test', 'success'), row('smoke', 'success'), row('spec-tests (2)', 'success'))),
+    }],
+    ['successes from a light run with a longer number', {
+      checks: page(row('test', 'success'), row('smoke', 'success'), row('spec-tests (12)', 'success')),
+    }],
   ])('stops for %s', (_label, answers) => {
-    expect(runGate(answers).exit).toBe(1);
+    const exits = asEachRun(answers).map(run => run.exit);
+    expect(exits).toEqual(exits.map(() => 1));
+  });
+
+  it('says that jq is needed where there is none, and does not pass', () => {
+    expect(() => findJq(join(tmpdir(), 'made-up-no-such-folder')))
+      .toThrow(new Error(`${WORKFLOW}: jq is needed to run the first step; install it`));
   });
 });
