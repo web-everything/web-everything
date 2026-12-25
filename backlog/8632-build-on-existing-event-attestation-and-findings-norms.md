@@ -2,8 +2,11 @@
 bornAs: xrwfs5j
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#reuse-norms-three-state-verdict"
 tags: [decision-filing, everstandards]
 relatedTo: ["5407"]
 preparedDate: "2026-11-20"
@@ -15,7 +18,7 @@ Ask: Reuse event, signed-evidence and findings formats; define only Ship's missi
 
 ## Digest
 
-Prepared, not ratified. N1 norms, S1 metrics and B1 benchmark research yields one forced fork plus five ratify lines. Layered norms coexist, but CDEvents cannot become stable core unchanged; verdict partly reuses prior art and “lever” remains undefined.
+Prepared on 2026-11-20, ratified since (see "Ruled" below). N1 norms, S1 metrics and B1 benchmark research yields one forced fork plus five ratify lines. Layered norms coexist, but CDEvents cannot become stable core unchanged; verdict partly reuses prior art and “lever” remains undefined.
 
 ## Fork 1 — CDEvents core or binding
 
@@ -72,6 +75,6 @@ Source and proposed artifact filenames (handoff references are by name only):
 D7-xrwfs5j.md
 ```
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D7. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D7): reuse the existing norms at pinned versions; a verdict is pass, fail or unknown, and an unknown carries a reason. The rule is in `codifiedIn`; where the preparation above differs, the rule counts.

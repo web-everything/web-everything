@@ -2,8 +2,11 @@
 bornAs: xwbafzo
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#flow-small-core-open-workflow-first"
 tags: [decision-filing, everstandards]
 relatedTo: ["5407", "634"]
 preparedDate: "2026-11-20"
@@ -15,7 +18,7 @@ Ask: Create a small shared workflow core with existing-format exports. Confirm t
 
 ## Digest
 
-Prepared, not ratified. F0/F1 research leaves one real fork: new expression-free core or restricted Open Workflow Specification (OWS) 1.1 profile. Seats split; the same-flow comparison favours **new core, OWS first export**. Later source ruling names it **Flow Wherever**, slug `flow` (2026-11-21 02:40); “Everflow” in research is historical.
+Prepared on 2026-11-20, ratified since (see "Ruled" below). F0/F1 research leaves one real fork: new expression-free core or restricted Open Workflow Specification (OWS) 1.1 profile. Seats split; the same-flow comparison favours **new core, OWS first export**. Later source ruling names it **Flow Wherever**, slug `flow` (2026-11-21 02:40); “Everflow” in research is historical.
 
 ## Fork 1 — Canonical workflow core
 
@@ -69,6 +72,6 @@ D8-xwbafzo.md
 everstandards-format-2026-11-20.md
 ```
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D8. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D8): a small core without expressions, Open Workflow's form wherever it covers a feature, and an own JSON format that stays Draft until the two are compared on the same test flows. The rule is in `codifiedIn`; where the preparation above differs, the rule counts.
