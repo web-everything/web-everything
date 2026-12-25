@@ -40,4 +40,4 @@ One line per class: either the handling, or `n/a: <why>`.
 
 ## Resolved 2026-12-24 (backlog review)
 
-The loader accepts clone names, labels and aliases: we:scripts/operations/__tests__/prototype-load-daemon-keys.test.mjs "resolves the watchdog label code to drain through the shipped alias" and "resolves the watchdog label wev-pass-readers".
+The loader accepts clone names, labels and aliases: we:scripts/operations/__tests__/prototype-load-daemon-keys.test.mjs "resolves the watchdog label code to drain through the shipped alias" (event name), and "maps watchdog label %s to %s", case wev-review-daemon to review (clone folder name).

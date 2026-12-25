@@ -3,11 +3,9 @@ bornAs: xpjqial
 kind: story
 size: 3
 parent: "4075"
-status: resolved
+status: open
 scope: ["we:backlog/6281-prevention-a-check-standards-rule-that-any-conveyor-module-w.md"]
 dateOpened: "2026-10-18"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -43,7 +41,3 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
-
-## Resolved 2026-12-24 (backlog review)
-
-A prepared card whose acceptance still holds the placeholder command is an error by default: we:scripts/__tests__/tests-first.test.mjs "refuses placeholder acceptance on prepared open cards without requiring a proof claim".
