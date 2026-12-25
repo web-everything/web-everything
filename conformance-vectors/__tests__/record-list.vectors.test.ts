@@ -41,6 +41,42 @@ describe('note lines and the action of a record list row on the model', () => {
     expect(broken(v, runVector(v))).toEqual([]);
   });
 
+  describe.each(['action-href', 'actionLink'] as const)('URL schemes from %s', (source) => {
+    const withAddress = (address: string) => ({
+      ...cases.find((v) => short(v.id) === 'action-named-after-the-record')!,
+      steps: [{
+        do: 'render', width: 800,
+        attributes: {
+          title: 'Price rounding', action: 'Review',
+          'action-href': source === 'action-href' ? address : '/reviews/fallback',
+        },
+        properties: source === 'actionLink'
+          ? { actionLink: { kind: 'record', state: 'resolved', href: address, standard: 'review', id: '7' } }
+          : {},
+      }],
+    });
+
+    it.each([
+      'javascript:void(0)', 'JaVaScRiPt:void(0)', 'java\tscript:void(0)',
+      'data:text/plain,review', 'DaTa:text/plain,review', 'vbscript:review', ' VbScRiPt:review',
+      'mailto:review@example.invalid', 'ftp://example.invalid/review', 'custom:review',
+    ])('does not offer an action for a non-web scheme: %s', (address) => {
+      const got = runVector(withAddress(address));
+      expect(got.tabStops).toEqual([]);
+      expect(got.actionShown).toBe(false);
+    });
+
+    it.each([
+      '/reviews/7', '../reviews/7', '?review=7', '#review',
+      'http://other.example/reviews/7', 'HTTPS://other.example/reviews/7', '//other.example/reviews/7',
+    ])('keeps a web action: %s', (address) => {
+      const got = runVector(withAddress(address));
+      expect(got.tabStops).toEqual(['Review: Price rounding']);
+      expect(got.actionShown).toBe(true);
+      expect(got.pressAction).toBe(address);
+    });
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
   });

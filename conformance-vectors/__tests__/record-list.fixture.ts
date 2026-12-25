@@ -70,10 +70,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   if (p.actionLink && is('takes action-href over actionLink')) address = a['action-href'] ?? address;
   const page = new URL('https://app.example/list');
   const resolved = address === undefined ? undefined : new URL(address, page);
-  const script = resolved?.protocol === 'javascript:';
-  const away = resolved !== undefined && !script && resolved.origin !== page.origin;
+  const web = resolved !== undefined && (resolved.protocol === 'http:' || resolved.protocol === 'https:');
+  const away = web && resolved.origin !== page.origin;
   const linked = word !== '' && address !== undefined && (!refused || fallsBack)
-    && (!script || is('links a script address'))
+    && (web || is('links a script address'))
     && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'))
     && !(away && is('refuses another site'));
   const dead = !linked && is('draws a button that leads nowhere') && (word !== '' || address !== undefined);
