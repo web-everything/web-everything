@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -24,6 +24,33 @@ for (const id of ['action', 'modal']) {
     }
   });
 }
+
+test('every intent page skips no heading level and has one Description heading if it has a description', async ({ page }) => {
+  const intents = readdirSync(resolve('src/_data/intents')).filter((file) => file.endsWith('.json'))
+    .map((file) => read(`src/_data/intents/${file}`))
+    .map(({ id, description }) => ({ id, expected: description?.trim() ? 1 : 0 }));
+  expect(intents.length).toBeGreaterThan(0);
+  await page.goto('/intents/');
+  const problems = await page.evaluate(async (list) => {
+    const found: string[] = [];
+    for (const { id, expected } of list) {
+      const response = await fetch(`/intents/${id}/`);
+      if (!response.ok) { found.push(`${id}: status ${response.status}`); continue; }
+      const built = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const headings = [...built.querySelectorAll('main :is(h1, h2, h3, h4, h5, h6)')];
+      if (headings[0]?.localName !== 'h1') found.push(`${id}: does not start with an h1`);
+      headings.reduce((before, heading) => {
+        const level = Number(heading.localName[1]);
+        if (level > before + 1) found.push(`${id}: h${before} to h${level} at "${heading.textContent?.trim()}"`);
+        return level;
+      }, 0);
+      const named = headings.filter((heading) => heading.textContent?.trim() === 'Description').length;
+      if (named !== expected) found.push(`${id}: ${named} Description headings, expected ${expected}`);
+    }
+    return found;
+  }, intents);
+  expect(problems).toEqual([]);
+});
 
 test('plugs catalog renders all ten current summaries', async ({ page }) => {
   await page.goto('/plugs/');
