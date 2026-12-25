@@ -66,7 +66,7 @@ Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs a
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesIdWithDescriptiveTestReferenceOnly
 - [A7] For decision cards, each behaviour constraint under Risks needs the same mapping. (from #5668)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesDecisionRiskWithoutMapping
-- [A8] For an implementation slice, a mapped case that is no longer planned must resolve to an existing test. (from #5668)
+- [A8] For an implementation slice, each mapped test reference must resolve to an existing, executable test. (from #5668)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesSliceMappingToMissingTest
 - [A9] An explicitly named manual check is accepted for live evidence. (from #7207)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case acceptsNamedManualCheckForLiveEvidence
@@ -76,21 +76,32 @@ Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs a
   Test: we:scripts/conveyor/__tests__/prep-review.test.mjs, case flagsRiskMissingFromTestPlan
 - [A12] A shared-cache card without planned invalidation and concurrent-change cases is refused. (from #5668)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesSharedCacheCardWithoutInvalidationAndConcurrentCases
+- [A13] An invariant-test card lists the whole input domain and the expected outcome for each value. (from #4842)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand4842
+- [A14] Each Done when line maps to a named MVP or Test plan item. (from #4877)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand4877
+- [A15] Removing an acceptance predicate must turn its negative test red (checked at implementation). (from #5636)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand5636
+- [A16] A fail-closed design with a legacy fallback lists the full present/absent matrix, one outcome per cell. (from #5853)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand5853
+- [A17] A plan that turns tolerant reads into hard failures states the persistent-failure behaviour and names its test. (from #5978)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand5978
+- [A18] Each fail-closed Must names a fixture that passes only through that guard, and the mutation that turns it red. (from #6030)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand6030
+- [A19] Each separately stated budget or cooldown limit has its own boundary test with a side-effect assertion. (from #6191)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand6191
+- [A20] Each separately named category (hold type, concurrency limit, host-wide rule) and each operation spy is mapped on its own. (from #6245, #6628)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand6245
+- [A21] Cover every named workload and concurrency boundary. (from #6484, #6735)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand6484
+- [A22] One independent case per suppression condition, with the other sufficient conditions absent. (from #6625)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand6625
+- [A23] Map each recorded failure, isolated degradation, boundary condition and publication effect separately. (from #6639)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case mergedDemand6639
 
 ## Review points (no automatic check)
 
-- 4842: an invariant-test card lists the whole input domain and the expected outcome for each value.
-- 4877: each Done when line maps to a named MVP or Test plan item.
 - 4883: a wiring card lists every branch of the decision helper at each call site, with one test per branch.
-- 5636: removing an acceptance predicate must turn its negative test red (checked at implementation).
-- 5853: a fail-closed design with a legacy fallback lists the full present/absent matrix, one outcome per cell.
-- 5978: a plan that turns tolerant reads into hard failures states the persistent-failure behaviour and names its test.
-- 6030: each fail-closed Must names a fixture that passes only through that guard, and the mutation that turns it red.
-- 6191: each separately stated budget or cooldown limit has its own boundary test with a side-effect assertion.
-- 6245,6628: each separately named category (hold type, concurrency limit, host-wide rule) and each operation spy is mapped on its own.
-- 6484,6735: cover every named workload and concurrency boundary.
-- 6625: one independent case per suppression condition, with the other sufficient conditions absent.
-- 6639: map each recorded failure, isolated degradation, boundary condition and publication effect separately.
 
 ## Non-goals
 
