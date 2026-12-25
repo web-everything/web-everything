@@ -31,7 +31,8 @@ the effect and the limit (MT-7). Also, for a meter's limit:
   not run. Draw at 4 or more device pixels per CSS pixel to read `limitPast` and `limitContrast`.
 - `page`: put an element of the page beside the parts, in the same tree, with this `id`, `text` and `attributes`; with
   `within`, inside a wrapper that has those attributes (an empty `within` still makes the wrapper). It is not part of
-  any part. With `around`, the element instead holds the parts, beside its own text.
+  any part. With `around`, the element instead holds the parts, beside its own text. Where parts are already built,
+  then wait until they have drawn again, as after `change`.
 - `change`: remove that element (`remove`), set its `text` or `attributes`, or set the attributes of its wrapper
   (`within`); then wait until the parts have drawn again.
 - `activate`: act on the control of the last part built. `with` is `click`, `Enter` or `Space`.
@@ -60,7 +61,7 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `noElement` | the part contains no element of this tag name |
 | `exposedToAt` | the part has that piece and it is not hidden from assistive technology |
 | `valueTextLacks` | the text that assistive technology gets for the value does not contain it |
-| `saidOnce` | assistive technology gets it exactly once from the part, counting text in reading order, names, value texts and descriptions |
+| `saidOnce` | assistive technology gets it exactly once from the part, counting text in reading order, names, value texts and descriptions. Where an element is named by text that stands inside it, the name and that text count once. A name on an element that takes none, such as a plain `div` or `span`, does not count |
 | `nextAfterMeter` | the first thing read after the meter, in reading order, contains it |
 | `notSaid` | assistive technology gets it nowhere from the part: not as text, and not in a name, value text or description |
 | `piecesInOrder` | the part has that piece, and it comes in reading order after the entry before (stop at the first that does not) |
@@ -194,7 +195,8 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | takes an element that holds the part | `said-beside-words-around-the-part` | `metersHeard` |
 | keeps the line after the words are gone | `said-beside-line-goes-with-the-words` | `limitAt` |
 | drops the line although the sentence is there | `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-emptied-later` | `limitAt` |
-| keeps the bar but drops its name | `said-beside-nothing-there` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-emptied-later` | `name` |
+| keeps the bar but drops its name | `said-beside-nothing-there` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-emptied-later` `said-beside-another-id` | `name` |
+| takes an element with another id | `said-beside-another-id` | `metersHeard` `limitAt` |
 | hides the note under said-beside | `said-beside-keeps-the-note` | `exposedToAt` |
 | says nothing about an unreadable limit where there is no bar | `unreadable-is-said-with-no-value` | `pieceWords` |
 | hides the bar piece and keeps the meter around it | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `metersHeard` `notSaid` |

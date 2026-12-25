@@ -47,6 +47,13 @@ export const progressSuite: ConformanceVectorSuite = {
       observeVia: ['noRole', 'missing', 'text', 'partWords'],
     },
     {
+      id: 'progress/unreadable/name-hidden-from-sight', contract,
+      description: 'Faulty samples: a part that leaves the label out where there is no bar, one that shows it, and one that hides its words with it.',
+      steps: [{ do: 'render', attributes: { label: 'Yearly plan', 'label-hidden': '', value: 'half', max: '4' } }],
+      expect: { noRole: 'progressbar', missing: 'unreadable', saidOnce: ['Yearly plan'], noText: ['Yearly plan'], partWords: true, exposedToAt: ['value'], matchers: { saidOnce: 'deep-equal', noText: 'deep-equal', exposedToAt: 'deep-equal' } },
+      observeVia: ['noRole', 'missing', 'saidOnce', 'noText', 'partWords', 'exposedToAt'],
+    },
+    {
       id: 'progress/unreadable/max-zero', contract,
       steps: [{ do: 'render', attributes: { label: 'Plan', value: '3', max: '0' } }],
       expect: { noRole: 'progressbar', missing: 'unreadable', text: ['Plan'], partWords: true, matchers: { text: 'deep-equal' } },
