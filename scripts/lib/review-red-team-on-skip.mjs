@@ -172,8 +172,8 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     const refusal = clearedPassStateRefusal(w, operatorClearedHead);
     if (refusal || operatorClearedHead !== w?.head) return { mode: 'skip', why: refusal ?? 'operator-cleared head differs' };
   }
-  const discarded = operatorClearedHead != null && discardedNotOwedWitness(w, operatorClearedHead);
-  const raw = staleNotOwedWitness(w, { head: trustedAcceptHead, acceptedAt, now, probe }) || discarded ? null : w.rawWriter.parsed;
+  const raw = staleNotOwedWitness(w, { head: trustedAcceptHead, acceptedAt, now, probe })
+    || operatorClearedHead != null && discardedNotOwedWitness(w, operatorClearedHead) ? null : w.rawWriter.parsed;
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
@@ -252,8 +252,7 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     }
     if (!dead) return reject('owner live or age unknown');
   }
-  // An earlier pass's redispatch marker says nothing about a discarded one, which never ran.
-  const marker = discarded ? null : w.markers.redispatch;
+  const marker = w.markers.redispatch;
   if (marker != null && (typeof marker !== 'object' || Array.isArray(marker))) return reject('stale re-dispatch marker malformed; inspect stored evidence');
   if (marker && !raw) return reject('stale marker without writer; inspect stored evidence');
   if (raw?.staleAbandoned && (!marker || marker.writer !== w.rawWriter.sha256 || marker.evidence !== w.evidenceSha256)) return reject('abandonment witness changed');
@@ -309,7 +308,7 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   const mode = completed ? 'resume' : 'fresh';
   if (mode === 'resume' && (executionPrior?.status !== 'finished' || !['ran', 'resumed'].includes(priorResult)
     || normalizeRedTeamResult(executionPrior.result).priorComment === 'posted')) return reject('prior result not resumable');
-  if (mode === 'fresh' && (w.markers.retry && !retry && !discarded || w.seats.length && !retry
+  if (mode === 'fresh' && (w.markers.retry && !retry ||w.seats.length && !retry
     || executionPrior && !retry && !redTeamStatusWithoutRun(executionPrior) && !redTeamSkipNeedsSettlement(executionPrior))) return reject('prior pass cannot restart');
   if (mode === 'fresh' && !retry) executionPrior = null;
   return { rawWriter: w.rawWriter, executionPrior, mode, payload, retry, abandon: active && !raw.staleAbandoned,
@@ -494,11 +493,12 @@ export function operatorClearanceOwesRedTeam(input = {}) {
   } catch { return false; }
 }
 
-/** PURE. The acceptance on this exact head when it is the operator's own clearance, else null. */
+/** PURE. The acceptance on this exact head when it is a proven clear-human, else null. Whoever signed it: this
+ * only starts a check or keeps a hold, never allows a clear. */
 function operatorClearedOn({ comments, reviews, labels, head }) {
   const acceptance = provenAcceptance({ comments, reviews, labels, head });
   const clearance = acceptance && parseClearedHumanProse(comments[acceptance.index]?.body);
-  return clearance?.actor === 'operator' && clearance.reviewedSha === head ? acceptance : null;
+  return clearance?.reviewedSha === head ? acceptance : null;
 }
 
 /** PURE. The review a clearance is judged on, for planner and job alike: the newest of this head, never what an
@@ -512,9 +512,8 @@ export function clearedNewestReview(witness, head) {
 /** PURE. The job's own discard of an early red team, for a review that did not accept: the pass never ran. */
 function discardedNotOwedWitness(w, head) {
   const raw = w?.rawWriter?.parsed;
-  // A spent retry or redispatch marker belongs to an earlier pass: with no seat, this discarded one still never ran.
   if (!raw || typeof raw !== 'object' || w.ok === false || w.head !== head || raw.head !== head
-    || !Array.isArray(w.seats) || w.seats.length) return false;
+    || !Array.isArray(w.seats) || w.seats.length || w.markers?.retry !== false || w.markers.redispatch !== null) return false;
   const { priorResult, priorComment } = normalizeRedTeamResult(raw.result);
   return raw.status === 'finished' && priorResult === 'not-owed' && priorComment !== 'posted'
     && !raw.result?.deferredByGuard && !raw.result?.deferredByCap && (raw.retryCount ?? 0) === 0 && !raw.staleAbandoned
@@ -980,18 +979,17 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         && operatorClearedOn({ comments: rawPr.comments, reviews, labels: rawPr.labels, head })) {
         if (!matchesStatus(witness)) witness = readWitness({ repo, pr, head });
         const newest = clearedNewestReview(witness, head);
-        clearHold = !newest || newest.verdict.verdict === VERDICTS.NEEDS_HUMAN && !redTeamCardOnly(newest.findings.read);
+        // Nor does one that says something else than what the clear below would be judged on.
+        clearHold = !newest || !redTeamCardOnly(newest.findings.read) && (newest.verdict.verdict === VERDICTS.NEEDS_HUMAN
+          || newest.verdict.verdict !== evidence.loopPayload?.verdict?.verdict);
         if (operatorClearanceOwesRedTeam({ loopPayload: newest, comments: rawPr.comments, reviews,
           labels: rawPr.labels, pr, head })) newestOwes = newest;
       }
       // The early pass the job threw away is no state for an operator clearance either: it never ran.
-      // A status reader may show a spent retry marker as retryCount 1; the witness keeps the stored bytes.
-      const sameStored = s => isDeepStrictEqual(s, witness.rawWriter.parsed)
-        || witness.markers?.retry === true && isDeepStrictEqual(s, { ...witness.rawWriter.parsed, retryCount: 1 });
-      const clearedDiscard = !staleNotOwed && newestOwes !== null && status != null
+      const clearedDiscard = !staleNotOwed && newestOwes !== null && status != null && isDeepStrictEqual(status, evidence.status)
         && evidence.recorded === false && evidence.seatRecorded === false && evidence.completedRecorded !== true
         && evidence.inFlight === false && !evidence.queued
-        && discardedNotOwedWitness(witness, head) && sameStored(status) && sameStored(evidence.status);
+        && matchesStatus(witness) && discardedNotOwedWitness(witness, head);
       const absent = staleNotOwed || clearedDiscard;
       const effStatus = absent ? null : status;
       const effEvidence = absent ? { ...evidence, status: undefined,

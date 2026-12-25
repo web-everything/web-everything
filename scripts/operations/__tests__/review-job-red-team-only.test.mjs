@@ -2979,9 +2979,16 @@ describe('R100 failed-seat recovery admission', () => {
 
 describe('operator clearance owes a red team: planner and job end to end (CLEARANCE-OWES-RED-TEAM)', () => {
   const policy = usePolicyFixture(new Date('2026-12-25T12:00:00Z'));
-  const clearance = (sha = head, login = OPERATOR_LOGINS[0]) => ({ id: 'IC_1', url: 'https://example.test/comment',
+  /** The text `clear-human` really writes (we#7975), with made-up reasons: signed with a login, never "operator". */
+  const clearance = (sha = head, login = OPERATOR_LOGINS[0], actor = 'chalbert') => ({ id: 'IC_1', url: 'https://example.test/comment',
     author: { login }, createdAt: '2026-12-25T11:00:00Z',
-    body: `✅ review — \`review:human\` cleared via the sanctioned path\n\nCleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).\n\n<!-- cleared-human: operator -->\n<!-- reviewed-sha: ${sha} -->` });
+    body: [`✅ review — \`review:human\` cleared via the sanctioned path`,
+      `Cleared by ${actor} via \`review-set-label.mjs --to=clear-human\` (#2895).`,
+      `> Made-up reason: both seats accept, every referral ruled, CI green.`,
+      `What this record proves: the clearance went through the sanctioned tool. What it does NOT prove: that a human performed it.`,
+      `🧑 SELF-CLEAR, not an independent clearance (#2844). Read this as "the PR's own session cleared it through the sanctioned path".`,
+      `<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${'d'.repeat(64)} -->\n<!-- reviewed-contribution: ${'e'.repeat(64)} -->\n<!-- cleared-human: ${actor} -->\n<!-- cleared-by-actor: 00000000-0000-0000-0000-000000000000 -->`,
+    ].join('\n\n') });
   const withdrawal = () => ({ ...clearance(), id: 'IC_2', createdAt: '2026-12-25T11:30:00Z', body: '🔁 review — changes requested' });
   const stored = (over = {}) => ({ verdict: { verdict: 'needs-human', humanRequired: true, lensVerdicts: { correctness: 'prevention-outstanding' } },
     findings: { read: { netBasis: { rev: head }, netChangedFiles: ['scripts/example.mjs'] } }, ...over });
@@ -3131,11 +3138,8 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
   it.each([
     ['holds no verdict', noVerdict],
     ['holds accept', p => { p.verdict = { verdict: 'accept' }; }],
-    ['has a spent retry marker', () => {}, spent('retry-1')],
-    ['has a spent redispatch marker', () => {}, spent('stale-redispatch-1')],
-  ])('judges the clearance on the newest review when the discarded status %s', (_name, change, mark) => setup(f => {
+  ])('judges the clearance on the newest review when the discarded status %s', (_name, change) => setup(f => {
     olderStatus(f, change);
-    mark?.(f);
     const first = f.tick();
     expect(first.rows[0]).not.toHaveProperty('settle');
     expect(first.dispatched).toEqual([{ prNumber: pr, jobPid: 42, mode: 'fresh' }]);
@@ -3145,6 +3149,67 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
     expect(later.rows[0]).not.toHaveProperty('settle');
     expect(later.rows[0].action).toBe('skip');
   }, { run: stored({ verdict: blocking }) }));
+  it.each(['retry-1', 'stale-redispatch-1'])('holds a discarded pass whose %s marker is spent', suffix => setup(f => {
+    olderStatus(f, () => {});
+    spent(suffix)(f);
+    const row = f.tick().rows[0];
+    expect(row.action).toBe('skip');
+    expect(row).not.toHaveProperty('settle');
+    f.invoke();
+    expect(f.io.runRedTeam).not.toHaveBeenCalled();
+  }, { run: stored({ verdict: blocking }) }));
+
+  it.each(['changes', 'prevention-outstanding'])(
+    'never clears an older needs-human status once the newest review says %s', verdict => setup(f => {
+      olderStatus(f, () => {});
+      f.live.labels = ['review:accepted'];
+      // A later review of the same head, stored after the discarded one.
+      f.controls.editWitness = w => ({ ...w, newest: { ...w.newest, verdict: { verdict } } });
+      const row = f.tick().rows[0];
+      expect(row.action).toBe('skip');
+      expect(row).not.toHaveProperty('settle');
+    }, { run: stored({ verdict: blocking }) }));
+
+  it('the whole chain: prevention card, pending red team, clearance signed chalbert — one pass, held until its result', () => setup(f => {
+    discard(f);
+    expect(f.live.labels).toContain('red-team:pending');
+    expect(f.live.comments[0].body).toContain('Cleared by chalbert via');
+    const labels = [...f.live.labels];
+    f.io.runRedTeam = vi.fn(() => {
+      // Still held while the pass runs: nothing is published and no result is stored.
+      expect(readRedTeamStatus({ repo, pr, head, env: f.env })).toMatchObject({ status: expect.stringMatching(/queued|running/) });
+      return { status: 'ran', findings: [], confirmedMissCount: 0, comment: { status: 'posted' } };
+    });
+    const first = f.tick();
+    expect(first.rows[0]).not.toHaveProperty('settle');
+    expect(first.rows[0].action).toBe('dispatch');
+    expect(first.dispatched).toEqual([{ prNumber: pr, jobPid: 42, mode: 'fresh' }]);
+    for (const later of [f.tick(), f.tick()]) {
+      expect(later.rows[0].action).toBe('skip');
+      expect(later.rows[0]).not.toHaveProperty('settle');
+    }
+    expect(f.io.runRedTeam).toHaveBeenCalledOnce();
+    expect(f.live.labels).toEqual(labels);
+    expect(f.live.comments.some(c => c.body.includes('Red team not required'))).toBe(false);
+  }));
+  it('a clearance signed operator still owes its pass', () => setup(f => {
+    f.live.comments = [clearance(head, OPERATOR_LOGINS[0], 'operator')];
+    expect(f.tick().dispatched).toHaveLength(1);
+    expect(f.io.runRedTeam).toHaveBeenCalledOnce();
+  }));
+  it('the same text from another author starts nothing and clears nothing', () => setup(f => {
+    olderStatus(f, noVerdict);
+    f.live.comments = [clearance(head, 'outsider')];
+    const before = readFileSync(f.path, 'utf8');
+    const result = f.tick();
+    expect(result.dispatched).toEqual([]);
+    expect(result.rows[0].action).not.toBe('clear');
+    expect(result.rows[0]).not.toHaveProperty('settle');
+    expect(f.invoke().outcome).toBe('red-team-not-owed');
+    expect(f.io.runRedTeam).not.toHaveBeenCalled();
+    expect(readFileSync(f.path, 'utf8')).toBe(before);
+  }, { run: stored({ verdict: blocking }) }));
+
   it.each([
     ['cannot be read', w => ({ ...w, newest: null })],
     ['carries no verdict', w => ({ ...w, newest: { ...w.newest, verdict: undefined } })],

@@ -2685,7 +2685,7 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     }
   });
   it.each([
-    ['a clearance of another head', 'other head'], ['a non-operator actor', 'non-operator'], ['no head marker', 'missing marker'],
+    ['a clearance of another head', 'other head'], ['no head marker', 'missing marker'],
     ['an untrusted author', 'untrusted author'], ['a later changes verdict', 'later hold'], ['unreadable reviews', 'unreadable reviews'],
     ['a red-team:blocked label', 'blocked'],
   ])('still no dispatch with %s', (_name, kind) => {
@@ -2832,7 +2832,8 @@ describe('operator clearance for a stored not-owed head with no result', () => {
       runRedTeamOnSkip(o);
       expect(o.publishCheck).not.toHaveBeenCalled();
       expect(o.settlePending).not.toHaveBeenCalled();
-      expect(o.dispatch).not.toHaveBeenCalled();
+      // A proven clearance signed by anyone starts the red team (it only adds a check); it still never settles.
+      expect(o.dispatch).toHaveBeenCalledTimes(kind === 'non-operator' ? 1 : 0);
     });
 });
 describe('daemon rows without formal reviews', () => {
