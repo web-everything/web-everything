@@ -103,7 +103,7 @@ These are things to test. They add no merge gate of their own: the view files ar
 - Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
 - Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
 - After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; no automatic check compares this screen yet (item 2811 covers the console board only).
-- Empty, loading and error states are honest, including first run, a filter that leaves nothing (with clear filter, which returns to All) and all resolved, with no stale totals (from 2722).
+- Empty, loading and error states are honest, including first run, a filter that leaves nothing (with clear filter, which returns to All) and all resolved, with no stale totals (from 2722). Loading is announced to assistive technology, a retry button (if there is one) asks once per press, and where several states apply the first of these wins: loading, error, empty, all resolved, nothing left by the filter, first run.
 - A relabelled or wrong screen counts as a difference in designer's comparison; dates shown are matched as ISO, "Mon DD", "in N wks", "QN" or month names (from 2720).
 - A very long list keeps focus and selection correct when moving by keyboard past what is first shown (from 2724 and 2730).
 - A change to the approved look is still an explicit commit a person approved, never silent.

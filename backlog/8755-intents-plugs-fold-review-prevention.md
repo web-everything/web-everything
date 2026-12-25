@@ -60,3 +60,5 @@ PR #7908 review identified evidence, lifecycle, scope-freeze and CI-discovery ga
 
 - Implementing new lifecycle invocation semantics or changing third-party design-system runtimes in the documentation repair.
 - Switching on the browser test folders that CI does not run today.
+
+Update 2026-12-25: the CI run for the five specs in we:blocks/__tests__/e2e is item xq8f6bo (filed in web-everything#8037).
