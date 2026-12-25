@@ -31,17 +31,31 @@ content of each numbered record holds the line `Words of job N.`, a text field l
 `old note`, and an editable region (`contenteditable`) whose only child is the text `old text`. Reading a record builds
 its content anew each time. A numbered record is read at once, unless a `reading` step says otherwise.
 
+**For the cases of DP-3 to DP-6.** Besides what is said above, the page has a button `Elsewhere`, before the list and
+outside what holds the list and the panel. The list holds two text fields, `Filter` and `List tool`, and the content of
+each numbered record holds a text field `Tool`. The two `Tool` fields use `Esc` for something of their own: their own
+key handler calls `preventDefault()` for it, and does nothing to the panel. When the reader changes `Filter`, the page
+writes its words into the query of the address, as `q`, by replacing the current history entry, keeping the entry's
+state and the fragment.
+It adds no entry, hides no row, and reads `q` only when it loads.
+
 The driver's author declares these before the run, and reports them with the result:
 
 - `shownWithin`: the longest the part may take, from an action of the driver or an answer it gives, until what follows
-  is drawn and said. At most 5 seconds. This is a limit of the test and not of the rule. For these cases the driver
-  waits this long after every step, the last one too.
+  is drawn and said. At most 5 seconds. This is a limit of the test and not of the rule. For these cases, and those of
+  DP-3 to DP-6, the driver waits this long after every step, the last one too.
+- `drag`: whether the part closes by a drag, in which forms, and the gesture. The cases with a drag use a sheet: a part
+  that builds none there, also one that has a drag in a drawer only, has not been run on them.
+- `device`: the device or emulator, its system and browser, on which the platform's own Back, or a screen reader's
+  gesture, reaches an open dialog as a close request and leaves the history where it is. Without one, a case with a
+  `dismiss` step has not been run. A close made by a script does not count. In a case with a `dismiss` step, any width
+  that gives the sheet will do in place of the one in the case.
 - the question the part asks about unsaved text, with its two controls: the one that discards and the one that keeps
   editing; and the control that tries a failed read again.
 - the status messages the part can give, each with its kind: `loading`, `not-there`, `failed` or `other`. Somebody else
   checks the list. A message that is heard and is not in it makes the case not graded until it is added.
 - `readsAhead`: whether the part reads a record before it is chosen. A case with a `reading` step has not been run when
-  no read of every record chosen after it came after that step.
+  the part had read, before that step, a record that is chosen after it, and does not read it again after the step.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before it reads a key.
@@ -53,18 +67,30 @@ The driver's author declares these before the run, and reports them with the res
 ## Steps
 
 - `render`: open the other page, then the list, in a window of this `width`. With `record`, open the list on the
-  address of that record. With `textSize`, the text is that many percent of its normal size. Wait until drawn. Wait in
+  address of that record. With `textSize`, the text is that many percent of its normal size. With `prefix`, the page
+  gives the part that prefix and its rows and links use it; without, the page gives none, and its rows and links use
+  `#item-`, as the rule page's list of attributes has it. Wait until drawn. Wait in
   the same way after every step.
-- `choose`: bring the row `row` into sight, note the list's place, and activate its link (`with`: `click` or `Enter`,
-  with the focus on the link for `Enter`).
+- `choose`: bring the row `row` into sight, note the list's place, and activate its link (`with`: `click`; `Enter`,
+  with the focus on the link; `new-tab`, a click with the key held that asks the browser for a new tab; or `middle`, a
+  press of the middle button).
 - `follow`: activate the link to the next record inside the panel.
 - `back`: the browser's Back.
 - `close`: `with` is `Close` (press the Close control), `Close-by-keyboard` (move the focus to it and press
-  `Enter`), `Escape` (press `Esc` where the focus is) or `beside` (press on the dimmed page).
+  `Enter`), `Escape` (press `Esc` once, where the focus is), `beside` (press on the dimmed page) or `drag` (make the
+  gesture the driver declared).
 - `resize`: change the window to this `width`.
 - `tab`: press `Tab` as many times as `times` says.
-- `type`: as a reader, replace all that the `Note` field (`into`: `note`) or the editable region (`region`) holds with
-  `text`, and leave the focus there. The region is left holding exactly that text and no other markup.
+- `panel-back`: press the control of the panel that leads to the record before. With no such control, do nothing and go
+  on.
+- `forward`: the browser's Forward. With no entry ahead, do nothing and go on.
+- `reload-page`: the browser's reload of the page. Wait until drawn.
+- `focus`: move the focus `to`: `row:<id>`, `close` (the panel's Close control), `tool` (the `Tool` field in the
+  panel), `list-tool`, `elsewhere`, or `nothing` (take it off whatever has it).
+- `dismiss`: on the declared device, send the platform's own Back (`by`: `platform-back`), or make the screen reader's
+  gesture to dismiss (`screen-reader`).
+- `type`: as a reader, replace all that the `Note` field (`into`: `note`), the editable region (`region`) or the
+  `Filter` field (`filter`) holds with `text`, and leave the focus there. The region is left holding exactly that text and no other markup.
 - `page-sets`: the page's own script sets the `Note` field to `text`, with no act of the reader.
 - `decide`: press the control of the question that keeps editing (`with`: `keep`) or discards (`discard`). With no
   question on screen, do nothing and go on.
@@ -88,6 +114,8 @@ Each name in `observeVia` is a key of `expect`, judged `exact`, or `deep-equal` 
 it read, never a value from `expect`. Keys are read after the last step. For a list, the driver returns the expected
 entries that hold, in the expected list's order.
 
+A case that has not been run is reported as not run, with the reason. It never counts as passed.
+
 | Key | The driver returns |
 |---|---|
 | `shown` | the id of the record the panel shows, or `null` |
@@ -99,7 +127,7 @@ entries that hold, in the expected list's order.
 | `listPlace` | `same` when the list is scrolled where it was before the row was activated, else `moved` |
 | `onPageBefore` | whether the browser shows the other page |
 | `stepsAdded` | how many steps of Back lead from the current history entry to the one where the list was opened. Entries that only Forward reaches are not counted, so the length of the history does not give it: read the index of the Navigation API's current entry, or count the steps (not asked after a `back`) |
-| `entriesAdded` | how much the length of the history has grown since the case began: `history.length` after the last step less `history.length` when the list had been opened. The driver begins each case in a history where nothing lies ahead. Once the length has reached the browser's own upper limit it stops growing, so a case is not run from a history that long. An entry that only Forward reaches is counted: DP-2 and DP-7 let the part add none. A press on a link can be held, so a part that lets it move and goes back has added one |
+| `entriesAdded` | how much the length of the history has grown since the case began: `history.length` after the last step less `history.length` when the list had been opened. The driver begins each case in a new tab. Nothing lies ahead there. Once the length has reached the browser's own upper limit it stops growing, so a case is not run from a history that long. An entry that only Forward reaches is counted: DP-2 and DP-7 let the part add none. A press on a link can be held, so a part that lets it move and goes back has added one |
 | `closeInSight` | whether the whole Close control is inside the window |
 | `sideScroll` | whether the page or the panel scrolls sideways |
 | `cutOff` | whether any text of the panel is cut off and cannot be scrolled to |
@@ -124,6 +152,14 @@ entries that hold, in the expected list's order.
 | `drawnBefore` | the list: an entry `A\|B` holds when both are drawn and `A` stands before `B` for a reader: higher, or on the same line and further to the start. `A` and `B` are words of the record; `page-link` is the link to the record's page |
 | `pageLink` | whether the panel has a link to the record's own page. With an address given: a link with that address. With none given: a link whose words say that it opens the record's own page (a person reads the words of each link once). Other links of the part's own do not count |
 | `saysNoValue` | whether the panel says in words that there is no value (a person reads the words once). The panel says it itself, also where a badge with an empty label would draw nothing. Words for not known or hidden do not count |
+| `fragment` | the fragment of the address, without the `#`; empty when there is none |
+| `newTab` | the id of the record that the panel of a newly opened tab shows, or `null` when no tab was opened or it shows none |
+| `listDrawn` | whether the list and its rows are on the page |
+| `filterInList`, `filterInAddress` | what the `Filter` field holds; `q` in the query of the address, or `null` |
+| `backControl` | whether the panel has, in sight, a control that leads to the record before |
+| `backNamed` | whether that control has an accessible name in words, with at least one letter |
+| `panels` | how many lines `Words of job N.` are drawn, also one that lies under another |
+| `agrees` | whether what the panel shows and what the address names are the same record, or both none |
 
 ## A faulty sample for each case
 
@@ -230,17 +266,91 @@ against a logic model, which draws nothing and proves no driver.
 | a given page address draws no link | `content/optional-page-link/given` | `pageLink` |
 | a link to the record's page is drawn with no address given | `content/optional-page-link/not-given` | `pageLink` |
 
+### The cases of DP-3 to DP-6
+
+As above: one fault to a line, and in each case of the line the fault MUST break every one of the line's keys that the
+case has. Steps of Back are counted by going back, or read as `stepsAdded` says, never from the length of the history,
+which only `entriesAdded` reads.
+
+| Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
+|---|---|---|
+| the default prefix is another than `item-` | `address/default-and-custom-prefix/default`, `address/default-and-custom-prefix/default-shared` | `shown` |
+| the page's prefix is ignored: the part reads and writes `item-` | `address/default-and-custom-prefix/custom`, `address/default-and-custom-prefix/custom-shared`, `address/default-and-custom-prefix/custom-link` | `shown` |
+| the part writes the id into the address without the prefix | `address/default-and-custom-prefix/default`, `address/default-and-custom-prefix/custom`, `address/default-and-custom-prefix/custom-link` | `fragment` |
+| closing hides the panel and leaves the history as it is | `address/default-and-custom-prefix/custom-close` | `fragment` |
+| closing does not close the panel | `address/default-and-custom-prefix/custom-close` | `shown` |
+| a page opened on a record's address shows the list alone | `address/shared-record-opens/pane`, `address/shared-record-opens/sheet` | `shown`, `contentOf` |
+| a page opened on a record's address shows the list alone | `address/new-tab/with-a-key`, `address/new-tab/with-the-middle-button` | `newTab` |
+| a page opened on a record's address shows the record without the list | `address/shared-record-opens/pane`, `address/shared-record-opens/sheet` | `listDrawn` |
+| a page opened on a record's address takes the record out of it | `address/shared-record-opens/pane`, `address/shared-record-opens/sheet` | `addressRecord` |
+| another row adds a step | `address/shared-record-opens/then-another-row` | `shown` |
+| closing from a shared address adds a step | `address/shared-record-opens/escape-leaves-no-step`, `address/shared-record-opens/beside-leaves-no-step` | `onPageBefore` |
+| the part takes over a click that asks for a new tab | `address/new-tab/with-a-key`, `address/new-tab/with-the-middle-button` | `shown`, `addressRecord`, `stepsAdded`, `newTab` |
+| the address comes back as it was when the steps are taken back | `address/filter-survives-close-and-back/close`, `address/filter-survives-close-and-back/escape`, `address/filter-survives-close-and-back/back`, `address/filter-survives-close-and-back/close-after-a-link`, `address/filter-survives-close-and-back/back-after-a-link` | `filterInAddress` |
+| the address is written without the rest of it | `address/filter-survives-close-and-back/close`, `address/filter-survives-close-and-back/escape`, `address/filter-survives-close-and-back/back`, `address/filter-survives-close-and-back/close-after-a-link`, `address/filter-survives-close-and-back/back-after-a-link`, `address/filter-survives-close-and-back/close-from-a-shared-address` | `filterInAddress` |
+| closing or going back draws the list again from nothing | `address/filter-survives-close-and-back/close`, `address/filter-survives-close-and-back/escape`, `address/filter-survives-close-and-back/back`, `address/filter-survives-close-and-back/close-after-a-link`, `address/filter-survives-close-and-back/back-after-a-link`, `address/filter-survives-close-and-back/close-from-a-shared-address` | `filterInList` |
+| closing hides the panel and leaves the history as it is | `address/filter-survives-close-and-back/close`, `address/filter-survives-close-and-back/escape`, `address/filter-survives-close-and-back/close-after-a-link`, `address/filter-survives-close-and-back/close-from-a-shared-address`, `history/reload-retains-ownership/close`, `history/reload-retains-ownership/shared-address`, `closing/drag/goes-to-the-list`, `closing/escape-focus-states/list`, `closing/escape-focus-states/panel`, `closing/escape-focus-states/nothing`, `closing/platform-back-versus-escape/escape-in-a-drawer`, `closing/platform-back-versus-escape/escape-in-a-sheet` | `addressRecord` |
+| Back is undone: the record is put back into the address | `address/filter-survives-close-and-back/back` | `addressRecord` |
+| Back leaves the panel as it is | `address/filter-survives-close-and-back/back-after-a-link` | `shown` |
+| Back leaves the panel as it is | `history/in-panel-back/gone-after-back` | `shown` |
+| Back is undone: the record is put back into the address | `address/filter-survives-close-and-back/back-after-a-link` | `shown`, `addressRecord` |
+| Back goes to the list, past the record before the link | `address/filter-survives-close-and-back/back-after-a-link`, `history/in-panel-back/gone-after-back` | `shown` |
+| after a reload closing goes back past the list, off the page | `history/reload-retains-ownership/close`, `history/reload-retains-ownership/shared-address` | `onPageBefore` |
+| closing does not close the panel | `history/reload-retains-ownership/close`, `history/reload-retains-ownership/shared-address` | `shown`, `addressRecord` |
+| after a reload the part forgets which steps it added | `history/reload-retains-ownership/close-leaves-no-step`, `history/reload-retains-ownership/after-a-link` | `onPageBefore` |
+| after a reload the part takes the record's own step for one it added | `history/reload-retains-ownership/shared-address` | `onPageBefore` |
+| after a reload the panel is not there | `history/reload-retains-ownership/back-control`, `history/reload-retains-ownership/back-control-works` | `shown` |
+| after a reload there is no way back inside the panel | `history/reload-retains-ownership/back-control` | `backControl` |
+| after a reload there is no way back inside the panel | `history/reload-retains-ownership/back-control-works` | `shown`, `addressRecord` |
+| a Forward is not heard | `history/forward/after-back`, `history/forward/after-back-from-a-link`, `history/forward/after-close`, `history/forward/after-another-row` | `agrees` |
+| the control for the record before is drawn also when there is none | `history/in-panel-back/not-from-a-row`, `history/in-panel-back/not-after-another-row`, `history/in-panel-back/not-on-a-shared-address`, `history/in-panel-back/one-step`, `history/in-panel-back/gone-after-back`, `history/in-panel-back/gone-after-another-row`, `history/in-panel-back/from-a-shared-address` | `backControl` |
+| a row chosen shows another record than its own | `history/in-panel-back/not-from-a-row`, `history/in-panel-back/not-after-another-row`, `history/in-panel-back/gone-after-another-row` | `shown` |
+| a page opened on a record's address shows the list alone | `history/in-panel-back/not-on-a-shared-address` | `shown` |
+| there is no control for the record before | `history/in-panel-back/after-a-link`, `history/in-panel-back/two-links` | `backControl` |
+| there is no control for the record before | `history/in-panel-back/one-step`, `history/in-panel-back/from-a-shared-address`, `history/reload-retains-ownership/back-control-works` | `shown`, `addressRecord` |
+| the control for the record before has a sign and no words | `history/in-panel-back/after-a-link` | `backNamed` |
+| the control for the record before adds a step | `history/in-panel-back/adds-no-step` | `shown`, `addressRecord`, `entriesAdded` |
+| another row adds a step | `history/in-panel-back/not-after-another-row` | `entriesAdded` |
+| adds an entry and goes back | `history/in-panel-back/not-after-another-row` | `entriesAdded` |
+| the control for the record before changes the record in place of going back | `history/in-panel-back/adds-no-step` | `shown`, `addressRecord` |
+| the control for the record before goes to the list | `history/in-panel-back/one-step`, `history/in-panel-back/two-links`, `history/in-panel-back/from-a-shared-address` | `shown`, `addressRecord` |
+| going back leaves the content of the record it came from | `history/in-panel-back/one-step` | `contentOf` |
+| the control for the record before goes back two steps | `history/in-panel-back/from-a-shared-address`, `history/in-panel-back/adds-no-step` | `onPageBefore` |
+| a link inside opens a second panel on top | `history/no-stacked-panels/pane`, `history/no-stacked-panels/drawer`, `history/no-stacked-panels/sheet`, `history/no-stacked-panels/two-links` | `panels` |
+| another row opens a second panel | `history/no-stacked-panels/another-row` | `panels` |
+| a link inside leaves the record in the panel | `history/no-stacked-panels/pane`, `history/no-stacked-panels/drawer`, `history/no-stacked-panels/sheet`, `history/no-stacked-panels/two-links` | `shown` |
+| another row leaves the record in the panel | `history/no-stacked-panels/another-row` | `shown` |
+| a drag goes back one step only | `closing/drag/goes-to-the-list` | `shown`, `addressRecord` |
+| a drag goes back one step only | `closing/drag/leaves-no-step` | `onPageBefore` |
+| closing adds a step for the list | `closing/drag/leaves-no-step` | `onPageBefore` |
+| `Esc` in a pane does nothing | `closing/escape-focus-states/list`, `closing/escape-focus-states/panel`, `closing/escape-focus-states/nothing` | `shown`, `addressRecord` |
+| `Esc` is heard only in the panel | `closing/escape-focus-states/list`, `closing/escape-focus-states/nothing` | `shown`, `addressRecord` |
+| `Esc` is heard only in the list | `closing/escape-focus-states/panel`, `closing/escape-focus-states/nothing` | `shown`, `addressRecord` |
+| `Esc` closes wherever the focus is | `closing/escape-focus-states/elsewhere` | `shown`, `addressRecord` |
+| the part takes an `Esc` that something else has used | `closing/consumed-escape/in-the-panel`, `closing/consumed-escape/in-the-list` | `shown`, `addressRecord` |
+| `Esc` is taken for the platform's Back | `closing/platform-back-versus-escape/escape-in-a-drawer`, `closing/platform-back-versus-escape/escape-in-a-sheet` | `shown`, `addressRecord` |
+| a close request with no key is taken for Close | `closing/platform-back-versus-escape/to-the-record-before`, `closing/screen-reader-dismissal/to-the-record-before` | `shown`, `addressRecord` |
+| a close request with no key hides the panel and leaves the history | `closing/platform-back-versus-escape/to-the-record-before`, `closing/screen-reader-dismissal/to-the-record-before` | `shown`, `addressRecord` |
+| a close request with no key hides the panel and leaves the history | `closing/platform-back-versus-escape/to-the-list`, `closing/screen-reader-dismissal/to-the-list` | `addressRecord` |
+| a close request with no key hides the panel and leaves the history | `closing/platform-back-versus-escape/to-the-list-leaves-no-step`, `closing/screen-reader-dismissal/to-the-list-leaves-no-step` | `onPageBefore` |
+| a close request with no key does nothing | `closing/platform-back-versus-escape/to-the-list`, `closing/screen-reader-dismissal/to-the-list` | `shown`, `addressRecord` |
+
 ## Not graded
 
 The cases still to come are listed in the backlog item "Detail panel: the conformance cases still to come"
 (`x9dp4nl` until it has a number).
 
-A platform's own Back that closes a dialog without moving the history (DP-6) needs a real device or emulator. Until
-then report it as not checked; closing the dialog from a script shows what the implementation does with such a close,
-not that a device sends it.
+A platform's own Back that closes a dialog without moving the history (DP-6), and a screen reader's gesture to dismiss,
+need a real device or emulator. Until one has run them, report their cases as not checked; closing the dialog from a
+script shows what the implementation does with such a close, not that a device sends it.
 
-**Written, not yet proven.** The cases of DP-7 and DP-9 above (`unsaved/`, `loading/`, `content/`) count only once a
-driver has shown that each of their faulty samples fails them. Until then report them apart.
+**Written, not yet proven.** The cases of DP-3 to DP-7 and DP-9 above (`address/`, `history/`, `closing/`, `unsaved/`,
+`loading/`, `content/`, those with a third part in their name) count only once a driver has shown that each of their
+faulty samples fails them. Until then report them apart.
+
+What the browser alone decides is not the part's to answer for, and no case asks for it: which of a key event and a
+close request the browser sends, and whether it lets the page stop a second one; and that entries ahead are dropped when
+a step is added.
 
 The rules do not decide these, so no case asks for them:
 
@@ -259,12 +369,14 @@ These have no vector here either, so a passing run says nothing about them:
 - **DP-1:** where exactly the form changes, the width properties with their defaults and invalid values, what a form
   covers and dims, the height of a sheet, and that the room, not the window, picks the form;
 - **DP-2:** the place in the text, typed text and the focus after a change of size;
-- **DP-3:** the prefix and its default, a new tab, and that a record with a row is shown as soon as its address is
-  opened;
-- **DP-4:** a Forward, the `back` control, and that there is never a panel on a panel;
-- **DP-5:** the rest of the address, a filter, a reload, a drag, `Esc` with the focus elsewhere, and `Esc` already used
-  by something else;
-- **DP-6:** all of it, a screen reader's gesture included;
+- **DP-3:** an id that needs encoding in an address, a fragment that names no record of the list's kind, and an address
+  whose fragment changes while the page is open without a step of history;
+- **DP-4:** whether a Forward opens the record again or takes it out of the address (only that the two agree); where a
+  Forward leads after a dropped step; whether opening a shared address adds a step before Close;
+- **DP-5:** the path of the address and other words of its query besides the page's filter; a drag that stops short;
+  `Esc` in a drawer or a sheet that something else has used, or pressed twice;
+- **DP-6:** a platform that moves the history itself on its Back (the `back` step stands for it); a close request that
+  arrives while the question about unsaved text is open;
 - **DP-7:** the warning when the reader leaves the page: DP-7 gives it to the page ("the page asks the browser to
   warn"), so no part can be graded by it. Also: asking in the drawer form, after `Esc` in a sheet or a drawer, for a
   drag, the panel's own back control, a Forward and the platform's own Back; the focus while the question is open and
@@ -286,7 +398,8 @@ These have no vector here either, so a passing run says nothing about them:
 
 ## On another platform
 
-`addressRecord`, `stepsAdded`, `entriesAdded` and `onPageBefore` are read from the web's address and history, `currentRow` from a web
+`addressRecord`, `stepsAdded`, `entriesAdded`, `onPageBefore`, `fragment`, `filterInAddress`, `newTab` and `agrees` are read from the
+web's address, history and tabs, `currentRow` from a web
 attribute, and `form` names the web's three forms. `noElementFromText` and `unsafeLinks` read the web's elements. A driver
 elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
 graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the

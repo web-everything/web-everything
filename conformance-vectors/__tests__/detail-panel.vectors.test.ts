@@ -6,8 +6,8 @@ import { detailPanelSuite } from '../detail-panel.vectors.js';
 import { runVector, samples, type Kind } from './detail-panel.fixture.js';
 
 const short = (id: string) => id.replace('detail-panel/', '');
-/** The cases of DP-7 and DP-9; the model does not reach the others. */
-const cases = detailPanelSuite.vectors.filter((v) => /^detail-panel\/(unsaved|loading|content)\//.test(v.id));
+/** The cases of DP-3 to DP-7 and DP-9 (those with a third part in their name); the model does not reach the others. */
+const cases = detailPanelSuite.vectors.filter((v) => /^detail-panel\/[a-z]+\/[a-z-]+\/[a-z-]+$/.test(v.id));
 const keysOf = (v: (typeof cases)[number]) => v.observeVia;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -28,9 +28,9 @@ const lines = contract
     return { words, where: quoted(where), keys: quoted(keys) };
   });
 
-describe('detail panel cases of DP-7 and DP-9 on the model', () => {
+describe('detail panel cases of DP-3 to DP-7 and DP-9 on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(48);
+    expect(cases).toHaveLength(108);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -43,6 +43,10 @@ describe('detail panel cases of DP-7 and DP-9 on the model', () => {
   const kinds: Array<[string, Kind, RegExp | null]> = [
     ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$/],
     ['asks with the browser box', { browserBox: true }, /^unsaved\/restore-before-confirmation\/back(-after-a-link)?$/],
+    ['builds no drag', { noDrag: true }, /^closing\/drag\//],
+    ['was on no device', { noDevice: true }, /\/to-the-(record-before|list|list-leaves-no-step)$/],
+    ['keeps what is shown on a Forward', { forwardStays: true }, null],
+    ['puts the list under a shared record', { listUnderShared: true }, null],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
     const skipped: string[] = [];
@@ -70,6 +74,14 @@ describe('detail panel cases of DP-7 and DP-9 on the model', () => {
       expect(due.length, name).toBeGreaterThan(0);
       expect([name, due.filter((key) => !wrong.includes(key))]).toEqual([name, []]);
     }
+  });
+
+  it('no case of history asks for a count of steps after going back', () => {
+    const asksAfterBack = cases.filter((v) => keysOf(v).includes('stepsAdded')
+      && (v.steps as Array<{ do: string }>).some((step) => /^(back|panel-back|dismiss)$/.test(step.do)))
+      .map((v) => short(v.id))
+      .filter((id) => !id.startsWith('unsaved/'));
+    expect(asksAfterBack).toEqual([]);
   });
 
   it('every key of every case is broken by a line of its own', () => {
