@@ -2,9 +2,11 @@
 bornAs: x8b74c4
 kind: task
 parent: "4075"
-status: open
+status: resolved
 scope: ["we:scripts/merge-ai-prs.mjs"]
 dateOpened: "2026-09-27"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -23,3 +25,7 @@ Priority: not HIGH (can misclassify one PR's AI-authorship for the merge gate on
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: the commits cache key now includes base and head identity (we:scripts/merge-ai-prs.mjs, prCommitsCacheKey; we:scripts/lib/__tests__/pr-snapshot.test.mjs).

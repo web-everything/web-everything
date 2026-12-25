@@ -3,9 +3,11 @@ bornAs: x51f1ij
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:scripts/review-detail.mjs", "we:scripts/__tests__/review-detail.test.mjs"]
 dateOpened: "2026-09-13"
+dateResolved: "2026-12-24"
+graduatedTo: none
 relatedTo: ["3453"]
 tags: [operations, review, mechanical-dispatcher]
 ---
@@ -26,3 +28,7 @@ we:scripts/review-detail.mjs's assembleReviewDetail computes advisoryComment/adv
    real marker or kept as an explicit "legacy marker, still tolerated" case — whichever the builder decides,
    stated in the PR — so the old test does not silently start asserting a fiction.
 3. `npm run check:standards` and the full `we:scripts/__tests__/review-detail.test.mjs` suite stay green.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: the current advisory note is recognised (we:scripts/review-detail.mjs), tested against the real renderer (we:scripts/__tests__/review-detail.test.mjs).

@@ -2,7 +2,9 @@
 bornAs: x34tegz
 kind: story
 size: 5
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 blockedBy: ["3824"]
 scope: ["we:scripts/merge-ai-prs.mjs"]
 dateOpened: "2026-09-21"
@@ -17,3 +19,7 @@ Optional follow-on to #3699 Fork 1(b): the drain daemon's merge pass (we:scripts
 
 1. **Decision gate first** — a short written check, in this item, of every field the merge pass reads from its list calls against the fields the snapshot carries. If any is missing and cannot be added to the feed's one list call, the item is closed as not worth doing.
 2. **Executable** — only if the check passes: `npx vitest run` on we:scripts/__tests__/merge-ai-prs.test.mjs passes with new cases that fail before this item lands: the pass builds its candidate list from a fresh snapshot with no list call of its own, still makes a live per-PR check before each merge, and falls back to its own list call when the snapshot is stale or missing.
+
+## Closed 2026-12-24 (backlog review)
+
+Optional, unbuilt efficiency feature on the frozen drain pass; no seen fault and nothing waits for it.

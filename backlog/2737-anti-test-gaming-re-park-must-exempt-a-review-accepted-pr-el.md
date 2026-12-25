@@ -2,10 +2,12 @@
 bornAs: xdj48uy
 kind: task
 parent: "2410"
-status: open
+status: resolved
 scope: ["we:scripts/merge-ai-prs.mjs", "we:scripts/__tests__/merge-ai-prs.test.mjs"]
 blockedBy: ["2409", "2416", "2502"]
 dateOpened: "2026-07-27"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -112,3 +114,7 @@ asked for, so it may already be substantially (or fully) satisfied — worth a f
 original scope still stands as written. Given this has now caused a human to re-run the clearance ceremony
 twice on the same PR within one day, this item is a strong candidate to unblock and build next, not to leave on
 the board indefinitely behind two aging, possibly-superseded blockers.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: a head-pinned human clearance now stops the repeat re-park (we:scripts/lib/review-escalation.mjs (called from we:scripts/merge-ai-prs.mjs), shouldReparkForTestTampering).
