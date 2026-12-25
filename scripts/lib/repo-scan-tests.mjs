@@ -276,6 +276,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/lib/permission-change.mjs', 'scripts/lib/__tests__/permission-change.test.mjs'],
   },
   {
+    test: 'scripts/__tests__/element-member-name-conformance.test.mjs',
+    scope: 'full',
+    why: 'no property or method of a block contract takes the name of a built-in element member with another type; reads the contracts from disk, so a contract change must re-run it',
+    matches: (f) => /^src\/_data\/blocks\/[^/]+\.json$/.test(f),
+    inputs: ['scripts/__tests__/element-member-name-conformance.test.mjs'],
+  },
+  {
     test: 'scripts/operations/__tests__/worker-result.test.mjs',
     scope: 'full',
     why: 'asserts the legacy outcome mapping is total over every `--outcome=` word in skills-src/**/*-brief*.md (item 117 S1); reads the briefs, so a brief change must re-run it',

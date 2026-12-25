@@ -562,14 +562,17 @@ class RouteViewElement extends HTMLElement {
   /** Observed attributes for configuration */
   static observedAttributes: ['scroll', 'base', 'transition', 'keep-alive', 'entry'];
 
-  /** Scroll restoration: 'auto' | 'manual' | 'none'. Default: 'auto'. */
-  scroll: string;
-  /** Base path prepended to all route patterns */
-  base: string;
-  /** Enable View Transitions API for route changes */
-  transition: boolean;
-  /** Cache deactivated route content instead of destroying. Uses ViewEngine hidden modes. */
-  keepAlive: boolean;
+  /**
+   * The scroll attribute: 'auto' | 'manual' | 'none', or null when there is none, which counts as 'auto'.
+   * Not named scroll: every element has a method scroll().
+   */
+  readonly scrollMode: string | null;
+  /** The base attribute: base path prepended to all route patterns, or an empty string */
+  readonly base: string;
+  /** Whether route changes use the View Transitions API (the transition attribute) */
+  readonly transition: boolean;
+  /** Whether deactivated route content is cached instead of destroyed (the keep-alive attribute). Uses ViewEngine hidden modes. */
+  readonly keepAlive: boolean;
 
   /**
    * The routes, in the order they are tried: those of the child &lt;template&gt;
@@ -860,6 +863,8 @@ const askFirst: RouteLeaveGuardFn = (to) => {
 
 &lt;!-- Keep-alive: cache deactivated routes --&gt;
 &lt;route-view keep-alive&gt;...&lt;/route-view&gt;</code></pre></we-code-view>
+
+<p>To change <code>scroll</code>, <code>base</code>, <code>transition</code> or <code>keep-alive</code>, set or remove the attribute; the properties <code>scrollMode</code>, <code>base</code>, <code>transition</code> and <code>keepAlive</code> only read it, and assigning to one of them throws a <code>TypeError</code> in module code. A new <code>base</code> counts at once; a new <code>scroll</code>, <code>transition</code> or <code>keep-alive</code> counts from the next navigation.</p>
 
 <p id="scroll-rules">Where the person is on the page after a navigation (<code>scroll="auto"</code>, the start value):</p>
 <ul>

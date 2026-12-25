@@ -5,6 +5,7 @@
       "name": "scroll",
       "type": "string",
       "default": "auto",
+      "fieldName": "scrollMode",
       "description": "On <we-route-view>: scroll restoration mode ('auto' | 'manual' | 'none')."
     },
     {
@@ -86,24 +87,28 @@
   ],
   "properties": [
     {
-      "name": "scroll",
-      "type": "string",
-      "description": "Gets or sets the scroll-restoration mode on <we-route-view> ('auto' | 'manual' | 'none')."
+      "name": "scrollMode",
+      "type": "string | null",
+      "attribute": "scroll",
+      "description": "Gets the value of the scroll attribute on <we-route-view> ('auto' | 'manual' | 'none'), or null when it has none, which counts as auto. Read-only."
     },
     {
       "name": "base",
       "type": "string",
-      "description": "Gets or sets the base path prepended to all route patterns on <we-route-view>."
+      "attribute": "base",
+      "description": "Gets the value of the base attribute on <we-route-view>, the base path prepended to all route patterns, or an empty text. Read-only."
     },
     {
       "name": "transition",
       "type": "boolean",
-      "description": "Gets or sets whether the View Transitions API is used for route changes on <we-route-view>."
+      "attribute": "transition",
+      "description": "Gets whether <we-route-view> has the transition attribute, so that route changes use the View Transitions API. Read-only."
     },
     {
       "name": "keepAlive",
       "type": "boolean",
-      "description": "Gets or sets whether deactivated route content is cached instead of destroyed on <we-route-view>."
+      "attribute": "keep-alive",
+      "description": "Gets whether <we-route-view> has the keep-alive attribute, so that deactivated route content is cached instead of destroyed. Read-only."
     },
     {
       "name": "routes",
