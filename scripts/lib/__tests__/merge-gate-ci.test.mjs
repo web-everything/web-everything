@@ -134,6 +134,24 @@ describe('red-team check run merge gate', () => {
 
 describe('evaluatePrGates', () => {
   it.each([
+    'off/timed.test.mjs', 'tests/timed.spec.mjs', '__tests__/timed.mjs',
+    'off/archive.txt', 'tests/renamed.test.mjs',
+  ])('holds test rename to %s with a null removal entry until this head is human-cleared', renamed => {
+    const text = `diff --git a/tests/timed.test.mjs b/${renamed}\n`
+      + `similarity index 100%\nrename from tests/timed.test.mjs\nrename to ${renamed}\n`
+      + 'diff --git a/scripts/ci/removed-tests.json b/scripts/ci/removed-tests.json\n'
+      + '@@ -1 +1 @@\n-{}\n+{"tests/timed.test.mjs":{"reason":"code gone","replacedBy":null}}\n';
+    const netSignals = { netDiffText: { text, scored: true, rev: HEAD } };
+    for (const humanClearedSha of [null, 'b'.repeat(40)]) {
+      const result = check(facts({ netSignals, acceptance: { humanClearedSha } }), 'test-gaming', 'hold');
+      expect(result.blocking).toContainEqual(expect.objectContaining({
+        id: 'test-gaming', reason: expect.stringContaining('tests/timed.test.mjs'),
+      }));
+    }
+    check(facts({ netSignals, acceptance: { humanClearedSha: HEAD } }), 'test-gaming', 'pass', true);
+  });
+
+  it.each([
     ['empty', { text: '', scored: true, rev: HEAD }],
     ['unscored', { text: "diff --git a/docs/a.md b/docs/a.md\n@@ -0,0 +1 @@\n+doc\n", scored: false, rev: HEAD }],
     ['unpinned', { text: "diff --git a/docs/a.md b/docs/a.md\n@@ -0,0 +1 @@\n+doc\n", scored: true, rev: 'origin/lane/x' }],

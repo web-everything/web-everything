@@ -6676,19 +6676,24 @@ To delete or rename a timed unit test, add a line to `scripts/ci/removed-tests.j
 `"<old path>": {"reason": "<one line>", "replacedBy": "<test that now covers it>"}` (`null` if the tested code is gone),
 and leave the timing list alone. The check refuses a line whose file is still there, lacks either part, leaves the
 repository or, while the old path is still timed, names a replacement that no blocking suite finds. Such a line may stay after the bot drops
-the timing. The merge gate still holds
-a pull request that deletes a test file for a person to look at.
+the timing. The merge gate holds a pull request that deletes or renames a test file
+for a person to look at, including renames whose destination still looks like a test.
 
-Known limit: a line with `replacedBy: null` also accounts for a timed test renamed out of all suites.
-The check does not prove that the tested code is gone, so a reviewer compares each new line with the renames
-in the diff. `null` has to work while the test is still timed: the bot measures `main` and drops a timing only
+Freshness alone accepts `replacedBy: null` for an absent old path; the independent merge hold now catches
+the rename even without changed lines. A removal entry cannot clear this hold. A human reviews discovery
+and clears the current head through the existing review flow; a clearance for a different head alone does not suffice.
+This conservatively holds legitimate test renames too. `null` still works while the test is timed:
+the bot measures `main` and drops a timing only
 after the deletion has landed. The committed-data freshness check and its regression fixtures use the same combined validator.
 
 The prevention work filed as #8760 requires both a blocking gate for tracked tests
 discovered by no configured suite (unit, integration, soak, browser)
-and a `scanTestTampering` hold for renames from a blocking suite into none. Those broader guards remain
-follow-up work; the merge scanner still does not hold every such rename, and naming a discovered replacement
-does not prove equivalent coverage.
+and discovery-aware rename classification. Those broader guards remain follow-up work. The shared
+`scanTestTampering` scanner now holds every rename from a `.test.*`, `.spec.*`, or `__tests__/` path,
+regardless of destination or removal entry. Naming a discovered replacement does not prove equivalent coverage.
+Regression coverage in `scripts/ci/__tests__/shard-assign.test.mjs` combines actual suite discovery,
+null removal entries and the scanner. `scripts/lib/__tests__/merge-gate-ci.test.mjs` exercises the
+required gate's hold and current-head human clearance for those renames.
 
 Added and renamed soak tests need neither a shared timing entry nor a timing sidecar
 for PR admission. The scheduled refresh currently updates unit timings and preserves
