@@ -410,6 +410,21 @@ describe('shard-assign — persisted unit timing freshness', () => {
       .toEqual(['tests/gone.test.mjs: gone, or a suite runs it now; remove its entry']);
   });
 
+  it('matches NOT_RUN paths case-sensitively', () => {
+    const file = 'tests/Off.test.mjs';
+    const entry = { file: 'tests/off.test.mjs', reason: 'not run' };
+    expect(notRunProblems([file], new Set(), [entry])).toEqual([
+      'tests/off.test.mjs: gone, or a suite runs it now; remove its entry',
+      'tests/Off.test.mjs: has tests but no suite of CI runs it; rename it, add it to a suite, or add an entry with a reason to NOT_RUN',
+    ]);
+    expect(notRunProblems([file], new Set(), [{ ...entry, file }])).toEqual([]);
+    // Suite selection also has to name the exact file.
+    expect(notRunProblems([file], new Set([entry.file]), [])).toEqual([
+      'tests/Off.test.mjs: has tests but no suite of CI runs it; rename it, add it to a suite, or add an entry with a reason to NOT_RUN',
+    ]);
+    expect(notRunProblems([file], new Set([file]), [])).toEqual([]);
+  });
+
   it('names every file it leaves out, one by one', () => {
     for (const entry of NOT_RUN) expect(Object.keys(entry).filter((key) => key !== 'via').sort()).toEqual(['file', 'reason']);
     const named = NOT_RUN.filter((entry) => entry.via === undefined);
@@ -583,6 +598,23 @@ describe('shard-assign — persisted unit timing freshness', () => {
     ]);
   });
 
+  it('timing discovery requires exact path case', () => {
+    const file = 'tests/Timed.test.mjs';
+    const timings = { [file]: 1 };
+    const missing = [`${file}: no blocking suite finds this timed test and no removal entry accounts for it`];
+    const check = (run, removed = {}) => timingFreshnessProblems(timings, new Set(run), removed, REPO_ROOT, []);
+    expect(check(['tests/timed.test.mjs'])).toEqual(missing);
+    expect(check([file])).toEqual([]);
+    const line = { reason: 'tested code is gone', replacedBy: null };
+    expect(check([], { 'tests/timed.test.mjs': line })).toEqual(missing);
+    expect(check([], { [file]: line })).toEqual([]);
+    const replacement = { [file]: { reason: 'moved', replacedBy: 'tests/New.test.mjs' } };
+    expect(check(['tests/new.test.mjs'], replacement)).toEqual([
+      `${file}: no blocking suite finds its replacement tests/New.test.mjs`,
+    ]);
+    expect(check(['tests/New.test.mjs'], replacement)).toEqual([]);
+  });
+
   it('judges against this repository when no folder is given', () => {
     const line = { 'package.json': { reason: 'gone', replacedBy: null } };
     const there = ['package.json: the file is still there; remove its line'];
@@ -637,7 +669,7 @@ describe('shard-assign — persisted unit timing freshness', () => {
       const read = (...args) => { asked.push(args[3]); return readSync(...args); };
       expect(LIST_LIMIT).toBe(262_144);
       writeFileSync(path, `{}${' '.repeat(LIST_LIMIT - 1)}`);
-      expect(() => readRemovedTests(path, read)).toThrow(/of at most/);
+      expect(() => readRemovedTests(path, read)).toThrow(new Error(`scripts/ci/removed-tests.json: must be a readable regular file, not a link, of at most ${LIST_LIMIT} bytes`));
       expect(asked).toEqual([]);
       // A file of exactly the limit, which grows while it is read in pieces.
       writeFileSync(path, `{${' '.repeat(LIST_LIMIT - 2)}}`);
@@ -664,10 +696,13 @@ describe('shard-assign — persisted unit timing freshness', () => {
       mkdirSync(join(root, 'folder.json'));
       execFileSync('mkfifo', [join(root, 'pipe.json')]); // opening it must not wait for a writer
       for (const path of [join(root, 'link.json'), join(root, 'folder.json'), join(root, 'pipe.json'),join(root, 'absent.json'), at('big.json', ' '.repeat(LIST_LIMIT + 1))]) {
-        expect(() => readRemovedTests(path)).toThrow(/^scripts\/ci\/removed-tests\.json: must be a readable regular file/);
+        expect(() => readRemovedTests(path)).toThrow(new Error(`scripts/ci/removed-tests.json: must be a readable regular file, not a link, of at most ${LIST_LIMIT} bytes`));
       }
       expect(() => readRemovedTests(at('bad.json', 'words-of-another-file'))).toThrow(/^scripts\/ci\/removed-tests\.json: is not valid JSON$/);
-      for (const content of ['[]', 'null', '"x"']) expect(() => readRemovedTests(at('shape.json', content))).toThrow(/must be one object/);
+      for (const content of ['["words-of-another-file"]', 'null', '"words-of-another-file"']) {
+        expect(() => readRemovedTests(at('shape.json', content)))
+          .toThrow(new Error('scripts/ci/removed-tests.json: must be one object, path to line'));
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -677,9 +712,9 @@ describe('shard-assign — persisted unit timing freshness', () => {
     const root = mkdtempSync(join(tmpdir(), 'shard-twice-'));
     try {
       const path = join(root, 'list.json');
-      for (const content of ['{"a.test.mjs": 1, "a.test.mjs": 2}', '{"a.test.mjs": 1, "a\\u002etest.mjs": 2}', '{"a.test.mjs": {"replacedBy": "b", "replacedBy": null}}']) {
+      for (const content of ['{"words-of-another-file.test.mjs": 1, "words-of-another-file.test.mjs": 2}', '{"a.test.mjs": 1, "a\\u002etest.mjs": 2}', '{"a.test.mjs": {"replacedBy": "words-of-another-file", "replacedBy": null}}']) {
         writeFileSync(path, content);
-        expect(() => readRemovedTests(path)).toThrow(/duplicate key/);
+        expect(() => readRemovedTests(path)).toThrow(new Error('scripts/ci/removed-tests.json: has a duplicate key; keep one'));
       }
     } finally {
       rmSync(root, { recursive: true, force: true });

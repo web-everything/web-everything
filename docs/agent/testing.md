@@ -6692,6 +6692,14 @@ The check does not prove that the tested code is gone, or that a named replaceme
 a reviewer compares renames and new `NOT_RUN` entries with the diff. A hold in the merge scan remains
 follow-up work (#8760).
 
+The inventory check's named regressions in `scripts/ci/__tests__/shard-assign.test.mjs` pin these guarantees:
+`via import syntax` rejects apparent imports in templates and type-only declarations;
+`matches NOT_RUN paths case-sensitively` rejects a stale entry and reports the differently cased test as unaccounted for;
+`timing discovery requires exact path case` checks suite selection, removal entries and replacement paths.
+`reads the list only as a plain bounded file, with a plain refusal` and
+`refuses a list with a key that stands twice` assert full refusal messages so input text cannot be appended unnoticed.
+When changing a guarantee, name its regression test in the PR description.
+
 Added and renamed soak tests need neither a shared timing entry nor a timing sidecar
 for PR admission. The scheduled refresh currently updates unit timings and preserves
 existing soak timings; new soak tests use the median fallback until measured data
