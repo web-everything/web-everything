@@ -23,6 +23,11 @@ step the harness lets the clock run until the region no longer changes.
 
 Times are in milliseconds and take a settle window of 150 ms. A harness allows the same small slack on each.
 
+## Limit
+
+Only the first error said during a pause starts it again. A second error late in the same pause can still be
+followed by the waiting commit after 150 ms. That is the price of the limit.
+
 ## Faulty samples
 
 Each sample is an announcer that is wrong in one way. It fails the named keys of the named cases, and it may fail
@@ -46,13 +51,14 @@ other cases too.
 | keeps the mark of a passed commit after a take-back | `commit/take-back-clears-the-mark` | `said` |
 | ends the pause at a take-back | `commit/take-back-keeps-the-pause` | `early` |
 | lets a count pass again when a move ends | `move/replaced-by-its-cancel` | `said` |
-| starts the pause again after an error | `commit/error-leaves-the-pause`, `commit/error-goes-first-when-due` | `late` |
+| starts the pause again after every error | `commit/second-error-leaves-the-pause` | `late` |
+| lets no error start the pause again | `commit/error-starts-the-pause-again`, `commit/error-goes-first-when-due`, `commit/second-error-leaves-the-pause` | `early` |
 | lets a later message move the end of the pause | `commit/later-messages-leave-the-pause`, `move/later-position-keeps-the-pause`, `commit/next-after-one-written` | `late` |
-| says a due commit before an error | `commit/error-goes-first-when-due` | `said`, `early` |
-| says the commit with no time after an error | `commit/error-goes-first-when-due` | `early` |
+| says a due commit before an error | `commit/error-goes-first-when-due`, `commit/second-error-leaves-the-pause` | `said`, `early` |
+| says the commit with no time after an error | `commit/second-error-leaves-the-pause` | `early` |
 | keeps the place of a replaced commit | `commit/replaced-goes-behind` | `said` |
-| says a waiting commit with no pause | `commit/passed-by-a-count-once`, `commit/error-leaves-the-pause` | `early` |
-| drops a waiting commit when it says an error | `commit/error-leaves-the-pause` | `said` |
+| says a waiting commit with no pause | `commit/passed-by-a-count-once`, `commit/error-starts-the-pause-again` | `early` |
+| drops a waiting commit when it says an error | `commit/error-starts-the-pause-again`, `commit/error-goes-first-when-due`, `commit/second-error-leaves-the-pause` | `said`, `late` |
 | lets any number of counts pass a move | `move/passed-by-a-count-once` | `said`, `late` |
 | says a waiting move before a commit | `move/behind-a-commit` | `said`, `late` |
 | starts the pause again for a later position | `move/later-position-keeps-the-pause` | `late` |

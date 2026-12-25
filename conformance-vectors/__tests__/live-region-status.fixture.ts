@@ -18,7 +18,8 @@ export const samples = [
   'keeps the mark of a passed commit after a take-back',
   'ends the pause at a take-back',
   'lets a count pass again when a move ends',
-  'starts the pause again after an error',
+  'starts the pause again after every error',
+  'lets no error start the pause again',
   'lets a later message move the end of the pause',
   'says a due commit before an error',
   'says the commit with no time after an error',
@@ -52,6 +53,8 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
   const queue = [...sends].sort((a, b) => a.atMs - b.atMs);
   let waiting: Message[] = [];
   let pauseEnd: number | null = null;
+  /** Set when an error has started the running pause again; another message that starts a pause clears it. */
+  let restarted = false;
   let windowStart = 0;
   let earliest = 0;
   /** Set once a count or loading message has passed a waiting commit or move. */
@@ -173,7 +176,11 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
 
     earliest = fault === 'says the commit with no time after an error' ? now : now + SETTLE_MS;
     if (!waiting.length) { pauseEnd = null; return; }
-    if (next.kind !== 'error' || pauseEnd === null || fault === 'starts the pause again after an error') {
+    const errorInPause = next.kind === 'error' && pauseEnd !== null;
+    const keeps = errorInPause && (fault === 'lets no error start the pause again'
+      || (restarted && fault !== 'starts the pause again after every error'));
+    if (!keeps) {
+      restarted = errorInPause;
       let pause = pauseMs;
       if (fault === 'says a waiting commit with no pause') pause = SETTLE_MS;
       if (fault === 'says a move without the pause' && waiting.every((m) => m.kind === 'move')) pause = SETTLE_MS;
