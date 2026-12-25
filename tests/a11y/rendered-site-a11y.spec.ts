@@ -25,7 +25,7 @@ import {
   isDrainComplete,
   pendingWarnOnlyRoutes,
   ELEVENTY_ORIGIN,
-  routeAnswerProblem,
+  navigateGatedRoute,
 } from './sitemap-routes';
 
 // Hit the WE-docs origin directly (11ty :8080), not the Vite dev server (:3000) whose root serves the demo
@@ -43,9 +43,8 @@ for (const path of gatedRoutes()) {
   const route = { path };
 
   test(`WE-docs a11y · ${route.path} ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }, testInfo) => {
-    const resp = await page.goto(route.path, { waitUntil: 'domcontentloaded' });
     // An error page or a redirect target could pass axe. Warn-only routes fail here too.
-    const problem = routeAnswerProblem(route.path, resp?.status(), resp?.url());
+    const problem = await navigateGatedRoute(page, route.path);
     expect(problem, problem ?? '').toBeNull();
 
     const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
@@ -69,6 +68,32 @@ for (const path of gatedRoutes()) {
       console.warn(`⚠ [a11y warn-only] ${message}`);
       testInfo.annotations.push({ type: 'a11y-warn', description: message });
     }
+  });
+}
+
+// Intercepted documents keep redirect prevention deterministic and independent of the live site's content.
+for (const kind of ['http', 'query', 'meta', 'script', 'none'] as const) {
+  test(`route guard refuses HTTP and browser redirects · ${kind}`, async ({ page }) => {
+    const origin = 'http://route-guard.test';
+    const target = kind === 'query' ? '/mission/?fallback=1' : '/other/';
+    await page.route(`${origin}/**`, async (route) => {
+      if (route.request().url() !== `${origin}/mission/`) {
+        await route.fulfill({ contentType: 'text/html', body: '<h1>Redirect target</h1>' });
+      } else if (kind === 'http' || kind === 'query') {
+        await route.fulfill({ status: 302, headers: { location: target } });
+      } else {
+        const body = kind === 'meta'
+          ? '<meta http-equiv="refresh" content="0;url=/other/">'
+          : kind === 'script'
+            ? '<script>location.replace("/other/")</script>'
+            : '<h1>Mission</h1>';
+        await route.fulfill({ contentType: 'text/html', body });
+      }
+    });
+    expect(await navigateGatedRoute(page, '/mission/', origin)).toBe(
+      kind === 'none' ? null : `/mission/ redirects to ${target}, so its own page was not checked.`,
+    );
+    expect(page.url()).toBe(`${origin}${kind === 'none' ? '/mission/' : target}`);
   });
 }
 

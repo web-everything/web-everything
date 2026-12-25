@@ -8,6 +8,8 @@ import {
   gatedRoutes,
   sitemapCurlArgs,
   routeAnswerProblem,
+  navigateGatedRoute,
+  parseSitemap,
   isDrainComplete,
   pendingWarnOnlyRoutes,
 } from '../sitemap-routes';
@@ -191,6 +193,67 @@ describe('routeAnswerProblem — a gated route has to be a real page', () => {
       'redirects to http://elsewhere.test/mission/',
     );
   });
+
+  it.each(['?fallback=1', '?preview=1&view=other', '?'])(
+    'refuses a redirect that changes only the query: %s',
+    (suffix) => {
+      expect(answer('/mission/', 200, `${site}/mission/${suffix}`)).toBe(
+        `/mission/ redirects to /mission/${suffix}, so its own page was not checked.`,
+      );
+    },
+  );
+
+  it.each(['#other', '#', '?view=other#section'])('refuses a redirect that changes the fragment: %s', (suffix) => {
+    expect(answer('/mission/', 200, `${site}/mission/${suffix}`)).toBe(
+      `/mission/ redirects to /mission/${suffix}, so its own page was not checked.`,
+    );
+  });
+
+  it.each([
+    ['reports no answer when status is missing', undefined, `${site}/mission/`],
+    ['rejects a missing final URL even when the status is 200', 200, undefined],
+    ['reports no answer when both status and final URL are missing', undefined, undefined],
+  ] as const)('%s', (_name, status, finalUrl) => {
+    expect(routeAnswerProblem('/mission/', status, finalUrl, site)).toBe(
+      '/mission/ gives no answer. Look at the server.',
+    );
+  });
+});
+
+describe('navigateGatedRoute — both live gates use the loaded browser address', () => {
+  it.each([
+    ['http://site.test/mission/', 'http://site.test/other/'],
+    ['http://site.test/mission/', 'http://site.test/mission/?fallback=1'],
+    ['http://site.test/other/', 'http://site.test/mission/'],
+    ['http://site.test/mission/?fallback=1', 'http://site.test/mission/'],
+  ])('rejects a changed response or browser address (%s, %s)', async (responseUrl, browserUrl) => {
+    const page = {
+      goto: vi.fn().mockResolvedValue({ status: () => 200, url: () => responseUrl }),
+      url: () => browserUrl,
+    };
+    const target = responseUrl !== 'http://site.test/mission/' ? responseUrl : browserUrl;
+    const problem = await navigateGatedRoute(page, '/mission/', 'http://site.test');
+    expect(problem).toBe(
+      `/mission/ redirects to ${target.slice('http://site.test'.length)}, so its own page was not checked.`,
+    );
+    expect(page.goto).toHaveBeenCalledWith('http://site.test/mission/', { waitUntil: 'networkidle' });
+  });
+});
+
+describe('parseSitemap — entry fields and document closure', () => {
+  const entry = '<url><loc>https://example.test/mission/</loc></url>';
+
+  it('rejects unexpected fields inside a sitemap entry', () => {
+    const unknown = '<url><loc>https://example.test/other/</loc><unexpected>value</unexpected></url>';
+    expect(() => parseSitemap(`<urlset>${entry}${unknown}</urlset>`, 'fixture')).toThrow('has a broken entry (entry 2, line 1');
+  });
+
+  it.each(['', '<html></html>', `<urlset>${entry}`, `<urlset>${entry}123456789`])(
+    'rejects an empty, non-sitemap or cut-off document with the specific diagnostic: %s',
+    (xml) => {
+      expect(() => parseSitemap(xml, 'fixture')).toThrow('is empty, not a sitemap or cut off');
+    },
+  );
 });
 
 // The read is synchronous, so the site it reads has to run in its own process. The first path segment
@@ -300,15 +363,15 @@ describe('reading the live sitemap', () => {
   });
 
   it.each([
-    ['an HTTP error', 'error'],
-    ['an empty answer', 'empty'],
-    ['a sitemap without entries', 'no-entries'],
-    ['a page that is not a sitemap', 'html'],
-    ['a cut-off sitemap', 'cut'],
-    ['a dropped transfer', 'dropped'],
-  ])('fails loudly when a running site answers with %s', (_name, kind) => {
-    expect(() => fetchSitemapPaths(`${site}/${kind}`)).toThrow('[a11y routes]');
-    expect(() => gatedRoutes(`${site}/${kind}`)).toThrow('[a11y routes]');
+    ['an HTTP error', 'error', 'could not read'],
+    ['an empty answer', 'empty', 'is empty, not a sitemap or cut off'],
+    ['a sitemap without entries', 'no-entries', 'lists no page'],
+    ['a page that is not a sitemap', 'html', 'is empty, not a sitemap or cut off'],
+    ['a cut-off sitemap', 'cut', 'is empty, not a sitemap or cut off'],
+    ['a dropped transfer', 'dropped', 'could not read'],
+  ])('fails loudly when a running site answers with %s', (_name, kind, message) => {
+    expect(() => fetchSitemapPaths(`${site}/${kind}`)).toThrow(message);
+    expect(() => gatedRoutes(`${site}/${kind}`)).toThrow(message);
   });
 
   it('falls back to the enforced routes where no site is running, and says so', async () => {

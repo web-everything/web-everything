@@ -15,6 +15,7 @@
 // warn-only would silently un-earn the 10 build-blocking routes — the broken alternative.
 
 import { execFileSync } from 'node:child_process';
+import type { Page } from '@playwright/test';
 
 /** WCAG tag set the gate asserts against (WCAG 2.0 + 2.1, levels A + AA). */
 export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] as const;
@@ -263,9 +264,22 @@ export function routeAnswerProblem(
   }
   const final = new URL(finalUrl);
   const expectedOrigin = new URL(origin).origin;
-  if (final.origin === expectedOrigin && final.pathname === path) return null;
-  const target = final.origin === expectedOrigin ? final.pathname : final.href;
+  if (final.href === `${expectedOrigin}${path}`) return null;
+  const target = final.href.startsWith(`${expectedOrigin}/`) ? final.href.slice(expectedOrigin.length) : final.href;
   return `${path} redirects to ${target}, so its own page was not checked.`;
+}
+
+/** Check both the navigation response and the loaded page: browser redirects can change only the latter. */
+export async function navigateGatedRoute(
+  page: Pick<Page, 'goto' | 'url'>,
+  path: string,
+  origin = ELEVENTY_ORIGIN,
+): Promise<string | null> {
+  const response = await page.goto(new URL(path, origin).href, { waitUntil: 'networkidle' });
+  return (
+    routeAnswerProblem(path, response?.status(), response?.url(), origin) ??
+    routeAnswerProblem(path, response?.status(), page.url(), origin)
+  );
 }
 
 /**
