@@ -1,0 +1,410 @@
+{
+  "about": "Every promise of the detail panel and the cases that test it. Fields are explained in the harness contract, under Coverage. detail-panel.vectors.test.ts checks this file.",
+  "page": [
+    { "block": "reader-1", "promises": [
+      { "text": "The list and one record: side by side where there is room for both, otherwise the record over the list or as a page of its own.", "see": ["dp-1"] }
+    ] },
+    { "block": "reader-2", "promises": [
+      { "text": "After closing, the list as they left it: the same place, the same filter, and the focus on the row they came from.", "see": ["dp-5", "dp-8"] }
+    ] },
+    { "block": "reader-3", "promises": [
+      { "text": "Back undoes one layer at a time. Nothing inside the page takes away typed text that is not saved without asking first.", "see": ["dp-4", "dp-6", "dp-7"] }
+    ] },
+    { "block": "reader-4", "promises": [
+      { "text": "A control to close, in sight.", "see": ["dp-5", "dp-9", "dp-12"] }
+    ] },
+    { "block": "reader-5", "promises": [
+      { "text": "The title of the record, and words for loading, not found and could not be loaded.", "see": ["dp-9"] }
+    ] },
+    { "block": "reader-6", "promises": [
+      { "text": "Whatever a gesture does, a control in sight does too.", "see": ["dp-11"] }
+    ] },
+    { "block": "web-1", "promises": [
+      { "text": "The rest of this section is written for the web; PP-6 says which of it holds on every platform, and DP-1 what stands for the forms elsewhere.", "notAPromise": "the scope of the section" }
+    ] },
+    { "block": "web-2", "promises": [
+      { "text": "PP-2 (names for styling), PP-3 (never hidden), PP-4 (size of a control), PP-5 (colours), RV-10 (text is text) and RV-11 (language) apply.", "see": ["shared"] },
+      { "text": "So do RV-6 to RV-8 for every link the panel draws.", "see": ["shared"] }
+    ] },
+    { "block": "dp-1", "promises": [
+      { "text": "DP-1 Forms. The room that the list and the detail have together picks the form, not the device.", "cases": [
+        "forms/container-and-property-boundaries/narrow-room-in-a-wide-window", "forms/container-and-property-boundaries/middle-room-in-a-wide-window",
+        "forms/container-and-property-boundaries/the-room-changes-and-the-window-does-not"] },
+      { "text": "On the web there are three.", "cases": [
+        "api/binding-and-reflected-state/pane", "api/binding-and-reflected-state/drawer", "api/binding-and-reflected-state/sheet"] },
+      { "text": "A pane stands beside the list and covers nothing.", "cases": ["forms/coverage-and-sheet-height/pane-covers-nothing"] },
+      { "text": "A drawer lies over the list from the side, a sheet from the bottom;", "cases": [
+        "forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side", "forms/coverage-and-sheet-height/sheet-from-the-bottom"] },
+      { "text": "both dim what is behind.", "cases": [
+        "forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side", "forms/coverage-and-sheet-height/sheet-from-the-bottom"] },
+      { "text": "The widths where the form changes, and the width of the pane and the drawer, are values of the organisation or the theme.", "cases": [
+        "forms/container-and-property-boundaries/just-under-the-pane-width", "forms/container-and-property-boundaries/at-the-pane-width",
+        "forms/container-and-property-boundaries/just-under-the-drawer-width", "forms/container-and-property-boundaries/at-the-drawer-width",
+        "forms/container-and-property-boundaries/pane-takes-the-width-given", "forms/container-and-property-boundaries/drawer-takes-the-width-given"] },
+      { "text": "On the web they are the custom properties --detail-pane-min, --detail-drawer-min and --detail-width (pane and drawer): lengths;", "notGraded": "DP-1", "cases": [
+        "forms/container-and-property-boundaries/at-the-pane-width", "forms/container-and-property-boundaries/at-the-drawer-width",
+        "forms/container-and-property-boundaries/pane-takes-the-width-given", "forms/container-and-property-boundaries/drawer-takes-the-width-given"] },
+      { "text": "a value that is no length, or none, means the part's own default.", "notGraded": "DP-1", "cases": [
+        "forms/container-and-property-boundaries/pane-width-that-is-no-length", "forms/container-and-property-boundaries/drawer-width-that-is-no-length",
+        "forms/container-and-property-boundaries/width-that-is-no-length", "forms/container-and-property-boundaries/pane-width-that-is-no-length-in-a-wide-room",
+        "forms/container-and-property-boundaries/drawer-width-that-is-no-length-in-a-wide-room",
+        "forms/container-and-property-boundaries/pane-width-that-is-no-length-at-the-own-width", "forms/container-and-property-boundaries/pane-width-that-is-no-length-under-the-own-width",
+        "forms/container-and-property-boundaries/drawer-width-that-is-no-length-at-the-own-width", "forms/container-and-property-boundaries/drawer-width-that-is-no-length-under-the-own-width",
+        "forms/container-and-property-boundaries/no-width-given-just-under-the-own-pane-width", "forms/container-and-property-boundaries/no-width-given-at-the-own-pane-width",
+        "forms/container-and-property-boundaries/no-width-given-just-under-the-own-drawer-width", "forms/container-and-property-boundaries/no-width-given-at-the-own-drawer-width"] },
+      { "text": "As an example only: a pane from 960 CSS pixels of room, a drawer from 700 to 959, a sheet below; pane and drawer 400 wide.", "notAPromise": "an example" },
+      { "text": "A sheet is only as tall as its content and never covers the whole screen: a strip of the list stays in sight (for example 56 CSS pixels).", "notGraded": "DP-1", "cases": [
+        "forms/coverage-and-sheet-height/short-record", "forms/coverage-and-sheet-height/long-record-in-a-low-window"] },
+      { "text": "On another platform the list and the record stand side by side where there is room; otherwise the record lies over the list or is a page of its own, as the platform and the organisation have it.", "notTested": "the cases are for the web; no suite for another platform", "notGraded": "DP-1", "needs": "device" },
+      { "text": "A page of its own stands for the drawer and the sheet, and its way back for Close; after a link inside, the way back goes to the record before, then to the list.", "notTested": "another platform's page of its own has no case", "notGraded": "DP-1", "needs": "device" }
+    ] },
+    { "block": "dp-2", "promises": [
+      { "text": "DP-2 Changing size. When the room changes while a record is open, the same record takes the new form.", "notGraded": "DP-2", "cases": [
+        "size/widen-keeps-the-record", "size/widen-and-narrow-keeps-the-record", "forms/container-and-property-boundaries/the-room-changes-and-the-window-does-not",
+        "api/binding-and-reflected-state/after-a-change-of-size", "api/change-event/change-of-size"] },
+      { "text": "The place in its text, typed text and the focus inside the panel are kept.", "notGraded": "DP-2", "cases": [
+        "size/preserves-position-and-focus/widen-keeps-the-place", "size/preserves-position-and-focus/narrow-keeps-the-place",
+        "size/preserves-position-and-focus/widen-keeps-typed-text", "size/preserves-position-and-focus/narrow-keeps-typed-text",
+        "size/preserves-position-and-focus/widen-keeps-the-focus", "size/preserves-position-and-focus/narrow-keeps-the-focus"] },
+      { "text": "The history does not change.", "cases": [
+        "size/preserves-position-and-focus/narrow-keeps-the-history", "size/widen-keeps-the-record", "size/widen-and-narrow-keeps-the-record"] }
+    ] },
+    { "block": "dp-3", "promises": [
+      { "text": "DP-3 One address per record. A row is an ordinary link to the address of its record, so it can be opened in a new tab and shared.", "cases": [
+        "address/new-tab/with-a-key", "address/new-tab/with-the-middle-button"] },
+      { "text": "Opening that address shows the list and the record.", "cases": ["address/shared-record-opens/pane", "address/shared-record-opens/sheet"] },
+      { "text": "The record stands in the fragment of the address: a prefix that the page chooses, then the id.", "notGraded": "DP-3", "cases": [
+        "address/default-and-custom-prefix/default", "address/default-and-custom-prefix/default-shared", "address/default-and-custom-prefix/custom",
+        "address/default-and-custom-prefix/custom-shared", "address/default-and-custom-prefix/custom-link", "address/default-and-custom-prefix/custom-close"] }
+    ] },
+    { "block": "dp-4", "promises": [
+      { "text": "DP-4 History. Opening a record from the list adds one step.", "cases": [
+        "history/one-back-after-several-rows", "back/sheet-closes-at-the-same-place", "history/in-panel-back/not-after-another-row"] },
+      { "text": "Choosing another row while a record is open replaces that step, so one Back closes the panel after any number of rows.", "cases": [
+        "history/one-back-after-several-rows", "address/shared-record-opens/then-another-row", "unsaved/navigation-outcomes/row-discard", "focus/reselect-open-row/adds-no-step"] },
+      { "text": "A link inside a record to another record adds a step: the same panel changes its content and draws a control that leads to the record before (the back piece, only when there is one; it does what Back does, adds no step and is named in words), and Back returns there too.", "cases": [
+        "history/back-from-a-link-inside-sheet", "history/back-from-a-link-inside-pane", "history/in-panel-back/not-from-a-row",
+        "history/in-panel-back/not-after-another-row", "history/in-panel-back/not-on-a-shared-address", "history/in-panel-back/after-a-link",
+        "history/in-panel-back/one-step", "history/in-panel-back/adds-no-step", "history/in-panel-back/two-links", "history/in-panel-back/gone-after-back",
+        "history/in-panel-back/from-a-shared-address", "history/reload-retains-ownership/back-control", "history/reload-retains-ownership/back-control-works",
+        "unsaved/navigation-outcomes/link-keep", "unsaved/navigation-outcomes/link-discard", "unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step",
+        "unsaved/restore-before-confirmation/back-after-a-link", "unsaved/restore-before-confirmation/discard-goes-back-after-a-link",
+        "address/default-and-custom-prefix/custom-link"] },
+      { "text": "Choosing a row starts anew: the steps that links added go too, so one Back then goes to where the first record was opened from (a Forward may still lead to a dropped step).", "notGraded": "DP-4", "cases": [
+        "history/row-after-a-link-starts-anew", "history/in-panel-back/gone-after-another-row"] },
+      { "text": "After a Forward, what the panel shows and the address agree.", "notGraded": "DP-4", "cases": [
+        "history/forward/after-back", "history/forward/after-back-from-a-link", "history/forward/after-close", "history/forward/after-another-row"] },
+      { "text": "There is never a panel on a panel.", "cases": [
+        "history/no-stacked-panels/pane", "history/no-stacked-panels/drawer", "history/no-stacked-panels/sheet",
+        "history/no-stacked-panels/two-links", "history/no-stacked-panels/another-row"] }
+    ] },
+    { "block": "dp-5", "promises": [
+      { "text": "DP-5 Closing. The Close control, Esc, a press beside a form that covers the list, and a drag where one is built, all go to the list, over every step that the panel added, and leave none of them behind for Back (a Forward may still lead to one).", "notGraded": "DP-5", "cases": [
+        "closing/close-leaves-no-step", "closing/escape-leaves-no-step", "closing/press-beside-leaves-no-step", "closing/close-control/pane-leaves-no-step",
+        "closing/escape-focus-states/leaves-no-step", "history/forward/after-close", "closing/drag/goes-to-the-list", "closing/drag/leaves-no-step",
+        "closing/press-beside/after-a-link-shows-the-list", "closing/press-beside/in-a-drawer-shows-the-list", "address/close-after-a-link-shows-the-list",
+        "address/default-and-custom-prefix/custom-close", "keyboard/pane",
+        "unsaved/navigation-outcomes/close-discard", "unsaved/navigation-outcomes/close-discard-leaves-no-step",
+        "unsaved/navigation-outcomes/escape-discard", "unsaved/navigation-outcomes/escape-discard-leaves-no-step",
+        "unsaved/navigation-outcomes/beside-discard", "unsaved/navigation-outcomes/beside-discard-leaves-no-step",
+        "unsaved/navigation-outcomes/close-keep-adds-no-step", "unsaved/navigation-outcomes/close-keep-then-discard",
+        "unsaved/navigation-outcomes/escape-keep-then-close", "unsaved/navigation-outcomes/beside-keep-then-close",
+        "closing/platform-back-versus-escape/escape-in-a-drawer", "closing/platform-back-versus-escape/escape-in-a-sheet",
+        "api/methods-and-row-refresh/close", "api/methods-and-row-refresh/close-leaves-no-step", "api/methods-and-row-refresh/close-after-a-link"] },
+      { "text": "In a pane, Esc closes only while the focus is in the list or the panel, or on nothing, and nothing else has used the key.", "notGraded": "DP-5", "cases": [
+        "closing/escape-focus-states/list", "closing/escape-focus-states/panel", "closing/escape-focus-states/nothing",
+        "closing/escape-focus-states/elsewhere", "closing/escape-focus-states/in-the-container",
+        "closing/consumed-escape/in-the-panel", "closing/consumed-escape/in-the-list"] },
+      { "text": "Every way of closing, also the platform's own, runs the same code to put the address right; how far the platform's own closing goes back is DP-6.", "needs": "device", "cases": [
+        "closing/escape-focus-states/list", "closing/drag/goes-to-the-list", "closing/press-beside/after-a-link-shows-the-list",
+        "address/close-after-a-link-shows-the-list", "closing/platform-back-versus-escape/to-the-list", "closing/screen-reader-dismissal/to-the-list"] },
+      { "text": "What counts is whether the panel added steps, also after a reload.", "cases": [
+        "history/reload-retains-ownership/close", "history/reload-retains-ownership/close-leaves-no-step", "history/reload-retains-ownership/after-a-link",
+        "history/reload-retains-ownership/after-a-link-shows-the-list", "history/reload-retains-ownership/shared-address"] },
+      { "text": "Where the first step is itself a record's address (a shared link), Close goes back to it, takes the record out of the address, adds no step and stays on the page.", "cases": [
+        "address/close-from-a-shared-address", "address/close-after-a-link-from-a-shared-address",
+        "address/shared-record-opens/escape-leaves-no-step", "address/shared-record-opens/beside-leaves-no-step",
+        "address/shared-record-opens/escape-shows-the-list", "address/shared-record-opens/beside-shows-the-list"] },
+      { "text": "The rest of the address is kept: what the reader changed in the list while a record was open stays, after Close and after Back.", "notGraded": "DP-5", "cases": [
+        "address/filter-survives-close-and-back/close", "address/filter-survives-close-and-back/escape", "address/filter-survives-close-and-back/back",
+        "address/filter-survives-close-and-back/close-after-a-link", "address/filter-survives-close-and-back/back-after-a-link",
+        "address/filter-survives-close-and-back/close-from-a-shared-address"] },
+      { "text": "A page that writes a filter into the address then replaces the current step and adds none.", "notAPromise": "what the page does, not the part" }
+    ] },
+    { "block": "dp-6", "promises": [
+      { "text": "DP-6 The platform's Back. Some platforms send their Back to an open dialog as a close request and leave the history where it is.", "notAPromise": "what some platforms do" },
+      { "text": "That is Back, not Close: it undoes one step.", "needs": "device", "cases": [
+        "closing/platform-back-versus-escape/to-the-record-before", "closing/platform-back-versus-escape/to-the-record-before-adds-no-step",
+        "closing/platform-back-versus-escape/to-the-list", "closing/platform-back-versus-escape/to-the-list-leaves-no-step"] },
+      { "text": "If a record is left, it is shown; if not, the list.", "needs": "device", "cases": [
+        "closing/platform-back-versus-escape/to-the-record-before", "closing/platform-back-versus-escape/to-the-record-before-adds-no-step",
+        "closing/platform-back-versus-escape/to-the-list", "closing/platform-back-versus-escape/to-the-list-leaves-no-step"] },
+      { "text": "A desktop Esc is such a request too, but it sends a key event first; Esc is Close.", "cases": [
+        "closing/platform-back-versus-escape/escape-in-a-drawer", "closing/platform-back-versus-escape/escape-in-a-sheet"] },
+      { "text": "A screen reader's own gesture to dismiss, when it arrives as such a request with no key, counts as Back.", "needs": "screen reader", "cases": [
+        "closing/screen-reader-dismissal/to-the-record-before", "closing/screen-reader-dismissal/to-the-record-before-adds-no-step",
+        "closing/screen-reader-dismissal/to-the-list", "closing/screen-reader-dismissal/to-the-list-leaves-no-step"] },
+      { "text": "Once the step is done, what is shown and the address agree.", "needs": "device", "notGraded": "DP-6", "cases": [
+        "closing/platform-back-versus-escape/to-the-record-before", "closing/platform-back-versus-escape/to-the-list",
+        "closing/screen-reader-dismissal/to-the-record-before", "closing/screen-reader-dismissal/to-the-list"] }
+    ] },
+    { "block": "dp-7", "promises": [
+      { "text": "DP-7 Typed text. When the reader has changed a field in the record and it is not saved, the part asks once before anything inside the page takes the record away (every way of closing, Back, another row, a link): discard, or keep editing.", "notGraded": "DP-7", "cases": [
+        "unsaved/navigation-outcomes/close-keep", "unsaved/navigation-outcomes/close-discard", "unsaved/navigation-outcomes/close-discard-leaves-no-step",
+        "unsaved/navigation-outcomes/close-keep-adds-no-step", "unsaved/navigation-outcomes/escape-keep", "unsaved/navigation-outcomes/escape-discard",
+        "unsaved/navigation-outcomes/escape-discard-leaves-no-step", "unsaved/navigation-outcomes/beside-keep", "unsaved/navigation-outcomes/beside-discard",
+        "unsaved/navigation-outcomes/beside-discard-leaves-no-step", "unsaved/navigation-outcomes/row-keep", "unsaved/navigation-outcomes/row-discard",
+        "unsaved/navigation-outcomes/link-keep", "unsaved/navigation-outcomes/row-keep-then-close", "unsaved/navigation-outcomes/link-keep-then-close",
+        "unsaved/navigation-outcomes/escape-keep-then-close", "unsaved/navigation-outcomes/beside-keep-then-close", "unsaved/navigation-outcomes/link-discard",
+        "unsaved/navigation-outcomes/back-keep", "unsaved/navigation-outcomes/back-discard", "unsaved/navigation-outcomes/back-keep-adds-no-step",
+        "unsaved/navigation-outcomes/close-keep-then-discard", "unsaved/navigation-outcomes/back-keep-then-discard",
+        "unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step",
+        "api/methods-and-row-refresh/close-asks-first", "api/methods-and-row-refresh/open-asks-first",
+        "api/methods-and-row-refresh/close-asks-then-keeps", "api/methods-and-row-refresh/open-asks-then-keeps",
+        "shared/plain-parts-and-record-rules/targets-of-the-question", "small/keyboard-table-and-reduced-motion/narrow-question"] },
+      { "text": "With nothing changed, it does not ask.", "cases": [
+        "unsaved/change-detection-and-saved/untouched", "unsaved/change-detection-and-saved/changed-back",
+        "unsaved/change-detection-and-saved/region-changed-back"] },
+      { "text": "A field, or an editable region (contenteditable), counts as changed when the reader changed it and it now holds something else than when it was shown or last saved.", "notGraded": "DP-7", "cases": [
+        "unsaved/change-detection-and-saved/changed-back", "unsaved/change-detection-and-saved/changed-by-the-page",
+        "unsaved/change-detection-and-saved/region", "unsaved/change-detection-and-saved/region-changed-back",
+        "unsaved/change-detection-and-saved/changed-after-saved", "unsaved/change-detection-and-saved/back-to-what-was-saved"] },
+      { "text": "The page says that the text is saved with saved().", "cases": [
+        "unsaved/change-detection-and-saved/saved", "unsaved/change-detection-and-saved/changed-after-saved",
+        "unsaved/change-detection-and-saved/back-to-what-was-saved"] },
+      { "text": "reload() reads the record again, and does nothing while text is unsaved.", "cases": [
+        "api/methods-and-row-refresh/reload", "unsaved/reload-preserves-edits/field", "unsaved/reload-preserves-edits/region"] },
+      { "text": "This is the exit guard's unsaved condition with its answers stay and discard, at its overlay scope for closing and its route scope for another record.", "notAPromise": "names the intent that the sentences before follow" },
+      { "text": "Where the platform has already moved or closed and cannot be held, the record comes back with the text and the history as it was before, with no extra step;", "notGraded": "DP-7", "needs": "device", "cases": [
+        "unsaved/restore-before-confirmation/back", "unsaved/restore-before-confirmation/back-after-a-link",
+        "unsaved/navigation-outcomes/back-keep", "unsaved/navigation-outcomes/back-keep-adds-no-step"] },
+      { "text": "then it asks, and discard does what the reader had asked for.", "notGraded": "DP-7", "needs": "device", "cases": [
+        "unsaved/restore-before-confirmation/discard-goes-back-after-a-link", "unsaved/navigation-outcomes/back-discard",
+        "unsaved/navigation-outcomes/back-keep-then-discard", "unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step"] },
+      { "text": "Leaving the page itself is the exit guard's document scope: the page asks the browser to warn, and the browser may not.", "notTested": "8759 group 1, unsaved/document-exit-warning: not written; the rule gives the warning to the page (open question)", "notGraded": "DP-7" }
+    ] },
+    { "block": "dp-8", "promises": [
+      { "text": "DP-8 Focus. In a pane, opening leaves the focus on the row, and choosing the open row again moves it to the title.", "cases": [
+        "opening/pane-leaves-the-focus-on-the-row", "focus/reselect-open-row/by-click", "focus/reselect-open-row/by-keyboard",
+        "focus/replacement-record/another-row-leaves-the-focus-on-it"] },
+      { "text": "A drawer or sheet takes the focus to the title, and the focus does not reach what is behind.", "cases": [
+        "opening/sheet-takes-the-focus-to-the-title", "focus/drawer-opening/from-a-row", "focus/drawer-opening/drawer-on-a-shared-address",
+        "focus/drawer-opening/sheet-on-a-shared-address", "keyboard/drawer", "keyboard/sheet", "size/preserves-position-and-focus/narrow-holds-the-focus-in"] },
+      { "text": "When another record takes the place of the one that had the focus, it moves to the title.", "notGraded": "DP-8", "cases": [
+        "focus/replacement-record/link-in-a-pane", "focus/replacement-record/link-in-a-sheet", "focus/replacement-record/back-to-the-record-before",
+        "focus/replacement-record/back-control", "focus/shared-address-and-follow/follow-takes-the-title"] },
+      { "text": "On closing, the focus stays where it is, unless it was in the panel or on nothing, or the panel covered the list.", "notGraded": "DP-8", "cases": [
+        "focus/return-fallbacks/focus-in-the-list-stays", "focus/return-fallbacks/from-nothing", "focus/return-fallbacks/after-a-press-beside",
+        "focus/return-fallbacks/row-came-from-in-a-pane", "focus/preserve-and-scroll-only-if-needed/focus-elsewhere-in-the-list"] },
+      { "text": "Then it goes to the row the reader came from: the row last chosen in the list, not a record reached by a link.", "cases": [
+        "closing/focus-returns-to-the-row-came-from", "focus/return-fallbacks/row-came-from-in-a-pane", "focus/return-fallbacks/from-nothing",
+        "focus/return-fallbacks/after-a-press-beside", "back/sheet-closes-at-the-same-place", "keyboard/pane"] },
+      { "text": "When the reader came from no row (the page was opened on a record's address, also when a link inside followed), or that row is gone, it goes to the row of the record shown, else to the list's first row; a list without rows takes the focus itself.", "cases": [
+        "focus/return-fallbacks/row-gone", "focus/return-fallbacks/both-rows-gone", "focus/return-fallbacks/record-without-a-row",
+        "focus/return-fallbacks/list-without-rows", "focus/shared-address-and-follow/close-after-a-link", "address/close-from-a-shared-address"] },
+      { "text": "The list stays where the reader has it; it scrolls only as far as needed when that row is out of sight.", "notGraded": "DP-8", "cases": [
+        "focus/preserve-and-scroll-only-if-needed/row-in-sight", "focus/preserve-and-scroll-only-if-needed/row-out-of-sight",
+        "focus/preserve-and-scroll-only-if-needed/focus-elsewhere-in-the-list", "focus/preserve-and-scroll-only-if-needed/list-stays-on-close",
+        "focus/preserve-and-scroll-only-if-needed/list-stays-on-back", "back/sheet-closes-at-the-same-place"] },
+      { "text": "A page opened on a record's address leaves the focus of a pane where it is.", "cases": ["focus/shared-address-and-follow/pane-leaves-the-focus"] }
+    ] },
+    { "block": "dp-9", "promises": [
+      { "text": "DP-9 Title and words. The title and the Close control stay in sight while the content scrolls, and scrolling to the end does not move the list.", "cases": [
+        "content/header-and-list-stay-put/pane", "content/header-and-list-stay-put/drawer", "content/header-and-list-stay-put/sheet"] },
+      { "text": "While loading, the title is the row's words when they are known.", "cases": [
+        "loading/title-and-status/while-loading", "loading/title-and-status/read", "loading/late-answer-cannot-replace-current/older-comes-first",
+        "accessibility/roles-names-current-row/name-while-loading"] },
+      { "text": "A record that does not exist is said to be not there, with a way to the list.", "notGraded": "DP-9", "cases": [
+        "words/no-such-record", "words/list-usable-after-no-such-record", "api/load-lifecycle/none", "api/load-lifecycle/none-later",
+        "loading/title-and-status/not-there"] },
+      { "text": "A record that could not be read is said to be so, with a way to try again, and why when the page gives words for the reader.", "notGraded": "DP-9", "cases": [
+        "loading/failure-and-retry/failed", "loading/failure-and-retry/retry-shows-the-record", "loading/failure-and-retry/retry-fails-again",
+        "words/reader-message-shown-as-text", "words/other-error-message-not-shown", "loading/title-and-status/failed",
+        "api/load-lifecycle/a-throw", "api/load-lifecycle/a-reject"] },
+      { "text": "In neither case does anything still say that it is loading.", "cases": [
+        "words/no-such-record", "words/other-error-message-not-shown", "loading/failure-and-retry/failed", "loading/failure-and-retry/retry-fails-again",
+        "api/load-lifecycle/a-throw", "api/load-lifecycle/a-reject", "api/load-lifecycle/none", "api/load-lifecycle/none-later"] },
+      { "text": "A late answer never replaces a newer one.", "notGraded": "DP-9", "cases": [
+        "loading/late-answer-cannot-replace-current/record", "loading/late-answer-cannot-replace-current/failure",
+        "loading/late-answer-cannot-replace-current/not-there", "loading/late-answer-cannot-replace-current/older-comes-first"] },
+      { "text": "These words, and the words for loading, are given as status messages.", "cases": [
+        "loading/title-and-status/while-loading", "loading/title-and-status/failed", "loading/title-and-status/not-there",
+        "api/load-lifecycle/no-load-yet", "shared/plain-parts-and-record-rules/words-heard-refused-link"] },
+      { "text": "In order: where the record belongs, its title and state, what a person needs first, the rest under headings, and a link to the record's own page only if there is one.", "notGraded": "DP-9", "cases": [
+        "content/order-and-missing-values/order", "content/optional-page-link/given", "content/optional-page-link/not-given",
+        "text/written-as-text", "links/refused-scheme"] },
+      { "text": "A missing value is said (RV-1, RV-3).", "notGraded": "DP-9", "cases": [
+        "content/order-and-missing-values/empty-state", "shared/plain-parts-and-record-rules/words-heard-no-value"] }
+    ] },
+    { "block": "dp-10", "promises": [
+      { "text": "DP-10 Names. A pane is a region named by the record's title.", "notGraded": "DP-10", "cases": [
+        "accessibility/roles-names-current-row/pane", "accessibility/roles-names-current-row/name-after-a-link",
+        "accessibility/roles-names-current-row/name-while-loading"] },
+      { "text": "A drawer and a sheet are modal dialogs named by it (APG Dialog).", "cases": [
+        "accessibility/roles-names-current-row/drawer", "accessibility/roles-names-current-row/sheet",
+        "accessibility/roles-names-current-row/name-after-a-link"] },
+      { "text": "The row of the shown record has aria-current=\"true\".", "cases": [
+        "accessibility/roles-names-current-row/current-row-after-another-row", "accessibility/roles-names-current-row/current-row-after-a-link",
+        "accessibility/roles-names-current-row/current-row-after-back", "accessibility/roles-names-current-row/current-row-on-a-shared-address",
+        "accessibility/roles-names-current-row/no-current-row-after-closing", "api/binding-and-reflected-state/list-in-the-same-tree",
+        "api/methods-and-row-refresh/mark-row"] },
+      { "text": "The Close control is named in words.", "notGraded": "DP-10", "cases": ["accessibility/roles-names-current-row/close-named-in-a-pane"] }
+    ] },
+    { "block": "dp-11", "promises": [
+      { "text": "DP-11 Gestures. A gesture is never the only way (gesture; WCAG 2.2 2.5.1, 2.5.7).", "notGraded": "DP-11", "cases": ["unsaved/change-detection-and-saved/untouched"] },
+      { "text": "A drag handle is drawn only when dragging works.", "notGraded": "DP-11", "needs": "device", "cases": [
+        "gestures/control-handle-and-edges/no-handle-that-does-nothing-pane", "gestures/control-handle-and-edges/no-handle-that-does-nothing-drawer",
+        "gestures/control-handle-and-edges/no-handle-that-does-nothing-sheet"] },
+      { "text": "No gesture of the panel starts at the left, right or bottom edge of the screen: the system uses those.", "notGraded": "DP-11", "needs": "device", "cases": [
+        "gestures/control-handle-and-edges/sheet-from-the-left-edge", "gestures/control-handle-and-edges/sheet-from-the-right-edge",
+        "gestures/control-handle-and-edges/drawer-from-the-bottom-edge"] }
+    ] },
+    { "block": "dp-12", "promises": [
+      { "text": "DP-12 Small screens. At 320 CSS pixels wide, and with text at 200 %, the Close control is in sight, nothing is cut off and neither the page nor the panel scrolls sideways (WCAG 2.2 1.4.10, 1.4.4);", "notGraded": "DP-12", "cases": [
+        "small/large-text-on-a-narrow-screen", "small/keyboard-table-and-reduced-motion/narrow-full-record",
+        "small/keyboard-table-and-reduced-motion/narrow-after-a-link", "small/keyboard-table-and-reduced-motion/narrow-after-a-failure",
+        "small/keyboard-table-and-reduced-motion/narrow-question"] },
+      { "text": "a wide table inside scrolls within itself (RT-3).", "notGraded": "DP-12", "cases": ["small/keyboard-table-and-reduced-motion/wide-table-narrow"] },
+      { "text": "The field in use and the control that sends it can both be scrolled into sight above an on-screen keyboard.", "needs": "device", "cases": [
+        "small/keyboard-table-and-reduced-motion/on-screen-keyboard"] },
+      { "text": "A reader who asks for less motion gets none: the panel appears at once.", "cases": [
+        "small/keyboard-table-and-reduced-motion/less-motion-pane", "small/keyboard-table-and-reduced-motion/less-motion-drawer",
+        "small/keyboard-table-and-reduced-motion/less-motion-sheet", "small/keyboard-table-and-reduced-motion/less-motion-closing"] }
+    ] },
+    { "block": "parts-intro", "promises": [
+      { "text": "The tag is we-detail-panel.", "notTested": "no case reads the tag's name; a driver writes it to run any case" },
+      { "text": "The page puts it and the list in one container, whose room picks the form (DP-1).", "see": ["dp-1"] }
+    ] },
+    { "block": "parts-1", "promises": [
+      { "text": "Attributes. for is the id of the list, in the same tree.", "cases": ["api/binding-and-reflected-state/list-in-the-same-tree"] },
+      { "text": "prefix stands before a record's id in the fragment of its address (default item-), so a row links to #item-7.", "cases": [
+        "address/default-and-custom-prefix/default", "address/default-and-custom-prefix/default-shared", "address/default-and-custom-prefix/custom",
+        "address/default-and-custom-prefix/custom-shared", "address/default-and-custom-prefix/custom-link"] },
+      { "text": "The part writes data-form on itself: pane, drawer, sheet or closed.", "cases": [
+        "api/binding-and-reflected-state/before-a-record", "api/binding-and-reflected-state/pane", "api/binding-and-reflected-state/drawer",
+        "api/binding-and-reflected-state/sheet", "api/binding-and-reflected-state/after-a-change-of-size",
+        "api/binding-and-reflected-state/after-closing"] }
+    ] },
+    { "block": "parts-2", "promises": [
+      { "text": "What the page gives. load is a property of the element: a function (id, signal) that reads one record and answers at once or later (a promise).", "cases": [
+        "api/load-lifecycle/load-given-late", "api/load-lifecycle/answer-at-once", "api/load-lifecycle/answer-later"] },
+      { "text": "signal is an AbortSignal, aborted when the answer is no longer wanted.", "cases": [
+        "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read", "api/load-lifecycle/abort-on-close"] },
+      { "text": "Until there is a load, the panel says that it is loading.", "cases": ["api/load-lifecycle/no-load-yet"] },
+      { "text": "The answer has title (a text)", "cases": ["loading/title-and-status/read"] },
+      { "text": "and content (a text, or a node that the page built),", "cases": ["text/written-as-text", "api/load-lifecycle/answer-later"] },
+      { "text": "and may have trail (a list of text, each with an href if it leads somewhere),", "notGraded": "the element", "cases": [
+        "content/order-and-missing-values/order"] },
+      { "text": "state (text, and a tone as in BG-1)", "notGraded": "the element", "cases": [
+        "content/order-and-missing-values/order", "content/order-and-missing-values/empty-state"] },
+      { "text": "and page (the address of the record's own page;", "cases": ["content/optional-page-link/given", "content/optional-page-link/not-given"] },
+      { "text": "a refused one keeps the part's own words and says that the address isn't allowed).", "see": ["shared"] },
+      { "text": "Every text is shown as text and never read as markup (RV-10).", "cases": ["text/written-as-text", "words/reader-message-shown-as-text"] }
+    ] },
+    { "block": "parts-3", "promises": [
+      { "text": "No record. null means there is no such record.", "cases": ["api/load-lifecycle/none", "api/load-lifecycle/none-later", "words/no-such-record"] },
+      { "text": "A rejection or a thrown error means it could not be read.", "cases": ["api/load-lifecycle/a-throw", "api/load-lifecycle/a-reject"] },
+      { "text": "Its message is shown, as text, only when the error's name is DetailPanelLoadError: that name marks words written for the reader.", "cases": [
+        "words/reader-message-shown-as-text", "words/other-error-message-not-shown"] },
+      { "text": "No other error's message is shown.", "cases": ["words/other-error-message-not-shown"] }
+    ] },
+    { "block": "parts-4", "promises": [
+      { "text": "Calls. open(id),", "cases": [
+        "api/methods-and-row-refresh/open", "api/methods-and-row-refresh/open-another", "api/methods-and-row-refresh/open-asks-first",
+        "api/methods-and-row-refresh/open-asks-then-keeps"] },
+      { "text": "close(),", "cases": [
+        "api/methods-and-row-refresh/close", "api/methods-and-row-refresh/close-leaves-no-step", "api/methods-and-row-refresh/close-after-a-link",
+        "api/methods-and-row-refresh/close-asks-first", "api/methods-and-row-refresh/close-asks-then-keeps"] },
+      { "text": "reload(),", "cases": [
+        "api/methods-and-row-refresh/reload", "unsaved/reload-preserves-edits/field", "unsaved/reload-preserves-edits/region"] },
+      { "text": "saved() (DP-7), and", "cases": [
+        "unsaved/change-detection-and-saved/saved", "unsaved/change-detection-and-saved/changed-after-saved",
+        "unsaved/change-detection-and-saved/back-to-what-was-saved"] },
+      { "text": "markRow() after the page has drawn its list again.", "cases": ["api/methods-and-row-refresh/mark-row"] },
+      { "text": "openId and form say what is shown;", "cases": [
+        "api/binding-and-reflected-state/pane", "api/binding-and-reflected-state/drawer", "api/binding-and-reflected-state/sheet",
+        "api/binding-and-reflected-state/after-a-link", "api/binding-and-reflected-state/after-a-change-of-size"] },
+      { "text": "openId is null when no record is shown.", "cases": [
+        "api/binding-and-reflected-state/before-a-record", "api/binding-and-reflected-state/after-closing",
+        "api/methods-and-row-refresh/close", "api/methods-and-row-refresh/close-after-a-link"] }
+    ] },
+    { "block": "parts-5", "promises": [
+      { "text": "Event. detail-panel-change bubbles when another record is shown, or none;", "cases": [
+        "api/change-event/another-row", "api/change-event/back", "api/change-event/closed", "api/change-event/same-row-again",
+        "api/change-event/change-of-size", "api/change-event/shared-address"] },
+      { "text": "its detail is { id }, with null for none.", "cases": ["api/change-event/another-row", "api/change-event/closed"] }
+    ] },
+    { "block": "parts-6", "promises": [
+      { "text": "Styling. Pieces: detail-panel,", "cases": ["api/styling-contract/pieces-of-a-record"] },
+      { "text": "head,", "cases": ["api/styling-contract/pieces-of-a-record"] },
+      { "text": "back,", "cases": ["api/styling-contract/pieces-after-a-link"] },
+      { "text": "title,", "cases": ["api/styling-contract/pieces-of-a-record"] },
+      { "text": "close,", "cases": ["api/styling-contract/pieces-of-a-record"] },
+      { "text": "body,", "cases": ["api/styling-contract/pieces-of-a-record"] },
+      { "text": "trail,", "cases": ["api/styling-contract/pieces-of-a-record"] },
+      { "text": "state,", "cases": ["api/styling-contract/pieces-of-a-record"] },
+      { "text": "message,", "cases": ["api/styling-contract/pieces-while-loading", "api/styling-contract/pieces-after-a-failure"] },
+      { "text": "action,", "cases": ["api/styling-contract/pieces-after-a-failure"] },
+      { "text": "page.", "cases": ["api/styling-contract/pieces-of-a-record"] },
+      { "text": "Custom properties: --color-text,", "cases": ["api/styling-contract/color-text"] },
+      { "text": "--color-muted,", "cases": ["api/styling-contract/color-muted"] },
+      { "text": "--color-surface,", "cases": ["api/styling-contract/color-surface"] },
+      { "text": "--color-border,", "cases": ["api/styling-contract/color-border"] },
+      { "text": "--color-border-strong,", "cases": ["api/styling-contract/color-border-strong"] },
+      { "text": "--color-primary,", "cases": ["api/styling-contract/color-primary"] },
+      { "text": "--color-focus,", "cases": ["api/styling-contract/color-focus"] },
+      { "text": "and --detail-pane-min,", "cases": [
+        "forms/container-and-property-boundaries/just-under-the-pane-width", "forms/container-and-property-boundaries/at-the-pane-width"] },
+      { "text": "--detail-drawer-min,", "cases": [
+        "forms/container-and-property-boundaries/just-under-the-drawer-width", "forms/container-and-property-boundaries/at-the-drawer-width"] },
+      { "text": "--detail-width (DP-1),", "cases": [
+        "forms/container-and-property-boundaries/pane-takes-the-width-given", "forms/container-and-property-boundaries/drawer-takes-the-width-given"] },
+      { "text": "which are read on the panel itself.", "cases": [
+        "forms/container-and-property-boundaries/at-the-pane-width", "forms/container-and-property-boundaries/pane-takes-the-width-given"] }
+    ] },
+    { "block": "family-1", "promises": [
+      { "text": "It is the master-detail intent with detailScope: panel, selectionSync: deep-link and emptyState: collapse; focusFlow is retain in a pane and advance in a drawer or sheet. It is the same job, so it is not a block of its own.", "notAPromise": "places the part among the intents; what it does is in DP-3 and DP-8" }
+    ] },
+    { "block": "family-2", "promises": [
+      { "text": "Its drawer and sheet forms are modal members of the dialog family (modal intent placement end and bottom); what the dialog family says about them holds, unless a DP rule says otherwise (DP-8 says where the focus returns).", "notTested": "no case grades the dialog family's rules beyond what DP-8 and DP-10 ask" },
+      { "text": "It is not the drawer block: a drawer is one of its three forms.", "notAPromise": "a word on naming" }
+    ] },
+    { "block": "family-3", "promises": [
+      { "text": "History follows the navigation intent (push, replace, url, confirm).", "see": ["dp-4", "dp-7"] }
+    ] },
+    { "block": "cases-note", "promises": [
+      { "text": "Cases to grade an implementation are in conformance-vectors/detail-panel.vectors.ts.", "notAPromise": "where the cases are" }
+    ] }
+  ],
+  "shared": [
+    { "rule": "PP-2", "notGraded": "shared rules", "cases": [
+      "api/styling-contract/pieces-of-a-record", "api/styling-contract/pieces-after-a-link",
+      "api/styling-contract/pieces-while-loading", "api/styling-contract/pieces-after-a-failure"] },
+    { "rule": "PP-3", "notGraded": "shared rules", "cases": [
+      "shared/plain-parts-and-record-rules/words-heard-refused-link", "shared/plain-parts-and-record-rules/words-heard-no-value"] },
+    { "rule": "PP-4", "notGraded": "shared rules", "cases": [
+      "shared/plain-parts-and-record-rules/targets-of-a-record", "shared/plain-parts-and-record-rules/targets-after-a-link",
+      "shared/plain-parts-and-record-rules/targets-after-a-failure", "shared/plain-parts-and-record-rules/targets-of-the-question"] },
+    { "rule": "PP-5", "notGraded": "shared rules", "cases": [
+      "shared/plain-parts-and-record-rules/contrast-of-a-record", "shared/plain-parts-and-record-rules/contrast-after-a-failure",
+      "api/styling-contract/color-text", "api/styling-contract/color-muted", "api/styling-contract/color-surface",
+      "api/styling-contract/color-border", "api/styling-contract/color-border-strong", "api/styling-contract/color-primary",
+      "api/styling-contract/color-focus"] },
+    { "rule": "RV-6", "notGraded": "links", "cases": [
+      "links/refused-scheme", "links/other-schemes-and-disguised-spellings/data", "links/other-schemes-and-disguised-spellings/vbscript",
+      "links/other-schemes-and-disguised-spellings/mail", "links/other-schemes-and-disguised-spellings/mixed-case",
+      "links/other-schemes-and-disguised-spellings/tab-split", "links/other-schemes-and-disguised-spellings/allowed",
+      "links/other-schemes-and-disguised-spellings/allowed-relative", "links/other-schemes-and-disguised-spellings/empty-and-absent",
+      "links/address-with-password/password", "links/address-with-password/name-only", "links/opening-protected/trail",
+      "links/opening-protected/page", "links/opening-protected/same-origin", "links/opening-protected/same-origin-page",
+      "links/opening-protected/not-fetched"] },
+    { "rule": "RV-7", "notGraded": "links", "cases": [
+      "links/foreign-address-shown/trail-and-page", "links/foreign-address-shown/other-port"] },
+    { "rule": "RV-8", "notGraded": "links", "cases": [
+      "links/refused-scheme", "links/other-schemes-and-disguised-spellings/data", "links/other-schemes-and-disguised-spellings/empty-and-absent",
+      "links/address-with-password/password", "shared/plain-parts-and-record-rules/words-heard-refused-link"] },
+    { "rule": "RV-10", "cases": ["text/written-as-text", "words/reader-message-shown-as-text"] },
+    { "rule": "RV-11", "notGraded": "shared rules", "cases": ["shared/plain-parts-and-record-rules/text-written-as-given"] },
+    { "rule": "words", "notGraded": "words", "needs": "reader", "notTested": "8759 group 9, words/meaning: a reader answers the questions under \"Words: for a reader\"; no result recorded" }
+  ]
+}
