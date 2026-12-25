@@ -172,7 +172,6 @@ import { reserve, releaseLockDir, readLockEntry, heartbeatOwn, lockDirFor, prepa
 import { probePidLiveness } from './pid-liveness.mjs';
 import { defaultPoolRoot, guardedPoolRoot, workspaceFor } from '../lib/lane-pool-paths.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
-import { trimLog } from '../lib/trim-log.mjs';
 import { isUnderTest } from '../lib/under-test.mjs';
 import { execContainerized, containerCliAvailable, containerImageAvailable, resolveContainerImage, resolveNodeModulesVolume, nodeModulesVolumeAvailable } from '../lib/container-exec.mjs'; // #3621 sequencing note (tracked on #3383) — the heavy-command-pool container POC; see that module's own header for proven scope (check:standards + test:unit)
 import { resolveHostRoot, readHostToday, extractSamplesByName, utcDayKey, readTailBytes } from '../operations/telemetry-summary-io.mjs'; // #4076 — REUSE the host-sampler's own root-resolution + tail-read + metric-extraction primitives (never reimplemented — see loadAdmissionDecision's section header below)
@@ -1311,7 +1310,8 @@ function recordRemoteFallback({lockRoot, reason, detail = null, cwd, argv, env, 
       pid:process.pid, ppid:process.ppid, sandbox:Object.keys(sandbox).length ? sandbox : null,
       kind:classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env), ...extra};
     mkdirSync(lockRoot, {recursive:true});
-    trimLog(file, 512 * 1024);
+    // A full log is cut to its newest whole lines at half the limit, in place, so it keeps its file mode.
+    if (existsSync(file) && statSync(file).size > 512 * 1024) writeFileSync(file, readTailBytes(file, 256 * 1024), 'utf8');
     const tail = existsSync(file) ? readTailBytes(file, 512 * 1024) : '';
     appendFileSync(file, (tail && !tail.endsWith('\n') ? '\n' : '') + JSON.stringify(row) + '\n', 'utf8');
   } catch { /* Observability must never prevent local admission. */ }
