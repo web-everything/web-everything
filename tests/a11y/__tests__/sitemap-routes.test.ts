@@ -1,7 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer, type AddressInfo } from 'node:net';
 import {
   deriveScopeCRoutes,
   ENFORCED_ROUTES,
+  fetchSitemapPaths,
+  gatedRoutes,
   isDrainComplete,
   pendingWarnOnlyRoutes,
 } from '../sitemap-routes';
@@ -113,5 +117,71 @@ describe('drain trigger — #867 Fork-2 self-announcing "flip when the ratchet d
     // With no explicit `enforced`, the predicate reads the live set. /semantics/ is a warn-only route
     // (red at the 2026-07-28 measurement), so a derived set containing it is not drained.
     expect(isDrainComplete(['/', '/semantics/'])).toBe(false);
+  });
+});
+
+// The read is synchronous, so the site it reads has to run in its own process. The first path segment
+// of the origin picks the answer.
+const SITEMAP_SERVER = `
+const entry = (i) => '<url><loc>https://example.test/p' + i + '/</loc></url>';
+const wrap = (body) => '<?xml version="1.0"?><urlset>' + body + '</urlset>';
+require('node:http').createServer((req, res) => {
+  const kind = req.url.split('/')[1];
+  if (kind === 'big') return res.end(wrap(Array.from({ length: 30000 }, (_, i) => entry(i)).join('')));
+  if (kind === 'error') { res.statusCode = 500; return res.end('boom'); }
+  if (kind === 'empty') return res.end('');
+  if (kind === 'no-entries') return res.end(wrap(''));
+  if (kind === 'html') return res.end('<!doctype html><title>not a sitemap</title>');
+  if (kind === 'cut') return res.end(wrap(entry(1)).slice(0, -12));
+  res.writeHead(200, { 'content-length': 5000 });
+  res.write(wrap(entry(1)), () => res.destroy());
+}).listen(0, '127.0.0.1', function () { console.log(this.address().port); });
+`;
+
+describe('reading the live sitemap', () => {
+  let server: ChildProcess;
+  let site = '';
+
+  beforeAll(async () => {
+    server = spawn(process.execPath, ['-e', SITEMAP_SERVER], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const port = await new Promise<string>((resolve) => server.stdout!.once('data', (d) => resolve(String(d).trim())));
+    site = `http://127.0.0.1:${port}`;
+  });
+
+  afterAll(() => {
+    server.kill();
+  });
+
+  it('reads a sitemap over 1 MiB', () => {
+    expect(fetchSitemapPaths(`${site}/big`)).toHaveLength(30000);
+  });
+
+  it.each([
+    ['an HTTP error', 'error'],
+    ['an empty answer', 'empty'],
+    ['a sitemap without entries', 'no-entries'],
+    ['a page that is not a sitemap', 'html'],
+    ['a cut-off sitemap', 'cut'],
+    ['a dropped transfer', 'dropped'],
+  ])('fails loudly when a running site answers with %s', (_name, kind) => {
+    expect(() => fetchSitemapPaths(`${site}/${kind}`)).toThrow('[a11y routes]');
+    expect(() => gatedRoutes(`${site}/${kind}`)).toThrow('[a11y routes]');
+  });
+
+  it('falls back to the enforced routes where no site is running, and says so', async () => {
+    const port = await new Promise<number>((resolve) => {
+      const probe = createServer();
+      probe.listen(0, '127.0.0.1', () => {
+        const free = (probe.address() as AddressInfo).port;
+        probe.close(() => resolve(free));
+      });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(gatedRoutes(`http://127.0.0.1:${port}`)).toEqual([...ENFORCED_ROUTES]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('no site at'));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

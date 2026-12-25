@@ -14,7 +14,7 @@
 // (most-permissive default); it is promoted per-route as it goes green. Resetting every route to
 // warn-only would silently un-earn the 10 build-blocking routes — the broken alternative.
 
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
 /** WCAG tag set the gate asserts against (WCAG 2.0 + 2.1, levels A + AA). */
 export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] as const;
@@ -120,33 +120,61 @@ export function deriveScopeCRoutes(paths: string[]): string[] {
 export const ELEVENTY_ORIGIN = `http://localhost:${process.env.WE_ELEVENTY_PORT ?? '8080'}`;
 
 /**
+ * curl's exit code for "could not connect": nothing is listening at the origin. Every other failure
+ * (HTTP error, timeout, dropped transfer) means something is there and answered badly.
+ */
+const CURL_COULD_NOT_CONNECT = 7;
+
+/**
  * Fetch /sitemap.xml from the running dev origin and return its `<loc>` pathnames. Uses the same
  * HTTP origin the Playwright lane already hits (the dev server is up via playwright.config `webServer`).
- * Returns [] on any failure so the caller can fall back to the enforced seed rather than crash.
+ * Returns [] ONLY when no site is listening at the origin, and says so, so the caller can fall back to
+ * the enforced seed. A site that answers with an error, or with an empty, unreadable or cut-off sitemap,
+ * throws: falling back there would measure fewer pages without a word.
  */
 export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN): string[] {
+  const url = `${origin}/sitemap.xml`;
+  let xml: string;
   try {
-    const xml = execSync(`curl -fsS --max-time 10 ${origin}/sitemap.xml`, { encoding: 'utf8' });
-    return [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => {
-      try {
-        return new URL(m[1]).pathname;
-      } catch {
-        return m[1];
-      }
+    xml = execFileSync('curl', ['-fsS', '--max-time', '10', url], {
+      encoding: 'utf8',
+      maxBuffer: Infinity, // the sitemap outgrew Node's 1 MiB default
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-  } catch {
-    return [];
+  } catch (error) {
+    const { status, stderr, message } = error as { status?: number | null; stderr?: string; message: string };
+    if (status === CURL_COULD_NOT_CONNECT) {
+      console.warn(
+        `[a11y routes] no site at ${origin}: ${url} was not read; ` +
+          `only the ${ENFORCED_ROUTES.size} enforced routes are used`,
+      );
+      return [];
+    }
+    throw new Error(`[a11y routes] a site is at ${origin} but ${url} could not be read: ${stderr?.trim() || message}`);
   }
+  const paths = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => {
+    try {
+      return new URL(m[1]).pathname;
+    } catch {
+      return m[1];
+    }
+  });
+  if (!xml.trimEnd().endsWith('</urlset>') || !paths.some((p) => p.startsWith('/'))) {
+    throw new Error(
+      `[a11y routes] ${url} is empty, not a sitemap or cut off (${xml.length} characters, ${paths.length} <loc> entries)`,
+    );
+  }
+  return paths;
 }
 
 /**
- * The derived gate route set: scope-C over the live sitemap. If the sitemap can't be fetched (server
- * down at collection), fall back to the enforced seed so the gate still covers the known surfaces
- * rather than silently running zero routes.
+ * The derived gate route set: scope-C over the live sitemap. With no site at the origin (server down
+ * at collection), fall back to the enforced seed so the gate still covers the known surfaces rather
+ * than running zero routes. A broken answer from a running site is not caught here.
  */
 export function gatedRoutes(origin?: string): string[] {
-  const derived = deriveScopeCRoutes(fetchSitemapPaths(origin));
-  return derived.length ? derived : [...ENFORCED_ROUTES];
+  const paths = fetchSitemapPaths(origin);
+  return paths.length ? deriveScopeCRoutes(paths) : [...ENFORCED_ROUTES];
 }
 
 /**
