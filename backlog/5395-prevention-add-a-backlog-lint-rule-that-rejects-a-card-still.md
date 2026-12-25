@@ -4,7 +4,7 @@ kind: story
 size: 3
 status: closed
 closedReason: duplicate
-closedInto: "5605"
+closedInto: "5360"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/5400-clone-repair-run-re-clone-before-the-safety-gates-for-a-clon.md"]
 dateOpened: "2026-10-08"
@@ -39,4 +39,4 @@ One line per class: either the handling, or `n/a: <why>`.
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #5605, which carries this card's point.
+Merged into #5360, which carries this card's point.

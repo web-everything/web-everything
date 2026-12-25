@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "5605"
+closedInto: "5360"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/4941-decision-protect-the-plateau-deploy-gate-with-cloudflare-acc.md"]
 dateOpened: "2026-10-01"
@@ -28,4 +28,4 @@ Hint: a card that loosens a refusal needs two Must lines — what happens on err
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #5605, which carries this card's point.
+Merged into #5360, which carries this card's point.

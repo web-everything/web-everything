@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "6697"
+closedInto: "5473"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/xrdwiud-drain-cascade-checks-holds-red-team-overlap-yield-numbering.md"]
 dateOpened: "2026-10-17"
@@ -17,7 +17,7 @@ tags: []
 Filed mechanically ON APPROVAL (operator rule, 2026-09-27 — "prevention outstanding should be filed by default on approval") — this accept verdict named the guard(s) below as owed. None of them blocked the approval; the debt is tracked here instead:
 1. `we:backlog/6223-drain-cascade-checks-holds-red-team-overlap-yield-numbering.md:20` — Require structured guarantee-to-test mappings through a deterministic card-validation gate, including repository-qualified files, named cases, and observable assertions; explicitly map all three hold categories and operation spies.
 
-Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 1 → #5605, finding 2 → #5039, finding 3 → #6035, finding 4 → #5360, finding 7 → #5360, finding 6 → #5668, finding 9 → #5668, finding 8 → #5473.
+Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 1 → #5360, finding 2 → #5039, finding 3 → #6035, finding 4 → #5360, finding 7 → #5360, finding 6 → #5668, finding 9 → #5668, finding 8 → #5473.
 
 Idempotency key (do not edit): approval-prevention-key:web-everything/web-everything#5528@299025b84261a3c105e1cf2940485a87a56725ba
 
@@ -47,4 +47,4 @@ One line per class: either the handling, or `n/a: <why>`.
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #6697, which carries this card's point.
+Merged into #5473, which carries this card's point.

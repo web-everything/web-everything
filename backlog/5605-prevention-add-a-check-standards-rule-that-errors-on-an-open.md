@@ -3,7 +3,10 @@ bornAs: xa4cib1
 kind: story
 size: 5
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "5360"
+dateClosed: "2026-12-25"
 scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/check-standards.mjs", "we:scripts/check-backlog-item.mjs", "we:scripts/__tests__/check-standards-rules-content-lint.test.mjs"]
 dateOpened: "2026-10-09"
 tags: []
@@ -66,3 +69,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 ## Also raised by (moved from merged cards)
 
 - Also raised by web-everything/web-everything#5518 (finding 3: `we:backlog/6219-overlap-yield-held.md:1` — Add a check:standards rule that refuses an active card whose Acceptance or edge-case lines still contain the literal 'TODO'.)
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #5360, which carries this card's points.

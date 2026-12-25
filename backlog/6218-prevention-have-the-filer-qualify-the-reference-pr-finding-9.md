@@ -17,7 +17,7 @@ tags: []
 Filed mechanically ON APPROVAL (operator rule, 2026-09-27 — "prevention outstanding should be filed by default on approval") — this accept verdict named the guard(s) below as owed. None of them blocked the approval; the debt is tracked here instead:
 1. `we:backlog/6216-prevention-a-pr-description-vs-diff-claim-check-on-behaviour.md:26` — Have the filer qualify the reference ("PR finding 9") or give the "Already tracked" line the file:line from the card's own list instead of a bare number. Add a unit test on the filer's rendering with a mixed tracked/untracked set.
 
-Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 2 → #5605, finding 3 → #5360.
+Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 2 → #5360, finding 3 → #5360.
 
 Idempotency key (do not edit): approval-prevention-key:web-everything/web-everything#5521@beb359c6e16ca5d0039b8208fcc374e5fbf6cfdd
 

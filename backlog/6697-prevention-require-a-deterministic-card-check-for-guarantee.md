@@ -3,7 +3,10 @@ bornAs: x7iyb9j
 kind: story
 size: 5
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "5473"
+dateClosed: "2026-12-25"
 scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/check-standards.mjs", "we:scripts/conveyor/prep-review.mjs", "we:scripts/__tests__/check-standards-rules-content-lint.test.mjs", "we:scripts/conveyor/__tests__/prep-review.test.mjs"]
 dateOpened: "2026-10-18"
 tags: []
@@ -149,3 +152,7 @@ Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs a
 - Also raised by web-everything/web-everything#5635 (finding 3: `we:backlog/6363-run-record-retention-tiered-prune-and-archive-of-old-operati.md:44` — Give behavioral constraints structured identifiers and gate cards on complete mappings to named planned tests and assertions, including explicit default-setting cases.)
 - Also raised by web-everything/web-everything#5839 (finding 10: `we:backlog/xqccjvp-make-explicit-lanes-refusal-test-deterministic.md:19` — Require explicit case names alongside repository-qualified test paths in executable Acceptance mappings, checked by a backlog validation gate.)
 - Also raised by web-everything/web-everything#5870 (finding 1: `we:backlog/x3vjaag-prevention-add-a-test-that-iterates-every-key-of-detector-de.md:23` — Add a deterministic card-readiness check requiring each behavioral acceptance ID to reference a repository-qualified test file, named case, and observable assertion; allow explicitly planned cases for preparation reviews.) · key `approval-prevention-key:web-everything/web-everything#5870@f5fcc11518ce70372f9d3abc50b2471c817a4876`
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #5473, which carries this card's points.

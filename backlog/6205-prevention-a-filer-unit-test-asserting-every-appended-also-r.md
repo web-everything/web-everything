@@ -17,7 +17,7 @@ tags: []
 Filed mechanically ON APPROVAL (operator rule, 2026-09-27 — "prevention outstanding should be filed by default on approval") — this accept verdict named the guard(s) below as owed. None of them blocked the approval; the debt is tracked here instead:
 1. `we:backlog/5473-prevention-add-the-named-planned-cases-and-a-deterministic-b.md:45` — A filer unit test asserting every appended 'Also raised by' line ends with its idempotency key, or a check:standards lint over backlog 'Also raised by' lines.
 
-Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 1 → #5605, finding 3 → #5360.
+Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 1 → #5360, finding 3 → #5360.
 
 Idempotency key (do not edit): approval-prevention-key:web-everything/web-everything#5509@55e5ed6fedc3dfaa635b423edeb4e1d00eaf259d
 

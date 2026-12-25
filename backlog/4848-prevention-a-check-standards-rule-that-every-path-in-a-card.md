@@ -38,7 +38,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#3
 
 ## Review points (no automatic check)
 
-- Own item 2 (symbols) is carried by 4829. Own item 3 (TODO in Done when) is carried by 5605.
+- Own item 2 (symbols) is carried by 4829. Own item 3 (TODO in Done when) is carried by 5360.
 - Existing partial checks to extend, not duplicate: we:scripts/check-standards-rules.mjs findDanglingBacklogRefs and scopeBasenameMismatches.
 
 ## Non-goals

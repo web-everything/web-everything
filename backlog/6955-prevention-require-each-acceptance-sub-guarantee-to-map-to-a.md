@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "6697"
+closedInto: "5473"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/5745-drain-no-merge-while-a-fix-or-ci-heal-claim-is-live.md", "we:scripts/backlog.mjs", "we:scripts/check-standards-rules.mjs", "we:scripts/__tests__/"]
 dateOpened: "2026-10-23"
@@ -67,4 +67,4 @@ Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs a
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #6697, which applies the planning rule this item asks for.
+Merged into #5473, which applies the planning rule this item asks for.

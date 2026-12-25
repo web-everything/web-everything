@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "6697"
+closedInto: "5473"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/4648-reconcile-dead-build-run-records-even-after-their-dispatch-c.md"]
 dateOpened: "2026-10-12"
@@ -47,4 +47,4 @@ One line per class: either the handling, or `n/a: <why>`.
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #6697, which carries this card's point.
+Merged into #5473, which carries this card's point.

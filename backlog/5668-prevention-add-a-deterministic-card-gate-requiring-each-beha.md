@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "6697"
+closedInto: "5473"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/5658-review-daemon-promotes-a-green-draft-and-dispatches-its-revi.md", "we:backlog/5653-health-smell-when-an-operator-only-hold-on-a-pr-passes-an-ag.md", "we:backlog/5661-coroner-reads-each-daemon-s-live-log-not-the-dead-fix-daemon.md", "we:backlog/5672-lane-pool-acquirable-scan-takes-100-s-inside-the-builder-vs.md"]
 dateOpened: "2026-10-09"
@@ -67,4 +67,4 @@ One line per class: either the handling, or `n/a: <why>`.
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #6697, which carries this card's point.
+Merged into #5473, which carries this card's point.

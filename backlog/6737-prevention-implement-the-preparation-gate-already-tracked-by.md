@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "6697"
+closedInto: "5473"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/6495-prevention-add-a-drain-test-that-asserts-a-bounded-gh-graphq.md"]
 dateOpened: "2026-10-19"
@@ -46,4 +46,4 @@ One line per class: either the handling, or `n/a: <why>`.
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #6697, which carries this card's point.
+Merged into #5473, which carries this card's point.

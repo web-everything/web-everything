@@ -18,7 +18,7 @@ Filed mechanically ON APPROVAL (operator rule, 2026-09-27 — "prevention outsta
 4. `we:scripts/conveyor/overlap-yield-enqueueable.mjs:32` — Add the named drain-level logging regression test to the required test gate, asserting both emission count and provenance content.
 5. `we:scripts/conveyor/overlap-yield-enqueueable.mjs:32` — Add a deterministic drain-entry integration test asserting exactly one policy log with the resolved value and source per invocation.
 
-Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 1 → #5590, finding 4 → #5605, finding 6 → #5511, finding 8 → #5360.
+Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 1 → #5590, finding 4 → #5360, finding 6 → #5511, finding 8 → #5360.
 
 Idempotency key (do not edit): approval-prevention-key:web-everything/web-everything#5525@19ac471fb5abba67a1853ab208020e75287a67e0
 

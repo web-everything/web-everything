@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "5605"
+closedInto: "5360"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/4380-review-pr-judgeadvisory-crashes-silently-when-codex-is-quota.md"]
 dateOpened: "2026-09-28"
@@ -28,4 +28,4 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#2
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #5605, which carries this card's point.
+Merged into #5360, which carries this card's point.

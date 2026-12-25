@@ -39,7 +39,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 
 ## Review points (no automatic check)
 
-- Split from 6697 (sentence-triggered checks). Build after 6697; both edit the same files.
+- Split from 5473 (sentence-triggered checks). Build after 5473; both edit the same files.
 
 ## Non-goals
 
