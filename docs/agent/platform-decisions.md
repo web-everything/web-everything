@@ -1066,7 +1066,7 @@ same way" rule.
    HTML tokenizer's tag-open set (`<` + `!`/`/`/`?`/letter) is claimed by the parser before text scanning, so it
    *does* touch a host surface. That slice — and only that slice — is guarded (a `ReservedDelimiterError` at
    `define()`), per [#2112](/backlog/2112-reserved-delimiter-family-policy-which-opens-are-platform-re/) Fork 1
-   ([custom-node-recipes](block-standard.md#custom-node-recipes) rule 6). The exemption still holds for name-keyed
+   ([custom-node-recipes](/rules/block-standard/#custom-node-recipes) rule 6). The exemption still holds for name-keyed
    internal registries; it is *narrowed, not removed*.
 3. **This is the web platform's own rule.** Native `customElements.define` guards *only* element tags
    (the one host-shared namespace) and imposes nothing on internal JS registries — so scoping the
@@ -1102,7 +1102,7 @@ Two limits are part of the ruling:
 so `.content` callers migrate to the named-program surface.
 
 **Lineage:** #2201 (operator, 2026-09-06; named body programs) · a reversible extension of the #2074 recipe model
-([custom-node-recipes](block-standard.md#custom-node-recipes)) · mirrors #2112's `children:'raw'` addition ·
+([custom-node-recipes](/rules/block-standard/#custom-node-recipes)) · mirrors #2112's `children:'raw'` addition ·
 build carved as #3520.
 
 ### Guard / Gate vocabulary {#guard-gate}
@@ -5400,7 +5400,7 @@ threshold is fixed by any clause below.** Seven rules:
    triple's level.
 7. **The verification floor — shallower, never absent.** At every level the orchestrator reads the real diff
    and rules on it, and runs the close-out gate itself and reads its output
-   ([#model-routing](backlog-workflow.md#model-routing) Inline (2) and (5)); a delegated run's exit code is
+   ([#model-routing](/rules/backlog-workflow/#model-routing) Inline (2) and (5)); a delegated run's exit code is
    never the verdict. The separate independent pass keeps full coverage and moves only in depth: a full
    independent review at `full`; at `spot-check`, the
    [#every-pr-gets-a-look-advisory-floor](#every-pr-gets-a-look-advisory-floor) shape (one tool-free juror,
@@ -5416,8 +5416,8 @@ threshold is fixed by any clause below.** Seven rules:
    files a follow-up item (#3867).
 
 **Reach.** Mechanical provider routing binds the mechanical dispatch path only. An interactive orchestrating
-loop keeps its own inline routing verdict under [#model-routing](backlog-workflow.md#model-routing) Inline (3)
-and [#effort-routing](backlog-workflow.md#effort-routing); the router may inform that verdict, never replace
+loop keeps its own inline routing verdict under [#model-routing](/rules/backlog-workflow/#model-routing) Inline (3)
+and [#effort-routing](/rules/backlog-workflow/#effort-routing); the router may inform that verdict, never replace
 it.
 
 **What this ruling does not do.** It sets no threshold value and does not itself switch on any dispatch gate
@@ -6546,11 +6546,11 @@ one place:
 - **Backlog hold model** — two mechanisms for two jobs (#1620, amends #1392): `priority: low` *demotes*
   from auto-select but stays visible (settled-but-low-value-now); `maturityGated` (+ a typed, external
   `maturityTrigger`) *removes* until build-now-stops-being-worse. Parking is never a prioritisation escape →
-  [backlog-workflow.md#hold-model](backlog-workflow.md#hold-model).
+  [backlog-workflow.md#hold-model](/rules/backlog-workflow/#hold-model).
 - **Program definition — the strict bar for a perpetual `ongoing` epic** (four-part Program Test:
   standing goal + conformance front + currency front + cadence; watch mode is a lifecycle state;
   L0→L2 maturity ladder; "evergreen" = the property a program maintains) →
-  [backlog-workflow.md#program-definition](backlog-workflow.md#program-definition).
+  [backlog-workflow.md#program-definition](/rules/backlog-workflow/#program-definition).
 - **Prove claims by observation** → AGENTS.md hard rule 7 / [testing.md](testing.md).
 - <a id="memory-optimization-strategy"></a>**Memory-optimization strategy — right-home / prune only; eviction closed** (#1868, under watch #1855): shrink the always-loaded memory surface via rule-1 right-homing of durable rules into this doc + the AGENTS.md router (agent-read on-demand). **Evict-to-recall-only is CLOSED** — a fresh-session recall test (2026-06-27) read NEGATIVE: the harness auto-loads only the `MEMORY.md` index, so an *unindexed* topic file is unreachable and eviction would lose the fact. The index is the sole recall surface; the gate's error on any unindexed topic file is correct. Realistic reclaim is modest (most memories carry nuance beyond canon, #1881). Gate tracks the documented ~24.4 KB limit (22 KB ceiling). Full strategy → [memory-management.md#strategy--direction-the-target-architecture](memory-management.md). **Amended by #1893 — see below.**
 - <a id="memory-index-tree"></a>**Memory index is a router-tree** (#1893, amends [#memory-optimization-strategy](#memory-optimization-strategy)/#1868): `MEMORY.md` is a three-tier tree — an always-loaded **category map** + a ~12-rule **core-invariants** block; recall-gated `index-<category>.md` **sub-indexes**; numbered leaf files `N-slug.md` reached by the `we:scripts/memory-resolve.mjs` router (by number or slug). #1868's eviction-closed test covered only *fully-unindexed* files; every sub-index here is reachable from the always-loaded map via the **same explicit-read router pattern** this doc already endorses, so the index drops ~20 KB → ~3 KB while the core invariants stay always-loaded. `we:scripts/check-memory.mjs` enforces the shape: the map links **only** `index-*` sub-indexes (a leaf link there is denied — the anti-regression guard), and every leaf must be reachable. Residual to watch: reliability of opening the right sub-index for *subtle* relevance. Full spec → [memory-management.md#index-tree](memory-management.md).

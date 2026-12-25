@@ -29,7 +29,7 @@
 <ul>
     <li><strong>Name:</strong> <code>label</code> MUST be given. It names the editor and is visible unless <code>label-hidden</code> is set (<a href="/blocks/badge/#pp-3">PP-3</a>). With <code>label-hidden</code> it is hidden from sight only and stays the accessible name. A page MUST NOT set <code>label-hidden</code> unless words in sight beside the part name the same thing; the label holds those words and MAY say more. This holds at every width and zoom, and words above the editor count as beside it. A <code>&lt;label&gt;</code> or an <code>aria-labelledby</code> that the page puts on the host does not replace <code>label</code>.</li>
     <li><strong>Which element:</strong> The element that the user types in MUST have the role <a href="https://www.w3.org/TR/wai-aria-1.2/#textbox"><code>textbox</code></a>, and the name MUST be the accessible name of that element. This holds whatever engine is in use, also one that makes an editing surface of its own, and also while the editor is read-only. A name on another element, such as a host around the textbox, does not count; ARIA allows no name on an element of role <a href="https://www.w3.org/TR/wai-aria-1.2/#generic"><code>generic</code></a>.</li>
-    <li><strong>No label:</strong> A part that is given no <code>label</code> still works, warns the developer (as in <a href="/blocks/record-table/#rv-17">RV-17</a>) and makes up no name.</li>
+    <li><strong>No label:</strong> A <code>label</code> that is empty or holds only white space counts as none. A part that is given no <code>label</code> still works, warns the developer (as in <a href="/blocks/record-table/#rv-17">RV-17</a>) and makes up no name.</li>
 </ul>
 
 <h3 id="html-from-data">Every way in is sanitized</h3>
