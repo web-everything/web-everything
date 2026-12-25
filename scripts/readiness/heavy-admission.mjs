@@ -1375,6 +1375,10 @@ const OWN_THROWN = ['remote client override import failed', 'remote client overr
 const rowReason = ({ thrown, reason }) => thrown
   ? OWN_THROWN.find((own) => String(thrown.message ?? '').startsWith(own)) ?? `executor-error (${errorCode(thrown)})`
   : String(reason ?? 'unknown').replace(/ unreadable: (.*)$/s, (_, code) => ` unreadable: ${errorCode({ code })}`);
+// An answer that settles nothing gives its reason only when it is on a fixed list.
+const unconfirmedReason = (r) => r === 'ambiguous-result' || LEGACY_REMOTE_PRE_EXECUTION_REASONS.includes(r) ? r : 'unconfirmed remote result';
+// A skipped host is logged by alias and reason.
+const skippedForLog = (list) => JSON.stringify(list.map(({ alias, reason }) => ({ alias, reason })));
 
 // The step names our own code uses, and the form a run or receipt id must have.
 const TIMING_STAGES = new Set(['manifest-build', 'mac-stage-and-rehash', 'forge-prepare', 'git-bundle-plan', 'git-bundle', 'rsync',
@@ -1539,7 +1543,7 @@ export async function decideAndRunRemote({
     targetMissing = !target;
     if (target) {
       host = target.alias; root = target.root;
-      if (!defaultTargets) log(`heavy-admission: remote.hosts=${JSON.stringify(hosts)} (${policy.sources['remote.hosts'] ?? 'standard'}); selected=${host} skipped=${JSON.stringify(target.skipped)}\n`);
+      if (!defaultTargets) log(`heavy-admission: remote.hosts=${JSON.stringify(hosts)} (${policy.sources['remote.hosts'] ?? 'standard'}); selected=${host} skipped=${skippedForLog(target.skipped)}\n`);
       decision = route(readCapability({root:remoteRoot,host,clock,unknownOk:!externalClient}));
     } else decision = {remote:false,reason:'no-healthy-remote'};
   }
@@ -1553,8 +1557,7 @@ export async function decideAndRunRemote({
     await logManifestVerdict({env,mode:policy.settings.remote.manifest,error:{code:decision.manifestRefusal}});
   }
   if (targetMissing) {
-    // Alias and reason only: a skipped target's detail can quote an error message.
-    const targets = JSON.stringify(skipped.map(({ alias, reason }) => ({ alias, reason })));
+    const targets = skippedForLog(skipped);
     ending.note('no-healthy-remote', targets);
     log(`location=local reason=no-healthy-remote skipped=${targets}\n`);
   }
@@ -1725,7 +1728,8 @@ export async function decideAndRunRemote({
     log(`heavy-admission: remote failed (${oneLine(reason)}) - remote termination unconfirmed; refusing local rerun (exit 124). Confirm remote termination before retrying; remote slot-${slot.slot} retained until its .unconfirmed marker is cleared.\n`);
     return { handled: true, exitCode: 124 };
   };
-  let reason; let detail; let timer;
+  // `reason` is what texts and the stored row say. `clientWord` is what the client said, and every decision reads it.
+  let reason; let clientWord; let detail; let timer;
   const controller = new AbortController();
   // x40a9dk: a killed client (SIGTERM/SIGINT/SIGHUP) cancels its own remote run and clears its marker only on
   // confirmed termination; otherwise the marker stays for the reaper. Installed only while a marker is outstanding.
@@ -1874,7 +1878,7 @@ export async function decideAndRunRemote({
       await record(terminated ? termination : { mode: 'unconfirmed' });
       log(terminated
         ? `heavy-admission: ${signalName} received; remote run cancelled and slot-${slot.slot} released\n`
-        : `heavy-admission: ${signalName} received; remote termination unconfirmed (${oneLine(termination?.reason ?? termination?.mode ?? 'no answer')}) - slot-${slot.slot} marker left for the reaper\n`);
+        : `heavy-admission: ${signalName} received; remote termination unconfirmed (${oneLine(termination?.reason === undefined ? termination?.mode ?? 'no answer' : unconfirmedReason(termination.reason))}) - slot-${slot.slot} marker left for the reaper\n`);
       return { handled: true, exitCode: 128 + CLIENT_SIGNAL_NUMBERS[signalName], signal: signalName };
     };
     if (typeof result?.clientSignal === 'string') return await cancelOnClientSignal(result.clientSignal);
@@ -1927,15 +1931,17 @@ export async function decideAndRunRemote({
       if (result?.mode === 'remote' && Number.isInteger(result.code) && result.code >= 0 && result.code <= 254) return { handled: true, exitCode: result.code, remoteResult: result.resources ? {...result,slotUnits:units} : result };
       // Explicit acknowledgement or a fresh settled per-run result must confirm termination. Throws and
       // malformed replies alone may come from an executor whose remote child is still alive.
-      if (!terminated) return killedExit() ?? refuseLocal(result?.reason ?? 'unconfirmed remote result');
-      reason = result?.reason ?? 'unconfirmed remote result';
-      detail = causeDetail(reason, result?.detail);
+      if (!terminated) return killedExit() ?? refuseLocal(unconfirmedReason(result?.reason));
+      clientWord = result?.reason;
+      reason = confirmedByTelemetry ? unconfirmedReason(result?.reason) : result?.reason ?? 'unconfirmed remote result';
+      detail = confirmedByTelemetry && result?.detail != null && !isCauseDetail(result.detail) ? 'withheld' : causeDetail(reason, result?.detail);
     }
   } catch (error) {
-    reason = error?.message ?? String(error);
-    ending.state.thrown = error; // the row gets a fixed word, never the message
+    ending.state.thrown = error;
+    reason = rowReason(ending.state); // the log and the row get a fixed word, never the message
+    clientWord = error?.message ?? String(error);
     if (!await confirmWithinWait()) { await record({mode:'unconfirmed'}); return killedExit() ?? refuseLocal(reason); }
-    await record({mode:'cancelled',terminated:true,reason});
+    await record({mode:'cancelled',terminated:true,reason:clientWord}); // the health file keeps only words from its own list
     if (killedExit()) return killedExit();
   }
   finally {
@@ -1958,9 +1964,11 @@ export async function decideAndRunRemote({
       if(!outstanding)releaseUnits();
     }
   }
-  ending.note(reason, detail ?? null);
-  if (wholeSuite &&['sibling-inventory-failed', 'bundle-credential-hit', 'bundle-credential-scan-too-large', 'git-head-unavailable'].includes(reason)) {
-    log(`heavy-admission: refusing local fallback (${oneLine(reason)})\n`);
+  const decided = clientWord ?? reason;
+  const refused = wholeSuite &&['sibling-inventory-failed', 'bundle-credential-hit', 'bundle-credential-scan-too-large', 'git-head-unavailable'].includes(decided);
+  ending.note(refused ? decided : reason, detail ?? null); // a matched word is one of these four, so it may be written
+  if (refused) {
+    log(`heavy-admission: refusing local fallback (${oneLine(decided)})\n`);
     return { handled: true, exitCode: 125 };
   }
   const failure = reason === 'remote-timeout' ? reason : `fallback: ${oneLine(reason)}${detail ? ` (${oneLine(detail)})` : ''}`;
