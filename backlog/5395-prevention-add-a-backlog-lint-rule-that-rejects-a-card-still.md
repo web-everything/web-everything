@@ -2,7 +2,10 @@
 bornAs: xmvg96n
 kind: story
 size: 3
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "5360"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/5400-clone-repair-run-re-clone-before-the-safety-gates-for-a-clon.md"]
 dateOpened: "2026-10-08"
 tags: []
@@ -33,3 +36,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #5360, which carries this card's point.

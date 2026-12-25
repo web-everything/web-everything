@@ -3,7 +3,10 @@ bornAs: x7e15kt
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "6199"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/6337-prevention-add-a-check-standards-rule-for-moved-acceptance-c.md", "we:backlog/6338-prevention-add-a-unit-test-that-runs-every-listprs-consumer.md", "we:backlog/6340-prevention-add-a-job-store-test-where-a-failed-night-is-foll.md", "we:backlog/6342-prevention-have-readtick-or-decidedispatchroute-force-the-cl.md"]
 dateOpened: "2026-10-18"
 tags: []
@@ -44,3 +47,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #6199, which carries this card's point.
