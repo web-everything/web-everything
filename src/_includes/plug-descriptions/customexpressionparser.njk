@@ -16,31 +16,54 @@ abstract class CustomExpressionParser {
 <ul class="list-disc ml-5 mb-4 text-sm text-gray-600">
     <li>Keypath expressions: <code>user.profile.name</code></li>
     <li>Computed properties: <code>items.length</code></li>
-    <li>Method calls: <code>formatDate(date, 'YYYY-MM-DD')</code></li>
 </ul>
 
 <h3 id="usage-example">Usage Example</h3>
+<p>
+    A keypath names its context with <code>@</code>: <code>@item.name</code> reads <code>name</code> in the context
+    <code>item</code>. Without <code>@</code> it reads in the default context, <code>state</code>: <code>count</code> is
+    <code>count</code> there. The <a href="/projects/webexpressions/">Web Expressions</a> protocol and Frontier UI's
+    value parser both read it this way. The contract for server rendering reads <code>@name.path</code> from the entry
+    <code>name</code> of its data and a path without <code>@</code> from the top level, so there
+    <code>@state.count</code> and <code>count</code> are two places, not one. Inside a repeated row, the row's own name
+    (<code>@item</code>, or the name given with <code>as</code>) is read from the row alone.
+</p>
+<p>
+    The example reads names only. <code>true</code> and <code>42</code> come out as names in <code>state</code>,
+    <code>save($event)</code> gives <code>save</code> and leaves <code>($event)</code>, and text with a leading space
+    gives <code>null</code> (the registry trims it first). Beside Frontier UI's built-in parsers it never gets a turn
+    for a name, because <code>value</code> is asked first.
+</p>
 
 {{ pluggedContent("expr-parser-example", code=true) }}
 {% highlight "javascript" %}
+import '@frontierui/plugs/bootstrap';
+import { CustomExpressionParser } from '@frontierui/plugs/webexpressions';
+
+// The registry the bootstrap put on the document
+const customExpressionParsers = window.InjectorRoot.getProviderOf(document, 'customExpressionParsers');
+
 // Define a custom expression parser
 class KeypathParser extends CustomExpressionParser {
     tryParse(input) {
-        const match = /^\w+(\.\w+)*/.exec(input);
+        // '@item.name' is 'name' in the context 'item'; 'count' is 'count' in the context 'state'
+        const match = /^(?:@(\w+)(?:\.(\w+(?:\.\w+)*))?|(\w+(?:\.\w+)*))/.exec(input);
         if (!match) return null;
-        const [context, ...path] = match[0].split('.');
-        const queries = [{ type: 'context', context, path: path.join('.') }];
+        const [raw, name, rest = '', bare] = match;
+        const context = name ?? 'state';
+        const path = bare ?? rest;
+        const queries = [{ type: 'context', context, path }];
         // Without evaluate() the expression parses but an interpolation shows nothing
         const evaluate = ({ contexts }) =>
-            path.reduce((value, key) => value?.[key], contexts[context]);
+            path.split('.').filter(Boolean).reduce((value, key) => value?.[key], contexts[context]);
         return {
-            parsed: { type: 'keypath', raw: match[0], queries, evaluate },
-            remaining: input.slice(match[0].length),
+            parsed: { type: 'keypath', raw, queries, evaluate },
+            remaining: input.slice(raw.length),
         };
     }
 }
 
-// Register globally
+// Register in the document's registry
 customExpressionParsers.define('keypath', new KeypathParser());
 {% endhighlight %}
 
@@ -54,16 +77,19 @@ consume {
 // Define a custom expression parser
 class KeypathParser extends CustomExpressionParser {
     tryParse(input) {
-        const match = /^\w+(\.\w+)*/.exec(input);
+        // '@item.name' is 'name' in the context 'item'; 'count' is 'count' in the context 'state'
+        const match = /^(?:@(\w+)(?:\.(\w+(?:\.\w+)*))?|(\w+(?:\.\w+)*))/.exec(input);
         if (!match) return null;
-        const [context, ...path] = match[0].split('.');
-        const queries = [{ type: 'context', context, path: path.join('.') }];
+        const [raw, name, rest = '', bare] = match;
+        const context = name ?? 'state';
+        const path = bare ?? rest;
+        const queries = [{ type: 'context', context, path }];
         // Without evaluate() the expression parses but an interpolation shows nothing
         const evaluate = ({ contexts }) =>
-            path.reduce((value, key) => value?.[key], contexts[context]);
+            path.split('.').filter(Boolean).reduce((value, key) => value?.[key], contexts[context]);
         return {
-            parsed: { type: 'keypath', raw: match[0], queries, evaluate },
-            remaining: input.slice(match[0].length),
+            parsed: { type: 'keypath', raw, queries, evaluate },
+            remaining: input.slice(raw.length),
         };
     }
 }
@@ -77,7 +103,7 @@ customExpressionParsers.define('keypath', new KeypathParser());
     <div>
         <div class="plugged-label">Plugged</div>
 {% highlight "javascript" %}
-// Global availability
+// Imported after the bootstrap
 class Parser extends
   CustomExpressionParser {
   // ...
