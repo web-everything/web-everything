@@ -134,6 +134,40 @@ async function runStalled(scheme, onFirstConnection, limits) {
 
 const hasTimeout = spawnSync('sh', ['-c', 'command -v timeout']).status === 0;
 
+describe.skipIf(!hasTimeout)('CI main history fetch total budget', () => {
+  it.each([195, 199, 260])('preserves the four-minute budget for a %i-second fetch', (seconds) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-fetch-budget-'));
+    try {
+      const timeoutPath = spawnSync('sh', ['-c', 'command -v timeout'], { encoding: 'utf8' }).stdout.trim();
+      // Scale only the clock by 100; exercise the production shell and real timeout.
+      writeFileSync(join(dir, 'timeout'), `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+appendFileSync(process.env.FETCH_TEST_CAPS, args[2] + '\\n');
+args[1] = String(Number(args[1]) / 100);
+args[2] = String(Number(args[2]) / 100);
+const result = spawnSync(process.env.FETCH_TEST_TIMEOUT, args, { stdio: 'inherit', timeout: 5000 });
+process.exit(result.status ?? 1);
+`, { mode: 0o755 });
+      writeFileSync(join(dir, 'git'), '#!/bin/sh\n/bin/sleep "$FETCH_TEST_DURATION"\nprintf "finished\\n"\n', { mode: 0o755 });
+      writeFileSync(join(dir, 'sleep'), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$FETCH_TEST_SLEEPS"\n', { mode: 0o755 });
+      writeFileSync(join(dir, 'sleeps'), '');
+      const result = spawnSync('sh', [script], {
+        cwd: dir, encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024,
+        env: { PATH: `${dir}:${process.env.PATH}`, FETCH_TEST_TIMEOUT: timeoutPath,
+          FETCH_TEST_DURATION: String(seconds / 100), FETCH_TEST_CAPS: join(dir, 'caps'),
+          FETCH_TEST_SLEEPS: join(dir, 'sleeps') },
+      });
+      if (result.error) throw result.error;
+      expect(result.status, result.stderr).toBe(seconds < 240 ? 0 : 124);
+      expect(result.stdout).toBe(seconds < 240 ? 'finished\n' : '');
+      expect(readFileSync(join(dir, 'caps'), 'utf8')).toBe('240\n'.repeat(seconds < 240 ? 1 : 3));
+      expect(readFileSync(join(dir, 'sleeps'), 'utf8')).toBe(seconds < 240 ? '' : '5\n10\n');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 20_000);
+});
+
 describe('CI main history fetch stall recovery', () => {
   function expectRetried(result) {
     expect(result.signal, 'the script never ended by itself').toBeNull();

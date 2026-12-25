@@ -108,11 +108,13 @@ fi
 # git's low-speed limits end a transfer under 1000 bytes/s for 60s. A server
 # preparing the pack sends only keep-alives (about 1 byte/s), so the 60s must
 # outlast that preparation. They do not cover a silent TLS handshake: `timeout`
-# (absent on some macOS) caps the whole attempt at 120s.
+# (absent on some macOS) caps the whole attempt at the existing 240s step budget.
+# Keep that full budget for healthy fetches, including observed 195s/199s runs;
+# low-speed transfers can still fail sooner and retry within the step.
 fetch_main() {
   set -- git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin '+refs/heads/main:refs/remotes/origin/main'
   if command -v timeout >/dev/null 2>&1; then
-    set -- timeout -k 10 "${MAIN_FETCH_TIMEOUT_SECONDS:-120}" "$@"
+    set -- timeout -k 10 "${MAIN_FETCH_TIMEOUT_SECONDS:-240}" "$@"
   fi
   GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" \
     GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-60}" "$@"
