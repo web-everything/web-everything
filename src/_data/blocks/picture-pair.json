@@ -1,0 +1,41 @@
+{
+  "id": "picture-pair",
+  "name": "Picture Pair",
+  "status": "draft",
+  "type": "Component",
+  "summary": "One or two pictures of one thing, each with a visible word such as Before and After, and one text that says what changed. A press opens one large, with a switch between the two. The page reads in full without script.",
+  "tagName": "we-picture-pair",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "composesIntents": [
+    "modal"
+  ],
+  "attributes": [],
+  "designDecisions": [
+    "The input is the page's own figure and figcaption, not lists set by script, so that the page reads in full without script.",
+    "The focus goes back to the picture that was pressed, not to the one last shown: it is the reader's place in the page, and what a modal dialog does by itself.",
+    "Two pictures stay side by side on a narrow screen, as small pictures to press: both are in view and in reading order. Detail is read in the large view.",
+    "One visible text says what changed. A reader who cannot see the pictures learns it from that text, not by comparing two descriptions.",
+    "No slider dragged over the pictures, no custom gestures and no larger second file."
+  ],
+  "webStandards": {
+    "figure": {
+      "status": "WHATWG HTML",
+      "pattern": "The figure and figcaption elements",
+      "usage": "Each picture is a figure with its word as the caption",
+      "reference": "https://html.spec.whatwg.org/multipage/grouping-content.html#the-figure-element"
+    },
+    "dialog": {
+      "status": "WHATWG HTML",
+      "pattern": "The dialog element",
+      "usage": "The large view is a modal dialog, as the Dialog block says",
+      "reference": "https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element"
+    },
+    "wcag": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.1.1, 1.4.4, 1.4.10, 2.5.1, 2.5.3 and 2.5.7",
+      "usage": "Text for each picture, reflow, enlarging without a gesture or drag, and control names that hold the visible word",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}

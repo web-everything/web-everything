@@ -1,0 +1,46 @@
+<h2>Picture Pair</h2>
+<p>One or two pictures of one thing, such as a screen before and after a change. It is not a gallery and not a carousel: there are never more than two, and nothing moves on by itself.</p>
+<h3 id="picture-pair-promise">What a reader always gets</h3>
+<ul>
+  <li>Each picture with a visible word, and its own text for a reader who cannot see it.</li>
+  <li>With two pictures, one visible text that says what changed.</li>
+  <li>A picture that is held back or cannot be loaded is said in words, and the other stays usable.</li>
+  <li>The pictures, words and text are there without script.</li>
+</ul>
+<h3 id="picture-pair-web">On the web</h3>
+<p>The rest of this page is written for the web; <a href="/blocks/badge/#pp-6">PP-6</a> says which of it holds on every platform. <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply.</p>
+<p>The page writes plain HTML, and the part adds to it:</p>
+{% highlight "html" %}
+<we-picture-pair>
+  <p data-piece="difference">A line of help now stands under the button.</p>
+  <figure>
+    <img src="before.png" alt="A form with two fields and a button" width="390" height="320">
+    <figcaption>Before</figcaption>
+  </figure>
+  <figure>
+    <img src="after.png" alt="The same form, with a line of help under its button" width="390" height="320">
+    <figcaption>After</figcaption>
+  </figure>
+</we-picture-pair>
+{% endhighlight %}
+
+<h3 id="picture-pair-rules">Rules</h3>
+<ul>
+  <li id="ba-1"><strong>BA-1 Input.</strong> <code>we-picture-pair</code> holds one or two <code>figure</code> elements, each with an image and a <code>figcaption</code>. The words and files shown are those of each figure, in the order written. The part MUST NOT write, swap or reorder them, and with one picture it MUST NOT draw a second place. It MUST read its figures again when they change, as when a page adds the <em>After</em> picture later; a change while the large view is open is read when that closes, except <code>data-held-back</code>, which takes effect at once (<a href="#ba-10">BA-10</a>). With three or more figures it adds nothing and leaves them as written. With three or more, or no text of the difference, <code>alt</code> or size, it SHOULD warn the developer (<a href="/blocks/record-table/#rv-17">RV-17</a>).</li>
+  <li id="ba-2"><strong>BA-2 Without script.</strong> The pictures, their words and the text of the difference MUST be readable as the page wrote them when no script runs. Neither the part nor its styles may hide any of them while it waits to start, except an image marked as held back (<a href="#ba-10">BA-10</a>).</li>
+  <li id="ba-3"><strong>BA-3 Side by side.</strong> The part's stylesheet sets two pictures side by side, also when no script runs, in two equal columns, tops level, at every width from 320 CSS pixels, with each word directly with its picture. Each picture keeps its own proportions and is never cropped or stretched, whatever the other's size. Nothing scrolls sideways, and with text at 200% no word is cut off. (WCAG 2.2 <a href="https://www.w3.org/TR/WCAG22/#reflow">1.4.10</a>, <a href="https://www.w3.org/TR/WCAG22/#resize-text">1.4.4</a>)</li>
+  <li id="ba-4"><strong>BA-4 Room kept.</strong> Each picture's box MUST have its proportions, from the image's <code>width</code> and <code>height</code>, before the file arrives, so that the page does not jump. A <code>width</code> or <code>height</code> that is not a number above zero counts as not given: the picture is still shown, pressed and enlarged, in its file's own proportions.</li>
+  <li id="ba-5"><strong>BA-5 Press.</strong> Each picture that can be shown is one control, reached and worked by keyboard. Its name MUST hold the picture's word and its description. Assistive technology meets each description once on the page: the image is part of its control and is not read beside it. A visible sign or word, not over the picture's detail, MUST show that it opens. (WCAG 2.2 1.1.1, <a href="https://www.w3.org/TR/WCAG22/#label-in-name">2.5.3</a>)</li>
+  <li id="ba-6"><strong>BA-6 Large view.</strong> The large view is a modal of the <a href="/blocks/dialog/">Dialog</a> block (<a href="/intents/modal/">Modal intent</a>, placement <code>fill</code>) and adds nothing to it. It opens on the picture that was pressed, all of it in view and nothing cut off, never drawn larger than its <code>width</code> until enlarged, with its word (the marked choice of the switch is enough), its description and the text of the difference. The description is either the image's text or visible words beside it, not both. The view's name is the text of the difference, or with one picture its word. With two pictures it has a switch: two choices named by the two words, with the one shown marked as chosen. After a switch the choice is heard as chosen, the description follows it in reading order, and nothing else is announced. With one picture it has no switch.</li>
+  <li id="ba-7"><strong>BA-7 Close.</strong> When the large view closes, the focus MUST go back to the picture that was pressed, also after a switch: it is the reader's place in the page.</li>
+  <li id="ba-8"><strong>BA-8 Enlarge and move.</strong> One control enlarges the shown picture to at least twice its width, and to no less than its own width (the image's <code>width</code>), and gives back the whole picture; the enlarged picture starts at its top. The enlarged picture is moved by the platform's own scrolling, which the keyboard MUST reach. Nothing may need a path, two fingers or a drag, and the browser's own zoom MUST NOT be blocked. Only the area of the picture may scroll sideways. A switch keeps the picture enlarged, and the place, as shares of how far the picture can move. (WCAG 2.2 <a href="https://www.w3.org/TR/WCAG22/#pointer-gestures">2.5.1</a>, <a href="https://www.w3.org/TR/WCAG22/#dragging-movements">2.5.7</a>)</li>
+  <li id="ba-9"><strong>BA-9 Could not load.</strong> A picture that cannot be loaded MUST be said so in visible words in its place, which keeps its word and its description. It has nothing to press. The other picture works as before. This holds also when the file failed before the part started, and in the large view after a switch. When the file loads later after all, those words go away; a picture that has not arrived yet can be pressed.</li>
+  <li id="ba-10"><strong>BA-10 Held back.</strong> For a picture that is held back, for privacy or another reason, the page writes a figure with <code>data-held-back</code>, its word, and visible words that say it is held back, and no image and no address. The part MUST show the words and no picture, not show or read the <code>alt</code> of an image left there, keep no copy of its image or its address, and offer nothing to press, also when an image stands there by mistake. This holds in the large view too: the choice stays, and shows the held-back words and no picture. The part's stylesheet hides an image inside <code>data-held-back</code> also when no script runs.</li>
+  <li id="ba-11"><strong>BA-11 The same file.</strong> The large view MUST show the file that the reader's page chose, such as the dark one of a <code>picture</code> element. The part MUST NOT filter, invert or dim a picture.</li>
+  <li id="ba-12"><strong>BA-12 Motion.</strong> When the reader asks for reduced motion, opening, switching, enlarging and closing MUST NOT move or grow anything over time.</li>
+  <li id="ba-13"><strong>BA-13 What the page writes.</strong> Each image has <code>alt</code> text that says what is in it, and <code>width</code> and <code>height</code>, which are the size at which the thing was shown, in CSS pixels, not the number of pixels in the file. With two pictures, one element with <code>data-piece="difference"</code> says in visible words what changed; it SHOULD stand before the pictures, so that it is heard first. The two pictures SHOULD show the same thing at the same size, theme and data. A single picture's word fits it alone, such as <em>Now</em>, not <em>After</em>. The page gives one file in full size for each, and no smaller ones by width. The address of a held picture stands nowhere in the page: not in a link, an attribute or a preload. A page that offers dark files SHOULD offer them for both pictures.</li>
+</ul>
+<p>There are no events.</p>
+
+<h3 id="picture-pair-styling">Styling</h3>
+<p>Names for styling: <code>difference</code> (written by the page), <code>x-picture</code> (a picture's place) and <code>x-switch</code>. Custom properties: <code>--picture-pair-gap</code> (space between the two) and the theme's <code>--color-border</code> (a frame that shows where a picture ends).</p>
