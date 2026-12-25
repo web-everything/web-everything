@@ -6673,17 +6673,23 @@ suite until the next refresh removes that unit entry; a file excluded from both 
 deleted test without the line described below, still fails freshness validation.
 
 To delete or rename a timed unit test, add a line to `scripts/ci/removed-tests.json` in the same pull request,
-`"<old path>": {"reason": "<one line>", "replacedBy": "<test that now covers it>"}` (`null` if the tested code is gone),
+`"<old path>": {"reason": "<one line>", "replacedBy": "<test that now covers it>"}`,
 and leave the timing list alone. The check refuses a line whose file is still there, lacks either part, leaves the
-repository or, while the old path is still timed, names a replacement that no blocking suite finds. Such a line may stay after the bot drops
+repository or, while the old path is still timed, has a null replacement or names a replacement that no blocking suite finds. Such a line may stay after the bot drops
 the timing. The merge gate still holds
 a pull request that deletes a test file for a person to look at.
 
-Known limit: a removal entry with `replacedBy: null` can also account for a test renamed out of all suites;
-the checks do not prove that its tested code is gone, and the merge scanner does not hold every such rename.
+`replacedBy: null` is accepted only after the timing bot has retired the old entry. Absence at the old path
+cannot distinguish a genuine deletion from a rename out of every suite, so both fail while still timed.
+If there is no replacement, this exception cannot admit the deletion; retain the test or coordinate its
+removal with the bot-owned timing refresh. A reason alone does not establish that tested code is gone.
+The committed-data freshness check and its regression fixtures use the same combined validator.
+
 The prevention work filed as #8760 requires both a blocking gate for tracked tests
 discovered by no configured suite (unit, integration, soak, browser)
-and a `scanTestTampering` hold for renames from a blocking suite into none. Those guards remain follow-up work.
+and a `scanTestTampering` hold for renames from a blocking suite into none. Those broader guards remain
+follow-up work; the merge scanner still does not hold every such rename, and naming a discovered replacement
+does not prove equivalent coverage. Null entries can no longer make a missing timed test pass freshness.
 
 Added and renamed soak tests need neither a shared timing entry nor a timing sidecar
 for PR admission. The scheduled refresh currently updates unit timings and preserves

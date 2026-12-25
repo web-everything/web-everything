@@ -13,7 +13,9 @@ PR #7975's security/guard-weakened review requests two prevention guards: reject
 
 ## Reproduction and implementation starting points
 
-A timed test can be renamed outside suite discovery and its old path recorded in `we:scripts/ci/removed-tests.json` with `replacedBy: null`. The old path is absent, so the removal checks accept it. The review observed missed renames to `.spec.mjs`, moves into `off/`, and removal of the `.test` suffix inside `__tests__/`.
+The original PR allowed a timed test to be renamed outside suite discovery and its old path recorded in `we:scripts/ci/removed-tests.json` with `replacedBy: null`. The old path was absent, so the removal checks accepted it. The review observed missed renames to `.spec.mjs`, moves into `off/`, and removal of the `.test` suffix inside `__tests__/`.
+
+The current repair refuses every null removal while its old path is still timed, including genuine deletions. The freshness validator and committed-data check now enforce that restriction together. This closes the null-entry exception without relying on this card's future guards; the all-suite inventory and merge-scanner work below is still needed for untimed files and removals naming a discovered replacement.
 
 Start from the discovery helpers in `we:scripts/ci/shard-assign.mjs` and freshness tests in `we:scripts/ci/__tests__/shard-assign.test.mjs`. The configured suite entry points include `we:vitest.config.ts`, `we:vitest.integration.config.ts`, `we:vitest.soak.config.ts`, and `we:playwright.config.ts`; inventory their imported configuration and additional browser projects too. The scanner is `we:scripts/lib/pr-merge-gate.mjs`, its tests are `we:scripts/__tests__/pr-merge-gate.test.mjs`, and its production caller is `we:scripts/merge-ai-prs.mjs`. The current scanner already flags renames from a test-named path to a non-test-named path; extend that protection using actual suite membership, since both paths can still look like tests.
 
@@ -26,7 +28,7 @@ Start from the discovery helpers in `we:scripts/ci/shard-assign.mjs` and freshne
 
 ## Planned regression coverage
 
-These are planned cases, not claims of implemented protection. Each row binds an executable Acceptance ID to a repository-qualified test file, a case name, and an observable assertion. The existing rename freshness cases use an empty removal map; they do not satisfy the null-replacement scenarios below.
+These are planned cases, not claims of implemented protection. Each row binds an executable Acceptance ID to a repository-qualified test file, a case name, and an observable assertion. Existing rename freshness cases now cover both empty removal maps and null entries; they do not implement the all-suite inventory or merge-scanner guarantees below.
 
 | Acceptance | Planned test file | Named planned case | Observable assertion |
 | --- | --- | --- | --- |
@@ -46,14 +48,14 @@ These are planned cases, not claims of implemented protection. Each row binds an
 
 ## Committed removal-list wiring (PR #7975 security/test-coverage prevention)
 
-Include this in A4's real-call-path work: combine `unfoundTimed` and `removedTestProblems` behind one freshness-validation function taking timings, discovered suite files, and removal entries (plus an injectable root). The committed-data test must call only this validator once so refusal rules cannot be dropped as a separate assertion. The same function must be used in the following planned tests in `we:scripts/ci/__tests__/shard-assign.test.mjs`:
+The repair now combines `unfoundTimed` and `removedTestProblems` behind `timingFreshnessProblems`, taking timings, discovered suite files, and removal entries (plus an injectable root). The committed-data test calls only this validator once; the rename, replacement, invalid-entry, and unreadable-directory regressions use the same validator. Preserve this wiring when implementing A4 and extend it with the following planned coverage in `we:scripts/ci/__tests__/shard-assign.test.mjs`:
 
 | Acceptance | Named planned case | Observable assertion |
 | --- | --- | --- |
 | A4 | `combined freshness validation refuses invalid removal entries` | Parameterize missing or blank reason, undiscovered replacement, still-existing file (including a case variant), and escaping path. With all timed keys otherwise accounted for, each input returns a diagnostic; deleting the internal removal-validation call makes this named case fail. |
 | A4 | `combined freshness validation refuses an unaccounted timing` | A missing timed path without a removal entry returns its path; this remains independent of removal-entry validation. |
 | A4 | `combined freshness validation propagates unreadable removal evidence` | Inject a read error through the shared validator and committed-data loader; assert a thrown error or failing freshness check, never an empty passing result. |
-| A4 | `combined freshness validation accepts a legitimate deletion or discovered replacement` | Valid absent-file entries with null or a discovered replacement produce no diagnostics; an empty committed list still exercises the same validator. |
+| A4 | `combined freshness validation accepts a discovered replacement or a retired timing` | Valid absent-file entries with a discovered replacement produce no diagnostics. Null entries pass only after their timing is retired; an empty committed list still exercises the same validator. |
 
 Run the new discovery-gate tests and the three existing test files named above through the affected-test gate. As implementation proof, remove each internal refusal or base/head membership check in an isolated mutation run and require its mapped negative case to fail; do not count helper-only tests or the current empty-map rename cases as that proof.
 
