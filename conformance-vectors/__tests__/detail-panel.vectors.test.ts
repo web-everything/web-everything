@@ -53,6 +53,7 @@ describe('detail panel cases on the model', () => {
     ['gets no focus from a click', { clickGivesNoFocus: true }, null],
     ['makes no touch gestures', { noTouch: true }, /^gestures\/control-handle-and-edges\/(sheet-from-the-left-edge|sheet-from-the-right-edge|drawer-from-the-bottom-edge)$/],
     ['has other widths of its own', { otherOwnWidths: true }, null],
+    ['reads the next record ahead', { readsNextAhead: true }, /^api\/load-lifecycle\/abort-every-older-read$/],
     ['has own widths below the widths of the rule page', { ownWidths: { pane: 800, drawer: 500 } }, null],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
@@ -104,6 +105,13 @@ describe('detail panel cases on the model', () => {
     const source = cases.find((v) => short(v.id) === 'api/styling-contract/pieces-after-a-link')!;
     const steps = (source.steps as Array<{ do: string }>).filter((step) => step.do !== 'follow');
     expect(broken(source, runVector({ ...source, steps }) as Record<string, unknown>)).toEqual(['pieces']);
+  });
+
+  it('a part that reads ahead and gives up only the first of two reads has failed, and is not excused', () => {
+    const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
+    const got = runVector(v, 'abortsFirstOnly', { readsNextAhead: true });
+    expect(got).not.toBe('not-run');
+    expect(broken(v, got as Record<string, unknown>)).toContain('abortedReads');
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

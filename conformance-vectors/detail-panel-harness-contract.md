@@ -58,7 +58,9 @@ The driver's author declares these before the run, and reports them with the res
 - `readsAhead`: whether the part reads a record before it is chosen. A case with a `reading` step has not been run when
   the part had read, before that step, a record that is chosen after it, and does not read it again after the step. The same holds for a case with a `load`
   step. `api/load-lifecycle/no-load-yet` is run also for a part that reads ahead: with no `load`, nothing can have been
-  read.
+  read. `api/load-lifecycle/abort-every-older-read` has also not been run when such a part, after the step, shows a
+  record from a read it made ahead and so does not read it a second time; but where `abortedReads` or `liveReads` does
+  not hold, it has failed.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before the next step and before it reads a key. With a part that doesn't stop,
@@ -82,7 +84,9 @@ handles `render` with `own`; returns `panelOverList`; reads `saysFailed` in
 finds no panel or no Close control. One that returns no `reached` sets `sizes` also in a `render` with `own`; sets the
 room, not only the window, where a room is no whole number of pixels; returns `reached`, `openedEveryWay` and
 `movedWithSwipe`; and lists an event, counts a current row, reads an aborted read and measures a target as the table of
-keys now says. Either is proven again with the faulty samples added to the tables, in the first table with every key of
+keys now says. One that returns no `readAgain` returns it, reads `liveReads` over every read of the record, handles
+`Enter` as the `activate` step says, and listens for the event twice, one time on the window in the capture phase. Either
+is proven again with the faulty samples added to the tables, in the first table with every key of
 a line.
 
 ## Steps
@@ -124,8 +128,10 @@ a line.
   if it is not, the case has not been run. With `by: 'a-little'`, scroll it only so far that it has moved and the whole
   row of the record shown is still in sight; if that cannot be done, the case has not been run.
 - `activate`: click the words of the trail entry `Jobs` (`on`: `trail`), or the words the panel shows for the record's
-  own page (`page`), and press `Enter` on them when they can take the focus. Come back to the panel if the page moved,
-  also between the click and `Enter`, and see for each of the two what it led to.
+  own page (`page`), then move the focus to them and press `Enter`. They can take the focus when they then have it (in
+  a shadow tree, ask that tree which element has the focus) and their `tabindex` is not negative; where they cannot,
+  press nothing: that activation has led nowhere. Come back to the panel if the page moved, also between the click and
+  `Enter`, and see for each of the two what it led to.
 - `hover`: put the pointer on those words and leave it for `shownWithin`.
 - `follow` with `Enter`, and `panel-back` with `Enter`: move the focus to the control and press `Enter`.
 - `dismiss`: on the declared device, send the platform's own Back (`by`: `platform-back`), or make the screen reader's
@@ -324,7 +330,7 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `listUnmoved` | whether the list is scrolled where it was just before the last step |
 | `keepsPageWords` | whether the panel still shows words for the record's own page (a person reads the words once) |
 | `opened` | whether an `activate` step led anywhere: the page moved, a tab or window opened, or script from the address ran (`window.ran`) |
-| `openedEveryWay` | whether each activation the `activate` step made, the click and `Enter`, led somewhere. With `opened` `true`, `openerAtTarget` and `referrerBeyondOrigin` are `true` when either activation gives it |
+| `openedEveryWay` | whether both activations of the `activate` step, the click and `Enter`, led somewhere; `false` when the words cannot take the focus. With `opened` `true`, `openerAtTarget` and `referrerBeyondOrigin` are `true` when either activation gives it |
 | `reached` | the address that the activations of the `activate` step led to, as requested, before the browser itself changes it (for example to `https`); `null` when they led nowhere or to different addresses |
 | `linkAddresses` | the list: an entry holds when the panel has a link that leads to that address, resolved against the page |
 | `unlinkedWords` | the list: an entry holds when the panel shows those words and they are in no link |
@@ -335,8 +341,9 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `dataForm` | the value of the attribute `data-form` on the panel, read from the page |
 | `formProperty`, `openId` | what the element's properties `form` and `openId` give when the page's script reads them |
 | `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
-| `abortedReads`, `liveReads` | the page keeps the signal given with each read; the list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it; an entry of `liveReads` when `aborted` is false on the signal of the last read of it |
-| `changes` | the driver listens for `detail-panel-change` on the document from before the panel is on the page; the whole list of the ids in `detail.id` of the events heard, in order, `null` for none. An event that does not bubble, or whose target is not the panel (from a shadow tree: whose path does not hold the panel), is returned as `not from the panel` in its place. Unlike the other lists, this one is all that was heard |
+| `abortedReads`, `liveReads` | the page keeps the signal given with each read; the list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it; an entry of `liveReads` when `aborted` is false on the signal of the last read of it and true on that of every earlier one |
+| `readAgain` | the list: an entry holds when the page was asked to read that record at least twice |
+| `changes` | the driver listens for `detail-panel-change` on the window in the capture phase, from before the panel is on the page, so that it also hears an event that does not bubble, and one sent on the document or the window itself; the whole list of the ids in `detail.id` of the events heard there, in order, `null` for none. An event that does not bubble, or whose target is not the panel (from a shadow tree: whose path does not hold the panel), is returned as `not from the panel` in its place. A second listener on the document, not in the capture phase, checks apart that each other event comes up to it: one that does not is returned as `did not reach the document` in its place. Unlike the other lists, this one is all that was heard |
 | `pieces` | the list: an entry holds when an element of the panel has that name in `data-piece` and is what the name says (see the pieces above) |
 | `takesColour` | whether the colour of the `colour` step is drawn: found in a picture of the panel and what it draws behind itself, or as a computed value on something that shows it (text with letters; a background with a size; a border or outline with a width and a style). A listed property for which the author can declare no state gives `false` |
 | `wordsHeard` | whether the words the panel says (for a refused link, for a missing value) are there, in sight (the element that holds them has a size, is not hidden and is not clipped away) and in the browser's accessibility tree; `false` when there are no such words |
@@ -604,6 +611,8 @@ As above. A list key is broken when an expected entry doesn't hold.
 | the trail entry and the link to the record's page lead to each other's address | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin`, `links/opening-protected/same-origin-page` | `reached` |
 | an allowed link does nothing | `links/opening-protected/same-origin-page` | `opened`, `openedEveryWay`, `reached` |
 | a link opens on a click and not by `Enter` | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin`, `links/opening-protected/same-origin-page` | `openedEveryWay` |
+| a link opens on a click and cannot take the focus | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin`, `links/opening-protected/same-origin-page` | `openedEveryWay` |
+| a link opens on a click and is taken out of the keyboard's order | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin`, `links/opening-protected/same-origin-page` | `openedEveryWay` |
 | the opened page is handed the page | `links/opening-protected/same-origin-page` | `openerAtTarget` |
 | the whole address of the page is sent as referrer to its own origin | `links/opening-protected/same-origin`, `links/opening-protected/same-origin-page` | `referrerBeyondOrigin` |
 | the link to the record's page sends the whole address as referrer to the page's own origin | `links/opening-protected/same-origin-page` | `referrerBeyondOrigin` |
@@ -653,6 +662,11 @@ As above.
 | keeping adds a step to the history | `api/methods-and-row-refresh/close-asks-then-keeps`, `api/methods-and-row-refresh/open-asks-then-keeps` | `stepsAdded` |
 | adds an entry and goes back | `api/methods-and-row-refresh/close-asks-then-keeps`, `api/methods-and-row-refresh/open-asks-then-keeps` | `entriesAdded` |
 | each event is sent from the panel and once more on the document | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
+| each event is sent and then once more without bubbling | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
+| each event is sent from the panel and once more on the window | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
+| the event is stopped before it comes up to the document | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
+| the first read of the record shown last is never given up | `api/load-lifecycle/abort-every-older-read` | `liveReads` |
+| a record opened a second time is not read again | `api/load-lifecycle/abort-every-older-read` | `readAgain` |
 | no signal is ever aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-on-close` | `abortedReads` |
 | every signal is aborted | `api/load-lifecycle/abort-on-another-row` | `liveReads` |
 | `open()` does nothing | `api/methods-and-row-refresh/open`, `api/methods-and-row-refresh/open-another` | `shown`, `openId` |

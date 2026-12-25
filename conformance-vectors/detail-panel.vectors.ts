@@ -438,7 +438,8 @@ const element = [
   api('load-lifecycle/abort-on-another-row', 'load signal', [page(1400), reading('held'), choose('1'), choose('2')],
     { abortedReads: ['1'], liveReads: ['2'] }),
   api('load-lifecycle/abort-every-older-read', 'load signal',
-    [page(1400), reading('held'), choose('1'), choose('2'), choose('1'), choose('2')], { abortedReads: ['1'], liveReads: ['2'] }),
+    [page(1400), reading('held'), choose('1'), choose('2'), choose('1'), choose('2')],
+    { readAgain: ['1', '2'], abortedReads: ['1'], liveReads: ['2'] }),
   api('load-lifecycle/abort-on-close','load signal', [page(390), reading('held'), choose('1'), close('Close')],
     { abortedReads: ['1'] }),
 

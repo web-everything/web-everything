@@ -41,7 +41,8 @@ export type Fault =
   | 'clipped' | 'closePushed' | 'tableClipped' | 'underKeyboard' | 'alwaysMoves' | 'deadHandle' | 'edgeDrags' | 'noLengthNeverWide'
   | 'noOwnWidth' | 'ownWidthZero' | 'dimmedBeside' | 'markupBeside' | 'messageBeside' | 'rowTakesListStep'
   | 'rowsRedrawn' | 'closeControlGone' | 'earlyPane' | 'currentEmpty' | 'edgeFollows' | 'linksSwapped' | 'enterDead'
-  | 'sendsSameOrigin' | 'sendsSameOriginPage' | 'abortsFirstOnly' | 'eventOnDocument' | 'eventOnDocumentToo';
+  | 'sendsSameOrigin' | 'sendsSameOriginPage' | 'abortsFirstOnly' | 'eventOnDocument' | 'eventOnDocumentToo'
+  | 'firstOfShownLeft' | 'readsOnce' | 'eventStopped';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -62,6 +63,8 @@ export interface Kind {
   noTouch?: boolean;
   /** Its own default widths are not those of the rule page's example. */
   otherOwnWidths?: boolean;
+  /** With a record, reads the next one ahead, and keeps that read while the record is the next one or the one shown. */
+  readsNextAhead?: boolean;
   /** Explicit declared defaults, including fractional adjacent breakpoints. */
   ownWidths?: { pane: number; drawer: number };
 }
@@ -187,12 +190,17 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   let windowWidth = 0;
   let sizes: Record<string, string> = {};
   const reads: Array<{ id: string; aborted: boolean }> = [];
+  /** The records read before they were chosen, and those then shown from such a read. */
+  const madeAhead = new Set<string>();
+  const takenAhead = new Set<string>();
   const changes: Array<string | null> = [];
   let told: string | null = null;
   /** The part gives up every read that is out. */
-  const abort = () => {
+  const abort = (kept: string[] = []) => {
     if (f('neverAborts')) return;
     for (const one of reads) {
+      if (kept.includes(one.id) && !one.aborted) continue;
+      if (f('firstOfShownLeft') && reads.find((other) => other.id === '2') === one) continue;
       if (!f('abortsFirstOnly') || reads.find((other) => other.id === one.id) === one) one.aborted = true;
     }
   };
@@ -201,11 +209,13 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     if (shown === told) return;
     const first = told === null && changes.length === 0;
     told = shown;
-    if (f('noEvents') || f('noBubble')) return;
+    if (f('noEvents')) return;
     if (f('firstOnly') && !first) return;
     if (f('closeUntold') && shown === null) return;
-    // The driver lists an event that did not come from the panel as such, in its place.
-    changes.push(f('eventOnDocument') ? 'not from the panel' : shown);
+    // The driver hears every event on its way down, and lists one that does not bubble or did not come from the panel,
+    // or that never came back up to the document, as such, in its place.
+    changes.push(f('eventOnDocument') || f('noBubble') ? 'not from the panel'
+      : f('eventStopped') ? 'did not reach the document' : shown);
     if (f('eventOnDocumentToo')) changes.push('not from the panel');
   };
 
@@ -292,8 +302,15 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       if (f('noLoadNotThere')) { says = null; tell('not-there'); }
       return;
     }
-    abort();
-    reads.push({ id, aborted: f('allAborted') });
+    const next = String(Number(id) + 1);
+    abort(kind.readsNextAhead ? [id, next] : []);
+    const out = (wanted: string) => reads.some((one) => one.id === wanted && !one.aborted);
+    if (kind.readsNextAhead && madeAhead.has(id) && out(id)) takenAhead.add(id);
+    else if (!f('readsOnce') || !reads.some((one) => one.id === id)) reads.push({ id, aborted: f('allAborted') });
+    if (kind.readsNextAhead && /^\d+$/.test(id) && !out(next)) {
+      reads.push({ id: next, aborted: f('allAborted') });
+      madeAhead.add(next);
+    }
     if (mode === 'held') held.push(id);
     else if ((how === 'at-once' && f('onlyPromise')) || (how === 'later' && f('onlyAtOnce'))) return;
     else if (how === 'throw' || how === 'reject') {
@@ -655,6 +672,15 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     if (f('eventAgain') && unchanged && (step.do === 'resize' || step.do === 'choose')) changes.push(shown);
   }
   if (unread) return 'not-run';
+  const expected = vector.expect as any;
+  const readsOf = (id: string) => reads.filter((one) => one.id === id);
+  const abortedHolds = (id: string) => readsOf(id).length > 0 && readsOf(id).every((one) => one.aborted);
+  // Of the record that still has a read out, only the last read is out.
+  const liveHolds = (id: string) => readsOf(id).at(-1)?.aborted === false
+    && readsOf(id).slice(0, -1).every((one) => one.aborted);
+  // Shown from a read made ahead, and so not read a second time: not run, but only when the signals are as they should be.
+  if ((expected.readAgain ?? []).some((id: string) => takenAhead.has(id) && readsOf(id).length < 2)
+    && (expected.abortedReads ?? []).every(abortedHolds) && (expected.liveReads ?? []).every(liveHolds)) return 'not-run';
   if (kind.browserBox && asking && vector.id.startsWith('detail-panel/unsaved/restore-before-confirmation/')) return 'not-run';
 
   const drawn = steps[0]?.record === 'full' ? [...FULL] : [];
@@ -775,9 +801,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     formProperty: f('noFormProperty') ? null : form,
     openId: f('noOpenId') ? null : f('firstOpenId') ? openedFirst : shown ?? (f('emptyOpenId') ? '' : null),
     nodeKept,
-    abortedReads: wanted<string>('abortedReads').filter((id) => reads.some((one) => one.id === id)
-      && reads.every((one) => one.id !== id || one.aborted)),
-    liveReads: wanted<string>('liveReads').filter((id) => reads.filter((one) => one.id === id).at(-1)?.aborted === false),
+    abortedReads: wanted<string>('abortedReads').filter(abortedHolds),
+    liveReads: wanted<string>('liveReads').filter(liveHolds),
+    readAgain: wanted<string>('readAgain').filter((id) => readsOf(id).length > 1),
     changes,
     pieces: f('noPieces') ? [] : wanted<string>('pieces').filter((piece) => drawnPieces().includes(piece)),
     takesColour: !f('fixedColour'),
@@ -1112,4 +1138,11 @@ export const samples: Record<string, Fault> = {
   'of two reads of one record only the first is ever aborted': 'abortsFirstOnly',
   'the event is sent on the document and not from the panel': 'eventOnDocument',
   'each event is sent from the panel and once more on the document': 'eventOnDocumentToo',
+  'each event is sent and then once more without bubbling': 'eventOnDocumentToo',
+  'the event is stopped before it comes up to the document': 'eventStopped',
+  'the first read of the record shown last is never given up': 'firstOfShownLeft',
+  'a record opened a second time is not read again': 'readsOnce',
+  'a link opens on a click and cannot take the focus': 'enterDead',
+  'a link opens on a click and is taken out of the keyboard\'s order': 'enterDead',
+  'each event is sent from the panel and once more on the window': 'eventOnDocumentToo',
 };
