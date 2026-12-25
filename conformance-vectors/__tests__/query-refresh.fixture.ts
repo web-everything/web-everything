@@ -35,6 +35,8 @@ export interface SampleOptions {
   readonly filterWithin?: number;
   /** It shows the time of the last read as an age in whole minutes. */
   readonly showsMinutes?: boolean;
+  /** It shows that time as a clock time to the minute; the seconds past a minute when the page was opened. */
+  readonly clockStartsAt?: number;
   /** It goes on reading while paused and holds back what it gets. */
   readonly readsWhilePaused?: boolean;
   /** It reads at once when it comes back from the background. */
@@ -68,7 +70,7 @@ export function runVector(
     saidWithin = 60, retryFor = 0,
     serverFilter = false, readsWhilePaused = false, readsOnReturn = false, readsOnChoose = false,
     slowestEvery = 300, lostNoticedAfter = 1,
-    filterAfter = 1, filterWithin = 5, showsMinutes = false,
+    filterAfter = 1, filterWithin = 5, showsMinutes = false, clockStartsAt,
     handWithin = 5, answersAfter = 0, announceDelay = 0, holdsWhileFiltering = false,
   }: SampleOptions = {},
 ): Record<string, unknown> {
@@ -126,6 +128,8 @@ export function runVector(
   let goneAtMark = false;
   let shownAgain = false;
   let restoredHidden = false;
+  /** What a refresh by hand that draws late got when it was sent. */
+  let heldData: { amount: number; rows: string[] } | null = null;
 
   const heard = (kind: 'success' | 'failure') => {
     announced += 1;
@@ -143,11 +147,13 @@ export function runVector(
   const remove = () => { amount = null; rows = []; removed = true; };
 
   const succeeded = () => {
-    const changed = amount !== serverAmount;
-    if (fault !== 'new-data-not-drawn') amount = serverAmount;
+    const got = heldData ?? { amount: serverAmount, rows: serverRows };
+    heldData = null;
+    const changed = amount !== got.amount;
+    if (fault !== 'new-data-not-drawn') amount = got.amount;
     if (fault === 'failure-said-after-success') textStuck = true;
     const anchor = rows[offset];
-    rows = serverRows;
+    rows = got.rows;
     const stays = fault === 'keeps-scroll-offset' || (fault === 'top-pushed-down' && offset === 0);
     if (!stays) offset = Math.max(0, rows.indexOf(anchor));
     if (changed && fault === 'redraw-drops-filter') rowsFilteredBy = '';
@@ -176,7 +182,11 @@ export function runVector(
     if (answer === 'none') { waiting = true; return; }
     answeredAt ??= now;
     if (answer === 'error') failedAt ??= now;
-    if (byHand && !retried && fault === 'hand-ends-late') { handDueAt = now + late; return; }
+    if (byHand && !retried && fault === 'hand-ends-late') {
+      if (answer === 'ok') heldData = { amount: serverAmount, rows: serverRows };
+      handDueAt = now + late;
+      return;
+    }
     if (answer === 'ok' && byHand && !retried && answersAfter > 0) { handDueAt = now + answersAfter; return; }
     // A 403 or 404 is an answer and is taken as it comes; only a failed read is tried again.
     if (answer === 'error' && byHand && !retried && retryFor > 0) { handDueAt = now + retryFor; return; }
@@ -219,7 +229,8 @@ export function runVector(
     // Only a value that is already hidden when the failure is first taken in can come back this way.
     if (first && staleness === 'block' && hidden()) {
       if (fault === 'failure-entry-restores-blocked') restoredHidden = true;
-      if (fault === 'failure-flashes-blocked') shownAgain = true;
+      // Shown and hidden again; only the watch on the page can tell.
+      if (fault === 'failure-flashes-blocked') { restoredHidden = true; look(); restoredHidden = false; }
     }
     failing = true;
     if (fault === 'failure-clears') amount = null;
@@ -386,7 +397,10 @@ export function runVector(
   const matching = (all: readonly string[], text: string) => all.filter((id) => id.includes(text)).join();
   const silentlyHidden = fault === 'silent-hides-failure' && vector.steps[0].staleness === 'silent';
   const shownAs = (age: number) => (showsMinutes ? Math.floor(age / 60) : age);
-  const timeAgrees = saidAge !== null && shownAs(saidAge) === shownAs(now - trueReadAt);
+  const minuteOfClock = (at: number) => Math.floor(((clockStartsAt ?? 0) + at) / 60);
+  const timeAgrees = saidAge !== null && (clockStartsAt === undefined
+    ? shownAs(saidAge) === shownAs(now - trueReadAt)
+    : minuteOfClock(now - saidAge) === minuteOfClock(trueReadAt));
   look();
   const observed: Record<string, unknown> = {
     amount: hidden() ? null : amount,
@@ -493,7 +507,6 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
   },
   'pause/stays-paused-after-a-refresh-by-hand': {
     'hand-starts-late': ['amount'],
-    'hand-ends-late': ['amount'],
     'refresh-ends-pause': ['amount', 'saysPaused'],
   },
   'pause/holds-through-a-filter': {
