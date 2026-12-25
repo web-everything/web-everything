@@ -210,6 +210,11 @@ docInjector.set('customContexts:resourceAction', {
     </tbody>
 </table>
 </we-data-table>
+<p id="action-events">
+    <code>resource-action-start</code>, <code>resource-action-end</code> and <code>resource-action-error</code> MUST bubble up to the document and be composed,
+    so that a <a href="/blocks/router/#prefetch-rules">router</a> can listen there; a project's own actions send them in the same way.
+    Each start that is not cancelled MUST be followed by one end or one error. If the element has left the page by then, the event is sent on the document.
+</p>
 
 <h3>Interface</h3>
 <we-code-view><pre><code class="language-typescript">/**
