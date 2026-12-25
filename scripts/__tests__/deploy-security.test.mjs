@@ -1,9 +1,10 @@
 // @vitest-environment node
 // Card 3810: every action from outside is named by its full commit id, in every workflow and local action.
 import { describe, it, expect } from 'vitest';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import yaml from 'js-yaml';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -14,6 +15,8 @@ const exists = path => existsSync(join(ROOT, path));
 const WORKFLOW = '.github/workflows/deploy.yml';
 const source = read(WORKFLOW);
 const ACTION_FILE = /(?:^|\/)action\.ya?ml$/;
+// Whatever its name or ending, a file under `.github/workflows/` is read as a workflow.
+const isActionFile = file => !file.startsWith('.github/workflows/') && ACTION_FILE.test(file);
 
 /** A shape this test cannot read is an error, never an empty answer. No value or key of the file goes into the message. */
 function need(ok, file, what) {
@@ -68,8 +71,10 @@ function usesIn(map, file, where) {
 
 /** Every `uses` under `jobs` (each job and step) or under an action's `runs`. One that stands elsewhere is an error. */
 function usesOf(text, file = WORKFLOW) {
-  const isAction = ACTION_FILE.test(file);
+  const isAction = isActionFile(file);
   const root = mapOf(parse(text, file), file, isAction ? 'the action' : 'the workflow');
+  // A folder with an `action.yml` can be used as an action wherever it lies, so `runs` may not go unread.
+  need(isAction || !root.has('runs'), file, 'a workflow has `runs`');
   const part = isAction ? '`runs`' : '`jobs`';
   const map = mapOf(root.get(isAction ? 'runs' : 'jobs'), file, part);
   const standing = usesKeys(isAction ? Object.fromEntries(map) : [...map.values()], file, part);
@@ -164,7 +169,7 @@ const IMAGE_DIGESTS = {
 
 /** The images of the workflows in `files` that are not pinned by digest. */
 const refusedImages = (files, load = read) => files
-  .filter(file => !ACTION_FILE.test(file))
+  .filter(file => !isActionFile(file))
   .flatMap(file => imagesOf(load(file), file)
     .filter(image => !IMAGE_BY_DIGEST.test(image))
     .map(image => ({ file, uses: image })));
@@ -179,13 +184,13 @@ const unlisted = images => images.filter(image => {
 const inTree = tree => refused([Object.keys(tree)[0]], path => tree[path], path => Object.hasOwn(tree, path));
 const unpinned = (text, file = 'sample.yml') => inTree({ [file]: text }).map(({ uses }) => uses);
 
-const yamlFiles = dir => (exists(dir) ? readdirSync(join(ROOT, dir), { recursive: true }) : [])
+const filesIn = dir => (exists(dir) ? readdirSync(join(ROOT, dir), { recursive: true }) : [])
   .map(name => `${dir}/${name}`)
-  .filter(name => /\.ya?ml(?:\.disabled)?$/.test(name));
+  .filter(name => !statSync(join(ROOT, name)).isDirectory());
 
 const FILES = [
-  ...yamlFiles('.github/workflows'),
-  ...yamlFiles('.github/actions').filter(name => ACTION_FILE.test(name)),
+  ...filesIn('.github/workflows'),
+  ...filesIn('.github/actions').filter(name => ACTION_FILE.test(name)),
 ];
 
 // A deliberate exception is `'<file> <uses>': '<why>'`. There is none.
@@ -196,6 +201,152 @@ const nameOf = ({ file, uses }) => `${file} ${uses}`;
 const uncommented = text => text.split('\n')
   .filter(line => /^\s*(?:- )?uses:/i.test(line))
   .filter(line => !/@[0-9a-f]{40} # v\d+\.\d+\.\d+$/.test(line));
+
+// Every outside action in use, with the release its id is. A made-up id, a fork's id or another action's id is not
+// here. Raising or adding one: ask the action's own repository for the id of the release with this request, and
+// compare the answer with the entry here; no test can do that. Put the names in place of <owner>/<repo> and <release>;
+// the answer is the id.
+// curl -s -H Accept:application/vnd.github.sha https://api.github.com/repos/<owner>/<repo>/commits/refs/tags/<release>
+const ACTIONS = [
+  ['actions/checkout', '11d5960a326750d5838078e36cf38b85af677262', 'v4.4.0'],
+  ['actions/checkout', '11bd71901bbe5b1630ceea73d27597364c9af683', 'v4.2.2'],
+  ['actions/create-github-app-token', 'a8d616148505b5069dccd32f177bb87d7f39123b', 'v2.1.1'],
+  ['actions/download-artifact', 'd3f86a106a0bac45b974a628896c90dbdf5c8093', 'v4.3.0'],
+  ['actions/github-script', 'f28e40c7f34bde8b3046d885e986cb6290c5673b', 'v7.1.0'],
+  ['actions/setup-node', '49933ea5288caeca8642d1e84afbd3f7d6820020', 'v4.4.0'],
+  ['actions/upload-artifact', 'ea165f8d65b6e75b540449e92b4886f43607fa02', 'v4.6.2'],
+  ['cloudflare/wrangler-action', '9acf94ace14e7dc412b076f2c5c20b8ce93c79cd', 'v3.15.0'],
+  ['contributor-assistant/github-action', 'ca4a40a7d1004f18d9960b404b97e5f30a505a08', 'v2.6.1'],
+  ['googleapis/release-please-action', '5c625bfb5d1ff62eadeeb3772007f7f66fdcf071', 'v4.4.1'],
+  ['peter-evans/create-pull-request', '22a9089034f40e5a961c8808d113e2c98fb63676', 'v7.0.11'],
+];
+
+// Lines whose comment is not `# <release>` today: a shorter version, or none. Keyed by `<file> <uses>`.
+const OTHER_COMMENTS = {
+  '.github/workflows/ci-timings-refresh.yml actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683': '# v4',
+  '.github/workflows/ci-timings-refresh.yml actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02': '# v4',
+  '.github/workflows/ci-timings-refresh.yml actions/create-github-app-token@a8d616148505b5069dccd32f177bb87d7f39123b': '# v2',
+  '.github/workflows/ci-timings-refresh.yml actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093': '# v4',
+  '.github/workflows/drain-verdict.yml actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683': '',
+  '.github/workflows/drain-verdict.yml actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02': '',
+  '.github/workflows/update-visual-baselines.yml peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676': '# v7',
+};
+
+/** The `uses:` lines that name an action by id, each with its comment or an empty text. */
+const linePins = text => text.split('\n')
+  .map(line => /^\s*(?:- )?uses:[ \t]+(\S+)(?:[ \t]+(#.*?))?\s*$/i.exec(line))
+  .filter(match => match && BY_ID.test(match[1]))
+  .map(([, uses, comment = '']) => ({ uses, comment }));
+
+/** What differs between the list and the files that `refused` reads, in both directions. */
+function unlistedPins(files, load = read, has = exists, actions = ACTIONS, comments = OTHER_COMMENTS) {
+  const texts = new Map();
+  refused(files, file => texts.set(file, load(file)).get(file), has);
+  const releases = new Map(actions.map(([action, id, release]) => [`${action}@${id}`, release]));
+  const used = new Set();
+  const bad = [];
+  for (const [file, text] of texts) {
+    const pins = usesOf(text, file).filter(uses => BY_ID.test(uses));
+    const lines = linePins(text);
+    for (const uses of new Set(pins)) {
+      const name = nameOf({ file, uses });
+      if (!releases.has(uses)) {
+        bad.push(`${name}: not in the list ACTIONS`);
+        continue;
+      }
+      used.add(uses);
+      const own = lines.filter(line => line.uses === uses);
+      // Flow style or an alias would leave a use whose comment is never compared.
+      if (own.length !== pins.filter(pin => pin === uses).length) bad.push(`${name}: not one plain line for each use`);
+      const listed = Object.hasOwn(comments, name);
+      const expected = listed ? comments[name] : `# ${releases.get(uses)}`;
+      if (own.some(line => line.comment !== expected)) bad.push(`${name}: the comment is not the listed one`);
+      if (listed && own.some(line => line.comment === expected)) used.add(name);
+    }
+  }
+  const unused = [...releases.keys(), ...Object.keys(comments)].filter(key => !used.has(key));
+  return [...bad, ...unused.map(key => `${key}: listed, not used`)];
+}
+
+/** The rights of a `permissions` value. A word that is no right comes out as `?`, so no other text of a file does. */
+function rightsIn(value, file, where) {
+  const known = (text, words) => (words.includes(text) ? text : '?');
+  if (typeof value === 'string') return known(value, ['read-all', 'write-all']);
+  return Object.fromEntries([...mapOf(value, file, `\`permissions\` of ${where}`)]
+    .map(([key, right]) => [/^[a-z-]+$/.test(key) ? key : '?', known(right, ['read', 'write', 'none'])]));
+}
+
+/** Every key and value of a part, as the text it is. JSON would turn a line break into the letters `\n`. */
+const textsIn = value => (value !== null && typeof value === 'object'
+  ? Object.entries(value).flatMap(([key, entry]) => [key, ...textsIn(entry)]) : [String(value)]);
+
+// One expression. Quoted text is taken whole, so that a `}}` inside quotes does not end it.
+const EXPRESSION = /\$\{\{(?:'[^']*'|[^'])*?\}\}/g;
+
+/** The names of the secrets the expressions of a part mention; `?` for a mention that names none, as `toJSON`. */
+const secretsIn = value => [...new Set(textsIn(value)
+  .flatMap(text => text.match(EXPRESSION) ?? [])
+  .flatMap(expression => [...expression.matchAll(/\bsecrets\b(?:\s*\.\s*([\w-]+))?/gi)])
+  .map(match => match[1] ?? '?'))].sort();
+
+/** The rights and secrets of a workflow: what stands for all its jobs, and what each job adds. */
+function rightsOf(text, file) {
+  const root = mapOf(parse(text, file), file, 'the workflow');
+  usesKeys(Object.fromEntries(root), file, 'the workflow'); // refuses a part that holds itself
+  const holds = (map, value, where) => ({
+    permissions: map.has('permissions') ? rightsIn(map.get('permissions'), file, where) : 'no block',
+    // `secrets: inherit` on a call has no expression and hands on every secret.
+    secrets: typeof map.get('secrets') === 'string' ? ['?', ...secretsIn(value)] : secretsIn(value),
+  });
+  return {
+    // `on` only declares which secrets a caller may pass; every other key outside `jobs` reaches every job.
+    workflow: holds(root, [...root].filter(([key]) => key !== 'jobs' && key !== 'on'), 'the workflow'),
+    jobs: Object.fromEntries([...mapOf(root.get('jobs'), file, '`jobs`')]
+      .map(([id, value], j) => [id, holds(mapOf(value, file, `job ${j + 1}`), value, `job ${j + 1}`)])),
+  };
+}
+
+// What `ci.yml` and `deploy.yml` hold today. A job with `no block` gets the workflow's rights. A new job, a wider
+// right or one more secret needs its line changed here, where a reviewer sees it.
+const job = (permissions, ...secrets) => ({ permissions, secrets });
+const OWN = job('no block');
+const FUI = job('no block', 'FUI_READ_TOKEN');
+const RIGHTS = {
+  '.github/workflows/ci.yml': {
+    workflow: job({ contents: 'read' }),
+    jobs: {
+      changes: job({ contents: 'read', 'pull-requests': 'read', actions: 'read' }),
+      standards: FUI,
+      'test-shard': FUI,
+      'spec-tests': FUI,
+      'coverage-merge': OWN,
+      'host-paths': OWN,
+      test: job({ actions: 'read' }),
+      'integration-part': FUI,
+      integration: OWN,
+      'daemon-soak-scope': OWN,
+      'soak-shard': OWN,
+      'daemon-soak': OWN,
+      smoke: FUI,
+      visual: FUI,
+    },
+  },
+  [WORKFLOW]: {
+    workflow: job({ contents: 'read', checks: 'read', statuses: 'read' }),
+    jobs: { deploy: job('no block', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'FUI_READ_TOKEN') },
+  },
+};
+
+/** One line for the workflow and for each job that differs from `RIGHTS`. */
+function rightsDiff(text, file) {
+  const found = rightsOf(text, file);
+  const has = new Map([['(workflow)', found.workflow], ...Object.entries(found.jobs)]);
+  const listed = new Map([['(workflow)', RIGHTS[file].workflow], ...Object.entries(RIGHTS[file].jobs)]);
+  const shown = entry => (entry ? JSON.stringify(entry) : 'nothing');
+  return [...new Set([...listed.keys(), ...has.keys()])]
+    .filter(id => !isDeepStrictEqual(has.get(id), listed.get(id)))
+    .map(id => `${file} ${id}: has ${shown(has.get(id))}, RIGHTS says ${shown(listed.get(id))}`);
+}
 
 const fixture = uses => `jobs:\n  deploy:\n    steps:\n      - uses: ${uses}\n`;
 const inJob = body => `jobs:\n  deploy:\n${body}`;
@@ -227,7 +378,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
   });
 
   it('has each image tag with the digest listed for it', () => {
-    const images = FILES.filter(file => !ACTION_FILE.test(file)).flatMap(file => imagesOf(read(file), file));
+    const images = FILES.filter(file => !isActionFile(file)).flatMap(file => imagesOf(read(file), file));
     expect(images.length).toBeGreaterThan(0);
     expect(unlisted(images)).toEqual([]);
   });
@@ -303,6 +454,122 @@ describe('workflows and local actions: outside actions are pinned', () => {
       expect(found).toContain(key);
       expect(why.trim()).not.toBe('');
     }
+  });
+
+  it('has every action id and release comment in the list, and nothing else in the list', () => {
+    expect(unlistedPins(FILES)).toEqual([]);
+  });
+
+  const ID = 'c'.repeat(40);
+  const LIST = [['o/r', ID, 'v1.0.0'], ['o/s', 'd'.repeat(40), 'v2.0.0']];
+  const pinned = (lines, list = LIST, comments = {}) => unlistedPins(['w.yml'],
+    () => `jobs:\n  deploy:\n    steps:\n${lines.map(line => `      - ${line}\n`).join('')}`, () => false, list, comments);
+  const BOTH = [`uses: o/r@${ID} # v1.0.0`, `uses: o/s@${'d'.repeat(40)} # v2.0.0`];
+
+  it('passes the listed actions with their releases', () => {
+    expect(pinned(BOTH)).toEqual([]);
+    expect(pinned([BOTH[0], `uses: o/s@${'d'.repeat(40)}`], LIST, { [`w.yml o/s@${'d'.repeat(40)}`]: '' })).toEqual([]);
+  });
+
+  it.each([
+    ['a made-up id', `uses: o/r@${'0'.repeat(40)} # v1.0.0`, 'not in the list'],
+    ['an id of a fork', `uses: fork/r@${ID} # v1.0.0`, 'not in the list'],
+    ['an id listed for another action', `uses: o/r@${'d'.repeat(40)} # v2.0.0`, 'not in the list'],
+    ['another release in the comment', `uses: o/r@${ID} # v1.0.1`, 'the comment is not the listed one'],
+    ['a shorter comment', `uses: o/r@${ID} # v1`, 'the comment is not the listed one'],
+    ['no comment', `uses: o/r@${ID}`, 'the comment is not the listed one'],
+    ['a step in flow style', `{ uses: o/r@${ID} } # v1.0.0`, 'not one plain line for each use'],
+  ])('refuses %s', (_label, line, what) => {
+    expect(pinned([...BOTH, line]).join('\n')).toContain(what);
+  });
+
+  it('refuses a listed line that nothing uses', () => {
+    expect(pinned([BOTH[0]])).toEqual([`o/s@${'d'.repeat(40)}: listed, not used`]);
+    expect(pinned(BOTH, LIST, { [`w.yml o/r@${ID}`]: '# v1' })).toHaveLength(2);
+  });
+
+  it('lists each id once', () => {
+    expect(new Set(ACTIONS.map(([action, id]) => `${action}@${id}`)).size).toBe(ACTIONS.length);
+  });
+
+  it('reads a file of the workflows folder as a workflow, whatever its name', () => {
+    const file = '.github/workflows/action.yml';
+    expect(unpinned(fixture('o/r@v1'), file)).toEqual(['o/r@v1']);
+    expect(refusedImages([file], () => inJob('    container: alpine\n'))).toHaveLength(1);
+    expect(refusal(`runs: {}\n${fixture(PIN)}`, file)).toBe(`${file}: a workflow has \`runs\``);
+    // As an action it would run, so its steps are not left unread.
+    expect(refusal('jobs: {}\nruns:\n  steps:\n    - uses: o/r@v1\n', file)).toBe(`${file}: a workflow has \`runs\``);
+  });
+
+  it.each(Object.keys(RIGHTS))('holds the rights and secrets of %s', file => {
+    const help = 'change this job\'s line in RIGHTS in this file; `?` is a mention of secrets without a name';
+    expect(rightsDiff(read(file), file), help).toEqual([]);
+  });
+
+  it.each(Object.keys(RIGHTS).flatMap(file => [
+    ['a wider right', file, doc => { doc.permissions.contents = 'write'; }],
+    ['one more right', file, doc => { doc.permissions['id-token'] = 'write'; }],
+    ['`write-all`', file, doc => { doc.permissions = 'write-all'; }],
+    ['no workflow block', file, doc => { delete doc.permissions; }],
+    ['a block on a job', file, doc => { Object.values(doc.jobs).at(-1).permissions = 'write-all'; }],
+    ['a new job', file, doc => { doc.jobs.added = { 'runs-on': 'ubuntu-latest' }; }],
+    ['one more secret for a job', file, doc => { Object.values(doc.jobs).at(-1).env = { T: '${{ secrets.ADDED }}' }; }],
+    ['every secret for a job', file, doc => { Object.values(doc.jobs).at(-1).env = { T: '${{ toJSON(secrets) }}' }; }],
+    ['a secret for every job', file, doc => { doc.env = { T: '${{ secrets.ADDED }}' }; }],
+    ['a secret after a line break', file, doc => {
+      Object.values(doc.jobs).at(-1).steps.push({ run: './x', env: { T: '${{\nsecrets.ADDED\n}}' } });
+    }],
+    ['a secret after a tab', file, doc => {
+      Object.values(doc.jobs).at(-1).steps.push({ run: './x', env: { T: '${{\tsecrets.ADDED }}' } });
+    }],
+    ['a secret after a quoted `}}`', file, doc => {
+      Object.values(doc.jobs).at(-1).env = { T: '${{ format(\'}}\', secrets.ADDED) }}' };
+    }],
+    ['secrets handed on', file, doc => { Object.values(doc.jobs).at(-1).secrets = 'inherit'; }],
+  ]))('sees %s in %s', (_label, file, change) => {
+    const doc = yaml.load(read(file));
+    change(doc);
+    expect(rightsDiff(yaml.dump(doc), file)).not.toEqual([]);
+  });
+
+  it.each(Object.keys(RIGHTS))('takes the word secrets outside an expression in %s', file => {
+    const doc = yaml.load(read(file));
+    Object.values(doc.jobs).at(-1).steps.push({ name: 'Scan for secrets', run: '# no secrets.X here\n./scan' });
+    expect(rightsDiff(yaml.dump(doc), file)).toEqual([]);
+  });
+
+  it('says only which job differs', () => {
+    const file = '.github/workflows/ci.yml';
+    const doc = yaml.load(read(file));
+    doc.jobs.added = { 'runs-on': 'ubuntu-latest' };
+    expect(rightsDiff(yaml.dump(doc), file))
+      .toEqual([`${file} added: has {"permissions":"no block","secrets":[]}, RIGHTS says nothing`]);
+  });
+
+  it.each([
+    ['a removed job block', doc => { delete doc.jobs.test.permissions; }],
+    ['a secret for a job that has none', doc => { doc.jobs['coverage-merge'].env = { T: '${{ secrets.FUI_READ_TOKEN }}' }; }],
+  ])('sees %s', (_label, change) => {
+    const file = '.github/workflows/ci.yml';
+    const doc = yaml.load(read(file));
+    change(doc);
+    expect(rightsOf(yaml.dump(doc), file)).not.toEqual(RIGHTS[file]);
+  });
+
+  it.each([
+    ['a quoted value with blanks', 'permissions: "made up value"\n'],
+    ['a lowercase name', 'permissions:\n  made_up_password: hunter-made-up\n'],
+    ['a value over several lines', 'permissions: |\n  made up line one\n  made up line two\n'],
+    ['a value cut short', 'permissions: [made-up-tok\n  ]\n'],
+  ])('puts nothing from the file in what it says about rights: %s', (_label, block) => {
+    let said;
+    try {
+      said = JSON.stringify(rightsOf(`${block}jobs: {}\n`, 'made-up.yml'));
+    } catch (error) {
+      said = error.message;
+    }
+    expect(said).not.toBe('');
+    expect(said).not.toMatch(/made[ _-]?up[ _-]?(value|password|line|tok|secret)|hunter/i);
   });
 
   it('takes only actions named by id in the deploy', () => {
