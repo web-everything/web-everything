@@ -6681,9 +6681,10 @@ the timing. The list must be a plain file with each path once. The merge gate st
 a pull request that deletes a test file for a person to look at.
 
 Every tracked test file must be run by a suite of CI, or be named with a reason in `NOT_RUN` in
-`scripts/ci/__tests__/shard-assign.test.mjs`. A test file is one with a test name, or one with a line that declares
-a case among the files the check reads: JS and TS files, files inside `__tests__/`, and files with `.test.`,
-`.spec.` or `.tests.` in the path. Links are not read, and neither are other files.
+`scripts/ci/__tests__/shard-assign.test.mjs`. A test file is a file or a link with a test name, or a file with a
+line that declares a case among the files the check reads: JS and TS files, files inside `__tests__/`, and files with
+`.test.`, `.spec.` or `.tests.` in the path. Markdown outside `__tests__/` is not a test file. Links are not read (one
+with a test name counts by its name), and neither are other files.
 A line in `removed-tests.json` does not stand in for that. `null` has to work while the old path is still
 timed: the bot measures `main` and drops a timing only after the deletion has landed.
 

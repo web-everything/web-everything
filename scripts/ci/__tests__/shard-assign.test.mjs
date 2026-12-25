@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, closeSync,constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync,constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -167,13 +167,25 @@ function timingFreshnessProblems(timings, suiteFiles, removed, root = REPO_ROOT,
 
 // A test file is one with a test name, or one with a line that declares a test case.
 const TEST_NAME = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
-const CASE_LINE = /^[ \t]*(?:describe|it|test)(?:\.\w+)*(?:\(\s*['"`]|(?<=\.each)\s*[(`])/m;
+// A title that is not written out: a name, a member or call of it, or an expression that starts with one.
+const NAMED_TITLE = /[A-Za-z_$][\w$]*(?:\??\.[\w$]+|\[[^\]\n]*\]|\([^()\n]*\))*(?:\s*(?:[+?]|[!=]==)[^\n]*?)?/.source;
+// What makes it a case and not some other call of a function with this name: a callback follows.
+const CALLBACK = /(?:\{[^{}\n]*\}\s*,\s*)?(?:async\b|function\b|\([^()\n]*\)\s*=>|[\w$]+\s*=>|[\w$.]+\s*\)\s*(?:;|$))/.source;
+// Only the `vitest.` prefix is taken: with any prefix, a call such as `pattern.test('x')` would count.
+const CASE_LINE = new RegExp(String.raw`^[ \t]*(?:vitest\s*\.\s*)?(?:describe|it|test)(?:\s*\.\s*\w+)*`
+  + String.raw`(?:\s*\(\s*(?:['"\x60]|${NAMED_TITLE}\s*,\s*${CALLBACK})|(?<=\.(?:each|skipIf|runIf))\s*[(\x60])`, 'm');
 const MAY_DECLARE_CASES = /\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/|\.(?:test|spec|tests)\./;
 
 function testFiles(tracked, root = REPO_ROOT) {
-  return tracked.filter((file) => (TEST_NAME.test(file) || MAY_DECLARE_CASES.test(file))
-    && onDisk(root, file)?.isFile()
-    && (TEST_NAME.test(file) || CASE_LINE.test(readFileSync(join(root, file), 'utf8'))));
+  return tracked.filter((file) => {
+    const stat = onDisk(root, file);
+    // A link with a test name is a test; a link is not read for its content.
+    if (TEST_NAME.test(file)) return Boolean(stat?.isFile() || stat?.isSymbolicLink());
+    // Markdown outside __tests__/ is text about tests, and a change of it alone does not run the unit job.
+    const prose = /\.md$/i.test(file) && !/(?:^|\/)__tests__\//.test(file);
+    return !prose && MAY_DECLARE_CASES.test(file) && Boolean(stat?.isFile())
+      && CASE_LINE.test(readFileSync(join(root, file), 'utf8'));
+  });
 }
 
 const TRIAL = 'copy from a Bun trial; no job or package script runs it';
@@ -216,10 +228,14 @@ const NOT_RUN = [
   { file: 'scripts/lib/__tests__/verdict-ledger-store-conformance.mjs', reason: 'helper of listed tests' },
 ];
 
-/** Does the file at `from` have an import line that leads to `file`? */
+/** A string (kept), or a comment (dropped), so that a comment sign inside a string opens nothing. */
+const TEXT_OR_COMMENT = /('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|\/\/.*|\/\*[\s\S]*?\*\//g;
+
+/** Does the file at `from` have an import line, outside comments, that leads to `file`? */
 function imports(root, from, file) {
   if (!onDisk(root, from)?.isFile()) return false;
-  const lines = readFileSync(join(root, from), 'utf8').matchAll(/^[ \t]*import\b[^'"]*['"](\.[^'"]+)['"]/gm);
+  const code = readFileSync(join(root, from), 'utf8').replace(TEXT_OR_COMMENT, (_, text) => text ?? '');
+  const lines = code.matchAll(/^[ \t]*import\b[^'"]*['"](\.[^'"]+)['"]/gm);
   return [...lines].some(([, path]) => join(root, dirname(from), path) === join(root, file));
 }
 
@@ -296,16 +312,71 @@ describe('shard-assign — persisted unit timing freshness', () => {
         '__tests__/j.mjs': "  it.each([\n    ['a', 1],\n  ])('%s', () => {});\n",
         '__tests__/k.mjs': 'test.skip.each`\n  a\n`(\'$a\', () => {});\n',
       };
-      const tests = ['a.spec.mjs', '__tests__/b.mjs', '__tests__/c.tests.mjs', '__tests__/d.test.mjs.off', '__tests__/e.txt', 'off/f.mjs', ...Object.keys(each)];
-      const others = ['helper.mjs', '__tests__/g.json', 'notes.md'];
-      for (const dir of ['__tests__', 'off']) mkdirSync(join(root, dir));
-      for (const file of tests) writeFileSync(join(root, file), each[file] ?? cases);
+      // Cases declared only under a condition, under a name that is not a test name.
+      const conditional = {
+        '__tests__/s.mjs': "it.skipIf(process.env.OFF)('a', () => {});\n",
+        '__tests__/r.mjs': "describe.runIf(process.env.ON)('a', () => {});\n",
+      };
+      // A test name is enough: here no line declares a case that the check can read.
+      const computed = { 'computed.test.mjs': 'defineBreakTest(scenario);\n', 'empty.spec.ts': '', 'view.test.tsx': '', 'view.spec.jsx': '' };
+      // A case is found wherever it stands, also far down a file.
+      const far = { '__tests__/far.mjs': `${'const a = 1;\n'.repeat(5000)}${cases}` };
+      const content = { ...each, ...conditional, ...computed, ...far };
+      // Outside __tests__/ the path alone can make a file one that is read; `.md` inside a name ends nothing.
+      const byPath = ['off/g.test.mjs.off', 'off/h.tests.off', 'off/x.md.test.off', 'off/i.spec.mjs.off', 'off/t.ts', 'off/u.jsx', 'off/v.tsx', '__tests__/far.mjs'];
+      const tests = ['a.spec.mjs', '__tests__/b.mjs', '__tests__/c.tests.mjs', '__tests__/d.test.mjs.off', '__tests__/e.txt', 'off/f.mjs', ...byPath, ...Object.keys(content)];
+      // Cases in a file that is not read, or that is prose; and a name that only starts like a test name.
+      const unread = ['notes.md', 'off/notes.test.MD', 'off/archive.txt', 'my__tests__/x.test.md'];
+      const others = ['helper.mjs', '__tests__/g.json', 'a.test.js.snap', ...unread];
+      for (const dir of ['__tests__', 'off', 'my__tests__']) mkdirSync(join(root, dir));
+      for (const file of [...tests, ...unread]) writeFileSync(join(root, file), content[file] ?? cases);
       writeFileSync(join(root, 'helper.mjs'), 'export const it = 1; // it(\'not a case\')\n');
       writeFileSync(join(root, '__tests__/g.json'), '{}');
-      writeFileSync(join(root, 'notes.md'), cases);
+      writeFileSync(join(root, 'a.test.js.snap'), '');
       expect(testFiles([...tests, ...others, 'gone.test.mjs'], root)).toEqual(tests);
       // A line in removed-tests.json does not make such a file run.
       expect(notRunProblems(tests, new Set(), [])).toEqual(tests.map((file) => expect.stringContaining(`${file}: has tests but no suite`)));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sees a case whose title is not written out, and one under a condition', () => {
+    for (const line of [
+      'it(title, () => {});', "  test(c.name, async ({ page }) => {});", 'describe(cases[0].title, function () {});',
+      "it(label('a'), body);", "it(mode === 'warn' ? 'warns, then continues' : 'fails', () => {});",
+      "it(prefix + ' y', { timeout: 1 }, async () => {});", 'it.skip(\n  TITLE,\n  () => {},\n);',
+      "it.skipIf(!shell)('y', () => {});", 'describe.runIf(ready)(title, () => {});',
+      // Spacing that the language allows, and the runner reached through its name.
+      "it ('a', () => {});", "test\t('a', () => {});", 'describe (title, () => {});', "it\n('a', () => {});",
+      "test\n  .skip('a', () => {});", "it . only('a', () => {});", "it.each ([1])('%s', () => {});",
+      "vitest.it('a', () => {});", "  vitest.test ('a', () => {});", "vitest.describe.skip('a', () => {});",
+      // One line for each way a title or a callback may be written.
+      'it("a", () => {});', 'it(c?.name, () => {});', "it(ready ? 'a' : 'b', () => {});",
+      'it(title, { retry: 1 }, async () => {});', 'it(title, done => {});', 'it(title, run)',
+      'it(_title, () => {});', 'it($title, () => {});', "vitest . it('a', () => {});",
+    ]) expect(CASE_LINE.test(line), line).toBe(true);
+    for (const line of [
+      'test(fixture);', 'test({ root, git });', 'test(input, options) {', 'describe(node, { depth }) {',
+      "test.use({ baseURL: 'x' });", 'test.beforeEach(async ({ page }) => {});', 'it.skipIfPresent(a);',
+      "pattern.test('x');", "items ('x');", "vitest.fn('x');",
+      'test(input, asyncRetries, 2);', 'test(input, functionName, 2);',
+    ]) expect(CASE_LINE.test(line), line).toBe(false);
+  });
+
+  it('counts a link with a test name, and Markdown only inside __tests__', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-linked-'));
+    try {
+      mkdirSync(join(root, '__tests__'));
+      for (const file of ['docs.test.md', '__tests__/a.md']) writeFileSync(join(root, file), "it('y', () => {});\n");
+      symlinkSync('nowhere', join(root, 'a.test.mjs'));
+      symlinkSync('nowhere', join(root, '__tests__/plain.mjs'));
+      // A link to a file full of cases is not read; with a test name it counts by the name.
+      writeFileSync(join(root, 'cases.txt'), "it('y', () => {});\n");
+      symlinkSync('../cases.txt', join(root, '__tests__/alias.mjs'));
+      symlinkSync('cases.txt', join(root, 'b.spec.mjs'));
+      const tracked = ['docs.test.md', '__tests__/a.md', 'a.test.mjs', '__tests__/plain.mjs', '__tests__/alias.mjs', 'b.spec.mjs'];
+      expect(testFiles(tracked, root)).toEqual(['__tests__/a.md', 'a.test.mjs', 'b.spec.mjs']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -324,6 +395,11 @@ describe('shard-assign — persisted unit timing freshness', () => {
     expect(check(files, new Set([...run, 'tests/off.test.mjs']))).toEqual(stale);
     expect(notRunProblems(['tests/off.test.mjs'], run, [{ file: 'tests/off.test.mjs', reason: ' ' }]))
       .toEqual(['tests/off.test.mjs: its NOT_RUN entry needs a reason']);
+    expect(notRunProblems(['tests/off.test.mjs'], run, [{ file: 'tests/off.test.mjs' }]))
+      .toEqual(['tests/off.test.mjs: its NOT_RUN entry needs a reason']);
+    // Every entry is judged, not only the first.
+    expect(notRunProblems(files, run, [...entries, { file: 'tests/gone.test.mjs', reason: 'r' }]))
+      .toEqual(['tests/gone.test.mjs: gone, or a suite runs it now; remove its entry']);
   });
 
   it('names every file it leaves out, one by one', () => {
@@ -345,7 +421,32 @@ describe('shard-assign — persisted unit timing freshness', () => {
       writeFileSync(join(root, 'tests/lib.test.mjs'), "// The cases live next to the module.\nimport '../lib.test.mjs';\n");
       expect(check(['tests/lib.test.mjs'])).toEqual([]);
       expect(check([])).toEqual(refused);
-      for (const content of ["// import '../lib.test.mjs';\n", "import '../other.test.mjs';\n"]) {
+      // A link is not read, even when it leads to a file that imports the entry's file.
+      writeFileSync(join(root, 'tests/real.mjs'), "import '../lib.test.mjs';\n");
+      rmSync(join(root, 'tests/lib.test.mjs'));
+      symlinkSync('real.mjs', join(root, 'tests/lib.test.mjs'));
+      expect(check(['tests/lib.test.mjs'])).toEqual(refused);
+      rmSync(join(root, 'tests/lib.test.mjs'));
+      // A comment sign inside a string or a line comment opens no block comment.
+      writeFileSync(join(root, 'tests/lib.test.mjs'), "// all of src/**/*.mjs\nconst glob = 'a/**';\nimport '../lib.test.mjs';\n/* end */\n");
+      expect(check(['tests/lib.test.mjs'])).toEqual([]);
+      // Nor does one in any other kind of string, or in a comment that ends before the import.
+      for (const content of [
+        "const glob = \"a/**\";\nimport '../lib.test.mjs';\n/* end */\n", "const glob = `a/**`;\nimport '../lib.test.mjs';\n/* end */\n",
+        "// see tests/* for more\nimport '../lib.test.mjs';\n/* end */\n", "/* a */\nimport '../lib.test.mjs';\n/* b */\n",
+        "  import '../lib.test.mjs';\n",
+        // An escaped quote does not end the string.
+        "const a = 'it\\'s /*';\nimport '../lib.test.mjs';\n/* end */\n", "const a = \"say \\\" /*\";\nimport '../lib.test.mjs';\n/* end */\n",
+        "const a = `tick \\` /*`;\nimport '../lib.test.mjs';\n/* end */\n",
+      ]) {
+        writeFileSync(join(root, 'tests/lib.test.mjs'), content);
+        expect(check(['tests/lib.test.mjs']), content).toEqual([]);
+      }
+      for (const content of ["// import '../lib.test.mjs';\n", "/*\nimport '../lib.test.mjs';\n*/\n", "import '../other.test.mjs';\n",
+        // Not an import line, not the word `import`, and not a relative path.
+        "const text = \"import '../lib.test.mjs'\";\n", "importer('../lib.test.mjs');\n", "import 'x/../../lib.test.mjs';\n",
+        // The same file name in another folder is another file.
+        "import './lib.test.mjs';\n"]) {
         writeFileSync(join(root, 'tests/lib.test.mjs'), content);
         expect(check(['tests/lib.test.mjs'])).toEqual(refused);
       }
@@ -366,7 +467,7 @@ describe('shard-assign — persisted unit timing freshness', () => {
       writeFileSync(join(root, 'playwright.config.mjs'),
         'export default { testDir: "specs", testMatch: "*.spec.ts", testIgnore: ["skipped.spec.ts", "**/_site/**"] };\n');
       const kept = ['specs/run.spec.ts', 'specs/deep/run.spec.ts'];
-      const left = ['specs/other.test.ts', 'specs/skipped.spec.ts', 'specs/deep/skipped.spec.ts', 'specs/_site/run.spec.ts'];
+      const left = ['specs/other.test.ts', 'specs/skipped.spec.ts', 'specs/deep/skipped.spec.ts', 'specs/_site/run.spec.ts', 'elsewhere/run.spec.ts', 'specs-old/run.spec.ts'];
       expect(await browserTestFiles([...kept, ...left], 'playwright.config.mjs', root)).toEqual(kept);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -402,6 +503,11 @@ describe('shard-assign — persisted unit timing freshness', () => {
       expect(check()).toEqual(['tests/gone.test.mjs: no blocking suite finds this timed test and no removal entry accounts for it']);
       writeFileSync(list, `{${line}}`);
       expect(check()).toEqual([]);
+      // The tracked files it is given are judged in the folder it is given.
+      writeFileSync(join(root, 'only-here.test.mjs'), '');
+      writeFileSync(list, '{"only-here.test.mjs": {"reason": "gone", "replacedBy": null}}');
+      expect(freshnessProblemsAt(root, {}, new Set(), ['only-here.test.mjs']))
+        .toEqual(['only-here.test.mjs: the file is still there; remove its line']);
       // Left to itself it asks git for the tracked files, which this folder cannot answer.
       expect(() => freshnessProblemsAt(root, {}, new Set())).toThrow(/ls-files/);
       writeFileSync(list, `{${line}, ${line}}`);
@@ -415,12 +521,70 @@ describe('shard-assign — persisted unit timing freshness', () => {
     }
   });
 
+  it('reports every unfound timing and every bad line, not only the first', () => {
+    const bad = { reason: '', replacedBy: null };
+    const lines = { 'tests/c.test.mjs': bad, 'tests/d.test.mjs': bad };
+    expect(timingFreshnessProblems({ 'tests/a.test.mjs': 1, 'tests/b.test.mjs': 2 }, new Set(), lines, REPO_ROOT, [])).toEqual([
+      expect.stringMatching(/^tests\/a\.test\.mjs: no blocking suite/),
+      expect.stringMatching(/^tests\/b\.test\.mjs: no blocking suite/),
+      expect.stringMatching(/^tests\/c\.test\.mjs: the line needs/),
+      expect.stringMatching(/^tests\/d\.test\.mjs: the line needs/),
+    ]);
+  });
+
+  it('judges against this repository when no folder is given', () => {
+    const line = { 'package.json': { reason: 'gone', replacedBy: null } };
+    const there = ['package.json: the file is still there; remove its line'];
+    expect(removedTestProblems(line, {}, new Set(), ['package.json'])).toEqual(there);
+    expect(timingFreshnessProblems({}, new Set(), line, undefined, ['package.json'])).toEqual(there);
+  });
+
+  it('lists every tracked file, also when the names are over a megabyte', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-tracked-'));
+    // Inside a git hook these point at the repository; this test writes an index, so they must be gone.
+    const inherited = Object.entries(process.env).filter(([key]) => key.startsWith('GIT_'));
+    for (const [key] of inherited) delete process.env[key];
+    try {
+      const git = (args, input) => execFileSync('git', args, { cwd: root, input, encoding: 'utf8' }).trim();
+      git(['init', '-q']);
+      const blob = git(['hash-object', '-w', '--stdin'], '');
+      // The last name is one that git would quote in a plain listing.
+      const names = [...Array.from({ length: 6000 }, (_, i) => `${'n'.repeat(200)}${String(i).padStart(4, '0')}`), 'é.test.mjs'];
+      git(['update-index', '--index-info'], names.map((name) => `100644 ${blob}\t${name}\n`).join(''));
+      expect(trackedFiles(root)).toEqual(names);
+    } finally {
+      Object.assign(process.env, Object.fromEntries(inherited));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('reads a list that shrinks to its new end, and closes it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-shrinks-'));
+    try {
+      const path = join(root, 'list.json');
+      writeFileSync(path, `{}${' '.repeat(100)}`);
+      let opened;
+      let reads = 0;
+      const read = (fd, ...args) => {
+        opened = fd;
+        if (++reads > 5) throw new Error('read past the end');
+        if (reads === 1) truncateSync(path, 2);
+        return readSync(fd, ...args);
+      };
+      expect(readRemovedTests(path, read)).toEqual({});
+      expect(() => fstatSync(opened)).toThrow(/EBADF/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reads no content of an oversized list, and never more than the limit', () => {
     const root = mkdtempSync(join(tmpdir(), 'shard-size-'));
     try {
       const path = join(root, 'list.json');
       const asked = [];
       const read = (...args) => { asked.push(args[3]); return readSync(...args); };
+      expect(LIST_LIMIT).toBe(262_144);
       writeFileSync(path, `{}${' '.repeat(LIST_LIMIT - 1)}`);
       expect(() => readRemovedTests(path, read)).toThrow(/of at most/);
       expect(asked).toEqual([]);
@@ -534,6 +698,14 @@ describe('shard-assign — persisted unit timing freshness', () => {
       expect(isStillThere(root, 'round/round/here.test.mjs', ['here.test.mjs', 'round'])).toBe(false);
       expect(isStillThere(root, 'Round', ['round'])).toBe(true);
       expect(isStillThere(root, 'absent.test.mjs', ['absent.test.mjs'])).toBe(false);
+      // A folder of tracked files is there; a path that only starts a folder's name is not.
+      mkdirSync(join(root, 'tests'));
+      writeFileSync(join(root, 'tests/here.test.mjs'), '');
+      expect(isStillThere(root, 'Tests', ['tests/here.test.mjs'])).toBe(true);
+      expect(isStillThere(root, 'test', ['tests/here.test.mjs'])).toBe(false);
+      // Case is ignored on the tracked name too.
+      writeFileSync(join(root, 'Upper.test.mjs'), '');
+      expect(isStillThere(root, 'upper.test.mjs', ['Upper.test.mjs'])).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
