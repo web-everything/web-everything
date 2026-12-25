@@ -14,7 +14,7 @@
 // (most-permissive default); it is promoted per-route as it goes green. Resetting every route to
 // warn-only would silently un-earn the 10 build-blocking routes — the broken alternative.
 
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
 /** WCAG tag set the gate asserts against (WCAG 2.0 + 2.1, levels A + AA). */
 export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] as const;
@@ -120,33 +120,94 @@ export function deriveScopeCRoutes(paths: string[]): string[] {
 export const ELEVENTY_ORIGIN = `http://localhost:${process.env.WE_ELEVENTY_PORT ?? '8080'}`;
 
 /**
+ * curl's exit code for "could not connect": nothing is listening at the origin, the only case that falls
+ * back. Every other failure throws.
+ */
+const CURL_COULD_NOT_CONNECT = 7;
+const CURL_UNKNOWN_HOST = 6;
+
+/**
+ * Most bytes read from /sitemap.xml. A bound is kept so a runaway answer cannot fill memory. The sitemap
+ * was 1,596,609 bytes on 2026-12-24, over Node's 1 MiB default, so this leaves about 40 times that.
+ */
+const SITEMAP_MAX_BYTES = 64 * 1024 * 1024;
+
+/** curl's arguments for the sitemap. The site is local, so no proxy: a dead one would look like "no site". */
+export const sitemapCurlArgs = (url: string): string[] => ['-fsS', '--noproxy', '*', '--max-time', '10', url];
+
+/**
  * Fetch /sitemap.xml from the running dev origin and return its `<loc>` pathnames. Uses the same
  * HTTP origin the Playwright lane already hits (the dev server is up via playwright.config `webServer`).
- * Returns [] on any failure so the caller can fall back to the enforced seed rather than crash.
+ * Returns [] ONLY when no site is listening at the origin, and says so, so the caller can fall back to
+ * the enforced seed. A site that answers with an error, or with an empty, unreadable or cut-off sitemap,
+ * throws: falling back there would measure fewer pages without a word.
  */
-export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN): string[] {
+export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN, maxBytes = SITEMAP_MAX_BYTES): string[] {
+  const url = `${origin}/sitemap.xml`;
+  let xml: string;
   try {
-    const xml = execSync(`curl -fsS --max-time 10 ${origin}/sitemap.xml`, { encoding: 'utf8' });
-    return [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => {
-      try {
-        return new URL(m[1]).pathname;
-      } catch {
-        return m[1];
-      }
+    xml = execFileSync('curl', sitemapCurlArgs(url), {
+      encoding: 'utf8',
+      maxBuffer: maxBytes,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-  } catch {
-    return [];
+  } catch (error) {
+    const { code, status, stderr, message } = error as NodeJS.ErrnoException & { status?: number | null; stderr?: string };
+    if (code === 'ENOBUFS') {
+      throw new Error(
+        `[a11y routes] ${url} is over the read limit of ${maxBytes} bytes, so no page list was taken from it. ` +
+          `If the site really grew that large, raise SITEMAP_MAX_BYTES in tests/a11y/sitemap-routes.ts; ` +
+          `otherwise find what bloats the sitemap.`,
+      );
+    }
+    if (status === CURL_COULD_NOT_CONNECT) {
+      console.warn(
+        `[a11y routes] no site at ${origin}: ${url} was not read; ` +
+          `only the ${ENFORCED_ROUTES.size} enforced routes are used`,
+      );
+      return [];
+    }
+    const why =
+      code === 'ENOENT' ? 'curl was not found on PATH'
+      : status === CURL_UNKNOWN_HOST ? `unknown host (${stderr?.trim()})`
+      : stderr?.trim() || message;
+    throw new Error(`[a11y routes] could not read ${url}: ${why}`);
   }
+  const paths = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => {
+    try {
+      return new URL(m[1]).pathname;
+    } catch {
+      return m[1];
+    }
+  });
+  if (!xml.trimEnd().endsWith('</urlset>') || !paths.some((p) => p.startsWith('/'))) {
+    throw new Error(
+      `[a11y routes] ${url} is empty, not a sitemap or cut off (${xml.length} characters, ${paths.length} <loc> entries)`,
+    );
+  }
+  return paths;
 }
 
 /**
- * The derived gate route set: scope-C over the live sitemap. If the sitemap can't be fetched (server
- * down at collection), fall back to the enforced seed so the gate still covers the known surfaces
- * rather than silently running zero routes.
+ * The gate route set: scope-C over the live sitemap, plus every enforced route, so a short but valid
+ * sitemap never measures fewer than the enforced ones. With no site at the origin (server down at
+ * collection) only the enforced routes remain. A broken answer from a running site is not caught here.
  */
 export function gatedRoutes(origin?: string): string[] {
-  const derived = deriveScopeCRoutes(fetchSitemapPaths(origin));
-  return derived.length ? derived : [...ENFORCED_ROUTES];
+  return [...new Set([...deriveScopeCRoutes(fetchSitemapPaths(origin)), ...ENFORCED_ROUTES])];
+}
+
+/**
+ * Why a gated route's answer is not a page to check, or null when it is one. Both live gates call this:
+ * an error page has a title and a language, so the accessibility rules alone would pass it.
+ */
+export function routeAnswerProblem(path: string, status: number | undefined): string | null {
+  if (status !== undefined && status < 400) return null;
+  const got = status === undefined ? 'gives no answer' : `answers ${status}`;
+  const next = ENFORCED_ROUTES.has(path)
+    ? 'If the page was removed or renamed on purpose, change its line in ENFORCED_ROUTES in tests/a11y/sitemap-routes.ts.'
+    : 'The sitemap lists it, so the sitemap and the site disagree.';
+  return `${path} ${got}. ${next}`;
 }
 
 /**
