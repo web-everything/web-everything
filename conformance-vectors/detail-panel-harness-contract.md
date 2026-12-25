@@ -64,10 +64,21 @@ The driver's author declares these before the run, and reports them with the res
   failed read, before the next step and before it reads a key. With a part that doesn't stop,
   `loading/failure-and-retry/retry-shows-the-record` is run and can fail, but a pass does not show that the control
   works: the part can read the record by itself once reads are answered again.
+- `ownWidths`: the part's own default widths, which it uses when none of the properties of DP-1 is set: the least room,
+  in CSS pixels, at which it then draws a pane, and the least at which it then draws a drawer. The cases that `render`
+  with `own` use them. Which widths they are is the part's own. The drawer's width is less than the pane's and more than
+  one pixel: DP-1 has three forms on the web, and the room picks among them. A part whose own widths leave out a form has
+  failed those cases, and so has a part for which the author can declare none.
 - `browserBox`: whether the question is the browser's own box. The page cannot be read under it, so the driver counts
   and answers it through the browser, and says which of its two answers discards. For a case that ends with the question
   up, it reads `asked` and `asking`, keeps editing, and then reads the other keys. The cases
   `unsaved/restore-before-confirmation/back` and `back-after-a-link` have then not been run.
+
+**A driver written for an earlier form of this suite** adds these, and nothing else: it declares `ownWidths`; it handles
+`render` with `own`; it returns `panelOverList`; it reads `saysFailed` in
+`small/keyboard-table-and-reduced-motion/narrow-after-a-failure` too; it reports as failed a case whose second `close`
+finds no panel or no Close control; and it is proven again with the faulty samples added to the tables, in the first
+table with every key of a line.
 
 ## Steps
 
@@ -182,7 +193,12 @@ and `head` holds the title and the Close control.
 **For the cases of DP-1 and DP-10 to DP-12.** Nothing stands above the list, and the list fills the window from its top.
 `width` is the room of the list and the panel together; with `window`, the window is that wide and the room is narrower
 than it. With `height`, the window is that high. With `sizes`, the page sets those custom properties on the panel itself
-in place of the example values. With `lessMotion`, the reader's setting that asks for less motion is on. Two more ids
+in place of the example values. With `own` (`pane`, `drawer` or `between`), the page sets none of the three width
+properties of DP-1, on the panel or around it, and `width` is not given. For `pane` or `drawer`, the window is as wide
+as the declared own width of that form, less `less` CSS pixels. For `between`, it is
+`ownWidths.drawer + (ownWidths.pane - ownWidths.drawer) / 2` CSS pixels wide. This probes the drawer interval even
+when the declared thresholds are less than one CSS pixel apart. With `lessMotion`, the reader's setting that asks
+for less motion is on. Two more ids
 without a row: `wide`, whose content holds a wide table that the page builds in a box of its own that scrolls sideways,
 as a record table does (RT-3); and `send`, with content longer than the window, then a text field `Note` and a button
 `Send`.
@@ -207,6 +223,7 @@ keyboard (without one, that case has not been run; a keyboard drawn by the drive
 | `widthAsSet` | whether the width of the panel's box, as the browser gives it, is the value of `--detail-width`; 2 CSS pixels either way are a tolerance of the measurement (borders, rounding) |
 | `sameAsUnset` | the driver runs the same steps once more with no value for that property on the panel or around it, and returns whether the form and the width of the panel's box are the same |
 | `listCovered` | whether the box of the panel, or of its dimming, lies over any part of the box of the list |
+| `panelOverList` | whether the box of the panel itself, not of its dimming, lies over any part of the box of the list |
 | `behindDimmed` | from two pictures of the same part of the list, before the panel opened and with it open: whether it is darker. That part does not hold the row of the record shown |
 | `atSide` | from the boxes: whether the panel stands nearer to one side of the window than to the other, by more than 2 CSS pixels (a tolerance of the measurement) |
 | `atBottom` | from the boxes: whether the panel stands nearer to the bottom of the window than to the top, by more than 2 CSS pixels (a tolerance of the measurement) |
@@ -237,7 +254,15 @@ A case that has not been run is reported as not run, with the reason. It never c
 Where a case expects a step to close the panel (by a control, a key, a call or Back), the driver checks before that step
 that the panel showed a record. If it did not, the case has failed. The one exception is a `close` that follows an
 earlier `close` of the same case: with no panel, or no Close control, the driver does nothing there, goes on, and reads
-the keys.
+the keys, so that a faulty sample is graded on them too; the case has then failed, whatever they say.
+
+The model returns this step failure separately as `failed: true`; it is not an observation key and matching keys
+cannot clear it. In `__tests__/detail-panel.vectors.test.ts`, the named regression
+`second close without a panel or Close control fails despite matching final keys` covers both an ignored keep
+answer that closes the panel on the first `close`, and a Close control that disappears after that step. It also
+checks that later steps and observations still run. The named regression
+`a right part with fractional adjacent default widths fails nothing` covers all four `own` probes with each of
+the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer: 700 }`.
 
 | Key | The driver returns |
 |---|---|
@@ -310,40 +335,62 @@ the keys.
 
 ## A faulty sample for each case
 
-Prove the driver before its results are used: each sample below MUST fail its case, for the reason given. Also,
-for each key, one sample that breaks that key MUST fail: where no sample below breaks a key (`sideScroll`,
-`cutOff` and `currentRow` among them), the driver's author adds one.
+Prove the driver before its results are used: each sample below MUST fail its case, for the reason given. In the case
+of its line, a sample MUST break every one of the line's keys. It may break other keys too. Every key of every case of
+this table is in at least one line.
 
-| Rules | Vector, after `detail-panel/` | Faulty sample |
-|---|---|---|
-| DP-4, DP-8 | `back/sheet-closes-at-the-same-place` | closing draws the list again, at its top |
-| DP-4 | `history/one-back-after-several-rows` | every row chosen adds a step |
-| DP-4 | `history/back-from-a-link-inside-sheet` | in a sheet, a link inside replaces the step |
-| DP-4 | `history/back-from-a-link-inside-pane` | in a pane, a link inside replaces the step |
-| DP-4 | `history/row-after-a-link-starts-anew` | a row chosen after a link replaces only the current step |
-| DP-8 | `opening/sheet-takes-the-focus-to-the-title` | the focus lands on Close |
-| DP-8 | `opening/pane-leaves-the-focus-on-the-row` | opening a pane moves the focus to the title |
-| DP-5 | `closing/close-leaves-no-step` | Close adds a step for the list |
-| DP-5 | `closing/escape-leaves-no-step` | `Esc` goes back one step only |
-| DP-5 | `closing/press-beside-leaves-no-step` | a press beside does nothing |
-| DP-8 | `closing/focus-returns-to-the-row-came-from` | the focus goes to the row of the record shown last |
-| DP-5, DP-8 | `address/close-from-a-shared-address` | Close calls the browser's Back |
-| DP-5 | `address/close-after-a-link-shows-the-list` | Close goes back one step only |
-| DP-5 | `address/close-after-a-link-from-a-shared-address` | Close adds a step for the list |
-| DP-2 | `size/widen-keeps-the-record` | a new form opens the record again and adds a step |
-| DP-2 | `size/widen-keeps-the-record` | adds an entry and goes back |
-| DP-2 | `size/widen-and-narrow-keeps-the-record` | going back to the narrow form closes the record |
-| DP-2 | `size/widen-and-narrow-keeps-the-record` | adds an entry and goes back |
-| DP-12 | `small/large-text-on-a-narrow-screen` | the title does not wrap and pushes Close out |
-| DP-9, RV-10 | `text/written-as-text` | the title is read as markup, which makes a `b` element holding `Title` |
-| DP-9, RV-6, RV-8 | `links/refused-scheme` | a `javascript:` address is drawn as a link |
-| DP-9, RV-10 | `words/reader-message-shown-as-text` | the message is read as markup |
-| DP-9 | `words/other-error-message-not-shown` | the message of every error is shown |
-| DP-9 | `words/no-such-record` | a record that does not exist stays at "Loading" |
-| DP-9 | `words/list-usable-after-no-such-record` | after a record that is not there, the next row does not load |
-| DP-5, DP-8 | `keyboard/pane` | `Esc` in a pane does nothing |
-| DP-8 | `keyboard/drawer` | the drawer leaves the page behind reachable |
-| DP-8 | `keyboard/sheet` | the sheet leaves the page behind reachable |
+| Rules | Vector, after `detail-panel/` | Faulty sample | Keys it breaks |
+|---|---|---|---|
+| DP-4, DP-8 | `back/sheet-closes-at-the-same-place` | closing draws the list again, at its top | `listPlace` |
+| DP-4 | `back/sheet-closes-at-the-same-place` | Back is undone: the record is put back into the address | `shown`, `addressRecord` |
+| DP-8 | `back/sheet-closes-at-the-same-place` | closing leaves the focus on nothing | `focusOn` |
+| DP-4 | `history/one-back-after-several-rows` | every row chosen adds a step | `shown`, `currentRow`, `addressRecord` |
+| DP-4 | `history/one-back-after-several-rows` | the first record chosen takes the step of the list and adds none | `onPageBefore` |
+| DP-4 | `history/back-from-a-link-inside-sheet` | in a sheet, a link inside replaces the step | `shown`, `addressRecord`, `form` |
+| DP-4 | `history/back-from-a-link-inside-pane` | in a pane, a link inside replaces the step | `shown`, `addressRecord`, `form` |
+| DP-4 | `history/row-after-a-link-starts-anew` | a row chosen after a link replaces only the current step | `shown`, `addressRecord` |
+| DP-4 | `history/row-after-a-link-starts-anew` | the first record chosen takes the step of the list and adds none | `onPageBefore` |
+| DP-8 | `opening/sheet-takes-the-focus-to-the-title` | the focus lands on Close | `focusOn` |
+| DP-4 | `opening/sheet-takes-the-focus-to-the-title` | a row chosen shows another record than its own | `shown` |
+| DP-8 | `opening/pane-leaves-the-focus-on-the-row` | opening a pane moves the focus to the title | `focusOn` |
+| DP-4 | `opening/pane-leaves-the-focus-on-the-row` | a row chosen shows another record than its own | `shown` |
+| DP-5 | `closing/close-leaves-no-step` | Close adds a step for the list | `onPageBefore` |
+| DP-5 | `closing/escape-leaves-no-step` | `Esc` goes back one step only | `onPageBefore` |
+| DP-5 | `closing/press-beside-leaves-no-step` | a press beside does nothing | `onPageBefore` |
+| DP-8 | `closing/focus-returns-to-the-row-came-from` | the focus goes to the row of the record shown last | `focusOn` |
+| DP-5 | `closing/focus-returns-to-the-row-came-from` | Close calls the browser's Back | `shown`, `addressRecord` |
+| DP-5, DP-8 | `address/close-from-a-shared-address` | Close calls the browser's Back | `onPageBefore`, `stepsAdded` |
+| DP-5 | `address/close-from-a-shared-address` | closing does not close the panel | `shown`, `addressRecord` |
+| DP-8 | `address/close-from-a-shared-address` | closing leaves the focus on nothing | `focusOn` |
+| DP-5 | `address/close-after-a-link-shows-the-list` | Close goes back one step only | `shown`, `addressRecord` |
+| DP-5 | `address/close-after-a-link-shows-the-list` | closing goes back past the list, off the page | `onPageBefore` |
+| DP-5 | `address/close-after-a-link-from-a-shared-address` | Close adds a step for the list | `onPageBefore` |
+| DP-2 | `size/widen-keeps-the-record` | a new form opens the record again and adds a step | `stepsAdded`, `entriesAdded` |
+| DP-2 | `size/widen-keeps-the-record` | adds an entry and goes back | `entriesAdded` |
+| DP-2 | `size/widen-keeps-the-record` | a change of size closes the record | `shown`, `form` |
+| DP-2 | `size/widen-and-narrow-keeps-the-record` | going back to the narrow form closes the record | `shown`, `form`, `stepsAdded` |
+| DP-2 | `size/widen-and-narrow-keeps-the-record` | adds an entry and goes back | `entriesAdded` |
+| DP-12 | `small/large-text-on-a-narrow-screen` | the title does not wrap and pushes Close out | `closeInSight` |
+| DP-12 | `small/large-text-on-a-narrow-screen` | something is wider than a narrow window | `sideScroll` |
+| DP-12 | `small/large-text-on-a-narrow-screen` | a text is cut off with no way to reach it | `cutOff` |
+| DP-9, RV-10 | `text/written-as-text` | the title is read as markup, which makes a `b` element holding `Title` | `text`, `noElementFromText` |
+| RV-10 | `text/written-as-text` | the trail, the state and the content are also read into elements beside their text | `noElementFromText` |
+| DP-9, RV-6, RV-8 | `links/refused-scheme` | a `javascript:` address is drawn as a link | `unsafeLinks`, `saysNotAllowed` |
+| RV-8 | `links/refused-scheme` | a refused link loses its words | `text` |
+| DP-9, RV-10 | `words/reader-message-shown-as-text` | the message is read as markup | `text`, `noElementFromText` |
+| RV-10 | `words/reader-message-shown-as-text` | the message is shown as text and also read into an element beside it | `noElementFromText` |
+| DP-9 | `words/other-error-message-not-shown` | the message of every error is shown | `noText` |
+| DP-9 | `words/other-error-message-not-shown` | a failed read stays at loading | `stillLoading` |
+| DP-9 | `words/no-such-record` | a record that does not exist stays at "Loading" | `saysNotThere`, `stillLoading` |
+| DP-9 | `words/list-usable-after-no-such-record` | after a record that is not there, the next row does not load | `shown`, `addressRecord` |
+| DP-5, DP-8 | `keyboard/pane` | `Esc` in a pane does nothing | `shown` |
+| DP-8 | `keyboard/pane` | closing draws the rows anew, so that the focus falls to nothing | `focusOn` |
+| DP-8 | `keyboard/drawer` | the drawer leaves the page behind reachable | `focusBehind` |
+| DP-5 | `keyboard/drawer` | closing does not close the panel | `shown` |
+| DP-8 | `keyboard/drawer` | closing leaves the focus on nothing | `focusOn` |
+| DP-8 | `keyboard/sheet` | the sheet leaves the page behind reachable | `focusBehind` |
+| DP-5 | `keyboard/sheet` | closing does not close the panel | `shown` |
+| DP-8 | `keyboard/sheet` | closing leaves the focus on nothing | `focusOn` |
 
 ### The cases of DP-7 and DP-9
 
@@ -622,7 +669,11 @@ As above.
 | a value that is no length is read as not a number, so that no room is wide enough | `forms/container-and-property-boundaries/pane-width-that-is-no-length-in-a-wide-room`, `forms/container-and-property-boundaries/drawer-width-that-is-no-length-in-a-wide-room` | `sameAsUnset` |
 | the pane lies over the list and dims it | `forms/coverage-and-sheet-height/pane-covers-nothing` | `listCovered`, `behindDimmed` |
 | nothing behind is dimmed | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side`, `forms/coverage-and-sheet-height/sheet-from-the-bottom` | `behindDimmed` |
-| the drawer stands beside the list | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side` | `listCovered` |
+| the drawer stands beside the list | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side` | `listCovered`, `panelOverList` |
+| a drawer and a sheet stand clear of the list and only their dimming lies over it | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side`, `forms/coverage-and-sheet-height/sheet-from-the-bottom` | `panelOverList` |
+| a part with no width of its own: with none given, no room is wide enough | `forms/container-and-property-boundaries/no-width-given-just-under-the-own-pane-width`, `forms/container-and-property-boundaries/no-width-given-at-the-own-pane-width`, `forms/container-and-property-boundaries/no-width-given-at-the-own-drawer-width` | `form` |
+| a part with no width of its own: with none given, every room is wide enough | `forms/container-and-property-boundaries/no-width-given-just-under-the-own-pane-width`, `forms/container-and-property-boundaries/no-width-given-just-under-the-own-drawer-width` | `form` |
+| a failed read stays at loading | `small/keyboard-table-and-reduced-motion/narrow-after-a-failure` | `saysFailed` |
 | a drawer and a sheet stand in the middle of the window | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side`, `forms/coverage-and-sheet-height/sheet-from-the-bottom` | `atSide`, `atBottom` |
 | the sheet is as high as the window | `forms/coverage-and-sheet-height/short-record`, `forms/coverage-and-sheet-height/long-record-in-a-low-window` | `blankBelow`, `listStripInSight` |
 | the panel has no role | `accessibility/roles-names-current-row/pane`, `accessibility/roles-names-current-row/drawer`, `accessibility/roles-names-current-row/sheet` | `panelRole` |
@@ -730,7 +781,7 @@ The rules do not decide these, so no case asks for them:
 
 These have no vector here either, so a passing run says nothing about them:
 
-- **DP-1:** what the part's own default widths are (they are the part's own), a width given in another unit than CSS
+- **DP-1:** which widths the part has of its own (the cases ask only that it has them), a width given in another unit than CSS
   pixels, a property changed while a record is open, how tall the strip of the list must be, a sheet that is up to 96 CSS
   pixels taller than its content (the tolerance of `blankBelow`), and another platform's page of its own;
 - **DP-2:** the drawer as the form before or after a change of size; where the focus goes when a form that covers takes

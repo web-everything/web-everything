@@ -13,7 +13,10 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 /** The keys of the case that do not come out as expected. */
 function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
-  return keysOf(v).filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key]));
+  return [
+    ...(got.failed === true ? ['failed'] : []),
+    ...keysOf(v).filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key])),
+  ];
 }
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../detail-panel-harness-contract.md');
@@ -30,7 +33,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(274);
+    expect(cases).toHaveLength(278);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -48,6 +51,8 @@ describe('detail panel cases on the model', () => {
     ['keeps what is shown on a Forward', { forwardStays: true }, null],
     ['puts the list under a shared record', { listUnderShared: true }, null],
     ['gets no focus from a click', { clickGivesNoFocus: true }, null],
+    ['makes no touch gestures', { noTouch: true }, /^gestures\/control-handle-and-edges\/(sheet-from-the-left-edge|sheet-from-the-right-edge|drawer-from-the-bottom-edge)$/],
+    ['has other widths of its own', { otherOwnWidths: true }, null],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
     const skipped: string[] = [];
@@ -60,6 +65,37 @@ describe('detail panel cases on the model', () => {
     expect(missed).toEqual([]);
     expect(skipped).toEqual(cases.map((v) => short(v.id)).filter((id) => notRun?.test(id)));
   });
+
+  it.each([{ pane: 960, drawer: 959.5 }, { pane: 700.5, drawer: 700 }])(
+    'a right part with fractional adjacent default widths fails nothing: $pane/$drawer', (ownWidths) => {
+      const defaults = cases.filter((v) => short(v.id).includes('/no-width-given-'));
+      expect(defaults).toHaveLength(4);
+      for (const v of defaults) {
+        const got = runVector(v, undefined, { ownWidths });
+        expect(got).not.toBe('not-run');
+        expect(broken(v, got as Record<string, unknown>), v.id).toEqual([]);
+      }
+    },
+  );
+
+  it.each(['keepIgnored', 'closeControlGone'] as const)(
+    'second close without a panel or Close control fails despite matching final keys: %s', (fault) => {
+      const source = cases.find((v) => short(v.id) === 'unsaved/navigation-outcomes/close-keep-then-discard')!;
+      // Keep through the first answer; the next Close must be skipped when its target is absent.
+      const steps = (source.steps as Array<{ do: string }>).slice(0, 5);
+      const before = runVector({ ...source, steps }, fault) as Record<string, unknown>;
+      expect(before.failed).toBe(false);
+      const record = fault === 'keepIgnored' ? null : '2';
+      expect(before).toMatchObject({ shown: record, addressRecord: record, asked: 1 });
+      const expectKeys = { shown: record, addressRecord: record, asked: 1, filterInList: 'after' };
+      const v = { ...source, steps: [...steps, { do: 'close', with: 'Close' }, { do: 'type', into: 'filter', text: 'after' }],
+        expect: expectKeys, observeVia: Object.keys(expectKeys) };
+      const got = runVector(v, fault) as Record<string, unknown>;
+      expect(got).toMatchObject(expectKeys);
+      expect(got.failed).toBe(true);
+      expect(broken(v, got)).toEqual(['failed']);
+    },
+  );
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect([...new Set(lines.map((line) => line.words))].sort()).toEqual(Object.keys(samples).sort());
@@ -90,14 +126,14 @@ describe('detail panel cases on the model', () => {
       return { way: quoted(way)[0], words, where: quoted(where)[0], instead: instead === 'the same' ? null : instead, keys: quoted(keys) };
     });
 
-  /** The first table of faulty samples: it names no keys. */
+  /** The first table of faulty samples: one case to a line. */
   const earlier = contract
     .slice(contract.indexOf('## A faulty sample for each case'), contract.indexOf('### The cases of DP-7 and DP-9'))
     .split('\n')
     .filter((line) => line.startsWith('| ') && !line.startsWith('| Rules'))
     .map((line) => {
-      const [, , where, words] = line.split('|').map((cell) => cell.trim());
-      return { where: where.replace(/`/g, ''), words };
+      const [, , where, words, keys] = line.split('|').map((cell) => cell.trim());
+      return { where: where.replace(/`/g, ''), words, keys: [...keys.matchAll(/`([^`]+)`/g)].map((m) => m[1]) };
     });
   const older = (name: string) => detailPanelSuite.vectors.find((one) => short(one.id) === name)!;
 
@@ -120,7 +156,8 @@ describe('detail panel cases on the model', () => {
       const sample = runVector(v, earlierSamples[line.words], kind);
       if (sample === 'not-run') continue;
       if (!row?.instead) {
-        if (!broken(v, sample).length) left.push(`${line.words} | ${line.where}`);
+        const missed = line.keys.filter((key) => !broken(v, sample).includes(key));
+        if (!line.keys.length || missed.length) left.push(`${line.words} | ${line.where} | ${missed.join(' ')}`);
         continue;
       }
       // The line's sample is no fault this way, and the row's own one is.
@@ -130,6 +167,16 @@ describe('detail panel cases on the model', () => {
       if (!row.keys.length || missed.length) left.push(`${row.instead} | ${line.where} | ${missed.join(' ')}`);
     }
     expect(left).toEqual([]);
+  });
+
+  it('every key of every case of the first table is broken by a line of its own', () => {
+    const names = [...new Set(earlier.map((line) => line.where))];
+    const left = names.flatMap((name) => keysOf(older(name))
+      .filter((key) => !earlier.some((line) => line.where === name && line.keys.includes(key)))
+      .map((key) => `${name} ${key}`));
+    // A case that no line names is a case that no sample has to fail.
+    const unnamed = detailPanelSuite.vectors.filter((v) => !cases.includes(v) && !names.includes(short(v.id)));
+    expect([...left, ...unnamed.map((v) => short(v.id))]).toEqual([]);
   });
 
   it('every row of the differences belongs to a line', () => {

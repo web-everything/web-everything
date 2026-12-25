@@ -506,6 +506,12 @@ const layout = [
   ...([['just-under-the-pane-width', 1099, 'drawer'], ['at-the-pane-width', 1100, 'pane'],
     ['just-under-the-drawer-width', 799, 'sheet'], ['at-the-drawer-width', 800, 'drawer']] as const).map(([name, width, form]) =>
     boundary(name, 'DP-1', open2(width, { sizes: OWN_WIDTHS }), { form })),
+  boundary('no-width-given-just-under-the-own-pane-width', 'DP-1',
+    [{ do: 'render', own: 'between' }, choose('2')], { form: 'drawer' }),
+  ...([['at-the-own-pane-width', 'pane', 0, 'pane'],
+    ['just-under-the-own-drawer-width', 'drawer', 1, 'sheet'], ['at-the-own-drawer-width', 'drawer', 0, 'drawer']] as const)
+    .map(([name, own, less, form]) =>
+      boundary(`no-width-given-${name}`, 'DP-1', [{ do: 'render', own, less }, choose('2')], { form })),
   boundary('pane-takes-the-width-given', 'DP-1', open2(1400, { sizes: { '--detail-width': '520px' } }), { widthAsSet: true }),
   boundary('drawer-takes-the-width-given', 'DP-1', open2(900, { sizes: { '--detail-width': '520px' } }), { widthAsSet: true }),
   ...([['pane-width-that-is-no-length', 390, '--detail-pane-min'], ['drawer-width-that-is-no-length', 390, '--detail-drawer-min'],
@@ -516,8 +522,9 @@ const layout = [
     boundary(name, 'DP-1', open2(width, { sizes: { [property]: 'wide' } }), { shown: '2', sameAsUnset: true })),
 
   coverage('pane-covers-nothing', 'DP-1', open2(1400), { shown: '2', listCovered: false, behindDimmed: false }),
-  coverage('drawer-over-the-list-from-the-side', 'DP-1', open2(900), { listCovered: true, behindDimmed: true, atSide: true }),
-  coverage('sheet-from-the-bottom', 'DP-1', open2(390), { behindDimmed: true, atBottom: true }),
+  coverage('drawer-over-the-list-from-the-side', 'DP-1', open2(900),
+    { listCovered: true, panelOverList: true, behindDimmed: true, atSide: true }),
+  coverage('sheet-from-the-bottom', 'DP-1', open2(390), { panelOverList: true, behindDimmed: true, atBottom: true }),
   coverage('short-record', 'DP-1', [page(390, { record: 'plain' })], { shown: 'plain', blankBelow: false, listStripInSight: true }),
   coverage('long-record-in-a-low-window', 'DP-1', open2(390, { height: 320 }), { shown: '2', listStripInSight: true }),
 
@@ -536,7 +543,7 @@ const layout = [
 
   small('narrow-full-record', 'DP-12', [narrow({ record: 'full' })], fits),
   small('narrow-after-a-link', 'DP-12', [narrow(), choose('4'), follow], fits),
-  small('narrow-after-a-failure', 'DP-12', [narrow(), reading('failing'), choose('3')], fits),
+  small('narrow-after-a-failure', 'DP-12', [narrow(), reading('failing'), choose('3')], { saysFailed: true, ...fits }),
   small('narrow-question', 'DP-12, DP-7', [narrow(), choose('2'), type('new words'), close('Close')],
     { asking: true, sideScroll: false, cutOff: false }),
   small('wide-table-narrow', 'DP-12', [narrow({ record: 'wide' })], { sideScroll: false, tableReached: true }),

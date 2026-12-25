@@ -38,7 +38,9 @@ export type Fault =
   | 'byWindow' | 'roomOnce' | 'fixedBreaks' | 'offByOne' | 'fixedWidth' | 'invalidAsZero' | 'paneOver' | 'noDim'
   | 'drawerBeside' | 'inTheMiddle' | 'sheetFull' | 'noRole' | 'notModal' | 'paneModal' | 'nameFixed' | 'nameStale'
   | 'nameWaits' | 'noCurrent' | 'oldCurrent' | 'currentAfterClose' | 'currentAsPage' | 'closeSymbol' | 'tooWide'
-  | 'clipped' | 'closePushed' | 'tableClipped' | 'underKeyboard' | 'alwaysMoves' | 'deadHandle' | 'edgeDrags' | 'noLengthNeverWide';
+  | 'clipped' | 'closePushed' | 'tableClipped' | 'underKeyboard' | 'alwaysMoves' | 'deadHandle' | 'edgeDrags' | 'noLengthNeverWide'
+  | 'noOwnWidth' | 'ownWidthZero' | 'dimmedBeside' | 'markupBeside' | 'messageBeside' | 'rowTakesListStep'
+  | 'rowsRedrawn' | 'closeControlGone';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -55,6 +57,12 @@ export interface Kind {
   listUnderShared?: boolean;
   /** Runs in a browser where a click gives a link or a button no focus. */
   clickGivesNoFocus?: boolean;
+  /** The driver makes no touch gestures. */
+  noTouch?: boolean;
+  /** Its own default widths are not those of the rule page's example. */
+  otherOwnWidths?: boolean;
+  /** Explicit declared defaults, including fractional adjacent breakpoints. */
+  ownWidths?: { pane: number; drawer: number };
 }
 
 type Step = Record<string, any> & { do: string };
@@ -124,6 +132,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   if (kind.noDrag && steps.some((step) => step.do === 'close' && step.with === 'drag')) return 'not-run';
   if (kind.noDevice && steps.some((step) => step.do === 'dismiss' || step.do === 'keyboard-up')) return 'not-run';
   if (kind.readsAhead && steps.some((step) => step.do === 'load')) return 'not-run';
+  if (kind.noTouch && steps.some((step) => step.do === 'swipe')) return 'not-run';
+  /** The part's own default widths, which its driver declares. */
+  const ownWidths = kind.ownWidths ?? (kind.otherOwnWidths ? { pane: 1040, drawer: 640 } : { pane: 960, drawer: 700 });
 
   const history: Entry[] = [];
   let at = 0;
@@ -136,6 +147,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const messages = new Set<Message>();
   let asked = 0;
   let asking = false;
+  let closeControl = true;
+  let failed = false;
   let goOn = () => {};
   let readsAfterTyping = 0;
   let base: Array<string | null> = [null, null];
@@ -193,6 +206,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   /** After closing: where the focus goes, and how far the list scrolls. */
   const returnFocus = (was: string | null) => {
     if (was === null) return;
+    if (f('rowsRedrawn')) { focus = 'nothing'; return; }
     if (readerScrolled && f('listPutBack')) listMoved = true;
     if (!(width < 960 || inPanel() || focus === 'nothing' || f('focusAlways'))) {
       if (f('scrollAlways')) listMoved = true;
@@ -280,7 +294,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       if (!f('noneLoads')) answer(id, f('noneFails') ? 'failure' : 'nobody');
     } else {
       if (how === 'later' && f('nodeAsText')) nodeKept = false;
-      answer(id, id === 'nobody' ? 'nobody' : mode === 'failing' ? 'failure' : 'record');
+      answer(id, id === 'nobody' ? 'nobody' : mode === 'failing' || id === 'broken' ? 'failure' : 'record');
     }
   };
   const show = (id: string) => {
@@ -364,7 +378,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       return show(id);
     }
     if (open && f('secondOnRow')) panels = 2;
-    if (!open || f('rowAdds')) push(id);
+    if (!open && f('rowTakesListStep')) history[at].id = id;
+    else if (!open || f('rowAdds')) push(id);
     else history.splice((at = shared() ? 1 : 2), history.length, entry(id));
     if (open && f('addsAndGoesBack')) { push(id); at -= 1; }
     if (open && f('rowStays')) return;
@@ -442,8 +457,10 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     const before = shown;
     switch (step.do) {
       case 'render':
-        width = firstRoom = step.width;
-        windowWidth = step.window ?? step.width;
+        width = firstRoom = step.own === 'between'
+          ? ownWidths.drawer + (ownWidths.pane - ownWidths.drawer) / 2
+          : step.own ? ownWidths[step.own as 'pane' | 'drawer'] - step.less : step.width;
+        windowWidth = step.window ?? width;
         sizes = step.sizes ?? {};
         prefixGiven = step.prefix !== undefined;
         prefix = step.prefix ?? 'item-';
@@ -485,6 +502,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         guard(follow);
         break;
       case 'close':
+        if (shown === null || ((step.with === 'Close' || step.with === 'Close-by-keyboard') && !closeControl)) {
+          failed = true;
+          break;
+        }
+        if (f('closeControlGone')) closeControl = false;
         if ((step.with === 'Close' && !kind.clickGivesNoFocus) || step.with === 'Close-by-keyboard') focus = 'close';
         if (step.with === 'Escape') {
           if (f('alwaysAsks')) ask(leave);
@@ -681,8 +703,13 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   };
   const room = f('byWindow') ? windowWidth : f('roomOnce') ? firstRoom : width;
   const over = f('offByOne') ? 1 : 0;
-  const form = shown === null ? 'closed' : room >= length('--detail-pane-min', 960) + over ? 'pane'
-    : room >= length('--detail-drawer-min', 700) + over ? 'drawer' : 'sheet';
+  /** With no property set by the page, the part's own default counts, if it has one that works. */
+  const least = (name: string, own: number) => {
+    if (!steps[0]?.own) return length(name, own);
+    return f('noOwnWidth') ? Infinity : f('ownWidthZero') ? 0 : own;
+  };
+  const form = shown === null ? 'closed' : room >= least('--detail-pane-min', ownWidths.pane) + over ? 'pane'
+    : room >= least('--detail-drawer-min', ownWidths.drawer) + over ? 'drawer' : 'sheet';
   const followed = steps.some((step) => ['follow', 'back'].includes(step.do))
     || steps.filter((step) => step.do === 'choose').length > 1;
   const layoutKeys = {
@@ -691,6 +718,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     sameAsUnset: !((f('invalidAsZero') || (f('noLengthNeverWide') && width >= 800))
       && Object.values(sizes).some((value) => !/^\d+px$/.test(value))),
     listCovered: f('paneOver') || (form !== 'pane' && !f('drawerBeside')),
+    panelOverList: f('paneOver') || (form !== 'pane' && !f('drawerBeside') && !f('dimmedBeside')),
     behindDimmed: f('paneOver') || (form !== 'pane' && !f('noDim')),
     atSide: !f('inTheMiddle'),
     atBottom: !f('inTheMiddle'),
@@ -728,11 +756,13 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       text: wanted<string>('text').filter((words) => !(f('titleAsMarkup') && words === '<b>Title</b>') && !f('messageAsMarkup')),
     } : {}),
     noElementFromText: wanted<string>('noElementFromText')
-      .filter((tag) => !(f('titleAsMarkup') && tag === 'b') && !(f('messageAsMarkup') && tag === 'em')),
+      .filter((tag) => !(f('titleAsMarkup') && tag === 'b') && !(f('messageAsMarkup') && tag === 'em')
+        && !(f('markupBeside') && ['s', 'u', 'img'].includes(tag)) && !(f('messageBeside') && tag === 'em')),
     noText: wanted<string>('noText').filter(() => !f('showsAllErrors')),
   };
 
   return {
+    failed,
     ...linkKeys,
     ...elementKeys,
     ...layoutKeys,
@@ -813,6 +843,20 @@ export const earlierSamples: Record<string, Fault> = {
   '`Esc` in a pane does nothing': 'escNothing',
   'the drawer leaves the page behind reachable': 'behindReachable',
   'the sheet leaves the page behind reachable': 'behindReachable',
+  'the trail, the state and the content are also read into elements beside their text': 'markupBeside',
+  'the message is shown as text and also read into an element beside it': 'messageBeside',
+  'Back is undone: the record is put back into the address': 'backUndone',
+  'closing leaves the focus on nothing': 'focusLost',
+  'the first record chosen takes the step of the list and adds none': 'rowTakesListStep',
+  'a row chosen shows another record than its own': 'wrongRow',
+  'closing does not close the panel': 'closeNothing',
+  'a change of size closes the record': 'sizeCloses',
+  'something is wider than a narrow window': 'tooWide',
+  'a text is cut off with no way to reach it': 'clipped',
+  'a refused link loses its words': 'losesWords',
+  'a failed read stays at loading': 'failStaysLoading',
+  'closing goes back past the list, off the page': 'leavesPage',
+  'closing draws the rows anew, so that the focus falls to nothing': 'rowsRedrawn',
 };
 
 /** The faulty samples of the driver contract, by the words of their line. */
@@ -1001,6 +1045,9 @@ export const samples: Record<string, Fault> = {
   'the pane lies over the list and dims it': 'paneOver',
   'nothing behind is dimmed': 'noDim',
   'the drawer stands beside the list': 'drawerBeside',
+  'a drawer and a sheet stand clear of the list and only their dimming lies over it': 'dimmedBeside',
+  'a part with no width of its own: with none given, no room is wide enough': 'noOwnWidth',
+  'a part with no width of its own: with none given, every room is wide enough': 'ownWidthZero',
   'a drawer and a sheet stand in the middle of the window': 'inTheMiddle',
   'the sheet is as high as the window': 'sheetFull',
   'the panel has no role': 'noRole',
