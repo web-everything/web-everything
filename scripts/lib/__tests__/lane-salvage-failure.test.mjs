@@ -69,6 +69,68 @@ const work = () => {
   writeFileSync(join(lane, 'new.txt'), 'untracked\n'.repeat(5000));
 };
 
+describe('worktree artifact names', () => {
+  it('saves clean worktrees whose sanitized names collide alongside dirty lane work', () => {
+    work();
+    for (const name of ['fix+1', 'fix_1']) {
+      git(lane, 'worktree', 'add', '-q', '--detach', join(lane, '.claude/worktrees', name), 'origin/main');
+    }
+    const rec = save();
+    expect(rec.patches).toHaveLength(3);
+    expect(new Set(rec.patches).size).toBe(3);
+    for (const patch of rec.patches.slice(1)) expect(readFileSync(patch, 'utf8')).toBe('');
+    expect(save(later(60)).outDir).toBe(rec.outDir);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('preserves distinct patches, unpushed lists and bundled refs for punctuation, encoded and nested names', () => {
+    const names = [
+      'fix+1', 'fix_1', 'fix%2B1', 'group/fix', 'group_fix', 'quote\'!', 'quote__',
+      'caf\u00e9', 'caf_', 'tilde~', 'tilde_', 'dots..', `long${'+'.repeat(100)}`,
+    ];
+    for (const name of names) {
+      const wt = join(lane, '.claude/worktrees', name);
+      git(lane, 'worktree', 'add', '-q', '--detach', wt, 'origin/main');
+      writeFileSync(join(wt, 'a.txt'), `committed ${name}\n`);
+      git(wt, 'commit', '-qam', `worktree ${name}`);
+      writeFileSync(join(wt, 'a.txt'), `dirty ${name}\n`);
+    }
+    const rec = save();
+    expect(new Set(rec.patches).size).toBe(names.length + 1);
+    expect(new Set(rec.refs).size).toBe(names.length * 2);
+    const check = join(root, 'check');
+    execFileSync('git', ['clone', '-q', origin, check], { stdio: 'ignore' });
+    git(check, 'fetch', '-q', rec.bundle, 'refs/salvage/*:refs/salvage/*');
+    for (const name of names) {
+      const i = rec.snapshots.findIndex((s) => s.worktree === name);
+      const s = rec.snapshots[i];
+      expect(readFileSync(rec.patches[i].replace('.uncommitted.patch', '.unpushed.txt'), 'utf8')).toContain(`worktree ${name}`);
+      expect(git(check, 'show', `${s.wipSha}:a.txt`)).toBe(`dirty ${name}`);
+      git(check, 'checkout', '-q', '--detach', s.headSha);
+      git(check, 'apply', '--index', rec.patches[i]);
+      expect(git(check, 'write-tree')).toBe(git(check, 'rev-parse', `${s.wipSha}^{tree}`));
+      git(check, 'apply', '--reverse', '--index', rec.patches[i]);
+    }
+    expect(save(later(60)).outDir).toBe(rec.outDir);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('preserves local branch refs whose sanitized names collide', () => {
+    const commits = ['fix+1', 'fix_1'].map((name) => {
+      const sha = git(lane, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', name);
+      git(lane, 'update-ref', `refs/heads/${name}`, sha);
+      return sha;
+    });
+    const rec = save(NOW, { includeLocalBranches: true });
+    expect(new Set(rec.refs).size).toBe(2);
+    const check = join(root, 'check');
+    execFileSync('git', ['clone', '-q', origin, check], { stdio: 'ignore' });
+    git(check, 'fetch', '-q', rec.bundle, 'refs/salvage/*:refs/salvage/*');
+    for (const sha of commits) expect(git(check, 'cat-file', '-t', sha)).toBe('commit');
+    expect(save(later(60), { includeLocalBranches: true }).outDir).toBe(rec.outDir);
+  });
+});
+
 describe('a patch larger than the buffer', () => {
   it('is saved whole, applies with git apply and gives the same tree', () => {
     work();
@@ -580,7 +642,7 @@ describe('content that is already saved', () => {
     const tree = git(lane, 'rev-parse', 'origin/main^{tree}');
     git(lane, 'update-ref', 'refs/heads/side', git(lane, 'commit-tree', tree, '-p', 'origin/main', '-m', 'side only'));
     expect(save(later(60), { includeLocalBranches: true }).outDir).not.toBe(first.outDir);
-    expect(save(later(120), { includeLocalBranches: true }).refs.some((r) => r.endsWith('-ref-heads_side'))).toBe(true);
+    expect(save(later(120), { includeLocalBranches: true }).refs.some((r) => r.endsWith('-ref-heads%2Fside'))).toBe(true);
     expect(rows()).toHaveLength(2);
     // The same branch name on another commit is other content.
     git(lane, 'update-ref', 'refs/heads/side', git(lane, 'commit-tree', tree, '-p', 'origin/main', '-m', 'side again'));

@@ -83,7 +83,7 @@ export function salvageStamp(date) {
 
 /** PURE: the salvage ref pair for a lane (or one of its worktrees). Same shape as the manual salvage's refs. */
 export function salvageRefNames({ lane, stamp, worktree = null }) {
-  const safeWt = worktree ? String(worktree).replace(/[^A-Za-z0-9._-]/g, '_') : null;
+  const safeWt = worktree ? salvageSlug(worktree) : null;
   const base = `refs/salvage/lane-${lane}-${stamp}${safeWt ? `-wt-${safeWt}` : ''}`;
   return { head: `${base}-head`, wip: `${base}-wip` };
 }
@@ -552,7 +552,14 @@ export function nestedGitMeta(repoDir) {
  *  (`salvage-index.mjs`), so a reused save keeps at least 13 more days. */
 export const SALVAGE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-const worktreeSlug = (name) => String(name).replace(/[^A-Za-z0-9._-]/g, '_');
+/** Keep ordinary names; escape separators and percent signs without collapsing distinct inputs. The digest
+ *  fallback bounds file names; `%h` cannot begin a percent encoding, so its namespace is separate. */
+function salvageSlug(name) {
+  const text = String(name);
+  const encoded = encodeURIComponent(text).replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/\.\./g, '%2E%2E'); // `..` is also forbidden inside a git ref component.
+  return encoded.length <= 180 ? encoded : `%h${textSha256(text)}`;
+}
 
 /** A file's sha256, read in blocks (a patch can be far larger than a string may be). */
 function fileSha256(path) {
@@ -645,7 +652,7 @@ function isCompleteSave(row, { dir, lane, salvageRoot, pool, snapshots, bundled,
     const i = row.snapshots.findIndex((o) => o.worktree === worktree);
     const old = row.snapshots[i];
     if (!old || old.headSha !== s.headSha || !old.wipSha !== !s.wipSha) return false;
-    const p = worktree ? `${prefix}.wt-${worktreeSlug(worktree)}` : prefix;
+    const p = worktree ? `${prefix}.wt-${salvageSlug(worktree)}` : prefix;
     const patch = `${p}.uncommitted.patch`;
     if (row.patches[i] !== patch || !lstatSync(patch).isFile() || !lstatSync(`${p}.unpushed.txt`).isFile()) return false;
     if (fileSha256(patch) !== row.patchSha256[i]) return false;
@@ -756,7 +763,7 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
   // Each is named by the suffix its ref takes after `refs/salvage/lane-N-<stamp>`.
   const bundled = [];
   for (const s of snapshots) {
-    const wt = s.worktree ? `-wt-${worktreeSlug(s.worktree)}` : '';
+    const wt = s.worktree ? `-wt-${salvageSlug(s.worktree)}` : '';
     if (s.aheadCount > 0) bundled.push({ suffix: `${wt}-head`, sha: s.headSha });
     if (s.wipSha) bundled.push({ suffix: `${wt}-wip`, sha: s.wipSha, tree: s.wipTree });
   }
@@ -769,7 +776,7 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
       let unique = 0;
       try { unique = Number(git(dir, ['rev-list', '--count', sha, '--not', '--remotes']).trim()) || 0; } catch { unique = 0; }
       if (!unique || bundled.some((r) => r.sha === sha)) continue;
-      const local = { suffix: `-ref-${ref.replace(/^refs\//, '').replace(/[^A-Za-z0-9._-]/g, '_')}`, sha };
+      const local = { suffix: `-ref-${salvageSlug(ref.replace(/^refs\//, ''))}`, sha };
       localRefs.push(local);
       bundled.push(local);
     }
@@ -853,7 +860,7 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
     }
   }
   const patches = snapshots.map((s) => {
-    const p = s.worktree ? `${prefix}.wt-${worktreeSlug(s.worktree)}` : prefix;
+    const p = s.worktree ? `${prefix}.wt-${salvageSlug(s.worktree)}` : prefix;
     writePatch(dir, `${p}.uncommitted.patch`, s.headSha, s.wipSha);
     writeFileSync(`${p}.unpushed.txt`, s.unpushed);
     return `${p}.uncommitted.patch`;
