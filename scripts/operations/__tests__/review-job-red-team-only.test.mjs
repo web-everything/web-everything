@@ -14,7 +14,7 @@ import * as jobModule from '../review-job.mjs';
 import { cachedClaudeAgents } from '../../lib/claude-agents-cache.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { hostname, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { planRedTeamOnSkip, redTeamSkipNeedsSettlement, runRedTeamOnSkip, planRedTeamRecovery, abandonStaleRedTeamRun, recoveryProbe, clearedPassStateRefusal } from '../../lib/review-red-team-on-skip.mjs';
 import { redTeamForHead, redTeamMarker } from '../../lib/red-team-gate.mjs';
@@ -3246,7 +3246,7 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
     const status = JSON.parse(readFileSync(f.path, 'utf8'));
     // No process has this pid, so the planner's own probe reads it as gone.
     Object.assign(status, { status: state === 'running after a completed seat' ? 'running' : state.split(' ')[0],
-      result: null, pid: DEAD_PID, host: hostname(), pidNamespace: 'fixture-namespace', pidStart: 'fixture-start' });
+      result: null, pid: DEAD_PID, host: recoveryProbe().host, pidNamespace: 'fixture-namespace', pidStart: 'fixture-start' });
     delete status.retryCount;
     writeFileSync(f.path, JSON.stringify(status));
     f.controls.seats.length = 0;
