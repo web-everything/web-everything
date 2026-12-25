@@ -304,12 +304,27 @@ describe('detail panel cases on the model', () => {
     const section = rulePage.slice(rulePage.indexOf('<h3 id="detail-panel-promise">'),
       rulePage.indexOf('<h3 id="master-detail-coordinator">'));
     const BLOCK = /<(li|p)\b[^>]*>([\s\S]*?)<\/\1>/g;
-    const plain = (html: string) => html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    const plain = (html: string) => {
+      // Template content stays inert; the extracted text is only used in comparisons.
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      return (template.content.textContent ?? '').replace(/\s+/g, ' ').trim();
+    };
     const promises = [...map.page.flatMap((block) => block.promises), ...map.shared];
     const named = (entries: Promised[]) => entries.flatMap((entry) => entry.cases ?? []);
     const all = detailPanelSuite.vectors.map((v) => short(v.id));
     /** Where to go when a check fails. */
     const at = (entry: string) => `detail-panel.coverage.json, ${entry}`;
+
+    it.each([
+      ['nested markup and whitespace', '<p> Reader <strong>always</strong>\n gets words. </p>', 'Reader always gets words.'],
+      ['a quoted greater-than sign', '<span title="one > zero">Reader</span>', 'Reader'],
+      ['an unfinished tag', '<span>Reader</span><span', 'Reader'],
+      ['a comment containing a greater-than sign', '<!-- omitted > words -->Reader', 'Reader'],
+      ['character references', '<p>Reader &amp; writer &#60;example&#62;</p>', 'Reader & writer <example>'],
+    ])('extracts the rule page text with %s', (_, html, text) => {
+      expect(plain(html)).toBe(text);
+    });
 
     it('lists the words of the page, all of them and no others', () => {
       const blocks = [...section.matchAll(BLOCK)].map((match) => plain(match[2]));
