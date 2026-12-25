@@ -4,6 +4,7 @@ kind: story
 size: 3
 parent: "5488"
 status: open
+blockedBy: ["5482"]
 scope: ["we:scripts/longshore-entry.mjs", "we:scripts/__tests__/longshore-entry.test.mjs"]
 dateOpened: "2026-10-08"
 tags: []
@@ -21,7 +22,3 @@ plateau-app's drain shell and dev panel import WE files by deep path (drain-lock
 ## Non-goals
 
 - [N1] Moving the drain shell or changing its behaviour.
-
-## Blocker dropped (2026-12-25)
-
-The split route 5482 belongs to is overtaken. This card only gives Plateau one declared file to import instead of deep paths. Whether Plateau still needs that once the old delivery code goes is for Plateau to say.

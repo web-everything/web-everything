@@ -16,6 +16,7 @@ tags: []
 
 - [A1] **Executable**: one command compares each of the five flavours with its real system by fuzzy pixels and by structure, and fails when the reference for a flavour is missing.
 - [A2] **Executable**: each gap list under we:reports/ records the comparison result for button, input and card.
+- [A3] **Executable**: the check also fails as out of date when a target system has a newer release than the one last compared, so parity is rechecked release by release (from 1226).
 
 ## Non-goals
 

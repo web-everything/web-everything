@@ -355,4 +355,5 @@ Also takes the demands of 2729 (what waits on what, ranked), as written in backl
 - Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
 - Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
 - A change to the approved look is an explicit commit a person approved, never silent; a missing baseline is a hard failure (from 2733 and 2735). The page matching its drawing is item 2811.
+- Until the whole screen is covered by that check, each step keeps a baseline of every state it renders, in both themes and both screen sizes, with chart anchors documented and checked by machine, and the assembled screen is spot-checked against the baselines at each step (from 2720 and 2735).
 - Choosing an item in the ranking selects the target; the banner jump opens what the blocker holds (from 2730).
