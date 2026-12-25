@@ -136,6 +136,37 @@ describe('split bars and columns of record chart on the model', () => {
     expect(got).toEqual([]);
   });
 
+  const scaleCases = cases.filter((v) => v.observeVia.includes('scaleKept'));
+  const scaleFaults = [
+    'takes the longest record from the raw lists', 'counts a wholly hidden record in the sums and scale',
+    'keeps room on the scale for a hidden number', 'draws no stack beside a hidden record',
+  ] as const;
+
+  it('the drawn longest stack is kept by a right part and not by a wrong scale, on every plot from 30 to 400 px', () => {
+    const off: string[] = [];
+    for (let plot = 30; plot <= 400; plot += 1) {
+      for (const kind of [undefined, 'marks on whole pixels'] as const) {
+        for (const v of scaleCases) {
+          if (runVector(v, undefined, kind, { plot }).scaleKept !== true) off.push(`right ${short(v.id)} ${plot} ${kind}`);
+          for (const words of scaleFaults) {
+            const line = lines.find((one) => one.words === words)!;
+            if (!line.where.includes(short(v.id))) continue;
+            if (runVector(v, words, kind, { plot }).scaleKept !== false) off.push(`${words} ${short(v.id)} ${plot} ${kind}`);
+          }
+        }
+      }
+    }
+    expect(scaleCases.length).toBeGreaterThan(0);
+    expect(off).toEqual([]);
+  });
+
+  it('a page with no layout cannot tell whether the scale is kept, and does not pass', () => {
+    for (const v of scaleCases) {
+      expect(runVector(v, undefined, undefined, { plot: 0 }).scaleKept, short(v.id)).toBeNull();
+      expect(broken(v, runVector(v, undefined, undefined, { plot: 0 })), short(v.id)).toContain('scaleKept');
+    }
+  });
+
   it.each([30, 60, 100, 118])('a right part with a gap between marks passes the part lengths on a plot of %i px', (plot) => {
     expect(lengthCases.length).toBeGreaterThan(0);
     expect(lengthCases.flatMap((v) => broken(v, runVector(v, undefined, 'a gap between marks', { plot })))).toEqual([]);

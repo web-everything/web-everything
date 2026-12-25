@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { DEFAULT_REMOTE_HOSTS, pickRemoteTarget, probeRemoteHosts } from '../remote-target.mjs';
 import { resolveAdmissionPolicy, runWithRemoteDecision, formatAdmissionPolicy } from '../heavy-admission.mjs';
 import { runRemote, defaultExec } from '../remote-exec.mjs';
@@ -211,6 +212,17 @@ describe('remote target gate, breaker and telemetry order', () => {
     expect(telemetryHosts(f)).toEqual(['mesa-01','forge']);
     expect(dispatchHost(f)).toBe('forge');
     expect(logs(f)).toContain('skipped=[{"alias":"mesa-01","reason":"maxLoadPerCore"}]');
+  });
+  it('the line naming the selected host lists each skipped host by alias and reason only', async () => {
+    const value = randomBytes(16).toString('hex');
+    const f=fixture();f.readTelemetry.mockImplementation(async({host})=>{
+      if(host==='mesa-01')throw Object.assign(new Error('forge-unreachable'),{detail:`ssh said ${value}`});
+      return sample();
+    });
+    await runWithRemoteDecision(f);
+    expect(dispatchHost(f)).toBe('forge');
+    expect(logs(f)).toContain('selected=forge skipped=[{"alias":"mesa-01","reason":"forge-unreachable"}]');
+    expect(logs(f)).not.toContain(value);
   });
   it('no probe runs when the routing decision is already local, and its reason is kept', async () => {
     const f=fixture(),base=f.cwd;

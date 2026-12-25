@@ -33,7 +33,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(286);
+    expect(cases).toHaveLength(287);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -53,6 +53,7 @@ describe('detail panel cases on the model', () => {
     ['gets no focus from a click', { clickGivesNoFocus: true }, null],
     ['makes no touch gestures', { noTouch: true }, /^gestures\/control-handle-and-edges\/(sheet-from-the-left-edge|sheet-from-the-right-edge|drawer-from-the-bottom-edge)$/],
     ['has other widths of its own', { otherOwnWidths: true }, null],
+    ['reads the next record ahead', { readsNextAhead: true }, /^api\/load-lifecycle\/abort-every-older-read$/],
     ['has own widths below the widths of the rule page', { ownWidths: { pane: 800, drawer: 500 } }, null],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
@@ -104,6 +105,35 @@ describe('detail panel cases on the model', () => {
     const source = cases.find((v) => short(v.id) === 'api/styling-contract/pieces-after-a-link')!;
     const steps = (source.steps as Array<{ do: string }>).filter((step) => step.do !== 'follow');
     expect(broken(source, runVector({ ...source, steps }) as Record<string, unknown>)).toEqual(['pieces']);
+  });
+
+  it('a part that reads ahead and gives up only the first of two reads has failed, and is not excused', () => {
+    const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
+    const got = runVector(v, 'abortsFirstOnly', { readsNextAhead: true });
+    expect(got).not.toBe('not-run');
+    expect(broken(v, got as Record<string, unknown>)).toContain('abortedReads');
+  });
+
+  it('a part that reads ahead and never reads another record again has failed, and is not excused', () => {
+    const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
+    const got = runVector(v, 'readsOnce', { readsNextAhead: true });
+    expect(got).not.toBe('not-run');
+    expect(broken(v, got as Record<string, unknown>)).toContain('readAgain');
+  });
+
+  it('a part that reads ahead and leaves no read of the record shown last has failed, and is not excused', () => {
+    const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
+    const got = runVector(v, 'takenGivenUp', { readsNextAhead: true });
+    expect(got).not.toBe('not-run');
+    // `readAgain` is what a right part that reads ahead gives too; `liveReads` is what takes the excuse away.
+    expect(broken(v, got as Record<string, unknown>)).toEqual(['readAgain', 'liveReads']);
+  });
+
+  it('a right part asks about unsaved text when the platform closes, and does not lose it', () => {
+    const source = cases.find((one) => short(one.id) === 'closing/platform-back-versus-escape/to-the-list')!;
+    const steps = [...(source.steps as Array<{ do: string }>).slice(0, 2), { do: 'type', into: 'note', text: 'new words' },
+      { do: 'dismiss', by: 'platform-back' }];
+    expect(runVector({ ...source, steps })).toMatchObject({ asked: 1, asking: true, shown: '2', noteText: 'new words' });
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
@@ -163,7 +193,8 @@ describe('detail panel cases on the model', () => {
       if (broken(v, right).length) left.push(`a right part fails ${line.where}: ${broken(v, right).join(' ')}`);
       const row = differs.find((one) => one.way in kind && one.words === line.words && one.where === line.where);
       const sample = runVector(v, earlierSamples[line.words], kind);
-      if (sample === 'not-run') continue;
+      // A sample is never excused where the right part is run.
+      if (sample === 'not-run') { left.push(`not run: ${line.words} | ${line.where}`); continue; }
       if (!row?.instead) {
         const missed = line.keys.filter((key) => !broken(v, sample).includes(key));
         if (!line.keys.length || missed.length) left.push(`${line.words} | ${line.where} | ${missed.join(' ')}`);
@@ -197,13 +228,24 @@ describe('detail panel cases on the model', () => {
     }
   });
 
-  it.each(kinds)('each faulty sample breaks its keys, also in a right part that %s', (_, kind) => {
+  /**
+   * A right part that reads the next record ahead is excused on one case by what it did, not by the case's steps. These
+   * are all the faulty samples that the excuse may cover. A new name here is an excuse that has grown.
+   */
+  const EXCUSED_AHEAD = ['the first read of the record shown last is never given up'];
+
+  it.each(kinds)('each faulty sample breaks its keys, also in a right part that %s', (_, kind, notRun) => {
     const left: string[] = [];
+    const excused: string[] = [];
     for (const line of lines) {
       for (const name of line.where) {
         const v = cases.find((one) => short(one.id) === name)!;
         const got = runVector(v, samples[line.words], kind);
-        if (got === 'not-run') continue;
+        if (got === 'not-run') {
+          if (!notRun?.test(name)) left.push(`not run: ${line.words} | ${name}`);
+          else if (kind.readsNextAhead) excused.push(line.words);
+          continue;
+        }
         const row = differs.find((one) => one.way in kind && one.words === line.words && one.where === name);
         const wrong = broken(v, got);
         const due = (row?.keys ?? line.keys).filter((key) => keysOf(v).includes(key));
@@ -212,6 +254,7 @@ describe('detail panel cases on the model', () => {
       }
     }
     expect(left).toEqual([]);
+    expect(excused).toEqual(kind.readsNextAhead ? EXCUSED_AHEAD : []);
   });
 
   it('the model reads the addresses of the link cases as the contract gives them', () => {
@@ -249,5 +292,118 @@ describe('detail panel cases on the model', () => {
       .filter((key) => !lines.some((line) => line.where.includes(short(v.id)) && line.keys.includes(key)))
       .map((key) => `${short(v.id)} ${key}`));
     expect(left).toEqual([]);
+  });
+
+  describe('coverage of the rule page', () => {
+    type Promised = { text?: string; rule?: string; cases?: string[]; notTested?: string; notAPromise?: string;
+      see?: string[]; notGraded?: string; needs?: string };
+    const here = dirname(fileURLToPath(import.meta.url));
+    const map: { page: Array<{ block: string; promises: Promised[] }>; shared: Promised[] } =
+      JSON.parse(readFileSync(join(here, '../detail-panel.coverage.json'), 'utf8'));
+    const rulePage = readFileSync(join(here, '../../src/_includes/block-descriptions/master-detail.njk'), 'utf8');
+    const section = rulePage.slice(rulePage.indexOf('<h3 id="detail-panel-promise">'),
+      rulePage.indexOf('<h3 id="master-detail-coordinator">'));
+    const BLOCK = /<(li|p)\b[^>]*>([\s\S]*?)<\/\1>/g;
+    const plain = (html: string) => {
+      // Template content stays inert; the extracted text is only used in comparisons.
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      return (template.content.textContent ?? '').replace(/\s+/g, ' ').trim();
+    };
+    const promises = [...map.page.flatMap((block) => block.promises), ...map.shared];
+    const named = (entries: Promised[]) => entries.flatMap((entry) => entry.cases ?? []);
+    const all = detailPanelSuite.vectors.map((v) => short(v.id));
+    /** Where to go when a check fails. */
+    const at = (entry: string) => `detail-panel.coverage.json, ${entry}`;
+
+    it.each([
+      ['nested markup and whitespace', '<p> Reader <strong>always</strong>\n gets words. </p>', 'Reader always gets words.'],
+      ['a quoted greater-than sign', '<span title="one > zero">Reader</span>', 'Reader'],
+      ['an unfinished tag', '<span>Reader</span><span', 'Reader'],
+      ['a comment containing a greater-than sign', '<!-- omitted > words -->Reader', 'Reader'],
+      ['character references', '<p>Reader &amp; writer &#60;example&#62;</p>', 'Reader & writer <example>'],
+    ])('extracts the rule page text with %s', (_, html, text) => {
+      expect(plain(html)).toBe(text);
+    });
+
+    it('lists the words of the page, all of them and no others', () => {
+      const blocks = [...section.matchAll(BLOCK)].map((match) => plain(match[2]));
+      for (let i = 0; i < Math.max(blocks.length, map.page.length); i += 1) {
+        const block = map.page[i];
+        expect(block?.promises.map((entry) => entry.text).join(' '),
+          at(`${block?.block ?? `no block ${i + 1}`}: the page's words differ`)).toBe(blocks[i]);
+      }
+      // Words outside a paragraph, a list item or these headings would be listed nowhere.
+      expect([...section.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/g)].map((match) => plain(match[1])), at('headings')).toEqual(
+        ['What a reader always gets', 'On the web', 'Detail panel rules', 'Pieces, attributes, events', 'How it relates']);
+      expect(plain(section.replace(BLOCK, '').replace(/<h3[\s\S]*?<\/h3>/g, '')), at('words outside the blocks')).toBe('');
+    });
+
+    it('holds no field but those the contract names', () => {
+      const only = (value: object, fields: string[], where: string) =>
+        expect(Object.keys(value).filter((field) => !fields.includes(field)), at(where)).toEqual([]);
+      const common = ['cases', 'notTested', 'notAPromise', 'see', 'notGraded', 'needs'];
+      only(map, ['about', 'page', 'shared'], 'the file');
+      for (const block of map.page) {
+        only(block, ['block', 'promises'], block.block);
+        for (const entry of block.promises) only(entry, ['text', ...common], `${block.block}: ${entry.text}`);
+      }
+      for (const entry of map.shared) only(entry, ['rule', ...common], `shared: ${entry.rule}`);
+    });
+
+    it('says for each promise what tests it, or why nothing does', () => {
+      const ids = [...map.page.map((block) => block.block), 'shared'];
+      for (const [id, entries] of [...map.page.map((block) => [block.block, block.promises] as const),
+        ['shared', map.shared] as const]) {
+        for (const entry of entries) {
+          const name = at(`${id}: ${entry.text ?? entry.rule}`);
+          const kinds = [entry.cases, entry.notTested, entry.notAPromise, entry.see].filter((value) => value !== undefined);
+          expect(kinds.length, name).toBe(1);
+          expect(kinds[0]!.length, name).toBeGreaterThan(0);
+          for (const other of entry.see ?? []) expect(ids.filter((one) => one !== id), name).toContain(other);
+          if (entry.needs !== undefined) expect(['device', 'screen reader', 'reader'], name).toContain(entry.needs);
+        }
+      }
+    });
+
+    it('has an entry for every shared rule the page names', () => {
+      const words = plain(section);
+      const ranges = [...words.matchAll(/RV-(\d+) to RV-(\d+)/g)].flatMap((match) => Array.from(
+        { length: Number(match[2]) - Number(match[1]) + 1 }, (_, i) => `RV-${Number(match[1]) + i}`));
+      const shared = map.page.find((block) => block.block === 'web-2')!.promises.map((entry) => entry.text).join(' ');
+      const due = [...new Set([...(shared.match(/(PP|RV)-\d+/g) ?? []), ...ranges])];
+      expect(due.filter((rule) => !map.shared.some((entry) => entry.rule === rule)), at('shared: rules with no entry')).toEqual([]);
+    });
+
+    it('names only cases that exist, and every case under a promise', () => {
+      expect(named(promises).filter((name) => !all.includes(name)), at('cases that do not exist')).toEqual([]);
+      expect(all.filter((name) => !named(promises).includes(name)), at('cases under no promise')).toEqual([]);
+    });
+
+    it('has each case under every DP rule that the case names', () => {
+      const missed = detailPanelSuite.vectors.flatMap((v) => (v.description?.match(/DP-\d+/g) ?? [])
+        .filter((rule) => !named(map.page.find((block) => block.block === rule.toLowerCase())!.promises).includes(short(v.id)))
+        .map((rule) => `${short(v.id)} ${rule}`));
+      expect(missed, at('cases missing under a rule they name')).toEqual([]);
+    });
+
+    it('holds every group of the contract that is not graded', () => {
+      const listed = contract.slice(contract.indexOf('## Not graded'), contract.indexOf('## Coverage'));
+      const groups = [...listed.matchAll(/^- \*\*([^*]+):\*\*/gm)].map((match) => match[1]);
+      expect(groups.length).toBeGreaterThan(0);
+      expect([...new Set(promises.flatMap((entry) => entry.notGraded ?? []))].sort(), at('notGraded groups'))
+        .toEqual([...groups].sort());
+    });
+
+    it('has a faulty sample that fails each case', () => {
+      const fails = (v: (typeof cases)[number], sample: Parameters<typeof runVector>[1]) => {
+        const got = runVector(v, sample);
+        return got !== 'not-run' && broken(v, got).length > 0;
+      };
+      const without = detailPanelSuite.vectors.filter((v) => !(cases.includes(v)
+        ? lines.some((line) => line.where.includes(short(v.id)) && fails(v, samples[line.words]))
+        : earlier.some((line) => line.where === short(v.id) && fails(v, earlierSamples[line.words]))));
+      expect(without.map((v) => short(v.id))).toEqual([]);
+    });
   });
 });

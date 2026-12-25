@@ -18,6 +18,12 @@
       "override": true
     },
     {
+      "glob": "config/constellation-boundary-allowlist.json",
+      "destination": "repo-local",
+      "note": "Repository extraction configuration, like the ownership map it goes with.",
+      "override": true
+    },
+    {
       "glob": "src/_data/researchTopics/**",
       "destination": "data-by-topic",
       "note": "Research follows its topic, including rendered research prose.",

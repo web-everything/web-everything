@@ -798,7 +798,8 @@ describe('runWithRemoteDecision', () => {
     const f = fixture({ result: { mode: 'fallback', reason, terminated } });
     expect(await runWithRemoteDecision(f)).toEqual({ handled: true, exitCode: 124 });
     expect(f.remoteExec).toHaveBeenCalledTimes(1);
-    expect(f.log.mock.calls[2][0]).toContain(reason);
+    expect(f.log.mock.calls[2][0]).toContain('remote failed (unconfirmed remote result)');
+    expect(f.log.mock.calls[2][0]).not.toContain(reason);
     expect(f.log.mock.calls[2][0]).toContain('refusing local rerun');
   });
 
@@ -1071,7 +1072,8 @@ describe('runWithRemoteDecision', () => {
     expect(await runWithRemoteDecision(f)).toEqual({ handled: true, exitCode: 124 });
     expect(f.remoteExec).toHaveBeenCalledTimes(1);
     expect(locationLines(f.log)).toHaveLength(1);
-    expect(f.log.mock.calls[2][0]).toContain('injected transport failure');
+    expect(f.log.mock.calls[2][0]).toContain('remote failed (executor-error (error))');
+    expect(f.log.mock.calls[2][0]).not.toContain('injected transport failure');
     expect(f.log.mock.calls[2][0]).toContain('refusing local rerun');
   });
 
@@ -1323,7 +1325,7 @@ describe('runWithRemoteDecision', () => {
       expect(f.remoteExec).toHaveBeenCalledTimes(2);
       expect(f.readTelemetry).toHaveBeenCalledTimes(1);
       expect(existsSync(join(f.lockRoot, '..', 'remote', 'slot-0.unconfirmed'))).toBe(true);
-      expect(f.log.mock.calls.map(([line]) => line).join('')).toContain('retry lost');
+      expect(f.log.mock.calls.map(([line]) => line).join('')).toContain('remote failed (executor-error (error))');
     });
     const cases = [
       ['finished', false], ['inflight', true], ['supervisor 97', true], ['supervisor 254', true],
@@ -1387,7 +1389,7 @@ describe('runWithRemoteDecision', () => {
             expect(logs).toContain('termination confirmed without a verified receipt');
             expect(logs).toContain('falling back to local admission');
             expect(logs).not.toContain('exit 124');
-            const reason = outcome === 'timeout' ? 'remote-timeout' : outcome === 'unconfirmed' ? 'receipt unavailable' : 'executor-error (error)'; // the row never carries a thrown message
+            const reason = outcome === 'timeout' ? 'remote-timeout' : outcome === 'unconfirmed' ? 'unconfirmed remote result' : 'executor-error (error)'; // the row never carries a thrown message
             expect(JSON.parse(readFileSync(join(f.lockRoot, 'remote-fallbacks.jsonl'), 'utf8'))).toMatchObject({reason});
             const health = JSON.parse(readFileSync(remoteHealthFile(remoteRoot, DEFAULT_REMOTE_HOSTS[0].alias), 'utf8'));
             expect(health).toMatchObject({failures: 0, backoffUntil: 0});

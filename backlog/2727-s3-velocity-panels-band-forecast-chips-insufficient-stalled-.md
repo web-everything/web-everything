@@ -274,3 +274,7 @@ These are things to test. They add no merge gate of their own: the view files ar
 - No forecast or date is shown where all parts are resolved or the data does not support one (from 2722).
 - A change to the approved look is still an explicit commit a person approved, never silent.
 - The reader change (weekly counts) is outside the light path and lands on the full path.
+
+## Approval of the redrawn screen (2026-12-25)
+
+Built on the text of 2705; the operator's approval of the new drawing is still open. Predicted dates and ranges are not built before the operator's yes. Pace counted from finished work may be built.

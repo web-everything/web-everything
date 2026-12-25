@@ -8,7 +8,7 @@
 <body>
 <main>
 {% if "<h1" not in content %}{% set parts = page.filePathStem.split("/") %}{% set title %}{% for entry in cases[parts[2]] %}{% if entry.id == parts[3] + ".html" and entry.title != entry.id %}{{ entry.title }}{% endif %}{% endfor %}{% endset %}<h1>{% if title %}{{ title | safe }}{% else %}Web case {{ page.filePathStem }}{% endif %}</h1>
-{% endif %}{% if page.filePathStem not in casesThatRun %}<p>This page is markup to read; view its source. No driver is loaded, so nothing here runs: controls do not do what they show, and any result you see was written by hand.</p>
+{% endif %}{% if page.filePathStem not in casesThatRun %}<p>This page is markup to read; view its source. No driver is loaded, so the behavior that the markup describes is missing, and any result you see was written by hand. The browser's own controls, where there are any, still react: you can type or change a choice, and sending a form reloads the page; other buttons do nothing.</p>
 {% endif %}{{ content | safe }}
 </main>
 </body>

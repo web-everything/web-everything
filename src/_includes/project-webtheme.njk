@@ -6,8 +6,10 @@
     &mdash; the layer every benchmark system has and the web platform leaves to each library to reinvent.
     Web Everything already owns the <em>semantic</em> tier as <a href="/projects/webintents/">Web
     Intents</a>: <a href="/intents/density/">density</a>, <a href="/intents/surface/">surface</a> (a
-    <code>0&ndash;5</code> elevation scale), typography, motion, and the theme-color dimensions
-    (<code>scheme</code>/<code>contrast</code>/<code>accent</code>). What was missing is the layer those
+    <code>0&ndash;5</code> elevation scale), typography, motion, and
+    <a href="/intents/theme-color/">theme-color</a> (<code>supported</code>, <code>scheme</code> and
+    <code>choice</code>; <code>contrast</code> and <code>accent</code> are planned,
+    <a href="/backlog/010-gap-3-theme-color-intent/">#010</a>). What was missing is the layer those
     semantic roles <em>resolve into</em> &mdash; the primitive scales (spacing, radius, elevation/shadow,
     type ramp, color palette) and the per-component overrides. Web Theme is that layer, and nothing above
     it.
@@ -41,7 +43,8 @@
   <p>
     What a design-token standard covers. <strong>Protocol</strong> = fixed by the Design Tokens (DTCG &harr;
     CSS) contract; <strong>Compose</strong> = deferred to a neighbouring Web Everything standard;
-    <strong>Member</strong> = realized as an intent dimension.
+    <strong>Member</strong> = realized as an intent dimension; <strong>Planned</strong> = an intent
+    dimension still to be written.
   </p>
   <div style="overflow-x: auto; max-width: 100%;">
     <we-data-table><table style="min-width: 720px;">
@@ -51,7 +54,7 @@
       <tbody>
         <tr><td colspan="4" style="font-weight:600; background:rgba(79,70,229,0.06);">The 3-tier taxonomy (fixed mechanic — every system has it)</td></tr>
         <tr><td><strong>Primitive tier</strong></td><td>MD3 <em>ref</em>, Fluent <em>global</em>, Radix scales</td><td>Raw scales: spacing, radius, elevation/shadow, type ramp, the full color palette &mdash; owned here</td><td>Protocol</td></tr>
-        <tr><td><strong>Semantic tier</strong></td><td>MD3 <em>sys</em>, Fluent <em>alias</em></td><td>Role names (elevation, density, accent) &mdash; <em>NOT</em> redefined; the intents are this tier</td><td>🔗 Compose &mdash; <a href="/projects/webintents/">Web Intents</a></td></tr>
+        <tr><td><strong>Semantic tier</strong></td><td>MD3 <em>sys</em>, Fluent <em>alias</em></td><td>Role names (elevation, density; accent is planned) &mdash; <em>NOT</em> redefined; the intents are this tier</td><td>🔗 Compose &mdash; <a href="/projects/webintents/">Web Intents</a></td></tr>
         <tr><td><strong>Component tier</strong></td><td>MD3 <em>comp</em>, Spectrum <em>component</em></td><td>Per-component overrides (a button's own radius/padding token) &mdash; owned here</td><td>Protocol</td></tr>
         <tr><td colspan="4" style="font-weight:600; background:rgba(79,70,229,0.06);">Format + runtime (fixed by the protocol)</td></tr>
         <tr><td><strong>DTCG authoring</strong></td><td>DTCG 2025.10, Style Dictionary, Tokens Studio</td><td><code>{ $type, $value }</code> nodes with <code>{group.token}</code> aliasing &mdash; the portable source of truth</td><td>Protocol</td></tr>
@@ -59,8 +62,8 @@
         <tr><td><strong>Default token set</strong></td><td>Open Props, Radix Colors</td><td>A <em>complete</em> native-first default; a project overrides via DTCG <code>extends</code></td><td>Protocol</td></tr>
         <tr><td colspan="4" style="font-weight:600; background:rgba(79,70,229,0.06);">Theming (the configurable axis — Fork 4)</td></tr>
         <tr><td><strong>Scheme</strong></td><td><code>light-dark()</code>, <code>color-scheme</code></td><td>Light/dark resolved at runtime, no build step</td><td>🔗 Member &mdash; <a href="/intents/theme-color/">theme-color</a> <code>scheme</code></td></tr>
-        <tr><td><strong>Contrast</strong></td><td><code>prefers-contrast</code>, APCA/WCAG</td><td>High-contrast schemes; each derived step validated against WCAG/APCA</td><td>🔗 Member &mdash; theme-color <code>contrast</code></td></tr>
-        <tr><td><strong>Accent derivation</strong></td><td>MD3 HCT, Adobe Leonardo, Radix</td><td>Relative-color + <code>color-mix()</code> derive a scale from one accent, contrast-gated; curated = override</td><td>🔗 Member &mdash; theme-color <code>accent</code></td></tr>
+        <tr><td><strong>Contrast</strong></td><td><code>prefers-contrast</code>, APCA/WCAG</td><td>High-contrast schemes; each derived step validated against WCAG/APCA</td><td>Planned &mdash; theme-color <code>contrast</code> (<a href="/backlog/010-gap-3-theme-color-intent/">#010</a>)</td></tr>
+        <tr><td><strong>Accent derivation</strong></td><td>MD3 HCT, Adobe Leonardo, Radix</td><td>Relative-color + <code>color-mix()</code> derive a scale from one accent, contrast-gated; curated = override</td><td>Planned &mdash; theme-color <code>accent</code> (<a href="/backlog/010-gap-3-theme-color-intent/">#010</a>)</td></tr>
       </tbody>
     </table></we-data-table>
   </div>
@@ -160,8 +163,8 @@
   <h3 id="composition">Composition With Other Standards</h3>
   <ul style="font-size: 0.9rem;">
     <li><strong><a href="/projects/webintents/">Web Intents</a></strong> &mdash; owns the semantic tier
-      (density, surface, typography, motion, theme-color). An intent's <code>accent</code>/elevation ref
-      resolves into a Web Theme primitive token; the two never disagree on a role name.</li>
+      (density, surface, typography, motion, theme-color). An intent's elevation ref (and the planned
+      <code>accent</code>) resolves into a Web Theme primitive token; the two never disagree on a role name.</li>
     <li><strong><a href="/intents/theme-color/">theme-color intent</a></strong> &mdash; says whose
       choice of scheme counts; Web Theme supplies the values. Its <code>contrast</code> and
       <code>accent</code> are still to be written

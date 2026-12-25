@@ -217,6 +217,16 @@ describe('malformed Forge health state',()=>{
     expect(await check(root,sample({loadPerCore:5}))).toEqual({ok:false,reason:'maxLoadPerCore',detail:'quarantined:invalid state'});
     expect(invalid(root)).toHaveLength(1);
   });
+  it('a state file that does not parse is named without any of its content',async()=>{
+    const log=vi.spyOn(console,'error').mockImplementation(()=>{});
+    const value=createHash('sha256').update(String(Math.random())).digest('hex').slice(0,8);
+    const root=scratch();writeFileSync(join(root,'health-g2.json'),`${value} {`);
+    const result=await check(root,sample({loadPerCore:5}));
+    expect(result.detail).toBe('quarantined:not readable');
+    const said=log.mock.calls.flat().join('');
+    expect(said).toContain('(not readable)');
+    expect(said+JSON.stringify(result)).not.toContain(value);
+  });
   it('carries valid failure and backoff evidence across quarantine, never old telemetry',async()=>{
     vi.spyOn(console,'error').mockImplementation(()=>{});
     const root=scratch(),read=vi.fn(async()=>sample());
