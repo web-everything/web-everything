@@ -21,7 +21,7 @@ page can observe. It never asks for class names or for the markup that the part 
   press the middle of the picture itself with a pointer instead.
 - `switch`: in the large view, work the choice for that picture.
 - `hold`: while the large view is open, the page marks the figure of `picture` as held back, with the words of
-  `heldBack`, and leaves its image where it is.
+  `heldBack`, and leaves its image where it is. Start to watch before the mark is made, for `unseenAfterHold`.
 - `enlarge`: in the large view, work the control that enlarges or gives back the whole picture.
 - `scroll`: move the large picture to `to`, each number a share of how far it can move, across and down.
 - `key`: press that key. `close`: work the control that closes the large view.
@@ -44,7 +44,7 @@ large view lay over it and nothing was blocked by it, without closing it.
 | `signs` | for each place, whether a visible sign or word says that its picture opens |
 | `differenceFirst` | whether the text of the difference comes before the pictures in reading order |
 | `places` | the number of places that take room |
-| `controls` | the number of things in the part that the keyboard can reach, outside the large view |
+| `controls` | the number of things in the part that the keyboard can reach, outside the large view; the part itself counts when the `Tab` key reaches it |
 | `names` | for each such control, which of the words and descriptions of all the pictures its accessible name holds, its own first |
 | `text` | the expected texts that the visible text of the part contains |
 | `sideways` | whether the page, or the large view outside the area of its picture, scrolls sideways |
@@ -54,6 +54,7 @@ large view lay over it and nothing was blocked by it, without closing it.
 | `views` | the number of large views, dialogs or layers that the part has open |
 | `largePictures` | the number of pictures that the large view draws |
 | `unseen` | the expected texts and file names that are found nowhere a reader can see or hear, and in nothing that the part added to the page |
+| `unseenAfterHold` | as `unseen`, but for the whole time from `hold` until you observe: a text or file name counts as found when any frame painted after the mark draws it, reads it out or has it in what the part added. Look at every such frame, not only the last. On the web, read each frame at its very end, after all frame callbacks have run and before it is painted, for example in a `ResizeObserver` on an element of the driver's own whose size it changes in every frame: a plain frame callback is too early, and a task after the frame too late. Let at least two frames be painted after the mark before you observe |
 | `modal` | whether the page behind it cannot be reached |
 | `shown` | the number of the picture whose file the large view draws, read from the file and not from the mark, else `null` |
 | `whole` | whether all of that picture is in view without moving it, with nothing cut off, also inside its box |
@@ -61,9 +62,10 @@ large view lay over it and nothing was blocked by it, without closing it.
 | `largeLacks` | the expected texts that are neither visible nor a description in the large view |
 | `choices` | the visible words of the choices of the switch, in order; `[]` without a switch or without words |
 | `chosen` | the name of the choice marked to assistive technology as chosen, else `null` |
-| `focus` | `picture:` and a number when the focus is on that picture's control, else `large` or `page` |
-| `enlargeControl` | whether one control, worked by one press, enlarges the picture |
-| `enlarged` | whether the picture is drawn at least 1.95 times as wide as when it is whole |
+| `focus` | `picture:` and a number when the focus is on that picture's control, `part` when it is on the `we-picture-pair` element itself and on nothing inside it, looked up through a shadow tree too, else `large` or `page` |
+| `focusSpoken` | the role and then the name that assistive technology gets for the element that has the focus |
+| `enlargeControl` | whether the large view has one control that one press turns from the whole picture to the enlarged one and back, whichever of the two is shown when you observe; find out by working it, after the other keys are read |
+| `enlarged` | whether the picture is drawn at least twice as wide as when it is whole, less 2 px at most |
 | `ownSize` | whether the enlarged picture is at least as wide as its `width`, within 2 px |
 | `atTop` | whether the top edge of the enlarged picture is in view |
 | `drawnLarger` | whether the large view draws the whole picture wider than its `width`, by more than 1 px |
@@ -132,15 +134,22 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | keeps the old words | `press/switch` `fail/switch-to-the-failed-one` | `largeText` |
 | offers a switch with one picture | `press/one-picture-has-no-switch` | `choices` |
 | ignores Escape | `close/escape-back-to-the-pressed` | `open` |
-| has no close control | `close/control` | `open` |
+| has no close control | `close/control` `held/close-goes-to-the-other` `held/close-goes-to-the-part` | `open` |
+| lets the focus fall back to the page after a hold | `held/close-goes-to-the-other` `held/close-goes-to-the-part` | `focus` |
+| makes the part a stop of the Tab key to give it the focus | `held/close-goes-to-the-part` | `controls` |
+| gives the part that takes the focus no role | `held/close-goes-to-the-part` | `focusSpoken` |
+| gives the part that takes the focus no name | `held/close-goes-to-the-part` | `focusSpoken` |
+| has an enlarge control that does not turn back | `zoom/enlarge` | `enlargeControl` |
 | sends the focus to the picture last shown | `close/escape-back-to-the-pressed` | `focus` |
 | loses the focus | `close/escape-back-to-the-pressed` `close/control` | `focus` |
 | has no control to enlarge | `zoom/enlarge` `motion/reduced` | `enlargeControl` `enlarged` |
 | enlarges too little | `zoom/enlarge` `zoom/switch-keeps-size-and-place` `zoom/tall-page` `motion/reduced` | `enlarged` `ownSize` |
+| enlarges to 195% of the whole width | `zoom/enlarge` `motion/reduced` | `enlarged` |
 | stops at twice the width of the whole picture | `zoom/tall-page` | `ownSize` |
 | starts the enlarged picture in its middle | `zoom/tall-page` | `atTop` |
 | draws a small picture larger than it is | `press/small-picture-stays-small` | `drawnLarger` |
-| keeps a picture that is marked as held back while open | `held/marked-while-open` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` |
+| keeps a picture that is marked as held back while open | `held/marked-while-open` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
+| keeps a held picture for a moment after the mark | `held/marked-while-open` | `unseenAfterHold` |
 | cannot go back to the whole picture | `zoom/back-to-whole` | `enlarged` `whole` |
 | moves the picture by dragging only | `zoom/enlarge` | `movable` |
 | lets the whole large view scroll sideways | `zoom/enlarge` | `sideways` |
@@ -186,6 +195,8 @@ Also not graded, so a driver's passing run says nothing about them:
   the controls (BA-5);
 - that a failed picture keeps its description on the page, and what the large view offers to press for it (BA-9);
 - movement while the large view closes (BA-12);
+- where the focus goes on close when the picture that was pressed failed to load, or was taken away, while the large
+  view was open (BA-7): no case yet, since no step makes either happen;
 - a change made while the large view is open, other than a picture held back (BA-1);
 - a file that arrives after it failed (BA-9);
 - whether the browser fetched a held file that the page wrote by mistake: the page's HTML asks for it (BA-10).
