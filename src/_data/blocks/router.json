@@ -410,7 +410,7 @@
         "provider": "customEvents:route-load-end"
       },
       "route-error": {
-        "description": "Fired when a route loader fails",
+        "description": "Fired when a route loader has failed, after the failed page is drawn and after route-change, once the router's own work for the visit is done",
         "taxonomy": "notification",
         "detail": {
           "route": "MatchedRoute",
