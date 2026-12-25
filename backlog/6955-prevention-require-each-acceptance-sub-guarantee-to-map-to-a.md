@@ -6,7 +6,7 @@ parent: "4075"
 status: closed
 closedReason: duplicate
 closedInto: "6697"
-dateResolved: "2026-12-25"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/5745-drain-no-merge-while-a-fix-or-ci-heal-claim-is-live.md", "we:scripts/backlog.mjs", "we:scripts/check-standards-rules.mjs", "we:scripts/__tests__/"]
 dateOpened: "2026-10-23"
 tags: []

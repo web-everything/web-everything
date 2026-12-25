@@ -6,7 +6,7 @@ parent: "4075"
 status: closed
 closedReason: duplicate
 closedInto: "6697"
-dateResolved: "2026-12-25"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/4815-a-not-real-ruling-on-a-tool-less-juror-finding-ends-the-revi.md"]
 dateOpened: "2026-10-02"
 tags: []

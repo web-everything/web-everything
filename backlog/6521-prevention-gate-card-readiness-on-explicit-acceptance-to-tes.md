@@ -6,7 +6,7 @@ parent: "4075"
 status: closed
 closedReason: duplicate
 closedInto: "6697"
-dateResolved: "2026-12-25"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/xf0q813-prevention-cards-stop-editing-the-shared-parent-card-the-par.md"]
 dateOpened: "2026-10-18"
 tags: []
