@@ -289,6 +289,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     matches: (f) => f === '.github/workflows/ci.yml' || (f.endsWith('.spec.ts') && inTree(f, ['tests', 'blocks'])),
     inputs: ['scripts/__tests__/browser-test-folders.test.mjs'],
   },
+  {
+    test: 'scripts/__tests__/plug-summary-markup.test.mjs',
+    scope: 'full',
+    why: 'reads every plug record and its description page (markup allow-list, retirement wording), importing none of them',
+    matches: (f) => inTree(f, ['src/_data/plugs', 'src/_includes/plug-descriptions']),
+    inputs: ['scripts/__tests__/plug-summary-markup.test.mjs'],
+  },
 ]);
 
 /**

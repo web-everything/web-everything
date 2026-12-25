@@ -434,8 +434,8 @@ customTextNodeParsers.define('mustache', new DoubleCurlyParser()); // {{ '{{' }}
    └── Upgrades UndeterminedTextNode → InterpolationNode
 
 3. Expression Parser
-   ├── Parses "user.name" → { type: 'keypath', parts: ['user', 'name'] }
-   └── Returns executable graph for binding system
+   ├── Parses "user.name" → { type: 'value', raw: 'user.name', queries: [...] }
+   └── Returns the expression, which the binding system evaluates
 
 4. Binding System (outside Web Expressions scope)
    └── Subscribes to data changes, updates textContent</code></pre></we-code-view>
@@ -497,21 +497,22 @@ customTextNodes.define('interpolation', InterpolationNode);</code></pre></we-cod
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Defining an Expression Parser</h4>
     <p class="text-gray-600 text-sm mb-3">
-        Parse expression strings into executable structures:
+        Take the part of the text that fits, say which contexts it needs, and leave the rest:
     </p>
 <we-code-view><pre><code class="language-typescript">class KeypathParser extends CustomExpressionParser {
-    parse(text: string) {
-        // Handle simple keypaths: "user.profile.name"
-        const parts = text.split('.');
+    tryParse(input: string) {
+        // '@item.name' is 'name' in the context 'item'; 'user.name' is 'user.name' in the context 'state'
+        const match = /^(?:@(\w+)(?:\.(\w+(?:\.\w+)*))?|(\w+(?:\.\w+)*))/.exec(input);
+        if (!match) return null;
+        const [raw, name, rest = '', bare] = match;
+        const context = name ?? 'state';
+        const path = bare ?? rest;
+        const queries: Query[] = [{ type: 'context', context, path }];
+        const evaluate = ({ contexts }: ResolvedValues) =>
+            path.split('.').filter(Boolean).reduce((value: any, key) => value?.[key], contexts[context]);
         return {
-            type: 'keypath',
-            parts,
-            resolve: (context: any) => {
-                return parts.reduce(
-                    (obj, key) => obj?.[key],
-                    context
-                );
-            }
+            parsed: { type: 'keypath', raw, queries, evaluate },
+            remaining: input.slice(raw.length),
         };
     }
 }
@@ -574,8 +575,27 @@ customExpressionParsers.define('keypath', new KeypathParser());</code></pre></we
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">CustomExpressionParser</h4>
 <we-code-view><pre><code class="language-typescript">abstract class CustomExpressionParser {
-    // Parses a string into an executable graph
-    abstract parse(text: string): Graph;
+    // Parser name (set by registry)
+    localName: string | null;
+
+    // Parses the part of the input it knows; null when nothing fits
+    abstract tryParse(input: string, context?: ParseContext): ParseResult | null;
+}
+
+interface ParseResult {
+    /** The expression for the part that was taken */
+    parsed: ParsedExpression;
+
+    /** The text after that part, for the next parser */
+    remaining: string;
+
+    /** Set when parsed builds on previousExpression and takes its place */
+    combines?: true;
+}
+
+interface ParseContext {
+    /** The expression parsed just before, for parsers that combine (a pipe) */
+    previousExpression?: ParsedExpression;
 }</code></pre></we-code-view>
 {{ pc.endStandardSection() }}
 
@@ -601,6 +621,32 @@ customExpressionParsers.define('keypath', new KeypathParser());</code></pre></we
         <li><strong>Consumer Simplicity</strong> — Consumer resolves queries and calls evaluate</li>
     </ul>
 
+    <h4 class="font-semibold text-gray-800 mt-6 mb-2">What Every Parser Holds To</h4>
+    <ul class="list-disc ml-6 text-gray-600 text-sm">
+        <li><strong>The part that fits</strong> — <code>tryParse()</code> reads from the start of the input and returns the text it did not take as <code>remaining</code>. A result takes at least one character: the registry asks again with the rest and does not check that it got shorter.</li>
+        <li><strong>No fit</strong> — It returns <code>null</code>. It does not throw for text it does not know: the registry catches nothing, so a throw ends the whole parse and reaches the caller.</li>
+        <li><strong>Order</strong> — Parsers are asked in the order their names were first defined (defining a name again keeps its place): a registry's own, then those of the registries it extends directly, and no further. A name that both define is asked once, as the registry's own. The input is trimmed, then the first result wins. The rest is trimmed in turn and every parser is asked again, from the first.</li>
+        <li><strong>Combining</strong> — A parser that builds on the expression before it, such as a pipe, wraps <code>previousExpression</code> and sets <code>combines: true</code> on its result, which takes that expression's place. A result without the sign is a further expression. Only a parser that was given <code>previousExpression</code> sets it. The <code>queries</code> of a result that combines include those of the expression whose place it takes.</li>
+    </ul>
+
+    <h4 id="one-value" class="font-semibold text-gray-800 mt-6 mb-2">One Place, One Value</h4>
+    <p class="text-gray-600 text-sm mb-3">
+        A text can hold more than one expression: <code>count name</code> holds two, <code>name | uppercase</code> holds
+        one.
+    </p>
+    <ul class="list-disc ml-6 text-gray-600 text-sm">
+        <li><strong>All of the text, exactly one expression</strong> — Text in <code>{{ '{{' }}…{{ '}}' }}</code>, a bound attribute, <code>subscribe</code>, an argument and an event's action take a value only when the whole text was read (<code>success</code> true, nothing left over) and exactly one expression came out. Otherwise the place writes nothing, runs nothing and reports an error that names the text. It never takes the first or the last. An empty text writes nothing and is no error.</li>
+        <li><strong>So</strong> — <code>on:click="open() save()"</code> and <code>on:click="open(); save()"</code> run neither action, and <code>save(first last, id)</code> is an error.</li>
+        <li><strong>Words read without parsers</strong> — <code>condition</code>, <code>match</code> and <code>items</code> read a path themselves, and so does <code>key</code>. They refuse anything that is not one path in the same way: <code>flag other</code>, <code>flag,other</code>, <code>users;</code>. <code>condition</code> may start with <code>!</code>, and a refused condition shows nothing, with <code>!</code> or without. <code>items</code> keeps <code>as name</code>, and the name is one step of a path. An empty <code>key</code> counts as no <code>key</code>. A server renderer refuses the same text, with <a href="/projects/webdirectives/">no output</a>.</li>
+        <li><strong>A path</strong> — An optional <code>@</code>, then steps with <code>.</code> between them, each of ASCII letters (<code>A</code> to <code>Z</code>, <code>a</code> to <code>z</code>), digits, <code>_</code> or <code>-</code>. Not every part of this is portable: in <code>{{ '{{' }}…{{ '}}' }}</code> a browser may refuse a step with <code>-</code>, so a path that has to work everywhere uses letters, digits and <code>_</code>. Letters outside ASCII and <code>$</code> are not part of a path; <code>$event</code> and its like are values of the runtime, not paths. The name after <code>as</code> is one step, of the same characters; a browser may refuse a <code>-</code> in <code>{{ '{{' }}…{{ '}}' }}</code> there too, so a portable name has none.</li>
+    </ul>
+    <p class="text-gray-600 text-sm mt-3">
+        Cases that any implementation can run are in <code>conformance-vectors/one-value.vectors.json</code>; how to
+        grade them is in <code>conformance-vectors/one-value-harness-contract.md</code>.
+        <strong>A limit today:</strong> the reference implementation does not hold to this yet. It keeps only the last
+        expression, so where two stand side by side its readers take one without an error.
+    </p>
+
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">ParsedExpression Interface</h4>
     <p class="text-gray-600 text-sm mb-3">
         Every parsed expression implements this interface, declaring its dependencies as queries:
@@ -612,11 +658,11 @@ customExpressionParsers.define('keypath', new KeypathParser());</code></pre></we
     /** Original expression string */
     raw: string;
 
-    /** Queries this expression needs */
+    /** Queries this expression needs: MUST list every path that is read: a query for each context name and path, and one for each magic name */
     queries: Query[];
 
-    /** Evaluate with resolved values */
-    evaluate(resolved: ResolvedValues): unknown;
+    /** Evaluate with resolved values (optional) */
+    evaluate?(resolved: ResolvedValues): unknown;
 }
 
 /** Context query - resolved from injector chain */
@@ -633,6 +679,16 @@ interface MagicQuery {
 }
 
 type Query = ContextQuery | MagicQuery;</code></pre></we-code-view>
+    <p class="text-gray-600 text-sm mt-3">
+        An expression without <code>evaluate()</code> still parses, but has no value and does nothing. In the reference
+        implementation today a text interpolation shows nothing, an event attribute does not act, and neither reports an
+        error.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        A parser whose expression stands for a value or an action SHOULD give it <code>evaluate()</code>. A consumer
+        that needs a value or an action and finds no <code>evaluate()</code> SHOULD report an error that names the text;
+        the reference implementation does not do so yet.
+    </p>
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Query Types</h4>
     <p class="text-gray-600 text-sm mb-3">
@@ -736,29 +792,52 @@ type Query = ContextQuery | MagicQuery;</code></pre></we-code-view>
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Registry Protocol</h4>
     <p class="text-gray-600 text-sm mb-3">
-        The registry's <code>parse()</code> method returns aggregated results:
+        The registry's <code>parse()</code> method asks its parsers until no text is left or none fits:
     </p>
 <we-code-view><pre><code class="language-typescript">interface RegistryParseResult {
-    /** The compiled expression (or null if parsing failed) */
-    expression: ParsedExpression | null;
+    /** Every expression parsed, in the order of the text; one that combines takes the place of the one before it */
+    expressions: ParsedExpression[];
 
-    /** Aggregated queries from the expression tree */
+    /** MUST list every path that is read: a query for each context name and path, and one for each magic name; see below */
     queries: Query[];
 
     /** Any remaining unparsed text */
     remaining: string;
 
-    /** Whether parsing was successful */
+    /** True when no text is left, which includes empty input */
     success: boolean;
 }</code></pre></we-code-view>
+    <p class="text-gray-600 text-sm mt-3">
+        When no parser fits the rest, what was parsed is kept and <code>success</code> is <code>false</code>.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        <code>success</code> says that no text is left, not that there is one expression. A place that takes one value
+        checks both: <code>success</code>, and a list of exactly one.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        <code>queries</code> MUST list every path that is read: a query for each context name and path, and one for each magic name. The order is free, and the same query MAY stand more than once.
+    </p>
+    <p class="text-gray-600 text-sm mt-3">
+        <strong>A limit today:</strong> the reference implementation does not list every path yet: where one context is
+        read twice, it lists only the first path. Resolving by context name still works. A subscriber that watches by path
+        hears only that first path: for an expression that reads <code>a</code> and <code>b</code> in one context, a
+        change of <code>b</code> made with <code>set()</code> goes unheard. Replacing the context's whole value informs
+        every subscriber.
+    </p>
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Consumer Usage</h4>
     <p class="text-gray-600 text-sm mb-3">
         Consumers follow a simple pattern: parse, resolve queries, evaluate:
     </p>
 <we-code-view><pre><code class="language-typescript">// 1. Parse expression
-const result = registry.parse('save($event, @item.id)');
-if (!result.success) return;
+const text = 'save($event, @item.id)';
+const result = registry.parse(text);
+if (!result.success || result.expressions.length > 1) {
+    console.error(`Not one expression: ${text}`);
+    return;
+}
+const [expression] = result.expressions;
+if (!expression) return; // an empty text
 
 // 2. Resolve queries
 const resolved: ResolvedValues = {
@@ -768,13 +847,17 @@ const resolved: ResolvedValues = {
 
 for (const query of result.queries) {
     if (query.type === 'context') {
-        resolved.contexts[query.context] = injector.get(`customContexts:${query.context}`);
+        resolved.contexts[query.context] = InjectorRoot.getProviderOf(targetElement, `customContexts:${query.context}`);
     }
     // Magic values are provided by consumer (already set above)
 }
 
 // 3. Evaluate
-const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-view>
+if (!expression.evaluate) {
+    console.error(`No evaluate() for: ${text}`);
+    return;
+}
+const returnValue = expression.evaluate(resolved);</code></pre></we-code-view>
     <p class="text-gray-600 text-sm mt-3">
         Context queries come from the injector chain; magic values are runtime values the consumer already has.
     </p>
@@ -791,9 +874,7 @@ const returnValue = result.expression.evaluate(resolved);</code></pre></we-code-
 
     <h4 class="font-semibold text-gray-800 mt-6 mb-2">Open Questions</h4>
     <ul class="list-disc ml-6 text-gray-600 text-sm">
-        <li>Should <code>evaluate()</code> be on the expression or separate?</li>
         <li>How to handle async evaluation (e.g., async handlers)?</li>
-        <li>Should queries include full paths or just context roots?</li>
         <li>Error handling strategy for missing contexts or magic values?</li>
     </ul>
 {{ pc.endStandardSection() }}

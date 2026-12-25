@@ -2,7 +2,9 @@
 bornAs: xj4p8q2
 kind: story
 size: 5
-status: open
+status: resolved
+dateResolved: "2026-12-25"
+graduatedTo: scripts/__tests__/browser-test-folders.test.mjs
 dateOpened: "2026-12-22"
 scope: ["we:config/constellation-ownership.json", "we:src/_data/plugs/", "we:scripts/__tests__/", "we:src/_includes/plug-descriptions/", "we:src/_includes/project-webdirectives.njk"]
 tags: [prevention, documentation]
@@ -42,7 +44,7 @@ PR #7908 review identified evidence, lifecycle, scope-freeze and CI-discovery ga
 - A10 — a one-off field-order check for a change that has landed.
 - A13 — a card-format gate concerns every card, not this fold.
 
-## To file
+## Filed
 
 - Rewrite the Web Directives project page (`we:src/_includes/project-webdirectives.njk`) from `<template is>` to `CustomTemplateType`. It only carries a note today.
 - The CustomTemplateDirective page still shows the badge "Concept", because its record keeps `status: concept`; `replacedBy` is not rendered, and CustomTemplateType has no plug page.
@@ -61,4 +63,6 @@ PR #7908 review identified evidence, lifecycle, scope-freeze and CI-discovery ga
 - Implementing new lifecycle invocation semantics or changing third-party design-system runtimes in the documentation repair.
 - Switching on the browser test folders that CI does not run today.
 
-Update 2026-12-25: the CI run for the five specs in we:blocks/__tests__/e2e is item xq8f6bo (filed in web-everything#8037).
+Update 2026-12-25: browser checks in CI are item #8765. It does not run the five specs of we:blocks/__tests__/e2e as they are: four give way to Frontier UI's copies, and source-toggle moves to we:tests/smoke.
+
+Resolved 2026-12-25: the texts are on main (web-everything#8038), Frontier UI's side is frontierui#212, and the four test files of the test plan pass (177 tests).
