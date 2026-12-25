@@ -12,11 +12,10 @@ export function installWriteProbe(isOwn: (node: Node) => boolean = () => false) 
   // `standing` is what stood there at the mark, and every other node that a record names, added or taken out, is read.
   // What stood there counts too once it has been taken out (`left`) and a later change names it, or names what it held.
   const standing = new Set<Node>();
-  const childrenAtMark = new Map<Node, Node[]>();
   const left = new Set<Node>();
   const back = new Set<Node>();
   const values: string[] = [];
-  const changes: { record: MutationRecord; takenOut: boolean }[] = [];
+  const changes: MutationRecord[] = [];
   const trees = new WeakMap<Element, ShadowRoot>();
 
   /** The shadow tree of an element, watched: an open one, or one that `attachShadow` made. */
@@ -37,10 +36,7 @@ export function installWriteProbe(isOwn: (node: Node) => boolean = () => false) 
   };
 
   const leave = (node: Node) => {
-    if (left.has(node)) return;
     left.add(node);
-    // A removed tree may already be empty when records arrive. Its original children left with it.
-    childrenAtMark.get(node)?.forEach(leave);
     tree(node)?.childNodes.forEach(leave);
     node.childNodes.forEach(leave);
   };
@@ -48,11 +44,7 @@ export function installWriteProbe(isOwn: (node: Node) => boolean = () => false) 
   /** A node is read as soon as the browser tells of it: it may be emptied before anyone asks. */
   const keep = (records: MutationRecord[]) => {
     for (const record of records) {
-      if (record.type !== 'childList') {
-        // Remember the removal state at this record, before later removals in the batch change it.
-        changes.push({ record, takenOut: left.has(record.target) });
-        continue;
-      }
+      if (record.type !== 'childList') { changes.push(record); continue; }
       record.removedNodes.forEach((node) => {
         if (!standing.has(node) || left.has(node) || back.has(record.target)) take(node);
         else leave(node);
@@ -77,11 +69,9 @@ export function installWriteProbe(isOwn: (node: Node) => boolean = () => false) 
   /** Only trees whose element is in the document are reached from it. */
   const stand = (node: Node) => {
     standing.add(node);
-    const children: Node[] = Array.from(node.childNodes);
     const root = tree(node);
-    if (root) children.push(root);
-    childrenAtMark.set(node, children);
-    children.forEach(stand);
+    if (root) stand(root);
+    node.childNodes.forEach(stand);
   };
 
   return {
@@ -91,7 +81,6 @@ export function installWriteProbe(isOwn: (node: Node) => boolean = () => false) 
       values.length = 0;
       changes.length = 0;
       standing.clear();
-      childrenAtMark.clear();
       left.clear();
       back.clear();
       stand(document);
@@ -101,13 +90,13 @@ export function installWriteProbe(isOwn: (node: Node) => boolean = () => false) 
       keep(observer.takeRecords());
       const written = [...values];
       const changed = new Map<Node, Set<string>>();
-      for (const { record, takenOut } of changes) {
+      for (const record of changes) {
         if (isOwn(record.target)) continue;
         const attribute = record.type === 'attributes' ? record.attributeName as string : null;
         const key = attribute ?? '#text';
         const keys = changed.get(record.target) ?? new Set<string>();
-        // Suppress only the untouched baseline: a later change naming a taken-out node counts too.
-        const stood = !keys.has(key) && standing.has(record.target) && !takenOut;
+        // The first old value of what stood there before the mark is what stood there: no copy made after it.
+        const stood = !keys.has(key) && standing.has(record.target);
         changed.set(record.target, keys.add(key));
         if (!stood && record.oldValue !== null) written.push(record.oldValue);
         const now = attribute === null ? record.target.textContent
