@@ -16,7 +16,7 @@ import accountSource from '../claude-account.mjs?raw';
 import { sanitizeSpawnEnv } from '../gh-app-shim.mjs';
 import source from '../judge-spawn.mjs?raw';
 import { scanScope } from '../repo-scan-tests.mjs';
-import { CONSTELLATION_REPOS } from '../constellation-repos.mjs';
+import { CONSTELLATION_REPOS, PENDING_REPOS } from '../constellation-repos.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
 
 // Import actual module text in a fixture tree. Its dependency ports cannot consult host settings,
@@ -41,7 +41,8 @@ function sourceFixture(root, moduleSource, { failAttribution = false } = {}) {
   writeFileSync(join(lib, 'gh-app-shim.mjs'), `export const sanitizeSpawnEnv = ${sanitizeSpawnEnv.toString()};`);
   writeFileSync(join(lib, 'provider-quota-hold.mjs'), 'export const quotaHoldRow = () => null;');
   writeFileSync(join(lib, 'bounded-child.mjs'), 'export const killProcessTree = () => []; export const listMarkedPids = () => [];');
-  writeFileSync(join(lib, 'constellation-repos.mjs'), `export const CONSTELLATION_REPOS = ${JSON.stringify(CONSTELLATION_REPOS)};`);
+  writeFileSync(join(lib, 'constellation-repos.mjs'), `export const CONSTELLATION_REPOS = ${JSON.stringify(CONSTELLATION_REPOS)};
+    export const PENDING_REPOS = ${JSON.stringify(PENDING_REPOS)};`);
   return join(lib, 'judge-spawn.mjs');
 }
 
@@ -65,7 +66,7 @@ function loadJudge({ root, driver, processPort, failAttribution = false, compile
     './gh-app-shim.mjs': { sanitizeSpawnEnv },
     './provider-quota-hold.mjs': { quotaHoldRow: () => null },
     './bounded-child.mjs': {}, // used only when a juror with a real pid is stopped
-    './constellation-repos.mjs': { CONSTELLATION_REPOS },
+    './constellation-repos.mjs': { CONSTELLATION_REPOS, PENDING_REPOS },
   };
   Object.assign(processPort, { cwd: () => driver, execPath: join(root, 'fake-node'), env: {}, stderr: { write() {} } });
   const module = { exports: {} };
@@ -166,6 +167,35 @@ describe('PR-bound juror probe directories', () => {
       const run = fakeSpawn(); log.mockClear(); const req = { ...request, probeRepo, spawnFn: run.spawnFn };
       await judge.judgeSpawn(req); unchanged(run.calls[0], req, 'not-we-repo');
     }
+  });
+  const others = [CONSTELLATION_REPOS['plateau-app'].slug, CONSTELLATION_REPOS.frontierui.slug, PENDING_REPOS.longshore.slug];
+  it.each(others)('a juror of %s gets its own folder and the copied-tree rule', async (probeRepo) => {
+    await judge.judgeSpawn({ ...request, probeRepo });
+    const dir = fake.calls[0].opts.env.TMPDIR;
+    expect(basename(dir)).toMatch(/^rev7702\./);
+    expect(fake.calls[0].opts.env).toEqual({ A: '1', TMPDIR: dir, TMP: dir, TEMP: dir, WE_CONVEYOR_WORKER: '1' });
+    expect(JSON.parse(readFileSync(join(dir, '.we-probe.json'), 'utf8')).repo).toBe(probeRepo);
+    expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_COPIED_DIR_RULE);
+  });
+  it('the copied-tree rule keeps the folder sentence and leaves the git-clone recipe out', () => {
+    const [folder] = judge.PROBE_DIR_RULE.split('\n\n');
+    expect(judge.PROBE_COPIED_DIR_RULE.startsWith(`${folder}\n\nONE TREE FOR PLANTED ERRORS.`)).toBe(true);
+    expect(judge.PROBE_COPIED_DIR_RULE).toContain('cp -c -R . "$TMPDIR/tree"');
+    for (const text of ['passed without it', 'build again after the return', 'do not use the tree']) expect(judge.PROBE_COPIED_DIR_RULE).toContain(text);
+    for (const text of ['git clone', 'review-copy', 'probe.sh', 'rm -']) expect(judge.PROBE_COPIED_DIR_RULE).not.toContain(text);
+  });
+  it('the web-everything rule is unchanged, byte for byte', async () => {
+    await judge.judgeSpawn(request);
+    expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_DIR_RULE);
+    expect(judge.PROBE_DIR_RULE).toBe("Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.\n\n" + judge.PROBE_ONE_TREE_RULE);
+    expect(crypto.createHash('sha256').update(judge.PROBE_DIR_RULE).digest('hex')).toBe('1b85973e93c642467347b9d107a083eff445708b60e04d699724885aefc388a1');
+  });
+  it('another repository whose folder cannot be made runs as without one, with the reason logged', async () => {
+    const probeRepo = CONSTELLATION_REPOS['plateau-app'].slug;
+    await judge.judgeSpawn({ ...request, probeRepo, probeRoot: join(root, 'missing') });
+    expect(fake.calls[0].opts.env).toEqual({ ...request.env, WE_CONVEYOR_WORKER: '1' });
+    expect(prompt(fake.calls[0])).toBe(request.mandate); expect(dirs(root)).toEqual([]);
+    expect(log.mock.calls).toEqual([['judge-spawn: probe-dir unavailable (ENOENT)']]);
   });
   it('a tool-free juror, or one without probePr or probeRepo, gets no redirect', async () => {
     for (const [overrides, reason] of [[{ allowedTools: null }, 'tool-free'], [{ allowedTools: ['Read'] }, 'tool-free'],
@@ -297,7 +327,7 @@ describe('PR-bound juror probe directories', () => {
 
   it.each([
     ['M1', " + '\\n\\n' + PROBE_ONE_TREE_RULE", '', {}, 'eligible reviewer receives the one-tree rule'],
-    ['M2', "probeDir ? mandate + '\\n\\n' + PROBE_DIR_RULE : mandate", "mandate + '\\n\\n' + PROBE_DIR_RULE",
+    ['M2', "probeDir ? mandate + '\\n\\n' + rule : mandate", "mandate + '\\n\\n' + rule",
       { allowedTools: ['Read'] }, 'a reviewer without a shell keeps its mandate'],
   ])('%s turns the named instruction guarantee red: %s', async (id, from, to, overrides) => {
     expect(source.split(from)).toHaveLength(2);

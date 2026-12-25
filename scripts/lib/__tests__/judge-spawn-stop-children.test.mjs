@@ -62,7 +62,10 @@ function fixture() {
     './claude-helper-route.mjs': { CLAUDE_HELPER_MODEL_DEFAULT: 'haiku', resolveClaudeHelperRoute: () => ({ model: 'haiku' }) },
     '../operations/session-role.mjs': { markWorkerEnv: env => env },
     './gh-app-shim.mjs': { sanitizeSpawnEnv: env => env }, './provider-quota-hold.mjs': { quotaHoldRow: () => null },
-    './constellation-repos.mjs': { CONSTELLATION_REPOS: { we: { slug: 'fixture/we' } } },
+    './constellation-repos.mjs': {
+      CONSTELLATION_REPOS: { we: { slug: 'fixture/we' }, frontierui: { slug: 'fixture/ui' }, 'plateau-app': { slug: 'fixture/app' } },
+      PENDING_REPOS: { longshore: { slug: 'fixture/shore' } },
+    },
   };
   function load(code) {
     const module = { exports: {} };
