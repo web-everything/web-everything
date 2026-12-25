@@ -3,11 +3,9 @@ bornAs: xa4qo7n
 kind: story
 size: 5
 parent: "4075"
-status: resolved
-scope: ["we:scripts/lib/daemon-live-smoke.mjs", "we:scripts/lib/daemon-rebuild.mjs", "we:scripts/lib/daemon-self-sync.mjs", "we:scripts/lib/daemon-clone-lock.mjs"]
+status: open
+scope: ["we:scripts/lib/daemon-live-smoke.mjs", "we:scripts/lib/daemon-rebuild.mjs", "we:scripts/lib/daemon-self-sync.mjs", "we:scripts/lib/daemon-clone-lock.mjs", "we:scripts/conveyor/soak/breaks/rebuild-smoke-off-lock.mjs", "we:scripts/conveyor/soak/breaks/rebuild-smoke-off-lock.soak.test.mjs"]
 dateOpened: "2026-09-26"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -17,8 +15,8 @@ Live 2026-09-26 09:32 ET (wev-review-daemon smoke-slow ms:64720, reconcile-dry-r
 
 ## Done when
 
-1. **Executable** — TODO: a command that fails before this item lands and passes after.
+1. **Executable** — extend `we:scripts/conveyor/soak/breaks/rebuild-smoke-off-lock.mjs` with a case that holds candidate smoke pending, runs a sibling tick through the real read-lock path, and asserts that tick completes before smoke is released. Also assert root stays on the verified build while smoke is pending. Run its wrapper `we:scripts/conveyor/soak/breaks/rebuild-smoke-off-lock.soak.test.mjs` through the soak gate. The tick-completion assertion remains required work.
 
-## Resolved 2026-12-24 (backlog review)
+## Resolution withheld 2026-12-24 (backlog review correction)
 
-Done: the candidate is smoked in a separate worktree off the writer lock (we:scripts/lib/daemon-rebuild.mjs header, we:scripts/lib/daemon-rebuild/candidate.mjs).
+Keep this card open pending the tick-progress proof above. Existing scenario `rebuild-smoke-off-lock` in `we:scripts/conveyor/soak/breaks/rebuild-smoke-off-lock.mjs` (wrapper: `we:scripts/conveyor/soak/breaks/rebuild-smoke-off-lock.soak.test.mjs`) injects a three-second smoke, requires sibling `acquireRead` to succeed during it, and requires the rebuild to adopt afterward. It supplies lock-availability evidence, but does not execute a sibling tick or assert tick completion before smoke finishes. The separate-worktree implementation reference alone does not close that remaining acceptance obligation.

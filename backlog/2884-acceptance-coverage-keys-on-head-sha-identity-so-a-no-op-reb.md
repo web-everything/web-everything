@@ -2,13 +2,11 @@
 bornAs: xyl3dc9
 kind: story
 size: 3
-status: resolved
+status: open
 parent: "3054"
 relatedTo: ["2409", "2198"]
 scope: ["we:scripts/lib/review-escalation.mjs"]
 dateOpened: "2026-08-02"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: [gate, review, drain]
 ---
 
@@ -50,6 +48,6 @@ The second and third keep #2409's safety posture intact, which is why this shoul
 - Whichever option is taken, #2409's stated preference is either preserved or explicitly revised in the docblock — the two must not silently disagree.
 - A test reproduces the livelock: accept → unrelated main advance → drain rebase → assert the acceptance still converges.
 
-## Resolved 2026-12-24 (backlog review)
+## Resolution withheld 2026-12-24 (backlog review correction)
 
-A rebase that leaves the PR's own lines unchanged now keeps the acceptance: acceptanceCoversHead in we:scripts/lib/review-escalation.mjs.
+The `acceptanceCoversHead` implementation reference does not establish the convergence requirement above. Keep this card open until a named regression drives accept → unrelated main advance → drain rebase → successful landing without an operator override, and asserts that changed/unreadable review evidence still requires review (or cites an explicit revision of the safety preference). Helper coverage alone does not prove the drain stops re-parking the PR.

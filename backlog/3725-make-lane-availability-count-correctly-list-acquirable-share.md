@@ -3,12 +3,10 @@ bornAs: xeaxqvw
 kind: story
 size: 3
 parent: "3718"
-status: resolved
+status: open
 relatedTo: ["2323", "3625", "3720"]
 scope: ["we:scripts/lane-pool.mjs", "we:scripts/lib/lane-lease.mjs", "we:scripts/lib/__tests__/lane-lease.test.mjs"]
 dateOpened: "2026-09-19"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -44,6 +42,12 @@ This card makes `list --acquirable` count lanes correctly. That number feeds the
 1. **Executable** — `npx vitest run we:scripts/lib/__tests__/lane-lease.test.mjs` (plus a `we:scripts/lane-pool.mjs` CLI test if the existing suite has a harness for it) has cases that fail before and pass after: a lane whose HEAD is provably on origin but ahead of a stale local ref counts as acquirable in `list --acquirable`; an unreachable remote keeps such a lane not-acquirable; `refresh --lane=3` touches only lane 3; a fetch failure on one lane still refreshes the others and ends with a non-zero exit.
 2. **Probed live** — `node we:scripts/lane-pool.mjs list --acquirable --json` and `acquire`'s auto-pick agree on how many lanes are free on the real pool.
 
-## Resolved 2026-12-24 (backlog review)
+## Resolution withheld 2026-12-24 (backlog review correction)
 
-Both defects are fixed in we:scripts/lane-pool.mjs: listing shares the pushed-work relaxation, and refresh honours --lane and isolates per-lane failures.
+Keep this card open: the implementation summary did not map every acceptance scenario to a named test or supply the live list/acquire agreement probe. Existing partial evidence:
+
+- `we:scripts/__tests__/lane-pool-acquirable.test.mjs`, `offers salvage-preserved ahead commits, but refuses unpushed commits and real dirt`: asserts a stale local `origin/main` leaves two ahead commits, then listing changes from `[]` to `[1]` once both are advertised remotely, and back to `[]` for dirt or an additional unpushed commit.
+- `we:scripts/__tests__/lane-pool-refresh-isolation.test.mjs`, `--lane=N refreshes exactly the selected lane`: asserts only lane 2 advances and lanes 1/3 retain their old HEADs.
+- In that same suite, `%s logs a broken origin, continues later lanes, and exits non-zero`, for refresh, plain provision and acquirable provision: asserts a nonzero exit, `lane-2: FAILED (` diagnostic, unchanged failed lane and advanced lanes 1/3.
+
+Still required: a named listing case for an ahead lane whose remote is unreachable, asserting it remains excluded, plus the live list/acquire agreement evidence. Do not substitute acquire-only coverage for the listing refusal scenario.

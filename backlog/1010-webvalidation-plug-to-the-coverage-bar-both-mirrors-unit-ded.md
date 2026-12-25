@@ -2,11 +2,9 @@
 kind: story
 size: 3
 parent: "1002"
-status: resolved
+status: open
 dateOpened: "2026-06-19"
 dateStarted: "2026-06-19"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -45,6 +43,6 @@ correct architecture; whether the coverage should have moved with the code was n
 that decision is made rather than assumed — see #3523. The card stays `open` pending that call; if the
 answer is "intentionally retired", resolve it with that recorded rather than silently.
 
-## Resolved 2026-12-24 (backlog review)
+## Resolution withheld 2026-12-24 (backlog review correction)
 
-Validation is tested in a real browser with and without patching the page (fui:tests/layout/validation.spec.ts).
+The reference to `fui:tests/layout/validation.spec.ts` did not identify cases for the two fixtures that caused this card to reopen. General validation coverage does not discharge that obligation. Keep this card open until repository-qualified test files, case names and assertions demonstrate `<validity-merge-field>` source collapse/native invalidity and `<async-validator-field>` async-source behavior through `fui:plugs/bootstrap.ts`, with both patching modes exercised and parity asserted; alternatively, record an explicit retirement decision for that seam. No retirement decision is made by this review.

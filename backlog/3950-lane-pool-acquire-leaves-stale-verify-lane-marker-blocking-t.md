@@ -3,11 +3,9 @@ bornAs: xlfifx8
 kind: story
 size: 2
 parent: "3383"
-status: resolved
+status: open
 scope: ["we:scripts/lane-pool.mjs", "we:scripts/verify-lane.mjs", "we:scripts/lib/lane-verify.mjs"]
 dateOpened: "2026-09-23"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -42,6 +40,6 @@ Done when: acquire a lane whose `.git/.lane-verify` marker holds a terminal gree
                      # AFTER THE FIX: exit 0 (or 2 on a real gate failure) — never 3/superseded for a marker whose sha is not an ancestor of HEAD
    ```
 
-## Resolved 2026-12-24 (backlog review)
+## Resolution withheld 2026-12-24 (backlog review correction)
 
-Acquire now drops a previous holder's verify marker: clearForeignVerifyMarker in we:scripts/lane-pool.mjs.
+The `clearForeignVerifyMarker` reference and manual scenario above do not name a defending acquisition-to-verification regression. Keep this card open until a repository-qualified test and case seeds a previous holder's unrelated terminal marker, acquires the lane, asserts the stale marker was removed, and starts verification without the spurious exit-3/`superseded` outcome. Cover both terminal green and red markers while preserving same-lease overlap protection; a verify-reset-only test does not exercise acquisition.
