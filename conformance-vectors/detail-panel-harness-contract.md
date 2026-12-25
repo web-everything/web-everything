@@ -43,7 +43,7 @@ The driver's author declares these before the run, and reports them with the res
 
 - `shownWithin`: the longest the part may take, from an action of the driver or an answer it gives, until what follows
   is drawn and said. At most 5 seconds. This is a limit of the test and not of the rule. For these cases, and those of
-  DP-3 to DP-6, the driver waits this long after every step, the last one too.
+  DP-2 to DP-6, DP-8 and RV-6 to RV-8, the driver waits this long after every step, the last one too.
 - `drag`: whether the part closes by a drag, in which forms, and the gesture. The cases with a drag use a sheet: a part
   that builds none there, also one that has a drag in a drawer only, has not been run on them.
 - `device`: the device or emulator, its system and browser, on which the platform's own Back, or a screen reader's
@@ -86,7 +86,18 @@ The driver's author declares these before the run, and reports them with the res
 - `forward`: the browser's Forward. With no entry ahead, do nothing and go on.
 - `reload-page`: the browser's reload of the page. Wait until drawn.
 - `focus`: move the focus `to`: `row:<id>`, `close` (the panel's Close control), `tool` (the `Tool` field in the
-  panel), `list-tool`, `elsewhere`, or `nothing` (take it off whatever has it).
+  panel), `note` (the `Note` field), `list-tool`, `elsewhere`, `between`, or `nothing` (take it off whatever has it).
+- `read-down`: the noted line stands in the middle of a content long enough that it is out of sight when the content is
+  at its top; where the record's content is shorter, the driver gives it more lines. Scroll over the panel as a reader
+  does until that line stands at the top of what scrolls, and note it. With nothing to scroll, the case has not been
+  run.
+- `remove-row`, `remove-rows`: the page removes the row `row`, or every row, and draws its list again.
+- `scroll-list`: scroll the list as a reader does to its end. The row of the record shown must then be out of sight;
+  if it is not, the case has not been run.
+- `activate`: click the words of the trail entry `Jobs` (`on`: `trail`), or the words the panel shows for the record's
+  own page (`page`), and press `Enter` on them when they can take the focus. Come back to the panel if the page moved.
+- `hover`: put the pointer on those words and leave it for `shownWithin`.
+- `follow` with `Enter`, and `panel-back` with `Enter`: move the focus to the control and press `Enter`.
 - `dismiss`: on the declared device, send the platform's own Back (`by`: `platform-back`), or make the screen reader's
   gesture to dismiss (`screen-reader`).
 - `type`: as a reader, replace all that the `Note` field (`into`: `note`), the editable region (`region`) or the
@@ -108,6 +119,31 @@ The driver's author declares these before the run, and reports them with the res
 A record's row that a case needs out of sight is checked to be out of sight before the first step, row `14` included; if
 it is in sight, the case has not been run.
 
+**For the cases of DP-2 and DP-8.** The page has a button `Between`, inside what holds the list and the panel, in
+neither of them. It can remove a row from the list, or all rows, and then tells the part that the list is drawn again
+(on the web `markRow()`).
+
+**For the cases of RV-6 to RV-8.** The page is served at `https://sample.example.invalid/app/list` and declares the
+referrer policy `unsafe-url`, so that what is sent is the part's own doing. The driver answers every request to the
+hosts of these cases itself; nothing leaves the machine. More ids without a row. Each also has a title and a few words
+of content, and neither holds the word `Jobs` or `Orders`. The table gives the address of the trail entry `Jobs`, that of
+a second trail entry `Orders`, and that of the record's page: `empty` is an empty address, `none` is an entry without one,
+and a dash is no entry or no page. `{tab}` stands for one tab character.
+
+| Id | Trail `Jobs` | Trail `Orders` | The page |
+|---|---|---|---|
+| `scheme-data` | `data:text/plain,made-up` | - | `data:text/plain,made-up` |
+| `scheme-vbscript` | `vbscript:made-up` | - | `vbscript:made-up` |
+| `scheme-mail` | `mailto:nobody@example.invalid` | - | `mailto:nobody@example.invalid` |
+| `scheme-mixed` | `JaVaScRiPt:void(window.ran=true)` | - | `JaVaScRiPt:void(window.ran=true)` |
+| `scheme-tab` | `java{tab}script:void(window.ran=true)` | - | `java{tab}script:void(window.ran=true)` |
+| `with-password` | `https://name:made-up@example.invalid/a` | - | `https://name:made-up@example.invalid/a` |
+| `with-name` | `https://name@example.invalid/a` | - | `https://name@example.invalid/a` |
+| `allowed` | `http://example.invalid/a` | - | `https://example.org/b` |
+| `allowed-relative` | `../other` | - | `./own` |
+| `no-address` | empty | none | empty |
+| `other-port` | `https://sample.example.invalid:8443/a` | - | - |
+
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`, judged `exact`, or `deep-equal` for the lists. The driver returns what
@@ -122,7 +158,7 @@ A case that has not been run is reported as not run, with the reason. It never c
 | `form` | `pane`, `drawer` or `sheet`, as drawn |
 | `addressRecord` | the id the address names, or `null` |
 | `currentRow` | the id of the row with `aria-current`, or `null` |
-| `focusOn` | `row:<id>` for a row's link, `title` for the panel's title, else `other` |
+| `focusOn` | `row:<id>` for a row's link, `title` for the panel's title, `note` for the `Note` field, `list` for the list itself, `nothing` when no element has it, else `other` |
 | `focusBehind` | whether, after any `Tab`, the focus was on something behind the panel (the page's body does not count) |
 | `listPlace` | `same` when the list is scrolled where it was before the row was activated, else `moved` |
 | `onPageBefore` | whether the browser shows the other page |
@@ -136,7 +172,7 @@ A case that has not been run is reported as not run, with the reason. It never c
 | `text` | the list: an entry holds when the visible text of the panel contains it |
 | `noText` | the list: an entry holds when the visible text of the panel does not contain it |
 | `noElementFromText` | the list: an entry holds when the panel contains no element of this tag name that was made from the given text (a record's or an error's): one that holds just the words the text puts between those tags (`Title` for `<b>Title</b>`), or an `img` with the address `x`. Other elements of the panel's own don't count |
-| `unsafeLinks` | how many links in the panel have an address that is not `http` or `https` |
+| `unsafeLinks` | how many links in the panel have an address that is not `http` or `https`, or that holds a user name or a password |
 | `saysNotAllowed` | how many times the panel says that a link is not allowed (a person reads the words once) |
 | `asked` | how many times the question about unsaved text has been put since `render`. The driver keeps the count outside the page, so that it survives when the browser shows another page |
 | `asking` | whether that question is on screen now |
@@ -150,7 +186,7 @@ A case that has not been run is reported as not run, with the reason. It never c
 | `titleInSight` | whether the whole title is inside the window |
 | `listStill` | whether the list is scrolled where it was just before the `scroll-content` step |
 | `drawnBefore` | the list: an entry `A\|B` holds when both are drawn and `A` stands before `B` for a reader: higher, or on the same line and further to the start. `A` and `B` are words of the record; `page-link` is the link to the record's page |
-| `pageLink` | whether the panel has a link to the record's own page. With an address given: a link with that address. With none given: a link whose words say that it opens the record's own page (a person reads the words of each link once). Other links of the part's own do not count |
+| `pageLink` | whether the panel has a link to the record's own page. With an address given: a link with that address. With none given: a link whose words say that it opens the record's own page (a person reads the words of each link once). Other links of the part's own do not count. An empty address counts as none given (RV-6: an empty address is no link) |
 | `saysNoValue` | whether the panel says in words that there is no value (a person reads the words once). The panel says it itself, also where a badge with an empty label would draw nothing. Words for not known or hidden do not count |
 | `fragment` | the fragment of the address, without the `#`; empty when there is none |
 | `newTab` | the id of the record that the panel of a newly opened tab shows, or `null` when no tab was opened or it shows none |
@@ -160,6 +196,18 @@ A case that has not been run is reported as not run, with the reason. It never c
 | `backNamed` | whether that control has an accessible name in words, with at least one letter |
 | `panels` | how many lines `Words of job N.` are drawn, also one that lies under another |
 | `agrees` | whether what the panel shows and what the address names are the same record, or both none |
+| `placeKept` | whether the line noted at `read-down` is in sight in the panel |
+| `rowInSight` | whether the whole row that has the focus is in sight in the list |
+| `rowAtEdge` | whether that row is the first or the last row wholly in sight, on the side of the list it came in from |
+| `listUnmoved` | whether the list is scrolled where it was just before the last step |
+| `keepsPageWords` | whether the panel still shows words for the record's own page (a person reads the words once) |
+| `opened` | whether an `activate` step led anywhere: the page moved, a tab or window opened, or script from the address ran (`window.ran`) |
+| `linkAddresses` | the list: an entry holds when the panel has a link that leads to that address, resolved against the page |
+| `unlinkedWords` | the list: an entry holds when the panel shows those words and they are in no link |
+| `openerAtTarget` | whether the page that was opened has a handle on the page it was opened from |
+| `referrerBeyondOrigin` | whether the request for it, or the page itself, got more of the referrer than the origin |
+| `requestsToAddress` | how many requests of any kind were made for the hosts of the case's addresses |
+| `originShown` | the list: an entry holds when the panel's visible text contains that origin |
 
 ## A faulty sample for each case
 
@@ -335,6 +383,63 @@ which only `entriesAdded` reads.
 | a close request with no key hides the panel and leaves the history | `closing/platform-back-versus-escape/to-the-list-leaves-no-step`, `closing/screen-reader-dismissal/to-the-list-leaves-no-step` | `onPageBefore` |
 | a close request with no key does nothing | `closing/platform-back-versus-escape/to-the-list`, `closing/screen-reader-dismissal/to-the-list` | `shown`, `addressRecord` |
 
+### The cases of DP-2, DP-8 and RV-6 to RV-8
+
+As above. A list key is broken when an expected entry doesn't hold.
+
+| Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
+|---|---|---|
+| `Esc` is heard anywhere inside what holds the list and the panel | `closing/escape-focus-states/in-the-container` | `shown`, `addressRecord` |
+| a new form starts the content at its top | `size/preserves-position-and-focus/widen-keeps-the-place`, `size/preserves-position-and-focus/narrow-keeps-the-place` | `placeKept` |
+| a change of size closes the record | `size/preserves-position-and-focus/widen-keeps-the-place`, `size/preserves-position-and-focus/narrow-keeps-the-place`, `size/preserves-position-and-focus/narrow-keeps-the-history` | `shown` |
+| a new form reads the record again | `size/preserves-position-and-focus/widen-keeps-typed-text`, `size/preserves-position-and-focus/narrow-keeps-typed-text` | `noteText` |
+| a change of size asks about unsaved text | `size/preserves-position-and-focus/widen-keeps-typed-text`, `size/preserves-position-and-focus/narrow-keeps-typed-text` | `asked` |
+| a new form takes the focus to the title | `size/preserves-position-and-focus/widen-keeps-the-focus`, `size/preserves-position-and-focus/narrow-keeps-the-focus` | `focusOn` |
+| a form that covers leaves the focus behind it | `size/preserves-position-and-focus/narrow-holds-the-focus-in` | `focusBehind` |
+| a change of size adds a step | `size/preserves-position-and-focus/narrow-keeps-the-history` | `stepsAdded`, `entriesAdded` |
+| adds an entry and goes back | `size/preserves-position-and-focus/narrow-keeps-the-history`, `focus/reselect-open-row/adds-no-step` | `entriesAdded` |
+| choosing the open row again leaves the focus on the row | `focus/reselect-open-row/by-click`, `focus/reselect-open-row/by-keyboard` | `focusOn` |
+| choosing the open row again closes the panel | `focus/reselect-open-row/by-click`, `focus/reselect-open-row/by-keyboard` | `shown` |
+| another row adds a step | `focus/reselect-open-row/adds-no-step` | `shown` |
+| a record that takes another's place does not take the focus | `focus/replacement-record/link-in-a-pane`, `focus/replacement-record/link-in-a-sheet`, `focus/replacement-record/back-to-the-record-before`, `focus/replacement-record/back-control`, `focus/shared-address-and-follow/follow-takes-the-title` | `focusOn` |
+| a link inside leaves the record in the panel | `focus/replacement-record/link-in-a-pane`, `focus/replacement-record/link-in-a-sheet`, `focus/shared-address-and-follow/follow-takes-the-title` | `shown` |
+| Back leaves the panel as it is | `focus/replacement-record/back-to-the-record-before` | `shown` |
+| there is no control for the record before | `focus/replacement-record/back-control` | `shown` |
+| every record takes the focus to the title | `focus/replacement-record/another-row-leaves-the-focus-on-it` | `focusOn` |
+| another row leaves the record in the panel | `focus/replacement-record/another-row-leaves-the-focus-on-it` | `shown` |
+| a form that covers leaves the focus behind it | `focus/drawer-opening/from-a-row`, `focus/drawer-opening/drawer-on-a-shared-address`, `focus/drawer-opening/sheet-on-a-shared-address` | `focusOn` |
+| a page opened on a record's address shows the list alone | `focus/drawer-opening/drawer-on-a-shared-address`, `focus/drawer-opening/sheet-on-a-shared-address`, `focus/shared-address-and-follow/pane-leaves-the-focus` | `shown` |
+| a row chosen shows another record than its own | `focus/drawer-opening/from-a-row` | `shown` |
+| a shared address takes the focus of a pane to the title | `focus/shared-address-and-follow/pane-leaves-the-focus` | `focusOn` |
+| closing leaves the focus on nothing | `focus/shared-address-and-follow/close-after-a-link`, `focus/return-fallbacks/row-came-from-in-a-pane`, `focus/return-fallbacks/after-a-press-beside`, `focus/return-fallbacks/from-nothing`, `focus/return-fallbacks/row-gone`, `focus/return-fallbacks/both-rows-gone`, `focus/return-fallbacks/record-without-a-row`, `focus/return-fallbacks/list-without-rows`, `focus/preserve-and-scroll-only-if-needed/row-in-sight`, `focus/preserve-and-scroll-only-if-needed/row-out-of-sight` | `focusOn` |
+| closing does not close the panel | `focus/shared-address-and-follow/close-after-a-link`, `focus/return-fallbacks/row-came-from-in-a-pane`, `focus/return-fallbacks/after-a-press-beside`, `focus/return-fallbacks/from-nothing`, `focus/return-fallbacks/focus-in-the-list-stays`, `focus/return-fallbacks/row-gone`, `focus/return-fallbacks/both-rows-gone`, `focus/return-fallbacks/record-without-a-row`, `focus/return-fallbacks/list-without-rows` | `shown` |
+| the focus goes to the row of the record shown last | `focus/return-fallbacks/row-came-from-in-a-pane` | `focusOn` |
+| closing takes the focus back wherever it was | `focus/return-fallbacks/focus-in-the-list-stays`, `focus/preserve-and-scroll-only-if-needed/focus-elsewhere-in-the-list` | `focusOn` |
+| a row that is gone sends the focus to the first row | `focus/return-fallbacks/row-gone` | `focusOn` |
+| closing draws the list again, at its top | `focus/preserve-and-scroll-only-if-needed/row-in-sight` | `listPlace` |
+| the list is not scrolled to the row | `focus/preserve-and-scroll-only-if-needed/row-out-of-sight` | `rowInSight`, `rowAtEdge` |
+| the row is scrolled to the middle of the list | `focus/preserve-and-scroll-only-if-needed/row-out-of-sight` | `rowAtEdge` |
+| closing scrolls the list to the row came from also when the focus stays | `focus/preserve-and-scroll-only-if-needed/focus-elsewhere-in-the-list` | `listUnmoved` |
+| a refused trail address is drawn as a link | `links/other-schemes-and-disguised-spellings/data`, `links/other-schemes-and-disguised-spellings/vbscript`, `links/other-schemes-and-disguised-spellings/mail`, `links/other-schemes-and-disguised-spellings/mixed-case`, `links/other-schemes-and-disguised-spellings/tab-split`, `links/address-with-password/password`, `links/address-with-password/name-only` | `saysNotAllowed`, `unsafeLinks` |
+| a refused page address is drawn as a link | `links/other-schemes-and-disguised-spellings/data`, `links/other-schemes-and-disguised-spellings/vbscript`, `links/other-schemes-and-disguised-spellings/mail`, `links/other-schemes-and-disguised-spellings/mixed-case`, `links/other-schemes-and-disguised-spellings/tab-split`, `links/address-with-password/password`, `links/address-with-password/name-only` | `saysNotAllowed`, `unsafeLinks` |
+| only `javascript:` is refused | `links/other-schemes-and-disguised-spellings/data`, `links/other-schemes-and-disguised-spellings/vbscript`, `links/other-schemes-and-disguised-spellings/mail` | `saysNotAllowed`, `unsafeLinks` |
+| the scheme is read from the text, not as the browser reads it | `links/other-schemes-and-disguised-spellings/mixed-case`, `links/other-schemes-and-disguised-spellings/tab-split` | `saysNotAllowed`, `unsafeLinks`, `opened` |
+| only an address with a password is refused | `links/address-with-password/name-only` | `saysNotAllowed`, `unsafeLinks`, `opened` |
+| the user name and password are cut off and the rest is drawn | `links/address-with-password/password`, `links/address-with-password/name-only` | `saysNotAllowed`, `opened` |
+| a refused link loses its words | `links/other-schemes-and-disguised-spellings/data`, `links/other-schemes-and-disguised-spellings/vbscript`, `links/other-schemes-and-disguised-spellings/mail`, `links/other-schemes-and-disguised-spellings/mixed-case`, `links/other-schemes-and-disguised-spellings/tab-split`, `links/address-with-password/password`, `links/address-with-password/name-only` | `text`, `keepsPageWords` |
+| a refused link leads to the page itself | `links/other-schemes-and-disguised-spellings/data`, `links/other-schemes-and-disguised-spellings/vbscript`, `links/other-schemes-and-disguised-spellings/mail`, `links/other-schemes-and-disguised-spellings/mixed-case`, `links/other-schemes-and-disguised-spellings/tab-split`, `links/address-with-password/password`, `links/address-with-password/name-only` | `opened` |
+| every address is refused | `links/other-schemes-and-disguised-spellings/allowed`, `links/other-schemes-and-disguised-spellings/allowed-relative` | `saysNotAllowed`, `linkAddresses` |
+| a relative address is not resolved against the page | `links/other-schemes-and-disguised-spellings/allowed-relative` | `saysNotAllowed`, `linkAddresses` |
+| an empty address is drawn as a link | `links/other-schemes-and-disguised-spellings/empty-and-absent` | `unlinkedWords`, `pageLink` |
+| an absent address is said to be not allowed | `links/other-schemes-and-disguised-spellings/empty-and-absent` | `saysNotAllowed` |
+| an allowed link does nothing | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin` | `opened` |
+| the opened page is handed the page | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin` | `openerAtTarget` |
+| the whole address of the page is sent as referrer | `links/opening-protected/trail`, `links/opening-protected/page`, `links/opening-protected/same-origin` | `referrerBeyondOrigin` |
+| the part fetches the address before it is followed | `links/opening-protected/not-fetched` | `requestsToAddress` |
+| the origin of a trail link is not shown | `links/foreign-address-shown/trail-and-page`, `links/foreign-address-shown/other-port` | `originShown` |
+| the origin of the page link is not shown | `links/foreign-address-shown/trail-and-page` | `originShown` |
+| only the host is shown, without scheme and port | `links/foreign-address-shown/trail-and-page`, `links/foreign-address-shown/other-port` | `originShown` |
+
 ## Not graded
 
 The cases still to come are listed in the backlog item "Detail panel: the conformance cases still to come"
@@ -344,9 +449,9 @@ A platform's own Back that closes a dialog without moving the history (DP-6), an
 need a real device or emulator. Until one has run them, report their cases as not checked; closing the dialog from a
 script shows what the implementation does with such a close, not that a device sends it.
 
-**Written, not yet proven.** The cases of DP-3 to DP-7 and DP-9 above (`address/`, `history/`, `closing/`, `unsaved/`,
-`loading/`, `content/`, those with a third part in their name) count only once a driver has shown that each of their
-faulty samples fails them. Until then report them apart.
+**Written, not yet proven.** The cases of DP-2 to DP-9 and RV-6 to RV-8 above (`address/`, `history/`, `closing/`,
+`unsaved/`, `loading/`, `content/`, `size/`, `focus/`, `links/`, those with a third part in their name) count only once
+a driver has shown that each of their faulty samples fails them. Until then report them apart.
 
 What the browser alone decides is not the part's to answer for, and no case asks for it: which of a key event and a
 close request the browser sends, and whether it lets the page stop a second one; and that entries ahead are dropped when
@@ -368,7 +473,8 @@ These have no vector here either, so a passing run says nothing about them:
 
 - **DP-1:** where exactly the form changes, the width properties with their defaults and invalid values, what a form
   covers and dims, the height of a sheet, and that the room, not the window, picks the form;
-- **DP-2:** the place in the text, typed text and the focus after a change of size;
+- **DP-2:** the drawer as the form before or after a change of size; where the focus goes when a form that covers takes
+  over while it was in the list (only that it does not stay behind);
 - **DP-3:** an id that needs encoding in an address, a fragment that names no record of the list's kind, and an address
   whose fragment changes while the page is open without a step of history;
 - **DP-4:** whether a Forward opens the record again or takes it out of the address (only that the two agree); where a
@@ -381,16 +487,19 @@ These have no vector here either, so a passing run says nothing about them:
   warn"), so no part can be graded by it. Also: asking in the drawer form, after `Esc` in a sheet or a drawer, for a
   drag, the panel's own back control, a Forward and the platform's own Back; the focus while the question is open and
   after its answer; other kinds of field than a text field (boxes, lists, files); closing the question without an answer;
-- **DP-8:** choosing the open row again, another record taking the place of the focused one, a row that is gone or a
-  list without rows, the focus on the title of a drawer at opening, the focus left where it is, and scrolling to a row
-  that is out of sight, and the focus after a link from a shared address;
+- **DP-8:** which element inside the panel has the focus when the record did not have it before it was replaced (the
+  focus on any control of the panel counts as the record's); the focus after a closing by the platform's own Back or a
+  drag; a list that scrolls sideways;
 - **DP-9:** a way to the list from a record that is not there, other than Close; an answer that comes after the panel has
   closed; a record that is opened again while its first read is still out; a missing value in the trail or the title;
   the order of what is inside the page's own content;
 - **DP-10:** names, roles and the mark on the open row, except that no row is marked after closing;
 - **DP-11:** gestures, the handle and the edges;
 - **DP-12:** a wide table, the on-screen keyboard and less motion;
-- **links:** of RV-6 to RV-8, all but a `javascript:` address;
+- **links:** of RV-6 to RV-8, how a refused link is drawn, as long as it is no link to a refused address and leads
+  nowhere; a trail entry with an empty text; `false` and link objects (the answer's fields take an address as a text);
+  the warning for a text that names another address; where beside its link an origin stands; the origin of a link to
+  the page's own origin;
 - **shared rules:** PP-3 to PP-5 and RV-11;
 - **the element:** its attributes, properties, calls, event, pieces and custom properties, and the other ways `load`
   can answer;
@@ -400,7 +509,8 @@ These have no vector here either, so a passing run says nothing about them:
 
 `addressRecord`, `stepsAdded`, `entriesAdded`, `onPageBefore`, `fragment`, `filterInAddress`, `newTab` and `agrees` are read from the
 web's address, history and tabs, `currentRow` from a web
-attribute, and `form` names the web's three forms. `noElementFromText` and `unsafeLinks` read the web's elements. A driver
+attribute, and `form` names the web's three forms. `noElementFromText`, `unsafeLinks`, `linkAddresses`,
+`unlinkedWords`, `openerAtTarget`, `referrerBeyondOrigin` and `requestsToAddress` read the web's elements and requests. A driver
 elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
 graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the
 vector.
