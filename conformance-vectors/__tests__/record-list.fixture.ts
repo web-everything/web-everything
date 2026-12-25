@@ -28,6 +28,11 @@ export type Sample = (typeof samples)[number];
 export const rightKinds = ['a rounded action under a stretched title link', 'a compact row that ends in its action'] as const;
 export type RightKind = (typeof rightKinds)[number];
 
+/** Inert witness inputs for the scheme fault, rather than an incomplete URL validator. */
+const SCHEME_FAULT_ADDRESSES = new Set([
+  'mailto:review@example.invalid', 'data:text/plain,review',
+]);
+
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const step = vector.steps[0] as unknown as {
     width: number;
@@ -78,7 +83,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const away = web && resolved.origin !== page.origin;
   const linked = word !== '' && address !== undefined && (!refused || fallsBack)
     && (web || is('links a script address')
-      || (resolved!.protocol !== 'javascript:' && is('blocks script addresses only')))
+      || (is('blocks script addresses only') && SCHEME_FAULT_ADDRESSES.has(address)))
     && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'))
     && !(away && is('refuses another site'));
   const dead = !linked && is('draws a button that leads nowhere') && (word !== '' || address !== undefined);

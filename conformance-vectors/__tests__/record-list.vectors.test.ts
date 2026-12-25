@@ -75,6 +75,16 @@ describe('note lines and the action of a record list row on the model', () => {
       expect(got.actionShown).toBe(true);
       expect(got.pressAction).toBe(address);
     });
+
+    it.each([
+      'vbscript:review', 'custom:review',
+      'mailto:someone-else@example.invalid', 'data:text/plain,another-record',
+    ])('keeps the scheme fault limited to its witness inputs: %s', (address) => {
+      const got = runVector(withAddress(address), 'blocks script addresses only');
+      expect(got.tabStops).toEqual([]);
+      expect(got.actionShown).toBe(false);
+      expect(got.pressAction).toBeNull();
+    });
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
