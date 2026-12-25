@@ -197,7 +197,7 @@ describe('mq-result-reuse (forge.merge-queue: reuse only for the exact same sha,
     const reuse = workflow.jobs.changes.steps.find(step => step.id === 'reuse');
     expect(reuse.env.PUSH_BEFORE).toBe('${{ github.event.before }}');
     expect(reuse.run).toBe('node scripts/ci/mq-result-reuse.mjs');
-    expect(workflow.jobs.changes.steps.find(step => step.uses === 'actions/checkout@v4').with['fetch-depth']).toBeGreaterThan(1);
+    expect(workflow.jobs.changes.steps.find(step => step.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262').with['fetch-depth']).toBeGreaterThan(1);
   });
   it('compares the entire workflows tree across the push without a truncated path listing', () => {
     const run = vi.fn();

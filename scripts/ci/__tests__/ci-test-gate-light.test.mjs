@@ -47,7 +47,7 @@ describe('ci.yml lightweight required test gate', () => {
     expect(step['continue-on-error']).toBeUndefined();
     expect(jobs.test['continue-on-error']).toBeUndefined();
     expect(diagnostic.name).toBe('PR shards finish below 1050 seconds with no new failures');
-    expect(diagnostic.uses).toBe('actions/github-script@v7');
+    expect(diagnostic.uses).toBe('actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b');
     expect(diagnostic.run).toBeUndefined();
     expect(diagnostic.if).toBe("${{ always() && github.event_name == 'pull_request' && needs.changes.outputs.light != 'true' }}");
     expect(diagnostic['continue-on-error']).toBe(true);

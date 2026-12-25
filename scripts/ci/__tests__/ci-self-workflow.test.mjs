@@ -44,9 +44,9 @@ describe('ci-self.yml', () => {
     const { steps, strategy } = load('ci-self.yml').jobs['pnpm-rehearsal'];
     expect(strategy.matrix).toEqual({ flags: ['', '--ignore-scripts --ignore-pnpmfile'] });
     expect(steps.map((s) => s.run ?? s.uses)).toEqual([
-      'actions/checkout@v4',
+      'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
       'sh scripts/ci/fetch-main-history.sh',
-      'actions/setup-node@v4',
+      'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020',
       'node scripts/ci/setup-pnpm.mjs',
       'pnpm install --frozen-lockfile ${{ matrix.flags }}',
       'npx --no-install vitest run scripts/ci/__tests__/setup-pnpm.test.mjs scripts/__tests__/apply-review-request.test.mjs scripts/__tests__/drain-verdict.test.mjs scripts/lib/__tests__/merge-gate-ci.test.mjs',

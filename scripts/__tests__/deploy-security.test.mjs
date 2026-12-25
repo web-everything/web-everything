@@ -1,12 +1,19 @@
 // @vitest-environment node
-// Card 3810: in the deploy workflow every action from outside is named by its full commit id.
+// Card 3810: every action from outside is named by its full commit id, in every workflow and local action.
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const read = path => readFileSync(join(ROOT, path), 'utf8');
+const exists = path => existsSync(join(ROOT, path));
+
+// @repo-scanning-test scope=full: reads every workflow and local action file (see scripts/lib/repo-scan-tests.mjs)
 const WORKFLOW = '.github/workflows/deploy.yml';
-const source = readFileSync(fileURLToPath(new URL(`../../${WORKFLOW}`, import.meta.url)), 'utf8');
+const source = read(WORKFLOW);
+const ACTION_FILE = /(?:^|\/)action\.ya?ml$/;
 
 /** A shape this test cannot read is an error, never an empty answer. No value or key of the file goes into the message. */
 function need(ok, file, what) {
@@ -22,6 +29,15 @@ function mapOf(value, file, where) {
   return map;
 }
 
+/** The YAML of a file. The parser's own message quotes the file, so it is not passed on. */
+function parse(text, file) {
+  try {
+    return yaml.load(text);
+  } catch {
+    throw new Error(`${file}: is not valid YAML`);
+  }
+}
+
 /** The maps of a list of steps, those under a step's `parallel` too. */
 function stepsOf(list, file, name, owner) {
   need(Array.isArray(list), file, `${name} of ${owner} is not a list`);
@@ -33,37 +49,100 @@ function stepsOf(list, file, name, owner) {
 }
 
 /** How many `uses` keys stand anywhere in `value`, whatever leads to them. */
-function usesKeys(value, file, above = new Set()) {
+function usesKeys(value, file, part, above = new Set()) {
   if (value === null || typeof value !== 'object') return 0;
-  need(!above.has(value), file, 'a part of `jobs` holds itself');
+  need(!above.has(value), file, `a part of ${part} holds itself`);
   above.add(value);
   const count = Object.entries(value)
-    .reduce((sum, [key, entry]) => sum + (key.toLowerCase() === 'uses' ? 1 : 0) + usesKeys(entry, file, above), 0);
+    .reduce((sum, [key, entry]) => sum + (key.toLowerCase() === 'uses' ? 1 : 0) + usesKeys(entry, file, part, above), 0);
   above.delete(value);
   return count;
 }
 
-/** Every `uses` of every job: a job-level reusable workflow and each step. One that stands elsewhere is an error. */
-function usesOf(text, file = WORKFLOW) {
-  const workflow = mapOf(yaml.load(text), file, 'the workflow');
-  const jobs = mapOf(workflow.get('jobs'), file, '`jobs`');
-  const standing = usesKeys([...jobs.values()], file);
-  const found = [...jobs.values()].flatMap((value, j) => {
-    const job = mapOf(value, file, `job ${j + 1}`);
-    const steps = job.has('steps') ? stepsOf(job.get('steps'), file, '`steps`', `job ${j + 1}`) : [];
-    return [job, ...steps].filter(map => map.has('uses')).map(map => {
-      need(typeof map.get('uses') === 'string', file, `a \`uses\` in job ${j + 1} is not text`);
-      return map.get('uses');
-    });
-  });
-  need(found.length === standing, file, 'a `uses` stands where this test does not read it');
-  return found;
+/** The text of `uses` in a job or a step, as a list of none or one. */
+function usesIn(map, file, where) {
+  if (!map.has('uses')) return [];
+  need(typeof map.get('uses') === 'string', file, `a \`uses\` in ${where} is not text`);
+  return [map.get('uses')];
 }
 
-// Only `owner/repo@<full commit id>` passes. A local `./…` action is refused too: what it uses inside is not
-// read here, and the deploy needs none. Who adds one, or a docker action, extends this rule in the same change.
-const PINNED = /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/;
-const unpinned = (text, file) => usesOf(text, file).filter(uses => !PINNED.test(uses));
+/** Every `uses` under `jobs` (each job and step) or under an action's `runs`. One that stands elsewhere is an error. */
+function usesOf(text, file = WORKFLOW) {
+  const isAction = ACTION_FILE.test(file);
+  const root = mapOf(parse(text, file), file, isAction ? 'the action' : 'the workflow');
+  const part = isAction ? '`runs`' : '`jobs`';
+  const map = mapOf(root.get(isAction ? 'runs' : 'jobs'), file, part);
+  const standing = usesKeys(isAction ? Object.fromEntries(map) : [...map.values()], file, part);
+  const found = [];
+  if (isAction) {
+    const steps = map.has('steps') ? stepsOf(map.get('steps'), file, '`steps`', part) : [];
+    found.push(...steps.flatMap(step => usesIn(step, file, part)));
+  } else {
+    [...map.values()].forEach((value, j) => {
+      const job = mapOf(value, file, `job ${j + 1}`);
+      const steps = job.has('steps') ? stepsOf(job.get('steps'), file, '`steps`', `job ${j + 1}`) : [];
+      found.push(...[job, ...steps].flatMap(entry => usesIn(entry, file, `job ${j + 1}`)));
+    });
+  }
+  need(found.length === standing, file, 'a `uses` stands where this test does not read it');
+  // An action's `image` is always judged, so that a Dockerfile is refused like a tag.
+  return isAction && map.has('image') ? [...found, String(map.get('image'))] : found;
+}
+
+// Only `owner/repo@<full commit id>` or a docker image by digest passes. A local `./…` path passes only when the
+// file it names is in this repository, and that file is then read by the same rule.
+const PINNED = /^(?:[\w.-]+\/[\w./-]+@[0-9a-f]{40}|docker:\/\/[^\s@]+@sha256:[0-9a-f]{64})$/;
+
+// The deploy holds the deploy tokens, so it has a stricter rule of its own: an outside action by full id and
+// nothing else, so no local path and no docker image.
+const BY_ID = /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/;
+const deployRefuses = text => usesOf(text).filter(uses => !BY_ID.test(uses));
+
+/** The file a local `uses` names (a reusable workflow or an action folder), or undefined. */
+function localFile(uses, has) {
+  const path = posix.normalize(uses.slice(2) || '.');
+  if (path === '..' || path.startsWith('../')) return undefined;
+  const candidates = /\.ya?ml$/.test(path)
+    ? [path]
+    : [posix.join(path, 'action.yml'), posix.join(path, 'action.yaml')];
+  return candidates.find(has);
+}
+
+/** Reads `files` and every local file they use; returns what is refused. */
+function refused(files, load = read, has = exists) {
+  const queue = [...files];
+  const seen = new Set();
+  const bad = [];
+  while (queue.length) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const uses of usesOf(load(file), file)) {
+      const local = uses.startsWith('./');
+      const target = local ? localFile(uses, has) : undefined;
+      if (target) queue.push(target);
+      else if (local || !PINNED.test(uses)) bad.push({ file, uses });
+    }
+  }
+  return bad;
+}
+
+/** A made-up tree for the samples below; its first file is the one that is read first. */
+const inTree = tree => refused([Object.keys(tree)[0]], path => tree[path], path => Object.hasOwn(tree, path));
+const unpinned = (text, file = 'sample.yml') => inTree({ [file]: text }).map(({ uses }) => uses);
+
+const yamlFiles = dir => (exists(dir) ? readdirSync(join(ROOT, dir), { recursive: true }) : [])
+  .map(name => `${dir}/${name}`)
+  .filter(name => /\.ya?ml(?:\.disabled)?$/.test(name));
+
+const FILES = [
+  ...yamlFiles('.github/workflows'),
+  ...yamlFiles('.github/actions').filter(name => ACTION_FILE.test(name)),
+];
+
+// A deliberate exception is `'<file> <uses>': '<why>'`. There is none.
+const EXCEPTIONS = {};
+const nameOf = ({ file, uses }) => `${file} ${uses}`;
 
 /** `uses:` lines whose full-id pin does not say which release it is. */
 const uncommented = text => text.split('\n')
@@ -74,26 +153,60 @@ const fixture = uses => `jobs:\n  deploy:\n    steps:\n      - uses: ${uses}\n`;
 const inJob = body => `jobs:\n  deploy:\n${body}`;
 const PIN = `o/r@${'a'.repeat(40)}`;
 
-/** The message of the error that reading `text` as `made-up.yml` throws, or an empty text. */
-function refusal(text) {
+/** The message of the error that reading `text` as `file` throws, or an empty text. */
+function refusal(text, file = 'made-up.yml') {
   try {
-    usesOf(text, 'made-up.yml');
+    usesOf(text, file);
   } catch (error) {
     return error.message;
   }
   return '';
 }
 
-describe('deploy workflow: outside actions are pinned', () => {
-  it('has outside actions to check', () => {
+describe('workflows and local actions: outside actions are pinned', () => {
+  it('has workflows and outside actions to check', () => {
+    expect(FILES).toContain(WORKFLOW);
+    expect(FILES).toContain('.github/workflows/ci.yml');
     expect(usesOf(source).length).toBeGreaterThan(0);
   });
 
   it('names every outside action by its full commit id', () => {
-    expect(unpinned(source)).toEqual([]);
+    expect(refused(FILES).filter(bad => !Object.hasOwn(EXCEPTIONS, nameOf(bad)))).toEqual([]);
   });
 
-  it('says which release each commit id is', () => {
+  it('keeps no exception without a reason or without a use', () => {
+    const found = refused(FILES).map(nameOf);
+    for (const [key, why] of Object.entries(EXCEPTIONS)) {
+      expect(found).toContain(key);
+      expect(why.trim()).not.toBe('');
+    }
+  });
+
+  it('takes only actions named by id in the deploy', () => {
+    expect(deployRefuses(source)).toEqual([]);
+  });
+
+  it.each([
+    ['a local action, step in flow style', '- { uses: ./.github/actions/x }', './.github/actions/x'],
+    ['a local action, quoted key', '- "uses": ./.github/actions/x', './.github/actions/x'],
+    ['a docker image by digest', `- { uses: "docker://alpine@sha256:${'b'.repeat(64)}" }`, `docker://alpine@sha256:${'b'.repeat(64)}`],
+    ['a local action, plain style', '- uses: ./.github/actions/x', './.github/actions/x'],
+  ])('refuses in the deploy %s', (_label, step, uses) => {
+    expect(deployRefuses(inJob(`    steps:\n      ${step}\n`))).toEqual([uses]);
+  });
+
+  it.each(['Dockerfile', './Dockerfile', 'docker://alpine:3'])('refuses an action that runs the image %s', image => {
+    expect(inTree({
+      'w.yml': fixture('./.github/actions/x'),
+      '.github/actions/x/action.yml': `runs:\n  using: docker\n  image: ${image}\n`,
+    })).toEqual([{ file: '.github/actions/x/action.yml', uses: image }]);
+  });
+
+  it('passes an action that runs an image by digest', () => {
+    expect(unpinned(`runs:\n  using: docker\n  image: docker://alpine@sha256:${'b'.repeat(64)}\n`, 'a/action.yml')).toEqual([]);
+  });
+
+  it('says which release each commit id of the deploy is', () => {
     expect(uncommented(source)).toEqual([]);
   });
 
@@ -104,9 +217,27 @@ describe('deploy workflow: outside actions are pinned', () => {
     'actions/checkout',
     'docker://alpine:3',
     './.github/actions/local',
+    './../outside',
     'some-org/repo/.github/workflows/x.yml@v1',
   ])('refuses %s', uses => {
     expect(unpinned(fixture(uses))).toEqual([uses]);
+  });
+
+  it.each([PIN, `docker://alpine@sha256:${'b'.repeat(64)}`])('passes %s', uses => {
+    expect(unpinned(fixture(uses))).toEqual([]);
+  });
+
+  it('reads what a local action or workflow uses', () => {
+    expect(inTree({
+      'w.yml': fixture('./.github/actions/local'),
+      '.github/actions/local/action.yml': 'runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n',
+    })).toEqual([{ file: '.github/actions/local/action.yml', uses: 'actions/checkout@v4' }]);
+    expect(inTree({
+      'w.yml': 'jobs:\n  call:\n    uses: ./x.yml\n',
+      'x.yml': fixture('actions/checkout@v4'),
+    })).toEqual([{ file: 'x.yml', uses: 'actions/checkout@v4' }]);
+    expect(unpinned('runs:\n  using: docker\n  image: docker://alpine:3\n', 'a/action.yml'))
+      .toEqual(['docker://alpine:3']);
   });
 
   it('reads the keys in any letter case', () => {
@@ -175,8 +306,17 @@ describe('deploy workflow: outside actions are pinned', () => {
     ['steps twice in a job', inJob('    Steps: []\n    steps: []\n'), 'job 1 has two keys that differ only in letter case'],
     ['two job names', 'jobs:\n  Deploy: {}\n  deploy: {}\n', '`jobs` has two keys that differ only in letter case'],
     ['jobs twice', 'Jobs: {}\njobs: {}\n', 'the workflow has two keys that differ only in letter case'],
+    ['broken YAML', 'jobs: [\n', 'is not valid YAML'],
   ])('refuses to read %s, and names the file', (_label, text, what) => {
     expect(refusal(text)).toBe(`made-up.yml: ${what}`);
+  });
+
+  it.each([
+    ['no runs', 'name: x\n', '`runs` is not a map'],
+    ['steps as text', 'runs:\n  steps: x\n', '`steps` of `runs` is not a list'],
+    ['a uses that is a number', 'runs:\n  steps:\n    - uses: 4\n', 'a `uses` in `runs` is not text'],
+  ])('refuses to read an action with %s', (_label, text, what) => {
+    expect(refusal(text, 'a/action.yml')).toBe(`a/action.yml: ${what}`);
   });
 
   it('names the workflow when no file is given', () => {
@@ -189,6 +329,8 @@ describe('deploy workflow: outside actions are pinned', () => {
     ['a value over several lines', inJob('    steps: |\n      made up line one\n      made up line two\n')],
     ['a value cut short', inJob('    steps:\n      - uses: [made-up-tok\n        ]\n')],
     ['keys that hold a value', 'jobs:\n  MadeUpSecret: {}\n  madeupsecret: {}\n'],
+    ['broken YAML with a quoted value', 'env:\n  TOKEN: "made up value\n'],
+    ['broken YAML with a lowercase name', 'made_up_password: hunter-made-up: x\n'],
   ])('puts nothing from the file in the message: %s', (_label, text) => {
     expect(refusal(text)).not.toBe('');
     expect(refusal(text)).not.toMatch(/made[ _-]?up[ _-]?(value|password|line|tok|secret)|hunter/i);
