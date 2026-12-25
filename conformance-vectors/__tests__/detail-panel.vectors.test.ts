@@ -6,7 +6,7 @@ import { detailPanelSuite } from '../detail-panel.vectors.js';
 import { LINKS, runVector, samples, type Addresses, type Kind } from './detail-panel.fixture.js';
 
 const short = (id: string) => id.replace('detail-panel/', '');
-/** The cases of DP-2 to DP-9 and the link rules (those with a third part in their name); the model reaches no others. */
+/** The cases with a third part in their name; the model reaches no others. */
 const cases = detailPanelSuite.vectors.filter((v) => /^detail-panel\/[a-z]+\/[a-z-]+\/[a-z-]+$/.test(v.id));
 const keysOf = (v: (typeof cases)[number]) => v.observeVia;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -30,7 +30,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(158);
+    expect(cases).toHaveLength(209);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -41,7 +41,7 @@ describe('detail panel cases on the model', () => {
   });
 
   const kinds: Array<[string, Kind, RegExp | null]> = [
-    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$/],
+    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$/],
     ['asks with the browser box', { browserBox: true }, /^unsaved\/restore-before-confirmation\/back(-after-a-link)?$/],
     ['builds no drag', { noDrag: true }, /^closing\/drag\//],
     ['was on no device', { noDevice: true }, /\/to-the-(record-before|list|list-leaves-no-step)$/],
@@ -51,11 +51,13 @@ describe('detail panel cases on the model', () => {
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
     const skipped: string[] = [];
+    const missed: Array<[string, string[]]> = [];
     for (const v of cases) {
       const got = runVector(v, undefined, kind);
       if (got === 'not-run') skipped.push(short(v.id));
-      else expect([short(v.id), broken(v, got)]).toEqual([short(v.id), []]);
+      else if (broken(v, got).length) missed.push([short(v.id), broken(v, got)]);
     }
+    expect(missed).toEqual([]);
     expect(skipped).toEqual(cases.map((v) => short(v.id)).filter((id) => notRun?.test(id)));
   });
 
@@ -78,7 +80,7 @@ describe('detail panel cases on the model', () => {
   });
 
   it('the model reads the addresses of the link cases as the contract gives them', () => {
-    const table = contract.slice(contract.indexOf('| Id | Trail `Jobs`'), contract.indexOf('## What a driver returns'));
+    const table = contract.slice(contract.indexOf('| Id | Trail `Jobs`'), contract.indexOf('**For the cases of the element'));
     const value = (cell: string) => (cell === 'empty' ? '' : cell.replace(/`/g, '').replace('{tab}', '\t'));
     const given = Object.fromEntries(table.split('\n').filter((line) => line.startsWith('| `')).map((line) => {
       const [, id, jobs, orders, page] = line.split('|').map((cell) => cell.trim());
