@@ -31,7 +31,14 @@ export type Fault =
   | 'noneFails' | 'noneLoads' | 'nodeAsText' | 'neverAborts' | 'allAborted' | 'openNothing' | 'closeCallNothing'
   | 'closeCallHides' | 'closeCallOne' | 'noMark' | 'noEvents' | 'firstOnly' | 'closeUntold' | 'noBubble'
   | 'eventAgain' | 'sharedUntold' | 'noPieces' | 'fixedColour' | 'unheard' | 'smallTarget' | 'paleColour'
-  | 'textAsNumber' | 'listPutBack' | 'addsAndGoesBack';
+  | 'textAsNumber' | 'listPutBack' | 'addsAndGoesBack' | 'leavesPage' | 'discardBackTwice' | 'requestTwice'
+  | 'discardAdds' | 'requestAdds' | 'besideNothing' | 'closeIsBack' | 'closeBackTwo' | 'escOneStep' | 'focusClose'
+  | 'rowReplacesOnly' | 'narrowCloses' | 'titleAsMarkup' | 'messageAsMarkup' | 'showsAllErrors' | 'nobodyLoads'
+  | 'stuckAfterMissing' | 'behindReachable'
+  | 'byWindow' | 'roomOnce' | 'fixedBreaks' | 'offByOne' | 'fixedWidth' | 'invalidAsZero' | 'paneOver' | 'noDim'
+  | 'drawerBeside' | 'inTheMiddle' | 'sheetFull' | 'noRole' | 'notModal' | 'paneModal' | 'nameFixed' | 'nameStale'
+  | 'nameWaits' | 'noCurrent' | 'oldCurrent' | 'currentAfterClose' | 'currentAsPage' | 'closeSymbol' | 'tooWide'
+  | 'clipped' | 'closePushed' | 'tableClipped' | 'underKeyboard' | 'alwaysMoves' | 'deadHandle' | 'edgeDrags' | 'noLengthNeverWide';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -115,7 +122,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const f = (name: Fault) => fault === name;
   const steps = vector.steps as Step[];
   if (kind.noDrag && steps.some((step) => step.do === 'close' && step.with === 'drag')) return 'not-run';
-  if (kind.noDevice && steps.some((step) => step.do === 'dismiss')) return 'not-run';
+  if (kind.noDevice && steps.some((step) => step.do === 'dismiss' || step.do === 'keyboard-up')) return 'not-run';
   if (kind.readsAhead && steps.some((step) => step.do === 'load')) return 'not-run';
 
   const history: Entry[] = [];
@@ -160,6 +167,10 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   let nodeKept = true;
   let marked = true;
   let openedFirst: string | null = null;
+  /** The room at the first step, the window, and the sizes the page set on the panel. */
+  let firstRoom = 0;
+  let windowWidth = 0;
+  let sizes: Record<string, string> = {};
   const reads: Array<{ id: string; aborted: boolean }> = [];
   const changes: Array<string | null> = [];
   let told: string | null = null;
@@ -203,6 +214,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const recordHere = () => (here() === 'other' ? null : here());
   /** The record is the first step of the list page: a shared address. */
   const shared = () => history[1].id !== null;
+  /** The part put the list under the shared record the page was opened on: its faults there count from that record. */
+  const listPutUnder = () => !!kind.listUnderShared && steps[0]?.record !== undefined;
   /** The page's prefix is not the one the part reads, so a row link moves the address and opens nothing. */
   const blind = () => (f('wrongDefault') && !prefixGiven) || (f('prefixIgnored') && prefixGiven);
 
@@ -242,7 +255,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     } else if (what === 'failure') {
       tell(f('failStaysLoading') ? 'loading' : 'failed');
     } else {
-      tell('not-there');
+      tell(f('nobodyLoads') ? 'loading' : 'not-there');
     }
   };
   const read = (id: string) => {
@@ -273,7 +286,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     const replacing = shown !== null && shown !== id;
     shown = id;
     if (!(replacing && f('noTitleOnReplace'))) {
-      if ((width < 960 && !f('stayBehind')) || (replacing && inPanel()) || f('titleAlways')) focus = 'title';
+      if ((width < 960 && !f('stayBehind')) || (replacing && inPanel()) || f('titleAlways')) focus = f('focusClose') ? 'close' : 'title';
     }
     if (kind.readsAhead && loadGiven && /^\d+$/.test(id)) {
       if (mode !== 'normal') unread = true;
@@ -301,9 +314,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     if (f('closeNothing')) return;
     if (f('hidesOnly')) return hide();
     if (reloaded && f('forgetsSteps')) history[at].id = null;
-    else if (reloaded && f('takesOwn') && shared()) at -= 1;
-    else if (reloaded && f('reloadLeaves')) at = 0;
-    else if (f('closeAddsList') || (f('sharedCloseAdds') && shared())) {
+    else if (reloaded && f('takesOwn') && (shared() || listPutUnder())) at = listPutUnder() ? 0 : at - 1;
+    else if (f('leavesPage') || (reloaded && f('reloadLeaves'))) at = 0;
+    else if (f('closeAddsList') || (f('sharedCloseAdds') && (shared() || listPutUnder()))) {
       history.splice((at += 1), history.length, entry(null));
     } else {
       at = 1;
@@ -343,6 +356,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       if (f('rowAdds')) push(id);
       if (f('addsAndGoesBack')) { push(id); at -= 1; }
       return;
+    }
+    if (f('stuckAfterMissing') && messages.has('not-there')) return;
+    if (open && f('rowReplacesOnly')) {
+      history[at].id = id;
+      return show(id);
     }
     if (open && f('secondOnRow')) panels = 2;
     if (!open || f('rowAdds')) push(id);
@@ -387,7 +405,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       if (f('escPanelOnly') && !inPanel()) return;
       if (f('escListOnly') && !inList) return;
     }
-    if (f('escAsBack')) goBack();
+    if (f('escAsBack') || f('escOneStep')) goBack();
     else guard(leave);
   };
   /** `open(id)` and `close()` as the page calls them. */
@@ -414,11 +432,15 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     if (f('recordDropped')) history[at].id = null;
   };
 
+  /** A `Tab` reached something behind the panel. */
+  let reachedBehind = false;
   for (const step of steps) {
     const before = shown;
     switch (step.do) {
       case 'render':
-        width = step.width;
+        width = firstRoom = step.width;
+        windowWidth = step.window ?? step.width;
+        sizes = step.sizes ?? {};
         prefixGiven = step.prefix !== undefined;
         prefix = step.prefix ?? 'item-';
         history.push({ id: 'other', q: '' }, entry(step.record ?? null));
@@ -440,6 +462,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         if (shown !== null) read(shown);
         break;
       case 'redraw-list': marked = false; break;
+      case 'room': width = step.width; break;
+      case 'keyboard-up': break;
+      case 'swipe': if (f('edgeDrags')) leave(); break;
       case 'colour': break;
       case 'choose':
         if ((step.with === 'new-tab' || step.with === 'middle') && !f('takesNewTab')) {
@@ -460,6 +485,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
           if (f('alwaysAsks')) ask(leave);
           else escape();
         } else if (step.with === 'drag' && f('dragOneStep')) goBack();
+        else if (step.with === 'Close' && f('closeIsBack')) goBack();
+        else if (step.with === 'Close' && f('closeBackTwo')) { at = Math.max(at - 2, 0); hide(); }
+        else if (step.with === 'beside' && f('besideNothing')) break;
         else if (f('alwaysAsks')) ask(leave);
         else guard(leave);
         break;
@@ -471,7 +499,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         else if (f('backToList')) leave();
         else if (!mustAsk()) goBack();
         else if (f('questionOverList')) { goBack(); asked += 1; asking = true; goOn = () => {}; }
-        else ask(f('discardToList') ? leave : goBack);
+        else if (f('discardAdds')) ask(() => { const to = history[at - 1].id as string; push(to); show(to); });
+        else ask(f('discardToList') ? leave : f('discardBackTwice') ? () => { goBack(); at = 0; } : goBack);
         break;
       case 'panel-back':
         focus = 'back';
@@ -481,14 +510,16 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         width = step.width;
         resized = true;
         if (f('addsAndGoesBack') && shown !== null) { push(shown); at -= 1; }
-        if (f('sizeCloses')) leave();
+        if (f('sizeCloses') || (f('narrowCloses') && width < 960)) leave();
         else if (f('reReads')) read(shown as string);
         else if (f('sizeAsks')) asked += 1;
         else if (f('titleOnSize')) focus = 'title';
         else if (f('sizeAddsStep')) push(shown as string);
         if (width < 960 && shown !== null && !inPanel() && !f('stayBehind')) focus = 'title';
         break;
-      case 'tab': break;
+      case 'tab':
+        if (f('behindReachable') && width < 960) reachedBehind = true;
+        break;
       case 'read-down': break;
       case 'remove-row': removed.add(step.row); break;
       case 'remove-rows': noRows = true; break;
@@ -519,6 +550,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       case 'dismiss':
         if (f('requestAsClose')) leave();
         else if (f('requestHides')) hide();
+        else if (f('requestTwice')) { goBack(); at = 0; hide(); }
+        else if (f('requestAdds') && history[at - 1].id !== null) { const to = history[at - 1].id as string; push(to); show(to); }
         else if (!f('requestNothing')) goBack();
         break;
       case 'focus': focus = step.to; break;
@@ -596,7 +629,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const wanted = <T>(key: string): T[] => (vector.expect as any)[key] ?? [];
   const named = recordHere();
 
-  const addresses: Addresses = LINKS[steps[0]?.record] ?? { trail: [] };
+  const addresses: Addresses = steps[0]?.record === 'bad-link'
+    ? both('javascript:void(0)') : LINKS[steps[0]?.record] ?? { trail: [] };
   const trail = addresses.trail.map(([words, address]) => ({ words, ...judge(address, 'trail', f) }));
   const own = judge(addresses.page, 'page', f);
   const drawnLinks = [...trail, own].flatMap((one) => (one.to ? [one.to] : []));
@@ -628,7 +662,43 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   };
   const isLinkCase = steps[0]?.record in LINKS;
 
-  const form = shown === null ? 'closed' : width >= 960 ? 'pane' : width >= 700 ? 'drawer' : 'sheet';
+  const length = (name: string, standing: number) => {
+    const given = f('fixedBreaks') ? undefined : sizes[name];
+    if (given === undefined) return standing;
+    if (/^\d+px$/.test(given)) return parseInt(given, 10);
+    return f('invalidAsZero') ? 0 : standing;
+  };
+  const room = f('byWindow') ? windowWidth : f('roomOnce') ? firstRoom : width;
+  const over = f('offByOne') ? 1 : 0;
+  const form = shown === null ? 'closed' : room >= length('--detail-pane-min', 960) + over ? 'pane'
+    : room >= length('--detail-drawer-min', 700) + over ? 'drawer' : 'sheet';
+  const followed = steps.some((step) => ['follow', 'back'].includes(step.do))
+    || steps.filter((step) => step.do === 'choose').length > 1;
+  const layoutKeys = {
+    form,
+    widthAsSet: !f('fixedWidth'),
+    sameAsUnset: !((f('invalidAsZero') || (f('noLengthNeverWide') && width >= 800))
+      && Object.values(sizes).some((value) => !/^\d+px$/.test(value))),
+    listCovered: f('paneOver') || (form !== 'pane' && !f('drawerBeside')),
+    behindDimmed: f('paneOver') || (form !== 'pane' && !f('noDim')),
+    atSide: !f('inTheMiddle'),
+    atBottom: !f('inTheMiddle'),
+    blankBelow: f('sheetFull'),
+    listStripInSight: !f('sheetFull'),
+    panelRole: f('noRole') ? null : form === 'pane' ? 'region' : 'dialog',
+    modal: form === 'pane' ? f('paneModal') : !f('notModal'),
+    namedByTitle: !(f('nameFixed') || (f('nameStale') && followed) || (f('nameWaits') && says === 'loading')),
+    currentRows: shown === null ? (f('currentAfterClose') ? 1 : 0) : f('noCurrent') ? 0 : f('oldCurrent') && followed ? 2 : 1,
+    currentValue: f('currentAsPage') ? 'page' : 'true',
+    closeNamed: !f('closeSymbol'),
+    sideScroll: f('tooWide'),
+    cutOff: f('clipped'),
+    tableReached: !f('tableClipped'),
+    fieldReachable: !f('underKeyboard'),
+    sendReachable: !f('underKeyboard'),
+    animated: f('alwaysMoves'),
+    deadHandle: f('deadHandle'),
+  };
   const elementKeys = {
     dataForm: f('noDataForm') ? null : form,
     formProperty: f('noFormProperty') ? null : form,
@@ -643,13 +713,20 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     smallTargets: f('smallTarget') ? 1 : 0,
     lowContrast: f('paleColour') ? 1 : 0,
     ...(steps[0]?.record === 'numbers' ? { text: f('textAsNumber') ? [] : wanted<string>('text') } : {}),
+    ...(steps[0]?.record === 'markup' || steps[0]?.record === 'refused' ? {
+      text: wanted<string>('text').filter((words) => !(f('titleAsMarkup') && words === '<b>Title</b>') && !f('messageAsMarkup')),
+    } : {}),
+    noElementFromText: wanted<string>('noElementFromText')
+      .filter((tag) => !(f('titleAsMarkup') && tag === 'b') && !(f('messageAsMarkup') && tag === 'em')),
+    noText: wanted<string>('noText').filter(() => !f('showsAllErrors')),
   };
 
   return {
     ...linkKeys,
     ...elementKeys,
+    ...layoutKeys,
     focusOn: /^(row:|title$|note$|list$|nothing$)/.test(focus) ? focus : 'other',
-    focusBehind: width < 960 && shown !== null && !inPanel(),
+    focusBehind: reachedBehind || (width < 960 && shown !== null && !inPanel()),
     placeKept: shown !== null && !(resized && f('startsTop')),
     listPlace: f('listTop') ? 'moved' : 'same',
     rowInSight,
@@ -659,7 +736,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     addressRecord: named,
     fragment: named === null ? '' : `${f('noPrefixWritten') ? '' : prefix}${named}`,
     agrees: shown === named,
-    currentRow: marked ? shown : null,
+    currentRow: marked && !f('noCurrent') ? shown : null,
     onPageBefore: here() === 'other',
     stepsAdded: at - 1,
     entriesAdded: history.length - 2,
@@ -683,7 +760,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     retryOffered: says === 'failed' && !f('noRetry'),
     statusHas: wanted<Message>('statusHas').filter((message) => messages.has(message)),
     titleInSight: !(scrolled && f('headScrolls')),
-    closeInSight: !(scrolled && f('headScrolls')),
+    closeInSight: !(scrolled && f('headScrolls')) && !f('closePushed'),
     listStill: !(scrolled && f('chains')),
     drawnBefore: wanted<string>('drawnBefore').filter((pair) => {
       const [a, b] = pair.split('|').map((word) => drawn.indexOf(word));
@@ -693,6 +770,37 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     pageLink: isLinkCase ? own.to !== null : f('pageLinkAlways') || (drawn.length > 0 && !f('noPageLink')),
   };
 }
+
+/** The faulty samples of the contract's first table, by their words, and those given for one way of being right. */
+export const earlierSamples: Record<string, Fault> = {
+  'closing draws the list again, at its top': 'listTop',
+  'every row chosen adds a step': 'rowAdds',
+  'in a sheet, a link inside replaces the step': 'linkReplaces',
+  'in a pane, a link inside replaces the step': 'linkReplaces',
+  'a row chosen after a link replaces only the current step': 'rowReplacesOnly',
+  'the focus lands on Close': 'focusClose',
+  'opening a pane moves the focus to the title': 'titleAlways',
+  'Close adds a step for the list': 'closeAddsList',
+  '`Esc` goes back one step only': 'escOneStep',
+  'a press beside does nothing': 'besideNothing',
+  'the focus goes to the row of the record shown last': 'focusLast',
+  'Close calls the browser\'s Back': 'closeIsBack',
+  'Close goes back one step only': 'closeIsBack',
+  'Close goes back two steps': 'closeBackTwo',
+  'a new form opens the record again and adds a step': 'sizeAddsStep',
+  'adds an entry and goes back': 'addsAndGoesBack',
+  'going back to the narrow form closes the record': 'narrowCloses',
+  'the title does not wrap and pushes Close out': 'closePushed',
+  'the title is read as markup, which makes a `b` element holding `Title`': 'titleAsMarkup',
+  'a `javascript:` address is drawn as a link': 'trailDrawn',
+  'the message is read as markup': 'messageAsMarkup',
+  'the message of every error is shown': 'showsAllErrors',
+  'a record that does not exist stays at "Loading"': 'nobodyLoads',
+  'after a record that is not there, the next row does not load': 'stuckAfterMissing',
+  '`Esc` in a pane does nothing': 'escNothing',
+  'the drawer leaves the page behind reachable': 'behindReachable',
+  'the sheet leaves the page behind reachable': 'behindReachable',
+};
 
 /** The faulty samples of the driver contract, by the words of their line. */
 export const samples: Record<string, Fault> = {
@@ -739,6 +847,7 @@ export const samples: Record<string, Fault> = {
   'a given page address draws no link': 'noPageLink',
   'a link to the record\'s page is drawn with no address given': 'pageLinkAlways',
   'adds an entry and goes back': 'addsAndGoesBack',
+  'a value that is no length is read as not a number, so that no room is wide enough': 'noLengthNeverWide',
   'the default prefix is another than `item-`': 'wrongDefault',
   'the page\'s prefix is ignored: the part reads and writes `item-`': 'prefixIgnored',
   'the part writes the id into the address without the prefix': 'noPrefixWritten',
@@ -760,6 +869,12 @@ export const samples: Record<string, Fault> = {
   'after a reload the panel is not there': 'goneAfterReload',
   'after a reload there is no way back inside the panel': 'noBackAfterReload',
   'after a reload closing goes back past the list, off the page': 'reloadLeaves',
+  'closing goes back past the list, off the page': 'leavesPage',
+  'after a browser Back, discarding goes back once more, off the page': 'discardBackTwice',
+  'a close request with no key goes back past the list, off the page': 'requestTwice',
+  'a close request with no key shows the record before by adding a step': 'requestAdds',
+  'discarding after a browser Back shows the record before by adding a step': 'discardAdds',
+  'a press beside does nothing': 'besideNothing',
   'a Forward is not heard': 'forwardUnheard',
   'the control for the record before is drawn also when there is none': 'backAlways',
   'a row chosen shows another record than its own': 'wrongRow',
@@ -860,4 +975,34 @@ export const samples: Record<string, Fault> = {
   'a colour of the part\'s own is too pale': 'paleColour',
   'a text that looks like a number is written as a number': 'textAsNumber',
   'the list is put back where it was when the record was opened': 'listPutBack',
+  'the form is picked by the window, not by the room': 'byWindow',
+  'the form is picked when the record opens and then kept': 'roomOnce',
+  'the widths of the rule page\'s example are written into the part': 'fixedBreaks',
+  'a form starts one pixel after its width': 'offByOne',
+  'the width given is not used': 'fixedWidth',
+  'a value that is no length is taken for zero': 'invalidAsZero',
+  'the pane lies over the list and dims it': 'paneOver',
+  'nothing behind is dimmed': 'noDim',
+  'the drawer stands beside the list': 'drawerBeside',
+  'a drawer and a sheet stand in the middle of the window': 'inTheMiddle',
+  'the sheet is as high as the window': 'sheetFull',
+  'the panel has no role': 'noRole',
+  'a drawer and a sheet are not modal': 'notModal',
+  'the pane is modal': 'paneModal',
+  'the panel has a name of its own and not the title': 'nameFixed',
+  'the name stays that of the record opened first': 'nameStale',
+  'the panel has no name until the record is read': 'nameWaits',
+  'no row is marked as current': 'noCurrent',
+  'the row left stays marked as current': 'oldCurrent',
+  'a row stays marked after closing': 'currentAfterClose',
+  'the row is marked `page` and not `true`': 'currentAsPage',
+  'Close is named by a sign with no letters': 'closeSymbol',
+  'something is wider than a narrow window': 'tooWide',
+  'a text is cut off with no way to reach it': 'clipped',
+  'the Close control is pushed out of a narrow window': 'closePushed',
+  'the box of a wide table is cut off': 'tableClipped',
+  'the end of the content stays under the keyboard': 'underKeyboard',
+  'the panel moves whatever the reader asks for': 'alwaysMoves',
+  'a handle is drawn and dragging it changes nothing': 'deadHandle',
+  'a gesture that starts at the edge of the screen closes the panel': 'edgeDrags',
 };
