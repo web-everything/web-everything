@@ -2,7 +2,6 @@
 kind: story
 size: 5
 status: open
-scope: ["we:scripts/check-standards-rules.mjs", "we:src/_layouts/base.njk"]
 parent: "2256"
 blockedBy: ["2209", "2250", "2251", "2252", "2253"]
 locus: webeverything

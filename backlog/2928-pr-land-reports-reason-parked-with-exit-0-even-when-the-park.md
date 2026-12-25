@@ -2,7 +2,6 @@
 bornAs: x6c7qxy
 kind: task
 status: open
-scope: ["we:scripts/pr-land.mjs", "we:scripts/__tests__/pr-land.test.mjs"]
 dateOpened: "2026-08-05"
 tags: []
 ---
