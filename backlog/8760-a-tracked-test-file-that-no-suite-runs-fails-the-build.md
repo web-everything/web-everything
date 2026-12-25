@@ -1,4 +1,5 @@
 ---
+bornAs: xqr2gv7
 kind: story
 status: open
 size: 5

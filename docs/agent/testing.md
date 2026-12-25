@@ -6681,7 +6681,7 @@ a pull request that deletes a test file for a person to look at.
 
 Known limit: a removal entry with `replacedBy: null` can also account for a test renamed out of all suites;
 the checks do not prove that its tested code is gone, and the merge scanner does not hold every such rename.
-The prevention work filed as #xqr2gv7 requires both a blocking gate for tracked tests
+The prevention work filed as #8760 requires both a blocking gate for tracked tests
 discovered by no configured suite (unit, integration, soak, browser)
 and a `scanTestTampering` hold for renames from a blocking suite into none. Those guards remain follow-up work.
 
