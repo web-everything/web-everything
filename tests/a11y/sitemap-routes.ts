@@ -202,6 +202,10 @@ export function gatedRoutes(origin = ELEVENTY_ORIGIN): string[] {
  */
 export const printable = (text: string): string => text.replace(/\/\/[^/\s?#]*@/g, '//').replace(/[?#]\S*/g, '');
 
+/** One line of the smoke gate's list of failed requests. */
+export const failedRequestLine = (type: string, url: string, why = 'failed'): string =>
+  `[${type}] ${printable(url)} — ${printable(why)}`;
+
 /**
  * Why a gated route's answer is not its own page to check, or null when it is. Both live gates call this:
  * an error page, or another page reached by a redirect, can pass the accessibility rules. `finalUrl` is

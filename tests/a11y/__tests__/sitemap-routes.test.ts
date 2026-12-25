@@ -9,6 +9,7 @@ import {
   sitemapCurlArgs,
   routeAnswerProblem,
   navigateGatedRoute,
+  failedRequestLine,
   ROUTE_SETTLE_MS,
   ROUTE_QUIET_LIMIT_MS,
   parseSitemap,
@@ -380,6 +381,13 @@ describe('every message of the module prints an address bare', () => {
       thrown = (error as Error).message;
     }
     expect(bare(thrown)).toContain(message);
+  });
+
+  it('in the line the smoke gate keeps of a failed request', () => {
+    expect(bare(failedRequestLine('script', dirty, 'net::ERR_FAILED'))).toBe(
+      '[script] http://site.test/in/ — net::ERR_FAILED',
+    );
+    expect(failedRequestLine('script', 'http://site.test/a.js')).toBe('[script] http://site.test/a.js — failed');
   });
 
   it('gives the line of a fault far down a file', () => {
