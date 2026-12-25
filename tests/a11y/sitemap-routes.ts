@@ -15,7 +15,7 @@
 // warn-only would silently un-earn the 10 build-blocking routes — the broken alternative.
 
 import { execFileSync } from 'node:child_process';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 
 /** WCAG tag set the gate asserts against (WCAG 2.0 + 2.1, levels A + AA). */
 export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] as const;
@@ -244,7 +244,8 @@ export function gatedRoutes(origin?: string): string[] {
 /**
  * Why a gated route's answer is not its own page to check, or null when it is. Both live gates call this:
  * an error page, or another page reached by a redirect, can pass the accessibility rules. `finalUrl` is
- * the address that answered, after any redirect.
+ * the address that answered, after any redirect. The fragment is not compared: it is a place on the same page,
+ * and a page may set its own.
  */
 export function routeAnswerProblem(
   path: string,
@@ -263,23 +264,53 @@ export function routeAnswerProblem(
     return `${path} answers ${status}. The site failed to serve it; the route list is not what to change.`;
   }
   const final = new URL(finalUrl);
+  final.hash = '';
   const expectedOrigin = new URL(origin).origin;
   if (final.href === `${expectedOrigin}${path}`) return null;
   const target = final.href.startsWith(`${expectedOrigin}/`) ? final.href.slice(expectedOrigin.length) : final.href;
   return `${path} redirects to ${target}, so its own page was not checked.`;
 }
 
-/** Check both the navigation response and the loaded page: browser redirects can change only the latter. */
+/** How long after `load` the address is read: time for a meta refresh of 0 or a redirect script to act. */
+export const ROUTE_SETTLE_MS = 500;
+
+/** The longest wait for a quiet network after that. What is still open then is a fault, EventSource excepted. */
+export const ROUTE_QUIET_LIMIT_MS = 15_000;
+
+/**
+ * Check both the navigation response and the loaded page: browser redirects can change only the latter.
+ * It waits for `load`, then ROUTE_SETTLE_MS, then for a quiet network up to ROUTE_QUIET_LIMIT_MS, so that
+ * components loaded after `load` are in before the gates look. A request that is still open at that limit
+ * fails the page, by name: a component module that never arrives gives no other sign. An EventSource stays
+ * open by design. A redirect that has not changed the address by the end of these waits is not seen.
+ */
 export async function navigateGatedRoute(
-  page: Pick<Page, 'goto' | 'url'>,
+  page: Pick<Page, 'goto' | 'url' | 'waitForTimeout' | 'waitForLoadState' | 'on'>,
   path: string,
   origin = ELEVENTY_ORIGIN,
 ): Promise<string | null> {
-  const response = await page.goto(new URL(path, origin).href, { waitUntil: 'networkidle' });
-  return (
+  // Listening starts before the navigation, so that no request of this page is missed.
+  const open = new Set<Request>();
+  page.on('request', (request) => open.add(request));
+  page.on('requestfinished', (request) => open.delete(request));
+  page.on('requestfailed', (request) => open.delete(request));
+  const response = await page.goto(new URL(path, origin).href, { waitUntil: 'load' });
+  await page.waitForTimeout(ROUTE_SETTLE_MS);
+  let quiet = true;
+  await page.waitForLoadState('networkidle', { timeout: ROUTE_QUIET_LIMIT_MS }).catch((error: Error) => {
+    if (error.name !== 'TimeoutError') throw error;
+    quiet = false;
+  });
+  // A redirect is reported as one, whatever is still loading.
+  const problem =
     routeAnswerProblem(path, response?.status(), response?.url(), origin) ??
-    routeAnswerProblem(path, response?.status(), page.url(), origin)
-  );
+    routeAnswerProblem(path, response?.status(), page.url(), origin);
+  if (problem || quiet) return problem;
+  const waiting = [...open]
+    .filter((request) => request.resourceType() !== 'eventsource')
+    // Without the query, which can carry what a log should not.
+    .map((request) => request.url().split('?')[0]);
+  return waiting.length ? `${path} was still loading at the limit: ${waiting.join(', ')}` : null;
 }
 
 /**

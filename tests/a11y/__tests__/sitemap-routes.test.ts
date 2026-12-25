@@ -9,6 +9,8 @@ import {
   sitemapCurlArgs,
   routeAnswerProblem,
   navigateGatedRoute,
+  ROUTE_SETTLE_MS,
+  ROUTE_QUIET_LIMIT_MS,
   parseSitemap,
   isDrainComplete,
   pendingWarnOnlyRoutes,
@@ -203,9 +205,16 @@ describe('routeAnswerProblem — a gated route has to be a real page', () => {
     },
   );
 
-  it.each(['#other', '#', '?view=other#section'])('refuses a redirect that changes the fragment: %s', (suffix) => {
-    expect(answer('/mission/', 200, `${site}/mission/${suffix}`)).toBe(
-      `/mission/ redirects to /mission/${suffix}, so its own page was not checked.`,
+  it.each(['#other', '#'])('accepts the page with a fragment of its own: %s', (suffix) => {
+    expect(answer('/mission/', 200, `${site}/mission/${suffix}`)).toBeNull();
+  });
+
+  it.each([
+    ['/other/#section', '/other/'],
+    ['/mission/?view=other#section', '/mission/?view=other'],
+  ])('refuses another path or query, with or without a fragment: %s', (final, target) => {
+    expect(answer('/mission/', 200, `${site}${final}`)).toBe(
+      `/mission/ redirects to ${target}, so its own page was not checked.`,
     );
   });
 
@@ -230,13 +239,95 @@ describe('navigateGatedRoute — both live gates use the loaded browser address'
     const page = {
       goto: vi.fn().mockResolvedValue({ status: () => 200, url: () => responseUrl }),
       url: () => browserUrl,
+      waitForTimeout: vi.fn().mockResolvedValue(undefined),
+      waitForLoadState: vi.fn().mockResolvedValue(undefined),
+      on: vi.fn(),
     };
     const target = responseUrl !== 'http://site.test/mission/' ? responseUrl : browserUrl;
     const problem = await navigateGatedRoute(page, '/mission/', 'http://site.test');
     expect(problem).toBe(
       `/mission/ redirects to ${target.slice('http://site.test'.length)}, so its own page was not checked.`,
     );
-    expect(page.goto).toHaveBeenCalledWith('http://site.test/mission/', { waitUntil: 'networkidle' });
+    expect(page.goto).toHaveBeenCalledWith('http://site.test/mission/', { waitUntil: 'load' });
+  });
+
+  // A page whose network wait ends as given; the address changes during that wait.
+  const movingPage = (ending: Error | null) => {
+    let address = 'http://site.test/mission/';
+    return {
+      goto: vi.fn().mockResolvedValue({ status: () => 200, url: () => 'http://site.test/mission/' }),
+      url: () => address,
+      waitForTimeout: vi.fn().mockResolvedValue(undefined),
+      waitForLoadState: vi.fn(async () => {
+        address = 'http://site.test/other/';
+        if (ending) throw ending;
+      }),
+      on: vi.fn(),
+    };
+  };
+  const timeout = () => Object.assign(new Error('Timeout'), { name: 'TimeoutError' });
+
+  // A page that asks for these while it loads; the ones marked ended or failed are over before the limit.
+  const askingPage = (quiet: boolean, asked: { url: string; type?: string; end?: 'requestfinished' | 'requestfailed' }[]) => {
+    const listeners: Record<string, (request: unknown) => void> = {};
+    return {
+      on: vi.fn((event: string, listener: (request: unknown) => void) => {
+        listeners[event] = listener;
+      }),
+      goto: vi.fn(async () => {
+        for (const one of asked) {
+          const request = { url: () => one.url, resourceType: () => one.type ?? 'script' };
+          listeners.request?.(request);
+          if (one.end) listeners[one.end]?.(request);
+        }
+        return { status: () => 200, url: () => 'http://site.test/mission/' };
+      }),
+      url: () => 'http://site.test/mission/',
+      waitForTimeout: vi.fn().mockResolvedValue(undefined),
+      waitForLoadState: vi.fn(async () => {
+        if (!quiet) throw timeout();
+      }),
+    };
+  };
+  const problemOf = (page: ReturnType<typeof askingPage>) =>
+    navigateGatedRoute(page as never, '/mission/', 'http://site.test');
+
+  it('names what is still open at the limit, without its query, and not what ended or an EventSource', async () => {
+    const page = askingPage(false, [
+      { url: 'http://site.test/done.js', end: 'requestfinished' },
+      { url: 'http://site.test/broken.js', end: 'requestfailed' },
+      { url: 'http://site.test/events', type: 'eventsource' },
+      { url: 'http://site.test/a.ts?token=secret' },
+      { url: 'http://site.test/b.ts' },
+    ]);
+    expect(await problemOf(page)).toBe(
+      '/mission/ was still loading at the limit: http://site.test/a.ts, http://site.test/b.ts',
+    );
+  });
+
+  it.each([
+    ['only an EventSource is open at the limit', false, 'eventsource'],
+    ['the network got quiet', true, 'script'],
+  ])('passes when %s', async (_name, quiet, type) => {
+    expect(await problemOf(askingPage(quiet, [{ url: 'http://site.test/events', type }]))).toBeNull();
+  });
+
+  it.each([
+    ['the network gets quiet', null],
+    ['the network is still busy at the limit', timeout()],
+  ])('reads the browser address after both waits, when %s', async (_name, ending) => {
+    const page = movingPage(ending);
+    expect(await navigateGatedRoute(page, '/mission/', 'http://site.test')).toBe(
+      '/mission/ redirects to /other/, so its own page was not checked.',
+    );
+    expect(page.waitForTimeout).toHaveBeenCalledWith(ROUTE_SETTLE_MS);
+    expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: ROUTE_QUIET_LIMIT_MS });
+  });
+
+  it('does not swallow another error of the network wait', async () => {
+    await expect(
+      navigateGatedRoute(movingPage(new Error('page closed')), '/mission/', 'http://site.test'),
+    ).rejects.toThrow('page closed');
   });
 });
 
