@@ -21,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { pidIdentity } from '../../lib/pid-alive.mjs';
 import {
   standDownHead, standDownLapse, annotateLapsedStandDowns, resolveStandDownLapseOnNewHead,
   STAND_DOWN_MARKER, STAND_DOWN_REASONS, countStandDownComments, buildStandDownComment,
@@ -907,8 +908,16 @@ describe('STANDDOWN-HEAD-TRAILER fix-brief contract', () => {
           expect(existsSync(pids), result.stderr).toBe(true);
           const recorded = readFileSync(pids, 'utf8').trim().split('\n').map(Number);
           expect(recorded).toHaveLength(2);
+          // SIGKILL lands asynchronously, and a killed orphan stays a zombie (still answering kill(pid, 0)) until
+          // init reaps it. Dead means gone or zombie; poll briefly, and an unreadable probe is not dead.
+          const deadBy = performance.now() + 2000;
           for (const pid of recorded) {
-            expect(() => process.kill(pid, 0), `fixture descendant ${pid} survived`).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+            let state = pidIdentity(pid);
+            while (state.alive !== false && performance.now() < deadBy) {
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+              state = pidIdentity(pid);
+            }
+            expect(state, `fixture descendant ${pid} survived`).toMatchObject({ alive: false });
           }
           expect(result.elapsed).toBeLessThan(mode === 'hang' ? 6000 : 3000);
           const expected = structuredClone(baseline.calls);
