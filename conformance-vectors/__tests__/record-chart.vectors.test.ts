@@ -30,11 +30,48 @@ const lines = contract
 describe('split bars and columns of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(38);
+    expect(cases).toHaveLength(46);
+  });
+
+  it('every text that must be nowhere stands in the inputs of its case and in no other expected value', () => {
+    for (const v of cases) {
+      const { nowhere = [], matchers: _, ...others } = v.expect as { nowhere?: string[]; matchers?: unknown };
+      const step = v.steps[0] as unknown as { properties: unknown };
+      for (const text of nowhere) {
+        expect(JSON.stringify(step.properties), `${short(v.id)} ${text}`).toContain(text);
+        expect(JSON.stringify(others), `${short(v.id)} ${text}`).not.toContain(text);
+      }
+    }
+  });
+
+  it('the table of rules names every rule from RC-12 to RC-19, and only cases that exist', () => {
+    const table = contract.slice(contract.indexOf('## Rules and cases'), contract.indexOf('## Running them'));
+    const rows = table.split('\n').filter((line) => /^\| RC-\d+ /.test(line))
+      .map((line) => line.split('|').map((cell) => cell.trim()));
+    expect([...new Set(rows.map((row) => row[1]))]).toEqual([12, 13, 14, 15, 16, 17, 18, 19].map((n) => `RC-${n}`));
+    for (const [, rule, clause, where] of rows) {
+      const named = [...where.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+      expect(named.length > 0 || where.startsWith('Not graded: '), `${rule} ${clause}`).toBe(true);
+      expect(named.filter((name) => !cases.some((v) => short(v.id) === name)), `${rule} ${clause}`).toEqual([]);
+    }
+    expect(cases.map((v) => short(v.id)).filter((name) => !table.includes(`\`${name}\``))).toEqual([]);
   });
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
     expect(cases.flatMap((v) => broken(v, runVector(v, undefined, kind)).map((key) => `${short(v.id)} ${key}`))).toEqual([]);
+  });
+
+  const lengthCases = cases.filter((v) => v.observeVia.includes('partLengths'));
+
+  it.each([30, 60, 100, 118])('a right part with a gap between marks passes the part lengths on a plot of %i px', (plot) => {
+    expect(lengthCases.length).toBeGreaterThan(0);
+    expect(lengthCases.flatMap((v) => broken(v, runVector(v, undefined, 'a gap between marks', { plot })))).toEqual([]);
+  });
+
+  it.each([30, 60, 100, 118])('a hole of 10 px before a later mark fails the part lengths on a plot of %i px', (plot) => {
+    for (const v of lengthCases) {
+      expect(broken(v, runVector(v, undefined, undefined, { plot, hole: 10 })), short(v.id)).toContain('partLengths');
+    }
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

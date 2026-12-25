@@ -11,7 +11,7 @@ const days = ['Mon', 'Tue', 'Wed'];
 
 const split = (
   id: string,
-  form: 'bars' | 'columns',
+  form: 'bars' | 'columns' | 'line' | 'parts',
   properties: Record<string, unknown>,
   expect: Record<string, unknown>,
   resize?: number,
@@ -44,6 +44,12 @@ const month = Array.from({ length: 30 }, (_, i) => String(i + 1));
 const seven = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
 const sevenOnes = days.map(() => seven.map(() => 1));
 const sevenMarks = days.map(() => seven.map((_, part) => part));
+// Each mark of `whole`, as a share of the longest stack.
+const wholePartLengths = [[0.73, 0.27], [0.36, 0.09], [0.55]];
+const plain = [8, 4, 6];
+const plainRows = [['Mon', 8], ['Tue', 4], ['Wed', 6]];
+// A host wording for the total that would give the hidden 777 away.
+const hostTotal = [null, ['4', '777', '781'], null];
 
 export const recordChartSuite: ConformanceVectorSuite = {
   standard: 'record-chart',
@@ -52,10 +58,11 @@ export const recordChartSuite: ConformanceVectorSuite = {
     split('columns-one-order-one-key', 'columns', { values: whole }, {
       keys: 1, key: names, partOrder: names, marks: wholeMarks, lengths: [1, 0.45, 0.55], signsMatch: true,
       coloursMatch: true, images: 0, rows: wholeRows, totals: [11, 5, 6], foldKeyboard: true,
+      partLengths: wholePartLengths,
     }),
     split('bars-say-every-part-and-total', 'bars', { values: whole }, {
       keys: 1, key: names, partOrder: names, marks: wholeMarks, lengths: [1, 0.45, 0.55], signsMatch: true,
-      rows: wholeRows, totals: [11, 5, 6],
+      rows: wholeRows, totals: [11, 5, 6], partLengths: wholePartLengths,
     }),
     split('order-kept-when-the-first-part-is-zero', 'columns', { values: [[0, 3], [8, 1], [0, 2]] }, {
       key: names, marks: [[1], [0, 1], [1]], signsMatch: true, coloursMatch: true,
@@ -64,24 +71,23 @@ export const recordChartSuite: ConformanceVectorSuite = {
     split('a-part-zero-everywhere-stays-in-the-key', 'columns', { values: [[8, 0], [4, 0], [6, 0]] }, {
       key: names, marks: [[0], [0], [0]], totals: [8, 4, 6],
     }),
-    split('a-very-small-part-is-seen-and-named', 'columns', {
+    split('a-very-small-part-is-seen-and-signed-or-named', 'columns', {
       partLabels: [...names, 'Blocked', 'Waiting'],
       values: [[250, 0, 0, 0], [497, 1, 1, 1], [250, 0, 0, 0]],
     }, {
-      marks: [[0], [0, 1, 2, 3], [0]], marksSeen: true, lengths: [0.5, 1, 0.5],
-      namedBeside: [['Tue', 'Sent back'], ['Tue', 'Blocked'], ['Tue', 'Waiting']],
+      marks: [[0], [0, 1, 2, 3], [0]], marksSeen: true, lengths: [0.5, 1, 0.5], signOrName: true,
     }),
     split('a-record-too-short-for-its-marks', 'columns', { values: [[500, 500], [1, 1], [400, 100]] }, {
-      marks: [[0, 1], [0, 1], [0, 1]], marksSeen: true, drawnLonger: ['Tue'],
+      marks: [[0, 1], [0, 1], [0, 1]], marksSeen: true, longerSaid: true,
     }),
-    split('a-part-small-in-three-records-is-named-in-each', 'columns', { values: [[600, 1], [600, 1], [600, 1]] }, {
-      namedBeside: [['Mon', 'Sent back'], ['Tue', 'Sent back'], ['Wed', 'Sent back']],
+    split('a-part-small-in-three-records-is-signed-or-named', 'columns', { values: [[600, 1], [600, 1], [600, 1]] }, {
+      signOrName: true,
     }),
     split('a-month-of-narrow-columns', 'columns', { labels: month, values: month.map(() => [8, 3]) }, {
       signsMatch: true, namedBeside: [], patternsClear: true,
     }),
-    split('a-part-small-in-many-records-is-named-once', 'columns', { labels: month, values: month.map(() => [600, 1]) }, {
-      signsMatch: true, namedBeside: [[30, 'Sent back']], saysWhere: true,
+    split('a-part-small-in-many-records-is-signed-or-named', 'columns', { labels: month, values: month.map(() => [600, 1]) }, {
+      signsMatch: true, signOrName: true,
     }),
     split('the-key-follows-a-narrower-width', 'columns', { labels: month, values: month.map(() => [8, 3]) }, {
       signsMatch: true,
@@ -140,7 +146,7 @@ export const recordChartSuite: ConformanceVectorSuite = {
       markTones: ['neutral', 'neutral'], signsMatch: true,
     }),
     split('a-seventh-part-is-drawn', 'columns', { partLabels: seven, values: sevenOnes }, {
-      key: seven, marks: sevenMarks, signsMatch: true,
+      key: seven, marks: sevenMarks, signsMatch: true, coloursMatch: true, firstColourAgain: true,
     }),
     split('two-parts-of-one-name', 'bars', { partLabels: ['Other', 'Other'], values: whole }, {
       key: ['Other', 'Other'], marks: wholeMarks,
@@ -193,7 +199,43 @@ export const recordChartSuite: ConformanceVectorSuite = {
       values: [[8, 3], [4, 777], [6, 0]], absences: [null, { hidden: true }, null],
     }, {
       marks: [[0, 1], [], [0]], rows: [['Mon', 8, 3], ['Tue', null, null], ['Wed', 6, 0]], totals: [11, null, 6],
-      nowhere: ['777'], whyNot: ['hidden', 'hidden'],
+      nowhere: ['777'], whyNot: ['hidden', 'hidden'], lengths: [1, 0, 0.55], summarySums: [14, 3],
+      summaryPartial: [[2, 3], [2, 3]],
+    }),
+    split('a-hidden-part-drops-the-host-total', 'bars', {
+      values: [[8, 3], [4, 777], [6, 0]], texts: hostTotal, absences: [null, [null, { hidden: true }], null],
+    }, {
+      rows: gapRows, totals: [11, 4, 6], partial: [null, [1, 2], null], nowhere: ['777', '781'], lengths: [1, 0.36, 0.55],
+      summarySums: [18, 3],
+    }),
+    split('a-hidden-record-drops-the-host-total', 'bars', {
+      values: [[8, 3], [4, 777], [6, 0]], texts: hostTotal, absences: [null, { hidden: true }, null],
+    }, {
+      rows: [['Mon', 8, 3], ['Tue', null, null], ['Wed', 6, 0]], totals: [11, null, 6], nowhere: ['777', '781'],
+      lengths: [1, 0, 0.55], summarySums: [14, 3],
+    }),
+    split('a-record-with-no-total-drops-the-host-total', 'bars', {
+      values: [[8, 3], null, [6, 0]], texts: [null, ['', '', '9.9k'], null],
+    }, {
+      totals: [11, null, 6], nowhere: ['9.9k'],
+    }),
+    split('an-empty-list-of-part-names-is-none', 'columns', { partLabels: [], values: plain }, {
+      keys: 0, rows: plainRows,
+    }),
+    split('a-line-ignores-part-names', 'line', { values: plain }, {
+      rows: plainRows, nowhere: names,
+    }),
+    split('parts-ignore-part-names', 'parts', { values: plain }, {
+      rows: plainRows, nowhere: names,
+    }),
+    split('record-tones-give-parts-no-tone', 'bars', { values: whole, tones: ['error', 'success', 'warning'] }, {
+      markTones: [null, null], toneSaid: [null, null],
+    }),
+    split('markup-in-host-text-is-text', 'bars', {
+      partLabels: ['<b>Passed</b>', '<img src=x>'], values: whole, texts: [['<i>8</i>', '3'], null, null],
+    }, {
+      key: ['<b>Passed</b>', '<img src=x>'], partOrder: ['<b>Passed</b>', '<img src=x>'],
+      rows: [['Mon', '<i>8</i>', 3], ['Tue', 4, 1], ['Wed', 6, 0]], noElement: ['b', 'i', 'img'],
     }),
   ],
 };
