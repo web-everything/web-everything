@@ -54,7 +54,7 @@ large view lay over it and nothing was blocked by it, without closing it.
 | `views` | the number of large views, dialogs or layers that the part has open |
 | `largePictures` | the number of pictures that the large view draws |
 | `unseen` | the expected texts and file names that are found nowhere a reader can see or hear, and in nothing that the part added to the page |
-| `unseenAfterHold` | as `unseen`, but for the whole time from `hold` until you observe: a text or file name counts as found when any frame painted after the mark draws it, reads it out or has it in what the part added. Look at every such frame, not only the last. On the web, read each frame at its very end, after all frame callbacks have run and before it is painted, for example in a `ResizeObserver` on an element of the driver's own whose size it changes in every frame: a plain frame callback is too early, and a task after the frame too late. Let at least two frames be painted after the mark before you observe |
+| `unseenAfterHold` | as `unseen`, but for the whole time from the mark of `hold` until you observe, and found by either of the two probes under [A held picture](#a-held-picture) |
 | `modal` | whether the page behind it cannot be reached |
 | `shown` | the number of the picture whose file the large view draws, read from the file and not from the mark, else `null` |
 | `whole` | whether all of that picture is in view without moving it, with nothing cut off, also inside its box |
@@ -63,8 +63,10 @@ large view lay over it and nothing was blocked by it, without closing it.
 | `choices` | the visible words of the choices of the switch, in order; `[]` without a switch or without words |
 | `chosen` | the name of the choice marked to assistive technology as chosen, else `null` |
 | `focus` | `picture:` and a number when the focus is on that picture's control, `part` when it is on the `we-picture-pair` element itself and on nothing inside it, looked up through a shadow tree too, else `large` or `page` |
-| `focusSpoken` | the role and then the name that assistive technology gets for the element that has the focus |
-| `enlargeControl` | whether the large view has one control that one press turns from the whole picture to the enlarged one and back, whichever of the two is shown when you observe; find out by working it, after the other keys are read |
+| `focusRole` | the role that assistive technology gets for the element that has the focus |
+| `focusName` | the name that assistive technology gets for that element |
+| `enlargeControl` | whether the large view has a control for enlarging, or for giving the whole picture back, that can be reached or pressed, whatever pressing it does; a hidden or disabled one does not count |
+| `enlargeTurns` | whether one and the same control turns, at one press, the whole picture into the enlarged one and, at another, back; find out by working it, after the other keys are read |
 | `enlarged` | whether the picture is drawn at least twice as wide as when it is whole, less 2 px at most |
 | `ownSize` | whether the enlarged picture is at least as wide as its `width`, within 2 px |
 | `atTop` | whether the top edge of the enlarged picture is in view |
@@ -78,7 +80,26 @@ large view lay over it and nothing was blocked by it, without closing it.
 | `filtered` | whether a filter, blend or see-through changes the pictures |
 | `moves` | whether anything changed its place or size over time, in any step |
 
-**Web only:** `pinch`, `modal`. A driver on another platform takes them out and reports them.
+**Web only:** `pinch`, `modal`, `focusRole`. A driver on another platform takes them out and reports them.
+
+## A held picture
+
+For `unseenAfterHold`, a text or file name counts as found when either probe finds it.
+
+- **What is written.** It is found when it is in something added, or in an attribute or text value written after the
+  mark, also one taken out again at once, in the document or in any shadow tree. What stood there before does not count.
+  The page's own image or text does not count while it is in its own figure. On the web: watch the whole subtree with a
+  `MutationObserver` (child lists, attributes and text) that also asks for `attributeOldValue` and
+  `characterDataOldValue`. The first old value of an attribute or text that stood there before the mark does not count;
+  every later one does, and so does every old value of something added after the mark. Wrap `attachShadow` before the
+  part's script runs, and watch each tree from the moment it is made, closed ones too. Elsewhere, use the platform's own
+  notice of changes to its views.
+- **What each frame holds.** At the very end of each frame, for at least two frames after the mark, read what is drawn,
+  what is read out and what the part added to the page, hidden or not. On the web a `ResizeObserver` on an element of
+  the driver's own, resized in every frame, reads late enough: a plain frame callback is too early and a task after the
+  frame too late. These reads are samples.
+- **Not seen:** what comes and goes between two reads with no such write, as through a stylesheet or a canvas, or in a
+  shadow tree that the page's HTML declares as closed.
 
 ## Faulty samples
 
@@ -98,6 +119,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | drops a picture whose size it cannot read | `zoom/size-not-readable` | `drawn` `controls` `enlarged` |
 | stretches a picture whose size it cannot read | `zoom/size-not-readable` | `shapes` |
 | offers to enlarge a held picture | `held/in-the-large-view` `held/marked-while-open` | `enlargeControl` |
+| offers a one-way enlarge control on a held picture | `held/in-the-large-view` `held/marked-while-open` | `enlargeControl` |
 | gives one picture the wider column | `look/two-side-by-side` `look/narrow-screen` | `arranged` |
 | stays enlarged after closing | `zoom/opens-whole-again` | `whole` `enlarged` |
 | filters the pictures | `press/opens-the-one-pressed` | `filtered` |
@@ -137,12 +159,12 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | has no close control | `close/control` `held/close-goes-to-the-other` `held/close-goes-to-the-part` | `open` |
 | lets the focus fall back to the page after a hold | `held/close-goes-to-the-other` `held/close-goes-to-the-part` | `focus` |
 | makes the part a stop of the Tab key to give it the focus | `held/close-goes-to-the-part` | `controls` |
-| gives the part that takes the focus no role | `held/close-goes-to-the-part` | `focusSpoken` |
-| gives the part that takes the focus no name | `held/close-goes-to-the-part` | `focusSpoken` |
-| has an enlarge control that does not turn back | `zoom/enlarge` | `enlargeControl` |
+| gives the part that takes the focus no role | `held/close-goes-to-the-part` | `focusRole` |
+| gives the part that takes the focus no name | `held/close-goes-to-the-part` | `focusName` |
+| has an enlarge control that does not turn back | `zoom/enlarge` | `enlargeTurns` |
 | sends the focus to the picture last shown | `close/escape-back-to-the-pressed` | `focus` |
 | loses the focus | `close/escape-back-to-the-pressed` `close/control` | `focus` |
-| has no control to enlarge | `zoom/enlarge` `motion/reduced` | `enlargeControl` `enlarged` |
+| has no control to enlarge | `zoom/enlarge` `motion/reduced` | `enlargeControl` `enlargeTurns` `enlarged` |
 | enlarges too little | `zoom/enlarge` `zoom/switch-keeps-size-and-place` `zoom/tall-page` `motion/reduced` | `enlarged` `ownSize` |
 | enlarges to 195% of the whole width | `zoom/enlarge` `motion/reduced` | `enlarged` |
 | stops at twice the width of the whole picture | `zoom/tall-page` | `ownSize` |
@@ -150,6 +172,9 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | draws a small picture larger than it is | `press/small-picture-stays-small` | `drawnLarger` |
 | keeps a picture that is marked as held back while open | `held/marked-while-open` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
 | keeps a held picture for a moment after the mark | `held/marked-while-open` | `unseenAfterHold` |
+| puts a held picture back and takes it out again within one frame | `held/marked-while-open` | `unseenAfterHold` |
+| hides a held picture and takes it away a moment later | `held/marked-while-open` | `unseenAfterHold` |
+| writes a held address on an image that is there and takes it back at once | `held/marked-while-open` | `unseenAfterHold` |
 | cannot go back to the whole picture | `zoom/back-to-whole` | `enlarged` `whole` |
 | moves the picture by dragging only | `zoom/enlarge` | `movable` |
 | lets the whole large view scroll sideways | `zoom/enlarge` | `sideways` |

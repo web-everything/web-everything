@@ -105,7 +105,7 @@ export const picturePairSuite: ConformanceVectorSuite = {
     }),
     one('close/control', pair, [press(0), { do: 'close' }], { open: false, focus: 'picture:0' }),
     one('zoom/enlarge', screens, [press(0), enlarge], {
-      enlargeControl: true, enlarged: true, movable: true, sideways: false, pinch: true,
+      enlargeControl: true, enlargeTurns: true, enlarged: true, movable: true, sideways: false, pinch: true,
     }, { width: 320 }),
     one('zoom/back-to-whole', screens, [press(0), enlarge, enlarge], { enlarged: false, whole: true }),
     one('zoom/opens-whole-again', screens, [press(0), enlarge, { do: 'close' }, press(1)], { whole: true, enlarged: false }),
@@ -141,7 +141,7 @@ export const picturePairSuite: ConformanceVectorSuite = {
     one('held/close-goes-to-the-other', [after, { ...secret, word: 'Before' }],
       [press(1), { do: 'hold', picture: 1, heldBack: held }, { do: 'close' }], { open: false, focus: 'picture:0' }),
     one('held/close-goes-to-the-part', [{ ...secret, word: 'Now' }],
-      [press(0), { do: 'hold', picture: 0, heldBack: held }, { do: 'close' }], { open: false, focus: 'part', focusSpoken: ['group', 'Now'], controls: 0 }),
+      [press(0), { do: 'hold', picture: 0, heldBack: held }, { do: 'close' }], { open: false, focus: 'part', focusRole: 'group', focusName: 'Now', controls: 0 }),
     one('theme/dark-file', [{ ...before, darkSrc: 'a-dark.png' }, after], [press(0)], {
       file: 'a-dark.png', filtered: false,
     }, { colorScheme: 'dark' }),

@@ -41,7 +41,10 @@ export const samples = [
   'enlarges to 195% of the whole width', 'keeps a held picture for a moment after the mark',
   'lets the focus fall back to the page after a hold', 'makes the part a stop of the Tab key to give it the focus',
   'gives the part that takes the focus no role', 'gives the part that takes the focus no name',
-  'has an enlarge control that does not turn back',
+  'has an enlarge control that does not turn back', 'offers a one-way enlarge control on a held picture',
+  'puts a held picture back and takes it out again within one frame',
+  'hides a held picture and takes it away a moment later',
+  'writes a held address on an image that is there and takes it back at once',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -214,9 +217,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   ];
   if (is('shows a held picture before it has started') && !script) found.push(...heldOnes.map((p) => p.alt ?? ''));
 
-  // What was still there for a moment after the mark, and is gone by the end.
-  const lingered = is('keeps a held picture for a moment after the mark') && later.some((step) => step.do === 'hold')
-    ? heldOnes.flatMap((p) => [p.alt ?? '', p.src ?? '']) : [];
+  // What was still there, or was there again, after the mark, and is gone by the end.
+  const whole = is('keeps a held picture for a moment after the mark')
+    || is('puts a held picture back and takes it out again within one frame')
+    || is('hides a held picture and takes it away a moment later');
+  const addressOnly = is('writes a held address on an image that is there and takes it back at once');
+  const lingered = (whole || addressOnly) && later.some((step) => step.do === 'hold')
+    ? heldOnes.flatMap((p) => [whole ? p.alt ?? '' : '', p.src ?? '']) : [];
 
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
@@ -260,14 +267,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     chosen: switchThere && marked !== null ? pictures[marked].word : null,
     focus,
     // Named as the large view is: the text of the difference, or with one picture its word.
-    focusSpoken: focus !== 'part' ? [] : [
-      is('gives the part that takes the focus no role') ? 'generic' : 'group',
-      is('gives the part that takes the focus no name') ? '' : pictures.length > 1 ? difference : pictures[0].word,
-    ],
+    focusRole: focus !== 'part' ? null : is('gives the part that takes the focus no role') ? 'generic' : 'group',
+    focusName: focus !== 'part' || is('gives the part that takes the focus no name') ? ''
+      : pictures.length > 1 ? difference : pictures[0].word,
     // A held picture has nothing to press.
     enlargeControl: open && !is('has no control to enlarge')
-      && !is('has an enlarge control that does not turn back') && !is('cannot go back to the whole picture')
-      && (!(worded !== null && isHeld(pictures[worded])) || is('offers to enlarge a held picture')),
+      && (!(worded !== null && isHeld(pictures[worded])) || is('offers to enlarge a held picture')
+        || is('offers a one-way enlarge control on a held picture')),
+    enlargeTurns: open && !is('has no control to enlarge') && !(worded !== null && isHeld(pictures[worded]))
+      && !is('has an enlarge control that does not turn back') && !is('cannot go back to the whole picture'),
     enlarged: enlarged && !is('enlarges too little') && !is('enlarges to 195% of the whole width'),
     ownSize: enlarged && !is('enlarges too little') && !is('stops at twice the width of the whole picture'),
     movable: enlarged && !is('moves the picture by dragging only'),
