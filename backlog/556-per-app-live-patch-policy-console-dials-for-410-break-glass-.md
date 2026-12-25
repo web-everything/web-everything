@@ -24,3 +24,5 @@ Pure configuration surface for already-ratified axes — no new policy semantics
 Sibling hosted work: the collaboration epic (#555) and the audit/compliance dashboard (#557).
 
 Ruled PARK in the master plan (2026-11-22); kept open with blockedBy #410 instead, so it re-enters readiness when #410 resolves.
+
+Owner (backlog review 2026-12-24): Plateau.

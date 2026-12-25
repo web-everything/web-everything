@@ -2,6 +2,7 @@
 bornAs: xxp0xuu
 kind: task
 status: open
+scope: ["we:scripts/fetch-parked.mjs", "we:scripts/lib/review-escalation.mjs"]
 dateOpened: "2026-08-05"
 tags: []
 ---

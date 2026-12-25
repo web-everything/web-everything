@@ -52,3 +52,5 @@ needs re-aiming before it is built: either point the two skipped `functionalAuth
 the FUI-resident `frontierui:workbench/authorModeData.ts`, or generate the fixture at test time. That is a design call, so
 it is recorded here rather than applied. Found by the 2026-09-06 open-story staleness audit
 (`we:reports/2026-09-06-open-story-staleness-audit.md`).
+
+Owner (backlog review 2026-12-24): Frontier UI.

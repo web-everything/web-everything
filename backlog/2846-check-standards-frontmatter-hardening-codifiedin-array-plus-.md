@@ -3,6 +3,7 @@ bornAs: xc85kg0
 kind: task
 parent: "2822"
 status: open
+scope: ["we:scripts/check-standards.mjs"]
 dateOpened: "2026-08-02"
 tags: [statute-lint, check-standards, prevention, frontmatter]
 ---

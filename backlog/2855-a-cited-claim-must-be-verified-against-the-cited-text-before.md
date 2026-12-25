@@ -3,6 +3,7 @@ bornAs: xi4syme
 kind: task
 parent: "2822"
 status: open
+scope: ["we:scripts/lib/review-core.mjs", "we:scripts/lib/validate-rules-anchors.cjs"]
 dateOpened: "2026-08-02"
 tags: [conveyor, review, prevention, citation, mandate, statute-lint]
 ---

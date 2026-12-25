@@ -2,6 +2,7 @@
 bornAs: xg9gboa
 kind: task
 status: open
+scope: ["we:scripts/check-standards.mjs", "we:scripts/lib/jury-core.mjs", "we:scripts/lib/review-render.mjs", "we:scripts/conveyor/jury-tree.mjs"]
 dateOpened: "2026-08-05"
 tags: [review, jury, gate, security]
 ---

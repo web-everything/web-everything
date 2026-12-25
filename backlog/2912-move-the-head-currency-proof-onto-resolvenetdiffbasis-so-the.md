@@ -3,6 +3,7 @@ bornAs: x5wvc7o
 kind: story
 size: 3
 status: open
+scope: ["we:scripts/fetch-parked.mjs", "we:scripts/merge-ai-prs.mjs"]
 dateOpened: "2026-08-05"
 tags: []
 ---

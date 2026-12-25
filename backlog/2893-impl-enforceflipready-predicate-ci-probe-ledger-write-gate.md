@@ -2,6 +2,7 @@
 bornAs: xva71x1
 kind: task
 status: open
+scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/review-set-label.mjs"]
 dateOpened: "2026-08-02"
 blockedBy: ["2892", "2864", "2964"]
 tags: [governance, mechanization, enforce-flip, land-mode, ci-probe, check-standards]

@@ -2,6 +2,7 @@
 bornAs: x7dsrn2
 kind: task
 status: open
+scope: ["we:scripts/check-standards.mjs", "we:scripts/check-standards-rules.mjs"]
 dateOpened: "2026-08-02"
 tags: [governance, check-standards, backlog-integrity]
 ---

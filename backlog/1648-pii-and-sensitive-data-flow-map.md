@@ -70,3 +70,5 @@ The moat (per #142): a WE app's state is **declared and crosses introspectable s
 - **Skeptic:** "BigID / OneTrust already do data-flow mapping at enterprise scale — WE shouldn't compete with GRC tooling." *Refuted on the delta, not on novelty:* those *scan or survey* and drift from the running code; this *derives* the map from the app's declared state + seams, so it's current and accurate by construction and lives where the dev works — a thing GRC scanners structurally cannot do without the declared model. The residual the skeptic is right about is **scope and demand** — full compliance tooling is out of scope and the need is unproven — hence not-yet (and only if the model carries the facets), not go.
 
 *If you'd rather decide go now or no (drop the candidate), say so — the verdict is the thing on the table.*
+
+Owner (backlog review 2026-12-24): Plateau.

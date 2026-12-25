@@ -4,6 +4,7 @@ kind: story
 size: 3
 parent: "2527"
 status: open
+scope: ["we:docs/agent/platform-decisions.md"]
 dateOpened: "2026-08-02"
 relatedTo: ["2771", "2785", "2821"]
 tags: [authority-order, statute, provenance, review, governance, working-style]

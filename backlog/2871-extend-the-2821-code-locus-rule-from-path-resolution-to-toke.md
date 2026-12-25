@@ -2,6 +2,7 @@
 bornAs: xctby8b
 kind: task
 status: open
+scope: ["we:scripts/check-standards.mjs", "we:scripts/check-standards-rules.mjs"]
 dateOpened: "2026-08-02"
 tags: [check-standards, review-integrity]
 ---

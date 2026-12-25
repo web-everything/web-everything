@@ -4,6 +4,7 @@ kind: story
 size: 3
 parent: "2612"
 status: open
+scope: ["we:skills-src/inspect-agent-health/agent-health.mjs", "we:scripts/lane-pool.mjs"]
 dateOpened: "2026-08-02"
 tags: []
 crossRef: { url: /backlog/3684-narrow-the-human-authorize-gate-in-clear-stuck-session-for-o/, label: "related — 3684 narrows clear-stuck-session.mjs's human gate for one exact dead-session signature; this item is the general stuck background-wait subagent detect/auto-clear backstop (broader scope, different tool)" }

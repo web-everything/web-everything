@@ -2,6 +2,7 @@
 bornAs: xvf2vq8
 kind: task
 status: open
+scope: ["we:scripts/lib/__tests__/gate-invariants.test.mjs"]
 dateOpened: "2026-08-02"
 tags: [governance, check-standards, review-integrity]
 ---

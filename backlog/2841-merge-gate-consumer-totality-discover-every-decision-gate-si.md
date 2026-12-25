@@ -4,6 +4,7 @@ kind: story
 size: 3
 parent: "2527"
 status: open
+scope: ["we:scripts/merge-ai-prs.mjs", "we:scripts/lib/verdict-totality.mjs"]
 blockedBy: ["2832"]
 dateOpened: "2026-08-02"
 tags: [drain, review, merge, gate, totality, tech-debt]

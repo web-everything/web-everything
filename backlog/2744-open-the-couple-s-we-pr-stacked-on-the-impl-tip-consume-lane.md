@@ -4,6 +4,7 @@ kind: story
 size: 3
 parent: "2612"
 status: open
+scope: ["we:scripts/pr-land.mjs", "we:scripts/lane-stack.mjs"]
 blockedBy: ["2684"]
 dateOpened: "2026-07-27"
 tags: []

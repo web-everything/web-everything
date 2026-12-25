@@ -62,3 +62,5 @@ A prior note called this UNBLOCKED. That is only half-true, and the missing half
 - Accepting a new-spec candidate that generalizes FILES A DECISION (prepare → ratify via the `scaffold` verb),
   never a direct constitution edit; rejecting it records the rejection, not a law change.
 - Both themes render; `plateau-app` `npm test` + `we:` `check:standards` pass.
+
+Owner (backlog review 2026-12-24): Plateau.

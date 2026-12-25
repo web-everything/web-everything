@@ -2,6 +2,7 @@
 bornAs: x28ljus
 kind: task
 status: open
+scope: ["we:scripts/pr-land.mjs", "we:skills-src/pr/SKILL.md"]
 dateOpened: "2026-08-05"
 tags: []
 ---

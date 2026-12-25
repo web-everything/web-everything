@@ -3,6 +3,7 @@ kind: story
 size: 3
 parent: "872"
 status: open
+scope: ["we:scripts/check-standards.mjs"]
 blockedBy: ["907"]
 dateOpened: "2026-06-17"
 dateStarted: "2026-06-18"

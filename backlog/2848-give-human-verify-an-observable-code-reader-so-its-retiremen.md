@@ -3,6 +3,7 @@ bornAs: xooi128
 kind: task
 parent: "2822"
 status: open
+scope: ["we:scripts/check-standards.mjs", "we:docs/agent/platform-decisions.md"]
 dateOpened: "2026-08-02"
 tags: [conveyor, prevention, human-verify, oracle]
 ---

@@ -22,3 +22,5 @@ tags: [dev-browser, live-patch, deployed-app, saas, audit, compliance, soc2, hos
 
 Read-only governance/compliance surface; it consumes #410's audit output and does not change patch
 behaviour. Sibling hosted work: the collaboration epic (#555) and the policy console (#556).
+
+Owner (backlog review 2026-12-24): Plateau.

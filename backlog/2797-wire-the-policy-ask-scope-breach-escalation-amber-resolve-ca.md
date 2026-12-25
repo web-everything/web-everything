@@ -173,3 +173,5 @@ its ruling fixes the UC-id and grammar tokens this story's diff needs to cite ve
 story lands as ONE incremental PR behind `main` (no flag needed): the new rule sits strictly ABOVE UC-A4 in
 precedence and only fires on a new signal (`escalatedBreach`) nothing currently sets, so it is inert until
 `conflictsByNum` starts stamping it in the same commit — no partial-landed state is user-visible.
+
+Owner (backlog review 2026-12-24): Plateau.

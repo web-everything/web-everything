@@ -3,6 +3,7 @@ bornAs: xjdkuu0
 kind: task
 parent: "2527"
 status: open
+scope: ["we:scripts/check-standards.mjs", "we:scripts/lib/invisible-source-scan.mjs"]
 dateOpened: "2026-08-02"
 tags: []
 ---

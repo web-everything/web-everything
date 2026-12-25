@@ -2,6 +2,7 @@
 bornAs: xudl8rm
 kind: task
 status: open
+scope: ["we:scripts/backlog.mjs", "we:scripts/check-standards-rules.mjs", "we:scripts/lib/card-dedupe.mjs"]
 dateOpened: "2026-08-02"
 tags: [backlog-hygiene, check-standards, review-integrity]
 ---

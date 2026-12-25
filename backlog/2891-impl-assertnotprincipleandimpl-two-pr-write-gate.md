@@ -2,6 +2,7 @@
 bornAs: x3rm10e
 kind: task
 status: open
+scope: ["we:scripts/check-standards-rules.mjs"]
 dateOpened: "2026-08-02"
 blockedBy: ["2890"]
 tags: [governance, mechanization, check-standards, write-gate, two-pr-rule]

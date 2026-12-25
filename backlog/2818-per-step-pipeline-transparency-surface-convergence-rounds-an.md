@@ -200,3 +200,5 @@ build-self-review until [#3113] lands. Both themes; `plateau-app npm test` (for 
 + `we: check:standards` pass.
 
 Merged into plan step PD-LIVE (PL-WIP-CLEANUP, 2026-11-22).
+
+Owner (backlog review 2026-12-24): Plateau.

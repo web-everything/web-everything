@@ -2,6 +2,7 @@
 bornAs: xcnjqcn
 kind: task
 status: open
+scope: ["we:scripts/check-standards.mjs", "we:scripts/lib/review-skill-guard.mjs", "we:skills-src/drain/SKILL.md"]
 dateOpened: "2026-08-05"
 tags: [review, jury, gate, security]
 ---

@@ -2,6 +2,7 @@
 bornAs: xefpfd2
 kind: task
 status: open
+scope: ["we:scripts/backlog.mjs", "we:skills-src/closing-session/SKILL.md"]
 dateOpened: "2026-08-02"
 tags: [agent-tooling, closing-session, cost, lane-guard, backlog-cli]
 ---

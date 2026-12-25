@@ -3,6 +3,7 @@ bornAs: xydd3eq
 kind: task
 parent: "2527"
 status: open
+scope: ["we:scripts/lib/verdict-totality.mjs", "we:scripts/lib/__tests__/verdict-totality.test.mjs"]
 dateOpened: "2026-08-02"
 tags: []
 ---

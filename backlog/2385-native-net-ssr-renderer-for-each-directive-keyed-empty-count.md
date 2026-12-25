@@ -217,3 +217,5 @@ function it calls, which is meaningless without `OpenTag`/`Djb2KeyHash`) — sam
 - `Renderers.Djb2KeyHash("1,2") == "0b866f0a"` and `Renderers.Djb2KeyHash("A1,B2,C3") == "d792ea35"` are
   asserted by a direct unit test (not only indirectly via the vector harness).
 - `npm run check:standards` is 0 errors in `we:` (this card's frontmatter/scope only — no WE code changes).
+
+Owner (backlog review 2026-12-24): Frontier UI.

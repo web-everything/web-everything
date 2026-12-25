@@ -208,3 +208,5 @@ the #2094 epic once ratified.
 First confirming gap of the #2094 delimiter-bundle program; sibling of #2112 (reserved-delimiter policy). Prep
 research: [we:reports/2026-07-04-template-alternation-node-modelling.md](../reports/2026-07-04-template-alternation-node-modelling.md);
 research topic [`template-alternation-node-modelling`](/research/template-alternation-node-modelling/).
+
+Owner (backlog review 2026-12-24): Frontier UI.

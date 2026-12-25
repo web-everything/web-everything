@@ -1,6 +1,7 @@
 ---
 kind: task
 status: open
+scope: ["we:.github/workflows/ci.yml"]
 parent: "2232"
 blockedBy: [2239]
 dateOpened: "2026-07-04"

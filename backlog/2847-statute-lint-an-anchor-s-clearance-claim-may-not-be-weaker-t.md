@@ -3,6 +3,7 @@ bornAs: xmmj74x
 kind: task
 parent: "2822"
 status: open
+scope: ["we:scripts/check-standards.mjs", "we:scripts/lib/review-policy.contract.json"]
 dateOpened: "2026-08-02"
 tags: [conveyor, statute-lint, prevention, review-policy]
 ---

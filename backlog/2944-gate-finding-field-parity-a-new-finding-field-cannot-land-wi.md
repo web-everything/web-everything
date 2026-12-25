@@ -2,6 +2,7 @@
 bornAs: xkpyfxj
 kind: task
 status: open
+scope: ["we:scripts/lib/jury-core.mjs", "we:scripts/check-standards.mjs", "we:scripts/workflows/review-parked-prs.mjs", "we:skills-src/jury/subject-jury.workflow.js"]
 dateOpened: "2026-08-05"
 tags: [review, jury, gate]
 ---

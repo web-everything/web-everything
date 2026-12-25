@@ -4,6 +4,7 @@ kind: story
 size: 5
 parent: "2948"
 status: open
+scope: ["we:scripts/lib/review-policy.contract.json", "we:scripts/lib/review-policy.mjs", "we:scripts/lib/review-escalation.mjs", "we:scripts/lib/review-core.mjs", "we:scripts/lib/jury-core.mjs"]
 dateOpened: "2026-08-06"
 tags: []
 ---
