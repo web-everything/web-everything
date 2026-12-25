@@ -17,6 +17,9 @@ never asks for class names or a markup shape.
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built row, never
 taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail.
 
+A browser's measures are not exact. A length in CSS pixels is rounded to a hundredth of a pixel before a limit of this
+table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a right side of 24 pixels as 23.991.
+
 | Key | The driver returns |
 |---|---|
 | `lines` | the visible text of each `note` piece, in order; a yes or no is returned as `Yes` or `No`, whatever its capitals |

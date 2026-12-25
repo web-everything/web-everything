@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordChartSuite } from '../record-chart.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { rightKinds, runVector, samples, type Sample } from './record-chart.fixture.js';
+import { limits, rightKinds, runVector, samples, type Sample } from './record-chart.fixture.js';
 
 const short = (id: string) => id.replace('record-chart/split/', '');
 const cases = recordChartSuite.vectors;
@@ -158,6 +158,70 @@ describe('split bars and columns of record chart on the model', () => {
     }
     expect(scaleCases.length).toBeGreaterThan(0);
     expect(off).toEqual([]);
+  });
+
+  // A plot of 100.3 px and 1.0000076 px are what a browser's own rounding gives for "exactly one pixel".
+  it.each([100, 100.3])('one CSS pixel between the longest stacks is kept and more is not, on a plot of %s px', (plot) => {
+    const kept = (shorter: number) => scaleCases.map((v) => runVector(v, undefined, undefined, { plot, shorter }).scaleKept);
+    for (const near of [0.98, 1, 1.0000076, -0.98, -1, -1.0000076]) {
+      expect(kept(near), String(near)).toEqual(scaleCases.map(() => true));
+    }
+    for (const near of [1.004, -1.004]) expect(kept(near), String(near)).toEqual(scaleCases.map(() => true));
+    for (const far of [1.006, -1.006, 1.02, -1.02]) expect(kept(far), String(far)).toEqual(scaleCases.map(() => false));
+  });
+
+  // Each limit of the contract: just below it, at it and just above it, so a narrower and a wider one both fail here.
+  const tried = (values: number[], grade: (value: number) => boolean) => values.map(grade);
+
+  it('two stacks differ by half a hundredth over one pixel or less to be as long', () => {
+    expect(tried([0.99, 1, 1.004, 1.006, 1.01], (px) => limits.asLong(100, 100 - px))).toEqual([true, true, true, false, false]);
+  });
+
+  it('a length is as expected within 0.015 of the longest', () => {
+    // A plot so tall that a pixel is nothing beside 0.015.
+    const near = (off: number) => limits.lengthAsDue(0.5 + off, 0.5, 100000);
+    expect(tried([0.0149, 0.015, -0.015, 0.0151, -0.0151], near)).toEqual([true, true, true, false, false]);
+    // Rounded to a millionth and no coarser.
+    expect(tried([0.0150004, 0.0150006], near)).toEqual([true, false]);
+  });
+
+  it('a mark drawn to scale is too small to be seen on every plot under 900 px', () => {
+    const line = lines.find((one) => one.words === 'draws marks to scale however small')!;
+    expect(line.where.length).toBeGreaterThan(0);
+    const seen: string[] = [];
+    for (const name of line.where) {
+      const v = cases.find((one) => short(one.id) === name)!;
+      for (let plot = 30; plot < 900; plot += 1) {
+        if (runVector(v, 'draws marks to scale however small', undefined, { plot }).marksSeen !== false) seen.push(`${name} ${plot}`);
+      }
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it('a length is as expected less than one CSS pixel from it', () => {
+    // A plot so low that 0.015 is a third of a pixel.
+    const near = (px: number) => limits.lengthAsDue(0.5 + px / 20, 0.5, 20);
+    expect(tried([0.99, 0.994, -0.99, 0.996, 1, -1, 1.02], near)).toEqual([true, true, true, false, false, false, false]);
+  });
+
+  it.each([100, 1000])('a part length may be off by 0.005 and one CSS pixel together, on a plot of %i px', (plot) => {
+    const near = (over: number) => limits.partAsDue(0.3 + (0.005 * plot + 1 + over) / plot, 0.3, plot);
+    expect(tried([-0.01, 0, 0.004, 0.006, 0.02], near)).toEqual([true, true, true, false, false]);
+  });
+
+  it('a gap counts half with each mark up to 2 CSS pixels and no more', () => {
+    expect([1.99, 2, 2.01, 5].map(limits.halfGap)).toEqual([0.995, 1, 1, 1]);
+  });
+
+  it('a mark is seen from 2 CSS pixels', () => {
+    expect(tried([1.98, 1.994, 1.996, 2, 2.01], limits.markSeen)).toEqual([false, false, true, true, true]);
+  });
+
+  it('a record drawn longer by more than one CSS pixel must be said so, and one that is not longer must not be', () => {
+    const unsaid = (px: number) => limits.longerRight(50 + px, 50, false);
+    expect(tried([0.99, 1, 1.004, 1.006, 1.02], unsaid)).toEqual([true, true, true, false, false]);
+    const said = (px: number) => limits.longerRight(50 + px, 50, true);
+    expect(tried([-1, 0, 0.004, 0.006, 0.01, 1.02], said)).toEqual([false, false, false, true, true, true]);
   });
 
   it('a page with no layout cannot tell whether the scale is kept, and does not pass', () => {

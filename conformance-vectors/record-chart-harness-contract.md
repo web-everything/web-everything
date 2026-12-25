@@ -20,18 +20,24 @@ Each name in `observeVia` is a key of `expect`. The driver returns one value for
 taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail. A list "per
 record" has one entry per record, in order. A part is named by its place in `partLabels`, counted from zero.
 
+A browser's measures and the arithmetic on them are not exact. Round once, last: what is compared with a limit of this
+table is rounded, not the lengths it is made of. A length or a difference of lengths in CSS pixels is rounded to a
+hundredth of a pixel, and a difference of shares to a millionth; for the pixel of `partLengths` it is what is left in
+pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser can lay out a right mark of 2 pixels as
+1.989.
+
 | Key | The driver returns |
 |---|---|
 | `keys` | how many keys (`data-piece="key"`) the chart has |
 | `key` | the part names in the key, in order |
 | `partOrder` | the part names in the order of the headings of the values table, or of each list item when all items agree |
 | `marks` | per record, the `data-series` of its marks, from the baseline outward |
-| `lengths` | per record, the length of its stack divided by that of the longest, rounded to two decimals; a length within 0.015 of the expected one, or less than one CSS pixel from it, is returned as that one |
+| `lengths` | per record, the length of its stack divided by that of the longest, rounded to two decimals; a length within 0.015 of the expected one, or less than one CSS pixel from it (the difference of the two shares times the length of the plot), is returned as that one |
 | `scaleKept` | whether the longest stack is as long, to within one CSS pixel, as in a second build of the case where each value that an entry hides is `null`; where the page gives no layout, so that the plot itself has no size, the driver cannot tell: it reports the case as not run, never as passed, and a case that fails a key that needs no layout has failed; in a plot that has a size, a longest stack of nothing in either build, where there is a number to draw, gives `false` |
 | `signsMatch` | whether every mark shows the pattern, shape or number that the key shows for its part, or is named beside the drawing as RC-16 asks (with its record and part, or once for a part too small in more than three records), and no two parts have the same sign; a sign counts as shown only when it is whole, inside its mark and inside the box at its present width, and not shrunk with the drawing. Of a pattern, one whole repeat is enough. A sign that the reader reaches by scrolling a region of the chart's own is inside the box. A sign is shrunk when it is too small to be told from the other signs |
 | `coloursMatch` | whether every mark has the colour that the key shows for its part |
 | `firstColourAgain` | whether the marks of the seventh part have the same colour as those of the first |
-| `partLengths` | per record, the length of each of its marks divided by that of the longest stack, from the baseline outward, rounded to two decimals; a gap of up to 2 CSS pixels between two marks counts half with each of them; a length off the expected one by no more than 0.005 and one CSS pixel together is returned as that one |
+| `partLengths` | per record, the length of each of its marks divided by that of the longest stack, from the baseline outward, rounded to two decimals; a gap of up to 2 CSS pixels between two marks counts half with each of them, and of a wider gap 2 pixels are counted so; a length off the expected one by no more than 0.005 and one CSS pixel together is returned as that one |
 | `signOrName` | whether RC-16 holds for small marks, sign or name: every mark shows its sign whole, as `signsMatch` counts it, or is named beside the drawing with its record and part; a part with such marks in more than three records is named once instead, with their number and where their numbers are read; and no words name a mark that is not there |
 | `noElement` | the expected element names of which the chart has no element made from a host text |
 | `images` | how many images assistive technology finds in the chart |
@@ -166,8 +172,11 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 
 The case names are short for `record-chart/split/<name>`. The sample "adds length for the smallest mark" adds, for each
 small mark, 2% of the longest stack. The sample "keeps the wide drawing after a resize" leaves signs cut off or shrunk at
-the new width. The sample "keeps room on the scale for a hidden number" draws every stack shorter where a hidden number
-is given, and works out every total and share as a right part does.
+the new width. The sample "keeps room on the scale for a hidden number" draws every stack a fifth
+shorter where a hidden number is given, and works out every total and share as a right part does. It is drawn on a plot
+of 30 CSS pixels or more, so its longest stack comes out several pixels short, well past the one pixel that `scaleKept`
+allows. The sample "draws marks to scale however small" is drawn on a plot of under 900 CSS pixels, so that its smallest
+mark comes out under 2 pixels.
 
 ## Not graded
 
