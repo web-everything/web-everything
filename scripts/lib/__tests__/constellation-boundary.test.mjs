@@ -1,14 +1,15 @@
 /** @file constellation-boundary.test.mjs — imports between planned homes: counted, and refused in the blocked pairs (#5482). */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { partitionFindings, partitionLocal } from '../../readiness/claimScope.mjs';
 import {
-  ALLOWLIST_PATH, OWNERSHIP_PATH, checkEdges, collectEdges, countPairs, isTestCode, scanConstellationBoundary,
+  ALLOWLIST_PATH, MAX_BYTES, OWNERSHIP_PATH, checkEdges, collectEdges, countPairs, isTestCode, scanConstellationBoundary,
 } from '../constellation-boundary.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -19,6 +20,7 @@ const MAP = {
     { glob: 'contracts/**', destination: 'standard-def' },
     { glob: 'scripts/**', destination: 'longshore' },
     { glob: 'blocks/**', destination: 'plateau' },
+    { glob: '*', destination: 'repo-local' },
   ],
 };
 const collect = (files, untracked = []) => collectEdges({
@@ -44,6 +46,26 @@ describe('collectEdges', () => {
     ['a path with a fragment', "import a from '../scripts/a.mjs#part';"],
     ['a path with a fragment and a query', "import a from '../scripts/a.mjs#part?raw';"],
     ['a fixed path in backticks', 'require(`../scripts/a.mjs`);'],
+    ['a path in plain quotes with ${ in its query', "await import('../scripts/a.mjs?${raw}');"],
+    ['a template with a computed query', 'await import(`../scripts/a.mjs?v=${n}`);'],
+    ['a template with a computed fragment', 'await import(`../scripts/a.mjs#${n}`);'],
+    ['a template in require with a computed query', 'require(`../scripts/a.mjs?v=${n}`);'],
+    ['a computed query with quotes in it', "await import(`../scripts/a.mjs?v=${stamp('now')}&w=${{ a: 1 }.a}`);"],
+    ['a computed query with a template in it', 'await import(`../scripts/a.mjs?v=${on ? `one` : 2}`);'],
+    ['a static import before a line that starts with a plus', "import '../scripts/a.mjs'\n+n;"],
+    ['a computed query with nested braces', 'await import(`../scripts/a.mjs?v=${JSON.stringify({ a: { b: 1 } })}`);'],
+    ['a computed query with a lone brace in quotes', "await import(`../scripts/a.mjs?v=${n + '{'}`);"],
+    ['a computed query with a call after it', 'await import(`../scripts/a.mjs?v=${n}`.trim());'],
+    ['a path with a type in angle brackets', "await import('../scripts/a.mjs' as Path<string>);"],
+    ['a path with two types', "require('../scripts/a.mjs' as string | URL);"],
+    ['a path with a "!"', "await import('../scripts/a.mjs'!);"],
+    ['a joined query', "await import('../scripts/a.mjs?v=' + n);"],
+    ['a joined fragment', "require('../scripts/a.mjs#' + n);"],
+    ['a template with a joined query', 'await import(`../scripts/a.mjs?v=${n}` + more);'],
+    ['a comment after the path of a dynamic import', "await import('../scripts/a.mjs' /* why */);"],
+    ['a path with a type', "await import('../scripts/a.mjs' as string);"],
+    ['a path with a checked type', "require('../scripts/a.mjs' satisfies string);"],
+    ...['mock', 'doMock', 'unmock', 'doUnmock', 'importActual', 'importMock'].map((name) => [`vi.${name}`, `vi.${name}('../scripts/a.mjs');`]),
   ])('sees %s with its line', (_name, code) => {
     expect(plain(collect({ 'contracts/x.ts': `// first line\n${code}\n`, 'scripts/a.mjs': '' })))
       .toEqual([{ from: 'contracts/x.ts', to: 'scripts/a.mjs', pair: PAIR, test: false, line: 2 }]);
@@ -68,6 +90,85 @@ describe('collectEdges', () => {
     expect(collect({
       'contracts/x.ts': "import './y';\nimport 'vitest';\nawait import(name);\n", 'contracts/y.ts': '', 'scripts/a.mjs': '',
     })).toEqual([]);
+  });
+
+  it.each([
+    ['a template with a computed end', 'await import(`../scripts/a.mjs${end}`);'],
+    ['a template with a computed path', 'await import(`../scripts/${name}.mjs`);'],
+    ['a template with a computed path in its own folder', 'await import(`./${name}.mjs`);'],
+    ['a computed path before a fixed query', 'await import(`../scripts/a.mjs${end}?v=1`);'],
+    ['a computed path before a computed query', 'require(`../scripts/${name}?v=${n}`);'],
+    ['a joined text', "await import('../scripts/a.mjs' + end);"],
+    ['a joined text in require', "require('../scripts/a.mjs' + end);"],
+    ['a joined text after a comment', "require('../scripts/a.mjs' /* why */ + end);"],
+    ['a joined text after a type', "await import('../scripts/a.mjs' as string + end);"],
+    ['a joined text after a type in brackets', "await import(('../scripts/a.mjs' as string) + end);"],
+    ['a text with a "!" that is changed by a call', "require('../scripts/a.mjs'!.replace('a', name));"],
+    ['a joined text after a "!"', "require('../scripts/a.mjs'! + end);"],
+    ['a path after a comment that does not end', "import(/* '../scripts/a.mjs');"],
+    ['a path after another word of the family without a bracket', "require '../scripts/a.mjs';"],
+    ['a text that is changed by a call', "require('../scripts/a.mjs'.replace('a', name));"],
+  ])('leaves out %s: only a complete fixed text is an import', (_name, code) => {
+    // Not even a file whose name is the text of the template.
+    const files = Object.fromEntries(['a.mjs', 'index.mjs', '${name}', '${name}.mjs'].map((name) => [`scripts/${name}`, '']));
+    expect(collect({ ...files, 'contracts/x.ts': `${code}\n` })).toEqual([]);
+  });
+
+  it('gives the line of the first import of a file, also when a later one stands on one line', () => {
+    const [edge] = collect({ 'contracts/x.ts': "await import(\n  '../scripts/a.mjs'\n);\n\nimport '../scripts/a.mjs';\n", 'scripts/a.mjs': '' });
+    expect(edge.line).toBe(2);
+  });
+
+  it('gives the line at the end of a very long file without reading it again for each line', () => {
+    // Reading every start of this file again takes over half a minute, so the time limit of the test fails it.
+    const [edge] = collect({ 'contracts/x.ts': `${'const value = 1; // a line of code\n'.repeat(40_000)}await import(\n  '../scripts/a.mjs'\n);\n`, 'scripts/a.mjs': '' });
+    expect(edge.line).toBe(40_002);
+  });
+
+  it('finds a path after several comments, also when one of them holds the start of an import', () => {
+    const [edge] = collect({ 'contracts/x.ts': "await import/* import( */(/**/ // require(\n  /* two */'../scripts/a.mjs');\n", 'scripts/a.mjs': '' });
+    expect(edge.line).toBe(2);
+  });
+
+  it.each([
+    ['comments that never end', (n) => 'import/*'.repeat(n)],
+    ['comments that all end at the same place', (n) => `${'import/*'.repeat(n)}*/`],
+    ['comments that follow each other', (n) => `import${'/*import/**/'.repeat(n / 2)}`],
+    ['line comments on one line', (n) => 'import//'.repeat(n)],
+    ['types that never end', (n) => "import('./y' as ".repeat(n / 2)],
+  ])('reads a long file with %s about as fast as an ordinary one', (_name, make) => {
+    const time = (text) => {
+      const start = performance.now();
+      collect({ 'contracts/x.ts': text, 'contracts/y.ts': '' });
+      return performance.now() - start;
+    };
+    // Measured against ordinary imports of the same size on the same machine, so its speed does not matter. Reading to the end
+    // for each word takes hundreds of times as long.
+    const text = make(20_000);
+    const ordinary = "import './y';\n".repeat(text.length / 14);
+    const best = (one) => Math.min(...[1, 2, 3].map(() => time(one)));
+    expect(best(text) / best(ordinary)).toBeLessThan(30);
+  });
+
+  it('reads the package.json of a folder once, however often and in whatever way require names it', () => {
+    const files = { 'scripts/main/package.json': '{"main":"start.js"}', 'scripts/main/start.js': '' };
+    const paths = ['main', 'main', 'main/', 'main/.', './main', 'main?a', 'main?b', 'main#c'];
+    for (const name of ['x', 'y']) files[`contracts/${name}.ts`] = paths.map((path) => `require('../scripts/${path}');\n`).join('');
+    const reads = [];
+    const readText = (path) => { reads.push(path); return files[path]; };
+    expect(collectEdges({ tracked: Object.keys(files), readText, map: MAP }).map((edge) => edge.to)).toEqual(['scripts/main/start.js', 'scripts/main/start.js']);
+    expect(reads.filter((path) => path.endsWith('package.json'))).toHaveLength(1);
+  });
+
+  it('resolves an import of the parent folder', () => {
+    const files = { 'scripts/defs/x.ts': "\nimport { a } from '..';\n", 'scripts/index.ts': '' };
+    const map = { ...MAP, rules: [{ glob: 'scripts/defs/**', destination: 'standard-def', override: true }, ...MAP.rules] };
+    expect(plain(collectEdges({ tracked: Object.keys(files), readText: (path) => files[path], map })))
+      .toEqual([{ from: 'scripts/defs/x.ts', to: 'scripts/index.ts', pair: PAIR, test: false, line: 2 }]);
+  });
+
+  it('finds a TypeScript file for require, which Node alone would not', () => {
+    expect(collect({ 'contracts/x.ts': "require('../scripts/typed');\n", 'scripts/typed.ts': '' }).map((edge) => edge.to)).toEqual(['scripts/typed.ts']);
   });
 
   it('sorts, and leaves out a listed file that is not there', () => {
@@ -269,6 +370,152 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     write('scripts/both.ts', '');
     write('contracts/x.ts', "import '../scripts/both';\n");
     failsAt('scripts/both.ts');
+  });
+
+  it.each([
+    ['a JSON file', '../scripts/build-grouping', 'scripts/build-grouping.json'],
+    ['a native file', '../scripts/native', 'scripts/native.node'],
+    ['the .js file before the others', '../scripts/many', 'scripts/many.js'],
+    ['the file with exactly this name first', '../scripts/exact', 'scripts/exact'],
+    ['a folder with index.js', '../scripts/folder', 'scripts/folder/index.js'],
+    ['a folder with index.json', '../scripts/data', 'scripts/data/index.json'],
+    ['a folder with index.node', '../scripts/addon', 'scripts/addon/index.node'],
+    ['a file before a folder of the same name', '../scripts/same', 'scripts/same.js'],
+    ['the folder when the path ends in a slash', '../scripts/same/', 'scripts/same/index.js'],
+    ['the folder when the path ends in a dot', '../scripts/same/.', 'scripts/same/index.js'],
+    ['the parent folder', '..', 'index.js'],
+    ['the main file of a folder', '../scripts/main', 'scripts/main/lib/start.js'],
+    ['a main that is a folder', '../scripts/main-folder', 'scripts/main-folder/lib/index.json'],
+    ['the index when the main file is not there', '../scripts/main-gone', 'scripts/main-gone/index.json'],
+    ['the index when there is no main', '../scripts/main-none', 'scripts/main-none/index.js'],
+    ['a name with a # in it', '../scripts/odd#name', 'scripts/odd#name.js'],
+  ])('resolves require as Node does: %s', (_name, path, to) => {
+    const files = Object.fromEntries(['build-grouping.json', 'native.node', 'many.mjs', 'many.json', 'many.js', 'exact', 'exact.js', 'folder/index.js', 'folder/index.json',
+      'folder/index.mjs', 'data/index.json', 'data/index.node', 'addon/index.node', 'same.js', 'same/index.js', 'main/lib/start.js', 'main/index.js',
+      'main-folder/lib/index.json', 'main-gone/index.json', 'main-none/index.js', 'odd#name.js'].map((name) => [`scripts/${name}`, '{}']));
+    Object.assign(files, {
+      'index.js': '', 'contracts/x.cjs': `require('${path}');\n`, 'scripts/main/package.json': '{"main":"lib/start"}', 'scripts/main-folder/package.json': '{"main":"./lib"}',
+      'scripts/main-gone/package.json': '{"main":"gone.js"}', 'scripts/main-none/package.json': '{}',
+    });
+    for (const [file, text] of Object.entries(files)) write(file, text);
+    // Node itself is asked first, so the table cannot be wrong.
+    expect(relative(realpathSync(root), createRequire(join(root, 'contracts/x.cjs')).resolve(path))).toBe(to);
+    expect(collect(files).map((edge) => edge.to)).toEqual([to]);
+  });
+
+  it('counts the pairs that do not block, and names them in the output', () => {
+    write('blocks/x.ts', "import '../scripts/a.mjs';\n");
+    const result = scan(base);
+    expect(result).toMatchObject({ errors: [], counts: { 'plateau -> longshore': 1 } });
+    expect(result.message).toContain(`Blocked: ${PAIR} 0. Counted only: plateau -> longshore 1.`);
+  });
+
+  it('does not count a file that was deleted but is still listed', () => {
+    write('contracts/x.ts', "import '../scripts/a.mjs';\n");
+    list(['contracts/x.ts -> scripts/a.mjs']);
+    base = commit();
+    expect(found(scan(base))).toEqual([]);
+    rmSync(join(root, 'scripts/a.mjs'));
+    expect(found(scan(base))).toEqual(['constellation-boundary-stale']);
+    write('scripts/a.mjs/readme.md', 'a folder took its place');
+    expect(found(scan(base))).toEqual(['constellation-boundary-stale']);
+    rmSync(join(root, 'scripts'), { recursive: true });
+    write('scripts', 'a file took the place of the folder');
+    expect(found(scan(base))).toEqual(['constellation-boundary-stale']);
+  });
+
+  /** The one failure of a scan: its file, and what the message says after the name of the file. */
+  const failure = () => {
+    const { errors, message } = scan(base);
+    expect(errors).toMatchObject([{ message, descriptor: { kind: 'constellation-boundary-failed' } }]);
+    const { file } = errors[0].descriptor;
+    return [file, message.split(`, at ${file}: `)[1]];
+  };
+
+  it('reads only regular files of a limited size, and names any other', () => {
+    write('contracts/x.ts', '');
+    truncateSync(join(root, 'contracts/x.ts'), MAX_BYTES);
+    expect(found(scan(base))).toEqual([]);
+    truncateSync(join(root, 'contracts/x.ts'), MAX_BYTES + 1);
+    expect(failure()).toEqual(['contracts/x.ts', `has more than ${MAX_BYTES} bytes`]);
+    write('contracts/x.ts', '');
+    for (const target of ['x.ts', 'gone.ts', '/dev/zero']) {
+      symlinkSync(target, join(root, 'contracts/link.ts'));
+      expect(failure()).toEqual(['contracts/link.ts', 'is a link; only a regular file is read']);
+      rmSync(join(root, 'contracts/link.ts'));
+    }
+  });
+
+  it('follows a path of at most 4096 characters, and names the file with a longer one', () => {
+    /** A path of `length` characters to scripts/a.mjs. */
+    const path = (length) => `../scripts/${'/'.repeat(length - 16)}a.mjs`;
+    expect(path(4096)).toHaveLength(4096);
+    const reason = 'has a path of more than 4096 characters, which is not followed';
+    for (const code of [(to) => `require('${to}');\n`, (to) => `import '${to}';\n`, (to) => `import('${to}');\n`, (to) => `vi.mock('${to}');\n`]) {
+      write('contracts/x.ts', code(path(4096)));
+      expect(found(scan(base))).toEqual(['constellation-boundary-new']);
+      write('contracts/x.ts', code(path(4097)));
+      expect(failure()).toEqual(['contracts/x.ts', reason]);
+    }
+    write('contracts/x.ts', "require('../scripts/main');\n");
+    const main = (length) => write('scripts/main/package.json', JSON.stringify({ main: `../${'/'.repeat(length - 8)}a.mjs` }));
+    main(4096);
+    expect(found(scan(base))).toEqual(['constellation-boundary-new']);
+    main(4097);
+    expect(failure()).toEqual(['scripts/main/package.json', reason]);
+  });
+
+  it('does not wait for a pipe in the place of a file', () => {
+    rmSync(join(root, 'contracts/x.ts'));
+    execFileSync('mkfifo', [join(root, 'contracts/x.ts')]);
+    // In a process of its own, so that waiting fails this test instead of stopping the whole run.
+    const code = `import { scanConstellationBoundary } from ${JSON.stringify(pathToFileURL(join(ROOT, 'scripts/lib/constellation-boundary.mjs')).href)};
+      console.log(scanConstellationBoundary(${JSON.stringify(root)}, { base: ${JSON.stringify(base)} }).message);`;
+    const run = spawnSync(process.execPath, ['--input-type=module', '--eval', code], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
+    expect(run.stdout).toContain(', at contracts/x.ts: is not a regular file');
+  }, 20_000);
+
+  it('refuses a configuration file that is a link, is in a linked folder, or is not there', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'constellation-boundary-outside-'));
+    try {
+      for (const path of [OWNERSHIP_PATH, ALLOWLIST_PATH]) {
+        const text = readFileSync(join(root, path), 'utf8');
+        writeFileSync(join(outside, 'valid.json'), text);
+        rmSync(join(root, path));
+        expect(failure()).toEqual([path, 'is not there']);
+        symlinkSync(join(outside, 'valid.json'), join(root, path));
+        expect(failure()).toEqual([path, 'is a link, or in a linked folder']);
+        rmSync(join(root, path));
+        write(path, text);
+      }
+      expect(found(scan(base))).toEqual([]);
+      renameSync(join(root, 'config'), join(outside, 'config'));
+      symlinkSync(join(outside, 'config'), join(root, 'config'));
+      expect(failure()).toEqual([OWNERSHIP_PATH, 'is a link, or in a linked folder']);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('says only "malformed" for a file that is no JSON, never what is in it', () => {
+    const text = 'some words that are no JSON';
+    for (const path of [OWNERSHIP_PATH, ALLOWLIST_PATH]) {
+      const before = readFileSync(join(root, path), 'utf8');
+      write(path, text);
+      expect(failure()).toEqual([path, 'malformed']);
+      expect(JSON.stringify(scan(base))).not.toContain('words');
+      write(path, before);
+    }
+    write('scripts/folder/package.json', text);
+    write('contracts/x.ts', "require('../scripts/folder');\n");
+    expect(failure()).toEqual(['scripts/folder/package.json', 'malformed']);
+    write('contracts/x.ts', '');
+    write(ALLOWLIST_PATH, text);
+    base = commit();
+    list([]);
+    expect(failure()).toEqual([ALLOWLIST_PATH, 'malformed']);
+    write(ALLOWLIST_PATH, 'null');
+    expect(failure()).toEqual([ALLOWLIST_PATH, `${ALLOWLIST_PATH} must hold "pairs": an object with a list of "from -> to" texts per pair`]);
   });
 
   it('finds the commit that it shares with main by itself', () => {
