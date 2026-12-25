@@ -59,6 +59,10 @@
     "nativeFirstSurface": {
       "description": "contenteditable floor, EditContext upgrade — library engines are opt-in",
       "rationale": "Native-first default per #628 substrate negotiation: the platform editing surface is the baseline, with library engines as registered enhancements rather than the floor."
+    },
+    "nameOnTheTextbox": {
+      "description": "`label` is required and names the element with the role textbox, whatever engine is in use; `label-hidden` hides it from sight only. Without `label` the editor makes up no name and warns the developer",
+      "rationale": "ARIA requires a name for a textbox and takes it from the author only. A name on an element around the textbox does not name it."
     }
   }
 }
