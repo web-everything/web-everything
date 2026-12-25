@@ -530,8 +530,11 @@ const RIGHTS = {
   },
   [`${W}release-please.yml`]: {
     triggers: ['push'],
-    workflow: job({ contents: 'write', 'id-token': 'write', 'pull-requests': 'write' }),
-    jobs: { 'release-please': OWN, publish: inSteps({ Publish: ['NPM_TOKEN'] }) },
+    workflow: job({}),
+    jobs: {
+      'release-please': job({ contents: 'write', 'pull-requests': 'write' }),
+      publish: inSteps({ Publish: ['NPM_TOKEN'] }, { contents: 'read', 'id-token': 'write' }),
+    },
   },
   [`${W}review-gate.yml`]: {
     triggers: ['pull_request'], workflow: job({ contents: 'read' }), jobs: { 'review-gate': OWN },
@@ -611,6 +614,14 @@ function rightsDiff(text, file) {
 function stepNamed(doc, id, name) {
   const found = doc.jobs[id]?.steps?.find(step => step.name === name);
   need(found, `job ${id}`, `no step named "${name}"; a sample of this test changes it, so give the sample the new name`);
+  return found;
+}
+
+/** The rights block of a job of a parsed workflow, for a sample to widen. Where there is none, the sample says so. */
+function rightsBlock(doc, id) {
+  const found = doc.jobs[id]?.permissions;
+  need(found !== null && typeof found === 'object', `job ${id}`,
+    'no rights block; a sample of this test adds to it, so give the job its own block');
   return found;
 }
 
@@ -948,6 +959,11 @@ describe('workflows and local actions: outside actions are pinned', () => {
     ['a right to ask for an identity token', 'review-gate.yml', doc => { doc.permissions['id-token'] = 'write'; }],
     ['no rights block at all', 'review-gate.yml', doc => { delete doc.permissions; }],
     ['a wider right on a job', 'cache-hygiene.yml', doc => { doc.jobs.prune.permissions = 'write-all'; }],
+    ['a right to ask for an identity token where the release is made', 'release-please.yml',
+      doc => { rightsBlock(doc, 'release-please')['id-token'] = 'write'; }],
+    ['a right to write the repository where the package is published', 'release-please.yml',
+      doc => { rightsBlock(doc, 'publish').contents = 'write'; }],
+    ['rights for every job again', 'release-please.yml', doc => { doc.permissions = { contents: 'write' }; }],
     ['the run token', 'review-gate.yml', withStep('${{ github.token }}')],
     ['the run token by index', 'review-gate.yml', withStep('${{ github[\'token\'] }}')],
     ['the whole `github` value', 'review-gate.yml', withStep('${{ toJSON(github) }}')],
@@ -1010,6 +1026,12 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(() => stepNamed(doc, 'publish', 'Install')).toThrow(new Error(
       'job publish: no step named "Install"; a sample of this test changes it, so give the sample the new name'));
   });
+
+  it.each([['no block', {}], ['a word for all rights', { permissions: 'write-all' }]])(
+    'says which job a sample needs a rights block from, where it has %s', (_label, job) => {
+      expect(() => rightsBlock({ jobs: { publish: job } }, 'publish')).toThrow(new Error(
+        'job publish: no rights block; a sample of this test adds to it, so give the job its own block'));
+    });
 
   it('describes a step by its name, else its action, else the first line of its script', () => {
     const steps = `      - name: N\n        env: &e\n          T: \${{ secrets.X }}\n      - uses: o/r@${ID}\n`
