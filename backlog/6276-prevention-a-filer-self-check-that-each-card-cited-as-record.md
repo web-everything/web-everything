@@ -3,7 +3,10 @@ bornAs: xrv2a0x
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "6227"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/x9hf8a0-prevention-a-card-lint-requirement-that-a-card-widening-a-pe.md"]
 dateOpened: "2026-10-17"
 tags: []
@@ -41,3 +44,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #6227, which carries this card's point.

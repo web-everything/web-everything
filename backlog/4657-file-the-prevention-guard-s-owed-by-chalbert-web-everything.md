@@ -3,7 +3,10 @@ bornAs: x8ndpc5
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "4848"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/4656-ci-heal-must-not-delete-the-pr-s-own-intended-change-to-turn.md"]
 dateOpened: "2026-09-30"
 tags: []
@@ -25,3 +28,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#3
 
 - Also raised by web-everything/web-everything#4991 (finding 1: `we:backlog/5921-guard-refuse-the-merge-queue-strategy-while-merge-gate-is-no.md:13` — Backlog-card lint: every repo path in scope or body must exist on main, or the card must declare a dependency on the PR that adds it. Filed as a future check:standards rule.)
 - Also raised by web-everything/web-everything#5677 (finding 1: `we:backlog/6466-operator-override-feed-dedups-ended-events-by-their-own-key.md:6` — Add a check:standards rule that every path in a card's scope frontmatter exists on main, or the card declares a dependency on the PR that adds it.)
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #4848, which carries this card's point.

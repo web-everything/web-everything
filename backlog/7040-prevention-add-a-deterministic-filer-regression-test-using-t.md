@@ -3,7 +3,10 @@ bornAs: xnopk6d
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "6227"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/raised-by/7014/5839-e51ce074d91bc5a2f8a3198c.md"]
 dateOpened: "2026-10-25"
 tags: []
@@ -41,3 +44,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #6227, which carries this card's point.
