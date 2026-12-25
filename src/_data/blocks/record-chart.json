@@ -3,7 +3,7 @@
   "name": "Record Chart",
   "status": "draft",
   "type": "Component",
-  "summary": "A read-only chart of one series of records: bars, columns, a line or parts of a whole. Every figure it draws can also be read as text, and a gap in the data stays a gap. The shared record value rules are on the Record Table page.",
+  "summary": "A read-only chart of one series of records: bars, columns, a line or parts of a whole. Bars and columns can split each record into named parts. Every figure it draws can also be read as text, and a gap in the data stays a gap. The shared record value rules are on the Record Table page.",
   "implementedBy": "@frontierui/blocks/record-chart/index.ts",
   "exports": [
     "RecordChartElement",
@@ -24,7 +24,9 @@
   ],
   "properties": [
     { "name": "labels", "type": "array", "description": "One name per record, in the order shown." },
-    { "name": "values", "type": "array", "description": "One number per record, at the same places." },
+    { "name": "values", "type": "array", "description": "One number per record, at the same places. With partLabels, a list of one number per part, or null." },
+    { "name": "partLabels", "type": "array", "description": "Bars and columns: the names of the parts that each record is split into, in order." },
+    { "name": "partTones", "type": "array", "description": "One tone per part." },
     { "name": "tones", "type": "array", "description": "neutral, info, success, warning or error." },
     { "name": "texts", "type": "array", "description": "The host's own wording of a value. It states the same number." },
     { "name": "notes", "type": "array", "description": "A short note per record." },
