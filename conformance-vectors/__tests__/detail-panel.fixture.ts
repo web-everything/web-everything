@@ -34,7 +34,7 @@ export type Fault =
   | 'textAsNumber' | 'listPutBack' | 'addsAndGoesBack' | 'leavesPage' | 'discardBackTwice' | 'requestTwice'
   | 'discardAdds' | 'requestAdds' | 'besideNothing' | 'closeIsBack' | 'closeBackTwo' | 'escOneStep' | 'focusClose'
   | 'rowReplacesOnly' | 'narrowCloses' | 'titleAsMarkup' | 'messageAsMarkup' | 'showsAllErrors' | 'nobodyLoads'
-  | 'stuckAfterMissing' | 'behindReachable'
+  | 'stuckAfterMissing' | 'behindReachable' | 'keepForgets' | 'restDropped' | 'requestReplaces' | 'callsNeverAsk'
   | 'byWindow' | 'roomOnce' | 'fixedBreaks' | 'offByOne' | 'fixedWidth' | 'invalidAsZero' | 'paneOver' | 'noDim'
   | 'drawerBeside' | 'inTheMiddle' | 'sheetFull' | 'noRole' | 'notModal' | 'paneModal' | 'nameFixed' | 'nameStale'
   | 'nameWaits' | 'noCurrent' | 'oldCurrent' | 'currentAfterClose' | 'currentAsPage' | 'closeSymbol' | 'tooWide'
@@ -150,6 +150,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   let filter = '';
   let focus = 'nothing';
   let newTab: string | null = null;
+  let newTabAddress: string | null = null;
   let panels = 1;
   let reloaded = false;
   let lastRow: string | null = null;
@@ -412,15 +413,18 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const called = (step: Step) => {
     if (step.call === 'open') {
       if (f('openNothing')) return;
-      guard(() => {
+      const openIt = () => {
         if (shown === null) push(step.id);
         else history[at].id = step.id;
         show(step.id);
-      });
+      };
+      if (f('callsNeverAsk')) openIt();
+      else guard(openIt);
     } else if (step.call === 'close') {
       if (f('closeCallNothing')) return;
       if (f('closeCallHides')) hide();
       else if (f('closeCallOne')) goBack();
+      else if (f('callsNeverAsk')) leave();
       else guard(leave);
     } else marked = !f('noMark');
   };
@@ -469,6 +473,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       case 'choose':
         if ((step.with === 'new-tab' || step.with === 'middle') && !f('takesNewTab')) {
           newTab = f('listAlone') ? null : step.row;
+        newTabAddress = f('recordDropped') ? null : step.row;
           break;
         }
         if (steps[0]?.inShadow && f('documentOnly')) break;
@@ -550,6 +555,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       case 'dismiss':
         if (f('requestAsClose')) leave();
         else if (f('requestHides')) hide();
+        else if (f('requestReplaces') && history[at - 1].id !== null) {
+          const to = history[at - 1].id as string;
+          history[at].id = to;
+          show(to);
+        }
         else if (f('requestTwice')) { goBack(); at = 0; hide(); }
         else if (f('requestAdds') && history[at - 1].id !== null) { const to = history[at - 1].id as string; push(to); show(to); }
         else if (!f('requestNothing')) goBack();
@@ -584,6 +594,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         const then = goOn;
         if (!f('questionStays')) asking = false;
         if (step.with === 'keep' && !f('keepIgnored')) {
+          if (f('keepForgets')) fresh();
           if (f('keepReads')) read(shown as string);
           if (f('keepStep')) push(shown as string);
           if (f('addsAndGoesBack')) { push(shown as string); at -= 1; }
@@ -741,6 +752,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     stepsAdded: at - 1,
     entriesAdded: history.length - 2,
     newTab,
+    newTabAddress,
+    restKept: !f('restDropped'),
     listDrawn: !(f('recordAlone') && steps[0]?.record !== undefined),
     filterInList: filter,
     filterInAddress: history[at].q || null,
@@ -875,6 +888,10 @@ export const samples: Record<string, Fault> = {
   'a close request with no key shows the record before by adding a step': 'requestAdds',
   'discarding after a browser Back shows the record before by adding a step': 'discardAdds',
   'a press beside does nothing': 'besideNothing',
+  'keeping forgets that the text is unsaved': 'keepForgets',
+  'the address is written again from the filter and the record alone': 'restDropped',
+  'a close request with no key replaces the step with the record before': 'requestReplaces',
+  'a call of the page takes the record away without asking': 'callsNeverAsk',
   'a Forward is not heard': 'forwardUnheard',
   'the control for the record before is drawn also when there is none': 'backAlways',
   'a row chosen shows another record than its own': 'wrongRow',
