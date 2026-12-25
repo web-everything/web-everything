@@ -208,7 +208,3 @@ the #2094 epic once ratified.
 First confirming gap of the #2094 delimiter-bundle program; sibling of #2112 (reserved-delimiter policy). Prep
 research: [we:reports/2026-07-04-template-alternation-node-modelling.md](../reports/2026-07-04-template-alternation-node-modelling.md);
 research topic [`template-alternation-node-modelling`](/research/template-alternation-node-modelling/).
-
-## Resolved 2026-12-24 (backlog review)
-
-The only open choice was ratified by the operator on 2026-09-06 as named body programs, with both limits part of the ruling. The follow-up work is item 3520, which stays open.
