@@ -495,15 +495,19 @@ export class HollowCalendar extends HTMLElement {
     // Use the injected 'format' — doesn't know if it's Intl, date-fns, or moment
     const title = format(new Date(), 'MMMM yyyy');
 
-    // Use the injected icons — doesn't know if SVGs, FontAwesome, or Images
+    // Each icon call makes a new element — doesn't know if SVG, FontAwesome, or an Image
     this.innerHTML = `
       &lt;header&gt;
-        &lt;button&gt;${ChevronLeft}&lt;/button&gt;
-        &lt;span&gt;${title}&lt;/span&gt;
-        &lt;button&gt;${ChevronRight}&lt;/button&gt;
+        &lt;button&gt;&lt;/button&gt;
+        &lt;span&gt;&lt;/span&gt;
+        &lt;button&gt;&lt;/button&gt;
       &lt;/header&gt;
       &lt;div class="grid"&gt;&lt;!-- Days rendered using injected math --&gt;&lt;/div&gt;
     `;
+    const [previous, next] = this.querySelectorAll('button');
+    previous.append(ChevronLeft());
+    next.append(ChevronRight());
+    this.querySelector('span').textContent = title; // a value goes in as text
   }
 }
 </code></pre></we-code-view>

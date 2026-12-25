@@ -869,22 +869,44 @@ const CLIENT_FORM: Readonly<Record<string, (input: string) => string>> = {
   'resource:loader': (s) => s,
 };
 
-const asType = <T extends { readonly id: string; readonly input: string }>(cases: readonly T[]): T[] =>
-  cases.map((c) => {
-    const name = /^<template is="([^"]+)"/.exec(c.input)![1];
-    return {
+/**
+ * The `is` cases that have no `type` form, by id, each with the reason: a comment directive, or a directive that has no
+ * entry above. Such a case has no twin in `typeVectors` or `typeRefusals`. None today.
+ */
+export const NOT_IN_TYPE_FORM: Readonly<Record<string, string>> = {};
+
+/**
+ * The `type` twins of the `is` cases. A case that cannot be rewritten gets no twin; unless `listed` names it, it is
+ * returned in `unlisted`, which the tests keep empty. Nothing here throws, so a harness can always load the suite.
+ */
+export function typeForms<T extends { readonly id: string; readonly input: string }>(
+  cases: readonly T[],
+  listed: Readonly<Record<string, string>> = NOT_IN_TYPE_FORM,
+): { typed: T[]; unlisted: string[] } {
+  const typed: T[] = [];
+  const unlisted: string[] = [];
+  for (const c of cases) {
+    if (Object.prototype.hasOwnProperty.call(listed, c.id)) continue;
+    const name = /^<template is="([^"]+)"/.exec(c.input)?.[1];
+    if (name === undefined || !Object.prototype.hasOwnProperty.call(CLIENT_FORM, name)) {
+      unlisted.push(c.id);
+      continue;
+    }
+    typed.push({
       ...c,
       id: c.id.replace('webdirectives-ssr/', 'webdirectives-ssr/type/'),
       input: CLIENT_FORM[name](c.input)
         .replace(`<template is="${name}"`, `<template type="${name.replace(':', '-')}"`)
         .replace(/<template is="unknown">/g, '<template type="unknown">'),
-    };
-  });
+    });
+  }
+  return { typed, unlisted };
+}
 
 export const webdirectivesSsrSuite: SsrWireVectorSuite = {
   ...isSpellingSuite,
   typeVectors: [
-    ...asType<SsrWireVector>(isSpellingSuite.vectors),
+    ...typeForms<SsrWireVector>(isSpellingSuite.vectors).typed,
     {
       id: 'webdirectives-ssr/type/for-each/named-item',
       description:
@@ -1298,7 +1320,7 @@ export const webdirectivesSsrSuite: SsrWireVectorSuite = {
     },
   ],
   typeRefusals: [
-    ...asType<SsrRefusalVector>(isSpellingSuite.refusals as readonly SsrRefusalVector[]),
+    ...typeForms<SsrRefusalVector>(isSpellingSuite.refusals as readonly SsrRefusalVector[]).typed,
     {
       id: 'webdirectives-ssr/type/refused/default-not-taken',
       description: 'Refused although a case is taken and the default is not.',
@@ -1388,8 +1410,9 @@ const unescapeValue = (text: string): string =>
  *   - `expectedHtml` opens with a space-padded `<!-- ns:name … -->` marker and closes with a matching
  *     space-padded `<!-- /ns:name -->` marker (the open/close grammar, byte-exact padding);
  *   - no HTML-comment carries a `--` breakout sequence in its body (raw-data-in-comment guard);
- *   - the source `input` is NOT itself already-expanded output (must contain a `<template is=` authoring form,
- *     and in `typeVectors` a `<template type=` one), so a vector can't accidentally pin output-as-input;
+ *   - the source `input` is NOT itself already-expanded output (its outer template is a `<template is=` authoring form,
+ *     and in `typeVectors` a `<template type=` one; a comment directive only when `NOT_IN_TYPE_FORM` names it), so a
+ *     vector can't accidentally pin output-as-input;
  *   - **state-token layout (#2065):** a `control:for-each` open marker MUST carry a `count="N"` token (item
  *     count), and when the list is non-empty MUST carry a `key-hash="<hex8>"` token (DJB2 of the
  *     comma-joined `data-key` values extracted from the golden's `expectedHtml`, read back to the keys
@@ -1420,6 +1443,20 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
       throw new SsrWireSchemaError(label, `\`${name}\` must be a non-empty array`);
   }
   const typed = new Set<unknown>(suite.typeVectors);
+  // The OUTER template says which spelling a case grades and which directive it is; a template inside it does not. It
+  // must name a known directive (unless `NOT_IN_TYPE_FORM` names the case), every template must be closed, and an `is`
+  // source has no `type` on the same tag, because `type` would decide.
+  const directives = Object.keys(CLIENT_FORM);
+  const names = { is: directives, type: directives.map((name) => name.replace(':', '-')) };
+  const authored = (id: string, input: string, spelling: 'is' | 'type'): boolean => {
+    const listed = spelling === 'is' && Object.prototype.hasOwnProperty.call(NOT_IN_TYPE_FORM, id);
+    if (listed && /^\s*<!--/.test(input)) return true;
+    const outer = /^\s*<template\s+(is|type)="([^"]*)"((?:"[^"]*"|'[^']*'|[^<>"'])*)>/.exec(input);
+    if (!outer || outer[1] !== spelling) return false;
+    if (spelling === 'is' && /\stype\s*=/i.test(outer[3].replace(/"[^"]*"|'[^']*'/g, '""'))) return false;
+    if (!listed && !names[spelling].includes(outer[2])) return false;
+    return (input.match(/<template(?=[\s/>])/g) ?? []).length === (input.match(/<\/template\s*>/g) ?? []).length;
+  };
 
   const seen = new Set<string>();
   for (const v of [...suite.vectors, ...(suite.typeVectors ?? [])]) {
@@ -1429,7 +1466,7 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
     seen.add(v.id);
     if (!v.input || typeof v.input !== 'string')
       throw new SsrWireSchemaError(label, `vector "${v.id}" needs a non-empty \`input\``);
-    if (!new RegExp(`<template\\s+${spelling}=`).test(v.input))
+    if (!authored(v.id, v.input, spelling))
       throw new SsrWireSchemaError(label, `vector "${v.id}" \`input\` must be authoring source (a \`<template ${spelling}=…>\`), not expanded output`);
     if (!v.data || typeof v.data !== 'object' || Array.isArray(v.data))
       throw new SsrWireSchemaError(label, `vector "${v.id}" needs a \`data\` object`);
@@ -1488,7 +1525,7 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
     if (!r || !r.id) throw new SsrWireSchemaError(label, 'a refusal is missing `id`');
     if (seen.has(r.id)) throw new SsrWireSchemaError(label, `duplicate vector id "${r.id}"`);
     seen.add(r.id);
-    if (typeof r.input !== 'string' || !new RegExp(`<template\\s+${spelling}=`).test(r.input) || !/\{\{[^}]+\}\}/.test(r.input))
+    if (typeof r.input !== 'string' || !authored(r.id, r.input, spelling) || !/\{\{[^}]+\}\}/.test(r.input))
       throw new SsrWireSchemaError(label, `refusal "${r.id}" \`input\` must be a \`<template ${spelling}=…>\` with an expression`);
     if (!r.data || typeof r.data !== 'object' || Array.isArray(r.data))
       throw new SsrWireSchemaError(label, `refusal "${r.id}" needs a \`data\` object`);

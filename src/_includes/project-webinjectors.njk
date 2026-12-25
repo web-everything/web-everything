@@ -182,17 +182,21 @@ render() {
 const title = format(new Date(), 'MMMM yyyy');
 
 // 3. Use the injected 'Chevron' icons
-// The widget doesn't know if these are SVGs, FontAwesome, or Images.
+// Each call makes a new element. The widget doesn't know if it is an SVG, FontAwesome, or an Image.
 this.innerHTML = `
 <header>
-    <button>${ChevronLeft}</button>
-    <span>${title}</span>
-    <button>${ChevronRight}</button>
+    <button></button>
+    <span></span>
+    <button></button>
 </header>
 <div class="grid">
     <!-- Days rendered here using injected math -->
 </div>
 `;
+const [previous, next] = this.querySelectorAll('button');
+previous.append(ChevronLeft());
+next.append(ChevronRight());
+this.querySelector('span').textContent = title; // a value goes in as text
 }
 }
 {% endhighlight %}
