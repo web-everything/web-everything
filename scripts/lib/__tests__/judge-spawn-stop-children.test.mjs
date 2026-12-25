@@ -9,7 +9,7 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import judgeSource from '../judge-spawn.mjs?raw';
 import boundedSource from '../bounded-child.mjs?raw';
-import { scrubInheritedGitEnv } from '../lane-git-hardening.mjs';
+import { laneGitHardeningEnv, scrubInheritedGitEnv } from '../lane-git-hardening.mjs';
 
 // Execute the actual modules with a fixture process table. No host process evidence or signals.
 const judgeCode = transformSync(judgeSource, { format: 'cjs', platform: 'node' }).code;
@@ -63,7 +63,7 @@ function fixture() {
     './claude-helper-route.mjs': { CLAUDE_HELPER_MODEL_DEFAULT: 'haiku', resolveClaudeHelperRoute: () => ({ model: 'haiku' }) },
     '../operations/session-role.mjs': { markWorkerEnv: env => env },
     './gh-app-shim.mjs': { sanitizeSpawnEnv: env => env }, './provider-quota-hold.mjs': { quotaHoldRow: () => null },
-    './lane-git-hardening.mjs': { scrubInheritedGitEnv },
+    './lane-git-hardening.mjs': { laneGitHardeningEnv, scrubInheritedGitEnv },
     './constellation-repos.mjs': {
       CONSTELLATION_REPOS: { we: { slug: 'fixture/we' }, frontierui: { slug: 'fixture/ui' }, 'plateau-app': { slug: 'fixture/app' } },
       PENDING_REPOS: { longshore: { slug: 'fixture/shore' } },
