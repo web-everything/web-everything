@@ -117,3 +117,7 @@ Run the scoped Plateau suites and its required repository gates. Mutation checks
 - Durable standalone launch registration/heartbeat for arbitrary custom log paths is a separate producer deliverable if existing inventory cannot observe them. Preserve requested-versus-reported model and process-start identity. Keep coverage partial until live-proven; no new collector may treat transcript mtime alone as liveness.
 - Resolve #4340's landed tick/hold interface and #4620's landed collector exports before starting the build. Those prerequisites remain blockers; a preparation stamp does not unblock them.
 - Testing lesson: thread mappings and successfully parsed logs prove identity/history, not current execution. Add missing producer fixtures and proof here, never append shared agent docs. Independent human review of this preparation remains pending; no review or product proof is claimed.
+
+## Still missing (checked 2026-12-25)
+
+Child 4757 resolved. Open: 4914, 4915, 4938, 4939; no plateau:progress-runs.ts or plateau:progress-holds.ts in plateau:src/wip.

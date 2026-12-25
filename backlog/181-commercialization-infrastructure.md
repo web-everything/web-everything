@@ -36,3 +36,7 @@ decisions (e.g. [#182](/backlog/182-license-key-issuance-validation/) resolved i
 so nothing is blocked on ambiguity, but the *builds* wait. Re-open the implementation stories when
 the product is near first sale — the change-later cost stays near-zero until then (no keys issued,
 no sales).
+
+## Still missing (checked 2026-12-25)
+
+Decisions 182, 183, 185 resolved; a pricing page exists. Open: 184, 186, 297.

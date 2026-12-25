@@ -40,3 +40,10 @@ Extend we:../plateau-app/src/wip/wip-source.test.ts:254 and we:../plateau-app/sr
 Predicted implementation: 5 explicit paths; two areas (WIP and relay). Even allowing this WE backlog card as one bookkeeping path/area stays below 20 paths and 4 areas. No broad directory scope. If prerequisite drift changes the touch-set, re-probe and re-slice before exceeding the gate. Record testing lessons here, never in shared agent docs. Arbitrary custom-log registration/heartbeat remains a separate producer follow-up; keep discovery coverage partial until proven.
 
 Merged into plan step PD-LIVE (PL-WIP-CLEANUP, 2026-11-22).
+
+## Ready to start (2026-12-25)
+
+- Gets: The relay and browser accept the fuller run and hold data with its evidence, and still accept old snapshots.
+- Files: plateau:src/wip/types.ts, plateau:src/wip/wip-source.ts, plateau:wip-relay.js, plateau:src/wip/wip-source.test.ts, plateau:src/wip/wip-relay-contract.test.ts
+- Test: Populated examples pass unchanged; broken extensions fail with exact errors; oversize and unknown versions are still refused.
+- Waits for: Nothing; 4757 and 4620 are done. Shares plateau:src/wip/types.ts with 4893, so build one after the other.

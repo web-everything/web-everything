@@ -37,3 +37,10 @@ Source and proposed artifact filenames (handoff references are by name only):
 ```text
 everstandards-format-2026-11-20.md
 ```
+
+## Ready to start (2026-12-25)
+
+- Gets: a reader can see what evidence a WE status needs before it counts as Draft, Candidate or Stable.
+- Files: a WE documentation page (the card does not name it; we:src/project-lifecycle.njk holds the related level table)
+- Test: documentation review against acceptance A1 (three worked examples) and A2; the card's scoped lint and any mapping proof vectors.
+- Waits for: rulings on 8631 and 8623.

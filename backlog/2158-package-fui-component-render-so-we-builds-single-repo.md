@@ -186,3 +186,10 @@ Relates #1137 (the auto-deploy workaround this removes), #1946 (the pinned-artif
 #872 (a *different* WE→consumers type-only flow — a rhyme, not the authority). Ratifying = pick the channel (D
 git-dep default / A registry), settle the embed-boundary package name, then file the FUI package-shaping story +
 the WE hook-repoint story.
+
+## Ready to start (2026-12-25)
+
+- Gets: the site builds without checking out Frontier UI in CI.
+- Files: we:scripts/lib/component-render-build-hook.cjs, we:scripts/lib/data-table-build-hook.cjs, we:package.json, we:.github/workflows/deploy.yml, Frontier UI tool packaging.
+- Test: npm ci and npm run build:docs succeed in a checkout with no Frontier UI beside it.
+- Waits for: ratifying the decision (recommended: install from a pinned git commit; the package name must satisfy the embed rule).

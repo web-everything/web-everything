@@ -43,3 +43,10 @@ The implementation cases and their observable outcomes belong to [we:backlog/875
 5. **Identity scoping:** bind paired run evidence to the same case, observation, source revision and driver.
 6. **State over time:** invalidate proven claims when their source revision or driver changes until new paired evidence is supplied.
 7. **Who wrote it:** fabricated expected values returned by a driver are not observations; require independent faulty-sample discrimination.
+
+## Ready to start (2026-12-25)
+
+- Gets: a list of every detail panel promise, showing which test covers it and whether it is planned, written, proven, device-checked or reader-checked. A promise with no test fails the standards check.
+- Files: we:conformance-vectors/detail-panel.coverage.json (new), we:scripts/check-standards-rules.mjs, we:scripts/check-standards.mjs, we:scripts/__tests__/check-standards-rules-conformance-gates.test.mjs, we:conformance-vectors/detail-panel-harness-contract.md
+- Test: the named cases of acceptance A1 to A5 on the card (inventory/..., proof/..., not-graded/..., verification/...) in the test file above, then npm run check:standards.
+- Waits for: nothing. The check files are shared, so check for other work on them before starting.

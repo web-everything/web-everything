@@ -75,3 +75,14 @@ Each row is a concrete implementation target, not evidence that a future gate ex
 5. Identity scoping — bind each contract to repository, revision, class and named test; WE snapshots cannot attest third-party behavior.
 6. State over time — changing defaults or deprecating classes invalidates prior evidence; test omitted and explicit values separately.
 7. Who wrote it — preserve source provenance and distinguish upstream observations from proposed tests.
+
+## Still missing (checked 2026-12-25)
+
+Present: we:scripts/__tests__/intents-plugs-fold-acceptance.test.mjs (summary and research-shape cases) and tests/content run in we:.github/workflows/ci.yml:1183. Missing: registry hook cases in fui:plugs (A1; no CustomScriptType test), we:scripts/__tests__/documentation-evidence.test.mjs and the other planned gate tests (A2-A7, A9-A13).
+
+## Ready to start (2026-12-25)
+
+- Gets: plug and intent texts that fail the check when they claim behaviour that no code or test shows.
+- Files: fui:plugs/webdirectives/__tests__/unit/CustomComment.test.ts, fui:plugs/webdirectives/__tests__/unit/CustomScriptType.test.ts (new), we:scripts/__tests__/documentation-evidence.test.mjs (new), we:scripts/__tests__/intents-plugs-fold-acceptance.test.mjs, we:scripts/check-standards.mjs, we:src/_includes/plug-descriptions/customtemplatedirective.njk
+- Test: the named cases in the card's test plan table, one row per acceptance point.
+- Waits for: nothing. It has 13 acceptance points at size 5, so whoever starts it may want to split it (for example registry tests first).

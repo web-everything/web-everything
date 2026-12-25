@@ -91,3 +91,7 @@ Single PR, lands directly on `main` — no flag needed. Everything under the new
 Full plateau-app vitest suite green (128 files / 1771 tests, including the 3 new headless suites — 17 tests) and `check:render-conformance` green. Opened self-approved PR [plateau-app#142](https://github.com/chalbert/plateau-app/pull/142); required CI checks passed, parked `review:pending` by the drain per plateau-app's own size-escalation convention (553 ≥ 400 changed lines) — awaiting an independent review pass before it lands.
 
 **Left for the humanGate** (per this card's own narrowed gate — unchanged): boot-verify the launch script from a session with a real display, and eyeball the status text against a known-conformant vs known-non-conformant target. Everything else is done and vitest-green.
+
+## Still missing (checked 2026-12-25)
+
+Code merged (https://github.com/chalbert/plateau-app/pull/142; plateau:packages/dev-browser/src/shell/layout.test.ts). Missing: boot check in a real window on a screen.

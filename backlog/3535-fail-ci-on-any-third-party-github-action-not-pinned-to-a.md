@@ -48,3 +48,14 @@ Every reviewer who looked at this PR's workflow hunk saw the same three lines. T
 that ran first did NOT flag it; the five-lens convergence panel did, four times over. A property that depends
 on which lenses happened to sit is not enforced, and this one is cheap to make deterministic: the shape of a
 pinned ref is a 40-character hex string, checkable with a regex over the `uses:` lines.
+
+## Still missing (checked 2026-12-25)
+
+WE is pinned and tested (we:scripts/__tests__/deploy-security.test.mjs). Missing: Frontier UI workflows use tags (@v4, @v5, @v2); plateau-app plateau:destroy-alpha.yml, plateau:deploy-alpha.yml and plateau:apply-review-request.yml use @v4/@v3; no check in those two repos.
+
+## Ready to start (2026-12-25)
+
+- Gets: A workflow that uses a movable action tag fails a required check in every repo.
+- Files: fui:.github/workflows/, plateau:.github/workflows/destroy-alpha.yml, plateau:.github/workflows/deploy-alpha.yml, plateau:.github/workflows/apply-review-request.yml, plus one check in each repo
+- Test: A staged tag reference makes the check fail; the pinned tree passes.
+- Waits for: Nothing. The card leaves to the builder whether to use our own rule or an existing linter, and whether GitHub's own actions are allowed by name.

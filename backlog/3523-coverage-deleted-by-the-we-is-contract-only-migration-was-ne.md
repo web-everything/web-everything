@@ -44,3 +44,14 @@ the board.
 |---|---|---|---|
 | #1010 | WE `5513a7d3` (+102-line Playwright spec) | #1047 (`e702bebe`, 215 files / 32,741 deletions) | none for the *plugged* seam |
 | #1161 | WE `629230ce` (`ProductionDeliveryOptions.manifest`, `DERIVED_MANIFEST_FIELDS`) | #1730 (`f0ee0584`) | none — grep returns zero in all three repos |
+
+## Still missing (checked 2026-12-25)
+
+1010 test exists and 1161 is retired. Missing: card 312 is still resolved with graduatedTo naming the deleted we:blocks/renderers/module-service/productionDelivery.ts (points 3 and 4).
+
+## Ready to start (2026-12-25)
+
+- Gets: no closed card claims a feature that no longer exists.
+- Files: we:backlog/312-module-as-a-service-production-runtime-delivery-compiled-js-.md (add a dated retirement line, set graduatedTo to none, same reason as card 1161); then resolve 3523.
+- Test: check:standards passes; no resolved card names we:productionDelivery.ts as its result.
+- Waits for: nothing.

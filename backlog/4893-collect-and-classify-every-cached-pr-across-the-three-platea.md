@@ -44,3 +44,10 @@ Budget: **9 implementation/test paths, 1 area** (we:../plateau-app/src/wip/), pl
 This is one story under #4623; its prepared Design, MVP and Proof plan remain the umbrella acceptance. No implementation was performed while splitting. Reconcile predecessor interfaces before build and capture expected failing capabilities before changing code. All tests use sanitized fixtures, injected clock/IO and network/process spies, never live claims. A missing source means unknown with a reason. No new GitHub polling, approval, dispatch or merge behavior is authorized.
 
 Build only the listed scope. Re-probe the touch set if upstream interfaces move; split again before exceeding 20 paths or 4 areas. Run the affected suites and the owning repository gate, recording commands, source identities and limitations on this card. Keep testing lessons in Follow-ups rather than shared agent docs.
+
+## Ready to start (2026-12-25)
+
+- Gets: The progress view counts every open pull request in all three repos, says why each one waits, and counts each pending human action once.
+- Files: plateau:src/wip/types.ts, plateau:src/wip/progress-prs.ts (new), plateau:src/wip/progress-read.ts, plateau:src/wip/wip-read.ts, plateau:src/wip/wip-model.ts and their tests
+- Test: Fixture stores through the real collector: same number in three repos, two pull requests per card, stale or broken cache kept with its old age, and no live GitHub fetch.
+- Waits for: Nothing; its two prerequisites (4620, 4892) are merged.

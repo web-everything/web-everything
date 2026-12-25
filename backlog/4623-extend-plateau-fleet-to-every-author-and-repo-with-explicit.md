@@ -130,3 +130,7 @@ The contract delivers independently validated fixtures. Collection delivers a pa
 | None within #4623's MVP | No unresolved design fork or uninvestigated required seam remains. | None. Richer producer timestamps/history/author enrichment remain the already-recorded Follow-ups, not hidden implementation prerequisites. |
 
 All five split-safety conditions hold: volume rather than a design fork, five named homes, bounded re-estimated stories, independent chain/transport branches, and compatible fixture-driven intermediate states. No implementation, shared agent doc changes, commits, pushes or PRs are part of this work.
+
+## Still missing (checked 2026-12-25)
+
+Child 4892 (contract) resolved. Open: 4893, 4894, 4900; no plateau:src/wip/progress-prs.ts.

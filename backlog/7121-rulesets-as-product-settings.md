@@ -35,3 +35,10 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Ready to start (2026-12-25)
+
+- Gets: Turning a required check on or off is a setting, with a preview of the change and a way back.
+- Files: we:scripts/rulesets/*.json, a new operation under we:scripts/operations/
+- Test: Preview shows the difference without writing; a failed read refuses to write. The card's test line is a TODO.
+- Waits for: A written acceptance test on the card, and an operator credential for the real write. The preview part can start first.
