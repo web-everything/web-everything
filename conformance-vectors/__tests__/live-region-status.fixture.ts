@@ -20,6 +20,7 @@ export const samples = [
   'lets a count pass again when a move ends',
   'starts the pause again after every error',
   'lets no error start the pause again',
+  'counts the error that begins a pause as its first',
   'lets a later message move the end of the pause',
   'says a due commit before an error',
   'says the commit with no time after an error',
@@ -180,7 +181,7 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
     const keeps = errorInPause && (fault === 'lets no error start the pause again'
       || (restarted && fault !== 'starts the pause again after every error'));
     if (!keeps) {
-      restarted = errorInPause;
+      restarted = errorInPause || (next.kind === 'error' && fault === 'counts the error that begins a pause as its first');
       let pause = pauseMs;
       if (fault === 'says a waiting commit with no pause') pause = SETTLE_MS;
       if (fault === 'says a move without the pause' && waiting.every((m) => m.kind === 'move')) pause = SETTLE_MS;
