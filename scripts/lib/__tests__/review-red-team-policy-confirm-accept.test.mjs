@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { redTeamOwedFor } from '../review-red-team-policy.mjs';
+import { VERDICTS } from '../jury-core.mjs';
 
 describe('redTeamOwedFor: confirm-step accept of prevention-outstanding (live #6949)', () => {
   it('owes a red team when the run was confirmed accept', () => {
@@ -28,8 +29,12 @@ describe('redTeamOwedFor: operator clearance over a needs-human review (CLEARANC
   it.each([
     ['no flag', { operatorClearedHead: undefined }], ['another head', { operatorClearedHead: 'b'.repeat(40) }],
     ['a short head', { operatorClearedHead: 'a'.repeat(12) }], ['a carried verdict', { carriedFrom: 'b'.repeat(40) }],
-    ['another verdict', { verdict: { verdict: 'changes' } }], ['no reviewed head', { findings: {} }],
+    ['an unknown verdict', { verdict: { verdict: 'maybe' } }], ['no verdict', { verdict: {} }],
+    ['no reviewed head', { findings: {} }],
   ])('owes nothing with %s', (_name, over) => {
     expect(redTeamOwedFor(cleared(over))).toBe(false);
+  });
+  it.each(Object.values(VERDICTS))('owes a proven clearance its pass whatever the review said: %s', verdict => {
+    expect(redTeamOwedFor(cleared({ verdict: { verdict } }))).toBe(true);
   });
 });

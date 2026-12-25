@@ -14,11 +14,12 @@ import * as jobModule from '../review-job.mjs';
 import { cachedClaudeAgents } from '../../lib/claude-agents-cache.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { planRedTeamOnSkip, redTeamSkipNeedsSettlement, runRedTeamOnSkip, planRedTeamRecovery, abandonStaleRedTeamRun, recoveryProbe, clearedPassStateRefusal } from '../../lib/review-red-team-on-skip.mjs';
 import { redTeamForHead, redTeamMarker } from '../../lib/red-team-gate.mjs';
 import { redTeamOwedFor } from '../../lib/review-red-team-policy.mjs';
+import { VERDICTS } from '../../lib/jury-core.mjs';
 import { writeJsonAtomic } from '../../lib/atomic-json-file.mjs';
 import { recordRedTeamStatus, readRedTeamStatus, readDrainRedTeamEvidence, redTeamStatusDir, readRecoveryWitness } from '../../lib/drain-red-team-evidence.mjs';
 import { proveCardOnlyHeadMove } from '../../lib/card-only-head-move.mjs';
@@ -3028,7 +3029,11 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
       const jobs = [];
       const invoke = (redTeamMode = 'fresh') => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode }, io);
       // A fresh dispatch history every tick: a second tick and a daemon restart look the same.
-      const tick = () => runRedTeamOnSkip({ repo, env, plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr }] },
+      const witness = () => {
+        const w = readRecoveryWitness({ repo, pr, head, env, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => controls.seats });
+        return controls.editWitness?.(w) ?? w;
+      };
+      const tick = (over = {}) => runRedTeamOnSkip({ repo, env, plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr }] },
         rawPrs: [{ number: pr, headRefOid: live.headSha, labels: live.labels, comments: live.comments, reviews: live.reviews }],
         setting: { enabled: true, retryCooldownMin: 30, ciHeldRecordRetryMax: 3 }, lastDispatch: new Map(), syncLabels: vi.fn(),
         // Never the real publisher: a planner regression must fail here, not reach GitHub.
@@ -3036,13 +3041,10 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
         mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'off', source: 'fixture' },
         readEvidence: key => readDrainRedTeamEvidence({ ...key, env, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => controls.seats }),
         readStatus: key => readRedTeamStatus({ ...key, env }), capacity: { lanes: 1, budget: { left: 1 } },
-        readWitness: key => {
-          const w = readRecoveryWitness({ ...key, env, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => controls.seats });
-          return controls.editWitness?.(w) ?? w;
-        },
+        readWitness: () => witness(),
         settlePending: vi.fn(), publishCheck: vi.fn(() => ({ ok: true })),
-        dispatch: options => { jobs.push(invoke(options.redTeamMode)); return { jobPid: 42 }; } });
-      fn({ env, path, live, io, prod, controls, dir, root, owed, jobs, invoke, tick });
+        dispatch: options => { jobs.push(invoke(options.redTeamMode)); return { jobPid: 42 }; }, ...over });
+      fn({ env, path, live, io, prod, controls, dir, root, owed, jobs, invoke, tick, witness });
     } finally {
       start.mockRestore(); namespace.mockRestore(); jobClaimHost.active = false; cwd.mockRestore();
       rmSync(root, { recursive: true, force: true });
@@ -3165,8 +3167,9 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
       f.live.labels = ['review:accepted'];
       // A later review of the same head, stored after the discarded one.
       f.controls.editWitness = w => ({ ...w, newest: { ...w.newest, verdict: { verdict } } });
+      // The newer verdict owes the clearance its pass (repair 5), so this row starts it instead of skipping.
       const row = f.tick().rows[0];
-      expect(row.action).toBe('skip');
+      expect(row.action).toBe('dispatch');
       expect(row).not.toHaveProperty('settle');
     }, { run: stored({ verdict: blocking }) }));
 
@@ -3192,6 +3195,125 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
     expect(f.live.labels).toEqual(labels);
     expect(f.live.comments.some(c => c.body.includes('Red team not required'))).toBe(false);
   }));
+  const signers = ['operator', 'chalbert'];
+  const signed = (f, actor) => { f.live.comments = [clearance(head, OPERATOR_LOGINS[0], actor)]; };
+  // Only these heads may be cleared or settled under a clearance without a red-team result.
+  const MAY_CLEAR_OR_SETTLE = ['card-only'];
+  const table = Object.values(VERDICTS).flatMap(verdict => signers.flatMap(actor =>
+    ['no status', 'a discarded early pass', 'a discarded early pass and a spent marker'].flatMap(state =>
+      ['code', 'card-only'].flatMap(diff => [true, false].map(pending => [verdict, actor, state, diff, pending])))));
+  it.each(table)('stored %s, cleared by %s, %s, %s diff, pending label %s: never clears or settles without a result',
+    (verdict, actor, state, diff, pending) => {
+      const read = { netBasis: { rev: head }, netChangedFiles: [diff === 'code' ? 'scripts/example.mjs' : 'backlog/1-card.md'] };
+      setup(f => {
+        if (state !== 'no status') olderStatus(f, p => { p.verdict = { verdict }; p.findings.read = read; });
+        if (state.endsWith('marker')) spent('retry-1')(f);
+        signed(f, actor);
+        if (!pending) f.live.labels = ['review:accepted'];
+        const rows = [f.tick().rows[0], f.tick().rows[0]];
+        if (MAY_CLEAR_OR_SETTLE.includes(diff)) return;
+        for (const row of rows) {
+          expect(row.action).not.toBe('clear');
+          expect(row).not.toHaveProperty('settle');
+        }
+        expect(f.io.runRedTeam).toHaveBeenCalledTimes(state.endsWith('marker') ? 0 : 1);
+      }, { run: stored({ verdict: { verdict }, findings: { read } }) });
+    });
+
+  const seat = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok' };
+  it.each(Object.values(VERDICTS).flatMap(verdict => signers.map(actor => [verdict, actor])))(
+    'publishes the unpublished result of a cleared pass without a second run: stored %s, cleared by %s',
+    (verdict, actor) => setup(f => {
+      signed(f, actor);
+      const modes = [];
+      f.io.runRedTeam = vi.fn(input => {
+        modes.push(input.redTeamMode);
+        if (input.redTeamMode === 'fresh') f.controls.seats.push(seat);
+        return { status: input.redTeamMode === 'fresh' ? 'ran' : 'resumed', findings: [], confirmedMissCount: 0,
+          comment: { status: 'post-failed' } };
+      });
+      expect(f.tick().dispatched).toMatchObject([{ mode: 'fresh' }]);
+      const later = f.tick();
+      expect(later.dispatched).toMatchObject([{ mode: 'resume' }]);
+      expect(later.rows[0]).not.toHaveProperty('settle');
+      expect(f.jobs[1].outcome).toBe('red-team-only');
+      expect(modes).toEqual(['fresh', 'resume']);
+    }, { run: stored({ verdict: { verdict } }) }));
+
+  /** A cleared pass whose job died, as the job left it. */
+  const died = (f, state) => {
+    f.tick();
+    const status = JSON.parse(readFileSync(f.path, 'utf8'));
+    // No process has this pid, so the planner's own probe reads it as gone.
+    Object.assign(status, { status: state === 'running after a completed seat' ? 'running' : state.split(' ')[0],
+      result: null, pid: DEAD_PID, host: hostname(), pidNamespace: 'fixture-namespace', pidStart: 'fixture-start' });
+    delete status.retryCount;
+    writeFileSync(f.path, JSON.stringify(status));
+    f.controls.seats.length = 0;
+    if (state === 'running after a completed seat') f.controls.seats.push(seat);
+    if (state === 'running after a failed seat') f.controls.seats.push({ ...seat, status: 'unparseable' });
+    f.io.runRedTeam.mockClear();
+  };
+  const DEAD_PID = 2_000_000_000;
+  const alive = f => {
+    const status = JSON.parse(readFileSync(f.path, 'utf8'));
+    writeFileSync(f.path, JSON.stringify({ ...status, pid: process.pid }));
+    // The live probe asks ps for the identity; the suite spawns nothing.
+    return vi.spyOn(claimPids, 'pidIdentity').mockReturnValue({ alive: true });
+  };
+  const deadStates = ['queued', 'running', 'running after a completed seat', 'running after a failed seat'];
+  it.each(deadStates.flatMap(state => signers.map(actor => [state, actor])))(
+    'recovers a cleared pass whose job died %s (cleared by %s)', (state, actor) => setup(f => {
+      signed(f, actor);
+      died(f, state);
+      const result = f.tick({ abandon: key => abandonStaleRedTeamRun({ ...key, env: f.env }, { readWitness: () => f.witness() }) });
+      expect(result.dispatched).toHaveLength(1);
+      expect(result.rows[0]).not.toHaveProperty('settle');
+      expect(f.jobs.at(-1).outcome).toBe('red-team-only');
+      expect(f.io.runRedTeam).toHaveBeenCalledOnce();
+    }));
+  it.each(deadStates)('never gives a living owner a second pass: %s', state => setup(f => {
+    died(f, state);
+    const identity = alive(f);
+    try {
+      const result = f.tick();
+      expect(result.dispatched).toEqual([]);
+      expect(result.rows[0]).not.toHaveProperty('escalate');
+      expect(f.io.runRedTeam).not.toHaveBeenCalled();
+    } finally { identity.mockRestore(); }
+  }));
+  it.each([['a spent retry', 'queued', f => spent('retry-1')(f)], ['a withdrawn clearance', 'queued',
+    f => f.live.comments.push(withdrawal())]])('a dead pass with %s starts nothing and clears nothing', (name, state, change) => setup(f => {
+    died(f, state);
+    change(f);
+    const result = f.tick();
+    expect(result.dispatched).toEqual([]);
+    expect(result.rows[0]).not.toHaveProperty('settle');
+    expect(result.rows[0].action).toBe('skip');
+    expect(Boolean(result.rows[0].escalate)).toBe(name === 'a spent retry');
+  }));
+  it.each([['accept', 'accept'], ['trusted accept', 'changes']].flatMap(([reason, verdict]) =>
+    deadStates.map(state => [reason, state, verdict])))('a dead %s pass left %s is started or escalated', (reason, state, verdict) => setup(f => {
+    died(f, state);
+    f.live.comments = [{ ...clearance(), body: `✅ review — accepted\n\n<!-- reviewed-sha: ${head} -->` }];
+    const result = f.tick({ abandon: key => abandonStaleRedTeamRun({ ...key, env: f.env }, { readWitness: () => f.witness() }) });
+    expect(result.rows[0]).not.toHaveProperty('settle');
+    expect(result.rows[0].action === 'dispatch' || result.rows[0].escalate === true).toBe(true);
+  }, { run: stored({ verdict: { verdict } }) }));
+
+  it.each(signers.flatMap(actor => [['before', '2026-12-25T10:00:00Z', 1], ['after', '2026-12-25T11:10:00Z', 0]]
+    .map(row => [actor, ...row])))('cleared by %s, a COMMENTED formal review %s the clearance', (actor, _when, submitted_at, runs) => setup(f => {
+    signed(f, actor);
+    f.live.reviews = [{ state: 'COMMENTED', submitted_at, user: { login: OPERATOR_LOGINS[0] }, body: 'a note' }];
+    f.tick();
+    expect(f.io.runRedTeam).toHaveBeenCalledTimes(runs);
+  }));
+  it.each(['2026-12-25T10:00:00Z', '2026-12-25T11:10:00Z'])('CHANGES_REQUESTED holds whatever its time: %s', submitted_at => setup(f => {
+    f.live.reviews = [{ state: 'CHANGES_REQUESTED', submitted_at, user: { login: OPERATOR_LOGINS[0] }, body: 'no' }];
+    f.tick();
+    expect(f.io.runRedTeam).not.toHaveBeenCalled();
+  }));
+
   it('a clearance signed operator still owes its pass', () => setup(f => {
     f.live.comments = [clearance(head, OPERATOR_LOGINS[0], 'operator')];
     expect(f.tick().dispatched).toHaveLength(1);
@@ -3220,12 +3342,29 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
     expect(row.action).toBe('skip');
     expect(row).not.toHaveProperty('settle');
   }, { run: stored({ verdict: blocking }) }));
-  it('a trusted flag over a needs-human review plus a clearance settles nothing', () => setup(f => {
+  it.each(signers)('a trusted flag over a needs-human review plus a clearance signed %s settles nothing', actor => setup(f => {
     olderStatus(f, p => { p.trustedAcceptHead = head; });
+    signed(f, actor);
     const row = f.tick().rows[0];
     expect(row.action).toBe('skip');
     expect(row).not.toHaveProperty('settle');
   }, { run: stored({ verdict: blocking }) }));
+  // The status keeps its needs-human verdict here, so only the clearance hold stands between it and a clear.
+  it.each(signers.flatMap(actor => ['cannot be read', 'carries no verdict'].map(name => [name, actor])))(
+    'holds a status that keeps needs-human when the newest review %s, cleared by %s', (name, actor) => setup(f => {
+      olderStatus(f, () => {});
+      signed(f, actor);
+      f.controls.editWitness = w => ({ ...w, newest: name === 'cannot be read' ? null : { ...w.newest, verdict: undefined } });
+      const row = f.tick().rows[0];
+      expect(row.action).toBe('skip');
+      expect(row).not.toHaveProperty('settle');
+    }, { run: stored({ verdict: blocking }) }));
+  it.each(signers)('plans no settlement over a stored review with no verdict, cleared by %s', actor => setup(f => {
+    signed(f, actor);
+    const row = f.tick().rows[0];
+    expect(row).not.toHaveProperty('settle');
+    expect(row.action).not.toBe('clear');
+  }, { run: stored({ verdict: {} }) }));
   it.each([
     ['a seat', w => ({ ...w, seats: [{ status: 'error' }] })],
     ['an earlier flag', w => ({ ...w, rawWriter: { ...w.rawWriter, parsed: { ...w.rawWriter.parsed,

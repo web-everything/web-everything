@@ -1893,8 +1893,10 @@ function runReviewArc({
           io.log(`review-job ${slug}: trusted-accept evidence unreadable; keeping hold (${safeErrorText(error)})`);
         }
       }
-      // An operator clearance on this exact head, re-proven here, owes one pass on a head with no red-team state.
-      if (pinned && !cardOnlyRecovery && redTeamMode === 'fresh' && !redTeamOwedFor(loopPayload)
+      // An operator clearance on this exact head, re-proven here, owes one pass on a head with no red-team state, and
+      // lets that pass be finished (published or recovered). The recovery rules refuse a second run. A clearance that is
+      // also a trusted accept goes this way, so its pass can be finished too.
+      if (pinned && !cardOnlyRecovery
         && typeof io.readRedTeamAcceptEvidence === 'function' && typeof io.readSourceRedTeamWitness === 'function') {
         try {
           const key = { repo: planned.repo, pr: planned.pr, head };
@@ -1902,7 +1904,8 @@ function runReviewArc({
           if (operatorClearanceStands({ witness, live: io.readRedTeamAcceptEvidence({ repo: planned.repo, pr: planned.pr }),
             pr: Number(planned.pr), head, ownsLabel: () => soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io) })
             && clearedPassStateRefusal(witness, head) === null) {
-            loopPayload = { ...loopPayload, operatorClearedHead: head };
+            const { trustedAcceptHead: _trusted, ...rest } = loopPayload;
+            loopPayload = { ...rest, operatorClearedHead: head };
           }
         } catch (error) {
           io.log(`review-job ${slug}: operator-clearance evidence unreadable; keeping hold (${safeErrorText(error)})`);
