@@ -6599,8 +6599,9 @@ entry is not exported, and the L scales are never merged because their names mat
 Events, signed evidence and findings use existing norms, at pinned versions: CloudEvents 1.0.2, in-toto v1,
 SLSA 1.2, SARIF 2.1.0, OpenTelemetry conventions 1.45.0 (no unstable names) and CDEvents 0.5.1 as a binding profile.
 Keep the native record with its full native id, and add an own type only as a named invention. A verdict is `pass`,
-`fail` or `unknown`. `unknown` never counts as passed, whatever its reason (missing, stale, inconclusive, not-run,
-unverifiable, error, or a new one); a reason the reader does not know fails closed too. `unverifiable` means that the creator still owes the proof.
+`fail` or `unknown`, and an `unknown` carries a reason. `unknown` never counts as passed, whatever its reason (missing,
+stale, inconclusive, not-run, unverifiable, error, or a new one); a reason the reader does not know fails closed too.
+`unverifiable` means that the creator still owes the proof.
 An observation is a separate record that never counts as a verdict, and a finding keeps its own scope. Every evidence
 item carries a digest and says whether it was probed, replayed or only asserted. Evidence from
 outside is untrusted, signed or not, and a digest alone is not enough: signed evidence counts only after its subject,
