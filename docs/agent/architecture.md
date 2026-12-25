@@ -54,7 +54,7 @@ registry.parse('save($event) | validate'); // CallParser then PipeParser
 plugs/      bootstrap.ts · core/ · webstates/ · webinjectors/ · webbehaviors/
             webcontexts/ · webregistries/ · webcomponents/ · webexpressions/ · webdirectives/
 blocks/     stores/ · parsers/ · attributes/ · router/ · view/ · tabs/ · navigation/
-            for-each/ · transient/ · renderers/ · text-nodes/ · resource-loader/
+            for-each/ · transient/ · renderers/ · text-nodes/
 demos/      declarative-spa.html and variants
 ```
 

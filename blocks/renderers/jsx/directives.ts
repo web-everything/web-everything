@@ -63,7 +63,7 @@ export const directiveRegistry: DirectiveDef[] = [
  *
  * `<Resource>` is NOT a new async model — it is a declarative composition of the **Loader Intent**
  * (`intents.json` id `loader`), resolved at runtime by the **Resource Loader block** (`blocks.json` id
- * `resource-loader`, `implementsIntent: loader`, `blocks/resource-loader/ResourceLoader.ts`). The
+ * `resource-loader`, `implementsIntent: loader`, `fui:blocks/resource-loader/ResourceLoader.ts`). The
  * directive only declares the surfaces; all resolution — state transitions, anti-flicker, version-token
  * stale-drop, hierarchy aggregation — stays the Loader's. Cross-referenced here, never duplicated.
  *
