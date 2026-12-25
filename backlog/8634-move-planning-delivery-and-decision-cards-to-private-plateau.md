@@ -2,10 +2,8 @@
 bornAs: xx623wo
 kind: decision
 parent: "5488"
-status: resolved
+status: open
 dateOpened: "2026-11-20"
-dateResolved: "2026-12-25"
-graduatedTo: none
 tags: [decision-filing, plateau-app]
 relatedTo: ["5500", "5497", "5486", "5488", "3533"]
 preparedDate: "2026-11-20"
@@ -75,6 +73,6 @@ backlog-split.md
 
 This decision is still open and concerns keeping private and business cards out of public repositories.
 
-## Ruled (recorded 2026-12-25)
+## Ruled, not yet written down (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D18. The card never got the ruling.
+The operator ruled this on 2026-11-21: standards decision D18. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.

@@ -2,10 +2,8 @@
 bornAs: xrwfs5j
 kind: decision
 parent: "5407"
-status: resolved
+status: open
 dateOpened: "2026-11-20"
-dateResolved: "2026-12-25"
-graduatedTo: none
 tags: [decision-filing, everstandards]
 relatedTo: ["5407"]
 preparedDate: "2026-11-20"
@@ -74,6 +72,6 @@ Source and proposed artifact filenames (handoff references are by name only):
 D7-xrwfs5j.md
 ```
 
-## Ruled (recorded 2026-12-25)
+## Ruled, not yet written down (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D7. The card never got the ruling.
+The operator ruled this on 2026-11-21: standards decision D7. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.

@@ -78,4 +78,4 @@ The frozen target has an anchor on each yes surface; a relabelled/wrong surface 
 
 ## Closed (2026-12-25)
 
-The feature screen was redrawn for the current Plateau. The old picture is replaced; the check that a page matches its drawing is item 2811.
+The feature screen was redrawn for the current Plateau. The old picture is replaced; no automatic check compares the feature screen with its drawing yet; item 2811 covers the console board only.

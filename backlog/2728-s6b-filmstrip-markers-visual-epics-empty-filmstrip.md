@@ -33,8 +33,9 @@ Also takes the demands of 2731 (merged changes of a feature, with the generic fa
 
 ## Checks this step keeps
 
-These are things to test. None of them holds a merge: this view is on the light path (operator setting plateau.deliveryPath.light, 2026-12-19).
+These are things to test. They add no merge gate of their own: the view files are on the light path (operator setting plateau.deliveryPath.light, 2026-12-19). The required `test` check stays, and CI, credentials, deploys and merge-path files stay on the full path. A failed check, or a difference from the drawing, opens a fix owned by the Plateau lead.
 
 - Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
 - Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
-- After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; the automatic check is item 2811.
+- After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; no automatic check compares this screen yet (item 2811 covers the console board only).
+- A change to the approved look is still an explicit commit a person approved, never silent.

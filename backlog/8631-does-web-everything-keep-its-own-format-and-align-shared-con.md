@@ -2,10 +2,8 @@
 bornAs: xjeammk
 kind: decision
 parent: "5407"
-status: resolved
+status: open
 dateOpened: "2026-11-20"
-dateResolved: "2026-12-25"
-graduatedTo: none
 tags: [decision-filing, web-standards]
 relatedTo: ["5407"]
 preparedDate: "2026-11-20"
@@ -89,6 +87,6 @@ everstandards-format-2026-11-20.md
 - Test: none; the ruling is recorded on the card.
 - Waits for: the operator's ruling (the card is prepared with defaults; check existing rulings before asking).
 
-## Ruled (recorded 2026-12-25)
+## Ruled, not yet written down (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D9, option b. The card never got the ruling.
+The operator ruled this on 2026-11-21: standards decision D9, option b. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
