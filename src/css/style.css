@@ -1917,15 +1917,16 @@ we-filter-chip[data-pfiller][aria-pressed="true"], .fui-filter-chip[data-pfiller
    so the docs server-render the source in light DOM — `<we-code-view><pre><code>…</code></pre>` — and the
    element hydrates `code` from that text on upgrade (progressive enhancement). This tag-keyed baseline
    styles the pre-upgrade light-DOM surface so it doesn't flash, and stands alone if the FUI host never
-   loads (the base.njk import .catch()es to this). Mirrors the FUI `codeViewHostCss` look
-   (fui:blocks/code-view/CodeViewElement.ts); keep in sync if that changes. */
+   loads (the base.njk import .catch()es to this). Mirrors the FUI `codeViewHostCss` box
+   (fui:blocks/code-view/CodeViewElement.ts), except for the ground: the light-DOM text keeps the code
+   theme's colours (prism-theme.css), so the theme's dark `pre` ground must stay under it. Setting only
+   a light ground here left that text at 1.9 to 3.1:1. */
 we-code-view { display: block; }
 we-code-view pre {
   margin: 0;
   padding: 0.8rem 1rem;
   overflow: auto;
   border-radius: 8px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
   font: 13px/1.55 ui-monospace, SFMono-Regular, monospace;
 }
 we-code-view code { font: inherit; }
