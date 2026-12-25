@@ -40,3 +40,7 @@ Each part already has (or is getting) its own item, but the *value* is the loop:
 - **Un-itemized essay ideas** (from `we:reports/2026-06-06-front-end-platform-book.md`, not yet carved into items): form controls, notifications, container-query responsive, logging/tracking, nomenclature/import standards. Mine into backlog items as the vision is worked. *(Breadcrumb right-homed here from a personal-memory reference, 2026-06-27, #1881.)*
 
 Parked 2026-11-22 (plateau ruling, master plan). Unpark when: Phase 3 (evergreen self-updating app needs hosted delivery).
+
+## Stays open (checked 2026-12-25)
+
+A person would get apps that update themselves safely, and this parked epic still has an open child (we:backlog/097-roadmap-to-mvp.md).

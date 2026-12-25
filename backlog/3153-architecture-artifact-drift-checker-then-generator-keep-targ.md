@@ -46,3 +46,7 @@ Build the interim script first; let what it needs to check inform exactly what t
 1. **Executable** — a script that, given a target doc/artifact and a set of factual claims to check (starting
    with the operations registry and one epic's child-status), reports which claims are stale; a test with a
    deliberately-stale fixture doc asserts it's flagged, and a fresh one asserts it's clean.
+
+## Stays open (checked 2026-12-25)
+
+A person would be told when an architecture document no longer matches the code, and I found no script that checks this.

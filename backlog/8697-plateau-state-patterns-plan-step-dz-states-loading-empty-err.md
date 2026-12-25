@@ -33,3 +33,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — n/a: planning-level card; the build slices carry their own edge-case handling.
 6. **State over time** — n/a: planning-level card; the build slices carry their own edge-case handling.
 7. **Who wrote it** — n/a: planning-level card; the build slices carry their own edge-case handling.
+
+## Stays open (checked 2026-12-25)
+
+Open cards 8698 and 8700 are blocked by it, and plateau:src/plateau/state-view.ts is still a local stopgap with no offline state although fui:blocks/state-view now exists.

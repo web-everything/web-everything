@@ -16,3 +16,7 @@ Principle to carry into the ratified feature-tracker spec — the tree's columns
 Spun off the **feature-tracking-screen** design session (design committee → red-team → refine loop) under epic #2676 (Plateau design-studio). Deferred for a later session. Committee decision-view artifact: https://claude.ai/code/artifact/ba98baf4-3430-47bd-b90b-386be86d529d
 
 Owner (backlog review 2026-12-24): Plateau.
+
+## Stays open (checked 2026-12-25)
+
+This decision is still open: who defines hierarchy levels and how teams pick a view per level.
