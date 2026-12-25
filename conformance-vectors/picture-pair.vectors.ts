@@ -1,0 +1,148 @@
+/**
+ * Behavioral conformance vectors for Picture Pair. Steps and keys: `picture-pair-harness-contract.md`.
+ */
+import type { ConformanceVectorSuite } from './schema.js';
+
+const contract = '@webeverything/picture-pair';
+
+export interface Picture {
+  readonly word: string;
+  readonly alt?: string;
+  readonly src?: string;
+  /** A second file that the page offers to a reader who prefers dark. */
+  readonly darkSrc?: string;
+  /** Width and height, as written on the image. */
+  readonly size?: readonly [number | string, number | string];
+  /** `later` = fails after the part started, `early` = failed before it, `pending` = not arrived. */
+  readonly load?: 'later' | 'early' | 'pending';
+  /** The page's words for a picture held back. */
+  readonly heldBack?: string;
+}
+
+const difference = 'A line of help now stands under the button.';
+const oldForm = 'A form with two fields and a button';
+const newForm = 'The same form, with a line of help under its button';
+
+const before: Picture = { word: 'Before', alt: oldForm, src: 'a.png', size: [390, 320] };
+const after: Picture = { word: 'After', alt: newForm, src: 'b.png', size: [390, 320] };
+const pair = [before, after];
+const now: Picture = { word: 'Now', alt: newForm, src: 'b.png', size: [390, 320] };
+/** One phone screen each: enlarged, they can move across and down. */
+const screens = pair.map((p) => ({ ...p, size: [390, 844] as const }));
+const held = 'Held back for privacy';
+/** Held back: these words and this address must be found nowhere. */
+const secretWords = 'A private page with a name on it';
+const secretFile = 'private.png';
+const secret: Picture = { word: 'Before', alt: secretWords, src: secretFile, size: [390, 320] };
+const sentByMistake = [{ ...secret, heldBack: held }, after];
+const unseen = [secretWords, secretFile];
+
+const press = (picture: number) => ({ do: 'press', picture });
+const choose = (picture: number) => ({ do: 'switch', picture });
+const enlarge = { do: 'enlarge' };
+
+const one = (
+  id: string,
+  pictures: readonly Picture[],
+  then: readonly { do: string; [arg: string]: unknown }[],
+  expect: Record<string, unknown>,
+  page: { width?: number; textScale?: number; colorScheme?: 'dark'; motion?: 'reduce'; script?: false } = {},
+) => {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  return {
+    id: `picture-pair/${id}`,
+    contract,
+    steps: [
+      {
+        do: 'render', width: 390, height: page.width === 320 ? 568 : 700, pictures,
+        ...(pictures.length > 1 ? { difference } : {}), ...page,
+      },
+      ...then,
+    ],
+    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+
+export const picturePairSuite: ConformanceVectorSuite = {
+  standard: 'picture-pair',
+  contract,
+  vectors: [
+    one('look/two-side-by-side', pair, [], {
+      arranged: 'row', words: ['Before', 'After'], files: ['a.png', 'b.png'], drawn: [true, true], controls: 2,
+      places: 2, signs: [true, true], text: [difference], differenceFirst: true, sideways: false,
+    }),
+    one('look/narrow-screen', pair, [], { arranged: 'row', sideways: false }, { width: 320 }),
+    one('look/large-text', pair, [], { words: ['Before', 'After'], cut: false, sideways: false }, { width: 320, textScale: 2 }),
+    one('look/different-sizes', [{ ...before, size: [1200, 600] }, { ...after, size: [390, 1300] }], [], {
+      arranged: 'row', shapes: [2, 0.3],
+    }),
+    one('look/one-picture', [now], [], { places: 1, words: ['Now'], controls: 1 }),
+    one('look/words-and-order-as-written', [{ ...after, word: 'Nouveau' }, { ...before, word: 'Ancien' }], [], {
+      words: ['Nouveau', 'Ancien'], files: ['b.png', 'a.png'],
+    }),
+    one('zoom/size-not-readable', pair.map((p) => ({ ...p, size: ['wide', 0] as const })), [press(0), enlarge], {
+      drawn: [true, true], shapes: [1.2, 1.2], controls: 2, enlarged: true,
+    }),
+    one('loading/room-is-kept', pair.map((p) => ({ ...p, load: 'pending' as const })), [], { shapes: [1.2, 1.2] }),
+    one('loading/second-picture-comes-later', [before], [{ do: 'add', picture: after, difference }, press(1)], {
+      controls: 2, open: true, choices: ['Before', 'After'],
+    }),
+    one('press/names', pair, [], { names: [['Before', oldForm], ['After', newForm]] }),
+    one('press/opens-the-one-pressed', pair, [press(1)], {
+      open: true, modal: true, shown: 1, whole: true, largeText: ['After', newForm, difference],
+      largeLacks: [oldForm], views: 1, largePictures: 1, filtered: false, choices: ['Before', 'After'], chosen: 'After',
+    }),
+    one('press/switch', pair, [press(1), choose(0)], {
+      open: true, shown: 0, chosen: 'Before', largeText: ['Before', oldForm, difference], largeLacks: [newForm],
+      views: 1, largePictures: 1,
+    }),
+    one('press/one-picture-has-no-switch', [now], [{ ...press(0), on: 'picture' }], {
+      open: true, shown: 0, choices: [], largeText: ['Now'],
+    }),
+    one('close/escape-back-to-the-pressed', pair, [press(1), choose(0), { do: 'key', key: 'Escape' }], {
+      open: false, focus: 'picture:1',
+    }),
+    one('close/control', pair, [press(0), { do: 'close' }], { open: false, focus: 'picture:0' }),
+    one('zoom/enlarge', screens, [press(0), enlarge], {
+      enlargeControl: true, enlarged: true, movable: true, sideways: false, pinch: true,
+    }, { width: 320 }),
+    one('zoom/back-to-whole', screens, [press(0), enlarge, enlarge], { enlarged: false, whole: true }),
+    one('zoom/opens-whole-again', screens, [press(0), enlarge, { do: 'close' }, press(1)], { whole: true, enlarged: false }),
+    one('zoom/switch-keeps-size-and-place', screens, [press(1), enlarge, { do: 'scroll', to: [0.5, 0.5] }, choose(0)], {
+      shown: 0, enlarged: true, at: [0.5, 0.5],
+    }, { width: 320 }),
+    one('zoom/tall-page', pair.map((p) => ({ ...p, size: [390, 3000] as const })), [press(1), enlarge], {
+      enlarged: true, ownSize: true, atTop: true,
+    }, { width: 320 }),
+    one('press/small-picture-stays-small', [{ ...now, size: [40, 40] }], [press(0)], { open: true, drawnLarger: false }),
+    one('fail/one-cannot-load', [{ ...before, load: 'later' }, after], [], {
+      failed: [true, false], words: ['Before', 'After'], controls: 1, signs: [false, true],
+    }),
+    one('fail/failed-before-the-part-started', [before, { ...after, load: 'early' }], [], {
+      failed: [false, true], controls: 1,
+    }),
+    one('fail/the-other-still-opens', [{ ...before, load: 'later' }, after], [press(1)], { open: true, shown: 1 }),
+    one('fail/switch-to-the-failed-one', [{ ...before, load: 'later' }, after], [press(1), choose(0)], {
+      open: true, largeFailed: true, largeText: ['Before', oldForm, difference],
+    }),
+    one('held/held-back', [{ word: 'Before', heldBack: held }, after], [], {
+      words: ['Before', 'After'], drawn: [false, true], text: [held], controls: 1,
+    }),
+    one('held/marked-but-sent', sentByMistake, [], { drawn: [false, true], files: [null, 'b.png'], controls: 1, unseen }),
+    one('held/in-the-large-view', sentByMistake, [press(1), choose(0)], {
+      file: null, largeText: [held], unseen, enlargeControl: false, choices: ['Before', 'After'],
+    }),
+    one('held/without-script', sentByMistake, [], { drawn: [false, true], unseen }, { script: false }),
+    one('held/marked-while-open', [after, { ...secret, word: 'Before' }], [press(1), { do: 'hold', picture: 1, heldBack: held }], {
+      file: null, drawn: [true, false], controls: 1, enlargeControl: false, largeText: [held], unseen,
+    }),
+    one('theme/dark-file', [{ ...before, darkSrc: 'a-dark.png' }, after], [press(0)], {
+      file: 'a-dark.png', filtered: false,
+    }, { colorScheme: 'dark' }),
+    one('motion/reduced', screens, [press(0), enlarge, choose(1)], { open: true, enlarged: true, moves: false }, { motion: 'reduce' }),
+    one('plain/without-script', pair, [], {
+      arranged: 'row', words: ['Before', 'After'], drawn: [true, true], text: [difference],
+    }, { script: false }),
+  ],
+};

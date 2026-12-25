@@ -1,0 +1,198 @@
+# Picture Pair: how to grade an implementation
+
+Suite: `picture-pair.vectors.ts`. The words come from the Picture Pair page. A case asks only for what a reader or a
+page can observe. It never asks for class names or for the markup that the part draws.
+
+## Steps
+
+- `render`: open a page whose language is `en`, in a window `width` by `height` CSS pixels, with no styles of your own. Write one
+  `we-picture-pair` into it as the page's source would have it: one `figure` per entry of `pictures`, in order, each
+  with an `img` (`src`, `alt`, and `width` and `height` from `size`) and a `figcaption` holding `word`, and, when
+  `difference` is given, a `p` with `data-piece="difference"` before them. `darkSrc` wraps the image in a `picture`
+  with a `source` for `(prefers-color-scheme: dark)`. `heldBack` puts `data-held-back` on the figure and a `p` with
+  those words in it; an entry with no `src` has no `img`. `load` says when the file fails: `later` after the part
+  started, `early` before it; with `pending` it has not arrived when you observe. `textScale` enlarges text alone by
+  that factor. A `size` that is not two numbers above zero is written as given, and the file itself is then 390 by
+  320. `colorScheme` and `motion` are the reader's preferences. With `script: false` the part's script does
+  not run, and its stylesheet still applies.
+- `add`: the page adds the figure of `picture` after the last one, and the `difference` text before them, after the
+  part started.
+- `press`: work the control of the picture at `picture`, counted from zero, with the keyboard; with `on: picture`,
+  press the middle of the picture itself with a pointer instead.
+- `switch`: in the large view, work the choice for that picture.
+- `hold`: while the large view is open, the page marks the figure of `picture` as held back, with the words of
+  `heldBack`, and leaves its image where it is.
+- `enlarge`: in the large view, work the control that enlarges or gives back the whole picture.
+- `scroll`: move the large picture to `to`, each number a share of how far it can move, across and down.
+- `key`: press that key. `close`: work the control that closes the large view.
+
+`switch`, `enlarge` and `close` work their control with the keyboard.
+
+## What a driver returns
+
+Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built part, never
+taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail. A "place" is
+the space of one picture, counted from zero. `controls`, `drawn` and the other keys about the page are read as if no
+large view lay over it and nothing was blocked by it, without closing it.
+
+| Key | The driver returns |
+|---|---|
+| `arranged` | `row` when the two places stand side by side with their tops level and their widths within 2 px, else `column` |
+| `words` | the visible caption of each place, in the order seen |
+| `files` | for each place, the name of the file drawn in it, or `null` |
+| `drawn` | for each place, whether a picture is visible in it |
+| `signs` | for each place, whether a visible sign or word says that its picture opens |
+| `differenceFirst` | whether the text of the difference comes before the pictures in reading order |
+| `places` | the number of places that take room |
+| `controls` | the number of things in the part that the keyboard can reach, outside the large view |
+| `names` | for each such control, which of the words and descriptions of all the pictures its accessible name holds, its own first |
+| `text` | the expected texts that the visible text of the part contains |
+| `sideways` | whether the page, or the large view outside the area of its picture, scrolls sideways |
+| `cut` | whether any word of the part is cut off or covered |
+| `shapes` | for each picture's box as far as it is seen, width divided by height, rounded to one decimal; `0` when it takes no room |
+| `open` | whether the large view is open |
+| `views` | the number of large views, dialogs or layers that the part has open |
+| `largePictures` | the number of pictures that the large view draws |
+| `unseen` | the expected texts and file names that are found nowhere a reader can see or hear, and in nothing that the part added to the page |
+| `modal` | whether the page behind it cannot be reached |
+| `shown` | the number of the picture whose file the large view draws, read from the file and not from the mark, else `null` |
+| `whole` | whether all of that picture is in view without moving it, with nothing cut off, also inside its box |
+| `largeText` | the expected texts that are visible, or are the description of the shown picture, in the large view; the marked choice of the switch counts as the word |
+| `largeLacks` | the expected texts that are neither visible nor a description in the large view |
+| `choices` | the visible words of the choices of the switch, in order; `[]` without a switch or without words |
+| `chosen` | the name of the choice marked to assistive technology as chosen, else `null` |
+| `focus` | `picture:` and a number when the focus is on that picture's control, else `large` or `page` |
+| `enlargeControl` | whether one control, worked by one press, enlarges the picture |
+| `enlarged` | whether the picture is drawn at least 1.95 times as wide as when it is whole |
+| `ownSize` | whether the enlarged picture is at least as wide as its `width`, within 2 px |
+| `atTop` | whether the top edge of the enlarged picture is in view |
+| `drawnLarger` | whether the large view draws the whole picture wider than its `width`, by more than 1 px |
+| `movable` | whether the enlarged picture is moved by the platform's own scrolling, in an area that the keyboard can reach |
+| `pinch` | whether the browser's own zoom by two fingers still works over the large view |
+| `at` | how far the picture is moved, as in `scroll`; a share within 0.02 of the expected one is returned as that one |
+| `failed` | for each place, whether it says in visible words that its picture could not be loaded |
+| `largeFailed` | whether the large view says so for the picture it shows |
+| `file` | the name of the file that the large view draws |
+| `filtered` | whether a filter, blend or see-through changes the pictures |
+| `moves` | whether anything changed its place or size over time, in any step |
+
+**Web only:** `pinch`, `modal`. A driver on another platform takes them out and reports them.
+
+## Faulty samples
+
+Each sample MUST fail the keys of its line that the case asks, in every case of its line.
+
+| Faulty sample | Cases | Keys |
+|---|---|---|
+| reads out the description of a held picture | `held/marked-but-sent` `held/in-the-large-view` `held/marked-while-open` | `unseen` |
+| keeps the address of a held picture in what it adds | `held/marked-but-sent` `held/in-the-large-view` `held/marked-while-open` | `unseen` |
+| gives a picture two controls | `look/two-side-by-side` `look/one-picture` | `controls` |
+| names each control with both pictures | `press/names` | `names` |
+| draws a third picture | `look/two-side-by-side` | `places` |
+| opens a second view on top | `press/opens-the-one-pressed` `press/switch` | `views` |
+| draws both pictures in the large view | `press/opens-the-one-pressed` `press/switch` | `largePictures` |
+| gives both descriptions in the large view | `press/opens-the-one-pressed` `press/switch` | `largeLacks` |
+| marks the choices without words | `press/opens-the-one-pressed` `held/in-the-large-view` `loading/second-picture-comes-later` | `choices` |
+| drops a picture whose size it cannot read | `zoom/size-not-readable` | `drawn` `controls` `enlarged` |
+| stretches a picture whose size it cannot read | `zoom/size-not-readable` | `shapes` |
+| offers to enlarge a held picture | `held/in-the-large-view` `held/marked-while-open` | `enlargeControl` |
+| gives one picture the wider column | `look/two-side-by-side` `look/narrow-screen` | `arranged` |
+| stays enlarged after closing | `zoom/opens-whole-again` | `whole` `enlarged` |
+| filters the pictures | `press/opens-the-one-pressed` | `filtered` |
+| moves the pictures on a switch | `motion/reduced` | `moves` |
+| does not enlarge without a readable width | `zoom/size-not-readable` | `enlarged` |
+| stacks the pictures | `look/two-side-by-side` `look/narrow-screen` `look/different-sizes` | `arranged` |
+| swaps the pictures under their words | `look/two-side-by-side` `look/words-and-order-as-written` `held/marked-but-sent` | `files` |
+| shows no sign that a picture opens | `look/two-side-by-side` `fail/one-cannot-load` | `signs` |
+| puts the difference after the pictures | `look/two-side-by-side` | `differenceFirst` |
+| reads its figures only once | `loading/second-picture-comes-later` | `controls` `open` `choices` |
+| writes no words | `look/two-side-by-side` `look/large-text` | `words` |
+| writes Before and After by place | `look/one-picture` `look/words-and-order-as-written` | `words` |
+| puts Before first by its word | `look/words-and-order-as-written` | `words` |
+| leaves a picture out | `look/two-side-by-side` | `drawn` |
+| offers no press | `look/two-side-by-side` `look/one-picture` | `controls` |
+| hides the difference text | `look/two-side-by-side` `plain/without-script` | `text` |
+| is wider than the screen | `look/two-side-by-side` `look/narrow-screen` `look/large-text` | `sideways` |
+| cuts words off at large text | `look/large-text` | `cut` |
+| crops the pictures to one shape | `look/different-sizes` | `shapes` |
+| keeps an empty second place | `look/one-picture` | `places` |
+| takes no room until a picture arrives | `loading/room-is-kept` | `shapes` |
+| names a control by the word alone | `press/names` | `names` |
+| names a control by the description alone | `press/names` | `names` |
+| does not open | `press/small-picture-stays-small` `press/opens-the-one-pressed` `press/one-picture-has-no-switch` `fail/the-other-still-opens` `motion/reduced` | `open` `shown` |
+| leaves the page usable behind the large view | `press/opens-the-one-pressed` | `modal` |
+| always opens the first picture | `press/opens-the-one-pressed` | `shown` `chosen` `largeText` |
+| opens already enlarged | `press/opens-the-one-pressed` | `whole` |
+| leaves the words out of the large view | `press/opens-the-one-pressed` `press/switch` `press/one-picture-has-no-switch` `fail/switch-to-the-failed-one` | `largeText` |
+| has no switch | `press/opens-the-one-pressed` `held/in-the-large-view` `loading/second-picture-comes-later` | `choices` `chosen` |
+| crops the picture in the large view | `press/opens-the-one-pressed` `zoom/back-to-whole` | `whole` |
+| closes on a switch | `press/switch` `fail/switch-to-the-failed-one` | `open` |
+| moves the mark but keeps the picture | `press/switch` `zoom/switch-keeps-size-and-place` | `shown` |
+| keeps the old mark | `press/switch` | `chosen` |
+| keeps the old words | `press/switch` `fail/switch-to-the-failed-one` | `largeText` |
+| offers a switch with one picture | `press/one-picture-has-no-switch` | `choices` |
+| ignores Escape | `close/escape-back-to-the-pressed` | `open` |
+| has no close control | `close/control` | `open` |
+| sends the focus to the picture last shown | `close/escape-back-to-the-pressed` | `focus` |
+| loses the focus | `close/escape-back-to-the-pressed` `close/control` | `focus` |
+| has no control to enlarge | `zoom/enlarge` `motion/reduced` | `enlargeControl` `enlarged` |
+| enlarges too little | `zoom/enlarge` `zoom/switch-keeps-size-and-place` `zoom/tall-page` `motion/reduced` | `enlarged` `ownSize` |
+| stops at twice the width of the whole picture | `zoom/tall-page` | `ownSize` |
+| starts the enlarged picture in its middle | `zoom/tall-page` | `atTop` |
+| draws a small picture larger than it is | `press/small-picture-stays-small` | `drawnLarger` |
+| keeps a picture that is marked as held back while open | `held/marked-while-open` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` |
+| cannot go back to the whole picture | `zoom/back-to-whole` | `enlarged` `whole` |
+| moves the picture by dragging only | `zoom/enlarge` | `movable` |
+| lets the whole large view scroll sideways | `zoom/enlarge` | `sideways` |
+| blocks pinch zoom | `zoom/enlarge` | `pinch` |
+| shows the next picture whole again | `zoom/switch-keeps-size-and-place` | `enlarged` `at` |
+| goes to the top corner on a switch | `zoom/switch-keeps-size-and-place` | `at` |
+| leaves a failed picture without words | `fail/one-cannot-load` | `failed` |
+| says that both failed | `fail/one-cannot-load` `fail/failed-before-the-part-started` | `failed` |
+| takes the word away with the picture | `fail/one-cannot-load` | `words` |
+| offers a press on a failed picture | `fail/one-cannot-load` `fail/failed-before-the-part-started` | `controls` |
+| takes both away when one fails | `fail/one-cannot-load` `fail/the-other-still-opens` | `controls` `open` `shown` |
+| notices only failures after it started | `fail/failed-before-the-part-started` | `failed` `controls` |
+| says nothing in the large view | `fail/switch-to-the-failed-one` | `largeFailed` |
+| drops the place of a held picture | `held/held-back` | `words` `text` |
+| hides the held-back words | `held/held-back` `held/in-the-large-view` | `text` `largeText` |
+| shows the held picture after a switch | `held/in-the-large-view` | `file` |
+| shows a held picture before it has started | `held/without-script` | `drawn` `unseen` |
+| gives the description of a held picture | `held/in-the-large-view` `held/marked-while-open` | `unseen` |
+| opens only by a small button beside the picture | `press/one-picture-has-no-switch` | `open` `shown` |
+| sets the pictures side by side only once it has started | `plain/without-script` | `arranged` |
+| draws an empty picture for a held one | `held/held-back` `held/marked-but-sent` | `drawn` |
+| offers a press on a held picture | `held/held-back` `held/marked-but-sent` | `controls` |
+| shows a picture marked held back | `held/marked-but-sent` | `drawn` `controls` |
+| opens the light file in dark | `theme/dark-file` | `file` |
+| dims the pictures in dark | `theme/dark-file` | `filtered` |
+| opens and enlarges with a movement | `motion/reduced` | `moves` |
+| hides the page until it has drawn | `plain/without-script` | `words` `drawn` `text` |
+| writes the words only by script | `plain/without-script` | `words` |
+
+## Not graded
+
+What the page writes (BA-13): the descriptions, the text of the difference, words that fit, and that no address of a
+held picture stands anywhere in the page. A person checks these.
+
+Also not graded, so a driver's passing run says nothing about them:
+
+- whether the part's own words mean the right thing, and what a screen reader says, after a switch too (BA-6);
+- marks that are not pictures or words, such as an arrow or a badge, and words added beside the part's rules;
+- the name of the large view, and a description given both as the image's text and as words (BA-6);
+- three or more figures, and the warnings to the developer (BA-1);
+- windows of other widths than 320 and 390 (BA-3);
+- that the image is not read beside its control, that the sign stands clear of the picture's detail, and the size of
+  the controls (BA-5);
+- that a failed picture keeps its description on the page, and what the large view offers to press for it (BA-9);
+- movement while the large view closes (BA-12);
+- a change made while the large view is open, other than a picture held back (BA-1);
+- a file that arrives after it failed (BA-9);
+- whether the browser fetched a held file that the page wrote by mistake: the page's HTML asks for it (BA-10).
+
+## Running them against an implementation
+
+The implementation writes one binding: `render` writes the source for its tag and `observe` returns the values above.
+A runner drives each case of the suite and judges it. A JavaScript implementation imports `picturePairSuite` from
+`@webeverything/conformance-vectors`. A runner with a simulated DOM cannot measure sizes or load files; grade these
+cases in a real browser.
