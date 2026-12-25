@@ -25,7 +25,13 @@ export type Fault =
   | 'focusLost' | 'focusLast' | 'focusAlways' | 'goneToFirst' | 'listTop' | 'noScroll' | 'centres' | 'scrollAlways'
   | 'trailDrawn' | 'pageDrawn' | 'onlyJs' | 'textScheme' | 'passwordOnly' | 'cutsName' | 'losesWords' | 'selfLink'
   | 'allRefused' | 'noResolve' | 'emptyLinked' | 'absentSaid' | 'deadLinks' | 'handsPage' | 'sendsAll' | 'fetches'
-  | 'noTrailOrigin' | 'noPageOrigin' | 'hostOnly' | 'addsAndGoesBack';
+  | 'noTrailOrigin' | 'noPageOrigin' | 'hostOnly'
+  | 'noDataForm' | 'emptyOpenId' | 'noOpenId' | 'firstOpenId' | 'noFormProperty' | 'documentOnly'
+  | 'noLoadNotThere' | 'lateLoadIgnored' | 'onlyPromise' | 'onlyAtOnce' | 'throwUncaught' | 'rejectUncaught'
+  | 'noneFails' | 'noneLoads' | 'nodeAsText' | 'neverAborts' | 'allAborted' | 'openNothing' | 'closeCallNothing'
+  | 'closeCallHides' | 'closeCallOne' | 'noMark' | 'noEvents' | 'firstOnly' | 'closeUntold' | 'noBubble'
+  | 'eventAgain' | 'sharedUntold' | 'noPieces' | 'fixedColour' | 'unheard' | 'smallTarget' | 'paleColour'
+  | 'textAsNumber' | 'listPutBack' | 'addsAndGoesBack';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -110,6 +116,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const steps = vector.steps as Step[];
   if (kind.noDrag && steps.some((step) => step.do === 'close' && step.with === 'drag')) return 'not-run';
   if (kind.noDevice && steps.some((step) => step.do === 'dismiss')) return 'not-run';
+  if (kind.readsAhead && steps.some((step) => step.do === 'load')) return 'not-run';
 
   const history: Entry[] = [];
   let at = 0;
@@ -143,16 +150,38 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   let noRows = false;
   let listAtEnd = false;
   let listMoved = false;
+  let readerScrolled = false;
   let rowInSight = true;
   let rowAtEdge = false;
   let resized = false;
   const activated: Array<'trail' | 'page'> = [];
+  let loadGiven = true;
+  let how = 'later';
+  let nodeKept = true;
+  let marked = true;
+  let openedFirst: string | null = null;
+  const reads: Array<{ id: string; aborted: boolean }> = [];
+  const changes: Array<string | null> = [];
+  let told: string | null = null;
+  /** The part gives up every read that is out. */
+  const abort = () => { if (!f('neverAborts')) for (const one of reads) one.aborted = true; };
+  /** Tell the page when another record is shown, or none. */
+  const tellPage = () => {
+    if (shown === told) return;
+    const first = told === null && changes.length === 0;
+    told = shown;
+    if (f('noEvents') || f('noBubble')) return;
+    if (f('firstOnly') && !first) return;
+    if (f('closeUntold') && shown === null) return;
+    changes.push(shown);
+  };
 
   const inPanel = () => ['title', 'note', 'panel-field', 'tool', 'close', 'link', 'back'].includes(focus);
   const rowThere = (id: string) => !noRows && /^\d+$/.test(id) && !removed.has(id);
   /** After closing: where the focus goes, and how far the list scrolls. */
   const returnFocus = (was: string | null) => {
     if (was === null) return;
+    if (readerScrolled && f('listPutBack')) listMoved = true;
     if (!(width < 960 || inPanel() || focus === 'nothing' || f('focusAlways'))) {
       if (f('scrollAlways')) listMoved = true;
       return;
@@ -191,7 +220,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       return (f('anyDifference') || touched.has(name)) && now !== base[i];
     });
   };
-  const hide = () => { shown = title = note = region = contentOf = null; says = null; fresh(); };
+  const hide = () => { abort(); shown = title = note = region = contentOf = null; says = null; fresh(); };
 
   const answer = (id: string, what: string) => {
     if (id !== shown) {
@@ -222,9 +251,23 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     note = region = contentOf = null;
     says = null;
     fresh();
-    if (!f('saysNothing')) tell('loading');
+    if (!f('saysNothing') && !(f('noLoadNotThere') && !loadGiven)) tell('loading');
+    if (!loadGiven) {
+      if (f('noLoadNotThere')) { says = null; tell('not-there'); }
+      return;
+    }
+    abort();
+    reads.push({ id, aborted: f('allAborted') });
     if (mode === 'held') held.push(id);
-    else answer(id, id === 'nobody' ? 'nobody' : mode === 'failing' ? 'failure' : 'record');
+    else if ((how === 'at-once' && f('onlyPromise')) || (how === 'later' && f('onlyAtOnce'))) return;
+    else if (how === 'throw' || how === 'reject') {
+      if (!f(how === 'throw' ? 'throwUncaught' : 'rejectUncaught')) answer(id, 'failure');
+    } else if (how === 'none' || how === 'none-later') {
+      if (!f('noneLoads')) answer(id, f('noneFails') ? 'failure' : 'nobody');
+    } else {
+      if (how === 'later' && f('nodeAsText')) nodeKept = false;
+      answer(id, id === 'nobody' ? 'nobody' : mode === 'failing' ? 'failure' : 'record');
+    }
   };
   const show = (id: string) => {
     const replacing = shown !== null && shown !== id;
@@ -232,7 +275,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     if (!(replacing && f('noTitleOnReplace'))) {
       if ((width < 960 && !f('stayBehind')) || (replacing && inPanel()) || f('titleAlways')) focus = 'title';
     }
-    if (kind.readsAhead && /^\d+$/.test(id)) {
+    if (kind.readsAhead && loadGiven && /^\d+$/.test(id)) {
       if (mode !== 'normal') unread = true;
       answer(id, 'record');
     } else read(id);
@@ -347,6 +390,20 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     if (f('escAsBack')) goBack();
     else guard(leave);
   };
+  /** `open(id)` and `close()` as the page calls them. */
+  const called = (step: Step) => {
+    if (step.call === 'open') {
+      if (f('openNothing')) return;
+      if (shown === null) push(step.id);
+      else history[at].id = step.id;
+      show(step.id);
+    } else if (step.call === 'close') {
+      if (f('closeCallNothing')) return;
+      if (f('closeCallHides')) hide();
+      else if (f('closeCallOne')) goBack();
+      else guard(leave);
+    } else marked = !f('noMark');
+  };
   const open = (id: string | null) => {
     if (id === null) return;
     if (f('listAlone') || blind()) return;
@@ -356,6 +413,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   };
 
   for (const step of steps) {
+    const before = shown;
     switch (step.do) {
       case 'render':
         width = step.width;
@@ -363,18 +421,30 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         prefix = step.prefix ?? 'item-';
         history.push({ id: 'other', q: '' }, entry(step.record ?? null));
         at = 1;
+        loadGiven = step.load !== 'not-yet';
+        if (step.inShadow && f('documentOnly')) marked = false;
         if (kind.listUnderShared && step.record) {
           history[1].id = null;
           history.push(entry(step.record));
           at = 2;
         }
         open(step.record ?? null);
+        if (step.record && f('sharedUntold')) told = shown;
         break;
+      case 'load': how = step.how; break;
+      case 'give-load':
+        if (f('lateLoadIgnored')) break;
+        loadGiven = true;
+        if (shown !== null) read(shown);
+        break;
+      case 'redraw-list': marked = false; break;
+      case 'colour': break;
       case 'choose':
         if ((step.with === 'new-tab' || step.with === 'middle') && !f('takesNewTab')) {
           newTab = f('listAlone') ? null : step.row;
           break;
         }
+        if (steps[0]?.inShadow && f('documentOnly')) break;
         guard(() => row(step.row, step.with));
         break;
       case 'follow':
@@ -420,7 +490,10 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       case 'read-down': break;
       case 'remove-row': removed.add(step.row); break;
       case 'remove-rows': noRows = true; break;
-      case 'scroll-list': listAtEnd = true; break;
+      case 'scroll-list':
+        readerScrolled = true;
+        if (step.by !== 'a-little') listAtEnd = true;
+        break;
       case 'activate': activated.push(step.on); break;
       case 'hover': break;
       case 'forward': {
@@ -463,7 +536,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         break;
       case 'page-sets': note = step.text; break;
       case 'call':
-        if (step.call === 'saved') {
+        if (['open', 'close', 'markRow'].includes(step.call)) called(step);
+        else if (step.call === 'saved') {
           if (f('savedNotHeard')) break;
           if (f('firstStays')) touched.clear();
           else fresh();
@@ -499,6 +573,10 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       case 'scroll-content': scrolled = true; break;
       default: throw new Error(`no step ${step.do}`);
     }
+    if (openedFirst === null) openedFirst = shown;
+    const unchanged = shown !== null && shown === before;
+    tellPage();
+    if (f('eventAgain') && unchanged && (step.do === 'resize' || step.do === 'choose')) changes.push(shown);
   }
   if (unread) return 'not-run';
   if (kind.browserBox && asking && vector.id.startsWith('detail-panel/unsaved/restore-before-confirmation/')) return 'not-run';
@@ -548,8 +626,26 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   };
   const isLinkCase = steps[0]?.record in LINKS;
 
+  const form = shown === null ? 'closed' : width >= 960 ? 'pane' : width >= 700 ? 'drawer' : 'sheet';
+  const elementKeys = {
+    dataForm: f('noDataForm') ? null : form,
+    formProperty: f('noFormProperty') ? null : form,
+    openId: f('noOpenId') ? null : f('firstOpenId') ? openedFirst : shown ?? (f('emptyOpenId') ? '' : null),
+    nodeKept,
+    abortedReads: wanted<string>('abortedReads').filter((id) => reads.some((one) => one.id === id && one.aborted)),
+    liveReads: wanted<string>('liveReads').filter((id) => reads.some((one) => one.id === id && !one.aborted)),
+    changes,
+    pieces: f('noPieces') ? [] : wanted<string>('pieces'),
+    takesColour: !f('fixedColour'),
+    wordsHeard: !f('unheard'),
+    smallTargets: f('smallTarget') ? 1 : 0,
+    lowContrast: f('paleColour') ? 1 : 0,
+    ...(steps[0]?.record === 'numbers' ? { text: f('textAsNumber') ? [] : wanted<string>('text') } : {}),
+  };
+
   return {
     ...linkKeys,
+    ...elementKeys,
     focusOn: /^(row:|title$|note$|list$|nothing$)/.test(focus) ? focus : 'other',
     focusBehind: width < 960 && shown !== null && !inPanel(),
     placeKept: shown !== null && !(resized && f('startsTop')),
@@ -561,7 +657,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     addressRecord: named,
     fragment: named === null ? '' : `${f('noPrefixWritten') ? '' : prefix}${named}`,
     agrees: shown === named,
-    currentRow: shown,
+    currentRow: marked ? shown : null,
     onPageBefore: here() === 'other',
     stepsAdded: at - 1,
     entriesAdded: history.length - 2,
@@ -727,4 +823,39 @@ export const samples: Record<string, Fault> = {
   'the origin of a trail link is not shown': 'noTrailOrigin',
   'the origin of the page link is not shown': 'noPageOrigin',
   'only the host is shown, without scheme and port': 'hostOnly',
+  '`data-form` is not written': 'noDataForm',
+  '`openId` is an empty text when nothing is shown': 'emptyOpenId',
+  '`openId` says nothing': 'noOpenId',
+  '`openId` keeps the record opened first': 'firstOpenId',
+  'the `form` property says nothing': 'noFormProperty',
+  'the list is looked for in the document, not in the panel\'s own tree': 'documentOnly',
+  'with no `load` the part says that there is no record': 'noLoadNotThere',
+  'a `load` given late is not used': 'lateLoadIgnored',
+  'only a promise is read as an answer': 'onlyPromise',
+  'only an answer given at once is read': 'onlyAtOnce',
+  'what `load` throws is not caught': 'throwUncaught',
+  'a failed promise is not caught': 'rejectUncaught',
+  '`null` is taken for a failed read': 'noneFails',
+  '`null` stays at loading': 'noneLoads',
+  'a node is written as its text': 'nodeAsText',
+  'no signal is ever aborted': 'neverAborts',
+  'every signal is aborted': 'allAborted',
+  '`open()` does nothing': 'openNothing',
+  '`close()` does nothing': 'closeCallNothing',
+  '`close()` hides the panel and leaves the address': 'closeCallHides',
+  '`close()` goes back one step only': 'closeCallOne',
+  '`markRow()` does nothing': 'noMark',
+  'no event is sent': 'noEvents',
+  'only the first record is told': 'firstOnly',
+  'closing is not told': 'closeUntold',
+  'the event does not bubble': 'noBubble',
+  'the event is sent again when nothing changes': 'eventAgain',
+  'a record opened by its address is not told': 'sharedUntold',
+  'a piece has no name': 'noPieces',
+  'a colour is written into the part instead of read from its name': 'fixedColour',
+  'the words are drawn but kept from assistive technology': 'unheard',
+  'a control is smaller than the target size': 'smallTarget',
+  'a colour of the part\'s own is too pale': 'paleColour',
+  'a text that looks like a number is written as a number': 'textAsNumber',
+  'the list is put back where it was when the record was opened': 'listPutBack',
 };

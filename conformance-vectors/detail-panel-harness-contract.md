@@ -55,7 +55,9 @@ The driver's author declares these before the run, and reports them with the res
 - the status messages the part can give, each with its kind: `loading`, `not-there`, `failed` or `other`. Somebody else
   checks the list. A message that is heard and is not in it makes the case not graded until it is added.
 - `readsAhead`: whether the part reads a record before it is chosen. A case with a `reading` step has not been run when
-  the part had read, before that step, a record that is chosen after it, and does not read it again after the step.
+  the part had read, before that step, a record that is chosen after it, and does not read it again after the step. The same holds for a case with a `load`
+  step. `api/load-lifecycle/no-load-yet` is run also for a part that reads ahead: with no `load`, nothing can have been
+  read.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before it reads a key.
@@ -85,15 +87,23 @@ The driver's author declares these before the run, and reports them with the res
   on.
 - `forward`: the browser's Forward. With no entry ahead, do nothing and go on.
 - `reload-page`: the browser's reload of the page. Wait until drawn.
+- `load`: from now on the page's `load` answers so: `at-once` (the answer itself), `later` (a promise of it), `throw`
+  (it throws), `reject` (a promise that fails), `none` (`null`), `none-later` (a promise of `null`).
+- `render` with `load: 'not-yet'`: the page gives the part no `load` until the step `give-load`. With `inShadow`, the
+  list and the panel stand in one shadow tree, and `for` names the list there.
+- `redraw-list`: the page draws the same rows anew and does not call the part.
+- `colour`: set the custom property `property` on the panel itself to a colour used nowhere else, then bring the panel to
+  the state declared in `colourShownBy`.
 - `focus`: move the focus `to`: `row:<id>`, `close` (the panel's Close control), `tool` (the `Tool` field in the
   panel), `note` (the `Note` field), `list-tool`, `elsewhere`, `between`, or `nothing` (take it off whatever has it).
 - `read-down`: the noted line stands in the middle of a content long enough that it is out of sight when the content is
-  at its top; where the record's content is shorter, the driver gives it more lines. Scroll over the panel as a reader
+  at its top, at both sizes of the case; where the record's content is shorter, the driver gives it more lines. Scroll over the panel as a reader
   does until that line stands at the top of what scrolls, and note it. With nothing to scroll, the case has not been
   run.
 - `remove-row`, `remove-rows`: the page removes the row `row`, or every row, and draws its list again.
 - `scroll-list`: scroll the list as a reader does to its end. The row of the record shown must then be out of sight;
-  if it is not, the case has not been run.
+  if it is not, the case has not been run. With `by: 'a-little'`, scroll it only so far that it has moved and the whole
+  row of the record shown is still in sight; if that cannot be done, the case has not been run.
 - `activate`: click the words of the trail entry `Jobs` (`on`: `trail`), or the words the panel shows for the record's
   own page (`page`), and press `Enter` on them when they can take the focus. Come back to the panel if the page moved.
 - `hover`: put the pointer on those words and leave it for `shownWithin`.
@@ -105,8 +115,9 @@ The driver's author declares these before the run, and reports them with the res
 - `page-sets`: the page's own script sets the `Note` field to `text`, with no act of the reader.
 - `decide`: press the control of the question that keeps editing (`with`: `keep`) or discards (`discard`). With no
   question on screen, do nothing and go on.
-- `call`: the page tells the part that the text is saved (`call`: `saved`; on the web `saved()`), or asks it to read the
-  record again (`reload`; `reload()`).
+- `call`: the page tells the part that the text is saved (`call`: `saved`; on the web `saved()`), asks it to read the
+  record again (`reload`; `reload()`), to show the record `id` (`open`; `open(id)`), to close (`close`; `close()`), or
+  says that its list is drawn anew (`markRow`; `markRow()`).
 - `reading`: from now on, reads of records are answered at once (`with`: `normal`), held until an `answer-read` step
   (`held`), or fail at once with an ordinary failure (`failing`).
 - `answer-read`: answer every read of record `row` that is held, also one the part has given up on, and any later read
@@ -144,6 +155,27 @@ and a dash is no entry or no page. `{tab}` stands for one tab character.
 | `no-address` | empty | none | empty |
 | `other-port` | `https://sample.example.invalid:8443/a` | - | - |
 
+**For the cases of the element and the shared rules.** The page's `load` can answer in the ways of the `load` step, and
+the driver can see the signal of every read. The page sets no theme and no colours of its own. Two more ids without a
+row: `numbers`, with the title `2026`, the state `007` and a few words of content; and `full` and `bad-link` as above.
+The driver also declares `colourShownBy`: for each colour property, a state of the panel in which the part draws with
+it, as steps.
+
+The pieces and the states in which they are read. A piece is an element with that name in `data-piece`; `detail-panel`
+is the outermost one.
+
+| Piece | Read in |
+|---|---|
+| `detail-panel`, `head`, `title`, `close`, `body`, `trail`, `state`, `page` | a record with all of them (`full`) |
+| `back` | after a link inside |
+| `message` | while the record is being read |
+| `message`, `action` | after a read that failed |
+
+The element that has the name must be what the name says: `title` holds the words of the title, `close` is the Close
+control, `back` the control for the record before, `action` the control that tries again, `body` holds the content,
+`trail`, `state` and `page` hold the trail, the state and the link to the record's page, `message` holds the words said,
+and `head` holds the title and the Close control.
+
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`, judged `exact`, or `deep-equal` for the lists. The driver returns what
@@ -151,6 +183,9 @@ it read, never a value from `expect`. Keys are read after the last step. For a l
 entries that hold, in the expected list's order.
 
 A case that has not been run is reported as not run, with the reason. It never counts as passed.
+
+Where a case expects a step to close the panel (by a control, a key, a call or Back), the driver checks before that step
+that the panel showed a record. If it did not, the case has failed.
 
 | Key | The driver returns |
 |---|---|
@@ -163,7 +198,7 @@ A case that has not been run is reported as not run, with the reason. It never c
 | `listPlace` | `same` when the list is scrolled where it was before the row was activated, else `moved` |
 | `onPageBefore` | whether the browser shows the other page |
 | `stepsAdded` | how many steps of Back lead from the current history entry to the one where the list was opened. Entries that only Forward reaches are not counted, so the length of the history does not give it: read the index of the Navigation API's current entry, or count the steps (not asked after a `back`) |
-| `entriesAdded` | how much the length of the history has grown since the case began: `history.length` after the last step less `history.length` when the list had been opened. The driver begins each case in a new tab. Nothing lies ahead there. Once the length has reached the browser's own upper limit it stops growing, so a case is not run from a history that long. An entry that only Forward reaches is counted: DP-2 and DP-7 let the part add none. A press on a link can be held, so a part that lets it move and goes back has added one |
+| `entriesAdded` | how much the length of the history has grown since the case began: `history.length` after the last step less `history.length` when the list had been opened. The driver begins each case in a new tab. Nothing lies ahead there. Once the length has reached the browser's own upper limit it stops growing, so a case is not run from a history that long. An entry that only Forward reaches is counted: DP-2 and DP-7 let the part add none, and DP-4 none for another row or the control for the record before. A press on a link can be held, so a part that lets it move and goes back has added one |
 | `closeInSight` | whether the whole Close control is inside the window |
 | `sideScroll` | whether the page or the panel scrolls sideways |
 | `cutOff` | whether any text of the panel is cut off and cannot be scrolled to |
@@ -208,7 +243,16 @@ A case that has not been run is reported as not run, with the reason. It never c
 | `referrerBeyondOrigin` | whether the request for it, or the page itself, got more of the referrer than the origin |
 | `requestsToAddress` | how many requests of any kind were made for the hosts of the case's addresses |
 | `originShown` | the list: an entry holds when the panel's visible text contains that origin |
-
+| `dataForm` | the value of the attribute `data-form` on the panel, read from the page |
+| `formProperty`, `openId` | what the element's properties `form` and `openId` give when the page's script reads them |
+| `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
+| `abortedReads`, `liveReads` | the page keeps the signal given with each read; the list: an entry holds when `aborted` is true, or false, on the signal of the read of that record |
+| `changes` | the driver listens for `detail-panel-change` on the document from before the panel is on the page; the whole list of the ids in `detail.id` of the events heard, in order, `null` for none. Unlike the other lists, this one is all that was heard |
+| `pieces` | the list: an entry holds when an element of the panel has that name in `data-piece` and is what the name says (see the pieces above) |
+| `takesColour` | whether the colour of the `colour` step is drawn: found in a picture of the panel and what it draws behind itself, or as a computed value on something that shows it (text with letters; a background with a size; a border or outline with a width and a style). A listed property for which the author can declare no state gives `false` |
+| `wordsHeard` | whether the words the panel says (for a refused link, for a missing value) are there, in sight (the element that holds them has a size, is not hidden and is not clipped away) and in the browser's accessibility tree; `false` when there are no such words |
+| `smallTargets` | the driver takes all that the part draws and a reader can press or focus, the Close control among them (if Close is not found, the case has failed), and measures each box: how many are smaller than 24 by 24 CSS pixels and meet none of the exceptions of WCAG 2.2 2.5.8. In `targets-of-the-question` the two controls of the question must be found instead, and Close is measured only if it can be pressed then. With `browserBox` the two controls are the browser's and are not measured: the driver measures what the part draws once it has kept editing, Close among them |
+| `lowContrast` | for each piece of text in the panel, the contrast of its colour with what is behind it, from computed colours or a picture: how many are under 4.5 to 1, or under 3 to 1 for large text (WCAG 2.2 1.4.3). As there, the text of a control that is not active, and of a logo, is not counted |
 ## A faulty sample for each case
 
 Prove the driver before its results are used: each sample below MUST fail its case, for the reason given. Also,
@@ -440,6 +484,76 @@ As above. A list key is broken when an expected entry doesn't hold.
 | the origin of the page link is not shown | `links/foreign-address-shown/trail-and-page` | `originShown` |
 | only the host is shown, without scheme and port | `links/foreign-address-shown/trail-and-page`, `links/foreign-address-shown/other-port` | `originShown` |
 
+### The cases of the element and the shared rules
+
+As above.
+
+| Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
+|---|---|---|
+| the list is put back where it was when the record was opened | `focus/preserve-and-scroll-only-if-needed/list-stays-on-close`, `focus/preserve-and-scroll-only-if-needed/list-stays-on-back` | `listUnmoved` |
+| closing leaves the focus on nothing | `focus/preserve-and-scroll-only-if-needed/list-stays-on-close` | `focusOn` |
+| closing does not close the panel | `focus/preserve-and-scroll-only-if-needed/list-stays-on-close` | `shown` |
+| Back leaves the panel as it is | `focus/preserve-and-scroll-only-if-needed/list-stays-on-back` | `shown` |
+| `data-form` is not written | `api/binding-and-reflected-state/before-a-record`, `api/binding-and-reflected-state/pane`, `api/binding-and-reflected-state/drawer`, `api/binding-and-reflected-state/sheet`, `api/binding-and-reflected-state/after-a-change-of-size`, `api/binding-and-reflected-state/after-closing` | `dataForm` |
+| `openId` is an empty text when nothing is shown | `api/binding-and-reflected-state/before-a-record`, `api/binding-and-reflected-state/after-closing`, `api/methods-and-row-refresh/close` | `openId` |
+| `openId` says nothing | `api/binding-and-reflected-state/pane`, `api/binding-and-reflected-state/drawer`, `api/binding-and-reflected-state/sheet`, `api/methods-and-row-refresh/open`, `api/methods-and-row-refresh/open-another` | `openId` |
+| `openId` keeps the record opened first | `api/binding-and-reflected-state/after-a-link`, `api/methods-and-row-refresh/open-another` | `openId` |
+| a link inside leaves the record in the panel | `api/binding-and-reflected-state/after-a-link` | `shown` |
+| the `form` property says nothing | `api/binding-and-reflected-state/pane`, `api/binding-and-reflected-state/drawer`, `api/binding-and-reflected-state/sheet`, `api/binding-and-reflected-state/after-a-change-of-size` | `formProperty` |
+| the list is looked for in the document, not in the panel's own tree | `api/binding-and-reflected-state/list-in-the-same-tree` | `currentRow` |
+| a row chosen shows another record than its own | `api/binding-and-reflected-state/list-in-the-same-tree` | `shown` |
+| with no `load` the part says that there is no record | `api/load-lifecycle/no-load-yet` | `stillLoading`, `statusHas` |
+| a `load` given late is not used | `api/load-lifecycle/load-given-late` | `contentOf`, `stillLoading` |
+| only a promise is read as an answer | `api/load-lifecycle/answer-at-once` | `contentOf`, `stillLoading` |
+| only an answer given at once is read | `api/load-lifecycle/answer-later` | `contentOf`, `stillLoading` |
+| what `load` throws is not caught | `api/load-lifecycle/a-throw` | `saysFailed`, `stillLoading` |
+| a failed promise is not caught | `api/load-lifecycle/a-reject` | `saysFailed`, `stillLoading` |
+| `null` is taken for a failed read | `api/load-lifecycle/none`, `api/load-lifecycle/none-later` | `saysNotThere` |
+| `null` stays at loading | `api/load-lifecycle/none`, `api/load-lifecycle/none-later` | `stillLoading`, `saysNotThere` |
+| a node is written as its text | `api/load-lifecycle/answer-later` | `nodeKept` |
+| the record's own content is left out | `api/load-lifecycle/answer-later` | `contentOf` |
+| no signal is ever aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-on-close` | `abortedReads` |
+| every signal is aborted | `api/load-lifecycle/abort-on-another-row` | `liveReads` |
+| `open()` does nothing | `api/methods-and-row-refresh/open`, `api/methods-and-row-refresh/open-another` | `shown`, `openId` |
+| `close()` does nothing | `api/methods-and-row-refresh/close` | `shown`, `openId` |
+| `close()` hides the panel and leaves the address | `api/methods-and-row-refresh/close` | `addressRecord` |
+| `close()` goes back one step only | `api/methods-and-row-refresh/close-leaves-no-step` | `onPageBefore` |
+| `markRow()` does nothing | `api/methods-and-row-refresh/mark-row` | `currentRow` |
+| no event is sent | `api/change-event/closed` | `changes` |
+| only the first record is told | `api/change-event/another-row`, `api/change-event/back` | `changes` |
+| closing is not told | `api/change-event/closed` | `changes` |
+| the event does not bubble | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
+| the event is sent again when nothing changes | `api/change-event/same-row-again`, `api/change-event/change-of-size` | `changes` |
+| a record opened by its address is not told | `api/change-event/shared-address` | `changes` |
+| a piece has no name | `api/styling-contract/pieces-of-a-record`, `api/styling-contract/pieces-after-a-link`, `api/styling-contract/pieces-while-loading`, `api/styling-contract/pieces-after-a-failure` | `pieces` |
+| a colour is written into the part instead of read from its name | `api/styling-contract/color-text`, `api/styling-contract/color-muted`, `api/styling-contract/color-surface`, `api/styling-contract/color-border`, `api/styling-contract/color-border-strong`, `api/styling-contract/color-primary`, `api/styling-contract/color-focus` | `takesColour` |
+| the words are drawn but kept from assistive technology | `shared/plain-parts-and-record-rules/words-heard-refused-link`, `shared/plain-parts-and-record-rules/words-heard-no-value` | `wordsHeard` |
+| a control is smaller than the target size | `shared/plain-parts-and-record-rules/targets-of-a-record`, `shared/plain-parts-and-record-rules/targets-after-a-link`, `shared/plain-parts-and-record-rules/targets-after-a-failure`, `shared/plain-parts-and-record-rules/targets-of-the-question` | `smallTargets` |
+| a colour of the part's own is too pale | `shared/plain-parts-and-record-rules/contrast-of-a-record`, `shared/plain-parts-and-record-rules/contrast-after-a-failure` | `lowContrast` |
+| a text that looks like a number is written as a number | `shared/plain-parts-and-record-rules/text-written-as-given` | `text` |
+| a page opened on a record's address shows the list alone | `shared/plain-parts-and-record-rules/targets-of-a-record`, `shared/plain-parts-and-record-rules/contrast-of-a-record` | `shown` |
+| a link inside leaves the record in the panel | `shared/plain-parts-and-record-rules/targets-after-a-link` | `shown` |
+| a failed read stays at loading | `shared/plain-parts-and-record-rules/targets-after-a-failure`, `shared/plain-parts-and-record-rules/contrast-after-a-failure` | `saysFailed` |
+| the part does not ask, and takes the record away | `shared/plain-parts-and-record-rules/targets-of-the-question` | `asking` |
+
+## Words: for a reader
+
+Beyond what the keys `saysNotThere`, `saysFailed`, `saysNotAllowed` and `saysNoValue` ask a person once, what the part's
+own words mean is not graded by any case. A person, or a check of the language, answers these, and the
+answers are reported apart, with the words read, their language, who or what read them and the date. A question with no
+answer is reported as not checked. No result of the cases counts as an answer.
+
+1. While a record is being read: do the words say that it is still coming?
+2. For a record that does not exist: do they say that there is no such record, and not that reading failed?
+3. After a failed read: do they say that it could not be read, and not that there is no such record?
+4. Does the control that tries again say that it tries again?
+5. For a refused link: do the words say that the link is not allowed?
+6. For a missing value: do they say that there is no value, and not that it is hidden or not known?
+7. For unsaved text: does the question say that there is unsaved text, and does each control say which keeps it and which
+   discards it?
+8. Do the names of the Close control and of the control for the record before say what each does?
+9. Are all of these in the page's language, or marked with their own (RV-11)?
+
 ## Not graded
 
 The cases still to come are listed in the backlog item "Detail panel: the conformance cases still to come"
@@ -449,9 +563,9 @@ A platform's own Back that closes a dialog without moving the history (DP-6), an
 need a real device or emulator. Until one has run them, report their cases as not checked; closing the dialog from a
 script shows what the implementation does with such a close, not that a device sends it.
 
-**Written, not yet proven.** The cases of DP-2 to DP-9 and RV-6 to RV-8 above (`address/`, `history/`, `closing/`,
-`unsaved/`, `loading/`, `content/`, `size/`, `focus/`, `links/`, those with a third part in their name) count only once
-a driver has shown that each of their faulty samples fails them. Until then report them apart.
+**Written, not yet proven.** The cases above whose name has a third part (`address/`, `history/`, `closing/`,
+`unsaved/`, `loading/`, `content/`, `size/`, `focus/`, `links/`, `api/`, `shared/`) count only once a driver has shown
+that each of their faulty samples fails them. Until then report them apart.
 
 What the browser alone decides is not the part's to answer for, and no case asks for it: which of a key event and a
 close request the browser sends, and whether it lets the page stop a second one; and that entries ahead are dropped when
@@ -462,7 +576,10 @@ The rules do not decide these, so no case asks for them:
 - the words of the question, of loading, of a failed read, of not there and of a missing value;
 - in which order the title and the state stand, and where `Close` stands;
 - how long a read may take before the words for loading appear, within `shownWithin`;
-- what `reload()` does when nothing is unsaved, and whether the part gives up a late read (its signal);
+- what `reload()` does when nothing is unsaved;
+- whether `open()` adds a step or writes the address, whether `close()` asks about unsaved text, and what `form` says
+  while nothing is shown;
+- which part of the panel is drawn with which colour property;
 - whether a record that could not be read, or is not there, keeps the row's words as its title;
 - how a page marks a missing value inside its own content, and a missing trail or title;
 - whether a part holds a move or restores it when the history has already moved;
@@ -500,17 +617,23 @@ These have no vector here either, so a passing run says nothing about them:
   nowhere; a trail entry with an empty text; `false` and link objects (the answer's fields take an address as a text);
   the warning for a text that names another address; where beside its link an origin stands; the origin of a link to
   the page's own origin;
-- **shared rules:** PP-3 to PP-5 and RV-11;
-- **the element:** its attributes, properties, calls, event, pieces and custom properties, and the other ways `load`
-  can answer;
-- **words:** whether they mean the right thing.
+- **shared rules:** of PP-3, what it asks of the page and the hidden name; of PP-4, platforms without CSS pixels and
+  what a theme asks beyond the minimum; of PP-5, a second set of colours for dark and contrast other than of text; of
+  RV-11, the forms of numbers and dates (the panel takes only texts, written as given) and the language of the part's
+  words (see "Words: for a reader"). The suites of the plain parts grade none of this on the panel: each builds its own
+  part alone;
+- **the element:** the `title`, `trail`, `state` and `page` of an answer beyond what the cases above read; a `trail`
+  entry that leads nowhere; what the three sizes' custom properties do (group 6);
+- **words:** whether they mean the right thing: see "Words: for a reader".
 
 ## On another platform
 
 `addressRecord`, `stepsAdded`, `entriesAdded`, `onPageBefore`, `fragment`, `filterInAddress`, `newTab` and `agrees` are read from the
 web's address, history and tabs, `currentRow` from a web
 attribute, and `form` names the web's three forms. `noElementFromText`, `unsafeLinks`, `linkAddresses`,
-`unlinkedWords`, `openerAtTarget`, `referrerBeyondOrigin` and `requestsToAddress` read the web's elements and requests. A driver
+`unlinkedWords`, `openerAtTarget`, `referrerBeyondOrigin`, `requestsToAddress`, `dataForm`, `formProperty`, `openId`,
+`changes`, `pieces`, `takesColour`, `nodeKept`, `abortedReads` and `liveReads` read the web's elements, requests and
+signals. A driver
 elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
 graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the
 vector.
