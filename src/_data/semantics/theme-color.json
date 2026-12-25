@@ -1,0 +1,5 @@
+{
+  "term": "Theme Color",
+  "definition": "Which color scheme (light or dark) a product shows, and whether the person, the product or the device decides it. Not the <code>theme-color</code> meta element, which only names a color for the browser's own bar.",
+  "usage": "Standardized by <a href=\"/intents/theme-color/\">Theme Color Intent</a>."
+}

@@ -516,3 +516,14 @@ One line per class: either the handling, or `n/a: <why>`.
 7. **Who wrote it** — n/a: this follow-up opens no new case of this class.
 
 ~~~~
+
+## Still missing (checked 2026-12-25)
+
+Shipped: dismissal (https://github.com/chalbert/plateau-app/pull/194), deep links (/pull/217; plateau:tests/e2e/wip-deeplink.spec.ts). Missing: 5593 (links resolve on sample data: plateau:src/wip/glance/glance-mount.ts:240), 4007 plan steps, 4057 Fleet panel, 4997 zoom lock, 4984 sideways overscroll, 4996 discard, 5377 navigation, 3736 tables not verified, 4901 phone Flow.
+
+## Ready to start (2026-12-25)
+
+- Gets: A shared link opens the right item on real data, not sample data. On a phone the page does not zoom-lock or slide sideways. You can move between the two work views.
+- Files: plateau:src/wip/glance/glance-mount.ts, plateau:src/wip/, plateau:index.html, plateau:tests/e2e/wip-deeplink.spec.ts
+- Test: A link followed before live data arrives resolves after it arrives; phone-size browser check for sideways scroll and navigation.
+- Waits for: Nothing for 5593, 4997, 4984 and 5377. Phone Flow waits on 4894 and 4900. New work goes into the new shell, not the old work view.

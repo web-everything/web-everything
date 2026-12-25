@@ -18,3 +18,14 @@ Operator, 2026-10-01: "PR size is probably a policy that Plateau should be able 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Still missing (checked 2026-12-25)
+
+A non-test line limit is enforced (we:scripts/lib/pr-size-admission.mjs, we:scripts/pr-size-settings.json, we:scripts/pr-land.mjs:108). Missing: max files and areas, per-project and per-risk defaults, split rule at prepare, applied limit recorded per run, shown and edited in Plateau.
+
+## Ready to start (2026-12-25)
+
+- Gets: A job too big in files, lines or areas is split or refused before it starts, and you can see which limit applied.
+- Files: we:scripts/lib/pr-size-settings.mjs, we:scripts/lib/pr-size-admission.mjs, we:scripts/pr-size-settings.json, we:skills-src/conveyor/prepare-item-worker-brief.md, a settings view in plateau-app (not yet chosen)
+- Test: Extend we:scripts/lib/__tests__/pr-size-admission.test.mjs with file and area limits, per-project defaults and a split case shaped like the 63-file pull request.
+- Waits for: Decisions rules it (split or refuse, and the limits). The designer review policy page and Longshore policy work touch it.

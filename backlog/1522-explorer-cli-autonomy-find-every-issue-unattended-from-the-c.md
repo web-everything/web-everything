@@ -65,3 +65,7 @@ code-path refs repointed to `plateau-app:tools/explorer/`.
   [we:reports/2026-07-01-program-explorer-cli-autonomy.md](../reports/2026-07-01-program-explorer-cli-autonomy.md).
   **Next run:** build the issue-class residuals (keyboard/form/link/perf/RTL/hover first), then re-measure
   against the 30-element goal-set.
+
+## Stays open (checked 2026-12-25)
+
+A standing program that a person gets an unattended find-every-issue explorer from (plateau:tools/explorer/), with one child (1805) still parked.

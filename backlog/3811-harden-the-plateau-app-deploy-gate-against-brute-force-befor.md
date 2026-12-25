@@ -81,3 +81,7 @@ Plateau's new automated throttle/session tests pass, real preview evidence demon
 Parked 2026-11-22 (plateau ruling, master plan). Unpark when: before any external user gets access (first customer or public beta).
 
 Gate card: 8694 (First external access (beta) release gate) refuses outside access while this card is not resolved. Unpark when the first-external-access gate card is scheduled.
+
+## Still missing (checked 2026-12-25)
+
+Code merged: https://github.com/chalbert/plateau-app/pull/193 (plateau:worker.js:81, :95, :470, :488; plateau:scripts/worker-gate.test.mjs). Missing: recorded proof on a real preview of lockout, recovery and single-session revoke; secret setup not verified.

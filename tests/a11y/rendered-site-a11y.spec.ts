@@ -94,7 +94,15 @@ for (const { path, modes } of MODE_PAGES) {
       // The click must work, or the scan below would see the first pane again.
       const panes = await page.locator(`[data-mode-content][data-mode="${mode}"]`).all();
       expect(panes.length, `${path} has one ${mode} pane for each tab`).toBe(tabs.length);
-      for (const pane of panes) await expect(pane).toHaveCSS('display', 'block');
+      for (const pane of panes) {
+        await expect(pane).toHaveCSS('display', 'block');
+        // axe leaves out what `visibility: hidden` covers, and a pane left open is not the chosen one.
+        await expect(pane).toBeVisible();
+        const id = await pane.getAttribute('data-mode-content');
+        const siblings = await page.locator(`[data-mode-content="${id}"]:not([data-mode="${mode}"])`).all();
+        expect(siblings.length, `${path} has other panes beside ${mode}`).toBeGreaterThan(0);
+        for (const sibling of siblings) await expect(sibling).toBeHidden();
+      }
 
       const { violations } = await new AxeBuilder({ page })
         .include('.mode-selector-container')

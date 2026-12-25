@@ -3,10 +3,13 @@ bornAs: xx03ak0
 kind: story
 size: 3
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2726"]
 scope: ["plateau-app:src/feature-tracker/markers-shiplog.ts", "plateau-app:src/feature-tracker/markers-shiplog.css"]
 dateOpened: "2026-07-27"
+closedReason: duplicate
+closedInto: "2728"
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -26,3 +29,7 @@ F9; M28–M31 (+M32 spec); M33.
 
 ## Acceptance
 Ship-log rows reflect slice pass/pend/fail; the generic fallback renders for non-visual/non-build kinds; matches baseline in both themes.
+
+## Merged (2026-12-25)
+
+Merged into 2728, a step of the redrawn feature screen. Its demands are kept there.

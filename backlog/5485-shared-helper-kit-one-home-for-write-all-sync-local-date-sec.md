@@ -3,10 +3,12 @@ bornAs: xgwmxd4
 kind: story
 size: 5
 parent: "5488"
-status: open
+status: closed
 blockedBy: ["5482"]
 scope: ["we:scripts/kit/**", "we:scripts/lib/write-all-sync.mjs", "we:scripts/lib/local-date.mjs", "we:scripts/lib/secret-scrub.mjs", "we:scripts/lib/under-test.mjs"]
 dateOpened: "2026-10-08"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -23,3 +25,14 @@ About 650 lines of tiny helpers are imported by every group (write-all-sync has 
 ## Non-goals
 
 - [N1] Rewriting every importer now; old paths stay as forwarding files until the package move.
+
+## Ready to start (2026-12-25)
+
+- Gets: one home for the small helpers every group imports, so the standards package can take them without the delivery code.
+- Files: we:scripts/kit/ (new), we:scripts/lib/write-all-sync.mjs, we:scripts/lib/local-date.mjs, we:scripts/lib/secret-scrub.mjs, we:scripts/lib/under-test.mjs
+- Test: a unit test imports each helper from the new and old path and gets the same function; the kit imports only itself and Node built-ins; the boundary count drops.
+- Waits for: 5482, and the same check on 5488.
+
+## Closed (2026-12-25)
+
+Standards decision D1 (2026-11-21) builds the engine new in Longshore's own repository, and the old delivery code here is frozen until it is deleted. This would rebuild code that is going away.

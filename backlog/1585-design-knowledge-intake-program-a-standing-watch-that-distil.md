@@ -24,3 +24,7 @@ Bootstrap slices, mirroring the keystone program #1257's L0→L1 spin-off of #12
 ## Review log
 
 - **2026-06-22 — first run (L0→L1, front-A bootstrap).** Built the front-A conformance arm (#1586): the corpus ledger `we:src/_data/designKnowledgeWatch.json` seeded with the obvious authoritative set at provisional equal weight — `nielsen-heuristics` (guideline) · `apple-hig` (guideline) · `w3c-apg` (standard) · `uicrit-uist24` (peer-reviewed) — and `computeDesignKnowledgeConformance()` wired into `check:standards` as a NUDGE counting admitted sources not yet distilled into the #1034 rubric (4/4 pending at seed, same posture as #1267's `registered:false` rows). Distillation is tracked by #1589 (blockedBy the #1588 admission/credibility-weight decision). Front-B source-discovery sweep not yet built (later L1 slice). **Next run:** ratify #1588 (admission + credibility-weight criteria), then run #1589 to distill the seed set and flip its `distilledInto` rows; re-sweep for newly-admitted authoritative sources (idempotent).
+
+## Still missing (checked 2026-12-25)
+
+Children 1586-1589, 1591, 1592, 1626 resolved; 3116 open.

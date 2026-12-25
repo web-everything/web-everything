@@ -3,7 +3,10 @@ bornAs: xxw5762
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "6199"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/4425-file-the-prevention-guard-s-owed-by-chalbert-web-everything.md"]
 dateOpened: "2026-10-10"
 tags: []
@@ -41,3 +44,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #6199, which carries this card's point.

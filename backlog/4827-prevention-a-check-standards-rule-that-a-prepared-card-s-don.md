@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "6697"
+closedInto: "5473"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/4815-a-not-real-ruling-on-a-tool-less-juror-finding-ends-the-revi.md"]
 dateOpened: "2026-10-02"
@@ -28,4 +28,4 @@ Hint: a card that loosens a refusal needs two Must lines — what happens on err
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #6697, which applies the planning rule this item asks for.
+Merged into #5473, which applies the planning rule this item asks for.

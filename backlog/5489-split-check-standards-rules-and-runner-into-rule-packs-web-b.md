@@ -3,10 +3,12 @@ bornAs: xqpz3zp
 kind: story
 size: 8
 parent: "5488"
-status: open
+status: closed
 blockedBy: ["5482"]
 scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/check-standards.mjs", "we:scripts/conformance/**", "we:scripts/__tests__/check-standards*.test.mjs"]
 dateOpened: "2026-10-08"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -24,3 +26,14 @@ Cut the biggest tangle in place: we:scripts/check-standards-rules.mjs (4,446 lin
 ## Non-goals
 
 - [N1] Moving packs to another repo or package (the runner slice and the package move do that).
+
+## Ready to start (2026-12-25)
+
+- Gets: the web rules of the standards check can run and later ship on their own.
+- Files: we:scripts/check-standards-rules.mjs, we:scripts/check-standards.mjs, we:scripts/conformance/ (new), we:scripts/__tests__/ (check-standards tests)
+- Test: check:standards output is the same before and after (recorded snapshot); the web pack imports nothing from delivery code.
+- Waits for: 5482, and the same check on 5488.
+
+## Closed (2026-12-25)
+
+Standards decision D1 (2026-11-21) builds the engine new in Longshore's own repository, and the old delivery code here is frozen until it is deleted. This would rebuild code that is going away.

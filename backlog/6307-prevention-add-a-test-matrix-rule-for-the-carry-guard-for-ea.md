@@ -14,7 +14,7 @@ tags: []
 Filed mechanically ON APPROVAL (operator rule, 2026-09-27 — "prevention outstanding should be filed by default on approval") — this accept verdict named the guard(s) below as owed. None of them blocked the approval; the debt is tracked here instead:
 1. `we:scripts/operations/review-job.mjs:752` — Add a test-matrix rule for the carry guard: for each evidence source (posted, saved, both, neither), assert carry or no-carry. The cheapest durable form is a table-driven test in we:review-job-rebase-carry.test.mjs.
 
-Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 2 → #5605.
+Already tracked on open cards (recorded there as "Also raised by", not refiled): finding 2 → #5360.
 
 Idempotency key (do not edit): approval-prevention-key:web-everything/web-everything#5551@baf3044e5567c83deadf107c288c4f8617b86039
 

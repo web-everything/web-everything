@@ -96,3 +96,7 @@ Run the four scoped product suites, the existing WIP view/live/model regression 
 - `git diff --check` passed; only this card is modified. No implementation, commit, push or PR was made.
 
 Owner (backlog review 2026-12-24): Plateau.
+
+## Stays open (checked 2026-12-25)
+
+A person would get a checked list of every state of the progress screen, including error and slow-loading ones, and no progress-view case registry exists in plateau:src/wip.

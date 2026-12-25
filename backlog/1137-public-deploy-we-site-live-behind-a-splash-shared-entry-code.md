@@ -83,3 +83,7 @@ records why rather than forcing one.
 Steps 4-5 are the only code-shaped part (a `we:wrangler.toml` diff), and they're a one-line-plus-domain-name
 change that can't be written correctly ahead of knowing the domain is actually live in Cloudflare — so
 there's nothing to stage now beyond this runbook.
+
+## Still missing (checked 2026-12-25)
+
+Gated site shipped; missing the domain switch and workers_dev=false (we:wrangler.toml:20 is still true). Human step.

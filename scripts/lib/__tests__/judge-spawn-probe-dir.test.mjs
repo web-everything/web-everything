@@ -14,9 +14,11 @@ import { markWorkerEnv } from '../../operations/session-role.mjs';
 import workerSource from '../../operations/session-role.mjs?raw';
 import accountSource from '../claude-account.mjs?raw';
 import { sanitizeSpawnEnv } from '../gh-app-shim.mjs';
+import { scrubInheritedGitEnv } from '../lane-git-hardening.mjs';
+import gitHardeningSource from '../lane-git-hardening.mjs?raw';
 import source from '../judge-spawn.mjs?raw';
 import { scanScope } from '../repo-scan-tests.mjs';
-import { CONSTELLATION_REPOS } from '../constellation-repos.mjs';
+import { CONSTELLATION_REPOS, PENDING_REPOS } from '../constellation-repos.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
 
 // Import actual module text in a fixture tree. Its dependency ports cannot consult host settings,
@@ -39,9 +41,11 @@ function sourceFixture(root, moduleSource, { failAttribution = false } = {}) {
     accounts: { fixture: { configDir: '/unused' } }, daemons: {}, enforce: true, '*': 'refuse',
   }));
   writeFileSync(join(lib, 'gh-app-shim.mjs'), `export const sanitizeSpawnEnv = ${sanitizeSpawnEnv.toString()};`);
+  writeFileSync(join(lib, 'lane-git-hardening.mjs'), gitHardeningSource);
   writeFileSync(join(lib, 'provider-quota-hold.mjs'), 'export const quotaHoldRow = () => null;');
   writeFileSync(join(lib, 'bounded-child.mjs'), 'export const killProcessTree = () => []; export const listMarkedPids = () => [];');
-  writeFileSync(join(lib, 'constellation-repos.mjs'), `export const CONSTELLATION_REPOS = ${JSON.stringify(CONSTELLATION_REPOS)};`);
+  writeFileSync(join(lib, 'constellation-repos.mjs'), `export const CONSTELLATION_REPOS = ${JSON.stringify(CONSTELLATION_REPOS)};
+    export const PENDING_REPOS = ${JSON.stringify(PENDING_REPOS)};`);
   return join(lib, 'judge-spawn.mjs');
 }
 
@@ -63,9 +67,10 @@ function loadJudge({ root, driver, processPort, failAttribution = false, compile
       map: { accounts: { fixture: { configDir: join(root, 'unused') } }, daemons: {}, enforce: true, '*': 'refuse' },
     }) },
     './gh-app-shim.mjs': { sanitizeSpawnEnv },
+    './lane-git-hardening.mjs': { scrubInheritedGitEnv },
     './provider-quota-hold.mjs': { quotaHoldRow: () => null },
     './bounded-child.mjs': {}, // used only when a juror with a real pid is stopped
-    './constellation-repos.mjs': { CONSTELLATION_REPOS },
+    './constellation-repos.mjs': { CONSTELLATION_REPOS, PENDING_REPOS },
   };
   Object.assign(processPort, { cwd: () => driver, execPath: join(root, 'fake-node'), env: {}, stderr: { write() {} } });
   const module = { exports: {} };
@@ -166,6 +171,231 @@ describe('PR-bound juror probe directories', () => {
       const run = fakeSpawn(); log.mockClear(); const req = { ...request, probeRepo, spawnFn: run.spawnFn };
       await judge.judgeSpawn(req); unchanged(run.calls[0], req, 'not-we-repo');
     }
+  });
+  const others = [CONSTELLATION_REPOS['plateau-app'].slug, CONSTELLATION_REPOS.frontierui.slug, PENDING_REPOS.longshore.slug];
+  it.each(others)('a juror of %s gets its own folder and the copied-tree rule', async (probeRepo) => {
+    await judge.judgeSpawn({ ...request, probeRepo });
+    const dir = fake.calls[0].opts.env.TMPDIR;
+    expect(basename(dir)).toMatch(/^rev7702\./);
+    expect(fake.calls[0].opts.env).toEqual({ A: '1', TMPDIR: dir, TMP: dir, TEMP: dir, WE_CONVEYOR_WORKER: '1' });
+    expect(JSON.parse(readFileSync(join(dir, '.we-probe.json'), 'utf8')).repo).toBe(probeRepo);
+    expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_COPIED_DIR_RULE);
+  });
+  it('the copied-tree rule keeps the folder sentence and leaves the git-clone recipe out', () => {
+    const [folder] = judge.PROBE_DIR_RULE.split('\n\n');
+    expect(judge.PROBE_COPIED_DIR_RULE.startsWith(`${folder}\n\nONE TREE FOR PLANTED ERRORS.`)).toBe(true);
+    expect(judge.PROBE_COPIED_DIR_RULE).toContain('cp -c -R . "$TMPDIR/tree.part" && mv "$TMPDIR/tree.part" "$TMPDIR/tree"');
+    for (const text of ['passed without it', 'build again after the return', 'do not use the tree']) expect(judge.PROBE_COPIED_DIR_RULE).toContain(text);
+    for (const text of ['git clone', 'review-copy', 'probe.sh', 'rm -']) expect(judge.PROBE_COPIED_DIR_RULE).not.toContain(text);
+  });
+  it('the copied-tree folder rule is pinned, byte for byte', () => {
+    expect(crypto.createHash('sha256').update(judge.PROBE_COPIED_DIR_RULE).digest('hex')).toBe('649abc87069134517c9ab55aec4263165e377cb6bad26e7d346da996c6e6706b');
+  });
+  it.each([CONSTELLATION_REPOS.we.slug, ...others])('scratch-tree reviewer %s clears inherited Git repository overrides', async (probeRepo) => {
+    const overrides = {
+      GIT_DIR: join(cwd, '.git'), GIT_WORK_TREE: cwd, GIT_COMMON_DIR: join(cwd, '.git'),
+      GIT_INDEX_FILE: join(cwd, '.git', 'index'), GIT_OBJECT_DIRECTORY: join(cwd, '.git', 'objects'),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: join(cwd, '.git', 'objects'),
+      GIT_SHALLOW_FILE: join(cwd, '.git', 'shallow'), GIT_GRAFT_FILE: join(cwd, '.git', 'info', 'grafts'),
+      GIT_CONFIG: join(cwd, '.git', 'config'), GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.worktree', GIT_CONFIG_VALUE_0: cwd,
+      GIT_CONFIG_PARAMETERS: "'core.worktree=original-lane'",
+      GIT_IMPLICIT_WORK_TREE: '0', GIT_PREFIX: 'original/subdir/', GIT_INTERNAL_SUPER_PREFIX: 'original/',
+      GIT_CONFIG_GLOBAL: join(cwd, 'global-config'), GIT_CONFIG_SYSTEM: join(cwd, 'system-config'),
+      GIT_CONFIG_KEY_99: 'core.worktree', GIT_CONFIG_VALUE_99: cwd,
+      GIT_NAMESPACE: 'original', GIT_CEILING_DIRECTORIES: cwd, GIT_DISCOVERY_ACROSS_FILESYSTEM: '1',
+      GIT_QUARANTINE_PATH: join(cwd, 'objects'), GIT_REF_PARANOIA: '0', GIT_REFERENCE_BACKEND: 'files',
+      GIT_REPLACE_REF_BASE: 'refs/original/', GIT_ATTR_SOURCE: 'original',
+    };
+    const env = Object.freeze({ ...request.env, ...overrides, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
+      GIT_ALLOW_PROTOCOL: 'file' });
+    const run = fakeSpawn(['bad', 'ok']);
+    await judge.judgeSpawn({ ...request, probeRepo, env, spawnFn: run.spawnFn, retries: 1 });
+    expect(run.calls).toHaveLength(2);
+    for (const call of run.calls) {
+      const childEnv = call.opts.env;
+      expect(Object.fromEntries(Object.entries(childEnv).filter(([key]) => key in overrides))).toEqual({});
+      expect(childEnv).toMatchObject({ A: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
+        GIT_ALLOW_PROTOCOL: 'file' });
+      expect(prompt(call)).toContain('ONE TREE FOR PLANTED ERRORS.');
+    }
+    expect(env).toMatchObject(overrides);
+  });
+  it.each(['unrelated repository', 'allocation failure', 'no shell'])('a reviewer without a scratch-tree rule keeps its Git environment: %s', async (reason) => {
+    const env = { ...request.env, GIT_DIR: join(cwd, '.git'), GIT_WORK_TREE: cwd };
+    const overrides = reason === 'unrelated repository' ? { probeRepo: 'foreign/repo' }
+      : reason === 'allocation failure' ? { probeRoot: join(root, 'missing') } : { allowedTools: ['Read'] };
+    await judge.judgeSpawn({ ...request, ...overrides, env });
+    expect(fake.calls[0].opts.env).toMatchObject(env);
+    expect(prompt(fake.calls[0])).toBe(request.mandate);
+  });
+  it.each([
+    ['one tree', 'ONE TREE FOR PLANTED ERRORS.'],
+    ['one tree for every run', 'use it for every test run of this review'],
+    ['an unfinished copy', 'If tree.part already exists, stop and report the unfinished copy; leave it for cleanup.'],
+    ['no copy per error', 'Do not make a copy for each planted error'],
+    ['no copies side by side', 'do not make more copies to run tests side by side'],
+    ['no clone or fetch', 'do not clone or fetch'],
+    ['the full head commit', 'with the full head commit'],
+    ['install nothing', 'install nothing'],
+    ['what status already lists', 'were already in the checkout and are not part of the PR'],
+    ['the neighbour links are real checkouts', 'lead to the real checkouts of other repositories'],
+    ['nothing changed through the links', 'never change anything through them'],
+    ['a run without an error first', 'Before the first error, run the tests you will use once without one.'],
+    ['what counts as caught', 'a test that failed with it and passed without it'],
+    ['one error at a time', 'Plant one error at a time'],
+    ['tracked files only', 'files that git tracks; add no new files'],
+    ['the return command after each error', 'After each error, also the last, run `git -C "$TMPDIR/tree" checkout --quiet --force --detach <head commit> && git -C "$TMPDIR/tree" status --porcelain`'],
+    ['go on only when clean', 'go on only if it lists nothing that it did not list at the start'],
+    ['delete nothing else', 'Delete nothing else.'],
+    ['stop when the tree cannot be put back', 'If the tree cannot be put back, plant no more errors.'],
+    ['build again', 'build again after the return: git neither lists nor restores build output'],
+    ['a failed copy', 'If cp fails, or the checkout after it, do not use the tree, and say so in your summary.'],
+    ['built packages', 'if the exports of a package that they use point to build output (dist), build it in the tree before the first run, after each planted error and after each return'],
+    ['a package that cannot be built', 'count that error as left out, never as missed'],
+    ['no error through a link', 'never plant an error through a link: it would change the real file'],
+    ['the closing line', '"Planted errors: <n> run, <n> left out, one tree"'],
+    ['the closing line after a stop', '"Planted errors: <n> run, <n> left out, stopped because <reason>"'],
+  ])('the copied-tree rule says: %s', (_name, text) => {
+    expect(judge.PROBE_COPIED_TREE_RULE.replace(/\s+/g, ' ')).toContain(text);
+  });
+  // The commands are taken out of the rule and run as a reviewer would run them, in a made-up repository with a
+  // workspace package and two neighbours, all inside this test's own folder.
+  describe('the printed commands of the copied-tree rule', () => {
+    let checkout, temp, head, env, make, settle, link, run, back;
+    const sh = (command, at = checkout) => spawnSync('bash', ['-c', command], { cwd: at, env, encoding: 'utf8' });
+    const must = (command, at) => {
+      const result = sh(command, at);
+      expect(result.status, `${command}\n${result.stderr}`).toBe(0);
+      return result.stdout.trim();
+    };
+    const tree = (...parts) => join(temp, 'tree', ...parts);
+    const plant = () => writeFileSync(tree('packages', 'tool', 'index.mjs'), "export const word = 'planted';\n");
+    // Everything under a folder, .git included: file bytes and link targets.
+    const snapshot = (dir) => readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry) => {
+      const at = join(dir, entry.name);
+      if (entry.isSymbolicLink()) return [[at, `link ${fs.readlinkSync(at)}`]];
+      return entry.isDirectory() ? snapshot(at) : [[at, readFileSync(at, 'latin1')]];
+    });
+    const prepare = () => { must(make); must(settle); must(link); };
+
+    beforeEach(() => {
+      const base = fs.realpathSync(root);
+      checkout = join(base, 'pool', 'app'); temp = join(base, 'scratch');
+      mkdirSync(join(checkout, 'packages', 'tool'), { recursive: true }); mkdirSync(join(checkout, 'node_modules', '@made'), { recursive: true });
+      mkdirSync(temp); mkdirSync(join(base, 'home'));
+      for (const name of ['frontierui', 'webeverything']) {
+        mkdirSync(join(base, 'real', name), { recursive: true });
+        writeFileSync(join(base, 'real', name, 'name.txt'), name);
+        fs.symlinkSync(join(base, 'real', name), join(base, 'pool', name));
+      }
+      writeFileSync(join(checkout, '.gitignore'), 'node_modules\n');
+      writeFileSync(join(checkout, 'app.mjs'), "import { word } from '@made/tool';\nconsole.log(word);\n");
+      writeFileSync(join(checkout, 'packages', 'tool', 'package.json'), JSON.stringify({ name: '@made/tool', type: 'module', exports: './index.mjs' }));
+      writeFileSync(join(checkout, 'packages', 'tool', 'index.mjs'), "export const word = 'good';\n");
+      fs.symlinkSync('../../packages/tool', join(checkout, 'node_modules', '@made', 'tool'));
+      env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+        HOME: join(base, 'home'), TMPDIR: temp, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+      must('git init --quiet && git add -A && git -c user.name=t -c user.email=t@example.invalid commit --quiet -m one');
+      head = must('git rev-parse HEAD');
+      const commands = [...judge.PROBE_COPIED_TREE_RULE.matchAll(/`([^`]+)`/g)].map((match) => match[1].replaceAll('<head commit>', head));
+      expect(commands).toHaveLength(5);
+      [make, settle, link, run, back] = commands;
+      // `cp -c` (share the file data) exists only on macOS; elsewhere the same line runs with a plain copy.
+      expect(make).toContain('cp -c -R ');
+      if (process.platform !== 'darwin') make = make.replace('cp -c -R ', 'cp -R ');
+      // Only the test runner is stood in for: what stands before it in the rule's command stays.
+      expect(run).toContain('npx vitest run <test file>');
+      run = run.replace('npx vitest run <test file>', `'${process.execPath}' app.mjs`);
+    });
+
+    it('a package import reads the copy, with a planted error in it', () => {
+      prepare();
+      expect(must(run)).toBe('good');
+      plant();
+      expect(must(run)).toBe('planted');
+    });
+    it('the original checkout stays unchanged: HEAD, index and files', () => {
+      const before = snapshot(checkout);
+      prepare(); plant(); must(run); must(back); prepare();
+      expect(snapshot(checkout)).toEqual(before);
+    });
+    it('the return command clears the planted error', () => {
+      prepare(); plant();
+      expect(must(back)).toBe('');
+      expect(must(run)).toBe('good');
+    });
+    it('the link to each neighbour points to the right folder, also when the lines run twice', () => {
+      prepare(); prepare();
+      for (const name of ['frontierui', 'webeverything']) {
+        const real = join(fs.realpathSync(root), 'real', name);
+        expect(fs.readlinkSync(join(temp, name))).toBe(real);
+        expect(readFileSync(tree('..', name, 'name.txt'), 'utf8')).toBe(name);
+        expect(readdirSync(real)).toEqual(['name.txt']);
+      }
+      expect(fs.existsSync(tree('app'))).toBe(false);
+    });
+    it('an interrupted copy cannot be promoted by a later successful copy attempt', () => {
+      const before = snapshot(checkout);
+      // Model cp reporting failure after leaving files behind, without relying on file permissions.
+      expect(sh(`cp() { command cp "$@" && return 1; }; ${make}`).status).not.toBe(0);
+      expect(fs.existsSync(join(temp, 'tree.part', 'app.mjs'))).toBe(true);
+      expect(fs.existsSync(tree())).toBe(false);
+      expect(sh(make).status).not.toBe(0);
+      expect(sh(settle).status).not.toBe(0);
+      expect(fs.existsSync(tree())).toBe(false);
+      expect(snapshot(checkout)).toEqual(before);
+    });
+    it.each(['directory', 'file', 'dangling link'])('a pre-existing staging %s refuses copying', (kind) => {
+      const part = join(temp, 'tree.part');
+      if (kind === 'directory') mkdirSync(part);
+      else if (kind === 'file') writeFileSync(part, 'unfinished');
+      else fs.symlinkSync(join(temp, 'missing'), part);
+      expect(sh(make).status).not.toBe(0);
+      expect(fs.existsSync(tree())).toBe(false);
+      expect(fs.lstatSync(part)).toBeDefined();
+    });
+    // Root reads every file, so no copy can be made to fail that way.
+    it.skipIf(process.getuid?.() === 0)('a failed copy is not used: the line fails and the rule says so', () => {
+      writeFileSync(join(checkout, 'node_modules', 'locked'), 'x', { mode: 0 });
+      for (let run = 0; run < 2; run += 1) { // a second try must not take the half-made copy for a finished one
+        expect(sh(make).status).not.toBe(0);
+        expect(sh(settle).status).not.toBe(0);
+        expect(fs.existsSync(tree())).toBe(false);
+      }
+      fs.chmodSync(join(checkout, 'node_modules', 'locked'), 0o600);
+      expect(judge.PROBE_COPIED_TREE_RULE).toContain('If cp fails, or the checkout after it, do not use the tree');
+    });
+    it.each([
+      ['core.worktree is set', () => must('git config core.worktree "$PWD"')],
+      ['.git is a link', () => must('mv .git ../store && ln -s ../store .git')],
+    ])('no copy comes about, and the checkout stays as it is, when %s', (_name, change) => {
+      change(); writeFileSync(join(checkout, 'app.mjs'), 'unsaved work');
+      const before = snapshot(checkout);
+      expect(sh(make).status).not.toBe(0);
+      expect(sh(settle).status).not.toBe(0); expect(sh(back).status).not.toBe(0);
+      expect(fs.existsSync(tree())).toBe(false);
+      expect(snapshot(checkout)).toEqual(before);
+    });
+    it('started in a linked worktree, no copy comes about', () => {
+      const worktree = join(fs.realpathSync(root), 'pool', 'linked');
+      must(`git worktree add --quiet --detach '${worktree}'`);
+      expect(sh(make, worktree).status).not.toBe(0);
+      expect(fs.existsSync(tree())).toBe(false);
+    });
+  });
+  it('the web-everything rule is unchanged, byte for byte', async () => {
+    await judge.judgeSpawn(request);
+    expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_DIR_RULE);
+    expect(judge.PROBE_DIR_RULE).toBe("Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.\n\n" + judge.PROBE_ONE_TREE_RULE);
+    expect(crypto.createHash('sha256').update(judge.PROBE_DIR_RULE).digest('hex')).toBe('1b85973e93c642467347b9d107a083eff445708b60e04d699724885aefc388a1');
+  });
+  it('another repository whose folder cannot be made runs as without one, with the reason logged', async () => {
+    const probeRepo = CONSTELLATION_REPOS['plateau-app'].slug;
+    await judge.judgeSpawn({ ...request, probeRepo, probeRoot: join(root, 'missing') });
+    expect(fake.calls[0].opts.env).toEqual({ ...request.env, WE_CONVEYOR_WORKER: '1' });
+    expect(prompt(fake.calls[0])).toBe(request.mandate); expect(dirs(root)).toEqual([]);
+    expect(log.mock.calls).toEqual([['judge-spawn: probe-dir unavailable (ENOENT)']]);
   });
   it('a tool-free juror, or one without probePr or probeRepo, gets no redirect', async () => {
     for (const [overrides, reason] of [[{ allowedTools: null }, 'tool-free'], [{ allowedTools: ['Read'] }, 'tool-free'],
@@ -297,7 +527,7 @@ describe('PR-bound juror probe directories', () => {
 
   it.each([
     ['M1', " + '\\n\\n' + PROBE_ONE_TREE_RULE", '', {}, 'eligible reviewer receives the one-tree rule'],
-    ['M2', "probeDir ? mandate + '\\n\\n' + PROBE_DIR_RULE : mandate", "mandate + '\\n\\n' + PROBE_DIR_RULE",
+    ['M2', "probeDir ? mandate + '\\n\\n' + rule : mandate", "mandate + '\\n\\n' + rule",
       { allowedTools: ['Read'] }, 'a reviewer without a shell keeps its mandate'],
   ])('%s turns the named instruction guarantee red: %s', async (id, from, to, overrides) => {
     expect(source.split(from)).toHaveLength(2);
@@ -922,7 +1152,8 @@ exec /bin/mkdir "$@"
     const specifiers = [...inspected.matchAll(/^import[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/gm)].map(match => match[1]);
     expect(specifiers.sort()).toEqual(['./claude-helper-route.mjs', 'node:child_process', 'node:crypto', 'node:url',
       'node:path', 'node:fs', '../operations/session-role.mjs', './gh-app-shim.mjs', './provider-quota-hold.mjs', './constellation-repos.mjs',
-      './bounded-child.mjs'].sort()); // REVIEWER-KILL-ENDS-CHILDREN: the shared process-tree stop
+      './bounded-child.mjs', // REVIEWER-KILL-ENDS-CHILDREN: the shared process-tree stop
+      './lane-git-hardening.mjs'].sort()); // a reviewer with a scratch folder gets no inherited Git paths
     expect(inspected).not.toContain('web-everything/web-everything');
   });
   it('ai-routing pins still hold', () => {

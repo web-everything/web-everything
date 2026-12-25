@@ -3,7 +3,10 @@ bornAs: x3culj6
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "4848"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/xd0axov-prevention-have-the-filer-seed-a1-with-the-specific-failing.md"]
 dateOpened: "2026-10-18"
 tags: []
@@ -41,3 +44,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #4848, which carries this card's point.

@@ -24,3 +24,7 @@ Read-only governance/compliance surface; it consumes #410's audit output and doe
 behaviour. Sibling hosted work: the collaboration epic (#555) and the policy console (#556).
 
 Owner (backlog review 2026-12-24): Plateau.
+
+## Stays open (checked 2026-12-25)
+
+A person would see every live patch across their apps in one audit view (security and compliance), and it waits on 554, which is still parked.

@@ -26,21 +26,19 @@ Add the cases in this order. The names are the review's proposals, after `detail
 
 **Groups 1 to 8 are written** (2026-12-24): their cases are in the suite under the names above, one case for each
 outcome (for example `unsaved/navigation-outcomes/close-keep`), with their steps, keys and faulty samples in the driver
-contract. **Groups 1 and 2 are proven** in Chromium by Frontier UI (its #189): the cases pass and each faulty sample
-fails its cases and keys. Groups 3 to 8 are **not yet proven**: they need a driver that passes them on an
-implementation and fails each faulty sample. Until then the contract lists them there as written, not yet proven,
-instead of keeping them under "Not graded". The cases of `closing/platform-back-versus-escape` that send a
+contract. **Proof (updated 2026-12-25):** Frontier UI passes the suite in Chromium on its main since its #203 (1af495b): 1,214 passed, 35 skipped, including the later cases on unsaved text and `onPageBefore`. The skipped ones need a device or an emulator, or wait for the open question. The additions of #8013 are not in that proof yet (Frontier UI reports their drivers green in its #205). The cases of `closing/platform-back-versus-escape` that send a
 close request, and those of `closing/screen-reader-dismissal`, also need the device or emulator.
+
+**Faulty samples, groups 3 to 8 (2026-12-25):** Frontier UI's full run shows that each faulty sample fails its cases and keys in Chromium, apart from `closing/drag`, the cases that send a close request, `closing/screen-reader-dismissal` and the on-screen keyboard steps. Record: `MESA-COMMIT 20261225-081109-frontierui-07a1f980` (exit 0, 2,274 passed, with the cases of #8013). The driver merged in frontierui #208.
 
 `words/meaning` (group 9) is **not a graded case**: what words mean needs a reader. It is the list of questions under
 "Words: for a reader" in the driver contract.
 
 **What is left for this card:**
 
-- proof on a page for groups 3 to 8: a driver that passes the cases on an implementation and fails each faulty
-  sample;
 - proof on a device or emulator, for the cases that send a close request, the case with the on-screen keyboard and the
   touch gestures;
+- for `closing/drag` (Frontier UI's panel has no drag), the cases that send a close request, `closing/screen-reader-dismissal` and the on-screen keyboard steps: proof that the cases pass and that each faulty sample fails them;
 - a recorded reader check of the questions of group 9;
 - `unsaved/document-exit-warning`, which waits for the open question below.
 

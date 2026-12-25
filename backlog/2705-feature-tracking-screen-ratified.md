@@ -25,3 +25,9 @@ Acceptance policy: a slice AUTO-LANDS when its machine gates are green (webcase 
 ## Build slices
 
 This epic is sliced by the ratified feature-tracker build plan into 18 buildable slices (S0r, S0a, S0b, S0c, S1a, S1b, S2, S3, S4, S5, S6a, S6b, S7, S8, S9, S10, S11, S12) + one decision (DEC · thresholds/keyboard/forecast-projection, prepared) + one human-gated milestone (REFREEZE · #2691 feature-tier baseline refreeze). S0r + S0a are the build-slices that deliver #2709 (case taxonomy → webcases). Ordering is enforced by each slice's `blockedBy`; scope-disjointness by each slice's `scope`.
+
+## Redrawn and cut to four steps (2026-12-25)
+
+Step 1: 2721. Step 2: 2723. Step 3: 2727. Step 4: 2728. Steps 2 to 4 each need step 1, not each other. No step needs a "feature" kind (2998): parking it is proposed. The ratified rule of 2691 stands until it is changed by a decision.
+
+For these four steps the merge gates in the Acceptance policy above give way to the light path (operator setting plateau.deliveryPath.light, 2026-12-19). The operator still approves a change to the design.

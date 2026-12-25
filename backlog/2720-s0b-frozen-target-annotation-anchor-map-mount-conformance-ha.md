@@ -4,10 +4,12 @@ kind: story
 size: 3
 tier: pinned
 parent: "2705"
-status: open
+status: closed
 blockedBy: ["2717"]
 scope: ["plateau-app:src/feature-tracker/feature-tracking.mount-conformance.test.ts", "plateau-app:src/feature-tracker/ft-integrated-v3.annotated.html"]
 dateOpened: "2026-07-27"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 deliveryAgent: codex
 deliveryAgentReason: "astra graduation trial (epic #3383/#4034/#3906): non-critical per the #4034/#2752 critical-work rule — pure test+fixture addition in plateau-app's feature-tracker, no daemon/conveyor/gate/statute path in scope, complete prepared Done-when already on the card; operator-directed, 2026-09-26"
@@ -73,3 +75,7 @@ Prepared per checklist items 1–8 (`we:agent-memory-src/story-preparation-check
 
 ## Acceptance
 The frozen target has an anchor on each yes surface; a relabelled/wrong surface FAILS (the expected map is authored in the design, not the build); the date-matcher matches ISO / `Mon DD` / `in N wks` / `QN` / month names.
+
+## Closed (2026-12-25)
+
+The feature screen was redrawn for the current Plateau. The old picture is replaced; no automatic check compares the feature screen with its drawing yet; item 2811 covers the console board only.

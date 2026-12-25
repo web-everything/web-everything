@@ -68,3 +68,10 @@ build entry still points at an embed file #2341 deleted → red production build
 waiting listed *both* the boot 500 (now fixed) and the red build; the build half is #2382. Re-pointed
 `blockedBy: [2346]` → `[2382]` — the genuine remaining open dependency. Clears once #2382 lands; if the
 red build turns out not to gate the dev-verified unplugged migration, drop the edge and start #640.
+
+## Ready to start (2026-12-25)
+
+- Gets: Plateau runs without changing the browser's built-in objects, like any real app should.
+- Files: plateau:src/main.ts, plateau:vite.config.mts (the plugin that injects the bootstrap script), plateau:packages/saas/src/marketing/ (landing, legal, pricing, deck, constitution), plateau:src/wip/ (wip-view, glance and sessions mounts). The last two groups call window.attributes and need an upgrade function passed in. Start from fui:plugs/bootstrapUnplugged.ts.
+- Test: plateau-app unit tests; in a browser, window.attributes and window.injectors are undefined, route links change view, the marketing and work pages still react to clicks.
+- Waits for: nothing. Blockers 1545 and 2382 are resolved. Traits are not started by the unpatched entry, so first check that Plateau uses none.

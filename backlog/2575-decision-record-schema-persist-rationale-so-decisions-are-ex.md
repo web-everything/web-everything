@@ -262,3 +262,10 @@ field-present path. The `JurorRating`/`FoldedJuror` "mirrors verbatim" overclaim
 actual (deliberate) differences. Confidence after fixes: **High** — naming-collision, sibling-item (3128), and
 scope/blast-radius findings all held up under independent verification; the two defects found were corrected in
 place rather than deferred.
+
+## Ready to start (2026-12-25)
+
+- Gets: Every ruling stores why it was made in a form tools can read.
+- Files: we:scripts/backlog/ruling-record.mjs (new), we:docs/agent/backlog-workflow.md
+- Test: The validator accepts a complete record and refuses one with no reason.
+- Waits for: nothing on the format: reasons go into the existing ruling-record standard. Decisions ruled on 2026-12-25 how ours is stored until its next version.

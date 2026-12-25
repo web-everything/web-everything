@@ -88,3 +88,10 @@ Screen: clear — enforcement-vs-convention is an observable contract difference
 - **Check placement / function naming / A1 mechanism** — impl detail below the observable gate contract (#2030); the snippet above is the shape, not a ratified file layout. The A1 invariant's *mechanism* lives here too (screen re-layer): `checkStatus` asserting/throwing on `kind === 'Project'` vs a unit test pinning that `Project` never reaches it are both acceptable — the fork ratifies only that the autofix is mechanically unreachable for project data.
 - **The page↔enum relationship** — the rules-module enum is the single normative home; `we:src/project-lifecycle.njk` stays its editorial rendering. Auto-deriving the page from the enum is *not* ratified here (declared-over-auto-derived, #2074) — the gate guarantees data ⊆ enum, which is the drift that matters.
 - **Follow-up builds, filed on ratification (not forks):** delete or repair the orphaned root specs `we:src/_data/webhandlers.json` (status `speculative`; no consuming template) and `we:src/_data/webportals.json` (stale pre-#1157 duplicate, missing `tier`), updating `we:scripts/readiness/lane-partition.mjs:45`; audit that `candidate`/`stable` meter fills + badge tones render correctly the day a first project reaches them (CSS already provisioned, `we:src/css/style.css:966,968`).
+
+## Ready to start (2026-12-25)
+
+- Gets: a wrong or missing project status fails the checks.
+- Files: we:scripts/check-standards-rules.mjs, we:scripts/check-standards.mjs, we:docs/agent/platform-decisions.md.
+- Test: unit test that an unknown or empty status is an error and the current project files pass.
+- Waits for: ratifying the decision (recommended: the public five-step ladder, enforced).

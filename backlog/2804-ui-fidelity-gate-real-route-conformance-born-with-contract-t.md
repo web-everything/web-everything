@@ -68,3 +68,7 @@ Foundation first; WE-validation and product-render slices sit on separate sides 
 A UI item cannot reach `resolved` without a fresh, green, commit-bound conformance record for its **real route**
 rendered in its host shell across seeds × themes, checked against a registry-anchored target; the six
 console-board failure modes each map to a gate that now blocks them (reference §2). Children above resolved.
+
+## Still missing (checked 2026-12-25)
+
+Resolved: 2800-2803, 2805, 2806, 2808-2810, 2828. Open: 2807, 2812-2817, 2829, 3613, 8703; parked: 2811, 2834.

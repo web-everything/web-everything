@@ -1,6 +1,12 @@
 {% import "product-components.njk" as pc %}
 {{ pc.standardSection('id="concept"') }}
     <h3 id="the-concept">The Concept</h3>
+    <p class="text-sm" style="border-left: 3px solid #d97706; padding-left: 0.75rem;">
+        <strong>Retired form on this page:</strong> <code>CustomTemplateDirective</code> and
+        <code>&lt;template is="..."&gt;</code> are retired. Do not write new directives that way. Use
+        <a href="/plugs/customtemplatedirective/">CustomTemplateType</a>, written as
+        <code>&lt;template type="..."&gt;</code>. The text and examples below still show the old form.
+    </p>
     <p>
         <strong>Web Directives</strong> extends HTML with structural control flow via two complementary primitives:
         <code>CustomTemplateDirective</code> for authoring and <code>CustomComment</code> for runtime debugging.
@@ -216,6 +222,7 @@ html`
     <h3 id="standard-specification-draft">Standard Specification (Draft)</h3>
 
     <h4 id="1-customtemplatedirective">1. class CustomTemplateDirective</h4>
+    <p class="text-sm"><strong>Retired.</strong> New directives use <code>CustomTemplateType</code>; see the note at the top of this page.</p>
     <p>
         Extends <code>HTMLTemplateElement</code> as a customized built-in element. Uses native <code>customElements</code> registry—no separate registry needed.
     </p>

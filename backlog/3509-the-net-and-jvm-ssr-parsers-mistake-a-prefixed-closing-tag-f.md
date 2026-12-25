@@ -2,8 +2,10 @@
 bornAs: xu4dn9h
 kind: story
 size: 2
-status: open
+status: resolved
 dateOpened: "2026-09-06"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: []
 ---
 
@@ -24,3 +26,7 @@ fixed the same defect in #2756; Python is unaffected. No vector exercises the sh
    apart again — the shape `#2756` used in Rust (`is_tag_name_end`, with `/` admitted only on the open side).
 3. Consider whether a conformance vector should cover a prefixed nested tag, so the class is caught by the
    shared oracle in every future port rather than per-port unit tests.
+
+## Built (checked 2026-12-25)
+
+https://github.com/frontier-ui/frontierui/pull/187 ; fui:plugs/webdirectives/ssr/unsafe-places-cases.json:2268 (shared cases, all seven renderers); one shared whole-name check in fui:plugs/webdirectives/ssr/jvm/src/main/java/com/frontierui/webdirectives/ssr/HtmlParse.java:108 and fui:plugs/webdirectives/ssr/net/src/HtmlParse.cs:157

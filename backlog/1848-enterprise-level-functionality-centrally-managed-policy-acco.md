@@ -24,3 +24,7 @@ The umbrella resolves only when all three shapes land — not when the first sli
 
 *(Sliced 2026-07-09 by `/slice 1848` — carved the two remaining named shapes as story children after the
 telemetry shape shipped. See `we:reports/2026-07-09-backlog-split-analysis.md`.)*
+
+## Stays open (checked 2026-12-25)
+
+The epic has an open child (2401, managed settings for the dev browser).

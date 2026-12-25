@@ -4,7 +4,7 @@ kind: story
 size: 5
 parent: "2705"
 status: open
-blockedBy: ["2718", "2719"]
+blockedBy: ["2717"]
 scope: ["plateau-app:src/feature-tracker/mount.ts", "plateau-app:src/feature-tracker/mount.test.ts", "plateau-app:src/feature-tracker/feature-tracker.css", "plateau-app:src/feature-tracker/scan.ts", "plateau-app:src/feature-tracker/scan.test.ts", "plateau-app:src/feature-tracker/scan.css", "plateau-app:src/feature-tracker/data.ts", "plateau-app:src/feature-tracker/data.test.ts", "plateau-app:src/main.ts", "plateau-app:index.html"]
 dateOpened: "2026-07-27"
 tags: []
@@ -91,3 +91,21 @@ Single slice, lands as its own PR — small enough to land in one piece (10 file
 
 ## Readiness — preparation verdict
 **Prepared, with one explicitly-open seam — not silently invented, and already correctly gated.** Every checklist item (scope+consumers, size basis, testable Done-when, decided design, tasks, delivery shape) is grounded against the live repo above. The one item this preparation could NOT complete honestly is part of item 5 (interfaces at every seam): the exact forecast-vocabulary/bottleneck-id shapes S1a's read-model/forecast modules will export, because that code does not exist yet (verified: no file, no branch, no PR for #2717/#2718/#2719/#2720 as of 2026-08-15). The only available reference (the epic's ratified mock artifact) is confirmed stale on exactly this seam — it uses the pre-DEC roving-tabindex keyboard model, a mutation-based edge derivation #2718 is chartered to remove, a render-order-dependent bottleneck global #2718 is chartered to fix, and a forecast-vocabulary map missing the no-basis state the DEC's `minSampleSlices` ruling requires — so citing its shapes as a contract would be exactly the "confident wrong contract" the prep discipline forbids. This gap is **already correctly tracked**: `blockedBy: ["2718", "2719"]` (2719/DEC is resolved; 2718/S1a is not) already prevents a build from starting before it's resolved, so **no new blocker item is filed** — #2718 itself is that blocker. Everything else in this card is real, buildable work; only the narrow forecast-vocabulary/bottleneck-id import in `plateau-app:scan.ts` needs a final check against #2718's landed code before it's wired up (see Interfaces → OPEN, and Tasks #1).
+
+## Step of the redrawn feature screen (2026-12-25): 1 of 4, how far and what holds it
+
+The "By topic" tab of Backlog becomes "Features": a list and a feature page. Until `kind: feature` exists (2691, 2998), a feature is any item with parts; this is an interim reading, wider than the epics 2705 names, and does not change the ratified rule. This step also takes the demands of 2718 (all of them except the forecast, which is step 3: one source of numbers and the bottleneck id) and of 2726 (the part rollup), as written in backlog/2718 and backlog/2726, where the new shell does not already provide them. Dropped items are shown apart from finished ones (status closed against resolved). The date reads "No basis yet". Check: finished + dropped + left = all parts, and the groups add up to the total. Its one prerequisite, 2717 (inherited from 2718), is resolved; it waits only for its place after the live pages and Reports.
+
+## Checks this step keeps
+
+These are things to test. They add no merge gate of their own: the view files are on the light path (operator setting plateau.deliveryPath.light, 2026-12-19). The required `test` check stays, and CI, credentials, deploys and merge-path files stay on the full path. A failed check, or a difference from the drawing, opens a fix owned by the Plateau lead.
+
+- Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
+- Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
+- After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; no automatic check compares this screen yet (item 2811 covers the console board only).
+- Empty, loading and error states are honest, including first run, a filter that leaves nothing (with clear filter, which returns to All) and all resolved, with no stale totals (from 2722).
+- A relabelled or wrong screen counts as a difference in designer's comparison; dates shown are matched as ISO, "Mon DD", "in N wks", "QN" or month names (from 2720).
+- A very long list keeps focus and selection correct when moving by keyboard past what is first shown (from 2724 and 2730).
+- A change to the approved look is still an explicit commit a person approved, never silent.
+- `plateau:index.html` is outside the light path: leave it out of this step, or land that change on the full path.
+

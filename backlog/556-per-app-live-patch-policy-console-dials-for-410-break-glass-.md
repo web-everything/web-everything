@@ -26,3 +26,7 @@ Sibling hosted work: the collaboration epic (#555) and the audit/compliance dash
 Ruled PARK in the master plan (2026-11-22); kept open with blockedBy #410 instead, so it re-enters readiness when #410 resolves.
 
 Owner (backlog review 2026-12-24): Plateau.
+
+## Stays open (checked 2026-12-25)
+
+A person would control who may patch a live app, for how long and with whose approval (security), and it waits on 554, which is still parked.

@@ -282,6 +282,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     matches: (f) => /^skills-src\/.*-brief[^/]*\.md$/.test(f),
     inputs: ['scripts/operations/worker-result.mjs', 'schemas/worker-result.v1.json', 'scripts/operations/__tests__/worker-result.test.mjs'],
   },
+  {
+    test: 'scripts/__tests__/browser-test-folders.test.mjs',
+    scope: 'full',
+    why: 'every folder under tests/ and blocks/ with Playwright specs is run by CI or listed with a reason (a whole-tree fact); a spec or CI workflow change can break it',
+    matches: (f) => f === '.github/workflows/ci.yml' || (f.endsWith('.spec.ts') && inTree(f, ['tests', 'blocks'])),
+    inputs: ['scripts/__tests__/browser-test-folders.test.mjs'],
+  },
 ]);
 
 /**

@@ -92,3 +92,7 @@ ruling, by refusing to pre-classify the carve-time child.*
   [we:reports/2026-07-01-component-compiler-deferred-optins-standing-test.md](reports/2026-07-01-component-compiler-deferred-optins-standing-test.md);
   prior integration report kept exposed via the children's `relatedReport`
   ([we:reports/2026-06-06-adapter-real-project-integration.md](reports/2026-06-06-adapter-real-project-integration.md)).
+
+## Still missing (checked 2026-12-25)
+
+Child 1629 (SWC plugin) parked

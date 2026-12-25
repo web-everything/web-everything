@@ -3,7 +3,10 @@ bornAs: xp7py6f
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "6199"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/5958-every-github-call-carries-a-caller-name-40-are-unattributed.md"]
 dateOpened: "2026-10-15"
 tags: []
@@ -40,3 +43,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #6199, which carries this card's point.

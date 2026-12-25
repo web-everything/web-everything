@@ -3,10 +3,12 @@ bornAs: xw75lku
 kind: story
 size: 3
 parent: "5488"
-status: open
+status: closed
 blockedBy: ["5487"]
 scope: ["we:scripts/lib/daemon-self-sync.mjs", "we:scripts/lib/daemon-rebuild.mjs", "we:scripts/lib/daemon-overlays.mjs", "we:scripts/lib/__tests__/daemon-core-root.test.mjs"]
 dateOpened: "2026-10-08"
+closedReason: obsolete
+dateClosed: "2026-12-25"
 tags: []
 ---
 
@@ -22,3 +24,7 @@ Before any file moves into packages, daemon-self-sync, daemon-rebuild and daemon
 ## Non-goals
 
 - [N1] Moving any file.
+
+## Closed (2026-12-25)
+
+Standards decision D1 (2026-11-21) builds the engine new in Longshore's own repository, and the old delivery code here is frozen until it is deleted. This would rebuild code that is going away.

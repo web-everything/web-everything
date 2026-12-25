@@ -60,3 +60,14 @@ Operator: "As for our preference for now, I trust you to choose the best value."
 | Quiet hours | 22:00–07:00 ET; only main red and daemon down >30 min break through; one morning digest | ruled |
 | PR comments | on change or action only | ruled |
 | Prepare-ahead window | 6 | operator reset 2026-10-09 |
+
+## Still missing (checked 2026-12-25)
+
+Resolver built and tested (we:scripts/lib/policy-cascade.mjs; we:scripts/lib/__tests__/policy-cascade.test.mjs; https://github.com/web-everything/web-everything/pull/4772), used by quiet hours and others. Missing: merge queue mode and freshness (we:scripts/lib/merge-queue-hook.mjs), batch size and priority classes, fixer caps (we:scripts/conveyor/fixer-slot-rules.mjs).
+
+## Ready to start (2026-12-25)
+
+- Gets: A team sets merge queue mode, batch size, priority classes and fixer caps in one platform file, and a tool setting can still override it. Today only some policies work this way.
+- Files: we:scripts/lib/merge-queue-hook.mjs, we:scripts/conveyor/fixer-slot-rules.mjs, we:scripts/lib/delivery-platform-preferences.json, we:scripts/lib/policy-cascade.mjs, we:scripts/settings/
+- Test: Extend we:scripts/lib/__tests__/policy-cascade.test.mjs. For each moved policy: default, platform value, tool override, and a bad value that falls back to the stricter behaviour. Today's values must not change.
+- Waits for: Nothing in code. An earlier pull request left the merge queue move to a follow-up card, so check that card is not already being built. The card's own acceptance line is still a TODO.

@@ -3,7 +3,7 @@
   "name": "InjectorRoot",
   "status": "active",
   "type": "Global",
-  "summary": "Root container for dependency injection that manages a map of DOM targets to HTMLInjector instances. Attaches to document or shadow roots, provides static lookup helpers that walk the injector chain, and manages injector creation, provider registration and subtree observation.",
+  "summary": "Root container for dependency injection that manages a map of DOM targets to HTMLInjector instances. Attaches to document or shadow roots, provides static lookup helpers that walk the injector chain, and manages injector creation and provider registration. Observation of DOM changes starts only when upgrade() runs on an element below the root, and it watches document.body; attaching to a root alone observes nothing, and shadow trees are not watched.",
   "projects": [
     "webinjectors"
   ]

@@ -46,7 +46,8 @@ export const samples = [
   'reads a list of wordings where the chart is not split', 'names a mark that is not there',
   'says a hidden part is unreadable', 'shows a number beside a hidden item',
   'takes any list in absences as hidden', 'hides the count only where a hidden number is given',
-  'takes a reason from a list on a chart that is not split',
+  'takes a reason from a list on a chart that is not split', 'keeps room on the scale for a hidden number',
+  'draws no stack beside a hidden record',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -197,12 +198,15 @@ export function runVector(
     return Boolean(said && !Array.isArray(said) && (said.hidden === true || said.reason === 'hidden'));
   });
   const leaksWhole = (i: number) => wholeHidden[i] && is('counts a wholly hidden record in the sums and scale');
+  // A part that leaves the plot empty as soon as one record is hidden as a whole.
+  const blank = is('draws no stack beside a hidden record') && wholeHidden.some(Boolean);
   const longest = Math.max(...records.map((r, i) => (is('takes the longest record from the raw lists') || leaksWhole(i)
     ? rawSum(r.entry) : r.total ?? 0)));
   const isTiny = (value: number | null) => value !== null && value > 0 && (value / longest) * plot < signRoom;
   const tooShort = records.filter((r) => r.total !== null
     && (r.total / longest) * plot < r.cells.filter((c) => c.value !== null && c.value > 0).length * smallest);
   const marks = records.map((r) => {
+    if (blank) return [];
     let drawn = r.cells
       .filter((c) => (c.value !== null && c.value > 0)
         || (c.value === 0 && is('draws a mark for a part of zero'))
@@ -229,16 +233,24 @@ export function runVector(
   };
   // As a driver measures it, against the longest drawn stack: a scale that is wrong for all stacks alike does not show.
   const scale = Math.max(...stacks);
-  // The longest stack with every hidden number taken out. A drawing of the case with null there has this scale.
-  const scaleWithout = Math.max(...records.map((r) => r.cells
-    .reduce((sum, c) => sum + (!c.hidden && c.value !== null && c.value > 0 ? c.value : 0), 0)));
+  // Each record with every hidden number taken out, and the scale of a second build of the case with null there.
+  const shown = records.map((r) => r.cells.filter((c) => !c.hidden && c.value !== null && c.value > 0)
+    .map((c) => c.value as number));
+  const totalsWithout = shown.map((values) => values.reduce((sum, value) => sum + value, 0));
+  const scaleWithout = Math.max(...totalsWithout);
+  /** A stack as it is drawn, in pixels: no mark shorter than the least one. A page with no layout measures nothing. */
+  const drawnStack = (share: number, marksInIt: number) => {
+    if (!plot || !share) return 0;
+    const length = Math.max(share * plot, marksInIt * smallest);
+    return kind === 'marks on whole pixels' ? Math.round(length) : length;
+  };
   const lengths = records.map((r, i) => {
-    if (r.total === null) return 0;
+    if (r.total === null || blank) return 0;
     if (is('scales each record to the full length')) return 1;
     return measured(stacks[i] / scale, (expected.lengths as number[] | undefined)?.[i]);
   });
   const partLengths = records.map((r, i) => {
-    const drawn = r.cells.filter((c) => c.value !== null && c.value > 0);
+    const drawn = blank ? [] : r.cells.filter((c) => c.value !== null && c.value > 0);
     // As a flex box does it: the gaps come off the stack first, and the marks share the room that is left.
     const gap = kind === 'a gap between marks' ? 2 : 0;
     const stack = ((r.total ?? 0) / longest) * plot;
@@ -303,6 +315,21 @@ export function runVector(
     &&!(is('hides the count only when the whole record is hidden') && Array.isArray(p.absences?.[i]))
     && !(is('reads only one spelling of hidden for the count') && !oneSpelling[i]));
   const absent = (i: number) => records[i].cells.some((c) => c.why);
+  // The longest stack of the case as built, and of the second build.
+  const room = is('keeps room on the scale for a hidden number') && numberGiven.some(Boolean) ? 0.8 : 1;
+  const longestDrawn = blank ? 0 : Math.max(0, ...records.map((r) => room * drawnStack(
+    (r.total ?? 0) / longest, r.cells.filter((c) => c.value !== null && c.value > 0).length,
+  )));
+  // The second build has the same entries, so a part that leaves the plot empty does so there too.
+  const longestWithout = blank ? 0 : Math.max(0, ...shown.map((values, i) => drawnStack(
+    totalsWithout[i] / scaleWithout, values.length,
+  )));
+  // A plot with no size tells nothing. In one with a size, no stack where a number is to be drawn is a wrong answer.
+  const scaleKept = () => {
+    if (!plot) return null;
+    if (scaleWithout > 0 && (longestDrawn === 0 || longestWithout === 0)) return false;
+    return Math.abs(longestDrawn - longestWithout) <= 1;
+  };
   // The host's own partial count of a record, when it is shown.
   const hostCounts = records.map((r, i) => {
     const c = p.coverage?.[i];
@@ -401,9 +428,8 @@ export function runVector(
     partOrder,
     marks,
     lengths,
-    // The longest stack in pixels is the plot, or the same share of it, whatever the scale says: what is compared is the
-    // total that the scale is made from.
-    scaleKept: longest === scaleWithout,
+    // Drawn lengths are compared, not totals.
+    scaleKept: scaleKept(),
     partLengths,
     noElement: ((expected.noElement as string[] | undefined) ?? []).filter((tag) => !made.includes(tag)),
     firstColourAgain: !is('gives a seventh part a colour of its own'),

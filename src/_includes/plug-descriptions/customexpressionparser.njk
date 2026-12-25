@@ -6,7 +6,9 @@
 <h3 id="interface">Interface</h3>
 {% highlight "typescript" %}
 abstract class CustomExpressionParser {
-    abstract parse(text: string): Graph;
+    // null when the input does not match
+    abstract tryParse(input: string, context?: ParseContext):
+        { parsed: ParsedExpression, remaining: string } | null;
 }
 {% endhighlight %}
 
@@ -23,9 +25,15 @@ abstract class CustomExpressionParser {
 {% highlight "javascript" %}
 // Define a custom expression parser
 class KeypathParser extends CustomExpressionParser {
-    parse(text) {
-        const parts = text.split('.');
-        return { type: 'keypath', parts };
+    tryParse(input) {
+        const match = /^\w+(\.\w+)*/.exec(input);
+        if (!match) return null;
+        const [context, ...path] = match[0].split('.');
+        const queries = [{ type: 'context', context, path: path.join('.') }];
+        return {
+            parsed: { type: 'keypath', raw: match[0], queries },
+            remaining: input.slice(match[0].length),
+        };
     }
 }
 
@@ -42,9 +50,15 @@ consume {
 
 // Define a custom expression parser
 class KeypathParser extends CustomExpressionParser {
-    parse(text) {
-        const parts = text.split('.');
-        return { type: 'keypath', parts };
+    tryParse(input) {
+        const match = /^\w+(\.\w+)*/.exec(input);
+        if (!match) return null;
+        const [context, ...path] = match[0].split('.');
+        const queries = [{ type: 'context', context, path: path.join('.') }];
+        return {
+            parsed: { type: 'keypath', raw: match[0], queries },
+            remaining: input.slice(match[0].length),
+        };
     }
 }
 

@@ -154,3 +154,14 @@ This epic's stale `blockedBy: [1353]` + `childlessReason: blocked` were **droppe
 two of the 16 named families. Both are genuinely gated the way the slices section describes (deleting breaks
 a consuming demo and no FUI-hosted equivalent exists yet), so they need one slice per demo as FUI ships it,
 not a blanket blocker on this epic.
+
+## Still missing (checked 2026-12-25)
+
+Router copy is gone. Missing: we:blocks/resource-loader runtime and we:blocks/stepper/StepperBehavior.ts (only their own tests import them); several renderers (audit-timeline, auto-define, decision-trace, status-indicator) also still exist in both repos.
+
+## Ready to start (2026-12-25)
+
+- Gets: one copy of the resource loader and stepper, so a fix cannot land in only one.
+- Files: we:blocks/resource-loader/ (we:ResourceLoader.ts, we:index.ts, traits, we:types.ts), we:blocks/stepper/StepperBehavior.ts (keep we:contract.ts), and their tests under we:blocks/__tests__/. Frontier UI has its own tests for both; compare them first, because three source files differ.
+- Test: Web Everything type check, unit tests and check:standards; Frontier UI resource-loader and stepper tests.
+- Waits for: nothing. No importer in Web Everything or Plateau code besides the copies' own tests. The duplicate renderers are a separate slice, and the JSX renderer must stay because Plateau imports it.

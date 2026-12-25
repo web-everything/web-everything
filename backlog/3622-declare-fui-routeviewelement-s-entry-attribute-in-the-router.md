@@ -2,9 +2,11 @@
 bornAs: xreitgq
 kind: task
 parent: "3194"
-status: open
+status: resolved
 scope: ["we:src/_data/blocks/router.json"]
 dateOpened: "2026-09-07"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: []
 ---
 
@@ -15,3 +17,7 @@ we:blocks/router/elements/RouteViewElement.ts (frontierui repo) gained an entry 
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Built (checked 2026-12-25)
+
+https://github.com/web-everything/web-everything/pull/7970 ; we:src/_data/blocks/router.json:27 declares entry; matches fui:blocks/router/elements/RouteViewElement.ts:75
