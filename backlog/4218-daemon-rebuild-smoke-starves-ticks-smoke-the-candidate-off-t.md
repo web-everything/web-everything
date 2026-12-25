@@ -3,9 +3,11 @@ bornAs: xa4qo7n
 kind: story
 size: 5
 parent: "4075"
-status: open
+status: resolved
 scope: ["we:scripts/lib/daemon-live-smoke.mjs", "we:scripts/lib/daemon-rebuild.mjs", "we:scripts/lib/daemon-self-sync.mjs", "we:scripts/lib/daemon-clone-lock.mjs"]
 dateOpened: "2026-09-26"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -16,3 +18,7 @@ Live 2026-09-26 09:32 ET (wev-review-daemon smoke-slow ms:64720, reconcile-dry-r
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: the candidate is smoked in a separate worktree off the writer lock (we:scripts/lib/daemon-rebuild.mjs header, we:scripts/lib/daemon-rebuild/candidate.mjs).

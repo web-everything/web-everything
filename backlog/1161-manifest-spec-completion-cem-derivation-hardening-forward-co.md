@@ -2,7 +2,9 @@
 kind: story
 size: 3
 parent: "1038"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 dateOpened: "2026-06-20"
 dateStarted: "2026-06-20"
 tags: []
@@ -37,3 +39,7 @@ Delivered, then deleted, and never relocated. Verified during the 2026-09-06 res
 
 So the acceptance clause "derivation unit/golden tests green" has no artifact. The same dangling reference
 also breaks **#312**, which cites it. Reopened so the port-or-retire call is made explicitly — see #3523.
+
+## Closed 2026-12-24 (backlog review)
+
+Coverage retired on purpose (we:backlog/3523 point 2): the delivery code it extends is deleted and neither repository uses it.

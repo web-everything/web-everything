@@ -3,9 +3,11 @@ bornAs: xlfifx8
 kind: story
 size: 2
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:scripts/lane-pool.mjs", "we:scripts/verify-lane.mjs", "we:scripts/lib/lane-verify.mjs"]
 dateOpened: "2026-09-23"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -39,3 +41,7 @@ Done when: acquire a lane whose `.git/.lane-verify` marker holds a terminal gree
    echo "exit=$?"   # TODAY: exit 3, status:'superseded', detail cites the stale unrelated sha as "an overlapping verify-lane run"
                      # AFTER THE FIX: exit 0 (or 2 on a real gate failure) — never 3/superseded for a marker whose sha is not an ancestor of HEAD
    ```
+
+## Resolved 2026-12-24 (backlog review)
+
+Acquire now drops a previous holder's verify marker: clearForeignVerifyMarker in we:scripts/lane-pool.mjs.

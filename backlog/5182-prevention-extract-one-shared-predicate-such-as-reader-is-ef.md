@@ -3,7 +3,9 @@ bornAs: xc4aycl
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/daemon-clone-lock.mjs", "we:scripts/lib/__tests__/daemon-clone-lock-writer-fairness.test.mjs", "we:scripts/lib/__tests__/daemon-clone-lock.test.mjs"]
 dateOpened: "2026-10-06"
 tags: []
@@ -23,3 +25,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Closed 2026-12-24 (backlog review)
+
+Tidiness and added tests on the frozen daemon clone lock; no observed fault.

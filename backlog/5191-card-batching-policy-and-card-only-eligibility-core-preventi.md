@@ -3,9 +3,11 @@ bornAs: xowd9o9
 kind: story
 size: 3
 parent: "4703"
-status: open
+status: resolved
 scope: ["we:scripts/lib/card-batch-policy.mjs", "we:scripts/lib/card-batch-policy.json", "we:scripts/lib/__tests__/card-batch-policy.test.mjs"]
 dateOpened: "2026-10-06"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -28,3 +30,7 @@ Pure core for #4703 MVP. A committed policy file (precedent: we:scripts/lib/disp
 - [ ] New we:scripts/lib/card-batch-policy.mjs: `loadCardBatchPolicy`, `validateCardBatchPolicy` (refusing, unlike the per-key fallback in we:scripts/lib/verify-settings.mjs:44), `shouldSeal({count, openedAt, now}, policy)`, `cardOnlyEligibility(nameStatusRows)`.
 - [ ] Reuse `CARD_ONLY_PREFIXES` from we:scripts/ci-card-only.mjs:17; do not fork the prefix list.
 - [ ] Tests first; make them fail on the missing module, then pass.
+
+## Resolved 2026-12-24 (backlog review)
+
+Built: we:scripts/lib/card-batch-policy.mjs, we:scripts/lib/card-batch-policy.json and we:scripts/lib/__tests__/card-batch-policy.test.mjs; the filing default has since been turned on.
