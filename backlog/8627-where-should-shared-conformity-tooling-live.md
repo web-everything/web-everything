@@ -2,7 +2,10 @@
 bornAs: x7ubblz
 kind: decision
 parent: "5488"
-status: open
+status: parked
+parkedReason: maturityGated
+maturityTrigger: "adoptionSignal: an outside implementer report or a foundation offer (look again by 2027-03-01)"
+dateParked: "2026-12-25"
 dateOpened: "2026-11-20"
 tags: [decision-filing, everstandards]
 relatedTo: ["5490", "5403", "098", "5488"]
@@ -68,3 +71,7 @@ longshore-conformity-tool-prep.md
 ## Deferred (recorded 2026-12-25)
 
 Standards decision D17 (2026-11-21) deferred this. It waits for an outside implementer's report or a foundation's offer.
+
+## Parked (2026-12-25)
+
+Standards decision D17 waits for an outside trigger: a report from an outside implementer, or an offer from a foundation. Either arrives as a letter or an issue to the operator; the card is also looked at again by 2027-03-01. Parking decides nothing: the question stays the operator's when it comes up.
