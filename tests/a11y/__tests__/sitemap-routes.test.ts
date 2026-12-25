@@ -132,6 +132,41 @@ describe('routeAnswerProblem — a gated route has to be a real page', () => {
     expect(answer('/mission/', 304)).toBeNull();
   });
 
+  it.each(['http://localhost:80', 'https://localhost:443', 'HTTP://LOCALHOST:80/'])(
+    'compares normalized origins for %s',
+    (origin) => {
+      expect(routeAnswerProblem('/mission/', 200, new URL('/mission/', origin).href, origin)).toBeNull();
+      expect(routeAnswerProblem('/mission/', 200, new URL('/', origin).href, origin)).toBe(
+        '/mission/ redirects to /, so its own page was not checked.',
+      );
+    },
+  );
+
+  it('accepts the page itself when the configured Eleventy port is 80', async () => {
+    vi.resetModules();
+    vi.stubEnv('WE_ELEVENTY_PORT', '80');
+    try {
+      const configured = await import('../sitemap-routes');
+      expect(configured.ELEVENTY_ORIGIN).toBe('http://localhost:80');
+      expect(
+        configured.routeAnswerProblem('/mission/', 200, new URL('/mission/', configured.ELEVENTY_ORIGIN).href),
+      ).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    'http://localhost:8080/mission/',
+    'https://localhost/mission/',
+    'http://elsewhere.test/mission/',
+  ])('still rejects a different origin after normalization: %s', (final) => {
+    expect(routeAnswerProblem('/mission/', 200, final, 'http://localhost:80')).toBe(
+      `/mission/ redirects to ${final}, so its own page was not checked.`,
+    );
+  });
+
   it.each([404, 410])('names the line to change for a page that is gone (%i)', (status) => {
     expect(answer('/mission/', status)).toBe(
       `/mission/ answers ${status}. If the page was removed or renamed on purpose, change its line in ` +

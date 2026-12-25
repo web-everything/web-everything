@@ -262,8 +262,9 @@ export function routeAnswerProblem(
     return `${path} answers ${status}. The site failed to serve it; the route list is not what to change.`;
   }
   const final = new URL(finalUrl);
-  if (final.origin === origin && final.pathname === path) return null;
-  const target = final.origin === origin ? final.pathname : final.href;
+  const expectedOrigin = new URL(origin).origin;
+  if (final.origin === expectedOrigin && final.pathname === path) return null;
+  const target = final.origin === expectedOrigin ? final.pathname : final.href;
   return `${path} redirects to ${target}, so its own page was not checked.`;
 }
 
