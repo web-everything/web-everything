@@ -68,6 +68,46 @@ for (const path of gatedRoutes()) {
   });
 }
 
+// The scan above sees each page as it loads. Panes that stay hidden until a mode tab is used, and the
+// active-tab colour that the selector script sets, are scanned here after the click. Same ratchet: the
+// contrast result blocks only on an enforced route or with A11Y_ENFORCE=1. A missing tab or a pane that
+// does not open fails on every route.
+const MODE_PAGES = [
+  { path: '/plugs/customattribute/', modes: ['unplugged', 'comparison'] },
+  { path: '/blocks/action-button/', modes: ['jsx'] },
+];
+
+for (const { path, modes } of MODE_PAGES) {
+  const enforce = ENFORCE_ALL || ENFORCED_ROUTES.has(path);
+
+  test(`WE-docs a11y · ${path} mode tabs ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }) => {
+    await page.goto(path, { waitUntil: 'load' });
+
+    for (const mode of modes) {
+      const tabs = await page.locator(`.mode-tab[data-mode="${mode}"]`).all();
+      expect(tabs.length, `${path} has a ${mode} tab`).toBeGreaterThan(0);
+      for (const tab of tabs) await tab.click();
+      // The click must work, or the scan below would see the first pane again.
+      const panes = await page.locator(`[data-mode-content][data-mode="${mode}"]`).all();
+      expect(panes.length, `${path} has one ${mode} pane for each tab`).toBe(tabs.length);
+      for (const pane of panes) await expect(pane).toHaveCSS('display', 'block');
+
+      const { violations } = await new AxeBuilder({ page })
+        .include('.mode-selector-container')
+        .withRules(['color-contrast'])
+        .analyze();
+      const message = `contrast on ${path} in ${mode} mode: ${violations.flatMap((v) => v.nodes.map((n) => n.target.join(' '))).join(', ')}`;
+
+      if (enforce) {
+        expect(violations, message).toEqual([]);
+      } else if (violations.length) {
+        console.warn(`⚠ [a11y warn-only] ${message}`);
+        test.info().annotations.push({ type: 'a11y-warn', description: message });
+      }
+    }
+  });
+}
+
 // #867 Fork-2 self-announcing drain trigger — the rider pulled FORWARD into the promotion spin-off #2378.
 // When every derived scope-C route is enforced (no warn-only rung left), the ratchet has DRAINED and the
 // #867 (b) endgame flip is due: invert to enforce-by-default with an explicit WARN_ROUTES opt-out, make a

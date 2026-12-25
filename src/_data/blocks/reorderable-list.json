@@ -97,7 +97,7 @@
       "rationale": "WAI-ARIA APG requires a keyboard alternative for drag interactions; the deprecated aria-grabbed/aria-dropeffect are unfit. Pointer-only reorder is non-conforming, not 'partially done'."
     },
     "statusOutsideTheList": {
-      "description": "The status region is never inside the list that it speaks for, or inside any list whose items move. The page's shared region is used where it is exposed to assistive technology while the list is in use; otherwise the list has a region of its own, usually after it inside an element with no role. The list's own region is there, empty, before the first move, and may be hidden from sight only. Lists that exchange items share one region.",
+      "description": "The status region is never inside the list that it speaks for, or inside any list whose items move. The page's shared region is used where it stands outside every such list and is exposed to assistive technology while the list is in use; otherwise the list has a region of its own, usually after it inside an element with no role. The list's own region is there, empty, before the first move, and may be hidden from sight only. Lists that exchange items share one region.",
       "rationale": "A list is made of list items, and a listbox of options and groups of options. A region that is hidden or inert is not heard, and one added at the moment of a move may not be announced."
     },
     "pointerNotHtml5Dnd": {
@@ -135,7 +135,7 @@
     },
     {
       "name": "withLiveAnnounce",
-      "description": "Announce each move and the final commit via a polite live region (replaces deprecated aria-grabbed)",
+      "description": "Announce each move and the final commit via a polite live region (replaces deprecated aria-grabbed); moves in quick succession may be heard as the latest position only",
       "intentDimension": "reorder.announce.live-region"
     },
     {

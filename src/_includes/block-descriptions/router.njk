@@ -215,7 +215,8 @@ navigation.addEventListener('navigate', (event) => {
   }
 
   event.intercept({
-    scroll: this.#scroll,
+    // Only 'auto' and 'none' are translated; intercept() itself rejects an unknown value.
+    scroll: { auto: 'after-transition', none: 'manual' }[this.#scroll] ?? this.#scroll ?? 'after-transition',
     handler: async () => {
       // canActivate runs inside handler (URL has committed)
       const enterGuard = this.#resolveGuard(matched, 'enter');
@@ -442,7 +443,9 @@ class RouteViewElement extends HTMLElement {
    * configuration says otherwise.
    * The page may set this property. The value set is a list of runtime route
    * objects: { path, guard?, guardLeave?, loader?, outlet?, isErrorBoundary?,
-   * component?, componentTag? }. The &lt;template&gt; routes stay.
+   * template?, component?, componentTag? }. The &lt;template&gt; routes stay.
+   * A route needs something to show: a template (a &lt;template&gt; element) or
+   * a component. A route with neither is left out.
    * By default, a route with component also gives componentTag, unless the
    * project defines the tag another way.
    */
