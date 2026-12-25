@@ -1,7 +1,9 @@
 ---
 bornAs: x4u6m1b
 kind: task
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:backlog/"]
 dateOpened: "2026-09-29"
 tags: []
@@ -14,3 +16,7 @@ tags: []
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+The card to repair, 3809, is resolved, and 3898 (open) carries the move of the code to main.
