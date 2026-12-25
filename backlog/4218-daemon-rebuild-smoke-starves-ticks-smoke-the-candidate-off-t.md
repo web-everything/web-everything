@@ -21,4 +21,4 @@ Live 2026-09-26 09:32 ET (wev-review-daemon smoke-slow ms:64720, reconcile-dry-r
 
 ## Resolved 2026-12-24 (backlog review)
 
-Done: the candidate is smoked in a separate worktree off the writer lock (we:scripts/lib/daemon-rebuild.mjs header, we:scripts/lib/daemon-rebuild/candidate.mjs).
+The candidate is smoked off the writer lock. Smoke runs on a candidate tree, not the live clone, and a rejected one is never adopted: we:scripts/lib/__tests__/daemon-rebuild-smoke.test.mjs "a candidate whose new overlay fails the dispatch smoke is never adopted; the clone stays on last-good". A reader gets the lock during the smoke: we:scripts/lib/__tests__/daemon-rebuild.test.mjs "refreshes the inventory before cached-ready collision checks" (expect inside runSmoke).

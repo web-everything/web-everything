@@ -1,8 +1,7 @@
 ---
 kind: epic
-status: resolved
+status: open
 dateOpened: "2026-06-19"
-dateResolved: "2026-12-24"
 graduatedTo: none
 tags: []
 ---
@@ -26,7 +25,3 @@ were then deleted by #1730 per #1282 / #1771, and were never relocated to FUI â€
 `check:standards` refused the resulting shape ("a resolved epic with 1 open child slice").
 
 Resolve it again once #1161 is settled â€” ported, or recorded as intentionally retired (#3523).
-
-## Resolved 2026-12-24 (backlog review)
-
-Its last open child is closed.

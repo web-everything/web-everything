@@ -1,9 +1,7 @@
 ---
 kind: epic
-status: resolved
+status: open
 dateOpened: "2026-06-27"
-dateResolved: "2026-12-24"
-graduatedTo: none
 relatedProject: webplugs
 relatedReport: reports/2026-06-27-backlog-split-analysis.md
 tags: [plugs, unplugged, maas, parity]
@@ -55,7 +53,3 @@ Each collides with, or extends, an existing ruling, so each is its own `kind: de
 ## Related existing work
 
 Audit/grounding: `#635` (resolved, the per-plug matrix report). Test backfill: `#726`, `#951`, `#1109`, `#1002`, `#649`. Lifecycle contract: `#1350`, `#1413`. Packaging/repoint: `#1045`, `#1234`. Drift gate: `#1309`. Workbench: `#746`. Doctrine: `#1826`, `#1807`. `/slice` should reconcile these — relate or re-parent rather than duplicate.
-
-## Resolved 2026-12-24 (backlog review)
-
-All slices closed; the last gap, four template types without patching, was repaired in Frontier UI. 1901 now stands alone.

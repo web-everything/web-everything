@@ -3,12 +3,10 @@ bornAs: xeaxqvw
 kind: story
 size: 3
 parent: "3718"
-status: resolved
+status: open
 relatedTo: ["2323", "3625", "3720"]
 scope: ["we:scripts/lane-pool.mjs", "we:scripts/lib/lane-lease.mjs", "we:scripts/lib/__tests__/lane-lease.test.mjs"]
 dateOpened: "2026-09-19"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -43,7 +41,3 @@ This card makes `list --acquirable` count lanes correctly. That number feeds the
 
 1. **Executable** — `npx vitest run we:scripts/lib/__tests__/lane-lease.test.mjs` (plus a `we:scripts/lane-pool.mjs` CLI test if the existing suite has a harness for it) has cases that fail before and pass after: a lane whose HEAD is provably on origin but ahead of a stale local ref counts as acquirable in `list --acquirable`; an unreachable remote keeps such a lane not-acquirable; `refresh --lane=3` touches only lane 3; a fetch failure on one lane still refreshes the others and ends with a non-zero exit.
 2. **Probed live** — `node we:scripts/lane-pool.mjs list --acquirable --json` and `acquire`'s auto-pick agree on how many lanes are free on the real pool.
-
-## Resolved 2026-12-24 (backlog review)
-
-Both defects are fixed in we:scripts/lane-pool.mjs: listing shares the pushed-work relaxation, and refresh honours --lane and isolates per-lane failures.
