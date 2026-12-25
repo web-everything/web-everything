@@ -34,6 +34,35 @@ import { validateDeliveryTarget } from './lib/poc-branches.mjs';
 
 const requireCjs = createRequire(import.meta.url);
 
+/** A failed salvage count must never become zero/NaN through a bare Number conversion. */
+export function scanUnsafeSalvageCounts(docs) {
+  const ts = requireCjs('typescript');
+  const findings = [];
+  for (const { file, content } of docs) {
+    if (file !== 'scripts/lib/lane-salvage.mjs') continue;
+    const tree = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
+    const namedCall = (node, name) => ts.isCallExpression(node)
+      && ts.isIdentifier(unwrap(node.expression)) && unwrap(node.expression).text === name;
+    const unvalidatedCount = node => {
+      if (namedCall(node, 'wholeCount')) return false;
+      if (ts.isCallExpression(node) && node.arguments.some(arg => ts.isArrayLiteralExpression(arg)
+        && ['rev-list', '--count'].every(flag => arg.elements.some(element => ts.isStringLiteralLike(element) && element.text === flag)))) return true;
+      return ts.forEachChild(node, unvalidatedCount);
+    };
+    const visit = node => {
+      if (namedCall(node, 'Number') && node.arguments.some(unvalidatedCount)) {
+        const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+        findings.push({ message: `${file}:${line} converts a rev-list --count with Number; validate through wholeCount so unreadable counts keep the lane`,
+          descriptor: { id: 'salvage-unsafe-count', file, line } });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(tree);
+  }
+  return findings;
+}
+
 /** Node canonicalizes the entry module; argv paths must resolve symlinks too. */
 export function scanUnrealpathedCliGuards(docs) {
   const ts = requireCjs('typescript');

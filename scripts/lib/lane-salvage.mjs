@@ -46,6 +46,7 @@
  * {@link parseLsofCwds} and {@link isWorktreeLitterPath} are pure. Everything else shells git/lsof/fs.
  */
 import { cachedClaudeAgents } from './claude-agents-cache.mjs';
+import { withFileLock } from './atomic-json-file.mjs';
 import { execFileSync } from 'node:child_process';
 import {
   mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, statSync, existsSync, realpathSync,
@@ -404,6 +405,14 @@ export function laneLivenessGate({
   return salvageEligibility({ leased: false, liveOwner, livePids, newestMtimeMs, nowMs, quietMs });
 }
 
+/** `rev-list --count` output as a number. Anything else throws, so the lane or clone is kept. The output is never
+ *  echoed into the message. */
+function wholeCount(output) {
+  const text = String(output).trim();
+  if (!/^\d+$/.test(text)) throw new Error('git rev-list --count gave no whole number — nothing saved, the lane or clone is kept');
+  return Number(text);
+}
+
 /**
  * Snapshot ONE working tree (lane or worktree) into refs WITHOUT touching its working tree or real index: a
  * throwaway index gets HEAD + every tracked change + every untracked (non-ignored) file, written as a `wip`
@@ -435,8 +444,8 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
         'commit-tree', wipTree, '-p', headSha, '-m', `lane-salvage: uncommitted + untracked state of ${dir}`], { env }).trim();
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
-  let aheadCount = 0;
-  try { aheadCount = Number(git(dir, ['rev-list', '--count', `${branchRef}..${headSha}`]).trim()) || 0; } catch { aheadCount = 0; }
+  // No catch: an unknown count is never "nothing ahead" — that reported success with no bundle, then a reset.
+  const aheadCount = wholeCount(git(dir, ['rev-list', '--count', `${branchRef}..${headSha}`]));
   const snapshot = { dir, headSha, wipSha, wipTree, aheadCount, dirtyCount: paths.length, refs: null, nestedRepos };
   if (refs) writeSnapshotRefs(dir, snapshot, refs);
   return snapshot;
@@ -750,7 +759,7 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
       // Stale registration: its recorded HEAD can still live in the lane's shared object database.
       if (!w.head) continue;
       try { git(dir, ['cat-file', '-e', w.head]); } catch (e) { if (e?.status === 1) continue; throw e; } // only a genuinely absent object is skippable
-      const aheadCount = Number(git(dir, ['rev-list', '--count', `${branchRef}..${w.head}`]).trim());
+      const aheadCount = wholeCount(git(dir, ['rev-list', '--count', `${branchRef}..${w.head}`]));
       if (aheadCount > 0) {
         snapshots.push({ worktree: w.name, dir: w.path, headSha: w.head, wipSha: null, wipTree: null, aheadCount, dirtyCount: 0, refs: null, nestedRepos: [] });
       }
@@ -773,8 +782,8 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
   if (includeLocalBranches) {
     for (const line of git(dir, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/stash']).split('\n').filter(Boolean)) {
       const [sha, ref] = line.split(' ');
-      let unique = 0;
-      try { unique = Number(git(dir, ['rev-list', '--count', sha, '--not', '--remotes']).trim()) || 0; } catch { unique = 0; }
+      // No catch: the clone is deleted after this save, so a failed query must never read as "nothing unique".
+      const unique = wholeCount(git(dir, ['rev-list', '--count', sha, '--not', '--remotes']));
       if (!unique || bundled.some((r) => r.sha === sha)) continue;
       const local = { suffix: `-ref-${salvageSlug(ref.replace(/^refs\//, ''))}`, sha };
       localRefs.push(local);
@@ -933,9 +942,30 @@ export function buildSalvageRecord({ now, pool, lane, dir, stamp, outDir, bundle
 
 export function salvageIndexPath(salvageRoot = resolveSalvageRoot()) { return join(salvageRoot, 'index.jsonl'); }
 
+/** How long an append waits for a rewrite of the index to finish. */
+const SALVAGE_INDEX_LOCK_TIMEOUT_MS = 30_000;
+
+/** Does the file end in the middle of a line (a torn earlier write)? A missing or empty file does not. */
+function endsMidLine(path) {
+  let fd;
+  try { fd = openSync(path, 'r'); } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+  try {
+    const { size } = statSync(path);
+    if (!size) return false;
+    const last = Buffer.alloc(1);
+    readSync(fd, last, 0, 1, size - 1);
+    return last[0] !== 0x0a;
+  } finally { closeSync(fd); }
+}
+
+/** Appends under the same lock as the rewrite (`salvage-index.mjs#updateSalvageIndex`), so a rewrite can never
+ *  drop the new row. Throws when the lock cannot be taken: the caller keeps what it was about to remove. */
 export function appendSalvageIndex(salvageRoot, record) {
   mkdirSync(salvageRoot, { recursive: true });
-  appendFileSync(salvageIndexPath(salvageRoot), `${JSON.stringify(record)}\n`);
+  const path = salvageIndexPath(salvageRoot);
+  withFileLock(`${path}.lock`, () => {
+    appendFileSync(path, `${endsMidLine(path) ? '\n' : ''}${JSON.stringify(record)}\n`);
+  }, { timeoutMs: SALVAGE_INDEX_LOCK_TIMEOUT_MS });
 }
 
 /** Remove the (already-salvaged) litter worktrees properly, then prune stale worktree metadata. */
