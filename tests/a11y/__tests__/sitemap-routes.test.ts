@@ -123,22 +123,38 @@ describe('drain trigger — #867 Fork-2 self-announcing "flip when the ratchet d
 });
 
 describe('routeAnswerProblem — a gated route has to be a real page', () => {
-  it('accepts 200 and 304', () => {
-    expect(routeAnswerProblem('/mission/', 200)).toBeNull();
-    expect(routeAnswerProblem('/mission/', 304)).toBeNull();
+  const site = 'http://site.test';
+  const answer = (path: string, status: number | undefined, final = `${site}${path}`) =>
+    routeAnswerProblem(path, status, final, site);
+
+  it('accepts 200 and 304 from the page itself', () => {
+    expect(answer('/mission/', 200)).toBeNull();
+    expect(answer('/mission/', 304)).toBeNull();
   });
 
-  it('names the route, the answer and the line to change', () => {
-    expect(routeAnswerProblem('/mission/', 404)).toBe(
-      '/mission/ answers 404. If the page was removed or renamed on purpose, change its line in ' +
+  it.each([404, 410])('names the line to change for a page that is gone (%i)', (status) => {
+    expect(answer('/mission/', status)).toBe(
+      `/mission/ answers ${status}. If the page was removed or renamed on purpose, change its line in ` +
         'ENFORCED_ROUTES in tests/a11y/sitemap-routes.ts.',
     );
-    expect(routeAnswerProblem('/mission/', 500)).toContain('/mission/ answers 500.');
-    expect(routeAnswerProblem('/mission/', undefined)).toContain('/mission/ gives no answer.');
+  });
+
+  it('does not advise the route list when the site fails or gives no answer', () => {
+    expect(answer('/mission/', 500)).toBe(
+      '/mission/ answers 500. The site failed to serve it; the route list is not what to change.',
+    );
+    expect(answer('/mission/', undefined)).toBe('/mission/ gives no answer. Look at the server.');
   });
 
   it('does not point at ENFORCED_ROUTES for a route that is not in it', () => {
-    expect(routeAnswerProblem('/p1/', 404)).toBe('/p1/ answers 404. The sitemap lists it, so the sitemap and the site disagree.');
+    expect(answer('/p1/', 404)).toBe('/p1/ answers 404. The sitemap lists it, so the sitemap and the site disagree.');
+  });
+
+  it('refuses another page reached by a redirect', () => {
+    expect(answer('/mission/', 200, `${site}/`)).toBe('/mission/ redirects to /, so its own page was not checked.');
+    expect(answer('/mission/', 200, 'http://elsewhere.test/mission/')).toContain(
+      'redirects to http://elsewhere.test/mission/',
+    );
   });
 });
 
@@ -147,6 +163,9 @@ describe('routeAnswerProblem — a gated route has to be a real page', () => {
 const SITEMAP_SERVER = `
 const entry = (i) => '<url><loc>https://example.test/p' + i + '/</loc></url>';
 const wrap = (body) => '<?xml version="1.0"?><urlset>' + body + '</urlset>';
+const many = (n) => wrap(Array.from({ length: n }, (_, i) => entry(i)).join(''));
+const second = (bad) => wrap(entry(1) + bad + entry(3));
+const P2 = 'https://example.test/p2/';
 require('node:http').createServer((req, res) => {
   const kind = req.url.split('/')[1];
   if (kind === 'big') return res.end(wrap(Array.from({ length: 30000 }, (_, i) => entry(i)).join('')));
@@ -156,6 +175,16 @@ require('node:http').createServer((req, res) => {
   if (kind === 'html') return res.end('<!doctype html><title>not a sitemap</title>');
   if (kind === 'cut') return res.end(wrap(entry(1)).slice(0, -12));
   if (kind === 'one') return res.end(wrap(entry(1)));
+  if (kind === 'most') return res.end(many(50000));
+  if (kind === 'too-many') return res.end(many(50001));
+  if (kind === 'dated') return res.end(wrap('\\n  <url>\\n    <loc>' + P2 + '</loc>\\n    <lastmod>2026-12-25</lastmod>\\n  </url>\\n'));
+  if (kind === 'open-loc') return res.end(second('<url><loc>' + P2 + '<lastmod>2026-12-25</lastmod></url>'));
+  if (kind === 'open-url') return res.end(wrap(entry(1) + '<url><loc>' + P2 + '</loc>'));
+  if (kind === 'loose') return res.end(second('<loc>' + P2 + '</loc>'));
+  if (kind === 'two') return res.end(second('<url><loc>' + P2 + '</loc><loc>' + P2 + '</loc></url>'));
+  if (kind === 'none') return res.end(second('<url><lastmod>2026-12-25</lastmod></url>'));
+  if (kind === 'relative') return res.end(second('<url><loc>p2</loc></url>'));
+  if (kind === 'line') return res.end(wrap('\\n<url>\\n<loc>' + P2 + '</loc>\\n</url>\\n<url>\\n<loc>' + P2 + '\\n</url>'));
   res.writeHead(200, { 'content-length': 5000 });
   res.write(wrap(entry(1)), () => res.destroy());
 }).listen(0, '127.0.0.1', function () { console.log(this.address().port); });
@@ -177,6 +206,27 @@ describe('reading the live sitemap', () => {
 
   it('reads a sitemap over 1 MiB', () => {
     expect(fetchSitemapPaths(`${site}/big`)).toHaveLength(30000);
+  });
+
+  it('reads an entry with a date, laid out over several lines', () => {
+    expect(fetchSitemapPaths(`${site}/dated`)).toEqual(['/p2/']);
+  });
+
+  it.each([
+    ['an entry without </loc>', 'open-loc', 'has a broken entry (entry 2, line 1'],
+    ['an entry without </url>', 'open-url', 'has a broken entry (entry 2,'],
+    ['an address outside an entry', 'loose', 'has a broken entry (entry 2,'],
+    ['an entry with two addresses', 'two', 'has an entry with 2 addresses instead of one (entry 2,'],
+    ['an entry with no address', 'none', 'has an entry with 0 addresses instead of one (entry 2,'],
+    ['an address that is no path', 'relative', 'has an entry without a usable address (entry 2,'],
+    ['a broken entry further down', 'line', 'has a broken entry (entry 2, line 5'],
+  ])('fails, with the place, on %s', (_name, kind, message) => {
+    expect(() => fetchSitemapPaths(`${site}/${kind}`)).toThrow(message);
+  });
+
+  it('takes 50,000 entries and stops at one more', () => {
+    expect(fetchSitemapPaths(`${site}/most`)).toHaveLength(50000);
+    expect(() => fetchSitemapPaths(`${site}/too-many`)).toThrow('lists more than 50000 pages');
   });
 
   it('fails loudly over the read limit, without a shortened list', () => {

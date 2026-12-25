@@ -45,7 +45,7 @@ for (const path of gatedRoutes()) {
     const resp = await page.goto(path, { waitUntil: 'networkidle' });
 
     // 1. The route itself resolved (there is an answer, and no 4xx/5xx).
-    const problem = routeAnswerProblem(path, resp?.status());
+    const problem = routeAnswerProblem(path, resp?.status(), resp?.url());
     expect(problem, problem ?? '').toBeNull();
 
     // 2. No uncaught JS exceptions — these silently break interactive surfaces (the "nothing shows" class).

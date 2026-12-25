@@ -44,8 +44,8 @@ for (const path of gatedRoutes()) {
 
   test(`WE-docs a11y · ${route.path} ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }, testInfo) => {
     const resp = await page.goto(route.path, { waitUntil: 'domcontentloaded' });
-    // An error page would pass axe. Warn-only routes fail here too: there is no page to warn about.
-    const problem = routeAnswerProblem(route.path, resp?.status());
+    // An error page or a redirect target could pass axe. Warn-only routes fail here too.
+    const problem = routeAnswerProblem(route.path, resp?.status(), resp?.url());
     expect(problem, problem ?? '').toBeNull();
 
     const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
