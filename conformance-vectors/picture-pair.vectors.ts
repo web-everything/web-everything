@@ -136,7 +136,12 @@ export const picturePairSuite: ConformanceVectorSuite = {
     one('held/without-script', sentByMistake, [], { drawn: [false, true], unseen }, { script: false }),
     one('held/marked-while-open', [after, { ...secret, word: 'Before' }], [press(1), { do: 'hold', picture: 1, heldBack: held }], {
       file: null, drawn: [true, false], controls: 1, enlargeControl: false, largeText: [held], unseen,
+      unseenAfterHold: unseen,
     }),
+    one('held/close-goes-to-the-other', [after, { ...secret, word: 'Before' }],
+      [press(1), { do: 'hold', picture: 1, heldBack: held }, { do: 'close' }], { open: false, focus: 'picture:0' }),
+    one('held/close-goes-to-the-part', [{ ...secret, word: 'Now' }],
+      [press(0), { do: 'hold', picture: 0, heldBack: held }, { do: 'close' }], { open: false, focus: 'part', focusSpoken: ['group', 'Now'], controls: 0 }),
     one('theme/dark-file', [{ ...before, darkSrc: 'a-dark.png' }, after], [press(0)], {
       file: 'a-dark.png', filtered: false,
     }, { colorScheme: 'dark' }),

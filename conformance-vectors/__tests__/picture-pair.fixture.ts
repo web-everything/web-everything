@@ -38,6 +38,10 @@ export const samples = [
   'opens the light file in dark', 'dims the pictures in dark',
   'opens and enlarges with a movement', 'sets the pictures side by side only once it has started',
   'hides the page until it has drawn', 'writes the words only by script',
+  'enlarges to 195% of the whole width', 'keeps a held picture for a moment after the mark',
+  'lets the focus fall back to the page after a hold', 'makes the part a stop of the Tab key to give it the focus',
+  'gives the part that takes the focus no role', 'gives the part that takes the focus no name',
+  'has an enlarge control that does not turn back',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -147,6 +151,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       open = false;
       const back = is('sends the focus to the picture last shown') ? shown : pressed;
       focus = is('loses the focus') ? 'page' : `picture:${back}`;
+      // The picture that was pressed is held back by now, so it has no control to go back to.
+      if (back !== null && isHeld(pictures[back])) {
+        const other = pictures.findIndex((p, i) => i !== back && pressable(p));
+        focus = is('lets the focus fall back to the page after a hold') ? 'page' : other < 0 ? 'part' : `picture:${other}`;
+      }
       shown = marked = worded = null;
     }
   }
@@ -205,6 +214,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   ];
   if (is('shows a held picture before it has started') && !script) found.push(...heldOnes.map((p) => p.alt ?? ''));
 
+  // What was still there for a moment after the mark, and is gone by the end.
+  const lingered = is('keeps a held picture for a moment after the mark') && later.some((step) => step.do === 'hold')
+    ? heldOnes.flatMap((p) => [p.alt ?? '', p.src ?? '']) : [];
+
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
   const sideBySide = !is('stacks the pictures') && !is('gives one picture the wider column')
@@ -217,7 +230,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     drawn,
     places: pictures.length + (is('keeps an empty second place') && given.length === 1 ? 1 : 0)
       + (is('draws a third picture') ? 1 : 0),
-    controls: controls.length * (is('gives a picture two controls') ? 2 : 1),
+    controls: controls.length * (is('gives a picture two controls') ? 2 : 1)
+      + (focus === 'part' && is('makes the part a stop of the Tab key to give it the focus') ? 1 : 0),
     signs: pictures.map((p) => pressable(p) && !is('shows no sign that a picture opens')),
     text: list('text').filter((part) => text.includes(part)),
     differenceFirst: !is('puts the difference after the pictures'),
@@ -237,6 +251,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     views: open ? (is('opens a second view on top') ? 2 : 1) : 0,
     largePictures: file ? (is('draws both pictures in the large view') ? 2 : 1) : 0,
     unseen: list('unseen').filter((part) => !found.includes(part)),
+    unseenAfterHold: list('unseenAfterHold').filter((part) => !found.includes(part) && !lingered.includes(part)),
     whole: open && !enlarged && !is('crops the picture in the large view'),
     largeText: list('largeText').filter((part) => largeWords.includes(part)),
     largeLacks: list('largeLacks').filter((part) =>
@@ -244,10 +259,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     choices: switchThere && !is('marks the choices without words') ? pictures.map((p) => p.word) : [],
     chosen: switchThere && marked !== null ? pictures[marked].word : null,
     focus,
+    // Named as the large view is: the text of the difference, or with one picture its word.
+    focusSpoken: focus !== 'part' ? [] : [
+      is('gives the part that takes the focus no role') ? 'generic' : 'group',
+      is('gives the part that takes the focus no name') ? '' : pictures.length > 1 ? difference : pictures[0].word,
+    ],
     // A held picture has nothing to press.
     enlargeControl: open && !is('has no control to enlarge')
+      && !is('has an enlarge control that does not turn back') && !is('cannot go back to the whole picture')
       && (!(worded !== null && isHeld(pictures[worded])) || is('offers to enlarge a held picture')),
-    enlarged: enlarged && !is('enlarges too little'),
+    enlarged: enlarged && !is('enlarges too little') && !is('enlarges to 195% of the whole width'),
     ownSize: enlarged && !is('enlarges too little') && !is('stops at twice the width of the whole picture'),
     movable: enlarged && !is('moves the picture by dragging only'),
     pinch: !is('blocks pinch zoom'),
