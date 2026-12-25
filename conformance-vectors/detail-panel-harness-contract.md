@@ -176,6 +176,53 @@ control, `back` the control for the record before, `action` the control that tri
 `trail`, `state` and `page` hold the trail, the state and the link to the record's page, `message` holds the words said,
 and `head` holds the title and the Close control.
 
+**For the cases of DP-1 and DP-10 to DP-12.** Nothing stands above the list, and the list fills the window from its top.
+`width` is the room of the list and the panel together; with `window`, the window is that wide and the room is narrower
+than it. With `height`, the window is that high. With `sizes`, the page sets those custom properties on the panel itself
+in place of the example values. With `lessMotion`, the reader's setting that asks for less motion is on. Two more ids
+without a row: `wide`, whose content holds a wide table that the page builds in a box of its own that scrolls sideways,
+as a record table does (RT-3); and `send`, with content longer than the window, then a text field `Note` and a button
+`Send`.
+
+- `room`: change the room of the list and the panel to `width`. The window stays as it is.
+- `keyboard-up`: on the declared device, put the focus in the `Note` field so that the on-screen keyboard comes up.
+- `swipe`: make a touch gesture that starts on the outermost CSS pixel of that edge of the screen (`from`: `left`,
+  `right` or `bottom`), or on the nearest one that the tool reaches (report it), at the height, or for the bottom edge the
+  place along it, where the declared drag can start; move at least 200 pixels and let go. The 200 pixels are the strength
+  of the push, a tolerance of the measurement. Where the driver declared a drag that closes this form, move as that drag
+  does, if there is room to move from there; else move inward. The touches go to the page: where the system takes the
+  gesture, the case has not been run. When the panel does not reach that edge, so that the gesture would start beside it,
+  the case has not been run.
+
+The driver also declares `touch`, how it makes touch gestures (without it, a case with a `swipe` has not been run);
+`handle`, how it finds the drag handle of the part, or that the part draws none (somebody else looks at the three forms
+and confirms "draws none", as for the list of status messages); and, for `keyboard-up`, the device with an on-screen
+keyboard (without one, that case has not been run; a keyboard drawn by the driver does not count).
+
+| Key | The driver returns |
+|---|---|
+| `widthAsSet` | whether the width of the panel's box, as the browser gives it, is the value of `--detail-width`; 2 CSS pixels either way are a tolerance of the measurement (borders, rounding) |
+| `sameAsUnset` | the driver runs the same steps once more with no value for that property on the panel or around it, and returns whether the form and the width of the panel's box are the same |
+| `listCovered` | whether the box of the panel, or of its dimming, lies over any part of the box of the list |
+| `behindDimmed` | from two pictures of the same part of the list, before the panel opened and with it open: whether it is darker. That part does not hold the row of the record shown |
+| `atSide` | from the boxes: whether the panel stands nearer to one side of the window than to the other, by more than 2 CSS pixels (a tolerance of the measurement) |
+| `atBottom` | from the boxes: whether the panel stands nearer to the bottom of the window than to the top, by more than 2 CSS pixels (a tolerance of the measurement) |
+| `blankBelow` | whether more than 96 CSS pixels of the sheet stand empty under the lowest box drawn in it; the 96 pixels are a tolerance of the measurement |
+| `listStripInSight` | whether, at some point above the sheet's box, what is drawn there is the list (dimmed or not) |
+| `panelRole` | from the accessibility tree: the role, given or implicit, of the nearest element around both the title and the content whose role is `region` or `dialog`; `null` when there is none |
+| `modal` | whether that element was opened by the browser as a modal dialog, or has `aria-modal="true"` |
+| `namedByTitle` | whether the accessible name of that element, from the accessibility tree, is the words of the panel's title |
+| `currentRows` | how many rows of the list have `aria-current` with a value other than `false` |
+| `currentValue` | the value of `aria-current` on the row of the record shown |
+| `closeNamed` | whether the accessible name of the Close control, from the accessibility tree, is a word and not a sign; the letter X as a cross is a sign (a person reads it once) |
+| `tableReached` | whether the last cell of the table can be brought into sight by scrolling as a reader does |
+| `fieldReachable`, `sendReachable` | on the device, with the keyboard up: whether the box of the field, and of the button, can each be scrolled wholly into the part of the window the keyboard leaves (`visualViewport`) |
+| `animated` | whether the panel or its dimming moves, grows or fades over time from the start of the last step: the driver watches from before that step, reads the browser's list of animations and also compares place, size and opacity from frame to frame (a script may move it). A change that is over within one frame does not count, and a single jump, also when the content comes, is no motion |
+| `deadHandle` | whether a drag handle is in sight and dragging it changes nothing: the panel does not close, move or change its size; `false` when no handle is in sight |
+
+Before it reads `form` in a case under `forms/`, the driver checks that the list and the panel have that room
+(nothing of it taken by a margin, a padding or a scroll bar). If the room is another, the case has not been run.
+
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`, judged `exact`, or `deep-equal` for the lists. The driver returns what
@@ -253,6 +300,7 @@ that the panel showed a record. If it did not, the case has failed.
 | `wordsHeard` | whether the words the panel says (for a refused link, for a missing value) are there, in sight (the element that holds them has a size, is not hidden and is not clipped away) and in the browser's accessibility tree; `false` when there are no such words |
 | `smallTargets` | the driver takes all that the part draws and a reader can press or focus, the Close control among them (if Close is not found, the case has failed), and measures each box: how many are smaller than 24 by 24 CSS pixels and meet none of the exceptions of WCAG 2.2 2.5.8. In `targets-of-the-question` the two controls of the question must be found instead, and Close is measured only if it can be pressed then. With `browserBox` the two controls are the browser's and are not measured: the driver measures what the part draws once it has kept editing, Close among them |
 | `lowContrast` | for each piece of text in the panel, the contrast of its colour with what is behind it, from computed colours or a picture: how many are under 4.5 to 1, or under 3 to 1 for large text (WCAG 2.2 1.4.3). As there, the text of a control that is not active, and of a logo, is not counted |
+
 ## A faulty sample for each case
 
 Prove the driver before its results are used: each sample below MUST fail its case, for the reason given. Also,
@@ -370,7 +418,20 @@ which only `entriesAdded` reads.
 | the page's prefix is ignored: the part reads and writes `item-` | `address/default-and-custom-prefix/custom`, `address/default-and-custom-prefix/custom-shared`, `address/default-and-custom-prefix/custom-link` | `shown` |
 | the part writes the id into the address without the prefix | `address/default-and-custom-prefix/default`, `address/default-and-custom-prefix/custom`, `address/default-and-custom-prefix/custom-link` | `fragment` |
 | closing hides the panel and leaves the history as it is | `address/default-and-custom-prefix/custom-close` | `fragment` |
-| closing does not close the panel | `address/default-and-custom-prefix/custom-close` | `shown` |
+| closing does not close the panel | `address/default-and-custom-prefix/custom-close`, `address/filter-survives-close-and-back/close`, `address/filter-survives-close-and-back/escape`, `address/filter-survives-close-and-back/close-after-a-link`, `address/filter-survives-close-and-back/close-from-a-shared-address` | `shown` |
+| Back leaves the panel as it is | `address/filter-survives-close-and-back/back` | `shown` |
+| closing does not close the panel | `unsaved/navigation-outcomes/close-keep-then-discard`, `address/shared-record-opens/escape-shows-the-list`, `address/shared-record-opens/beside-shows-the-list`, `closing/press-beside/after-a-link-shows-the-list` | `shown`, `addressRecord` |
+| closing goes back past the list, off the page | `unsaved/navigation-outcomes/close-keep-then-discard`, `address/shared-record-opens/escape-shows-the-list`, `address/shared-record-opens/beside-shows-the-list`, `closing/press-beside/after-a-link-shows-the-list`, `closing/press-beside/in-a-drawer-shows-the-list` | `onPageBefore` |
+| a press beside does nothing | `closing/press-beside/in-a-drawer-shows-the-list` | `shown`, `addressRecord` |
+| the part does not ask, and takes the record away | `unsaved/navigation-outcomes/close-keep-then-discard`, `unsaved/navigation-outcomes/back-keep-then-discard`, `unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step` | `asked` |
+| discarding does nothing | `unsaved/navigation-outcomes/back-keep-then-discard` | `shown`, `addressRecord` |
+| after a browser Back, discarding goes back once more, off the page | `unsaved/navigation-outcomes/back-keep-then-discard`, `unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step` | `onPageBefore` |
+| discarding after a browser Back shows the record before by adding a step | `unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step` | `shown`, `addressRecord` |
+| a close request with no key shows the record before by adding a step | `closing/platform-back-versus-escape/to-the-record-before-adds-no-step`, `closing/screen-reader-dismissal/to-the-record-before-adds-no-step` | `shown`, `addressRecord` |
+| a close request with no key goes back past the list, off the page | `closing/platform-back-versus-escape/to-the-record-before-adds-no-step`, `closing/screen-reader-dismissal/to-the-record-before-adds-no-step` | `onPageBefore` |
+| closing goes back past the list, off the page | `unsaved/navigation-outcomes/close-discard`, `unsaved/navigation-outcomes/escape-discard`, `unsaved/navigation-outcomes/beside-discard`, `closing/drag/goes-to-the-list`, `closing/escape-focus-states/list`, `closing/escape-focus-states/panel`, `closing/escape-focus-states/nothing`, `closing/platform-back-versus-escape/escape-in-a-drawer`, `closing/platform-back-versus-escape/escape-in-a-sheet` | `onPageBefore` |
+| after a browser Back, discarding goes back once more, off the page | `unsaved/navigation-outcomes/back-discard` | `onPageBefore` |
+| a close request with no key goes back past the list, off the page | `closing/platform-back-versus-escape/to-the-list`, `closing/screen-reader-dismissal/to-the-list` | `onPageBefore` |
 | a page opened on a record's address shows the list alone | `address/shared-record-opens/pane`, `address/shared-record-opens/sheet` | `shown`, `contentOf` |
 | a page opened on a record's address shows the list alone | `address/new-tab/with-a-key`, `address/new-tab/with-the-middle-button` | `newTab` |
 | a page opened on a record's address shows the record without the list | `address/shared-record-opens/pane`, `address/shared-record-opens/sheet` | `listDrawn` |
@@ -387,8 +448,8 @@ which only `entriesAdded` reads.
 | Back leaves the panel as it is | `history/in-panel-back/gone-after-back` | `shown` |
 | Back is undone: the record is put back into the address | `address/filter-survives-close-and-back/back-after-a-link` | `shown`, `addressRecord` |
 | Back goes to the list, past the record before the link | `address/filter-survives-close-and-back/back-after-a-link`, `history/in-panel-back/gone-after-back` | `shown` |
-| after a reload closing goes back past the list, off the page | `history/reload-retains-ownership/close`, `history/reload-retains-ownership/shared-address` | `onPageBefore` |
-| closing does not close the panel | `history/reload-retains-ownership/close`, `history/reload-retains-ownership/shared-address` | `shown`, `addressRecord` |
+| after a reload closing goes back past the list, off the page | `history/reload-retains-ownership/close`, `history/reload-retains-ownership/after-a-link-shows-the-list`, `history/reload-retains-ownership/shared-address` | `onPageBefore` |
+| closing does not close the panel | `history/reload-retains-ownership/close`, `history/reload-retains-ownership/after-a-link-shows-the-list`, `history/reload-retains-ownership/shared-address` | `shown`, `addressRecord` |
 | after a reload the part forgets which steps it added | `history/reload-retains-ownership/close-leaves-no-step`, `history/reload-retains-ownership/after-a-link` | `onPageBefore` |
 | after a reload the part takes the record's own step for one it added | `history/reload-retains-ownership/shared-address` | `onPageBefore` |
 | after a reload the panel is not there | `history/reload-retains-ownership/back-control`, `history/reload-retains-ownership/back-control-works` | `shown` |
@@ -518,6 +579,9 @@ As above.
 | `close()` does nothing | `api/methods-and-row-refresh/close` | `shown`, `openId` |
 | `close()` hides the panel and leaves the address | `api/methods-and-row-refresh/close` | `addressRecord` |
 | `close()` goes back one step only | `api/methods-and-row-refresh/close-leaves-no-step` | `onPageBefore` |
+| closing goes back past the list, off the page | `api/methods-and-row-refresh/close`, `api/methods-and-row-refresh/close-after-a-link` | `onPageBefore` |
+| `close()` does nothing | `api/methods-and-row-refresh/close-after-a-link` | `shown`, `openId` |
+| `close()` hides the panel and leaves the address | `api/methods-and-row-refresh/close-after-a-link` | `addressRecord` |
 | `markRow()` does nothing | `api/methods-and-row-refresh/mark-row` | `currentRow` |
 | no event is sent | `api/change-event/closed` | `changes` |
 | only the first record is told | `api/change-event/another-row`, `api/change-event/back` | `changes` |
@@ -535,6 +599,60 @@ As above.
 | a link inside leaves the record in the panel | `shared/plain-parts-and-record-rules/targets-after-a-link` | `shown` |
 | a failed read stays at loading | `shared/plain-parts-and-record-rules/targets-after-a-failure`, `shared/plain-parts-and-record-rules/contrast-after-a-failure` | `saysFailed` |
 | the part does not ask, and takes the record away | `shared/plain-parts-and-record-rules/targets-of-the-question` | `asking` |
+
+### The cases of DP-1 and DP-10 to DP-12
+
+As above.
+
+| Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
+|---|---|---|
+| the form is picked by the window, not by the room | `forms/container-and-property-boundaries/narrow-room-in-a-wide-window`, `forms/container-and-property-boundaries/middle-room-in-a-wide-window`, `forms/container-and-property-boundaries/the-room-changes-and-the-window-does-not` | `form` |
+| the form is picked when the record opens and then kept | `forms/container-and-property-boundaries/the-room-changes-and-the-window-does-not` | `form` |
+| the widths of the rule page's example are written into the part | `forms/container-and-property-boundaries/just-under-the-pane-width`, `forms/container-and-property-boundaries/just-under-the-drawer-width` | `form` |
+| a form starts one pixel after its width | `forms/container-and-property-boundaries/at-the-pane-width`, `forms/container-and-property-boundaries/at-the-drawer-width` | `form` |
+| the width given is not used | `forms/container-and-property-boundaries/pane-takes-the-width-given`, `forms/container-and-property-boundaries/drawer-takes-the-width-given` | `widthAsSet` |
+| a value that is no length is taken for zero | `forms/container-and-property-boundaries/pane-width-that-is-no-length`, `forms/container-and-property-boundaries/drawer-width-that-is-no-length`, `forms/container-and-property-boundaries/width-that-is-no-length` | `sameAsUnset` |
+| a value that is no length is read as not a number, so that no room is wide enough | `forms/container-and-property-boundaries/pane-width-that-is-no-length-in-a-wide-room`, `forms/container-and-property-boundaries/drawer-width-that-is-no-length-in-a-wide-room` | `sameAsUnset` |
+| the pane lies over the list and dims it | `forms/coverage-and-sheet-height/pane-covers-nothing` | `listCovered`, `behindDimmed` |
+| nothing behind is dimmed | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side`, `forms/coverage-and-sheet-height/sheet-from-the-bottom` | `behindDimmed` |
+| the drawer stands beside the list | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side` | `listCovered` |
+| a drawer and a sheet stand in the middle of the window | `forms/coverage-and-sheet-height/drawer-over-the-list-from-the-side`, `forms/coverage-and-sheet-height/sheet-from-the-bottom` | `atSide`, `atBottom` |
+| the sheet is as high as the window | `forms/coverage-and-sheet-height/short-record`, `forms/coverage-and-sheet-height/long-record-in-a-low-window` | `blankBelow`, `listStripInSight` |
+| the panel has no role | `accessibility/roles-names-current-row/pane`, `accessibility/roles-names-current-row/drawer`, `accessibility/roles-names-current-row/sheet` | `panelRole` |
+| a drawer and a sheet are not modal | `accessibility/roles-names-current-row/drawer`, `accessibility/roles-names-current-row/sheet` | `modal` |
+| the pane is modal | `accessibility/roles-names-current-row/pane` | `modal` |
+| the panel has a name of its own and not the title | `accessibility/roles-names-current-row/pane`, `accessibility/roles-names-current-row/drawer`, `accessibility/roles-names-current-row/sheet` | `namedByTitle` |
+| the name stays that of the record opened first | `accessibility/roles-names-current-row/name-after-a-link` | `namedByTitle` |
+| the panel has no name until the record is read | `accessibility/roles-names-current-row/name-while-loading` | `namedByTitle` |
+| no row is marked as current | `accessibility/roles-names-current-row/current-row-after-another-row`, `accessibility/roles-names-current-row/current-row-after-a-link`, `accessibility/roles-names-current-row/current-row-after-back`, `accessibility/roles-names-current-row/current-row-on-a-shared-address` | `currentRow`, `currentRows` |
+| the row left stays marked as current | `accessibility/roles-names-current-row/current-row-after-another-row`, `accessibility/roles-names-current-row/current-row-after-a-link`, `accessibility/roles-names-current-row/current-row-after-back` | `currentRows` |
+| a row stays marked after closing | `accessibility/roles-names-current-row/no-current-row-after-closing` | `currentRows` |
+| the row is marked `page` and not `true` | `accessibility/roles-names-current-row/current-row-after-another-row` | `currentValue` |
+| Close is named by a sign with no letters | `accessibility/roles-names-current-row/close-named-in-a-pane` | `closeNamed` |
+| something is wider than a narrow window | `small/keyboard-table-and-reduced-motion/narrow-full-record`, `small/keyboard-table-and-reduced-motion/narrow-after-a-link`, `small/keyboard-table-and-reduced-motion/narrow-after-a-failure`, `small/keyboard-table-and-reduced-motion/narrow-question`, `small/keyboard-table-and-reduced-motion/wide-table-narrow` | `sideScroll` |
+| a text is cut off with no way to reach it | `small/keyboard-table-and-reduced-motion/narrow-full-record`, `small/keyboard-table-and-reduced-motion/narrow-after-a-link`, `small/keyboard-table-and-reduced-motion/narrow-after-a-failure`, `small/keyboard-table-and-reduced-motion/narrow-question` | `cutOff` |
+| the Close control is pushed out of a narrow window | `small/keyboard-table-and-reduced-motion/narrow-full-record`, `small/keyboard-table-and-reduced-motion/narrow-after-a-link`, `small/keyboard-table-and-reduced-motion/narrow-after-a-failure` | `closeInSight` |
+| the box of a wide table is cut off | `small/keyboard-table-and-reduced-motion/wide-table-narrow` | `tableReached` |
+| the end of the content stays under the keyboard | `small/keyboard-table-and-reduced-motion/on-screen-keyboard` | `fieldReachable`, `sendReachable` |
+| the panel moves whatever the reader asks for | `small/keyboard-table-and-reduced-motion/less-motion-pane`, `small/keyboard-table-and-reduced-motion/less-motion-drawer`, `small/keyboard-table-and-reduced-motion/less-motion-sheet`, `small/keyboard-table-and-reduced-motion/less-motion-closing` | `animated` |
+| a handle is drawn and dragging it changes nothing | `gestures/control-handle-and-edges/no-handle-that-does-nothing-pane`, `gestures/control-handle-and-edges/no-handle-that-does-nothing-drawer`, `gestures/control-handle-and-edges/no-handle-that-does-nothing-sheet` | `deadHandle` |
+| a gesture that starts at the edge of the screen closes the panel | `gestures/control-handle-and-edges/sheet-from-the-left-edge`, `gestures/control-handle-and-edges/sheet-from-the-right-edge`, `gestures/control-handle-and-edges/drawer-from-the-bottom-edge` | `shown` |
+| closing does not close the panel | `small/keyboard-table-and-reduced-motion/less-motion-closing` | `shown` |
+| a row chosen shows another record than its own | `forms/container-and-property-boundaries/pane-width-that-is-no-length`, `forms/container-and-property-boundaries/drawer-width-that-is-no-length`, `forms/container-and-property-boundaries/width-that-is-no-length`, `forms/container-and-property-boundaries/pane-width-that-is-no-length-in-a-wide-room`, `forms/container-and-property-boundaries/drawer-width-that-is-no-length-in-a-wide-room`, `forms/coverage-and-sheet-height/pane-covers-nothing`, `forms/coverage-and-sheet-height/long-record-in-a-low-window`, `small/keyboard-table-and-reduced-motion/less-motion-pane`, `small/keyboard-table-and-reduced-motion/less-motion-drawer`, `small/keyboard-table-and-reduced-motion/less-motion-sheet`, `gestures/control-handle-and-edges/no-handle-that-does-nothing-pane`, `gestures/control-handle-and-edges/no-handle-that-does-nothing-drawer`, `gestures/control-handle-and-edges/no-handle-that-does-nothing-sheet` | `shown` |
+| a page opened on a record's address shows the list alone | `forms/coverage-and-sheet-height/short-record` | `shown` |
+| the part does not ask, and takes the record away | `small/keyboard-table-and-reduced-motion/narrow-question` | `asking` |
+
+### Where a right part may differ
+
+A right part may put the list under a shared record, so that Back leads from the record to the list
+(`listUnderShared`). With such a part, a line of the tables above holds, in that case, as given here: with the sample
+and the keys of this table. Where the sample here is another, that of the line is no fault in such a part. Every other
+line holds for every allowed way of being right in which its case is run.
+
+| Way of being right | Faulty sample of the line | Case, after `detail-panel/` | Sample for such a part | Keys it breaks |
+|---|---|---|---|---|
+| `listUnderShared` | the control for the record before goes back two steps | `history/in-panel-back/from-a-shared-address` | the same | `shown`, `addressRecord` |
+| `listUnderShared` | Close calls the browser's Back | `address/close-from-a-shared-address` | Close goes back two steps | `onPageBefore` |
 
 ## Words: for a reader
 
@@ -564,7 +682,8 @@ need a real device or emulator. Until one has run them, report their cases as no
 script shows what the implementation does with such a close, not that a device sends it.
 
 **Written, not yet proven.** The cases above whose name has a third part (`address/`, `history/`, `closing/`,
-`unsaved/`, `loading/`, `content/`, `size/`, `focus/`, `links/`, `api/`, `shared/`) count only once a driver has shown
+`unsaved/`, `loading/`, `content/`, `size/`, `focus/`, `links/`, `api/`, `shared/`, `forms/`, `accessibility/`, `small/`,
+`gestures/`) count only once a driver has shown
 that each of their faulty samples fails them. Until then report them apart.
 
 What the browser alone decides is not the part's to answer for, and no case asks for it: which of a key event and a
@@ -587,8 +706,9 @@ The rules do not decide these, so no case asks for them:
 
 These have no vector here either, so a passing run says nothing about them:
 
-- **DP-1:** where exactly the form changes, the width properties with their defaults and invalid values, what a form
-  covers and dims, the height of a sheet, and that the room, not the window, picks the form;
+- **DP-1:** what the part's own default widths are (they are the part's own), a width given in another unit than CSS
+  pixels, a property changed while a record is open, how tall the strip of the list must be, a sheet that is up to 96 CSS
+  pixels taller than its content (the tolerance of `blankBelow`), and another platform's page of its own;
 - **DP-2:** the drawer as the form before or after a change of size; where the focus goes when a form that covers takes
   over while it was in the list (only that it does not stay behind);
 - **DP-3:** an id that needs encoding in an address, a fragment that names no record of the list's kind, and an address
@@ -610,9 +730,14 @@ These have no vector here either, so a passing run says nothing about them:
 - **DP-9:** a way to the list from a record that is not there, other than Close; an answer that comes after the panel has
   closed; a record that is opened again while its first read is still out; a missing value in the trail or the title;
   the order of what is inside the page's own content;
-- **DP-10:** names, roles and the mark on the open row, except that no row is marked after closing;
-- **DP-11:** gestures, the handle and the edges;
-- **DP-12:** a wide table, the on-screen keyboard and less motion;
+- **DP-10:** the name of a panel for a record that is not there or could not be read; the name of the control for the
+  record before, beyond the case that asks for it;
+- **DP-11:** other gestures than a touch that starts at an edge; a handle's look and place; a gesture that starts at the
+  dimmed page; a gesture from the bottom edge of a sheet or from the side edge of a drawer (there is no room to move the
+  way that closes, so no case could tell). That the Close control closes with no gesture is graded by
+  `unsaved/change-detection-and-saved/untouched`;
+- **DP-12:** a wide table that the page builds with no scrolling box of its own (who makes it scroll is not said); text
+  sizes and widths other than those above; a field or button that the part draws itself above a keyboard;
 - **links:** of RV-6 to RV-8, how a refused link is drawn, as long as it is no link to a refused address and leads
   nowhere; a trail entry with an empty text; `false` and link objects (the answer's fields take an address as a text);
   the warning for a text that names another address; where beside its link an origin stands; the origin of a link to
@@ -623,7 +748,7 @@ These have no vector here either, so a passing run says nothing about them:
   words (see "Words: for a reader"). The suites of the plain parts grade none of this on the panel: each builds its own
   part alone;
 - **the element:** the `title`, `trail`, `state` and `page` of an answer beyond what the cases above read; a `trail`
-  entry that leads nowhere; what the three sizes' custom properties do (group 6);
+  entry that leads nowhere;
 - **words:** whether they mean the right thing: see "Words: for a reader".
 
 ## On another platform
@@ -632,8 +757,8 @@ These have no vector here either, so a passing run says nothing about them:
 web's address, history and tabs, `currentRow` from a web
 attribute, and `form` names the web's three forms. `noElementFromText`, `unsafeLinks`, `linkAddresses`,
 `unlinkedWords`, `openerAtTarget`, `referrerBeyondOrigin`, `requestsToAddress`, `dataForm`, `formProperty`, `openId`,
-`changes`, `pieces`, `takesColour`, `nodeKept`, `abortedReads` and `liveReads` read the web's elements, requests and
-signals. A driver
+`changes`, `pieces`, `takesColour`, `nodeKept`, `abortedReads`, `liveReads`, `widthAsSet`, `sameAsUnset`, `panelRole`, `modal`, `currentRows`, `currentValue`
+and `animated` read the web's elements, requests, signals and style properties. A driver
 elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
 graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the
 vector.

@@ -45,7 +45,7 @@ function graded(id: string, description: string, steps: Array<Record<string, unk
 /** A sheet or a pane with record 2 open and its note changed. */
 const typed = (width: number) => [page(width), choose('2'), type('new words')];
 const kept = { asked: 1, asking: false, shown: '2', addressRecord: '2', noteText: 'new words' };
-const closed = { asked: 1, asking: false, shown: null, addressRecord: null };
+const closed = { asked: 1, asking: false, shown: null, addressRecord: null, onPageBefore: false };
 /** A way of closing: keep, discard, and one Back more after the discard. */
 const closing = (name: string, using: string, width: number) => [
   graded(`unsaved/navigation-outcomes/${name}-keep`, 'DP-7', [...typed(width), close(using), keep], { ...kept, stepsAdded: 1, entriesAdded: 1 }),
@@ -72,6 +72,14 @@ const unsaved = [
   graded('unsaved/navigation-outcomes/back-discard', 'DP-7', [...typed(390), back, discard], closed),
   graded('unsaved/navigation-outcomes/back-keep-adds-no-step', 'DP-7', [...typed(390), back, keep, back, discard, back],
     { asked: 2, onPageBefore: true }),
+  graded('unsaved/navigation-outcomes/close-keep-then-discard', 'DP-7, DP-5',
+    [...typed(390), close('Close'), keep, close('Close'), discard],
+    { asked: 2, shown: null, addressRecord: null, onPageBefore: false }),
+  graded('unsaved/navigation-outcomes/back-keep-then-discard', 'DP-7', [...typed(390), back, keep, back, discard],
+    { asked: 2, shown: null, addressRecord: null, onPageBefore: false }),
+  graded('unsaved/navigation-outcomes/back-after-a-link-discard-adds-no-step', 'DP-7, DP-4',
+    [page(390), choose('4'), follow, type('new words'), back, discard, back],
+    { asked: 1, shown: null, addressRecord: null, onPageBefore: false }),
 
   graded('unsaved/change-detection-and-saved/untouched', 'DP-7', [page(390), choose('2'), close('Close')],
     { asked: 0, shown: null }),
@@ -149,6 +157,8 @@ const loading = [
 ];
 
 const listOnly = { shown: null, addressRecord: null };
+/** The list page itself, with no record. */
+const toList = { ...listOnly, onPageBefore: false };
 const at = (id: string) => ({ shown: id, addressRecord: id });
 const keptFilter = { filterInList: 'ab', filterInAddress: 'ab' };
 const jobs = { prefix: 'job-' };
@@ -174,23 +184,25 @@ const addresses = [
     [page(390, { record: '7' }), follow, close('Escape'), back], { onPageBefore: true }),
   graded('address/shared-record-opens/beside-leaves-no-step', 'DP-5',
     [page(390, { record: '7' }), follow, close('beside'), back], { onPageBefore: true }),
+  ...([['escape', 'Escape'], ['beside', 'beside']] as const).map(([name, using]) =>
+    graded(`address/shared-record-opens/${name}-shows-the-list`, 'DP-5', [page(390, { record: '7' }), follow, close(using)], toList)),
 
   ...([['with-a-key', 'new-tab'], ['with-the-middle-button', 'middle']] as const).map(([name, using]) =>
     graded(`address/new-tab/${name}`, 'DP-3', [page(1400), choose('2', using)],
       { ...listOnly, stepsAdded: 0, newTab: '2' })),
 
   graded('address/filter-survives-close-and-back/close', 'DP-5', [page(1400), choose('2'), filtered, close('Close')],
-    { addressRecord: null, ...keptFilter }),
+    { ...listOnly, ...keptFilter }),
   graded('address/filter-survives-close-and-back/escape', 'DP-5', [page(1400), choose('2'), filtered, close('Escape')],
-    { addressRecord: null, ...keptFilter }),
+    { ...listOnly, ...keptFilter }),
   graded('address/filter-survives-close-and-back/back', 'DP-5', [page(1400), choose('2'), filtered, back],
-    { addressRecord: null, ...keptFilter }),
+    { ...listOnly, ...keptFilter }),
   graded('address/filter-survives-close-and-back/close-after-a-link', 'DP-5',
-    [page(1400), choose('2'), follow, filtered, close('Close')], { addressRecord: null, ...keptFilter }),
+    [page(1400), choose('2'), follow, filtered, close('Close')], { ...listOnly, ...keptFilter }),
   graded('address/filter-survives-close-and-back/back-after-a-link', 'DP-5',
     [page(1400), choose('2'), follow, filtered, back], { ...at('2'), ...keptFilter }),
   graded('address/filter-survives-close-and-back/close-from-a-shared-address', 'DP-5',
-    [page(1400, { record: '7' }), filtered, close('Close')], { addressRecord: null, ...keptFilter }),
+    [page(1400, { record: '7' }), filtered, close('Close')], { ...listOnly, ...keptFilter }),
 ];
 
 /** DP-4, and DP-5 across a reload: what the history holds. Steps are counted by going back. */
@@ -202,6 +214,8 @@ const histories = [
     [page(390), choose('2'), reloadPage, close('Close'), back], { onPageBefore: true }),
   graded('history/reload-retains-ownership/after-a-link', 'DP-5',
     [page(390), choose('2'), follow, reloadPage, close('Close'), back], { onPageBefore: true }),
+  graded('history/reload-retains-ownership/after-a-link-shows-the-list', 'DP-5',
+    [page(390), choose('2'), follow, reloadPage, close('Close')], { ...listOnly, onPageBefore: false }),
   graded('history/reload-retains-ownership/shared-address', 'DP-5',
     [page(390, { record: '7' }), reloadPage, close('Close')], { ...listOnly, onPageBefore: false }),
   graded('history/reload-retains-ownership/back-control', 'DP-4', [page(390), ...linked, reloadPage],
@@ -240,24 +254,27 @@ const histories = [
 
 /** DP-5 and DP-6: the other ways of closing, and the platform's own. */
 const closings = [
-  graded('closing/drag/goes-to-the-list', 'DP-5', [page(390), choose('2'), follow, close('drag')], listOnly),
+  graded('closing/drag/goes-to-the-list', 'DP-5', [page(390), choose('2'), follow, close('drag')], toList),
   graded('closing/drag/leaves-no-step', 'DP-5', [page(390), choose('2'), follow, close('drag'), back], { onPageBefore: true }),
 
   ...([['list', 'row:5'], ['panel', 'close'], ['nothing', 'nothing']] as const).map(([name, to]) =>
-    graded(`closing/escape-focus-states/${name}`, 'DP-5', [page(1400), choose('2'), focus(to), close('Escape')], listOnly)),
+    graded(`closing/escape-focus-states/${name}`, 'DP-5', [page(1400), choose('2'), focus(to), close('Escape')], toList)),
   graded('closing/escape-focus-states/elsewhere', 'DP-5', [page(1400), choose('2'), focus('elsewhere'), close('Escape')], at('2')),
 
   ...([['in-the-panel', 'tool'], ['in-the-list', 'list-tool']] as const).map(([name, to]) =>
     graded(`closing/consumed-escape/${name}`, 'DP-5', [page(1400), choose('2'), focus(to), close('Escape')], at('2'))),
 
   ...([['escape-in-a-drawer', 900], ['escape-in-a-sheet', 390]] as const).map(([name, width]) =>
-    graded(`closing/platform-back-versus-escape/${name}`, 'DP-6, DP-5', [page(width), ...linked, close('Escape')], listOnly)),
+    graded(`closing/platform-back-versus-escape/${name}`, 'DP-6, DP-5', [page(width), ...linked, close('Escape')], toList)),
   ...([['platform-back-versus-escape', 'platform-back'], ['screen-reader-dismissal', 'screen-reader']] as const).flatMap(([name, by]) => [
     graded(`closing/${name}/to-the-record-before`, 'DP-6', [page(390), ...linked, dismiss(by)], at('4')),
-    graded(`closing/${name}/to-the-list`, 'DP-6', [page(390), choose('2'), dismiss(by)], listOnly),
+    graded(`closing/${name}/to-the-list`, 'DP-6', [page(390), choose('2'), dismiss(by)], toList),
     graded(`closing/${name}/to-the-list-leaves-no-step`, 'DP-6', [page(390), choose('2'), dismiss(by), back],
       { onPageBefore: true }),
+    graded(`closing/${name}/to-the-record-before-adds-no-step`, 'DP-6', [page(390), ...linked, dismiss(by), back], toList),
   ]),
+  graded('closing/press-beside/after-a-link-shows-the-list', 'DP-5', [page(390), choose('2'), follow, close('beside')], toList),
+  graded('closing/press-beside/in-a-drawer-shows-the-list', 'DP-5', [page(900), choose('2'), close('beside')], toList),
   graded('closing/escape-focus-states/in-the-container', 'DP-5', [page(1400), choose('2'), focus('between'), close('Escape')], at('2')),
 ];
 
@@ -409,9 +426,11 @@ const element = [
   api('methods-and-row-refresh/open', 'open()', [page(1400), call('open', { id: '5' })], open('5')),
   api('methods-and-row-refresh/open-another', 'open()', [page(1400), choose('2'), call('open', { id: '5' })], open('5')),
   api('methods-and-row-refresh/close', 'close(), DP-5', [page(390), choose('2'), call('close')],
-    { shown: null, openId: null, addressRecord: null }),
+    { shown: null, openId: null, addressRecord: null, onPageBefore: false }),
   api('methods-and-row-refresh/close-leaves-no-step', 'close(), DP-5', [page(390), choose('2'), follow, call('close'), back],
     { onPageBefore: true }),
+  api('methods-and-row-refresh/close-after-a-link', 'close(), DP-5', [page(390), choose('2'), follow, call('close')],
+    { shown: null, openId: null, addressRecord: null, onPageBefore: false }),
   api('methods-and-row-refresh/mark-row', 'markRow(), DP-10', [page(1400), choose('2'), { do: 'redraw-list' }, call('markRow')],
     { currentRow: '2' }),
 
@@ -449,6 +468,76 @@ const sharedRules = [
   shared('contrast-of-a-record', 'PP-5', [page(390, { record: 'full' })], { shown: 'full', lowContrast: 0 }),
   shared('contrast-after-a-failure', 'PP-5', [page(390), reading('failing'), choose('3')], { saysFailed: true, lowContrast: 0 }),
   shared('text-written-as-given', 'RV-11', [page(390, { record: 'numbers' })], { text: ['2026', '007'] }),
+];
+
+// DP-1 and DP-10 to DP-12: forms, names, small screens, gestures
+type Steps = Parameters<typeof graded>[2];
+const under = (group: string) => (name: string, description: string, steps: Steps, expect: Record<string, unknown>) =>
+  graded(`${group}/${name}`, description, steps, expect);
+const boundary = under('forms/container-and-property-boundaries');
+const coverage = under('forms/coverage-and-sheet-height');
+const names = under('accessibility/roles-names-current-row');
+const small = under('small/keyboard-table-and-reduced-motion');
+const gesture = under('gestures/control-handle-and-edges');
+/** Widths other than the rule page's examples, so that widths written into a part do not pass. */
+const OWN_WIDTHS = { '--detail-pane-min': '1100px', '--detail-drawer-min': '800px' };
+const open2 = (width: number, more: Record<string, unknown> = {}) => [page(width, more), choose('2')];
+const narrow = (more: Record<string, unknown> = {}) => page(320, { textSize: 200, ...more });
+const fits = { closeInSight: true, sideScroll: false, cutOff: false };
+const swipe = (from: 'left' | 'right' | 'bottom') => ({ do: 'swipe', from });
+
+const layout = [
+  boundary('narrow-room-in-a-wide-window', 'DP-1', open2(390, { window: 1400 }), { form: 'sheet' }),
+  boundary('middle-room-in-a-wide-window', 'DP-1', open2(900, { window: 1400 }), { form: 'drawer' }),
+  boundary('the-room-changes-and-the-window-does-not', 'DP-1, DP-2', [...open2(1400), { do: 'room', width: 390 }], { form: 'sheet' }),
+  ...([['just-under-the-pane-width', 1099, 'drawer'], ['at-the-pane-width', 1100, 'pane'],
+    ['just-under-the-drawer-width', 799, 'sheet'], ['at-the-drawer-width', 800, 'drawer']] as const).map(([name, width, form]) =>
+    boundary(name, 'DP-1', open2(width, { sizes: OWN_WIDTHS }), { form })),
+  boundary('pane-takes-the-width-given', 'DP-1', open2(1400, { sizes: { '--detail-width': '520px' } }), { widthAsSet: true }),
+  boundary('drawer-takes-the-width-given', 'DP-1', open2(900, { sizes: { '--detail-width': '520px' } }), { widthAsSet: true }),
+  ...([['pane-width-that-is-no-length', 390, '--detail-pane-min'], ['drawer-width-that-is-no-length', 390, '--detail-drawer-min'],
+    ['width-that-is-no-length', 1400, '--detail-width']] as const).map(([name, width, property]) =>
+    boundary(name, 'DP-1', open2(width, { sizes: { [property]: 'wide' } }), { shown: '2', sameAsUnset: true })),
+  ...([['pane-width-that-is-no-length-in-a-wide-room', 1400, '--detail-pane-min'],
+    ['drawer-width-that-is-no-length-in-a-wide-room', 900, '--detail-drawer-min']] as const).map(([name, width, property]) =>
+    boundary(name, 'DP-1', open2(width, { sizes: { [property]: 'wide' } }), { shown: '2', sameAsUnset: true })),
+
+  coverage('pane-covers-nothing', 'DP-1', open2(1400), { shown: '2', listCovered: false, behindDimmed: false }),
+  coverage('drawer-over-the-list-from-the-side', 'DP-1', open2(900), { listCovered: true, behindDimmed: true, atSide: true }),
+  coverage('sheet-from-the-bottom', 'DP-1', open2(390), { behindDimmed: true, atBottom: true }),
+  coverage('short-record', 'DP-1', [page(390, { record: 'plain' })], { shown: 'plain', blankBelow: false, listStripInSight: true }),
+  coverage('long-record-in-a-low-window', 'DP-1', open2(390, { height: 320 }), { shown: '2', listStripInSight: true }),
+
+  names('pane', 'DP-10', open2(1400), { panelRole: 'region', modal: false, namedByTitle: true }),
+  names('drawer', 'DP-10', open2(900), { panelRole: 'dialog', modal: true, namedByTitle: true }),
+  names('sheet', 'DP-10', open2(390), { panelRole: 'dialog', modal: true, namedByTitle: true }),
+  names('name-after-a-link', 'DP-10', [page(390), choose('4'), follow], { namedByTitle: true }),
+  names('name-while-loading', 'DP-10, DP-9', [page(390), reading('held'), choose('5')], { namedByTitle: true }),
+  names('current-row-after-another-row', 'DP-10', [page(1400), choose('2'), choose('5')],
+    { currentRow: '5', currentRows: 1, currentValue: 'true' }),
+  names('current-row-after-a-link', 'DP-10', [page(390), choose('4'), follow], { currentRow: '5', currentRows: 1 }),
+  names('current-row-after-back', 'DP-10', [page(390), choose('4'), follow, back], { currentRow: '4', currentRows: 1 }),
+  names('current-row-on-a-shared-address', 'DP-10', [page(1400, { record: '7' })], { currentRow: '7', currentRows: 1 }),
+  names('no-current-row-after-closing', 'DP-10', [...open2(390), close('Close')], { currentRows: 0 }),
+  names('close-named-in-a-pane', 'DP-10', open2(1400), { closeNamed: true }),
+
+  small('narrow-full-record', 'DP-12', [narrow({ record: 'full' })], fits),
+  small('narrow-after-a-link', 'DP-12', [narrow(), choose('4'), follow], fits),
+  small('narrow-after-a-failure', 'DP-12', [narrow(), reading('failing'), choose('3')], fits),
+  small('narrow-question', 'DP-12, DP-7', [narrow(), choose('2'), type('new words'), close('Close')],
+    { asking: true, sideScroll: false, cutOff: false }),
+  small('wide-table-narrow', 'DP-12', [narrow({ record: 'wide' })], { sideScroll: false, tableReached: true }),
+  small('on-screen-keyboard', 'DP-12', [page(390, { record: 'send' }), { do: 'keyboard-up' }],
+    { fieldReachable: true, sendReachable: true }),
+  ...([['pane', 1400], ['drawer', 900], ['sheet', 390]] as const).map(([form, width]) =>
+    small(`less-motion-${form}`, 'DP-12', open2(width, { lessMotion: true }), { shown: '2', animated: false })),
+  small('less-motion-closing', 'DP-12', [...open2(390, { lessMotion: true }), close('Close')], { shown: null, animated: false }),
+
+  ...([['pane', 1400], ['drawer', 900], ['sheet', 390]] as const).map(([form, width]) =>
+    gesture(`no-handle-that-does-nothing-${form}`, 'DP-11', open2(width), { shown: '2', deadHandle: false })),
+  ...(['left', 'right'] as const).map((from) =>
+    gesture(`sheet-from-the-${from}-edge`, 'DP-11', [...open2(390), swipe(from)], { shown: '2' })),
+  gesture('drawer-from-the-bottom-edge', 'DP-11', [...open2(900), swipe('bottom')], { shown: '2' }),
 ];
 
 export const detailPanelSuite: ConformanceVectorSuite = {
@@ -621,5 +710,6 @@ export const detailPanelSuite: ConformanceVectorSuite = {
     ...links,
     ...element,
     ...sharedRules,
+    ...layout,
   ],
 };

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { detailPanelSuite } from '../detail-panel.vectors.js';
-import { LINKS, runVector, samples, type Addresses, type Kind } from './detail-panel.fixture.js';
+import { earlierSamples, LINKS, runVector, samples, type Addresses, type Kind } from './detail-panel.fixture.js';
 
 const short = (id: string) => id.replace('detail-panel/', '');
 /** The cases with a third part in their name; the model reaches no others. */
@@ -19,7 +19,7 @@ function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../detail-panel-harness-contract.md');
 const contract = readFileSync(contractPath, 'utf8');
 const lines = contract
-  .slice(contract.indexOf('### The cases of DP-7 and DP-9'), contract.indexOf('## Not graded'))
+  .slice(contract.indexOf('### The cases of DP-7 and DP-9'), contract.indexOf('### Where a right part may differ'))
   .split('\n')
   .filter((line) => line.startsWith('| ') && !line.startsWith('| Faulty'))
   .map((line) => {
@@ -30,7 +30,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(209);
+    expect(cases).toHaveLength(266);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -41,10 +41,10 @@ describe('detail panel cases on the model', () => {
   });
 
   const kinds: Array<[string, Kind, RegExp | null]> = [
-    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$/],
+    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$|\/(name-while-loading|narrow-after-a-failure)$/],
     ['asks with the browser box', { browserBox: true }, /^unsaved\/restore-before-confirmation\/back(-after-a-link)?$/],
     ['builds no drag', { noDrag: true }, /^closing\/drag\//],
-    ['was on no device', { noDevice: true }, /\/to-the-(record-before|list|list-leaves-no-step)$/],
+    ['was on no device', { noDevice: true }, /\/to-the-(record-before|list|list-leaves-no-step|record-before-adds-no-step)$|\/on-screen-keyboard$/],
     ['keeps what is shown on a Forward', { forwardStays: true }, null],
     ['puts the list under a shared record', { listUnderShared: true }, null],
     ['gets no focus from a click', { clickGivesNoFocus: true }, null],
@@ -77,6 +77,85 @@ describe('detail panel cases on the model', () => {
       expect(due.length, name).toBeGreaterThan(0);
       expect([name, due.filter((key) => !wrong.includes(key))]).toEqual([name, []]);
     }
+  });
+
+  /** The rows of "Where a right part may differ": the keys that break in place of those of the line. */
+  const differs = contract
+    .slice(contract.indexOf('### Where a right part may differ'), contract.indexOf('## Words: for a reader'))
+    .split('\n')
+    .filter((line) => line.startsWith('| `'))
+    .map((line) => {
+      const [, way, words, where, instead, keys] = line.split('|').map((cell) => cell.trim());
+      const quoted = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+      return { way: quoted(way)[0], words, where: quoted(where)[0], instead: instead === 'the same' ? null : instead, keys: quoted(keys) };
+    });
+
+  /** The first table of faulty samples: it names no keys. */
+  const earlier = contract
+    .slice(contract.indexOf('## A faulty sample for each case'), contract.indexOf('### The cases of DP-7 and DP-9'))
+    .split('\n')
+    .filter((line) => line.startsWith('| ') && !line.startsWith('| Rules'))
+    .map((line) => {
+      const [, , where, words] = line.split('|').map((cell) => cell.trim());
+      return { where: where.replace(/`/g, ''), words };
+    });
+  const older = (name: string) => detailPanelSuite.vectors.find((one) => short(one.id) === name)!;
+
+  it('every line of the first table has a faulty sample', () => {
+    expect(earlier.length).toBeGreaterThan(0);
+    for (const line of earlier) {
+      expect(older(line.where), line.where).toBeDefined();
+      expect(earlierSamples[line.words], line.words).toBeDefined();
+    }
+  });
+
+  it.each(kinds)('the cases of the first table hold, and their samples fail them, in a right part that %s', (_, kind) => {
+    const left: string[] = [];
+    for (const line of earlier) {
+      const v = older(line.where);
+      const right = runVector(v, undefined, kind);
+      if (right === 'not-run') continue;
+      if (broken(v, right).length) left.push(`a right part fails ${line.where}: ${broken(v, right).join(' ')}`);
+      const row = differs.find((one) => one.way in kind && one.words === line.words && one.where === line.where);
+      const sample = runVector(v, earlierSamples[line.words], kind);
+      if (sample === 'not-run') continue;
+      if (!row?.instead) {
+        if (!broken(v, sample).length) left.push(`${line.words} | ${line.where}`);
+        continue;
+      }
+      // The line's sample is no fault this way, and the row's own one is.
+      if (broken(v, sample).length) left.push(`named as no fault, and fails: ${line.words} | ${line.where}`);
+      const own = runVector(v, earlierSamples[row.instead], kind);
+      const missed = own === 'not-run' ? row.keys : row.keys.filter((key) => !broken(v, own).includes(key));
+      if (!row.keys.length || missed.length) left.push(`${row.instead} | ${line.where} | ${missed.join(' ')}`);
+    }
+    expect(left).toEqual([]);
+  });
+
+  it('every row of the differences belongs to a line', () => {
+    expect(differs.length).toBeGreaterThan(0);
+    for (const row of differs) {
+      expect(kinds.some(([, kind]) => row.way in kind), row.way).toBe(true);
+      const known = [...earlier, ...lines.flatMap((line) => line.where.map((where) => ({ words: line.words, where })))];
+      expect(known.some((line) => line.words === row.words && line.where === row.where), row.words).toBe(true);
+    }
+  });
+
+  it.each(kinds)('each faulty sample breaks its keys, also in a right part that %s', (_, kind) => {
+    const left: string[] = [];
+    for (const line of lines) {
+      for (const name of line.where) {
+        const v = cases.find((one) => short(one.id) === name)!;
+        const got = runVector(v, samples[line.words], kind);
+        if (got === 'not-run') continue;
+        const row = differs.find((one) => one.way in kind && one.words === line.words && one.where === name);
+        const wrong = broken(v, got);
+        const due = (row?.keys ?? line.keys).filter((key) => keysOf(v).includes(key));
+        const missed = due.filter((key) => !wrong.includes(key));
+        if (!due.length || missed.length) left.push(`${line.words} | ${name} | ${missed.join(' ')}`);
+      }
+    }
+    expect(left).toEqual([]);
   });
 
   it('the model reads the addresses of the link cases as the contract gives them', () => {
