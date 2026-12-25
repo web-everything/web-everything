@@ -168,10 +168,12 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     if (refusal && !(trustedAcceptHead === w?.head && trustedAcceptRetryWitness(w))) return { mode: 'skip', why: refusal };
   }
   if (w?.ok === false) return { mode: 'skip', why: w.reason };
-  if (operatorClearedHead != null && (operatorClearedHead !== w?.head || noRedTeamStateRefusal(w) !== null)) {
-    return { mode: 'skip', why: 'operator-cleared pass needs a head with no red-team state' };
+  if (operatorClearedHead != null) {
+    const refusal = clearedPassStateRefusal(w, operatorClearedHead);
+    if (refusal || operatorClearedHead !== w?.head) return { mode: 'skip', why: refusal ?? 'operator-cleared head differs' };
   }
-  const raw = staleNotOwedWitness(w, { head: trustedAcceptHead, acceptedAt, now, probe }) ? null : w.rawWriter.parsed;
+  const raw = staleNotOwedWitness(w, { head: trustedAcceptHead, acceptedAt, now, probe })
+    || operatorClearedHead != null && discardedNotOwedWitness(w, operatorClearedHead) ? null : w.rawWriter.parsed;
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
@@ -490,6 +492,34 @@ export function operatorClearanceOwesRedTeam(input = {}) {
     return clearance?.actor === 'operator' && clearance.reviewedSha === head
       && publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true }) === null;
   } catch { return false; }
+}
+
+/** PURE. The job's own discard of an early red team, for a review that did not accept: the pass never ran. */
+function discardedNotOwedWitness(w, head) {
+  const raw = w?.rawWriter?.parsed;
+  if (!raw || typeof raw !== 'object' || w.ok === false || w.head !== head || raw.head !== head
+    || !Array.isArray(w.seats) || w.seats.length || w.markers?.retry !== false || w.markers.redispatch !== null) return false;
+  const { priorResult, priorComment } = normalizeRedTeamResult(raw.result);
+  return raw.status === 'finished' && priorResult === 'not-owed' && priorComment !== 'posted'
+    && !raw.result?.deferredByGuard && !raw.result?.deferredByCap && (raw.retryCount ?? 0) === 0 && !raw.staleAbandoned
+    && raw.loopPayload?.operatorClearedHead == null && raw.loopPayload?.trustedAcceptHead == null
+    && sealedFromStatus(raw, head) === null;
+}
+
+/** PURE. The cleared pass itself failed to execute, and the one retry every head gets is unspent. */
+function clearedRetryWitness(w, head) {
+  const raw = w?.rawWriter?.parsed;
+  return Boolean(raw) && w.ok !== false && w.head === head && raw.head === head && raw.loopPayload?.operatorClearedHead === head
+    && w.markers?.retry === false && w.markers.redispatch === null && Array.isArray(w.seats) && w.seats.length === 1
+    && failedRedTeamRetry(raw, { failedSeatCount: w.seats.filter(row => !completedRedTeamSeat(row)).length,
+      completedRecorded: w.seats.some(completedRedTeamSeat) })
+    && sealedFromStatus(raw, head) === null;
+}
+
+/** PURE. Null when an operator-cleared pass may start from this stored state. */
+export function clearedPassStateRefusal(w, head) {
+  return w && (noRedTeamStateRefusal(w) === null || discardedNotOwedWitness(w, head) || clearedRetryWitness(w, head))
+    ? null : 'operator-cleared pass needs a head with no red-team state';
 }
 
 /** PURE. Explain only a valid not-owed proof; unreadable evidence retains the existing unnamed hold. */
@@ -927,13 +957,27 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         staleNotOwed = matchesStatus(witness) && staleNotOwedWitness(witness, { head, acceptedAt: proof.acceptedAt, now,
           probe: recoveryOptions?.probe });
       }
-      const effStatus = staleNotOwed ? null : status;
-      const effEvidence = staleNotOwed ? { ...evidence, status: undefined } : evidence;
+      // The early pass the job threw away is no state for an operator clearance either: it never ran.
+      let clearedDiscard = false;
+      if (!staleNotOwed && readWitness && status != null && isDeepStrictEqual(status, evidence.status)
+        && evidence.recorded === false && evidence.seatRecorded === false && evidence.completedRecorded !== true
+        && evidence.inFlight === false && !evidence.queued
+        && operatorClearanceOwesRedTeam({ loopPayload: evidence.loopPayload, comments: rawPr.comments, reviews,
+          labels: rawPr.labels, pr, head })) {
+        if (!matchesStatus(witness)) witness = readWitness({ repo, pr, head });
+        clearedDiscard = matchesStatus(witness) && discardedNotOwedWitness(witness, head);
+      }
+      const absent = staleNotOwed || clearedDiscard;
+      const effStatus = absent ? null : status;
+      const effEvidence = absent ? { ...evidence, status: undefined } : evidence;
       const pendingCardOnly = cardOnlySkipSettlementCandidate({ ...effEvidence, status: effStatus }, head);
       const noRedTeamState = effStatus == null && effEvidence.status == null && effEvidence.recorded === false
         && effEvidence.seatRecorded === false && effEvidence.completedRecorded !== true && effEvidence.inFlight === false && !effEvidence.queued;
-      // One pass per clearance: a head whose status already carries it is never settled or dispatched again here.
-      if ([effStatus, effEvidence].some(source => source?.loopPayload?.operatorClearedHead === head)) {
+      // One pass per clearance: a head whose status already carries it is never settled here. It is dispatched again
+      // only for the single retry of a failed execution, while the clearance still stands.
+      const started = [effStatus, effEvidence].some(source => source?.loopPayload?.operatorClearedHead === head);
+      if (started && !(failedRedTeamRetry(effStatus, effEvidence) && operatorClearanceOwesRedTeam({
+        loopPayload: effEvidence.loopPayload, comments: rawPr.comments, reviews, labels: rawPr.labels, pr, head }))) {
         return skip('red team for this operator clearance already started on this head; not re-run');
       }
       // A stored seal counts as a result, so it keeps the settlement path and its refusal.
@@ -989,7 +1033,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         && effEvidence.recorded === false && effEvidence.seatRecorded === false
         && effEvidence.completedRecorded !== true && effEvidence.cleanRecorded !== true
         && (effEvidence.status == null || (isRealHead(effEvidence.status.head) && effEvidence.status.head !== head))
-        && (staleNotOwed ? effStatus : readStatus({ repo, pr, head })) == null;
+        && (absent ? effStatus : readStatus({ repo, pr, head })) == null;
       const fullReviewDecision = (why, { referralsRuled = false, drainRemovals = false } = {}) => {
         // R640: pending is a merge hold, and does not prevent the full review.
         // Once every refused referral is ruled, the daemon's own "referrals need a ruling" pause notice (trusted author
@@ -1041,8 +1085,10 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         if (effEvidence?.inFlight || effEvidence?.queued) return skip('red-team pass in flight');
         if (effEvidence?.loopPayload?.findings?.read?.netBasis?.rev === head
           && accepted
+          // A trusted-accept pass the runner answered not-owed went to a person; the stored review never clears it.
+          && effEvidence.status?.loopPayload?.trustedAcceptHead !== head
           && (() => {
-            const effStatus = staleNotOwed ? null : readStatus({ repo, pr, head });
+            const effStatus = absent ? null : readStatus({ repo, pr, head });
             // An accepting review with no status still owes its normal pass.
             // Both the selected evidence and the live status must permit clearing:
             // a raw reread must not resurrect a status discarded for a newer acceptance.

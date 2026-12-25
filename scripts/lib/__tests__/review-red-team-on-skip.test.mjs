@@ -2011,6 +2011,17 @@ describe('R100 — #5910 accepted stored review does not owe a red team', () => 
         action: 'skip', why: 'stored review does not owe a red team' }]);
     });
 
+  it.each([[false, 'clear'], [true, 'skip']])(
+    'a not-owed answer to a trusted-accept pass is never cleared later from the stored review (flagged %s)', (flagged, action) => {
+      const f = storedFixture(), evidence = f.readEvidence();
+      evidence.loopPayload.verdict = { verdict: 'accept' };
+      evidence.seatRecorded = false;
+      const status = { status: 'finished', result: 'not-owed',
+        loopPayload: { ...evidence.loopPayload, ...(flagged ? { trustedAcceptHead: storedHead } : {}) } };
+      evidence.status = status;
+      expect(planRedTeamOnSkip({ ...f, readEvidence: () => evidence, readStatus: () => status })[0]).toMatchObject({ action });
+    });
+
   // A red-team-only job on a prevention-outstanding stored verdict returns `red-team-not-owed` before it writes any
   // status (review-job.mjs), so the planner must never dispatch it: it would re-run the same no-op each cooldown.
   const judgeAcceptedFixture = (labels, evidenceOver = {}) => {

@@ -100,7 +100,7 @@ import { laterReviewHold, latestAcceptRecord, isLaterVerdictBody } from '../lib/
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
-import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, noRedTeamStateRefusal, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews, operatorClearanceOwesRedTeam, withoutOperatorClearedHead } from '../lib/review-red-team-on-skip.mjs';
+import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, noRedTeamStateRefusal, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews, operatorClearanceOwesRedTeam, withoutOperatorClearedHead, clearedPassStateRefusal } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate } from '../lib/red-team-run-result.mjs';
 import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
 import { readRedTeamRecoveryFact, resolveWeAppId } from '../lib/red-team-check-run.mjs';
@@ -675,9 +675,14 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
             } } : {}),
           ...(queued && isRealHead(input.loopPayload?.operatorClearedHead) ? { admissionGuard: () => {
             // Same claim as the writer CAS: a withdrawal, hold or new state arriving during fetch admits nothing.
-            if (!operatorClearanceStands({ loopPayload: input.loopPayload, live: readRedTeamAcceptEvidence(key), pr: key.pr, head,
+            const live = readRedTeamAcceptEvidence(key), fresh = readWitness(key);
+            // The stored evidence must still be the captured one: a newer review, even unposted, admits nothing.
+            if (!operatorClearanceStands({ loopPayload: witness?.newest, live, pr: key.pr, head,
               ownsLabel: () => soleReviewingLabelOwner({ slug: planReviewDispatch(key).sessionSlug, pr: key.pr, repo: key.repo }, ownershipIo) })
-              || noRedTeamStateRefusal(readWitness(key)) !== null) throw Error('operator-clearance evidence changed; keeping hold');
+              || clearedPassStateRefusal(fresh, head) !== null || typeof witness?.evidenceSha256 !== 'string'
+              || fresh.evidenceSha256 !== witness.evidenceSha256 || fresh.rawWriter.sha256 !== witness.rawWriter.sha256) {
+              throw Error('operator-clearance evidence changed; keeping hold');
+            }
           } } : {}) });
         if (queued) {
           stored = witness ? readWitness(key).rawWriter.parsed : readStatus(key);
@@ -1432,8 +1437,11 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
         const rev = seatsBox.input.loopPayload?.findings?.read?.netBasis?.rev;
         const readHead = isRealHead(rev) ? rev : null;
         const head = readHead ?? seatsBox.laneHead;
+        // A pass this job added itself (clearance or trusted accept) is invisible to the stored review: a runner that
+        // answers not-owed for it must reach a person, never settle from that review as a policy-clear.
+        const passOwed = Boolean(seatsBox.input.loopPayload?.operatorClearedHead || seatsBox.input.loopPayload?.trustedAcceptHead);
         const settled = io.settleRedTeamSkip({ redTeam: settlementOutcome, repo: out.repo, pr: out.pr,
-          head, readHead, runId: out.runId });
+          head, readHead, runId: out.runId, ...(passOwed ? { passOwed } : {}) });
         out.redTeam = { ...out.redTeam, ...settled };
       } catch (error) {
         try { io.log(`review-job ${out.sessionSlug}: red-team skip settlement failed (${tail(error?.message ?? error, 300)})`); }
@@ -1886,13 +1894,12 @@ function runReviewArc({
       }
       // An operator clearance on this exact head, re-proven here, owes one pass on a head with no red-team state.
       if (pinned && !cardOnlyRecovery && redTeamMode === 'fresh' && !redTeamOwedFor(loopPayload)
-        && typeof io.readRedTeamAcceptEvidence === 'function' && typeof io.readSourceRedTeamStatus === 'function'
-        && typeof io.readSourceRedTeamWitness === 'function') {
+        && typeof io.readRedTeamAcceptEvidence === 'function' && typeof io.readSourceRedTeamWitness === 'function') {
         try {
           const key = { repo: planned.repo, pr: planned.pr, head };
           if (operatorClearanceStands({ loopPayload, live: io.readRedTeamAcceptEvidence({ repo: planned.repo, pr: planned.pr }),
             pr: Number(planned.pr), head, ownsLabel: () => soleReviewingLabelOwner({ slug, pr: planned.pr, repo: planned.repo }, io) })
-            && io.readSourceRedTeamStatus(key) == null && noRedTeamStateRefusal(io.readSourceRedTeamWitness(key)) === null) {
+            && clearedPassStateRefusal(io.readSourceRedTeamWitness(key), head) === null) {
             loopPayload = { ...loopPayload, operatorClearedHead: head };
           }
         } catch (error) {
