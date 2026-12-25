@@ -24,13 +24,25 @@ Add the cases in this order. The names are the review's proposals, after `detail
 8. **Shared rules (PP-3 to PP-5, RV-11).** `shared/plain-parts-and-record-rules`.
 9. **Words.** `words/meaning`.
 
-**Groups 1, 2, 3, 4 and 7 are written** (2026-12-24): their cases are in the suite under the names above, one case for each
+**Groups 1, 2, 3, 4, 5, 7 and 8 are written** (2026-12-24): their cases are in the suite under the names above, one case for each
 outcome (for example `unsaved/navigation-outcomes/close-keep`), with their steps, keys and faulty samples in the driver
-contract. They are **not yet proven**: A1, and A2 for groups 2, 3, 4 and 7, need a driver that passes them on an
-implementation and fails each faulty sample. Until then the contract lists those groups there as written, not yet
-proven, instead of keeping them under "Not graded". The cases of `closing/platform-back-versus-escape` that send a
-close request, and those of `closing/screen-reader-dismissal`, also need the device or emulator. Groups 5, 6, 8 and 9
-are not written.
+contract. **Groups 1 and 2 are proven** in Chromium by Frontier UI (its #189): the cases pass and each faulty sample
+fails its cases and keys. Groups 3, 4, 5, 7 and 8 are **not yet proven**: they need a driver that passes them on an
+implementation and fails each faulty sample. Until then the contract lists them there as written, not yet proven,
+instead of keeping them under "Not graded". The cases of `closing/platform-back-versus-escape` that send a
+close request, and those of `closing/screen-reader-dismissal`, also need the device or emulator.
+
+`words/meaning` (group 9) is **not a graded case**: what words mean needs a reader. It is the list of questions under
+"Words: for a reader" in the driver contract.
+
+**What is left for this card:**
+
+- group 6 (`forms/`, `accessibility/`, `small/`, `gestures/`): not written;
+- proof on a page for groups 3, 4, 5, 7 and 8: a driver that passes the cases on an implementation and fails each
+  faulty sample;
+- proof on a device or emulator, for the cases that send a close request;
+- a recorded reader check of the questions of group 9;
+- `unsaved/document-exit-warning`, which waits for the open question below.
 
 `unsaved/document-exit-warning` is **not written**: DP-7 gives the warning on leaving the page to the page, so no part
 can be graded by it. **Open question for the rule:** should the part offer the warning, or tell the page that text is

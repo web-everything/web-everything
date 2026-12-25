@@ -326,6 +326,11 @@ const focuses = [
     { focusOn: 'row:2', rowInSight: true, rowAtEdge: true }),
   graded('focus/preserve-and-scroll-only-if-needed/focus-elsewhere-in-the-list', 'DP-8',
     [page(1400), choose('2'), scrollList, focus('row:24'), close('Escape')], { focusOn: 'row:24', listUnmoved: true }),
+  graded('focus/preserve-and-scroll-only-if-needed/list-stays-on-close', 'DP-8',
+    [page(1400), choose('3'), { do: 'scroll-list', by: 'a-little' }, closeByKeyboard],
+    { shown: null, focusOn: 'row:3', listUnmoved: true }),
+  graded('focus/preserve-and-scroll-only-if-needed/list-stays-on-back', 'DP-8',
+    [page(1400), choose('3'), { do: 'scroll-list', by: 'a-little' }, back], { shown: null, listUnmoved: true }),
 ];
 
 const activate = (on: 'trail' | 'page') => ({ do: 'activate', on });
@@ -361,6 +366,89 @@ const links = [
     { originShown: ['http://example.invalid', 'https://example.org'] }),
   graded('links/foreign-address-shown/other-port', 'RV-7', [page(390, { record: 'other-port' })],
     { originShown: ['https://sample.example.invalid:8443'] }),
+];
+
+const call = (name: string, more: Record<string, unknown> = {}) => ({ do: 'call', call: name, ...more });
+const load = (how: 'at-once' | 'later' | 'throw' | 'reject' | 'none' | 'none-later') => ({ do: 'load', how });
+const open = (id: string) => ({ shown: id, openId: id });
+const PIECES_OF_A_RECORD = ['detail-panel', 'head', 'title', 'close', 'body', 'trail', 'state', 'page'];
+const COLOURS = ['color-text', 'color-muted', 'color-surface', 'color-border', 'color-border-strong', 'color-primary', 'color-focus'];
+const api = (name: string, description: string, steps: Parameters<typeof graded>[2], expect: Record<string, unknown>) =>
+  graded(`api/${name}`, description, steps, expect);
+/** The element as the rule page's list of attributes, calls, event and styling names it. */
+const element = [
+  api('binding-and-reflected-state/before-a-record', 'the for attribute, data-form, openId', [page(1400)],
+    { dataForm: 'closed', openId: null }),
+  ...([['pane', 1400], ['drawer', 900], ['sheet', 390]] as const).map(([form, width]) =>
+    api(`binding-and-reflected-state/${form}`, 'data-form, openId, form, DP-1', [page(width), choose('2')],
+      { dataForm: form, formProperty: form, openId: '2' })),
+  api('binding-and-reflected-state/after-a-link', 'openId', [page(390), choose('4'), follow], open('5')),
+  api('binding-and-reflected-state/after-a-change-of-size', 'data-form, form, DP-2', [page(1400), choose('2'), resize(390)],
+    { dataForm: 'sheet', formProperty: 'sheet' }),
+  api('binding-and-reflected-state/after-closing', 'data-form, openId', [page(390), choose('2'), close('Close')],
+    { dataForm: 'closed', openId: null }),
+  api('binding-and-reflected-state/list-in-the-same-tree', 'the for attribute, DP-10', [page(1400, { inShadow: true }), choose('2')],
+    { shown: '2', currentRow: '2' }),
+
+  api('load-lifecycle/no-load-yet', 'load, DP-9', [page(390, { load: 'not-yet' }), choose('2')],
+    { stillLoading: true, statusHas: ['loading'] }),
+  api('load-lifecycle/load-given-late', 'load', [page(390, { load: 'not-yet' }), choose('2'), { do: 'give-load' }],
+    { contentOf: '2', stillLoading: false }),
+  api('load-lifecycle/answer-at-once', 'load', [page(390), load('at-once'), choose('2')], { contentOf: '2', stillLoading: false }),
+  api('load-lifecycle/answer-later', 'load', [page(390), load('later'), choose('2')],
+    { contentOf: '2', stillLoading: false, nodeKept: true }),
+  ...(['throw', 'reject'] as const).map((how) =>
+    api(`load-lifecycle/a-${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysFailed: true, stillLoading: false })),
+  ...(['none', 'none-later'] as const).map((how) =>
+    api(`load-lifecycle/${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysNotThere: true, stillLoading: false })),
+  api('load-lifecycle/abort-on-another-row', 'load signal', [page(1400), reading('held'), choose('1'), choose('2')],
+    { abortedReads: ['1'], liveReads: ['2'] }),
+  api('load-lifecycle/abort-on-close', 'load signal', [page(390), reading('held'), choose('1'), close('Close')],
+    { abortedReads: ['1'] }),
+
+  api('methods-and-row-refresh/open', 'open()', [page(1400), call('open', { id: '5' })], open('5')),
+  api('methods-and-row-refresh/open-another', 'open()', [page(1400), choose('2'), call('open', { id: '5' })], open('5')),
+  api('methods-and-row-refresh/close', 'close(), DP-5', [page(390), choose('2'), call('close')],
+    { shown: null, openId: null, addressRecord: null }),
+  api('methods-and-row-refresh/close-leaves-no-step', 'close(), DP-5', [page(390), choose('2'), follow, call('close'), back],
+    { onPageBefore: true }),
+  api('methods-and-row-refresh/mark-row', 'markRow(), DP-10', [page(1400), choose('2'), { do: 'redraw-list' }, call('markRow')],
+    { currentRow: '2' }),
+
+  ...([
+    ['another-row', [page(1400), choose('2'), choose('5')], ['2', '5']],
+    ['back', [page(390), choose('4'), follow, back], ['4', '5', '4']],
+    ['closed', [page(390), choose('2'), close('Close')], ['2', null]],
+    ['same-row-again', [page(1400), choose('2'), choose('2')], ['2']],
+    ['change-of-size', [page(1400), choose('2'), resize(390)], ['2']],
+    ['shared-address', [page(390, { record: '7' })], ['7']],
+  ] as const).map(([name, steps, changes]) =>
+    api(`change-event/${name}`, 'detail-panel-change', [...steps], { changes: [...changes] })),
+
+  api('styling-contract/pieces-of-a-record', 'the pieces, PP-2', [page(390, { record: 'full' })], { pieces: PIECES_OF_A_RECORD }),
+  api('styling-contract/pieces-after-a-link', 'the pieces, PP-2', [page(390), choose('4'), follow], { pieces: ['back'] }),
+  api('styling-contract/pieces-while-loading', 'the pieces, PP-2', [page(390), reading('held'), choose('5')],
+    { pieces: ['message'] }),
+  api('styling-contract/pieces-after-a-failure', 'the pieces, PP-2', [page(390), reading('failing'), choose('5')],
+    { pieces: ['message', 'action'] }),
+  ...COLOURS.map((property) =>
+    api(`styling-contract/${property}`, 'the custom properties, PP-5', [page(390), { do: 'colour', property: `--${property}` }],
+      { takesColour: true })),
+];
+
+const shared = (name: string, description: string, steps: Parameters<typeof graded>[2], expect: Record<string, unknown>) =>
+  graded(`shared/plain-parts-and-record-rules/${name}`, description, steps, expect);
+/** PP-3 to PP-5 and RV-11, as far as they can be read on this part. */
+const sharedRules = [
+  shared('words-heard-refused-link', 'RV-8, DP-9', [page(390, { record: 'bad-link' })], { wordsHeard: true }),
+  shared('words-heard-no-value', 'RV-1', [page(390, { record: 'blank' })], { wordsHeard: true }),
+  shared('targets-of-a-record', 'PP-4', [page(390, { record: 'full' })], { shown: 'full', smallTargets: 0 }),
+  shared('targets-after-a-link', 'PP-4', [page(390), choose('4'), follow], { shown: '5', smallTargets: 0 }),
+  shared('targets-after-a-failure', 'PP-4', [page(390), reading('failing'), choose('3')], { saysFailed: true, smallTargets: 0 }),
+  shared('targets-of-the-question', 'PP-4, DP-7', [...typed(390), close('Close')], { asking: true, smallTargets: 0 }),
+  shared('contrast-of-a-record', 'PP-5', [page(390, { record: 'full' })], { shown: 'full', lowContrast: 0 }),
+  shared('contrast-after-a-failure', 'PP-5', [page(390), reading('failing'), choose('3')], { saysFailed: true, lowContrast: 0 }),
+  shared('text-written-as-given', 'RV-11', [page(390, { record: 'numbers' })], { text: ['2026', '007'] }),
 ];
 
 export const detailPanelSuite: ConformanceVectorSuite = {
@@ -531,5 +619,7 @@ export const detailPanelSuite: ConformanceVectorSuite = {
     ...sizes,
     ...focuses,
     ...links,
+    ...element,
+    ...sharedRules,
   ],
 };
