@@ -1,0 +1,6 @@
+{
+  "$comment": "Imports that check:standards still accepts between two planned homes (#5482). Each pair named here is blocked: a new import fails. Its list holds exactly the imports that exist, as \"from -> to\", sorted, and can only shrink. Every pair that is not named here is counted and never blocks.",
+  "pairs": {
+    "standard-def -> longshore": []
+  }
+}
