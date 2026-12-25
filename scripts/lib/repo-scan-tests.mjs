@@ -300,6 +300,7 @@ export const REPO_SCAN_TESTS = Object.freeze([
  * @type {Readonly<Record<string, string>>}
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
+  'scripts/lib/__tests__/lane-salvage-config.test.mjs': 'false positive: its readdirSync walk lists only the save store it made under mkdtemp, to check folder and file modes, never the live repo; imports lane-salvage.mjs, so vitest related selects it when the save changes',
   'scripts/lib/__tests__/disk-floor.test.mjs': 'fixed-source contract test: imports the three checked sources through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects disk-floor for every fixed-source contract dependency"',
   'scripts/readiness/__tests__/bundle-scan-tracked-sources-clean.test.mjs': 'fixed-source contract test: imports every checked source through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects bundle-scan-tracked-sources-clean for every source and scanner dependency"',
   'scripts/readiness/__tests__/heavy-admission-sandbox-preflight.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only mkdtemp sandbox-preflight fixtures to assert tombstone cleanup and preservation; imports heavy-admission.mjs, so vitest related selects it when admission changes',

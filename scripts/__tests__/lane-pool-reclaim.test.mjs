@@ -104,6 +104,50 @@ describe('lane-pool reclaim — BEFORE (the gap)', () => {
   });
 });
 
+describe('reclaim --salvage and the lane’s own settings', () => {
+  const salvage = () => {
+    const r = runPoolWithEnv(['reclaim', '--lane=2', '--salvage', '--json', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') });
+    expect(r.code).toBe(0);
+    return JSON.parse(r.out);
+  };
+
+  it.each([['filter.lfs.clean', 'cat'], ['hook.made.command', 'true']])('cleans %s, then saves and resets the lane', (key, value) => {
+    const dir = lanePath(2);
+    git(['config', key, value], dir);
+    writeFileSync(join(dir, 'orphan.txt'), 'never pushed\n');
+    expect(salvage()).toMatchObject({ reclaimed: true, salvaged: true });
+    expect(existsSync(join(dir, 'orphan.txt'))).toBe(false);
+    expect(spawnSync('git', ['config', '--local', '--get', key], { cwd: dir }).status).toBe(1);
+  });
+
+  it('keeps a lane where staged files became a nested repository', () => {
+    const dir = lanePath(2);
+    const sub = join(dir, 'sub');
+    mkdirSync(sub);
+    writeFileSync(join(sub, 'first.txt'), 'first\n');
+    git(['add', 'sub/first.txt'], dir);
+    git(['init', '--quiet', sub], dir);
+    git(['add', '.'], sub);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'one'], sub);
+    expect(salvage()).toMatchObject({ reclaimed: false, salvaged: false, keptReason: expect.stringContaining('gitlink') });
+    expect(readFileSync(join(sub, 'first.txt'), 'utf8')).toBe('first\n');
+  });
+
+  it('keeps a lane whose nested repository is held as a gitlink, and says so', () => {
+    const dir = lanePath(2);
+    const sub = join(dir, 'sub');
+    git(['init', '--quiet', sub], dir);
+    writeFileSync(join(sub, 'kept.txt'), 'one\n');
+    git(['add', '.'], sub);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'one'], sub);
+    git(['add', 'sub'], dir);
+    writeFileSync(join(sub, 'unsaved.txt'), 'not in any commit\n');
+    expect(salvage()).toMatchObject({ reclaimed: false, salvaged: false, keptReason: expect.stringContaining('gitlink') });
+    expect(existsSync(join(sub, 'unsaved.txt'))).toBe(true);
+    expect(existsSync(leaseMarker(2))).toBe(false);
+  });
+});
+
 describe('lane-pool reclaim — AFTER', () => {
   it('refuses a LIVE-leased lane outright, regardless of content', () => {
     expect(runPool(['acquire', '--lane=1', '--session=s', ...poolArgs()]).code).toBe(0);

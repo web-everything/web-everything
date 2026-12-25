@@ -413,7 +413,7 @@ describe('salvageLane (real git)', () => {
   });
 
   it('a nested LINKED-WORKTREE checkout (gitdir + commondir) keeps its staged v1 blob after the stray clone AND its parent repo are deleted', () => {
-    const parent = join(root, 'parent-repo');
+    const parent = join(lane, '.git', 'parent-repo');
     execFileSync('git', ['init', '-q', '-b', 'main', parent]);
     for (const [k, v] of [['user.name', 't'], ['user.email', 't@t'], ['commit.gpgsign', 'false']]) git(parent, 'config', k, v);
     writeFileSync(join(parent, 'seed.txt'), 'seed\n'); git(parent, 'add', '.'); git(parent, 'commit', '-qm', 'seed');

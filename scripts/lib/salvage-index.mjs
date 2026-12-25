@@ -44,7 +44,7 @@ export function updateSalvageIndex(root, mutate) {
   return withFileLock(`${p}.lock`, () => {
     const next = mutate(readSalvageIndex(root));
     const tmp = `${p}.${process.pid}.tmp`;
-    writeFileSync(tmp, next.map((e) => JSON.stringify(e)).join('\n') + (next.length ? '\n' : ''));
+    writeFileSync(tmp, next.map((e) => JSON.stringify(e)).join('\n') + (next.length ? '\n' : ''), { mode: 0o600 });
     renameSync(tmp, p);
     return next;
   });

@@ -248,7 +248,8 @@ export function laneHistoryProofEnv(env = process.env, options) {
  *  config executes nothing. */
 export const LANE_CONFIG_LIST_ARGS = Object.freeze(['config', '--show-scope', '--list', '--includes', '-z']);
 
-const FILTER_DRIVER_KEY_RE = /^filter\..+\.(clean|smudge|process)$/is;
+// The driver name may be empty.
+const FILTER_DRIVER_KEY_RE = /^filter\..*\.(clean|smudge|process)$/is;
 
 /**
  * Every way to read the key out of one `key\nvalue` entry of {@link LANE_CONFIG_LIST_ARGS} output: the text before the

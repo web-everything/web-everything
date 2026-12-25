@@ -241,17 +241,50 @@ describe('a save that fails', () => {
     const outDir = join(salvageRoot, 'p', STAMP);
     const other = join(root, 'other');
     mkdirSync(other);
-    writeFileSync(join(other, 'keep'), 'keep');
+    // Named like this lane's own files, so that only the folder check protects it.
+    writeFileSync(join(other, 'lane-5.bundle'), 'keep');
     fault.exec = (real, file, args, opts) => {
       if (!(args.includes('bundle') && args.includes('create'))) return real(file, args, opts);
       renameSync(outDir, join(root, 'moved'));
       if (kind === 'a link') symlinkSync(other, outDir);
-      else { mkdirSync(outDir); writeFileSync(join(outDir, 'keep'), 'keep'); }
+      else { mkdirSync(outDir); writeFileSync(join(outDir, 'lane-5.bundle'), 'keep'); }
       throw new Error('injected fault: swapped');
     };
     expect(() => save()).toThrow(/swapped/);
     expect(lstatSync(outDir).isSymbolicLink()).toBe(kind === 'a link');
-    expect(readFileSync(join(outDir, 'keep'), 'utf8')).toBe('keep');
+    expect(readFileSync(join(outDir, 'lane-5.bundle'), 'utf8')).toBe('keep');
+  });
+
+  it('removes no refs: those of an earlier save and of the failing one stay', () => {
+    work();
+    const first = save();
+    writeFileSync(join(lane, 'new.txt'), 'changed\n');
+    failGit('bundle', 'create');
+    expect(() => save(later(60))).toThrow(/bundle create/);
+    expect(refs()).toEqual(expect.arrayContaining(first.refs));
+    expect(refs().filter((r) => r.includes('20260927-020100'))).toHaveLength(2);
+  });
+
+  it('counts litter and the contents of a nested repository in "once per content"', () => {
+    work();
+    const note = join(lane, '.claude', 'worktrees', 'kept', 'note');
+    const inner = join(lane, 'nested', 'inner.txt');
+    execFileSync('git', ['init', '-q', join(lane, 'nested')]);
+    writeFileSync(inner, 'one\n');
+    mkdirSync(join(lane, '.claude', 'worktrees', 'kept'), { recursive: true });
+    writeFileSync(note, 'one\n');
+    failGit('bundle', 'create');
+    let at = 0;
+    const told = () => { expect(() => save(later(at += 300))).toThrow(); return events().length; };
+    expect(told()).toBe(1);
+    expect(told()).toBe(1);
+    writeFileSync(join(lane, '.claude', 'worktrees', 'another'), 'new item\n');
+    expect(told()).toBe(2);
+    writeFileSync(note, 'one and more\n');
+    expect(told()).toBe(3);
+    writeFileSync(inner, 'one and more\n');
+    expect(told()).toBe(4);
+    expect(told()).toBe(4);
   });
 
   it('is journalled once per content, not once per pass', () => {

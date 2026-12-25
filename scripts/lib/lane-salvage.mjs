@@ -51,13 +51,13 @@ import { execFileSync } from 'node:child_process';
 import {
   mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, statSync, existsSync, realpathSync,
   readFileSync, readdirSync, lstatSync, copyFileSync, symlinkSync, readlinkSync, constants as fsConstants,
-  openSync, readSync, closeSync, fsyncSync, rmdirSync,
+  openSync, readSync, closeSync, fsyncSync, rmdirSync, chmodSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, sep, dirname, relative } from 'node:path';
 import { LEASE_FILENAME } from './lane-lease.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, laneFilterDrivers, riskyLaneConfig, scrubGitLocationEnv } from './lane-git-hardening.mjs';
 import { journalLaneEvent, readLaneJournalTail, laneOfDir, LANE_JOURNAL_MAX_BYTES } from './lane-history.mjs';
 
 /** Env override for where salvage lands; default `~/.claude/lane-salvage` (the operator's manual location). */
@@ -191,8 +191,66 @@ const GIT_TIMEOUT_MS = 120_000;
 // runs no `diff.external` / textconv (PR #5775).
 const git = (dir, args, extra = {}) => execFileSync('git', hardenLaneGitArgs(args), {
   cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, ...extra,
-  env: laneGitHardeningEnv(extra.env ?? process.env),
+  env: laneGitHardeningEnv(extra.env ?? scrubGitLocationEnv(process.env)),
 });
+
+const kept = (dir, why) => new Error(`lane salvage refused: ${why} of ${dir} — nothing saved, nothing reset, the work stays`);
+
+// Every argv below is written out, so that a source scan can read which git command it is.
+const readIn = (dir, extra = {}) => ({
+  cwd: dir, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS,
+  env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), ...extra,
+});
+
+/** Throw when the listed entries (`<mode> … \t<path>`) hold a gitlink with something in its folder. A path in
+ *  `carried` is a nested repository the save copies whole. */
+function refuseGitlinks(dir, listing, carried = []) {
+  for (const entry of listing.split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const path = entry.slice(entry.indexOf('\t') + 1);
+    if (carried.includes(path)) continue;
+    let inside = [];
+    try { inside = readdirSync(join(dir, path)); } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; }
+    if (inside.length) throw kept(dir, 'a nested repository is held as a gitlink, which a save does not carry, in the work tree');
+  }
+}
+
+/** Throw when `dir` cannot be saved whole: its settings (local or worktree scope, includes followed) name a filter or
+ *  hook program, its work tree is another folder, or its index holds a gitlink. Messages carry no setting name or
+ *  value. A caller that cleans settings does so before it calls the save. */
+function refuseUnsavable(dir) {
+  const read = readIn(dir);
+  // The words of LANE_CONFIG_LIST_ARGS.
+  const listing = execFileSync('git', ['config', '--show-scope', '--list', '--includes', '-z'], read);
+  if (laneFilterDrivers(listing).length) throw kept(dir, 'the git settings name a filter program in the clone');
+  if (riskyLaneConfig(listing).some((key) => /^hook\./i.test(key))) throw kept(dir, 'the git settings name a hook program in the clone');
+  const top = execFileSync('git', ['rev-parse', '--show-toplevel'], read).replace(/\n$/, '');
+  if (realpathSync(top) !== realpathSync(dir)) throw kept(dir, 'the work tree is another folder than the clone');
+  refuseGitlinks(dir, execFileSync('git', ['ls-files', '--stage', '-z'], read));
+}
+
+/** SAVED is only said when every changed file's content is in the store. A commit names a nested repository's commit,
+ *  not its files. So each gitlink in the commits to be saved must lie in a repository copied whole (`nested`, the
+ *  folders) that holds that commit. */
+function refuseUncarriedHistory(dir, shas, nested) {
+  if (!shas.length) return;
+  const log = execFileSync('git', ['log', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-m', '--format=', '--stdin', '--not', '--remotes'],
+    readIn(dir, { input: `${shas.join('\n')}\n` }));
+  for (const line of log.split('\n')) {
+    const change = /^:\d{6} 160000 [0-9a-f]+ ([0-9a-f]+) \w+\t(.+)$/.exec(line);
+    if (!change) continue;
+    const [, sha, path] = change;
+    const held = nested.some((n) => n.path === path
+      && / commit \d+/.test(execFileSync('git', ['cat-file', '--batch-check'], readIn(n.folder, { input: `${sha}\n` }))));
+    if (!held) throw kept(dir, 'unpushed commits name a nested repository commit that a save does not carry, in the history');
+  }
+}
+
+/** A folder of the save store: made or narrowed to the owner only. */
+function privateDir(path) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  chmodSync(path, 0o700);
+}
 
 /** Every live process's cwd, via one `lsof` call. `null` when lsof is unavailable (callers treat as unknown ⇒ not eligible). */
 export function readLiveCwds({ exec = execFileSync } = {}) {
@@ -357,7 +415,9 @@ export function newestContentMtimeMs(dir) {
     bump(statMtime(join(gitDir, 'logs', 'HEAD')));
   };
   scan(dir);
-  for (const w of listLitterWorktrees(dir)) { try { scan(w.path); } catch { /* broken worktree — its salvage will say so */ } }
+  for (const w of listLitterWorktrees(dir)) {
+    try { scan(w.path); } catch { /* broken worktree — its salvage will say so */ }
+  }
   const litterNewest = newestLitterMtimeMs(listUnregisteredWorktreeLitter(dir));
   if (litterNewest !== null && (newest === null || litterNewest > newest)) newest = litterNewest;
   return newest;
@@ -401,7 +461,8 @@ export function laneLivenessGate({
   const liveOwner = liveAgentInLane(agents, dir, leaseSessionIds(lease));
   const livePids = pidsWithCwdIn(cwds, dir);
   let newestMtimeMs = null;
-  try { newestMtimeMs = newestContentMtimeMs(dir); } catch { newestMtimeMs = nowMs; }
+  try { newestMtimeMs = newestContentMtimeMs(dir); }
+  catch { newestMtimeMs = nowMs; }
   return salvageEligibility({ leased: false, liveOwner, livePids, newestMtimeMs, nowMs, quietMs });
 }
 
@@ -421,6 +482,7 @@ function wholeCount(output) {
  * Without `refs` nothing is written to the repository's refs (the caller names and writes them later).
  */
 export function snapshotWorkTree(dir, { refs, branchRef }) {
+  refuseUnsavable(dir);
   const headSha = git(dir, ['rev-parse', 'HEAD']).trim();
   const paths = dirtyPaths(dir);
   const nestedRepos = git(dir, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0')
@@ -430,15 +492,38 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
       try { lstatSync(join(dir, p, '.git')); return true; }
       catch (e) { if (e.code === 'ENOENT') return false; throw e; }
     });
+  refuseGitlinks(dir, execFileSync('git', ['ls-tree', '-r', '-z', 'HEAD'], readIn(dir)), nestedRepos);
   let wipSha = null;
   let wipTree = null;
   if (paths.length) {
     const tmp = mkdtempSync(join(tmpdir(), 'lane-salvage-idx-'));
     try {
-      const env = { ...process.env, GIT_INDEX_FILE: join(tmp, 'index') };
+      const env = { ...scrubGitLocationEnv(process.env), GIT_INDEX_FILE: join(tmp, 'index') };
+      const temporary = readIn(dir, { env: laneGitHardeningEnv(env) });
+      const listed = () => execFileSync('git', ['ls-files', '--stage', '-z'], temporary);
       git(dir, ['read-tree', 'HEAD'], { env });
+      refuseGitlinks(dir, listed(), nestedRepos);
       git(dir, ['add', '-A', '--', '.', `:(exclude)${WORKTREE_LITTER_PREFIX.slice(0, -1)}`,
         ...nestedRepos.map((p) => `:(exclude,literal)${p}`)], { env });
+      refuseGitlinks(dir, listed(), nestedRepos);
+      // A file added by hand although it is ignored is not picked up above.
+      const held = new Set(execFileSync('git', ['ls-files', '-z'], temporary).split('\0'));
+      const forced = execFileSync('git', ['diff-index', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', 'HEAD'], readIn(dir))
+        .split('\0').filter((p) => p && !held.has(p) && !isWorktreeLitterPath(p) && lstatSync(join(dir, p), { throwIfNoEntry: false })?.isDirectory() === false);
+      if (forced.length) {
+        execFileSync('git', ['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'],
+          { ...temporary, input: forced.map((p) => `:(literal)${p}`).join('\0') });
+        // `add -f` can end well and still leave a path out, so look again.
+        const after = execFileSync('git', ['ls-files', '-z'], temporary).split('\0');
+        const names = new Set(after);
+        // On a disk that ignores case, git may list the very same file under its old spelling (`git mv readme README`).
+        const fileId = (p) => { const s = lstatSync(join(dir, p), { throwIfNoEntry: false }); return s ? `${s.dev}:${s.ino}` : null; };
+        const respelled = (p) => after.some((q) => q.toLowerCase() === p.toLowerCase() && fileId(q) === fileId(p));
+        if (forced.some((p) => !names.has(p) && !respelled(p))) throw kept(dir, 'a file added by hand cannot be put into the save, in the work tree');
+      }
+      // Any gitlink that differs from HEAD would be a "Subproject commit" line in the patch: never a success.
+      const changes = execFileSync('git', ['diff-index', '--cached', '--raw', '--no-renames', '--ignore-submodules=none', 'HEAD'], temporary);
+      if (/^:(160000 \d{6}|\d{6} 160000) /m.test(changes)) throw kept(dir, 'the patch would name a nested repository commit instead of its files, in the work tree');
       wipTree = git(dir, ['write-tree'], { env }).trim();
       wipSha = git(dir, ['-c', 'user.name=lane-salvage', '-c', 'user.email=lane-salvage@noreply.local',
         'commit-tree', wipTree, '-p', headSha, '-m', `lane-salvage: uncommitted + untracked state of ${dir}`], { env }).trim();
@@ -487,11 +572,12 @@ function copyLitterTreeSync(src, dest) {
   const st = lstatSync(src);
   if (st.isSymbolicLink()) { symlinkSync(readlinkSync(src), dest); return; }
   if (st.isDirectory()) {
-    mkdirSync(dest, { recursive: true });
+    privateDir(dest);
     for (const name of readdirSync(src)) copyLitterTreeSync(join(src, name), join(dest, name));
     return;
   }
   copyFileSync(src, dest, fsConstants.COPYFILE_EXCL);
+  chmodSync(dest, st.mode & 0o100 ? 0o700 : 0o600);
 }
 
 /**
@@ -540,7 +626,7 @@ function nestedGitdir(repoDir) {
  * `objects/info/alternates` (`git clone --shared|--reference`) keeps them in ANOTHER repo that is not copied, so
  * the salvage would be incomplete — THROW rather than report a salvage that cannot restore the work.
  */
-export function nestedGitMeta(repoDir) {
+export function nestedGitMeta(repoDir, { within = repoDir } = {}) {
   const g = nestedGitdir(repoDir);
   const guardAlternates = (d) => {
     if (existsSync(join(d, 'objects', 'info', 'alternates'))) throw new Error(`nested repo ${repoDir}: ${d} borrows objects via objects/info/alternates — not salvaging`);
@@ -550,9 +636,15 @@ export function nestedGitMeta(repoDir) {
   const cf = join(g.dir, 'commondir');
   if (existsSync(cf)) {
     commondir = realpathSync(resolve(g.dir, readFileSync(cf, 'utf8').trim()));
-    if (!statSync(commondir).isDirectory()) throw new Error(`nested repo ${repoDir}: commondir ${commondir} is not a directory — not salvaging`);
+    // Held to the shape of a gitdir, and inside the lane: it is copied whole.
+    const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+    if (!(existsSync(join(commondir, 'HEAD')) && isDir(join(commondir, 'objects')) && isDir(join(commondir, 'refs')))) {
+      throw new Error(`nested repo ${repoDir}: commondir does not look like a git directory — not salvaging`);
+    }
+    if (!commondir.startsWith(realpathSync(within) + sep)) throw new Error(`nested repo ${repoDir}: commondir is outside the lane — not salvaging`);
     guardAlternates(commondir);
   }
+  if (g.external && !g.dir.startsWith(realpathSync(within) + sep)) throw new Error(`nested repo ${repoDir}: gitdir is outside the lane — not salvaging`);
   return { gitdir: g.external ? g.dir : null, inTreeRel: g.external ? null : g.rel, commondir };
 }
 
@@ -584,7 +676,7 @@ function fileSha256(path) {
 
 /** git writes the patch straight into the new file: no size limit here, a non-zero exit throws, then flush. */
 function writePatch(dir, path, from, to) {
-  const fd = openSync(path, 'wx');
+  const fd = openSync(path, 'wx', 0o600);
   try {
     if (to) git(dir, ['diff', '--binary', from, to], { stdio: ['ignore', fd, 'pipe'] });
     fsyncSync(fd);
@@ -593,11 +685,12 @@ function writePatch(dir, path, from, to) {
 
 /** The run's own folder: `mkdir` must NOT find it there, so a second run in the same second takes the next stamp. */
 function claimOutDir(poolDir, now) {
-  mkdirSync(poolDir, { recursive: true });
+  privateDir(dirname(poolDir));
+  privateDir(poolDir);
   for (let i = 0; i < 600; i++) {
     const stamp = salvageStamp(new Date(now.getTime() + i * 1000));
     const outDir = join(poolDir, stamp);
-    try { mkdirSync(outDir); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+    try { mkdirSync(outDir, { mode: 0o700 }); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
     return { stamp, outDir };
   }
   throw new Error(`no free salvage folder under ${poolDir}`);
@@ -714,6 +807,21 @@ function findCompleteSave({ salvageRoot, pool, lane, now, ...found }) {
   return null;
 }
 
+/** Name, size and time of everything under `paths` (not `.git`): the content a save copies as it is, which no git
+ *  tree names. */
+function copiedContentStamp(paths) {
+  const hash = createHash('sha256');
+  const visit = (path) => {
+    let st; let names = [];
+    try { st = lstatSync(path); if (st.isDirectory()) names = readdirSync(path).sort(); }
+    catch { hash.update(`${path}\0unreadable\0`); return; }
+    hash.update(st.isDirectory() ? `${path}\0` : `${path}\0${st.size}\0${st.mtimeMs}\0`);
+    for (const name of names) if (name !== '.git') visit(join(path, name));
+  };
+  paths.forEach(visit);
+  return hash.digest('hex');
+}
+
 /** Journal a failed save ONCE per lane, failure and content (stamps, shas and temp names change every pass). */
 function tellSalvageFailure(dir, content, error) {
   const where = laneOfDir(dir);
@@ -741,16 +849,18 @@ function tellSalvageFailure(dir, content, error) {
  * @returns {{stamp:string, outDir:string, bundle:(string|null), refs:string[], snapshots:object[], worktrees:object[], litter:object[]}}
  */
 export function salvageLane(options) {
-  const found = { content: null };
+  const found = { content: null, copied: [] };
   try { return saveLane(options, found); }
   catch (error) {
-    try { tellSalvageFailure(options.dir, found.content, error); } catch { /* the first error is the one thrown */ }
+    try { tellSalvageFailure(options.dir, [found.content, copiedContentStamp(found.copied)], error); } catch { /* the first error is the one thrown */ }
     throw error;
   }
 }
 
 function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false }, found) {
+  refuseUnsavable(dir);
   const worktrees = listLitterWorktrees(dir);
+  for (const w of worktrees) if (existsSync(w.path)) refuseUnsavable(w.path);
   const litter = listUnregisteredWorktreeLitter(dir);
   const snapshots = [snapshotWorkTree(dir, { branchRef })];
   for (const w of worktrees) {
@@ -790,7 +900,10 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
       bundled.push(local);
     }
   }
+  refuseUncarriedHistory(dir, [...bundled.map((b) => b.sha)],
+    snapshots.flatMap((s) => s.nestedRepos.map((path) => ({ path, folder: join(s.dir, path) }))));
   found.content = [snapshots.map((s) => [s.worktree ?? null, s.headSha, s.wipTree]), localRefs.map((r) => r.sha), litter.map((i) => i.rel)];
+  found.copied = [...litter.map((i) => i.path), ...snapshots.flatMap((s) => s.nestedRepos.map((p) => join(s.dir, p)))];
   for (const s of snapshots) s.unpushed = s.aheadCount ? git(dir, ['log', '--oneline', `${branchRef}..${s.headSha}`]) : '';
   let branch = null;
   try { branch = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(); } catch { branch = null; }
@@ -823,12 +936,13 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
     // Keep the lane-relative layout for worktree content too, avoiding collisions with the main tree.
     const rel = s.worktree ? join(WORKTREE_LITTER_PREFIX, s.worktree, p) : p;
     const dest = join(`${prefix}.nested-repos`, rel);
-    mkdirSync(dirname(dest), { recursive: true });
+    privateDir(`${prefix}.nested-repos`);
+    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
     const src = join(s.dir, p);
     // A `.git` pointer file leads OUTSIDE the tree (e.g. <clone>/.git/nested-db): the verbatim copy alone would
     // keep only the pointer and lose every staged object once the stray clone is deleted. Resolve it BEFORE any
     // copy so an unresolvable pointer aborts the salvage with nothing half-written for this repo.
-    const { gitdir, inTreeRel, commondir } = nestedGitMeta(src);
+    const { gitdir, inTreeRel, commondir } = nestedGitMeta(src, { within: dir });
     copyLitterTreeSync(src, dest);
     const out = { rel, dest };
     if (gitdir) { out.gitdir = `${dest}.gitdir`; copyLitterTreeSync(gitdir, out.gitdir); }
@@ -838,7 +952,9 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
       out.commondir = `${dest}.commondir`;
       copyLitterTreeSync(commondir, out.commondir);
       const gitdirCopy = out.gitdir || join(dest, inTreeRel);
-      writeFileSync(join(gitdirCopy, 'commondir'), `${out.commondir}\n`);
+      // The copied entry may be a link: remove it, then write a new file.
+      rmSync(join(gitdirCopy, 'commondir'), { force: true });
+      writeFileSync(join(gitdirCopy, 'commondir'), `${out.commondir}\n`, { flag: 'wx', mode: 0o600 });
     }
     return out;
   }));
@@ -854,7 +970,8 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
   const litterDestRoot = `${prefix}.wt-litter`;
   const litterCopies = litter.map((item) => {
     const dest = join(litterDestRoot, item.rel);
-    mkdirSync(dirname(dest), { recursive: true });
+    privateDir(litterDestRoot);
+    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
     copyLitterTreeSync(item.path, dest);
     return { rel: item.rel, dest };
   });
@@ -862,6 +979,7 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
   if (bundleRefs.length) {
     bundle = `${prefix}.bundle`;
     git(dir, ['bundle', 'create', bundle, ...bundleRefs.map((r) => r.ref), '--not', branchRef]);
+    chmodSync(bundle, 0o600);
     git(dir, ['bundle', 'verify', bundle]);
     const heads = git(dir, ['bundle', 'list-heads', bundle]);
     for (const r of bundleRefs) {
@@ -871,7 +989,7 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
   const patches = snapshots.map((s) => {
     const p = s.worktree ? `${prefix}.wt-${salvageSlug(s.worktree)}` : prefix;
     writePatch(dir, `${p}.uncommitted.patch`, s.headSha, s.wipSha);
-    writeFileSync(`${p}.unpushed.txt`, s.unpushed);
+    writeFileSync(`${p}.unpushed.txt`, s.unpushed, { mode: 0o600 });
     return `${p}.uncommitted.patch`;
   });
   const changedFiles = new Set();
@@ -961,10 +1079,11 @@ function endsMidLine(path) {
 /** Appends under the same lock as the rewrite (`salvage-index.mjs#updateSalvageIndex`), so a rewrite can never
  *  drop the new row. Throws when the lock cannot be taken: the caller keeps what it was about to remove. */
 export function appendSalvageIndex(salvageRoot, record) {
-  mkdirSync(salvageRoot, { recursive: true });
+  privateDir(salvageRoot);
   const path = salvageIndexPath(salvageRoot);
   withFileLock(`${path}.lock`, () => {
-    appendFileSync(path, `${endsMidLine(path) ? '\n' : ''}${JSON.stringify(record)}\n`);
+    appendFileSync(path, `${endsMidLine(path) ? '\n' : ''}${JSON.stringify(record)}\n`, { mode: 0o600 });
+    chmodSync(path, 0o600);
   }, { timeoutMs: SALVAGE_INDEX_LOCK_TIMEOUT_MS });
 }
 
