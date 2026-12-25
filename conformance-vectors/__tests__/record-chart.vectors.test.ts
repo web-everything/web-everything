@@ -1,0 +1,127 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { recordChartSuite } from '../record-chart.vectors.js';
+import { assertConformanceSuite } from '../schema.js';
+import { rightKinds, runVector, samples, type Sample } from './record-chart.fixture.js';
+
+const short = (id: string) => id.replace('record-chart/split/', '');
+const cases = recordChartSuite.vectors;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The keys of the case that do not come out as expected. */
+function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
+  return v.observeVia.filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key]));
+}
+
+const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../record-chart-harness-contract.md');
+const contract = readFileSync(contractPath, 'utf8');
+const lines = contract
+  .slice(contract.indexOf('## Faulty samples'), contract.indexOf('## Not graded'))
+  .split('\n')
+  .filter((line) => line.startsWith('| ') && !line.startsWith('| Faulty'))
+  .map((line) => {
+    const [, words, where, keys] = line.split('|').map((cell) => cell.trim());
+    const quoted = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+    return { words: words as Sample, where: quoted(where), keys: quoted(keys) };
+  });
+
+describe('split bars and columns of record chart on the model', () => {
+  it('is a well-formed suite', () => {
+    expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
+    expect(cases).toHaveLength(46);
+  });
+
+  it.each([
+    ['before <b>bold</b> after', 'before bold after'],
+    ['<img src=x><b>two</b>', 'two'],
+    ['<scr<script>ipt>', 'ipt'],
+    ['<script', ''],
+    ['a > b < c', 'a  b '],
+  ])('the markup fault models leave no tag delimiters from %s', (text, plain) => {
+    const original = cases.find((v) => short(v.id) === 'markup-in-host-text-is-text')!;
+    const v = structuredClone(original);
+    const step = v.steps[0] as unknown as { properties: { partLabels: string[]; texts: string[][] } };
+    step.properties.partLabels[0] = text;
+    step.properties.texts[0][0] = text;
+
+    const partFault = runVector(v, 'reads a part name as markup');
+    expect((partFault.key as string[])[0]).toBe(plain);
+    expect((partFault.partOrder as string[])[0]).toBe(plain);
+    const wordingFault = runVector(v, 'reads a host wording as markup');
+    expect((wordingFault.rows as unknown[][])[0][1]).toBe(plain);
+
+    const right = runVector(v);
+    expect((right.key as string[])[0]).toBe(text);
+    expect((right.rows as unknown[][])[0][1]).toBe(text);
+  });
+
+  it('every text that must be nowhere stands in the inputs of its case and in no other expected value', () => {
+    for (const v of cases) {
+      const { nowhere = [], matchers: _, ...others } = v.expect as { nowhere?: string[]; matchers?: unknown };
+      const step = v.steps[0] as unknown as { properties: unknown };
+      for (const text of nowhere) {
+        expect(JSON.stringify(step.properties), `${short(v.id)} ${text}`).toContain(text);
+        expect(JSON.stringify(others), `${short(v.id)} ${text}`).not.toContain(text);
+      }
+    }
+  });
+
+  it('the table of rules names every rule from RC-12 to RC-19, and only cases that exist', () => {
+    const table = contract.slice(contract.indexOf('## Rules and cases'), contract.indexOf('## Running them'));
+    const rows = table.split('\n').filter((line) => /^\| RC-\d+ /.test(line))
+      .map((line) => line.split('|').map((cell) => cell.trim()));
+    expect([...new Set(rows.map((row) => row[1]))]).toEqual([12, 13, 14, 15, 16, 17, 18, 19].map((n) => `RC-${n}`));
+    for (const [, rule, clause, where] of rows) {
+      const named = [...where.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+      expect(named.length > 0 || where.startsWith('Not graded: '), `${rule} ${clause}`).toBe(true);
+      expect(named.filter((name) => !cases.some((v) => short(v.id) === name)), `${rule} ${clause}`).toEqual([]);
+    }
+    expect(cases.map((v) => short(v.id)).filter((name) => !table.includes(`\`${name}\``))).toEqual([]);
+  });
+
+  it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
+    expect(cases.flatMap((v) => broken(v, runVector(v, undefined, kind)).map((key) => `${short(v.id)} ${key}`))).toEqual([]);
+  });
+
+  const lengthCases = cases.filter((v) => v.observeVia.includes('partLengths'));
+
+  it.each([30, 60, 100, 118])('a right part with a gap between marks passes the part lengths on a plot of %i px', (plot) => {
+    expect(lengthCases.length).toBeGreaterThan(0);
+    expect(lengthCases.flatMap((v) => broken(v, runVector(v, undefined, 'a gap between marks', { plot })))).toEqual([]);
+  });
+
+  it.each([30, 60, 100, 118])('a hole of 10 px before a later mark fails the part lengths on a plot of %i px', (plot) => {
+    for (const v of lengthCases) {
+      expect(broken(v, runVector(v, undefined, undefined, { plot, hole: 10 })), short(v.id)).toContain('partLengths');
+    }
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
+    expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it('every faulty sample has a line, and every line a faulty sample', () => {
+    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+  });
+
+  it.each(lines.map((line) => [line.words, line] as const))('%s breaks its keys in each case of its line', (words, line) => {
+    expect(line.where.length).toBeGreaterThan(0);
+    for (const name of line.where) {
+      const v = cases.find((one) => short(one.id) === name);
+      expect(v, name).toBeDefined();
+      const due = line.keys.filter((key) => v!.observeVia.includes(key));
+      expect(due.length, name).toBeGreaterThan(0);
+      const wrong = broken(v!, runVector(v!, words));
+      expect([name, due.filter((key) => !wrong.includes(key))]).toEqual([name, []]);
+    }
+  });
+
+  it('every key of every case is broken by a line of its own', () => {
+    const left = cases.flatMap((v) => v.observeVia
+      .filter((key) => !lines.some((line) => line.where.includes(short(v.id)) && line.keys.includes(key)))
+      .map((key) => `${short(v.id)} ${key}`));
+    expect(left).toEqual([]);
+  });
+});

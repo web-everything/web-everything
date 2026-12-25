@@ -1,0 +1,367 @@
+/**
+ * A logic model of the split bars and columns of Record Chart. It draws nothing: it works out, from the inputs of a
+ * case, what a right part would let a driver observe, or what a part with one named fault would. It proves no driver.
+ */
+import type { ConformanceVector } from '../schema.js';
+
+/** The faulty samples, by the words of their line in the harness contract. */
+export const samples = [
+  'draws a key for each record', 'lists the parts in another order', 'heads the text in another order',
+  'drops a part that is zero everywhere from the key', 'draws a mark for a part of zero', 'numbers the marks by what is drawn',
+  'tells the parts apart by colour alone', 'swaps two colours in the key', 'gives two parts of one tone the same sign',
+  'repeats a sign after the sixth part', 'groups the parts after the sixth', 'merges two parts of one name',
+  'scales each record to the full length', 'gives no total', "writes its own total over the host's",
+  'shows the values table without a control', 'lets a very small part vanish', 'adds length for the smallest mark',
+  'does not say that a record is drawn longer', 'does not name a part too small for its sign',
+  'names narrow marks instead of using a pattern', 'takes a missing part for zero', 'draws a mark for a missing part',
+  'takes a missing record for zeros', 'draws a mark for a missing record', 'says what is missing only behind the control',
+  'calls a zero part missing beside the drawing', 'counts a hidden value in the sum',
+  'drops the number of a value below zero', 'takes a value below zero from the total', 'says no sentence',
+  'gives a partial sum as if complete', 'says values are missing when none is',
+  'gives a sum of zero for a part with nothing to add', 'drops a value past the last part without a word',
+  'reads a single number as the first part', 'drops the partial count of the host',
+  "writes its own number over the host's wording", 'takes the tone of the record',
+  'names every small mark of many records', 'does not say where the small marks are read',
+  'draws patterns that differ only in the width of stripes', 'keeps the old key when the marks change to patterns',
+  'shows a hidden value in a label', 'takes a number that is not finite as a value', 'makes each mark an image',
+  'takes the longest record from the raw lists', 'calls every missing part no value', 'calls a missing part unreadable',
+  'draws marks to scale however small', 'names a part once already at three records',
+  "drops the host's count where there is no total", "shows the host's count when nothing is missing",
+  "gives the host's count as the count of parts",'writes two bare counts', "names no record for the host's count",
+  'reads only a list of absences', 'keeps the wide drawing after a resize',
+  'lets a sum with a partial record look whole', 'says it once for each part', 'counts a partial record that adds nothing',
+  'says a record is partial when none is', 'gives a tone by colour alone', 'writes an unknown tone word',
+  'reads an entry for the whole record only when it says hidden',
+  'writes the host total beside a hidden part', 'writes the host total where there is no total',
+  'counts a wholly hidden record in the sums and scale', 'draws the parts of a record all the same length',
+  'gives a seventh part a colour of its own', 'reads an empty list of part names as split',
+  'splits a line or parts by the part names', 'falls back to the tone of the record',
+  'reads a part name as markup', 'reads a host wording as markup',
+] as const;
+export type Sample = (typeof samples)[number];
+
+/** A right part that is built another way. It must pass every case too. */
+export const rightKinds = [
+  'marks on whole pixels', 'compact patterns', 'a taller plot', 'number signs on a low plot', 'a gap between marks',
+] as const;
+export type RightKind = (typeof rightKinds)[number];
+
+type Absence = { reason?: string; hidden?: boolean } | null;
+
+interface Inputs {
+  labels: string[];
+  partLabels: string[];
+  values: unknown[];
+  texts?: (string[] | null)[];
+  absences?: (Absence[] | Absence)[];
+  coverage?: ({ used: number; of: number; missing: number } | null)[];
+  partTones?: string[];
+  tones?: string[];
+}
+
+/** The smallest mark, in CSS pixels. */
+const smallest = 2;
+/** The names of the elements that a text would make if it were read as markup. */
+const tagsIn = (text: string) => [...text.matchAll(/<([a-z]+)/g)].map((m) => m[1]);
+/** Plain words for the faulty markup samples; discard even unmatched tag delimiters. */
+const bare = (text: string) => {
+  let words = '';
+  let inTag = false;
+  for (const character of text) {
+    if (character === '<') inTag = true;
+    else if (character === '>') inTag = false;
+    else if (!inTag) words += character;
+  }
+  return words;
+};
+
+/** Another drawing of the same part: the plot's height, and a hole before each later mark, in CSS pixels. */
+export interface Drawing { plot?: number; hole?: number }
+
+export function runVector(
+  vector: ConformanceVector, fault?: Sample, kind?: RightKind, drawing: Drawing = {},
+): Record<string, unknown> {
+  const step = vector.steps[0] as unknown as { attributes: Record<string, string>; properties: Inputs };
+  const p = step.properties;
+  const form = step.attributes.form;
+  const columns = form === 'columns';
+  // The model's plot in CSS pixels.
+  const plot = drawing.plot ?? (kind === 'a taller plot' ? 2000 : kind === 'number signs on a low plot' ? 40 : 100);
+  const expected = vector.expect as Record<string, unknown>;
+  const unsplit = (form === 'line' || form === 'parts') ? !(fault === 'splits a line or parts by the part names')
+    : p.partLabels.length === 0 && !(fault === 'reads an empty list of part names as split');
+  // A chart that is not split: one value per record, and no part name anywhere.
+  if (unsplit) {
+    return {
+      keys: 0,
+      rows: p.labels.map((label, i) => [label, p.values[i]]),
+      nowhere: (expected.nowhere as string[] | undefined) ?? [],
+    };
+  }
+  // A sign needs a column about this wide. The box is 300 px unless a step says otherwise.
+  const widths = vector.steps.map((s) => (s as unknown as { width?: number }).width);
+  const narrowAt = (width = 300) => columns && width / p.labels.length < 24;
+  const narrow = narrowAt(widths[widths.length - 1]);
+  const signsChange = narrowAt(widths[0]) !== narrow;
+  // The mark length below which its sign does not fit: a number of 14 px, or else a pattern. Narrow columns use patterns.
+  const signRoom = kind === 'compact patterns' ? 0 : kind === 'number signs on a low plot' && !narrow ? 14 : 2;
+  const is = (sample: Sample) => fault === sample;
+  const places = p.partLabels.map((_, part) => part);
+  const asWritten = (own: string) => (/^\d+$/.test(own) ? Number(own) : own);
+  let past = 0;
+
+  const records = p.labels.map((label, i) => {
+    let entry = p.values[i] as unknown[] | null | undefined;
+    if (typeof p.values[i] === 'number') entry = is('reads a single number as the first part') ? [p.values[i]] : [];
+    if (entry) past += Math.max(0, entry.length - places.length);
+    const cells = places.map((part) => {
+      const given = entry ? entry[part] : undefined;
+      const said = p.absences?.[i];
+      const passedOver = is('reads only a list of absences')
+        || (is('reads an entry for the whole record only when it says hidden')
+          && !Array.isArray(said) && said?.hidden !== true && said?.reason !== 'hidden');
+      const absence = Array.isArray(said) ? said[part] : passedOver ? undefined : said;
+      const saysHidden = absence?.reason === 'hidden' || absence?.hidden === true;
+      const hidden = saysHidden && !is('counts a hidden value in the sum');
+      const readable = typeof given === 'number' &&
+        (Number.isFinite(given) || is('takes a number that is not finite as a value'));
+      let value = readable && !hidden ? (given as number) : null;
+      if (value === null && ((entry && is('takes a missing part for zero')) || (!entry && is('takes a missing record for zeros')))) value = 0;
+      // Why there is no number, or null when there is one.
+      const truly = saysHidden ? 'hidden'
+        : typeof p.values[i] === 'number' || (given !== undefined && given !== null && given !== '' && !readable) ? 'unreadable'
+          : readable ? null : absence?.reason === 'unknown' ? 'unknown' : 'none';
+      const why = value !== null || truly === null ? null
+        : is('calls every missing part no value') ? 'none'
+          : is('calls a missing part unreadable') ? 'unreadable' : truly;
+      const counts = value !== null && (value >= 0 || is('takes a value below zero from the total'));
+      return { part, value, why, counts, hidden: saysHidden };
+    });
+    const counted = cells.filter((c) => c.counts);
+    const total = counted.length ? counted.reduce((sum, c) => sum + (c.value as number), 0) : null;
+    return { label, entry, cells, total, used: counted.length, text: p.texts?.[i] };
+  });
+
+  const rawSum = (entry: unknown) => (Array.isArray(entry)
+    ? entry.reduce((sum: number, n) => sum + (typeof n === 'number' && n > 0 ? n : 0), 0)
+    : 0);
+  // The records that one entry hides as a whole.
+  const wholeHidden = records.map((_, i) => {
+    const said = p.absences?.[i];
+    return Boolean(said && !Array.isArray(said) && (said.hidden === true || said.reason === 'hidden'));
+  });
+  const leaksWhole = (i: number) => wholeHidden[i] && is('counts a wholly hidden record in the sums and scale');
+  const longest = Math.max(...records.map((r, i) => (is('takes the longest record from the raw lists') || leaksWhole(i)
+    ? rawSum(r.entry) : r.total ?? 0)));
+  const isTiny = (value: number | null) => value !== null && value > 0 && (value / longest) * plot < signRoom;
+  const tooShort = records.filter((r) => r.total !== null
+    && (r.total / longest) * plot < r.cells.filter((c) => c.value !== null && c.value > 0).length * smallest);
+  const marks = records.map((r) => {
+    let drawn = r.cells
+      .filter((c) => (c.value !== null && c.value > 0)
+        || (c.value === 0 && is('draws a mark for a part of zero'))
+        || (c.value === null && r.entry !== null && is('draws a mark for a missing part'))
+        || (r.entry === null && is('draws a mark for a missing record'))
+        || (c.value !== null && c.value < 0 && is('draws a mark for a missing part')))
+      .filter((c) => !(is('lets a very small part vanish') && c.value !== null && c.value / longest < 0.005))
+      .map((c) => c.part);
+    if (is('groups the parts after the sixth')) drawn = drawn.filter((part) => part < 6);
+    if (is('merges two parts of one name')) {
+      drawn = drawn.filter((part) => p.partLabels.indexOf(p.partLabels[part]) === part);
+    }
+    if (is('lists the parts in another order')) drawn = [...drawn].reverse();
+    return is('numbers the marks by what is drawn') ? drawn.map((_, n) => n) : drawn;
+  });
+  const stacks = records.map((r) => (r.total ?? 0)
+    + (is('adds length for the smallest mark') ? r.cells.filter((c) => isTiny(c.value)).length * longest * 0.02 : 0));
+  /** A share of the longest stack as a driver returns it, against the expected one. */
+  const measured = (share: number, due: number | undefined) => {
+    // On a plot of 113 px a mark ends on a whole pixel.
+    const drawn = kind === 'marks on whole pixels' ? Math.round(share * 113) / 113 : share;
+    const near = due !== undefined && (Math.abs(drawn - due) <= 0.015 || Math.abs(drawn - due) * plot < 1);
+    return near ? due : Math.round(drawn * 100) / 100;
+  };
+  const scale = is('takes the longest record from the raw lists') || is('counts a wholly hidden record in the sums and scale')
+    ? longest : Math.max(...stacks);
+  const lengths = records.map((r, i) => {
+    if (r.total === null) return 0;
+    if (is('scales each record to the full length')) return 1;
+    return measured(stacks[i] / scale, (expected.lengths as number[] | undefined)?.[i]);
+  });
+  const partLengths = records.map((r, i) => {
+    const drawn = r.cells.filter((c) => c.value !== null && c.value > 0);
+    // As a flex box does it: the gaps come off the stack first, and the marks share the room that is left.
+    const gap = kind === 'a gap between marks' ? 2 : 0;
+    const stack = ((r.total ?? 0) / longest) * plot;
+    const room = stack - gap * Math.max(0, drawn.length - 1);
+    return drawn.map((c, n) => {
+      const value = is('draws the parts of a record all the same length') ? (r.total as number) / drawn.length : c.value as number;
+      const hole = n > 0 ? drawing.hole ?? 0 : 0;
+      const mark = (value / (r.total as number)) * room - hole;
+      // The driver counts a gap of up to 2 px half with the mark on each side of it, and no more of a wider one.
+      const half = (between: number) => Math.min(between, 2) / 2;
+      const before = n > 0 ? half(gap + (drawing.hole ?? 0)) : 0;
+      const after = n < drawn.length - 1 ? half(gap + (drawing.hole ?? 0)) : 0;
+      const share = (mark + before + after) / plot;
+      const due = (expected.partLengths as number[][] | undefined)?.[i]?.[n];
+      return due !== undefined && Math.abs(share - due) <= 0.005 + 1 / plot ? due : Math.round(share * 100) / 100;
+    });
+  });
+
+  const reversed = is('lists the parts in another order');
+  const zeroEverywhere = (part: number) => records.every((r) => !r.cells[part].value);
+  const partName = (part: number) => (is('reads a part name as markup') ? bare(p.partLabels[part]) : p.partLabels[part]);
+  let key = places.filter((part) => !(is('drops a part that is zero everywhere from the key') && zeroEverywhere(part)))
+    .map(partName);
+  if (is('groups the parts after the sixth') && key.length > 6) key = [...key.slice(0, 6), 'Other'];
+  if (is('merges two parts of one name')) key = [...new Set(key)];
+  const textOrder = is('heads the text in another order') ? [...places].reverse() : places;
+  const written = (r: (typeof records)[number], part: number) => {
+    const value = r.cells[part].value;
+    if (value === null || (value < 0 && is('drops the number of a value below zero'))) return null;
+    const own = r.text?.[part];
+    if (!Number.isFinite(value)) return String(value);
+    if (own === undefined || is("writes its own number over the host's wording")) return value;
+    return asWritten(is('reads a host wording as markup') ? bare(own) : own);
+  };
+
+  const tinyIn = places.map((part) => records.filter((r) => isTiny(r.cells[part].value)).length);
+  const once = (part: number) => tinyIn[part] > (is('names a part once already at three records') ? 2 : 3)
+    && !is('names every small mark of many records');
+  const namedOnce = places
+    .filter((part) => once(part) && !is('does not name a part too small for its sign'))
+    .map((part) => [tinyIn[part], p.partLabels[part]]);
+  // The host's own partial count of a record, when it is shown.
+  const hostCounts = records.map((r, i) => {
+    const c = p.coverage?.[i];
+    if (!c || is('drops the partial count of the host')) return null;
+    if (r.total === null && is("drops the host's count where there is no total")) return null;
+    return c.missing > 0 || is("shows the host's count when nothing is missing") ? [c.used, c.of] : null;
+  });
+  const named: (string | number)[][] = records.flatMap((r, i) => {
+    const tiny = r.cells
+      .filter((c) => (isTiny(c.value) && !once(c.part) && !is('does not name a part too small for its sign'))
+        || (narrow && c.value !== null && c.value > 0 && is('names narrow marks instead of using a pattern')))
+      .map((c) => [r.label, p.partLabels[c.part]]);
+    const out = columns && !is('says what is missing only behind the control')
+      ? r.cells.filter((c) => c.value === null || c.value < 0
+        || (c.value === 0 && is('calls a zero part missing beside the drawing')))
+      : [];
+    const hostOnly = columns && !out.length && (p.coverage?.[i]?.missing ?? 0) > 0
+      && !is("names no record for the host's count") && !is('says what is missing only behind the control');
+    if (out.length === places.length || hostOnly) return [...tiny, [r.label]];
+    return [...tiny, ...out.map((c) => [r.label, p.partLabels[c.part]])];
+  });
+
+  const sums = places.map((part) => {
+    const counted = records.filter((r) => r.cells[part].counts);
+    const leaked = records.flatMap((r, i) => (leaksWhole(i) && Array.isArray(r.entry) ? [r.entry[part] as number] : []));
+    return {
+      sum: counted.reduce((total, r) => total + (r.cells[part].value as number), 0) + leaked.reduce((a, b) => a + b, 0),
+      used: counted.length + leaked.length,
+    };
+  });
+  const said = !is('says no sentence');
+  // What the sentence says of records that are partial themselves: `[partial, counted]`, once, or nothing.
+  const adding = records.flatMap((r, i) => (is('counts a partial record that adds nothing') || r.cells.some((c) => c.counts)
+    ? [p.coverage?.[i]?.missing ?? 0] : []));
+  const itself = adding.filter((missing) => missing > 0).length;
+  const statements = said && !is('lets a sum with a partial record look whole')
+    && (itself > 0 || (is('says a record is partial when none is') && Boolean(p.coverage)))
+    ? (is('says it once for each part') ? places : [0]).map(() => [itself, adding.length])
+    : [];
+  // A part's tone when it is one of the tone words. An unknown word adds nothing.
+  const toneWords = ['neutral', 'info', 'success', 'warning', 'error'];
+  const toneOf = (part: number) => {
+    const tone = is('takes the tone of the record') ? p.tones?.[0]
+      : p.partTones?.[part] ?? (is('falls back to the tone of the record') ? p.tones?.[part] : undefined);
+    return tone !== undefined && (toneWords.includes(tone) || is('writes an unknown tone word')) ? tone : null;
+  };
+  const twoOfOneTone =new Set(p.partTones ?? []).size < (p.partTones?.length ?? 0);
+  const totals = records.map((r) => {
+    if (is('gives no total')) return null;
+    const own = r.text?.[places.length];
+    // The host's wording is not used beside a hidden part, nor where there is no total.
+    const barred = r.total === null ? !is('writes the host total where there is no total')
+      : r.cells.some((c) => c.hidden) && !is('writes the host total beside a hidden part');
+    return own !== undefined && !barred && !is("writes its own total over the host's") ? asWritten(own) : r.total;
+  });
+  const rows = records.map((r) => [r.label, ...textOrder.map((part) => written(r, part))]);
+  const toneSaid = places.map((part) => (is('gives a tone by colour alone') ? null : toneOf(part)));
+  const markTones = places.map(toneOf);
+  // The signs that do not fit: what RC-16 asks the words to name, and what this part does name.
+  const smallEach = records.flatMap((r) => r.cells
+    .filter((c) => isTiny(c.value) && !once(c.part) && !is('does not name a part too small for its sign'))
+    .map((c) => [r.label, p.partLabels[c.part]]));
+  const dueEach = records.flatMap((r) => r.cells
+    .filter((c) => isTiny(c.value) && tinyIn[c.part] <= 3).map((c) => [r.label, p.partLabels[c.part]]));
+  const dueOnce = places.filter((part) => tinyIn[part] > 3).map((part) => [tinyIn[part], p.partLabels[part]]);
+  const saysWhere = namedOnce.length > 0 && !is('does not say where the small marks are read');
+  const sentence = said
+    ? sums.map((s) => (s.used || is('gives a sum of zero for a part with nothing to add') ? s.sum : null))
+    : [];
+  const partOrder = textOrder.map(partName);
+  // Everything this part writes, to search for what must be nowhere.
+  const hiddenInALabel = is('shows a hidden value in a label')
+    ? records.filter((r) => r.cells.some((c) => c.hidden)).map((r) => r.entry) : [];
+  const wrote = JSON.stringify([key, partOrder, rows, totals, sentence, named, toneSaid, markTones, hiddenInALabel,
+    hiddenInALabel.length ? records.map((r) => r.text) : []]);
+  const made = [
+    ...(is('reads a part name as markup') ? p.partLabels.flatMap(tagsIn) : []),
+    ...(is('reads a host wording as markup') ? records.flatMap((r) => (r.text ?? []).flatMap(tagsIn)) : []),
+  ];
+  return {
+    keys: is('draws a key for each record') ? records.length : 1,
+    key: reversed ? [...key].reverse() : key,
+    partOrder,
+    marks,
+    lengths,
+    partLengths,
+    noElement: ((expected.noElement as string[] | undefined) ?? []).filter((tag) => !made.includes(tag)),
+    firstColourAgain: !is('gives a seventh part a colour of its own'),
+    signOrName: JSON.stringify([smallEach, namedOnce]) === JSON.stringify([dueEach, dueOnce])
+      && (!dueOnce.length || saysWhere),
+    // A driver measures each stack: longer than its total by more than a pixel is what must be said.
+    longerSaid: JSON.stringify(records.filter((r) => {
+      if (r.total === null) return false;
+      const due = (r.total / longest) * plot;
+      const stack = tooShort.includes(r) ? r.cells.filter((c) => c.value !== null && c.value > 0).length * smallest
+        : kind === 'marks on whole pixels' ? Math.round(due) : due;
+      return stack - due > 1;
+    }).map((r) => r.label)) === JSON.stringify(is('does not say that a record is drawn longer') ? [] : tooShort.map((r) => r.label)),
+    patternsClear: !is('draws patterns that differ only in the width of stripes'),
+    signsMatch: !(is('tells the parts apart by colour alone')
+      || (signsChange && (is('keeps the old key when the marks change to patterns')
+        || is('keeps the wide drawing after a resize')))
+      || (twoOfOneTone && is('gives two parts of one tone the same sign'))
+      || (places.length > 6 && is('repeats a sign after the sixth part'))),
+    coloursMatch: !is('swaps two colours in the key'),
+    images: is('makes each mark an image') ? marks.flat().length : 0,
+    whyNot: records.flatMap((r) => r.cells.flatMap((c) => (c.why ? [c.why] : []))),
+    marksSeen: !is('draws marks to scale however small'),
+    summaryOwnPartial: statements,
+    toneSaid,
+    nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),
+    markTones,
+    rows,
+    totals,
+    partial: records.map((r, i) => {
+      if (hostCounts[i] && is("gives the host's count as the count of parts")) return hostCounts[i];
+      return r.used > 0 && r.used < places.length ? [r.used, places.length] : null;
+    }),
+    covered: hostCounts,
+    countsToldApart: !is('writes two bare counts'),
+    // Words that only name a mark shorter than its sign are not counted here; `signOrName` grades them.
+    namedBeside: named.filter(([label, part]) => !records.some((r) => r.label === label
+      && r.cells.some((c) => p.partLabels[c.part] === part && isTiny(c.value)))),
+    drawnLonger: is('does not say that a record is drawn longer') ? [] : tooShort.map((r) => r.label),
+    leftOutCount: is('drops a value past the last part without a word') ? 0 : past,
+    summaryNames: said ? p.partLabels : [],
+    summarySums: sentence,
+    summaryPartial: sums.map((s) => {
+      if (is('says values are missing when none is')) return [s.used, records.length];
+      return s.used < records.length && !is('gives a partial sum as if complete') ? [s.used, records.length] : null;
+    }),
+    foldKeyboard: columns && !is('shows the values table without a control'),
+  };
+}
