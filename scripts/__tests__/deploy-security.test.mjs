@@ -357,10 +357,58 @@ const secretsIn = value => [...new Set(textsIn(value)
     ...(RUN_TOKEN.test(expression.replace(/'[^']*'/g, '')) ? ['github.token'] : []),
   ]))].sort();
 
-/** The names of the events that start a workflow. */
+// The keys of a trigger that say when it starts.
+const FILTERS = ['branches', 'branches-ignore', 'tags', 'tags-ignore', 'paths', 'paths-ignore', 'types', 'workflows', 'cron'];
+// What a trigger declares for its caller. These do not change when it starts.
+const DECLARED = ['inputs', 'secrets', 'outputs'];
+const filterName = key => (FILTERS.includes(key) ? key : '?');
+
+/** The filters of one trigger, as written. A key that is not known comes out as `?`. */
+function filtersIn(value) {
+  // A schedule is a list of entries; the values of each key are read together.
+  if (Array.isArray(value)) {
+    const keys = [...new Set(value.flatMap(entry => Object.keys(entry ?? {})))];
+    return Object.fromEntries(keys.map(key => [filterName(key), value.map(entry => entry?.[key])]));
+  }
+  if (value === null || value === undefined) return {};
+  if (typeof value !== 'object') return { '?': value };
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !DECLARED.includes(key))
+    .map(([key, filter]) => [filterName(key), filter]));
+}
+
+/** Each event that starts a workflow, with its filters. */
 function triggersIn(on) {
-  const names = typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {});
-  return names.map(name => (/^[a-z_]+$/.test(name) ? String(name) : '?')).sort();
+  const entries = typeof on === 'string' ? [[on]] : Array.isArray(on) ? on.map(name => [name]) : Object.entries(on ?? {});
+  return Object.fromEntries(entries.map(([name, value]) => [/^[a-z_]+$/.test(name) ? String(name) : '?', filtersIn(value)])
+    .sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/**
+ * One line for each filter of a trigger that is not as `listed` has it. It prints the values of `listed` only, which are
+ * written in this file; of the values of the workflow it says how many are new.
+ */
+function triggerDiff(found, listed, file) {
+  return Object.keys(listed).filter(event => Object.hasOwn(found, event)).flatMap(event => {
+    const has = found[event];
+    const says = listed[event];
+    // One value written as a string counts like a list of that one.
+    const listOf = value => [value].flat();
+    return [...new Set([...Object.keys(says), ...Object.keys(has)])]
+      .filter(key => !Object.hasOwn(has, key) || !Object.hasOwn(says, key)
+        || !isDeepStrictEqual(listOf(has[key]), listOf(says[key])))
+      .map(key => {
+        const at = `${file} ${event} \`${key}\``;
+        if (!Object.hasOwn(says, key)) return `${at}: added; RIGHTS has no such filter`;
+        if (!Object.hasOwn(has, key)) return `${at}: taken out; RIGHTS says ${JSON.stringify(says[key])}`;
+        const values = listOf(has[key]);
+        const listedValues = listOf(says[key]);
+        const added = values.filter(value => !listedValues.includes(value)).length;
+        const gone = listedValues.filter(value => !values.includes(value));
+        const how = added || gone.length
+          ? `${added} new, gone ${JSON.stringify(gone)}` : 'the same values in another order or form';
+        return `${at}: changed (${how}); RIGHTS says ${JSON.stringify(says[key])}`;
+      });
+  });
 }
 
 /** What a step is called here: its `name`, else its action without the pin, else the first line of its script. */
@@ -420,9 +468,9 @@ function rightsOf(text, file, label = describedAs) {
   };
 }
 
-// What every file under `.github/workflows` holds today: what starts it, what its token may do and which secrets it
-// names, for the workflow, for each job and for each step. A job with `no block` gets the workflow's rights; a
-// workflow with `no block` gets the repository's default. A new file, job or trigger, a wider right, one more secret,
+// What every file under `.github/workflows` holds today: what starts it and on which branches, tags, paths and types,
+// what its token may do and which secrets it names, for the workflow, for each job and for each step. A job with `no block` gets the workflow's rights; a
+// workflow with `no block` gets the repository's default. A new file, job or trigger, a changed filter, a wider right, one more secret,
 // or one more step that names a secret needs a change here, where a reviewer sees it.
 const job = (permissions, ...secrets) => ({ permissions, secrets });
 const OWN = job('no block');
@@ -433,7 +481,7 @@ const FUI = inSteps({ [SIBLING]: ['FUI_READ_TOKEN'] });
 const W = '.github/workflows/';
 const RIGHTS = {
   [`${W}apply-review-request.yml`]: {
-    triggers: ['push'],
+    triggers: { push: { branches: ['ops/review-requests'], paths: ['ops/review-requests/*.json'] } },
     workflow: job({ contents: 'write', issues: 'write', 'pull-requests': 'write' }),
     jobs: {
       apply: inSteps({
@@ -442,17 +490,17 @@ const RIGHTS = {
     },
   },
   [`${W}cache-hygiene.yml`]: {
-    triggers: ['schedule', 'workflow_dispatch'],
+    triggers: { schedule: { cron: ['17 5 * * *'] }, workflow_dispatch: {} },
     workflow: job({ actions: 'write', contents: 'read', 'pull-requests': 'read' }),
     jobs: { prune: inSteps({ 'Prune caches': ['github.token'] }) },
   },
   [`${W}ci-self.yml`]: {
-    triggers: ['workflow_dispatch'],
+    triggers: { workflow_dispatch: {} },
     workflow: job({ actions: 'read', contents: 'read', 'pull-requests': 'read' }),
     jobs: { self: { ...job('no block', 'FUI_READ_TOKEN'), calls: true }, 'pnpm-rehearsal': OWN },
   },
   [`${W}ci-timings-refresh.yml`]: {
-    triggers: ['schedule', 'workflow_dispatch'],
+    triggers: { schedule: { cron: ['23 6 * * 1'] }, workflow_dispatch: {} },
     workflow: job({ actions: 'read', contents: 'read' }),
     jobs: {
       measure: inSteps({ 'Refresh from the latest successful main CI push': ['github.token'] }),
@@ -463,7 +511,10 @@ const RIGHTS = {
     },
   },
   [`${W}ci.yml`]: {
-    triggers: ['merge_group', 'pull_request', 'push', 'workflow_call', 'workflow_dispatch'],
+    triggers: {
+      merge_group: {}, pull_request: { branches: ['main', 'lane/**'] }, push: { branches: ['main'] },
+      workflow_call: {}, workflow_dispatch: {},
+    },
     workflow: job({ contents: 'read' }),
     jobs: {
       changes: inSteps({
@@ -487,15 +538,19 @@ const RIGHTS = {
   },
   // Not run by GitHub under this name. Listed so that its content is still known.
   [`${W}cla.yml.disabled`]: {
-    triggers: ['issue_comment', 'pull_request_target'],
+    triggers: {
+      issue_comment: { types: ['created'] }, pull_request_target: { types: ['opened', 'closed', 'synchronize'] },
+    },
     workflow: job({ actions: 'write', contents: 'write', 'pull-requests': 'write', statuses: 'write' }),
     jobs: { cla: inSteps({ 'CLA Assistant': ['GITHUB_TOKEN'] }) },
   },
   [`${W}codex-sandbox-proof.yml`]: {
-    triggers: ['workflow_dispatch'], workflow: job({ contents: 'read' }), jobs: { proof: FUI },
+    triggers: { workflow_dispatch: {} }, workflow: job({ contents: 'read' }), jobs: { proof: FUI },
   },
   [WORKFLOW]: {
-    triggers: ['workflow_dispatch', 'workflow_run'],
+    triggers: {
+      workflow_dispatch: {}, workflow_run: { workflows: ['CI'], branches: ['main'], types: ['completed'] },
+    },
     workflow: job({ contents: 'read', checks: 'read', statuses: 'read' }),
     jobs: {
       deploy: inSteps({
@@ -506,12 +561,12 @@ const RIGHTS = {
     },
   },
   [`${W}drain-verdict.yml`]: {
-    triggers: ['workflow_dispatch'],
+    triggers: { workflow_dispatch: {} },
     workflow: job({ checks: 'read', contents: 'read', 'pull-requests': 'read', statuses: 'read' }, 'github.token'),
     jobs: { classify: OWN },
   },
   [`${W}live-tests.yml`]: {
-    triggers: ['schedule', 'workflow_dispatch'],
+    triggers: { schedule: { cron: ['23 */6 * * *'] }, workflow_dispatch: {} },
     workflow: job({ contents: 'read', issues: 'write' }),
     jobs: {
       live: inSteps({
@@ -521,12 +576,15 @@ const RIGHTS = {
     },
   },
   [`${W}merge-gate.yml`]: {
-    triggers: ['merge_group', 'pull_request_target', 'workflow_dispatch'],
+    triggers: {
+      merge_group: {}, workflow_dispatch: {},
+      pull_request_target: { branches: ['main'], types: ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled'] },
+    },
     workflow: job({ actions: 'read', checks: 'read', contents: 'read', 'pull-requests': 'read', statuses: 'read' }),
     jobs: { 'merge-gate': inSteps({ 'Evaluate the drain\'s merge gates': ['github.token'] }) },
   },
   [`${W}publish-contracts.yml`]: {
-    triggers: ['push', 'workflow_dispatch'],
+    triggers: { push: { tags: ['contracts-v*'] }, workflow_dispatch: {} },
     workflow: job({}),
     jobs: {
       pack: job({ contents: 'read' }),
@@ -534,7 +592,7 @@ const RIGHTS = {
     },
   },
   [`${W}release-please.yml`]: {
-    triggers: ['push'],
+    triggers: { push: { branches: ['main'] } },
     workflow: job({}),
     jobs: {
       'release-please': inSteps({ 'Look for this commit\'s release': ['github.token'] },
@@ -544,10 +602,13 @@ const RIGHTS = {
     },
   },
   [`${W}review-gate.yml`]: {
-    triggers: ['pull_request'], workflow: job({ contents: 'read' }), jobs: { 'review-gate': OWN },
+    triggers: { pull_request: { branches: ['main'], types: ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled'] } }, workflow: job({ contents: 'read' }), jobs: { 'review-gate': OWN },
   },
   [`${W}soak-replay-gate.yml`]: {
-    triggers: ['merge_group', 'pull_request'],
+    triggers: {
+      merge_group: {},
+      pull_request: { branches: ['main', 'lane/**'], types: ['opened', 'synchronize', 'reopened', 'edited'] },
+    },
     workflow: job({ contents: 'read', 'pull-requests': 'read' }),
     jobs: {
       'soak-replay-gate': inSteps({
@@ -557,17 +618,17 @@ const RIGHTS = {
     },
   },
   [`${W}stage-pr-view.yml`]: {
-    triggers: ['push'],
+    triggers: { push: { branches: ['ops/pr-views'], paths: ['ops/pr-views/requests/*.json'] } },
     workflow: job({ contents: 'write', 'pull-requests': 'read' }),
     jobs: { stage: inSteps({ 'Produce a view for each request': ['GITHUB_TOKEN'] }) },
   },
   [`${W}test-selection-measure.yml`]: {
-    triggers: ['workflow_dispatch'],
+    triggers: { workflow_dispatch: {} },
     workflow: job({ contents: 'read' }),
     jobs: { 'test-selection-measure': FUI },
   },
   [`${W}update-visual-baselines.yml`]: {
-    triggers: ['workflow_dispatch'],
+    triggers: { workflow_dispatch: {} },
     workflow: job({ contents: 'write', 'pull-requests': 'write' }),
     jobs: {
       'update-baselines': inSteps({
@@ -579,7 +640,15 @@ const RIGHTS = {
 
 const RIGHTS_HELP = 'If this is meant, change the file\'s entry in RIGHTS in scripts/__tests__/deploy-security.test.mjs '
   + 'in the same pull request and ask its reviewer to look at that line; a new write right or a new secret needs a '
-  + 'security review. `?` is a mention of secrets without a name.';
+  + 'security review. `?` is a mention of secrets without a name. In a trigger, `?` is a filter this test does not know, '
+  + 'or a value to copy from the workflow.';
+
+/** An entry with the values of its filters left out, as they are text of the file. */
+const unvalued = entry => ({
+  ...entry,
+  triggers: Object.fromEntries(Object.entries(entry.triggers)
+    .map(([event, filters]) => [event, Object.fromEntries(Object.keys(filters).map(key => [key, '?']))])),
+});
 
 /** One line for each workflow file of `files` with no entry, with the entry to add, and for each entry with no file. */
 function listDiff(files, load = read) {
@@ -587,13 +656,13 @@ function listDiff(files, load = read) {
   return [
     ...found.filter(file => !Object.hasOwn(RIGHTS, file))
       // Steps are told by number: a description is text of the file.
-      .map(file => `${file} is not in RIGHTS; add ${JSON.stringify(rightsOf(load(file), file, numbered))}`),
+      .map(file => `${file} is not in RIGHTS; add ${JSON.stringify(unvalued(rightsOf(load(file), file, numbered)))}`),
     ...Object.keys(RIGHTS).filter(file => !found.includes(file)).map(file => `${file} is in RIGHTS and is no file`),
   ];
 }
 
 /**
- * One line for the triggers, the workflow and each job that differs from `RIGHTS`. A step that is not written there is
+ * One line for the triggers, each filter of a trigger, the workflow and each job that differs from `RIGHTS`. A step that is not written there is
  * told by its number, not by its description, which is text of the file.
  */
 function rightsDiff(text, file) {
@@ -607,14 +676,15 @@ function rightsDiff(text, file) {
       .map(([name, names], n) => [Object.hasOwn(written, name) ? name : told[n], names]));
   }
   const parts = ({ triggers, workflow, jobs }) => new Map([
-    ['(triggers)', triggers], ['(workflow)', workflow], ...Object.entries(jobs),
+    ['(triggers)', Object.keys(triggers).sort()], ['(workflow)', workflow], ...Object.entries(jobs),
   ]);
   const has = parts(found);
   const listed = parts(RIGHTS[file]);
   const shown = entry => (entry ? JSON.stringify(entry) : 'nothing');
-  return [...new Set([...listed.keys(), ...has.keys()])]
+  const jobs = [...new Set([...listed.keys(), ...has.keys()])]
     .filter(id => !isDeepStrictEqual(has.get(id), listed.get(id)))
     .map(id => `${file} ${id}: has ${shown(has.get(id))}, RIGHTS says ${shown(listed.get(id))}`);
+  return [...triggerDiff(found.triggers, RIGHTS[file].triggers, file), ...jobs];
 }
 
 /** A step of a parsed workflow that a sample changes. A new name there stops the sample, and it says so. */
@@ -950,7 +1020,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
     const added = `${W}${name}`;
     const said = listDiff([...FILES, added], file => (file === added ? fixture(PIN) : read(file)));
     expect(said).toHaveLength(1);
-    expect(said[0].startsWith(`${added} is not in RIGHTS; add {"triggers":[],`)).toBe(true);
+    expect(said[0].startsWith(`${added} is not in RIGHTS; add {"triggers":{},`)).toBe(true);
   });
 
   it('sees an entry whose file is gone', () => {
@@ -991,6 +1061,89 @@ describe('workflows and local actions: outside actions are pinned', () => {
     '${{ hashFiles(\'.github/token\') }}', '${{ inputs.github }}', '${{ env.github_token }}',
   ])('does not count %s as the run token', text => {
     expect(secretsIn([text])).toEqual([]);
+  });
+
+  // A filter that is changed, taken out or added says which workflow, which trigger and which filter.
+  it.each([
+    ['a branch added', 'ci.yml', doc => { doc.on.push.branches.push('other'); },
+      'push `branches`: changed (1 new, gone []); RIGHTS says ["main"]'],
+    ['the branches filter taken out', 'release-please.yml', doc => { delete doc.on.push.branches; },
+      'push `branches`: taken out; RIGHTS says ["main"]'],
+    ['types added', 'ci.yml', doc => { doc.on.merge_group = { types: ['checks_requested'] }; },
+      'merge_group `types`: added; RIGHTS has no such filter'],
+    ['the path filter taken out', 'apply-review-request.yml', doc => { delete doc.on.push.paths; },
+      'push `paths`: taken out; RIGHTS says ["ops/review-requests/*.json"]'],
+    ['a wider tag pattern', 'publish-contracts.yml', doc => { doc.on.push.tags = ['*']; },
+      'push `tags`: changed (1 new, gone ["contracts-v*"]); RIGHTS says ["contracts-v*"]'],
+    ['one more workflow to start after', 'deploy.yml', doc => { doc.on.workflow_run.workflows.push('Other'); },
+      'workflow_run `workflows`: changed (1 new, gone []); RIGHTS says ["CI"]'],
+    ['another time', 'live-tests.yml', doc => { doc.on.schedule[0].cron = '* * * * *'; },
+      'schedule `cron`: changed (1 new, gone ["23 */6 * * *"]); RIGHTS says ["23 */6 * * *"]'],
+    ['the same values in another order', 'ci.yml', doc => { doc.on.pull_request.branches.reverse(); },
+      'pull_request `branches`: changed (the same values in another order or form); RIGHTS says ["main","lane/**"]'],
+  ])('tells %s', (_label, name, change, said) => {
+    const file = `${W}${name}`;
+    const doc = parse(read(file), file);
+    change(doc);
+    expect(rightsDiff(yaml.dump(doc), file)).toEqual([`${file} ${said}`]);
+  });
+
+  it.each([
+    ['a filter this test does not know', 'release-please.yml', doc => { doc.on.push.other = ['x']; },
+      ['push `?`: added; RIGHTS has no such filter']],
+    ['a second time, with a key this test does not know', 'live-tests.yml',
+      doc => { doc.on.schedule.push({ cron: '* * * * *', timezone: 'UTC' }); }, [
+        'schedule `cron`: changed (1 new, gone []); RIGHTS says ["23 */6 * * *"]',
+        'schedule `?`: added; RIGHTS has no such filter',
+      ]],
+    ['a plain value in place of the filters', 'release-please.yml', doc => { doc.on.push = 'main'; }, [
+      'push `branches`: taken out; RIGHTS says ["main"]',
+      'push `?`: added; RIGHTS has no such filter',
+    ]],
+  ])('tells %s', (_label, name, change, said) => {
+    const file = `${W}${name}`;
+    const doc = parse(read(file), file);
+    change(doc);
+    expect(rightsDiff(yaml.dump(doc), file)).toEqual(said.map(line => `${file} ${line}`));
+  });
+
+  it('takes one branch written as a string for a list of that one', () => {
+    const file = `${W}release-please.yml`;
+    const doc = parse(read(file), file);
+    doc.on.push.branches = 'main';
+    expect(rightsDiff(yaml.dump(doc), file)).toEqual([]);
+  });
+
+  // The entry suggested for a new file has `?` for each value. Pasted as it is, it names the filter to fill in.
+  it('names the filter whose value is still to be filled in', () => {
+    expect(triggerDiff({ push: { branches: ['main'] } }, { push: { branches: '?' } }, 'f'))
+      .toEqual(['f push `branches`: changed (1 new, gone ["?"]); RIGHTS says "?"']);
+  });
+
+  it('tells `branches-ignore` in place of `branches`', () => {
+    const file = `${W}release-please.yml`;
+    const doc = parse(read(file), file);
+    doc.on.push = { 'branches-ignore': doc.on.push.branches };
+    expect(rightsDiff(yaml.dump(doc), file)).toEqual([
+      `${file} push \`branches\`: taken out; RIGHTS says ["main"]`,
+      `${file} push \`branches-ignore\`: added; RIGHTS has no such filter`,
+    ]);
+  });
+
+  // Made-up values. A filter, or a key of one, may hold any text; none of it may come back.
+  it.each([
+    "made_up_name='made up secret with blanks'", 'made_up_name=made-up-lowercase',
+    'made_up_name=made-up-first-line\nmade-up-second-line', 'made-up-value-cut-sho',
+  ])('does not print %j from a filter', value => {
+    const file = `${W}release-please.yml`;
+    const doc = parse(read(file), file);
+    doc.on.push = { branches: [value], types: value, [value]: value };
+    const said = rightsDiff(yaml.dump(doc), file).join('\n');
+    expect(said).toContain('push `branches`: changed (1 new, gone ["main"])');
+    expect(said).not.toMatch(/made.up/);
+    const added = `${W}added.yml`;
+    const listed = listDiff([...FILES, added], path => (path === added ? yaml.dump(doc) : read(path)));
+    expect(listed.join('\n')).not.toMatch(/made.up/);
   });
 
   // A name a job already has may not spread to one more of its steps.
