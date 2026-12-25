@@ -756,6 +756,43 @@ describe('MESA-RUN-ENDINGS: a failed bundle names its cause',()=>{
     expect(logged.join('')).not.toContain('cannot write pack');
     expect(result.detail).not.toContain(secret);
   });
+
+  const failed=code=>({code,stdout:Buffer.alloc(0),stderr:Buffer.from('fatal: not available\n')});
+  const bundleRefusal=async gitAnswer=>{
+    await commit(lane,{'package-lock.json':'{"lockfileVersion":3,"packages":{}}\n',
+      'a.test.mjs':"import {execFileSync} from 'node:child_process';\nexecFileSync('git',['status']);\n"},'git spawning test');
+    const transport=async call=>{
+      if(call.file==='git')return await gitAnswer(call)??exec(call);
+      if(call.file==='rsync')return {code:0,stdout:''};
+      const action=call.args.at(-1).split(' ').at(-1);
+      if(action==='true')return {code:0,stdout:''};
+      if(action==='prepare')return {code:0,stdout:JSON.stringify({run:'r-'+JSON.parse(call.input).nonce,
+        capabilities:{commandClasses:1,gitWorktree:2,gitBundle:1,gitBundleBase:runnerMain,gitBundleMainAgeMs:0}})};
+      return {code:254,stdout:''};
+    };
+    return runRemote({cwd:lane,argv:['npm','run','test:unit','--','a.test.mjs'],env:{},transport:'git-bundle',exec:transport,log:()=>{}});
+  };
+
+  it('a later git call that succeeds clears an earlier failed one',async()=>{
+    const seen=[];
+    const result=await bundleRefusal(async call=>{
+      if(call.args.includes('show')){seen.push('show');return failed(128);}
+      if(call.args.includes('bundle')&&call.args.includes('create')){
+        await fs.writeFile(call.args[call.args.indexOf('create')+1],'');
+        return {code:0,stdout:Buffer.alloc(0)};
+      }
+    });
+    expect(seen).toEqual(['show']);
+    expect(result.detail).toBe('bundle-size-unsupported: unknown');
+  });
+
+  it('a failing cleanup call does not take the place of the failed step',async()=>{
+    const result=await bundleRefusal(call=>{
+      if(call.args.includes('bundle')&&call.args.includes('create'))return failed(128);
+      if(call.args.includes('update-ref')&&call.args.includes('-d'))return failed(1);
+    });
+    expect(result.detail).toBe('bundle-create-failed: git bundle exit 128 unknown');
+  });
 });
 
 describe('R857 advisory bundle credential policy',()=>{
