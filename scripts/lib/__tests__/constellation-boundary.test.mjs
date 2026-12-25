@@ -59,6 +59,42 @@ describe('collectEdges', () => {
     ['a path with a type in angle brackets', "await import('../scripts/a.mjs' as Path<string>);"],
     ['a path with two types', "require('../scripts/a.mjs' as string | URL);"],
     ['a path with a "!"', "await import('../scripts/a.mjs'!);"],
+    ['quotes in the query of a static import', "import \"../scripts/a.mjs?q='x'\";"],
+    ['quotes in the fragment of a dynamic import', "await import('../scripts/a.mjs#\"x\"');"],
+    ['quotes in the query of a template', "await import(`../scripts/a.mjs?q='x'`);"],
+    ['quotes in the query of require', "require('../scripts/a.mjs?q=`x`');"],
+    ['a query that is changed by a call', "require('../scripts/a.mjs?v=1'.replace('1', n));"],
+    ['an escaped quote in a query', "require('../scripts/a.mjs?q=\\'x');"],
+    ['a joined query after a type', "await import('../scripts/a.mjs?v=' as string + n);"],
+    ['a joined query after a checked type', "require('../scripts/a.mjs?v=' satisfies string + n);"],
+    ['a joined query after a "!"', "await import('../scripts/a.mjs?v='! + n);"],
+    ['a joined query after a type in brackets', "await import(('../scripts/a.mjs?v=' as string) + n);"],
+    ['a text joined after the ending of a file', "await import('../scripts/a.mjs' + query);"],
+    ['a text joined after the ending of a file in require', "require('../scripts/a.mjs' + query);"],
+    ['a text joined after the ending of a file and a type', "await import('../scripts/a.mjs' as string + query);"],
+    ['a template with a line break after the path', 'await import(`../scripts/a.mjs\n`);'],
+    ['a template with a line break in the path', 'await import(`../scripts/\na.mjs`);'],
+    ['a template with a line break in its query', 'await import(`../scripts/a.mjs?x\ny`);'],
+    ['a template with a line break before a computed query', 'await import(`../scripts/a.mjs\n?v=${n}`);'],
+    ['a text joined after a template with a line break', 'await import(`../scripts/a.mjs\n` + query);'],
+    ['a path after a comment that another word opens', "mock/* from/* */ '../scripts/a.mjs';"],
+    ['a path in brackets', "await import(('../scripts/a.mjs'));"],
+    ['an import with a call after it', "import('../scripts/a.mjs').then(use);"],
+    ['a path in brackets in an import with a call after it', "import(('../scripts/a.mjs')).then(use);"],
+    ['require with a text joined to its result', "require('../scripts/a.mjs') + end;"],
+    ['a path before "||"', "await import('../scripts/a.mjs' || other);"],
+    ['a path before "||" in require', "require('../scripts/a.mjs' || other);"],
+    ['a path before "??"', "await import('../scripts/a.mjs' ?? other);"],
+    ['a path before "??" in require', "require('../scripts/a.mjs' ?? other);"],
+    ['a path before "?"', "await import('../scripts/a.mjs' ? one : two);"],
+    ['a path before "?" in require', "require('../scripts/a.mjs' ? one : two);"],
+    ['a path before an unknown sign', "await import('../scripts/a.mjs' % other);"],
+    ['a path at the end of the file', "import('../scripts/a.mjs'"],
+    ['a path with a type and "||"', "await import('../scripts/a.mjs' as string || other);"],
+    ['a path with a type that holds a quote', "await import('../scripts/a.mjs' as 'a');"],
+    ['a path with a type that holds a "+"', "await import('../scripts/a.mjs' as { +readonly [K in Key]: string });"],
+    ['a path with a comment that holds a "+" after its type', "await import('../scripts/a.mjs' as string /* + */);"],
+    ['a path with a comment between a "!" and the end', "await import('../scripts/a.mjs'! /* why */);"],
     ['a joined query', "await import('../scripts/a.mjs?v=' + n);"],
     ['a joined fragment', "require('../scripts/a.mjs#' + n);"],
     ['a template with a joined query', 'await import(`../scripts/a.mjs?v=${n}` + more);'],
@@ -98,20 +134,69 @@ describe('collectEdges', () => {
     ['a template with a computed path in its own folder', 'await import(`./${name}.mjs`);'],
     ['a computed path before a fixed query', 'await import(`../scripts/a.mjs${end}?v=1`);'],
     ['a computed path before a computed query', 'require(`../scripts/${name}?v=${n}`);'],
-    ['a joined text', "await import('../scripts/a.mjs' + end);"],
-    ['a joined text in require', "require('../scripts/a.mjs' + end);"],
-    ['a joined text after a comment', "require('../scripts/a.mjs' /* why */ + end);"],
-    ['a joined text after a type', "await import('../scripts/a.mjs' as string + end);"],
-    ['a joined text after a type in brackets', "await import(('../scripts/a.mjs' as string) + end);"],
+    ['a joined text', "await import('../scripts/a' + end);"],
+    ['a joined text in require', "require('../scripts/a' + end);"],
+    ['a joined text after a comment', "require('../scripts/a' /* why */ + end);"],
+    ['a joined text after a type', "await import('../scripts/a' as string + end);"],
+    ['a joined text after a type in brackets', "await import(('../scripts/a' as string) + end);"],
     ['a text with a "!" that is changed by a call', "require('../scripts/a.mjs'!.replace('a', name));"],
-    ['a joined text after a "!"', "require('../scripts/a.mjs'! + end);"],
+    ['a joined text after a "!"', "require('../scripts/a'! + end);"],
     ['a path after a comment that does not end', "import(/* '../scripts/a.mjs');"],
     ['a path after another word of the family without a bracket', "require '../scripts/a.mjs';"],
+    ['a joined text after a type of several names', "require('../scripts/a' as Path[] | b.Path + end);"],
+    ['a text in brackets that is changed by a call', "await import(('../scripts/a.mjs').replace('a', name));"],
+    ['a text of which one character is read in a call', "require('../scripts/a.mjs'.at(1));"],
     ['a text that is changed by a call', "require('../scripts/a.mjs'.replace('a', name));"],
   ])('leaves out %s: only a complete fixed text is an import', (_name, code) => {
     // Not even a file whose name is the text of the template.
     const files = Object.fromEntries(['a.mjs', 'index.mjs', '${name}', '${name}.mjs'].map((name) => [`scripts/${name}`, '']));
     expect(collect({ ...files, 'contracts/x.ts': `${code}\n` })).toEqual([]);
+  });
+
+  it.each([
+    ["'../scripts/a.mjs' || '../scripts/b.mjs'", 'ab'],
+    ["'../scripts/a.mjs' ?? ('../scripts/b.mjs' as string) ?? '../scripts/c.mjs'", 'abc'],
+    ["'../scripts/a.mjs' && '../scripts/b.mjs'", 'ab'],
+    ["'../scripts/a.mjs' ? '../scripts/b.mjs' : '../scripts/c.mjs'", 'abc'],
+    ["('../scripts/a.mjs' || '../scripts/b.mjs') as string", 'ab'],
+    ["'../scripts/a.mjs' || '../scripts/b' + end", 'a'],
+    ["'../scripts/a' + end || '../scripts/b.mjs'", ''],
+    ["'../scripts/a.mjs' || `../scripts/b.mjs?v=${n}`", 'ab'],
+    ["'../scripts/a.mjs' || other || '../scripts/b.mjs'", 'a'],
+    ["on ? '../scripts/a.mjs' : '../scripts/b.mjs'", ''],
+    ["'../scripts/a.mjs', '../scripts/b.mjs'", 'a'],
+  ])('finds the fixed paths of the choice %s', (code, names) => {
+    const files = { 'scripts/a.mjs': '', 'scripts/b.mjs': '', 'scripts/c.mjs': '' };
+    for (const call of ['import', 'require']) {
+      expect(collect({ ...files, 'contracts/x.ts': `${call}(${code});\n` }).map((edge) => edge.to)).toEqual([...names].map((name) => `scripts/${name}.mjs`));
+    }
+  });
+
+  it.each([
+    ['import', "import './NAME';", 'a.mjs'],
+    ['a re-export', "export * from './NAME';", 'a.mjs'],
+    ['a dynamic import', "await import('./NAME');", 'a.mjs'],
+    ['vi.mock', "vi.mock('./NAME');", 'a.mjs'],
+    ['require', "require('./NAME');", 'NAME'],
+  ])('reads a "#" or "?" in a path as %s does', (_name, code, to) => {
+    // The importing file stands beside both files. Its own rule gives it another home, so the import crosses.
+    const map = { ...MAP, rules: [{ glob: 'scripts/x.ts', destination: 'standard-def', override: true }, ...MAP.rules] };
+    for (const name of ['a.mjs#x', 'a.mjs?x']) {
+      const files = { 'scripts/x.ts': `${code.replace('NAME', name)}\n`, 'scripts/a.mjs': '', [`scripts/${name}`]: '' };
+      const found = (tracked) => collectEdges({ tracked, readText: (path) => files[path], map }).map((edge) => edge.to);
+      expect(found(Object.keys(files))).toEqual([`scripts/${to.replace('NAME', name)}`]);
+      // With a.mjs gone, a name with "#" is found in every form, as in TypeScript and esbuild; one with "?" only by `require`.
+      expect(found(['scripts/x.ts', `scripts/${name}`])).toEqual(to === 'NAME' || name.includes('#') ? [`scripts/${name}`] : []);
+    }
+    expect(collectEdges({ tracked: ['scripts/x.ts', 'scripts/t#x.ts'], readText: () => code.replace('NAME', 't#x'), map }).map((edge) => edge.to)).toEqual(['scripts/t#x.ts']);
+  });
+
+  it('says clearly that a query without an end is too long, where the engine gives up on it', () => {
+    const start = "import './y?";
+    let message = '';
+    try { collect({ 'contracts/x.ts': start + 'a'.repeat(MAX_BYTES - start.length), 'contracts/y.ts': '' }); } catch (error) { message = `${error.failedAt}: ${error.message}`; }
+    // An engine that can read it finds no import, which is right too.
+    expect(['', 'contracts/x.ts: has a text that is too long to read as a path']).toContain(message);
   });
 
   it('gives the line of the first import of a file, also when a later one stands on one line', () => {
@@ -136,6 +221,14 @@ describe('collectEdges', () => {
     ['comments that follow each other', (n) => `import${'/*import/**/'.repeat(n / 2)}`],
     ['line comments on one line', (n) => 'import//'.repeat(n)],
     ['types that never end', (n) => "import('./y' as ".repeat(n / 2)],
+    ['choices that all run into one', (n) => "import(\"./y\"/*' /**/||'./y?".repeat(n / 2)],
+    ['brackets after comments that end at one place', (n) => `${'import(/*'.repeat(n)}*/${'('.repeat(n * 4)}`],
+    ['"!" after comments that end at one place', (n) => `${"import('./y'/*".repeat(n / 2)}*/${'!'.repeat(n * 4)}`],
+    ['a type after comments that end at one place', (n) => `${"import('./y'/*".repeat(n / 2)}*/ as ${'a|'.repeat(n * 2)}`],
+    ['a path in a call after comments that end at one place', (n) => `${'import(/*'.repeat(n)}*/'./y?${'a'.repeat(n * 4)}`],
+    ['a path without a bracket after comments that end at one place', (n) => `${'from/*'.repeat(n)}*/'./y?${'a'.repeat(n * 4)}`],
+    ['queries that never end', (n) => "import'./y?\"".repeat(n / 2)],
+    ['one query that never ends', (n) => `import'./y?${'"'.repeat(n * 8)}`],
   ])('reads a long file with %s about as fast as an ordinary one', (_name, make) => {
     const time = (text) => {
       const start = performance.now();
@@ -386,15 +479,18 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     ['the parent folder', '..', 'index.js'],
     ['the main file of a folder', '../scripts/main', 'scripts/main/lib/start.js'],
     ['a main that is a folder', '../scripts/main-folder', 'scripts/main-folder/lib/index.json'],
+    ['a main with a slash at the end, and a file of that name', '../scripts/main-slash', 'scripts/main-slash/lib.js'],
+    ['a main with a slash at the end, and only the folder', '../scripts/main-slash-folder', 'scripts/main-slash-folder/lib/index.js'],
     ['the index when the main file is not there', '../scripts/main-gone', 'scripts/main-gone/index.json'],
     ['the index when there is no main', '../scripts/main-none', 'scripts/main-none/index.js'],
     ['a name with a # in it', '../scripts/odd#name', 'scripts/odd#name.js'],
   ])('resolves require as Node does: %s', (_name, path, to) => {
     const files = Object.fromEntries(['build-grouping.json', 'native.node', 'many.mjs', 'many.json', 'many.js', 'exact', 'exact.js', 'folder/index.js', 'folder/index.json',
       'folder/index.mjs', 'data/index.json', 'data/index.node', 'addon/index.node', 'same.js', 'same/index.js', 'main/lib/start.js', 'main/index.js',
-      'main-folder/lib/index.json', 'main-gone/index.json', 'main-none/index.js', 'odd#name.js'].map((name) => [`scripts/${name}`, '{}']));
+      'main-slash/lib.js', 'main-slash/lib/index.js', 'main-slash-folder/lib/index.js', 'main-folder/lib/index.json', 'main-gone/index.json', 'main-none/index.js', 'odd#name.js'].map((name) => [`scripts/${name}`, '{}']));
     Object.assign(files, {
       'index.js': '', 'contracts/x.cjs': `require('${path}');\n`, 'scripts/main/package.json': '{"main":"lib/start"}', 'scripts/main-folder/package.json': '{"main":"./lib"}',
+      'scripts/main-slash/package.json': '{"main":"lib/"}', 'scripts/main-slash-folder/package.json': '{"main":"lib/"}',
       'scripts/main-gone/package.json': '{"main":"gone.js"}', 'scripts/main-none/package.json': '{}',
     });
     for (const [file, text] of Object.entries(files)) write(file, text);

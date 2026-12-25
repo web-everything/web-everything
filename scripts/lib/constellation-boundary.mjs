@@ -12,18 +12,20 @@
  *
  * Seen: relative imports with a complete, fixed text (static, re-export, `import('…')`, `require('…')`, and the `mock` family
  * of vitest) in JS and TS files. `require` finds what Node finds: also `.json`, `.node` and folders. A comment or text that
- * looks like an import counts too.
+ * looks like an import counts too. In a call a fixed path counts whatever follows it, except what is named below. In a choice
+ * (`||`, `??`, `&&`, `? :`) that starts with a fixed path, each next fixed path counts too, up to the first part that is none.
  * Not seen:
  *   - package names, path aliases, and a route through a third home;
- *   - computed imports: a template with `${…}` and a text that is joined with `+` or changed by a call. One case is seen: if
- *     the fixed text before the first computed part has a `?` or `#`, the path before that mark is complete, whatever follows;
+ *   - computed imports: a template with `${…}`, a text that is joined with `+`, and a text with a `.` after it, such as a call
+ *     that changes it; also with a `!`, a type of plain names or a closing bracket before that sign. Two cases are seen: if the
+ *     fixed text before the first computed part has a `?` or `#`, the path before that mark is complete, whatever follows; and a
+ *     text before a `+` that has the ending of a JS or TS file counts as the path of that file;
+ *   - in a choice, what follows a part that is no fixed path, such as `import(on ? '…' : '…')`;
  *   - a path written with escapes (`\x2e`, `%2e`);
  *   - `/// <reference path>`, `require.resolve('…')`, `import.meta.resolve('…')`, `import.meta.glob('…')` and
  *     `new URL('…', import.meta.url)`;
- *   - `createRequire(…)('…')`, `require?.('…')`, `import(('…'))`, `import.defer('…')`, and a path whose type holds a quote or
- *     a `+`, such as `import('…' as 'a')`;
- *   - a template with a quote in its fixed text, also in the query (`…?q='x'`), and a path with a comment between a "!" and what
- *     follows it;
+ *   - `createRequire(…)('…')`, `require?.('…')` and `import.defer('…')`;
+ *   - a path that holds a quote before its `?` or `#`, or that ends with another quote than it starts with;
  *   - a route through a linked folder, or through a link that is no JS or TS file;
  *   - any other kind of file, such as the `.njk` and `.json` files that hold most definitions.
  *
@@ -47,10 +49,14 @@ const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // The words before an import. After a word with a bracket the path is an argument.
 const WORD = /\b(?:from|(importActual|importMock|import|require|mock|doMock|unmock|doUnmock))/g;
 // The complete path of a template in which only the query or fragment is computed. What follows does not matter.
-const COMPUTED_QUERY = /`(\.{1,2}(?:\/(?:[^'"`\n?#$]|\$(?!\{))*)?)[?#](?:[^`$]|\$(?!\{))*\$\{/y;
-const QUOTED = /(['"`])(\.{1,2}(?:\/[^'"`\n]*)?)\1/y;
-// What makes a quoted path the whole argument, also with a "!" or a type, or shows that more text is joined to it.
-const END = /!*\s*(?:[,)+]|(?:as|satisfies)\b[^+,)'"`]*[,)])/y;
+const COMPUTED_QUERY = /`(\.{1,2}(?:\/(?:[^'"`?#$]|\$(?!\{))*)?)[?#](?:[^`$]|\$(?!\{))*\$\{/y;
+// The query or fragment may hold the other two kinds of quote, and a template may hold line breaks.
+const QUOTED = /(['"])(\.{1,2}(?:\/[^'"`\n?#]*(?:[?#](?:(?!\1)[^\n])*)?)?)\1/y;
+const TEMPLATE = /(`)(\.{1,2}(?:\/[^'"`?#]*(?:[?#][^`]*)?)?)`/y;
+// A type of plain names. After any other type the path counts, whatever follows.
+const TYPE = /(?:as|satisfies)\s+[\w$.]+(?:\[\])*(?:\s*[|&]\s*[\w$.]+(?:\[\])*)*/y;
+// What stands between the parts of a choice.
+const CHOICE = /\|\||\?\?|&&|[?:]/y;
 const BLANKS = /\s*/y;
 
 // The longest path that is followed. No file has a longer one, and joining it takes ever more time per character.
@@ -65,7 +71,8 @@ function followed(path) {
 /** Match `pattern` exactly at `place`. */
 function matchAt(pattern, text, place) {
   pattern.lastIndex = place;
-  return pattern.exec(text);
+  // The engine gives up on a text without an end that fills a file.
+  try { return pattern.exec(text); } catch { throw new Error('has a text that is too long to read as a path'); }
 }
 
 /**
@@ -113,7 +120,8 @@ function requireResolver(fileSet, readText) {
     if (folders.has(manifest)) return folders.get(manifest);
     const target = fileSet.has(manifest) && at(manifest, () => {
       const main = parseJson(readText(manifest))?.main;
-      return typeof main === 'string' && main && posix.join(folder, followed(main));
+      // A slash at the end means nothing here: "lib/" finds lib.js before the folder.
+      return typeof main === 'string' && main && posix.join(folder, followed(main)).replace(/\/$/, '');
     });
     folders.set(manifest, (target && (asFile(target) ?? index(target))) || index(folder));
     return folders.get(manifest);
@@ -128,18 +136,48 @@ function requireResolver(fileSet, readText) {
 /** The relative paths in `text` that are imported, each with its place. Backticks count only in a call: elsewhere they are prose. */
 function* pathsIn(text) {
   const skip = gapSkipper(text);
+  // Many words can lead to one place, through a comment that all of them leave open. So each place is read once per kind of
+  // word, and the end of each run of "!" and types is kept, as the skipper does for blanks and comments.
+  const read = new Set();
+  const first = (kind, place) => { const key = kind + place; return !read.has(key) && read.add(key); };
+  const kept = new Map();
+  const pastTypes = (start) => {
+    const passed = [];
+    let place = start;
+    while (!kept.has(place)) {
+      passed.push(place);
+      const length = text[place] === '!' ? 1 : matchAt(TYPE, text, place)?.[0].length;
+      if (length) place = skip(place + length); else kept.set(place, place);
+    }
+    for (const one of passed) kept.set(one, kept.get(place));
+    return kept.get(place);
+  };
   for (const { 0: word, 1: call, index } of text.matchAll(WORD)) {
     let place = skip(index + word.length);
-    const called = call && text[place] === '(';
-    if (called) place = skip(place + 1); else if (call && call !== 'import') continue;
-    const computed = called && matchAt(COMPUTED_QUERY, text, place);
-    if (computed) { yield { path: computed[1], place, call }; continue; }
-    const [whole, quote, path] = matchAt(QUOTED, text, place) ?? [];
-    if (!whole || (quote === '`' && (!called || path.includes('${')))) continue;
-    const end = called && matchAt(END, text, skip(place + whole.length))?.[0];
-    // Joined with more text: complete only if the query or fragment has begun.
-    if (called && (!end || (end.endsWith('+') && !/[?#]/.test(path)))) continue;
-    yield { path, place, call };
+    if (!call || text[place] !== '(') {
+      // Only `from` and `import` take a path without a bracket.
+      if ((call && call !== 'import') || !first('static ', place)) continue;
+      const path = matchAt(QUOTED, text, place)?.[2];
+      if (path) yield { path, place, call };
+      continue;
+    }
+    place = skip(place + 1);
+    for (let depth = 1; first(call === 'require' ? 'require ' : 'call ', place);) {
+      for (; text[place] === '('; place = skip(place + 1)) depth += 1;
+      const computed = matchAt(COMPUTED_QUERY, text, place);
+      if (computed) yield { path: computed[1], place, call };
+      const [whole, quote, path] = !computed && (matchAt(QUOTED, text, place) ?? matchAt(TEMPLATE, text, place)) || [];
+      if (!whole || (quote === '`' && path.includes('${'))) break;
+      let next = pastTypes(skip(place + whole.length));
+      for (; text[next] === ')' && depth > 1; depth -= 1) next = pastTypes(skip(next + 1));
+      // Joined or changed: complete only if the query or fragment has begun, or if what is joined follows the ending of a JS or
+      // TS file. Any other sign, also an unknown one, counts.
+      const open = { '+': !isGraphSourceFile(path.trimEnd()), '.': true }[text[next]];
+      if (!open || /[?#]/.test(path)) yield { path, place, call };
+      const sign = matchAt(CHOICE, text, next);
+      if (!sign) break;
+      place = skip(next + sign[0].length);
+    }
   }
 }
 
@@ -147,11 +185,12 @@ function* pathsIn(text) {
 function importsOf(from, text, fileSet, resolveRequire) {
   const found = new Map();
   for (const { path, place, call } of pathsIn(text)) {
-    const resolve = (spec) => {
-      const shared = () => resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet);
-      return call === 'require' ? resolveRequire(from, spec) ?? shared() : shared();
-    };
-    const to = resolve(followed(path)) ?? resolve(path.split(/[?#]/)[0]);
+    const shared = (spec) => resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet);
+    const required = (spec) => resolveRequire(from, spec) ?? shared(spec);
+    // For `require` a "?" or "#" is first a part of the name; for every other form a query or fragment comes first.
+    // An import drops tabs and line breaks.
+    const file = followed(path).split(/[?#]/)[0].replace(/[\t\r\n]/g, '');
+    const to = call === 'require' ? required(path) ?? required(file) : shared(file) ?? shared(path);
     if (to && to !== from && !found.has(to)) found.set(to, place);
   }
   return found;
