@@ -233,23 +233,38 @@ const OTHER_COMMENTS = {
 };
 
 /**
- * The 1-based lines that name `uses`, `image` or `container` and hold `value` as a whole word, comments left out. If
- * none does, the first line that holds it at all, or `?`.
+ * Reads one file's text once and gives, for a value, the 1-based lines that name `uses`, `image` or `container` and
+ * hold it as a whole word, comments left out. If none does, the first line that holds it at all, or `?`.
  */
-function linesOf(text, value) {
-  if (!value) return ['?'];
+function lineIndex(text) {
   const lines = text.split('\n');
-  const named = lines.flatMap((line, n) => {
+  const named = new Map();
+  lines.forEach((line, n) => {
     const code = line.replace(/(^|\s)#.*$/, '');
-    return /(?:uses|image|container)["']?\s*:/i.test(code) && code.split(/[\s"',{}[\]]+/).includes(value) ? [n + 1] : [];
+    if (!/(?:uses|image|container)["']?\s*:/i.test(code)) return;
+    for (const word of new Set(code.split(/[\s"',{}[\]]+/))) {
+      if (!named.has(word)) named.set(word, []);
+      named.get(word).push(n + 1);
+    }
   });
-  const first = lines.findIndex(line => line.includes(value));
-  return named.length ? named : [first >= 0 ? first + 1 : '?'];
+  return value => {
+    if (!value) return ['?'];
+    if (named.has(value)) return named.get(value);
+    const first = lines.findIndex(line => line.includes(value));
+    return [first >= 0 ? first + 1 : '?'];
+  };
 }
 
 // What a failing test prints: file, line and kind. Never the value, which may hold anything a file holds.
-const told = (list, kind, load = read) => [...new Set(list
-  .flatMap(({ file, uses }) => linesOf(load(file), uses).map(line => `${file}:${line}: ${kind}`)))];
+// Each file is read once and each of its values looked up once, so N equal steps give N messages, not N times N.
+function told(list, kind, load = read, indexOf = lineIndex) {
+  const values = new Map();
+  for (const { file, uses } of list) values.set(file, (values.get(file) ?? new Set()).add(uses));
+  return [...new Set([...values].flatMap(([file, found]) => {
+    const linesOf = indexOf(load(file));
+    return [...found].flatMap(uses => linesOf(uses)).map(line => `${file}:${line}: ${kind}`);
+  }))];
+}
 const NOT_PINNED = 'not pinned by a full commit id or digest, or a local path with no file to read';
 
 /** The lines of `uncommented`, as `told` puts them. */
@@ -278,10 +293,12 @@ function unlistedPins(files, load = read, has = exists, actions = ACTIONS, comme
     const marked = text.split('\n')
       .map((line, n) => (plain.has(n + 1) ? line.replace(/@[0-9a-f]{40}/, `@line-${n}`) : line)).join('\n');
     const elsewhere = new Set(usesOf(marked, file));
+    const linesOf = lineIndex(text);
+    const markedLinesOf = lineIndex(marked);
     for (const uses of new Set(pins)) {
       const name = nameOf({ file, uses });
       if (!releases.has(uses)) {
-        bad.push(...linesOf(text, uses).map(line => `${file}:${line}: not in the list ACTIONS`));
+        bad.push(...linesOf(uses).map(line => `${file}:${line}: not in the list ACTIONS`));
         continue;
       }
       used.add(uses);
@@ -289,7 +306,7 @@ function unlistedPins(files, load = read, has = exists, actions = ACTIONS, comme
       // Flow style, a quoted key or an alias would leave a use whose comment is never compared.
       if (elsewhere.has(uses) || own.length !== pins.filter(pin => pin === uses).length) {
         // A use elsewhere keeps its id in `marked`. Where only the count differs, the plain lines are the lead.
-        const where = elsewhere.has(uses) ? linesOf(marked, uses) : own.map(({ line }) => line);
+        const where = elsewhere.has(uses) ? markedLinesOf(uses) : own.map(({ line }) => line);
         bad.push(...where.map(line => `${file}:${line}: not one plain line for each use`));
       }
       const listed = Object.hasOwn(comments, name);
@@ -645,6 +662,20 @@ describe('workflows and local actions: outside actions are pinned', () => {
     const text = `${read(CI)}  extra:\n    runs-on: x\n    steps:\n      - run: |\n          uses: ${CHECKOUT} # v4.4.0\n`;
     const found = unlistedPins([CI], () => text, () => false).filter(said => said.includes('plain line'));
     expect(found).toEqual(linesWith(text, `uses: ${CHECKOUT}`).map(line => `${CI}:${line}: not one plain line for each use`));
+  });
+
+  it('reads a file once and says each place once, however many steps are alike', () => {
+    const count = 200;
+    const text = `on: push\njobs:\n  j:\n    runs-on: x\n    steps:\n${'      - uses: acme/act@v1\n'.repeat(count)}`;
+    const bad = refused(['w.yml'], () => text, () => false);
+    expect(bad).toHaveLength(count);
+    let reads = 0;
+    let lookups = 0;
+    const index = file => { const at = lineIndex(file); return value => { lookups += 1; return at(value); }; };
+    const said = told(bad, 'x', () => { reads += 1; return text; }, index);
+    expect(lookups).toBe(1);
+    expect(said).toEqual(Array.from({ length: count }, (_, n) => `w.yml:${n + 6}: x`));
+    expect(reads).toBe(1);
   });
 
   it('refuses a listed line that nothing uses', () => {
