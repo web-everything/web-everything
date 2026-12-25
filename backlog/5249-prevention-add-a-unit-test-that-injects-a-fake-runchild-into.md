@@ -3,7 +3,9 @@ bornAs: xt9x05s
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/daemon-live-smoke.mjs", "we:scripts/lib/__tests__/daemon-live-smoke.test.mjs"]
 dateOpened: "2026-10-07"
 tags: []
@@ -25,3 +27,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
 
 Hint: For any receive or write endpoint, specify the body-size cap, rate limit, CSRF/origin check, and protection against abuse of state-resetting triggers; mirror each in the port test plan, or explain why it does not apply.
+
+## Closed 2026-12-24 (backlog review)
+
+Added tests on frozen smoke code; the first is already in we:scripts/lib/__tests__/daemon-live-smoke.test.mjs (child env carries the ledger path).

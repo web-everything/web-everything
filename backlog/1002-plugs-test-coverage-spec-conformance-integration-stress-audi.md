@@ -110,3 +110,11 @@ slice under it is not.
 
 Resolve it again once #1010 is settled, either by porting the seam or by recording that it is intentionally
 retired (#3523 owns that call).
+
+## Coverage on 2026-12-24 (backlog review)
+
+Stays open: the goal is all 11 plug areas, with and without patching the page. A static read of the Frontier UI tests found:
+
+- Browser test both ways: webexpressions, webinjectors, webcontexts (injector values only, not the context registry), webbehaviors, webvalidation, webdirectives (fui:tests/layout/without-patching.spec.ts, fui:tests/layout/validation.spec.ts).
+- Both ways but not run by CI: webstates (fui:plugs/__tests__/e2e/declarative-spa.spec.ts).
+- Remaining work, no dedicated browser test either way: webcomponents, webguards, webregistries, core; also the context registry, and webstates in CI. For Frontier UI.

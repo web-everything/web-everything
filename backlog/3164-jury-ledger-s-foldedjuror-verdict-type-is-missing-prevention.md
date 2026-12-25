@@ -1,7 +1,9 @@
 ---
 bornAs: xqz55u3
 kind: task
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/jury-ledger.mjs"]
 dateOpened: "2026-08-17"
 tags: [jury, types, gate-gap]
@@ -27,3 +29,7 @@ doesn't keep quietly lying about what the fold can produce.
 1. **Executable** — `FoldedJuror.verdict`'s JSDoc union includes `'prevention-outstanding'`; a test
    folding a juror result with that verdict asserts the folded output's type checks (or, if the project
    doesn't type-check JSDoc in CI, asserts the fold itself doesn't drop/coerce the value).
+
+## Closed 2026-12-24 (backlog review)
+
+Type-comment tidiness on frozen review code; no behaviour change.

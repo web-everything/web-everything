@@ -42,3 +42,9 @@ So the acceptance clause "plugged `<validity-merge-field>` / `<async-validator-f
 correct architecture; whether the coverage should have moved with the code was never decided. Reopened so
 that decision is made rather than assumed — see #3523. The card stays `open` pending that call; if the
 answer is "intentionally retired", resolve it with that recorded rather than silently.
+
+## Coverage review 2026-12-24 — resolution withheld
+
+General form-validation browser cases and registry/field unit cases do not establish coverage of the reopened seam. Keep this card open until repository-qualified browser test files, named cases and observable assertions cover the validity-merge-field and async-validator fixtures in both plugged and unplugged modes, or an explicit decision retires those obligations. No retirement decision is recorded here.
+
+Resolution-evidence prevention: #8761.

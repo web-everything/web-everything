@@ -53,3 +53,7 @@ Each collides with, or extends, an existing ruling, so each is its own `kind: de
 ## Related existing work
 
 Audit/grounding: `#635` (resolved, the per-plug matrix report). Test backfill: `#726`, `#951`, `#1109`, `#1002`, `#649`. Lifecycle contract: `#1350`, `#1413`. Packaging/repoint: `#1045`, `#1234`. Drift gate: `#1309`. Workbench: `#746`. Doctrine: `#1826`, `#1807`. `/slice` should reconcile these — relate or re-parent rather than duplicate.
+
+## Coverage review 2026-12-24 — remains open
+
+The backlog review does not establish repair of the four unplugged template types. Before claiming that completion, enumerate all four types and map each to a repository-qualified test file, named case and assertion of its rendered result without patching. The other epic acceptance obligations remain open too. Resolution-evidence prevention: #8761.
