@@ -194,37 +194,79 @@ viewInjector.set('customContexts:route', {
   <li><strong>Match route</strong> &mdash; URLPattern match against all route definitions, in order. The first match wins. This holds for the primary view and for each named outlet by itself.</li>
   <li><strong>canDeactivate</strong> &mdash; Run current route's <code>route:guard-leave</code> function (looked up from <code>@routeGuard</code> context). If it returns <code>false</code>, call <code>event.preventDefault()</code>. If it returns a string, redirect.</li>
   <li><strong>event.intercept()</strong> &mdash; Commit to the navigation. URL updates. Inside the async handler:</li>
-  <li><strong>canActivate</strong> &mdash; Run target route's <code>route:guard</code> function. If it fails, redirect away.</li>
+  <li><strong>canActivate</strong> &mdash; Run target route's <code>route:guard</code> function. Only <code>true</code> shows the route (<a href="#guard-rules">guard rules</a>).</li>
   <li><strong>Loader</strong> &mdash; Run <code>route:loader</code> function with <code>{ params, query, signal: event.signal }</code>. The <code>signal</code> aborts automatically if a new navigation supersedes this one.</li>
   <li><strong>Stamp</strong> &mdash; Clone template, set <code>customContexts:route</code> on <code>&lt;route-view&gt;</code>'s injector, append content in-place. For named outlets (<code>route:outlet="name"</code>), stamp into the <code>&lt;route-outlet&gt;</code> instead. Use ViewEngine for transitions and keep-alive.</li>
 </ol>
 
 <we-code-view><pre><code class="language-typescript">// Simplified internal flow (inside RouteViewElement.connectedCallback)
+// A first load gives no navigate event: the router runs the same steps once itself, after the
+// page's own scripts (DOMContentLoaded). A navigation overtakes it, so it has its own signal.
+const firstLoad = new AbortController();
+this.#afterPageScripts(() => this.#enter(location.href, firstLoad.signal));
+
+// Redirects in a row with nothing shown in between. The router marks its own navigations,
+// to tell them from the person's.
+const byRouter = Symbol('by the router');
+const redirectLimit = 20; // at most 20
+let redirects = 0;
+
 navigation.addEventListener('navigate', (event) => {
   if (!event.canIntercept) return;
+  firstLoad.abort();
+  const own = event.info === byRouter;
+  if (!own) redirects = 0;
 
+  // The page's own route only. Not shown here: outlet routes, and an address that
+  // only they match (there too the leave guard is asked). See the guard rules below.
   const matched = this.#matchRoute(event.destination.url);
   if (!matched) return;
 
-  // canDeactivate runs before intercept (URL hasn't changed yet)
-  const leaveGuard = this.#resolveGuard(this.#currentRoute, 'leave');
+  // canDeactivate runs before intercept (URL hasn't changed yet).
+  // An unregistered leave guard is reported, and gives no guard: the person may leave.
+  // The router's own redirect does not ask again.
+  const leaveGuard = own ? undefined : this.#resolveGuard(this.#currentRoute, 'leave');
   if (leaveGuard) {
     const result = leaveGuard(matched.target, this.#currentTarget);
+    if (typeof result?.then === 'function') console.error('[router] a leave guard answers at once; a promise cannot hold the person');
     if (result === false) { event.preventDefault(); return; }
-    if (typeof result === 'string') { event.preventDefault(); navigation.navigate(result); return; }
+    if (typeof result === 'string') { event.preventDefault(); navigation.navigate(result, { info: byRouter }); return; }
   }
 
   event.intercept({
     // Only 'auto' and 'none' are translated; intercept() itself rejects an unknown value.
     scroll: { auto: 'after-transition', none: 'manual' }[this.#scroll] ?? this.#scroll ?? 'after-transition',
     handler: async () => {
-      // canActivate runs inside handler (URL has committed)
+      // A route with nothing to show is reported at each visit, whatever its guard answers.
+      const empty = !this.#hasContent(matched);
+      if (empty) console.error('[router] route has nothing to show:', event.destination.url);
+
+      // canActivate runs inside handler (URL has committed).
+      // Nothing comes back only when the route names no guard. A name that is not
+      // registered, the empty one included, is reported and answers false.
       const enterGuard = this.#resolveGuard(matched, 'enter');
       if (enterGuard) {
+        // A guard that throws rejects here: nothing new is shown, the navigation fails.
         const result = await enterGuard(matched.target, this.#currentTarget);
-        if (result === false) { navigation.navigate(this.#currentRoute.path); return; }
-        if (typeof result === 'string') { navigation.navigate(result); return; }
+        if (event.signal.aborted) return; // the person has already moved on
+        if (result !== true) { // only true lets a person in
+          const address = typeof result === 'string' && result !== matched.target.path ? result : '';
+          if (address && redirects < redirectLimit) { redirects += 1; navigation.navigate(address, { info: byRouter }); return; }
+          if (address) console.error('[router] refused, too many redirects in a row:', matched.target.path, address);
+          else if (result !== false) console.error('[router] refused, the guard did not answer true, false or an address:', result);
+          // Refused. Go back once: forget the current route first, so a second
+          // refusal finds none and stops. With no route to go back to (first load),
+          // or when the refused route is the current one, nothing is shown.
+          const current = this.#currentRoute;
+          this.#currentRoute = null;
+          if (current && current.path !== matched.target.path) navigation.navigate(current.path, { info: byRouter });
+          else this.#clearContent(); // the view and the outlets
+          return;
+        }
       }
+
+      // Allowed, but nothing to show: no loader, no later route, no current route.
+      if (empty) { this.#clearContent(); this.#currentRoute = null; return; }
 
       // Loader with abort signal
       const loader = this.#resolveLoader(matched);
@@ -235,14 +277,15 @@ navigation.addEventListener('navigate', (event) => {
       }
       if (event.signal.aborted) return;
 
-      // Stamp route content in-place (or into named outlet)
+      // Stamp route content in-place (or into named outlet), once every guard has answered
       this.#stampRoute(matched, data, error);
+      redirects = 0; // something is shown
     }
   });
 });</code></pre></we-code-view>
 
 <p style="font-size: 0.9rem; color: var(--color-text-muted);">
-  <strong>Timing note:</strong> For <code>push</code>/<code>replace</code> navigations, the URL updates immediately when <code>event.intercept()</code> is called, before the async handler resolves. If <code>canActivate</code> fails after intercept, Router must navigate away programmatically. For <code>traverse</code> (back/forward), the URL updates when the handler's promise settles.
+  <strong>Timing note:</strong> For <code>push</code>/<code>replace</code> navigations, the URL updates immediately when <code>event.intercept()</code> is called, before the async handler resolves. If <code>canActivate</code> fails after intercept, Router must navigate away programmatically, or show nothing (<a href="#guard-rules">guard rules</a>). For <code>traverse</code> (back/forward), the URL updates when the handler's promise settles.
 </p>
 
 <h3 id="interfaces">TypeScript Interfaces</h3>
@@ -297,6 +340,7 @@ interface RouteNavigationTarget {
  * - true: allow navigation
  * - false: cancel navigation
  * - string: redirect to this path
+ * Only true lets a person in: any other answer, or none, refuses.
  */
 type RouteGuardResult = boolean | string;
 
@@ -306,7 +350,9 @@ type RouteGuardResult = boolean | string;
  *
  * @param to - The route being navigated to
  * @param from - The route being navigated from (null on initial load)
- * @returns Decision to allow, cancel, or redirect. May be async.
+ * @returns Decision to allow, cancel, or redirect. May be async for route:guard
+ *   only. A leave guard answers at once: a promise cannot hold the person, who
+ *   leaves, and the error says why.
  *
  * @example
  * ```typescript
@@ -445,10 +491,9 @@ class RouteViewElement extends HTMLElement {
    * objects: { path, guard?, guardLeave?, loader?, outlet?, isErrorBoundary?,
    * template?, component?, componentTag? }. The &lt;template&gt; routes stay.
    * A route needs something to show: a template (a &lt;template&gt; element) or
-   * a component. A route with neither is an error: the router reports it to
-   * the console and leaves it out, together with its guard. So a route with
-   * only a guard protects nothing: put the guard on each route that shows
-   * something.
+   * a component that has a tag. A route with nothing to show is an error that
+   * the router reports to the console. With a route:guard it stays in the list
+   * and is reported at each visit; without one it is left out.
    * By default, a route with component also gives componentTag, unless the
    * project defines the tag another way.
    */
@@ -458,7 +503,7 @@ class RouteViewElement extends HTMLElement {
   /** Value of the entry attribute, or an empty string */
   readonly entry: string;
 
-  /** Currently matched and active route (null before first navigation) */
+  /** Currently matched and active route (null before first navigation, and when nothing is shown) */
   readonly currentRoute: MatchedRoute | null;
 
   /**
@@ -632,6 +677,26 @@ interface NavigationResult {
     &lt;document-editor&gt;&lt;/document-editor&gt;
   &lt;/template&gt;
 &lt;/route-view&gt;</code></pre></we-code-view>
+
+<p id="guard-rules">What a guard does for your page:</p>
+<ul>
+  <li><strong>Only <code>true</code> lets a person in.</strong> <code>false</code> refuses. An address sends the person there; only the page's own guard can do that, and after too many redirects in a row the next one refuses. Any other answer, or none, refuses and is reported; so does an empty address, or the address being guarded. If the page's guard throws an error, nothing new is shown and the navigation fails.</li>
+  <li><strong>A refused person</strong> goes back to the page shown before, once; no other route is tried in place of the refused one. If that page refuses them too, or there is none (a first load), nothing is shown.</li>
+  <li><strong>A missing guard refuses.</strong> A <code>route:guard</code> name that is empty, or that no function is registered under, lets nobody in, and the error says which. A name is looked up at each navigation. The first load waits until the page's own scripts have run (<code>DOMContentLoaded</code>): register your guards by then, not after an <code>await</code> and not in an <code>async</code> script. For one registered later, navigate again; a router MAY also try again by itself.</li>
+  <li><strong>Leaving:</strong> A <code>route:guard-leave</code> function MUST answer at once: <code>false</code> keeps the person on the page, an address sends them there, anything else lets them go. If it returns a promise, or nothing is registered under its name, the person leaves and the error says why. It is not asked again when the router redirects.</li>
+  <li><strong>The server protects the data.</strong> A guard in the browser only decides what the page shows. The server that hands out the data decides who may read it.</li>
+</ul>
+<p>What a router has to do:</p>
+<ul>
+  <li><strong>Order:</strong> The page's guard is asked first; if it refuses, the outlets' guards are not asked and nothing of the page is shown. The page draws only when all guards have answered. An answer that a newer navigation has overtaken changes nothing, on the first load too, where the Navigation API gives no signal.</li>
+  <li><strong>Redirects:</strong> The router MUST count redirects in a row, with nothing shown in between, and stop at a limit of at most 20: it reports an error with the last two addresses and treats the answer as a refusal. The count starts again when something is shown or the person navigates.</li>
+  <li><strong>Going back:</strong> The router MUST forget the current route before it goes back, so one refusal leads back at most once. A refusal of the route shown now clears the view and the outlets. Either way no route is current until one is shown.</li>
+  <li><strong>Outlets:</strong> The page's own route is matched apart from outlet routes, so an unguarded outlet route never stands in for it. Each outlet asks its own guard and stays empty on anything but <code>true</code>; an address or a thrown error counts as refused, with an error. An address that only outlet routes match is still the router's: the view is empty, no route is current, the leave guard of the page being left is still asked, and nobody is sent back.</li>
+  <li><strong>Nothing to show:</strong> A route with <code>route:guard</code> but neither a template nor a component (or a component without a tag, where the project needs one) MUST stay in the list. Its guard is asked as usual, no loader runs, no later route is tried, and the error is reported at each visit. If the guard allows, the view and the outlets are cleared and no route is current; otherwise it is an ordinary refusal or redirect. With neither a guard nor content, a route is left out, with an error.</li>
+  <li><strong>Error boundaries:</strong> One with a guard shows only on <code>true</code>; an address or a thrown error counts as refused, with an error. If it refuses, the next boundary with the same <code>route</code> pattern is tried; with none left, the page's own content shows with its error, as on a page without a boundary. <code>route-error</code> is sent once for each failed load, whatever the boundaries answer.</li>
+  <li><strong>Prefetch</strong> MUST NOT run the loader of a guarded route. It MAY fetch code, a component's included, and templates.</li>
+  <li><strong>Unreadable pattern:</strong> A guarded route whose pattern cannot be read protects nothing, since nobody knows its address: the error says so and names the guard.</li>
+</ul>
 
 <h4>Pattern 5: Loaders (Data Fetching)</h4>
 <we-code-view><pre><code class="language-html">&lt;route-view&gt;
@@ -1024,7 +1089,7 @@ docInjector.set('customContexts:errorRecovery', {
 <ol>
     <li><strong>Eagerness trigger</strong> &mdash; <code>route:prefetch="hover"</code> fires <code>pointerenter</code> (200ms debounce).</li>
     <li><strong>Condition check</strong> &mdash; Prefetch Behavior checks <code>saveData</code>, battery, <code>effectiveType</code>. If suppressed, fires <code>prefetch-suppressed</code> and stops.</li>
-    <li><strong>Loader execution</strong> &mdash; Route's <code>route:loader</code> function is called with a prefetch signal. Result cached in Resource Loader.</li>
+    <li><strong>Loader execution</strong> &mdash; Route's <code>route:loader</code> function is called with a prefetch signal. Result cached in Resource Loader. Never for a guarded route (<a href="#guard-rules">guard rules</a>).</li>
     <li><strong>Navigation</strong> &mdash; When the user actually navigates, Resource Loader returns the cached result instantly &mdash; no loading state visible.</li>
 </ol>
 
