@@ -40,7 +40,7 @@ export type Fault =
   | 'nameWaits' | 'noCurrent' | 'oldCurrent' | 'currentAfterClose' | 'currentAsPage' | 'closeSymbol' | 'tooWide'
   | 'clipped' | 'closePushed' | 'tableClipped' | 'underKeyboard' | 'alwaysMoves' | 'deadHandle' | 'edgeDrags' | 'noLengthNeverWide'
   | 'noOwnWidth' | 'ownWidthZero' | 'dimmedBeside' | 'markupBeside' | 'messageBeside' | 'rowTakesListStep'
-  | 'rowsRedrawn';
+  | 'rowsRedrawn' | 'closeControlGone';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -61,6 +61,8 @@ export interface Kind {
   noTouch?: boolean;
   /** Its own default widths are not those of the rule page's example. */
   otherOwnWidths?: boolean;
+  /** Explicit declared defaults, including fractional adjacent breakpoints. */
+  ownWidths?: { pane: number; drawer: number };
 }
 
 type Step = Record<string, any> & { do: string };
@@ -132,7 +134,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   if (kind.readsAhead && steps.some((step) => step.do === 'load')) return 'not-run';
   if (kind.noTouch && steps.some((step) => step.do === 'swipe')) return 'not-run';
   /** The part's own default widths, which its driver declares. */
-  const ownWidths = kind.otherOwnWidths ? { pane: 1040, drawer: 640 } : { pane: 960, drawer: 700 };
+  const ownWidths = kind.ownWidths ?? (kind.otherOwnWidths ? { pane: 1040, drawer: 640 } : { pane: 960, drawer: 700 });
 
   const history: Entry[] = [];
   let at = 0;
@@ -145,6 +147,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   const messages = new Set<Message>();
   let asked = 0;
   let asking = false;
+  let closeControl = true;
+  let failed = false;
   let goOn = () => {};
   let readsAfterTyping = 0;
   let base: Array<string | null> = [null, null];
@@ -453,7 +457,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     const before = shown;
     switch (step.do) {
       case 'render':
-        width = firstRoom = step.own ? ownWidths[step.own as 'pane' | 'drawer'] - step.less : step.width;
+        width = firstRoom = step.own === 'between'
+          ? ownWidths.drawer + (ownWidths.pane - ownWidths.drawer) / 2
+          : step.own ? ownWidths[step.own as 'pane' | 'drawer'] - step.less : step.width;
         windowWidth = step.window ?? width;
         sizes = step.sizes ?? {};
         prefixGiven = step.prefix !== undefined;
@@ -496,6 +502,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         guard(follow);
         break;
       case 'close':
+        if (shown === null || ((step.with === 'Close' || step.with === 'Close-by-keyboard') && !closeControl)) {
+          failed = true;
+          break;
+        }
+        if (f('closeControlGone')) closeControl = false;
         if ((step.with === 'Close' && !kind.clickGivesNoFocus) || step.with === 'Close-by-keyboard') focus = 'close';
         if (step.with === 'Escape') {
           if (f('alwaysAsks')) ask(leave);
@@ -751,6 +762,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   };
 
   return {
+    failed,
     ...linkKeys,
     ...elementKeys,
     ...layoutKeys,

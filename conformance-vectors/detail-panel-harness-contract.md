@@ -193,9 +193,12 @@ and `head` holds the title and the Close control.
 **For the cases of DP-1 and DP-10 to DP-12.** Nothing stands above the list, and the list fills the window from its top.
 `width` is the room of the list and the panel together; with `window`, the window is that wide and the room is narrower
 than it. With `height`, the window is that high. With `sizes`, the page sets those custom properties on the panel itself
-in place of the example values. With `own` (`pane` or `drawer`), the page sets none of the three width properties of
-DP-1, on the panel or around it, and `width` is not given: the window is as wide as the declared own width of that form,
-less `less` CSS pixels. With `lessMotion`, the reader's setting that asks for less motion is on. Two more ids
+in place of the example values. With `own` (`pane`, `drawer` or `between`), the page sets none of the three width
+properties of DP-1, on the panel or around it, and `width` is not given. For `pane` or `drawer`, the window is as wide
+as the declared own width of that form, less `less` CSS pixels. For `between`, it is
+`ownWidths.drawer + (ownWidths.pane - ownWidths.drawer) / 2` CSS pixels wide. This probes the drawer interval even
+when the declared thresholds are less than one CSS pixel apart. With `lessMotion`, the reader's setting that asks
+for less motion is on. Two more ids
 without a row: `wide`, whose content holds a wide table that the page builds in a box of its own that scrolls sideways,
 as a record table does (RT-3); and `send`, with content longer than the window, then a text field `Note` and a button
 `Send`.
@@ -252,6 +255,14 @@ Where a case expects a step to close the panel (by a control, a key, a call or B
 that the panel showed a record. If it did not, the case has failed. The one exception is a `close` that follows an
 earlier `close` of the same case: with no panel, or no Close control, the driver does nothing there, goes on, and reads
 the keys, so that a faulty sample is graded on them too; the case has then failed, whatever they say.
+
+The model returns this step failure separately as `failed: true`; it is not an observation key and matching keys
+cannot clear it. In `__tests__/detail-panel.vectors.test.ts`, the named regression
+`second close without a panel or Close control fails despite matching final keys` covers both an ignored keep
+answer that closes the panel on the first `close`, and a Close control that disappears after that step. It also
+checks that later steps and observations still run. The named regression
+`a right part with fractional adjacent default widths fails nothing` covers all four `own` probes with each of
+the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer: 700 }`.
 
 | Key | The driver returns |
 |---|---|

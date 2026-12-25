@@ -13,7 +13,10 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 /** The keys of the case that do not come out as expected. */
 function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
-  return keysOf(v).filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key]));
+  return [
+    ...(got.failed === true ? ['failed'] : []),
+    ...keysOf(v).filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key])),
+  ];
 }
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../detail-panel-harness-contract.md');
@@ -62,6 +65,37 @@ describe('detail panel cases on the model', () => {
     expect(missed).toEqual([]);
     expect(skipped).toEqual(cases.map((v) => short(v.id)).filter((id) => notRun?.test(id)));
   });
+
+  it.each([{ pane: 960, drawer: 959.5 }, { pane: 700.5, drawer: 700 }])(
+    'a right part with fractional adjacent default widths fails nothing: $pane/$drawer', (ownWidths) => {
+      const defaults = cases.filter((v) => short(v.id).includes('/no-width-given-'));
+      expect(defaults).toHaveLength(4);
+      for (const v of defaults) {
+        const got = runVector(v, undefined, { ownWidths });
+        expect(got).not.toBe('not-run');
+        expect(broken(v, got as Record<string, unknown>), v.id).toEqual([]);
+      }
+    },
+  );
+
+  it.each(['keepIgnored', 'closeControlGone'] as const)(
+    'second close without a panel or Close control fails despite matching final keys: %s', (fault) => {
+      const source = cases.find((v) => short(v.id) === 'unsaved/navigation-outcomes/close-keep-then-discard')!;
+      // Keep through the first answer; the next Close must be skipped when its target is absent.
+      const steps = (source.steps as Array<{ do: string }>).slice(0, 5);
+      const before = runVector({ ...source, steps }, fault) as Record<string, unknown>;
+      expect(before.failed).toBe(false);
+      const record = fault === 'keepIgnored' ? null : '2';
+      expect(before).toMatchObject({ shown: record, addressRecord: record, asked: 1 });
+      const expectKeys = { shown: record, addressRecord: record, asked: 1, filterInList: 'after' };
+      const v = { ...source, steps: [...steps, { do: 'close', with: 'Close' }, { do: 'type', into: 'filter', text: 'after' }],
+        expect: expectKeys, observeVia: Object.keys(expectKeys) };
+      const got = runVector(v, fault) as Record<string, unknown>;
+      expect(got).toMatchObject(expectKeys);
+      expect(got.failed).toBe(true);
+      expect(broken(v, got)).toEqual(['failed']);
+    },
+  );
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect([...new Set(lines.map((line) => line.words))].sort()).toEqual(Object.keys(samples).sort());

@@ -506,7 +506,9 @@ const layout = [
   ...([['just-under-the-pane-width', 1099, 'drawer'], ['at-the-pane-width', 1100, 'pane'],
     ['just-under-the-drawer-width', 799, 'sheet'], ['at-the-drawer-width', 800, 'drawer']] as const).map(([name, width, form]) =>
     boundary(name, 'DP-1', open2(width, { sizes: OWN_WIDTHS }), { form })),
-  ...([['just-under-the-own-pane-width', 'pane', 1, 'drawer'], ['at-the-own-pane-width', 'pane', 0, 'pane'],
+  boundary('no-width-given-just-under-the-own-pane-width', 'DP-1',
+    [{ do: 'render', own: 'between' }, choose('2')], { form: 'drawer' }),
+  ...([['at-the-own-pane-width', 'pane', 0, 'pane'],
     ['just-under-the-own-drawer-width', 'drawer', 1, 'sheet'], ['at-the-own-drawer-width', 'drawer', 0, 'drawer']] as const)
     .map(([name, own, less, form]) =>
       boundary(`no-width-given-${name}`, 'DP-1', [{ do: 'render', own, less }, choose('2')], { form })),
