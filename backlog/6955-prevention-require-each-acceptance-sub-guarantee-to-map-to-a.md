@@ -3,7 +3,10 @@ bornAs: xjpmpcu
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "6697"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/5745-drain-no-merge-while-a-fix-or-ci-heal-claim-is-live.md", "we:scripts/backlog.mjs", "we:scripts/check-standards-rules.mjs", "we:scripts/__tests__/"]
 dateOpened: "2026-10-23"
 tags: []
@@ -61,3 +64,7 @@ All cases below belong in the planned file we:scripts/__tests__/backlog-resoluti
 | Both resolution entry paths enforce the check | "resolution command and standards reject incomplete mappings" | On temporary card fixtures, the resolution command refuses before changing status, and standards validation rejects a directly edited resolved card with the same missing mapping. |
 
 Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs as a focused unit suite from the WE checkout when implementing these guards. A passing completeness check establishes mapping completeness; reviewers must still inspect the cited assertions and execution evidence before accepting a behavioral claim.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #6697, which applies the planning rule this item asks for.
