@@ -5,7 +5,8 @@ size: 5
 parent: "3318"
 relatedTo: ["3330", "3887", "3867", "3313"]
 status: closed
-closedReason: obsolete
+closedReason: duplicate
+closedInto: "3330"
 dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/jury-core.mjs", "we:scripts/operations/review-dispatch.mjs", "we:scripts/lib/judge-panel.mjs"]
 dateOpened: "2026-09-24"

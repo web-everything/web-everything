@@ -3,11 +3,9 @@ bornAs: x2s91ee
 kind: story
 size: 3
 parent: "4075"
-status: resolved
+status: open
 scope: ["we:scripts/check-standards.mjs", "we:scripts/__tests__/check-standards.test.mjs"]
 dateOpened: "2026-10-04"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -29,3 +27,7 @@ Hint: a card that loosens a refusal needs two Must lines — what happens on err
 ## Resolved 2026-12-24 (backlog review)
 
 Done: the decision is the pure function in we:scripts/lib/citation-check.mjs, tested with the null change set in we:scripts/__tests__/citation-check.test.mjs; CI fetches main history.
+
+## Reopened 2026-12-25 (review of the close)
+
+Still missing: a wiring test that the gate passes the changed files and reports an error for an owned path, a warning otherwise.

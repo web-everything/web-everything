@@ -3,11 +3,9 @@ bornAs: x0p1395
 kind: story
 size: 5
 parent: "3383"
-status: resolved
+status: open
 scope: ["we:scripts/operations/dispatch-lane-io.mjs", "we:scripts/bootstrap-session.mjs"]
 dateOpened: "2026-10-04"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: []
 ---
 
@@ -24,3 +22,7 @@ Hint: a card that loosens a refusal needs two Must lines — what happens on err
 ## Resolved 2026-12-24 (backlog review)
 
 Done: we:scripts/operations/dispatch-lane-io.mjs re-grants trust and retries once on that refusal; test in we:scripts/operations/__tests__/dispatch-lane.test.mjs. Later live passes were not checked.
+
+## Reopened 2026-12-25 (review of the close)
+
+Root cause (1) is not named from the logs and the live passes (5) were not checked.

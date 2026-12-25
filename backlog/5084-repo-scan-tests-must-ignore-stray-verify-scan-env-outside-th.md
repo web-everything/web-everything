@@ -17,3 +17,5 @@ Follow-up from #3890's advisory review, approved by the operator 2026-10-04. `VE
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+Also from #5064: a regression test where, with an inherited scope, a changed scanner input makes the widened run catch a violation outside that scope.

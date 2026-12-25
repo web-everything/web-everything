@@ -3,7 +3,8 @@ bornAs: x2oe5e3
 kind: story
 size: 3
 status: closed
-closedReason: obsolete
+closedReason: duplicate
+closedInto: "4589"
 dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/health-file-request.mjs", "we:scripts/conveyor/__tests__/health-file-request.test.mjs"]
 dateOpened: "2026-09-30"

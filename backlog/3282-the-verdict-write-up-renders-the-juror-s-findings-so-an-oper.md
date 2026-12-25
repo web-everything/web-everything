@@ -241,3 +241,5 @@ conclude the bounce was a mistake.
 ## Resolved 2026-12-24 (backlog review)
 
 A change with no findings is now refused without a reason, and the reason is rendered: we:scripts/operations/review-pr.mjs, we:scripts/operations/__tests__/review-pr.test.mjs.
+
+This supersedes Done-when 3 for one case: a `changes` answer with zero juror findings, no --reason and no open send-back is refused (#3035). With findings, a missing reason still renders.

@@ -2,7 +2,7 @@
 bornAs: xva71x1
 kind: task
 status: open
-scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/review-set-label.mjs"]
+scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/review-set-label.mjs", "we:scripts/lib/decision-routing.mjs", "we:scripts/lib/auto-land-seam.mjs", "we:scripts/lib/review-runner-core.mjs", "we:scripts/review-runner.mjs"]
 dateOpened: "2026-08-02"
 blockedBy: ["2892", "2864", "2964"]
 tags: [governance, mechanization, enforce-flip, land-mode, ci-probe, check-standards]

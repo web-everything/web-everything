@@ -2,11 +2,9 @@
 bornAs: xccwit5
 kind: story
 size: 2
-status: resolved
+status: open
 scope: ["we:scripts/__tests__/citation-gate-dedup.test.mjs"]
 dateOpened: "2026-08-31"
-dateResolved: "2026-12-24"
-graduatedTo: none
 tags: [testing, reviewability, flagged-by-review]
 deliveryAgent: codex
 ---
@@ -48,3 +46,7 @@ rather than folding it into this one.
 ## Resolved 2026-12-24 (backlog review)
 
 Done: the dedup key is now a JSON tuple with no NUL byte (we:scripts/__tests__/citation-gate-dedup.test.mjs).
+
+## Reopened 2026-12-25 (review of the close)
+
+The single-report rule is tested. Still missing a test: no NUL byte in the file, and a different file stays a separate finding.

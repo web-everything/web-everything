@@ -4,7 +4,8 @@ kind: story
 size: 3
 parent: "4075"
 status: closed
-closedReason: obsolete
+closedReason: duplicate
+closedInto: "5084"
 dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/repo-scan-tests.mjs", "we:scripts/__tests__/repo-scan-tests.test.mjs"]
 dateOpened: "2026-10-04"
