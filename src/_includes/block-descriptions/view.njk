@@ -79,7 +79,7 @@
   <li><strong>Should state survive hide/show cycles?</strong>
     <ul>
       <li>Behaviors preserve state naturally (element stays in DOM)</li>
-      <li>Directives destroy state by default, use <code>view:keep-alive</code> to cache</li>
+      <li>Directives destroy state by default; <code>keep-alive</code> to cache is proposed, not built</li>
     </ul>
   </li>
 </ol>
@@ -169,7 +169,7 @@
   </tr>
 </table>
 </we-data-table>
-<p>Directives (ViewIf, ViewSwitch) don't use hidden modes by default &mdash; they remove content from the DOM entirely. Hidden modes apply when using <code>keep-alive</code> to cache previously-stamped content.</p>
+<p>Directives (ViewIf, ViewSwitch) don't use hidden modes by default &mdash; they remove content from the DOM entirely. Hidden modes would apply when a <code>keep-alive</code> cache (proposed, not built) keeps previously-stamped content.</p>
 
 <h4>Toggle Events (Popover API pattern)</h4>
 <p>ViewEngine fires <code>beforetoggle</code>/<code>toggle</code> events matching the Popover API shape. Since these names are shared with Popover and <code>&lt;details&gt;</code>, ViewEngine registers <strong>typed event classes</strong> via <a href="/projects/webevents/">Web Events</a> provider keys for discrimination:</p>
@@ -405,21 +405,24 @@ class Router {
 <!-- ═══════════════════════════════════════════════ -->
 <hr>
 <h3 id="view-if">ViewIfDirective</h3>
-<p><strong>Type:</strong> Directive &nbsp;|&nbsp; <strong>Attributes:</strong> <code>view:if</code>, <code>view:else</code> &nbsp;|&nbsp; <strong>DOM:</strong> Nothing when false</p>
+<p><strong>Type:</strong> Directive, <code>&lt;template type="if"&gt;</code> &nbsp;|&nbsp; <strong>Attribute:</strong> <code>condition</code> &nbsp;|&nbsp; <strong>DOM:</strong> Nothing when false</p>
 
 <p>Structural conditional rendering. When the expression is falsy, the content does not exist in the DOM at all &mdash; no element, no placeholder, no accessibility trace. Content is stamped from a <code>&lt;template&gt;</code> when the condition becomes truthy and destroyed when it becomes falsy.</p>
 
 <h4>Usage</h4>
+<p><code>@state</code> is a context named <code>state</code> that an element above the template provides. To run these
+samples and the ones for <code>switch</code>, load the bootstrap, give that element its context and upgrade, as in the
+<a href="/projects/webdirectives/#authoring-vs-runtime"><code>for-each</code> lines on the Web Directives page</a>.</p>
 <we-code-view><pre><code class="language-html">&lt;!-- Content created/destroyed based on condition --&gt;
-&lt;template view:if="isLoggedIn"&gt;
+&lt;template type="if" condition="@state.isLoggedIn"&gt;
   &lt;user-dashboard&gt;&lt;/user-dashboard&gt;
 &lt;/template&gt;
 
-&lt;!-- if/else pairing --&gt;
-&lt;template view:if="hasItems"&gt;
+&lt;!-- There is no "else": use a second "if" with a leading ! --&gt;
+&lt;template type="if" condition="@state.hasItems"&gt;
   &lt;item-list&gt;&lt;/item-list&gt;
 &lt;/template&gt;
-&lt;template view:else&gt;
+&lt;template type="if" condition="!@state.hasItems"&gt;
   &lt;empty-state&gt;&lt;/empty-state&gt;
 &lt;/template&gt;</code></pre></we-code-view>
 
@@ -435,9 +438,9 @@ class Router {
 <h4>Tradeoffs</h4>
 <we-data-table>
 <table class="data-table">
-  <tr><th></th><th>ViewShowBehavior (<code>view:show</code>)</th><th>ViewIfDirective (<code>view:if</code>)</th></tr>
+  <tr><th></th><th>ViewShowBehavior (<code>view:show</code>)</th><th>ViewIfDirective (<code>type="if"</code>)</th></tr>
   <tr><td>DOM when inactive</td><td>Element exists, hidden</td><td>Nothing (comment marker only)</td></tr>
-  <tr><td>State preservation</td><td>Automatic</td><td>Destroyed (unless <code>keep-alive</code>)</td></tr>
+  <tr><td>State preservation</td><td>Automatic</td><td>Destroyed (<code>keep-alive</code> is proposed, not built)</td></tr>
   <tr><td>Toggle cost</td><td>Low (CSS change)</td><td>Higher (template stamp + teardown)</td></tr>
   <tr><td>Idle DOM cost</td><td>Higher (nodes exist)</td><td>None</td></tr>
   <tr><td>Accessibility when hidden</td><td>Configurable via hidden mode</td><td>None</td></tr>
@@ -455,35 +458,36 @@ class Router {
 <!-- ═══════════════════════════════════════════════ -->
 <hr>
 <h3 id="view-switch">ViewSwitchDirective</h3>
-<p><strong>Type:</strong> Directive &nbsp;|&nbsp; <strong>Attributes:</strong> <code>view:switch</code>, <code>view:case</code>, <code>view:default</code> &nbsp;|&nbsp; <strong>DOM:</strong> One branch at a time</p>
+<p><strong>Type:</strong> Directive, <code>&lt;template type="switch"&gt;</code> &nbsp;|&nbsp; <strong>Attributes:</strong> <code>match</code>; <code>case</code> or <code>default</code> on the inner templates &nbsp;|&nbsp; <strong>DOM:</strong> One branch at a time</p>
 
-<p>Multi-branch structural rendering. Evaluates an expression and stamps the matching case. Only the active branch exists in the DOM (unless using <code>keep-alive</code>).</p>
+<p>Multi-branch structural rendering. Evaluates an expression and stamps the matching case. Only the active branch exists in the DOM.</p>
 
 <h4>Usage</h4>
-<we-code-view><pre><code class="language-html">&lt;div view:switch="currentStep"&gt;
-  &lt;template view:case="info"&gt;
+<we-code-view><pre><code class="language-html">&lt;template type="switch" match="@state.currentStep"&gt;
+  &lt;template case="info"&gt;
     &lt;info-form&gt;&lt;/info-form&gt;
   &lt;/template&gt;
-  &lt;template view:case="payment"&gt;
+  &lt;template case="payment"&gt;
     &lt;payment-form&gt;&lt;/payment-form&gt;
   &lt;/template&gt;
-  &lt;template view:case="confirm"&gt;
+  &lt;template case="confirm"&gt;
     &lt;confirmation-page&gt;&lt;/confirmation-page&gt;
   &lt;/template&gt;
-  &lt;template view:default&gt;
+  &lt;template default&gt;
     &lt;p&gt;Unknown step&lt;/p&gt;
   &lt;/template&gt;
-&lt;/div&gt;</code></pre></we-code-view>
+&lt;/template&gt;</code></pre></we-code-view>
 
-<h4>With keep-alive</h4>
+<h4>With keep-alive (proposed, not built)</h4>
+<p>Frontier UI does not read <code>keep-alive</code> yet. The shape the block has in mind:</p>
 <we-code-view><pre><code class="language-html">&lt;!-- Cache previously rendered branches (form state preserved) --&gt;
-&lt;div view:switch="currentStep" view:keep-alive&gt;
-  &lt;template view:case="info"&gt;...&lt;/template&gt;
-  &lt;template view:case="payment"&gt;...&lt;/template&gt;
-&lt;/div&gt;
+&lt;template type="switch" match="@state.currentStep" keep-alive&gt;
+  &lt;template case="info"&gt;...&lt;/template&gt;
+  &lt;template case="payment"&gt;...&lt;/template&gt;
+&lt;/template&gt;
 
 &lt;!-- With LRU cache limit --&gt;
-&lt;div view:switch="route" view:keep-alive="5"&gt;...&lt;/div&gt;</code></pre></we-code-view>
+&lt;template type="switch" match="@route.name" keep-alive="5"&gt;...&lt;/template&gt;</code></pre></we-code-view>
 <p>When using <code>keep-alive</code>, cached branches are hidden using the engine's hidden modes instead of being destroyed. This is the bridge between directive and behavior patterns &mdash; the directive handles structural stamping, but delegates hide/show of cached content to the engine.</p>
 
 <h4>Why not ViewBehavior with exclusive groups?</h4>
@@ -492,7 +496,7 @@ class Router {
   <tr><th></th><th>ViewBehavior + <code>name</code></th><th>ViewSwitchDirective</th></tr>
   <tr><td>Children in HTML</td><td>All declared statically</td><td>Templates, stamped on demand</td></tr>
   <tr><td>Initial DOM cost</td><td>All branches rendered</td><td>Only active branch</td></tr>
-  <tr><td>State preservation</td><td>Automatic (always in DOM)</td><td>Only with <code>keep-alive</code></td></tr>
+  <tr><td>State preservation</td><td>Automatic (always in DOM)</td><td>Not kept (<code>keep-alive</code> is proposed, not built)</td></tr>
   <tr><td>Dynamic branches</td><td>No</td><td>Yes (template-based)</td></tr>
   <tr><td>Accessibility when hidden</td><td>Configurable</td><td>None (unless cached)</td></tr>
   <tr><td>Best for</td><td>Tabs (few panels, always present)</td><td>Wizards, routed views, many branches</td></tr>
@@ -501,7 +505,7 @@ class Router {
 
 <h4>Who uses this</h4>
 <ul>
-  <li><strong>Multi-step wizards</strong> &mdash; one step at a time, keep-alive preserves form state</li>
+  <li><strong>Multi-step wizards</strong> &mdash; one step at a time (keeping form state needs <code>keep-alive</code>, proposed, not built)</li>
   <li><strong>Mode switching</strong> &mdash; edit vs preview vs code view</li>
   <li><strong>State-dependent UI</strong> &mdash; idle / loading / success / error states</li>
 </ul>
@@ -547,11 +551,11 @@ class Router {
 <table class="data-table">
   <tr><th>Concern</th><th>Web Everything</th><th>Alpine</th><th>Vue</th><th>Angular</th><th>Solid</th></tr>
   <tr><td>Show (CSS)</td><td><code>view:show</code></td><td><code>x-show</code></td><td><code>v-show</code></td><td>&mdash;</td><td><code>&lt;Show&gt;</code></td></tr>
-  <tr><td>If (DOM)</td><td><code>view:if</code></td><td><code>x-if</code></td><td><code>v-if</code></td><td><code>*ngIf</code></td><td><code>&lt;Show&gt;</code></td></tr>
-  <tr><td>Switch</td><td><code>view:switch/case</code></td><td>&mdash;</td><td>&mdash;</td><td><code>ngSwitch</code></td><td><code>&lt;Switch/Match&gt;</code></td></tr>
+  <tr><td>If (DOM)</td><td><code>type="if"</code></td><td><code>x-if</code></td><td><code>v-if</code></td><td><code>*ngIf</code></td><td><code>&lt;Show&gt;</code></td></tr>
+  <tr><td>Switch</td><td><code>type="switch"</code>/<code>case</code></td><td>&mdash;</td><td>&mdash;</td><td><code>ngSwitch</code></td><td><code>&lt;Switch/Match&gt;</code></td></tr>
   <tr><td>Imperative toggle</td><td><code>view</code> + commands</td><td><code>@click</code></td><td><code>@click</code></td><td><code>(click)</code></td><td>Signals</td></tr>
   <tr><td>Exclusive groups</td><td><code>name</code> attribute</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>
-  <tr><td>Keep-alive</td><td><code>view:keep-alive</code></td><td>&mdash;</td><td><code>&lt;KeepAlive&gt;</code></td><td>&mdash;</td><td>&mdash;</td></tr>
+  <tr><td>Keep-alive</td><td><code>keep-alive</code> (proposed)</td><td>&mdash;</td><td><code>&lt;KeepAlive&gt;</code></td><td>&mdash;</td><td>&mdash;</td></tr>
   <tr><td>Events</td><td><code>beforetoggle/toggle</code></td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>
 </table>
 </we-data-table>
@@ -561,7 +565,7 @@ class Router {
   <li>ViewEngine is a utility class, not a registered block &mdash; imported by blocks that need it</li>
   <li>ViewBehavior extends <code>CustomAttribute</code> (from Web Behaviors)</li>
   <li>ViewShowBehavior extends <code>CustomAttribute</code> (from Web Behaviors)</li>
-  <li>ViewIfDirective and ViewSwitchDirective extend <code>CustomTemplateDirective</code> (from Web Directives)</li>
+  <li>ViewIfDirective and ViewSwitchDirective extend <code>CustomTemplateType</code> (from Web Directives). Frontier UI registers them as <code>&lt;template type="if"&gt;</code> and <code>&lt;template type="switch"&gt;</code></li>
   <li>Directives use comment-based markers for template boundaries (like ForEach)</li>
   <li>ViewBehavior listens for <code>command</code> events from Invoker Commands API</li>
   <li>ViewBehavior falls back to click handlers for browsers without Invoker Commands</li>

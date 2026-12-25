@@ -59,6 +59,17 @@ describe('lower — vdom JSX → declarative-static', () => {
 });
 
 describe('lift — declarative-static → vdom JSX', () => {
+  it('lifts the type= spelling with an "as" alias, the same as the older is= one', () => {
+    const out = lift(
+      `<template type="for-each" items="@users as user" key="id"><div>{{@user.name}}</div></template>`
+    );
+    const older = lift(
+      `<template is="for-each" items="users" item="user" key="id"><div>{{ user.name }}</div></template>`
+    );
+    expect(out.code).toBe(older.code);
+    expect(out.code).toContain('users.map(user =>');
+  });
+
   it('lifts a for-each template back to .map()', () => {
     const out = lift(
       `<template is="for-each" items="users" item="user"><li>{{ user.name }}</li></template>`

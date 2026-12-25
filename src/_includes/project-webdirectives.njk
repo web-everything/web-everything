@@ -1,20 +1,137 @@
 {% import "product-components.njk" as pc %}
 {{ pc.standardSection('id="concept"') }}
     <h3 id="the-concept">The Concept</h3>
-    <p class="text-sm" style="border-left: 3px solid #d97706; padding-left: 0.75rem;">
-        <strong>Retired form on this page:</strong> <code>CustomTemplateDirective</code> and
-        <code>&lt;template is="..."&gt;</code> are retired. Do not write new directives that way. Use
-        <a href="/plugs/customtemplatedirective/">CustomTemplateType</a>, written as
-        <code>&lt;template type="..."&gt;</code>. The text and examples below still show the old form.
+    <p>
+        <strong>Web Directives</strong> lets a piece of your HTML carry behaviour without adding a visible element.
+        You put it on a node that the browser does not show, and your class does the work. There are three such nodes:
+        <code>&lt;template type="..."&gt;</code> (<code>CustomTemplateType</code>), a comment
+        (<code>CustomComment</code>) and <code>&lt;script type="..."&gt;</code> (<code>CustomScriptType</code>).
     </p>
     <p>
-        <strong>Web Directives</strong> extends HTML with structural control flow via two complementary primitives:
-        <code>CustomTemplateDirective</code> for authoring and <code>CustomComment</code> for runtime debugging.
+        These nodes work as <strong>virtual elements</strong>: logic anchors that do not take part in layout.
+        They are written in standard HTML.
     </p>
+    <p class="text-sm text-gray-600">
+        Related but different: in <a href="https://lit.dev/docs/templates/custom-directives/">Lit, a directive</a>
+        is a function that customizes how a template expression renders. Here a directive is a class attached to a
+        node in the page. The <a href="https://github.com/WICG/webcomponents/blob/gh-pages/proposals/DOM-Parts.md">DOM
+        Parts proposal</a> names a related idea, &ldquo;a unit of mutable state in a DOM tree&rdquo;. Web Directives
+        does not implement DOM Parts.
+    </p>
+{{ pc.endStandardSection() }}
+
+{{ pc.standardSection('id="write-a-directive"') }}
+    <h3 id="write-your-own-directive">Write Your Own Directive</h3>
     <p>
-        The key innovation is <strong>virtual elements</strong>—logic anchors that don't pollute the DOM tree.
-        Unlike framework-specific syntax, Web Directives work at runtime with standard HTML, no build step required.
+        The classes below are in Frontier UI. Each kind has its own registry. You <code>define</code> a name, then call
+        <code>upgrade(root)</code> to connect the matching nodes under <code>root</code>. An upgraded node already
+        exists, so its constructor and class fields do not run: set things up in <code>connectedCallback</code>.
     </p>
+
+    <h4 id="directive-on-a-template">On a template: <code>CustomTemplateType</code></h4>
+    <p>Use it when the directive has its own markup or attributes. This one draws stars after itself.</p>
+    {% highlight "html" %}
+<template type="acme-stars" count="3"></template>
+    {% endhighlight %}
+    {% highlight "javascript" %}
+import { CustomTemplateType, CustomTemplateTypeRegistry } from '@frontierui/plugs/webdirectives';
+
+class Stars extends CustomTemplateType {
+    static observedAttributes = ['count'];
+
+    connectedCallback() { this.draw(); }
+    attributeChangedCallback() { this.erase(); this.draw(); }
+    disconnectedCallback() { this.erase(); }
+
+    draw() {
+        this.stars = document.createElement('span');
+        this.stars.textContent = '★'.repeat(Number(this.getAttribute('count')));
+        this.after(this.stars);
+    }
+    erase() { this.stars.remove(); }
+}
+
+const templates = new CustomTemplateTypeRegistry();
+templates.define('acme-stars', Stars);
+templates.upgrade(document.body);
+    {% endhighlight %}
+    <ul class="text-sm">
+        <li><strong>Added:</strong> a template added later under the same root is connected for you.</li>
+        <li><strong>Changed:</strong> a listed attribute calls <code>attributeChangedCallback(name, oldValue, newValue)</code>, shortly after the change. It is not called for the first values. Define your names before you call <code>upgrade</code>.</li>
+        <li><strong>Removed:</strong> a removed template is disconnected for you. <code>downgrade(root)</code> disconnects all and stops watching.</li>
+        <li><strong>Names:</strong> a bare word, or <code>owner-kind</code> for your own. A colon is rejected.</li>
+        <li>With <code>@frontierui/plugs/bootstrap</code>, a registry is already at <code>window.customTemplateTypes</code>.</li>
+    </ul>
+
+    <h4 id="directive-on-a-comment">On a comment: <code>CustomComment</code></h4>
+    <p>Use it to mark a place in the page where no element fits, such as between table rows.</p>
+    {% highlight "html" %}
+<!-- acme:hello -->
+    {% endhighlight %}
+    {% highlight "javascript" %}
+import { CustomComment, CustomCommentRegistry } from '@frontierui/plugs/webdirectives';
+
+class Hello extends CustomComment {
+    connectedCallback() { this.after(this.label = document.createTextNode('Hello')); }
+    disconnectedCallback() { this.label.remove(); }
+}
+
+const comments = new CustomCommentRegistry();
+comments.define('acme:hello', Hello);
+comments.upgrade(document.body);
+    {% endhighlight %}
+    <ul class="text-sm">
+        <li><strong>Name:</strong> the first word of the comment.</li>
+        <li><strong>Added:</strong> a comment added later is not picked up. Call <code>upgrade</code> again.</li>
+        <li><strong>Changed:</strong> editing the comment calls nothing.</li>
+        <li><strong>Removed:</strong> removing it calls nothing. Call <code>downgrade(comment)</code> before you remove it.</li>
+        <li><strong>Options:</strong> after <code>upgrade</code>, <code>this.options</code> is empty. <code>hydrate(root)</code> reads them, for a region a server already rendered between <code>&lt;!-- acme:hello ... --&gt;</code> and <code>&lt;!-- /acme:hello --&gt;</code>. It calls <code>connectedCallback</code> too, so a directive that draws must first look whether its content is already there: <code>Hello</code> as written would add a second &ldquo;Hello&rdquo;.</li>
+        <li>There is no <code>window.customComments</code>: you create the registry.</li>
+    </ul>
+
+    <h4 id="directive-on-a-script">On a data script: <code>CustomScriptType</code></h4>
+    <p>Use it for a block of settings or data. The browser does not run a script of a type it does not know.</p>
+    {% highlight "html" %}
+<script type="acme-settings">{ "theme": "dark" }</script>
+    {% endhighlight %}
+    {% highlight "javascript" %}
+import { CustomScriptType, CustomScriptTypeRegistry } from '@frontierui/plugs/webdirectives';
+
+class Settings extends CustomScriptType {
+    connectedCallback() { document.body.dataset.theme = JSON.parse(this.textContent).theme; }
+    disconnectedCallback() { delete document.body.dataset.theme; }
+}
+
+const scripts = new CustomScriptTypeRegistry();
+scripts.define('acme-settings', Settings);
+scripts.upgrade(document.body);
+    {% endhighlight %}
+    <ul class="text-sm">
+        <li><strong>Added:</strong> a script added later is not picked up. Call <code>upgrade</code> again.</li>
+        <li><strong>Changed:</strong> editing its text or attributes calls nothing.</li>
+        <li><strong>Removed:</strong> removing it calls nothing. Call <code>downgrade(script)</code> before you remove it.</li>
+        <li><strong>Names:</strong> <code>module</code>, <code>importmap</code>, <code>speculationrules</code> and names with a slash are rejected.</li>
+        <li>There is no <code>window.customScriptTypes</code>: you create the registry.</li>
+    </ul>
+
+    <h4 id="old-form">If you have the old form</h4>
+    <p>
+        <a href="/plugs/customtemplatedirective/">CustomTemplateDirective</a> with <code>&lt;template is="name"&gt;</code> is retired: Safari does not
+        support that kind of extension. Extend <code>CustomTemplateType</code> instead, write
+        <code>&lt;template type="name"&gt;</code>, register with <code>templates.define('name', YourClass)</code> in place
+        of <code>customElements.define(..., { extends: 'template' })</code>, and call <code>upgrade</code>. Move
+        constructor and class-field setup into <code>connectedCallback</code>. There is no <code>instantiate()</code>:
+        clone <code>this.content</code> yourself.
+    </p>
+
+    <h4 id="not-built-yet">What the standard asks and Frontier UI does not do yet</h4>
+    <ul class="text-sm">
+        <li><code>optionsChangedCallback</code> (comments) and <code>adoptedCallback</code> (templates, scripts) are declared but never called.</li>
+        <li><code>upgrade</code> parses no options: <code>this.options</code> is empty.</li>
+        <li>The comment registry does not use the <a href="#3-comment-syntax">configurable parsers</a>.</li>
+        <li>The comment and script registries do not watch the page: adding, changing or removing such a node calls nothing.</li>
+        <li>The <a href="#ssr">SSR</a> vectors and Frontier UI's reference renderers (Node, .NET, Go, Java, PHP, Python and Rust) read a directive template only by its <code>is</code> attribute.</li>
+    </ul>
 {{ pc.endStandardSection() }}
 
 {{ pc.standardSection('id="case-study"') }}
@@ -67,51 +184,40 @@
 
     <h4 style="margin-top: 1.5rem; margin-bottom: 0.75rem;">Authoring Layer</h4>
     <p style="font-size: 0.9rem; color: var(--color-text-muted); margin-bottom: 1rem;">
-        Write directives in your preferred format. All compile to the same runtime primitives.
+        <code>for-each</code> is a <code>CustomTemplateType</code> that Frontier UI ships. <code>@data</code> is a
+        context named <code>data</code> that an element above the template provides.
     </p>
 
-    {{ formatSelector("for-each-simple") }}
 {% highlight "html" %}
-<!-- HTML: CustomTemplateDirective with is="" -->
-<template is="for-each" items="users" key="id">
-    <div class="user-row">
-        <span data-bind="name"></span>
-    </div>
-</template>
-{% endhighlight %}
-    {{ jsxContent("for-each-simple") }}
-{% highlight "tsx" %}
-// JSX: For component
-<For each={users} key="id">
-    {(user) => (
+{% raw %}<div id="users">
+    <template type="for-each" items="@data as user" key="id">
         <div class="user-row">
-            <span>{user.name}</span>
+            <span>{{@user.name}}</span>
         </div>
-    )}
-</For>
+    </template>
+</div>{% endraw %}
 {% endhighlight %}
-    {{ templateContent("for-each-simple") }}
-{% highlight "typescript" %}
-// Template String: For tag
-html`
-    <For each=${users} key="id">
-        ${(user) => html`
-            <div class="user-row">
-                <span>${user.name}</span>
-            </div>
-        `}
-    </For>
-`
+
+    <p style="font-size: 0.85rem; color: var(--color-text-muted); margin-bottom: 0.5rem;">
+        Load <code>@frontierui/plugs/bootstrap</code>, give the element that holds the template its
+        <code>data</code>, then upgrade:
+    </p>
+
+{% highlight "javascript" %}
+import '@frontierui/plugs/bootstrap';
+
+window.injectors.ensureInjector(document.getElementById('users'))
+    .set('customContexts:data', [{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }]);
+window.customTemplateTypes.upgrade(document.body);
 {% endhighlight %}
-    {{ endFormat() }}
 
     <p style="font-size: 0.85rem; color: var(--color-text-muted); margin-top: 0.5rem;">
-        The directive handles instantiation. Comments are injected automatically at runtime.
+        The directive stamps one copy of the content for each item and adds comments around them.
     </p>
 
     <h4 style="margin-top: 1.5rem; margin-bottom: 0.75rem;">Runtime Layer</h4>
     <p style="font-size: 0.9rem; color: var(--color-text-muted); margin-bottom: 1rem;">
-        <code>CustomComment</code> markers appear in the live DOM, providing boundaries for debugging and tooling.
+        Comment markers appear in the live DOM, giving boundaries for debugging and tooling.
     </p>
 
     <div style="border: 1px solid #bbf7d0; border-radius: 0.5rem; overflow: hidden;">
@@ -119,7 +225,8 @@ html`
             <span style="font-size: 0.75rem; font-weight: 600; color: #166534; text-transform: uppercase; letter-spacing: 0.05em;">Rendered DOM</span>
         </div>
 {% highlight "html" %}
-<!-- control:for-each items="users" key="id" -->
+<!-- control:for-each items="@data as user" key="id" -->
+<template type="for-each" items="@data as user" key="id">...</template>
 <div class="user-row">
     <span>Alice</span>
 </div>
@@ -130,7 +237,7 @@ html`
 {% endhighlight %}
     </div>
     <p style="font-size: 0.85rem; color: var(--color-text-muted); margin-top: 0.5rem;">
-        Template is gone. Comments remain as inspectable debug markers.
+        The template stays in place, between the two markers.
     </p>
 {{ pc.endStandardSection() }}
 
@@ -138,6 +245,10 @@ html`
     <h3 id="multi-template-directives">Multi-Template Directives</h3>
     <p>
         Some directives require <strong>multiple templates</strong> for different states or slots:
+    </p>
+    <p class="text-sm">
+        <strong>Proposed, not built:</strong> Frontier UI has no <code>resource:loader</code> directive. The samples
+        below show the shape the standard has in mind.
     </p>
 
     {{ formatSelector("resource-loader") }}
@@ -204,14 +315,19 @@ html`
             </thead>
             <tbody>
                 <tr style="border-bottom: 1px solid #e5e7eb;">
-                    <td style="padding: 0.5rem 0;">Single template</td>
-                    <td style="padding: 0.5rem 0;"><code>&lt;template is="..."&gt;</code></td>
-                    <td style="padding: 0.5rem 0;"><code>for-each</code>, <code>if</code></td>
+                    <td style="padding: 0.5rem 0;">One body</td>
+                    <td style="padding: 0.5rem 0;"><code>&lt;template type="..."&gt;</code></td>
+                    <td style="padding: 0.5rem 0;"><code>for-each</code>, <code>if</code>, <code>portal</code></td>
+                </tr>
+                <tr style="border-bottom: 1px solid #e5e7eb;">
+                    <td style="padding: 0.5rem 0;">Several bodies</td>
+                    <td style="padding: 0.5rem 0;">Inner templates inside <code>&lt;template type="..."&gt;</code></td>
+                    <td style="padding: 0.5rem 0;"><code>switch</code> (<code>case</code>), <code>async</code> and <code>defer</code> (<code>slot</code>)</td>
                 </tr>
                 <tr>
-                    <td style="padding: 0.5rem 0;">Multiple templates / slots</td>
-                    <td style="padding: 0.5rem 0;"><code>&lt;!-- directive --&gt;</code></td>
-                    <td style="padding: 0.5rem 0;"><code>resource:loader</code>, <code>switch</code></td>
+                    <td style="padding: 0.5rem 0;">No template of its own</td>
+                    <td style="padding: 0.5rem 0;"><code>&lt;!-- namespace:name --&gt;</code></td>
+                    <td style="padding: 0.5rem 0;">Your own <code>CustomComment</code>; Frontier UI's <code>error:boundary</code></td>
                 </tr>
             </tbody>
         </table></we-data-table>
@@ -221,34 +337,30 @@ html`
 {{ pc.standardSection('id="specs"') }}
     <h3 id="standard-specification-draft">Standard Specification (Draft)</h3>
 
-    <h4 id="1-customtemplatedirective">1. class CustomTemplateDirective</h4>
-    <p class="text-sm"><strong>Retired.</strong> New directives use <code>CustomTemplateType</code>; see the note at the top of this page.</p>
+    <h4 id="1-customtemplatetype">1. class CustomTemplateType</h4>
     <p>
-        Extends <code>HTMLTemplateElement</code> as a customized built-in element. Uses native <code>customElements</code> registry—no separate registry needed.
+        Extends <code>HTMLTemplateElement</code>. A template is matched by the value of its <code>type</code> attribute.
+        See <a href="#directive-on-a-template">the example</a>.
     </p>
     {% highlight "typescript" %}
-abstract class CustomTemplateDirective extends HTMLTemplateElement {
-    // Parsed options from attributes
+abstract class CustomTemplateType extends HTMLTemplateElement {
+    static observedAttributes?: string[];
     readonly options: Record<string, unknown>;
 
-    // Instantiate the template content with context
-    instantiate(context?: Record<string, unknown>): DocumentFragment;
-
-    // Lifecycle Callbacks (standard Custom Elements)
     connectedCallback?(): void;
     disconnectedCallback?(): void;
-    attributeChangedCallback?(name: string, oldValue: string, newValue: string): void;
+    attributeChangedCallback?(name: string, oldValue: string | null, newValue: string | null): void;
+    adoptedCallback?(): void; // declared; Frontier UI does not call it
 }
 
-// Registration via native customElements
-customElements.define('for-each', ForEachDirective, { extends: 'template' });
-
-// Usage: <template is="for-each" items="users">
+// Registration
+customTemplateTypes.define('for-each', ForEachDirective);
+customTemplateTypes.upgrade(document.body);
     {% endhighlight %}
 
     <h4 id="2-customcomment">2. class CustomComment</h4>
     <p>
-        Extends the native <code>Comment</code> node with lifecycle callbacks. Used for runtime boundaries and complex multi-template directives.
+        Extends the native <code>Comment</code> node with lifecycle callbacks. See <a href="#directive-on-a-comment">the example</a>. <code>CustomScriptType</code> does the same for <code>&lt;script type="..."&gt;</code>, with its own registry, <code>customScriptTypes</code>.
     </p>
     {% highlight "typescript" %}
 interface CustomComment extends Comment {
@@ -258,16 +370,16 @@ interface CustomComment extends Comment {
     // Lifecycle Callbacks
     connectedCallback?(): void;
     disconnectedCallback?(): void;
-    optionsChangedCallback?(oldValue: unknown, newValue: unknown): void;
+    optionsChangedCallback?(oldValue: unknown, newValue: unknown): void; // declared; not called
 }
 
 // Registration
-customComments.define('resource:loader', ResourceLoaderDirective);
+customComments.define('acme:hello', Hello);
     {% endhighlight %}
 
     <h4 id="3-comment-syntax">3. Comment Syntax (Configurable)</h4>
     <p>
-        The comment format is <strong>not part of the core spec</strong>. A <code>CustomCommentParserRegistry</code> handles parsing, allowing projects or frameworks to define their own syntax.
+        The comment format is <strong>not part of the core spec</strong>. A <code>CustomCommentParserRegistry</code> handles parsing, allowing projects or frameworks to define their own syntax. Frontier UI's parser registry works on a text you give it; its comment registry does not call it yet, and matches the first word of the comment.
     </p>
     {% highlight "typescript" %}
 interface CustomCommentParser {
@@ -276,11 +388,15 @@ interface CustomCommentParser {
 }
 
 // Register a custom parser
-customCommentParsers.define('my-parser', {
-    parse(text) {
-        // Custom parsing logic...
-    }
+import { createDefaultCommentParserRegistry } from '@frontierui/plugs/webdirectives';
+
+const parsers = createDefaultCommentParserRegistry();
+parsers.define('each', {
+    parse: (text) => text.startsWith('#each ')
+        ? { name: 'control:for-each', options: { items: text.slice(6).trim() } }
+        : null,
 });
+parsers.parse('#each users'); // { name: 'control:for-each', options: { items: 'users' } }
     {% endhighlight %}
 
     <p style="margin-top: 1rem;">The default parser uses a namespaced format:</p>
@@ -301,27 +417,28 @@ customCommentParsers.define('my-parser', {
         A framework could use Angular-style <code>*ngFor</code>, Svelte-style <code>{% raw %}{#each}{% endraw %}</code>, or any other format by providing a custom parser.
     </p>
 
-    <h4 id="4-registries">4. CustomCommentRegistry</h4>
+    <h4 id="4-registries">4. Registries</h4>
     <p>
-        Only <code>CustomComment</code> requires a dedicated registry since comments aren't elements. Template directives use the native <code>customElements</code> registry.
+        Each kind of node has its own registry: <code>customTemplateTypes</code>, <code>customComments</code> and <code>customScriptTypes</code>. The native <code>customElements</code> registry is not used. The comment registry, as an example:
     </p>
     {% highlight "typescript" %}
 interface CustomCommentRegistry {
     define(name: string, constructor: CustomCommentConstructor): void;
     get(name: string): CustomCommentConstructor | undefined;
     upgrade(root: Node): void;
+    hydrate(root: Node): void;
+    downgrade(root: Node): void;
     whenDefined(name: string): Promise<CustomCommentConstructor>;
 }
 
-// Global instance
-declare const customComments: CustomCommentRegistry;
+const customComments: CustomCommentRegistry = new CustomCommentRegistry();
     {% endhighlight %}
 
-    <h4 id="5-safari-polyfill">5. Safari &amp; Customized Built-ins</h4>
+    <h4 id="5-safari-polyfill">5. Why not <code>is=""</code></h4>
     <div class="content-box">
         <p style="margin: 0; font-size: 0.9rem;">
-            Safari doesn't natively support customized built-in elements (<code>is=""</code>).
-            Web Plugs provides a polyfill that fits naturally with the "plugged/unplugged" model—the same infrastructure already patches other native APIs.
+            Safari doesn't support customized built-in elements (<code>is=""</code>). Directives are therefore matched
+            by <code>type</code> and need no such support. See <a href="#old-form">If you have the old form</a>.
         </p>
     </div>
 {{ pc.endStandardSection() }}
@@ -331,42 +448,42 @@ declare const customComments: CustomCommentRegistry;
 
     <div class="features-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.5rem; margin-top: 1.5rem; margin-bottom: 2rem;">
 
-        <!-- Simple (template is="") -->
+        <!-- Simple (one body) -->
         <div class="content-box">
             <h4 id="simple-directives" style="color: var(--color-primary); margin: 0 0 0.5rem 0;">Simple Directives</h4>
-            <p style="font-size: 0.85rem; color: var(--color-text-muted); margin-bottom: 0.5rem;">Single template, use <code>&lt;template is=""&gt;</code></p>
+            <p style="font-size: 0.85rem; color: var(--color-text-muted); margin-bottom: 0.5rem;">One body, use <code>&lt;template type="..."&gt;</code></p>
             <ul style="font-size: 0.95rem; padding-left: 1.25rem; color: var(--color-text-muted);">
                 <li>
-                    <code>for-each</code>
+                    <code>&lt;template type="for-each" items="..." key="..."&gt;</code>
                     <br><span>Iterate over collections with keyed diffing.</span>
                 </li>
                 <li>
-                    <code>if</code>
+                    <code>&lt;template type="if" condition="..."&gt;</code>
                     <br><span>Conditional rendering based on expression.</span>
                 </li>
                 <li>
-                    <code>portal</code>
-                    <br><span>Render content at a different DOM location.</span>
+                    <code>&lt;template type="portal" target="id"&gt;</code>
+                    <br><span>Render content in the element with that id. Register it first with <code>registerPortal</code>.</span>
                 </li>
             </ul>
         </div>
 
-        <!-- Complex (comment wrapper) -->
+        <!-- Complex (several bodies) -->
         <div class="content-box">
             <h4 id="complex-directives-list" style="color: var(--color-primary); margin: 0 0 0.5rem 0;">Complex Directives</h4>
-            <p style="font-size: 0.85rem; color: var(--color-text-muted); margin-bottom: 0.5rem;">Multiple templates, use <code>&lt;!-- directive --&gt;</code></p>
+            <p style="font-size: 0.85rem; color: var(--color-text-muted); margin-bottom: 0.5rem;">Several bodies</p>
             <ul style="font-size: 0.95rem; padding-left: 1.25rem; color: var(--color-text-muted);">
                 <li>
-                    <code>resource:loader</code>
+                    <code>resource:loader</code> (proposed, not built)
                     <br><span>Loading/success/empty/error state templates.</span>
                 </li>
                 <li>
-                    <code>resource:action</code>
+                    <code>resource:action</code> (proposed, not built)
                     <br><span>Mutation lifecycle with idle/pending/done states.</span>
                 </li>
                 <li>
-                    <code>switch</code>
-                    <br><span>Multi-branch with case templates.</span>
+                    <code>&lt;template type="switch" match="..."&gt;</code>
+                    <br><span>Multi-branch with <code>&lt;template case="..."&gt;</code> inside.</span>
                 </li>
                 <li>
                     <code>&lt;template type="async"&gt;</code>
@@ -406,8 +523,8 @@ declare const customComments: CustomCommentRegistry;
     <h3 id="why-this-matters">Why This Matters</h3>
     <ul>
         <li><strong>Layout Integrity:</strong> No wrapper elements breaking CSS Grid, Flexbox, or table structures.</li>
-        <li><strong>Clean Authoring:</strong> Simple directives use <code>&lt;template is=""&gt;</code>—no boilerplate comments.</li>
-        <li><strong>Debuggable Runtime:</strong> Comment markers persist for inspection, even when templates are gone.</li>
+        <li><strong>Clean Authoring:</strong> Simple directives use <code>&lt;template type="..."&gt;</code>, with no comments to write.</li>
+        <li><strong>Debuggable Runtime:</strong> Comment markers show what each directive put in the page.</li>
         <li><strong>Runtime Flexibility:</strong> Works with server-rendered HTML, no build step required.</li>
         <li><strong>Progressive Enhancement:</strong> Enhance existing markup rather than replacing it.</li>
         <li><strong>Familiar Patterns:</strong> Lifecycle callbacks mirror Custom Elements, reducing learning curve.</li>
@@ -419,8 +536,14 @@ declare const customComments: CustomCommentRegistry;
     <p>
         This section defines the server-side rendering contract for <strong>Web Directives</strong>.
         The server MUST expand all structural directives into their final HTML form.
-        <code>&lt;template is="..."&gt;</code> elements and comment directive source markup MUST NOT appear in server output —
+        Directive <code>&lt;template&gt;</code> elements and comment directive source markup MUST NOT appear in server output —
         only the expanded content with optional comment boundary markers.
+    </p>
+    <p class="text-sm">
+        <strong>Old input spelling:</strong> the conformance vectors and Frontier UI's reference renderers (Node,
+        .NET, Go, Java, PHP, Python and Rust) still read a directive template by its <code>is</code> attribute. They do
+        not yet expand one written with <code>type</code>. In Node, the reference renderer is imported from
+        <code>@frontierui/plugs/webdirectives/server</code>.
     </p>
 
     <h4 id="ssr-server-output">Server Output Requirements</h4>
@@ -679,7 +802,7 @@ declare const customComments: CustomCommentRegistry;
     <ul class="list-disc ml-6 text-gray-600 text-sm">
         <li><strong>Comment boundaries:</strong> Client uses <code>&lt;!-- control:... --&gt;</code> and <code>&lt;!-- /control:... --&gt;</code> as delimiters to identify directive-managed DOM regions.</li>
         <li><strong>Keyed diffing:</strong> For <code>for-each</code> directives, the client reads <code>data-key</code> attributes to perform efficient keyed reconciliation when data changes.</li>
-        <li><strong>Template absence:</strong> Client MUST NOT expect <code>&lt;template is="..."&gt;</code> elements in the DOM — these are authoring artifacts replaced by the server.</li>
+        <li><strong>Template absence:</strong> Client MUST NOT expect directive <code>&lt;template&gt;</code> elements in server output — these are authoring artifacts replaced by the server.</li>
         <li><strong>Directive re-attachment:</strong> Client attaches directive logic (event listeners, mutation tracking) to the comment boundary markers and their enclosed content.</li>
         <li><strong>Idempotent under re-claim:</strong> Applied output MUST be claimable — on hydration the client <em>re-claims</em> the applied region's existing boundary markers rather than re-emitting them, and re-applying a directive over an already-applied region MUST produce no observable change (no duplicated rows, listeners, or markers). Keyed <code>for-each</code> rows are reconciled by their <code>data-key</code> so a re-claim matches existing item elements instead of appending. This idempotence is a normative conformance requirement, not implementation trivia.</li>
     </ul>
@@ -694,7 +817,7 @@ declare const customComments: CustomCommentRegistry;
     <h4 id="ssr-client-only">Client-Only Features</h4>
     <ul class="list-disc ml-6 text-gray-600 text-sm">
         <li><strong>Dynamic re-evaluation:</strong> Updating <code>for-each</code> items, toggling <code>if</code> conditions, or switching <code>switch</code> values</li>
-        <li><strong>Template instantiation:</strong> <code>&lt;template is="..."&gt;</code> directive registration and runtime cloning</li>
+        <li><strong>Template instantiation:</strong> <code>&lt;template type="..."&gt;</code> directive registration and runtime cloning</li>
         <li><strong>Lazy directive:</strong> Deferred content loading triggered by viewport or interaction</li>
         <li><strong>Comment parser registration:</strong> <code>customComments.define()</code> and custom parser plugins</li>
         <li><strong>Directive lifecycle callbacks:</strong> <code>connectedCallback</code>, <code>disconnectedCallback</code>, <code>optionsChangedCallback</code></li>
