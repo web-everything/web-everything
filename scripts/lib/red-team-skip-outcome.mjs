@@ -185,7 +185,8 @@ export function settleRedTeamSkip(input = {}) {
     // R730: a non-policy skip may still settle when the exact-head stored review owes no red team.
     // The carry machine only models a card-only skip, so a carry settlement never takes this rule: it would be
     // recorded as card-only with the rule unnamed. It keeps its existing refusal instead (fail closed).
-    const ruleApplies = classified.kind !== 'policy' && !input.carry && realHead && isRealHead(input.readHead)
+    // `passOwed`: the job added this pass on proof the stored review does not carry, so that review cannot settle it.
+    const ruleApplies = input.passOwed !== true && classified.kind !== 'policy' && !input.carry && realHead && isRealHead(input.readHead)
       && input.readHead.toLowerCase() === head.toLowerCase()
       && storedReviewOwesNoRedTeam(io, { repo, pr, head, redTeam });
     const rule = ruleApplies ? STORED_NOT_OWED_RULE : undefined;

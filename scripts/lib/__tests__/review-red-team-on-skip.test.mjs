@@ -2011,6 +2011,17 @@ describe('R100 — #5910 accepted stored review does not owe a red team', () => 
         action: 'skip', why: 'stored review does not owe a red team' }]);
     });
 
+  it.each([[false, 'clear'], [true, 'skip']])(
+    'a not-owed answer to a trusted-accept pass is never cleared later from the stored review (flagged %s)', (flagged, action) => {
+      const f = storedFixture(), evidence = f.readEvidence();
+      evidence.loopPayload.verdict = { verdict: 'accept' };
+      evidence.seatRecorded = false;
+      const status = { status: 'finished', result: 'not-owed',
+        loopPayload: { ...evidence.loopPayload, ...(flagged ? { trustedAcceptHead: storedHead } : {}) } };
+      evidence.status = status;
+      expect(planRedTeamOnSkip({ ...f, readEvidence: () => evidence, readStatus: () => status })[0]).toMatchObject({ action });
+    });
+
   // A red-team-only job on a prevention-outstanding stored verdict returns `red-team-not-owed` before it writes any
   // status (review-job.mjs), so the planner must never dispatch it: it would re-run the same no-op each cooldown.
   const judgeAcceptedFixture = (labels, evidenceOver = {}) => {
@@ -2612,7 +2623,10 @@ function runFixture(over = {}) {
     syncLabels: vi.fn(), capacity: { lanes: 1, budget: { left: 1 } }, dispatch: vi.fn(() => ({ jobPid: 42 })), ...over };
 }
 describe('operator clearance for a stored not-owed head with no result', () => {
-  function operatorFixture(kind = 'current head') {
+  // A cleared needs-human review owes a fresh red team (CLEARANCE-OWES-RED-TEAM). The settlement-boundary cases use a
+  // card-only one, which still settles not-owed.
+  function operatorFixture(kind = 'current head', diff = 'code') {
+    const read = { netBasis: { rev: head }, ...(diff === 'card-only' ? { netChangedFiles: ['backlog/1-card.md'] } : {}) };
     const reviewed = kind === 'other head' ? 'b'.repeat(40) : head;
     const actor = kind === 'non-operator' ? 'review-agent' : 'operator';
     let body = `✅ review — \`review:human\` cleared via the sanctioned path\n\nCleared by ${actor} via \`review-set-label.mjs --to=clear-human\` (#2895).\n\n<!-- cleared-human: ${actor} -->\n<!-- reviewed-sha: ${reviewed} -->`;
@@ -2623,20 +2637,84 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     const labels = ['review:accepted', 'red-team:pending', ...(kind === 'blocked' ? ['red-team:blocked'] : [])];
     return runFixture({
       rawPrs: [{ number: pr, headRefOid: head, labels, comments, reviews: kind === 'unreadable reviews' ? null : [] }],
-      readEvidence: () => ({ loopPayload: { ...payload(), verdict: { verdict: 'needs-human' } },
+      readEvidence: () => ({ loopPayload: { verdict: { verdict: 'needs-human' }, findings: { read } },
         inFlight: false, queued: false, recorded: false, seatRecorded: false }),
       provider: { readPrState: () => ({ headRefOid: head, labels }) },
       readComments: () => kind === 'unreadable comments' ? null : comments,
       publishCheck: vi.fn(() => ({ ok: true })), settlePending: vi.fn(),
     });
   }
-  it('plans not-owed settlement and publishes once before settling an operator-cleared exact head', () => {
+  it('owes one fresh red team, never a not-owed settlement, on an operator-cleared needs-human exact head', () => {
     const o = operatorFixture();
+    const planned = planRedTeamOnSkip({ ...o, refusals: o.plan.refusals, now: o.now() })[0];
+    expect(planned).toMatchObject({ action: 'dispatch', mode: 'fresh', why: 'operator clearance on this head owes a fresh red team' });
+    expect(planned).not.toHaveProperty('settle');
+    expect(runRedTeamOnSkip(o).dispatched).toHaveLength(1);
+    expect(o.publishCheck).not.toHaveBeenCalled();
+    expect(o.settlePending).not.toHaveBeenCalled();
+    expect(o.dispatch).toHaveBeenCalledWith(expect.objectContaining({ pr, repo, expectedHead: head, redTeamOnly: true, redTeamMode: 'fresh' }));
+  });
+  it('plans not-owed settlement and publishes once before settling an operator-cleared card-only head', () => {
+    const o = operatorFixture('current head', 'card-only');
     expect(planRedTeamOnSkip({ ...o, refusals: o.plan.refusals, now: o.now() })[0]).toMatchObject({ action: 'skip', settle: 'not-owed' });
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ settle: 'not-owed' });
     expect(o.publishCheck).toHaveBeenCalledOnce();
     expect(o.settlePending).toHaveBeenCalledOnce();
     expect(o.publishCheck.mock.invocationCallOrder[0]).toBeLessThan(o.settlePending.mock.invocationCallOrder[0]);
+    expect(o.dispatch).not.toHaveBeenCalled();
+  });
+  it('keeps the hold after dispatch: second tick, restart, and every stored state of that pass', () => {
+    const o = operatorFixture();
+    o.lastDispatch = new Map();
+    expect(runRedTeamOnSkip(o).dispatched).toHaveLength(1);
+    expect(runRedTeamOnSkip({ ...o, capacity: { lanes: 1, budget: { left: 1 } } }).dispatched).toHaveLength(0);
+    const stored = { loopPayload: { ...payload(), verdict: { verdict: 'needs-human' }, operatorClearedHead: head } };
+    for (const [state, result] of [['finished', 'ran'], ['finished', 'failed'], ['finished', 'error'], ['finished', 'skipped'], ['queued', null]]) {
+      const status = { repo, pr, head, status: state, result, ...stored };
+      const after = operatorFixture();
+      // A restart: empty dispatch history, only the job's own status left behind.
+      after.lastDispatch = new Map();
+      after.readStatus = () => status;
+      after.readEvidence = () => ({ ...stored, status, inFlight: false, queued: false, recorded: false, seatRecorded: false });
+      const row = runRedTeamOnSkip(after).rows[0];
+      expect(row, `${state}/${result}`).toMatchObject({ action: 'skip' });
+      expect(row, `${state}/${result}`).not.toHaveProperty('settle');
+      expect(after.dispatch).not.toHaveBeenCalled();
+      expect(after.settlePending).not.toHaveBeenCalled();
+      expect(after.publishCheck).not.toHaveBeenCalled();
+    }
+  });
+  it.each([
+    ['a clearance of another head', 'other head'], ['no head marker', 'missing marker'],
+    ['an untrusted author', 'untrusted author'], ['a later changes verdict', 'later hold'], ['unreadable reviews', 'unreadable reviews'],
+    ['a red-team:blocked label', 'blocked'],
+  ])('still no dispatch with %s', (_name, kind) => {
+    const o = operatorFixture(kind);
+    runRedTeamOnSkip(o);
+    expect(o.dispatch).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['a review:changes label', o => { o.rawPrs[0].labels.push('review:changes'); }],
+    ['no accept label', o => { o.rawPrs[0].labels.splice(0, 1); }],
+    ['a formal review hold', o => { o.rawPrs[0].reviews.push({ state: 'CHANGES_REQUESTED', submitted_at: '2026-12-01T00:00:00Z' }); }],
+    ['a later withdrawal of the clearance', o => { o.rawPrs[0].comments.push({ body: '🔁 review — changes requested', author: { login: 'web-everything' } }); }],
+    ['a moved head', o => { o.rawPrs[0].headRefOid = 'c'.repeat(40); }],
+    ['a missing head', o => { o.rawPrs[0].headRefOid = null; }],
+    ['unreadable evidence', o => { o.readEvidence = () => { throw Error('unreadable'); }; }],
+    ['a pass in flight', o => { const read = o.readEvidence; o.readEvidence = () => ({ ...read(), inFlight: true }); }],
+    ['a queued pass', o => { const read = o.readEvidence; o.readEvidence = () => ({ ...read(), queued: true }); }],
+    ['a recorded seat', o => { const read = o.readEvidence; o.readEvidence = () => ({ ...read(), seatRecorded: true }); }],
+    ['a stored seal', o => { o.readSeal = () => ({ breaks: [] }); }],
+    ['an unreadable seal', o => { o.readSeal = () => ({ unreadable: true }); }],
+    ['a carried verdict', o => { const read = o.readEvidence; o.readEvidence = () => ({ ...read(),
+      loopPayload: { ...read().loopPayload, carriedFrom: 'b'.repeat(40) } }); }],
+    ['the retry cooldown', o => { o.lastDispatch = new Map([[`${repo}#${pr}@${head}`, o.now()]]); }],
+    ['a red-team result already on head', o => { o.rawPrs[0].comments.push({ author: { login: 'web-everything' },
+      body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff` }); }],
+  ])('still no dispatch with %s', (_name, change) => {
+    const o = operatorFixture();
+    change(o);
+    runRedTeamOnSkip(o);
     expect(o.dispatch).not.toHaveBeenCalled();
   });
   it('refuses operator-cleared not-owed publication over an unreadable stored seal', () => {
@@ -2675,7 +2753,7 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     expect(planRedTeamOnSkip({ ...noSealReader, refusals: o.plan.refusals, now: o.now() })[0]).not.toHaveProperty('settle');
   });
   it('refuses not-owed publication when the read status starts holding a seal after fresh settlement planning', () => {
-    const o = operatorFixture();
+    const o = operatorFixture('current head', 'card-only');
     o.log = vi.fn();
     const held = { repo, pr, head, status: 'finished', result: 'resumed', sealedBreaks: 'unreadable' };
     // Planning and the fresh re-plan see no status; the status is written just as the publish boundary re-reads
@@ -2717,7 +2795,7 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     ['no stored status', null],
     ['an empty sealed break list', { sealedBreaks: [] }],
   ])('still settles operator-cleared not-owed with %s', (_kind, stored) => {
-    const o = operatorFixture();
+    const o = operatorFixture('current head', 'card-only');
     o.readSeal = vi.fn(key => readSealedStatus({ ...key, read: () => {
       if (stored === null) throw Object.assign(Error('absent'), { code: 'ENOENT' });
       return JSON.stringify({ repo, pr, head, ...stored });
@@ -2727,7 +2805,7 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     expect(o.settlePending).toHaveBeenCalledOnce();
   });
   it('refuses not-owed publication when the seal starts holding a break after fresh settlement planning', () => {
-    const o = operatorFixture();
+    const o = operatorFixture('current head', 'card-only');
     o.log = vi.fn();
     o.readSeal = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce(null)
       .mockReturnValue({ breaks: ['correctness:scripts/x.mjs:1'] });
@@ -2737,7 +2815,7 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     expect(row.settleError).toMatch(/^red-team seal holds \(.+\); not-owed check not published$/);
   });
   it('refuses not-owed publication when the seal becomes unreadable after fresh settlement planning', () => {
-    const o = operatorFixture();
+    const o = operatorFixture('current head', 'card-only');
     o.log = vi.fn();
     o.readSeal = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce(null)
       .mockReturnValue({ unreadable: true });
@@ -2750,11 +2828,12 @@ describe('operator clearance for a stored not-owed head with no result', () => {
   it.each(['other head', 'non-operator', 'missing marker', 'garbled marker', 'untrusted author',
     'blocked', 'later hold', 'unreadable reviews', 'unreadable comments'])(
     'fails closed without publication or settlement: %s', kind => {
-      const o = operatorFixture(kind);
+      const o = operatorFixture(kind, kind === 'unreadable comments' ? 'card-only' : 'code');
       runRedTeamOnSkip(o);
       expect(o.publishCheck).not.toHaveBeenCalled();
       expect(o.settlePending).not.toHaveBeenCalled();
-      expect(o.dispatch).not.toHaveBeenCalled();
+      // A proven clearance signed by anyone starts the red team (it only adds a check); it still never settles.
+      expect(o.dispatch).toHaveBeenCalledTimes(kind === 'non-operator' ? 1 : 0);
     });
 });
 describe('daemon rows without formal reviews', () => {
@@ -4895,10 +4974,10 @@ describe('RT-NOT-OWED-1 cause function and planner routing', () => {
     delete evidence.loopPayload.findings.read.netBasis.rev; raw.labels = ['review:accepted'];
     expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: base.why });
   }));
-  it('planner routing: operator clearance on a stored needs-human review is byte-identical', () => planner(({ raw, evidence, row }) => {
+  it('planner routing: operator clearance on a stored needs-human review owes a fresh red team', () => planner(({ raw, evidence, row }) => {
     evidence.loopPayload.verdict.verdict = 'needs-human';
     raw.comments = [comment(`✅ review — \`review:human\` cleared via the sanctioned path\n\nCleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).\n\n<!-- cleared-human: operator -->\n<!-- reviewed-sha: ${head} -->`)];
-    expect(row()).toEqual({ prNumber: pr, head, action: 'skip', why: base.why, settle: 'not-owed' });
+    expect(row()).toEqual({ prNumber: pr, head, action: 'dispatch', mode: 'fresh', why: 'operator clearance on this head owes a fresh red team' });
   }));
   it.each(['malformed comments', 'throwing evidence'])('fail closed: %s retains the frozen base row', kind => planner(({ raw, evidence, row }) => {
     delete evidence.loopPayload.findings.read.netBasis.rev;
