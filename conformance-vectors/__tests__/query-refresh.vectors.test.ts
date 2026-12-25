@@ -29,10 +29,23 @@ const rightPages: SampleOptions[] = [
   { saidWithin: 7, retryFor: 6, announceDelay: 1, answersAfter: 4 },
   { saidWithin: 0, handWithin: 0 },
   { saidWithin: 0, holdsWhileFiltering: true },
+  { saidWithin: 0, serverFilter: true, filterAfter: 2 },
+  { saidWithin: 60, serverFilter: true, filterAfter: 5 },
+  { saidWithin: 0, showsMinutes: true },
+  { saidWithin: 60, retryFor: 60, showsMinutes: true },
   {
     saidWithin: 7, retryFor: 7, slowestEvery: 120, lostNoticedAfter: 30, announceDelay: 1, answersAfter: 5,
     serverFilter: true, readsWhilePaused: true, readsOnReturn: true, readsOnChoose: true,
+    filterAfter: 2, showsMinutes: true,
   },
+];
+
+/** The faulty samples are made from these pages: the plain one, times in minutes, and a slow filter. */
+const faultyFrom: SampleOptions[] = [{}, { showsMinutes: true }, { serverFilter: true, filterAfter: 5 }];
+
+/** The cases that can look less than a minute after the time they ask about. */
+const underAMinute = [
+  'said/failure-keeps-data-and-time', 'push/pushed-change-is-drawn', 'push/lost-connection-is-a-failure',
 ];
 
 describe('query-refresh conformance vectors', () => {
@@ -63,12 +76,18 @@ describe('query-refresh conformance vectors', () => {
 
     it(`${short(vector.id)}: each faulty sample breaks its own keys, at both ends of the declared time`, () => {
       for (const [fault, keys] of Object.entries(faultsFor[short(vector.id)])) {
-        for (const saidWithin of [0, 60]) {
-          const got = runVector(vector, fault as Fault, { saidWithin });
-          const broken = vector.observeVia.filter(
-            (key) => JSON.stringify(got[key]) !== JSON.stringify(vector.expect[key]),
-          );
-          expect(broken.sort(), `${fault} ${saidWithin}`).toEqual([...keys!].sort());
+        for (const page of faultyFrom) {
+          for (const saidWithin of [0, 60]) {
+            const got = runVector(vector, fault as Fault, { ...page, saidWithin });
+            // Under a minute a time in minutes can't show as wrong; the cases that look 120 s later prove it.
+            const judged = (key: string) =>
+              !(page.showsMinutes && key === 'readTimeTrue' && underAMinute.includes(short(vector.id)));
+            const broken = vector.observeVia.filter(
+              (key) => judged(key) && JSON.stringify(got[key]) !== JSON.stringify(vector.expect[key]),
+            );
+            expect(broken.sort(), `${fault} ${saidWithin} ${JSON.stringify(page)}`)
+              .toEqual(keys!.filter(judged).sort());
+          }
         }
       }
     });
