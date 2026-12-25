@@ -27,7 +27,7 @@ record" has one entry per record, in order. A part is named by its place in `par
 | `partOrder` | the part names in the order of the headings of the values table, or of each list item when all items agree |
 | `marks` | per record, the `data-series` of its marks, from the baseline outward |
 | `lengths` | per record, the length of its stack divided by that of the longest, rounded to two decimals; a length within 0.015 of the expected one, or less than one CSS pixel from it, is returned as that one |
-| `scaleKept` | whether the longest stack is as long, to within one CSS pixel, as in a second build of the case where each value that an entry hides is `null` |
+| `scaleKept` | whether the longest stack is as long, to within one CSS pixel, as in a second build of the case where each value that an entry hides is `null`; where the page gives no layout, so that the plot itself has no size, the driver cannot tell: it reports the case as not run, never as passed, and a case that fails a key that needs no layout has failed; in a plot that has a size, a longest stack of nothing in either build, where there is a number to draw, gives `false` |
 | `signsMatch` | whether every mark shows the pattern, shape or number that the key shows for its part, or is named beside the drawing as RC-16 asks (with its record and part, or once for a part too small in more than three records), and no two parts have the same sign; a sign counts as shown only when it is whole, inside its mark and inside the box at its present width, and not shrunk with the drawing. Of a pattern, one whole repeat is enough. A sign that the reader reaches by scrolling a region of the chart's own is inside the box. A sign is shrunk when it is too small to be told from the other signs |
 | `coloursMatch` | whether every mark has the colour that the key shows for its part |
 | `firstColourAgain` | whether the marks of the seventh part have the same colour as those of the first |
@@ -145,6 +145,8 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | counts a wholly hidden record in the sums and scale | `an-entry-for-the-record-hides-every-part` `a-hidden-record-drops-the-host-total` | `scaleKept` `summarySums` `summaryPartial` |
 | hides the count only where a hidden number is given | `a-hidden-null-shows-no-count` | `covered` `summaryOwnPartial` `nowhere` |
 | takes a reason from a list on a chart that is not split | `a-list-without-a-hidden-item-gives-no-reason` | `whyNot` |
+| keeps room on the scale for a hidden number | `hidden-part-counts-nowhere` `a-hidden-record-drops-the-host-total` `an-entry-for-the-record-hides-every-part` | `scaleKept` |
+| draws no stack beside a hidden record | `an-entry-for-the-record-hides-every-part` `a-hidden-record-drops-the-host-total` | `lengths` `marks` `scaleKept` |
 | draws the parts of a record all the same length | `columns-one-order-one-key` `bars-say-every-part-and-total` | `partLengths` |
 | gives a seventh part a colour of its own | `a-seventh-part-is-drawn` | `firstColourAgain` |
 | reads an empty list of part names as split | `an-empty-list-of-part-names-is-none` | `keys` `rows` |
@@ -164,7 +166,8 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 
 The case names are short for `record-chart/split/<name>`. The sample "adds length for the smallest mark" adds, for each
 small mark, 2% of the longest stack. The sample "keeps the wide drawing after a resize" leaves signs cut off or shrunk at
-the new width.
+the new width. The sample "keeps room on the scale for a hidden number" draws every stack shorter where a hidden number
+is given, and works out every total and share as a right part does.
 
 ## Not graded
 
@@ -220,5 +223,5 @@ which have none, and why.
 
 The implementation writes one binding: `render` maps to its tag or factory and `observe` returns the values above. A
 runner drives each case of the suite and judges it. A JavaScript implementation imports `recordChartSuite` from
-`@webeverything/conformance-vectors`. Grade `lengths`, `partLengths`, `signsMatch`, `signOrName` and `longerSaid` in a
-real browser.
+`@webeverything/conformance-vectors`. Grade `lengths`, `partLengths`, `scaleKept`, `signsMatch`, `signOrName` and
+`longerSaid` in a real browser.

@@ -106,6 +106,14 @@ describe('query-refresh conformance vectors', () => {
     expect(runVector(caseOf('pause/refresh-by-hand'), 'hand-ends-late').amount).toBe(100);
   });
 
+  it('a refresh by hand that only draws late does not lose the answer', () => {
+    // The amount changes to 120 before the refresh, and the case waits on past the time of the late drawing.
+    const byHand = caseOf('pause/refresh-by-hand');
+    const waited = { ...byHand, steps: [...byHand.steps, { do: 'wait', seconds: 5 }] };
+    expect(runVector(waited).amount).toBe(120);
+    expect(runVector(waited, 'hand-ends-late').amount).toBe(120);
+  });
+
   it('a clock time to the minute can tell a wrong time from the right one in under a minute', () => {
     const lost = caseOf('push/lost-connection-is-a-failure');
     expect(runVector(lost, 'lost-connection-unnoticed', { clockStartsAt: 0 }).readTimeTrue).toBe(false);
