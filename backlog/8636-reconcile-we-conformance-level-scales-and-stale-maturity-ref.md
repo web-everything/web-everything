@@ -56,4 +56,4 @@ everstandards-format-2026-11-20.md
 
 ## Built (checked 2026-12-25)
 
-https://github.com/web-everything/web-everything/pull/7971 (commit 0468e7dc). A1/A2: one table with a linked row per scale and product levels called proposed, we:src/project-lifecycle.njk:72-99; linked from we:src/conformance.njk:18 and we:src/_includes/project-webvalidation.njk:42. A3: we:docs/agent/block-standard.md:115 names the real check and says it warns for blocks only. Text only; check:standards passed. Card still says open.
+https://github.com/web-everything/web-everything/pull/7971 (commit 0468e7dc). A1/A2: one table with a linked row per scale and product levels called proposed, we:src/project-lifecycle.njk:72-99; linked from we:src/conformance.njk:18 and we:src/_includes/project-webvalidation.njk:42. A3: we:docs/agent/block-standard.md:115 names the real check and says it warns for blocks only. Text only; check:standards passed.
