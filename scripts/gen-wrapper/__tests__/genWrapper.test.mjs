@@ -169,7 +169,9 @@ describe('attributes and properties of different names', () => {
 
   it.each(['string[]', 'number[]', 'boolean[]', 'Array<number>', 'readonly number[]', 'ReadonlyArray<string>', '[number, number]', '(string | number)[]', '({ a: string } | null)[]',
     '{ min: number }', 'Record<string, number>', 'object', 'Row & { min: number }', "('a' | 'b')[] | null", '{ a: string[] } | undefined',
-    'Readonly<string[]>', 'Partial<{ min: number }>', 'Array.<string>', 'array', 'typeof SIZES[]', 'Object', "['a']", 'Array<string> & Row', '(() => void)[]'])(
+    'Readonly<string[]>', 'Partial<{ min: number }>', 'Array.<string>', 'array', 'typeof SIZES[]', 'Object', "['a']", 'Array<string> & Row', '(() => void)[]',
+    'Record<string, number> & Row', 'Row & Record<string, number>', 'Row & Record<string, number[]> & Other', 'Partial<Record<string, number>> & Row', 'Row & Partial<{ min: number }>',
+    'Row & ReadonlyArray<string>', 'Map<string, number>', 'Row & Map<string, number>', 'Set<string> & Row', 'ReadonlySet<string> | null', 'ReadonlyMap<string, Row>', 'WeakMap<object, string>'])(
     'sets %s by its property, and refuses it where there is none',
     (text) => {
       for (const target of TARGETS) {
@@ -180,7 +182,7 @@ describe('attributes and properties of different names', () => {
     }
   );
 
-  it.each(["'record' | 'play'", "'object' | 'text'", "'array' | 'grid'", "'a[]' | '{'", 'RecordId', 'ObjectName', 'string | null', "Row['name']", 'number', 'Row', 'list', '',
+  it.each(["'record' | 'play'", "'object' | 'text'", "'array' | 'grid'", "'a[]' | '{'", 'RecordId', 'ObjectName', 'Row & RecordId', 'MapRecord & Row', 'MapStyle', 'set', 'string & Record<string, number>', "Record<string, 'a'>['b']", 'Row & Other', 'string | null', "Row['name']", 'number', 'Row', 'list', '',
     'typeof SIZES[number]', 'Row[keyof Row]', 'Row[number]["name"]', 'string & {}', "string & { brand: 'x' }", '`a-${string[]}`', 'Row extends string[] ? A : B', 'keyof string[]', '{}'])(
     'writes %s as an attribute, with a property or without',
     (text) => {

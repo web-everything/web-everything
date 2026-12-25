@@ -72,8 +72,10 @@ const readType = (type) => {
   // What is worked out from another type, or is also a plain value, could be a text.
   const isOpen = (part) => /[?:]|\b(?:extends|infer|keyof|is|part|text|string|number|boolean|bigint|symbol)\b(?!\s*#list)/.test(part);
   const isFunction = (part) => /^function\b/i.test(part);
+  // A name counts alone and beside others: `Row & Array<string>`, `Record<string, number> & Row`.
   const isList = (part) => !isOpen(part) && !isFunction(part) && /#list\b|(?:^|& *)(?:Readonly)?Array *(?:$|&)/i.test(part);
-  const isObject = (part) => !isOpen(part) && !isFunction(part) && /\bobject\b|^Record$/i.test(part);
+  const isObject = (part) => !isOpen(part) && !isFunction(part)
+    && (/\bobject\b|(?:^|& *)Record *(?:$|&)/i.test(part) || /(?:^|& *)(?:Readonly|Weak)?(?:Map|Set) *(?:$|&)/.test(part));
   return {
     lists: parts.some(isList),
     objects: parts.some((part) => !isList(part) && isObject(part)),
