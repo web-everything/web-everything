@@ -196,9 +196,11 @@ const git = (dir, args, extra = {}) => execFileSync('git', hardenLaneGitArgs(arg
 
 const kept = (dir, why) => new Error(`lane salvage refused: ${why} of ${dir} — nothing saved, nothing reset, the work stays`);
 
-// Every argv below is written out, so that a source scan can read which git command it is.
+// Every argv below is written out, so that a source scan can read which git command it is, and every call names its
+// output limit, so that a source scan can see it.
+const READ_MAX = 16 * 1024 * 1024;
 const readIn = (dir, extra = {}) => ({
-  cwd: dir, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS,
+  cwd: dir, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: GIT_TIMEOUT_MS,
   env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), ...extra,
 });
 
@@ -221,12 +223,12 @@ function refuseGitlinks(dir, listing, carried = []) {
 function refuseUnsavable(dir) {
   const read = readIn(dir);
   // The words of LANE_CONFIG_LIST_ARGS.
-  const listing = execFileSync('git', ['config', '--show-scope', '--list', '--includes', '-z'], read);
+  const listing = execFileSync('git', ['config', '--show-scope', '--list', '--includes', '-z'], { ...read, maxBuffer: READ_MAX });
   if (laneFilterDrivers(listing).length) throw kept(dir, 'the git settings name a filter program in the clone');
   if (riskyLaneConfig(listing).some((key) => /^hook\./i.test(key))) throw kept(dir, 'the git settings name a hook program in the clone');
-  const top = execFileSync('git', ['rev-parse', '--show-toplevel'], read).replace(/\n$/, '');
+  const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { ...read, maxBuffer: READ_MAX }).replace(/\n$/, '');
   if (realpathSync(top) !== realpathSync(dir)) throw kept(dir, 'the work tree is another folder than the clone');
-  refuseGitlinks(dir, execFileSync('git', ['ls-files', '--stage', '-z'], read));
+  refuseGitlinks(dir, execFileSync('git', ['ls-files', '--stage', '-z'], { ...read, maxBuffer: READ_MAX }));
 }
 
 /** SAVED is only said when every changed file's content is in the store. A commit names a nested repository's commit,
@@ -235,13 +237,13 @@ function refuseUnsavable(dir) {
 function refuseUncarriedHistory(dir, shas, nested) {
   if (!shas.length) return;
   const log = execFileSync('git', ['log', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-m', '--format=', '--stdin', '--not', '--remotes'],
-    readIn(dir, { input: `${shas.join('\n')}\n` }));
+    { ...readIn(dir, { input: `${shas.join('\n')}\n` }), maxBuffer: READ_MAX });
   for (const line of log.split('\n')) {
     const change = /^:\d{6} 160000 [0-9a-f]+ ([0-9a-f]+) \w+\t(.+)$/.exec(line);
     if (!change) continue;
     const [, sha, path] = change;
     const held = nested.some((n) => n.path === path
-      && / commit \d+/.test(execFileSync('git', ['cat-file', '--batch-check'], readIn(n.folder, { input: `${sha}\n` }))));
+      && / commit \d+/.test(execFileSync('git', ['cat-file', '--batch-check'], { ...readIn(n.folder, { input: `${sha}\n` }), maxBuffer: READ_MAX })));
     if (!held) throw kept(dir, 'unpushed commits name a nested repository commit that a save does not carry, in the history');
   }
 }
@@ -492,7 +494,7 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
       try { lstatSync(join(dir, p, '.git')); return true; }
       catch (e) { if (e.code === 'ENOENT') return false; throw e; }
     });
-  refuseGitlinks(dir, execFileSync('git', ['ls-tree', '-r', '-z', 'HEAD'], readIn(dir)), nestedRepos);
+  refuseGitlinks(dir, execFileSync('git', ['ls-tree', '-r', '-z', 'HEAD'], { ...readIn(dir), maxBuffer: READ_MAX }), nestedRepos);
   let wipSha = null;
   let wipTree = null;
   if (paths.length) {
@@ -500,21 +502,21 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
     try {
       const env = { ...scrubGitLocationEnv(process.env), GIT_INDEX_FILE: join(tmp, 'index') };
       const temporary = readIn(dir, { env: laneGitHardeningEnv(env) });
-      const listed = () => execFileSync('git', ['ls-files', '--stage', '-z'], temporary);
+      const listed = () => execFileSync('git', ['ls-files', '--stage', '-z'], { ...temporary, maxBuffer: READ_MAX });
       git(dir, ['read-tree', 'HEAD'], { env });
       refuseGitlinks(dir, listed(), nestedRepos);
       git(dir, ['add', '-A', '--', '.', `:(exclude)${WORKTREE_LITTER_PREFIX.slice(0, -1)}`,
         ...nestedRepos.map((p) => `:(exclude,literal)${p}`)], { env });
       refuseGitlinks(dir, listed(), nestedRepos);
       // A file added by hand although it is ignored is not picked up above.
-      const held = new Set(execFileSync('git', ['ls-files', '-z'], temporary).split('\0'));
-      const forced = execFileSync('git', ['diff-index', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', 'HEAD'], readIn(dir))
+      const held = new Set(execFileSync('git', ['ls-files', '-z'], { ...temporary, maxBuffer: READ_MAX }).split('\0'));
+      const forced = execFileSync('git', ['diff-index', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', 'HEAD'], { ...readIn(dir), maxBuffer: READ_MAX })
         .split('\0').filter((p) => p && !held.has(p) && !isWorktreeLitterPath(p) && lstatSync(join(dir, p), { throwIfNoEntry: false })?.isDirectory() === false);
       if (forced.length) {
         execFileSync('git', ['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'],
-          { ...temporary, input: forced.map((p) => `:(literal)${p}`).join('\0') });
+          { ...temporary, input: forced.map((p) => `:(literal)${p}`).join('\0'), maxBuffer: READ_MAX });
         // `add -f` can end well and still leave a path out, so look again.
-        const after = execFileSync('git', ['ls-files', '-z'], temporary).split('\0');
+        const after = execFileSync('git', ['ls-files', '-z'], { ...temporary, maxBuffer: READ_MAX }).split('\0');
         const names = new Set(after);
         // On a disk that ignores case, git may list the very same file under its old spelling (`git mv readme README`).
         const fileId = (p) => { const s = lstatSync(join(dir, p), { throwIfNoEntry: false }); return s ? `${s.dev}:${s.ino}` : null; };
@@ -522,7 +524,7 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
         if (forced.some((p) => !names.has(p) && !respelled(p))) throw kept(dir, 'a file added by hand cannot be put into the save, in the work tree');
       }
       // Any gitlink that differs from HEAD would be a "Subproject commit" line in the patch: never a success.
-      const changes = execFileSync('git', ['diff-index', '--cached', '--raw', '--no-renames', '--ignore-submodules=none', 'HEAD'], temporary);
+      const changes = execFileSync('git', ['diff-index', '--cached', '--raw', '--no-renames', '--ignore-submodules=none', 'HEAD'], { ...temporary, maxBuffer: READ_MAX });
       if (/^:(160000 \d{6}|\d{6} 160000) /m.test(changes)) throw kept(dir, 'the patch would name a nested repository commit instead of its files, in the work tree');
       wipTree = git(dir, ['write-tree'], { env }).trim();
       wipSha = git(dir, ['-c', 'user.name=lane-salvage', '-c', 'user.email=lane-salvage@noreply.local',
