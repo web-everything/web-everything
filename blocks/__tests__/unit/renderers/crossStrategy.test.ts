@@ -6,7 +6,11 @@
  * bind-text) — pinned so the compiler flags it instead of silently corrupting.
  */
 import { describe, it, expect } from 'vitest';
+import { transformSync } from 'esbuild';
 import { lower, lift } from '../../../renderers/jsx/render-strategy/crossStrategy';
+
+/** Throws where the text is no JSX. */
+const parseJsx = (jsx: string) => transformSync(`(<>${jsx}</>);`, { loader: 'jsx', format: 'esm' });
 
 const norm = (s: string) => s.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim();
 
@@ -204,6 +208,63 @@ describe('lift — declarative-static → vdom JSX', () => {
     expect(lift(loop).code).toBe(loop);
   });
 
+  it('puts every kept template back letter by letter, whatever stands between them', () => {
+    const loops = ['a', 'b', 'c'].map((name) => `<template type="for-each" items="${name}..x as u"><b>${name}1</b></template>`);
+    const between = ['', '0', '1', '2', '10', ' 1 ', '1</p><p>2', '\uE000', '\uE0011', '0\uE001', '\uE0021\uE003'];
+    for (const first of between) for (const second of between) {
+      const page = `<p>${first}${loops[0]}${second}${loops[1]}${first}${loops[2]}${second}</p>`;
+      expect(lift(page).code).toBe(page);
+      expect(lift(`<template is="if" condition="ok"><p>${first}${loops[0]}${second}${loops[1]}</p></template>`).code)
+        .toBe(`{ok && <p>${first}${loops[0]}${second}${loops[1]}</p>}`);
+    }
+  });
+
+  // JavaScript itself says which names no row can have. `await` is only kept in a module.
+  it.each(('arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if '
+    + 'implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof '
+    + 'var void while with yield').split(' '))('gives no row the name %s', (name) => {
+    if (name !== 'await') expect(() => new Function(`"use strict"; (${name}) => 0`)).toThrow();
+    const loop = `<template type="for-each" items="@users as ${name}"><b></b></template>`;
+    const out = lift(loop);
+    expect(out.code).toBe(loop);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['loop-not-one-path']);
+  });
+
+  it.each(['class', '@class', 'class.rows', 'new', 'default.items'])('leaves default-named loops with reserved-word sources untouched: %s', (source) => {
+    for (const loop of [`<template type="for-each" items="${source}"><b>x</b></template>`, `<template is="for-each" items="${source}" item="row"><b>x</b></template>`]) {
+      const out = lift(loop);
+      expect(out.code).toBe(loop);
+      expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['loop-not-one-path']);
+    }
+  });
+
+  it('reads a word that JavaScript keeps for itself as a value where it is one, and as a later step', () => {
+    expect(lift('<template type="for-each" items="this.rows as row"><b>{{@row.class}}</b></template>').code).toBe('{this.rows.map(row => <b>{row.class}</b>)}');
+    expect(lift('<b>{{true}} {{null}}</b>').code).toBe('<b>{true} {null}</b>');
+    expect(lift('<b>{{class}}</b>')).toMatchObject({ code: '<b>{{class}}</b>', diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it.each(['import.meta.env.MODE', 'import.meta', 'super.title', 'super.title.length', 'new.target', 'new.target.name'])('lifts %s, which JavaScript reads as one value', (value) => {
+    expect(lift(`<b>{{${value}}}</b>`)).toMatchObject({ code: `<b>{${value}}</b>`, diagnostics: [] });
+    expect(lift(`<b bind-text="${value}"></b>`).code).toBe(`<b>{${value}}</b>`);
+    expect(lift(`<template is="if" condition="!${value}"><b></b></template>`).code).toBe(`{!${value} && <b></b>}`);
+    expect(lift(`<template is="for-each" items="${value}" item="row"><b></b></template>`).code).toBe(`{${value}.map(row => <b></b>)}`);
+  });
+
+  it.each(['{import.meta.env.DEV && <b>x</b>}', '<p>{import.meta.env.MODE}</p>', '{import.meta.rows.map(row => <b>x</b>)}'])('gives %s back after lower and lift', (jsx) => {
+    expect(lift(lower(jsx).code).code).toBe(jsx);
+  });
+
+  it.each(['import', 'import.metal', 'import.env.meta', 'new', 'new.targets', 'super', '@import.meta', '@new.target', '@super.title'])('leaves %s, which JavaScript cannot read', (value) => {
+    expect(lift(`<b>{{${value}}}</b>`)).toMatchObject({ code: `<b>{{${value}}}</b>`, diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it.each(['{a:1}.a', '{a:1}', "fmt('}}')", "fmt('{{')", '`${n}-${m}`', "[{a:1}].map(({a}) => a)", ' {a:{b:1}}.a.b '])('lifts a bind-text value with braces as it is: %s', (value) => {
+    const { code } = lift(`<b bind-text="${value}"></b>`);
+    expect(code).toBe(`<b>{${value.trim()}}</b>`);
+    expect(() => parseJsx(code)).not.toThrow();
+  });
+
   it('leaves a loop of the older spelling without a name, and says why', () => {
     const loop = '<template is="for-each" items="users"><b>{{name}}</b></template>';
     const out = lift(loop);
@@ -264,13 +325,29 @@ describe('lift — declarative-static → vdom JSX', () => {
     }
   );
 
+  it.each(['10 -item', 'n -item.x', '!item', 'fn(...item)', '[...item]', "'it\\'s' + item", "'\\'' + item + ''", 'fn(user-item)', '!user-item', 'n - item', 'fn(a.b-item)']
+    .flatMap((text) => [[text, ''], [text, ' as item'], [text.replaceAll('item', 'row'), ' as row']]))('leaves a loop whose name hides a page value: %s, items="users%s"', (text, as) => {
+    for (const body of [`<b>{{${text}}}</b>`, `<b bind-text="${text}"></b>`]) {
+      const loop = `<template type="for-each" items="users${as}">${body}</template>`;
+      const out = lift(loop);
+      expect(out.code).toBe(loop);
+      expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['loop-name-hides-page-value']);
+    }
+  });
+
+  it.each(['user-item', '10-item', '-item', 'a.b-item', 'user.item', 'fn(a.item)', "fn('item')", "'a\\'item'", 'fn(@item.x)', '@item.item', 'fn("item")', 'fn("a\\"item")'])('lifts a loop that reads no page value of its name: %s', (text) => {
+    expect(lift(`<template type="for-each" items="users"><b>{{${text}}}</b></template>`).code).toContain('users.map(item =>');
+  });
+
   it('keeps a loop that only reads a page value with a similar name', () => {
+    expect(lift('<template type="for-each" items="users"><b><template is="if" condition=" ! a.b-item"><i></i></template></b></template>').code)
+      .toBe('{users.map(item => <b>{!a["b-item"] && <i></i>}</b>)}');
     expect(lift('<template type="for-each" items="users as user"><b>{{username}} {{users.length}}</b></template>').code)
       .toContain('users.map(user =>');
   });
 
   it.each([['{{format(@user.name)}}', '{format(@user.name)}'], ['{{format(first.user)}}', '{format(first.user)}'], ["{{format('user')}}", "{format('user')}"],
-    ['{{username}}', '{username}'], ['{{user-name}}', undefined], ['{{format(user-name)}}', '{format(user-name)}']])(
+    ['{{username}}', '{username}'], ['{{user-name}}', undefined]])(
     'takes %s for no page value named user',
     (text, js = text) => {
       const out = lift(`<template type="for-each" items="users as user"><b>${text}</b></template>`);

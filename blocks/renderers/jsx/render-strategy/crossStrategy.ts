@@ -199,12 +199,16 @@ const NAME = /^[A-Za-z_$][\w$]*$/;
 const RESERVED = new Set(('arguments await break case catch class const continue debugger default delete do else enum eval export extends false '
   + 'finally for function if implements import in instanceof interface let new null package private protected public return static super '
   + 'switch this throw true try typeof var void while with yield').split(' '));
+/** Those of them that are a value all the same. */
+const VALUES = new Set(['arguments', 'eval', 'false', 'null', 'this', 'true']);
+/** And those that are one together with the step after them. */
+const WITH_STEP = /^(?:import\.meta|new\.target|super\.[^.]+)(?:\.|$)/;
 
 /** Only the white space of HTML may stand around a path. */
 const trimmed = (text: string): string => text.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
 
-/** Puts a template aside that stays as it is, and gives what stands for it meanwhile: a number between two `mark`s. */
-type Keep = ((template: string) => string) & { readonly mark: string };
+/** Puts a text aside that stays as it is, and gives what stands for it meanwhile: a number after `mark`, with a mark of its own at the end. */
+type Keep = ((text: string) => string) & { readonly mark: string };
 
 /** What stands for one value in JavaScript: an element does, and anything else needs a fragment around it. */
 const asValue = (body: string, { mark }: Keep): string => (body.startsWith('<') || body.startsWith(mark) ? body : `<>${body}</>`);
@@ -219,24 +223,32 @@ const jsSteps = (steps: string[], later: '.' | '?.'): string =>
 /**
  * A path as JavaScript reads it: `@state.title` → `state.title`, `user.first-name` → `user["first-name"]`.
  * Any other text comes back as it is. `null` means that JavaScript can't read it: a path that starts with no
- * JavaScript name, or an `@` before something that is no path.
+ * JavaScript name or with a word that JavaScript keeps for itself, or an `@` before something that is no path.
  */
 function jsPath(text: string): string | null {
   if (!OLDER_PATH.test(text)) return text.startsWith('@') ? null : text;
   const [name, ...steps] = text.replace(/^@/, '').split('.');
-  return NAME.test(name) ? name + jsSteps(steps, '.') : null;
+  return NAME.test(name) && (!RESERVED.has(name) || VALUES.has(name) || WITH_STEP.test(text)) ? name + jsSteps(steps, '.') : null;
 }
 
 /** The same for a place that shows or tests a value, where a plain number, as `lower` writes it, stands for itself. */
 const jsValue = (text: string): string | null => (/^\d/.test(text) && !Number.isNaN(Number(text)) ? text : jsPath(text));
 
+/** The names that a text reads from the page: the first step of a path, else every variable that JavaScript sees in it. */
+function pageNames(text: string): string[] {
+  const path = trimmed(text);
+  if (OLDER_PATH.test(path)) return path.startsWith('@') ? [] : [path.split('.')[0]];
+  // Not what stands in quotes, and after a dot only what `...` spreads.
+  return text.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, ' ').match(/(?<![\w$@])(?<!(?<!\.\.)\.)[A-Za-z_$][\w$]*/g) ?? [];
+}
+
 /**
- * Whether the body reads a value of the page (without `@`) that the loop's own name would hide in JavaScript. Any name in
- * an expression counts, but not a later step of a path, nor what stands in quotes, nor the name that an inner loop gives.
+ * Whether the body reads a value of the page (without `@`) that the loop's own name would hide in JavaScript. The name
+ * that an inner loop gives does not count.
  */
 const readsPageValue = (body: string, alias: string): boolean =>
-  [...body.matchAll(/\{\{([^{}]+)\}\}|\s(?:bind-text|items|condition|from|on:[\w-]+)="([^"]+)"/g)]
-    .some(([, text, attribute]) => ((text ?? attribute.replace(/\sas\s+[\w-]+\s*$/, '')).replace(/'[^']*'|"[^"]*"/g, ' ').match(/(?<![\w$@.-])[\w$-]+/g) ?? []).includes(alias));
+  [...body.matchAll(/\{\{([^{}]+)\}\}|\scondition="[\t\n\f\r ]*!?([^"]+)"|\s(?:bind-text|items|from|on:[\w-]+)="([^"]+)"/g)]
+    .some(([, text, condition, attribute]) => pageNames(text ?? condition ?? attribute.replace(/\sas\s+[\w-]+\s*$/, '')).includes(alias));
 
 /**
  * `<template type="for-each" items="E as A" [key="K"]>BODY</template>` → `{E.map(A => BODY)}`; without `as A` the
@@ -377,7 +389,7 @@ function liftInterpolation(src: string, diags: Diagnostic[]): string {
  * reactive value. Lifting it to vdom collapses it onto eager `{x}` — and lowering back yields
  * `{{ x }}` text, never `bind-text`, so the round-trip is broken BY DESIGN. Flagged lossy.
  */
-function liftBindText(src: string, diags: Diagnostic[]): string {
+function liftBindText(src: string, diags: Diagnostic[], keep: Keep): string {
   return src.replace(
     /<([\w-]+)([^>]*?)\sbind-text="([^"]+)"([^>]*?)>\s*<\/\1>/g,
     (_w, tag: string, pre: string, expr: string, post: string) => {
@@ -386,7 +398,9 @@ function liftBindText(src: string, diags: Diagnostic[]): string {
         message: `bind-text="${expr}" (reactive attribute) lifted to eager {${expr}}; lowering back yields {{ ${expr} }} text, not bind-text — round-trip broken by design.`,
         fragment: `bind-text="${expr}"`,
       });
-      return `<${tag}${pre}${post}>{{${expr}}}</${tag}>`; // `liftInterpolation` writes it as JavaScript
+      // `liftInterpolation` writes it as JavaScript. It can't read braces, so a value with some is written here.
+      const js = /[{}]/.test(expr) ? jsValue(expr.trim()) : null;
+      return `<${tag}${pre}${post}>${js === null ? `{{${expr}}}` : keep(`{${js}}`)}</${tag}>`;
     }
   );
 }
@@ -401,18 +415,18 @@ export function lift(declarative: string): ConversionResult {
   const kept: string[] = [];
   let code = 0xe000; // for private use, so hardly ever there
   while (s.includes(String.fromCharCode(code))) code++;
-  const mark = String.fromCharCode(code);
-  const keep: Keep = Object.assign((template: string) => `${mark}${kept.push(template) - 1}${mark}`, { mark });
+  const [mark, end] = [String.fromCharCode(code), String.fromCharCode(code + 1)];
+  const keep: Keep = Object.assign((text: string) => `${mark}${kept.push(text) - 1}${end}`, { mark });
   s = liftForEach(s, diagnostics, keep);
   s = liftConditionals(s, diagnostics, keep);
   // after the inner for-each/if templates have lifted, so the resource shell's </template> is the
   // one the non-greedy body match closes on.
   s = liftResource(s);
-  s = liftBindText(s, diagnostics);
+  s = liftBindText(s, diagnostics, keep);
   s = liftEvents(s);
   s = liftInterpolation(s, diagnostics);
   // The last one first: it can hold an earlier one.
-  for (let at = kept.length - 1; at >= 0; at--) s = s.replace(`${mark}${at}${mark}`, () => kept[at]);
+  for (let at = kept.length - 1; at >= 0; at--) s = s.replace(`${mark}${at}${end}`, () => kept[at]);
   return { code: s, lossy: diagnostics.length > 0, diagnostics };
 }
 
