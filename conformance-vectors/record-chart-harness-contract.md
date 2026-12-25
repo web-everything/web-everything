@@ -35,7 +35,7 @@ record" has one entry per record, in order. A part is named by its place in `par
 | `noElement` | the expected element names of which the chart has no element made from a host text |
 | `images` | how many images assistive technology finds in the chart |
 | `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title or `data-` name of what it draws |
-| `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable` |
+| `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
 | `marksSeen` | whether every mark is at least 2 CSS pixels long |
 | `markTones` | per part, the `data-tone` of its marks |
 | `rows` | per record, its name and the value of each part as written (a number when it is digits alone or with group signs), or `null` where the part is said to be missing or unreadable (`data-missing`) |
@@ -46,7 +46,7 @@ record" has one entry per record, in order. A part is named by its place in `par
 | `namedBeside` | the pairs of record and part named in the visible words beside the drawing, without the sentence of RC-19 and without the words that a record is drawn longer than its total or that only name a mark shorter, from the baseline outward, than its sign (RC-16), in order; a record named as a whole stands alone; a part named once for several records comes last, as their number and the part |
 | `patternsClear` | whether the two shades of each pattern are at least 3:1 to each other, each pattern repeats within its column, and no two differ only by the width of stripes; one plain part passes, as it has no two shades |
 | `drawnLonger` | the records that the visible words say are drawn longer than their total |
-| `longerSaid` | whether every record whose stack, as measured, is more than one CSS pixel longer than its total on the scale of the others is named in words that say so, and no other record is; `true` when no stack is longer |
+| `longerSaid` | whether every record whose stack, as measured, is more than one CSS pixel longer than its total on the scale of the others is named in words that say so, and no record whose stack is not longer is; a record longer by one pixel or less may be named or not; `true` when no stack is longer |
 | `leftOutCount` | the number of values that the visible words say are left out, written as a digit or as a word; `0` when they say none |
 | `summaryNames` | the part names in the sentence of RC-19, in order, read without opening anything |
 | `summarySums` | the number that sentence gives for each part, in the order of the key |
@@ -68,7 +68,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 |---|---|---|
 | draws a key for each record | `columns-one-order-one-key` `bars-say-every-part-and-total` | `keys` |
 | makes each mark an image | `columns-one-order-one-key` | `images` |
-| takes the longest record from the raw lists | `hidden-part-counts-nowhere` `a-hidden-part-drops-the-host-total` `a-hidden-record-drops-the-host-total` | `lengths` `drawnLonger` |
+| takes the longest record from the raw lists | `hidden-part-counts-nowhere` `a-hidden-record-drops-the-host-total` | `drawnLonger` |
 | calls every missing part no value | `hidden-part-counts-nowhere` `hidden-true-counts-nowhere` `unknown-part-says-so` `unreadable-part-is-not-zero` `a-number-that-is-not-finite-counts-nowhere` `a-number-is-not-a-list` | `whyNot` |
 | calls a missing part unreadable | `columns-missing-part-is-not-zero` `bars-missing-part-is-not-zero` `a-shorter-list-is-missing` `whole-record-missing` | `whyNot` |
 | draws marks to scale however small | `a-very-small-part-is-seen-and-signed-or-named` `a-record-too-short-for-its-marks` | `marksSeen` |
@@ -131,7 +131,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | takes a missing record for zeros | `whole-record-missing` | `rows` `totals` `summaryPartial` |
 | draws a mark for a missing record | `whole-record-missing` | `marks` |
 | says what is missing only behind the control | `columns-missing-part-is-not-zero` `whole-record-missing` `below-zero-part-keeps-its-number` `hidden-part-counts-nowhere` | `namedBeside` |
-| counts a hidden value in the sum | `hidden-part-counts-nowhere` `hidden-true-counts-nowhere` `a-hidden-part-drops-the-host-total` | `totals` `summarySums` `rows` |
+| counts a hidden value in the sum | `hidden-part-counts-nowhere` `hidden-true-counts-nowhere` `a-hidden-part-drops-the-host-total` | `totals` `summarySums` `rows` `lengths` |
 | drops the number of a value below zero | `below-zero-part-keeps-its-number` | `rows` |
 | takes a value below zero from the total | `below-zero-part-keeps-its-number` | `totals` `partial` |
 | says no sentence | `columns-one-sentence` `bars-one-sentence` `columns-missing-part-is-not-zero` `hidden-part-counts-nowhere` | `summaryNames` `summarySums` |
@@ -140,7 +140,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | writes its own number over the host's wording | `host-wording` | `rows` |
 | takes the tone of the record | `toned-parts` `two-parts-of-one-tone` `record-tones-give-parts-no-tone` | `markTones` `toneSaid` |
 | writes the host total beside a hidden part | `a-hidden-part-drops-the-host-total` | `totals` `nowhere` |
-| writes the host total where there is no total | `a-hidden-record-drops-the-host-total` `a-record-with-no-total-drops-the-host-total` | `totals` `nowhere` |
+| writes the host total where there is no total | `a-hidden-record-drops-the-host-total` `a-record-with-no-total-drops-the-host-total` `an-entry-for-the-record-hides-every-part` | `totals` `nowhere` |
 | counts a wholly hidden record in the sums and scale | `an-entry-for-the-record-hides-every-part` `a-hidden-record-drops-the-host-total` | `lengths` `summarySums` `summaryPartial` |
 | draws the parts of a record all the same length | `columns-one-order-one-key` `bars-say-every-part-and-total` | `partLengths` |
 | gives a seventh part a colour of its own | `a-seventh-part-is-drawn` | `firstColourAgain` |
@@ -153,6 +153,8 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | says an entry of a hidden record is unreadable | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` | `whyNot` |
 | says a hidden part is unreadable | `a-hidden-record-tells-nothing-of-its-list` | `whyNot` |
 | shows what was given beside a hidden entry | `a-line-shows-nothing-given-where-hidden` `parts-show-nothing-given-where-hidden` | `rows` `nowhere` |
+| shows a number beside a hidden item | `a-hidden-item-hides-a-readable-value` `a-hidden-item-hides-a-readable-value-on-columns` `a-hidden-item-hides-a-readable-value-on-a-line` `a-hidden-item-hides-a-readable-value-on-parts` | `rows` `whyNot` `nowhere` |
+| takes any list in absences as hidden | `a-hidden-item-hides-a-readable-value` `a-hidden-item-hides-a-readable-value-on-columns` `a-hidden-item-hides-a-readable-value-on-a-line` `a-hidden-item-hides-a-readable-value-on-parts` | `rows` `whyNot` |
 | reads a wording that is not a list on a split chart | `a-wording-that-is-not-a-list-is-none` `columns-hidden-record-tells-nothing-of-its-list` | `rows` `totals` `nowhere` |
 | reads a list of wordings where the chart is not split | `a-list-of-wordings-is-none-on-a-line` | `rows` `nowhere` |
 | names a mark that is not there | `a-very-small-part-is-seen-and-signed-or-named` | `signOrName` |
@@ -185,6 +187,7 @@ which have none, and why.
 | RC-12 | a record hidden as a whole tells nothing of its list | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` |
 | RC-12 | what was given is not shown where an entry says hidden, on `line` and `parts` too (RV-3, MUST NOT) | `a-line-shows-nothing-given-where-hidden` `parts-show-nothing-given-where-hidden` |
 | RC-12 | a wording of the wrong kind is as none (RC-11) | `a-wording-that-is-not-a-list-is-none` `a-list-of-wordings-is-none-on-a-line` |
+| RC-12 | where the chart is not split, a hidden item in the entry hides a number that could be read, and a list without one is as none | `a-hidden-item-hides-a-readable-value` `a-hidden-item-hides-a-readable-value-on-columns` `a-hidden-item-hides-a-readable-value-on-a-line` `a-hidden-item-hides-a-readable-value-on-parts` |
 | RC-13 | the order of `partLabels` in the drawing, the key and the text (MUST) | `columns-one-order-one-key` `bars-say-every-part-and-total` `order-kept-when-the-first-part-is-zero` |
 | RC-13 | every part in the key, two parts of one name stay two, no part drawn as the rest | `a-part-zero-everywhere-stays-in-the-key` `two-parts-of-one-name` `a-seventh-part-is-drawn` |
 | RC-13 | a part with no name is said so | Not graded: the pages give no data name for it |

@@ -30,7 +30,7 @@ const lines = contract
 describe('split bars and columns of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(57);
+    expect(cases).toHaveLength(61);
   });
 
   it.each([
@@ -86,6 +86,18 @@ describe('split bars and columns of record chart on the model', () => {
   });
 
   const lengthCases = cases.filter((v) => v.observeVia.includes('partLengths'));
+
+  it('a notice on a stack longer by less than a pixel passes', () => {
+    const v = cases.find((one) => short(one.id) === 'a-record-too-short-for-its-marks')!;
+    expect(broken(v, runVector(v, undefined, undefined, { plot: 1600 }))).not.toContain('longerSaid');
+  });
+
+  it.each([30, 40, 60, 100, 200, 400])('a right part passes every length on a plot of %i px', (plot) => {
+    const got = cases.filter((v) => v.observeVia.includes('lengths'))
+      .flatMap((v) => broken(v, runVector(v, undefined, undefined, { plot })).filter((key) => key === 'lengths')
+        .map(() => short(v.id)));
+    expect(got).toEqual([]);
+  });
 
   it.each([30, 60, 100, 118])('a right part with a gap between marks passes the part lengths on a plot of %i px', (plot) => {
     expect(lengthCases.length).toBeGreaterThan(0);

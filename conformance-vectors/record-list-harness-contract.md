@@ -29,7 +29,7 @@ taken from `expect`. Prove the driver first: for each key, one sample that break
 | `tabStops` | the names of what the keyboard stops on in the row, in order |
 | `actionWords` | the visible text of the `action` piece |
 | `actionPieces` | the `data-piece` names on the action's link |
-| `pressAction` | the one path followed, and nothing else, when the middle of the action is pressed |
+| `pressAction` | the one path followed, and nothing else, when the middle of the action is pressed, or of its word where it has no link; `null` when the press follows nothing, or the row shows neither; the address of a link or a script under the press counts as the path, also when the browser goes nowhere with it |
 | `pressRowSafe` | whether a press on each of these follows the title's link or nothing: the middle of each other piece, each gap between pieces and just inside each of the row's four corners, all away from the title's words and outside the action's own box |
 | `rowPressIsLink` | whether, wherever such a press follows the title's link, what lies under it is that link, so that it opens in a new tab too |
 | `nested` | whether a link or a button stands inside another |
@@ -78,8 +78,11 @@ a button that leads nowhere.
 | follows the title from a script on the row | `title-link-and-action` | `rowPressIsLink` |
 | sends the action to the record | `action-named-after-the-record` | `pressAction` |
 | makes a small press area | `action-named-after-the-record` `narrow-screen-keeps-the-action` | `actionBigEnough` |
-| draws a button that leads nowhere | `no-address-no-action` `no-word-no-action` `absent-action-link-is-no-action` | `tabStops` |
-| shows the word without an address | `no-address-no-action` `absent-action-link-is-no-action` | `noText` |
+| draws a button that leads nowhere | `no-address-no-action` `no-word-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `tabStops` |
+| shows the word without an address | `no-address-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `noText` |
+| uses action-href when a link object gives no address | `a-link-object-without-an-address-is-no-action` | `tabStops` `noText` |
+| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `script-address-is-no-link` | `pressAction` |
+| blocks script addresses only | `mail-address-is-no-link` `data-address-is-no-link` | `tabStops` |
 | links a refused address | `refused-action-says-so` | `tabStops` |
 | drops a refused action without a word | `refused-action-says-so` `refused-by-false-says-so` | `text` `saysRefused` |
 | takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` |
