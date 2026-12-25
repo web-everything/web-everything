@@ -1,8 +1,10 @@
 ---
 kind: decision
-status: open
+status: resolved
 parent: "2094"
 dateOpened: "2026-07-03"
+dateResolved: "2026-12-25"
+codifiedIn: "docs/agent/platform-decisions.md#region-mid-marker-named-programs"
 relatedTo: ["2074", "2112", "2114", "2115", "2118"]
 relatedReport: reports/2026-07-04-template-alternation-node-modelling.md
 preparedDate: "2026-07-04"

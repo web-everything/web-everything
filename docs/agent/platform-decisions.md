@@ -1084,6 +1084,27 @@ scope) · #1120 (the `CustomAttributeRegistry` `#assertValidName` guard) · #211
 grammar-keyed registries guard the host tag-open slice of their delimiter keyspace) · derived from
 [native-first baseline](#native-first-baseline).
 
+### A region's mid-marker splits its body into named programs, stated as an abstract contract {#region-mid-marker-named-programs}
+
+**Ratified 2026-09-06 by the operator (#2201).** A region recipe declares a **mid-marker** that the region walk
+treats as a parse-time delimiter, splitting the body into a **named-program map** on the host instead of a single
+`.content`. An `if` block split by `{{else}}` materializes as `{ main, inverse }`; `{{else if}}` recurses.
+
+Two limits are part of the ruling:
+
+1. **The IDL specifies the abstract labelled-segment contract** — *a region exposes N named body programs split at a
+   declared mid-marker*. The concrete host materialization is left to Frontier UI; the standard never names a
+   concrete host class (#2074 rule 2).
+2. **The mid-marker is an in-region parse token consumed by the region walk, NOT a registered recipe `open`.**
+   It mints no second dispatch key `(open, regionName)` and raises no `ReservedDelimiterError`.
+
+**Accepted cost:** this is a standard-layer contract change. A region's single `.content` becomes a labelled map,
+so `.content` callers migrate to the named-program surface.
+
+**Lineage:** #2201 (operator, 2026-09-06; named body programs) · a reversible extension of the #2074 recipe model
+([custom-node-recipes](block-standard.md#custom-node-recipes)) · mirrors #2112's `children:'raw'` addition ·
+build carved as #3520.
+
 ### Guard / Gate vocabulary {#guard-gate}
 
 **Guard** gates a *transition*; **Gate** gates *presence*. Protocolize only the **provider +
