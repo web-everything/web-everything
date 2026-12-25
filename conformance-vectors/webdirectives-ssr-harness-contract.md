@@ -64,7 +64,8 @@ still read it, on a template without `type`. With both on one template, `type` d
 - `vectors` and `refusals` grade `is`. A renderer that reads `is` passes them as before. A renderer that does
   not read `is` reports them as skipped, never as passed.
 
-A `type` case is written the way the client writes the directive. The expected bytes are those of the `is` case:
+A `type` case is written the way the client writes the directive. The expected bytes are those of the `is` case. An
+`is` case that has no `type` form is named, with the reason, in `NOT_IN_TYPE_FORM` (none today):
 
 | Directive | `typeVectors` and `typeRefusals` | `vectors` and `refusals` |
 |---|---|---|

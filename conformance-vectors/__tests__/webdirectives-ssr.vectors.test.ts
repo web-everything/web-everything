@@ -21,6 +21,7 @@ import {
   djb2KeyHash,
   webdirectivesSsrSuite,
 } from '../index.js';
+import { NOT_IN_TYPE_FORM, typeForms } from '../webdirectives-ssr.vectors.js';
 
 describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
   it('the suite is well-formed', () => {
@@ -49,6 +50,7 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     for (const [older, typed] of [[vectors, typeVectors!], [refusals!, typeRefusals!]] as const) {
       const byId = new Map(typed.map((c) => [c.id, c]));
       for (const c of older) {
+        if (Object.prototype.hasOwnProperty.call(NOT_IN_TYPE_FORM, c.id)) continue;
         const id = c.id.replace('webdirectives-ssr/', 'webdirectives-ssr/type/');
         const { input, ...rest } = byId.get(id)!;
         const { input: olderInput, ...olderRest } = c;
@@ -107,7 +109,10 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
   });
 
   it('leaves the `is` lists as they were: 33 vectors and 32 refusals', () => {
-    expect([webdirectivesSsrSuite.vectors.length, webdirectivesSsrSuite.refusals!.length]).toEqual([33, 32]);
+    // Cases that have a twin; one named in `NOT_IN_TYPE_FORM` is not counted.
+    const twinned = (list: ReadonlyArray<{ readonly id: string }>) =>
+      list.filter((c) => !Object.prototype.hasOwnProperty.call(NOT_IN_TYPE_FORM, c.id)).length;
+    expect([twinned(webdirectivesSsrSuite.vectors), twinned(webdirectivesSsrSuite.refusals!)]).toEqual([33, 32]);
   });
 
   it('carries the key hash of the named-item case', () => {
@@ -120,6 +125,55 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     expect(v.input).toContain('type="if" is="for-each"');
     expect(v.expectedHtml.startsWith('<!-- control:if condition="show" -->')).toBe(true);
     expect(v.expectedHtml).not.toMatch(/\b(?:is|type)=|for-each/);
+  });
+
+  it('judges the spelling by the outer template, not by one inside it', () => {
+    const [older] = webdirectivesSsrSuite.vectors;
+    const input = '<template is="if" condition="a"><template type="unknown">{{a}}</template></template>';
+    const suite = { ...webdirectivesSsrSuite, typeRefusals: undefined };
+    expect(() => assertSsrWireSuite({ ...suite, typeVectors: [{ ...older, id: 'x', input }] })).toThrow(SsrWireSchemaError);
+    const refusal = { ...webdirectivesSsrSuite.refusals![0], id: 'y', input };
+    expect(() => assertSsrWireSuite({ ...webdirectivesSsrSuite, typeRefusals: [refusal] })).toThrow(SsrWireSchemaError);
+  });
+
+  it('gives every `is` case a `type` twin, or names it with a reason', () => {
+    const { vectors, refusals } = webdirectivesSsrSuite;
+    expect(typeForms(vectors).unlisted).toEqual([]);
+    expect(typeForms(refusals!).unlisted).toEqual([]);
+    const ids = [...vectors, ...refusals!].map((c) => c.id);
+    for (const [id, reason] of Object.entries(NOT_IN_TYPE_FORM)) {
+      expect(ids).toContain(id);
+      expect(reason.trim()).not.toBe('');
+      // Only a case that cannot be rewritten may be named: an ordinary one would lose its twin unseen.
+      expect(typeForms([...vectors, ...refusals!].filter((c) => c.id === id), {}).typed, id).toEqual([]);
+    }
+  });
+
+  it('does not throw for a source with no `type` form, and reports it until it is listed', () => {
+    const cases = [
+      { id: 'webdirectives-ssr/x/comment', input: '<!-- control:if condition="a" -->{{a}}<!-- /control:if -->' },
+      { id: 'webdirectives-ssr/x/no-entry', input: '<template is="toString">{{a}}</template>' },
+    ];
+    expect(typeForms(cases)).toEqual({ typed: [], unlisted: cases.map((c) => c.id) });
+    const listed = { [cases[0].id]: 'a comment directive', [cases[1].id]: 'no entry' };
+    expect(typeForms(cases, listed)).toEqual({ typed: [], unlisted: [] });
+  });
+
+  it('refuses a name it does not know, an unclosed template, and `is` beside `type`', () => {
+    const [older] = webdirectivesSsrSuite.vectors;
+    const [typed] = webdirectivesSsrSuite.typeVectors!;
+    const suite = { ...webdirectivesSsrSuite, typeRefusals: undefined };
+    for (const input of [
+      '<template is="nope">{{a}}</template>',
+      '<template is="">{{a}}</template>',
+      '<template is="if" condition="a"><p>{{a}}</p>',
+      '<template is="if" type="for-each" condition="a">{{a}}</template>',
+    ]) {
+      expect(() => assertSsrWireSuite({ ...suite, vectors: [{ ...older, input }] }), input).toThrow(SsrWireSchemaError);
+    }
+    for (const input of ['<template type="resource:loader">{{a}}</template>', '<template type="">{{a}}</template>']) {
+      expect(() => assertSsrWireSuite({ ...suite, typeVectors: [{ ...typed, input }] }), input).toThrow(SsrWireSchemaError);
+    }
   });
 
   it('holds each list to its own spelling', () => {
@@ -143,7 +197,7 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     }
   });
 
-  const directives = [...new Set(webdirectivesSsrSuite.vectors.map((v) => /<template is="([^"]+)"/.exec(v.input)![1]))];
+  const directives = [...new Set(webdirectivesSsrSuite.vectors.flatMap((v) => /^<template is="([^"]+)"/.exec(v.input)?.[1] ?? []))];
   it.each(directives)('every interpolating directive has a metacharacter escaping golden: %s', (directive) => {
     const vectors = webdirectivesSsrSuite.vectors.filter((v) => v.input.startsWith(`<template is="${directive}"`));
     const interpolating = vectors.filter((v) => /{{[^}]+}}/.test(v.input));

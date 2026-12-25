@@ -662,17 +662,30 @@ html`
 
   <h4 style="margin-top: 1.5rem;">Conditional Portaling (Disabled State)</h4>
   <p>
-    The <code>disabled</code> attribute renders content in-place instead of portaling:
+    The <code>disabled</code> attribute renders content in-place instead of portaling. The directive watches it, so a script
+    of the page turns the portal off and on. Needs the portal directive registered, as in "The Portal Directive" above;
+    without it the content is not shown. When the window crosses 768px the nav moves and keyboard focus inside it is lost;
+    the page should put it back:
   </p>
   {{ formatSelector("conditional-portal") }}
 {% highlight "html" %}
 <!-- Mobile: render inline. Desktop: portal to sidebar -->
-<!-- The attribute being present turns the portal off, whatever its value -->
-<template type="portal" target="sidebar" disabled>
+<portal-outlet id="sidebar"></portal-outlet>
+
+<template type="portal" target="sidebar">
   <nav class="table-of-contents">
     <!-- Same content, different render location based on viewport -->
   </nav>
 </template>
+
+<script type="module">
+  const mobile = window.matchMedia('(max-width: 768px)');
+  const portal = document.querySelector('template[type="portal"][target="sidebar"]');
+  // The attribute being present turns the portal off, whatever its value
+  const place = () => portal.toggleAttribute('disabled', mobile.matches);
+  mobile.addEventListener('change', place);
+  place();
+</script>
 {% endhighlight %}
   {{ jsxContent("conditional-portal") }}
 {% highlight "tsx" %}

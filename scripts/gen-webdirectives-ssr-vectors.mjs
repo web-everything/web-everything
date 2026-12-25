@@ -37,10 +37,22 @@ export async function projectVectors() {
   try {
     const mod = await import(`${tmp}?t=${Date.now()}`);
     // Validate before export — a malformed suite must never reach the committed JSON.
+    requireTypeForms(mod);
     return mod.assertSsrWireSuite(mod.webdirectivesSsrSuite);
   } finally {
     rmSync(tmp, { force: true });
   }
+}
+
+/** Stops when an `is` case has no `type` twin and `NOT_IN_TYPE_FORM` does not name it. */
+export function requireTypeForms({ webdirectivesSsrSuite: suite, typeForms }) {
+  const cases = [...suite.vectors, ...suite.refusals];
+  const missing = typeForms(cases).unlisted.map((id) => {
+    const { input } = cases.find((c) => c.id === id);
+    return `${id} (${/^\s*(<template\s+is="[^"]*"|<!--\s*[^\s>]*)/.exec(input)?.[1] ?? input.slice(0, 40)})`;
+  });
+  if (missing.length)
+    throw new Error(`no \`type\` form, so the JSON is not written: ${missing.join(', ')}. Add an entry, or name the case in NOT_IN_TYPE_FORM.`);
 }
 
 /** Stable, pretty JSON with a trailing newline — the on-disk form the drift test compares against. */
