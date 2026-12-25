@@ -194,6 +194,14 @@ for (const { path, modes } of MODE_PAGES) {
         for (const sibling of siblings) await expect(sibling).toBeHidden();
       }
 
+      // In each selector only the clicked tab is marked active: the scan below reads the colours that go with it.
+      const selectors = await page.locator('.mode-selector-container', { has: page.locator(`.mode-tab[data-mode="${mode}"]`) }).all();
+      for (const selector of selectors) {
+        const active = selector.locator('.mode-tab.active');
+        await expect(active).toHaveCount(1);
+        await expect(active).toHaveAttribute('data-mode', mode);
+      }
+
       const { violations } = await new AxeBuilder({ page })
         .include('.mode-selector-container')
         .withRules(['color-contrast'])
