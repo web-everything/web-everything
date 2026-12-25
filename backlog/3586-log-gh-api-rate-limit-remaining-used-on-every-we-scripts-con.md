@@ -2,9 +2,7 @@
 bornAs: xmxeiz2
 kind: task
 parent: "3573"
-status: closed
-closedReason: wont-do
-dateClosed: "2026-12-24"
+status: open
 blockedBy: ["3573"]
 scope: ["we:scripts/conveyor/infra-blocked.mjs"]
 dateOpened: "2026-09-07"
@@ -29,6 +27,6 @@ Ratified by #3573 (fork c, instrument first): on every we:scripts/conveyor/infra
    remaining`/`.used`) and requests no new scope or auth surface — matching #3573's "cheap, no auth-surface
    change" premise for fork (c); the PR body names the exact log line shape chosen.
 
-## Closed 2026-12-24 (backlog review)
+## Reopened 2026-12-24 (check after review)
 
-The data asked by ratified decision 3573 is read by the health probes (we:scripts/conveyor/health-smells/gh-graphql-budget.mjs and the core rate-limit probe); open item 8406 carries measuring calls per hour.
+Reopened: the card was closed on the health probes, but the per-call logging that decision 3573 ratified is not in the retry loop of we:scripts/conveyor/infra-blocked.mjs.

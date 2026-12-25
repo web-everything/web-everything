@@ -21,3 +21,7 @@ we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs (added by 
 ## Resolved 2026-12-24 (backlog review)
 
 Same failing test as 4111; we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs has since been reworked (not re-run here).
+
+## Evidence 2026-12-24 (check after review)
+
+Run on main at ea17f9b2: we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs with the integration config, 4 of 4 passed, including "A1: fix-dispatch restarts within one tick on boot-HEAD drift from a sibling daemon self-syncing first (I-15)" and "A2: a mid-tick stale-main refusal re-syncs and restarts within the SAME tick (I-18)". Main CI was green.

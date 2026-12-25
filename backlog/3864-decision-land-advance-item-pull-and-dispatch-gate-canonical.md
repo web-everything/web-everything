@@ -2,10 +2,13 @@
 bornAs: xpr4wwh
 kind: decision
 parent: "3383"
-status: open
+status: resolved
 relatedTo: ["3720", "3722", "3807", "3609", "3727"]
 scope: ["we:scripts/operations/land-advance-gate.mjs", "we:scripts/operations/land-advance-items.mjs", "we:scripts/operations/land-advance-items-io.mjs", "we:scripts/operations/land-advance-cli.mjs"]
 dateOpened: "2026-09-21"
+dateResolved: "2026-12-24"
+graduatedTo: none
+codifiedIn: one-off
 preparedDate: "2026-09-21"
 tags: []
 ---
@@ -106,3 +109,7 @@ Authored on the prototype branch (`origin/lane/mechanical-dispatcher`) as `xs340
 ## Step 0 re-plan (2026-09-22)
 
 Resolve this card when #3865 and #3856 have landed: that is when the tests its Done-when names exist on main. #3865 no longer waits on this card.
+
+## Resolved 2026-12-24 (backlog review)
+
+The operator ratified all four forks on 2026-09-22; the two items it waited for are resolved and its three test files pass on main.
