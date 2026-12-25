@@ -25,6 +25,7 @@ import {
   isDrainComplete,
   pendingWarnOnlyRoutes,
   ELEVENTY_ORIGIN,
+  routeAnswerProblem,
 } from './sitemap-routes';
 
 // Hit the WE-docs origin directly (11ty :8080), not the Vite dev server (:3000) whose root serves the demo
@@ -42,7 +43,10 @@ for (const path of gatedRoutes()) {
   const route = { path };
 
   test(`WE-docs a11y · ${route.path} ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }, testInfo) => {
-    await page.goto(route.path, { waitUntil: 'domcontentloaded' });
+    const resp = await page.goto(route.path, { waitUntil: 'domcontentloaded' });
+    // An error page would pass axe. Warn-only routes fail here too: there is no page to warn about.
+    const problem = routeAnswerProblem(route.path, resp?.status());
+    expect(problem, problem ?? '').toBeNull();
 
     const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
 
@@ -78,8 +82,8 @@ for (const path of gatedRoutes()) {
 // than let the milestone rot. Until then it asserts the count of warn-only routes still to drain (green).
 //
 // Reads the freshly-DERIVED set directly (not gatedRoutes(), whose fetch-fail fallback == ENFORCED_ROUTES
-// would look drained). A sitemap-fetch failure yields an empty derived set → treated as NOT-drained
-// (indeterminate), so a server hiccup can never false-fire the trigger.
+// would look drained). No site at the origin yields an empty derived set → treated as NOT-drained
+// (indeterminate); a site that answers badly makes the read throw. Neither can false-fire the trigger.
 test('WE-docs a11y · #867 drain trigger — flip to enforce-by-default when the ratchet drains', async () => {
   const derived = deriveScopeCRoutes(fetchSitemapPaths());
   const pending = pendingWarnOnlyRoutes(derived);
