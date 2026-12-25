@@ -1,13 +1,17 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { decideSetLabel, runReviewLabelCli, buildVerdictComment, defaultReadHumanOnlyHold, reassertHumanClearance, isHumanSurfacePark, HUMAN_SURFACE_REPARK_RE, buildMechanicalHandoffMarker, withdrawParkOnLiveClearance } from '../review-set-label.mjs';
+import { evaluatePrGates } from '../lib/merge-gate-ci.mjs';
+import { computeNetDiffSignals, readDrainAcceptance } from '../merge-ai-prs.mjs';
+import { decideSetLabel, runReviewLabelCli, buildVerdictComment, defaultReadHumanOnlyHold, defaultReadTestGamingHold, reassertHumanClearance, isHumanSurfacePark, HUMAN_SURFACE_REPARK_RE, buildMechanicalHandoffMarker, withdrawParkOnLiveClearance } from '../review-set-label.mjs';
 import { buildHumanSurfaceReparkComment } from '../conveyor/human-surface-repark.mjs';
 import { buildClearedHumanMarker, buildReviewedShaMarker } from '../lib/review-escalation.mjs';
+import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { renderRedTeamComment } from '../operations/review-extra-seats.mjs';
-import { CONFIRMED_BREAKS_DEFAULTS, readRedTeamDisposition, redTeamGateMarker, redTeamRulingNeeded } from '../lib/red-team-gate.mjs';
+import { CONFIRMED_BREAKS_DEFAULTS, GATE_OUTCOMES,readRedTeamDisposition, redTeamGateMarker, redTeamRulingNeeded } from '../lib/red-team-gate.mjs';
 const head = 'a'.repeat(40);
 const labels = ['review:accepted', 'ready-to-merge'];
 const clearance = { author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(head)}\n${buildClearedHumanMarker('operator')}` };
@@ -260,5 +264,234 @@ describe('clear-human CLI hold ceremony', () => {
     const r = run(false, ['review:human']);
     expect(r.exitCode).toBe(0);
     expect(r.readHumanOnlyHold).not.toHaveBeenCalled();
+  });
+});
+
+// The merge gate's test-gaming hold, on a PR with no review:human. Real git and the real default reader; only the
+// GitHub answers are made up. The shape follows a PR that rightly deletes six test files and was already accepted.
+describe('clear-human on a test-gaming hold', () => {
+  const deleted = ['integration/a.test.ts', 'unit/a/a.test.ts', 'unit/a/b.test.ts', 'unit/a/c.test.ts', 'unit/a/d.test.ts', 'unit/b/e.test.ts']
+    .map(p => `blocks/__tests__/${p}`);
+  let dir;
+  const git = (...args) => String(execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, env: { ...process.env, GIT_DIR: undefined }, stdio: 'pipe' })).trim();
+  const commit = (message) => { git('add', '-A'); git('commit', '-qm', message); return git('rev-parse', 'HEAD'); };
+  const write = (path, text) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
+  let removing, keeping;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'gaming-hold-'));
+    git('init', '-q', '-b', 'main');
+    for (const path of deleted) write(path, `it('${path}', () => {});\n`);
+    write('src/a.js', 'export const a = 1;\n');
+    commit('base');
+    git('remote', 'add', 'origin', dir);
+    git('checkout', '-qb', 'lane/x');
+    write('src/a.js', 'export const a = 2;\n');
+    keeping = commit('source only');
+    for (const path of deleted) rmSync(join(dir, path));
+    removing = commit('remove tests');
+    vi.stubEnv('GIT_DIR', join(dir, '.git'));
+    vi.stubEnv('WE_VERDICT_LEDGER_DIR', join(dir, 'ledger'));
+    vi.stubEnv('WE_VERDICT_LEDGER_STORE', '');
+    vi.stubEnv('WE_VERDICT_LEDGER_BOARD', '');
+  });
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
+
+  const accepted = ['ready-to-merge', 'review:accepted'];
+  const read = (headSha, extra = {}) => defaultReadTestGamingHold({ headSha, headRefName: 'lane/x', labels: accepted, comments: [], cwd: dir, ...extra });
+  const human = { login: 'chalbert', type: 'User' };
+
+  // The review's own record that its acceptance covers one head.
+  const acceptedAt = head => ({ author: { login: 'web-everything' }, body: buildReviewedShaMarker(head) });
+
+  function ceremony({ headSha, prLabels = accepted, comments = [acceptedAt(headSha)], thread = comments, later = null, identity = human, heads = [], to = 'clear-human', extra = {} }) {
+    const posted = [];
+    let reads = 0;
+    const provider = {
+      currentRepo: () => 'o/n', name: 'stub',
+      readPostingIdentity: () => identity,
+      readPrState: () => ({ state: 'OPEN', headRefOid: heads.length ? heads.shift() : headSha, headRefName: 'lane/x', baseRefName: 'main', labels: prLabels, comments, body: '', ...(reads++ ? later?.() : null) }),
+      readComments: () => thread, readLabels: () => prLabels,
+      setLabels: vi.fn(), postComment: vi.fn((_r, _n, body) => posted.push({ author: { login: 'chalbert' }, body })),
+    };
+    const chunks = [];
+    const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let exitCode = 0;
+    try {
+      runReviewLabelCli({ argv: ['7', '--repo=o/n', `--to=${to}`, '--actor=operator', '--reason=the tests went with the code', ...(to === 'clear-human' ? [`--expect-head=${headSha}`] : [])], allowClearHuman: true, defaultActor: 'test', usage: 'test', provider, buildComment: buildVerdictComment, successResult: o => ({ ok: true, ...o }), refusalResult: ({ decision }) => ({ error: decision.reason }), emit: s => chunks.push(s), readGrantScope: () => null, ...extra });
+    } catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
+    finally { exit.mockRestore(); stderr.mockRestore(); }
+    return { provider, posted, exitCode, payload: JSON.parse(chunks.join('') || '{}') };
+  }
+  const nothingWritten = r => {
+    expect(r.provider.setLabels).not.toHaveBeenCalled();
+    expect(r.provider.postComment).not.toHaveBeenCalled();
+  };
+
+  // What the gate itself says about one head, from the thread it would read.
+  function gate(headSha, comments, prLabels = accepted) {
+    const exec = (cmd, args, opts) => execFileSync(cmd, args, { cwd: dir, ...opts });
+    const view = (cmd, args, opts) => (cmd === 'gh' ? JSON.stringify({ headRefOid: headSha, headRefName: 'lane/x', comments }) : exec(cmd, args, opts));
+    const out = evaluatePrGates({
+      repo: 'o/n', pr: { number: 7, labels: prLabels, commits: [], body: 'b', headRefOid: headSha, baseRefName: 'main' },
+      defaultBranch: 'main', pinnedHead: { sha: headSha }, gatePaths: { files: ['src/a.js'] },
+      netSignals: computeNetDiffSignals({ exec, rev: headSha }),
+      acceptance: readDrainAcceptance({ pr: 7, repo: 'o/n', cwd: dir, local: true, exec: view, readComments: () => comments }),
+    });
+    return Object.fromEntries(out.results.map(x => [x.id, x]));
+  }
+
+  it('clears the label-less accepted PR, and the gate then passes that head', () => {
+    const before = gate(removing, [acceptedAt(removing)]);
+    expect(before['test-gaming']).toMatchObject({ status: 'hold', reason: expect.stringContaining('test-file-removed') });
+    expect(before['review-acceptance'].status).toBe('pass');
+    const r = ceremony({ headSha: removing });
+    expect(r.exitCode).toBe(0);
+    expect(r.provider.setLabels).toHaveBeenCalledWith('o/n', '7', expect.objectContaining({ add: 'review:accepted' }));
+    expect(r.posted[0].body).toContain(buildReviewedShaMarker(removing));
+    expect(r.posted[0].body).toContain(buildClearedHumanMarker('operator'));
+    const after = gate(removing, [acceptedAt(removing), ...r.posted]);
+    expect(after['test-gaming']).toMatchObject({ status: 'pass', reason: 'tampering human-cleared at this head' });
+    expect(after['review-acceptance'].status).toBe('pass');
+  });
+  const sendBack = head => [
+    { author: { login: 'web-everything' }, body: renderRedTeamComment({
+      pr: 7, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
+      findings: [{ summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'broken', file: 'src/a.js', line: 1, confirmedByRecheck: true }],
+    }) },
+    { author: { login: 'web-everything' }, body: redTeamGateMarker(7, head, GATE_OUTCOMES.SENT_BACK) },
+  ];
+  it.each([
+    ['no review label at all', () => ({ prLabels: ['ready-to-merge'] })],
+    ['review:changes', () => ({ prLabels: ['ready-to-merge', 'review:changes'] })],
+    ['review:changes beside review:accepted', () => ({ prLabels: [...accepted, 'review:changes'] })],
+    ['a red-team send-back at this head', () => ({ comments: [acceptedAt(removing), ...sendBack(removing)] })],
+  ])('refuses the test-gaming hold with %s, writing nothing', (_name, state) => {
+    expect(read(removing, { labels: ['ready-to-merge'] })).toBe(true);
+    const r = ceremony({ headSha: removing, ...state() });
+    expect(r.exitCode).toBe(1);
+    expect(r.payload.error).toContain('the review has to accept this head first');
+    nothingWritten(r);
+  });
+  it.each([
+    ['an acceptance of an older head', () => [acceptedAt(keeping)]],
+    ['no reviewed-sha record', () => []],
+    ['a reviewed-sha record from an untrusted author', () => [{ author: { login: 'someone' }, body: buildReviewedShaMarker(removing) }]],
+  ])('refuses the test-gaming hold with review:accepted and %s', (_name, comments) => {
+    expect(gate(removing, comments())['review-acceptance'].status).toBe('hold');
+    const r = ceremony({ headSha: removing, comments: comments() });
+    expect(r.exitCode).toBe(1);
+    expect(r.payload.error).toContain('the review has to accept this head first');
+    nothingWritten(r);
+  });
+  const filler = () => Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({ author: { login: 'someone' }, body: `note ${i}` }));
+  it('finds the acceptance of this head past the first page of comments', () => {
+    const page = filler();
+    expect(ceremony({ headSha: removing, comments: page, thread: [...page, acceptedAt(removing)] }).exitCode).toBe(0);
+  });
+
+  // What can arrive between the first read and the write. Each must leave the PR as it is.
+  const arrivals = () => [
+    ['review:changes replaces review:accepted', { labels: ['ready-to-merge', 'review:changes'] }],
+    ['review:changes beside review:accepted', { labels: [...accepted, 'review:changes'] }],
+    ['review:changes beside a new review:human', { labels: [...accepted, 'review:changes', 'review:human'] }],
+    ['review:accepted is removed', { labels: ['ready-to-merge'] }],
+    ['a red-team send-back', { comments: [acceptedAt(removing), ...sendBack(removing)] }],
+    ['a newer acceptance of another head', { comments: [acceptedAt(removing), acceptedAt(keeping)] }],
+    ['a new head', { headRefOid: keeping }],
+  ];
+  const ledger = () => ({ appendLedgerVerdict: vi.fn(() => ({ ok: true })), appendApproval: vi.fn(() => ({ ok: true })) });
+  it.each(arrivals().map(([name], i) => [name, i]))('writes nothing when %s arrives after the first read', (_name, i) => {
+    const writers = ledger();
+    const r = ceremony({ headSha: removing, later: () => arrivals()[i][1], extra: writers });
+    expect(r.exitCode).not.toBe(0);
+    nothingWritten(r);
+    expect(writers.appendLedgerVerdict).not.toHaveBeenCalled();
+  });
+  it.each(arrivals().map(([name], i) => [name, i]))('leaves the PR alone when %s arrives during the ledger write', (_name, i) => {
+    let arrived = false;
+    const writers = ledger();
+    writers.appendApproval.mockImplementation(() => { arrived = true; return { ok: true }; });
+    const r = ceremony({ headSha: removing, later: () => (arrived ? arrivals()[i][1] : null), extra: writers });
+    expect(writers.appendApproval).toHaveBeenCalled();
+    expect(r.exitCode).not.toBe(0);
+    nothingWritten(r);
+  });
+  it('names both holds when the round-cap ruling and the test-gaming hold are cleared together', () => {
+    expect(decideSetLabel({ to: 'clear-human', currentLabels: accepted, testGamingHold: true, acceptanceStillCoversHead: true, redTeamRulingHold: true }).reason)
+      .toMatch(/test-gaming hold.*red-team round-cap ruling/);
+  });
+  it('holds the next head again, and can clear it only as a new act', () => {
+    const first = ceremony({ headSha: removing });
+    write('src/a.js', 'export const a = 3;\n');
+    const next = commit('another change');
+    expect(gate(next, first.posted)['test-gaming'].status).toBe('hold');
+    expect(read(removing, { comments: first.posted })).toBe(false);
+    expect(read(next, { comments: first.posted })).toBe(true);
+  });
+  it('refuses a PR that deletes no test, writing nothing', () => {
+    git('checkout', '-qB', 'lane/x', keeping);
+    const r = ceremony({ headSha: keeping });
+    expect(r.exitCode).toBe(1);
+    expect(r.payload.error).toContain('nothing to clear');
+    nothingWritten(r);
+  });
+  it('refuses when the diff cannot be read', () => {
+    const r = ceremony({ headSha: 'b'.repeat(40) });
+    expect(r.exitCode).toBe(1);
+    nothingWritten(r);
+  });
+  it.each([
+    ['the diff command fails', () => { throw new Error('boom'); }],
+    ['the diff is cut short', text => text.slice(0, text.length - 40)],
+    ['the diff is empty', () => ''],
+  ])('refuses when %s', (_name, damage) => {
+    const exec = (cmd, args, opts) => {
+      const out = execFileSync(cmd, args, opts);
+      // Only the patch text itself, not the numstat read that resolves the basis.
+      return args.includes('diff') && args.includes('--src-prefix=a/') ? damage(String(out)) : out;
+    };
+    expect(read(removing)).toBe(true);
+    expect(read(removing, { exec })).toBe(false);
+  });
+  it('refuses a head that is not a full commit id', () => expect(read('lane/x')).toBe(false));
+  it('counts a clearance of the head only beside review:accepted, as the gate does', () => {
+    const cleared = [{ author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(removing)}\n${buildClearedHumanMarker('operator')}` }];
+    expect(read(removing, { comments: cleared })).toBe(false);
+    expect(read(removing, { comments: cleared, labels: ['ready-to-merge'] })).toBe(true);
+  });
+  it('writes nothing when the head moves during the clearance', () => {
+    const r = ceremony({ headSha: removing, heads: [removing, keeping] });
+    expect(r.exitCode).not.toBe(0);
+    nothingWritten(r);
+  });
+  it('refuses an actor who is not an allowlisted human, before reading the diff', () => {
+    const readTestGamingHold = vi.fn(() => true);
+    const r = ceremony({ headSha: removing, identity: { login: 'web-everything', type: 'User' }, extra: { readTestGamingHold } });
+    expect(r.exitCode).toBe(2);
+    expect(readTestGamingHold).not.toHaveBeenCalled();
+    nothingWritten(r);
+  });
+  it.each([
+    ['a review:human PR', 'clear-human', ['review:human']],
+    ['another verdict', 'accepted', ['review:pending']],
+  ])('does not ask for the test-gaming hold on %s', (_name, to, prLabels) => {
+    const readTestGamingHold = vi.fn(() => true);
+    const r = ceremony({ headSha: removing, to, prLabels, extra: { readTestGamingHold, fileApprovalPrevention: vi.fn(), findFiledApprovalPrevention: () => null } });
+    expect(r.exitCode).toBe(0);
+    expect(readTestGamingHold).not.toHaveBeenCalled();
+  });
+  it('leaves the workflow hold as it was', () => {
+    const readTestGamingHold = vi.fn(() => false);
+    const r = ceremony({ headSha: keeping, extra: { readHumanOnlyHold: () => true, readTestGamingHold } });
+    expect(r.exitCode).toBe(0);
+    expect(readTestGamingHold).not.toHaveBeenCalled();
+  });
+  it('changes only the clear-human decision', () => {
+    expect(decideSetLabel({ to: 'clear-human', currentLabels: accepted, testGamingHold: true, acceptanceStillCoversHead: true })).toMatchObject({ allowed: true, addLabel: 'review:accepted', reason: expect.stringContaining('re-run the merge-gate check') });
+    expect(decideSetLabel({ to: 'clear-human', currentLabels: accepted, testGamingHold: true })).toMatchObject({ allowed: false, addLabel: '' });
+    for (const to of ['accepted', 'changes', 'restamp']) {
+      expect(decideSetLabel({ to, currentLabels: accepted, testGamingHold: true })).toEqual(decideSetLabel({ to, currentLabels: accepted }));
+    }
   });
 });

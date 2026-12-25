@@ -86,7 +86,8 @@ function testCodeInUse(imports, homes) {
 }
 
 /**
- * Every import between two homes, sorted. An untracked file without a home is left out: it gets one when it is added.
+ * Every import between two homes, sorted. An untracked file without a home is left out: it gets one when it is added. One
+ * with two homes is a failure at that file, like a tracked one.
  * @param {{tracked: string[], untracked?: string[], readText: (path: string) => string|null, map: object}} input
  *   `readText` gives null for a listed file that is not there
  * @returns {{from: string, to: string, pair: string, test: boolean, way: string[], line: number}[]}
@@ -106,7 +107,9 @@ export function collectEdges({ tracked, untracked = [], readText, map }) {
   const used = [...new Set(imports.flatMap(({ from, to }) => [from, to]))];
   const homes = homesOf(used.filter((path) => !loose.has(path)), map);
   for (const path of used.filter((file) => loose.has(file))) {
-    try { homes.set(path, classify([path], map).files[0].destination); } catch { /* no home yet */ }
+    try { homes.set(path, classify([path], map).files[0].destination); } catch (error) {
+      if (!error.message.startsWith('Unclassified path: ')) at(path, () => { throw error; });
+    }
   }
 
   const ways = testCodeInUse(imports, homes);
@@ -147,6 +150,7 @@ function parseAllowlist(text) {
  * Compare today's imports with the list, and the list with the one on main.
  * @param {{edges: object[], pairs: Record<string, string[]>, mainPairs: Record<string, string[]>|null}} input
  *   `mainPairs` is null when main has no list yet
+ *   `files` of a finding: the other files whose change can cause it, so that a run limited to one of them fails too
  * @returns {{kind: string, file: string, files?: string[], message: string}[]}
  */
 export function checkEdges({ edges, pairs, mainPairs }) {
@@ -163,12 +167,14 @@ export function checkEdges({ edges, pairs, mainPairs }) {
         + `${ALLOWLIST_PATH}: that list can only shrink. If a file has the wrong home, correct ${OWNERSHIP_PATH}. `
         + 'A comment or text that looks like an import counts too; reword it.'
         + (edge.way.length ? ` This test code counts because other code imports it: ${[...edge.way, edge.from].join(' > ')}.` : ''),
-        edge.way.length ? { files: edge.way } : {});
+        { files: [...edge.way, edge.to, OWNERSHIP_PATH, ALLOWLIST_PATH] });
     }
     for (const entry of listed) {
       if (!present.has(entry)) {
-        add('constellation-boundary-stale', entry.split(SEPARATOR)[0],
-          `${ALLOWLIST_PATH} still lists "${entry}" under "${pair}", but that import is gone. Remove the entry (#5482).`);
+        const [from, to] = entry.split(SEPARATOR);
+        add('constellation-boundary-stale', from,
+          `${ALLOWLIST_PATH} still lists "${entry}" under "${pair}", but that import is gone. Remove the entry (#5482).`,
+          { files: [to, OWNERSHIP_PATH, ALLOWLIST_PATH] });
       }
     }
     if (listed.some((entry, i) => i > 0 && byText(listed[i - 1], entry) >= 0)) {

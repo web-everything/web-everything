@@ -15,6 +15,7 @@
 // warn-only would silently un-earn the 10 build-blocking routes — the broken alternative.
 
 import { execFileSync } from 'node:child_process';
+import type { Page, Request } from '@playwright/test';
 
 /** WCAG tag set the gate asserts against (WCAG 2.0 + 2.1, levels A + AA). */
 export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] as const;
@@ -135,6 +136,61 @@ const SITEMAP_MAX_BYTES = 64 * 1024 * 1024;
 /** curl's arguments for the sitemap. The site is local, so no proxy: a dead one would look like "no site". */
 export const sitemapCurlArgs = (url: string): string[] => ['-fsS', '--noproxy', '*', '--max-time', '10', url];
 
+/** The sitemap standard's limit on the entries of one file. */
+const SITEMAP_MAX_ENTRIES = 50_000;
+
+/** One `<url>` at the current position: nothing but its own simple fields, each one closed. */
+const SITEMAP_ENTRY = /\s*<url>((?:\s*<(loc|lastmod|changefreq|priority)>[^<]*<\/\2>)*)\s*<\/url>/y;
+
+/** True when only white space is left from the current position. */
+const ONLY_SPACE_LEFT = /\s*$/y;
+
+/**
+ * The pathname of every entry of a sitemap, read one entry at a time. It is strict on purpose: the file
+ * is this site's own build, so anything it does not expect is a fault, and a skipped entry would be a page
+ * that is not checked without anyone knowing. Every `<url>` gives exactly one address, or this throws.
+ */
+export function parseSitemap(xml: string, url: string): string[] {
+  const fail = (why: string) => new Error(`[a11y routes] ${url} ${why}`);
+  const whole = xml.trimEnd();
+  const head = /^\s*(?:<\?xml[^>]*\?>\s*)?<urlset(?:\s[^>]*)?>/.exec(whole);
+  if (!head || !whole.endsWith('</urlset>')) {
+    throw fail(`is empty, not a sitemap or cut off (${xml.length} characters)`);
+  }
+  const body = whole.slice(0, -'</urlset>'.length);
+  const paths: string[] = [];
+  let position = head[0].length;
+  const place = (): string => {
+    const start = position + Math.max(body.slice(position).search(/\S/), 0);
+    const line = body.slice(0, start).split('\n').length;
+    return `entry ${paths.length + 1}, line ${line}: ${JSON.stringify(body.slice(start, start + 120))}`;
+  };
+  for (;;) {
+    ONLY_SPACE_LEFT.lastIndex = position;
+    if (ONLY_SPACE_LEFT.test(body)) break;
+    SITEMAP_ENTRY.lastIndex = position;
+    const entry = SITEMAP_ENTRY.exec(body);
+    if (!entry) throw fail(`has a broken entry (${place()})`);
+    if (paths.length === SITEMAP_MAX_ENTRIES) {
+      throw fail(`lists more than ${SITEMAP_MAX_ENTRIES} pages, the most one sitemap may hold`);
+    }
+    const parts = entry[1].split('<loc>');
+    if (parts.length !== 2) throw fail(`has an entry with ${parts.length - 1} addresses instead of one (${place()})`);
+    const address = parts[1].slice(0, parts[1].indexOf('</loc>'));
+    let path: string;
+    try {
+      path = new URL(address).pathname;
+    } catch {
+      path = address;
+    }
+    if (!path.startsWith('/')) throw fail(`has an entry without a usable address (${place()})`);
+    paths.push(path);
+    position = SITEMAP_ENTRY.lastIndex;
+  }
+  if (!paths.length) throw fail('lists no page');
+  return paths;
+}
+
 /**
  * Fetch /sitemap.xml from the running dev origin and return its `<loc>` pathnames. Uses the same
  * HTTP origin the Playwright lane already hits (the dev server is up via playwright.config `webServer`).
@@ -173,19 +229,7 @@ export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN, maxBytes = SITEMAP_M
       : stderr?.trim() || message;
     throw new Error(`[a11y routes] could not read ${url}: ${why}`);
   }
-  const paths = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => {
-    try {
-      return new URL(m[1]).pathname;
-    } catch {
-      return m[1];
-    }
-  });
-  if (!xml.trimEnd().endsWith('</urlset>') || !paths.some((p) => p.startsWith('/'))) {
-    throw new Error(
-      `[a11y routes] ${url} is empty, not a sitemap or cut off (${xml.length} characters, ${paths.length} <loc> entries)`,
-    );
-  }
-  return paths;
+  return parseSitemap(xml, url);
 }
 
 /**
@@ -198,16 +242,75 @@ export function gatedRoutes(origin?: string): string[] {
 }
 
 /**
- * Why a gated route's answer is not a page to check, or null when it is one. Both live gates call this:
- * an error page has a title and a language, so the accessibility rules alone would pass it.
+ * Why a gated route's answer is not its own page to check, or null when it is. Both live gates call this:
+ * an error page, or another page reached by a redirect, can pass the accessibility rules. `finalUrl` is
+ * the address that answered, after any redirect. The fragment is not compared: it is a place on the same page,
+ * and a page may set its own.
  */
-export function routeAnswerProblem(path: string, status: number | undefined): string | null {
-  if (status !== undefined && status < 400) return null;
-  const got = status === undefined ? 'gives no answer' : `answers ${status}`;
-  const next = ENFORCED_ROUTES.has(path)
-    ? 'If the page was removed or renamed on purpose, change its line in ENFORCED_ROUTES in tests/a11y/sitemap-routes.ts.'
-    : 'The sitemap lists it, so the sitemap and the site disagree.';
-  return `${path} ${got}. ${next}`;
+export function routeAnswerProblem(
+  path: string,
+  status: number | undefined,
+  finalUrl: string | undefined,
+  origin = ELEVENTY_ORIGIN,
+): string | null {
+  if (status === undefined || finalUrl === undefined) return `${path} gives no answer. Look at the server.`;
+  if (status === 404 || status === 410) {
+    const next = ENFORCED_ROUTES.has(path)
+      ? 'If the page was removed or renamed on purpose, change its line in ENFORCED_ROUTES in tests/a11y/sitemap-routes.ts.'
+      : 'The sitemap lists it, so the sitemap and the site disagree.';
+    return `${path} answers ${status}. ${next}`;
+  }
+  if (status >= 400) {
+    return `${path} answers ${status}. The site failed to serve it; the route list is not what to change.`;
+  }
+  const final = new URL(finalUrl);
+  final.hash = '';
+  const expectedOrigin = new URL(origin).origin;
+  if (final.href === `${expectedOrigin}${path}`) return null;
+  const target = final.href.startsWith(`${expectedOrigin}/`) ? final.href.slice(expectedOrigin.length) : final.href;
+  return `${path} redirects to ${target}, so its own page was not checked.`;
+}
+
+/** How long after `load` the address is read: time for a meta refresh of 0 or a redirect script to act. */
+export const ROUTE_SETTLE_MS = 500;
+
+/** The longest wait for a quiet network after that. What is still open then is a fault, EventSource excepted. */
+export const ROUTE_QUIET_LIMIT_MS = 15_000;
+
+/**
+ * Check both the navigation response and the loaded page: browser redirects can change only the latter.
+ * It waits for `load`, then ROUTE_SETTLE_MS, then for a quiet network up to ROUTE_QUIET_LIMIT_MS, so that
+ * components loaded after `load` are in before the gates look. A request that is still open at that limit
+ * fails the page, by name: a component module that never arrives gives no other sign. An EventSource stays
+ * open by design. A redirect that has not changed the address by the end of these waits is not seen.
+ */
+export async function navigateGatedRoute(
+  page: Pick<Page, 'goto' | 'url' | 'waitForTimeout' | 'waitForLoadState' | 'on'>,
+  path: string,
+  origin = ELEVENTY_ORIGIN,
+): Promise<string | null> {
+  // Listening starts before the navigation, so that no request of this page is missed.
+  const open = new Set<Request>();
+  page.on('request', (request) => open.add(request));
+  page.on('requestfinished', (request) => open.delete(request));
+  page.on('requestfailed', (request) => open.delete(request));
+  const response = await page.goto(new URL(path, origin).href, { waitUntil: 'load' });
+  await page.waitForTimeout(ROUTE_SETTLE_MS);
+  let quiet = true;
+  await page.waitForLoadState('networkidle', { timeout: ROUTE_QUIET_LIMIT_MS }).catch((error: Error) => {
+    if (error.name !== 'TimeoutError') throw error;
+    quiet = false;
+  });
+  // A redirect is reported as one, whatever is still loading.
+  const problem =
+    routeAnswerProblem(path, response?.status(), response?.url(), origin) ??
+    routeAnswerProblem(path, response?.status(), page.url(), origin);
+  if (problem || quiet) return problem;
+  const waiting = [...open]
+    .filter((request) => request.resourceType() !== 'eventsource')
+    // Without the query, which can carry what a log should not.
+    .map((request) => request.url().split('?')[0]);
+  return waiting.length ? `${path} was still loading at the limit: ${waiting.join(', ')}` : null;
 }
 
 /**

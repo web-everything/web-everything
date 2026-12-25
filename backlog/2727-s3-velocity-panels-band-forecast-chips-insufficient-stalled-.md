@@ -5,7 +5,7 @@ size: 5
 parent: "2705"
 status: open
 blockedBy: ["2721", "2686", "2719"]
-scope: ["plateau-app:src/feature-tracker/velocity.ts", "plateau-app:src/feature-tracker/velocity.css"]
+scope: ["plateau-app:src/feature-tracker/velocity.ts", "plateau-app:src/feature-tracker/velocity.css", "plateau-app:src/feature-tracker/velocity.test.ts", "plateau-app:src/feature-tracker/forecast.ts", "plateau-app:src/feature-tracker/forecast.test.ts", "plateau-app:src/feature-tracker/burnup.ts", "plateau-app:src/feature-tracker/burnup.css", "plateau-app:tools/live-adapters/adapters/backlog.mjs"]
 dateOpened: "2026-07-27"
 tags: []
 ---

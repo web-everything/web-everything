@@ -4,14 +4,14 @@ kind: story
 size: 5
 parent: "1226"
 status: open
-scope: ["we:reports/"]
+scope: ["we:reports/", "we:scripts/parity-conformance.mjs", "fui:plugs/webtheme/conformanceHarness.ts"]
 dateOpened: "2026-12-25"
 tags: []
 ---
 
 # Compare the five design-system flavours with the real systems by picture and structure
 
-1226 closed with a gap list per target (shadcn, Material, Ant, Carbon, Fluent), but parity was only checked by resolving token values to component slots, never by comparing pictures or structure with the real system. Run that comparison (fuzzy pixel plus structural diff) for each flavour with we:scripts scoring as the base, and add what it finds to each gap list under we:reports/.
+The earlier child items of 1226 are resolved, with a gap list per target (shadcn, Material, Ant, Carbon, Fluent); 1226 stays open until this comparison, because parity was only checked by resolving token values to component slots, never by comparing pictures or structure with the real system. Run that comparison (fuzzy pixel plus structural diff) for each flavour with we:scripts scoring as the base, and add what it finds to each gap list under we:reports/.
 
 ## Acceptance
 
@@ -32,3 +32,7 @@ tags: []
 5. **Identity scoping**: n/a: none.
 6. **State over time**: each result records the version of the real system it was compared with.
 7. **Who wrote it**: n/a: none.
+
+## Where it is built
+
+The capture and comparison live in Frontier UI (fui:plugs/webtheme/), and Web Everything reads the verdict (we:scripts/parity-conformance.mjs), following we:docs/agent/platform-decisions.md#reproduction-conformance. All five gap reports under we:reports/ are outputs. Today the script scores token roles, covers three flavours by default and passes when Frontier UI is missing; the comparison must cover all five and fail when it cannot run.

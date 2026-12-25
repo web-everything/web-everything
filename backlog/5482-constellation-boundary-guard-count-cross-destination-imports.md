@@ -3,10 +3,12 @@ bornAs: x3xrhfl
 kind: story
 size: 3
 parent: "5488"
-status: open
+status: resolved
 blockedBy: ["5481"]
 scope: ["we:scripts/check-standards-rules.mjs", "we:scripts/check-standards.mjs", "we:scripts/lib/constellation-boundary.mjs", "we:scripts/lib/__tests__/constellation-boundary.test.mjs", "we:config/constellation-boundary-allowlist.json"]
 dateOpened: "2026-10-08"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: []
 ---
 
@@ -31,6 +33,14 @@ Add a check:standards rule that reads the ownership map and counts import edges 
 - Test: npm run check:standards fails on a scratch import from a standard path into a delivery path and passes without it; a test shows the count can only go down.
 - Waits for: a yes that the split epic 5488 still stands (the backlog sweep lists it as overtaken). Its own blocker 5481 is resolved.
 
-## Stays open (2026-12-25)
+## Delivered (2026-12-25)
 
-The split route changed (standards decision D1) and the old delivery code is frozen. Closing this was proposed, but nothing else refuses a new import from standards code into delivery code, so the card stays until that code is deleted or the check is replaced.
+The check is built: rule 20 of `npm run check:standards`, in we:scripts/lib/constellation-boundary.mjs. It refuses a new import from a standard's definition (`standard-def`, JS and TS files) into delivery code (`longshore`), which nothing else does. That was the reason to keep this card open when the split route changed (standards decision D1). The check stays until the delivery code is deleted or the check is replaced. The head of the module lists the import forms that it cannot see.
+
+All tests are in we:scripts/lib/__tests__/constellation-boundary.test.mjs.
+
+- [A1] Done. Tests: "refuses a new import with its file, line and what to do" and "fails on a scratch file with a planted import, committed or not, and passes when the import is removed".
+- [A2] Done, narrower than written. Every run prints today's count for every pair, but only the pair standard-def into longshore blocks; it has no imports today, so its list is empty. The other pairs are counted and may still grow. To block one, name it in we:config/constellation-boundary-allowlist.json with its imports of that day, and adjust the test that expects this one pair. Tests: the five marked [A2]; "refuses an import that arrives together with its entry" shows that the list can only shrink.
+- [A3] Done. Test files are counted apart and never block, unless other code imports them. Tests: the three marked [A3].
+
+Two points from the audit are in as well: a run limited to the imported file, the ownership map or the list fails too ("fails a run that is limited to the importing file, the imported file, the ownership map or the list"), and an untracked file with two homes fails if it imports a file here or is imported ("refuses an untracked file with two homes, as the importing and as the imported file").

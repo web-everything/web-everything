@@ -50,3 +50,7 @@ The implementation cases and their observable outcomes belong to [we:backlog/875
 - Files: we:conformance-vectors/detail-panel.coverage.json (new), we:scripts/check-standards-rules.mjs, we:scripts/check-standards.mjs, we:scripts/__tests__/check-standards-rules-conformance-gates.test.mjs, we:conformance-vectors/detail-panel-harness-contract.md
 - Test: the named cases of acceptance A1 to A5 on the card (inventory/..., proof/..., not-graded/..., verification/...) in the test file above, then npm run check:standards.
 - Waits for: nothing. The check files are shared, so check for other work on them before starting.
+
+## Checked 2026-12-25: still open
+
+The detail panel's cases and coverage list are on main (web-everything#8039). This card's own deliverable is not: we:scripts/check-standards.mjs does not read the coverage list, and the named cases of A1 to A5 do not exist.

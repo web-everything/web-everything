@@ -1308,6 +1308,27 @@ export const webdirectivesSsrSuite: SsrWireVectorSuite = {
       data: { kind: 'a', x: 'a' },
       expectedError: 'UnsafeTemplateExpression',
     },
+    {
+      id: 'webdirectives-ssr/type/refused/two-expressions',
+      description: 'Refused: two expressions stand where one value is written.',
+      input: '<template type="if" condition="show"><p>{{count name}}</p></template>',
+      data: { show: true, count: 3, name: 'Ada' },
+      expectedError: 'UnsafeTemplateExpression',
+    },
+    {
+      id: 'webdirectives-ssr/type/refused/text-left-over',
+      description: 'Refused: one expression is read and text is left over, so the whole text was not read.',
+      input: '<template type="if" condition="show"><p>{{count, name}}</p></template>',
+      data: { show: true, count: 3, name: 'Ada' },
+      expectedError: 'UnsafeTemplateExpression',
+    },
+    {
+      id: 'webdirectives-ssr/type/refused/two-paths-in-condition',
+      description: 'Refused: `condition` takes one path.',
+      input: '<template type="if" condition="show other"><p>{{name}}</p></template>',
+      data: { show: true, other: true, name: 'Ada' },
+      expectedError: 'UnsafeTemplateExpression',
+    },
   ],
 };
 

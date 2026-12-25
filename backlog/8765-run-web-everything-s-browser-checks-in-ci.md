@@ -3,7 +3,8 @@ bornAs: xq8f6bo
 kind: story
 size: 3
 status: open
-scope: ["we:.github/workflows/ci.yml", "we:tests/smoke/catalog-tile-integrity.spec.ts"]
+blockedBy: ["3122", "2379"]
+scope: ["we:.github/workflows/ci.yml", "we:tests/smoke/catalog-tile-integrity.spec.ts", "we:blocks/__tests__/e2e/on-event.spec.ts", "we:blocks/__tests__/e2e/router-demo.spec.ts", "we:blocks/__tests__/e2e/router-empty-clone.spec.ts", "we:blocks/__tests__/e2e/text-interpolation.spec.ts", "we:blocks/__tests__/e2e/source-toggle.spec.ts", "we:tests/smoke/source-toggle.spec.ts"]
 dateOpened: "2026-12-25"
 tags: []
 ---
@@ -14,7 +15,7 @@ tags: []
 Kind: story, size 3. For January. Merge-path file (`we:.github/workflows/ci.yml`), so it takes the deep path. Carries Delivery commitment C-781 (2027-01-08).
 
 ## Why
-No CI job runs `we:tests/a11y`, `we:tests/smoke` or `we:blocks/__tests__/e2e`. An accessibility error on the docs site, or a page that breaks, is only found when somebody runs them by hand. Since cards 3122 and 2379 an accessibility error counts as a failure on every page, so the job would mean something.
+No CI job runs `we:tests/a11y`, `we:tests/smoke` or `we:blocks/__tests__/e2e`. An accessibility error on the docs site, or a page that breaks, is only found when somebody runs them by hand. Today an accessibility error fails only on the routes listed as enforced; elsewhere it is a warning. Cards 3122 and 2379 make it a failure on every page, so this job waits for both.
 
 ## What
 1. One job that builds the site, serves Frontier UI's parts beside it, and runs `we:tests/a11y` and `we:tests/smoke` in Chromium. It uses one fixed commit of Frontier UI, as Frontier UI does with web-everything.

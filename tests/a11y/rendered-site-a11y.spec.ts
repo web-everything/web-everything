@@ -14,6 +14,8 @@
 // ENFORCED_ROUTES or A11Y_ENFORCE=1 flips the whole lane; otherwise violations are reported
 // (console.warn + a step annotation) and the test passes — advisory until the route is promoted.
 
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import {
@@ -25,7 +27,7 @@ import {
   isDrainComplete,
   pendingWarnOnlyRoutes,
   ELEVENTY_ORIGIN,
-  routeAnswerProblem,
+  navigateGatedRoute,
 } from './sitemap-routes';
 
 // Hit the WE-docs origin directly (11ty :8080), not the Vite dev server (:3000) whose root serves the demo
@@ -43,9 +45,8 @@ for (const path of gatedRoutes()) {
   const route = { path };
 
   test(`WE-docs a11y · ${route.path} ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }, testInfo) => {
-    const resp = await page.goto(route.path, { waitUntil: 'domcontentloaded' });
-    // An error page would pass axe. Warn-only routes fail here too: there is no page to warn about.
-    const problem = routeAnswerProblem(route.path, resp?.status());
+    // An error page or a redirect target could pass axe. Warn-only routes fail here too.
+    const problem = await navigateGatedRoute(page, route.path);
     expect(problem, problem ?? '').toBeNull();
 
     const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
@@ -71,6 +72,95 @@ for (const path of gatedRoutes()) {
     }
   });
 }
+
+// The route guard against a small server of its own, so the live site's content plays no part. A real server,
+// not page.route: page.route does not see the request that follows a faked 302. Each path is one behaviour, and
+// `to` is where it ends when that is not the page asked for, `loading` what is named as never arrived.
+const GUARD_CASES: { name: string; body?: string; location?: string; to?: string; loading?: string }[] = [
+  { name: 'http', location: '/other/', to: '/other/' },
+  { name: 'query', location: '/query/?fallback=1', to: '/query/?fallback=1' },
+  { name: 'meta', body: '<meta http-equiv="refresh" content="0;url=/other/">', to: '/other/' },
+  { name: 'script', body: '<script>location.replace("/other/")</script>', to: '/other/' },
+  { name: 'late-script', body: '<script>onload = () => setTimeout(() => location.replace("/other/"), 200)</script>', to: '/other/' },
+  { name: 'fragment-other-path', body: '<script>location.replace("/other/#section")</script>', to: '/other/' },
+  { name: 'fragment-other-query', body: '<script>history.replaceState(null, "", "?tab=1#section")</script>', to: '/fragment-other-query/?tab=1' },
+  { name: 'none', body: '<h1>Mission</h1>' },
+  { name: 'own-fragment', body: '<script>location.hash = "section"</script>' },
+  { name: 'open-connection', body: '<script>new EventSource("/never")</script>' },
+  { name: 'hanging-module', body: '<script type="module">import("/never").catch(() => {});</script>', loading: '/never' },
+  { name: 'event-source-and-hanging-module', body: '<script type="module">new EventSource("/never?events"); import("/never").catch(() => {});</script>', loading: '/never' },
+  // Requests that are over must not be named: one that fails, one given up, one redirected, one from the cache.
+  { name: 'ended-requests', body: `<script type="module">
+    await fetch("/cut").catch(() => {});
+    const stop = new AbortController();
+    const given = fetch("/never?given-up", { signal: stop.signal }).catch(() => {});
+    stop.abort();
+    await given;
+    await fetch("/moved").then((r) => r.text());
+    await fetch("/kept").then((r) => r.text());
+    await fetch("/kept").then((r) => r.text());
+    fetch("/never?token=secret");
+  </script>`, loading: '/never' },
+  { name: 'endless-stream', body: '<script>fetch("/stream").then((r) => r.text())</script>', loading: '/stream' },
+  // Loaded as the site loads its components: an import() that `load` does not wait for.
+  { name: 'late-failing-module', body: '<script type="module">import("/late-module.js").catch(() => {});</script>' },
+];
+
+test.describe('route guard refuses HTTP and browser redirects', () => {
+  let server: Server;
+  let origin = '';
+
+  test.beforeAll(async () => {
+    server = createServer((request, response) => {
+      const url = request.url ?? '';
+      // Never answered: the page that asks keeps a connection open.
+      if (url.split('?')[0] === '/never') return;
+      if (url === '/cut') return void response.destroy();
+      if (url === '/moved') return void response.writeHead(302, { location: '/kept' }).end();
+      if (url === '/kept') return void response.writeHead(200, { 'cache-control': 'max-age=60' }).end('kept');
+      // Answers, and then never ends.
+      if (url === '/stream') return void response.writeHead(200, { 'content-type': 'text/plain' }).write('on and on');
+      // A component module that arrives late and broken: the answer is cut off after 800 ms.
+      if (url === '/late-module.js') {
+        setTimeout(() => {
+          response.writeHead(200, { 'content-type': 'text/javascript', 'content-length': '1000' });
+          response.write('export', () => response.destroy());
+        }, 800);
+        return;
+      }
+      const found = GUARD_CASES.find((one) => url === `/${one.name}/`);
+      if (found?.location) {
+        response.writeHead(302, { location: found.location }).end();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'text/html' }).end(found?.body ?? '<h1>Redirect target</h1>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  test.afterAll(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  // What the smoke gate counts as a broken page has to be in by the time the guard answers.
+  test('route guard · waits for a module that fails after load', async ({ page }) => {
+    const failed: string[] = [];
+    page.on('requestfailed', (request) => failed.push(new URL(request.url()).pathname));
+    expect(await navigateGatedRoute(page, '/late-failing-module/', origin)).toBeNull();
+    expect(failed).toEqual(['/late-module.js']);
+  });
+
+  for (const { name, to, loading } of GUARD_CASES) {
+    test(`route guard · ${name}`, async ({ page }) => {
+      const expected = to ? `/${name}/ redirects to ${to}, so its own page was not checked.`
+        : loading ? `/${name}/ was still loading at the limit: ${origin}${loading}`
+          : null;
+      expect(await navigateGatedRoute(page, `/${name}/`, origin)).toBe(expected);
+    });
+  }
+});
 
 // The scan above sees each page as it loads. Panes that stay hidden until a mode tab is used, and the
 // active-tab colour that the selector script sets, are scanned here after the click. Same ratchet: the

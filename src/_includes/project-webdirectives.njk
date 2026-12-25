@@ -776,10 +776,17 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
             A renderer MUST also refuse every template that holds a <code>plaintext</code> tag, wherever it stands, also in an inner
             template and also without an expression: for a browser everything that follows this tag is its text, end tags too, so
             values and even the next row of a list would land in another place than the renderer sees.
+            A renderer MUST also refuse a template in which a value is not exactly one expression read from the whole text: two
+            side by side (<code>{{ '{{' }}count name{{ '}}' }}</code>), text left over (<code>{{ '{{' }}count, name{{ '}}' }}</code>), or anything
+            but one path in <code>condition</code>, <code>match</code>, <code>items</code> (which keeps <code>as name</code>) or
+            <code>key</code>. A path, and what is portable of it, is defined in
+            <a href="/projects/webexpressions/#one-value">One Place, One Value</a>. An empty value writes nothing and is not
+            refused, and an empty <code>key</code> counts as no <code>key</code>. What a renderer does with a pipe is not settled.
             A renderer that cannot tell in which place an expression stands MUST refuse the template too. To refuse is to report the
             error <code>UnsafeTemplateExpression</code>, by that name in every language, with no output, and for the check of the source before any data is read;
             whether it is thrown or returned is up to the language. The message MAY name the element and the attribute and MUST NOT
-            hold a value from the data. The mistake is the author's, so the answer of this check MUST NOT depend on the data: everything that a
+            hold a value from the data. <code>UnsafeTemplateExpression</code> also covers a text that is not one expression or
+            one path, and then the message gives that reason. The mistake is the author's, so the answer of this check MUST NOT depend on the data: everything that a
             directive could write is checked, also a branch that is not taken. The check MUST be made on the source
             of the template: an HTML parser turns <code>&lt;{{ '{{' }}tag{{ '}}' }}&gt;</code> into text without a word. A renderer MAY
             refuse as well for content that the directive can never write, and MAY check a second time on its finished output, before any
@@ -791,6 +798,10 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
             <code>template</code> without <code>type</code> and without <code>is</code> whose <code>shadowrootmode</code> is <code>open</code> or
             <code>closed</code>, without regard to ASCII case, and that stands in no template that is passed through: it is filled and
             checked like the rest. Put it only where the browser makes a shadow root of it.
+            An author MUST NOT put <code>shadowrootmode</code> on a <code>template</code> with <code>type</code> or
+            <code>is</code>: the browser makes a shadow root of it, so the directive never runs, its expressions stand in the
+            page as text, and its content shows even when the condition is false. This happens only where the browser makes a
+            shadow root.
             The attributes of a directive's own <code>template</code>, an inner one too, are its options: an expression in them is not
             read. An author MUST NOT put a value in an attribute that a client reads as an expression without delimiters, such as
             <code>items</code>, <code>data-expr</code> or <code>data-bind-*</code> (see
