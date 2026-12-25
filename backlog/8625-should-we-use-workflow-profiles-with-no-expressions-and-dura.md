@@ -2,11 +2,14 @@
 bornAs: x46vfgk
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
 tags: [decision-filing, everstandards]
 relatedTo: ["5407", "634"]
 blockedBy: ["8633"]
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#flow-guards-named-unknown-routed"
 preparedDate: "2026-11-20"
 ---
 
@@ -16,7 +19,7 @@ Ask: Use the shared UI workflow profile, keep formulas out of flow files, and ma
 
 ## Digest
 
-Prepared, not ratified. F1/F2/F3 research yields one real fork (expressions), two forced ratifies (unknown routing and conditional WE profile pointers), plus supported compensation. #8633(a) decides expressions jointly; this records operator affirmation of delegated R939.
+Prepared on 2026-11-20, ratified since (see "Ruled" below). F1/F2/F3 research yields one real fork (expressions), two forced ratifies (unknown routing and conditional WE profile pointers), plus supported compensation. #8633(a) decides expressions jointly; this records operator affirmation of delegated R939.
 
 ## Fork 1 — Expressions in core
 
@@ -75,6 +78,6 @@ Source and proposed artifact filenames (handoff references are by name only):
 D8b-x46vfgk.md
 ```
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D8. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D8b): no formulas in flow files, unknown is always routed and never counts as passed, silence never approves, and when undoing a step fails, the steps it was built on are not undone either by default (not "continue", as proposed above). The rule is in `codifiedIn`; where the preparation above differs, the rule counts.
