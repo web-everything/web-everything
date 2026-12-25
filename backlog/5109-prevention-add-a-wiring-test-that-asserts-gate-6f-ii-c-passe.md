@@ -3,9 +3,11 @@ bornAs: x2s91ee
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: resolved
 scope: ["we:scripts/check-standards.mjs", "we:scripts/__tests__/check-standards.test.mjs"]
 dateOpened: "2026-10-04"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -23,3 +25,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: the decision is the pure function in we:scripts/lib/citation-check.mjs, tested with the null change set in we:scripts/__tests__/citation-check.test.mjs; CI fetches main history.

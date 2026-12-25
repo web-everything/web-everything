@@ -3,9 +3,11 @@ bornAs: xx6kg3f
 kind: story
 size: 2
 parent: "4075"
-status: open
+status: resolved
 scope: ["we:scripts/progress-board.mjs", "we:scripts/__tests__/progress-board.test.mjs"]
 dateOpened: "2026-09-26"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -16,3 +18,7 @@ LIVE 2026-09-26 13:52 ET: PR #2739 (chalbert/web-everything) carried review:acce
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: the durable failed label is now a fallback (we:scripts/progress-board.mjs), tested (we:scripts/__tests__/progress-board.test.mjs).

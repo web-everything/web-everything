@@ -2,9 +2,11 @@
 bornAs: xccwit5
 kind: story
 size: 2
-status: open
+status: resolved
 scope: ["we:scripts/__tests__/citation-gate-dedup.test.mjs"]
 dateOpened: "2026-08-31"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: [testing, reviewability, flagged-by-review]
 deliveryAgent: codex
 ---
@@ -42,3 +44,7 @@ rather than folding it into this one.
 3. **Executable** — `npx vitest run we:scripts/__tests__/citation-gate-dedup.test.mjs` still passes unchanged:
    the dedup behavior (same message + same file dedupes; a different file does not) is preserved, only the
    key's delimiter changes.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: the dedup key is now a JSON tuple with no NUL byte (we:scripts/__tests__/citation-gate-dedup.test.mjs).

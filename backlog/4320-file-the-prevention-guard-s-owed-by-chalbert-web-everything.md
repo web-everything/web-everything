@@ -3,9 +3,11 @@ bornAs: xaibdqp
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: resolved
 scope: ["we:scripts/review-set-label.mjs", "we:scripts/__tests__/review-set-label.test.mjs"]
 dateOpened: "2026-09-27"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -20,3 +22,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#2
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Done: the filing call moved to we:scripts/operations/land-prevention-card.mjs, whose file-item error fallbacks use the truthiness form asked for.
