@@ -6669,8 +6669,15 @@ suite's median stored timing and still land in exactly one shard.
 
 When moving a test from unit to the blocking integration suite, leave its old unit
 timing to the bot too. Timing freshness checks require discovery in either blocking
-suite until the next refresh removes that unit entry; a deleted test or a file
-excluded from both suites still fails freshness validation.
+suite until the next refresh removes that unit entry; a file excluded from both suites, or a
+deleted test without the line described below, still fails freshness validation.
+
+To delete or rename a timed unit test, add a line to `scripts/ci/removed-tests.json` in the same pull request,
+`"<old path>": {"reason": "<one line>", "replacedBy": "<test that now covers it>"}` (`null` if the tested code is gone),
+and leave the timing list alone. The check refuses a line whose file is still there, lacks either part, leaves the
+repository or, while the old path is still timed, names a replacement that no blocking suite finds. Such a line may stay after the bot drops
+the timing. The merge gate still holds
+a pull request that deletes a test file for a person to look at.
 
 Added and renamed soak tests need neither a shared timing entry nor a timing sidecar
 for PR admission. The scheduled refresh currently updates unit timings and preserves
