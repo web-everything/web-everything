@@ -1,8 +1,12 @@
 // @vitest-environment node
 // Card 3810: every action from outside is named by its full commit id, in every workflow and local action.
 import { describe, it, expect } from 'vitest';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import yaml from 'js-yaml';
@@ -405,28 +409,35 @@ const fixture = uses => `jobs:\n  deploy:\n    steps:\n      - uses: ${uses}\n`;
 const inJob = body => `jobs:\n  deploy:\n${body}`;
 const PIN = `o/r@${'a'.repeat(40)}`;
 
-// What starts the deploy, what its token may do, and what it reads, compared whole.
+// Every key of the deploy workflow and of its job except `name` and `steps`, the jobs it has, and the names it reads,
+// compared whole. A key that is not written here is reported, whatever it is.
 const DEPLOY_SHAPE = {
-  triggers: {
-    workflow_run: { workflows: ['CI'], branches: ['main'], types: ['completed'] },
-    workflow_dispatch: {
-      inputs: {
-        break_glass: {
-          description: "Deploy even if the SHA's required checks are not green (emergency only — say why in the run notes)",
-          type: 'boolean',
-          default: false,
+  workflow: {
+    on: {
+      workflow_run: { workflows: ['CI'], branches: ['main'], types: ['completed'] },
+      workflow_dispatch: {
+        inputs: {
+          break_glass: {
+            description: "Deploy even if the SHA's required checks are not green (emergency only — say why in the run notes)",
+            type: 'boolean',
+            default: false,
+          },
         },
       },
     },
+    concurrency: { group: 'deploy-worker', 'cancel-in-progress': true },
+    permissions: { contents: 'read', checks: 'read', statuses: 'read' },
   },
-  permissions: { contents: 'read', checks: 'read', statuses: 'read' },
+  job: {
+    if: "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || "
+      + "(github.event.workflow_run.conclusion == 'success' &&\n"
+      + " github.event.workflow_run.event == 'push' &&\n"
+      + ' github.event.workflow_run.head_repository.full_name == github.repository)',
+    environment: 'production',
+    'runs-on': 'ubuntu-latest',
+    env: { DEPLOY_SHA: '${{ github.event.workflow_run.head_sha || github.sha }}' },
+  },
   jobs: ['deploy'],
-  jobPermissions: 'no block',
-  if: "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || "
-    + "(github.event.workflow_run.conclusion == 'success' &&\n"
-    + " github.event.workflow_run.event == 'push' &&\n"
-    + ' github.event.workflow_run.head_repository.full_name == github.repository)',
-  environment: 'production',
   reads: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'FUI_READ_TOKEN'],
 };
 
@@ -434,23 +445,24 @@ const ON_PURPOSE = 'deploy.yml differs from DEPLOY_SHAPE in the parts listed. If
   + 'check each listed part, then write its new value into DEPLOY_SHAPE in scripts/__tests__/deploy-security.test.mjs '
   + 'in the same pull request. If you did not mean to change it, undo the change in the workflow.';
 
-/** The parts of `text` that are not as DEPLOY_SHAPE has them. Only the names of the parts come back. */
+/** The parts of `text` that are not as DEPLOY_SHAPE has them. Only names written there come back. */
 function changedParts(text) {
-  const workflow = parse(text, WORKFLOW);
-  const job = workflow.jobs.deploy ?? {};
-  // Permissions and names are read the same way as for `RIGHTS`.
+  const { name: _name, jobs, ...workflow } = parse(text, WORKFLOW);
+  const { name: _jobName, steps: _steps, ...job } = jobs.deploy ?? {};
+  // Names are read the same way as for `RIGHTS`, which also refuses a shape it cannot read.
   const held = rightsOf(text, WORKFLOW);
   const reads = [held.workflow, ...Object.values(held.jobs)].flatMap(part => part.secrets);
-  const found = {
-    triggers: workflow.on,
-    permissions: held.workflow.permissions,
-    jobs: Object.keys(workflow.jobs),
-    jobPermissions: held.jobs.deploy?.permissions,
-    if: job.if,
-    environment: job.environment,
-    reads: [...new Set(reads)].sort(),
-  };
-  return Object.keys(DEPLOY_SHAPE).filter(part => !isDeepStrictEqual(found[part], DEPLOY_SHAPE[part]));
+  const parts = [];
+  for (const [found, listed, prefix, other] of [
+    [workflow, DEPLOY_SHAPE.workflow, '', 'a key not listed'],
+    [job, DEPLOY_SHAPE.job, 'jobs.deploy.', 'a key not listed in jobs.deploy'],
+  ]) {
+    parts.push(...Object.keys(listed).filter(key => !isDeepStrictEqual(found[key], listed[key])).map(key => prefix + key));
+    if (Object.keys(found).some(key => !Object.hasOwn(listed, key))) parts.push(other);
+  }
+  if (!isDeepStrictEqual(Object.keys(jobs), DEPLOY_SHAPE.jobs)) parts.push('jobs');
+  if (!isDeepStrictEqual([...new Set(reads)].sort(), DEPLOY_SHAPE.reads)) parts.push('reads');
+  return parts;
 }
 
 /** The message of the error that reading `text` as `file` throws, or an empty text. */
@@ -767,7 +779,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(said).not.toMatch(/made[ _-]?up[ _-]?(value|password|line|tok|secret)|hunter/i);
   });
 
-  it('has the triggers, permissions, job condition, environment and named values written here', () => {
+  it('has every key of the workflow and of its job, and the named values, as written here', () => {
     expect(changedParts(source), ON_PURPOSE).toEqual([]);
   });
 
@@ -780,18 +792,29 @@ describe('workflows and local actions: outside actions are pinned', () => {
   const naming = text => (_doc, deploy) => { deploy.env = { ...deploy.env, MADE_UP: text }; };
 
   it.each([
-    ['another branch may start it', doc => { doc.on.workflow_run.branches.push('made-up'); }, ['triggers']],
-    ['a new trigger', doc => { doc.on.made_up = {}; }, ['triggers']],
+    ['another branch may start it', doc => { doc.on.workflow_run.branches.push('made-up'); }, ['on']],
+    ['a new trigger', doc => { doc.on.made_up = {}; }, ['on']],
     ['more permission', doc => { doc.permissions['made-up'] = 'write'; }, ['permissions']],
-    ['permission on the job', (_doc, deploy) => { deploy.permissions = 'write-all'; }, ['jobPermissions']],
+    ['permission on the job', (_doc, deploy) => { deploy.permissions = 'write-all'; }, ['a key not listed in jobs.deploy']],
     ['a second job', doc => { doc.jobs.other = {}; }, ['jobs']],
-    ['a weaker condition', (_doc, deploy) => { deploy.if += ' || true'; }, ['if']],
-    ['another environment', (_doc, deploy) => { deploy.environment = 'made-up'; }, ['environment']],
-    ['one more name', naming('${{ secrets.MADE_UP }}'), ['reads']],
-    ['a name after a line break', naming('${{\nsecrets.MADE_UP\n}}'), ['reads']],
-    ['a name after a tab', naming('${{\tsecrets.MADE_UP }}'), ['reads']],
-    ['every value at once', naming('${{ toJSON(secrets) }}'), ['reads']],
-    ['every value at once, over two lines', naming('${{ toJSON(\nsecrets) }}'), ['reads']],
+    ['a weaker condition', (_doc, deploy) => { deploy.if += ' || true'; }, ['jobs.deploy.if']],
+    ['another environment', (_doc, deploy) => { deploy.environment = 'made-up'; }, ['jobs.deploy.environment']],
+    ['another runner', (_doc, deploy) => { deploy['runs-on'] = 'made-up'; }, ['jobs.deploy.runs-on']],
+    ['another run group', doc => { doc.concurrency.group = 'made-up'; }, ['concurrency']],
+    ['another commit to deploy', (_doc, deploy) => {
+      deploy.env.DEPLOY_SHA = '${{ github.event.workflow_run.head_branch }}';
+    }, ['jobs.deploy.env']],
+    ['a Node option for the whole workflow', doc => { doc.env = { NODE_OPTIONS: '--require ./made-up.js' }; },
+      ['a key not listed']],
+    ['a Node option for the job', (_doc, deploy) => { deploy.env.NODE_OPTIONS = '--require ./made-up.js'; },
+      ['jobs.deploy.env']],
+    ['a workflow key nobody listed', doc => { doc['made-up-key'] = true; }, ['a key not listed']],
+    ['a job key nobody listed', (_doc, deploy) => { deploy['made-up-key'] = true; }, ['a key not listed in jobs.deploy']],
+    ['one more name', naming('${{ secrets.MADE_UP }}'), ['jobs.deploy.env', 'reads']],
+    ['a name after a line break', naming('${{\nsecrets.MADE_UP\n}}'), ['jobs.deploy.env', 'reads']],
+    ['a name after a tab', naming('${{\tsecrets.MADE_UP }}'), ['jobs.deploy.env', 'reads']],
+    ['every value at once', naming('${{ toJSON(secrets) }}'), ['jobs.deploy.env', 'reads']],
+    ['every value at once, over two lines', naming('${{ toJSON(\nsecrets) }}'), ['jobs.deploy.env', 'reads']],
   ])('sees %s', (_label, change, parts) => {
     expect(changed(change)).toEqual(parts);
   });
@@ -807,7 +830,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
     ['a value over several lines', 'made up line one\nmade up line two'],
     ['a value cut short', '"made-up-tok'],
   ])('reports a part by name only: %s', (_label, value) => {
-    expect(changed((_doc, deploy) => { deploy.environment = value; })).toEqual(['environment']);
+    expect(changed((_doc, deploy) => { deploy.environment = value; })).toEqual(['jobs.deploy.environment']);
   });
 
   it('takes only actions named by id in the deploy', () => {
@@ -963,5 +986,140 @@ describe('workflows and local actions: outside actions are pinned', () => {
   ])('puts nothing from the file in the message: %s', (_label, text) => {
     expect(refusal(text)).not.toBe('');
     expect(refusal(text)).not.toMatch(/made[ _-]?up[ _-]?(value|password|line|tok|secret)|hunter/i);
+  });
+});
+
+// The step that checks the commit before it is deployed. Its script is run here as the workflow has it, with a
+// stand-in for `gh` and an environment of its own. Nothing here reaches GitHub.
+describe('deploy: the commit is checked before it is used', () => {
+  const job = parse(source, WORKFLOW).jobs.deploy;
+  /** The steps as maps with keys in lower case, those under `parallel` too. Read inside a test, so it says what failed. */
+  const steps = () => {
+    need(Array.isArray(job?.steps) && job.steps.length > 0, WORKFLOW, 'the deploy job has no list of steps');
+    return stepsOf(job.steps, WORKFLOW, '`steps`', '`deploy`');
+  };
+  // Each step by its `name`, or by the action it uses, in the order they run.
+  const STEPS = [
+    'Refuse an unverified SHA', 'Checkout WE', 'Checkout FUI (sibling)', 'actions/setup-node', 'Build FUI tools',
+    'Build WE site', 'Guard asset sizes', 'Deploy Worker + assets', 'Record what shipped',
+  ];
+  const CHECKOUTS = [
+    { path: 'web-everything', ref: '${{ env.DEPLOY_SHA }}' },
+    {
+      repository: 'frontier-ui/frontierui', token: '${{ secrets.FUI_READ_TOKEN }}', 'persist-credentials': false,
+      path: 'frontierui',
+    },
+  ];
+  const SHA = 'c'.repeat(40);
+  const REPO = 'made-up/made-up';
+  // It answers the two questions the step asks and no other.
+  const GH = `#!/bin/sh
+case "$*" in
+  "api repos/${REPO}/compare/main...${SHA} --jq .status") printf '%s\\n' "$STUB_STATUS"; exit "$STUB_STATUS_EXIT" ;;
+  "api --paginate repos/${REPO}/commits/${SHA}/check-runs?filter=latest&per_page=100")
+    printf '%s\\n' "$STUB_CHECKS"; exit "$STUB_CHECKS_EXIT" ;;
+esac
+exit 64
+`;
+  const row = (name, conclusion) => ({ name, conclusion, started_at: '2026-01-01T00:00:00Z', check_suite: { id: 1 } });
+  const page = (...rows) => JSON.stringify({ check_runs: rows });
+  const GREEN = page(row('test', 'success'), row('smoke', 'success'));
+
+  /** Runs the step's script. Gives its exit status, and what it left for later steps. */
+  function runGate({ status = 'behind', statusExit = 0, checks = GREEN, checksExit = 0, breakGlass = 'false' }) {
+    const script = String(steps()[0].get('run')).replaceAll('${{ github.repository }}', REPO);
+    need(!script.includes('${{'), WORKFLOW, 'the first step has an expression this test does not fill in');
+    const jq = (process.env.PATH ?? '').split(delimiter).map(folder => resolve(folder, 'jq')).find(path => existsSync(path));
+    need(jq, WORKFLOW, 'jq is needed to run the first step');
+    const dir = mkdtempSync(join(tmpdir(), 'deploy-check-'));
+    try {
+      writeFileSync(join(dir, 'gh'), GH);
+      chmodSync(join(dir, 'gh'), 0o755);
+      symlinkSync(jq, join(dir, 'jq'));
+      writeFileSync(join(dir, 'step.sh'), script);
+      const handedOn = ['GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_OUTPUT'].map(name => [name, join(dir, name)]);
+      for (const [, path] of handedOn) writeFileSync(path, '');
+      // GitHub runs a step with no `shell` as `bash -e`. PATH holds the stand-in and jq only.
+      const done = spawnSync('/bin/bash', ['--noprofile', '--norc', '-e', join(dir, 'step.sh')], {
+        cwd: dir,
+        timeout: 20000,
+        env: {
+          PATH: dir, HOME: dir, DEPLOY_SHA: SHA, BREAK_GLASS: breakGlass, ...Object.fromEntries(handedOn),
+          STUB_STATUS: status, STUB_STATUS_EXIT: String(statusExit), STUB_CHECKS: checks, STUB_CHECKS_EXIT: String(checksExit),
+        },
+      });
+      return { exit: done.status, left: handedOn.map(([, path]) => readFileSync(path, 'utf8')).join('') };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('runs the check first, with nothing that lets its failure pass', () => {
+    const [, ...later] = steps();
+    const { run: _run, ...rest } = job.steps[0];
+    const env = { GH_TOKEN: '${{ github.token }}', BREAK_GLASS: '${{ inputs.break_glass }}' };
+    expect(isDeepStrictEqual(rest, { name: 'Refuse an unverified SHA', env }), 'the first step is not the check alone')
+      .toBe(true);
+    const conditional = later.flatMap((step, n) => (step.has('if') ? [n + 2] : []));
+    expect(conditional, 'numbers of later steps with their own condition').toEqual([]);
+  });
+
+  it('has the steps written here, in this order', () => {
+    const found = steps().map(step => step.get('name') ?? String(step.get('uses')).split('@')[0]);
+    const first = STEPS.findIndex((name, n) => found[n] !== name);
+    const differs = first >= 0 ? first + 1 : (found.length > STEPS.length ? STEPS.length + 1 : 0);
+    expect(differs, 'number of the first step that is not as in STEPS; if meant, change STEPS too').toBe(0);
+  });
+
+  it('checks out the checked commit and the sibling repository, each as written here', () => {
+    const [, ...later] = steps();
+    const inputs = later.filter(step => /^actions\/checkout@/i.test(String(step.get('uses'))))
+      .map(step => Object.fromEntries(mapOf(step.get('with') ?? {}, WORKFLOW, '`with` of a checkout')));
+    expect(inputs.map((found, n) => isDeepStrictEqual(found, CHECKOUTS[n]))).toEqual(CHECKOUTS.map(() => true));
+    const renamed = later.filter(step => Object.hasOwn(step.get('env') ?? {}, 'DEPLOY_SHA'));
+    expect(renamed.length, 'later steps that give DEPLOY_SHA another value').toBe(0);
+  });
+
+  it.each([
+    ['a commit on main with both checks green', {}],
+    ['the tip of main', { status: 'identical' }],
+    ['the manual override set to true', { status: 'ahead', breakGlass: 'true' }],
+    ['a later run of a check that passed', {
+      checks: page(row('test', 'success'), row('smoke', 'failure'),
+        { ...row('smoke', 'success'), started_at: '2026-01-02T00:00:00Z' }),
+    }],
+  ])('goes on for %s', (_label, answers) => {
+    expect(runGate(answers)).toEqual({ exit: 0, left: '' });
+  });
+
+  it.each([
+    ['a commit ahead of main', { status: 'ahead' }],
+    ['a commit that has parted from main', { status: 'diverged' }],
+    ['a failed required check', { checks: page(row('test', 'success'), row('smoke', 'failure')) }],
+    ['a missing required check', { checks: page(row('test', 'success')) }],
+    ['a failed test check beside a green smoke check', {
+      checks: page(row('test', 'failure'), row('smoke', 'success')),
+    }],
+    ['a missing test check beside a green smoke check', { checks: page(row('smoke', 'success')) }],
+    ['a skipped required check', { checks: page(row('test', 'success'), row('smoke', 'skipped')) }],
+    ['a cancelled required check', { checks: page(row('test', 'success'), row('smoke', 'cancelled')) }],
+    ['an unfinished required check', { checks: page(row('test', 'success'), row('smoke', null)) }],
+    ['a later run of a check that failed', {
+      checks: page({ ...row('smoke', 'failure'), started_at: '2026-01-02T00:00:00Z' }, row('test', 'success'),
+        row('smoke', 'success')),
+    }],
+    ['a check with no suite id', {
+      checks: page(row('test', 'success'), { ...row('smoke', 'success'), check_suite: {} }),
+    }],
+    ['a success from the light suite only', {
+      checks: page(row('test', 'success'), row('smoke', 'success'), row('spec-tests (1)', 'success')),
+    }],
+    ['an empty answer about main', { status: '' }],
+    ['an empty answer about the checks', { checks: '' }],
+    ['a failing gh on the question about main', { statusExit: 1 }],
+    ['a failing gh on the question about the checks', { checksExit: 1 }],
+    ['a run with no override input', { status: 'ahead', breakGlass: '' }],
+  ])('stops for %s', (_label, answers) => {
+    expect(runGate(answers).exit).toBe(1);
   });
 });
