@@ -1,0 +1,148 @@
+/**
+ * Behavioral conformance vectors for the small form of Record Series. Steps and keys:
+ * `record-series-harness-contract.md`.
+ */
+import type { ConformanceVectorSuite } from './schema.js';
+
+const contract = '@webeverything/record-series';
+
+/** A time on the day of every case. */
+const at = (time: string) => `2026-03-02T${time}:00Z`;
+const hours = (...times: string[]) => times.map(at);
+
+interface Readings {
+  readonly times: readonly string[];
+  readonly values: readonly unknown[];
+  readonly texts?: readonly string[];
+  readonly absences?: readonly unknown[];
+  readonly series?: readonly string[];
+}
+
+const small = (
+  id: string,
+  attributes: Record<string, string | undefined>,
+  properties: Readings,
+  expect: Record<string, unknown>,
+) => {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  return {
+    id: `record-series/small/${id}`,
+    contract,
+    steps: [{
+      do: 'render',
+      // An attribute given as `undefined` is not set at all.
+      attributes: Object.fromEntries(Object.entries({
+        label: 'Disk', form: 'small', zone: 'UTC', from: at('08:00'), to: at('12:00'), ...attributes,
+      }).filter(([, value]) => value !== undefined)),
+      properties,
+    }],
+    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+
+const two: Readings = { times: hours('09:00', '10:00'), values: [40, 60] };
+const low: Readings = { times: hours('09:00', '10:00'), values: [4, 10] };
+const high: Readings = { times: hours('09:00', '10:00'), values: [50, 100] };
+const three: Readings = { times: hours('08:00', '09:00', '10:00'), values: [2, 4, 3] };
+const apart: Readings = { times: hours('08:00', '09:00', '11:00'), values: [40, 50, 60] };
+
+export const recordSeriesSuite: ConformanceVectorSuite = {
+  standard: 'record-series',
+  contract,
+  vectors: [
+    small('look/nothing-but-the-line', {}, { times: hours('08:00', '09:00', '10:00'), values: [40, 60, 55] }, {
+      role: 'img', noRole: 'table', visibleWords: false, focusable: false, height: 56,
+      strokes: [[0, 1, 2]], between: 'straight', places: [0, 1, 2],
+    }),
+    small('name/latest-value-and-time', { unit: '%' }, { times: hours('08:00', '09:00', '10:00'), values: [40, 41, 82] }, {
+      nameHas: ['Disk', '82', '%'], nameTimes: hours('10:00'), nameLacks: ['41'],
+    }),
+    small('name/latest-by-time-not-by-place', {}, { times: hours('11:00', '09:00', '10:00'), values: [82, 41, 60] }, {
+      nameHas: ['82'], nameTimes: hours('11:00'), nameLacks: ['60'], strokes: [[1, 2, 0]],
+    }),
+    small('name/newest-missing-is-said', {}, { times: hours('09:00', '10:00'), values: [82, null] }, {
+      nameHas: ['82'], nameTimes: hours('10:00', '09:00'),
+    }),
+    small('name/newest-unreadable-is-said', {}, { times: hours('09:00', '10:00'), values: [82, 'full'] }, {
+      nameHas: ['82'], nameTimes: hours('10:00', '09:00'),
+    }),
+    small('name/host-wording', {}, { times: hours('10:00'), values: [81920], texts: ['82k'] }, {
+      nameHas: ['82k'], nameLacks: ['81920', '81,920'],
+    }),
+    small('limit/drawn-and-named', { limit: '90' }, two, {
+      nameHas: ['90'], limitDrawn: true, limitDiffers: true,
+    }),
+    small('limit/three-times-is-drawn', { limit: '30' }, low, {
+      limitDrawn: true, limitDiffers: true,
+    }),
+    small('limit/negative-values-three-times-from-zero', { limit: '-30' }, { times: hours('09:00', '10:00'), values: [-4, -10] }, {
+      limitDrawn: true,
+    }),
+    small('limit/above-three-times-is-said', { limit: '31' }, low, {
+      limitDrawn: false, text: ['31'], wordsRead: true, nameLacks: ['31'],
+    }),
+    small('limit/unreadable-is-said', { limit: 'full' }, two, {
+      limitDrawn: false, visibleWords: true, strokes: [[0, 1]],
+    }),
+    small('limit/below-a-raised-start-is-said', { limit: '20', 'from-lowest': '' }, { times: hours('09:00', '10:00'), values: [50, 60] }, {
+      limitDrawn: false, text: ['20'],
+    }),
+    small('scale/from-zero', {}, high, { lowOverHigh: 0.5 }),
+    small('scale/from-lowest-and-said', { 'from-lowest': '' }, high, {
+      lowOverHigh: 0, text: ['50'], visibleWords: true, wordsRead: true,
+    }),
+    small('scale/from-lowest-all-equal', { 'from-lowest': '' }, { times: hours('09:00', '10:00'), values: [50, 50] }, {
+      strokes: [[0, 1]], text: ['50'],
+    }),
+    small('gap/missing-value-breaks', {}, {
+      times: hours('08:00', '08:30', '09:00', '09:30', '10:00'),
+      values: [40, 50, null, 60, 70],
+      absences: [null, null, { hidden: true }, null, null],
+    }, {
+      strokes: [[0, 1], [3, 4]], places: [0, 1, 3, 4], missingCount: 1, reasonsSaid: ['hidden'],
+    }),
+    small('gap/unreadable-value-breaks', {}, { times: hours('08:00', '09:00', '10:00'), values: [40, 'full', 60] }, {
+      strokes: [[0], [2]], leftOutCount: 1,
+    }),
+    small('gap/long-silence-breaks', { silence: '3600' }, apart, {
+      strokes: [[0, 1], [2]], visibleWords: true, wordsRead: true, wordsBelow: true,
+    }),
+    small('gap/no-silence-given-joins', {}, apart, { strokes: [[0, 1, 2]] }),
+    small('steps/level-then-jump', { stepped: '' }, three, {
+      between: 'level', strokes: [[0, 1, 2]], strokeEnds: hours('10:00'),
+    }),
+    small('steps/held-until', { stepped: '', until: at('11:30') }, three, { strokeEnds: hours('11:30') }),
+    small('steps/until-past-the-end-is-cut', { stepped: '', until: at('13:00') }, three, { strokeEnds: hours('12:00') }),
+    small('steps/early-until-adds-nothing', { stepped: '', until: at('08:30') }, three, { strokeEnds: hours('10:00') }),
+    small('steps/held-up-to-a-missing-reading', { stepped: '' }, { times: hours('08:00', '09:00', '10:00', '11:00'), values: [2, 4, null, 3] }, {
+      strokes: [[0, 1], [3]], strokeEnds: hours('10:00', '11:00'),
+    }),
+    small('steps/held-no-longer-than-the-silence', { stepped: '', silence: '3600' }, apart, {
+      strokes: [[0, 1], [2]], strokeEnds: hours('10:00', '11:00'),
+    }),
+    small('steps/silence-ends-the-line-before-until', { stepped: '', silence: '3600', until: at('11:30') }, three, {
+      strokeEnds: hours('11:00'),
+    }),
+    small('steps/without-silence-held-to-the-next-reading', { stepped: '' }, apart, {
+      strokes: [[0, 1, 2]], strokeEnds: hours('11:00'),
+    }),
+    small('left-out/outside-the-period', {}, { times: hours('07:00', '09:00', '10:00'), values: [30, 40, 60] }, {
+      strokes: [[1, 2]], leftOutCount: 1,
+    }),
+    small('input/no-end', { to: undefined }, two, { noRole: 'img', visibleWords: true }),
+    small('input/start-after-end', { from: at('12:00'), to: at('08:00') }, two, { noRole: 'img', visibleWords: true }),
+    small('input/unreadable-silence', { silence: 'an hour' }, two, { noRole: 'img', visibleWords: true }),
+    small('input/silence-of-zero', { silence: '0' }, two, { noRole: 'img', visibleWords: true }),
+    small('input/unreadable-until', { stepped: '', until: 'soon' }, two, { noRole: 'img', visibleWords: true }),
+    small('empty/no-readings', { empty: 'No readings yet' }, { times: [], values: [] }, {
+      noRole: 'img', text: ['No readings yet'],
+    }),
+    small('empty/every-value-missing', { empty: 'Nothing measured' }, { times: hours('09:00', '10:00'), values: [null, null] }, {
+      noRole: 'img', text: ['Nothing measured'], missingCount: 2,
+    }),
+    small('series/more-than-one-draws-no-line', {}, { ...two, series: ['a', 'b'] }, {
+      noRole: 'img', visibleWords: true,
+    }),
+  ],
+};
