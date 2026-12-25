@@ -33,6 +33,7 @@ export const samples = [
   'hides the note under said-beside', 'says nothing about an unreadable limit where there is no bar',
   'drops the line although the sentence is there', 'calls a limit below 0 unreadable',
   'takes an element with another id',
+  'names a group around the meter with the sentence',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -224,6 +225,8 @@ function build(
     description,
     ...(hidden && is('keeps the reading in words hidden from sight') ? [a.valuetext ?? String(given)] : []),
     ...(hasBar && is('keeps a second copy of the reading in hidden words') ? [a.valuetext ?? String(given)] : []),
+    // The model has no groups: it only adds the words once more. That a group's name is read shows in a browser.
+    ...(hasBar && is('names a group around the meter with the sentence') ? [written] : []),
   ];
 
   return {

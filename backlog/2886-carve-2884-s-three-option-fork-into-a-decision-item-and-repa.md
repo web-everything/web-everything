@@ -33,9 +33,9 @@ It is nonetheless dispatchable. Running the real loader,
 [we:src/_data/backlog.js](src/_data/backlog.js#L461) derives `{ tier: 'A', batchable: true }` for #2884
 (`story` + `size <= 8` + clear blockers + no `projectPending` + no human gate). So the conveyor hands it to
 a build agent that has three approaches and no ruling — the stop-risk
-[we:docs/agent/backlog-workflow.md](docs/agent/backlog-workflow.md#L514) names for exactly this shape.
+[we:docs/agent/backlog-workflow.md](/rules/backlog-workflow/) names for exactly this shape.
 
-[we:docs/agent/backlog-workflow.md](docs/agent/backlog-workflow.md#L541) is the governing rule: "A fork
+[we:docs/agent/backlog-workflow.md](/rules/backlog-workflow/) is the governing rule: "A fork
 lives in a `kind: decision` item — never inline in an idea/epic/story body… Carve instead: (1) scaffold a
 separate `kind: decision` item holding the fork(s) in the prepared-fork shape (options + bold default +
 concrete refs); (2) make the original `blockedBy` that decision; (3) trim the fork out of the original's

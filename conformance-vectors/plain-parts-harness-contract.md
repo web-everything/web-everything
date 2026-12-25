@@ -152,6 +152,7 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | writes the sentence over the value text | `floor-is-drawn-and-said` | `valueText` `valueTextLacks` |
 | puts the sentence in the name | `floor-is-drawn-and-said` | `nameLacks` |
 | says the sentence twice | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
+| names a group around the meter with the sentence | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
 | keeps a second copy of the reading in hidden words | `floor-is-drawn-and-said` | `saidOnce` |
 | says another thing before the sentence | `floor-is-drawn-and-said` | `nextAfterMeter` |
 | gives the line a name of its own | `floor-is-drawn-and-said` | `limitSilent` |
