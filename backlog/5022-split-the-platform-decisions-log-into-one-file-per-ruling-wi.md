@@ -18,3 +18,10 @@ Operator ruling 2026-10-03. we:docs/agent/platform-decisions.md is 6,069 lines a
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Ready to start (2026-12-25)
+
+- Gets: Two rulings added on two branches merge with no conflict, and every old link still works.
+- Files: we:docs/agent/platform-decisions.md, we:docs/agent/platform-decisions/ (new), we:scripts/check-standards-rules.mjs, we:.claude/skills/next-backlog-item/SKILL.md
+- Test: Scripted two-branch merge with no conflict; every old anchor resolves; check:standards is green.
+- Waits for: Nothing. Pick a quiet time, because every open ruling pull request touches the same file.

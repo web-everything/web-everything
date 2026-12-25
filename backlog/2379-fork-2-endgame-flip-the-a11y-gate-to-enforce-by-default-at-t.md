@@ -229,3 +229,10 @@ it exists only for documentation accuracy in that file).
 confirms the derived set is fully drained (Task 1) — this item flips a gate from fail-open to
 fail-closed, and flipping it over even one red route ships a build-blocking false failure to every
 future WE-docs PR until someone notices and reverts.
+
+## Ready to start (2026-12-25)
+
+- Gets: every new documentation page is checked and blocking without anyone adding it to a list.
+- Files: we:tests/a11y/sitemap-routes.ts, we:tests/a11y/rendered-site-a11y.spec.ts, we:tests/a11y/__tests__/sitemap-routes.test.ts, we:tests/smoke/rendered-site-smoke.spec.ts (check only), fui:tests/a11y/sitemap-routes.ts (comment only). The card's line numbers are old: the list is now also used by the mode-tab test and by routeAnswerProblem.
+- Test: unit test that an empty page list throws; full accessibility and smoke runs green.
+- Waits for: 3122 (same change is fine).

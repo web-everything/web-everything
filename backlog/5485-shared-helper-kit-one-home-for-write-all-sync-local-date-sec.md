@@ -23,3 +23,10 @@ About 650 lines of tiny helpers are imported by every group (write-all-sync has 
 ## Non-goals
 
 - [N1] Rewriting every importer now; old paths stay as forwarding files until the package move.
+
+## Ready to start (2026-12-25)
+
+- Gets: one home for the small helpers every group imports, so the standards package can take them without the delivery code.
+- Files: we:scripts/kit/ (new), we:scripts/lib/write-all-sync.mjs, we:scripts/lib/local-date.mjs, we:scripts/lib/secret-scrub.mjs, we:scripts/lib/under-test.mjs
+- Test: a unit test imports each helper from the new and old path and gets the same function; the kit imports only itself and Node built-ins; the boundary count drops.
+- Waits for: 5482, and the same check on 5488.

@@ -67,3 +67,7 @@ to 1.0 — the 1.0 graduation is a deliberate flip at go-public, never automatic
 Release PR — pin it to `0.1.0` via a `Release-As: 0.1.0` commit footer for a clean first version), then the
 agent-doable consumer-pinning half (deferred to go-public to avoid private read tokens — moot here since the
 package is public).
+
+## Still missing (checked 2026-12-25)
+
+we:contracts/package.json is 0.1.0; not on npm (404); Frontier UI not moved to a pinned dependency

@@ -28,3 +28,14 @@ The causes were found by reading the sources; no site was built or measured. The
 - Repaired in this repo: the visual-diff demo (language, keyboard reach, contrast), the two pages with no layout (`we:src/module-resolution.md`, `we:src/cases/`), and the contrast causes behind `/blocks/action-button/`, `/compat/`, `/plugs/customattribute/` and `/backlog/001-resource-specs-and-plans/`. For `/demos/analytics-conformance-demo/` the cause is the white "Open Demo" link in `we:src/demo-pages.njk`, not the demo's own style sheet (which was repaired too, for the separate `.html` demo pages).
 - Expected to be fixed already by Frontier UI commit `03d455e` (escaped tags in card bodies came out as real tags): `list` and `listitem` on `/backlog/001-resource-specs-and-plans/`, and `select-name` on `/capabilities/adapters/base-select/` and `/semantics/`. This is read from the code, not measured.
 - Still to do: run the browser test `we:tests/a11y/rendered-site-a11y.spec.ts` with `A11Y_ENFORCE=1` (`npm run test:a11y`), with a current Frontier UI beside the repo, then promote the green routes.
+
+## Still missing (checked 2026-12-25)
+
+Fixes merged (web-everything PR 7973, 7978, 8020; measured green). Missing: the ten routes are not in ENFORCED_ROUTES, we:tests/a11y/sitemap-routes.ts:39-77
+
+## Ready to start (2026-12-25)
+
+- Gets: a later change cannot quietly break accessibility on these pages.
+- Files: we:tests/a11y/sitemap-routes.ts (add the ten routes, and any other green route not yet listed, to ENFORCED_ROUTES).
+- Test: the accessibility run in we:tests/a11y with A11Y_ENFORCE=1 against a current site, all pages green.
+- Waits for: nothing. It makes the "drain complete" test fail on purpose, so ship it together with 2379.

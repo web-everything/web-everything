@@ -104,3 +104,7 @@ The original brainstorm landscape lives in [the dev-surface feature-market repor
 the [#140 matrix](/backlog/140-dev-surface-product-feature-matrix/) (resolved) remains the reference map.
 Shared mechanisms most of these ride: the trace/replay artifact, the introspectable model, and the
 verify-gated check — so once those exist, most are cheaper than they look.
+
+## Still missing (checked 2026-12-25)
+
+Several inspectors and simulators built under plateau:packages/dev-browser/src. Missing: 1650, 1694, 1695, 1697, 3115, 1648 and the parked children.

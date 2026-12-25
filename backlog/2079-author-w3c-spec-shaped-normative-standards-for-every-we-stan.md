@@ -26,3 +26,7 @@ The [#2074 conformance table](/backlog/2074-customnoderegistry-node-kind-extensi
 enumerated well-formed combinations plus the typed `define()` errors for the rejected ones — is the **shape
 template**: normative "these cases are valid; these throw this error" prose is exactly what every standard needs.
 For later — a big, deliberate documentation program, not urgent build work.
+
+## Still missing (checked 2026-12-25)
+
+Only the pilot spec exists (we:src/_includes/spec-descriptions/plugs/customnoderegistry.njk, we:src/spec-pages.njk; #2097 resolved). Category waves not scaffolded; waits on 2096.

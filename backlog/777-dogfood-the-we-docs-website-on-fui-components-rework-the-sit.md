@@ -45,3 +45,7 @@ Sliced umbrella (size-less; children carry the points). **Re-opened 2026-06-17:*
 
 - **Scope of "only" our own components.** Total (every pixel from FUI, including layout primitives) vs. pragmatic (chrome + reusable UI from FUI; site-specific one-offs and pure content layout stay native). Recommend pragmatic to start; the inventory slice (#778) surfaces where the line falls.
 - **FUI's own site mirror.** FUI's site (`:3001`) presumably already renders FUI components ([#705](/backlog/705-fui-site-s-own-block-surface-7-of-21-its-relationship-to-the/)/[#723](/backlog/723-ensure-all-frontier-ui-content-is-exposed-publicly-on-the-fu/)); confirm in the inventory so this epic's effort is scoped to the WE-docs gap, not duplicated.
+
+## Still missing (checked 2026-12-25)
+
+Children 3122 and 2379 still open

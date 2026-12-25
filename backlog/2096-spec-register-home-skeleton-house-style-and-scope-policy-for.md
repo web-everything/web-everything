@@ -406,3 +406,7 @@ session's prior-art report). Blocks [#2097](/backlog/2097-pilot-normative-spec-c
 (the pilot applies the ratified skeleton) and, transitively, every per-category authoring wave #2079 will carve
 after the pilot calibrates effort-per-spec. The codify step of ratification authors the skeleton partial +
 boilerplate as statute-adjacent artifacts, per the epic's plan.
+
+## Still missing (checked 2026-12-25)
+
+Defaults are live (card table; we:src/spec-pages.njk). Missing: the ruling itself (confirm or reverse); card still open.

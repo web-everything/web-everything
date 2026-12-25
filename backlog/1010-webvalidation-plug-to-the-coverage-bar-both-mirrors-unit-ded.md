@@ -2,9 +2,11 @@
 kind: story
 size: 3
 parent: "1002"
-status: open
+status: resolved
 dateOpened: "2026-06-19"
 dateStarted: "2026-06-19"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: []
 ---
 
@@ -48,3 +50,7 @@ answer is "intentionally retired", resolve it with that recorded rather than sil
 General form-validation browser cases and registry/field unit cases do not establish coverage of the reopened seam. Keep this card open until repository-qualified browser test files, named cases and observable assertions cover the validity-merge-field and async-validator fixtures in both plugged and unplugged modes, or an explicit decision retires those obligations. No retirement decision is recorded here.
 
 Resolution-evidence prevention: #8761.
+
+## Built (checked 2026-12-25)
+
+https://github.com/frontier-ui/frontierui/pull/186 and /pull/201 ; fui:tests/layout/validation.spec.ts:44 runs both controls with and without patching. Card only needs resolving.

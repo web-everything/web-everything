@@ -32,3 +32,10 @@ Judged narrow, deliberately not fixed in #3360: the `concurrency` group in `we:.
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Ready to start (2026-12-25)
+
+- Gets: Anyone can ask the live site which commit it runs, and an older build can no longer overwrite a newer one.
+- Files: we:worker.js, we:.github/workflows/deploy.yml
+- Test: The version route returns the deployed commit; a deploy of a commit that does not descend from the live one is refused. The card's own test line is a TODO.
+- Waits for: The rollback choice (redeploy the last good commit, or Cloudflare rollback). The version route and the guard can start before it.

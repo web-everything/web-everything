@@ -60,3 +60,7 @@ Left as an **unsliced epic** deliberately; when scheduled it likely slices into 
 - **Ratify → build trigger** — the auto/human threshold control (shadow-first) and the hand-off to the conveyor.
 
 Rule the slice boundaries at /slice time; this epic stays a single open umbrella until then.
+
+## Still missing (checked 2026-12-25)
+
+Children 2688, 2698, 2707, 2708, 3123 resolved; 2689, 2690, 2693-2697, 2706, 3124, 3127 open or parked.

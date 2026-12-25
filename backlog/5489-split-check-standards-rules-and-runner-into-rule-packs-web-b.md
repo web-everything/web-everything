@@ -24,3 +24,10 @@ Cut the biggest tangle in place: we:scripts/check-standards-rules.mjs (4,446 lin
 ## Non-goals
 
 - [N1] Moving packs to another repo or package (the runner slice and the package move do that).
+
+## Ready to start (2026-12-25)
+
+- Gets: the web rules of the standards check can run and later ship on their own.
+- Files: we:scripts/check-standards-rules.mjs, we:scripts/check-standards.mjs, we:scripts/conformance/ (new), we:scripts/__tests__/ (check-standards tests)
+- Test: check:standards output is the same before and after (recorded snapshot); the web pack imports nothing from delivery code.
+- Waits for: 5482, and the same check on 5488.

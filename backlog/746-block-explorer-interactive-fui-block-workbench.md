@@ -47,3 +47,7 @@ Turn each FUI block "do" page into a live, inspectable, re-themeable, polyglot *
 - [ ] Traits activate live (#750); the embedded Plateau creator (#751) and technical configurator (#752) are wired as lead-gen seams.
 - [ ] The polyglot panel generates + live-tests the component across ≥2 targets with a conformance badge (#753).
 - [ ] A permalink reproduces the exact configured view (#754) and the inspection devtools are live (#755).
+
+## Still missing (checked 2026-12-25)
+
+Workbench exists; open children include 912, 967 and parked ones
