@@ -88,6 +88,7 @@ import { markWorkerEnv } from '../operations/session-role.mjs';
 // `GH_TOKEN` riding along until it expires mid-run. A tool-bearing juror (`allowedTools` set) can shell out
 // like any other worker, so it gets the same treatment as every other spawn site.
 import { sanitizeSpawnEnv } from './gh-app-shim.mjs';
+import { scrubInheritedGitEnv } from './lane-git-hardening.mjs';
 import { quotaHoldRow } from './provider-quota-hold.mjs';
 import { killProcessTree, listMarkedPids } from './bounded-child.mjs';
 import { CONSTELLATION_REPOS, PENDING_REPOS } from './constellation-repos.mjs';
@@ -1303,7 +1304,15 @@ export async function judgeSpawn({
     const { stdout, stderr, code, signal, timedOut } = await new Promise((resolve, reject) => {
       let child;
       try {
-        const childEnv = markWorkerEnv(sanitizeSpawnEnv(env));
+        // The scratch-tree recipes rely on cwd / git -C selecting the repository. Hook-inherited
+        // Git paths (including config overrides) must not send checkout/index writes back to the lane.
+        const probeEnv = probeDir ? scrubInheritedGitEnv(env) : env;
+        if (probeDir) {
+          delete probeEnv.GIT_IMPLICIT_WORK_TREE;
+          delete probeEnv.GIT_PREFIX;
+          delete probeEnv.GIT_INTERNAL_SUPER_PREFIX;
+        }
+        const childEnv = markWorkerEnv(sanitizeSpawnEnv(probeEnv));
         if (probeDir) Object.assign(childEnv, { TMPDIR: probeDir, TMP: probeDir, TEMP: probeDir });
         child = spawnFn(cli, argv, { cwd: spawnCwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
       } catch (e) {

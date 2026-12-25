@@ -14,6 +14,8 @@ import { markWorkerEnv } from '../../operations/session-role.mjs';
 import workerSource from '../../operations/session-role.mjs?raw';
 import accountSource from '../claude-account.mjs?raw';
 import { sanitizeSpawnEnv } from '../gh-app-shim.mjs';
+import { scrubInheritedGitEnv } from '../lane-git-hardening.mjs';
+import gitHardeningSource from '../lane-git-hardening.mjs?raw';
 import source from '../judge-spawn.mjs?raw';
 import { scanScope } from '../repo-scan-tests.mjs';
 import { CONSTELLATION_REPOS, PENDING_REPOS } from '../constellation-repos.mjs';
@@ -39,6 +41,7 @@ function sourceFixture(root, moduleSource, { failAttribution = false } = {}) {
     accounts: { fixture: { configDir: '/unused' } }, daemons: {}, enforce: true, '*': 'refuse',
   }));
   writeFileSync(join(lib, 'gh-app-shim.mjs'), `export const sanitizeSpawnEnv = ${sanitizeSpawnEnv.toString()};`);
+  writeFileSync(join(lib, 'lane-git-hardening.mjs'), gitHardeningSource);
   writeFileSync(join(lib, 'provider-quota-hold.mjs'), 'export const quotaHoldRow = () => null;');
   writeFileSync(join(lib, 'bounded-child.mjs'), 'export const killProcessTree = () => []; export const listMarkedPids = () => [];');
   writeFileSync(join(lib, 'constellation-repos.mjs'), `export const CONSTELLATION_REPOS = ${JSON.stringify(CONSTELLATION_REPOS)};
@@ -64,6 +67,7 @@ function loadJudge({ root, driver, processPort, failAttribution = false, compile
       map: { accounts: { fixture: { configDir: join(root, 'unused') } }, daemons: {}, enforce: true, '*': 'refuse' },
     }) },
     './gh-app-shim.mjs': { sanitizeSpawnEnv },
+    './lane-git-hardening.mjs': { scrubInheritedGitEnv },
     './provider-quota-hold.mjs': { quotaHoldRow: () => null },
     './bounded-child.mjs': {}, // used only when a juror with a real pid is stopped
     './constellation-repos.mjs': { CONSTELLATION_REPOS, PENDING_REPOS },
@@ -183,6 +187,44 @@ describe('PR-bound juror probe directories', () => {
     expect(judge.PROBE_COPIED_DIR_RULE).toContain('cp -c -R . "$TMPDIR/tree.part" && mv "$TMPDIR/tree.part" "$TMPDIR/tree"');
     for (const text of ['passed without it', 'build again after the return', 'do not use the tree']) expect(judge.PROBE_COPIED_DIR_RULE).toContain(text);
     for (const text of ['git clone', 'review-copy', 'probe.sh', 'rm -']) expect(judge.PROBE_COPIED_DIR_RULE).not.toContain(text);
+  });
+  it.each([CONSTELLATION_REPOS.we.slug, ...others])('scratch-tree reviewer %s clears inherited Git repository overrides', async (probeRepo) => {
+    const overrides = {
+      GIT_DIR: join(cwd, '.git'), GIT_WORK_TREE: cwd, GIT_COMMON_DIR: join(cwd, '.git'),
+      GIT_INDEX_FILE: join(cwd, '.git', 'index'), GIT_OBJECT_DIRECTORY: join(cwd, '.git', 'objects'),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: join(cwd, '.git', 'objects'),
+      GIT_SHALLOW_FILE: join(cwd, '.git', 'shallow'), GIT_GRAFT_FILE: join(cwd, '.git', 'info', 'grafts'),
+      GIT_CONFIG: join(cwd, '.git', 'config'), GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.worktree', GIT_CONFIG_VALUE_0: cwd,
+      GIT_CONFIG_PARAMETERS: "'core.worktree=original-lane'",
+      GIT_IMPLICIT_WORK_TREE: '0', GIT_PREFIX: 'original/subdir/', GIT_INTERNAL_SUPER_PREFIX: 'original/',
+      GIT_CONFIG_GLOBAL: join(cwd, 'global-config'), GIT_CONFIG_SYSTEM: join(cwd, 'system-config'),
+      GIT_CONFIG_KEY_99: 'core.worktree', GIT_CONFIG_VALUE_99: cwd,
+      GIT_NAMESPACE: 'original', GIT_CEILING_DIRECTORIES: cwd, GIT_DISCOVERY_ACROSS_FILESYSTEM: '1',
+      GIT_QUARANTINE_PATH: join(cwd, 'objects'), GIT_REF_PARANOIA: '0', GIT_REFERENCE_BACKEND: 'files',
+      GIT_REPLACE_REF_BASE: 'refs/original/', GIT_ATTR_SOURCE: 'original',
+    };
+    const env = Object.freeze({ ...request.env, ...overrides, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
+      GIT_ALLOW_PROTOCOL: 'file' });
+    const run = fakeSpawn(['bad', 'ok']);
+    await judge.judgeSpawn({ ...request, probeRepo, env, spawnFn: run.spawnFn, retries: 1 });
+    expect(run.calls).toHaveLength(2);
+    for (const call of run.calls) {
+      const childEnv = call.opts.env;
+      expect(Object.fromEntries(Object.entries(childEnv).filter(([key]) => key in overrides))).toEqual({});
+      expect(childEnv).toMatchObject({ A: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
+        GIT_ALLOW_PROTOCOL: 'file' });
+      expect(prompt(call)).toContain('ONE TREE FOR PLANTED ERRORS.');
+    }
+    expect(env).toMatchObject(overrides);
+  });
+  it.each(['unrelated repository', 'allocation failure', 'no shell'])('a reviewer without a scratch-tree rule keeps its Git environment: %s', async (reason) => {
+    const env = { ...request.env, GIT_DIR: join(cwd, '.git'), GIT_WORK_TREE: cwd };
+    const overrides = reason === 'unrelated repository' ? { probeRepo: 'foreign/repo' }
+      : reason === 'allocation failure' ? { probeRoot: join(root, 'missing') } : { allowedTools: ['Read'] };
+    await judge.judgeSpawn({ ...request, ...overrides, env });
+    expect(fake.calls[0].opts.env).toMatchObject(env);
+    expect(prompt(fake.calls[0])).toBe(request.mandate);
   });
   it.each([
     ['one tree', 'ONE TREE FOR PLANTED ERRORS.'],
