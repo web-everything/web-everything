@@ -5,7 +5,7 @@ size: 3
 parent: "4075"
 status: closed
 closedReason: duplicate
-closedInto: "6697"
+closedInto: "5473"
 dateClosed: "2026-12-25"
 scope: ["we:backlog/xf0q813-prevention-cards-stop-editing-the-shared-parent-card-the-par.md"]
 dateOpened: "2026-10-18"
@@ -47,4 +47,4 @@ One line per class: either the handling, or `n/a: <why>`.
 
 ## Closed 2026-12-25 (backlog review)
 
-Merged into #6697, which applies the planning rule this item asks for.
+Merged into #5473, which applies the planning rule this item asks for.

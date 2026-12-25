@@ -1,10 +1,10 @@
 ---
 bornAs: xep9m9v
 kind: story
-size: 3
+size: 5
 parent: "4075"
 status: open
-scope: ["we:scripts/check-backlog-item.mjs", "we:scripts/check-standards-rules.mjs", "we:scripts/operations/prepare-stamp-land.mjs", "we:scripts/__tests__/check-backlog-item.test.mjs", "we:scripts/operations/__tests__/prepare-stamp-land.test.mjs"]
+scope: ["we:scripts/check-backlog-item.mjs", "we:scripts/check-standards-rules.mjs", "we:scripts/operations/prepare-stamp-land.mjs", "we:scripts/__tests__/check-backlog-item.test.mjs", "we:scripts/operations/__tests__/prepare-stamp-land.test.mjs", "we:scripts/check-standards.mjs", "we:scripts/__tests__/check-standards-rules-content-lint.test.mjs"]
 dateOpened: "2026-10-08"
 tags: []
 ---
@@ -26,15 +26,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 
 ## Done when
 
-1. **Executable** — planned `we:scripts/__tests__/check-backlog-item.test.mjs` → `rejects_completed_preparation_with_acceptance_placeholders`: a fixture attempting completed preparation or open-to-ready activation with executable Acceptance/Done-when TODOs is rejected with the exact item/criterion identified; fully authored fixtures pass. Cover both section names and numbered/[A#] forms. When implemented, run `npm run test:unit -- <test-file>` from WE using this planned file's path after the `we:` prefix.
-2. **Executable** — planned `we:scripts/__tests__/check-backlog-item.test.mjs` → `requires_repository_case_and_observable_assertion_per_guarantee`: remove the repository-qualified planned file, named case, observable assertion or guarantee mapping in turn from acceptance and behavioral edge-case fixtures. Each omission fails completion; a complete mapping (including a planned file not yet created) passes. Merely naming a test elsewhere in prose cannot satisfy an unmapped guarantee.
-3. **Executable** — planned `we:scripts/__tests__/check-backlog-item.test.mjs` → `requires_omitted_setting_default_case`: a configurable default guarantee with only explicit-value tests fails; adding a named omitted-setting case and observable default/source assertion passes. Missing, malformed and explicit values require their own applicable mappings.
-4. **Executable** — planned `we:scripts/operations/__tests__/prepare-stamp-land.test.mjs` → `preparation_cannot_stamp_or_activate_invalid_test_plan`: drive the actual preparation/stamp transition with each invalid fixture above; assert no completion stamp or ready/active transition is published. A valid fixture completes. Run with `npm run test:unit -- <test-file>` using this planned file's path after `we:` when implemented.
-5. **Must** — mapping validation is deterministic and does not pretend to judge whether an assertion proves the guarantee. Preparation review must separately assess assertion adequacy, including caller wiring and error/recovery paths. Open unprepared drafts may remain filed without being stamped ready.
-
-Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
-
-Hint: For any receive or write endpoint, specify the body-size cap, rate limit, CSRF/origin check, and protection against abuse of state-resetting triggers; mirror each in the port test plan, or explain why it does not apply.
+1. Every acceptance line below, taken over and added, has its named test passing.
 
 ## Edge cases this change must handle
 
@@ -112,3 +104,55 @@ One line per class: either the handling, or `n/a: <why>`.
 - Also raised by web-everything/web-everything#5675 (finding 1: `we:backlog/6438-prevention-add-a-prepare-time-gate-that-refuses-to-start-a-s.md:22` — Implement the deterministic preparation-transition gate already tracked by cards #5360, #5473 and #5668: reject unresolved executable Acceptance placeholders and require each behavioral obligation to identify a repository-qualified test file, named planned or implemented case, and observable assert…) · key `approval-prevention-key:web-everything/web-everything#5675@40779c7b901432b0fc45c6f819dc1dbd0ac4c9fd`
 - Also raised by web-everything/web-everything#5648 (finding 1: `we:backlog/6410-we-prototype-rollout-runs-a-guard-audit-and-a-running-loader.md:17` — Add a deterministic card-validation gate requiring each acceptance and behavioral-constraint ID to map to a repository-qualified test file, named planned case, and observable assertion; review whether each assertion actually pins its constraint.) · key `approval-prevention-key:web-everything/web-everything#5648@302a0ee1b51ed8034311afbfa0e04491aaa12b29`
 - Also raised by web-everything/web-everything#5634 (finding 1: `we:backlog/6326-red-team-follow-ups-from-web-everything-web-everything-5510.md:21` — Implement the deterministic preparation gate already filed in cards 5360 and 5473: before activation, reject unresolved executable Acceptance placeholders and require each behavioral obligation to map to a repository-qualified test file, named planned or implemented case, and observable assertion. …) · key `approval-prevention-key:web-everything/web-everything#5634@33c0550c61315b2c5128c8baccfdb5dcd2641b28`
+
+## Taken over from #5605 (2026-12-25)
+
+### Also raised by
+
+- Also raised by web-everything/web-everything#5064 (finding 1: `we:backlog/5991-diagnose-unknown-prepare-result-failure-d286713ba96e5f50.md:28` — Add a check:standards rule that refuses to move a card from open to in-progress, or to land its fix, while any TODO placeholder remains in Acceptance or Edge cases. Have the filer pre-fill 'Untrusted text' for any card that reads ledger or terminal evidence.) · key `approval-prevention-key:web-everything/web-everything#5064@8e0dbff7d014b712fb8008c5969ed33c9dab901d`
+- Also raised by web-everything/web-everything#5311 (finding 1: `we:backlog/6132-grouped-builds-a-single-digit-member-id-must-not-drop-resolu.md:14` — A write-gate or check:standards rule that rejects status:open cards containing 'TODO:' placeholders in Acceptance, Non-goals or Edge cases at file time. Alternatively it could allow them only for a draft status.) · key `approval-prevention-key:web-everything/web-everything#5311@727d7b8ba49a8e5dddca9dd4f0527776e50706a8`
+- Also raised by web-everything/web-everything#5509 (finding 1: `we:backlog/6199-prevention-add-a-card-lint-in-check-standards-that-every-mus.md:21` — A check:standards rule or preparation gate that refuses to move a card past 'open/prepared' while Acceptance, Non-goals or Edge-case lines still contain 'TODO:'. This is likely the very lint this card describes, so it can be folded into it.)
+- Also raised by web-everything/web-everything#5521 (finding 2: `we:backlog/6216-prevention-a-pr-description-vs-diff-claim-check-on-behaviour.md:32` — Have check:standards fail a card that moves from open to active or in-progress while it still contains TODO placeholders in Acceptance. This is the rule already tracked in #5360 and the xgtiq3o card.)
+- Also raised by web-everything/web-everything#5525 (finding 4: `we:backlog/6219-overlap-yield-held.md:14` — Add a check:standards rule that fails when a backlog card with status active or a card referenced by a PR contains the scaffold 'TODO' placeholders in Acceptance, Non-goals or Edge cases.)
+- Also raised by web-everything/web-everything#5543 (finding 1: `we:backlog/6262-prevention-card-lint-plus-review-lens-when-prose-enumerates.md:20` — A check:standards rule the one #6023/#5590 already track that fails an open card whose Acceptance, Non-goals or Edge cases still contain TODO. Alternatively, have the filer seed [A1] from the finding text.) · key `approval-prevention-key:web-everything/web-everything#5543@9e3f1d6cd1368b839e8bde7c7e6e82cef7f81b39`
+- Also raised by web-everything/web-everything#5551 (finding 2: `we:backlog/xekdulp-red-team-display-readers-ignore-saved-evidence-gate-decision.md:15` — A check:standards rule that fails a backlog card with status active and a TODO placeholder in Acceptance or the edge-case lines.)
+
+### Acceptance
+
+- [A1] An open card that is prepared, gated or approved, or a card in active status, with the scaffold TODO placeholder in Done when, Acceptance or edge cases is an error, with or without a proof claim. (from #5605, #4797, #5039, #4441)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsScaffoldPlaceholderOnGatedOrActiveCard
+- [A2] Moving a card from open to in-progress or ready is refused while any TODO: remains in Acceptance, Non-goals or Edge cases. (from #5605)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesStartWithTodoInSections
+- [A3] A card with status resolved that still holds literal TODO markers or unchanged template boilerplate is refused. (from #4718)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsResolvedCardWithBoilerplate
+- [A4] A card with a duplicated section heading (for example two Done when) is refused at file time. (from #4441)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsDuplicateSectionHeading
+- [A5] A TODO left in a Done when item, or the scaffold Done-when placeholder line, fails at file time. (from #4441, #4797)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsTodoDoneWhenItemAtFiling
+- [A6] Known leftover generator boilerplate (the scaffold hint lines) is rejected by the lint or a post-generation step. (from #4859)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case rejectsLeftoverGeneratorHint
+- [A7] A card that moves, loosens or reorders a safety gate cannot keep TODOs in Done when or Edge cases. (from #5395)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsGateChangingCardWithTodo
+
+### Review points (no automatic check)
+
+- 5395 alternative: such a card states what stays protected (unpushed commits, stashes, dirty files).
+
+### Also raised by (moved from merged cards)
+
+- Also raised by web-everything/web-everything#5518 (finding 3: `we:backlog/6219-overlap-yield-held.md:1` — Add a check:standards rule that refuses an active card whose Acceptance or edge-case lines still contain the literal 'TODO'.)
+
+### Added on merge
+
+- A8. Finishing preparation, or moving open to ready, with a TODO left in Acceptance or Done when (numbered or [A#] form) is refused and names the item. A fully written card passes. Test: we:scripts/__tests__/check-backlog-item.test.mjs, case rejects_completed_preparation_with_acceptance_placeholders.
+- A9. The real stamp/activate step publishes no stamp and no ready or active state for a card with placeholders or (once 5473 is built) a bad mapping. A valid card completes. Test: we:scripts/operations/__tests__/prepare-stamp-land.test.mjs, case preparation_cannot_stamp_or_activate_invalid_test_plan.
+- A10. Card text is only parsed, never run. Test: we:scripts/__tests__/check-backlog-item.test.mjs, case mapping_text_is_data.
+- A11. A cut-off or empty section fails and names what is missing. Same file, case partial_mapping_cannot_complete_preparation.
+- A12. A card changed after the first check is checked again before the stamp. Test: we:scripts/operations/__tests__/prepare-stamp-land.test.mjs, case changed_card_is_revalidated_before_stamp.
+- A13. A read or parse failure of the checker blocks completion. Same file, case validation_failure_prevents_completion.
+- A14. A draft can be filed but not promoted with TODOs. Same file, case draft_can_be_filed_but_not_promoted_with_todos. See the conflict below.
+- A15. The refusal also covers held to ready, agent-ready and pick-up, judged by the status change and not by file content alone (#5927, #5536 finding 1). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesPromotionFromHeldAndPickupWithTodo.
+- A16. An expedite-tagged card with a TODO Acceptance is refused (#5536 finding 1, worded there as "preferably"). Same file, case refusesExpediteCardWithTodoAcceptance.
+- A TODO in a Done when item is refused at filing; drafts may keep TODOs in other sections only. The prevention filer pre-fills that line. Mapping demands raised here (file, named case, assertion, default cases) are built in #5473; both must land before those raises count as done.
+- A17. A card put up for implementation review, or moved from open to in-progress, while Acceptance still holds TODO markers is refused; a captured card that stays open is exempt (#5559). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesReviewSubmissionWithTodoAcceptance.
+- A18. An open story card, drafts included, whose Acceptance still holds the scaffold placeholder is rejected at filing; the prevention filer pre-fills it (#5605, #5311). This is stricter than the draft allowance in A14 and A17 and wins over it for Acceptance. Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsOpenStoryCardWithScaffoldAcceptance.

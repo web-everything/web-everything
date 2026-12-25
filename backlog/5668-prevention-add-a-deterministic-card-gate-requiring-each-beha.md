@@ -3,7 +3,10 @@ bornAs: xt4tbi5
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "5473"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/5658-review-daemon-promotes-a-green-draft-and-dispatches-its-revi.md", "we:backlog/5653-health-smell-when-an-operator-only-hold-on-a-pr-passes-an-ag.md", "we:backlog/5661-coroner-reads-each-daemon-s-live-log-not-the-dead-fix-daemon.md", "we:backlog/5672-lane-pool-acquirable-scan-takes-100-s-inside-the-builder-vs.md"]
 dateOpened: "2026-10-09"
 tags: []
@@ -61,3 +64,7 @@ One line per class: either the handling, or `n/a: <why>`.
 - Also raised by web-everything/web-everything#5683 (finding 1: `we:backlog/6521-prevention-gate-card-readiness-on-explicit-acceptance-to-tes.md:22` — Implement the deterministic readiness check tracked by cards #5668 and #5590, requiring each behavioral criterion to name a repository-qualified test file, case, and observable assertion before readiness.) · key `approval-prevention-key:web-everything/web-everything#5683@a229f7d8461cfaa1df6bc779591d73b31ec538cf`
 - Also raised by web-everything/web-everything#5649 (finding 1: `we:backlog/6470-prevention-cards-stop-editing-the-shared-parent-card-the-par.md:16` — Add a deterministic card-readiness gate requiring each behavioral acceptance criterion to reference a repository-qualified planned test, named case, and observable assertion.)
 - Also raised by web-everything/web-everything#5635 (finding 3: `we:backlog/6363-run-record-retention-tiered-prune-and-archive-of-old-operati.md:44` — Give behavioral constraints structured identifiers and gate cards on complete mappings to named planned tests and assertions, including explicit default-setting cases.)
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #5473, which carries this card's point.

@@ -3,7 +3,10 @@ bornAs: xt5ii4t
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: duplicate
+closedInto: "4829"
+dateClosed: "2026-12-25"
 scope: ["we:backlog/4663-file-the-prevention-guard-s-owed-by-chalbert-web-everything.md"]
 dateOpened: "2026-10-02"
 tags: []
@@ -22,3 +25,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#3
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Closed 2026-12-25 (backlog review)
+
+Merged into #4829, which carries this card's point.
