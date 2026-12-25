@@ -23,6 +23,12 @@ step the harness lets the clock run until the region no longer changes.
 
 Times are in milliseconds and take a settle window of 150 ms. A harness allows the same small slack on each.
 
+## An error at the end of a pause
+
+An error that is sent less than 150 ms before a pause ends is said when the pause ends, before its 150 ms are over.
+It then goes before the commit or move that is due at that moment. If it is the first error of that pause, the pause
+starts again, so that message cannot cover it.
+
 ## Limit
 
 Only the first error said during a pause starts it again. A second error late in the same pause can still be
@@ -58,6 +64,11 @@ other cases too.
 | lets a later message move the end of the pause | `commit/later-messages-leave-the-pause`, `move/later-position-keeps-the-pause`, `commit/next-after-one-written` | `late` |
 | says a due commit before an error | `commit/error-goes-first-when-due`, `commit/second-error-leaves-the-pause` | `said`, `early` |
 | says the commit with no time after an error | `commit/second-error-leaves-the-pause` | `early` |
+| says a message with no settle window | `text/window-from-the-last-message` | `said`, `early` |
+| runs the window from the first message | `text/window-from-the-last-message`, `commit/first-one-moves-the-window` | `early` |
+| pushes the window although a commit, a move or an error waits | `commit/window-held`, `move/window-held`, `error/window-held` | `late` |
+| lets a further commit, move or error move the window | `commit/window-held`, `move/window-held`, `error/window-held` | `late` |
+| takes back a waiting message at an empty one with no tag | `text/empty-with-no-tag-does-nothing` | `said` |
 | keeps the place of a replaced commit | `commit/replaced-goes-behind` | `said` |
 | says a waiting commit with no pause | `commit/passed-by-a-count-once`, `commit/error-starts-the-pause-again` | `early` |
 | drops a waiting commit when it says an error | `commit/error-starts-the-pause-again`, `commit/error-goes-first-when-due`, `commit/second-error-leaves-the-pause`, `commit/error-that-begins-a-pause-is-not-counted` | `said`, `late` |

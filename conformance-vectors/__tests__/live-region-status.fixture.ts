@@ -21,6 +21,11 @@ export const samples = [
   'starts the pause again after every error',
   'lets no error start the pause again',
   'counts the error that begins a pause as its first',
+  'says a message with no settle window',
+  'runs the window from the first message',
+  'pushes the window although a commit, a move or an error waits',
+  'takes back a waiting message at an empty one with no tag',
+  'lets a further commit, move or error move the window',
   'lets a later message move the end of the pause',
   'says a due commit before an error',
   'says the commit with no time after an error',
@@ -81,7 +86,7 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
   };
 
   const due = (now: number): number => {
-    if (pauseEnd === null) return Math.max(windowStart + SETTLE_MS, now);
+    if (pauseEnd === null) return fault === 'says a message with no settle window' ? now : Math.max(windowStart + SETTLE_MS, now);
     let at = Math.max(pauseEnd, earliest, now);
     const error = waiting.find((m) => m.kind === 'error');
     if (error) at = Math.min(at, Math.max(error.atMs + SETTLE_MS, earliest, now));
@@ -104,6 +109,8 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
     const tag = tagOf(m);
     const same = tag === undefined ? -1 : waiting.findIndex((one) => tagOf(one) === tag);
     if (!m.message) {
+      // With no tag there is nothing to take back.
+      if (m.tag === undefined && fault !== 'takes back a waiting message at an empty one with no tag') return;
       if (same < 0) return;
       const gone = waiting[same];
       if (gone.kind === 'move' && fault === 'keeps a move that was taken back') return;
@@ -118,6 +125,7 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
     if (same >= 0 && m.kind === 'move' && waiting[same].kind === 'move') {
       if (fault === 'keeps the first position of a move') return;
       if (pauseEnd !== null && fault === 'starts the pause again for a later position') pauseEnd = m.atMs + pauseMs;
+      if (pauseEnd === null && fault === 'lets a further commit, move or error move the window') windowStart = m.atMs;
       waiting[same] = m;
       return;
     }
@@ -125,12 +133,16 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
       since.set(m, since.get(waiting[same])!);
       if (late.has(waiting[same])) late.add(m);
     }
+    // With nothing paused the window runs from the last message, until a commit, a move or an error waits.
+    if (!waiting.length && pauseEnd !== null && m.atMs >= pauseEnd) pauseEnd = null;
+    const held = waiting.some((one) => one.kind === 'commit' || one.kind === 'move' || one.kind === 'error');
+    const pushes = fault === 'runs the window from the first message' ? !waiting.length
+      : fault === 'pushes the window although a commit, a move or an error waits' || !held
+        || (fault === 'lets a further commit, move or error move the window' && ['commit', 'move', 'error'].includes(m.kind));
+    if (pauseEnd === null && pushes) windowStart = m.atMs;
     if (same >= 0) {
       if (fault === 'keeps the place of a replaced commit') { waiting[same] = m; return; }
       waiting.splice(same, 1);
-    } else if (!waiting.length) {
-      if (pauseEnd !== null && m.atMs >= pauseEnd) pauseEnd = null;
-      if (pauseEnd === null) windowStart = m.atMs;
     }
     if (endsMove && fault === 'gives the commit that ends a move the place of the move') waiting.splice(move.index, 0, m);
     else waiting.push(m);
