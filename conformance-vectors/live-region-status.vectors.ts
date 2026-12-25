@@ -1,0 +1,102 @@
+/**
+ * Behavioral conformance vectors for the announcer of Live Region Status: moves and commits that wait.
+ * Steps and keys: `live-region-status-harness-contract.md`.
+ */
+import type { ConformanceVectorSuite } from './schema.js';
+
+const contract = '@webeverything/live-region-status';
+
+type Send = { do: 'send'; atMs: number; kind: string; message: string; tag?: string };
+
+const send = (atMs: number, kind: string, message: string, tag?: string): Send =>
+  ({ do: 'send', atMs, kind, message, ...(tag ? { tag } : {}) });
+
+const count = (atMs: number, message = '3 results') => send(atMs, 'count', message);
+const move = (atMs: number, message: string) => send(atMs, 'move', message, 'grab');
+const commit = (atMs: number, message: string, tag: string) => send(atMs, 'commit', message, tag);
+
+/** One case. `notAfter` and `notBefore` give, for a message, the latest and earliest time it may be written. */
+const spoken = (
+  id: string,
+  sends: Send[],
+  said: string[] | undefined,
+  { notAfter, notBefore }: { notAfter?: Record<string, number>; notBefore?: Record<string, number> } = {},
+) => {
+  const expect = { ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}) };
+  return {
+    id: `live-region-status/${id}`,
+    contract,
+    steps: [{ do: 'mount', pauseMs: 1000, ...(notAfter ? { notAfter } : {}), ...(notBefore ? { notBefore } : {}) }, ...sends],
+    expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect).map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+
+export const liveRegionStatusSuite: ConformanceVectorSuite = {
+  standard: 'live-region-status',
+  contract,
+  vectors: [
+    spoken('move/kept-after-a-count', [move(0, 'Milk at 2'), count(0)], ['3 results', 'Milk at 2'],
+      { notBefore: { 'Milk at 2': 1150 } }),
+    spoken('move/passed-by-a-count-once', [move(0, 'Milk at 2'), count(0), count(500, '5 results')],
+      ['3 results', 'Milk at 2', '5 results'], { notAfter: { 'Milk at 2': 1150 } }),
+    spoken('move/behind-a-commit',
+      [count(0), move(0, 'Milk at 2'), commit(0, 'B dropped', 'b'), count(500, '5 results')],
+      ['3 results', 'B dropped', 'Milk at 2', '5 results'], { notAfter: { 'B dropped': 1150, 'Milk at 2': 2150 } }),
+    spoken('move/latest-position', [move(0, 'Milk at 2'), count(0), move(500, 'Milk at 3')], ['3 results', 'Milk at 3']),
+    spoken('move/later-position-keeps-the-pause', [count(0), move(0, 'Milk at 2'), move(1100, 'Milk at 3')],
+      ['3 results', 'Milk at 3'], { notAfter: { 'Milk at 3': 1150 } }),
+    spoken('move/replaced-by-its-commit',
+      [move(0, 'Milk at 2'), count(0), send(500, 'move', '', 'grab'), commit(500, 'Milk dropped at 2', 'drop')],
+      ['3 results', 'Milk dropped at 2']),
+    spoken('move/replaced-by-its-cancel',
+      [move(0, 'Milk at 2'), count(0), send(500, 'move', '', 'grab'), count(500, '5 results'), commit(500, 'Move cancelled, Milk at 1', 'drop')],
+      ['3 results', 'Move cancelled, Milk at 1', '5 results']),
+    spoken('move/with-no-tag',
+      [count(0), send(0, 'move', 'Milk at 2'), send(500, 'move', 'Milk at 3')], ['3 results', 'Milk at 3']),
+    spoken('move/older-first',
+      [count(0), send(0, 'move', 'Milk at 2', 'one'), send(0, 'move', 'Eggs at 4', 'two')], ['3 results', 'Milk at 2', 'Eggs at 4']),
+    spoken('move/before-another-kind', [move(0, 'Milk at 2'), count(0), send(500, 'hint', 'Press space to drop')],
+      undefined, { notAfter: { 'Milk at 2': 1150 } }),
+    spoken('commit/next-after-one-written', [commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'), count(1100, '5 results')],
+      ['A dropped', '5 results', 'B dropped'], { notAfter: { 'B dropped': 2150 } }),
+    spoken('commit/result-not-lost',
+      [send(0, 'loading', 'Loading', 'search'), commit(0, 'A dropped', 'a'), send(500, 'count', '5 results', 'search')],
+      ['Loading', 'A dropped', '5 results']),
+    spoken('commit/taken-back', [count(0), commit(0, 'A dropped', 'a'), commit(500, '', 'a')], ['3 results']),
+    spoken('commit/take-back-clears-the-mark',
+      [count(0), commit(0, 'A dropped', 'a'), commit(500, '', 'a'), count(600, '5 results'), commit(700, 'B dropped', 'b')],
+      ['3 results', '5 results', 'B dropped']),
+    spoken('commit/take-back-keeps-the-pause',
+      [count(0), commit(0, 'A dropped', 'a'), commit(500, '', 'a'), count(600, '5 results')],
+      ['3 results', '5 results'], { notBefore: { '5 results': 1150 } }),
+    spoken('commit/ends-a-move-in-its-own-turn', [
+      count(0), move(0, 'Eggs at 2'), commit(200, 'Move undone, Milk is back at 2', 'undo'),
+      send(500, 'move', '', 'grab'), commit(500, 'Eggs dropped at 1', 'drop'),
+    ], ['3 results', 'Move undone, Milk is back at 2', 'Eggs dropped at 1']),
+    spoken('text/longest-waiting-first', [
+      send(0, 'count', '5 results', 'files'), send(0, 'count', '9 items', 'cart'),
+      send(400, 'count', '6 results', 'files'), send(500, 'count', '10 items', 'cart'),
+    ], ['9 items', '6 results', '10 items']),
+    spoken('error/each-tag-is-said', [
+      send(0, 'error', 'Not saved', 'save'), send(0, 'error', 'Offline', 'net'), send(0, 'error', 'Still not saved', 'save'),
+    ], ['Offline', 'Still not saved']),
+    spoken('commit/passed-by-a-count-once', [count(0), commit(0, 'A dropped', 'a'), count(500, '5 results')],
+      ['3 results', 'A dropped', '5 results'], { notBefore: { 'A dropped': 1150 } }),
+    spoken('commit/passed-by-a-loading-once',
+      [send(0, 'loading', 'Loading'), commit(0, 'A dropped', 'a'), send(500, 'loading', 'Searching')],
+      ['Loading', 'A dropped', 'Searching']),
+    spoken('commit/each-oldest-first',
+      [count(0), commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'), count(500, '5 results'), count(1500, '7 results')],
+      ['3 results', 'A dropped', 'B dropped', '7 results'], { notAfter: { 'A dropped': 1150, 'B dropped': 2150 } }),
+    spoken('commit/error-leaves-the-pause', [count(0), commit(0, 'A dropped', 'a'), send(600, 'error', 'Not saved')],
+      ['3 results', 'Not saved', 'A dropped'], { notAfter: { 'A dropped': 1150 }, notBefore: { 'A dropped': 1150 } }),
+    spoken('commit/error-goes-first-when-due', [count(0), commit(0, 'A dropped', 'a'), send(1100, 'error', 'Not saved')],
+      ['3 results', 'Not saved', 'A dropped'], { notAfter: { 'A dropped': 1400 }, notBefore: { 'A dropped': 1300 } }),
+    spoken('commit/later-messages-leave-the-pause', [count(0), commit(0, 'A dropped', 'a'), count(1100, '5 results')],
+      ['3 results', 'A dropped', '5 results'], { notAfter: { 'A dropped': 1150 } }),
+    spoken('commit/replaced-goes-behind',
+      [count(0), commit(0, 'A at 2', 'a'), commit(0, 'B dropped', 'b'), commit(500, 'A at 4', 'a')],
+      ['3 results', 'B dropped', 'A at 4']),
+  ],
+};

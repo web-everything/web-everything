@@ -1,0 +1,212 @@
+/** A small model of the announcer on a virtual clock, and the faulty samples of the harness contract. */
+import type { ConformanceVector } from '../schema.js';
+
+export const samples = [
+  'drops a move that loses',
+  'says a move without the pause',
+  'keeps the first position of a move',
+  'keeps a move that was taken back',
+  'keeps every move with no tag',
+  'says the newest move first',
+  'says another kind before a waiting move',
+  'lets every count go first',
+  'lets every loading message go first',
+  'lets no count go before the next commit',
+  'drops a count or loading message that is passed',
+  'says the newest commit first',
+  'says a commit that was taken back',
+  'keeps the mark of a passed commit after a take-back',
+  'ends the pause at a take-back',
+  'lets a count pass again when a move ends',
+  'starts the pause again after an error',
+  'lets a later message move the end of the pause',
+  'says a due commit before an error',
+  'says the commit with no time after an error',
+  'keeps the place of a replaced commit',
+  'says a waiting commit with no pause',
+  'drops a waiting commit when it says an error',
+  'lets any number of counts pass a move',
+  'says a waiting move before a commit',
+  'starts the pause again for a later position',
+  'gives the commit that ends a move the place of the move',
+  'clears the mark when a message comes between a take-back and its commit',
+  'says a new text before one that has waited',
+  'gives a newer text of a tag a new place',
+  'keeps only the latest error',
+  'says the newest error first',
+] as const;
+export type Sample = (typeof samples)[number];
+
+interface Message { kind: string; message: string; tag?: string; atMs: number }
+export interface Said { atMs: number; message: string }
+
+/** Messages that come this close together are weighed against each other. */
+const SETTLE_MS = 150;
+const ORDER = ['error', 'loading', 'count', 'commit', 'move'];
+const rank = (kind: string): number => (ORDER.includes(kind) ? ORDER.indexOf(kind) : ORDER.length);
+const isText = (m: Message) => m.kind === 'loading' || m.kind === 'count';
+
+/** Everything the model writes into its region, with the time of each. */
+export function announce(sends: Message[], pauseMs: number, fault?: Sample): Said[] {
+  const said: Said[] = [];
+  const queue = [...sends].sort((a, b) => a.atMs - b.atMs);
+  let waiting: Message[] = [];
+  let pauseEnd: number | null = null;
+  let windowStart = 0;
+  let earliest = 0;
+  /** Set once a count or loading message has passed a waiting commit or move. */
+  let passedOnce = false;
+  /** The move taken back in the task of the latest message, if no commit has ended it yet. */
+  let ended: { atMs: number; index: number } | null = null;
+  /** Count and loading texts that have lost, and now go after commits and moves. */
+  const late = new Set<Message>();
+  /** For each count or loading text, since when its tag has waited. */
+  const since = new Map<Message, number>();
+  let arrivals = 0;
+  const kept = (m: Message) => m.kind === 'commit' || (m.kind === 'move' && fault !== 'drops a move that loses');
+
+  /** Messages with no tag: the moves count as one tag, and the loading and count texts as one. */
+  const tagOf = (m: Message): string | undefined => {
+    if (m.tag !== undefined) return m.tag;
+    if (m.kind === 'move' && fault !== 'keeps every move with no tag') return ' move';
+    return isText(m) ? ' text' : undefined;
+  };
+
+  const clearMark = (): void => {
+    if (!waiting.some(kept) && fault !== 'keeps the mark of a passed commit after a take-back') passedOnce = false;
+  };
+
+  const due = (now: number): number => {
+    if (pauseEnd === null) return Math.max(windowStart + SETTLE_MS, now);
+    let at = Math.max(pauseEnd, earliest, now);
+    const error = waiting.find((m) => m.kind === 'error');
+    if (error) at = Math.min(at, Math.max(error.atMs + SETTLE_MS, earliest, now));
+    else if (fault === 'lets a later message move the end of the pause') {
+      at = Math.max(at, Math.max(...waiting.map((m) => m.atMs)) + SETTLE_MS);
+    }
+    return at;
+  };
+
+  const add = (m: Message): void => {
+    // One task: the messages of one time. The mark stays until a commit ends the move, or the task is over.
+    if (ended && (m.atMs !== ended.atMs || (fault === 'clears the mark when a message comes between a take-back and its commit' && m.kind !== 'commit'))) {
+      ended = null;
+      clearMark();
+    }
+    const move = ended;
+    const endsMove = move !== null && m.kind === 'commit' && !!m.message;
+    if (endsMove) ended = null;
+    if (isText(m)) since.set(m, ++arrivals);
+    const tag = tagOf(m);
+    const same = tag === undefined ? -1 : waiting.findIndex((one) => tagOf(one) === tag);
+    if (!m.message) {
+      if (same < 0) return;
+      const gone = waiting[same];
+      if (gone.kind === 'move' && fault === 'keeps a move that was taken back') return;
+      if (gone.kind === 'commit' && fault === 'says a commit that was taken back') return;
+      waiting.splice(same, 1);
+      if (gone.kind !== 'move' || fault === 'lets a count pass again when a move ends') clearMark();
+      else ended = { atMs: m.atMs, index: same };
+      if (!waiting.length && fault === 'ends the pause at a take-back') pauseEnd = null;
+      return;
+    }
+    // A later position keeps the place of its move, and starts neither the window nor the pause again.
+    if (same >= 0 && m.kind === 'move' && waiting[same].kind === 'move') {
+      if (fault === 'keeps the first position of a move') return;
+      if (pauseEnd !== null && fault === 'starts the pause again for a later position') pauseEnd = m.atMs + pauseMs;
+      waiting[same] = m;
+      return;
+    }
+    if (same >= 0 && isText(m) && isText(waiting[same]) && fault !== 'gives a newer text of a tag a new place') {
+      since.set(m, since.get(waiting[same])!);
+      if (late.has(waiting[same])) late.add(m);
+    }
+    if (same >= 0) {
+      if (fault === 'keeps the place of a replaced commit') { waiting[same] = m; return; }
+      waiting.splice(same, 1);
+    } else if (!waiting.length) {
+      if (pauseEnd !== null && m.atMs >= pauseEnd) pauseEnd = null;
+      if (pauseEnd === null) windowStart = m.atMs;
+    }
+    if (endsMove && fault === 'gives the commit that ends a move the place of the move') waiting.splice(move.index, 0, m);
+    else waiting.push(m);
+  };
+
+  const say = (now: number): void => {
+    if (ended) {
+      ended = null;
+      clearMark();
+    }
+    const commitDue = pauseEnd !== null && now >= pauseEnd;
+    const order = (m: Message): number => {
+      if (m.kind === 'commit' && fault === 'says a due commit before an error' && commitDue) return -1;
+      if (m.kind === 'move' && fault === 'says a waiting move before a commit') return passedOnce ? 0.4 : rank('commit') - 0.5;
+      if (m.kind === 'commit' && passedOnce) return 0.5;
+      if (m.kind === 'move' && passedOnce && fault !== 'lets any number of counts pass a move') return 0.6;
+      if (late.has(m)) return rank('move') + 0.5;
+      if (!ORDER.includes(m.kind) && fault === 'says another kind before a waiting move') return 0.3;
+      return rank(m.kind);
+    };
+    const first = Math.min(...waiting.map(order));
+    const same = waiting.filter((m) => order(m) === first);
+    const oldestFirst = (same[0].kind === 'move' && fault !== 'says the newest move first')
+      || (same[0].kind === 'commit' && fault !== 'says the newest commit first')
+      || (same[0].kind === 'error' && fault !== 'says the newest error first');
+    let next = oldestFirst ? same[0] : same[same.length - 1];
+    // When a count or loading text has the slot, one that has lost before goes first: the longest-waiting tag.
+    const lost = waiting.filter((m) => late.has(m)).sort((a, b) => since.get(a)! - since.get(b)!);
+    if (isText(next) && lost.length && fault !== 'says a new text before one that has waited') next = lost[0];
+    said.push({ atMs: now, message: next.message });
+    const textsStay = fault !== 'drops a count or loading message that is passed';
+    const errorsStay = fault !== 'keeps only the latest error';
+    waiting = waiting.filter((m) => m !== next && (kept(m) || (isText(m) && textsStay) || (m.kind === 'error' && errorsStay)));
+    waiting.filter(isText).forEach((m) => late.add(m));
+    if (next.kind === 'error' && fault === 'drops a waiting commit when it says an error') {
+      waiting = waiting.filter((m) => m.kind !== 'commit');
+    }
+
+    const passes = next.kind === 'count' ? fault !== 'lets every count go first'
+      : next.kind === 'loading' ? fault !== 'lets every loading message go first'
+        : next.kind === 'commit' && fault === 'lets no count go before the next commit';
+    if (passes && waiting.some(kept)) passedOnce = true;
+    if (!waiting.some(kept)) passedOnce = false;
+
+    earliest = fault === 'says the commit with no time after an error' ? now : now + SETTLE_MS;
+    if (!waiting.length) { pauseEnd = null; return; }
+    if (next.kind !== 'error' || pauseEnd === null || fault === 'starts the pause again after an error') {
+      let pause = pauseMs;
+      if (fault === 'says a waiting commit with no pause') pause = SETTLE_MS;
+      if (fault === 'says a move without the pause' && waiting.every((m) => m.kind === 'move')) pause = SETTLE_MS;
+      pauseEnd = now + pause;
+    }
+  };
+
+  let now = 0;
+  while (queue.length || waiting.length) {
+    const at = waiting.length ? due(now) : Infinity;
+    if (queue.length && queue[0].atMs <= at) {
+      const m = queue.shift()!;
+      now = m.atMs;
+      add(m);
+    } else {
+      now = at;
+      say(now);
+    }
+  }
+  return said;
+}
+
+/** Runs a case on the model and reads what its `observeVia` asks for. */
+export function observe(v: ConformanceVector, fault?: Sample): Record<string, unknown> {
+  const [mount, ...sends] = v.steps as unknown as [
+    { pauseMs: number; notAfter?: Record<string, number>; notBefore?: Record<string, number> },
+    ...Message[],
+  ];
+  const said = announce(sends, mount.pauseMs, fault);
+  const at = (message: string) => said.find((one) => one.message === message)?.atMs;
+  return {
+    said: said.map((one) => one.message),
+    late: Object.entries(mount.notAfter ?? {}).filter(([m, t]) => (at(m) ?? Infinity) > t).map(([m]) => m),
+    early: Object.entries(mount.notBefore ?? {}).filter(([m, t]) => (at(m) ?? 0) < t).map(([m]) => m),
+  };
+}
