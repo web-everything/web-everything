@@ -232,11 +232,35 @@ const OTHER_COMMENTS = {
   '.github/workflows/update-visual-baselines.yml peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676': '# v7',
 };
 
-/** The `uses:` lines that name an action by id, each with its comment or an empty text. */
-const linePins = text => text.split('\n')
-  .map(line => /^\s*(?:- )?uses:[ \t]+(\S+)(?:[ \t]+(#.*?))?\s*$/i.exec(line))
-  .filter(match => match && BY_ID.test(match[1]))
-  .map(([, uses, comment = '']) => ({ uses, comment }));
+/**
+ * The 1-based lines that name `uses`, `image` or `container` and hold `value` as a whole word, comments left out. If
+ * none does, the first line that holds it at all, or `?`.
+ */
+function linesOf(text, value) {
+  if (!value) return ['?'];
+  const lines = text.split('\n');
+  const named = lines.flatMap((line, n) => {
+    const code = line.replace(/(^|\s)#.*$/, '');
+    return /(?:uses|image|container)["']?\s*:/i.test(code) && code.split(/[\s"',{}[\]]+/).includes(value) ? [n + 1] : [];
+  });
+  const first = lines.findIndex(line => line.includes(value));
+  return named.length ? named : [first >= 0 ? first + 1 : '?'];
+}
+
+// What a failing test prints: file, line and kind. Never the value, which may hold anything a file holds.
+const told = (list, kind, load = read) => [...new Set(list
+  .flatMap(({ file, uses }) => linesOf(load(file), uses).map(line => `${file}:${line}: ${kind}`)))];
+const NOT_PINNED = 'not pinned by a full commit id or digest, or a local path with no file to read';
+
+/** The lines of `uncommented`, as `told` puts them. */
+const uncommentedAt = (text, file) => text.split('\n').flatMap((line, n) => (uncommented(line).length
+  ? [`${file}:${n + 1}: a commit id without its release comment`] : []));
+
+/** A `uses:` line that names an action by id: its comment or an empty text, and its number. */
+const linePins = text => text.split('\n').flatMap((line, n) => {
+  const match = /^\s*(?:- )?uses:[ \t]+(\S+)(?:[ \t]+(#.*?))?\s*$/i.exec(line);
+  return match && BY_ID.test(match[1]) ? [{ uses: match[1], comment: match[2] ?? '', line: n + 1 }] : [];
+});
 
 /** What differs between the list and the files that `refused` reads, in both directions. */
 function unlistedPins(files, load = read, has = exists, actions = ACTIONS, comments = OTHER_COMMENTS) {
@@ -248,20 +272,32 @@ function unlistedPins(files, load = read, has = exists, actions = ACTIONS, comme
   for (const [file, text] of texts) {
     const pins = usesOf(text, file).filter(uses => BY_ID.test(uses));
     const lines = linePins(text);
+    // Each id on a plain line is renamed and the file is read again: a use that keeps its id came from no such line,
+    // whatever another line that only looks like one says.
+    const plain = new Set(lines.map(({ line }) => line));
+    const marked = text.split('\n')
+      .map((line, n) => (plain.has(n + 1) ? line.replace(/@[0-9a-f]{40}/, `@line-${n}`) : line)).join('\n');
+    const elsewhere = new Set(usesOf(marked, file));
     for (const uses of new Set(pins)) {
       const name = nameOf({ file, uses });
       if (!releases.has(uses)) {
-        bad.push(`${name}: not in the list ACTIONS`);
+        bad.push(...linesOf(text, uses).map(line => `${file}:${line}: not in the list ACTIONS`));
         continue;
       }
       used.add(uses);
       const own = lines.filter(line => line.uses === uses);
-      // Flow style or an alias would leave a use whose comment is never compared.
-      if (own.length !== pins.filter(pin => pin === uses).length) bad.push(`${name}: not one plain line for each use`);
+      // Flow style, a quoted key or an alias would leave a use whose comment is never compared.
+      if (elsewhere.has(uses) || own.length !== pins.filter(pin => pin === uses).length) {
+        // A use elsewhere keeps its id in `marked`. Where only the count differs, the plain lines are the lead.
+        const where = elsewhere.has(uses) ? linesOf(marked, uses) : own.map(({ line }) => line);
+        bad.push(...where.map(line => `${file}:${line}: not one plain line for each use`));
+      }
       const listed = Object.hasOwn(comments, name);
       const expected = listed ? comments[name] : `# ${releases.get(uses)}`;
-      if (own.some(line => line.comment !== expected)) bad.push(`${name}: the comment is not the listed one`);
-      if (listed && own.some(line => line.comment === expected)) used.add(name);
+      for (const { line, comment } of own) {
+        if (comment !== expected) bad.push(`${file}:${line}: the comment is not the listed one`);
+        else if (listed) used.add(name);
+      }
     }
   }
   const unused = [...releases.keys(), ...Object.keys(comments)].filter(key => !used.has(key));
@@ -370,17 +406,20 @@ describe('workflows and local actions: outside actions are pinned', () => {
   });
 
   it('names every outside action by its full commit id', () => {
-    expect(refused(FILES).filter(bad => !Object.hasOwn(EXCEPTIONS, nameOf(bad)))).toEqual([]);
+    expect(told(refused(FILES).filter(bad => !Object.hasOwn(EXCEPTIONS, nameOf(bad))), NOT_PINNED)).toEqual([]);
   });
 
   it('names every container and service image by its digest', () => {
-    expect(refusedImages(FILES).filter(bad => !Object.hasOwn(EXCEPTIONS, nameOf(bad)))).toEqual([]);
+    const bad = refusedImages(FILES).filter(found => !Object.hasOwn(EXCEPTIONS, nameOf(found)));
+    expect(told(bad, 'an image without a full digest')).toEqual([]);
   });
 
   it('has each image tag with the digest listed for it', () => {
-    const images = FILES.filter(file => !isActionFile(file)).flatMap(file => imagesOf(read(file), file));
+    const images = FILES.filter(file => !isActionFile(file))
+      .flatMap(file => imagesOf(read(file), file).map(uses => ({ file, uses })));
     expect(images.length).toBeGreaterThan(0);
-    expect(unlisted(images)).toEqual([]);
+    const other = images.filter(({ uses }) => unlisted([uses]).length);
+    expect(told(other, 'a tag not listed with this digest')).toEqual([]);
   });
 
   const DIGEST = `sha256:${'b'.repeat(64)}`;
@@ -450,10 +489,10 @@ describe('workflows and local actions: outside actions are pinned', () => {
 
   it('keeps no exception without a reason or without a use', () => {
     const found = [...refused(FILES), ...refusedImages(FILES)].map(nameOf);
-    for (const [key, why] of Object.entries(EXCEPTIONS)) {
-      expect(found).toContain(key);
-      expect(why.trim()).not.toBe('');
-    }
+    Object.entries(EXCEPTIONS).forEach(([key, why], n) => {
+      expect(found.includes(key), `exception ${n + 1} names nothing that is found`).toBe(true);
+      expect(why.trim() !== '', `exception ${n + 1} has no reason`).toBe(true);
+    });
   });
 
   it('has every action id and release comment in the list, and nothing else in the list', () => {
@@ -481,6 +520,83 @@ describe('workflows and local actions: outside actions are pinned', () => {
     ['a step in flow style', `{ uses: o/r@${ID} } # v1.0.0`, 'not one plain line for each use'],
   ])('refuses %s', (_label, line, what) => {
     expect(pinned([...BOTH, line]).join('\n')).toContain(what);
+  });
+
+  const FLOW = `{ uses: o/r@${ID} }`;
+  const DECOY = `run: |\n          uses: o/r@${ID} # v1.0.0`;
+  it.each([
+    ['a quoted key', [`"uses": o/r@${ID} # v1.0.0`]],
+    ['a quoted value', [`uses: "o/r@${ID}" # v1.0.0`]],
+    ['flow style beside a script line that looks like a use', [FLOW, DECOY]],
+    ['a quoted key beside such a line', [`"uses": o/r@${ID}`, DECOY]],
+  ])('lets no use pass without its comment being read: %s', (_label, lines) => {
+    expect(pinned([...BOTH, ...lines]).join('\n')).toContain('not one plain line for each use');
+  });
+
+  // Vitest prints what a failed assertion holds, so this reads the failure itself.
+  const failure = check => {
+    try {
+      check();
+    } catch (error) {
+      return `${error.message}\n${JSON.stringify(error.actual)}`;
+    }
+    return '';
+  };
+  const both = value => `jobs:\n  deploy:\n    container: ${value}\n    steps:\n      - uses: ${value}\n`;
+  it.each([
+    ['a quoted value with blanks', both('"made up value"')],
+    ['a lowercase name', both('made_up_password@hunter-made-up')],
+    ['a value over several lines', 'jobs:\n  deploy:\n    container: |\n      made up line one\n      made up line two\n'
+      + '    steps:\n      - uses: |\n          made up line one\n          made up line two\n'],
+    ['a value cut short', 'jobs:\n  deploy:\n    container: [made-up-tok\n'],
+    ['an alias to a value that holds one', `env:\n  T: &t hunter-made-up\n${both('*t')}`],
+  ])('prints file, line and kind, and no raw value: %s', (_label, text) => {
+    const load = () => text;
+    const none = () => false;
+    const failures = [
+      () => expect(told(refused(['w.yml'], load, none), NOT_PINNED, load)).toEqual([]),
+      () => expect(told(deployRefuses(text).map(uses => ({ file: 'w.yml', uses })), 'x', load)).toEqual([]),
+      () => expect(told(refusedImages(['w.yml'], load), 'x', load)).toEqual([]),
+      () => expect(uncommentedAt(text, 'w.yml')).toEqual([]),
+      () => expect(unlistedPins(['w.yml'], load, none, [], {})).toEqual([]),
+    ].map(failure);
+    expect(failures[0]).not.toBe('');
+    expect(failures.join('\n')).not.toMatch(/made[ _-]?up[ _-]?(value|password|line|tok|secret)|hunter/i);
+  });
+
+  it('says where and what', () => {
+    const load = () => fixture('o/r@v1');
+    expect(told(refused(['w.yml'], load, () => false), NOT_PINNED, load)).toEqual([`w.yml:4: ${NOT_PINNED}`]);
+    expect(pinned([...BOTH, `uses: o/r@${ID} # v1.0.1`])).toEqual(['w.yml:6: the comment is not the listed one']);
+  });
+
+  // The value is not printed, so the line has to be the faulty one. These spoil the real `ci.yml`.
+  const CI = '.github/workflows/ci.yml';
+  const CHECKOUT = `actions/checkout@${ACTIONS[0][1]}`;
+  const linesWith = (text, mark) => text.split('\n').flatMap((line, n) => (line.includes(mark) ? [n + 1] : []));
+  const spoil = (text, numbers, from, to) => text.split('\n')
+    .map((line, n) => (numbers.includes(n + 1) ? line.replace(from, to) : line)).join('\n');
+  const toldOfActions = text => told(refused([CI], () => text, () => false), NOT_PINNED, () => text);
+
+  it.each([
+    ['one shortened id far down', pins => pins.slice(-1)],
+    ['the same shortened id twice', pins => [pins[1], pins.at(-1)]],
+  ])('names the faulty lines of ci.yml: %s', (_label, choose) => {
+    const numbers = choose(linesWith(read(CI), `uses: ${CHECKOUT}`));
+    const text = spoil(read(CI), numbers, CHECKOUT, CHECKOUT.slice(0, -33));
+    expect(toldOfActions(text)).toEqual(numbers.map(line => `${CI}:${line}: ${NOT_PINNED}`));
+  });
+
+  it('names the line of the second image of ci.yml when its digest is gone', () => {
+    const second = linesWith(read(CI), 'image: mcr.')[1];
+    const text = spoil(read(CI), [second], /@sha256:[0-9a-f]{64}/, '');
+    expect(told(refusedImages([CI], () => text), 'x', () => text)).toEqual([`${CI}:${second}: x`]);
+  });
+
+  it('names the plain lines of ci.yml where only their number differs', () => {
+    const text = `${read(CI)}  extra:\n    runs-on: x\n    steps:\n      - run: |\n          uses: ${CHECKOUT} # v4.4.0\n`;
+    const found = unlistedPins([CI], () => text, () => false).filter(said => said.includes('plain line'));
+    expect(found).toEqual(linesWith(text, `uses: ${CHECKOUT}`).map(line => `${CI}:${line}: not one plain line for each use`));
   });
 
   it('refuses a listed line that nothing uses', () => {
@@ -527,20 +643,20 @@ describe('workflows and local actions: outside actions are pinned', () => {
     }],
     ['secrets handed on', file, doc => { Object.values(doc.jobs).at(-1).secrets = 'inherit'; }],
   ]))('sees %s in %s', (_label, file, change) => {
-    const doc = yaml.load(read(file));
+    const doc = parse(read(file), file);
     change(doc);
     expect(rightsDiff(yaml.dump(doc), file)).not.toEqual([]);
   });
 
   it.each(Object.keys(RIGHTS))('takes the word secrets outside an expression in %s', file => {
-    const doc = yaml.load(read(file));
+    const doc = parse(read(file), file);
     Object.values(doc.jobs).at(-1).steps.push({ name: 'Scan for secrets', run: '# no secrets.X here\n./scan' });
     expect(rightsDiff(yaml.dump(doc), file)).toEqual([]);
   });
 
   it('says only which job differs', () => {
     const file = '.github/workflows/ci.yml';
-    const doc = yaml.load(read(file));
+    const doc = parse(read(file), file);
     doc.jobs.added = { 'runs-on': 'ubuntu-latest' };
     expect(rightsDiff(yaml.dump(doc), file))
       .toEqual([`${file} added: has {"permissions":"no block","secrets":[]}, RIGHTS says nothing`]);
@@ -551,7 +667,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
     ['a secret for a job that has none', doc => { doc.jobs['coverage-merge'].env = { T: '${{ secrets.FUI_READ_TOKEN }}' }; }],
   ])('sees %s', (_label, change) => {
     const file = '.github/workflows/ci.yml';
-    const doc = yaml.load(read(file));
+    const doc = parse(read(file), file);
     change(doc);
     expect(rightsOf(yaml.dump(doc), file)).not.toEqual(RIGHTS[file]);
   });
@@ -573,7 +689,8 @@ describe('workflows and local actions: outside actions are pinned', () => {
   });
 
   it('takes only actions named by id in the deploy', () => {
-    expect(deployRefuses(source)).toEqual([]);
+    const bad = deployRefuses(source).map(uses => ({ file: WORKFLOW, uses }));
+    expect(told(bad, 'not an outside action named by id')).toEqual([]);
   });
 
   it.each([
@@ -597,7 +714,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
   });
 
   it('says which release each commit id of the deploy is', () => {
-    expect(uncommented(source)).toEqual([]);
+    expect(uncommentedAt(source, WORKFLOW)).toEqual([]);
   });
 
   it.each([
