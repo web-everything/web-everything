@@ -127,6 +127,54 @@ function refused(files, load = read, has = exists) {
   return bad;
 }
 
+/** Every image a workflow runs: the `container` of each job (text, or `image`) and each service's `image`. */
+function imagesOf(text, file = WORKFLOW) {
+  const workflow = mapOf(parse(text, file), file, 'the workflow');
+  const jobs = mapOf(workflow.get('jobs'), file, '`jobs`');
+  const imageIn = (value, where) => {
+    const image = mapOf(value, file, where).get('image');
+    need(typeof image === 'string', file, `${where} has no image as text`);
+    return image;
+  };
+  return [...jobs.values()].flatMap((value, j) => {
+    const job = mapOf(value, file, `job ${j + 1}`);
+    const services = job.has('services')
+      ? [...mapOf(job.get('services'), file, `\`services\` of job ${j + 1}`).values()]
+      : [];
+    const container = job.get('container');
+    return [
+      ...(!job.has('container') ? []
+        : [typeof container === 'string' ? container : imageIn(container, `\`container\` of job ${j + 1}`)]),
+      ...services.map((service, s) => imageIn(service, `service ${s + 1} of job ${j + 1}`)),
+    ];
+  });
+}
+
+// An image passes only with a full digest. An expression cannot: none of its characters are allowed.
+const IMAGE_BY_DIGEST = /^[\w.-]+(?::\d+)?(?:\/[\w.-]+)*(?::[\w.-]+)?@sha256:[0-9a-f]{64}$/;
+
+// Once a digest is there it alone decides what runs, and the tag is only a label. So each tag in use stands here
+// with the digest it named in the registry: a tag that moves up without its digest is refused.
+// Raising a tag: ask the registry for its digest with this request, and compare the answer with the entry here; no
+// test can do that. Put the new tag in place of <tag>; the answer is the `docker-content-digest` header.
+// curl -s -I -H Accept:application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json https://mcr.microsoft.com/v2/playwright/manifests/<tag>
+const IMAGE_DIGESTS = {
+  'mcr.microsoft.com/playwright:v1.58.1-jammy': 'sha256:1b52a0833ae13c3bb16f728eec5f9216db29f3cd5eec21a9cbd33e7623723c0e',
+};
+
+/** The images of the workflows in `files` that are not pinned by digest. */
+const refusedImages = (files, load = read) => files
+  .filter(file => !ACTION_FILE.test(file))
+  .flatMap(file => imagesOf(load(file), file)
+    .filter(image => !IMAGE_BY_DIGEST.test(image))
+    .map(image => ({ file, uses: image })));
+
+/** The images whose digest is not the listed one for their tag. */
+const unlisted = images => images.filter(image => {
+  const [name, digest] = image.split('@');
+  return IMAGE_DIGESTS[name] !== digest;
+});
+
 /** A made-up tree for the samples below; its first file is the one that is read first. */
 const inTree = tree => refused([Object.keys(tree)[0]], path => tree[path], path => Object.hasOwn(tree, path));
 const unpinned = (text, file = 'sample.yml') => inTree({ [file]: text }).map(({ uses }) => uses);
@@ -174,8 +222,83 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(refused(FILES).filter(bad => !Object.hasOwn(EXCEPTIONS, nameOf(bad)))).toEqual([]);
   });
 
+  it('names every container and service image by its digest', () => {
+    expect(refusedImages(FILES).filter(bad => !Object.hasOwn(EXCEPTIONS, nameOf(bad)))).toEqual([]);
+  });
+
+  it('has each image tag with the digest listed for it', () => {
+    const images = FILES.filter(file => !ACTION_FILE.test(file)).flatMap(file => imagesOf(read(file), file));
+    expect(images.length).toBeGreaterThan(0);
+    expect(unlisted(images)).toEqual([]);
+  });
+
+  const DIGEST = `sha256:${'b'.repeat(64)}`;
+  const jobImages = body => imagesOf(inJob(body), 'made-up.yml');
+  const badImages = body => refusedImages(['made-up.yml'], () => inJob(body)).map(({ uses }) => uses);
+
+  it.each([
+    ['a container as text', image => `    container: ${image}\n`],
+    ['a container with `image`', image => `    container:\n      image: ${image}\n`],
+    ['a service', image => `    services:\n      db:\n        image: ${image}\n`],
+    ['keys in another case', image => `    Services:\n      db:\n        Image: ${image}\n`],
+  ])('reads %s', (_label, body) => {
+    expect(badImages(body('postgres:16'))).toEqual(['postgres:16']);
+    expect(badImages(body(`postgres:16@${DIGEST}`))).toEqual([]);
+    expect(badImages(body(`ghcr.io/o/r@${DIGEST}`))).toEqual([]);
+  });
+
+  it.each([
+    'alpine',
+    'alpine:latest',
+    `alpine:3@sha256:${'b'.repeat(63)}`,
+    'alpine:3@sha256:bbbbbbb',
+    '${{ matrix.image }}',
+    `\${{ vars.IMAGE }}@${DIGEST}`,
+    `alpine:\${{ vars.TAG }}@${DIGEST}`,
+  ])('refuses the image %s', image => {
+    expect(badImages(`    container:\n      image: ${image}\n`)).toEqual([image]);
+  });
+
+  it('refuses a tag that is not listed with its digest', () => {
+    const [name, digest] = Object.entries(IMAGE_DIGESTS)[0];
+    expect(unlisted([`${name}@${digest}`])).toEqual([]);
+    expect(unlisted([`${name}-next@${digest}`])).toHaveLength(1);
+    expect(unlisted([`${name}@${DIGEST}`])).toHaveLength(1);
+  });
+
+  it('has no image where a job names none', () => {
+    expect(jobImages('    runs-on: ubuntu-latest\n')).toEqual([]);
+  });
+
+  it.each([
+    ['a container that is a list', '    container: [a]\n', '`container` of job 1 is not a map'],
+    ['a null container', '    container:\n', '`container` of job 1 is not a map'],
+    ['a container with no image', '    container:\n      options: x\n', '`container` of job 1 has no image as text'],
+    ['services from an expression', '    services: ${{ fromJSON(vars.S) }}\n', '`services` of job 1 is not a map'],
+    ['a service that is text', '    services:\n      db: postgres:16\n', 'service 1 of job 1 is not a map'],
+    ['a service with no image', '    services:\n      db:\n        ports: [1]\n', 'service 1 of job 1 has no image as text'],
+  ])('refuses to read %s', (_label, body, what) => {
+    expect(() => jobImages(body)).toThrow(`made-up.yml: ${what}`);
+  });
+
+  it.each([
+    ['a quoted value with blanks', '    services:\n      db: "made up value"\n'],
+    ['a lowercase name', '    services:\n      made_up_password: hunter-made-up\n'],
+    ['a value over several lines', '    services: |\n      made up line one\n      made up line two\n'],
+    ['a value cut short', '    container: [made-up-tok\n      ]\n'],
+  ])('puts nothing from the file in an image message: %s', (_label, body) => {
+    let message = '';
+    try {
+      jobImages(body);
+    } catch (error) {
+      message = error.message;
+    }
+    expect(message).not.toBe('');
+    expect(message).not.toMatch(/made[ _-]?up[ _-]?(value|password|line|tok|secret)|hunter/i);
+  });
+
   it('keeps no exception without a reason or without a use', () => {
-    const found = refused(FILES).map(nameOf);
+    const found = [...refused(FILES), ...refusedImages(FILES)].map(nameOf);
     for (const [key, why] of Object.entries(EXCEPTIONS)) {
       expect(found).toContain(key);
       expect(why.trim()).not.toBe('');
