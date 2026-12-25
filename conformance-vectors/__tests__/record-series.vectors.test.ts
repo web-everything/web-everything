@@ -41,6 +41,31 @@ describe('small form of record series on the model', () => {
     expect(broken(v, runVector(v))).toEqual([]);
   });
 
+  it('no list or object of one case is shared with its expected values or with another case', () => {
+    const seen = new Map<object, string>();
+    const shared: string[] = [];
+    const visit = (value: unknown, where: string) => {
+      if (typeof value !== 'object' || value === null) return;
+      if (seen.has(value)) shared.push(`${seen.get(value)} and ${where}`);
+      seen.set(value, where);
+      for (const [key, inner] of Object.entries(value)) visit(inner, `${where}.${key}`);
+    };
+    for (const v of cases) {
+      visit(v.steps, `${short(v.id)} steps`);
+      visit(v.expect, `${short(v.id)} expect`);
+    }
+    expect(shared).toEqual([]);
+  });
+
+  it('every host wording in thousands states the number it stands for (RC-11)', () => {
+    const off = cases.flatMap((v) => {
+      const p = (v.steps[0] as unknown as { properties: { values?: unknown[]; texts?: unknown[] } }).properties;
+      return (p.texts ?? []).flatMap((text, i) => (typeof text === 'string' && /^[\d.]+k$/.test(text)
+        && Math.round(parseFloat(text) * 1000) !== p.values?.[i] ? [`${short(v.id)} ${text} for ${p.values?.[i]}`] : []));
+    });
+    expect(off).toEqual([]);
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
   });

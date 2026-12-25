@@ -81,8 +81,15 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('script-address-is-no-link', { action: 'Review', 'action-href': 'JavaScript:void(0)' }, {}, {
       tabStops: [], pressAction: null,
     }),
-    row('mail-address-is-no-link', { action: 'Review', 'action-href': 'mailto:review@example.invalid' }, {}, { tabStops: [] }),
-    row('data-address-is-no-link', { action: 'Review', 'action-href': 'data:text/plain,review' }, {}, { tabStops: [] }),
+    row('script-link-object-is-no-link', { action: 'Review' }, {
+      actionLink: { kind: 'record', state: 'resolved', href: 'javascript:void(0)', standard: 'review', id: '7' },
+    }, { tabStops: [], pressAction: null }),
+    row('mail-address-is-no-link', { action: 'Review', 'action-href': 'mailto:review@example.invalid' }, {}, {
+      tabStops: [], pressAction: null,
+    }),
+    row('data-address-is-no-link', { action: 'Review', 'action-href': 'data:text/plain,review' }, {}, {
+      tabStops: [], pressAction: null,
+    }),
     row('another-site-shows-its-origin', { action: 'Review', 'action-href': '//other.example/reviews/7' }, {}, {
       tabStops: [own], text: ['https://other.example'],
     }),

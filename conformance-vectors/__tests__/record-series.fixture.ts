@@ -32,6 +32,7 @@ export const samples = [
   'draws a reading without a time', 'draws the line under its message', 'never draws again',
   'spaces the readings evenly', 'takes every entry of series for another series',
   'reads an empty limit as zero', 'calls an empty limit unreadable',
+  'calls an unreadable newest reading missing', 'names what a hidden reading would show',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -178,7 +179,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     }
     if (!is('names no time')) nameTimes.push(shown.time);
     if (latest && newestMissing && !is('gives an older value as the latest') && !is('names no time')) {
-      nameParts.push('newest reading has no value');
+      nameParts.push(latest.unreadable && !is('calls an unreadable newest reading missing')
+        ? 'newest reading cannot be read' : 'newest reading has no value');
       nameTimes.push(latest.time);
     }
   }
@@ -190,7 +192,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const limitNamed = (limitDrawn && !is('leaves the limit out of the name')) || is('names a limit that is not drawn');
   if (limit !== undefined && !badLimit && limitNamed) nameParts.push(`limit ${limit}`);
   const saysStart = fromLowest && !nothing && !is('does not say where a raised scale starts');
-  const name = image ? nameParts.join(', ') : '';
+  let name = image ? nameParts.join(', ') : '';
 
   const leftOutSaid = is('leaves readings out without a word') ? 0 : leftOut;
   const missingSaid = is('says nothing of missing readings') ? 0 : missing.length;
@@ -210,6 +212,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   if (is('draws axis labels')) visible.push('08:00');
   const text = visible.join(' ');
 
+  // What a hidden reading would have shown, when a fault puts it in the name.
+  if (image && is('names what a hidden reading would show')) {
+    p.values.forEach((given, place) => {
+      const absence = p.absences?.[place];
+      if (absence?.hidden === true || absence?.reason === 'hidden') name += `, ${p.texts?.[place] ?? String(given)}`;
+    });
+  }
+  // A part that does not hide a value writes it beside its point too.
+  const pointLabels = image && is('shows a hidden value') ? drawable.map(words) : [];
+  const written = [name, text, ...pointLabels].join(' ');
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
   const pixels = kind === 'margins and whole pixels';
@@ -232,9 +244,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       ? 0
       : is('makes each reading an image of its own') ? drawable.length : 1,
     otherMarks: is('draws ticks without text') ? 4 : 0,
-    newestSaid: name.includes('newest reading has no value') &&
+    newestSaid: (name.includes('newest reading has no value') || name.includes('newest reading cannot be read')) &&
       !is('names both times without saying that the newest has no value'),
-    nowhere: list('nowhere').filter((part) => !is('shows a hidden value')),
+    newestSaidUnreadable: name.includes('newest reading cannot be read') &&
+      !name.includes('newest reading has no value'),
+    nowhere: list('nowhere').filter((part) => !written.includes(part)),
     highUnderLow: within(underShare, expected.highUnderLow as number | undefined, 0.15),
     noRole: expected.noRole === 'table'
       ? (is('adds a table of values') ? null : 'table')
