@@ -130,7 +130,7 @@ scripts.upgrade(document.body);
         <li><code>upgrade</code> parses no options: <code>this.options</code> is empty.</li>
         <li>The comment registry does not use the <a href="#3-comment-syntax">configurable parsers</a>.</li>
         <li>The comment and script registries do not watch the page: adding, changing or removing such a node calls nothing.</li>
-        <li>The <a href="#ssr">SSR</a> vectors and Frontier UI's reference renderers (Node, .NET, Go, Java, PHP, Python and Rust) read a directive template only by its <code>is</code> attribute.</li>
+        <li>Frontier UI's <a href="#ssr">SSR</a> reference renderers (Node, .NET, Go, Java, PHP, Python and Rust) read a directive template only by its <code>is</code> attribute; the standard asks for <code>type</code>.</li>
     </ul>
 {{ pc.endStandardSection() }}
 
@@ -248,7 +248,8 @@ window.customTemplateTypes.upgrade(document.body);
     </p>
     <p class="text-sm">
         <strong>Proposed, not built:</strong> Frontier UI has no <code>resource:loader</code> directive. The samples
-        below show the shape the standard has in mind.
+        below show the shape the standard has in mind. On a template its name is
+        <code>&lt;template type="resource-loader"&gt;</code>.
     </p>
 
     {{ formatSelector("resource-loader") }}
@@ -474,7 +475,7 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
             <p style="font-size: 0.85rem; color: var(--color-text-muted); margin-bottom: 0.5rem;">Several bodies</p>
             <ul style="font-size: 0.95rem; padding-left: 1.25rem; color: var(--color-text-muted);">
                 <li>
-                    <code>resource:loader</code> (proposed, not built)
+                    <code>&lt;template type="resource-loader"&gt;</code> (proposed, not built)
                     <br><span>Loading/success/empty/error state templates.</span>
                 </li>
                 <li>
@@ -540,9 +541,64 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
         only the expanded content with optional comment boundary markers.
     </p>
     <p class="text-sm">
-        <strong>Old input spelling:</strong> the conformance vectors and Frontier UI's reference renderers (Node,
-        .NET, Go, Java, PHP, Python and Rust) still read a directive template by its <code>is</code> attribute. They do
-        not yet expand one written with <code>type</code>. In Node, the reference renderer is imported from
+        <strong>Input spelling:</strong> a renderer MUST read a directive template by its <code>type</code> attribute.
+        <code>is</code> is the retired spelling: a renderer MAY still read it, on a template without <code>type</code>.
+        With both on one template, <code>type</code> decides and <code>is</code> is ignored. Neither one is an option of
+        the directive, so neither is written into the open marker. For the resource loader the name is
+        <code>&lt;template type="resource-loader"&gt;</code> (proposed, not built): the
+        <code>CustomTemplateType</code> registry rejects a colon in a <code>type</code> value. Its markers keep
+        <code>resource:loader</code>. Not settled yet: a <code>type</code> that is blank or has white space around it.
+    </p>
+    <p class="text-sm">
+        <strong>Server input is written like client input.</strong> Where the two differed, the client's form is the
+        standard:
+    </p>
+    <ul class="text-sm list-disc ml-6">
+        <li><strong>Names:</strong> <code>@name.path</code> reads <code>name</code> from the data the renderer is given,
+            as <code>{% raw %}{{@item.name}}{% endraw %}</code> does for a row. A name without <code>@</code> is read
+            from the data of the page, also inside a row. A name that is not there is <code>undefined</code>: nothing is
+            written for it, a condition is false (a leading <code>!</code> makes it true), a list has no rows. It is
+            never left as its expression.</li>
+        <li><strong>The data:</strong> one entry for each context name written as <code>@name</code>, and the names
+            without <code>@</code> at the top level. So <code>@state.x</code> reads <code>data.state.x</code> and
+            <code>x</code> reads <code>data.x</code>. A client reads both from one <code>state</code> context: whoever
+            renders a template that uses both forms for the same value gives both.</li>
+        <li><strong>Own entries only:</strong> a step of a path reads an entry that the data itself holds. What a
+            language adds (<code>constructor</code>, <code>__proto__</code>, <code>toString</code>, a method, an
+            attribute) is <code>undefined</code>; an entry of the data with such a name is read like any other. A list
+            also has <code>length</code> and positions written as plain whole numbers from 0 (<code>0</code>,
+            <code>12</code>; not <code>-1</code>, <code>01</code> or <code>1.0</code>). On a text both are
+            <code>undefined</code>, because languages count characters differently: the client gives a value there in
+            <code>{% raw %}{{…}}{% endraw %}</code>. In the client a condition also finds inherited names, so don't use
+            such names.</li>
+        <li><strong>Values:</strong> a value is written, and compared with <code>case</code>, as text: a whole number in
+            plain digits, true and false as <code>true</code> and <code>false</code>. <code>for-each</code> repeats over a
+            list only; any other value, a text too, has no rows. Any text that is not empty is true. An object or a list writes
+            nothing wherever the server writes a value (<code>{% raw %}{{…}}{% endraw %}</code>, <code>data-key</code>, a
+            marker), never its entries, also when it lies inside another: a slip in a template must not show a record's
+            fields. The client writes <code>[object Object]</code> or the joined list there. A row whose <code>key</code>
+            is missing, <code>null</code>, an object or a list is counted and gets <code>data-key=""</code> (the client
+            falls back to the position for a missing one). An object as the value of <code>switch</code> counts as empty
+            text, so <code>case=""</code> takes it. Not settled yet: whether an empty list or object is true in a condition, how a number with
+            a fraction is written or compared, and how <code>match</code> compares a list.</li>
+        <li><strong>In a row,</strong> the row's name covers an entry of the same name in the page's data: what the row
+            lacks is <code>undefined</code>, not looked up in the page. <code>null</code> counts as missing.</li>
+        <li><code>for-each</code>: <code>items="@users as user"</code> or <code>items="users as user"</code> with
+            <code>{% raw %}{{@user.name}}{% endraw %}</code>, or <code>items="users"</code> with
+            <code>{% raw %}{{@item.name}}{% endraw %}</code>; <code>key="id"</code> or <code>key="@user.id"</code>. The
+            open marker carries <code>items</code> and <code>key</code> as the author wrote them.</li>
+        <li><code>switch</code>: <code>match="status"</code> with <code>&lt;template case="…"&gt;</code> and
+            <code>&lt;template default&gt;</code>. The default is written when no case matches, also when the value is
+            missing. The open marker names this option <code>value</code>, as the client's marker does.</li>
+        <li><code>defer</code>: <code>&lt;template slot="placeholder"&gt;</code> and
+            <code>&lt;template slot="content"&gt;</code>.</li>
+    </ul>
+    <p class="text-sm">
+        A branch template is a part of its directive: the renderer writes the content of the chosen one and leaves the
+        others out. Where this wire format and the client's live markers differ, the wire format is right. The older forms (a bare name in a row, <code>value</code> with <code>&lt;case when&gt;</code>,
+        <code>&lt;placeholder&gt;</code> and <code>&lt;content&gt;</code>) belong to the <code>is</code> input only.
+        Frontier UI's reference renderers (Node, .NET, Go, Java, PHP, Python and Rust) read only the <code>is</code>
+        input today. In Node, the reference renderer is imported from
         <code>@frontierui/plugs/webdirectives/server</code>.
     </p>
 
@@ -732,7 +788,7 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
             for an inner <code>template</code>. To expand a template is to write its markers and its content in its place. A renderer
             MUST pass an inner <code>template</code> that it does not expand through with its expressions unread, because a client that
             stamps it reads its text, and a value written there would be read as an expression. The one exception is a
-            <code>template</code> without <code>is</code> whose <code>shadowrootmode</code> is <code>open</code> or
+            <code>template</code> without <code>type</code> and without <code>is</code> whose <code>shadowrootmode</code> is <code>open</code> or
             <code>closed</code>, without regard to ASCII case, and that stands in no template that is passed through: it is filled and
             checked like the rest. Put it only where the browser makes a shadow root of it.
             The attributes of a directive's own <code>template</code>, an inner one too, are its options: an expression in them is not
@@ -791,7 +847,8 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
         set — <code>(input directive tree + data) → exact expected HTML bytes</code>, or the refusal of the template — that every renderer passes for the directives it implements
         (the <a href="/backlog/817-constellation-placement-of-guard-validity-merge-validator-re/">#817</a>/<a href="/backlog/899-behavioral-conformance-vectors-in-browser-implementer-valida/">#899</a>
         protocol-plus-vectors, data-not-impl pattern). The vectors live at
-        <code>we:conformance-vectors/webdirectives-ssr.vectors.ts</code>; WE ships the vectors + the structural
+        <code>we:conformance-vectors/webdirectives-ssr.vectors.ts</code>, once with <code>type</code> input and once with
+        the retired <code>is</code> input; WE ships the vectors + the structural
         schema validator, never a renderer. The published grammar is <code>control:</code>/<code>/control:</code>
         <code>open-close</code> — the FUI runtime's legacy <code>:start</code>/<code>:end</code> spelling is a
         pre-existing conformance gap reconciled to this standard separately
