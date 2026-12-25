@@ -1,10 +1,12 @@
+// @repo-scanning-test scope=full — reads every plug record and its description page.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const plugs = readdirSync(resolve('src/_data/plugs'))
+const ROOT = process.cwd();
+const plugs = readdirSync(resolve(ROOT, 'src/_data/plugs'))
   .filter((file) => file.endsWith('.json'))
-  .map((file) => JSON.parse(readFileSync(resolve('src/_data/plugs', file), 'utf8')));
+  .map((file) => JSON.parse(readFileSync(resolve(ROOT, 'src/_data/plugs', file), 'utf8')));
 
 // src/plugs.njk prints summaries with `| safe`. Only these tags pass, without any attribute, and closed.
 const unsafeMarkup = (summary) => {
@@ -57,7 +59,7 @@ describe('plug summaries rendered through | safe', () => {
 
 describe('retired plugs', () => {
   it.each(plugs.map((plug) => [plug.id, plug]))('%s is consistent about being retired', (id, plug) => {
-    const file = resolve('src/_includes/plug-descriptions', `${id}.njk`);
+    const file = resolve(ROOT, 'src/_includes/plug-descriptions', `${id}.njk`);
     expect(retiredProblems(plug, existsSync(file) ? readFileSync(file, 'utf8') : '')).toEqual([]);
   });
 

@@ -106,6 +106,13 @@ alike.
   and a `switch` takes its `<template default>`, or writes nothing without one. It is never left as its expression.
   `null` counts as missing. An empty text is a value, so `case=""` takes it.
 - A leading `!` in `condition` negates.
+- A path is an optional `@`, then steps with `.` between them, each of ASCII letters, digits, `_` or `-`.
+  `condition` (after its `!`), `match`, `items` (before `as name`; the name is one step of a path) and `key` take one path, and `{{…}}` takes one
+  expression, read from the whole text. Anything else is refused like any other refusal, with no output
+  (`webdirectives-ssr/type/refused/two-expressions`, `.../text-left-over`, `.../two-paths-in-condition`). The name
+  `UnsafeTemplateExpression` also covers this, and the message gives the reason. An empty value writes nothing and is
+  not refused; an empty `key` counts as no `key`.
+- Not settled: what a renderer does with a pipe in `{{…}}`. No case uses one. See `one-value-harness-contract.md`.
 - Not settled: a `type` that is blank or has white space around it. No case uses one.
 
 The data has one entry per context name that a template writes as `@name`, and the names written without `@` stand at
