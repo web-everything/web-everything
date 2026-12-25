@@ -1,0 +1,44 @@
+{
+  "id": "record-series",
+  "name": "Record Series",
+  "status": "draft",
+  "type": "Component",
+  "summary": "Read-only readings of one thing over time. The page promises the small form: a small line without axes beside words, with a name that says the latest value and its time. A reading with no value is a break and never a zero; so is a time without readings longer than silence.",
+  "implementedBy": "@frontierui/blocks/record-series/index.ts",
+  "exports": [
+    "RecordSeriesElement",
+    "registerRecordSeries"
+  ],
+  "tagName": "we-record-series",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of what is measured. Required. Not shown in the small form." },
+    { "name": "form", "type": "string", "description": "small, for the small line." },
+    { "name": "from", "type": "string", "description": "Start of the period." },
+    { "name": "to", "type": "string", "description": "End of the period." },
+    { "name": "unit", "type": "string", "description": "The unit written after numbers." },
+    { "name": "limit", "type": "number", "description": "A limit, drawn or said." },
+    { "name": "zone", "type": "string", "description": "Time zone of written times." },
+    { "name": "empty", "type": "string", "description": "What to say when there is nothing to draw." },
+    { "name": "stepped", "type": "boolean", "description": "A value holds until the next reading." },
+    { "name": "until", "type": "string", "description": "With stepped, the time up to which the last value holds." },
+    { "name": "silence", "type": "number", "description": "Seconds. Readings further apart are not joined. With stepped, a value is held no longer than this after its reading." },
+    { "name": "from-lowest", "type": "boolean", "description": "The scale starts at the lowest value, not at zero." }
+  ],
+  "properties": [
+    { "name": "times", "type": "array", "description": "One date and time per reading." },
+    { "name": "values", "type": "array", "description": "One number or null per reading, at the same places." },
+    { "name": "texts", "type": "array", "description": "The host's own wording of a value. It states the same number." },
+    { "name": "absences", "type": "array", "description": "Why a value is missing, at the same places." },
+    { "name": "series", "type": "array", "description": "A name per reading. The small form draws one series only." }
+  ],
+  "webStandards": {
+    "nonTextContent": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+      "usage": "The small line is one image with a name; a limit is told apart from the readings by more than colour",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}
