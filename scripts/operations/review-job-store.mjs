@@ -40,7 +40,8 @@ export function reviewJobsDir(env = process.env, root = REPO_ROOT) {
 
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** What a running review job keeps beside its own record (`review-job.mjs`: the early red team's and the added seats'
- * read and pass). They are no job records: counted as damaged ones, any running review made the whole listing incomplete. */
+ * read and pass). A readable one names neither a job nor a process, so it is no job record: counted as a damaged one, any
+ * running review made the whole listing incomplete. The name alone never excuses a file. */
 const REVIEW_JOB_SIDECAR_RE = /^review-(?:[a-z]+-)?\d+\.spec-(?:red-team|seats)\.(?:read|pass)\.json$/;
 function assertSlug(slug) {
   if (!SLUG_RE.test(String(slug ?? ''))) throw new TypeError(`review-job: invalid job slug ${JSON.stringify(slug)}`);
@@ -117,9 +118,9 @@ export function listReviewJobAgents({ dir = reviewJobsDir(), isAlive = pidAlive,
   const rows = [];
   const incomplete = [];
   for (const name of names) {
-    if (REVIEW_JOB_SIDECAR_RE.test(name)) continue;
     const slug = name.slice(0, -'.json'.length);
     const rec = SLUG_RE.test(slug) ? readJobRecord(slug, dir) : null;
+    if (rec && REVIEW_JOB_SIDECAR_RE.test(name) && !Object.hasOwn(rec, 'slug') && !Object.hasOwn(rec, 'pid')) continue;
     if (!rec || rec.slug !== slug || !Number.isInteger(rec.pid) || rec.pid <= 0) { incomplete.push('review-job-unreadable'); continue; }
     let alive;
     try { alive = isAlive(rec.pid); } catch { /* Unknown liveness is incomplete evidence. */ }
