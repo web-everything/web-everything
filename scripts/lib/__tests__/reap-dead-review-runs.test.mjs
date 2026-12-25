@@ -334,7 +334,7 @@ it('holds when the process scan errors or reports unknown', () => {
 });
 it('ignores review-job sidecar files without a pid, but a pid-bearing record with no identity still holds', () => {
   record(); delete probes.reviewJobs;
-  writeFileSync(join(env.OPERATION_REVIEW_JOBS_DIR, 'review-1.spec-red-team.pass.json'), '{}');
+  writeFileSync(join(env.OPERATION_REVIEW_JOBS_DIR, 'review-1.spec-red-team.pass.json'), '{"status":"speculated"}');
   expect(sweep().reaped).toEqual(['review-dead']);
   rmSync(abandonedPath('review-dead', dir)); record(); writeFileSync(join(env.OPERATION_REVIEW_JOBS_DIR, 'review-2.json'), JSON.stringify({ pid: 5 }));
   kept('probe-unreadable');

@@ -65,7 +65,7 @@ import {
   existsSync, mkdirSync, readFileSync, readdirSync, statSync, realpathSync, writeFileSync, renameSync, openSync, readSync, closeSync, unlinkSync,
 } from 'node:fs';
 import { homedir, hostname, loadavg, cpus, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 export { resolveTickWatchdogLimit } from './health-watch-tick-limit.mjs';
 
@@ -73,6 +73,7 @@ import {
   DEFAULT_HEALTH_CONFIG, emptyHealthState, runHealthTick, renderEpisodeReport, renderHealthSection, summarizeDiagnosisOutput, scrubText, scrubDeep, parsePsOutput, MINUTE, HOUR,
 } from './health-watch-core.mjs';
 import { daemonJobsRoot } from '../operations/run-store.mjs';
+import { reviewJobSideDir } from '../operations/review-job-store.mjs';
 import { SMELLS } from './health-smells/index.mjs';
 import { parsePrepareTicks, parseDrainCatchupTicks } from './health-loop-ticks.mjs';
 import { readRecentSamples, appendSample, summarizeSample, findUngatedHeavyRuns } from './heavy-run-ungated.mjs';
@@ -944,6 +945,10 @@ export function probeLiveBindings(agents, {
   for (const dir of [...new Set(roots.map((r) => join(r, '.operations', 'review-jobs')))]) {
     let names;
     try { names = readdir(dir); } catch { continue; }
+    const sideDir = reviewJobSideDir(dir);
+    let helpers = [];
+    try { helpers = readdir(sideDir); } catch { /* none written yet */ }
+    const files = [...names.map((n) => join(dir, n)), ...helpers.map((n) => join(sideDir, n))];
     for (const f of names.filter((n) => /^[A-Za-z0-9][A-Za-z0-9_-]*\.json$/.test(n))) {
       let rec;
       try { rec = JSON.parse(readFile(join(dir, f), 'utf8')); } catch { continue; }
@@ -951,8 +956,8 @@ export function probeLiveBindings(agents, {
       if (!Number.isInteger(rec?.pid) || !Number.isInteger(pr) || !isAlive(rec.pid)) continue;
       const slug = f.slice(0, -'.json'.length);
       let newest = null;
-      for (const g of names.filter((n) => n.startsWith(`${slug}.`))) {
-        try { const m = stat(join(dir, g)).mtimeMs; if (newest == null || m > newest) newest = m; } catch { /* vanished */ }
+      for (const g of files.filter((p) => basename(p).startsWith(`${slug}.`))) {
+        try { const m = stat(g).mtimeMs; if (newest == null || m > newest) newest = m; } catch { /* vanished */ }
       }
       out.push({ pr, repo: rec.repo ?? null, name: String(rec.slug ?? slug), source: 'review-job', pid: rec.pid, lastActivityAgeMs: newest == null ? null : Math.max(0, nowMs - newest), reason: null });
     }

@@ -118,7 +118,7 @@ import { fileURLToPath } from 'node:url';
 
 import { assertNotALaneCheckout, defaultListAgents, REPO_ROOT, resolveGhShimSettingsEnv } from './dispatch-lane-io.mjs';
 import {
-  decideJobClaim, diagnosticPath, jobLogPath, listAgentsWithReviewJobs, pidAlive, readJobRecord, removeJobRecord, reviewJobsDir, writeJobRecord,
+  decideJobClaim, diagnosticPath, jobLogPath, listAgentsWithReviewJobs, pidAlive, readJobRecord, removeJobRecord, reviewJobsDir, reviewJobSideDir, writeJobRecord,
 } from './review-job-store.mjs';
 import { assertMainNotStale, dispatchReview, expectedHeadRefusal, isReviewCodePath, planReviewDispatch } from './review-dispatch.mjs';
 import { runReport } from './completion-cli.mjs';
@@ -517,6 +517,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
 } = {}) {
   // Keep rollback authority in this process; the runner's admission file is untrusted.
   const recoveryAdmissions = new Map();
+  // Every helper file of a running review lives here; its record and logs stay in `dir`.
+  const sideDir = reviewJobSideDir(dir);
   const repoIds = new Map();
   const ownershipIo = { readJobRecord: slug => readJobRecord(slug, dir), pidAlive: isAlive, readOwnershipRows, log };
   const restoreAdmission = ({ repo, pr, head }) => {
@@ -870,9 +872,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     // Whatever happens in there comes back as a status; nothing here can throw into the arc.
     runExtraSeats: ({ pr, repo, lanePath, loopPayload, slug }) => {
       if (!extraSeatsEnabled(env)) return { status: 'disabled', reason: 'kill switch thrown' };
-      const loopFile = join(dir, `${slug}.loop.json`);
+      const loopFile = join(sideDir, `${slug}.loop.json`);
       try {
-        mkdirSync(dir, { recursive: true });
+        mkdirSync(sideDir, { recursive: true });
         writeFileSync(loopFile, JSON.stringify(loopPayload));
         const r = node([
           'scripts/operations/review-extra-seats.mjs', 'run', `--pr=${pr}`, `--repo=${repo}`, `--lane=${lanePath}`, `--loop-json=${loopFile}`,
@@ -892,10 +894,10 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     // posts one deduped comment and writes evidence; nothing it returns reaches a label, merge or verdict.
     runRedTeam: ({ pr, repo, lanePath, loopPayload, slug, redTeamMode, redTeamAdmission }) => {
       if (!redTeamEnabled(env)) return { status: 'disabled', reason: 'kill switch thrown' };
-      const loopFile = join(dir, `${slug}.red-team.loop.json`);
+      const loopFile = join(sideDir, `${slug}.red-team.loop.json`);
       const admissionFile = `${loopFile}.admission.json`;
       try {
-        mkdirSync(dir, { recursive: true });
+        mkdirSync(sideDir, { recursive: true });
         writeFileSync(loopFile, JSON.stringify(loopPayload));
         if (redTeamAdmission !== undefined) writeJsonAtomic(admissionFile, redTeamAdmission);
         const r = node(redTeamRunnerArgs({ pr, repo, lanePath, loopFile, redTeamMode,
@@ -958,9 +960,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     // is a blocking spawnSync). It waits for the loop's read sink, makes the call, and writes its pass to `passFile`.
     startSpeculativeRedTeam: ({ pr, repo, lanePath, slug, waitMs }) => {
       if (!redTeamEnabled(env)) return null;
-      mkdirSync(dir, { recursive: true });
-      const base = join(dir, `${slug}.spec-red-team`);
-      const handle = { readSink: `${base}.read.json`, passFile: `${base}.pass.json`, reservedFile: `${base}.pass.json.reserved`, logFile: `${base}.log` };
+      mkdirSync(sideDir, { recursive: true });
+      const base = join(sideDir, `${slug}.spec-red-team`);
+      const handle = { readSink: `${base}.read.json`, passFile: `${base}.pass.json`, reservedFile: `${base}.pass.json.reserved`, logFile: join(dir, `${slug}.spec-red-team.log`) };
       for (const f of [handle.readSink, handle.passFile, handle.reservedFile]) { try { rmSync(f, { force: true }); } catch { /* fresh */ } }
       const fd = openSync(handle.logFile, 'w');
       try {
@@ -1006,9 +1008,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     // Card xbizuci — the second half of an accepted review's speculative pass, its own process and wall (same
     // containment as `runRedTeam`).
     finishSpeculativeRedTeam: ({ pr, repo, loopPayload, slug, handle }) => {
-      const loopFile = join(dir, `${slug}.red-team.loop.json`);
+      const loopFile = join(sideDir, `${slug}.red-team.loop.json`);
       try {
-        mkdirSync(dir, { recursive: true });
+        mkdirSync(sideDir, { recursive: true });
         writeFileSync(loopFile, JSON.stringify(loopPayload));
         const r = node([
           'scripts/operations/review-extra-seats.mjs', 'red-team-finish', `--pr=${pr}`, `--repo=${repo}`, `--pass=${handle.passFile}`, `--loop-json=${loopFile}`,
@@ -1031,9 +1033,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
     },
     startSpeculativeSeats: ({ pr, repo, lanePath, slug, waitMs, readSink }) => {
       if (!extraSeatsEnabled(env)) return null;
-      mkdirSync(dir, { recursive: true });
-      const base = join(dir, `${slug}.spec-seats`);
-      const handle = { ownsReadSink: !readSink, readSink: readSink ?? `${base}.read.json`, passFile: `${base}.pass.json`, reservedFile: `${base}.pass.json.reserved`, logFile: `${base}.log` };
+      mkdirSync(sideDir, { recursive: true });
+      const base = join(sideDir, `${slug}.spec-seats`);
+      const handle = { ownsReadSink: !readSink, readSink: readSink ?? `${base}.read.json`, passFile: `${base}.pass.json`, reservedFile: `${base}.pass.json.reserved`, logFile: join(dir, `${slug}.spec-seats.log`) };
       for (const f of [...(handle.ownsReadSink ? [handle.readSink] : []), handle.passFile, handle.reservedFile]) { try { rmSync(f, { force: true }); } catch { /* fresh */ } }
       const fd = openSync(handle.logFile, 'w');
       try {
@@ -1072,9 +1074,9 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       return { spec: readJson(handle.passFile), reserved: readJson(handle.reservedFile) };
     },
     finishSpeculativeSeats: ({ pr, repo, loopPayload, slug, handle }) => {
-      const loopFile = join(dir, `${slug}.seats.loop.json`);
+      const loopFile = join(sideDir, `${slug}.seats.loop.json`);
       try {
-        mkdirSync(dir, { recursive: true });
+        mkdirSync(sideDir, { recursive: true });
         writeFileSync(loopFile, JSON.stringify(loopPayload));
         const r = node([
           'scripts/operations/review-extra-seats.mjs', 'seats-finish', `--pr=${pr}`, `--repo=${repo}`, `--pass=${handle.passFile}`, `--loop-json=${loopFile}`,
