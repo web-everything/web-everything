@@ -125,7 +125,7 @@
     <td><code>@routeGuard</code></td>
     <td><code>customContexts:routeGuard</code></td>
     <td><code>&lt;route-view&gt;</code> ancestor (user-provided)</td>
-    <td><code>Record&lt;string, RouteGuardFn&gt;</code></td>
+    <td><code>Record&lt;string, RouteGuardFn | RouteLeaveGuardFn&gt;</code></td>
   </tr>
   <tr>
     <td><code>@routeLoader</code></td>
@@ -196,25 +196,46 @@ viewInjector.set('customContexts:route', {
   <li><strong>event.intercept()</strong> &mdash; Commit to the navigation. URL updates. Inside the async handler:</li>
   <li><strong>canActivate</strong> &mdash; Run target route's <code>route:guard</code> function. Only <code>true</code> shows the route (<a href="#guard-rules">guard rules</a>).</li>
   <li><strong>Loader</strong> &mdash; Run <code>route:loader</code> function with <code>{ params, query, signal: event.signal }</code>. The <code>signal</code> aborts automatically if a new navigation supersedes this one. A fresh result that was fetched ahead takes the loader's place (<a href="#prefetch-rules">prefetch rules</a>).</li>
-  <li><strong>Stamp</strong> &mdash; Clone template, set <code>customContexts:route</code> on <code>&lt;route-view&gt;</code>'s injector, append content in-place. For named outlets (<code>route:outlet="name"</code>), stamp into the <code>&lt;route-outlet&gt;</code> instead. Use ViewEngine for transitions and keep-alive.</li>
+  <li><strong>Stamp</strong> &mdash; Clone template, set <code>customContexts:route</code> on <code>&lt;route-view&gt;</code>'s injector, append content in-place. For named outlets (<code>route:outlet="name"</code>), stamp into the <code>&lt;route-outlet&gt;</code> instead. Use ViewEngine for transitions and keep-alive. Then the page is put in its place (<a href="#scroll-rules">scroll rules</a>).</li>
 </ol>
 
 <we-code-view><pre><code class="language-typescript">// Simplified internal flow (inside RouteViewElement.connectedCallback)
 // A first load gives no navigate event: the router runs the same steps once itself, after the
 // page's own scripts (DOMContentLoaded). A navigation overtakes it, so it has its own signal.
+// Once drawn, it goes to the part named after '#', if the address has one.
 const firstLoad = new AbortController();
 this.#afterPageScripts(() => this.#enter(location.href, firstLoad.signal));
 
 // Redirects in a row with nothing shown in between. The router marks its own navigations,
 // to tell them from the person's.
 const byRouter = Symbol('by the router');
+const backAfterRefusal = Symbol('back after a refusal'); // the router's too
 const redirectLimit = 20; // at most 20
 let redirects = 0;
+let shownState = navigation.currentEntry?.getState(); // the state of the page that is shown
+navigation.addEventListener('currententrychange', (e) => { // null: the page wrote it with updateCurrentEntry()
+  if (e.navigationType === null) shownState = navigation.currentEntry.getState();
+});
+// The place on each page that was left. By address, which is enough here; a router that shows one
+// address twice in the history keeps it per entry.
+const places = new Map();
+let moved = false; // back or forward may have moved the page, and nothing is drawn since
+// The router moves the page at once: smooth scrolling in the CSS is off for two frames.
+const holdStill = () => {
+  const root = document.documentElement.style;
+  const held = (document.heldStill ??= { count: 0 }); // one for all route views
+  // What stood there is remembered once, also when a second navigation comes within the two frames.
+  if (held.count++ === 0) held.was = [root.getPropertyValue('scroll-behavior'), root.getPropertyPriority('scroll-behavior')];
+  root.setProperty('scroll-behavior', 'auto', 'important');
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (--held.count === 0) root.setProperty('scroll-behavior', ...held.was);
+  }));
+};
 
 navigation.addEventListener('navigate', (event) => {
   if (!event.canIntercept) return;
   firstLoad.abort();
-  const own = event.info === byRouter;
+  const own = event.info === byRouter || event.info === backAfterRefusal;
   if (!own) redirects = 0;
 
   // The page's own route only. Not shown here: outlet routes, and an address that
@@ -233,9 +254,29 @@ navigation.addEventListener('navigate', (event) => {
     if (typeof result === 'string') { event.preventDefault(); navigation.navigate(result, { info: byRouter }); return; }
   }
 
+  // The person stays in their place on a filter (only the query changes), on a reload inside
+  // the page, and on the way back after a refusal (with two route views the place is not brought back then).
+  const to = new URL(event.destination.url);
+  const left = this.#currentTarget?.url; // the page shown now, which may not be the last address
+  const stays = event.navigationType === 'reload'
+    || event.info === backAfterRefusal // the old page was never taken away
+    || (event.navigationType === 'replace' && to.pathname === left?.pathname
+      && to.hash === left.hash && to.search !== left.search);
+
+  // WebKit loses the old place on back and forward, so the router keeps it. It is not written down
+  // again while the page may have been moved: a refused or overtaken navigation leaves it as it was.
+  if (this.#currentTarget && !moved) places.set(this.#currentTarget.url.href, [scrollX, scrollY]);
+  const old = event.navigationType === 'traverse' ? places.get(event.destination.url) : undefined;
+  if (event.navigationType === 'traverse') moved = true;
+
+  // On back and forward WebKit starts its own jump to '#' before the handler runs.
+  if (event.navigationType === 'traverse' && this.#scroll !== 'manual' && this.#scroll !== 'none') holdStill();
+
   event.intercept({
-    // Only 'auto' and 'none' are translated; intercept() itself rejects an unknown value.
-    scroll: { auto: 'after-transition', none: 'manual' }[this.#scroll] ?? this.#scroll ?? 'after-transition',
+    // The router moves the page itself, after drawing: browsers do not all do it the same way.
+    scroll: 'manual',
+    // Somebody typing in a filter outside the router keeps their field.
+    focusReset: stays ? 'manual' : 'after-transition',
     handler: async () => {
       // A route with nothing to show is reported at each visit, whatever its guard answers.
       const empty = !this.#hasContent(matched);
@@ -259,7 +300,8 @@ navigation.addEventListener('navigate', (event) => {
           // or when the refused route is the current one, nothing is shown.
           const current = this.#currentRoute;
           this.#currentRoute = null;
-          if (current && current.path !== matched.target.path) navigation.navigate(current.path, { info: byRouter });
+          // Back to the full address, query and '#' included, with the same state.
+          if (current && current.path !== matched.target.path) navigation.navigate(this.#currentTarget.url.href, { info: backAfterRefusal, state: shownState });
           else this.#clearContent(); // the view and the outlets
           return;
         }
@@ -277,9 +319,36 @@ navigation.addEventListener('navigate', (event) => {
       }
       if (event.signal.aborted) return;
 
-      // Stamp route content in-place (or into named outlet), once every guard has answered
-      this.#stampRoute(matched, data, error);
+      // Stamp route content in-place (or into named outlet), once every guard has answered.
+      // A placeholder shown while loading means remembering the place first: not shown here.
+      this.#stampRoute(matched, data, error); // the old content goes and the new comes in one step
       redirects = 0; // something is shown
+      moved = false;
+      shownState = event.destination.getState(); // WebKit does not keep it on the current entry
+
+      // Where the page is (scroll rules below), set before route-change is sent.
+      const scroll = this.#scroll ?? 'auto';
+      if (!['auto', 'manual', 'none'].includes(scroll)) console.error('[router] unknown scroll word, taken as auto:', scroll);
+      if (scroll !== 'manual' && scroll !== 'none' && !stays) {
+        holdStill(); // event.scroll() acts at the next frame and goes by the CSS as it is then
+        if (event.navigationType !== 'traverse') {
+          // A new page: the router jumps itself. At once, whatever the CSS says; Chromium 145 does not go to the top by itself.
+          let name = to.hash.slice(1);
+          try { name = decodeURIComponent(name); } catch { /* it cannot be decoded: taken as it is written */ }
+          const part = name && document.getElementById(name);
+          if (part) part.scrollIntoView({ behavior: 'instant' });
+          else scrollTo({ top: 0, left: 0, behavior: 'instant' });
+        }
+        // Then the browser does its part: the old place after back and forward; after a jump to '#' it takes
+        // the focus there, opens a closed <details> and matches :target. The order matters.
+        // It allows this once for each navigation.
+        if (event.navigationType === 'traverse' || to.hash) {
+          try {
+            event.scroll();
+            if (old) scrollTo({ left: old[0], top: old[1], behavior: 'instant' }); // WebKit needs it
+          } catch (e) { if (e.name !== 'InvalidStateError') throw e; } // another route view did it
+        }
+      }
     }
   });
 });</code></pre></we-code-view>
@@ -346,13 +415,11 @@ type RouteGuardResult = boolean | string;
 
 /**
  * Guard function signature. Provided via customContexts:routeGuard.
- * Used for both canActivate (route:guard) and canDeactivate (route:guard-leave).
+ * Used for canActivate (route:guard).
  *
  * @param to - The route being navigated to
  * @param from - The route being navigated from (null on initial load)
- * @returns Decision to allow, cancel, or redirect. May be async for route:guard
- *   only. A leave guard answers at once: a promise cannot hold the person, who
- *   leaves, and the error says why.
+ * @returns Decision to allow, cancel, or redirect. May be async.
  *
  * @example
  * ```typescript
@@ -365,7 +432,16 @@ type RouteGuardResult = boolean | string;
 type RouteGuardFn = (
   to: RouteNavigationTarget,
   from: RouteNavigationTarget | null
-) => RouteGuardResult | Promise&lt;RouteGuardResult&gt;;</code></pre></we-code-view>
+) => RouteGuardResult | Promise&lt;RouteGuardResult&gt;;
+
+/**
+ * Leave guard (route:guard-leave). It answers at once, so it gives no promise.
+ * false keeps the person on the page, an address sends them there.
+ */
+type RouteLeaveGuardFn = (
+  to: RouteNavigationTarget,
+  from: RouteNavigationTarget | null
+) => RouteGuardResult;</code></pre></we-code-view>
 
 <h4>Loader Types</h4>
 
@@ -685,11 +761,18 @@ interface NavigationResult {
 <p id="guard-rules">What a guard does for your page:</p>
 <ul>
   <li><strong>Only <code>true</code> lets a person in.</strong> <code>false</code> refuses. An address sends the person there; only the page's own guard can do that, and after too many redirects in a row the next one refuses. Any other answer, or none, refuses and is reported; so does an empty address, or the address being guarded. If the page's guard throws an error, nothing new is shown and the navigation fails.</li>
-  <li><strong>A refused person</strong> goes back to the page shown before, once; no other route is tried in place of the refused one. If that page refuses them too, or there is none (a first load), nothing is shown.</li>
+  <li><strong>A refused person</strong> goes back to the page shown before, once, with its query, its <code>#</code> part and its state; no other route is tried in place of the refused one. If that page refuses them too, or there is none (a first load), nothing is shown.</li>
   <li><strong>A missing guard refuses.</strong> A <code>route:guard</code> name that is empty, or that no function is registered under, lets nobody in, and the error says which. A name is looked up at each navigation. The first load waits until the page's own scripts have run (<code>DOMContentLoaded</code>): register your guards by then, not after an <code>await</code> and not in an <code>async</code> script. For one registered later, navigate again; a router MAY also try again by itself.</li>
-  <li><strong>Leaving:</strong> A <code>route:guard-leave</code> function MUST answer at once: <code>false</code> keeps the person on the page, an address sends them there, anything else lets them go. If it returns a promise, or nothing is registered under its name, the person leaves and the error says why. It is not asked again when the router redirects.</li>
+  <li><strong>Leaving:</strong> A <code>route:guard-leave</code> function MUST answer at once: <code>false</code> keeps the person on the page, an address sends them there, anything else lets them go. If it returns a promise, or nothing is registered under its name, the person leaves and the error says why. It is asked about the first destination only, not again when the router redirects. To ask with your own dialog, answer <code>false</code>, show the dialog, and navigate again once the person agrees; the guard then answers <code>true</code>. After Back, a yes counts as a new visit.</li>
   <li><strong>The server protects the data.</strong> A guard in the browser only decides what the page shows. The server that hands out the data decides who may read it.</li>
 </ul>
+<we-code-view><pre><code class="language-typescript">let agreed = false; // so that the person is not asked twice
+const askFirst: RouteLeaveGuardFn = (to) => {
+  if (agreed) return true;
+  // The guard is asked inside navigate(), so the flag is set only for that call.
+  myDialog.ask().then((yes) => { if (yes) { agreed = true; navigation.navigate(to.url.href); agreed = false; } });
+  return false;
+};</code></pre></we-code-view>
 <p>What a router has to do:</p>
 <ul>
   <li><strong>Order:</strong> The page's guard is asked first; if it refuses, the outlets' guards are not asked and nothing of the page is shown. The page draws only when all guards have answered. An answer that a newer navigation has overtaken changes nothing, on the first load too, where the Navigation API gives no signal.</li>
@@ -760,6 +843,14 @@ interface NavigationResult {
 
 &lt;!-- Keep-alive: cache deactivated routes --&gt;
 &lt;route-view keep-alive&gt;...&lt;/route-view&gt;</code></pre></we-code-view>
+
+<p id="scroll-rules">Where the person is on the page after a navigation (<code>scroll="auto"</code>, the start value):</p>
+<ul>
+  <li><strong>A new page starts at the top.</strong> After a push or a replace the person is at the top, or at the part that the address names after <code>#</code>. This happens once the page is drawn and before <code>route-change</code>, at once, also where the CSS asks for smooth scrolling; after a jump to a part, the keyboard goes on from that part. A first load with <code>#</code> goes to that part once the page is drawn.</li>
+  <li><strong>Going back finds the old place.</strong> After back, forward or a reload inside the page the person is where they were on that page; a refused person is on the page and at the place where they were, on the whole page. Loading the whole page again, or coming back from another site, is the browser's; a router MAY help there by remembering the place.</li>
+  <li><strong>A filter does not jump.</strong> A replace that changes only the query leaves the person where they are, and the focus on a field that is not redrawn (the same after a refusal); a push goes to the top, and a changed part after <code>#</code> goes to that part. The router MUST switch off the browser's own scrolling, and the place MUST NOT be lost while a page loads. Where the old page stays until the new one is ready, components included, that comes by itself for a filter, a reload and a refusal; where the project shows a placeholder instead (<code>replacement</code>), the router remembers the place and puts the person back there for these too. For back and forward the router MUST remember the place itself: WebKit 26 loses it as soon as loading takes a moment.</li>
+  <li><strong><code>scroll="manual"</code></strong> (older spelling: <code>none</code>): the router does not move the page. Any word other than <code>auto</code>, <code>manual</code> or <code>none</code> is reported as an error and counts as <code>auto</code>.</li>
+</ul>
 
 <h3>Prefetching</h3>
 <we-code-view><pre><code class="language-html">&lt;!-- Prefetch modes (on links) --&gt;
@@ -1264,6 +1355,7 @@ const { params, path, query, hash } = router.currentRoute;</code></pre></we-code
   <tr><td><code>RouteContext</code></td><td>Interface</td><td>Shape of <code>@route</code> context.</td></tr>
   <tr><td><code>RouteNavigationTarget</code></td><td>Interface</td><td>Navigation endpoint passed to guards.</td></tr>
   <tr><td><code>RouteGuardFn</code></td><td>Type</td><td>Guard function signature.</td></tr>
+  <tr><td><code>RouteLeaveGuardFn</code></td><td>Type</td><td>Leave guard signature: answers at once.</td></tr>
   <tr><td><code>RouteGuardResult</code></td><td>Type</td><td>Guard return type: <code>boolean | string</code>.</td></tr>
   <tr><td><code>RouteLoaderFn</code></td><td>Type</td><td>Loader function signature.</td></tr>
   <tr><td><code>RouteLoaderParams</code></td><td>Interface</td><td>Parameters passed to loaders.</td></tr>
