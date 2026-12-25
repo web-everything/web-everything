@@ -14,7 +14,7 @@ import { markWorkerEnv } from '../../operations/session-role.mjs';
 import workerSource from '../../operations/session-role.mjs?raw';
 import accountSource from '../claude-account.mjs?raw';
 import { sanitizeSpawnEnv } from '../gh-app-shim.mjs';
-import { scrubInheritedGitEnv } from '../lane-git-hardening.mjs';
+import { LANE_GIT_CONFIG_PINS, laneGitHardeningEnv, scrubInheritedGitEnv } from '../lane-git-hardening.mjs';
 import gitHardeningSource from '../lane-git-hardening.mjs?raw';
 import source from '../judge-spawn.mjs?raw';
 import { scanScope } from '../repo-scan-tests.mjs';
@@ -52,7 +52,7 @@ function sourceFixture(root, moduleSource, { failAttribution = false } = {}) {
 // Compile the actual module, then inject every dependency and process/clock port. No test-only
 // branch or IO bypass is added to production, and no generated module needs Vite's temp-path resolver.
 const compiled = transformSync(source, { format: 'cjs', platform: 'node', logLevel: 'silent' }).code;
-function loadJudge({ root, driver, processPort, failAttribution = false, compiledSource = compiled }) {
+function loadJudge({ root, driver, processPort, failAttribution = false, compiledSource = compiled, hardening = laneGitHardeningEnv }) {
   const modules = {
     'node:fs': { ...fs, existsSync: () => false, writeFileSync: (...args) => {
       if (failAttribution && String(args[0]).endsWith('/.we-probe.json')) {
@@ -67,7 +67,7 @@ function loadJudge({ root, driver, processPort, failAttribution = false, compile
       map: { accounts: { fixture: { configDir: join(root, 'unused') } }, daemons: {}, enforce: true, '*': 'refuse' },
     }) },
     './gh-app-shim.mjs': { sanitizeSpawnEnv },
-    './lane-git-hardening.mjs': { scrubInheritedGitEnv },
+    './lane-git-hardening.mjs': { laneGitHardeningEnv: hardening, scrubInheritedGitEnv },
     './provider-quota-hold.mjs': { quotaHoldRow: () => null },
     './bounded-child.mjs': {}, // used only when a juror with a real pid is stopped
     './constellation-repos.mjs': { CONSTELLATION_REPOS, PENDING_REPOS },
@@ -145,7 +145,7 @@ describe('PR-bound juror probe directories', () => {
     const dir = fake.calls[0].opts.env.TMPDIR;
     expect(dir).toMatch(new RegExp(`^${probeRoot}/rev7702\\.[A-Za-z0-9]{6}$`));
     expect(statSync(dir).isDirectory()).toBe(true);
-    expect(fake.calls[0].opts.env).toEqual({ A: '1', TMPDIR: dir, TMP: dir, TEMP: dir, WE_CONVEYOR_WORKER: '1' });
+    expect(fake.calls[0].opts.env).toEqual({ ...laneGitHardeningEnv({ A: '1' }), TMPDIR: dir, TMP: dir, TEMP: dir, WE_CONVEYOR_WORKER: '1' });
     expect(JSON.parse(readFileSync(join(dir, '.we-probe.json'), 'utf8'))).toEqual({
       runId: 'fixture-run', lens: 'correctness', pr: 7702, repo: CONSTELLATION_REPOS.we.slug, sessionId: SID, createdAt: NOW,
     });
@@ -177,7 +177,7 @@ describe('PR-bound juror probe directories', () => {
     await judge.judgeSpawn({ ...request, probeRepo });
     const dir = fake.calls[0].opts.env.TMPDIR;
     expect(basename(dir)).toMatch(/^rev7702\./);
-    expect(fake.calls[0].opts.env).toEqual({ A: '1', TMPDIR: dir, TMP: dir, TEMP: dir, WE_CONVEYOR_WORKER: '1' });
+    expect(fake.calls[0].opts.env).toEqual({ ...laneGitHardeningEnv({ A: '1' }), TMPDIR: dir, TMP: dir, TEMP: dir, WE_CONVEYOR_WORKER: '1' });
     expect(JSON.parse(readFileSync(join(dir, '.we-probe.json'), 'utf8')).repo).toBe(probeRepo);
     expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_COPIED_DIR_RULE);
   });
@@ -189,7 +189,7 @@ describe('PR-bound juror probe directories', () => {
     for (const text of ['git clone', 'review-copy', 'probe.sh', 'rm -']) expect(judge.PROBE_COPIED_DIR_RULE).not.toContain(text);
   });
   it('the copied-tree folder rule is pinned, byte for byte', () => {
-    expect(crypto.createHash('sha256').update(judge.PROBE_COPIED_DIR_RULE).digest('hex')).toBe('649abc87069134517c9ab55aec4263165e377cb6bad26e7d346da996c6e6706b');
+    expect(crypto.createHash('sha256').update(judge.PROBE_COPIED_DIR_RULE).digest('hex')).toBe('e6277a0484ee826344c0ad6bcbdabf6faebf68de4df3b4c3b40a9f9f79d2c968');
   });
   it.each([CONSTELLATION_REPOS.we.slug, ...others])('scratch-tree reviewer %s clears inherited Git repository overrides', async (probeRepo) => {
     const overrides = {
@@ -214,8 +214,11 @@ describe('PR-bound juror probe directories', () => {
     expect(run.calls).toHaveLength(2);
     for (const call of run.calls) {
       const childEnv = call.opts.env;
-      expect(Object.fromEntries(Object.entries(childEnv).filter(([key]) => key in overrides))).toEqual({});
-      expect(childEnv).toMatchObject({ A: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
+      // What was inherited is gone; the only Git entries left under those names are the lane protections.
+      const pins = laneGitHardeningEnv({});
+      expect(Object.fromEntries(Object.entries(childEnv).filter(([key, value]) => key in overrides && value !== pins[key]))).toEqual({});
+      expect(childEnv).toMatchObject({ ...pins, GIT_TERMINAL_PROMPT: '0' });
+      expect(childEnv).toMatchObject({ A: '1', GIT_CONFIG_NOSYSTEM: '1',
         GIT_ALLOW_PROTOCOL: 'file' });
       expect(prompt(call)).toContain('ONE TREE FOR PLANTED ERRORS.');
     }
@@ -232,7 +235,7 @@ describe('PR-bound juror probe directories', () => {
   it.each([
     ['one tree', 'ONE TREE FOR PLANTED ERRORS.'],
     ['one tree for every run', 'use it for every test run of this review'],
-    ['an unfinished copy', 'If tree.part already exists, stop and report the unfinished copy; leave it for cleanup.'],
+    ['an unfinished copy', 'If tree.part or tree.lock is left over, or a line prints TREE REFUSED, stop and report it; leave the folder for cleanup. Plant no errors then: finish the review by reading, and say so in your summary.'],
     ['no copy per error', 'Do not make a copy for each planted error'],
     ['no copies side by side', 'do not make more copies to run tests side by side'],
     ['no clone or fetch', 'do not clone or fetch'],
@@ -245,7 +248,7 @@ describe('PR-bound juror probe directories', () => {
     ['what counts as caught', 'a test that failed with it and passed without it'],
     ['one error at a time', 'Plant one error at a time'],
     ['tracked files only', 'files that git tracks; add no new files'],
-    ['the return command after each error', 'After each error, also the last, run `git -C "$TMPDIR/tree" checkout --quiet --force --detach <head commit> && git -C "$TMPDIR/tree" status --porcelain`'],
+    ['the return command after each error', 'After each error, also the last, run the second line again (it is the only way back)'],
     ['go on only when clean', 'go on only if it lists nothing that it did not list at the start'],
     ['delete nothing else', 'Delete nothing else.'],
     ['stop when the tree cannot be put back', 'If the tree cannot be put back, plant no more errors.'],
@@ -262,8 +265,8 @@ describe('PR-bound juror probe directories', () => {
   // The commands are taken out of the rule and run as a reviewer would run them, in a made-up repository with a
   // workspace package and two neighbours, all inside this test's own folder.
   describe('the printed commands of the copied-tree rule', () => {
-    let checkout, temp, head, env, make, settle, link, run, back;
-    const sh = (command, at = checkout) => spawnSync('bash', ['-c', command], { cwd: at, env, encoding: 'utf8' });
+    let checkout, temp, head, env, make, settle, link, run, back, fallback;
+    const sh = (command, at = checkout, more = {}) => spawnSync('bash', ['-c', command], { cwd: at, env: { ...env, ...more }, encoding: 'utf8' });
     const must = (command, at) => {
       const result = sh(command, at);
       expect(result.status, `${command}\n${result.stderr}`).toBe(0);
@@ -294,13 +297,16 @@ describe('PR-bound juror probe directories', () => {
       writeFileSync(join(checkout, 'packages', 'tool', 'package.json'), JSON.stringify({ name: '@made/tool', type: 'module', exports: './index.mjs' }));
       writeFileSync(join(checkout, 'packages', 'tool', 'index.mjs'), "export const word = 'good';\n");
       fs.symlinkSync('../../packages/tool', join(checkout, 'node_modules', '@made', 'tool'));
-      env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
-        HOME: join(base, 'home'), TMPDIR: temp, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+      // The lines run as a reviewer runs them: with the lane protections set.
+      env = laneGitHardeningEnv({ ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+        HOME: join(base, 'home'), TMPDIR: temp, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
       must('git init --quiet && git add -A && git -c user.name=t -c user.email=t@example.invalid commit --quiet -m one');
       head = must('git rev-parse HEAD');
       const commands = [...judge.PROBE_COPIED_TREE_RULE.matchAll(/`([^`]+)`/g)].map((match) => match[1].replaceAll('<head commit>', head));
-      expect(commands).toHaveLength(5);
-      [make, settle, link, run, back] = commands;
+      [make, settle, link, run] = commands;
+      back = settle; // the rule says: to return, run the second line again
+      // The other recipe's one forced checkout outside its script.
+      fallback = /`(if [^`]+|git -C "\$TMPDIR\/tree" checkout[^`]+)`/.exec(judge.PROBE_ONE_TREE_RULE)[1].replaceAll('<head commit>', head);
       // `cp -c` (share the file data) exists only on macOS; elsewhere the same line runs with a plain copy.
       expect(make).toContain('cp -c -R ');
       if (process.platform !== 'darwin') make = make.replace('cp -c -R ', 'cp -R ');
@@ -341,10 +347,99 @@ describe('PR-bound juror probe directories', () => {
       expect(sh(`cp() { command cp "$@" && return 1; }; ${make}`).status).not.toBe(0);
       expect(fs.existsSync(join(temp, 'tree.part', 'app.mjs'))).toBe(true);
       expect(fs.existsSync(tree())).toBe(false);
+      expect(fs.existsSync(join(temp, 'tree.lock'))).toBe(false);
       expect(sh(make).status).not.toBe(0);
       expect(sh(settle).status).not.toBe(0);
       expect(fs.existsSync(tree())).toBe(false);
       expect(snapshot(checkout)).toEqual(before);
+    });
+    it('a second start while a copy runs stops without copying', () => {
+      const said = join(temp, 'second');
+      const first = sh(`cp() { bash -c "$SECOND" > '${said}' 2>&1; echo "exit $?" >> '${said}'; command cp "$@"; }; ${make}`, checkout, { SECOND: make });
+      expect(first.status, first.stderr).toBe(0);
+      expect(readFileSync(said, 'utf8')).toBe('STOPPED: tree.lock is there, a copy is running or was cut off\nexit 1\n');
+      expect(readdirSync(temp).sort()).toEqual(['second', 'tree']);
+      expect(fs.existsSync(tree('tree.part'))).toBe(false);
+    });
+    it('a left-over lock stops with a plain line, without waiting', () => {
+      mkdirSync(join(temp, 'tree.lock'));
+      const result = sh(make);
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toContain('STOPPED: tree.lock is there');
+      expect(readdirSync(temp)).toEqual(['tree.lock']);
+    });
+    it('a scratch folder that cannot take the lock says so, not that a copy is running', () => {
+      const result = sh(make, checkout, { TMPDIR: join(temp, 'missing') });
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toBe('STOPPED: tree.lock could not be made in the scratch folder\n');
+    });
+    it('nothing the hardening sets takes effect in a test started by the printed line', () => {
+      prepare();
+      writeFileSync(tree('app.mjs'), 'console.log(JSON.stringify(Object.keys(process.env)));\n');
+      const seen = JSON.parse(must(run));
+      expect(Object.keys(laneGitHardeningEnv({})).filter((name) => seen.includes(name) && !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name))).toEqual([]);
+      expect(env.GIT_CONFIG_COUNT).toBeDefined();
+    });
+    // A made-up git guard: it switches off the repository's file monitor before asking for the status.
+    const guard = (guarded) => `import { execFileSync } from 'node:child_process';
+import { existsSync, rmSync } from 'node:fs';
+const git = (...args) => execFileSync('git', args, { cwd: 'guarded', stdio: 'pipe' });
+execFileSync('git', ['init', '--quiet', 'guarded']);
+git('config', 'core.fsmonitor', 'touch ran;');
+git(${guarded ? "'-c', 'core.fsmonitor=false', " : ''}'status');
+const ran = existsSync('guarded/ran'); rmSync('guarded', { recursive: true, force: true });
+if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
+`;
+    it('a planted error in a git guard is caught through the printed line, and would pass without it', () => {
+      prepare();
+      writeFileSync(tree('app.mjs'), guard(true));
+      expect(sh(run).status).toBe(0);
+      writeFileSync(tree('app.mjs'), guard(false));
+      expect(sh(run).stdout).toContain('GUARD TEST FAILED');
+      expect(sh(`cd "$TMPDIR/tree" && '${process.execPath}' app.mjs`).status).toBe(0); // the protections hide it
+    });
+    it('git diff, log and show work in the tree', () => {
+      prepare(); plant();
+      expect(must('git -C "$TMPDIR/tree" diff --stat')).toContain('packages/tool/index.mjs');
+      expect(must('git -C "$TMPDIR/tree" log -1 --format=%s')).toBe('one');
+      expect(must('git -C "$TMPDIR/tree" show --stat --format= HEAD')).toContain('app.mjs');
+    });
+    // Another checkout with unsaved work, and every way the tree of an earlier attempt can lead to it.
+    describe.each([
+      ['tree is a link to it', (other) => fs.symlinkSync(other, tree())],
+      ['tree/.git is a link to its .git', (other) => { mkdirSync(tree()); fs.symlinkSync(join(other, '.git'), tree('.git')); }],
+      ['tree/.git is a file that names it', (other) => { mkdirSync(tree()); writeFileSync(tree('.git'), `gitdir: ${join(other, '.git')}\n`); }],
+      ['tree/.git/index is a link to its index', (other) => { must('cp -R . "$TMPDIR/tree"'); fs.rmSync(tree('.git', 'index')); fs.symlinkSync(join(other, '.git', 'index'), tree('.git', 'index')); }],
+      ['core.worktree of the tree names it', (other) => { must('cp -R . "$TMPDIR/tree"'); must(`git -C "$TMPDIR/tree" config core.worktree '${other}'`); }],
+    ])('when %s', (_name, redirect) => {
+      let other, before;
+      beforeEach(() => {
+        other = join(fs.realpathSync(root), 'other');
+        must(`cp -R . '${other}'`);
+        writeFileSync(join(other, 'app.mjs'), 'unsaved work'); writeFileSync(join(other, 'notes.txt'), 'untracked');
+        before = snapshot(other);
+      });
+      const refused = (command) => {
+        const result = sh(command);
+        expect(result.status, result.stdout + result.stderr).not.toBe(0);
+        expect(result.stdout).toContain('TREE REFUSED');
+        expect(snapshot(other)).toEqual(before);
+      };
+      it('the first setup refuses and leaves it byte for byte', () => {
+        redirect(other); sh(make); refused(settle);
+      });
+      it('the return after a good setup refuses and leaves it byte for byte', () => {
+        prepare(); fs.renameSync(tree(), join(temp, 'earlier'));
+        redirect(other); refused(back);
+      });
+      it('the other recipe\'s fallback checkout refuses and leaves it byte for byte', () => {
+        redirect(other); refused(fallback);
+      });
+    });
+    it('the other recipe\'s fallback checkout still works in a tree of its own', () => {
+      must('git clone --quiet --shared --no-checkout . "$TMPDIR/tree"');
+      must(fallback);
+      expect(readFileSync(tree('app.mjs'), 'utf8')).toContain('@made/tool');
     });
     it.each(['directory', 'file', 'dangling link'])('a pre-existing staging %s refuses copying', (kind) => {
       const part = join(temp, 'tree.part');
@@ -388,7 +483,7 @@ describe('PR-bound juror probe directories', () => {
     await judge.judgeSpawn(request);
     expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_DIR_RULE);
     expect(judge.PROBE_DIR_RULE).toBe("Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.\n\n" + judge.PROBE_ONE_TREE_RULE);
-    expect(crypto.createHash('sha256').update(judge.PROBE_DIR_RULE).digest('hex')).toBe('1b85973e93c642467347b9d107a083eff445708b60e04d699724885aefc388a1');
+    expect(crypto.createHash('sha256').update(judge.PROBE_DIR_RULE).digest('hex')).toBe('963d31a06c1dc8262cf59ed9458fa2062b76b08359b960eaadb24138435dfc40');
   });
   it('another repository whose folder cannot be made runs as without one, with the reason logged', async () => {
     const probeRepo = CONSTELLATION_REPOS['plateau-app'].slug;
@@ -511,7 +606,7 @@ describe('PR-bound juror probe directories', () => {
       'ONE TREE FOR PLANTED ERRORS.', '"$TMPDIR/tree"', 'one error at a time, never two at once',
       'not make more copies, full or partial, to run tests side by side', 'a link named node_modules',
       'sh "$TMPDIR/probe.sh" save', 'sh "$TMPDIR/probe.sh" check',
-      'sh "$TMPDIR/probe.sh" start e1 && npx vitest run <test file>; sh "$TMPDIR/probe.sh" end e1 $?',
+      `sh "$TMPDIR/probe.sh" start e1 && ${judge.PROBE_TEST_RUN}; sh "$TMPDIR/probe.sh" end e1 $?`,
       'sh "$TMPDIR/probe.sh" back', 'Do this after the last error too.', 'with the name clean', 'use the name base',
       'Give each error its own name: e1, e2, e3', 'If you repeat an error, use its old name again.',
       'once, when the script accepted a start and an end', 'every other error you planned is left out',
@@ -544,8 +639,58 @@ describe('PR-bound juror probe directories', () => {
     for (const part of ['git clone --quiet --shared --no-checkout . "$TMPDIR/tree" && node scripts/review-copy.mjs tree <head commit>', 'COPY READY', 'write tree2 instead of tree', 'Do not clone or fetch from GitHub',
       'is missing or prints COPY FAILED', 'git -C "$TMPDIR/tree" checkout --force --detach <head commit>', 'say in your summary']) expect(judge.PROBE_ONE_TREE_RULE).toContain(part);
   });
-  it('the reviewer\'s environment says nothing about git, because its test runs inherit it', async () => {
-    await judge.judgeSpawn(request); expect(Object.keys(fake.calls[0].opts.env).filter(name => name.startsWith('GIT_'))).toEqual([]);
+  it('the only git entries in the reviewer\'s environment are the lane protections, because its test runs inherit them', async () => {
+    await judge.judgeSpawn(request);
+    const gitOnly = env => Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith('GIT_')));
+    expect(gitOnly(fake.calls[0].opts.env)).toEqual(gitOnly(laneGitHardeningEnv({})));
+  });
+  it.each([['without', env => env], ['with', env => laneGitHardeningEnv(env)]])('a reviewer started %s the lane protections gets them once, and they hold', async (_name, inherit) => {
+    await judge.judgeSpawn({ ...request, env: inherit(request.env) });
+    const childEnv = fake.calls[0].opts.env;
+    expect(childEnv.GIT_CONFIG_COUNT).toBe(String(LANE_GIT_CONFIG_PINS.length));
+    const repo = join(root, 'repo'), marker = join(root, 'ran'); mkdirSync(repo);
+    const bare = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+    const status = env => spawnSync('git', ['status'], { cwd: repo, env: { ...bare, ...env }, encoding: 'utf8' }).status;
+    expect(spawnSync('git', ['init', '--quiet'], { cwd: repo, env: bare }).status).toBe(0);
+    expect(spawnSync('git', ['config', 'core.fsmonitor', `touch '${marker}';`], { cwd: repo, env: bare }).status).toBe(0);
+    expect(status(Object.fromEntries(Object.entries(childEnv).filter(([key]) => key.startsWith('GIT_'))))).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+    status({});
+    expect(fs.existsSync(marker)).toBe(true); // the made-up setting does run without them
+  });
+  it('the printed test lines take off every variable the hardening sets but the pairs, a later one too', async () => {
+    const later = loadJudge({ root: mkdtempSync(join(root, 'again-')), driver, processPort,
+      hardening: (env) => ({ ...laneGitHardeningEnv(env), GIT_A_LATER_PIN: '1' }) });
+    for (const rule of [later.PROBE_ONE_TREE_RULE, later.PROBE_COPIED_TREE_RULE]) expect(rule).toContain(' -u GIT_A_LATER_PIN ');
+    // Git reads the KEY/VALUE pairs only with GIT_CONFIG_COUNT, so they are left out of the line.
+    const names = Object.keys(laneGitHardeningEnv({})).filter((name) => !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name));
+    expect(names).toContain('GIT_CONFIG_COUNT');
+    expect(judge.PROBE_TEST_RUN).not.toMatch(/GIT_CONFIG_(KEY|VALUE)_/);
+    expect(judge.PROBE_TEST_RUN.split(' npx ')[0]).toBe(`env ${names.map((name) => `-u ${name}`).join(' ')}`);
+    for (const rule of [judge.PROBE_ONE_TREE_RULE, judge.PROBE_COPIED_TREE_RULE]) expect(rule).toContain(judge.PROBE_TEST_RUN);
+  });
+  // What a test run can leave where the copy log is expected.
+  it.each([
+    ['a pipe', (own) => { expect(spawnSync('mkfifo', [join(own, 'copy.log')]).status).toBe(0); }],
+    ['a link to a file', (own) => { writeFileSync(join(root, 'elsewhere'), 'COPY FROM ELSEWHERE\n'); fs.symlinkSync(join(root, 'elsewhere'), join(own, 'copy.log')); }],
+    ['a log in a linked folder', (own) => { rmSync(own, { recursive: true }); mkdirSync(join(root, 'other')); writeFileSync(join(root, 'other', 'copy.log'), 'COPY FROM ELSEWHERE\n'); fs.symlinkSync(join(root, 'other'), own); }],
+    ['a folder', (own) => { mkdirSync(join(own, 'copy.log')); }],
+  ])('the copy log is not read when it is %s', async (_name, leave) => {
+    const spawnFn = (...args) => { const own = join(args[2].env.TMPDIR, 'own'); mkdirSync(own); leave(own); return fake.spawnFn(...args); };
+    await judge.judgeSpawn({ ...request, spawnFn });
+    expect(log.mock.calls).toEqual([[`judge-spawn: probe-dir ${dirs(root)[0]} created`]]);
+  });
+  it('only the start of a large copy log is read', async () => {
+    const spawnFn = (...args) => { const own = join(args[2].env.TMPDIR, 'own'); mkdirSync(own);
+      writeFileSync(join(own, 'copy.log'), `COPY READY early\n${'x'.repeat(70 * 1024)}\nCOPY READY late\n`); return fake.spawnFn(...args); };
+    await judge.judgeSpawn({ ...request, spawnFn });
+    expect(log.mock.calls.flat().filter(line => line.includes('COPY'))).toEqual([`judge-spawn: probe-dir ${dirs(root)[0]} COPY READY early`]);
+  });
+  it.each(others)('no copy log is read for %s, whose recipe writes none', async (probeRepo) => {
+    const spawnFn = (...args) => { const own = join(args[2].env.TMPDIR, 'own'); mkdirSync(own);
+      writeFileSync(join(own, 'copy.log'), 'COPY READY made up\n'); return fake.spawnFn(...args); };
+    await judge.judgeSpawn({ ...request, probeRepo, spawnFn });
+    expect(log.mock.calls.flat().filter(line => line.includes('COPY'))).toEqual([]);
   });
   it.each([['ok', 'an answer'], ['timeout', 'a time limit'], ['bad', 'an unreadable answer']])('what review-copy.mjs said is in the output of the review run, once: after %s', async outcome => {
     const run = fakeSpawn([outcome]);
@@ -601,6 +746,25 @@ describe('PR-bound juror probe directories', () => {
     const cleanFile = () => join(scratch, fs.existsSync(join(scratch, 'tree2')) ? 'tree2.clean' : 'tree.clean');
     const logText = () => readFileSync(join(scratch, 'probe.log'), 'utf8');
     function saved() { ok('save'); expect(ok('check').stdout).toBe('CLEAN (tree)\n'); }
+    it('the printed start and end lines carry a caught error through, with the protections off for the test only', () => {
+      saved();
+      const line = judge.PROBE_ONE_TREE_RULE.split('\n').find((text) => text.startsWith('`sh "$TMPDIR/probe.sh" start e1')).slice(1, -1);
+      writeFileSync(join(root, 'bin', 'seen.sh'), 'test -z "$GIT_CONFIG_COUNT$GIT_NO_REPLACE_OBJECTS$GIT_NO_LAZY_FETCH" || exit 0\necho FAILED made-up test; exit 1\n');
+      const result = exec('sh', ['-c', line.replace('npx vitest run <test file>', 'sh seen.sh').replace('sh seen.sh', `sh '${join(root, 'bin', 'seen.sh')}'`)],
+        { cwd: tree, env: laneGitHardeningEnv(env) });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stdout).toContain('TESTS ENDED (e1): exit 1');
+    });
+    it('a tree that was swapped for a link to another checkout is refused by every command, and that checkout stays', () => {
+      saved();
+      const other = createTree('other');
+      writeFileSync(join(other.dir, 'file.txt'), 'unsaved work\n');
+      fs.renameSync(tree, join(scratch, 'earlier')); fs.symlinkSync(other.dir, tree);
+      const index = readFileSync(join(other.dir, '.git/index'));
+      for (const command of [['back'], ['check'], ['start', 'e1']]) refused(...command);
+      expect(readFileSync(join(other.dir, 'file.txt'), 'utf8')).toBe('unsaved work\n');
+      expect(readFileSync(join(other.dir, '.git/index'))).toEqual(index);
+    });
     function shim(name, text) { writeFileSync(join(root, 'bin', name), text, { mode: 0o755 }); }
 
     beforeEach(async () => {
@@ -816,7 +980,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
     it('refused duplicate start neither executes tests nor closes the existing run', () => {
       saved(); ok('start', 'e1'); const before = logText();
       shim('probe-tests', '#!/bin/sh\nprintf ran > "$HOME/tests-ran"\n');
-      const command = prompt(fake.calls[0]).match(/`(sh .* start e1 && npx vitest run <test file>; sh .* end e1 \$\?)`/);
+      const command = prompt(fake.calls[0]).match(/`(sh .* start e1 && env .* npx vitest run <test file>; sh .* end e1 \$\?)`/);
       expect(command).not.toBeNull();
       const result = exec('sh', ['-c', command[1].replace('npx vitest run <test file>', 'probe-tests')]);
       expect(result.status).toBe(97); expect(logText()).toBe(before);
@@ -1021,6 +1185,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       ['M47', 'check refuses a changed tracked-file permission', ' -o -type f ! -perm -600 -print', '', 'tracked-mode'],
       ['M48', 'save refuses a failed leftover search', '-type f ! -perm -600 -print) || return 1', '-type f ! -perm -600 -print) || :', 'leftover-find'],
       ['M49', 'save refuses a failed leftover sort', 'odd=$(printf \'%s\\n\' "$odd" | LC_ALL=C sort) || return 1', 'odd=$(printf \'%s\\n\' "$odd" | LC_ALL=C sort) || :', 'leftover-sort'],
+      ['M50', 'a tree that is not its own is refused', "|| no 'the tree is a link or not its own work tree'", '|| :', 'own-tree'],
     ];
     // The order mutation for "the lock is held from before the audit log is read": move the read above it.
     // Cut from the module text: the prompt script is not loaded yet when these rows are built.
@@ -1046,6 +1211,10 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       };
       if (scenario === 'wrong-head') gitAt(tree, 'checkout', '--quiet', '--detach', base);
       else if (scenario === 'other-link') fs.symlinkSync(join(root, 'deps'), join(tree, 'other-link'));
+      else if (scenario === 'own-tree') {
+        saved(); fs.renameSync(join(tree, '.git'), join(scratch, 'store')); fs.symlinkSync(join(scratch, 'store'), join(tree, '.git'));
+        return () => refused('check');
+      }
       else if (scenario === 'readlink') shim('readlink', '#!/bin/sh\n/usr/bin/readlink "$@"\nexit 1\n');
       else if (scenario === 'rev-parse' || scenario === 'ls-files') failedGit(scenario);
       // The leftover search is the only find whose first argument is ".".

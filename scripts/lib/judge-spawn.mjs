@@ -80,7 +80,7 @@ import { execFileSync, spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve as resolvePath, dirname, join, basename } from 'node:path';
-import { realpathSync, statSync, existsSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { realpathSync, statSync, existsSync, readFileSync, mkdtempSync, writeFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { markWorkerEnv } from '../operations/session-role.mjs';
 // #landing-freeze-2779 — a juror's spawn (below) built its env straight off the caller's `env` (default
 // `process.env`) with no sanitize step, the same gap named in full in
@@ -88,10 +88,27 @@ import { markWorkerEnv } from '../operations/session-role.mjs';
 // `GH_TOKEN` riding along until it expires mid-run. A tool-bearing juror (`allowedTools` set) can shell out
 // like any other worker, so it gets the same treatment as every other spawn site.
 import { sanitizeSpawnEnv } from './gh-app-shim.mjs';
-import { scrubInheritedGitEnv } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, scrubInheritedGitEnv } from './lane-git-hardening.mjs';
 import { quotaHoldRow } from './provider-quota-hold.mjs';
 import { killProcessTree, listMarkedPids } from './bounded-child.mjs';
 import { CONSTELLATION_REPOS, PENDING_REPOS } from './constellation-repos.mjs';
+
+/**
+ * The printed way to start tests. The lane protections stay on the reviewer's own git commands, but a test run that
+ * inherited them would see other git behaviour than CI: planted errors in git guards would pass and good code would
+ * fail. The names come from what laneGitHardeningEnv adds, so a later pin is taken off too. The KEY/VALUE pairs stay
+ * out: git reads them only with GIT_CONFIG_COUNT, and a long line is easily copied short.
+ */
+export const PROBE_TEST_RUN = `env ${Object.keys(laneGitHardeningEnv({})).filter((name) => !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name)).map((name) => `-u ${name}`).join(' ')} npx vitest run <test file>`;
+const PROBE_TEST_RUN_WHY = 'Always start tests with this line; the git protections would change what they see.';
+
+/**
+ * Shell test that a tree is its own: a real folder, with a real .git folder, whose work tree is that folder. Asked
+ * before every forced checkout, so that none writes outside the scratch folder.
+ */
+const ownTree = (t) => `[ ! -L "${t}" ] && [ ! -L "${t}/.git" ] && [ ! -L "${t}/.git/index" ] && [ -d "${t}/.git" ] && [ "$(cd "${t}" && git rev-parse --show-toplevel)" = "$(cd "${t}" && pwd -P)" ]`;
+/** The whole line for one forced checkout: `then` runs only for a tree of its own. */
+const inOwnTree = (t, then) => `if ${ownTree(t)}; then ${then}; else echo 'TREE REFUSED: the tree is a link or not its own work tree'; false; fi`;
 
 export const PROBE_TREE_SCRIPT = String.raw`H=<head commit>
 N=tree; if [ -e "$TMPDIR/tree2" ]; then N=tree2; fi
@@ -160,6 +177,7 @@ check() {
   [ "$S" = "$(cat "$T.clean")" ] || dirty 'the tree differs from its saved clean state; see git status --ignored, then look for empty folders and changed permissions'
   log "$C ok"; echo "CLEAN ($N)"
 }
+${ownTree('$T')} || no 'the tree is a link or not its own work tree'
 case "$C" in
   save)
     [ ! -e "$T.clean" ] || no 'a clean state is already saved'
@@ -194,7 +212,7 @@ const PROBE_COPY_RULE = [
   'node_modules link is in it. For the fresh tree below, write tree2 instead of tree, twice. Copies you make in another way take',
   'full disk space each. Do not clone or fetch from GitHub: the checkout already holds the head commit, and a clone from',
   'there takes minutes and 0.6 GB. If review-copy.mjs is missing or prints COPY FAILED, run',
-  '`git -C "$TMPDIR/tree" checkout --force --detach <head commit>`, and say in your summary that you did.',
+  `\`${inOwnTree('$TMPDIR/tree', 'git -C "$TMPDIR/tree" checkout --force --detach <head commit>')}\`, and say in your summary that you did.`,
 ];
 
 export const PROBE_ONE_TREE_RULE = [
@@ -211,7 +229,8 @@ export const PROBE_ONE_TREE_RULE = [
   'Plant one error at a time, never two at once, and only after a check that printed CLEAN. For each error:',
   '1. Change only the files that error needs.',
   '2. Go to the active tree and run the tests that cover them in one command, with a short name for the error:',
-  '`sh "$TMPDIR/probe.sh" start e1 && npx vitest run <test file>; sh "$TMPDIR/probe.sh" end e1 $?`',
+  `\`sh "$TMPDIR/probe.sh" start e1 && ${PROBE_TEST_RUN}; sh "$TMPDIR/probe.sh" end e1 $?\``,
+  PROBE_TEST_RUN_WHY,
   '3. Wait until the tests have ended. Delete the files and folders you added and restore permissions you changed,',
   'then run `sh "$TMPDIR/probe.sh" back`. It returns',
   'the tree to the head commit and checks it. Do this after the last error too.',
@@ -265,13 +284,13 @@ export const PROBE_COPIED_TREE_RULE = [
   '"$TMPDIR/tree", and use it for every test run of this review. Do not make a copy for each planted error, do not make',
   'more copies to run tests side by side, and do not clone or fetch. From the checkout you started in, run these, with',
   'the full head commit:',
-  '`[ -e "$TMPDIR/tree" ] || { [ ! -e "$TMPDIR/tree.part" ] && [ ! -L "$TMPDIR/tree.part" ] && [ -d .git ] && [ ! -L .git ] && [ -z "$(git config --get core.worktree)" ] && cp -c -R . "$TMPDIR/tree.part" && mv "$TMPDIR/tree.part" "$TMPDIR/tree"; }`',
-  '`git -C "$TMPDIR/tree" update-index -q --refresh; git -C "$TMPDIR/tree" checkout --quiet --force --detach <head commit> && git -C "$TMPDIR/tree" status --porcelain`',
+  '`mkdir "$TMPDIR/tree.lock" 2>/dev/null || { [ -d "$TMPDIR/tree.lock" ] && echo "STOPPED: tree.lock is there, a copy is running or was cut off" || echo "STOPPED: tree.lock could not be made in the scratch folder"; false; } && { [ -e "$TMPDIR/tree" ] || { [ ! -L "$TMPDIR/tree" ] && [ ! -e "$TMPDIR/tree.part" ] && [ ! -L "$TMPDIR/tree.part" ] && [ -d .git ] && [ ! -L .git ] && [ -z "$(git config --get core.worktree)" ] && cp -c -R . "$TMPDIR/tree.part" && mv "$TMPDIR/tree.part" "$TMPDIR/tree"; }; r=$?; rmdir "$TMPDIR/tree.lock"; [ "$r" = 0 ]; }`',
+  `\`${inOwnTree('$TMPDIR/tree', 'git -C "$TMPDIR/tree" update-index -q --refresh; git -C "$TMPDIR/tree" checkout --quiet --force --detach --no-recurse-submodules <head commit> && git -C "$TMPDIR/tree" status --porcelain')}\``,
   '`for r in frontierui webeverything; do [ ! -d "../$r" ] || [ -e "$TMPDIR/$r" ] || ln -sn "$(cd "../$r" && pwd -P)" "$TMPDIR/$r"; done`',
   'The copy shares its disk space with the checkout, node_modules included, so install nothing. Files that status lists',
   'were already in the checkout and are not part of the PR. The frontierui and webeverything links lead to the real',
   "checkouts of other repositories, where tests expect them: never change anything through them. Run tests from the tree:",
-  '`cd "$TMPDIR/tree" && npx vitest run <test file>`.',
+  `\`cd "$TMPDIR/tree" && ${PROBE_TEST_RUN}\`. ${PROBE_TEST_RUN_WHY}`,
   '',
   'Before the first error, run the tests you will use once without one. An error counts as caught only if the output names',
   'a test that failed with it and passed without it.',
@@ -280,12 +299,12 @@ export const PROBE_COPIED_TREE_RULE = [
   'build it, count that error as left out, never as missed.',
   'Plant one error at a time, by changing or removing files that git tracks; add no new files, and never plant an error',
   'through a link: it would change the real file. After each error, also the',
-  'last, run',
-  '`git -C "$TMPDIR/tree" checkout --quiet --force --detach <head commit> && git -C "$TMPDIR/tree" status --porcelain`',
+  'last, run the second line again (it is the only way back),',
   'and go on only if it lists nothing that it did not list at the start. Delete nothing else. If the tree cannot be put',
   'back, plant no more errors. If you built anything with an error in place, build again after the return: git neither lists',
   'nor restores build output. If cp fails, or the checkout after it, do not use the tree, and say so in your summary.',
-  'If tree.part already exists, stop and report the unfinished copy; leave it for cleanup.',
+  'If tree.part or tree.lock is left over, or a line prints TREE REFUSED, stop and report it; leave the folder for cleanup.',
+  'Plant no errors then: finish the review by reading, and say so in your summary.',
   '',
   'When you planted errors, end your summary with: "Planted errors: <n> run, <n> left out, one tree", or',
   '"Planted errors: <n> run, <n> left out, stopped because <reason>".',
@@ -294,10 +313,24 @@ export const PROBE_COPIED_TREE_RULE = [
 /** The same folder rule for COPIED_TREE_REPOS, with their own way to make the tree. */
 export const PROBE_COPIED_DIR_RULE = PROBE_DIR_RULE.slice(0, -PROBE_ONE_TREE_RULE.length) + PROBE_COPIED_TREE_RULE;
 
+/** The most of own/copy.log that is read. */
+const COPY_LOG_BYTES = 64 * 1024;
+
 /** Repeat what review-copy.mjs said about each copy, so that a full-size or failed one shows in the output of the review run. */
 function tellCopies(dir, told, log) {
   let lines = [];
-  try { lines = readFileSync(join(dir, 'own', 'copy.log'), 'utf8').split('\n').filter((line) => line.startsWith('COPY ')).slice(0, 20); } catch { /* no copy was made with it */ }
+  let fd;
+  // A test run can leave anything under this name: only a regular file in a real folder is read, and only its start.
+  // O_NONBLOCK: opening a pipe must not wait for a writer.
+  try {
+    if (lstatSync(join(dir, 'own')).isDirectory()) {
+      fd = openSync(join(dir, 'own', 'copy.log'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      if (fstatSync(fd).isFile()) {
+        const bytes = Buffer.alloc(COPY_LOG_BYTES);
+        lines = bytes.toString('utf8', 0, readSync(fd, bytes, 0, bytes.length, 0)).split('\n').filter((line) => line.startsWith('COPY ')).slice(0, 20);
+      }
+    }
+  } catch { /* no copy was made with it */ } finally { if (fd !== undefined) closeSync(fd); }
   for (const line of lines.slice(told)) log(`judge-spawn: probe-dir ${basename(dir)} ${line.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 500)}`);
   return Math.max(told, lines.length);
 }
@@ -1309,8 +1342,9 @@ export async function judgeSpawn({
       let child;
       try {
         // The scratch-tree recipes rely on cwd / git -C selecting the repository. Hook-inherited
-        // Git paths (including config overrides) must not send checkout/index writes back to the lane.
-        const probeEnv = probeDir ? scrubInheritedGitEnv(env) : env;
+        // Git paths (including config overrides) must not send checkout/index writes back to the lane. The lane
+        // protections among those overrides are then set again.
+        const probeEnv = probeDir ? laneGitHardeningEnv(scrubInheritedGitEnv(env)) : env;
         if (probeDir) {
           delete probeEnv.GIT_IMPLICIT_WORK_TREE;
           delete probeEnv.GIT_PREFIX;
@@ -1368,7 +1402,8 @@ export async function judgeSpawn({
     });
 
     const thisAttemptMs = Date.now() - startedAt;
-    if (probeDir) toldCopies = tellCopies(probeDir, toldCopies, log);
+    // Only the web-everything recipe writes a copy log.
+    if (probeDir && probeRepo === CONSTELLATION_REPOS.we.slug) toldCopies = tellCopies(probeDir, toldCopies, log);
     wallMs += thisAttemptMs;
     // A KILLED JUROR IS TRIED, NOT DISCARDED. The wall is a bound on runaway, and a juror that emitted its
     // answer and then failed to exit has produced a perfectly good review — the old code threw it away along
