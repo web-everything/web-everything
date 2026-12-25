@@ -83,7 +83,7 @@ describe('ci.yml caches beyond the npm download cache', () => {
     const steps = jobs.smoke.steps;
     expect(steps.filter((s) => s.name === 'Cache Playwright browsers')).toHaveLength(0);
     expect(steps.filter((s) => s.name === 'Install Playwright chromium')).toHaveLength(0);
-    expect(jobs.smoke.container.image).toMatch(/^mcr\.microsoft\.com\/playwright:v\d+\.\d+\.\d+-jammy$/);
+    expect(jobs.smoke.container.image).toMatch(/^mcr\.microsoft\.com\/playwright:v\d+\.\d+\.\d+-jammy@sha256:[0-9a-f]{64}$/);
   });
 
   it('never suppresses cache failures with continue-on-error', () => {

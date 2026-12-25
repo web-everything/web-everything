@@ -11,7 +11,7 @@ const { jobs } = yaml.load(raw);
 // the version-locked Playwright container (no apt at run time) and must never reinstall browsers with apt deps.
 const lock = JSON.parse(readFileSync(new URL('../../../package-lock.json', import.meta.url), 'utf8'));
 const pwVersion = lock.packages['node_modules/@playwright/test'].version;
-const IMAGE_RE = /^mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-jammy$/;
+const IMAGE_RE = /^mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-jammy@sha256:[0-9a-f]{64}$/;
 const containerJobs = Object.entries(jobs).filter(([, job]) =>
   IMAGE_RE.test(typeof job.container === 'string' ? job.container : (job.container?.image ?? '')));
 const imageOf = (job) => (typeof job.container === 'string' ? job.container : job.container.image);
