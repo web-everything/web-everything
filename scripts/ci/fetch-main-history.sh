@@ -104,8 +104,22 @@ if [ -n "${MAIN_HISTORY_CACHE_DIR:-}" ]; then
   restore_mirror || echo "ci: cached main history unusable ($reason); doing the full fetch" >&2
 fi
 
+# A stalled attempt must end so that the retry below can take over.
+# git's low-speed limits end a transfer under 1000 bytes/s for 60s. A server
+# preparing the pack sends only keep-alives (about 1 byte/s), so the 60s must
+# outlast that preparation. They do not cover a silent TLS handshake: `timeout`
+# (absent on some macOS) caps the whole attempt at 120s.
+fetch_main() {
+  set -- git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin '+refs/heads/main:refs/remotes/origin/main'
+  if command -v timeout >/dev/null 2>&1; then
+    set -- timeout -k 10 "${MAIN_FETCH_TIMEOUT_SECONDS:-120}" "$@"
+  fi
+  GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" \
+    GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-60}" "$@"
+}
+
 for attempt in 1 2 3; do
-  if git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin '+refs/heads/main:refs/remotes/origin/main'; then
+  if fetch_main; then
     exit 0
   else
     status=$?

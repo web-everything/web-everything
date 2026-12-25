@@ -4,7 +4,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
 import yaml from 'js-yaml';
 
 const script = fileURLToPath(new URL('../fetch-main-history.sh', import.meta.url));
@@ -97,6 +98,77 @@ describe('CI main history fetch transport recovery', () => {
   });
 });
 
+
+// Real git against a local server that stalls the first connection and drops the
+// later ones, so the retries finish quickly. Only sleep is replaced.
+async function runStalled(scheme, onFirstConnection, limits) {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-fetch-stall-'));
+  const sockets = [];
+  const server = createServer((socket) => {
+    socket.on('error', () => {});
+    sockets.push(socket);
+    if (sockets.length === 1) onFirstConnection(socket);
+    else socket.destroy();
+  });
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const env = { PATH: `${dir}:${process.env.PATH}`, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', ...limits };
+    writeFileSync(join(dir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    for (const args of [['init', '-q'], ['remote', 'add', 'origin', `${scheme}://127.0.0.1:${server.address().port}/x.git`]]) {
+      expect(spawnSync('git', args, { cwd: dir, env, timeout: 5_000 }).status).toBe(0);
+    }
+    const child = spawn('sh', [script], { cwd: dir, env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const guard = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 8_000);
+    const [status, signal] = await new Promise((resolve) => child.on('close', (...end) => resolve(end)));
+    clearTimeout(guard);
+    return { status, signal, stderr, connections: sockets.length };
+  } finally {
+    sockets.forEach((socket) => socket.destroy());
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const hasTimeout = spawnSync('sh', ['-c', 'command -v timeout']).status === 0;
+
+describe('CI main history fetch stall recovery', () => {
+  function expectRetried(result) {
+    expect(result.signal, 'the script never ended by itself').toBeNull();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('attempt 1 failed');
+    expect(result.stderr).toContain('failed after 3 attempts');
+    expect(result.connections).toBeGreaterThanOrEqual(2);
+  }
+  const lowSpeed = { GIT_HTTP_LOW_SPEED_TIME: '1', MAIN_FETCH_TIMEOUT_SECONDS: '30' };
+
+  it.each([
+    ['sends nothing', () => {}],
+    ['starts and then stops', (socket) => socket.once('data', () => socket.write(
+      'HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-advertisement\r\nContent-Length: 1000\r\n\r\n001e# service=git-upload-pack\n'))],
+  ])('ends an attempt on a server that %s, and retries', async (_, onConnection) => {
+    const result = await runStalled('http', onConnection, lowSpeed);
+    expectRetried(result);
+    expect(result.stderr).toContain('Operation too slow');
+  }, 15_000);
+
+  // git's low-speed limits do not run during the TLS handshake.
+  it.skipIf(!hasTimeout)('ends a silent TLS handshake, and retries', async () => {
+    expectRetried(await runStalled('https', () => {}, { MAIN_FETCH_TIMEOUT_SECONDS: '2' }));
+  }, 15_000);
+
+  it('passes the default stall limits and still fetches where timeout is missing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-fetch-no-timeout-'));
+    try {
+      writeFileSync(join(dir, 'git'), '#!/bin/sh\necho "$GIT_HTTP_LOW_SPEED_LIMIT $GIT_HTTP_LOW_SPEED_TIME"\n', { mode: 0o755 });
+      const result = spawnSync('/bin/sh', [script], { cwd: dir, env: { PATH: dir }, encoding: 'utf8', timeout: 5_000 });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe('1000 60\n');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
 
 // Real repositories, an isolated HOME/config/clock and local-only origin. All faults
 // delegate to the real executable except the exact argv selected by the test.
