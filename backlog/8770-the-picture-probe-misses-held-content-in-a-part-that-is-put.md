@@ -1,4 +1,5 @@
 ---
+bornAs: xmgo2gn
 kind: story
 size: 2
 status: open
