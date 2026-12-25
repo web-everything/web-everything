@@ -2,7 +2,9 @@
 bornAs: xmrsucc
 kind: story
 size: 3
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 blockedBy: ["4465"]
 scope: ["we:scripts/operations/deliver-item-wrapper.mjs", "we:scripts/conveyor/build-dispatch-hold-router.mjs"]
 dateOpened: "2026-09-29"
@@ -16,3 +18,7 @@ tags: []
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Latency improvement on the frozen delivery wrapper.

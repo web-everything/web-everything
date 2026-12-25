@@ -2,7 +2,9 @@
 bornAs: xxagewm
 kind: task
 parent: "3427"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 blockedBy: ["3451"]
 scope: ["we:scripts/backlog.mjs", "we:scripts/operations/review-loop-cli.mjs"]
 dateOpened: "2026-09-03"
@@ -16,3 +18,7 @@ we:scripts/backlog.mjs's claim command and we:scripts/operations/review-loop-cli
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+New call reporting on old delivery tooling.

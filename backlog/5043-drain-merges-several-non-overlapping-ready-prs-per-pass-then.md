@@ -3,7 +3,9 @@ bornAs: x25an7c
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:scripts/merge-ai-prs.mjs", "we:scripts/readiness/overlap-chain.mjs"]
 dateOpened: "2026-10-03"
 tags: []
@@ -18,3 +20,7 @@ Operator ruling 2026-10-03. Measured that evening: each drain pass takes 90-140 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
+
+## Closed 2026-12-24 (backlog review)
+
+Replaced: we:scripts/settings/merge-queue.json uses the forge merge queue, with batching on in we:scripts/settings/merge-queue-batching.json.

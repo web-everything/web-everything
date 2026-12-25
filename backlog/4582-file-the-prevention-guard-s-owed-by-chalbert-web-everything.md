@@ -3,7 +3,9 @@ bornAs: xkecc48
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/lib/probation-launcher.mjs", "we:scripts/lib/__tests__/probation-launcher.test.mjs", "we:scripts/operations/probation-heal-run.mjs", "we:scripts/operations/__tests__/probation-heal-run.test.mjs"]
 dateOpened: "2026-09-30"
 preparedDate: "2026-10-02"
@@ -60,3 +62,7 @@ First add the runner-warning regression and run it against the existing runner: 
 ## Follow-ups
 
 No follow-up is required to deliver the review's logging remedy. Broader scope validation, additional repository-prefix aliases, mandatory non-empty scopes, or changing foreign-only scope into a refusal would be separate work requiring its own justification; none is necessary for this diagnostic guard.
+
+## Closed 2026-12-24 (backlog review)
+
+Added warning log on the frozen repair runner; behaviour unchanged.

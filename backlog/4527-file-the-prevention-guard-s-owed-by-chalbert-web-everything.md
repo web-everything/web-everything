@@ -3,7 +3,9 @@ bornAs: xxa8ti1
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/build-dispatch-daemon.mjs", "we:skills-src/conveyor/__tests__/build-dispatch-daemon.test.mjs"]
 dateOpened: "2026-09-29"
 preparedDate: "2026-10-02"
@@ -76,3 +78,7 @@ Record before/after assertions for zero live dispatch effects at capacity and ma
 ## Follow-ups
 
 No additional policy decision is needed for the requested fallback. Broader run-store recovery, prepare-item failure behavior, and new operational alerting are outside this guard. If implementation exposes a separate defect in those areas, record it separately; do not broaden this card into a run-store redesign.
+
+## Closed 2026-12-24 (backlog review)
+
+Hardening of work-limit counting in the frozen build dispatcher; no observed fault and no merge effect.

@@ -1,7 +1,9 @@
 ---
 bornAs: xu82c3s
 kind: task
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/probation-heal-run.mjs", "we:scripts/operations/probation-build-run.mjs"]
 dateOpened: "2026-09-28"
 tags: []
@@ -14,3 +16,7 @@ we:scripts/operations/probation-heal-run.mjs and we:scripts/operations/probation
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Tidiness only on two delivery run scripts.

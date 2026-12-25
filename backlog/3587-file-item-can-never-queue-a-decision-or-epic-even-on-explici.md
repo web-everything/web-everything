@@ -2,7 +2,9 @@
 bornAs: xp4fgvw
 kind: task
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/file-item.mjs", "we:scripts/operations/__tests__/file-item.test.mjs", "we:skills-src/file-item/SKILL.md"]
 dateOpened: "2026-09-07"
 tags: []
@@ -34,3 +36,7 @@ we:scripts/operations/file-item.mjs's planQueueing unconditionally refuses to qu
    queued, with a `nonDispatchable` note, mirroring we:scripts/conveyor/queue.mjs's own add-with-warning behavior).
 5. `npm run check:standards` shows no new errors and no new warnings against the observed baseline (disclose the
    baseline delta in the PR body per this repo's convention — do not hardcode a number here).
+
+## Closed 2026-12-24 (backlog review)
+
+Tidiness in the old filing path: decisions and epics are still not queued, and nothing merges wrongly.

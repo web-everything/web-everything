@@ -3,7 +3,9 @@ bornAs: xri6kfa
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/host-sampler-episodes.mjs", "we:scripts/operations/host-sampler-rollup.mjs"]
 dateOpened: "2026-09-23"
 tags: []
@@ -16,3 +18,7 @@ Audit 2026-09-23: about half of heavy.run.episode records have admitted false (1
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+New reporting on the old host sampler.

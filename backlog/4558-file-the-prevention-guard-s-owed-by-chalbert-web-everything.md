@@ -3,7 +3,9 @@ bornAs: xx9mgt4
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/probation-build-run.mjs", "we:scripts/lib/provider-routing.mjs", "we:scripts/operations/__tests__/probation-build-run.test.mjs", "we:scripts/lib/__tests__/provider-routing.test.mjs"]
 dateOpened: "2026-09-29"
 tags: []
@@ -21,3 +23,7 @@ Idempotency key (do not edit): approval-prevention-key:chalbert/web-everything#3
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Argument check and table tests on a delivery run script; no observed fault.

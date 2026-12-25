@@ -3,7 +3,9 @@ bornAs: x5zjbp4
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/load-review.mjs", "we:scripts/operations/load-report-cli.mjs", "we:scripts/lib/lane-concurrency.mjs", "we:scripts/readiness/heavy-admission.mjs"]
 dateOpened: "2026-09-20"
 tags: []
@@ -30,3 +32,7 @@ Card 3800 is the first concrete reevaluation of the core budget (the system rese
 ## Finding (2026-09-21): the review becomes a read-only operation on the tick, card 3808; the method is the rule v4 knee signals
 
 The operator asked (2026-09-21) to keep adjusting the budget as data arrives, with regular suggestions and a process that survives a handoff. Card 3808 is that process for the worker budget: a read-only `capacity-review` operation that reads the sampler episodes (`admission_wait_s`, `wall_s` per command family), the heavy pool waiting count and age, CPU and RAM against the emergency floor, and returns ONE of `raise`, `hold`, `lower` with the numbers, run by the runner tick rather than a session cron and shown in `/wip`. It replaces this card's p90 load1-versus-cores method with the direct signals of rule v4, keeps this card's authority rule (an agent suggests, the operator applies by a reviewed commit) and its rollback idea, and its exclusion of non-representative windows needs the `annotations.jsonl` reader that does not exist yet. The numbers it compares against come from the tracked config of card 3807. This card keeps the wider scope (lane cap, session count, heavy-pool size); reconcile the two before building either.
+
+## Closed 2026-12-24 (backlog review)
+
+The operator's goal of limits set from measured load is carried by open item 3800 (re-evaluate from telemetry, ratify a lane formula); 3808 is kept for the regular review.

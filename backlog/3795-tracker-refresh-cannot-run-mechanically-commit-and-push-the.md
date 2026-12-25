@@ -3,7 +3,9 @@ bornAs: x95nncl
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 relatedTo: ["3227", "3383", "3772"]
 scope: ["we:scripts/operations/tracker-refresh.mjs", "we:scripts/operations/tracker-refresh-io.mjs", "we:scripts/guard-prototype-tracker.mjs"]
 dateOpened: "2026-09-21"
@@ -33,3 +35,7 @@ tags: []
 
 1. **Executable** — `npx vitest run we:scripts/operations/__tests__/tracker-refresh.test.mjs` passes, with new cases that fail today: after `tracker-refresh --apply` changes the tracker card, the checkout holds one new commit "tracker: priority sync" touching only that card and the branch tip is pushed; a run that changes nothing commits nothing; a checkout with unrelated uncommitted changes is refused or committed by tight pathspec (per the design); and a push that would not be fast-forward is refused.
 2. **Observable** — after one real landing on the prototype branch, the tracker page publishes without a person running any command (or the design records why a session step must remain).
+
+## Closed 2026-12-24 (backlog review)
+
+New feature for the old tracker refresh; no effect on merges.

@@ -3,9 +3,11 @@ bornAs: xpshzms
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:skills-src/conveyor/runner.mjs", "we:skills-src/conveyor/__tests__/runner.test.mjs"]
 dateOpened: "2026-09-07"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -16,3 +18,7 @@ Live-caught 2026-09-07 root-causing PRs #1939/#1932 (2 stuck open PRs the mechan
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Passes now run as background batches and no blocking dispatch loop precedes them: we:skills-src/conveyor/runner.mjs.

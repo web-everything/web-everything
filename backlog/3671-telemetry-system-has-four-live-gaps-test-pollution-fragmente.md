@@ -3,7 +3,9 @@ bornAs: xzu9e9p
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/telemetry.mjs", "we:scripts/operations/telemetry-store.mjs"]
 dateOpened: "2026-09-13"
 relatedTo: ["3383"]
@@ -71,3 +73,7 @@ above, not after building the hook expansion.
    count is recorded somewhere in the telemetry schema (we:scripts/operations/telemetry.mjs) and a test
    asserts a delivery span/metric carries a non-null tool-use count for a dispatch that made at least one
    tool call.
+
+## Closed 2026-12-24 (backlog review)
+
+New usage reporting on old telemetry.

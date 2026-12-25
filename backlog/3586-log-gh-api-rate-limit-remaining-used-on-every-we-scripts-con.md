@@ -2,7 +2,9 @@
 bornAs: xmxeiz2
 kind: task
 parent: "3573"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 blockedBy: ["3573"]
 scope: ["we:scripts/conveyor/infra-blocked.mjs"]
 dateOpened: "2026-09-07"
@@ -26,3 +28,7 @@ Ratified by #3573 (fork c, instrument first): on every we:scripts/conveyor/infra
 3. **Assertable** — the added call reuses `gh api rate_limit`'s existing response shape (`resources.core.
    remaining`/`.used`) and requests no new scope or auth surface — matching #3573's "cheap, no auth-surface
    change" premise for fork (c); the PR body names the exact log line shape chosen.
+
+## Closed 2026-12-24 (backlog review)
+
+The data asked by ratified decision 3573 is read by the health probes (we:scripts/conveyor/health-smells/gh-graphql-budget.mjs and the core rate-limit probe); open item 8406 carries measuring calls per hour.

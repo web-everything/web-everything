@@ -3,7 +3,9 @@ bornAs: x1wbn1u
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/dispatch-lane-io.mjs", "we:scripts/operations/__tests__/dispatch-lane-io.test.mjs", "we:scripts/operations/dispatch-lane.mjs", "we:scripts/operations/__tests__/dispatch-lane.test.mjs", "we:scripts/operations/dispatch-eligibility.mjs", "we:scripts/operations/__tests__/dispatch-eligibility.test.mjs"]
 dateOpened: "2026-09-30"
 preparedDate: "2026-10-02"
@@ -66,3 +68,7 @@ All focused suites above and `npm run check:standards` pass; held/planned key co
 ## Follow-ups
 
 No prerequisite judgment call remains. Atomic exclusion between the final lookup and spawning is outside this prevention item: the regression proves observation of arrivals during planning, not an atomic dispatch lock. Any broader concurrency change needs separate evidence and scope.
+
+## Closed 2026-12-24 (backlog review)
+
+Tests and small consistency fix on frozen dispatch reading; no observed fault.

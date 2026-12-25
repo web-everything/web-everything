@@ -3,7 +3,9 @@ bornAs: xnc25l8
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/tick-once.mjs"]
 dateOpened: "2026-09-20"
 tags: []
@@ -16,3 +18,7 @@ FROM the tick-once result (2026-09-20). (1) A failed tick does not throttle the 
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Hardening and tests on the frozen tick script; no observed fault.

@@ -3,7 +3,9 @@ bornAs: x3pazf7
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/tick-once.mjs"]
 dateOpened: "2026-09-20"
 tags: []
@@ -16,3 +18,7 @@ SLICE of the shared-state tick. A launchd service exits until no pre-today PR is
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+New start gate on old tick code.

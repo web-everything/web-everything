@@ -2,9 +2,11 @@
 bornAs: xnq6brj
 kind: task
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:skills-src/conveyor/runner.mjs"]
 dateOpened: "2026-09-12"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -15,3 +17,7 @@ we:skills-src/conveyor/runner.mjs's new SIGTERM/SIGINT handler (built and tested
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Passes run in the background and the signal handler drains them: we:skills-src/conveyor/runner.mjs.

@@ -3,10 +3,12 @@ bornAs: xy2to9h
 kind: story
 size: 5
 parent: "3643"
-status: open
+status: resolved
 relatedTo: ["3627", "3628"]
 scope: ["we:scripts/operations/deliver-item-wrapper.mjs", "we:scripts/operations/dispatch-lane.mjs", "we:scripts/operations/dispatch-lane-io.mjs", "we:skills-src/conveyor/delivery-agent-brief.md", "we:scripts/guard-bash.mjs"]
 dateOpened: "2026-09-12"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -19,3 +21,7 @@ Per the 2026-09-12 delegation audit on we:backlog/3383-a-background-mechanical-d
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
 2. **Restart-survival preserved** — a runner restart mid-dispatch must not lose or corrupt work this wrapper
    is mid-executing (see the parent epic's own cross-cutting acceptance criterion, 2026-09-12).
+
+## Resolved 2026-12-24 (backlog review)
+
+Build dispatch goes through the delivery wrapper: we:scripts/operations/dispatch-provider-registry.mjs; graduation item 3903 is resolved.

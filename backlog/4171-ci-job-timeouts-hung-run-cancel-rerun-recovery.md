@@ -3,9 +3,11 @@ bornAs: xd1sfms
 kind: story
 size: 5
 parent: "4075"
-status: open
+status: resolved
 scope: ["we:.github/workflows/ci.yml", "we:scripts/conveyor/main-red-recovery.mjs", "we:scripts/conveyor/ci-red-recovery-watch.mjs", "we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs"]
 dateOpened: "2026-09-25"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -16,3 +18,7 @@ LIVE 2026-09-25: PR #2636's `test-shard (1)` job (run 36161558017) sat `in_progr
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Job timeouts are in we:.github/workflows/ci.yml and hung-run recovery is wired in we:skills-src/conveyor/reconcile-fix-dispatch-daemon.mjs.

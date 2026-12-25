@@ -3,7 +3,9 @@ bornAs: x0bbh38
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/build-dispatch-daemon.mjs", "we:skills-src/conveyor/__tests__/build-dispatch-daemon.test.mjs", "we:scripts/conveyor/__tests__/build-dispatch-policy.test.mjs"]
 dateOpened: "2026-09-29"
 preparedDate: "2026-10-02"
@@ -65,3 +67,7 @@ Demonstrate sensitivity with temporary mutations during implementation: remove e
 ## Follow-ups
 
 No additional policy decision or child item is needed. Future intentional tick-output changes must update the output contract test with review of compatibility. Broader daemon-output versioning, routing changes, and cap-default changes are outside this prevention item.
+
+## Closed 2026-12-24 (backlog review)
+
+Added tests and a test seam on the frozen build dispatcher; the behaviour itself is already delivered.

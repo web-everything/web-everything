@@ -3,7 +3,9 @@ bornAs: xh98vyj
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/probation-build-run.mjs", "we:scripts/operations/build-dispatch-hold-route-land.mjs", "we:scripts/operations/__tests__/probation-build-run.test.mjs", "we:scripts/operations/__tests__/build-dispatch-hold-route-land.test.mjs"]
 dateOpened: "2026-09-29"
 preparedDate: "2026-10-02"
@@ -68,3 +70,7 @@ Run `npm run check:standards` during delivery. Use temporary local launchers and
 ## Follow-ups
 
 A future consumer that promotes possible-blocker hints into dependency edges must separately verify card existence, unresolved status, and dependency validity at its mutation boundary. This item neither introduces that consumer nor changes the prepare envelope. A repository-wide loop lint is unnecessary for this local guard; the deterministic bounded-work regression covers the owed prevention without expanding scope.
+
+## Closed 2026-12-24 (backlog review)
+
+Hardening of report parsing on a delivery run script; cannot affect a merge.

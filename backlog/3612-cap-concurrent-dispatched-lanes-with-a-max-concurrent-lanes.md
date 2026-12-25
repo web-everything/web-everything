@@ -4,9 +4,11 @@ kind: story
 size: 5
 tier: pinned
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:scripts/readiness/dispatch-plan.mjs", "we:scripts/conveyor/tick-core.mjs", "we:scripts/lib/lane-concurrency.mjs"]
 dateOpened: "2026-09-07"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -29,3 +31,7 @@ The finding above puts the weighted budget in the resolver of `we:scripts/lib/la
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+The lane ceiling is built (we:scripts/lib/lane-concurrency.mjs); the operator's per-kind cap finding is carried by open decision 3806 and open item 3800.

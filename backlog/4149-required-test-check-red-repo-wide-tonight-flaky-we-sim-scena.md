@@ -2,9 +2,11 @@
 bornAs: x4a5aps
 kind: task
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs", "we:scripts/conveyor/__tests__/sim/scenario.mjs"]
 dateOpened: "2026-09-24"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -15,3 +17,7 @@ we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs (added by 
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Same failing test as 4111; we:scripts/conveyor/__tests__/sim-scenario-self-sync-sibling.test.mjs has since been reworked (not re-run here).

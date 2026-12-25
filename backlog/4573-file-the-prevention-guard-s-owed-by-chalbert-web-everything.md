@@ -3,7 +3,9 @@ bornAs: xc1cqyy
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/probation-build-run.mjs", "we:scripts/operations/__tests__/probation-build-run-isolation.test.mjs", "we:scripts/operations/__tests__/probation-build-run.test.mjs"]
 dateOpened: "2026-09-29"
 preparedDate: "2026-10-02"
@@ -69,3 +71,7 @@ Fresh fetched main governs blocker decisions; missing and malformed cards fail c
 - #4550 owns the planned runner static undefined-name/use-before-definition gate. Confirm enrollment of we:scripts/operations/probation-build-run.mjs and include an undefined identifier in an unexecuted blocker branch as a negative fixture when delivering that work. This preparation does not claim that gate exists.
 - Retain the original broader fetch-before-ref lint proposal as prevention debt: a same-function textual rule would incorrectly reject this disposable snapshot design and shared fetch helpers. A future generalized gate needs data-flow-aware fixtures for both cases before adoption; it is not required for the bounded runtime guard here.
 - Retain the original shared review-lens proposal: promote the named-test-per-fail-closed-guarantee checklist into we:docs/agent/delivery-loop.md in a separate scoped change. Apply the checklist concretely to this item's review via Test plan and Proof plan now. No separate cards or shared documents are edited by this preparation.
+
+## Closed 2026-12-24 (backlog review)
+
+Open or missing blockers are already refused from main in we:scripts/operations/probation-build-run.mjs; a fresh fetch and more tests are hardening with no observed fault.

@@ -3,7 +3,9 @@ bornAs: xvprtq3
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/readiness/__tests__/dispatch-plan-already-done-bounded-spawn.test.mjs"]
 dateOpened: "2026-09-29"
 preparedDate: "2026-10-02"
@@ -68,3 +70,7 @@ Record the failing assertions and final clean targeted-suite result. Runner-owne
 ## Follow-ups
 
 None required for the corrected prevention guard. Restoring all-ID inline queries or read-only bypass storage would change the currently shipped contract and is outside this test-only story. If implementation reveals a production defect, report the exact failed invariant and amend scope with matching source/test paths before changing production behavior.
+
+## Closed 2026-12-24 (backlog review)
+
+Added test on frozen dispatch-planning cache behaviour.

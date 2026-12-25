@@ -3,7 +3,9 @@ bornAs: xig98vg
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/__tests__/probation-build-run.test.mjs"]
 dateOpened: "2026-09-30"
 preparedDate: "2026-10-02"
@@ -75,3 +77,7 @@ Demonstrate sensitivity with temporary local mutations of `we:scripts/lib/probat
 - Recheck #4670 at implementation time. If it has already supplied this entire matrix, identify its delivering commit and treat this debt as already done rather than duplicate tests.
 - Diagnostics, retained worker diffs, wider prepare-owned fields, and the shared builder prepare path remain #4670's responsibility. This card adds only the independent review's standalone-runner prevention guard.
 - No new policy decision is required for this matrix: additive-only blocker changes and lifecycle refusal are the explicit debt recorded above. If #4670 lands with a conflicting contract, surface that conflict before changing these expectations.
+
+## Closed 2026-12-24 (backlog review)
+
+Replaced: its matrix predates the ruling on 4670, and existing tests in we:scripts/operations/__tests__/probation-build-run.test.mjs cover the new contract.

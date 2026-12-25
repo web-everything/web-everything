@@ -1,7 +1,9 @@
 ---
 bornAs: xm33exe
 kind: task
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 blockedBy: ["3332"]
 relatedTo: ["3165"]
 scope: ["we:scripts/conveyor/tick-core.mjs"]
@@ -37,3 +39,7 @@ person reading the function's own claim about what it does.
    before this item lands (today it falls through to `conveyor-<num>`), passing after.
 2. `releaseSessionForNum`'s own docblock no longer states a shape (`fix-<num>`) the code does not implement —
    it either implements the PR-keyed slug or corrects the docblock to say the gap is still open, not both.
+
+## Closed 2026-12-24 (backlog review)
+
+Latent session-name gap on old tick code; the card records no cost from it.

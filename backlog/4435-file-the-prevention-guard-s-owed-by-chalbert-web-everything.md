@@ -3,7 +3,9 @@ bornAs: xo8zrer
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:skills-src/conveyor/__tests__/build-dispatch-daemon.test.mjs"]
 dateOpened: "2026-09-28"
 preparedDate: "2026-09-30"
@@ -83,3 +85,7 @@ No live surface: this is a regression guard over pure daemon wiring, so the muta
 1. **Executable** — `npx vitest run build-dispatch-daemon -t "buildingInFlight"`
    passes with the new cases and fails when `we:skills-src/conveyor/build-dispatch-daemon.mjs:396` prefers `counts.building` or when
    `we:scripts/conveyor/build-dispatch-policy.mjs` folds `externalBuilding` into `busy` (caught via `plan.busy`).
+
+## Closed 2026-12-24 (backlog review)
+
+Added regression test on frozen build-dispatcher wiring.

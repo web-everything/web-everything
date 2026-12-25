@@ -2,7 +2,9 @@
 bornAs: x2oe5e3
 kind: story
 size: 3
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/health-file-request.mjs", "we:scripts/conveyor/__tests__/health-file-request.test.mjs"]
 dateOpened: "2026-09-30"
 preparedDate: "2026-10-02"
@@ -67,3 +69,7 @@ The focused test command fails on the pre-repair source for the forced generatio
 - Coordinate delivery with #4589 and #4597 to avoid duplicate repairs; neither card's preparation closes this item. #4597 separately covers stale-legacy unlink deadline handling, while #4589 includes missing-observation and cleanup-exception coverage.
 - Online tombstone reclamation or a replacement lock protocol requires a separate proof of safe delayed-observer handling. Do not restore a fixed-depth retention window as an incidental optimization.
 - Broader generated scheduling/fuzz coverage can extend the deterministic cases later; it is not required to establish the concrete regression here. Mixed-version safe rollout machinery remains outside this documentation-and-guard scope.
+
+## Closed 2026-12-24 (backlog review)
+
+Replaced by open item 4589: same review, same two files, same lock repair.

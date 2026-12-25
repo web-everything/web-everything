@@ -3,7 +3,9 @@ bornAs: xbff6in
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/run.mjs", "we:scripts/operations/operator-queue.mjs", "we:scripts/lane-pool.mjs", "we:scripts/conveyor/status-board.mjs"]
 dateOpened: "2026-09-20"
 tags: []
@@ -34,3 +36,7 @@ DESIGN TO SETTLE.
 2. **Executable** — a test proves it writes nothing and runs no mutating command: no `claude stop`, no reaper run without `--dry-run`, no git write.
 3. **Executable** — a test makes one source fail (a `gh` error) and asserts that section prints a named "unavailable" line with the reason while the other sections still print and the exit code is 0.
 4. **Human verify** — after it lands, the /continue command text calls this one operation instead of listing the eight commands (that edit is tracked by the deployed session command card, #3767).
+
+## Closed 2026-12-24 (backlog review)
+
+New reporting on frozen delivery tooling.

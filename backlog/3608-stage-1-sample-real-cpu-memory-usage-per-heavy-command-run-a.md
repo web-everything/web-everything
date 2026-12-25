@@ -3,7 +3,9 @@ bornAs: xhvpyxb
 kind: story
 size: 5
 parent: "3611"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:scripts/readiness/heavy-admission.mjs"]
 dateOpened: "2026-09-07"
 tags: []
@@ -16,3 +18,7 @@ First buildable slice of we:backlog/3611-hardware-usage-aware-heavy-command-capa
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Visibility only; replaced by host sampling that heavy admission already reads: we:scripts/readiness/heavy-admission.mjs.

@@ -3,9 +3,11 @@ bornAs: x6e7sbm
 kind: story
 size: 2
 parent: "3383"
-status: open
+status: resolved
 scope: ["we:skills-src/conveyor/runner.mjs", "we:scripts/conveyor/tick-core.mjs"]
 dateOpened: "2026-09-04"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -24,3 +26,7 @@ Caught live 2026-09-04 while queuing #3443's graduation slices into the live con
 2. `node we:scripts/conveyor/queue.mjs add <N>` against the live runner's resolved checkout, followed by a
    real tick, dispatches a queued-and-ready item without a human noticing and manually diagnosing the
    conflict loop by hand (the exact recovery this item's own discovery needed tonight).
+
+## Resolved 2026-12-24 (backlog review)
+
+The sync loop now probes for conflicts, backs off and reports a stuck state: we:scripts/conveyor/branch-sync.mjs.

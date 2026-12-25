@@ -3,7 +3,9 @@ bornAs: x50pw3d
 kind: story
 size: 2
 parent: "3383"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/dispatch-lane-io.mjs", "we:scripts/operations/explore-io.mjs", "we:scripts/conveyor/session-reap-plan.mjs", "we:scripts/lib/handle.mjs"]
 dateOpened: "2026-09-20"
 tags: []
@@ -28,3 +30,7 @@ DESIGN TO SETTLE.
 2. **Executable** — a test for the shared module runs a table of inputs (null, undefined, empty, whitespace, mixed case, a number) and passes; and until the extraction lands, a drift test runs the same table through every copy and asserts equal results. Path and name follow the design.
 3. **Executable** — the suites that use the function still pass unchanged: `npx vitest run we:scripts/operations/__tests__ we:scripts/conveyor/__tests__`.
 4. **Executable** — the planner's import list contains only its verdict module and the shared module (no dispatch-lane io module), asserted by a test.
+
+## Closed 2026-12-24 (backlog review)
+
+Tidiness (a duplicated helper) on frozen delivery code.

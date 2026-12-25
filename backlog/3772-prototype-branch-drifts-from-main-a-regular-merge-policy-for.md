@@ -3,7 +3,9 @@ bornAs: xl8pvh7
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: closed
+closedReason: obsolete
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/branch-sync.mjs", "we:scripts/conveyor/branch-drift.mjs", "we:scripts/operations/wip-report-io.mjs"]
 dateOpened: "2026-09-20"
 tags: []
@@ -30,3 +32,7 @@ The summary line above that says conflicts are resolved on a staging ref "and th
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Replaced: merge policy is ruled in we:docs/agent/platform-decisions.md (poc-branch-mechanical-sync), the build is open item 3797, duplicate ids sit with open item 3768.

@@ -2,9 +2,11 @@
 bornAs: xhr0lj8
 kind: story
 size: 5
-status: open
+status: resolved
 scope: ["we:scripts/lib/advisory-labels.mjs", "we:scripts/operations/review-pr.mjs", "we:scripts/operations/review-pr-io.mjs", "we:scripts/operations/operator-queue.mjs", "we:scripts/conveyor/advisory-label-sweep.mjs", "we:skills-src/review/SKILL.md", "we:docs/agent/delivery-loop.md"]
 dateOpened: "2026-09-19"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -15,3 +17,7 @@ On a review:human PR the independent advisory records no verdict, so a clean adv
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Resolved 2026-12-24 (backlog review)
+
+Advisory labels, stale sweep and queue gate exist: we:scripts/lib/advisory-labels.mjs, we:scripts/conveyor/advisory-label-sweep.mjs, we:scripts/operations/operator-queue.mjs.

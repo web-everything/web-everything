@@ -3,7 +3,9 @@ bornAs: x56mcj7
 kind: story
 size: 3
 parent: "4075"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/__tests__/lease-reaper.test.mjs"]
 dateOpened: "2026-09-28"
 preparedDate: "2026-10-17"
@@ -64,3 +66,7 @@ The existing seam is `fetchSessionSignals(flags, { exec })` at `we:scripts/conve
 
 - Separate work may strengthen the analogous throwing-stub tests at `we:scripts/conveyor/__tests__/lease-reaper.test.mjs:1072-1079`. Their current production path is REST-backed: `we:scripts/conveyor/lease-reaper.mjs:1279-1300` invokes `ghRestGetPaged` inside a catch. Recheck that path's cache/transport isolation before adopting a spy; the older direct-call assumption is stale.
 - A broader lint rule for throwing no-call stubs would require its own scope and false-positive analysis. It is not necessary for this single owed guard.
+
+## Closed 2026-12-24 (backlog review)
+
+Added test for an opt-out flag on delivery cleanup code; no observed fault.

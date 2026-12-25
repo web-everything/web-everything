@@ -3,7 +3,9 @@ bornAs: xigj7ci
 kind: story
 size: 3
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/host-sampler-attribution.mjs", "we:scripts/operations/host-sampler-episodes.mjs"]
 dateOpened: "2026-09-23"
 tags: []
@@ -16,3 +18,7 @@ Audit 2026-09-23: on 2026-09-23 all 240 heavy.run.episode records that carry a w
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+Reporting accuracy on the old host sampler; no effect on merges.

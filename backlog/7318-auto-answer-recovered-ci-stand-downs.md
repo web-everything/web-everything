@@ -2,8 +2,10 @@
 bornAs: xr123ap
 kind: story
 size: 3
-status: open
+status: resolved
 dateOpened: "2026-10-26"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: [conveyor, ci, stand-down]
 scope: ["we:scripts/conveyor/stand-down-auto-proceed.mjs", "we:scripts/conveyor/stand-down-auto-proceed-io.mjs", "we:scripts/conveyor/stand-down-auto-proceed.md", "we:scripts/conveyor/stand-down-answer.md", "we:scripts/conveyor/reconcile-pass.mjs", "we:scripts/conveyor/__tests__/stand-down-auto-proceed.test.mjs", "we:scripts/conveyor/__tests__/reconcile-pass.test.mjs"]
 ---
@@ -37,3 +39,7 @@ Newest-wins answers could otherwise clear an older judgment question; the classi
 ## Test plan
 
 Run we:scripts/conveyor/__tests__/stand-down-auto-proceed.test.mjs through the host heavy-run queue. Named identity/time and unbound-head tests assert both the pure hold and zero writer reservations/posts. The named 2000-comment and 60000-character boundary pairs prove acceptance at each exact limit and refusal immediately above it, so deleting or shifting either guard fails a focused assertion. Answer-body fixtures use the public builder to establish their exact size independently of the classifier's size guard. Existing cases cover strict parsing, main-red attribution, judgment preservation, incomplete reads and durable write deduplication. The existing wiring test in we:scripts/conveyor/__tests__/reconcile-pass.test.mjs covers enrichment before terminal refusal planning. Run `npm run check:standards` through the same queue for the card and contract notes.
+
+## Resolved 2026-12-24 (backlog review)
+
+Implemented in we:scripts/conveyor/stand-down-auto-proceed.mjs and its I/O module (we:scripts/conveyor/stand-down-auto-proceed-io.mjs), wired into we:scripts/conveyor/reconcile-pass.mjs, with tests in we:scripts/conveyor/__tests__/stand-down-auto-proceed.test.mjs.

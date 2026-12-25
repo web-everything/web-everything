@@ -3,7 +3,9 @@ bornAs: x51jrak
 kind: story
 size: 5
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/conveyor/tick-once.mjs", "we:scripts/operations/host-sampler-install.mjs"]
 dateOpened: "2026-09-20"
 tags: []
@@ -16,3 +18,7 @@ SLICE of the shared-state tick after tick-once. Run one throttled silent tick fr
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+New hook wiring for the frozen tick script; no observed fault that affects a merge.

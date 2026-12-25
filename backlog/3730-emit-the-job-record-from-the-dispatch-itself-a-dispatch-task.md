@@ -3,7 +3,9 @@ bornAs: xn4cgvr
 kind: story
 size: 3
 parent: "3718"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 relatedTo: ["3722", "3628"]
 scope: ["we:scripts/operations/dispatch-task.mjs", "we:scripts/operations/dispatch-task-io.mjs", "we:scripts/operations/runner-activity-io.mjs", "we:scripts/operations/__tests__/dispatch-task.test.mjs"]
 dateOpened: "2026-09-19"
@@ -31,3 +33,7 @@ So the two "cheapest wins" are not equally cheap. Stopping finished sessions (#3
 
 1. **Executable** — `npx vitest run we:scripts/operations/__tests__/dispatch-task.test.mjs` passes; its cases fail before: launching from a brief file writes a run record listing session, brief path and launch time; the projected job view for that run matches the operator's job-file fields; a second call with the same session slug is refused as already in flight (the run-record guard), not double-spawned.
 2. **Probed live** — one real worker launched through `dispatch-task` appears in `node we:scripts/operations/run.mjs runner-activity` as an in-flight dispatch with a live liveness stamp, and its job view needs no hand edit when the worker reports done.
+
+## Closed 2026-12-24 (backlog review)
+
+New dispatch operation and job view; the one-record goal stays carried by open epic 3718.

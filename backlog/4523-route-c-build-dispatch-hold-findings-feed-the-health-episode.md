@@ -2,7 +2,9 @@
 bornAs: xuxq6b4
 kind: story
 size: 3
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 blockedBy: ["4465"]
 scope: ["we:scripts/conveyor/build-dispatch-hold-router.mjs", "we:scripts/conveyor/health-watch.mjs", "we:scripts/conveyor/health-file-request.mjs"]
 dateOpened: "2026-09-29"
@@ -16,3 +18,7 @@ tags: []
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+New reporting integration for the frozen build dispatcher.

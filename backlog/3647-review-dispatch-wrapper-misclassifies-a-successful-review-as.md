@@ -3,7 +3,9 @@ bornAs: xp71wfr
 kind: story
 size: 2
 parent: "3383"
-status: open
+status: closed
+closedReason: wont-do
+dateClosed: "2026-12-24"
 scope: ["we:scripts/operations/review-dispatch-wrapper.mjs", "we:scripts/operations/review-loop-cli.mjs"]
 dateOpened: "2026-09-12"
 tags: []
@@ -16,3 +18,7 @@ Found live (2026-09-12) during a real review-dispatch run against PR #2137: the 
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+## Closed 2026-12-24 (backlog review)
+
+The named wrapper is not on main; review runs go through we:scripts/operations/review-job.mjs.
