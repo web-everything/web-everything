@@ -164,7 +164,3 @@ row-creation call `plateau-app:src/feature-tracker/scan-virtual.ts` wires into) 
 until S1b ships — named as Task 1 above rather than guessed. This card is ready to hand to a builder the
 moment `#2721`/`#2722` resolve; it is not ready to build before then, and nothing in this prep should be
 read as saying otherwise.
-
-## Stays open (checked 2026-12-25)
-
-Open cards 2730 and 2734 are blocked by it, and it keeps a very large feature list fast and usable by keyboard.

@@ -73,7 +73,3 @@ Prepared per checklist items 1–8 (`we:agent-memory-src/story-preparation-check
 
 ## Acceptance
 The frozen target has an anchor on each yes surface; a relabelled/wrong surface FAILS (the expected map is authored in the design, not the build); the date-matcher matches ISO / `Mon DD` / `in N wks` / `QN` / month names.
-
-## Stays open (checked 2026-12-25)
-
-Open card 2735 is blocked by it, and it freezes the approved design so later changes to the screen are caught.

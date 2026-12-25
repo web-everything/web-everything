@@ -259,7 +259,3 @@ filed separately rather than worked around: `we:backlog/3132-decide-the-section-
 supersede the two PROPOSED interfaces with the real ones (task 1 above), and re-run item 9 (independent
 review) before claiming it build-ready. Item 9 has not run and cannot meaningfully run yet — there is
 nothing to independently review until the PROPOSED interfaces are replaced with grounded ones.
-
-## Stays open (checked 2026-12-25)
-
-Open cards 2732 and 2734 are blocked by it, and it shows how fast a feature is moving and where the time goes.

@@ -28,7 +28,3 @@ R1–R4.
 
 ## Acceptance
 Both-theme baselines pass across every surface; narrow baselines pass with no horizontal body scroll; an automated test asserts every signal colour has a text/aria twin; the theme toggle re-renders all SVGs; the golden-master spot-check (R9) passes in both themes.
-
-## Stays open (checked 2026-12-25)
-
-A person would get a feature screen that works in both themes, on a phone and without relying on colour.

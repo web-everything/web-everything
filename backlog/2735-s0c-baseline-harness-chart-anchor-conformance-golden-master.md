@@ -27,7 +27,3 @@ Baseline infra for all yes cases (no new render).
 
 ## Acceptance
 Baselines exist for every yes state in both themes + both viewports; the missing-baseline-hard-fail rule is encoded; chart-anchor semantics are documented + machine-checked; the golden-master spot-check is runnable per milestone.
-
-## Stays open (checked 2026-12-25)
-
-A person would be shown any unintended change to how the approved feature screen looks before it ships.

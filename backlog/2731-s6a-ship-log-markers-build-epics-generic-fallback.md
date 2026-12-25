@@ -26,7 +26,3 @@ F9; M28–M31 (+M32 spec); M33.
 
 ## Acceptance
 Ship-log rows reflect slice pass/pend/fail; the generic fallback renders for non-visual/non-build kinds; matches baseline in both themes.
-
-## Stays open (checked 2026-12-25)
-
-Open card 2734 is blocked by it, and it shows which tests and endpoints of a build epic pass, wait or fail.

@@ -229,7 +229,3 @@ must be read fresh rather than guessed (task 1), the FUI-composition rewrite of 
 ## Acceptance
 
 Rails + node states match baseline in both themes; slice chips reflect state; with #2691 the feature tier sits above epics and rollup pts reconcile with the burn-up total; the interim epic → slice is coherent standalone.
-
-## Stays open (checked 2026-12-25)
-
-Other open cards are blocked by it (2728, 2731, 2733, 2734), and it shows a feature broken down into epics and slices.

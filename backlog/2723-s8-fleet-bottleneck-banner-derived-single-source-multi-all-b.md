@@ -345,7 +345,3 @@ revised recommendation. Confidence after fixes: **High** — every citation into
 `plateau-app:src/backlog-view/lane-board.ts` and the fetched v3 artifact held up, the render-order-bug claim
 is real and precisely located, and the two substantive defects found were both logic/citation errors
 corrected before landing, not premise failures.
-
-## Stays open (checked 2026-12-25)
-
-Open cards 2730, 2733 and 2734 are blocked by it, and it tells a person which feature is holding up the most work.
