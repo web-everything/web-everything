@@ -188,6 +188,9 @@ describe('PR-bound juror probe directories', () => {
     for (const text of ['passed without it', 'build again after the return', 'do not use the tree']) expect(judge.PROBE_COPIED_DIR_RULE).toContain(text);
     for (const text of ['git clone', 'review-copy', 'probe.sh', 'rm -']) expect(judge.PROBE_COPIED_DIR_RULE).not.toContain(text);
   });
+  it('the copied-tree folder rule is pinned, byte for byte', () => {
+    expect(crypto.createHash('sha256').update(judge.PROBE_COPIED_DIR_RULE).digest('hex')).toBe('649abc87069134517c9ab55aec4263165e377cb6bad26e7d346da996c6e6706b');
+  });
   it.each([CONSTELLATION_REPOS.we.slug, ...others])('scratch-tree reviewer %s clears inherited Git repository overrides', async (probeRepo) => {
     const overrides = {
       GIT_DIR: join(cwd, '.git'), GIT_WORK_TREE: cwd, GIT_COMMON_DIR: join(cwd, '.git'),
@@ -229,6 +232,7 @@ describe('PR-bound juror probe directories', () => {
   it.each([
     ['one tree', 'ONE TREE FOR PLANTED ERRORS.'],
     ['one tree for every run', 'use it for every test run of this review'],
+    ['an unfinished copy', 'If tree.part already exists, stop and report the unfinished copy; leave it for cleanup.'],
     ['no copy per error', 'Do not make a copy for each planted error'],
     ['no copies side by side', 'do not make more copies to run tests side by side'],
     ['no clone or fetch', 'do not clone or fetch'],
