@@ -3,10 +3,10 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { detailPanelSuite } from '../detail-panel.vectors.js';
-import { runVector, samples, type Kind } from './detail-panel.fixture.js';
+import { LINKS, runVector, samples, type Addresses, type Kind } from './detail-panel.fixture.js';
 
 const short = (id: string) => id.replace('detail-panel/', '');
-/** The cases of DP-3 to DP-7 and DP-9 (those with a third part in their name); the model does not reach the others. */
+/** The cases of DP-2 to DP-9 and the link rules (those with a third part in their name); the model reaches no others. */
 const cases = detailPanelSuite.vectors.filter((v) => /^detail-panel\/[a-z]+\/[a-z-]+\/[a-z-]+$/.test(v.id));
 const keysOf = (v: (typeof cases)[number]) => v.observeVia;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -28,9 +28,9 @@ const lines = contract
     return { words, where: quoted(where), keys: quoted(keys) };
   });
 
-describe('detail panel cases of DP-3 to DP-7 and DP-9 on the model', () => {
+describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(108);
+    expect(cases).toHaveLength(158);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -47,6 +47,7 @@ describe('detail panel cases of DP-3 to DP-7 and DP-9 on the model', () => {
     ['was on no device', { noDevice: true }, /\/to-the-(record-before|list|list-leaves-no-step)$/],
     ['keeps what is shown on a Forward', { forwardStays: true }, null],
     ['puts the list under a shared record', { listUnderShared: true }, null],
+    ['gets no focus from a click', { clickGivesNoFocus: true }, null],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
     const skipped: string[] = [];
@@ -73,6 +74,28 @@ describe('detail panel cases of DP-3 to DP-7 and DP-9 on the model', () => {
       const wrong = broken(v!, got as Record<string, unknown>);
       expect(due.length, name).toBeGreaterThan(0);
       expect([name, due.filter((key) => !wrong.includes(key))]).toEqual([name, []]);
+    }
+  });
+
+  it('the model reads the addresses of the link cases as the contract gives them', () => {
+    const table = contract.slice(contract.indexOf('| Id | Trail `Jobs`'), contract.indexOf('## What a driver returns'));
+    const value = (cell: string) => (cell === 'empty' ? '' : cell.replace(/`/g, '').replace('{tab}', '\t'));
+    const given = Object.fromEntries(table.split('\n').filter((line) => line.startsWith('| `')).map((line) => {
+      const [, id, jobs, orders, page] = line.split('|').map((cell) => cell.trim());
+      const entries: Addresses['trail'] = [['Jobs', value(jobs)]];
+      if (orders !== '-') entries.push(orders === 'none' ? ['Orders'] : ['Orders', value(orders)]);
+      return [value(id), page === '-' ? { trail: entries } : { trail: entries, page: value(page) }];
+    }));
+    expect(given).toEqual(LINKS);
+  });
+
+  it.each(cases.filter((v) =>
+    /^detail-panel\/links\/other-schemes-and-disguised-spellings\/(data|vbscript|mail|mixed-case|tab-split)$/.test(v.id)
+    || /^detail-panel\/links\/address-with-password\/(password|name-only)$/.test(v.id),
+  ))('a drawn unsafe address remains ineligible to open: $id', (v) => {
+    for (const fault of ['trailDrawn', 'pageDrawn'] as const) {
+      const got = runVector(v, fault);
+      expect(got).toMatchObject({ unsafeLinks: 1, saysNotAllowed: 1, opened: false });
     }
   });
 

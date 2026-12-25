@@ -258,6 +258,109 @@ const closings = [
     graded(`closing/${name}/to-the-list-leaves-no-step`, 'DP-6', [page(390), choose('2'), dismiss(by), back],
       { onPageBefore: true }),
   ]),
+  graded('closing/escape-focus-states/in-the-container', 'DP-5', [page(1400), choose('2'), focus('between'), close('Escape')], at('2')),
+];
+
+const followByKeyboard = { do: 'follow', with: 'Enter' };
+const closeByKeyboard = close('Close-by-keyboard');
+const readDown = { do: 'read-down' };
+const removeRow = (row: string) => ({ do: 'remove-row', row });
+const scrollList = { do: 'scroll-list' };
+const onRow = (id: string) => ({ shown: null, focusOn: `row:${id}` });
+/** DP-2: the place, the typed text and the focus stay through a change of size. */
+const sizes = [
+  ...([['widen', 390, 1400], ['narrow', 1400, 390]] as const).flatMap(([name, from, to]) => [
+    graded(`size/preserves-position-and-focus/${name}-keeps-the-place`, 'DP-2', [page(from), choose('6'), readDown, resize(to)],
+      { shown: '6', placeKept: true }),
+    graded(`size/preserves-position-and-focus/${name}-keeps-typed-text`, 'DP-2', [page(from), choose('6'), type('new words'), resize(to)],
+      { noteText: 'new words', asked: 0 }),
+    graded(`size/preserves-position-and-focus/${name}-keeps-the-focus`, 'DP-2', [page(from), choose('6'), focus('note'), resize(to)],
+      { focusOn: 'note' }),
+  ]),
+  graded('size/preserves-position-and-focus/narrow-holds-the-focus-in', 'DP-8', [page(1400), choose('6', 'Enter'), resize(390), { do: 'tab', times: 20 }],
+    { focusBehind: false }),
+  graded('size/preserves-position-and-focus/narrow-keeps-the-history', 'DP-2', [page(1400), choose('6'), resize(390)],
+    { shown: '6', stepsAdded: 1, entriesAdded: 1 }),
+];
+
+/** DP-8: where the focus is, at opening, when the record is replaced and after closing. */
+const focuses = [
+  graded('focus/reselect-open-row/by-click', 'DP-8', [page(1400), choose('2'), choose('2')], { shown: '2', focusOn: 'title' }),
+  graded('focus/reselect-open-row/by-keyboard', 'DP-8', [page(1400), choose('2', 'Enter'), choose('2', 'Enter')],
+    { shown: '2', focusOn: 'title' }),
+  graded('focus/reselect-open-row/adds-no-step', 'DP-4', [page(1400), choose('2'), choose('2'), back], { shown: null, entriesAdded: 1 }),
+
+  ...([['link-in-a-pane', 1400], ['link-in-a-sheet', 390]] as const).map(([name, width]) =>
+    graded(`focus/replacement-record/${name}`, 'DP-8', [page(width), choose('4'), followByKeyboard], { shown: '5', focusOn: 'title' })),
+  graded('focus/replacement-record/back-to-the-record-before', 'DP-8', [page(1400), choose('4'), followByKeyboard, focus('note'), back],
+    { shown: '4', focusOn: 'title' }),
+  graded('focus/replacement-record/back-control', 'DP-8', [page(1400), choose('4'), followByKeyboard, { ...panelBack, with: 'Enter' }],
+    { shown: '4', focusOn: 'title' }),
+  graded('focus/replacement-record/another-row-leaves-the-focus-on-it', 'DP-8', [page(1400), choose('2'), choose('5', 'Enter')],
+    { shown: '5', focusOn: 'row:5' }),
+
+  graded('focus/drawer-opening/from-a-row', 'DP-8', [page(900), choose('2')], { shown: '2', focusOn: 'title' }),
+  ...([['drawer', 900], ['sheet', 390]] as const).map(([form, width]) =>
+    graded(`focus/drawer-opening/${form}-on-a-shared-address`, 'DP-8', [page(width, { record: '7' })], { shown: '7', focusOn: 'title' })),
+
+  graded('focus/shared-address-and-follow/pane-leaves-the-focus', 'DP-8', [page(1400, { record: '7' })],
+    { shown: '7', focusOn: 'nothing' }),
+  graded('focus/shared-address-and-follow/follow-takes-the-title', 'DP-8', [page(1400, { record: '7' }), followByKeyboard],
+    { shown: '8', focusOn: 'title' }),
+  graded('focus/shared-address-and-follow/close-after-a-link', 'DP-8', [page(1400, { record: '7' }), followByKeyboard, closeByKeyboard],
+    onRow('8')),
+
+  graded('focus/return-fallbacks/row-came-from-in-a-pane', 'DP-8', [page(1400), choose('2'), followByKeyboard, closeByKeyboard], onRow('2')),
+  graded('focus/return-fallbacks/after-a-press-beside', 'DP-8', [page(390), choose('6'), close('beside')], onRow('6')),
+  graded('focus/return-fallbacks/from-nothing', 'DP-8', [page(1400), choose('2'), focus('nothing'), close('Escape')], onRow('2')),
+  graded('focus/return-fallbacks/focus-in-the-list-stays', 'DP-8', [page(1400), choose('2'), focus('row:9'), close('Escape')], onRow('9')),
+  graded('focus/return-fallbacks/row-gone', 'DP-8', [page(390), choose('2'), followByKeyboard, removeRow('2'), closeByKeyboard], onRow('3')),
+  graded('focus/return-fallbacks/both-rows-gone', 'DP-8', [page(390), choose('2'), removeRow('2'), closeByKeyboard], onRow('1')),
+  graded('focus/return-fallbacks/record-without-a-row', 'DP-8', [page(390, { record: 'plain' }), closeByKeyboard], onRow('1')),
+  graded('focus/return-fallbacks/list-without-rows', 'DP-8', [page(390), choose('2'), { do: 'remove-rows' }, closeByKeyboard],
+    { shown: null, focusOn: 'list' }),
+
+  graded('focus/preserve-and-scroll-only-if-needed/row-in-sight', 'DP-8', [page(390), choose('14'), closeByKeyboard],
+    { focusOn: 'row:14', listPlace: 'same' }),
+  graded('focus/preserve-and-scroll-only-if-needed/row-out-of-sight', 'DP-8', [page(1400), choose('2'), scrollList, closeByKeyboard],
+    { focusOn: 'row:2', rowInSight: true, rowAtEdge: true }),
+  graded('focus/preserve-and-scroll-only-if-needed/focus-elsewhere-in-the-list', 'DP-8',
+    [page(1400), choose('2'), scrollList, focus('row:24'), close('Escape')], { focusOn: 'row:24', listUnmoved: true }),
+];
+
+const activate = (on: 'trail' | 'page') => ({ do: 'activate', on });
+const hover = (on: 'trail' | 'page') => ({ do: 'hover', on });
+const refusal = { text: ['Jobs'], saysNotAllowed: 2, unsafeLinks: 0, keepsPageWords: true, opened: false };
+const refusedLink = (name: string, record: string, description = 'RV-6, RV-8') =>
+  graded(`links/${name}`, description, [page(390, { record }), activate('trail'), activate('page')], refusal);
+const followed = { opened: true, openerAtTarget: false, referrerBeyondOrigin: false };
+/** RV-6 to RV-8 on the two places where the panel draws a link: the trail and the record's page. */
+const links = [
+  refusedLink('other-schemes-and-disguised-spellings/data', 'scheme-data'),
+  refusedLink('other-schemes-and-disguised-spellings/vbscript', 'scheme-vbscript'),
+  refusedLink('other-schemes-and-disguised-spellings/mail', 'scheme-mail'),
+  refusedLink('other-schemes-and-disguised-spellings/mixed-case', 'scheme-mixed'),
+  refusedLink('other-schemes-and-disguised-spellings/tab-split', 'scheme-tab'),
+  graded('links/other-schemes-and-disguised-spellings/allowed', 'RV-6', [page(390, { record: 'allowed' })],
+    { saysNotAllowed: 0, linkAddresses: ['http://example.invalid/a', 'https://example.org/b'] }),
+  graded('links/other-schemes-and-disguised-spellings/allowed-relative', 'RV-6', [page(390, { record: 'allowed-relative' })],
+    { saysNotAllowed: 0, linkAddresses: ['https://sample.example.invalid/other', 'https://sample.example.invalid/app/own'] }),
+  graded('links/other-schemes-and-disguised-spellings/empty-and-absent', 'RV-6, RV-8', [page(390, { record: 'no-address' })],
+    { unlinkedWords: ['Jobs', 'Orders'], saysNotAllowed: 0, pageLink: false }),
+
+  refusedLink('address-with-password/password', 'with-password'),
+  refusedLink('address-with-password/name-only', 'with-name'),
+
+  ...(['trail', 'page'] as const).map((on) =>
+    graded(`links/opening-protected/${on}`, 'RV-6', [page(390, { record: 'allowed' }), activate(on)], followed)),
+  graded('links/opening-protected/same-origin', 'RV-6', [page(390, { record: 'allowed-relative' }), activate('trail')], followed),
+  graded('links/opening-protected/not-fetched', 'RV-6', [page(390, { record: 'allowed' }), hover('trail'), hover('page')],
+    { requestsToAddress: 0 }),
+
+  graded('links/foreign-address-shown/trail-and-page', 'RV-7', [page(390, { record: 'allowed' })],
+    { originShown: ['http://example.invalid', 'https://example.org'] }),
+  graded('links/foreign-address-shown/other-port', 'RV-7', [page(390, { record: 'other-port' })],
+    { originShown: ['https://sample.example.invalid:8443'] }),
 ];
 
 export const detailPanelSuite: ConformanceVectorSuite = {
@@ -425,5 +528,8 @@ export const detailPanelSuite: ConformanceVectorSuite = {
     ...addresses,
     ...histories,
     ...closings,
+    ...sizes,
+    ...focuses,
+    ...links,
   ],
 };

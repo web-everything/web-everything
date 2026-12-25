@@ -19,7 +19,13 @@ export type Fault =
   | 'reloadLeaves' | 'forwardUnheard'| 'backAlways' | 'wrongRow' | 'noBackControl' | 'symbolOnly' | 'backAdds' | 'backReplaces'
   | 'backGoesToList' | 'contentStays' | 'backTwo' | 'secondOnLink' | 'secondOnRow' | 'linkStays' | 'rowStays'
   | 'dragOneStep' | 'closeAddsList' | 'escNothing' | 'escPanelOnly' | 'escListOnly' | 'escAnywhere' | 'escTaken'
-  | 'escAsBack' | 'requestAsClose' | 'requestHides' | 'requestNothing' | 'addsAndGoesBack';
+  | 'escAsBack' | 'requestAsClose' | 'requestHides' | 'requestNothing'
+  | 'escInContainer' | 'startsTop' | 'sizeCloses' | 'reReads' | 'sizeAsks' | 'titleOnSize' | 'stayBehind'
+  | 'sizeAddsStep' | 'reselectStays' | 'reselectCloses' | 'noTitleOnReplace' | 'titleAlways' | 'sharedTitle'
+  | 'focusLost' | 'focusLast' | 'focusAlways' | 'goneToFirst' | 'listTop' | 'noScroll' | 'centres' | 'scrollAlways'
+  | 'trailDrawn' | 'pageDrawn' | 'onlyJs' | 'textScheme' | 'passwordOnly' | 'cutsName' | 'losesWords' | 'selfLink'
+  | 'allRefused' | 'noResolve' | 'emptyLinked' | 'absentSaid' | 'deadLinks' | 'handsPage' | 'sendsAll' | 'fetches'
+  | 'noTrailOrigin' | 'noPageOrigin' | 'hostOnly' | 'addsAndGoesBack';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -34,6 +40,8 @@ export interface Kind {
   forwardStays?: boolean;
   /** Opening a record's address puts the list under it, so that Back leads to the list. */
   listUnderShared?: boolean;
+  /** Runs in a browser where a click gives a link or a button no focus. */
+  clickGivesNoFocus?: boolean;
 }
 
 type Step = Record<string, any> & { do: string };
@@ -42,6 +50,59 @@ type Message = 'loading' | 'failed' | 'not-there';
 type Entry = { id: string | null; q: string };
 
 const FULL = ['Trail Alpha', 'Full title', 'State Beta', 'First Gamma', 'Rest Delta', 'page-link'];
+
+/** Where the sample page of the link cases is served. */
+const BASE = 'https://sample.example.invalid/app/list';
+/** The addresses of the link cases: the trail entries, and the record's own page. */
+export type Addresses = { trail: Array<[string, string?]>; page?: string };
+const both = (address: string): Addresses => ({ trail: [['Jobs', address]], page: address });
+export const LINKS: Record<string, Addresses> = {
+  'scheme-data': both('data:text/plain,made-up'),
+  'scheme-vbscript': both('vbscript:made-up'),
+  'scheme-mail': both('mailto:nobody@example.invalid'),
+  'scheme-mixed': both('JaVaScRiPt:void(window.ran=true)'),
+  'scheme-tab': both('java\tscript:void(window.ran=true)'),
+  'with-password': both('https://name:made-up@example.invalid/a'),
+  'with-name': both('https://name@example.invalid/a'),
+  allowed: { trail: [['Jobs', 'http://example.invalid/a']], page: 'https://example.org/b' },
+  'allowed-relative': { trail: [['Jobs', '../other']], page: './own' },
+  'no-address': { trail: [['Jobs', ''], ['Orders']], page: '' },
+  'other-port': { trail: [['Jobs', 'https://sample.example.invalid:8443/a']] },
+};
+
+/** Inert inputs for the faulty sample, rather than an incomplete URL validator. */
+const JS_ONLY_MISSES = new Set([
+  'scheme-data', 'scheme-vbscript', 'scheme-mail', 'with-password', 'with-name',
+].map((record) => LINKS[record].page));
+
+/** A parsed destination is eligible to open only with a web scheme and no credentials. */
+function allowedLink(url: URL): boolean {
+  return (url.protocol === 'http:' || url.protocol === 'https:')
+    && url.username === '' && url.password === '';
+}
+
+/** What a part draws for one address: a link to `to`, or none, and whether it says that the link is not allowed. */
+function judge(address: string | undefined, place: 'trail' | 'page', f: (name: Fault) => boolean) {
+  const none = { to: null as URL | null, notAllowed: false };
+  if (address === undefined) return { ...none, notAllowed: f('absentSaid') };
+  if (address === '') return f('emptyLinked') ? { ...none, to: new URL(BASE) } : none;
+  if (f('noResolve') && !/^[a-z]+:/i.test(address)) return { ...none, notAllowed: true };
+  const url = new URL(address, BASE);
+  const web = url.protocol === 'http:' || url.protocol === 'https:';
+  const credentials = url.username !== '' || url.password !== '';
+  let refused = !allowedLink(url);
+  if (f('onlyJs') && JS_ONLY_MISSES.has(address)) refused = false;
+  if (f('textScheme')) refused = /^(javascript|data|vbscript|mailto):/.test(address) || credentials;
+  if (f('passwordOnly')) refused = !web || url.password !== '';
+  if (f('allRefused')) refused = true;
+  if (f('cutsName') && web && credentials) {
+    url.username = url.password = '';
+    return { ...none, to: url };
+  }
+  if (!refused) return { ...none, to: url };
+  if (f(place === 'trail' ? 'trailDrawn' : 'pageDrawn')) return { ...none, to: url };
+  return { to: f('selfLink') ? new URL(BASE) : null, notAllowed: true };
+}
 
 /** What a driver would return for the case, or `'not-run'` where the contract says the case has not been run. */
 export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind = {}): Record<string, unknown> | 'not-run' {
@@ -77,6 +138,36 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   let newTab: string | null = null;
   let panels = 1;
   let reloaded = false;
+  let lastRow: string | null = null;
+  const removed = new Set<string>();
+  let noRows = false;
+  let listAtEnd = false;
+  let listMoved = false;
+  let rowInSight = true;
+  let rowAtEdge = false;
+  let resized = false;
+  const activated: Array<'trail' | 'page'> = [];
+
+  const inPanel = () => ['title', 'note', 'panel-field', 'tool', 'close', 'link', 'back'].includes(focus);
+  const rowThere = (id: string) => !noRows && /^\d+$/.test(id) && !removed.has(id);
+  /** After closing: where the focus goes, and how far the list scrolls. */
+  const returnFocus = (was: string | null) => {
+    if (was === null) return;
+    if (!(width < 960 || inPanel() || focus === 'nothing' || f('focusAlways'))) {
+      if (f('scrollAlways')) listMoved = true;
+      return;
+    }
+    if (f('focusLost')) { focus = 'nothing'; return; }
+    const first = Array.from({ length: 24 }, (_, i) => String(i + 1)).find(rowThere);
+    let row = lastRow !== null && rowThere(lastRow) ? lastRow : rowThere(was) ? was : first;
+    if (f('focusLast') && rowThere(was)) row = was;
+    if (f('goneToFirst') && lastRow !== null && !rowThere(lastRow)) row = first;
+    focus = row === undefined ? 'list' : `row:${row}`;
+    if (row === undefined || !listAtEnd || Number(row) >= 10) return;
+    if (f('noScroll')) { rowInSight = false; return; }
+    listMoved = true;
+    rowAtEdge = !f('centres');
+  };
 
   const entry = (id: string | null): Entry => ({ id, q: filter });
   const here = () => history[at].id;
@@ -136,8 +227,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     else answer(id, id === 'nobody' ? 'nobody' : mode === 'failing' ? 'failure' : 'record');
   };
   const show = (id: string) => {
+    const replacing = shown !== null && shown !== id;
     shown = id;
-    if (width < 960) focus = 'title';
+    if (!(replacing && f('noTitleOnReplace'))) {
+      if ((width < 960 && !f('stayBehind')) || (replacing && inPanel()) || f('titleAlways')) focus = 'title';
+    }
     if (kind.readsAhead && /^\d+$/.test(id)) {
       if (mode !== 'normal') unread = true;
       answer(id, 'record');
@@ -174,7 +268,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     }
     keepRest();
     if (f('staysDrawn') && discarding) return;
+    const was = shown;
     hide();
+    returnFocus(was);
     if (f('discardStep') && discarding) history.splice((at += 1), history.length, entry(null));
   };
   const push = (id: string) => history.splice((at += 1), history.length, entry(id));
@@ -183,22 +279,34 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     at -= 1;
     const to = recordHere();
     keepRest();
-    if (to === null) hide();
-    else if (to !== shown) {
+    if (to === null) {
+      const was = shown;
+      hide();
+      returnFocus(was);
+    } else if (to !== shown) {
       show(to);
       if (f('contentStays')) contentOf = before;
     }
   };
-  const row = (chosen: string) => {
+  const row = (chosen: string, using = 'click') => {
+    const onRow = kind.clickGivesNoFocus && using === 'click' ? 'nothing' : `row:${chosen}`;
     const id = f('wrongRow') ? String(Number(chosen) + 1) : chosen;
     if (blind()) return void push(chosen);
     const open = shown !== null;
+    lastRow = chosen;
+    if (open && id === shown && width >= 960) {
+      focus = f('reselectStays') ? onRow : 'title';
+      if (f('reselectCloses')) return leave();
+      if (f('rowAdds')) push(id);
+      if (f('addsAndGoesBack')) { push(id); at -= 1; }
+      return;
+    }
     if (open && f('secondOnRow')) panels = 2;
     if (!open || f('rowAdds')) push(id);
     else history.splice((at = shared() ? 1 : 2), history.length, entry(id));
     if (open && f('addsAndGoesBack')) { push(id); at -= 1; }
     if (open && f('rowStays')) return;
-    focus = `row:${chosen}`;
+    focus = onRow;
     show(id);
   };
   const next = () => String(Number(shown) + 1);
@@ -229,11 +337,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     const used = focus === 'tool' || focus === 'list-tool';
     if (used && !f('escTaken')) return;
     if (width >= 960) {
-      const inPanel = focus === 'tool' || focus === 'close' || focus === 'panel-field' || focus === 'title';
       const inList = focus.startsWith('row:') || focus === 'list-tool' || focus === 'list-field';
       if (focus === 'elsewhere' && !f('escAnywhere')) return;
+      if (focus === 'between' && !f('escInContainer')) return;
       if (f('escNothing')) return;
-      if (f('escPanelOnly') && !inPanel) return;
+      if (f('escPanelOnly') && !inPanel()) return;
       if (f('escListOnly') && !inList) return;
     }
     if (f('escAsBack')) goBack();
@@ -243,6 +351,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
     if (id === null) return;
     if (f('listAlone') || blind()) return;
     show(id);
+    if (f('sharedTitle')) focus = 'title';
     if (f('recordDropped')) history[at].id = null;
   };
 
@@ -266,12 +375,15 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
           newTab = f('listAlone') ? null : step.row;
           break;
         }
-        guard(() => row(step.row));
+        guard(() => row(step.row, step.with));
         break;
       case 'follow':
-        if (shown !== null) guard(follow);
+        if (shown === null) break;
+        focus = 'link';
+        guard(follow);
         break;
       case 'close':
+        if ((step.with === 'Close' && !kind.clickGivesNoFocus) || step.with === 'Close-by-keyboard') focus = 'close';
         if (step.with === 'Escape') {
           if (f('alwaysAsks')) ask(leave);
           else escape();
@@ -289,7 +401,28 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         else if (f('questionOverList')) { goBack(); asked += 1; asking = true; goOn = () => {}; }
         else ask(f('discardToList') ? leave : goBack);
         break;
-      case 'panel-back': panelBack(); break;
+      case 'panel-back':
+        focus = 'back';
+        panelBack();
+        break;
+      case 'resize':
+        width = step.width;
+        resized = true;
+        if (f('addsAndGoesBack') && shown !== null) { push(shown); at -= 1; }
+        if (f('sizeCloses')) leave();
+        else if (f('reReads')) read(shown as string);
+        else if (f('sizeAsks')) asked += 1;
+        else if (f('titleOnSize')) focus = 'title';
+        else if (f('sizeAddsStep')) push(shown as string);
+        if (width < 960 && shown !== null && !inPanel() && !f('stayBehind')) focus = 'title';
+        break;
+      case 'tab': break;
+      case 'read-down': break;
+      case 'remove-row': removed.add(step.row); break;
+      case 'remove-rows': noRows = true; break;
+      case 'scroll-list': listAtEnd = true; break;
+      case 'activate': activated.push(step.on); break;
+      case 'hover': break;
       case 'forward': {
         if (at === history.length - 1) break;
         at += 1;
@@ -325,7 +458,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
         touched.add(step.into);
         if (step.into === 'note') note = step.text;
         else region = step.text;
-        focus = 'panel-field';
+        focus = step.into === 'note' ? 'note' : 'panel-field';
         readsAfterTyping = 0;
         break;
       case 'page-sets': note = step.text; break;
@@ -382,7 +515,48 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
   }
   const wanted = <T>(key: string): T[] => (vector.expect as any)[key] ?? [];
   const named = recordHere();
+
+  const addresses: Addresses = LINKS[steps[0]?.record] ?? { trail: [] };
+  const trail = addresses.trail.map(([words, address]) => ({ words, ...judge(address, 'trail', f) }));
+  const own = judge(addresses.page, 'page', f);
+  const drawnLinks = [...trail, own].flatMap((one) => (one.to ? [one.to] : []));
+  const refusedCount = [...trail, own].filter((one) => one.notAllowed).length;
+  const lost = refusedCount > 0 && f('losesWords');
+  const activatedLinks = activated.flatMap((on) => {
+    const to = on === 'trail' ? trail[0]?.to : own.to;
+    return to ? [to] : [];
+  });
+  // These faulty samples report an unsafe opening as a synthetic observation, never as an eligible destination.
+  const simulatedOpening = (f('textScheme') || f('passwordOnly')) && activatedLinks.length > 0;
+  const opened = !f('deadLinks') && (activatedLinks.some(allowedLink) || simulatedOpening);
+  const origins = [
+    ...(f('noTrailOrigin') ? [] : trail),
+    ...(f('noPageOrigin') ? [] : [own]),
+  ].flatMap((one) => (one.to && one.to.origin !== new URL(BASE).origin ? [one.to.origin] : []));
+  const linkKeys = {
+    saysNotAllowed: refusedCount,
+    unsafeLinks: drawnLinks.filter((to) => !allowedLink(to)).length,
+    text: wanted<string>('text').filter((words) => !lost && trail.some((one) => one.words === words)),
+    keepsPageWords: addresses.page !== undefined && !lost,
+    opened,
+    openerAtTarget: opened && f('handsPage'),
+    referrerBeyondOrigin: opened && f('sendsAll'),
+    requestsToAddress: f('fetches') ? drawnLinks.length : 0,
+    linkAddresses: wanted<string>('linkAddresses').filter((address) => drawnLinks.some((to) => to.href === address)),
+    unlinkedWords: wanted<string>('unlinkedWords').filter((words) => trail.some((one) => one.words === words && !one.to)),
+    originShown: wanted<string>('originShown').filter((origin) => !f('hostOnly') && origins.includes(origin)),
+  };
+  const isLinkCase = steps[0]?.record in LINKS;
+
   return {
+    ...linkKeys,
+    focusOn: /^(row:|title$|note$|list$|nothing$)/.test(focus) ? focus : 'other',
+    focusBehind: width < 960 && shown !== null && !inPanel(),
+    placeKept: shown !== null && !(resized && f('startsTop')),
+    listPlace: f('listTop') ? 'moved' : 'same',
+    rowInSight,
+    rowAtEdge,
+    listUnmoved: !listMoved,
     shown,
     addressRecord: named,
     fragment: named === null ? '' : `${f('noPrefixWritten') ? '' : prefix}${named}`,
@@ -418,7 +592,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, kind: Kind =
       return a >= 0 && b >= 0 && a < b;
     }),
     saysNoValue: !f('emptyLeftOut'),
-    pageLink: f('pageLinkAlways') || (drawn.length > 0 && !f('noPageLink')),
+    pageLink: isLinkCase ? own.to !== null : f('pageLinkAlways') || (drawn.length > 0 && !f('noPageLink')),
   };
 }
 
@@ -513,4 +687,44 @@ export const samples: Record<string, Fault> = {
   'a close request with no key is taken for Close': 'requestAsClose',
   'a close request with no key hides the panel and leaves the history': 'requestHides',
   'a close request with no key does nothing': 'requestNothing',
+  '`Esc` is heard anywhere inside what holds the list and the panel': 'escInContainer',
+  'a new form starts the content at its top': 'startsTop',
+  'a change of size closes the record': 'sizeCloses',
+  'a new form reads the record again': 'reReads',
+  'a change of size asks about unsaved text': 'sizeAsks',
+  'a new form takes the focus to the title': 'titleOnSize',
+  'a form that covers leaves the focus behind it': 'stayBehind',
+  'a change of size adds a step': 'sizeAddsStep',
+  'choosing the open row again leaves the focus on the row': 'reselectStays',
+  'choosing the open row again closes the panel': 'reselectCloses',
+  'a record that takes another\'s place does not take the focus': 'noTitleOnReplace',
+  'every record takes the focus to the title': 'titleAlways',
+  'a shared address takes the focus of a pane to the title': 'sharedTitle',
+  'closing leaves the focus on nothing': 'focusLost',
+  'the focus goes to the row of the record shown last': 'focusLast',
+  'closing takes the focus back wherever it was': 'focusAlways',
+  'a row that is gone sends the focus to the first row': 'goneToFirst',
+  'closing draws the list again, at its top': 'listTop',
+  'the list is not scrolled to the row': 'noScroll',
+  'the row is scrolled to the middle of the list': 'centres',
+  'closing scrolls the list to the row came from also when the focus stays': 'scrollAlways',
+  'a refused trail address is drawn as a link': 'trailDrawn',
+  'a refused page address is drawn as a link': 'pageDrawn',
+  'only `javascript:` is refused': 'onlyJs',
+  'the scheme is read from the text, not as the browser reads it': 'textScheme',
+  'only an address with a password is refused': 'passwordOnly',
+  'the user name and password are cut off and the rest is drawn': 'cutsName',
+  'a refused link loses its words': 'losesWords',
+  'a refused link leads to the page itself': 'selfLink',
+  'every address is refused': 'allRefused',
+  'a relative address is not resolved against the page': 'noResolve',
+  'an empty address is drawn as a link': 'emptyLinked',
+  'an absent address is said to be not allowed': 'absentSaid',
+  'an allowed link does nothing': 'deadLinks',
+  'the opened page is handed the page': 'handsPage',
+  'the whole address of the page is sent as referrer': 'sendsAll',
+  'the part fetches the address before it is followed': 'fetches',
+  'the origin of a trail link is not shown': 'noTrailOrigin',
+  'the origin of the page link is not shown': 'noPageOrigin',
+  'only the host is shown, without scheme and port': 'hostOnly',
 };

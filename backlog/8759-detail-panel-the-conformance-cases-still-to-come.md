@@ -24,13 +24,13 @@ Add the cases in this order. The names are the review's proposals, after `detail
 8. **Shared rules (PP-3 to PP-5, RV-11).** `shared/plain-parts-and-record-rules`.
 9. **Words.** `words/meaning`.
 
-**Groups 1, 2 and 3 are written** (2026-12-24): their cases are in the suite under the names above, one case for each
+**Groups 1, 2, 3, 4 and 7 are written** (2026-12-24): their cases are in the suite under the names above, one case for each
 outcome (for example `unsaved/navigation-outcomes/close-keep`), with their steps, keys and faulty samples in the driver
-contract. They are **not yet proven**: A1, and A2 for groups 2 and 3, need a driver that passes them on an
-implementation and fails each faulty sample. Until then the contract lists the three groups there as written, not yet
+contract. They are **not yet proven**: A1, and A2 for groups 2, 3, 4 and 7, need a driver that passes them on an
+implementation and fails each faulty sample. Until then the contract lists those groups there as written, not yet
 proven, instead of keeping them under "Not graded". The cases of `closing/platform-back-versus-escape` that send a
-close request, and those of `closing/screen-reader-dismissal`, also need the device or emulator. Groups 4 to 9 are not
-written.
+close request, and those of `closing/screen-reader-dismissal`, also need the device or emulator. Groups 5, 6, 8 and 9
+are not written.
 
 `unsaved/document-exit-warning` is **not written**: DP-7 gives the warning on leaving the page to the page, so no part
 can be graded by it. **Open question for the rule:** should the part offer the warning, or tell the page that text is
