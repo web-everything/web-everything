@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync,constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -128,13 +128,20 @@ const LIST_NAME = 'scripts/ci/removed-tests.json';
 const LIST_LIMIT = 256 * 1024;
 
 /** The list is read as a plain file of a bounded size, and a refusal to read it never quotes its content. */
-function readRemovedTests(path) {
+function readRemovedTests(path, read = readSync) {
   let raw;
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    if (stat.isFile() && stat.size <= LIST_LIMIT) raw = readFileSync(fd, 'utf8');
+    if (stat.isFile() && stat.size <= LIST_LIMIT) {
+      // Read into a buffer of the size just checked, so a file that grows cannot make the read larger.
+      const buffer = Buffer.alloc(stat.size);
+      let length = 0;
+      let got;
+      while (length < buffer.length && (got = read(fd, buffer, length, buffer.length - length, null)) > 0) length += got;
+      raw = buffer.toString('utf8', 0, length);
+    }
   } catch { /* answered below */ } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -145,6 +152,10 @@ function readRemovedTests(path) {
   if (!list || typeof list !== 'object' || Array.isArray(list)) throw new Error(`${LIST_NAME}: must be one object, path to line`);
   return list;
 }
+
+/** The freshness check of one repository: its own list is read, strictly, then judged with its tracked files. */
+const freshnessProblemsAt = (root, timings, suiteFiles, tracked = trackedFiles(root)) =>
+  timingFreshnessProblems(timings, suiteFiles, readRemovedTests(join(root, LIST_NAME)), root, tracked);
 
 // Keep the exception checks in the same call as the freshness check, including for committed data.
 function timingFreshnessProblems(timings, suiteFiles, removed, root = REPO_ROOT, tracked) {
@@ -229,9 +240,9 @@ function notRunProblems(files, run, entries, root = REPO_ROOT) {
 }
 
 /** A Playwright config's own testDir, testMatch and testIgnore; like Playwright, a glob may match at any depth. */
-async function browserTestFiles(files, configFile) {
-  const { default: config } = await import(/* @vite-ignore */ join(REPO_ROOT, configFile));
-  const dir = relative(REPO_ROOT, resolve(REPO_ROOT, dirname(configFile), config.testDir));
+async function browserTestFiles(files, configFile, root = REPO_ROOT) {
+  const { default: config } = await import(/* @vite-ignore */ join(root, configFile));
+  const dir = relative(root, resolve(root, dirname(configFile), config.testDir));
   const prefix = dir ? `${dir}/` : '';
   const anyDepth = (globs) => [globs ?? []].flat().map((glob) => (glob.startsWith('**/') ? glob : `**/${glob}`));
   const [match, ignore] = [anyDepth(config.testMatch), anyDepth(config.testIgnore)];
@@ -257,8 +268,7 @@ describe('shard-assign — persisted unit timing freshness', () => {
     // Require actual suite discovery: deleted files and files excluded from both still fail,
     // unless the pull request that deleted the test says so in a valid line of removed-tests.json.
     const files = new Set((await blockingSuites()).flat());
-    const removed = readRemovedTests(join(REPO_ROOT, LIST_NAME));
-    expect(timingFreshnessProblems(loadTimings().unit, files, removed, REPO_ROOT, trackedFiles(REPO_ROOT)), 'If this pull request deletes or renames a timed test, '
+    expect(freshnessProblemsAt(REPO_ROOT, loadTimings().unit, files), 'If this pull request deletes or renames a timed test, '
       + 'add to scripts/ci/removed-tests.json: "<old path>": {"reason": "<one line>", '
       + '"replacedBy": "<test that now covers it>"}, with null instead if the tested code is gone.').toEqual([]);
   }, 30_000);
@@ -348,6 +358,86 @@ describe('shard-assign — persisted unit timing freshness', () => {
     const specs = ['tests/content/a.spec.ts', 'tests/interaction/a.spec.ts'];
     const others = ['blocks/x/__tests__/a.spec.ts', 'tests/a11y/a.spec.ts', 'tests/smoke/a.spec.ts', 'tests/visual/a.spec.ts'];
     expect((await ciBrowserTestFiles([...specs, ...others])).sort()).toEqual(specs);
+  });
+
+  it('keeps of one folder only the files its config matches and does not ignore', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-browser-'));
+    try {
+      writeFileSync(join(root, 'playwright.config.mjs'),
+        'export default { testDir: "specs", testMatch: "*.spec.ts", testIgnore: ["skipped.spec.ts", "**/_site/**"] };\n');
+      const kept = ['specs/run.spec.ts', 'specs/deep/run.spec.ts'];
+      const left = ['specs/other.test.ts', 'specs/skipped.spec.ts', 'specs/deep/skipped.spec.ts', 'specs/_site/run.spec.ts'];
+      expect(await browserTestFiles([...kept, ...left], 'playwright.config.mjs', root)).toEqual(kept);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not take a path it cannot look up for an absent file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-loop-'));
+    try {
+      symlinkSync('round', join(root, 'round'));
+      const file = 'round/a.test.mjs';
+      expect(() => isStillThere(root, file, [file])).toThrow(/ELOOP/);
+      expect(() => testFiles([file], root)).toThrow(/ELOOP/);
+      // Any other failed look-up stops the check too, and a link is there even when it leads nowhere.
+      const long = `${'a'.repeat(300)}.test.mjs`;
+      expect(() => isStillThere(root, long, [long])).toThrow(/ENAMETOOLONG/);
+      expect(() => testFiles([long], root)).toThrow(/ENAMETOOLONG/);
+      symlinkSync('nowhere', join(root, 'dangling'));
+      expect(isStillThere(root, 'dangling', ['dangling'])).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the list of a repository through the strict reader', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-committed-'));
+    try {
+      mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+      const list = join(root, 'scripts/ci/removed-tests.json');
+      const check = () => freshnessProblemsAt(root, { 'tests/gone.test.mjs': 3 }, new Set(), []);
+      const line = '"tests/gone.test.mjs": {"reason": "gone", "replacedBy": null}';
+      writeFileSync(list, '{}');
+      expect(check()).toEqual(['tests/gone.test.mjs: no blocking suite finds this timed test and no removal entry accounts for it']);
+      writeFileSync(list, `{${line}}`);
+      expect(check()).toEqual([]);
+      // Left to itself it asks git for the tracked files, which this folder cannot answer.
+      expect(() => freshnessProblemsAt(root, {}, new Set())).toThrow(/ls-files/);
+      writeFileSync(list, `{${line}, ${line}}`);
+      expect(check).toThrow(/duplicate key/);
+      writeFileSync(join(root, 'elsewhere.json'), `{${line}}`);
+      rmSync(list);
+      symlinkSync(join(root, 'elsewhere.json'), list);
+      expect(check).toThrow(/not a link/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reads no content of an oversized list, and never more than the limit', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-size-'));
+    try {
+      const path = join(root, 'list.json');
+      const asked = [];
+      const read = (...args) => { asked.push(args[3]); return readSync(...args); };
+      writeFileSync(path, `{}${' '.repeat(LIST_LIMIT - 1)}`);
+      expect(() => readRemovedTests(path, read)).toThrow(/of at most/);
+      expect(asked).toEqual([]);
+      // A file of exactly the limit, which grows while it is read in pieces.
+      writeFileSync(path, `{${' '.repeat(LIST_LIMIT - 2)}}`);
+      let total = 0;
+      const pieces = (fd, buffer, offset, length, position) => {
+        const got = readSync(fd, buffer, offset, Math.min(length, 100_000), position);
+        if (!total) appendFileSync(path, 'more');
+        total += got;
+        return got;
+      };
+      expect(readRemovedTests(path, pieces)).toEqual({});
+      expect(total).toBe(LIST_LIMIT);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('reads the list only as a plain bounded file, with a plain refusal', () => {
