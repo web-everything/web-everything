@@ -38,7 +38,7 @@ close request, and those of `closing/screen-reader-dismissal`, also need the dev
 
 - proof on a device or emulator, for the cases that send a close request, the case with the on-screen keyboard and the
   touch gestures;
-- `closing/drag`: proof on an implementation that has a drag (Frontier UI's panel has none), with its faulty sample;
+- for `closing/drag` (Frontier UI's panel has no drag), the cases that send a close request, `closing/screen-reader-dismissal` and the on-screen keyboard steps: proof that the cases pass and that each faulty sample fails them;
 - a recorded reader check of the questions of group 9;
 - `unsaved/document-exit-warning`, which waits for the open question below.
 
