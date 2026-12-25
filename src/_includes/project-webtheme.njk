@@ -58,7 +58,7 @@
         <tr><td><strong>CSS compile</strong></td><td>Open Props, Style Dictionary CSS</td><td>Each token &rarr; a custom property; typed numerics register via <code>@property</code></td><td>Protocol</td></tr>
         <tr><td><strong>Default token set</strong></td><td>Open Props, Radix Colors</td><td>A <em>complete</em> native-first default; a project overrides via DTCG <code>extends</code></td><td>Protocol</td></tr>
         <tr><td colspan="4" style="font-weight:600; background:rgba(79,70,229,0.06);">Theming (the configurable axis — Fork 4)</td></tr>
-        <tr><td><strong>Scheme</strong></td><td><code>light-dark()</code>, <code>color-scheme</code></td><td>Light/dark resolved at runtime, no build step</td><td>🔗 Member &mdash; theme-color <code>scheme</code> (<a href="/backlog/010-gap-3-theme-color-intent/">#010</a>)</td></tr>
+        <tr><td><strong>Scheme</strong></td><td><code>light-dark()</code>, <code>color-scheme</code></td><td>Light/dark resolved at runtime, no build step</td><td>🔗 Member &mdash; <a href="/intents/theme-color/">theme-color</a> <code>scheme</code></td></tr>
         <tr><td><strong>Contrast</strong></td><td><code>prefers-contrast</code>, APCA/WCAG</td><td>High-contrast schemes; each derived step validated against WCAG/APCA</td><td>🔗 Member &mdash; theme-color <code>contrast</code></td></tr>
         <tr><td><strong>Accent derivation</strong></td><td>MD3 HCT, Adobe Leonardo, Radix</td><td>Relative-color + <code>color-mix()</code> derive a scale from one accent, contrast-gated; curated = override</td><td>🔗 Member &mdash; theme-color <code>accent</code></td></tr>
       </tbody>
@@ -108,7 +108,7 @@
 }
 
 /* Scheme resolves at runtime — no build step, no second token file. */
-:root { color-scheme: light dark; }
+:root { color-scheme: light dark; }                                 /* for a product that states both schemes */
 .surface { background: light-dark(var(--color-bg-light), var(--color-bg-dark)); }
 
 /* Accent derivation — one accent token derives a whole scale, contrast-gated. */
@@ -132,6 +132,28 @@
       format + runtime. The semantic role names are the intents, which resolve <em>into</em> a primitive
       token &mdash; no parallel vocabulary is defined here.</li>
   </ul>
+  <h4 id="showing-the-scheme">Showing the scheme</h4>
+  <p>
+    <code>color-scheme</code> carries the answer of the
+    <a href="/intents/theme-color/">theme-color intent</a>; <code>light-dark()</code>, form fields and scroll
+    bars follow it. (<code>mode</code> on the <a href="/projects/webintents/">Web Intents</a> page is the older
+    name for this.)
+  </p>
+  {% highlight "css" %}
+:root[data-intent-scheme="system"] { color-scheme: light dark; }
+:root[data-intent-scheme="light"]  { color-scheme: light; }
+:root[data-intent-scheme="dark"]   { color-scheme: dark; }
+@media print { :root:root { color-scheme: light; } }               /* with a light scheme */
+  {% endhighlight %}
+  <ul style="font-size: 0.9rem; color: var(--color-text-muted); margin-top: 1rem;">
+    <li><strong>Media queries:</strong> <code>prefers-color-scheme</code> ignores the person's choice.
+      Limit it to <code>system</code>, and set <code>&lt;meta name="theme-color"&gt;</code> to the scheme
+      shown.</li>
+    <li><strong>First paint:</strong> the server or a head script writes the attribute.</li>
+    <li><strong>Frames:</strong> in some browsers a framed page that supports both schemes follows the page
+      that holds it, also from another site. To stay in one scheme, state only that one. Your own framed
+      pages write the attribute.</li>
+  </ul>
 {{ pc.endStandardSection() }}
 
 {{ pc.standardSection('id="composition"') }}
@@ -140,10 +162,10 @@
     <li><strong><a href="/projects/webintents/">Web Intents</a></strong> &mdash; owns the semantic tier
       (density, surface, typography, motion, theme-color). An intent's <code>accent</code>/elevation ref
       resolves into a Web Theme primitive token; the two never disagree on a role name.</li>
-    <li><strong>theme-color intent (<a href="/backlog/010-gap-3-theme-color-intent/">#010</a>)</strong>
-      &mdash; the still-unauthored intent whose <code>scheme</code>/<code>contrast</code>/<code>accent</code>
-      dimensions are the theming axis; Web Theme supplies the concrete values they point into. Authoring that
-      intent stays #010's separate <code>/new-standard</code> build, which this feeds.</li>
+    <li><strong><a href="/intents/theme-color/">theme-color intent</a></strong> &mdash; says whose
+      choice of scheme counts; Web Theme supplies the values. Its <code>contrast</code> and
+      <code>accent</code> are still to be written
+      (<a href="/backlog/010-gap-3-theme-color-intent/">#010</a>).</li>
     <li><strong><a href="/projects/webvalidation/">Web Validation</a> / APCA-WCAG</strong> &mdash; the
       contrast-validation gate reuses an accessibility check, not a new one, to qualify derived steps.</li>
   </ul>

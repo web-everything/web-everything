@@ -67,3 +67,7 @@ preparation checklist warns against (cf. #3071). Leave `status: open` +
 `blockedBy: ["097"]` as-is — it correctly encodes the real gate. Re-attempt preparation
 once #097's body names a concrete pricing shape (or the #181 epic's deferral note is
 explicitly lifted), whichever comes first.
+
+## Still missing (checked 2026-12-25)
+
+A public pricing page exists (plateau:index.html:199). Missing: demo-led landing page, checkout wiring, download call to action. Waits on product and pricing choice.

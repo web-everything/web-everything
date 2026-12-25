@@ -23,3 +23,7 @@ Its build gate is now lifted: [#1590](/backlog/1590-dev-surface-monetization-bet
 - **S5** — license-gating wiring: commercial-use license + server-cost-tier check (#1655). *(blockedBy S1)*
 
 S1 lands first; S2–S5 then proceed independently, each leaving a valid demoable shell state. *Build-detail residual:* the S1 packaging vehicle (Electron vs CEF) is a defaulted detail (Electron), not a held-open fork — the CDP-over-stock-Chrome branch is flawed (can't deliver the takeover screen / out-of-dock UI).
+
+## Still missing (checked 2026-12-25)
+
+Shell scaffold merged (https://github.com/chalbert/plateau-app/pull/142; plateau:packages/dev-browser/src/shell/main.ts). Missing: 1754-1757, 3120.

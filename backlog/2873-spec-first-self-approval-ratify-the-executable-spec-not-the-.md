@@ -44,3 +44,7 @@ The tier predicate ("which files are in scope") and its coverage instrumentation
 5. **#2879 — Spec-first ratification default + enforce-flip gating** (blockedBy 4). A ONE-PR, human-signed frozen test-manifest hash lets a ratified spec land green, plus the gate that forbids weakening a ratified spec test. (The earlier `it.fails` landing mechanism was grounded and retired — vitest hard-fails `it.fails` over an already-passing invariant.) **[fatal fix]**
 
 Each slice is independently useful and downgraded to "raises the floor," not "proves the impl meets the spec."
+
+## Stays open (checked 2026-12-25)
+
+This epic has open child cards (2877, 2878, 2879) and concerns the safety of the approval gate.

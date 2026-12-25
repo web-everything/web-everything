@@ -49,3 +49,7 @@ vitest **hard-fails** an `it.fails` test whose body passes. So any already-satis
 ## Self-test
 
 This slice edits the self-approval floor, so it is itself gate-self → **human-ratified, never self-approvable** (see the epic). Arming enforce for spec-first is a human act.
+
+## Stays open (checked 2026-12-25)
+
+A person would approve the tests once instead of reviewing each build, and tests already approved could not be quietly weakened.

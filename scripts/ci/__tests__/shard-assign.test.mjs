@@ -88,17 +88,154 @@ describe('shard-assign — timings from vitest json reports', () => {
 });
 
 
+/** Timed tests that no blocking suite finds and that no line of removed-tests.json accounts for. */
+const unfoundTimed = (timings, suiteFiles, removed) =>
+  Object.keys(timings).filter((file) => !suiteFiles.has(file) && !Object.hasOwn(removed, file));
+
+// Folder by folder without regard to case, so that macOS and Linux answer the same.
+function existsInAnyCase(root, file) {
+  let found = [root];
+  for (const part of file.split('/')) {
+    found = found.flatMap((dir) => {
+      try {
+        return readdirSync(dir).filter((name) => name.toLowerCase() === part.toLowerCase()).map((name) => join(dir, name));
+      } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+        throw error; // unreadable is not the same as absent
+      }
+    });
+  }
+  return found.length > 0;
+}
+
+/** Why a line of removed-tests.json is refused. */
+function removedTestProblems(removed, timings, suiteFiles, root = REPO_ROOT) {
+  return Object.entries(removed).flatMap(([file, line]) => {
+    try { assertTimingKeys({ unit: { [file]: 0 } }); } catch { return [`${file}: not a path inside the repository`]; }
+    const { reason, replacedBy } = line ?? {};
+    if (typeof reason !== 'string' || !reason.trim() || (replacedBy !== null && typeof replacedBy !== 'string')) {
+      return [`${file}: the line needs "reason" and "replacedBy" (a test path, or null if the tested code is gone)`];
+    }
+    // Only while the file is still timed: a replacement may itself be moved or deleted later.
+    if (Object.hasOwn(timings, file) && replacedBy !== null && !suiteFiles.has(replacedBy)) {
+      return [`${file}: no blocking suite finds its replacement ${replacedBy}`];
+    }
+    return existsInAnyCase(root, file) ? [`${file}: the file is still there; remove its line`] : [];
+  });
+}
+
+const removedTests = () => JSON.parse(readFileSync(new URL('../removed-tests.json', import.meta.url), 'utf8'));
+
+// Keep the exception checks in the same call as the freshness check, including for committed data.
+function timingFreshnessProblems(timings, suiteFiles, removed, root = REPO_ROOT) {
+  return [
+    ...unfoundTimed(timings, suiteFiles, removed).map(file => `${file}: no blocking suite finds this timed test and no removal entry accounts for it`),
+    ...removedTestProblems(removed, timings, suiteFiles, root),
+  ];
+}
+
 describe('shard-assign — persisted unit timing freshness', () => {
   it('committed unit timing keys match tests discovered in a blocking suite', async () => {
     // A test may move to integration before the bot refresh drops its old unit timing.
-    // Require actual suite discovery: deleted files and files excluded from both still fail.
+    // Require actual suite discovery: deleted files and files excluded from both still fail,
+    // unless the pull request that deleted the test says so in a valid line of removed-tests.json.
     const files = new Set([
       ...await listUnitTestFiles(),
       ...await listTestFiles(REPO_ROOT, 'vitest.integration.config.ts'),
     ]);
-    const unit = loadTimings().unit;
-    expect(Object.keys(unit).filter(file => !files.has(file))).toEqual([]);
+    const removed = removedTests();
+    expect(timingFreshnessProblems(loadTimings().unit, files, removed), 'If this pull request deletes or renames a timed test, '
+      + 'add to scripts/ci/removed-tests.json: "<old path>": {"reason": "<one line>", '
+      + '"replacedBy": "<test that now covers it>"}, with null instead if the tested code is gone.').toEqual([]);
   }, 30_000);
+
+  it.each([
+    ['moved out of the suites', 'off/timed.test.mjs'],
+    ['its test ending dropped', 'tests/timed.mjs'],
+    ['given the browser ending', 'tests/timed.spec.mjs'],
+    ['its test ending dropped inside __tests__', '__tests__/timed.mjs'],
+    ['given an arbitrary name outside the suites', 'off/archive.txt'],
+  ])('stays red for a timed test %s', async (_, renamed) => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-renamed-'));
+    try {
+      for (const dir of ['tests', 'off', '__tests__']) mkdirSync(join(root, dir));
+      symlinkSync(join(REPO_ROOT, 'node_modules'), join(root, 'node_modules'), 'dir');
+      writeFileSync(join(root, 'vitest.config.ts'), 'export default { test: { include: ["tests/*.test.mjs"] } };\n');
+      writeFileSync(join(root, renamed), '');
+      writeFileSync(join(root, 'tests/other.test.mjs'), '');
+      const files = new Set(await listUnitTestFiles(root));
+      const timings = { 'tests/timed.test.mjs': 3, 'tests/other.test.mjs': 1 };
+      expect(timingFreshnessProblems(timings, files, {}, root)).toEqual([
+        'tests/timed.test.mjs: no blocking suite finds this timed test and no removal entry accounts for it',
+      ]);
+      const removed = { 'tests/timed.test.mjs': { reason: 'renamed', replacedBy: renamed } };
+      expect(timingFreshnessProblems(timings, files, removed, root))
+        .toEqual([`tests/timed.test.mjs: no blocking suite finds its replacement ${renamed}`]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('passes a deleted timed test with a discovered replacement, and fails it without a line', () => {
+    const timings = { 'tests/gone.test.mjs': 3 };
+    const line = { 'tests/gone.test.mjs': { reason: 'merged coverage', replacedBy: 'tests/new.test.mjs' } };
+    const files = new Set(['tests/new.test.mjs']);
+    expect(timingFreshnessProblems(timings, files, {})).toEqual([
+      'tests/gone.test.mjs: no blocking suite finds this timed test and no removal entry accounts for it',
+    ]);
+    expect(timingFreshnessProblems(timings, files, line)).toEqual([]);
+  });
+
+  // The bot retires a timing only after the deletion is on main, so null must pass while the test is still timed.
+  it('passes a deleted timed test whose line says the tested code is gone', () => {
+    const line = { 'tests/gone.test.mjs': { reason: 'the code it tested is gone', replacedBy: null } };
+    expect(timingFreshnessProblems({ 'tests/gone.test.mjs': 3 }, new Set(), line)).toEqual([]);
+    // The line stays harmless after the bot has dropped the timing.
+    expect(timingFreshnessProblems({}, new Set(), line)).toEqual([]);
+  });
+
+  it('asks a blocking suite for a named replacement, only while the removed test is still timed', () => {
+    const line = { 'tests/gone.test.mjs': { reason: 'merged', replacedBy: 'tests/new.test.mjs' } };
+    const timed = { 'tests/gone.test.mjs': 3 };
+    expect(timingFreshnessProblems(timed, new Set(['tests/new.test.mjs']), line)).toEqual([]);
+    expect(timingFreshnessProblems(timed, new Set(), line)).toEqual(['tests/gone.test.mjs: no blocking suite finds its replacement tests/new.test.mjs']);
+    expect(timingFreshnessProblems({}, new Set(), line)).toEqual([]);
+  });
+
+  it('does not take an unreadable folder for an absent file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-loop-'));
+    try {
+      symlinkSync('loop', join(root, 'loop'));
+      expect(() => existsInAnyCase(root, 'loop/a.test.mjs')).toThrow(/ELOOP/);
+      expect(existsInAnyCase(root, 'absent/a.test.mjs')).toBe(false);
+      expect(() => timingFreshnessProblems({}, new Set(), {
+        'loop/a.test.mjs': { reason: 'gone', replacedBy: null },
+      }, root)).toThrow(/ELOOP/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a line for a file that is there, without a reason, or outside the repository', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-removed-'));
+    try {
+      mkdirSync(join(root, 'tests'));
+      writeFileSync(join(root, 'tests/here.test.mjs'), '');
+      const problems = (file, line) => timingFreshnessProblems({}, new Set(), { [file]: line }, root);
+      const gone = { reason: 'gone', replacedBy: null };
+      for (const file of ['tests/here.test.mjs', 'Tests/Here.test.mjs']) {
+        expect(problems(file, gone)).toEqual([`${file}: the file is still there; remove its line`]);
+      }
+      for (const line of [null, 'gone', { reason: '  ', replacedBy: null }, { replacedBy: null }, { reason: 'gone' }, { reason: 'gone', replacedBy: 1 }]) {
+        expect(problems('tests/gone.test.mjs', line)).toEqual([expect.stringMatching(/^tests\/gone\.test\.mjs: the line needs "reason" and "replacedBy"/)]);
+      }
+      for (const file of ['../out.test.mjs', '/abs.test.mjs', 'tests/../../out.test.mjs']) {
+        expect(problems(file, gone)).toEqual([`${file}: not a path inside the repository`]);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it('discovers migrated integration tests but rejects deleted or unassigned timing keys', async () => {
     const root = mkdtempSync(join(tmpdir(), 'shard-migration-'));

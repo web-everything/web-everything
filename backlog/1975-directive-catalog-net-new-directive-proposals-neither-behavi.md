@@ -31,3 +31,7 @@ Brainstorm home for directive candidates surfaced under #1963: markup constructs
 
 Full categorized catalog (16 categories, ~90 capabilities, framework prior-art, each tagged built/proposed/net-new
 and 🟢/🟡/🔴 on the tree-shape↔computation line): the [linked report](../reports/2026-06-29-directive-catalog-brainstorm.md).
+
+## Still missing (checked 2026-12-25)
+
+Child decision 1979 open; other catalogued ideas not filed

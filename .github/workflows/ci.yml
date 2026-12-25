@@ -35,9 +35,11 @@ name: CI
 # `ubuntu-latest` runner lets the font/AA stack drift with the image, which is exactly what the -linux
 # baselines are supposed to make reproducible. `npm run check:standards` fails loud if the image tag and
 # the installed Playwright version ever drift apart (scripts/check-standards-rules.mjs, PLAYWRIGHT_CONTAINER
-# _PIN_REQUIRED_FILES). Bump procedure: bump `@playwright/test` in package.json → `npm install` → copy the
-# new resolved version from package-lock.json into the `container: image:` tag here AND in
-# update-visual-baselines.yml (`vX.Y.Z-jammy`) → `npm run check:standards` to confirm lockstep.
+# _PIN_REQUIRED_FILES). Bump procedure: bump `@playwright/test` in package.json → `npm install` → get the new
+# tag's digest from the registry (the request stands above IMAGE_DIGESTS in
+# scripts/__tests__/deploy-security.test.mjs) → write the new `vX.Y.Z-jammy@sha256:<digest>` in all three `image:`
+# lines (two here and one in update-visual-baselines.yml) and in IMAGE_DIGESTS → run `npm run check:standards`
+# (it reads the tags only) and `npx vitest run scripts/__tests__/deploy-security.test.mjs` (the digests).
 
 on:
   push:
@@ -1222,8 +1224,8 @@ jobs:
     # Version-locked Playwright container (#2234): pinned to the exact `@playwright/test` version in
     # package-lock.json so browsers + OS font/AA stack are byte-identical every run, on any host. The
     # image ships chromium pre-installed at this same version, so no separate browser-install step is
-    # needed below (see the removed "Install Playwright chromium" step). Bump this tag in lockstep with
-    # any `@playwright/test` upgrade — `npm run check:standards` fails loud on drift.
+    # needed below (see the removed "Install Playwright chromium" step). Bump this tag AND its digest in lockstep
+    # with any `@playwright/test` upgrade (steps at the top of this file).
     container:
       image: mcr.microsoft.com/playwright:v1.58.1-jammy@sha256:1b52a0833ae13c3bb16f728eec5f9216db29f3cd5eec21a9cbd33e7623723c0e
     steps:

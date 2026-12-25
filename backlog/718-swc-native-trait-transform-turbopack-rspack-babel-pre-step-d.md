@@ -34,3 +34,7 @@ explicit that traits split a different artifact than `<component>`).
 - Neither blocks #715's resolved baseline — each is an additive opt-in on an axis #717/#722 establish.
 - The config-surface question (which strategies a project selects, data-driven) is a Technical
   Configurator domain, not here.
+
+## Still missing (checked 2026-12-25)
+
+Child 1659 (SWC trait plugin) parked

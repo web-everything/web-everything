@@ -31,3 +31,7 @@ token/intent scaffold alone is a **stub**, not a covered target.
   not run this round. Report: [we:reports/2026-07-01-program-parity-loop.md](../reports/2026-07-01-program-parity-loop.md).
   **Next run:** unblock the loader chain (#2026→#2017→#2024), re-measure coverage as flavors render, run the
   front-B target-release sweep.
+
+## Stays open (checked 2026-12-25)
+
+All nine listed children are resolved, but it is marked ongoing and a person would still get parity checks against new releases of the copied design systems (unsure, so keep).

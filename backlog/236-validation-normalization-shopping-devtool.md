@@ -77,3 +77,7 @@ Resolutions of the four "resolve at build time" forks (POC defaults):
 
 Deferred legs spun out: **#282** (re-export) and **#283** (shop, gated on the Technical
 Configurator maturing). Epic resolved down to the shipped `see` devtool.
+
+## Stays open (checked 2026-12-25)
+
+A person would get help choosing lint tools by the checks they want; the see and re-export legs are done but child 283 is still parked.

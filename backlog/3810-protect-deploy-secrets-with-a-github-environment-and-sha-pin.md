@@ -74,3 +74,14 @@ Both proposed repo slices satisfy their tests and live proof, with no production
 - Consider automated Action-pin maintenance separately; verify upstream commit provenance on every update.
 - Track sibling source pinning and shared read-token isolation separately; this card does not solve those distinct trust boundaries (we:../plateau-app/.github/workflows/deploy.yml:28, :37-38).
 - Keep the testing lesson here: a local workflow assertion proves wiring, while remote policy and removal of secret fallbacks require API evidence and controlled negative runs. Do not amend shared agent documentation for this preparation.
+
+## Still missing (checked 2026-12-25)
+
+Deploy workflows pinned and bound to the production environment (we:.github/workflows/deploy.yml:102; https://github.com/chalbert/plateau-app/pull/195; plateau:scripts/deploy-config.test.mjs:230). Missing: WE test for the environment binding and admission checks (we:scripts/__tests__/deploy-security.test.mjs); credential storage move not verified; live proofs.
+
+## Ready to start (2026-12-25)
+
+- Gets: The build fails if someone removes the production environment from the deploy job or weakens the checks that admit a deploy.
+- Files: we:scripts/__tests__/deploy-security.test.mjs, we:.github/workflows/deploy.yml
+- Test: New cases that fail when the environment line or an admission check is removed. The Plateau equivalent is plateau:scripts/deploy-config.test.mjs.
+- Waits for: Nothing for the test. Live proofs and the credential storage move need the operator's environment settings.

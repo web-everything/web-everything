@@ -158,3 +158,7 @@ offline-ish register state), pagination, and fast keyboard-driven flows. Overlap
 3. Per child: **derive the requirements** (source strategy noted in each story), then **scope the
    build** into agent-ready slices.
 4. Revisit the pool (**C, D, F**) once the first apps surface real coverage gaps.
+
+## Stays open (checked 2026-12-25)
+
+A standing program whose committed apps are done, and a person would still get the further apps in its pool (benefits, logistics, hiring, retail) built to expose platform gaps.

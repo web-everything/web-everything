@@ -57,3 +57,7 @@ Audit/grounding: `#635` (resolved, the per-plug matrix report). Test backfill: `
 ## Coverage review 2026-12-24 — remains open
 
 The backlog review does not establish repair of the four unplugged template types. Before claiming that completion, enumerate all four types and map each to a repository-qualified test file, named case and assertion of its rendered result without patching. The other epic acceptance obligations remain open too. Resolution-evidence prevention: #8761.
+
+## Still missing (checked 2026-12-25)
+
+Missing: a without-patching rendered test for the trusted-html template type (unit test only). Parity table, drift gate, MaaS modes and workbench toggle not re-checked. Child 1901 parked.

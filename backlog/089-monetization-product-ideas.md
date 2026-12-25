@@ -273,3 +273,7 @@ White-space tools, each uncovered *because* they need the formal standard:
 - Optional later items: **conformance-case generator** (#868) and **platform impact
   narrator** (#869) — now filed.
 - For the chosen MVP tool, a short productization note as it starts.
+
+## Still missing (checked 2026-12-25)
+
+Children 868, 869, 398 and several decisions resolved; 142, 428, 554 open or parked.

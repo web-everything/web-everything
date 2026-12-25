@@ -1933,6 +1933,7 @@ If a sibling's primary checkout is missing entirely, provision warns and skips t
 - **Directory**: `src/cases/<protocol-id>/`
 - **Naming**: ordered — `01-registry-standard.html`, `02-edge-case.html`.
 - **Format**: raw HTML fragments. ❌ No `<html>`/`<body>`/`div.wrapper`. ✅ Only the directive/component and its direct children.
+- **Running**: a case page says that it is only markup to read unless its path is in `casesThatRun` (`src/cases/cases.11tydata.json`); add the path only when the page works as shown, by itself or with what it loads.
 
 **Mandatory coverage per protocol:**
 1. **Registry Standard** — happy path using valid registry defaults.
@@ -6669,8 +6670,26 @@ suite's median stored timing and still land in exactly one shard.
 
 When moving a test from unit to the blocking integration suite, leave its old unit
 timing to the bot too. Timing freshness checks require discovery in either blocking
-suite until the next refresh removes that unit entry; a deleted test or a file
-excluded from both suites still fails freshness validation.
+suite until the next refresh removes that unit entry; a file excluded from both suites, or a
+deleted test without the line described below, still fails freshness validation.
+
+To delete or rename a timed unit test, add a line to `scripts/ci/removed-tests.json` in the same pull request,
+`"<old path>": {"reason": "<one line>", "replacedBy": "<test that now covers it>"}` (`null` if the tested code is gone),
+and leave the timing list alone. The check refuses a line whose file is still there, lacks either part, leaves the
+repository or, while the old path is still timed, names a replacement that no blocking suite finds. Such a line may stay after the bot drops
+the timing. The merge gate still holds
+a pull request that deletes a test file for a person to look at.
+
+Known limit: a line with `replacedBy: null` also accounts for a timed test renamed out of all suites.
+The check does not prove that the tested code is gone, so a reviewer compares each new line with the renames
+in the diff. `null` has to work while the test is still timed: the bot measures `main` and drops a timing only
+after the deletion has landed. The committed-data freshness check and its regression fixtures use the same combined validator.
+
+The prevention work filed as #8760 requires both a blocking gate for tracked tests
+discovered by no configured suite (unit, integration, soak, browser)
+and a `scanTestTampering` hold for renames from a blocking suite into none. Those broader guards remain
+follow-up work; the merge scanner still does not hold every such rename, and naming a discovered replacement
+does not prove equivalent coverage.
 
 Added and renamed soak tests need neither a shared timing entry nor a timing sidecar
 for PR admission. The scheduled refresh currently updates unit timings and preserves

@@ -60,3 +60,7 @@ This is a vision epic with no single executable acceptance check — same shape 
 resolves the normal way, by every sliced child card resolving (rule: resolve-epic-by-parent-edges). First step
 is slicing: the MVP consolidation slice (the one policy file, no-behavior-change), then the schema/standard
 slice (WE), the engine slice (FUI), and the Plateau settings-UI slice, per the split-backlog-item method.
+
+## Still missing (checked 2026-12-25)
+
+Policy cascade and settings files exist (https://github.com/web-everything/web-everything/pull/4772) and Plateau shows settings (https://github.com/chalbert/plateau-app/pull/310). Missing: children 4689, 4703, 4820, 4841, 5732; no schema or validator slice; no per-run compare of recorded policy.

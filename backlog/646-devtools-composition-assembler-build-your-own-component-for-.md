@@ -35,3 +35,7 @@ then decomposed the epic into:
 one `task` each *after* #667 establishes the pattern. Now carved (2026-06-17): command palette **#856**,
 filter bar **#857**, hovercard **#858**, toolbar **#859**, date-range **#860**. **date-range (#860) needs a
 date primitive (intent) minted first** — verify at build (the #713 temporal-block decision has since resolved).
+
+## Still missing (checked 2026-12-25)
+
+Child 660 is parked; the others are closed (acceptance not re-checked one by one)

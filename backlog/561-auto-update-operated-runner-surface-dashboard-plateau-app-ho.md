@@ -22,3 +22,7 @@ Slice 4 of the #497 ruling (Fork 1 → A — the [constellation-placement](docs/
 Parked 2026-11-22 (plateau ruling, master plan). Unpark when: #554 unparks (hosted runner dashboard).
 
 Not kept open with blockedBy: #554 is its epic parent, so a blockedBy edge on it would deadlock; it stays parked under #554.
+
+## Stays open (checked 2026-12-25)
+
+A person would see the status, gate results and rollbacks of automatic updates once the hosted tier (554) exists.

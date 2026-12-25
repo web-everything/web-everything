@@ -34,3 +34,7 @@ real failure:
 Parked 2026-11-22 (plateau ruling, master plan). Unpark when: the board is mounted in the new shell (plan step PD-BOARD) so the real-route oracle has a final route. Parked, not blockedBy, because the trigger is a plan step.
 
 Acceptance order (audit fix): the failing oracle is the FIRST acceptance item and is not deferred. The real-route conformance check must be written and shown RED against the current `/console-board` before any board remediation (#2834) starts. Only the remaining work (running it on the final route in the new shell, red to green) waits on the PD-BOARD trigger.
+
+## Still missing (checked 2026-12-25)
+
+Test exists and went red then green (https://github.com/chalbert/plateau-app/pull/134, /pull/135; plateau:tests/visual/real-route-fidelity.spec.ts). Missing: run on the final route in the new shell. Parked.

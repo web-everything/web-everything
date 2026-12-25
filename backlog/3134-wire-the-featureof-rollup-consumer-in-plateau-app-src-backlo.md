@@ -3,7 +3,7 @@ bornAs: x5ef2ux
 kind: story
 size: 3
 parent: "2705"
-status: open
+status: resolved
 blockedBy: ["2998"]
 locus: plateau-app
 scope: ["plateau-app:src/backlog-view/"]
@@ -11,6 +11,8 @@ scopeRationale: "Filed sight-unseen from web-everything (never opened plateau-ap
 dateOpened: "2026-08-15"
 preparedDate: "2026-10-02"
 preparedAgainstSha: "09a680ad8c8fd2cffd25cf8a8437a2c33d30d1e1"
+dateResolved: "2026-12-25"
+graduatedTo: none
 tags: [taxonomy, data-model, hierarchy]
 ---
 
@@ -76,3 +78,7 @@ Acceptance requires both passing tests and observed rendered grouping; parser/un
 - Reconcile #2998's open status and mixed declared scope against its delivered WE work in a separately authorized change; do not silently clear this card's blocker.
 - Review #2733's baseline prerequisites separately after consumer delivery; do not claim automatic human acceptance.
 - Testing lesson: ancestry must use the complete response even when the displayed set is filtered; a pure helper test cannot catch a renderer passing the wrong collection. Keep that regression in the mounted/list tests, not shared agent documentation.
+
+## Built (checked 2026-12-25)
+
+Grouping the backlog by feature is in plateau:src/backlog-view/backlog-view.ts:463 and :553, merged in chalbert/plateau-app PR 198 on 2026-10-03.

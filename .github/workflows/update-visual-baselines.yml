@@ -29,8 +29,11 @@ name: Update visual baselines (linux)
 # Runs inside the same version-locked `mcr.microsoft.com/playwright:vX.Y.Z-jammy` container as the
 # ci.yml `visual` job (#2234) — the refresh MUST render on the exact same pinned image the check compares
 # against, or a baseline regenerated here could still fail `check:visual` in CI. Bump procedure: bump
-# `@playwright/test` in package.json → `npm install` → copy the new resolved version into the
-# `container: image:` tag here AND in ci.yml (`vX.Y.Z-jammy`) → `npm run check:standards` confirms lockstep.
+# `@playwright/test` in package.json → `npm install` → get the new tag's digest from the registry (the request
+# stands above IMAGE_DIGESTS in scripts/__tests__/deploy-security.test.mjs) → write the new
+# `vX.Y.Z-jammy@sha256:<digest>` in all three `image:` lines (this one and two in ci.yml) and in IMAGE_DIGESTS →
+# run `npm run check:standards` (it reads the tags only) and
+# `npx vitest run scripts/__tests__/deploy-security.test.mjs` (the digests). The digest decides what runs.
 
 on:
   workflow_dispatch:

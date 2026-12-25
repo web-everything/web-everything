@@ -100,3 +100,7 @@ field, not this list (it can go stale).
 **Deferred (still described above, not yet scaffolded):** phase 3 (per-person codes), phase 4
 (send code + associate email), phase 5 (maybe a real login — overlaps #181). Unblocking action:
 ship #1135 + #1137, then `/slice` #1104 again.
+
+## Still missing (checked 2026-12-25)
+
+Gated preview is deployed; missing public go-live, analytics (1138), later phases and 2130

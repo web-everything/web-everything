@@ -22,3 +22,7 @@ Case 10 declarative-HTML deep STRUCTURAL nesting is UNMET: the structural mechan
 - **D — moveBefore state-preserving moves** (⟵ C) — reorder reused nodes atomically.
 - **E — SSR & hydration of comment regions** — *deferred*: no SSR surface exists in FUI to ground seams;
   design-gated child epic, a future `/slice` candidate once an SSR-of-comment-regions spike lands.
+
+## Still missing (checked 2026-12-25)
+
+Only child 2069 (server rendering of regions) is open

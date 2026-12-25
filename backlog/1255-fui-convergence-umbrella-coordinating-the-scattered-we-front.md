@@ -31,3 +31,7 @@ WE imports no vendored block/runtime that FUI owns; the plugs runtime is single-
 ## Open structural decision
 
 Whether to **re-parent** the open facet epics under this umbrella (true parent edges) or keep the by-reference map above is now a standalone card: **[#1281](/backlog/1281-re-parent-the-fui-convergence-facet-epics-under-1255-or-keep/)** — de-buried here once its blocker [#487](/backlog/487-migrate-backlog-schema-to-single-kind-axis-per-466-ruling/) (`kind`-axis migration) resolved 2026-06-20. The 2026-06-20 [split analysis](/reports/2026-06-20-1255-split-analysis.md) found #1255 itself does not split — its decomposition already exists as the facet epics above; #1281 is the only actionable structural seam.
+
+## Still missing (checked 2026-12-25)
+
+Missing: 777 still open, WE block copies remain (see 1245), 746 open.
