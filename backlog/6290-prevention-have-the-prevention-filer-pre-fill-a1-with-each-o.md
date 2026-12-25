@@ -41,3 +41,11 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Review 2026-12-24 — pre-filling remains unproven
+
+This card stays open. A validator test that rejects acceptance placeholders does not demonstrate that the prevention filer generates a separate `[A#]` line for each owed guard, and is not resolution evidence for that behavior.
+
+Before resolving the pre-filling work, add the planned case "pre-fills A1 with each required command" in we:scripts/__tests__/review-set-label.approval-prevention-filing.test.mjs. Exercise the filer with multiple owed guards and inspect the generated card: each guard's required command must appear in its own acceptance item, in order, with no acceptance placeholder. This is a planned test, not an observed implementation or passing result.
+
+The requested deterministic resolution-evidence check is tracked on #6955, including the distinction between generation and rejection evidence.

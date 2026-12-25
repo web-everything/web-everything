@@ -16,7 +16,7 @@ MED priority hint. ## (held 2026-10-26 03:56 ET) prototype-load rejects the daem
 
 ## Acceptance
 
-- [A1] **Executable** — TODO: a command that fails before this item lands and passes after.
+- [A1] **Executable** — Run the focused suite in we:scripts/operations/__tests__/prototype-load-daemon-keys.test.mjs from the WE checkout. The clone-folder, event-label and shipped-alias cases mapped below must return the expected canonical daemon identity.
 
 Hint: a card that loosens a refusal needs two Must lines — what happens on error (refuse), and every input kind besides source code (docs, config, data) that the loosening must still treat cautiously.
 
@@ -40,4 +40,12 @@ One line per class: either the handling, or `n/a: <why>`.
 
 ## Resolved 2026-12-24 (backlog review)
 
-The loader accepts clone names, labels and aliases: we:scripts/operations/__tests__/prototype-load-daemon-keys.test.mjs "resolves the watchdog label code to drain through the shipped alias" (event name), and "maps watchdog label %s to %s", case wev-review-daemon to review (clone folder name).
+The resolution evidence maps each accepted input form to an existing named test in we:scripts/operations/__tests__/prototype-load-daemon-keys.test.mjs:
+
+| Acceptance input form | Named test and case | Observable assertion |
+| --- | --- | --- |
+| Clone folder name | "maps watchdog label %s to %s", case `wev-review-daemon` → `review` | `resolveDaemonKey(config.daemons, config.daemonAliases, 'wev-review-daemon')` equals `{ key: 'review' }`. |
+| Watchdog event label | "resolves the watchdog label wev-pass-readers" | `resolveDaemonKey(config.daemons, config.daemonAliases, 'wev-pass-readers')` equals `{ key: 'pass-readers' }`. |
+| Shipped alias | "resolves the watchdog label code to drain through the shipped alias" | `resolveDaemonKey(config.daemons, config.daemonAliases, 'code')` equals `{ key: 'drain' }`. |
+
+These are the concrete shipped names addressed by this card; arbitrary clone basenames are not promised to resolve. The requested completeness check for enumerated input forms is tracked on #6955.

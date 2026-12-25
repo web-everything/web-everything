@@ -4,7 +4,7 @@ kind: story
 size: 3
 parent: "4075"
 status: open
-scope: ["we:backlog/5745-drain-no-merge-while-a-fix-or-ci-heal-claim-is-live.md"]
+scope: ["we:backlog/5745-drain-no-merge-while-a-fix-or-ci-heal-claim-is-live.md", "we:scripts/backlog.mjs", "we:scripts/check-standards-rules.mjs", "we:scripts/__tests__/"]
 dateOpened: "2026-10-23"
 tags: []
 ---
@@ -40,3 +40,24 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Also raised by PR #7983 — resolution coverage
+
+The changes-requested review of web-everything/web-everything#7983, posted 2026-12-25T02:41:57Z, owes both guards below. This card remains open; these checks and test cases are planned, not implemented.
+
+1. Finding 1, #6290: require resolution evidence to map every acceptance behavior to a repository-qualified test file, an existing named case and its observable assertion; mechanically reject incomplete mappings. A rejection test does not establish card generation or acceptance pre-filling.
+2. Finding 2, #7935: require separate mappings for every enumerated input form, including clone-folder names, event labels and aliases. Run a deterministic completeness check before resolution; a label or alias mapping cannot stand in for an omitted clone-name case.
+
+### Planned acceptance-to-test mappings for these guards
+
+All cases below belong in the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs. The future implementation must wire the shared check into both the resolution command and standards validation, so direct status edits also fail validation.
+
+| Behavior | Planned named case | Observable assertion |
+| --- | --- | --- |
+| Every behavior has complete resolution evidence | "rejects incomplete resolution evidence: %s" | Independently omit a behavior ID, repository-qualified file, named case or observable assertion; assert refusal naming the missing field and behavior. |
+| Generation evidence reaches the producer | "rejection evidence cannot resolve pre-filling" | A #6290 fixture containing only a placeholder-rejection case refuses with pre-filling identified as uncovered; a fixture mapping a producer case that checks the generated acceptance items passes. |
+| Every enumerated input form is covered | "rejects an unmapped input form: %s" | Remove clone-folder, event-label and alias rows independently from a #7935 fixture; each omission refuses and identifies that input form. Complete rows assert the resolved daemon identity. |
+| Resolution requires observed tests | "planned or missing cases cannot resolve a card" | Explicitly planned cases, nonexistent files and absent named cases refuse resolution; complete mappings to existing cases pass the completeness check. Planned mappings may still describe open work. |
+| Both resolution entry paths enforce the check | "resolution command and standards reject incomplete mappings" | On temporary card fixtures, the resolution command refuses before changing status, and standards validation rejects a directly edited resolved card with the same missing mapping. |
+
+Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs as a focused unit suite from the WE checkout when implementing these guards. A passing completeness check establishes mapping completeness; reviewers must still inspect the cited assertions and execution evidence before accepting a behavioral claim.
