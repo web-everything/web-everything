@@ -3,10 +3,7 @@ bornAs: xjnkr8p
 kind: story
 size: 8
 parent: "2705"
-status: parked
-parkedReason: maturityGated
-maturityTrigger: "adoptionSignal: a screen or a report needs a kind above epics (look again by 2027-03-01)"
-dateParked: "2026-12-25"
+status: open
 dateOpened: "2026-08-08"
 tags: [backlog, taxonomy, data-model, hierarchy, tooling]
 scope:
@@ -59,6 +56,6 @@ Plus the rollup consumer: `featureOf(epic)` = nearest `kind: feature` ancestor a
   `check:readiness -- --select` Tier A.
 - The rollup groups epics by nearest feature ancestor, with feature-less epics in Unassigned.
 
-## Parked (2026-12-25)
+## Unparked (2026-12-25)
 
-The redrawn feature screen needs no kind above epics in any step. Look at it again when a screen or a report needs one, 2027-03-01 at the latest.
+The proposal to park this was withdrawn: it is the way to the ratified feature tier. The redrawn feature screen does not wait for it.

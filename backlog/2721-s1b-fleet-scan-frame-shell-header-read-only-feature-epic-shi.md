@@ -5,7 +5,7 @@ size: 5
 parent: "2705"
 status: open
 blockedBy: ["2717"]
-scope: ["plateau-app:src/feature-tracker/mount.ts", "plateau-app:src/feature-tracker/mount.test.ts", "plateau-app:src/feature-tracker/feature-tracker.css", "plateau-app:src/feature-tracker/scan.ts", "plateau-app:src/feature-tracker/scan.test.ts", "plateau-app:src/feature-tracker/scan.css", "plateau-app:src/feature-tracker/data.ts", "plateau-app:src/feature-tracker/data.test.ts", "plateau-app:src/main.ts", "plateau-app:index.html"]
+scope: ["plateau-app:src/feature-tracker/mount.ts", "plateau-app:src/feature-tracker/mount.test.ts", "plateau-app:src/feature-tracker/feature-tracker.css", "plateau-app:src/feature-tracker/scan.ts", "plateau-app:src/feature-tracker/scan.test.ts", "plateau-app:src/feature-tracker/scan.css", "plateau-app:src/feature-tracker/data.ts", "plateau-app:src/feature-tracker/data.test.ts", "plateau-app:src/main.ts", "plateau-app:index.html", "plateau-app:src/feature-tracker/read-model.ts", "plateau-app:src/feature-tracker/read-model.test.ts", "plateau-app:src/plateau/types/backlog/"]
 dateOpened: "2026-07-27"
 tags: []
 ---
@@ -94,7 +94,7 @@ Single slice, lands as its own PR — small enough to land in one piece (10 file
 
 ## Step of the redrawn feature screen (2026-12-25): 1 of 4, how far and what holds it
 
-The "By topic" tab of Backlog becomes "Features": a list and a feature page. Until `kind: feature` exists (2691, 2998), a feature is any item with parts; this is an interim reading, wider than the epics 2705 names, and does not change the ratified rule. This step also takes the demands of 2718 (all of them except the forecast, which is step 3: one source of numbers and the bottleneck id) and of 2726 (the part rollup), as written in backlog/2718 and backlog/2726, where the new shell does not already provide them. Dropped items are shown apart from finished ones (status closed against resolved). The date reads "No basis yet". Check: finished + dropped + left = all parts, and the groups add up to the total. Its one prerequisite, 2717 (inherited from 2718), is resolved; it waits only for its place after the live pages and Reports.
+The "By topic" tab of Backlog becomes "Features": a list and a feature page. Until features are marked, the rows are the open epics with parts (2705 allows this interim, "feature≈epic"; the ratified rule of 2691 is unchanged). An epic inside another epic has its own row and names its parent. A total over features counts each item once, never the sum of the rows. Other items with parts get no row; those with no epic above them are counted in one line, "Not under an epic". Once features are marked, group by the nearest one and put the rest under "Unassigned". This step also takes the demands of 2718 (all of them except the forecast, which is step 3: one source of numbers and the bottleneck id) and of 2726 (the part rollup), as written in backlog/2718 and backlog/2726, where the new shell does not already provide them. Dropped items are shown apart from finished ones (status closed against resolved). The date reads "No basis yet". Check: finished + dropped + left = all parts, and the groups add up to the total. Its one prerequisite, 2717 (inherited from 2718), is resolved; it waits only for its place after the live pages and Reports.
 
 ## Checks this step keeps
 

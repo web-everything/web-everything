@@ -5,7 +5,7 @@ size: 3
 parent: "2705"
 status: open
 blockedBy: ["2721", "2688"]
-scope: ["plateau-app:src/feature-tracker/markers-filmstrip.ts", "plateau-app:src/feature-tracker/markers-filmstrip.css"]
+scope: ["plateau-app:src/feature-tracker/markers-filmstrip.ts", "plateau-app:src/feature-tracker/markers-filmstrip.css", "plateau-app:src/feature-tracker/markers-filmstrip.test.ts", "plateau-app:src/feature-tracker/markers-shiplog.ts", "plateau-app:src/feature-tracker/markers-shiplog.css", "plateau-app:src/feature-tracker/markers-shiplog.test.ts"]
 dateOpened: "2026-07-27"
 tags: []
 ---
