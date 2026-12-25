@@ -102,7 +102,7 @@ import { CONSTELLATION_REPOS, PENDING_REPOS } from './constellation-repos.mjs';
 export const PROBE_TEST_RUN = `env ${Object.keys(laneGitHardeningEnv({})).filter((name) => !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name)).map((name) => `-u ${name}`).join(' ')} npx vitest run <test file>`;
 const PROBE_TEST_RUN_WHY = 'Always start tests with this line; the git protections would change what they see.';
 
-/** Agent Git calls keep the repository's own pre-commit/pre-push guards. Only scratch checkouts disable hooks. */
+/** Agent Git calls keep the repository's own pre-commit/pre-push guards. Only the recipe lines that write a scratch index name their own hooks path. */
 function reviewerGitEnv(env) {
   const out = laneGitHardeningEnv(scrubInheritedGitEnv(env));
   const count = Number(out.GIT_CONFIG_COUNT);
@@ -151,7 +151,7 @@ offset=$(printf '%s' "$T/" | wc -c); offset=$((offset + 1))
 state() {
   h=$(git -C "$T" rev-parse HEAD) || return 1
   [ "$h" = "$H" ] || return 1
-  s=$(git -C "$T" status --porcelain --untracked-files=all) || return 1
+  s=$(git -C "$T" -c core.hooksPath=/dev/null status --porcelain --untracked-files=all) || return 1
   i=$(git -C "$T" ls-files --others --ignored --exclude-standard --directory) || return 1
   printf '%s\n' "$h"
   if [ -n "$i" ]; then
@@ -303,7 +303,7 @@ export const PROBE_COPIED_TREE_RULE = [
   'more copies to run tests side by side, and do not clone or fetch. From the checkout you started in, run these, with',
   'the full head commit:',
   '`mkdir "$TMPDIR/tree.lock" 2>/dev/null || { [ -d "$TMPDIR/tree.lock" ] && echo "STOPPED: tree.lock is there, a copy is running or was cut off" || echo "STOPPED: tree.lock could not be made in the scratch folder"; false; } && { [ -e "$TMPDIR/tree" ] || { [ ! -L "$TMPDIR/tree" ] && [ ! -e "$TMPDIR/tree.part" ] && [ ! -L "$TMPDIR/tree.part" ] && [ -d .git ] && [ ! -L .git ] && [ -z "$(git config --get core.worktree)" ] && cp -c -R . "$TMPDIR/tree.part" && mv "$TMPDIR/tree.part" "$TMPDIR/tree"; }; r=$?; rmdir "$TMPDIR/tree.lock"; [ "$r" = 0 ]; }`',
-  `\`${inOwnTree('$TMPDIR/tree', 'git -C "$TMPDIR/tree" update-index -q --refresh; git -C "$TMPDIR/tree" -c core.hooksPath=/dev/null checkout --quiet --force --detach --no-recurse-submodules <head commit> && git -C "$TMPDIR/tree" status --porcelain')}\``,
+  `\`${inOwnTree('$TMPDIR/tree', 'git -C "$TMPDIR/tree" -c core.hooksPath=/dev/null update-index -q --refresh; git -C "$TMPDIR/tree" -c core.hooksPath=/dev/null checkout --quiet --force --detach --no-recurse-submodules <head commit> && git -C "$TMPDIR/tree" -c core.hooksPath=/dev/null status --porcelain')}\``,
   '`for r in frontierui webeverything; do [ ! -d "../$r" ] || [ -e "$TMPDIR/$r" ] || ln -sn "$(cd "../$r" && pwd -P)" "$TMPDIR/$r"; done`',
   'The copy shares its disk space with the checkout, node_modules included, so install nothing. Files that status lists',
   'were already in the checkout and are not part of the PR. The frontierui and webeverything links lead to the real',

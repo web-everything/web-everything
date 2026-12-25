@@ -199,7 +199,7 @@ describe('PR-bound juror probe directories', () => {
     for (const text of ['git clone', 'review-copy', 'probe.sh', 'rm -']) expect(judge.PROBE_COPIED_DIR_RULE).not.toContain(text);
   });
   it('the copied-tree folder rule is pinned, byte for byte', () => {
-    expect(crypto.createHash('sha256').update(judge.PROBE_COPIED_DIR_RULE).digest('hex')).toBe('32a0cf2735144a0ad61751d623e68bb0b842b821ca70dc5780a44d073e79520e');
+    expect(crypto.createHash('sha256').update(judge.PROBE_COPIED_DIR_RULE).digest('hex')).toBe('1c20878456d645c25af0a703fe1a04a133b3a1ae0958d731d8f971fa1ad63d28');
   });
   it.each([CONSTELLATION_REPOS.we.slug, ...others])('scratch-tree reviewer %s clears inherited Git repository overrides', async (probeRepo) => {
     const overrides = {
@@ -341,18 +341,24 @@ describe('PR-bound juror probe directories', () => {
       expect(must(back)).toBe('');
       expect(must(run)).toBe('good');
     });
-    it('only the forced checkout disables a scratch post-checkout hook', () => {
+    it('the printed lines run no hook of the scratch tree; a git call of your own still does', () => {
       prepare();
-      const marker = join(temp, 'checkout-hook-ran');
+      const marker = (name) => join(temp, `${name}-ran`);
+      const names = ['post-checkout', 'post-index-change'];
       mkdirSync(tree('.githooks'));
-      writeFileSync(tree('.githooks', 'post-checkout'), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+      for (const name of names) writeFileSync(tree('.githooks', name), `#!/bin/sh\ntouch '${marker(name)}'\n`, { mode: 0o755 });
       must('git -C "$TMPDIR/tree" config core.hooksPath .githooks');
-      must(back);
-      expect(fs.existsSync(marker)).toBe(false);
-      must(fallback);
-      expect(fs.existsSync(marker)).toBe(false);
+      // A new file time makes the next refresh write the index.
+      let time = 1_000_000;
+      const stale = () => { time += 1000; fs.utimesSync(tree('app.mjs'), time, time); };
+      for (const line of [back, fallback]) {
+        stale(); must(line);
+        expect(names.filter((name) => fs.existsSync(marker(name)))).toEqual([]);
+      }
+      stale(); must('git -C "$TMPDIR/tree" status --porcelain');
+      expect(fs.existsSync(marker('post-index-change'))).toBe(true);
       must(`git -C "$TMPDIR/tree" checkout --quiet --detach '${head}'`);
-      expect(fs.existsSync(marker)).toBe(true);
+      expect(fs.existsSync(marker('post-checkout'))).toBe(true);
     });
     it('a failed Git metadata link scan refuses the checkout', () => {
       prepare();
@@ -515,7 +521,7 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
     await judge.judgeSpawn(request);
     expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_DIR_RULE);
     expect(judge.PROBE_DIR_RULE).toBe("Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp.\n\n" + judge.PROBE_ONE_TREE_RULE);
-    expect(crypto.createHash('sha256').update(judge.PROBE_DIR_RULE).digest('hex')).toBe('4d9e0c51974e1d4416ccc5687e40a1db9f189432ec54720cb50f105924e3e69e');
+    expect(crypto.createHash('sha256').update(judge.PROBE_DIR_RULE).digest('hex')).toBe('20bde2d45464b1af8285f8b67b102dec4fc7000f6ddb21d287102798e19605d1');
   });
   it('another repository whose folder cannot be made runs as without one, with the reason logged', async () => {
     const probeRepo = CONSTELLATION_REPOS['plateau-app'].slug;
@@ -819,6 +825,19 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
         { cwd: tree, env: laneGitHardeningEnv(env) });
       expect(result.status, result.stdout + result.stderr).toBe(1);
       expect(result.stdout).toContain('TESTS ENDED (e1): exit 1');
+    });
+    it('no command of the script runs a hook of the scratch tree; a git call of your own still does', () => {
+      const marker = join(root, 'index-hook-ran');
+      writeFileSync(join(tree, '.git/hooks/post-index-change'), `#!/bin/sh\n: > '${marker}'\n`, { mode: 0o755 });
+      // A new file time makes the next refresh write the index.
+      let time = 1_000_000;
+      const stale = () => { time += 1000; fs.utimesSync(join(tree, 'file.txt'), time, time); };
+      for (const command of [['save'], ['check'], ['start', 'e1'], ['end', 'e1', '0'], ['back'], ['check']]) {
+        stale(); ok(...command);
+        expect(fs.existsSync(marker), command.join(' ')).toBe(false);
+      }
+      stale(); gitAt(tree, 'status', '--porcelain');
+      expect(fs.existsSync(marker)).toBe(true);
     });
     it('a tree that was swapped for a link to another checkout is refused by every command, and that checkout stays', () => {
       saved();
@@ -1171,7 +1190,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
       M7: ['"$T.clean"', '"$TMPDIR/tree.clean"'],
       M8: ["[ -s \"$T.clean\" ] || dirty 'no saved clean state'", '[ -s "$T.clean" ] || { S=$(state); printf \'%s\\n\' "$S" > "$T.clean"; }'],
       M9: ['printf \'%s -> %s\\n\' "$p" "$t"', 'printf \'%s\\n\' "$p"'],
-      M10: ['s=$(git -C "$T" status --porcelain --untracked-files=all) || return 1', 's=$(git -C "$T" status --porcelain --untracked-files=all)'],
+      M10: ['s=$(git -C "$T" -c core.hooksPath=/dev/null status --porcelain --untracked-files=all) || return 1', 's=$(git -C "$T" -c core.hooksPath=/dev/null status --porcelain --untracked-files=all)'],
       M11: ['case "$3" in 0|1) ;; *) no \'only exit code 0 or 1 can come from finished tests, so there is no run to end\' ;; esac', 'case "$3" in 0|1|97) ;; *) no \'only exit code 0 or 1 can come from finished tests, so there is no run to end\' ;; esac'],
       M12: ['log "$C ok"', 'log "check ok"'],
     };
@@ -1208,7 +1227,7 @@ printf '%s\\n' '2026-12-01T20:00:00Z'
         fs.symlinkSync(join(root, 'other-deps'), join(tree, 'node_modules')); guarantee = () => refused('check');
       } else if (id === 'M10') {
         fs.unlinkSync(join(tree, 'node_modules')); saved();
-        shim('git', '#!/bin/sh\ncase "$3" in status) exit 1 ;; esac\nexec /usr/bin/git "$@"\n');
+        shim('git', '#!/bin/sh\ncase "$5" in status) exit 1 ;; esac\nexec /usr/bin/git "$@"\n');
         guarantee = () => refused('check');
       } else if (id === 'M11') {
         saved(); ok('start', 'e1'); guarantee = () => refused('end', 'e1', '97');
@@ -1337,7 +1356,7 @@ exec /bin/mkdir "$@"
         if (scenario === 'lock') mkdirSync(join(scratch, 'probe.lock'));
         else if (scenario === 'lost-log') fs.unlinkSync(join(scratch, 'probe.log'));
         else if (scenario === 'unreadable-log') shim('tail', '#!/bin/sh\nexit 1\n');
-        else if (scenario === 'partial-state') shim('git', '#!/bin/sh\n/usr/bin/git "$@"\nif [ "$3" = status ]; then printf "?? other-link\\n"; fi\n');
+        else if (scenario === 'partial-state') shim('git', '#!/bin/sh\n/usr/bin/git "$@"\nif [ "$5" = status ]; then printf "?? other-link\\n"; fi\n');
         else if (scenario === 'retargeted') {
           fs.unlinkSync(join(tree, 'node_modules')); fs.symlinkSync(join(root, 'home'), join(tree, 'node_modules'));
         } else if (scenario === 'saved-state') {
