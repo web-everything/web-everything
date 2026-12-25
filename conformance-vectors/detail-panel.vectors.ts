@@ -66,6 +66,12 @@ const unsaved = [
     { asked: 1, asking: false, shown: '5', addressRecord: '5', currentRow: '5', noteText: 'old note', stepsAdded: 1 }),
   graded('unsaved/navigation-outcomes/link-keep', 'DP-7, DP-4', [...typed(390), follow, keep],
     { ...kept, stepsAdded: 1, entriesAdded: 1 }),
+  ...([['row-keep-then-close', 1400, choose('5')], ['link-keep-then-close', 390, follow]] as const).map(([name, width, leaving]) =>
+    graded(`unsaved/navigation-outcomes/${name}`, 'DP-7', [...typed(width), leaving, keep, close('Close')],
+      { asked: 2, asking: true, shown: '2', noteText: 'new words' })),
+  ...([['escape-keep-then-close', 1400, 'Escape'], ['beside-keep-then-close', 390, 'beside']] as const).map(([name, width, using]) =>
+    graded(`unsaved/navigation-outcomes/${name}`, 'DP-7, DP-5', [...typed(width), close(using), keep, close('Close')],
+      { asked: 2, asking: true, shown: '2', noteText: 'new words' })),
   graded('unsaved/navigation-outcomes/link-discard', 'DP-7, DP-4', [...typed(390), follow, discard],
     { asked: 1, asking: false, shown: '3', addressRecord: '3', stepsAdded: 2 }),
   graded('unsaved/navigation-outcomes/back-keep', 'DP-7', [...typed(390), back, keep], kept),
@@ -189,20 +195,20 @@ const addresses = [
 
   ...([['with-a-key', 'new-tab'], ['with-the-middle-button', 'middle']] as const).map(([name, using]) =>
     graded(`address/new-tab/${name}`, 'DP-3', [page(1400), choose('2', using)],
-      { ...listOnly, stepsAdded: 0, newTab: '2' })),
+      { ...listOnly, stepsAdded: 0, newTab: '2', newTabAddress: '2' })),
 
   graded('address/filter-survives-close-and-back/close', 'DP-5', [page(1400), choose('2'), filtered, close('Close')],
-    { ...listOnly, ...keptFilter }),
+    { ...listOnly, ...keptFilter, restKept: true }),
   graded('address/filter-survives-close-and-back/escape', 'DP-5', [page(1400), choose('2'), filtered, close('Escape')],
     { ...listOnly, ...keptFilter }),
   graded('address/filter-survives-close-and-back/back', 'DP-5', [page(1400), choose('2'), filtered, back],
-    { ...listOnly, ...keptFilter }),
+    { ...listOnly, ...keptFilter, restKept: true }),
   graded('address/filter-survives-close-and-back/close-after-a-link', 'DP-5',
-    [page(1400), choose('2'), follow, filtered, close('Close')], { ...listOnly, ...keptFilter }),
+    [page(1400), choose('2'), follow, filtered, close('Close')], { ...listOnly, ...keptFilter, restKept: true }),
   graded('address/filter-survives-close-and-back/back-after-a-link', 'DP-5',
-    [page(1400), choose('2'), follow, filtered, back], { ...at('2'), ...keptFilter }),
+    [page(1400), choose('2'), follow, filtered, back], { ...at('2'), ...keptFilter, restKept: true }),
   graded('address/filter-survives-close-and-back/close-from-a-shared-address', 'DP-5',
-    [page(1400, { record: '7' }), filtered, close('Close')], { ...listOnly, ...keptFilter }),
+    [page(1400, { record: '7' }), filtered, close('Close')], { ...listOnly, ...keptFilter, restKept: true }),
 ];
 
 /** DP-4, and DP-5 across a reload: what the history holds. Steps are counted by going back. */
@@ -275,6 +281,10 @@ const closings = [
   ]),
   graded('closing/press-beside/after-a-link-shows-the-list', 'DP-5', [page(390), choose('2'), follow, close('beside')], toList),
   graded('closing/press-beside/in-a-drawer-shows-the-list', 'DP-5', [page(900), choose('2'), close('beside')], toList),
+  graded('closing/escape-focus-states/leaves-no-step', 'DP-5', [page(1400), choose('2'), close('Escape'), back],
+    { onPageBefore: true }),
+  graded('closing/close-control/pane-leaves-no-step', 'DP-5', [page(1400), choose('2'), close('Close'), back],
+    { onPageBefore: true }),
   graded('closing/escape-focus-states/in-the-container', 'DP-5', [page(1400), choose('2'), focus('between'), close('Escape')], at('2')),
 ];
 
@@ -431,6 +441,9 @@ const element = [
     { onPageBefore: true }),
   api('methods-and-row-refresh/close-after-a-link', 'close(), DP-5', [page(390), choose('2'), follow, call('close')],
     { shown: null, openId: null, addressRecord: null, onPageBefore: false }),
+  ...([['close-asks-first', 390, call('close')], ['open-asks-first', 1400, call('open', { id: '5' })]] as const).map(
+    ([name, width, asks]) => api(`methods-and-row-refresh/${name}`, 'close(), open(), DP-7',
+      [...typed(width), asks], { asked: 1, asking: true, shown: '2', noteText: 'new words' })),
   api('methods-and-row-refresh/mark-row', 'markRow(), DP-10', [page(1400), choose('2'), { do: 'redraw-list' }, call('markRow')],
     { currentRow: '2' }),
 

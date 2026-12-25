@@ -37,7 +37,8 @@ each numbered record holds a text field `Tool`. The two `Tool` fields use `Esc` 
 key handler calls `preventDefault()` for it, and does nothing to the panel. When the reader changes `Filter`, the page
 writes its words into the query of the address, as `q`, by replacing the current history entry, keeping the entry's
 state and the fragment.
-It adds no entry, hides no row, and reads `q` only when it loads.
+It adds no entry, hides no row, and reads `q` only when it loads. For these cases the address of the list page has the
+path `/app/list` and the query word `view=all`, which the page neither reads nor changes.
 
 The driver's author declares these before the run, and reports them with the result:
 
@@ -60,7 +61,9 @@ The driver's author declares these before the run, and reports them with the res
   read.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
-  failed read, before it reads a key.
+  failed read, before the next step and before it reads a key. With a part that doesn't stop,
+  `loading/failure-and-retry/retry-shows-the-record` is run and can fail, but a pass does not show that the control
+  works: the part can read the record by itself once reads are answered again.
 - `browserBox`: whether the question is the browser's own box. The page cannot be read under it, so the driver counts
   and answers it through the browser, and says which of its two answers discards. For a case that ends with the question
   up, it reads `asked` and `asking`, keeps editing, and then reads the other keys. The cases
@@ -127,8 +130,8 @@ The driver's author declares these before the run, and reports them with the res
   not been run. Then scroll over the panel as a reader does (wheel or touch, not by script) to the end of the content,
   and then three more turns of one window height each.
 
-A record's row that a case needs out of sight is checked to be out of sight before the first step, row `14` included; if
-it is in sight, the case has not been run.
+A record's row that a case needs out of sight is checked to be out of sight right after `render`, before the next step,
+row `14` included; if it is in sight, the case has not been run.
 
 **For the cases of DP-2 and DP-8.** The page has a button `Between`, inside what holds the list and the panel, in
 neither of them. It can remove a row from the list, or all rows, and then tells the part that the list is drawn again
@@ -232,7 +235,9 @@ entries that hold, in the expected list's order.
 A case that has not been run is reported as not run, with the reason. It never counts as passed.
 
 Where a case expects a step to close the panel (by a control, a key, a call or Back), the driver checks before that step
-that the panel showed a record. If it did not, the case has failed.
+that the panel showed a record. If it did not, the case has failed. The one exception is a `close` that follows an
+earlier `close` of the same case: with no panel, or no Close control, the driver does nothing there, goes on, and reads
+the keys.
 
 | Key | The driver returns |
 |---|---|
@@ -272,6 +277,8 @@ that the panel showed a record. If it did not, the case has failed.
 | `saysNoValue` | whether the panel says in words that there is no value (a person reads the words once). The panel says it itself, also where a badge with an empty label would draw nothing. Words for not known or hidden do not count |
 | `fragment` | the fragment of the address, without the `#`; empty when there is none |
 | `newTab` | the id of the record that the panel of a newly opened tab shows, or `null` when no tab was opened or it shows none |
+| `newTabAddress` | the id of the record that the address of that tab names, read after the wait that follows every step, or `null` |
+| `restKept` | whether the path of the address and the query word `view` are as they were when the list was opened |
 | `listDrawn` | whether the list and its rows are on the page |
 | `filterInList`, `filterInAddress` | what the `Filter` field holds; `q` in the query of the address, or `null` |
 | `backControl` | whether the panel has, in sight, a control that leads to the record before |
@@ -642,6 +649,23 @@ As above.
 | a page opened on a record's address shows the list alone | `forms/coverage-and-sheet-height/short-record` | `shown` |
 | the part does not ask, and takes the record away | `small/keyboard-table-and-reduced-motion/narrow-question` | `asking` |
 
+### Cases added after review
+
+As above.
+
+| Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
+|---|---|---|
+| keeping forgets that the text is unsaved | `unsaved/navigation-outcomes/row-keep-then-close`, `unsaved/navigation-outcomes/link-keep-then-close`, `unsaved/navigation-outcomes/escape-keep-then-close`, `unsaved/navigation-outcomes/beside-keep-then-close` | `asked`, `asking`, `shown`, `noteText` |
+| the address is written again from the filter and the record alone | `address/filter-survives-close-and-back/close`, `address/filter-survives-close-and-back/back`, `address/filter-survives-close-and-back/close-after-a-link`, `address/filter-survives-close-and-back/back-after-a-link`, `address/filter-survives-close-and-back/close-from-a-shared-address` | `restKept` |
+| a page opened on a record's address takes the record out of it | `address/new-tab/with-a-key`, `address/new-tab/with-the-middle-button` | `newTabAddress` |
+| the part takes over a click that asks for a new tab | `address/new-tab/with-a-key`, `address/new-tab/with-the-middle-button` | `newTabAddress` |
+| a close request with no key replaces the step with the record before | `closing/platform-back-versus-escape/to-the-record-before-adds-no-step`, `closing/screen-reader-dismissal/to-the-record-before-adds-no-step` | `shown`, `addressRecord` |
+| a call of the page takes the record away without asking | `api/methods-and-row-refresh/close-asks-first`, `api/methods-and-row-refresh/open-asks-first` | `asked`, `asking`, `shown`, `noteText` |
+| closing adds a step for the list | `closing/escape-focus-states/leaves-no-step`, `closing/close-control/pane-leaves-no-step` | `onPageBefore` |
+
+A browser may close a dialog by itself on `Esc`. Where the panel is such a dialog, the faulty sample "closing does not
+close the panel" has to open it again, as in `address/shared-record-opens/escape-shows-the-list`.
+
 ### Where a right part may differ
 
 A right part may put the list under a shared record, so that Back leads from the record to the list
@@ -715,7 +739,8 @@ These have no vector here either, so a passing run says nothing about them:
   whose fragment changes while the page is open without a step of history;
 - **DP-4:** whether a Forward opens the record again or takes it out of the address (only that the two agree); where a
   Forward leads after a dropped step; whether opening a shared address adds a step before Close;
-- **DP-5:** the path of the address and other words of its query besides the page's filter; a drag that stops short;
+- **DP-5:** the path of the address and other words of its query besides the page's filter in other cases than those
+  that read `restKept`; a drag that stops short;
   `Esc` in a drawer or a sheet that something else has used, or pressed twice;
 - **DP-6:** a platform that moves the history itself on its Back (the `back` step stands for it); a close request that
   arrives while the question about unsaved text is open;
@@ -723,13 +748,13 @@ These have no vector here either, so a passing run says nothing about them:
   warn"), so no part can be graded by it. Also: asking in the drawer form, after `Esc` in a sheet or a drawer, for a
   drag, the panel's own back control, a Forward and the platform's own Back; the focus while the question is open and
   after its answer; other kinds of field than a text field (boxes, lists, files); closing the question without an answer;
-  `close()`, or `open()` for another record, called by the page while text is unsaved: DP-7 asks there too;
 - **DP-8:** which element inside the panel has the focus when the record did not have it before it was replaced (the
   focus on any control of the panel counts as the record's); the focus after a closing by the platform's own Back or a
   drag; a list that scrolls sideways;
 - **DP-9:** a way to the list from a record that is not there, other than Close; an answer that comes after the panel has
   closed; a record that is opened again while its first read is still out; a missing value in the trail or the title;
-  the order of what is inside the page's own content;
+  the order of what is inside the page's own content; whether the control that tries again works, in a part that keeps
+  trying by itself;
 - **DP-10:** the name of a panel for a record that is not there or could not be read; the name of the control for the
   record before, beyond the case that asks for it;
 - **DP-11:** other gestures than a touch that starts at an edge; a handle's look and place; a gesture that starts at the
@@ -753,7 +778,7 @@ These have no vector here either, so a passing run says nothing about them:
 
 ## On another platform
 
-`addressRecord`, `stepsAdded`, `entriesAdded`, `onPageBefore`, `fragment`, `filterInAddress`, `newTab` and `agrees` are read from the
+`addressRecord`, `stepsAdded`, `entriesAdded`, `onPageBefore`, `fragment`, `filterInAddress`, `restKept`, `newTab`, `newTabAddress` and `agrees` are read from the
 web's address, history and tabs, `currentRow` from a web
 attribute, and `form` names the web's three forms. `noElementFromText`, `unsafeLinks`, `linkAddresses`,
 `unlinkedWords`, `openerAtTarget`, `referrerBeyondOrigin`, `requestsToAddress`, `dataForm`, `formProperty`, `openId`,
