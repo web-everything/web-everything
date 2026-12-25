@@ -95,13 +95,67 @@ title: Project Lifecycle - Web Everything
     <p>
         <strong>Name the scale with the number:</strong> &ldquo;validation L1&rdquo;, not &ldquo;L1&rdquo;. Each standard sets
         its own implementation levels, so do not read a step on one scale as a step on another. Product levels, also L1 to
-        L3 (L1 readout producer, L2 planner, L3 placer), are proposed in <a href="/backlog/8630-what-does-ship-0-1-cover-metrics-shapes-or-protocols-too/">#8630</a>, not
-        decided.
+        L3 (L1 readout producer, L2 planner, L3 placer), were proposed in <a href="/backlog/8630-what-does-ship-0-1-cover-metrics-shapes-or-protocols-too/">#8630</a> and
+        are not decided.
     </p>
+
+    <h2 id="status-to-stage">Which stage a status can reach</h2>
+    <p>
+        Blocks, plugs, protocols and intents are meant to be exported to a format shared with other standards. For presets
+        and design systems this is not decided. An exported entry gets a <strong>shared stage</strong>: Draft, Candidate or
+        Stable. The names are those of the project stages above, but maintainers set a project's stage by hand, while a
+        shared stage above Draft comes only from test results. The status can hold it back, never push it up. Nothing is
+        exported today.
+    </p>
+    <we-data-table><table>
+        <thead><tr><th>Status</th><th>Highest shared stage</th><th>Main evidence</th></tr></thead>
+        <tbody>
+            <tr><td>concept</td><td>None; not exported</td><td>None can change this</td></tr>
+            <tr><td>draft</td><td>Draft</td><td>A valid record: every requirement has its own id</td></tr>
+            <tr><td>experimental</td><td>Draft</td><td>A valid record: every requirement has its own id</td></tr>
+            <tr><td>active</td><td>Stable</td><td>Candidate: one implementation passes the tests for every mandatory requirement (MUST). Stable: two independent ones do</td></tr>
+        </tbody>
+    </table></we-data-table>
+
+    <h3 id="stage-conditions">What also has to be true</h3>
+    <ul>
+        <li>
+            <strong>Draft</strong>, otherwise no stage and no export: the entry has a valid record, in which every requirement
+            has its own id. No stage is given by default, not even this one.
+        </li>
+        <li>
+            <strong>Candidate</strong>, otherwise Draft: the entry has at least one MUST, and none is under dispute or left out
+            of the tests. One implementation passes all of them by itself, and it is in the shared format's list of
+            implementations.
+        </li>
+        <li>
+            <strong>Stable</strong>, otherwise Candidate: everything that Candidate needs, and:
+            <ul>
+                <li>Two implementations on that list each pass every MUST by themselves, on the same version of the tests.</li>
+                <li>The two are independent. They share no code in the part that is tested, and come from different authors or organizations, unless the entry says that two from one organization count. A person with the authority to do so, not the maker of either one, has approved their place on the list, and there is a record of how the code of each was made.</li>
+                <li>The two have also passed a test in which they work with each other.</li>
+                <li>No outside standard that the entry builds on is still at version 0.x.</li>
+                <li>The governance is neutral. The rules do not define yet what that means, so nothing can be Stable today.</li>
+            </ul>
+        </li>
+        <li>
+            <strong>Which results count:</strong> only checked ones, not mere claims, and only for the current text and tests.
+            The latest run of each implementation decides. The entry gets the highest stage that is proven. Where tests are
+            missing, a valid record proves Draft and nothing more.
+        </li>
+    </ul>
+    <p>Four examples, each with a valid record:</p>
+    <ul>
+        <li>Experimental, without tests: Draft. Adding tests does not raise it while the status is experimental.</li>
+        <li>Active, without an implementation: Draft, because nothing has passed the tests.</li>
+        <li>Active, and two implementations each pass a different half of the MUSTs: Draft, because neither passes them all.</li>
+        <li>Active, and two independent implementations each pass every MUST: Candidate, and Stable once every condition above is met.</li>
+    </ul>
 </div>
 
 <style>
-    #stages-and-levels {
+    #stages-and-levels,
+    #status-to-stage {
         margin-top: 3rem;
     }
 
