@@ -54,12 +54,14 @@ function seedLegacyBackoff(root,host) {
 // never deleted or followed, and the run continues from a fresh state: that forces a new telemetry read which must
 // still pass every freshness, skew, load and RAM check. Only the newest few quarantined files are kept.
 const KEEP_INVALID=3;
+// Only our own two words are repeated; anything else (a parser's message quotes the file) is "not readable".
+const readFault=detail=>['invalid state','invalid state size'].includes(detail)?detail:'not readable';
 function quarantine(root,key,file,detail) {
   const prefix=key+'.json.invalid-';
   renameSync(file,join(root,prefix+new Date().toISOString()));
   const old=readdirSync(root).filter(n=>n.startsWith(prefix)).sort().slice(0,-KEEP_INVALID);
   for(const n of old)rmSync(join(root,n),{force:true});
-  console.error(`forge-remote-health: quarantined malformed state ${key}.json (${detail}); continuing from fresh state`);
+  console.error(`forge-remote-health: quarantined malformed state ${key}.json (${readFault(detail)}); continuing from fresh state`);
 }
 const UNREACHABLE_BACKOFF_MS=15000;
 async function transaction(root,action,host='forge',onQuarantine=()=>{}) {
@@ -83,7 +85,7 @@ async function transaction(root,action,host='forge',onQuarantine=()=>{}) {
       if(error.message!=='remote-health-unreadable')throw error;
       try{quarantine(root,key,file,error.detail);}
       catch(qe){const e=new Error('remote-health-unreadable');e.detail=`${error.detail}; quarantine failed: ${qe.message}`.slice(0,300);throw e;}
-      onQuarantine(`quarantined:${error.detail}`.slice(0,212));
+      onQuarantine(`quarantined:${readFault(error.detail)}`);
       state={...freshState(),...error.salvage};
     }
     const result=await action(state);

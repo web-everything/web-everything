@@ -1,9 +1,10 @@
 // @vitest-environment node
 /** MESA-RUN-ENDINGS: sign of life, the repeated question after a lost answer, one row per ending, named causes. */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
 import { runWithRemoteDecision, resolveAdmissionPolicy, adaptLegacyRemoteResult, heldSlots } from '../heavy-admission.mjs';
 import { connectionOptions, runRemote, safeErrorDetail, defaultExec } from '../remote-exec.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
@@ -210,6 +211,71 @@ describe('a row and a log carry no error text', () => {
     expect(JSON.stringify(f.endings())).not.toContain(secret);
   });
 
+  const made = () => randomBytes(16).toString('hex');
+  const forms = [
+    ['quoted, with blanks', v => `API_KEY="${v} ${v}"`],
+    ['lower-case name', v => `api_key=${v}`],
+    ['over several lines', v => `value:\n${v}\n${v}`],
+    ['cut short', v => `API_KEY="${v.slice(0, 16)}`],
+  ];
+  const written = f => JSON.stringify(f.endings()) + f.log.mock.calls.flat().join('');
+  const REFUSING = 'remote termination unconfirmed; refusing local rerun (exit 124).';
+
+  it.each(forms)('a throw before the run id keeps the message out of the row and the log (%s)', async (_form, text) => {
+    const value = made();
+    const f = fixture({ remoteExec: () => { throw new Error(text(value)); } });
+    expect(await runWithRemoteDecision(f)).toEqual({ handled: true, exitCode: 124 });
+    expect(f.endings()).toEqual([expect.objectContaining({ ending: 'refused-local', reason: 'executor-error (error)' })]);
+    expect(f.log.mock.calls.flat().join('')).toContain(`remote failed (executor-error (error)) - ${REFUSING}`);
+    expect(written(f)).not.toContain(value.slice(0, 16));
+  });
+
+  it.each(forms)('a throw after the run id keeps the message out of the row and the log (%s)', async (_form, text) => {
+    const value = made();
+    const f = fixture({ remoteExec: options => { options.onRun(RUN); throw new Error(text(value)); } });
+    expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
+    expect(f.endings()).toEqual([expect.objectContaining({ ending: 'local-fallback', reason: 'executor-error (error)' })]);
+    expect(f.log.mock.calls.flat().join('')).toContain('remote failed (fallback: executor-error (error)) - falling back');
+    expect(written(f)).not.toContain(value.slice(0, 16));
+  });
+
+  it.each(forms)('an unconfirmed answer keeps its own reason out of the row and the log (%s)', async (_form, text) => {
+    const value = made();
+    const f = fixture({ remoteExec: () => ({ mode: 'unconfirmed', reason: text(value) }) });
+    expect(await runWithRemoteDecision(f)).toEqual({ handled: true, exitCode: 124 });
+    expect(f.endings()).toEqual([expect.objectContaining({ ending: 'refused-local', reason: 'unconfirmed remote result' })]);
+    expect(f.log.mock.calls.flat().join('')).toContain(REFUSING);
+    expect(written(f)).not.toContain(value.slice(0, 16));
+  });
+
+  it.each(['free', 'git-bundle-failed'])('an unconfirmed answer settled by telemetry keeps no free text (%s)', async reason => {
+    const value = made();
+    const f = fixture({ remoteExec: options => { options.onRun(RUN); return { mode: 'unconfirmed', reason: reason === 'free' ? value : reason, detail: value }; } });
+    expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
+    expect(f.endings()).toEqual([expect.objectContaining({ reason: 'unconfirmed remote result', detail: 'withheld' })]);
+    expect(written(f)).not.toContain(value);
+  });
+
+  it('an unconfirmed answer keeps a listed reason', async () => {
+    const f = fixture({ remoteExec: () => ({ mode: 'unconfirmed', reason: 'copy-failed' }) });
+    await runWithRemoteDecision(f);
+    expect(f.endings()).toEqual([expect.objectContaining({ reason: 'copy-failed' })]);
+  });
+
+  it('a kill answered without confirmation logs no free reason', async () => {
+    vi.useFakeTimers();
+    const value = made();
+    let answer;
+    const f = fixture({ remoteExec: options => { options.onRun(RUN); return new Promise(resolve => { answer = resolve; }); } });
+    const { pending } = await start(f);
+    process.emit('SIGTERM');
+    await settle(pending, 5);
+    answer({ mode: 'unconfirmed', reason: value });
+    expect((await settle(pending, 10)).value).toMatchObject({ exitCode: 143 });
+    expect(f.log.mock.calls.flat().join('')).toContain('remote termination unconfirmed (unconfirmed remote result)');
+    expect(written(f)).not.toContain(value);
+  });
+
   it('a thrown executor error leaves its system code only', async () => {
     const f = fixture({ remoteExec: () => { throw Object.assign(new Error(`boom ${secret}`), { code: 'ECONNRESET' }); } });
     await runWithRemoteDecision(f);
@@ -217,6 +283,38 @@ describe('a row and a log carry no error text', () => {
     expect(JSON.stringify(f.endings())).not.toContain(secret);
   });
 
+});
+
+describe('the client’s own word still decides', () => {
+  const REFUSES = ['git-head-unavailable', 'sibling-inventory-failed', 'bundle-credential-hit', 'bundle-credential-scan-too-large'];
+  const answers = [
+    ['an unconfirmed answer', reason => ({ mode: 'unconfirmed', reason })],
+    ['an answer in the old fallback shape', reason => ({ mode: 'fallback', reason })],
+    ['a thrown message', reason => { throw new Error(reason); }],
+  ];
+  const run = (answer, argv) => {
+    const f = fixture({ remoteExec: options => { options.onRun(RUN); return answer(); } });
+    if (argv) f.argv = argv;
+    return f;
+  };
+  const WHOLE = ['npm', 'run', 'test:unit'];
+
+  describe.each(answers)('%s', (_label, answer) => {
+    it.each(REFUSES)('refuses a whole-suite run on %s', async reason => {
+      const f = run(() => answer(reason), WHOLE);
+      expect(await runWithRemoteDecision(f)).toEqual({ handled: true, exitCode: 125 });
+      expect(f.endings()).toEqual([expect.objectContaining({ ending: 'refused-whole-suite' })]);
+      expect(f.log.mock.calls.flat().join('')).toContain(`refusing local fallback (${reason})`);
+    });
+  });
+
+  it.each(['copy-failed', 'forge-unreachable', 'forge-busy'])('counts a thrown %s as one failure', async reason => {
+    const f = run(() => { throw new Error(reason); });
+    expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
+    const health = readdirSync(f.remoteRoot).filter(name => /^health-.*\.json$/.test(name));
+    expect(health.map(name => JSON.parse(readFileSync(join(f.remoteRoot, name), 'utf8')).failures)).toEqual([1]);
+    expect(f.endings()).toEqual([expect.objectContaining({ reason: 'executor-error (error)' })]);
+  });
 });
 
 describe('only fixed lists reach a row or a log', () => {

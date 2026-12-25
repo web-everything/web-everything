@@ -557,7 +557,8 @@ describe('remote client override', () => {
   it('preserves exit 124 when importing throws', async () => {
     const f = fixture("throw new Error('import-boom');");
     expect(await f.run()).toEqual({ handled: true, exitCode: 124 });
-    expect(f.seams.log).toHaveBeenCalledWith(expect.stringContaining('remote client override import failed: import-boom'));
+    expect(f.seams.log).toHaveBeenCalledWith(expect.stringContaining('remote client override import failed'));
+    expect(f.seams.log.mock.calls.flat().join('')).not.toContain('import-boom');
     expect(f.seams.log).toHaveBeenCalledWith(expect.stringContaining('refusing local rerun'));
     expect(f.seams.log).not.toHaveBeenCalledWith(expect.stringContaining('falling back to local admission'));
   });
