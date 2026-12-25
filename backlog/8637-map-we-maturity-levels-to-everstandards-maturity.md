@@ -10,18 +10,20 @@ tags: []
 
 # Map WE maturity levels to everstandards maturity
 
-Define evidence-backed exports from WE status to everstandards maturity, using the proposed correspondence as a starting point rather than automatic conformance proof.
+Define evidence-backed exports from WE status to everstandards maturity.
 
 ## Design
 
-Source: `everstandards-format-2026-11-20`, line 62 (handoff designs). Proposed correspondence: **concept ≈ pre-Draft, draft ≈ Draft, experimental ≈ Candidate, active ≈ Stable**. This is the vocabulary starting point, not an automatic equivalence.
+The mapping stands on one page, `we:src/project-lifecycle.njk`, section "Which stage a status can reach".
 
-Reconcile it with #8631/D9 and #8623/D6 before exporting claims. D9's prep found experimental has no vector requirement and active can lack implementation evidence. Define evidence-backed ceilings and explicit downgrade/no-stage cases; missing evidence must export no stage. Stable still requires two independent implementations passing a pinned suite.
+**Overruled:** the correspondence first proposed in `everstandards-format-2026-11-20` (handoff designs), "experimental ≈ Candidate, active ≈ Stable". D9 (#8631), ratified on 2026-11-21, decides that a stage comes only from test evidence and that a status may hold a stage back, never push it up. So experimental reaches Draft at most, and active alone proves no more than Draft. Concept entries are not exported.
+
+Checked on 2026-12-25 at main 1d704971be: no code exports a stage yet. D9's prep found experimental has no vector requirement and active can lack implementation evidence. Define evidence-backed ceilings and explicit downgrade/no-stage cases; missing evidence never raises a stage. Stable still requires two independent implementations passing a pinned suite.
 
 ## Acceptance
 
 - [A1] Documentation-only mapping review: every WE status has a target/ceiling, required evidence and missing-evidence outcome, with examples for experimental without vectors, active without an implementation and two independently passing implementations.
-- [A2] State where the proposed line-62 correspondence differs from evidence-derived export; update the design and WE mapping documentation in the later implementation task, without changing WE source statuses automatically.
+- [A2] State where the overruled correspondence differs from evidence-derived export; update the design and WE mapping documentation in the later implementation task, without changing WE source statuses automatically.
 - [A3] Run scoped card lint and any affected mapping proof vectors when this follow-up is implemented; no runtime test is needed for filing it.
 
 ## Non-goals
