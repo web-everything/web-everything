@@ -1722,12 +1722,14 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         // planBundle reports its own code only; keep which git call failed and how, for the refusal's detail.
         let gitFailure;
         const bundleExec=async call=>{
+          if(call.args.includes('-d'))return exec(call); // removing the temporary ref is never the step that failed
           const name=`git ${call.args.find(arg=>!arg.startsWith('-'))}`;
           try{
             const result=await exec(call);
             // A missing runner base makes `cat-file -e` and `fetch` fail as a normal step.
             if(result.code!==0&&!call.args.includes('-e')&&!call.args.includes('fetch'))
               gitFailure={step:name,exitCode:result.code,stderr:result.stderr};
+            else if(result.code===0)gitFailure=undefined;
             return result;
           }catch(error){gitFailure={step:name,message:error?.message};throw error;}
         };

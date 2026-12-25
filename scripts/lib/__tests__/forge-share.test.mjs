@@ -48,6 +48,11 @@ describe('computeForgeShare', () => {
     expect(r.runs).toMatchObject({ remote: 1, local: 1 });
     expect(r.byReason).toEqual({});
   });
+  it('counts a row with an ending only when the run went local', () => {
+    const rows = ['local-fallback', 'killed', 'refused-local', 'refused-whole-suite', 'error'].map((ending) => ({ ...fb(`r-${ending}`), ending }));
+    const r = computeForgeShare({ ...base, remoteRuns: [remote()], localRuns: [local()], fallbacks: [...rows, fb('old-row')] });
+    expect(r.byReason).toEqual({ 'r-local-fallback': 1, 'old-row': 1 });
+  });
   it('is unknown (never 100%) when there is no remote success record', () => {
     const r = computeForgeShare({ ...base, remoteRuns: null, localRuns: [local()], fallbacks: [fb('remote-full')] });
     expect(r).toMatchObject({ status: 'unknown', share: null, belowTarget: null, unknownReason: 'no-remote-success-record' });

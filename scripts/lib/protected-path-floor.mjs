@@ -221,6 +221,8 @@ export const LOCK_HOLDERS = Object.freeze(['scripts/lib/atomic-json-file.mjs', '
   'scripts/operations/scheduled-sweep.mjs', 'scripts/readiness/already-done-refresh.mjs', 'scripts/readiness/forge-exec-bases.mjs',
   'scripts/readiness/forge-exec-limits.mjs', 'scripts/readiness/forge-warm-base.mjs', 'scripts/readiness/red-main-remediation.mjs',
   'scripts/readiness/remote-exec.mjs',
+  // The run-log trim creates its temporary file with an exclusive `wx` create.
+  'scripts/lib/trim-log.mjs',
   // A no-clobber `link` create (fails with EEXIST) is an exclusive create too (PR #6381 self-review).
   'scripts/conveyor/health-responder-state.mjs',
   // Landed on main since: the lane dependency installer (a no-clobber link create).
