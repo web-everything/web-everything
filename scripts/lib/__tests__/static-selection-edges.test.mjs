@@ -15,6 +15,25 @@ import { stripComments, staticEdgesOf, shadowSelection, MAX_INPUT_BYTES, readSha
 import { resolvedImportsOf, isGraphSourceFile, testDepths } from '../related-test-selection.mjs';
 import { selectTests, SELECTION_FLAG, validateVitestReport, isLocalFullSuiteTrigger, isSensitivePath } from '../../readiness/test-selection.mjs';
 
+/**
+ * Does the time grow with the size, or with its square? A fixed limit in milliseconds also measures how busy the machine is, so this compares
+ * two sizes instead: the large input is 4 times the small one, so linear work takes about 4 times as long and quadratic work 16 times.
+ * It takes the best of at least 5 runs each, in turn, so that both see the same load. Another process can only make a run slower, so more
+ * runs come nearer to the real times; that is why it goes on, up to 25 runs or 10 s, before it says no. Under 5 ms the large input is too
+ * fast to judge.
+ */
+const GROWTH_LIMIT = 8;
+function timeGrowth(run, small, large, { runs = 25, atLeast = 5, floorMs = 5 } = {}) {
+  const best = { small: Infinity, large: Infinity }, begun = performance.now();
+  const time = (input) => { const t = performance.now(); run(input); return performance.now() - t; };
+  for (let i = 1; i <= runs; i++) {
+    best.small = Math.min(best.small, time(small));
+    best.large = Math.min(best.large, time(large));
+    if (i >= atLeast && (best.large < floorMs || best.large <= GROWTH_LIMIT * best.small || performance.now() - begun > 10000)) break;
+  }
+  return { ...best, factor: best.large < floorMs ? 0 : best.large / best.small };
+}
+
 const FILES = new Set(['scripts/lib/x.mjs', 'scripts/lib/a.mjs', 'scripts/lib/b.mjs', 'scripts/cli/run.mjs']);
 
 describe('static-selection-edges: edges', () => {
@@ -70,19 +89,30 @@ describe('static-selection-edges: bounds', () => {
       vi.resetModules();
     }
   });
-  it('scans a 1 MB adversarial input in under 200 ms (linear) and marks it partial (over the cap)', () => {
-    const evil = 'import ' + ' '.repeat(1024 * 1024) + 'from';
-    const t = Date.now();
-    const r = staticEdgesOf('scripts/lib/a.mjs', evil, FILES);
-    expect(Date.now() - t).toBeLessThan(200);
-    expect(r.partial).toBe(true);
+  it('does not scan a 1 MB adversarial input (over the cap) and marks it partial', () => {
+    // The import in front would be found if anything were scanned.
+    const evil = 'import "./x.mjs"; import ' + ' '.repeat(1024 * 1024) + 'from';
+    expect(staticEdgesOf('scripts/lib/a.mjs', 'import "./x.mjs";', FILES).edges).toEqual(['scripts/lib/x.mjs']);
+    expect(staticEdgesOf('scripts/lib/a.mjs', evil, FILES)).toEqual({ edges: [], unknown: true, partial: true });
   });
-  it('a 400 KB adversarial input under the cap is also linear', () => {
-    const evil = '/*'.repeat(100000) + "'".repeat(100000) + 'from '.repeat(20000);
-    const t = Date.now();
-    const r = staticEdgesOf('scripts/lib/a.mjs', evil, FILES);
-    expect(Date.now() - t).toBeLessThan(200);
-    expect(r.partial).toBe(false);
+  it.each([
+    ['spaces between import and from', (n) => 'import ' + ' '.repeat(4 * n) + 'from'],
+    ['comment openings, quotes and from', (n) => '/*'.repeat(n) + "'".repeat(n) + 'from '.repeat(n / 5)],
+    ['quotes', (n) => "'".repeat(4 * n)],
+    ['from', (n) => 'from '.repeat(4 * n / 5)],
+  ])('under the cap the time is linear in the size: 100 KB against 400 KB of %s', (_name, make) => {
+    const scan = (text) => staticEdgesOf('scripts/lib/a.mjs', text, FILES);
+    expect(scan(make(100000)).partial).toBe(false);
+    const growth = timeGrowth(scan, make(25000), make(100000));
+    expect(growth.factor, JSON.stringify(growth)).toBeLessThanOrEqual(GROWTH_LIMIT);
+  });
+  it('the linearity check itself refuses quadratic work and accepts linear work', () => {
+    let sink = 0;
+    const work = (steps) => { for (let i = 0; i < steps; i++) sink = (sink * 31 + i) | 0; };
+    expect(timeGrowth((n) => work(n * n), 1000, 4000).factor).toBeGreaterThan(GROWTH_LIMIT);
+    const linear = timeGrowth((n) => work(n * 1000), 1000, 4000);
+    expect(linear.factor, JSON.stringify(linear)).toBeLessThanOrEqual(GROWTH_LIMIT);
+    expect(linear.factor).toBeGreaterThan(0);
   });
   it('cap is 512 KB', () => expect(MAX_INPUT_BYTES).toBe(512 * 1024));
   it('an unreadable file marks the shadow partial', () => {
@@ -164,10 +194,11 @@ describe('audit regressions: regex literals and aliases', () => {
   });
 
   it('scans repeated regex classes and malformed single-line literals linearly under the cap', () => {
-    const source = ('/[/*]/; // gone\n/[unterminated\n').repeat(10000) + 'import "./x.mjs";';
-    const started = Date.now();
-    expect(staticEdgesOf('scripts/lib/a.mjs', source, FILES)).toEqual({ edges: ['scripts/lib/x.mjs'], unknown: true, partial: false });
-    expect(Date.now() - started).toBeLessThan(200);
+    const source = (n) => ('/[/*]/; // gone\n/[unterminated\n').repeat(n) + 'import "./x.mjs";';
+    const scan = (text) => staticEdgesOf('scripts/lib/a.mjs', text, FILES);
+    expect(scan(source(10000))).toEqual({ edges: ['scripts/lib/x.mjs'], unknown: true, partial: false });
+    const growth = timeGrowth(scan, source(2500), source(10000));
+    expect(growth.factor, JSON.stringify(growth)).toBeLessThanOrEqual(GROWTH_LIMIT);
   });
 
   it('passes aliases through shadowSelection to reach importing tests', () => {
