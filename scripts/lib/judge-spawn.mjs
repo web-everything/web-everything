@@ -102,11 +102,29 @@ import { CONSTELLATION_REPOS, PENDING_REPOS } from './constellation-repos.mjs';
 export const PROBE_TEST_RUN = `env ${Object.keys(laneGitHardeningEnv({})).filter((name) => !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name)).map((name) => `-u ${name}`).join(' ')} npx vitest run <test file>`;
 const PROBE_TEST_RUN_WHY = 'Always start tests with this line; the git protections would change what they see.';
 
+/** Agent Git calls keep the repository's own pre-commit/pre-push guards. Only scratch checkouts disable hooks. */
+function reviewerGitEnv(env) {
+  const out = laneGitHardeningEnv(scrubInheritedGitEnv(env));
+  const count = Number(out.GIT_CONFIG_COUNT);
+  let kept = 0;
+  for (let i = 0; i < count; i++) {
+    if (out[`GIT_CONFIG_KEY_${i}`].toLowerCase() === 'core.hookspath') continue;
+    out[`GIT_CONFIG_KEY_${kept}`] = out[`GIT_CONFIG_KEY_${i}`];
+    out[`GIT_CONFIG_VALUE_${kept}`] = out[`GIT_CONFIG_VALUE_${i}`];
+    kept++;
+  }
+  for (let i = kept; i < count; i++) {
+    delete out[`GIT_CONFIG_KEY_${i}`];
+    delete out[`GIT_CONFIG_VALUE_${i}`];
+  }
+  out.GIT_CONFIG_COUNT = String(kept);
+  return out;
+}
+
 /**
- * Shell test that a tree is its own: a real folder, with a real .git folder, whose work tree is that folder. Asked
- * before every forced checkout, so that none writes outside the scratch folder.
+ * Check the scratch folder, its Git directory and work tree, and direct Git metadata links before every forced checkout.
  */
-const ownTree = (t) => `[ ! -L "${t}" ] && [ ! -L "${t}/.git" ] && [ ! -L "${t}/.git/index" ] && [ -d "${t}/.git" ] && [ "$(cd "${t}" && git rev-parse --show-toplevel)" = "$(cd "${t}" && pwd -P)" ]`;
+const ownTree = (t) => `[ ! -L "${t}" ] && [ ! -L "${t}/.git" ] && [ -d "${t}/.git" ] && git_links=$(find "${t}/.git" -mindepth 1 -maxdepth 1 -type l -print) && [ -z "$git_links" ] && [ "$(cd "${t}" && git rev-parse --show-toplevel)" = "$(cd "${t}" && pwd -P)" ]`;
 /** The whole line for one forced checkout: `then` runs only for a tree of its own. */
 const inOwnTree = (t, then) => `if ${ownTree(t)}; then ${then}; else echo 'TREE REFUSED: the tree is a link or not its own work tree'; false; fi`;
 
@@ -188,7 +206,7 @@ case "$C" in
     case "$p" in *' start '*) no 'a run has not ended' ;; esac
     check ;;
   back)
-    git -C "$T" checkout --quiet --force --detach "$H" || dirty 'git could not go back to the head commit'
+    git -C "$T" -c core.hooksPath=/dev/null checkout --quiet --force --detach "$H" || dirty 'git could not go back to the head commit'
     check ;;
   start)
     p=$(last)
@@ -212,7 +230,7 @@ const PROBE_COPY_RULE = [
   'node_modules link is in it. For the fresh tree below, write tree2 instead of tree, twice. Copies you make in another way take',
   'full disk space each. Do not clone or fetch from GitHub: the checkout already holds the head commit, and a clone from',
   'there takes minutes and 0.6 GB. If review-copy.mjs is missing or prints COPY FAILED, run',
-  `\`${inOwnTree('$TMPDIR/tree', 'git -C "$TMPDIR/tree" checkout --force --detach <head commit>')}\`, and say in your summary that you did.`,
+  `\`${inOwnTree('$TMPDIR/tree', 'git -C "$TMPDIR/tree" -c core.hooksPath=/dev/null checkout --force --detach <head commit>')}\`, and say in your summary that you did.`,
 ];
 
 export const PROBE_ONE_TREE_RULE = [
@@ -285,7 +303,7 @@ export const PROBE_COPIED_TREE_RULE = [
   'more copies to run tests side by side, and do not clone or fetch. From the checkout you started in, run these, with',
   'the full head commit:',
   '`mkdir "$TMPDIR/tree.lock" 2>/dev/null || { [ -d "$TMPDIR/tree.lock" ] && echo "STOPPED: tree.lock is there, a copy is running or was cut off" || echo "STOPPED: tree.lock could not be made in the scratch folder"; false; } && { [ -e "$TMPDIR/tree" ] || { [ ! -L "$TMPDIR/tree" ] && [ ! -e "$TMPDIR/tree.part" ] && [ ! -L "$TMPDIR/tree.part" ] && [ -d .git ] && [ ! -L .git ] && [ -z "$(git config --get core.worktree)" ] && cp -c -R . "$TMPDIR/tree.part" && mv "$TMPDIR/tree.part" "$TMPDIR/tree"; }; r=$?; rmdir "$TMPDIR/tree.lock"; [ "$r" = 0 ]; }`',
-  `\`${inOwnTree('$TMPDIR/tree', 'git -C "$TMPDIR/tree" update-index -q --refresh; git -C "$TMPDIR/tree" checkout --quiet --force --detach --no-recurse-submodules <head commit> && git -C "$TMPDIR/tree" status --porcelain')}\``,
+  `\`${inOwnTree('$TMPDIR/tree', 'git -C "$TMPDIR/tree" update-index -q --refresh; git -C "$TMPDIR/tree" -c core.hooksPath=/dev/null checkout --quiet --force --detach --no-recurse-submodules <head commit> && git -C "$TMPDIR/tree" status --porcelain')}\``,
   '`for r in frontierui webeverything; do [ ! -d "../$r" ] || [ -e "$TMPDIR/$r" ] || ln -sn "$(cd "../$r" && pwd -P)" "$TMPDIR/$r"; done`',
   'The copy shares its disk space with the checkout, node_modules included, so install nothing. Files that status lists',
   'were already in the checkout and are not part of the PR. The frontierui and webeverything links lead to the real',
@@ -1343,8 +1361,8 @@ export async function judgeSpawn({
       try {
         // The scratch-tree recipes rely on cwd / git -C selecting the repository. Hook-inherited
         // Git paths (including config overrides) must not send checkout/index writes back to the lane. The lane
-        // protections among those overrides are then set again.
-        const probeEnv = probeDir ? laneGitHardeningEnv(scrubInheritedGitEnv(env)) : env;
+        // protections among those overrides are then set again, while leaving the repo's guard hooks active.
+        const probeEnv = probeDir ? reviewerGitEnv(env) : env;
         if (probeDir) {
           delete probeEnv.GIT_IMPLICIT_WORK_TREE;
           delete probeEnv.GIT_PREFIX;
