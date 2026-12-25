@@ -1,3 +1,8 @@
 {
-  "layout": "case.njk"
+  "layout": "case.njk",
+  "templateEngineOverride": "html",
+  "casesThatRun": [
+    "/cases/accordion/01-standard",
+    "/cases/webhandlers/01-standalone-local-registry"
+  ]
 }
