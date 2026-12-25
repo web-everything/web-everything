@@ -3,14 +3,19 @@ bornAs: xuy000v
 kind: story
 size: 5
 parent: "777"
-status: open
+status: resolved
 scope: ["we:tests/a11y/sitemap-routes.ts", "we:src/", "we:demos/playground.css", "we:demos/validator-resolution-demo.css", "we:demos/validity-merge-demo.css"]
 scopeRationale: "The fix files are unknown until each of the 10 routes is triaged to root cause — mirrors #2376's shape (3 routes touched a layout front-matter key, a CSS theme file, and 25 unrelated data files depending on cause). we:src/ is a placeholder for whatever templates/CSS/data files the 10 routes' violations trace back to; narrow this once triage is done."
 dateOpened: "2026-08-15"
+dateResolved: "2026-12-25"
 tags: [dogfood, a11y, ratchet]
 ---
 
 # Remediate the 10 red warn-only WE-docs a11y routes, completing the #867 ratchet drain
+
+> **Resolved 2026-12-25.** The ten pages were repaired earlier. On a fresh build every derived page passes with the
+> Frontier UI parts loaded. They were not added to `ENFORCED_ROUTES`: #2379, in the same change, removes that list and
+> makes a violation on any derived page fail `npm run test:a11y`. CI does not run these tests today.
 
 Ten of the 43 scope-C-derived a11y routes are still red, blocking the #867 Fork-2 enforce-by-default
 flip (#2379). Fix each at root cause and promote all 10 into `ENFORCED_ROUTES`.
@@ -28,14 +33,3 @@ The causes were found by reading the sources; no site was built or measured. The
 - Repaired in this repo: the visual-diff demo (language, keyboard reach, contrast), the two pages with no layout (`we:src/module-resolution.md`, `we:src/cases/`), and the contrast causes behind `/blocks/action-button/`, `/compat/`, `/plugs/customattribute/` and `/backlog/001-resource-specs-and-plans/`. For `/demos/analytics-conformance-demo/` the cause is the white "Open Demo" link in `we:src/demo-pages.njk`, not the demo's own style sheet (which was repaired too, for the separate `.html` demo pages).
 - Expected to be fixed already by Frontier UI commit `03d455e` (escaped tags in card bodies came out as real tags): `list` and `listitem` on `/backlog/001-resource-specs-and-plans/`, and `select-name` on `/capabilities/adapters/base-select/` and `/semantics/`. This is read from the code, not measured.
 - Still to do: run the browser test `we:tests/a11y/rendered-site-a11y.spec.ts` with `A11Y_ENFORCE=1` (`npm run test:a11y`), with a current Frontier UI beside the repo, then promote the green routes.
-
-## Still missing (checked 2026-12-25)
-
-Fixes merged (web-everything PR 7973, 7978, 8020; measured green). Missing: the ten routes are not in ENFORCED_ROUTES, we:tests/a11y/sitemap-routes.ts:39-77
-
-## Ready to start (2026-12-25)
-
-- Gets: a later change cannot quietly break accessibility on these pages.
-- Files: we:tests/a11y/sitemap-routes.ts (add the ten routes, and any other green route not yet listed, to ENFORCED_ROUTES).
-- Test: the accessibility run in we:tests/a11y with A11Y_ENFORCE=1 against a current site, all pages green.
-- Waits for: nothing. It makes the "drain complete" test fail on purpose, so ship it together with 2379.

@@ -2,8 +2,8 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
 import {
+  ALWAYS_LISTED,
   deriveScopeCRoutes,
-  ENFORCED_ROUTES,
   fetchSitemapPaths,
   gatedRoutes,
   sitemapCurlArgs,
@@ -12,8 +12,7 @@ import {
   ROUTE_SETTLE_MS,
   ROUTE_QUIET_LIMIT_MS,
   parseSitemap,
-  isDrainComplete,
-  pendingWarnOnlyRoutes,
+  WARN_ROUTES,
 } from '../sitemap-routes';
 
 describe('deriveScopeCRoutes — scope-C filter over sitemap pathnames (#847/#774)', () => {
@@ -64,66 +63,20 @@ describe('deriveScopeCRoutes — scope-C filter over sitemap pathnames (#847/#77
   it('ignores non-absolute / empty entries', () => {
     expect(deriveScopeCRoutes(['', 'https://x.dev/y', '/ok/'])).toEqual(['/ok/']);
   });
-
-  it('keeps the 10 #793/#805-earned index surfaces enforced after the #2378 promotion', () => {
-    for (const seed of [
-      '/',
-      '/intents/',
-      '/blocks/',
-      '/protocols/',
-      '/adapters/',
-      '/capabilities/',
-      '/demos/',
-      '/governance/',
-      '/research/',
-      '/backlog/',
-    ]) {
-      expect(ENFORCED_ROUTES.has(seed)).toBe(true); // nothing un-earned (#774 forced invariant)
-    }
-  });
-
-  it('promotes the measured-green routes into ENFORCED_ROUTES (#2378, per #867 Fork 1)', () => {
-    // A sample of the 2026-07-28 promotions — measured green, decoupled from FUI-conversion state.
-    expect(ENFORCED_ROUTES.has('/mission/')).toBe(true);
-    expect(ENFORCED_ROUTES.has('/web-contexts/')).toBe(true); // was red at 2026-07-02 prep, green now
-    expect(ENFORCED_ROUTES.has('/rules/backlog-workflow/')).toBe(true); // ditto
-    // Routes red at the fresh measurement stay warn-only — NOT promoted.
-    expect(ENFORCED_ROUTES.has('/semantics/')).toBe(false);
-    expect(ENFORCED_ROUTES.has('/compat/')).toBe(false);
-  });
 });
 
-describe('drain trigger — #867 Fork-2 self-announcing "flip when the ratchet drains" (#2378)', () => {
-  it('pendingWarnOnlyRoutes returns the derived routes not yet enforced', () => {
-    const enforced = new Set(['/', '/blocks/']);
-    expect(pendingWarnOnlyRoutes(['/', '/blocks/', '/intents/', '/mission/'], enforced)).toEqual([
-      '/intents/',
-      '/mission/',
-    ]);
-  });
+it('a violation fails the run on every route: none has opted out (#2379)', () => {
+  expect([...WARN_ROUTES]).toEqual([]);
+});
 
-  it('is NOT drained while any derived route is still warn-only', () => {
-    const enforced = new Set(['/', '/blocks/']);
-    expect(isDrainComplete(['/', '/blocks/', '/intents/'], enforced)).toBe(false);
-  });
-
-  it('IS drained once every derived route is enforced (the #867 flip milestone)', () => {
-    const enforced = new Set(['/', '/blocks/', '/intents/']);
-    expect(isDrainComplete(['/', '/blocks/', '/intents/'], enforced)).toBe(true);
-  });
-
-  it('treats an empty derived set (sitemap-fetch failure) as NOT drained, never a false flip', () => {
-    // gatedRoutes()'s fetch-fail fallback is ENFORCED_ROUTES itself; feeding the DERIVED set here (empty
-    // on failure) keeps a server hiccup from false-firing the trigger.
-    expect(isDrainComplete([], ENFORCED_ROUTES)).toBe(false);
-    expect(pendingWarnOnlyRoutes([], ENFORCED_ROUTES)).toEqual([]);
-  });
-
-  it('defaults to the live ENFORCED_ROUTES set (a warn-only route reads as not-drained)', () => {
-    // With no explicit `enforced`, the predicate reads the live set. /semantics/ is a warn-only route
-    // (red at the 2026-07-28 measurement), so a derived set containing it is not drained.
-    expect(isDrainComplete(['/', '/semantics/'])).toBe(false);
-  });
+// Written out here a second time on purpose: taking a page off the list must be a decision, not a slip.
+it('the sitemap must list these 25 index surfaces', () => {
+  expect([...ALWAYS_LISTED].sort()).toEqual([
+    '/', '/adapters/', '/author/', '/backlog/', '/backlog/resolved/', '/blocks/', '/capabilities/', '/conformance/',
+    '/demos/', '/design-systems/', '/governance/', '/intents/', '/mission/', '/plugs/', '/presets/', '/privacy/',
+    '/project-lifecycle/', '/protocols/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
+    '/validation-rules/', '/web-contexts/',
+  ]);
 });
 
 describe('routeAnswerProblem — a gated route has to be a real page', () => {
@@ -171,11 +124,8 @@ describe('routeAnswerProblem — a gated route has to be a real page', () => {
     );
   });
 
-  it.each([404, 410])('names the line to change for a page that is gone (%i)', (status) => {
-    expect(answer('/mission/', status)).toBe(
-      `/mission/ answers ${status}. If the page was removed or renamed on purpose, change its line in ` +
-        'ENFORCED_ROUTES in tests/a11y/sitemap-routes.ts.',
-    );
+  it.each([404, 410])('says that the sitemap and the site disagree when a page is gone (%i)', (status) => {
+    expect(answer('/p1/', status)).toBe(`/p1/ answers ${status}. The sitemap lists it, so the sitemap and the site disagree.`);
   });
 
   it('does not advise the route list when the site fails or gives no answer', () => {
@@ -183,10 +133,6 @@ describe('routeAnswerProblem — a gated route has to be a real page', () => {
       '/mission/ answers 500. The site failed to serve it; the route list is not what to change.',
     );
     expect(answer('/mission/', undefined)).toBe('/mission/ gives no answer. Look at the server.');
-  });
-
-  it('does not point at ENFORCED_ROUTES for a route that is not in it', () => {
-    expect(answer('/p1/', 404)).toBe('/p1/ answers 404. The sitemap lists it, so the sitemap and the site disagree.');
   });
 
   it('refuses another page reached by a redirect', () => {
@@ -363,6 +309,7 @@ require('node:http').createServer((req, res) => {
   if (kind === 'no-entries') return res.end(wrap(''));
   if (kind === 'html') return res.end('<!doctype html><title>not a sitemap</title>');
   if (kind === 'cut') return res.end(wrap(entry(1)).slice(0, -12));
+  if (kind === 'whole') return res.end(wrap(${JSON.stringify(ALWAYS_LISTED)}.map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('') + entry(1)));
   if (kind === 'one') return res.end(wrap(entry(1)));
   if (kind === 'most') return res.end(many(50000));
   if (kind === 'too-many') return res.end(many(50001));
@@ -422,10 +369,12 @@ describe('reading the live sitemap', () => {
     expect(() => fetchSitemapPaths(`${site}/big`, 1024)).toThrow('over the read limit of 1024 bytes');
   });
 
-  it('measures every enforced route even when the sitemap lists one page', () => {
-    const routes = gatedRoutes(`${site}/one`);
-    expect(routes).toEqual(expect.arrayContaining(['/p1/', ...ENFORCED_ROUTES]));
-    expect(routes).toHaveLength(ENFORCED_ROUTES.size + 1);
+  it('measures what the sitemap lists', () => {
+    expect(gatedRoutes(`${site}/whole`)).toEqual([...ALWAYS_LISTED, '/p1/'].sort());
+  });
+
+  it('fails when a well-formed sitemap lacks an index surface that is always there', () => {
+    expect(() => gatedRoutes(`${site}/one`)).toThrow('does not list /, /intents/');
   });
 
   it('reads the local site without a proxy', () => {
@@ -465,7 +414,7 @@ describe('reading the live sitemap', () => {
     expect(() => gatedRoutes(`${site}/${kind}`)).toThrow(message);
   });
 
-  it('falls back to the enforced routes where no site is running, and says so', async () => {
+  it('fails where no site is running', async () => {
     const port = await new Promise<number>((resolve) => {
       const probe = createServer();
       probe.listen(0, '127.0.0.1', () => {
@@ -473,12 +422,6 @@ describe('reading the live sitemap', () => {
         probe.close(() => resolve(free));
       });
     });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      expect(gatedRoutes(`http://127.0.0.1:${port}`)).toEqual([...ENFORCED_ROUTES]);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('no site at'));
-    } finally {
-      warn.mockRestore();
-    }
+    expect(() => gatedRoutes(`http://127.0.0.1:${port}`)).toThrow('[a11y routes] could not read');
   });
 });

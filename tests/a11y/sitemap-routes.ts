@@ -9,10 +9,11 @@
 // artifact, never reach into build internals or re-derive permalinks (#774 rejected globbing `_site`
 // and reconstructing from `_data`).
 //
-// FORCED INVARIANT (#774, not a fork): the enforce posture #793/#805 earned is preserved by an explicit
-// ENFORCED_ROUTES set, decoupled from the derived set. A newly-derived route enters **warn-only**
-// (most-permissive default); it is promoted per-route as it goes green. Resetting every route to
-// warn-only would silently un-earn the 10 build-blocking routes — the broken alternative.
+// POSTURE (#867 Fork 2 (b), carried out 2026-12-25 by #2379): a violation on any derived route fails
+// `npm run test:a11y` BY DEFAULT (CI does not run it today). WARN_ROUTES below is the explicit, reviewable list of routes that opt out for a while. This
+// supersedes #774 rider (ii), "a newly derived route enters warn-only", now that the whole derived set
+// has been measured green; see docs/agent/platform-decisions.md#gate-rollout-ratchet. The rest of #774
+// stands: who is exempt is written down by hand, never derived at run time.
 
 import { execFileSync } from 'node:child_process';
 import type { Page, Request } from '@playwright/test';
@@ -21,61 +22,19 @@ import type { Page, Request } from '@playwright/test';
 export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] as const;
 
 /**
- * The build-blocking route set — a derived route is build-blocking iff it appears here; everything
- * else auto-derivation surfaces is warn-only until individually promoted. (#774 forced invariant —
- * an explicit set, never auto-derived, so enforcement is never silently un-earned.)
- *
- * PROMOTION (#2378, per #867 Fork 1 = decoupled): a scope-C route enters this set the moment it
- * measures green (0 WCAG A/AA violations), regardless of FUI-conversion state. The block below is the
- * 33 routes that measured green in a fresh full-set enforce run on 2026-07-28 (`A11Y_ENFORCE=1`
- * over the live sitemap: 43 derived, 33 green, 10 red). The 10 seed surfaces #793/#805 earned are
- * inside this green set — nothing was un-earned. Promotion is a hand set-edit after a fresh
- * measurement, never runtime auto-derivation of enforcement.
- *
- * Still warn-only (red at this measurement — remediate then promote, per spin-off #2): /assets/visual-diff-surface-demo/,
- * /backlog/001-resource-specs-and-plans/, /blocks/action-button/, /capabilities/adapters/base-select/,
- * /cases/accordion/01-standard/, /compat/, /demos/analytics-conformance-demo/, /module-resolution/,
- * /plugs/customattribute/, /semantics/.
+ * Routes whose violations are only reported. A violation anywhere else fails the run. An entry needs the date it was added and
+ * what ends it, for example: '/new-surface/', // 2026-12-25, until #1234 is resolved
  */
-export const ENFORCED_ROUTES: ReadonlySet<string> = new Set([
-  // The 10 #793/#805-earned index surfaces (all measured green).
-  '/',
-  '/intents/',
-  '/blocks/',
-  '/protocols/',
-  '/adapters/',
-  '/capabilities/',
-  '/demos/',
-  '/governance/',
-  '/research/',
-  '/backlog/',
-  // Resolved archive shares the tracked-work markup; gate it alongside the current backlog.
-  '/backlog/resolved/',
-  // Promoted 2026-07-28 (#2378): measured green in the same enforce run.
-  '/adapters/declarative-component/',
-  '/author/',
-  '/conformance/',
-  '/design-systems/',
-  '/governance/cla/',
-  '/intents/access-control/',
-  '/mission/',
-  '/plugs/',
-  '/presets/',
-  '/privacy/',
-  '/project-lifecycle/',
-  '/projects/range-anchor/',
-  '/research/a11y-gate-route-auto-derivation/',
-  '/resources/',
-  '/resources/cache/',
-  '/rules/',
-  '/rules/backlog-workflow/',
-  '/specs/',
-  '/specs/plugs/customnoderegistry/',
-  '/states/',
-  '/states/schemas/',
-  '/validation-rules/',
+export const WARN_ROUTES: ReadonlySet<string> = new Set<string>([]);
+
+/** Index surfaces that every sitemap of this site lists. Without one of them the sitemap is not whole. */
+export const ALWAYS_LISTED = [
+  '/', '/intents/', '/blocks/', '/protocols/', '/adapters/', '/capabilities/', '/demos/', '/governance/',
+  '/research/', '/backlog/',
+  '/author/', '/backlog/resolved/', '/conformance/', '/design-systems/', '/mission/', '/plugs/', '/presets/',
+  '/privacy/', '/project-lifecycle/', '/resources/', '/rules/', '/specs/', '/states/', '/validation-rules/',
   '/web-contexts/',
-]);
+] as const;
 
 const withSlash = (p: string): string => (p.endsWith('/') ? p : `${p}/`);
 const segments = (p: string): string[] => p.replace(/^\/|\/$/g, '').split('/').filter(Boolean);
@@ -113,18 +72,10 @@ export function deriveScopeCRoutes(paths: string[]): string[] {
 /**
  * The 11ty origin the derived set is read from — the SAME env-driven port the spec's baseURL pins
  * (#2167: `WE_ELEVENTY_PORT`, default 8080), so a lane clone derives from its OWN sitemap, not main's
- * :8080. Without this the fetch in a lane hits the wrong port and fails, so `gatedRoutes()` collapses
- * to its `ENFORCED_ROUTES` fallback: the per-route gate silently shrinks to the enforced seed (the
- * warn-only routes are never exercised) and the #867 drain trigger sees an empty derived set, so it
- * can never observe the milestone in a lane. Default 8080 unchanged — main/CI behavior is identical.
+ * :8080. Default 8080 unchanged — main/CI behavior is identical.
  */
 export const ELEVENTY_ORIGIN = `http://localhost:${process.env.WE_ELEVENTY_PORT ?? '8080'}`;
 
-/**
- * curl's exit code for "could not connect": nothing is listening at the origin, the only case that falls
- * back. Every other failure throws.
- */
-const CURL_COULD_NOT_CONNECT = 7;
 const CURL_UNKNOWN_HOST = 6;
 
 /**
@@ -133,7 +84,7 @@ const CURL_UNKNOWN_HOST = 6;
  */
 const SITEMAP_MAX_BYTES = 64 * 1024 * 1024;
 
-/** curl's arguments for the sitemap. The site is local, so no proxy: a dead one would look like "no site". */
+/** curl's arguments for the sitemap. The site is local, so no proxy. */
 export const sitemapCurlArgs = (url: string): string[] => ['-fsS', '--noproxy', '*', '--max-time', '10', url];
 
 /** The sitemap standard's limit on the entries of one file. */
@@ -194,9 +145,8 @@ export function parseSitemap(xml: string, url: string): string[] {
 /**
  * Fetch /sitemap.xml from the running dev origin and return its `<loc>` pathnames. Uses the same
  * HTTP origin the Playwright lane already hits (the dev server is up via playwright.config `webServer`).
- * Returns [] ONLY when no site is listening at the origin, and says so, so the caller can fall back to
- * the enforced seed. A site that answers with an error, or with an empty, unreadable or cut-off sitemap,
- * throws: falling back there would measure fewer pages without a word.
+ * Throws when no site answers there, and when the answer is an error or an empty, unreadable or cut-off
+ * sitemap: a shorter list would measure fewer pages without a word.
  */
 export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN, maxBytes = SITEMAP_MAX_BYTES): string[] {
   const url = `${origin}/sitemap.xml`;
@@ -216,13 +166,6 @@ export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN, maxBytes = SITEMAP_M
           `otherwise find what bloats the sitemap.`,
       );
     }
-    if (status === CURL_COULD_NOT_CONNECT) {
-      console.warn(
-        `[a11y routes] no site at ${origin}: ${url} was not read; ` +
-          `only the ${ENFORCED_ROUTES.size} enforced routes are used`,
-      );
-      return [];
-    }
     const why =
       code === 'ENOENT' ? 'curl was not found on PATH'
       : status === CURL_UNKNOWN_HOST ? `unknown host (${stderr?.trim()})`
@@ -233,12 +176,20 @@ export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN, maxBytes = SITEMAP_M
 }
 
 /**
- * The gate route set: scope-C over the live sitemap, plus every enforced route, so a short but valid
- * sitemap never measures fewer than the enforced ones. With no site at the origin (server down at
- * collection) only the enforced routes remain. A broken answer from a running site is not caught here.
+ * The gate route set: scope-C over the live sitemap. Throws when the sitemap cannot be read, or lacks an
+ * index surface that is always there. That is all it notices: a sitemap that lists those surfaces and lacks
+ * other pages, such as every detail page of a group, makes the gate smaller without an error.
  */
-export function gatedRoutes(origin?: string): string[] {
-  return [...new Set([...deriveScopeCRoutes(fetchSitemapPaths(origin)), ...ENFORCED_ROUTES])];
+export function gatedRoutes(origin = ELEVENTY_ORIGIN): string[] {
+  const routes = deriveScopeCRoutes(fetchSitemapPaths(origin));
+  const missing = ALWAYS_LISTED.filter((path) => !routes.includes(path));
+  if (missing.length) {
+    throw new Error(
+      `[a11y routes] ${origin}/sitemap.xml does not list ${missing.join(', ')}. If a page was removed or renamed on ` +
+        `purpose, change its entry in ALWAYS_LISTED in tests/a11y/sitemap-routes.ts.`,
+    );
+  }
+  return routes;
 }
 
 /**
@@ -255,10 +206,7 @@ export function routeAnswerProblem(
 ): string | null {
   if (status === undefined || finalUrl === undefined) return `${path} gives no answer. Look at the server.`;
   if (status === 404 || status === 410) {
-    const next = ENFORCED_ROUTES.has(path)
-      ? 'If the page was removed or renamed on purpose, change its line in ENFORCED_ROUTES in tests/a11y/sitemap-routes.ts.'
-      : 'The sitemap lists it, so the sitemap and the site disagree.';
-    return `${path} answers ${status}. ${next}`;
+    return `${path} answers ${status}. The sitemap lists it, so the sitemap and the site disagree.`;
   }
   if (status >= 400) {
     return `${path} answers ${status}. The site failed to serve it; the route list is not what to change.`;
@@ -311,36 +259,4 @@ export async function navigateGatedRoute(
     // Without the query, which can carry what a log should not.
     .map((request) => request.url().split('?')[0]);
   return waiting.length ? `${path} was still loading at the limit: ${waiting.join(', ')}` : null;
-}
-
-/**
- * The derived (scope-C) routes NOT yet in `enforced` — i.e. the routes still riding the warn-only rung
- * of the ratchet. Empty ⇒ every derived route is enforced ⇒ the ratchet has drained. Pure over its
- * inputs (sorted derived → sorted pending) so the drain trigger can't drift run-to-run. (#2378/#867.)
- */
-export function pendingWarnOnlyRoutes(
-  derived: readonly string[],
-  enforced: ReadonlySet<string> = ENFORCED_ROUTES,
-): string[] {
-  return derived.filter((path) => !enforced.has(path));
-}
-
-/**
- * The #867 Fork-2 self-announcing drain trigger predicate: `true` iff every derived scope-C route is
- * enforced (no warn-only route remains), which is the milestone at which the #867 (b) endgame flip is
- * due — invert to enforce-by-default with an explicit `WARN_ROUTES` opt-out (see backlog/867 Fork 2 +
- * spin-off #5). A red *enforced* lane already went unnoticed for a week, so the lane carries a
- * meta-assertion (rendered-site-a11y.spec.ts) that FAILS with "drain complete — execute the #867 flip"
- * once this returns `true`, so the milestone can't rot unnoticed.
- *
- * `derived` MUST be the freshly-DERIVED set, never `gatedRoutes()`: gatedRoutes' sitemap-fetch-fail
- * fallback is `[...ENFORCED_ROUTES]`, which is drained by construction — feeding it here would
- * false-fire the trigger whenever the server is unreachable. An empty `derived` (fetch failed) is
- * therefore treated as NOT-drained (indeterminate), never as a completed drain.
- */
-export function isDrainComplete(
-  derived: readonly string[],
-  enforced: ReadonlySet<string> = ENFORCED_ROUTES,
-): boolean {
-  return derived.length > 0 && pendingWarnOnlyRoutes(derived, enforced).length === 0;
 }
