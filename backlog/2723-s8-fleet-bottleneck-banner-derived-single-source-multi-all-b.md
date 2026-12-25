@@ -349,3 +349,10 @@ corrected before landing, not premise failures.
 ## Step of the redrawn feature screen (2026-12-25): 2 of 4, what to start first
 
 Also takes the demands of 2729 (what waits on what, ranked), as written in backlog/2729. The wait is counted through the whole chain and shown the same on every item page; a banner appears when one item holds 25% or more; a circle of blockers is named and gets no order.
+
+## Checks this step keeps
+
+- Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
+- Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
+- A change to the approved look is an explicit commit a person approved, never silent; a missing baseline is a hard failure (from 2733 and 2735). The page matching its drawing is item 2811.
+- Choosing an item in the ranking selects the target; the banner jump opens what the blocker holds (from 2730).

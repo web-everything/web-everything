@@ -1,6 +1,7 @@
 ---
 kind: story
 size: 5
+parent: "1226"
 status: open
 scope: ["we:reports/"]
 dateOpened: "2026-12-25"

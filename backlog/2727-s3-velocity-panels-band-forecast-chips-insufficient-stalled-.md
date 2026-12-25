@@ -263,3 +263,10 @@ nothing to independently review until the PROPOSED interfaces are replaced with 
 ## Step of the redrawn feature screen (2026-12-25): 3 of 4, pace and date
 
 Also takes the forecast from 2718 and the demands of 2732 (burn-up and honest forecast), as written in backlog/2718 and backlog/2732. Finished per week over 12 weeks, parts added beside it, a date range only within the limits of ruling 2719; if parts are added faster than finished, no date. The reader leaves out items finished over 90 days ago, so it has to send counts per week for each feature.
+
+## Checks this step keeps
+
+- Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
+- Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
+- A change to the approved look is an explicit commit a person approved, never silent; a missing baseline is a hard failure (from 2733 and 2735). The page matching its drawing is item 2811.
+- No forecast or date is shown where all parts are resolved or the data does not support one (from 2722).

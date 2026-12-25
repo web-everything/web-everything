@@ -24,4 +24,4 @@ plateau-app's drain shell and dev panel import WE files by deep path (drain-lock
 
 ## Blocker dropped (2026-12-25)
 
-5482 is closed as overtaken. This card only gives Plateau one declared file to import instead of deep paths. Whether Plateau still needs that once the old delivery code goes is for Plateau to say.
+The split route 5482 belongs to is overtaken. This card only gives Plateau one declared file to import instead of deep paths. Whether Plateau still needs that once the old delivery code goes is for Plateau to say.

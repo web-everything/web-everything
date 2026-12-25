@@ -4,6 +4,7 @@ kind: story
 size: 5
 parent: "5488"
 status: open
+blockedBy: ["8627"]
 scope: ["we:packages/standard-web/**", "we:scripts/conformance/**"]
 dateOpened: "2026-10-08"
 tags: []
@@ -25,4 +26,4 @@ Ruling S3: the conformance runner and the web rule pack live in everstandards an
 
 ## Waits for D17 (2026-12-25)
 
-5485 and 5489 are closed as overtaken. This now waits for standards decision D17: an outside implementer's report or a foundation's offer.
+5485 and 5489 are closed as overtaken. This now waits on 8627, deferred by standards decision D17: an outside implementer's report or a foundation's offer.
