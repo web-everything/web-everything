@@ -40,10 +40,76 @@ const camel = (s) => {
 const eventHandlerName = (name) => 'on' + pascal(name);
 
 // ── CEM declaration projections ──────────────────────────────────────────────────────────
-/** Reactive properties = public field members (CEM `members` with kind 'field'). */
+/** Reactive properties = public field members that can be set (CEM `members` with kind 'field'). */
 const propertyMembers = (decl) =>
-  (decl.members || []).filter((m) => m.kind === 'field' && m.privacy !== 'private' && m.static !== true);
-const attributesOf = (decl) => decl.attributes || [];
+  (decl.members || []).filter((m) => m.kind === 'field' && m.privacy !== 'private' && m.static !== true && !m.readonly);
+/**
+ * What a type text allows: `lists`, `objects` and `functions`, which no attribute can hold, and the `others`.
+ * A name alone, such as `Row`, doesn't tell, so it is one of the others.
+ */
+const readType = (type) => {
+  let text = String(type?.text ?? '')
+    .replace(/`[^`]*`|'[^']*'|"[^"]*"/g, 'text')
+    .replaceAll('=>', '→')
+    .replaceAll('.<', '<');
+  // From the inside out, so that only the alternatives of the whole type are left.
+  const INSIDE = '[^[\\](){}<>]*';
+  const steps = [
+    [`(?<=[\\w$\\])>])\\[\\s*[^\\s[\\](){}<>]${INSIDE}\\]`, ' part '], // Row['name'], typeof SIZES[number]
+    [`\\(${INSIDE}\\)\\s*\\[\\]|(?<!\\)\\s*)\\[${INSIDE}\\]`, ' #list '], // (A | B)[], A[] and [A, B]
+    [`\\{\\s*\\}`, ' anything '],
+    [`\\{${INSIDE}\\}`, ' object '],
+    [`\\b(?:Readonly|Partial|Required|NonNullable)\\s*<(${INSIDE})>`, ' $1 '],
+    [`\\(${INSIDE}\\)\\s*→`, ' function '],
+    [`<${INSIDE}>`, ' '], // what a name is given
+    [`\\((${INSIDE})\\)(?!\\s*\\[)`, '$1'],
+  ].map(([pattern, by]) => [new RegExp(pattern, 'g'), by]);
+  for (let before; before !== text;) {
+    before = text;
+    for (const [pattern, by] of steps) text = text.replace(pattern, by);
+  }
+  const parts = text.split('|').map((part) => part.trim()).filter((part) => !['', 'null', 'undefined'].includes(part));
+  // What is worked out from another type, or is also a plain value, could be a text.
+  const isOpen = (part) => /[?:]|\b(?:extends|infer|keyof|is|part|text|string|number|boolean|bigint|symbol)\b(?!\s*#list)/.test(part);
+  const isFunction = (part) => /^function\b/i.test(part);
+  const isList = (part) => !isOpen(part) && !isFunction(part) && /#list\b|(?:^|& *)(?:Readonly)?Array *(?:$|&)/i.test(part);
+  const isObject = (part) => !isOpen(part) && !isFunction(part) && /\bobject\b|^Record$/i.test(part);
+  return {
+    lists: parts.some(isList),
+    objects: parts.some((part) => !isList(part) && isObject(part)),
+    functions: parts.some(isFunction),
+    others: parts.filter((part) => !isFunction(part) && !isList(part) && !isObject(part)),
+  };
+};
+/** What HTML and the browsers run as code when it stands in an attribute, each after `on`. */
+const HANDLERS = new Set(`abort activate afterprint afterscriptexecute animationcancel animationend animationiteration animationstart appinstalled auxclick
+  beforecopy beforecut beforeinput beforeinstallprompt beforeload beforematch beforepaste beforeprint beforescriptexecute beforetoggle beforeunload
+  beforexrselect begin blur bounce cancel canplay canplaythrough change click close command contentvisibilityautostatechange contextlost contextmenu
+  contextrestored copy cuechange cut dblclick devicemotion deviceorientation deviceorientationabsolute drag dragend dragenter dragexit dragleave dragover
+  dragstart drop durationchange emptied encrypted end ended enterpictureinpicture error finish focus focusin focusout formdata freeze fullscreenchange
+  fullscreenerror gamepadconnected gamepaddisconnected gesturechange gestureend gesturestart gotpointercapture hashchange input interest invalid keydown
+  keypress keyup languagechange leavepictureinpicture load loadeddata loadedmetadata loadend loadstart location loseinterest lostpointercapture message
+  messageerror mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup mousewheel mozfullscreenchange mozfullscreenerror offline online
+  orientationchange overscroll pagehide pagereveal pageshow pageswap paste pause play playing pointercancel pointerdown pointerenter pointerleave
+  pointerlockchange pointerlockerror pointermove pointerout pointerover pointerrawupdate pointerup popstate prerenderingchange progress promptaction
+  promptdismiss ratechange readystatechange rejectionhandled repeat reset resize resume scroll scrollend scrollsnapchange scrollsnapchanging search
+  securitypolicyviolation seeked seeking select selectionchange selectstart show slotchange stalled start storage submit suspend timeupdate toggle
+  touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart unhandledrejection unload validationstatuschange
+  visibilitychange volumechange waiting waitingforkey wheel zoom`.split(/\s+/));
+const isHandler = (name) => /^on(?:webkit|ms)/i.test(name) || /^on/i.test(name) && HANDLERS.has(name.slice(2).toLowerCase());
+
+/** Attributes in which `true` and `false` are words, where others are there or not. */
+const isWord = (name) => /^(?:contenteditable|draggable|spellcheck|writingsuggestions|aria-.+)$/i.test(name);
+
+/** An attribute holds text, so one that may be a list, an object or a function is left to the property that it stands for. */
+const attributesOf = (decl) => (decl.attributes || []).filter((a) => {
+  if (isHandler(a.name)) throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> is an event handler of HTML, which no wrapper writes; declare an event`);
+  const type = readType(a.type);
+  if (!type.lists && !type.objects && !type.functions) return true;
+  if (propertyMembers(decl).some((m) => m.name === attrFieldName(a))) return false;
+  if (type.others.length || type.functions) return true; // a text can still be given, such as a function's name
+  throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> has the type "${a.type.text}", which no attribute can hold, and no property of that name can be set`);
+});
 const eventsOf = (decl) => decl.events || [];
 const slotsOf = (decl) => decl.slots || [];
 /** Property name an attribute reflects to (CEM `fieldName`), used to avoid double-emitting. */
@@ -62,15 +128,26 @@ function assertCustomElement(decl) {
 /** CEM type ({ text }) → a TS type annotation string. */
 const tsType = (type) => (type && type.text ? type.text : 'unknown');
 
-/** CEM type text → a Vue runtime prop constructor (best-effort; defaults to String). */
+/** CEM type text → a Vue runtime prop constructor (best-effort; defaults to String). `null` lets every value in. */
 const vuePropCtor = (type) => {
-  const t = (type && type.text ? type.text : '').toLowerCase();
-  if (/boolean/.test(t)) return 'Boolean';
-  if (/number/.test(t)) return 'Number';
-  if (/\[\]|array/.test(t)) return 'Array';
-  if (/object|record|\{/.test(t)) return 'Object';
+  const { lists, objects, functions, others } = readType(type);
+  if (functions) return 'null';
+  if (lists || objects) return others.length || (lists && objects) ? 'null' : lists ? 'Array' : 'Object';
+  const rest = others.join(' ').toLowerCase();
+  if (/boolean/.test(rest)) return 'Boolean';
+  if (/number/.test(rest)) return 'Number';
   return 'String';
 };
+
+/**
+ * The key that makes React 19 write an attribute. By the attribute's own name it would set a property wherever the
+ * element has one: for `scroll` it would replace the element's method, and a read-only property would throw. No
+ * property is written in capitals, and in an HTML document an attribute's name is stored in small letters.
+ * A name that starts with `on` stays in small letters, as React has rules of its own for those.
+ */
+const reactAttribute = (name) => `'${/^on/i.test(name) ? name.toLowerCase() : name.toUpperCase()}'`;
+/** What React writes there; nothing for null and undefined. */
+const reactValue = (a) => (isWord(a.name) ? `${attrFieldName(a)} == null ? undefined : String(${attrFieldName(a)})` : attrFieldName(a));
 
 // ── React emitter ────────────────────────────────────────────────────────────────────────
 function reactWrapper(decl) {
@@ -115,8 +192,8 @@ function reactWrapper(decl) {
     )
     .join('\n');
 
-  // Attributes render inline on the element.
-  const attrProps = attrs.map((a) => `${attrFieldName(a)}`).join(', ');
+  // Attributes render inline on the element, so they are there when it connects, and in what a server writes.
+  const attrProps = attrs.map((a) => `${reactAttribute(a.name)}: ${reactValue(a)}`).join(', ');
 
   return `import React, { useEffect, useRef } from 'react';
 
@@ -145,6 +222,13 @@ export default ${comp};
 `;
 }
 
+/** What Vue binds to an attribute: for `true` an empty one, for `false` none, except where these are words. */
+const vueAttribute = (a) => {
+  const value = `props.${attrFieldName(a)}`;
+  if (isWord(a.name)) return `${value} == null ? null : String(${value})`;
+  return vuePropCtor(a.type) === 'Boolean' ? `${value} === true ? '' : ${value} === false ? null : ${value}` : value;
+};
+
 // ── Vue emitter ──────────────────────────────────────────────────────────────────────────
 function vueWrapper(decl) {
   const tag = decl.tagName;
@@ -155,16 +239,18 @@ function vueWrapper(decl) {
   const evs = eventsOf(decl);
 
   const propDefs = [
-    ...attrs.map((a) => `    ${attrFieldName(a)}: { type: ${vuePropCtor(a.type)}, required: false },`),
+    // Without a default, Vue takes a boolean that is not given for `false`.
+    ...attrs.map((a) => `    ${attrFieldName(a)}: { type: ${vuePropCtor(a.type)}, required: false${isWord(a.name) ? ', default: undefined' : ''} },`),
     ...props.map((p) => `    ${camel(p.name)}: { type: ${vuePropCtor(p.type)}, required: false },`),
   ].join('\n');
 
   const emits = evs.map((e) => `'${e.name}'`).join(', ');
 
-  // Attributes are passed as plain bindings; properties via `.prop` to set the DOM property;
+  // Attributes are passed with `^`, so that Vue never sets a property of that name; a boolean one is there or not.
+  // Properties via `.prop` to set the DOM property;
   // events via `onXxx` listeners that re-emit through Vue's emit.
   const renderBindings = [
-    ...attrs.map((a) => `        '${a.name}': props.${attrFieldName(a)},`),
+    ...attrs.map((a) => `        '^${a.name}': ${vueAttribute(a)},`),
     ...props.map((p) => `        '.${p.name}': props.${camel(p.name)},`),
     ...evs.map((e) => `        '${eventHandlerName(e.name)}': (event: Event) => emit('${e.name}', event),`),
   ].join('\n');

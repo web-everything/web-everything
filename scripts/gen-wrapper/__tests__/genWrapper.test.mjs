@@ -136,3 +136,95 @@ describe('targets metadata', () => {
     expect(wrapperExtension('vue')).toBe('ts');
   });
 });
+
+describe('attributes and properties of different names', () => {
+  const view = {
+    kind: 'class', name: 'ViewSample', customElement: true, tagName: 'view-sample',
+    attributes: [
+      { name: 'scroll', fieldName: 'scrollMode', type: { text: 'string' } },
+      { name: 'keep-alive', fieldName: 'keepAlive', type: { text: 'boolean' } },
+    ],
+    members: [
+      { kind: 'field', name: 'scrollMode', readonly: true, type: { text: 'string' } },
+      { kind: 'field', name: 'shownRoute', readonly: true, type: { text: 'object' } },
+    ],
+  };
+
+  it('writes attributes by their own name, in a way that sets no property', () => {
+    expect(generateWrapper(view, 'react')).toContain("{ ref, 'SCROLL': scrollMode, 'KEEP-ALIVE': keepAlive }");
+    const vue = generateWrapper(view, 'vue');
+    expect(vue).toContain("'^scroll': props.scrollMode,");
+    expect(vue).toContain("'^keep-alive': props.keepAlive === true ? '' : props.keepAlive === false ? null : props.keepAlive,");
+  });
+
+  it.each(TARGETS)('leaves out read-only properties (%s)', (target) => {
+    expect(generateWrapper(view, target)).not.toContain('shownRoute');
+  });
+
+  const entries = (text, settable, target) => generateWrapper({
+    ...view, attributes: [{ name: 'entries', type: { text } }], members: settable ? [{ kind: 'field', name: 'entries', type: { text } }] : [],
+  }, target);
+  const PROPERTY = /\.entries = entries;|'\.entries': props\.entries,/;
+  const ATTRIBUTE = /'ENTRIES': entries|'\^entries': props\.entries/;
+
+  it.each(['string[]', 'number[]', 'boolean[]', 'Array<number>', 'readonly number[]', 'ReadonlyArray<string>', '[number, number]', '(string | number)[]', '({ a: string } | null)[]',
+    '{ min: number }', 'Record<string, number>', 'object', 'Row & { min: number }', "('a' | 'b')[] | null", '{ a: string[] } | undefined',
+    'Readonly<string[]>', 'Partial<{ min: number }>', 'Array.<string>', 'array', 'typeof SIZES[]', 'Object', "['a']", 'Array<string> & Row', '(() => void)[]'])(
+    'sets %s by its property, and refuses it where there is none',
+    (text) => {
+      for (const target of TARGETS) {
+        expect(entries(text, true, target)).toMatch(PROPERTY);
+        expect(entries(text, true, target)).not.toMatch(ATTRIBUTE);
+        expect(() => entries(text, false, target)).toThrow('"entries" of <view-sample>');
+      }
+    }
+  );
+
+  it.each(["'record' | 'play'", "'object' | 'text'", "'array' | 'grid'", "'a[]' | '{'", 'RecordId', 'ObjectName', 'string | null', "Row['name']", 'number', 'Row', 'list', '',
+    'typeof SIZES[number]', 'Row[keyof Row]', 'Row[number]["name"]', 'string & {}', "string & { brand: 'x' }", '`a-${string[]}`', 'Row extends string[] ? A : B', 'keyof string[]', '{}'])(
+    'writes %s as an attribute, with a property or without',
+    (text) => {
+      for (const target of TARGETS) {
+        for (const settable of [true, false]) expect(entries(text, settable, target)).toMatch(ATTRIBUTE);
+      }
+    }
+  );
+
+  it.each(['string | string[]', 'number | [number, number]', '(string | string[]) | null', 'string | { a: string }', '(entries: string[]) => void', '() => string[]', 'Function | null', '((a: { b: string }) => { c: string }) | undefined'])(
+    'sets %s by its property, or writes the text that it also takes',
+    (text) => {
+      for (const target of TARGETS) {
+        expect(entries(text, true, target)).toMatch(PROPERTY);
+        expect(entries(text, false, target)).toMatch(ATTRIBUTE);
+      }
+    }
+  );
+
+  const written = (name, target, type = 'string', fieldName) => generateWrapper({ ...view, attributes: [{ name, fieldName, type: { text: type } }], members: [] }, target);
+
+  it.each(['onclick', 'ONCLICK', 'onPointerDown', 'ontouchstart', 'onwebkitanimationend', 'onbegin'])('refuses the event handler %s as an attribute', (name) => {
+    for (const target of TARGETS) for (const fieldName of [undefined, 'onClick', 'action']) expect(() => written(name, target, 'string', fieldName)).toThrow(`"${name}" of <view-sample>`);
+  });
+
+  it('writes other names that start with on, in small letters for React', () => {
+    for (const name of ['online', 'once', 'on-time', 'onTop']) {
+      expect(written(name, 'react')).toContain(`'${name.toLowerCase()}': `);
+      expect(written(name, 'vue')).toContain(`'^${name}': `);
+    }
+    expect(written('scroll', 'react')).toContain("'SCROLL': scroll");
+  });
+
+  it('writes true and false as words where HTML reads them so', () => {
+    for (const name of ['contenteditable', 'draggable', 'spellcheck', 'aria-expanded', 'ARIA-Busy']) {
+      expect(written(name, 'react', 'boolean', 'field')).toContain(`'${name.toUpperCase()}': field == null ? undefined : String(field)`);
+      expect(written(name, 'vue', 'boolean', 'field')).toContain(`'^${name}': props.field == null ? null : String(props.field),`);
+      expect(written(name, 'vue', 'boolean', 'field')).toContain('field: { type: Boolean, required: false, default: undefined },');
+    }
+    expect(written('keep-alive', 'vue', 'boolean')).toContain('keepAlive: { type: Boolean, required: false },');
+  });
+
+  it('tells Vue what a property takes', () => {
+    const TAKES = { 'number[]': 'Array', '[number, number]': 'Array', '{ min: number }': 'Object', 'number | number[]': 'null', 'string[] | object': 'null', "'record' | 'number'": 'String', 'number | null': 'Number', '() => number': 'null', boolean: 'Boolean' };
+    for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}, required: false }`);
+  });
+});
