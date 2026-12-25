@@ -184,7 +184,7 @@ import {
 } from './heavy-queue-projection.mjs'; // card xkyw1x4 — the pure projection + fast-lane rules
 import { routeNeedsGit, testFilterArgs } from './needs-git-route.mjs';
 import { capabilityBundleVerdict, capabilityRecord } from './remote-git-bundle.mjs'; // R501: test files that spawn git cannot run on Forge's .git-less snapshot
-import { recordRemoteRun, recordRemoteUsage } from '../lib/forge-share.mjs'; // R501: the one durable remote-success row forgeShare reads
+import { recordRemoteUsage } from '../lib/forge-share.mjs';
 import { createMarkerReaper, markerContent, recordMarkerRun, watchMarkerExit, blockedSlots, heldTombstone, runVerdict } from './forge-slot-markers.mjs';
 import { createRunFinisher } from './forge-run-finish.mjs';
 import { classifyWaiterPriority, waiterPriorityClass, validRepairPatterns, DEFAULT_REPAIR_PATTERNS, ADMISSION_PRIORITY_MODES } from './heavy-repair-priority.mjs'; // red-main repair class — kept out of the projection (which the read-only `heavy-queue` op imports) because it needs `node:vm`
@@ -932,6 +932,46 @@ const LEGACY_REMOTE_PRE_EXECUTION_REASONS = Object.freeze([
   'sibling-unsafe',
 ]);
 
+// A failure cause is built from the fixed lists below and nothing else. The sender (remote-exec.mjs) builds it from
+// them and this wrapper checks it against them. Text from stderr or an error message is matched, never copied; the first
+// match wins, so the general rsync word comes last.
+export const CAUSE_WORDS = [
+  ['not-a-git-repository', /not a git repository/i],
+  ['bad-object', /bad object|bad revision|not a valid object name|unknown revision/i],
+  ['no-space', /no space left|disk quota exceeded|ENOSPC/i],
+  ['permission-denied', /permission denied|operation not permitted|EACCES|EPERM/i],
+  ['connection-refused', /connection refused|ECONNREFUSED/i],
+  ['connection-timed-out', /(?:connection|operation) timed out|timeout, server .* not responding|ETIMEDOUT/i],
+  ['host-unknown', /could not resolve hostname|name or service not known|nodename nor servname|ENOTFOUND/i],
+  ['connection-closed', /connection (?:unexpectedly )?(?:closed|reset)|closed by remote host|broken pipe|EPIPE|ECONNRESET/i],
+  ['output-too-large', /maxBuffer|output limit exceeded/i],
+  ['file-not-found', /no such file or directory|file has vanished|ENOENT/i],
+  ['rsync-partial', /were not transferred|some files vanished|partial transfer/i],
+];
+export const CAUSE_STEPS = new Set(['prepare', 'copy', 'sibling-copy',
+  ...['rev-parse', 'cat-file', 'fetch', 'merge-base', 'update-ref', 'bundle', 'show', 'log', 'ls-tree', 'rev-list'].map((name) => `git ${name}`)]);
+export const CAUSE_CODES = new Set(['copy-failed', 'git-bundle-failed', 'bundle-create-failed', 'bundle-credential-scan-failed',
+  'bundle-tip-mismatch', 'bundle-size-unsupported', 'bundle-self-verify-failed', 'invalid-head']);
+const ERROR_CODES = new Set([...Object.keys(osConstants.errno),
+  'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', 'ERR_STREAM_PREMATURE_CLOSE', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END',
+  'ERR_MODULE_NOT_FOUND', 'ERR_INVALID_ARG_TYPE', 'ERR_OUT_OF_RANGE']);
+/** The only part of a thrown error that reaches a row or a log: a listed error code, else `error`. */
+export const errorCode = (error) => (ERROR_CODES.has(error?.code) ? error.code : 'error');
+const CAUSE_WORD_NAMES = new Set([...CAUSE_WORDS.map(([word]) => word), 'unreadable-reply', 'unknown']);
+/** True only when every part of `code: [step] [exit n] word` is from the lists above. */
+function isCauseDetail(detail) {
+  if (detail === 'bundle-copy-failed') return true;
+  const parts = typeof detail === 'string' && detail.length <= 200 ? /^([^: ]+): (?:(.+?) )??(?:exit \d{1,3} )?([^ ]+)$/.exec(detail) : null;
+  if (!parts) return false;
+  const [, code, step, word] = parts;
+  return (code === 'error' || CAUSE_CODES.has(code) || ERROR_CODES.has(code))
+    && (step === undefined || CAUSE_STEPS.has(step)) && CAUSE_WORD_NAMES.has(word);
+}
+// A copy or bundle cause goes on only when it passes that check.
+const causeDetail = (reason, detail) => (['copy-failed', 'git-bundle-failed'].includes(reason) && detail != null && !isCauseDetail(detail) ? 'withheld' : detail);
+
+// A health detail can quote an error message; only the backoff's remaining time is fixed text.
+const healthDetail = (detail) => (detail == null || /^\d+ms left$/.test(detail) ? detail : 'withheld');
 /** Translate only known pre-execution refusals from the legacy executor into confirmed non-starts. */
 export function adaptLegacyRemoteResult(result) {
   if (result?.mode === 'fallback' && LEGACY_REMOTE_PRE_EXECUTION_REASONS.includes(result.reason)) {
@@ -1258,7 +1298,7 @@ export function hostOverloadedForRemote(env = process.env, admit = hostLoadAdmis
 }
 
 // Diagnostic history is best-effort and bounded, including oversized refusal details.
-function recordRemoteFallback({lockRoot, reason, detail = null, cwd, argv, env, clock}) {
+function recordRemoteFallback({lockRoot, reason, detail = null, cwd, argv, env, clock, extra = {}}) {
   try {
     const file = join(lockRoot, 'remote-fallbacks.jsonl');
     const bounded = value => String(value).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?').slice(0, 4096);
@@ -1268,7 +1308,7 @@ function recordRemoteFallback({lockRoot, reason, detail = null, cwd, argv, env, 
     const row = {ts:new Date(clock()).toISOString(), reason:bounded(reason),
       detail:detail == null ? null : bounded(detail), lane:bounded(basename(cwd)),
       pid:process.pid, ppid:process.ppid, sandbox:Object.keys(sandbox).length ? sandbox : null,
-      kind:classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env)};
+      kind:classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env), ...extra};
     mkdirSync(lockRoot, {recursive:true});
     const tail = existsSync(file) ? readTailBytes(file, 512 * 1024) : '';
     if (existsSync(file) && statSync(file).size > 512 * 1024) writeFileSync(file, tail, 'utf8');
@@ -1299,6 +1339,13 @@ export function recordLocalReason(args) { recordRemoteFallback(args); }
  * Otherwise a fresh settled per-run telemetry result can confirm termination for a local rerun;
  * missing or incomplete evidence still refuses local reruns with exit 124. */
 const CLIENT_SIGNAL_NUMBERS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
+/** How long a lost or invalid answer is asked about again before the place is held (default and ceiling). */
+export const CONFIRM_WAIT_MAX_MS = 30000;
+function resolveConfirmWaitMs(env) {
+  const raw = (env ?? {}).WE_HEAVY_CONFIRM_WAIT_MS, n = Number(raw);
+  return raw !== undefined && Number.isInteger(n) && n >= 0 ? Math.min(n, CONFIRM_WAIT_MAX_MS) : CONFIRM_WAIT_MAX_MS;
+}
+
 /** x40a9dk: how long a killed client waits for its remote cancel to be confirmed (default 90s; the protected finish took 14s live). */
 function resolveSignalCancelWaitMs(env) {
   const n = Number((env ?? {}).WE_HEAVY_SIGNAL_CANCEL_WAIT_MS);
@@ -1320,7 +1367,98 @@ function resolveTimeoutCancelWaitMs(env) {
   return Number.isInteger(n) && n >= 0 ? Math.min(n, 300000) : 180000;
 }
 
-export async function runWithRemoteDecision({
+const CONFIRM_POLL_MS = 2000;
+const CONFIRM_QUESTION_MS = 5000;
+
+// Our own thrown reasons; any other message is replaced in the row, as is one quoted after `unreadable:`.
+const OWN_THROWN = ['remote client override import failed', 'remote client override runRemote export is not a function'];
+const rowReason = ({ thrown, reason }) => thrown
+  ? OWN_THROWN.find((own) => String(thrown.message ?? '').startsWith(own)) ?? `executor-error (${errorCode(thrown)})`
+  : String(reason ?? 'unknown').replace(/ unreadable: (.*)$/s, (_, code) => ` unreadable: ${errorCode({ code })}`);
+
+// The step names our own code uses, and the form a run or receipt id must have.
+const TIMING_STAGES = new Set(['manifest-build', 'mac-stage-and-rehash', 'forge-prepare', 'git-bundle-plan', 'git-bundle', 'rsync',
+  'forge-run', 'forge-install', 'finish-receipt', 'total']);
+const MAX_ROW_STEPS = 20;
+const rowRunId = (id) => (typeof id === 'string' && /^[a-z0-9][a-z0-9-]{5,63}$/.test(id) ? id : null); // validateRunId's form
+
+/** The row never depends on the timings: whatever is not a list, or not a named step, is left out. */
+function endingSteps(state) {
+  try {
+    const timings = state.result?.timings ?? state.timings?.();
+    if (!Array.isArray(timings)) return [];
+    return timings.filter((item) => TIMING_STAGES.has(item?.stage))
+      .map(({ stage, ms }) => ({ stage, ...(Number.isFinite(ms) ? { ms } : {}) }));
+  } catch { return []; }
+}
+
+/**
+ * MESA-RUN-ENDINGS: exactly one ending row for a run that chose the remote host. A run that ran goes to
+ * remote-runs.jsonl, every other ending to remote-fallbacks.jsonl. Writing never throws and never touches an exit
+ * code. SIGKILL cannot be recorded.
+ */
+function createEndingRecorder({ argv, cwd, env, clock = Date.now, raise = (name) => process.kill(process.pid, name) }) {
+  const startedAt = Date.now();
+  let lockRoot, handlers = [], written = false, chosen = false;
+  const state = { step: 'decide', reason: null, thrown: null, detail: null, receiptId: null, timings: null, result: null };
+  const disarm = () => { for (const [name, h] of handlers) process.removeListener(name, h); handlers = []; };
+  const write = ({ outcome = null, error = null } = {}) => {
+    if (!chosen || written) return;
+    written = true;
+    try {
+      const ran = !outcome?.signal && outcome?.remoteResult?.mode === 'remote' ? outcome.remoteResult : null;
+      const ending = error ? 'error' : outcome.signal ? 'killed' : ran ? 'remote' : !outcome.handled ? 'local-fallback'
+        : outcome.exitCode === 124 ? 'refused-local' : 'refused-whole-suite';
+      const reason = ran ? null : String(outcome?.signal ? 'client-signal' : error ? errorCode(error) : rowReason(state));
+      const steps = endingSteps(state);
+      // `finish-receipt` is cleanup after an earlier failure, except when the receipt itself was what failed.
+      const reached = steps.map(s => s.stage).filter(s => s !== 'total' && (ran || reason === 'ambiguous-result' || s !== 'finish-receipt'));
+      const row = { ending, step: reached.at(-1) ?? state.step, steps: steps.slice(-MAX_ROW_STEPS),
+        receiptId: rowRunId(ran?.receiptId ?? ran?.run) ?? state.receiptId };
+      if (!ran) {
+        recordRemoteFallback({ lockRoot, reason, detail: outcome?.signal ? outcome.signal : state.detail, cwd, argv, env, clock, extra: row });
+        return;
+      }
+      mkdirSync(lockRoot, { recursive: true });
+      appendFileSync(join(lockRoot, 'remote-runs.jsonl'), JSON.stringify({ ts: new Date().toISOString(), ms: Date.now() - startedAt,
+        kind: classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env), ...row, reason: null }) + '\n', 'utf8');
+    } catch { /* observability must never change how a run ends */ }
+  };
+  return {
+    state, write, disarm,
+    bind: (root) => { lockRoot = root; },
+    note: (reason, detail = null) => { state.reason = reason; state.detail = detail; },
+    // Until the run's own signal handlers take over, a killed caller still leaves its row and then dies as before.
+    choose: () => {
+      chosen = true;
+      handlers = Object.keys(CLIENT_SIGNAL_NUMBERS).map((name) => {
+        const h = () => {
+          disarm();
+          if (process.listenerCount(name)) return; // someone else owns this signal; the run goes on
+          write({ outcome: { handled: true, signal: name } });
+          raise(name);
+        };
+        process.on(name, h);
+        return [name, h];
+      });
+    },
+  };
+}
+
+export async function runWithRemoteDecision(options) {
+  const ending = createEndingRecorder(options);
+  try {
+    const outcome = await decideAndRunRemote(options, ending);
+    ending.write({ outcome });
+    return outcome;
+  } catch (error) {
+    ending.write({ error });
+    throw error;
+  } finally { ending.disarm(); }
+}
+
+// Exported for the gate's time-budget test, which reads this function's source.
+export async function decideAndRunRemote({
   argv, policy, cwd, env, host, clock = Date.now,
   lockRoot = admissionLockRoot(cwd, env), readTelemetry,
   timeoutMs = classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env) === 'files'
@@ -1332,7 +1470,8 @@ export async function runWithRemoteDecision({
   // Under test the real host's load must not change routing; tests inject this seam.
   hostOverloaded = () => !isUnderTest(env ?? {}) && hostOverloadedForRemote(env),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-}) {
+}, ending) {
+  ending.bind(lockRoot);
   if (wholeSuiteRefused({ command: argv.map(shellQuoteWord).join(' '), policy, env, log })) return { handled: true, exitCode: 125 };
   if (!validRemoteHosts(policy.settings.remote.hosts ?? DEFAULT_REMOTE_HOSTS)) {
     log(`heavy-admission: location=local reason=invalid-remote-hosts (${policy.sources['remote.hosts'] ?? 'standard'})\n`);
@@ -1353,7 +1492,7 @@ export async function runWithRemoteDecision({
   const externalClient = policy.settings.remote.clientPath != null || remoteClientOverride != null;
   const remoteRoot = join(dirname(lockRoot), 'remote');
   const localFallback = (reason, detail = null) => {
-    recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock});
+    ending.note(reason, detail); // the ending row carries it
     log(`heavy-admission: remote unavailable (${oneLine(reason)}) - falling back to local admission\n`);
     return { handled: false };
   };
@@ -1380,7 +1519,10 @@ export async function runWithRemoteDecision({
   let decision;
   // Check eligibility before target IO; read capability only after breaker and probe selection.
   decision = route(true);
-  if (decision.remote) {
+  const chose = decision.remote;
+  if (chose) {
+    ending.choose();
+    ending.state.step = 'choose-target';
     const denied = confinement();
     if (denied) {
       onDecision?.(decision);
@@ -1403,14 +1545,18 @@ export async function runWithRemoteDecision({
   }
   onDecision?.(decision);
   log(`heavy-admission: ${decision.remote ? 'remote' : 'local'} (${decision.reason})\n`);
-  if (decision.needsGit) recordRemoteFallback({lockRoot, reason: decision.manifestRefusal ?? 'needs-git', cwd, argv, env, clock});
+  // A chosen run that turns local here gets its one row from the ending recorder, not a second one.
+  if (chose && !decision.remote) ending.note(decision.needsGit ? decision.manifestRefusal ?? 'needs-git' : decision.reason);
+  else if (decision.needsGit) recordRemoteFallback({lockRoot, reason: decision.manifestRefusal ?? 'needs-git', cwd, argv, env, clock});
   if (decision.manifestRefusal) {
     const {logManifestVerdict} = await import('./forge-manifest-tracked.mjs');
     await logManifestVerdict({env,mode:policy.settings.remote.manifest,error:{code:decision.manifestRefusal}});
   }
   if (targetMissing) {
-    recordRemoteFallback({lockRoot,reason:'no-healthy-remote',detail:JSON.stringify(skipped),cwd,argv,env,clock});
-    log(`location=local reason=no-healthy-remote skipped=${JSON.stringify(skipped)}\n`);
+    // Alias and reason only: a skipped target's detail can quote an error message.
+    const targets = JSON.stringify(skipped.map(({ alias, reason }) => ({ alias, reason })));
+    ending.note('no-healthy-remote', targets);
+    log(`location=local reason=no-healthy-remote skipped=${targets}\n`);
   }
   if (!decision.remote) return { handled: false };
   // Caller confinement is local evidence, not a Forge health failure. Exercise writes before
@@ -1421,8 +1567,9 @@ export async function runWithRemoteDecision({
   // that import graph: terminating an evaluating async module can crash Node with SIGTRAP.
   const { checkRemoteHealth, recordRemoteResult, peekRemoteTelemetry } = await import('./forge-remote-health.mjs');
   const health = () => checkRemoteHealth({root:remoteRoot,settings:policy.settings.remote,clock,readTelemetry,host});
+  ending.state.step = 'health';
   const healthy = await health();
-  if (!healthy.ok) return localFallback(healthy.reason, healthy.detail);
+  if (!healthy.ok) return localFallback(healthy.reason, healthDetail(healthy.detail));
   const owner = `remote-${process.pid}-${randomBytes(12).toString('hex')}`;
   const cap = policy.settings.remote.maxConcurrent;
   const slotOptions = {lockRoot:remoteRoot,cap,owner,pid:process.pid};
@@ -1438,7 +1585,7 @@ export async function runWithRemoteDecision({
   try {
     if (!admissionInt(1)(cap)) throw new Error('Unreadable slot count');
     unitPolicy = resolveRemoteSlotUnits({policy, kind, telemetry: peekRemoteTelemetry({root:remoteRoot,host}), priority});
-  } catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
+  } catch (error) { return localFallback('remote-slot-unreadable', errorCode(error)); }
   const units = unitPolicy.units;
   if (['FULL', 'soak', 'standards'].includes(kind)) log(`${formatAdmissionPolicy(policy)} · remote.slotUnits=${units} (${unitPolicy.source}; ${priority ? 'priority' : 'idle-or-single'})\n`);
   const releaseUnits = () => { for (let i = 0; i < units; i++) releaseOwnedSlot({...slotOptions,fastSlots:0}); };
@@ -1476,6 +1623,7 @@ export async function runWithRemoteDecision({
     }
   };
   let overloadWaitLogged = false;
+  ending.state.step = 'slot-wait';
   try {
     for (;;) {
       const nowMs = clock();
@@ -1533,13 +1681,13 @@ export async function runWithRemoteDecision({
         }
         if (nowMs - healthAt >= 10000) {
           const checked = await health();
-          if (!checked.ok) return localFallback(checked.reason, checked.detail);
+          if (!checked.ok) return localFallback(checked.reason, healthDetail(checked.detail));
           healthAt = clock();
         }
       }
       await sleep(waited >= REMOTE_FULL_WAIT_MS ? 1000 : Math.min(1000, REMOTE_FULL_WAIT_MS - waited));
     }
-  } catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
+  } catch (error) { return localFallback('remote-slot-unreadable', errorCode(error)); }
   recordAdmissionWait({ lockRoot, kind, waitMs: Math.max(0, clock() - waitAt), route: 'remote',
     waitReason: admissionWaitReason, owner, lane: lease?.lane ?? null, at: new Date(clock()).toISOString() });
   const heartbeat = setInterval(() => {
@@ -1572,6 +1720,8 @@ export async function runWithRemoteDecision({
   }});
   let exitWatcher;
   const refuseLocal = (reason) => {
+    const why = ending.state.result?.detail ?? null; // the executor's own text, whatever the reason
+    ending.note(oneLine(reason), why === null || isCauseDetail(why) ? why : 'withheld');
     log(`heavy-admission: remote failed (${oneLine(reason)}) - remote termination unconfirmed; refusing local rerun (exit 124). Confirm remote termination before retrying; remote slot-${slot.slot} retained until its .unconfirmed marker is cleared.\n`);
     return { handled: true, exitCode: 124 };
   };
@@ -1598,7 +1748,7 @@ export async function runWithRemoteDecision({
       // Bypass the health cache: only a sample taken after this failure can settle this execution.
       const telemetry = await Promise.race([
         Promise.resolve().then(async () => (readTelemetry ?? (await import('./forge-telemetry.mjs')).readForgeTelemetry)({host, signal: probeController.signal})),
-        new Promise(resolve => { probeTimer = setTimeout(() => resolve(null), 1000); }),
+        new Promise(resolve => { probeTimer = setTimeout(() => resolve(null), CONFIRM_QUESTION_MS); }),
         signalPromise, stopped,
       ]);
       const sampledAt = Date.parse(telemetry?.sampledAtET), age = clock() - sampledAt;
@@ -1610,12 +1760,34 @@ export async function runWithRemoteDecision({
     } catch { return false; }
     finally { clearTimeout(probeTimer); probeController.abort(); signal?.removeEventListener('abort', abortProbe); }
   };
+  // A lost or invalid answer: ask again, as the time-limit path does, before the place is held. The proof that a run
+  // ended is confirmFinished's alone; a client kill ends the wait at once.
+  const confirmWithinWait = async () => {
+    if (!executionRun || signalled) return false;
+    const polling = new AbortController();
+    let stop;
+    const stopped = new Promise(resolve => { stop = resolve; });
+    const giveUp = () => { polling.abort(); stop(null); };
+    const deadline = setTimeout(giveUp, resolveConfirmWaitMs(env));
+    cancelController.signal.addEventListener('abort', giveUp, {once: true});
+    try {
+      while (!polling.signal.aborted) {
+        if (await confirmFinished(stopped, polling.signal)) return true;
+        if (!polling.signal.aborted) await abortableSleep(CONFIRM_POLL_MS, polling.signal);
+      }
+      return false;
+    } finally {
+      clearTimeout(deadline);
+      cancelController.signal.removeEventListener('abort', giveUp);
+      giveUp();
+    }
+  };
   const timedOut = Symbol('remote-timeout');
   try {
     // Waiting for a remote slot can outlive the cached sample. Recheck before dispatch.
-    if(clock()-waitAt>=10000){const checked=await health();if(!checked.ok)return localFallback(checked.reason,checked.detail);}
+    if(clock()-waitAt>=10000){const checked=await health();if(!checked.ok)return localFallback(checked.reason,healthDetail(checked.detail));}
     try { resolveRemoteSlotUnits({policy,kind,telemetry:peekRemoteTelemetry({root:remoteRoot,host}),priority}); }
-    catch (error) { return localFallback('remote-slot-unreadable', `${error?.code ?? ''} ${error?.message ?? error}`.trim()); }
+    catch (error) { return localFallback('remote-slot-unreadable', errorCode(error)); }
     // Persist dispatch intent BEFORE invoking the executor. SIGKILL bypasses
     // finally, and a dead client PID cannot prove a Forge job has terminated.
     // Exclusive creation also catches a marker created after the slot scan;
@@ -1638,6 +1810,8 @@ export async function runWithRemoteDecision({
       outstanding = true;
       exitWatcher = watchMarkerExit({files:[executionMarker, ...extraMarkers], owner, clock});
     } catch { return localFallback('remote-execution-marker-unwritable'); }
+    ending.disarm(); // these handlers cancel the run and return, so the ending row is written from the result
+    ending.state.step = 'dispatch';
     signalHandlers = Object.keys(CLIENT_SIGNAL_NUMBERS).map((name) => { const h = () => onSignal(name); process.on(name, h); return [name, h]; });
     const timeout = new Promise((resolve) => {
       timer = setTimeout(() => {
@@ -1647,11 +1821,13 @@ export async function runWithRemoteDecision({
     });
     const dispatch = () => {
       executionRun = null;
-      return Promise.resolve(remoteExec({ argv, cwd, env, host, root, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
+      Object.assign(ending.state, {receiptId: null, result: null, timings: null});
+      const answered = result => { ending.state.result = result; return result; };
+      return Promise.resolve(remoteExec({ argv, cwd, env, host, root, onTimings: read => { ending.state.timings = read; }, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
       onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock}),
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
-        if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = run;
-      } }));
+        if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = ending.state.receiptId = run;
+      } })).then(answered);
     };
     log(`heavy-admission: location=remote host=${host}\n`);
     let remote = dispatch();
@@ -1745,7 +1921,7 @@ export async function runWithRemoteDecision({
     } else {
       terminated = (result?.mode === 'remote' && Number.isInteger(result.code) && result.code >= 0 && result.code <= 254)
         || ((result?.mode === 'not-started' || result?.mode === 'cancelled') && result.terminated === true);
-      const confirmedByTelemetry = !terminated && await confirmFinished();
+      const confirmedByTelemetry = !terminated && await confirmWithinWait();
       await record(confirmedByTelemetry ? {mode:'cancelled',terminated:true,reason:result?.reason} : result); // record() itself skips a busy Forge result when the busy wait is enabled
       if (killedExit()) return killedExit();
       if (result?.mode === 'remote' && Number.isInteger(result.code) && result.code >= 0 && result.code <= 254) return { handled: true, exitCode: result.code, remoteResult: result.resources ? {...result,slotUnits:units} : result };
@@ -1753,11 +1929,12 @@ export async function runWithRemoteDecision({
       // malformed replies alone may come from an executor whose remote child is still alive.
       if (!terminated) return killedExit() ?? refuseLocal(result?.reason ?? 'unconfirmed remote result');
       reason = result?.reason ?? 'unconfirmed remote result';
-      detail = result?.detail;
+      detail = causeDetail(reason, result?.detail);
     }
   } catch (error) {
     reason = error?.message ?? String(error);
-    if (!await confirmFinished()) { await record({mode:'unconfirmed'}); return killedExit() ?? refuseLocal(reason); }
+    ending.state.thrown = error; // the row gets a fixed word, never the message
+    if (!await confirmWithinWait()) { await record({mode:'unconfirmed'}); return killedExit() ?? refuseLocal(reason); }
     await record({mode:'cancelled',terminated:true,reason});
     if (killedExit()) return killedExit();
   }
@@ -1781,8 +1958,8 @@ export async function runWithRemoteDecision({
       if(!outstanding)releaseUnits();
     }
   }
-  recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock});
-  if (wholeSuite && ['sibling-inventory-failed', 'bundle-credential-hit', 'bundle-credential-scan-too-large', 'git-head-unavailable'].includes(reason)) {
+  ending.note(reason, detail ?? null);
+  if (wholeSuite &&['sibling-inventory-failed', 'bundle-credential-hit', 'bundle-credential-scan-too-large', 'git-head-unavailable'].includes(reason)) {
     log(`heavy-admission: refusing local fallback (${oneLine(reason)})\n`);
     return { handled: true, exitCode: 125 };
   }
@@ -3573,7 +3750,6 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
         const rest=requested.slice(integration?4:coverage?3:2);
         remoteArgv=['npm','run',script,...(rest.length?['--',...rest]:[])];
       }
-      const remoteStartedAt = Date.now();
       const result = await runWithRemoteDecision({
         argv: remoteArgv, policy, cwd: repo ?? process.cwd(),
         env: process.env, remoteExec, readTelemetry, targetExec, lockRoot, remoteClientOverride,
@@ -3581,8 +3757,6 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
         timeoutMs: runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command, process.env) === 'files' ? resolveFastRunTimeoutMs(process.env) : ceilingMs,
       });
       if (result.handled) {
-        if (result.remoteResult?.mode === 'remote') recordRemoteRun({ lockRoot, ms: Date.now() - remoteStartedAt, kind: classifyAdmissionCommandKind(command, process.env),
-          receiptId: result.remoteResult.receiptId ?? result.remoteResult.run });
         if (result.remoteResult?.mode === 'remote') recordRemoteUsage({ lockRoot, argv: remoteArgv,
           ...result.remoteResult, kind: classifyAdmissionCommandKind(command, process.env) });
         if (result.remoteResult?.mode === 'remote') appendVerifyRemoteReport(process.env, {

@@ -113,7 +113,8 @@ writeFileSync(${JSON.stringify(wire)},JSON.stringify(transport));process.exitCod
 `);
   const marker=join(repo,'.git','.lane-verify');
   const result=spawnSync(process.execPath,[verify,`--gate=node ${gate}`,'--json'],{cwd:repo,encoding:'utf8',timeout:30000,
-    env:{...process.env,CONVEYOR_RUNNER_LOCK_ROOT:join(scratch,'locks'),FORGE_PRIVATE_MARKER:marker}});
+    // A short confirm wait: the unconfirmed case must give up well inside this child's time limit.
+    env:{...process.env,CONVEYOR_RUNNER_LOCK_ROOT:join(scratch,'locks'),FORGE_PRIVATE_MARKER:marker,WE_HEAVY_CONFIRM_WAIT_MS:'1000'}});
   expect(result.error).toBeUndefined();
   expect(result.status,result.stderr).toBe(green?0:2);
   const record=JSON.parse(readFileSync(marker,'utf8'));

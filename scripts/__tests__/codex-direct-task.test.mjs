@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keepAliveScript } from '../lib/test-keepalive.mjs';
-import { admissionLockRoot, REMOTE_FULL_WAIT_MS, runWithRemoteDecision } from '../readiness/heavy-admission.mjs';
+import { admissionLockRoot, REMOTE_FULL_WAIT_MS, CONFIRM_WAIT_MAX_MS, decideAndRunRemote } from '../readiness/heavy-admission.mjs';
 import { CODEX_TASK_RULES, CODEX_REVIEW_TASK_RULES } from '../lib/build-policy.mjs';
 import {
   startDetachedJob, waitForJob, waitUntilDone, readJobRecord, writeJobRecord, cliExitCode, jobIsAlive, readPidStart, readPidState,
@@ -1033,11 +1033,11 @@ describe('run-end standards evidence', () => {
     expect(GATE_RUN_CEILING_MS).toBe(240000);
     expect(GATE_CANCEL_WAIT_MS).toBe(120000);
     expect(Math.max(REMOTE_FULL_WAIT_MS, GATE_RUN_CEILING_MS) + GATE_RUN_CEILING_MS
-      + GATE_CANCEL_WAIT_MS + GATE_ADMISSION_WAIT_MS + GATE_RUN_CEILING_MS + 600000)
+      + GATE_CANCEL_WAIT_MS + GATE_ADMISSION_WAIT_MS + GATE_RUN_CEILING_MS + 600000 + CONFIRM_WAIT_MAX_MS)
       .toBeLessThanOrEqual(DEFAULT_TIMEOUT_MS);
     // Source mirrors of the imported function: no checkout or host IO.
-    expect(runWithRemoteDecision.toString()).toContain('waited >= timeoutMs');
-    expect(runWithRemoteDecision.toString()).toContain('WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS');
+    expect(decideAndRunRemote.toString()).toContain('waited >= timeoutMs');
+    expect(decideAndRunRemote.toString()).toContain('WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS');
   });
   it.each([
     ['⚠ heavy-command admission: run exceeded 240000ms and was stopped.', '', 'gate-timeout'],
