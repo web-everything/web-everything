@@ -35,6 +35,7 @@ export { recordSeriesSuite } from './record-series.vectors.js';
 export { recordChartSuite } from './record-chart.vectors.js';
 export { recordListSuite } from './record-list.vectors.js';
 export { picturePairSuite } from './picture-pair.vectors.js';
+export { oneValueSuite } from './one-value.vectors.js';
 // The Doc Spec suite (#1163) is a pure (manifest, cases) → DocsSite golden-vector suite, a different shape
 // from the interaction-script ConformanceVectorSuite — exported on its own, not in `conformanceSuites`.
 export { webdocsDocSpecSuite, assertDocSpecSuite, DocSpecSchemaError } from './webdocs.vectors.js';
@@ -79,6 +80,7 @@ import { recordSeriesSuite } from './record-series.vectors.js';
 import { recordChartSuite } from './record-chart.vectors.js';
 import { recordListSuite } from './record-list.vectors.js';
 import { picturePairSuite } from './picture-pair.vectors.js';
+import { oneValueSuite } from './one-value.vectors.js';
 
 /** The registry of shipped per-standard suites — what the #899 driver enumerates. */
 export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
@@ -108,4 +110,5 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   recordChartSuite,
   recordListSuite,
   picturePairSuite,
+  oneValueSuite,
 ];
