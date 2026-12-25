@@ -36,7 +36,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
   Test: we:scripts/operations/__tests__/land-prevention-card.test.mjs, case keepsExactFindingToCardMapping
 - [A5] Each appended line ends with its exact event key in one code span, with no trailing punctuation, even when the finding text holds a placeholder key; a retry adds nothing. (from #6205)
   Test: we:scripts/lib/__tests__/card-dedupe.test.mjs, case alsoRaisedBy_preservesExactApprovalKeyDespiteKeyExampleInDescription
-- [A6] A lint flags an Also raised by line written by the filer that lacks its key suffix; older keyless lines are not failed. (from #6871, #6889)
+- [A6] A lint flags an Also raised by line written by the filer that lacks its key suffix. Every line the filer writes carries its key. (from #6871, #6889)
   Test: we:scripts/lib/__tests__/raised-by.test.mjs, case flagsNewFilerLineWithoutKey
 - [A7] Already tracked references read review finding N with the original numbers, or the file:line, on a mixed tracked and untracked set. (from #6218, #6379)
   Test: we:scripts/lib/__tests__/card-dedupe.test.mjs, case rendersUnambiguousReviewFindingNumbers

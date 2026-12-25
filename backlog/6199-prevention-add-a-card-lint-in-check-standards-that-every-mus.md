@@ -26,7 +26,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case flagsNeverOrBoundSentenceWithoutBacktickedTest
 - [A3] Each guarantee clause in Acceptance (include, separately, assert) resolves to a bracketed [A<n>] case name. (from #6226)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case flagsGuaranteeClauseWithoutCaseId
-- [A4] In a prepared decision card, each cannot, never, refuses or fails-closed sentence (Done when and proposed guarantee) is followed by a we:path::case reference in Done when or listed under an unmapped heading. (from #7305)
+- [A4] In a prepared decision card, each cannot, never, refuses or fails-closed sentence (Done when and proposed guarantee) has a we:path::case reference in Done when. A Done-when guarantee may instead be listed under an explicit unmapped heading; a proposed-guarantee sentence may not. (from #7305)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case flagsDecisionGuaranteeWithoutCaseOrUnmappedEntry
 - [A5] A Must for every input kind line needs a parameterised case in the Test plan for each guard it names. (from #5016)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case flagsInputKindMustWithoutParameterisedCasePerGuard

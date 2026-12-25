@@ -74,6 +74,8 @@ Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs a
   Test: we:scripts/conveyor/__tests__/prep-review.test.mjs, case flagsAcceptanceIdWithoutTestReference
 - [A11] we:scripts/conveyor/prep-review.mjs checks that each Risk maps to the Test plan. (from #6914)
   Test: we:scripts/conveyor/__tests__/prep-review.test.mjs, case flagsRiskMissingFromTestPlan
+- [A12] A shared-cache card without planned invalidation and concurrent-change cases is refused. (from #5668)
+  Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesSharedCacheCardWithoutInvalidationAndConcurrentCases
 
 ## Review points (no automatic check)
 
@@ -87,7 +89,6 @@ Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs a
 - 6191: each separately stated budget or cooldown limit has its own boundary test with a side-effect assertion.
 - 6245,6628: each separately named category (hold type, concurrency limit, host-wide rule) and each operation spy is mapped on its own.
 - 6484,6735: cover every named workload and concurrency boundary.
-- 5668: shared-cache cards have invalidation and concurrent-change cases.
 - 6625: one independent case per suppression condition, with the other sufficient conditions absent.
 - 6639: map each recorded failure, isolated degradation, boundary condition and publication effect separately.
 

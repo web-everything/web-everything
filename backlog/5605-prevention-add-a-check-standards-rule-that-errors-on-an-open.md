@@ -25,7 +25,6 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 - Also raised by web-everything/web-everything#5509 (finding 1: `we:backlog/6199-prevention-add-a-card-lint-in-check-standards-that-every-mus.md:21` — A check:standards rule or preparation gate that refuses to move a card past 'open/prepared' while Acceptance, Non-goals or Edge-case lines still contain 'TODO:'. This is likely the very lint this card describes, so it can be folded into it.)
 - Also raised by web-everything/web-everything#5521 (finding 2: `we:backlog/6216-prevention-a-pr-description-vs-diff-claim-check-on-behaviour.md:32` — Have check:standards fail a card that moves from open to active or in-progress while it still contains TODO placeholders in Acceptance. This is the rule already tracked in #5360 and the xgtiq3o card.)
 - Also raised by web-everything/web-everything#5525 (finding 4: `we:backlog/6219-overlap-yield-held.md:14` — Add a check:standards rule that fails when a backlog card with status active or a card referenced by a PR contains the scaffold 'TODO' placeholders in Acceptance, Non-goals or Edge cases.)
-- Also raised by web-everything/web-everything#5559 (finding 1: `we:backlog/6260-review-referral-pause-counts-a-ruling-already-recorded-on-th.md:21` — Add a check:standards rule that fails when a backlog card moves from open to in-progress, or is put up for implementation review, while its Acceptance section still contains "TODO:" placeholders. Cards that are only captured and still open stay exempt.) · key `approval-prevention-key:web-everything/web-everything#5559@6c40caf000fe3c963c12540a9e8f9dc6446818ce`
 - Also raised by web-everything/web-everything#5543 (finding 1: `we:backlog/6262-prevention-card-lint-plus-review-lens-when-prose-enumerates.md:20` — A check:standards rule the one #6023/#5590 already track that fails an open card whose Acceptance, Non-goals or Edge cases still contain TODO. Alternatively, have the filer seed [A1] from the finding text.) · key `approval-prevention-key:web-everything/web-everything#5543@9e3f1d6cd1368b839e8bde7c7e6e82cef7f81b39`
 - Also raised by web-everything/web-everything#5551 (finding 2: `we:backlog/xekdulp-red-team-display-readers-ignore-saved-evidence-gate-decision.md:15` — A check:standards rule that fails a backlog card with status active and a TODO placeholder in Acceptance or the edge-case lines.)
 
@@ -39,7 +38,7 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsResolvedCardWithBoilerplate
 - [A4] A card with a duplicated section heading (for example two Done when) is refused at file time. (from #4441)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsDuplicateSectionHeading
-- [A5] A TODO left in a Done when item fails at file time once the card is prepared or filed as ready. (from #4441)
+- [A5] A TODO left in a Done when item, or the scaffold Done-when placeholder line, fails at file time. (from #4441, #4797)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case failsTodoDoneWhenItemAtFiling
 - [A6] Known leftover generator boilerplate (the scaffold hint lines) is rejected by the lint or a post-generation step. (from #4859)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case rejectsLeftoverGeneratorHint
@@ -49,7 +48,6 @@ Idempotency key (do not edit): approval-prevention-key:web-everything/web-everyt
 ## Review points (no automatic check)
 
 - 5395 alternative: such a card states what stays protected (unpushed commits, stashes, dirty files).
-- Many open filed cards, including most in this batch, still carry the placeholder, so plain captured cards must stay exempt or main goes red. The existing rule is UNFINISHED_ACCEPTANCE_RE in we:scripts/check-standards-rules.mjs.
 
 ## Non-goals
 
