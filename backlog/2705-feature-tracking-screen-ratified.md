@@ -31,3 +31,7 @@ This epic is sliced by the ratified feature-tracker build plan into 18 buildable
 Step 1: 2721. Step 2: 2723. Step 3: 2727. Step 4: 2728. Steps 2 to 4 each need step 1, not each other. No step needs a "feature" kind (2998): parking it is proposed. The ratified rule of 2691 stands until it is changed by a decision.
 
 For these four steps the merge gates in the Acceptance policy above give way to the light path (operator setting plateau.deliveryPath.light, 2026-12-19). The operator still approves a change to the design.
+
+## Approval of the redrawn screen (2026-12-25)
+
+Built on the text of 2705; the operator's approval of the new drawing is still open. Predicted dates and ranges are not built before the operator's yes. Pace counted from finished work may be built.
