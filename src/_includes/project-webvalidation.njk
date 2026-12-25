@@ -317,7 +317,7 @@ interface DisplayDecision {
   {% highlight "typescript" %}
 interface ValidationCapabilityManifest {
   specVersion: string;                       // e.g., '1.0.0'
-  conformanceLevel: 0 | 1 | 2;
+  conformanceLevel: 'L0' | 'L1' | 'L2';
   features: string[];                        // subset of validation.feature.*
   concerns: Record<string, string>;          // concern → provider class/name
 }
