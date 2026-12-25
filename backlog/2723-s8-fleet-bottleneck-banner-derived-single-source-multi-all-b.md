@@ -352,8 +352,9 @@ Also takes the demands of 2729 (what waits on what, ranked), as written in backl
 
 ## Checks this step keeps
 
+These are things to test. None of them holds a merge: this view is on the light path (operator setting plateau.deliveryPath.light, 2026-12-19).
+
 - Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
 - Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
-- A change to the approved look is an explicit commit a person approved, never silent; a missing baseline is a hard failure (from 2733 and 2735). The page matching its drawing is item 2811.
-- Until the whole screen is covered by that check, each step keeps a baseline of every state it renders, in both themes and both screen sizes, with chart anchors documented and checked by machine, and the assembled screen is spot-checked against the baselines at each step (from 2720 and 2735).
+- After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; the automatic check is item 2811.
 - Choosing an item in the ranking selects the target; the banner jump opens what the blocker holds (from 2730).

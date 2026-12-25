@@ -94,14 +94,15 @@ Single slice, lands as its own PR — small enough to land in one piece (10 file
 
 ## Step of the redrawn feature screen (2026-12-25): 1 of 4, how far and what holds it
 
-The "By topic" tab of Backlog becomes "Features": a list and a feature page. A feature is any item with parts. This step also takes the demands of 2718 (all of them except the forecast, which is step 3: one source of numbers and the bottleneck id) and of 2726 (the part rollup), as written in backlog/2718 and backlog/2726, where the new shell does not already provide them. Dropped items are shown apart from finished ones (status closed against resolved). The date reads "No basis yet". Check: finished + dropped + left = all parts, and the groups add up to the total. Waits for 2717 (the read model's case registry and checks, inherited from 2718), and for its place after the live pages and Reports.
+The "By topic" tab of Backlog becomes "Features": a list and a feature page. A feature is any item with parts. This step also takes the demands of 2718 (all of them except the forecast, which is step 3: one source of numbers and the bottleneck id) and of 2726 (the part rollup), as written in backlog/2718 and backlog/2726, where the new shell does not already provide them. Dropped items are shown apart from finished ones (status closed against resolved). The date reads "No basis yet". Check: finished + dropped + left = all parts, and the groups add up to the total. Its one prerequisite, 2717 (inherited from 2718), is resolved; it waits only for its place after the live pages and Reports.
 
 ## Checks this step keeps
 
+These are things to test. None of them holds a merge: this view is on the light path (operator setting plateau.deliveryPath.light, 2026-12-19).
+
 - Each interaction of this step is asserted to actually fire, not just to be present in the page (from 2730).
 - Both themes and a narrow screen: no sideways scroll of the page, every signal colour has a text or accessible twin (tested), and a theme change redraws every drawing (from 2734).
-- A change to the approved look is an explicit commit a person approved, never silent; a missing baseline is a hard failure (from 2733 and 2735). The page matching its drawing is item 2811.
-- Until the whole screen is covered by that check, each step keeps a baseline of every state it renders, in both themes and both screen sizes, with chart anchors documented and checked by machine, and the assembled screen is spot-checked against the baselines at each step (from 2720 and 2735).
+- After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; the automatic check is item 2811.
 - Empty, loading and error states are honest, including first run, a filter that leaves nothing (with clear filter, which returns to All) and all resolved, with no stale totals (from 2722).
 - A relabelled or wrong screen fails the check against the approved drawing; dates shown are matched as ISO, "Mon DD", "in N wks", "QN" or month names (from 2720).
 - A very long list keeps focus and selection correct when moving by keyboard past what is first shown (from 2724 and 2730).
