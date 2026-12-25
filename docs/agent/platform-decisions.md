@@ -366,6 +366,12 @@ governs the latter and does not reach this). Two rulings, and the second is the 
   vocabulary; a second list is the drift class #1473 had to rewire. An id locus (`we:#3423`) and a **code-path**
   locus prefix (`we:scripts/x.mjs`) share a spelling and are different things — whatever parses one must not
   silently accept the other.
+- **Engine cards follow their code one by one; private cards never do** (ruled 2026-11-21, #8634). When engine code
+  moves piece by piece to a public Longshore repository, its neutral cards follow one by one, each after a privacy
+  check, the operator's own check that the work may be published, and the scans. A card that mentions Plateau, the
+  business, the operator or their machines stays private for good; its place is the private plateau-app repository.
+  For such a card this point goes before "one record of truth" and "move together" above, and before "One backlog"
+  in [conveyor-multi-repo-model](#conveyor-multi-repo-model). It approves no publication and moves no card by itself.
 
 **Ordering is deliberate and is part of the ruling:** the destination is **not deferred and not parked**. Its
 first slice is an ordinary ready item to take when there is capacity — not urgent, and not conditional on
@@ -379,7 +385,7 @@ found no existing anchor governing backlog-*data* placement, so this one mints r
 [#constellation-placement](#constellation-placement) (code implementation),
 [#repo-drain-check-contract](#repo-drain-check-contract) (the drain's CI boundary) and
 [#pool-siblings-real-built-clones](#pool-siblings-real-built-clones) (lane checkouts) govern disjoint turf by a
-different test. First slice: `#3533`.
+different test. First slice: `#3533`. The rule for engine cards and private cards was added by #8634 (D18).
 
 ### WE ↔ Frontier UI rendering & embed boundary {#we-fui-embed-boundary}
 
@@ -1808,7 +1814,9 @@ When a standard **already ships the transport** — a contract + a runtime-DI pr
 When a concern has **more than one legitimate end-state** (e.g. auto-define: explicit / eager-barrel /
 on-import / on-first-use / build-parse / declarative-map / convention / SSR), model it as a
 **configurable strategy dimension** — never bake one mechanism (the *dimension-vs-fixed-mechanic* rule).
-The **default is the most-permissive / native-first** value, with the restriction as the author's opt-in.
+The **default is the most-permissive / native-first** value, with the restriction as the author's opt-in
+(a deliberate exception: when an undo in a flow fails, the steps it was built on are not undone either,
+[flow-guards-named-unknown-routed](#flow-guards-named-unknown-routed)).
 Defaults live in a **project config that *extends* a fully-defined platform default** (flavors); the core
 tool/registry itself stays **default-less** (core `CustomRegistry` `extends`; the JSX render-strategy axis
 is the precedent).
@@ -5856,7 +5864,8 @@ frontierui or plateau-app. Six clauses:
    (`we:scripts/lib/constellation-repos.mjs`) lacks the capability for the stage. A refusal keyed on "not WE"
    is the defect this rule removes. This supersedes #3803 Fork 5's acceptance of the fix-path refusal.
 2. **One backlog.** Work for every constellation repo lives in the WE backlog; the repo is carried by the
-   scope prefix (`we:` / `fui:` / `plateau:`), never by a second backlog.
+   scope prefix (`we:` / `fui:` / `plateau:`), never by a second backlog. Private cards are the exception:
+   [backlog-tracking-locus-now-distributed-next](#backlog-tracking-locus-now-distributed-next).
 3. **Item-less PRs are fixable.** A PR that maps to no backlog item is attributed to the PR itself, with scope
    taken from its own diff under its own repo's prefix.
 4. **A fix runs its own repo's gate.** The gate comes from the target repo's profile; WE's `check:standards`
@@ -6430,6 +6439,14 @@ Fresh revalidation requests metadata without `--json commits`; `check:standards`
    label family at a time, removing the old writer in the same PR.
 9. **Hold rules are a registry extension point** (`pr-state.hold`): the strictest wins, and a rule that crashes
    holds the PR with `rule-crashed:<id>`; it never merges.
+10. **D3: each decision kind has one authority at a time** (ruled 2026-11-21, #8629). Authority moves from labels
+    to the engine in steps (labels, both, engine), one job's switch at a time. These are the steps of rule 3, and its
+    conditions for dropping the label input (a human-ratified statute PR and the clean agreement record) hold for
+    every kind, not only for the review verdict. A merge goes through a recorded `merge-intent`. A clear never comes
+    from a label, only from a record bound to the reviewed head and written by an approved clearing app; as long as
+    a job stands at the step `labels`, its labels go on clearing as before. A hold set by label is best effort: one
+    that arrives too late is detected after the merge, opens an incident and leads to a revert. This rule changes no
+    setting below; each switch does that for its own job.
 
 **Settings (all configurable; declared here, wired into `we:config/platformDefaults.ts` by the build slices).**
 A looser value is a statute PR; a tighter value is a normal setting change. Shape follows
@@ -6519,6 +6536,114 @@ documented at the append site and tested by the build that moves the ledger onto
 **Lineage:** ratified via the #3007 plan (2026-10-05); F4 resolves #3216. Unifies #3007, #5052, #5053, #5054
 and #4284. Full reasoning: [#3216](/backlog/3216-revisit-the-ledger-write-miss-posture-before-the-authority-m/).
 `appendIf` and the `merge-intent` event added 2026-11-21 by statute PR (ratified D3, `standards.D3`, card #8629).
+Rule 10 records the rest of D3, ruled the same day (#8629).
+
+### Standards beside Web Everything
+
+The everstandards are a family of standards that share one core; Ship (delivery) and Flow (workflows) are two of
+them. The rules below say how this repository works with them. All were ruled by the operator on 2026-11-21. The
+linked card holds the reasoning; where a card's preparation differs from the rule here, the rule counts. Two more
+rulings of that day refine older rules in place: who holds authority over a PR decision (rule 10 of
+[verdict-ledger-pr-state-store](#verdict-ledger-pr-state-store)) and where engine cards go
+([backlog-tracking-locus-now-distributed-next](#backlog-tracking-locus-now-distributed-next)).
+
+#### Every everstandard uses one shared, machine-checked core {#everstandards-shared-core}
+
+Every everstandard has the same core: requirement ids, a file that links each MUST to its test (a missing row
+fails CI), one test-vector shape, levels and maturity. The schema decides about data and the text about behaviour;
+a test never decides. **Stable** needs two registered independent implementations that pass the pinned suite, plus
+neutral governance, a term this ruling leaves undefined. A MAY is allowed, but a variation that changes the outcome
+is a declared profile feature, and a profile never weakens a MUST. For work here: a shape or claim meant for an
+everstandard follows this core.
+
+- **For Stable also:** every MUST is mapped and none is disputed or left out (marking one so needs approval); one run
+  crosses the implementations; "independent" needs an approved registry entry and a record of how the code was made;
+  no outside norm is still at 0.x, and each is pinned by commit and content hash.
+- **A bound outside norm** goes from active to watch, deprecated and removed. Deprecation names a successor, or says
+  why there is none, and overlaps for 12 months or 2 minor releases, whichever is longer.
+
+**Lineage:** #8623 (D6).
+
+#### Web Everything exports into the shared shapes; authoring in the shared format comes later {#we-exports-shared-standard-shapes}
+
+Web Everything keeps its own source format and exports into the
+[shared core's](#everstandards-shared-core) shapes. The end state is to author its standards in the shared format.
+That switch waits for a measured test showing that the format holds everything Web Everything has, and comes back as
+its own card. It first needs a core-tier amendment in its own PR:
+[spec-is-schema-human-gates-spec](#spec-is-schema-human-gates-spec) belongs to the constitution tier, so the change
+goes through the constitutional-amendment ceremony described there. An exported entry gets its stage only from test
+evidence: Candidate needs one implementation that passes every MUST, and the `status` here may hold a stage back but
+never push it up. A `concept` entry is not exported, and the L scales are never merged because their names match.
+
+**Lineage:** #8631 (D9, option b). The export is a derived projection in the sense of
+[single-authoring-sot-derived-projection](#single-authoring-sot-derived-projection).
+
+#### Reuse existing evidence norms; a verdict is pass, fail or unknown {#reuse-norms-three-state-verdict}
+
+Events, signed evidence and findings use existing norms, at pinned versions: CloudEvents 1.0.2, in-toto v1,
+SLSA 1.2, SARIF 2.1.0, OpenTelemetry conventions 1.45.0 (no unstable names) and CDEvents 0.5.1 as a binding profile.
+Keep the native record with its full native id, and add an own type only as a named invention. A verdict is `pass`,
+`fail` or `unknown`. `unknown` never counts as passed, whatever its reason (missing, stale, inconclusive, not-run,
+unverifiable, error, or a new one); a reason the reader does not know fails closed too. `unverifiable` means that the creator still owes the proof.
+An observation is a separate record that never counts as a verdict, and a finding keeps its own scope. Every evidence
+item carries a digest and says whether it was probed, replayed or only asserted.
+
+**Lineage:** #8632 (D7). Composes with
+[creator-owed-proof-not-reviewer-rederivation](#creator-owed-proof-not-reviewer-rederivation).
+
+#### A standard's ids carry the version that can break {#standard-ids-carry-breaking-version}
+
+Ids of an everstandard live under `everstandards.dev` and carry the breaking version: `v0.N` before 1.0, `vN` after.
+A schema's `$id` names one exact frozen release; an alias for the release line is optional. A new item gets a
+temporary id that is swapped for the final one when the work lands. For work here: never point an `$id` at a moving
+version. Cards in `backlog/` keep their own numbering rule
+([backlog-ids-numbered-before-publish](#backlog-ids-numbered-before-publish)).
+
+**Lineage:** #8626 (D11).
+
+#### Flow has a small core, and Open Workflow's form comes first {#flow-small-core-open-workflow-first}
+
+The core of the Flow standard is a small statechart model without expressions. Its own JSON format stays Draft until
+it is compared with an Open Workflow 1.1 profile on the same test flows. Where Open Workflow covers a feature, even
+through a profile or extension, its form is used; an own format is only for a proven gap. The four step kinds of
+[operations-declared-once-callers-generated](#operations-declared-once-callers-generated) stay, and `invoke` says
+where a step runs, not a fifth kind. A converter promises an exact round trip only for the features it lists, and
+reports every loss.
+
+**Lineage:** #8633 (D8).
+
+#### Flow files name their checks, route unknown, and never read silence as approval {#flow-guards-named-unknown-routed}
+
+A flow file holds no formulas: it names a check, and a formula language plugs in behind that name. Every flow says
+where `unknown` goes, and the route used is recorded and pinned. That route is to wait, retry, escalate or fail, never
+to go on as if the check had passed. Each organisation declares who may approve; every approval names the exact
+version, and silence never approves.
+
+Undo runs backwards. When undoing a step fails, the steps it was built on are not undone either, by default
+(`halt-dependents`); unrelated steps are still undone. Example: a flow creates a branch and then opens a pull request
+from it. If the pull request cannot be closed, the branch stays. This default is configurable, and it is a deliberate
+exception to [config-extends-platform-default](#config-extends-platform-default).
+
+**Lineage:** #8625 (D8b).
+
+#### Ship 0.1 aims one module at Candidate: change evidence {#ship-first-candidate-change-evidence}
+
+`ship/change-evidence` is the one Ship module aimed at Candidate in 0.1; the readout follows in 0.2. It earns the
+stage when one of our tools writes a record on every merge of one of our projects, a second tool of ours reads and
+checks those records, and both pass the pinned tests. For work here: call no other Ship module a 0.1 Candidate, and
+do not call this one Candidate before that evidence exists. The test runner stays where
+[constellation-placement](#constellation-placement) puts it; a home outside is deferred (#8627).
+
+**Lineage:** #8630 (D13).
+
+#### Ship starts from the ratified format, not from its first draft {#ship-starts-from-format-not-seed}
+
+The first draft of Ship (2026-11-20) is kept only under a tag; its main branch starts empty and its first pull
+request is closed unmerged. The first real commit is the Ship spec in the
+[shared format](#everstandards-shared-core), and the repository stays private. For work here: treat the first draft
+as history, and take no shape from it as if it were the standard.
+
+**Lineage:** #8624 (D14).
 
 ---
 

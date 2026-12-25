@@ -2,8 +2,11 @@
 bornAs: x25bedj
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#everstandards-shared-core"
 tags: [decision-filing, everstandards]
 relatedTo: ["5407", "5409"]
 preparedDate: "2026-11-20"
@@ -109,6 +112,6 @@ D6-x25bedj.md
 _redteam-format-group.md
 ```
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D6. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D6): one shared, machine-checked core for every everstandard, and Stable needs two registered independent implementations that pass the pinned suite plus neutral governance. The rule is in `codifiedIn`; where the preparation above differs, the rule counts.

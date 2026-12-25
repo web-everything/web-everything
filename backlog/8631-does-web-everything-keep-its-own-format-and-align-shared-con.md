@@ -2,8 +2,11 @@
 bornAs: xjeammk
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#we-exports-shared-standard-shapes"
 tags: [decision-filing, web-standards]
 relatedTo: ["5407"]
 preparedDate: "2026-11-20"
@@ -85,8 +88,8 @@ everstandards-format-2026-11-20.md
 - Gets: a settled rule that Web Everything keeps its source format, exports shared shapes, and computes maturity from evidence. It unlocks 8637.
 - Files: we:backlog/8631-does-web-everything-keep-its-own-format-and-align-shared-con.md
 - Test: none; the ruling is recorded on the card.
-- Waits for: the operator's ruling (the card is prepared with defaults; check existing rulings before asking).
+- Waits for: nothing; the operator has ruled (see below).
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D9, option b. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D9, option b): export into the shared shapes now, and author in the shared format later, once a measured test shows that it holds everything; that switch returns as its own card. An exported stage comes only from test evidence. The rule is in `codifiedIn`; where the preparation above differs, the rule counts.
