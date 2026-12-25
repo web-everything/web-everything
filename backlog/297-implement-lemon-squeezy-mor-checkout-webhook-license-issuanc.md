@@ -18,3 +18,5 @@ Wire the ruled payments stack (#183: merchant-of-record via Lemon Squeezy — th
 
 ## Note (2026-06-11)
 Re-flagged as **blocked on #097**, not agent-ready. Two reasons: (1) its own input — the pricing shape (per-seat/per-repo, subscription vs perpetual+updates) — is **undecided**; #097 (roadmap-to-mvp) is still open, so there is no chosen shape to "implement whatever shape is chosen." (2) The deliverable is **external infrastructure** (provisioning a live Lemon Squeezy store + products, a deployed webhook endpoint, secrets) that a code-session agent cannot stand up. Unblocks once #097 fixes the pricing shape; even then the provisioning is a human-in-the-loop build, not a pure-code batch item.
+
+Owner (backlog review 2026-12-24): Market.

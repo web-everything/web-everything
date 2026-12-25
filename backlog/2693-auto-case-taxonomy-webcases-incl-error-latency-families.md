@@ -94,3 +94,5 @@ Run the four scoped product suites, the existing WIP view/live/model regression 
 - `npm run check:standards` passed with zero errors; the final lane run reported 5,003 repository warnings.
 - `node we:scripts/verify-lane.mjs` passed: the card-only diff selected no related Vitest tests, then passed the standards gate. This is preparation validation, not execution of the proposed product suites.
 - `git diff --check` passed; only this card is modified. No implementation, commit, push or PR was made.
+
+Owner (backlog review 2026-12-24): Plateau.

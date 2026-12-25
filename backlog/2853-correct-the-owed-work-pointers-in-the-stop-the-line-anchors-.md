@@ -3,6 +3,7 @@ bornAs: xat9huz
 kind: task
 parent: "2822"
 status: open
+scope: ["we:docs/agent/platform-decisions.md"]
 dateOpened: "2026-08-02"
 tags: [conveyor, statute, governance, prevention]
 ---

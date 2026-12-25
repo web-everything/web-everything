@@ -2,6 +2,7 @@
 bornAs: xvdn4un
 kind: decision
 status: open
+scope: ["we:docs/agent/platform-decisions.md"]
 dateOpened: "2026-08-05"
 preparedDate: "2026-08-17"
 relatedReport: reports/2026-08-17-machine-cleared-merge-holds.md

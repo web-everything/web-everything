@@ -5,6 +5,7 @@ size: 2
 parent: "2612"
 blockedBy: ["2859"]
 status: open
+scope: ["we:scripts/check-standards-rules.mjs"]
 dateOpened: "2026-08-02"
 tags: [testing, gate, check-standards, vitest, tech-debt]
 ---

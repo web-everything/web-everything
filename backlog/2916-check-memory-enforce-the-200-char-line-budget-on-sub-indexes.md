@@ -2,6 +2,7 @@
 bornAs: xsc5shk
 kind: task
 status: open
+scope: ["we:scripts/check-memory.mjs"]
 dateOpened: "2026-08-05"
 tags: [agent-memory, gate, context-budget]
 ---

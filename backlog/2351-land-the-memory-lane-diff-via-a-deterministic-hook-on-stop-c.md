@@ -3,6 +3,7 @@ kind: story
 size: 3
 parent: "2301"
 status: open
+scope: ["we:.claude/settings.json", "we:skills-src/closing-session/SKILL.md"]
 blockedBy: ["2350"]
 dateOpened: "2026-07-09"
 preparedDate: "2026-08-14"

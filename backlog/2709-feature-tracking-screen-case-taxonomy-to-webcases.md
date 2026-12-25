@@ -3,9 +3,11 @@ bornAs: xr8atb8
 kind: story
 size: 5
 parent: "2505"
-status: open
+status: resolved
 blockedBy: ["2717"]
 dateOpened: "2026-07-27"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -52,3 +54,7 @@ than dispatching it for a separate build. Its `size: 5` sits under parent epic #
 (1) + #2717 (3) are separately sized under parent epic #2705; both counts are real per the repo's per-epic
 accounting (no `parent` edge links them, so `check:standards`'s no-double-count rule does not fire), but a
 human reviewing both epics' totals should read them as the *same* 4 points of underlying work, not 9.
+
+## Resolved 2026-12-24 (backlog review)
+
+All cases are registered and checked (read from the local plateau-app checkout, not one of the two clones): plateau-app:src/feature-tracker/feature-tracking.webcases.test.ts "has all 115 cases across the 8 families, in canonical order", "every case has a stable id, title, description and a parseable state: line", "parseFtAssert round-trips both planes with no token loss", "every FT_CASES entry has a matching FT_CASE_BLOCKS webcase whose rendered agrees with renderFlagOf". Open thresholds are handed to #2687 in the card text.

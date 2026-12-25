@@ -6,6 +6,7 @@ priority: high
 parent: "2405"
 relatedTo: ["2309", "2416", "2412"]
 status: open
+scope: ["we:scripts/review-set-label.mjs", "we:scripts/lib/review-escalation.mjs", "we:scripts/merge-ai-prs.mjs"]
 dateOpened: "2026-07-28"
 tags: [gate, review, drain, merge, review-escalation]
 ---

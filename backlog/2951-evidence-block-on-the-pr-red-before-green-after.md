@@ -5,6 +5,7 @@ size: 5
 parent: "2948"
 blockedBy: ["2949"]
 status: open
+scope: ["we:scripts/pr-land.mjs", "we:scripts/lib/lane-verify.mjs", "we:scripts/lib/review-core.mjs"]
 dateOpened: "2026-08-06"
 tags: []
 ---

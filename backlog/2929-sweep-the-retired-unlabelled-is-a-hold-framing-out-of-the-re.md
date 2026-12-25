@@ -2,6 +2,7 @@
 bornAs: xmzpb04
 kind: task
 status: open
+scope: ["we:docs/agent/backlog-workflow.md", "we:skills-src/batch-backlog-items/SKILL.md"]
 dateOpened: "2026-08-05"
 tags: []
 ---

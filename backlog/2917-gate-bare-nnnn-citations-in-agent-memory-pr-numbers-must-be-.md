@@ -2,6 +2,7 @@
 bornAs: xvjmgrz
 kind: task
 status: open
+scope: ["we:scripts/lib/memory-freshness.cjs"]
 dateOpened: "2026-08-05"
 tags: [agent-memory, gate, check-standards]
 ---

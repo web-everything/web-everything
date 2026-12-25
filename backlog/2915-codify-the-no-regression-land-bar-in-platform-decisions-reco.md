@@ -2,6 +2,7 @@
 bornAs: xe850rq
 kind: task
 status: open
+scope: ["we:docs/agent/platform-decisions.md"]
 dateOpened: "2026-08-05"
 tags: [statute, review-policy, agent-memory]
 ---

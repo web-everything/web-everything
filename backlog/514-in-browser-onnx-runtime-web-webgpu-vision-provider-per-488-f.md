@@ -3,6 +3,7 @@ kind: story
 size: 3
 parent: "490"
 status: open
+scope: ["we:scripts/design-refs/vision.mjs"]
 blockedBy: ["513"]
 dateOpened: "2026-06-14"
 tags: []

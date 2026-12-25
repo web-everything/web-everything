@@ -3,6 +3,7 @@ bornAs: xyl12xs
 kind: task
 parent: "2822"
 status: open
+scope: ["we:scripts/lib/validate-rules-anchors.cjs"]
 dateOpened: "2026-08-02"
 tags: [conveyor, statute-lint, prevention, anchor-overlap]
 ---

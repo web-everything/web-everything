@@ -3,6 +3,7 @@ bornAs: x3dvojd
 kind: story
 size: 3
 status: open
+scope: ["we:scripts/converge-cli.mjs", "we:skills-src/converge/SKILL.md"]
 dateOpened: "2026-08-06"
 tags: []
 ---

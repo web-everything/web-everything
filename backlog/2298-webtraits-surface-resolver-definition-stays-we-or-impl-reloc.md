@@ -2,6 +2,7 @@
 kind: decision
 parent: "1294"
 status: open
+scope: ["we:webtraits/surfaceIntentResolver.ts"]
 priority: low
 dateOpened: "2026-07-06"
 preparedDate: "2026-07-09"
