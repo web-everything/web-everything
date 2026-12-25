@@ -483,7 +483,7 @@ describe('salvageLane (real git)', () => {
     expect(readFileSync(join(dest, 'notes.txt'), 'utf8')).toBe('scratch work\n');
   });
 
-  it('refuses a nested-repo copy collision without changing the lane or recording salvage as complete', () => {
+  it('a nested-repo destination that already exists is never merged into: the run takes its own folder', () => {
     const nested = join(lane, 'scratch');
     mkdirSync(nested); git(nested, 'init', '-q');
     writeFileSync(join(nested, 'notes.txt'), 'unsaved work\n');
@@ -492,8 +492,9 @@ describe('salvageLane (real git)', () => {
     writeFileSync(join(dest, 'notes.txt'), 'previous salvage\n');
     const before = git(lane, 'status', '--porcelain');
     const index = readFileSync(join(lane, '.git', 'index'));
-    expect(() => salvageLane({ dir: lane, lane: 5, pool: 'p', branchRef: 'origin/main', salvageRoot, now: new Date('2026-09-27T02:00:00Z') })).toThrow();
-    expect(existsSync(join(salvageRoot, 'index.jsonl'))).toBe(false);
+    const rec = salvageLane({ dir: lane, lane: 5, pool: 'p', branchRef: 'origin/main', salvageRoot, now: new Date('2026-09-27T02:00:00Z') });
+    expect(rec.outDir).toBe(join(salvageRoot, 'p', '20260927-020001'));
+    expect(readFileSync(join(rec.nestedRepos[0].dest, 'notes.txt'), 'utf8')).toBe('unsaved work\n');
     expect(readFileSync(join(dest, 'notes.txt'), 'utf8')).toBe('previous salvage\n');
     expect(readFileSync(join(nested, 'notes.txt'), 'utf8')).toBe('unsaved work\n');
     expect(git(lane, 'status', '--porcelain')).toBe(before);
@@ -686,7 +687,7 @@ describe('salvageLane (real git)', () => {
     } finally { chmodSync(join(lane, '.claude', 'worktrees', 'locked'), 0o755); } // restore so afterEach's rmSync can clean up
   });
 
-  it('#4273 review — salvageLane throws (never silently clobbers) when a litter destination already exists', () => {
+  it('#4273 review — salvageLane never clobbers a destination that already exists: a run never writes into a folder it did not make', () => {
     mkdirSync(join(lane, '.claude', 'worktrees', 'stray'), { recursive: true });
     writeFileSync(join(lane, '.claude', 'worktrees', 'stray', 'f.txt'), 'fresh\n');
     // Pre-create the exact destination salvageLane would copy into, with DIFFERENT content, simulating a
@@ -694,7 +695,9 @@ describe('salvageLane (real git)', () => {
     const destRoot = join(salvageRoot, 'p', '20260927-020000', 'lane-5.wt-litter', 'stray');
     mkdirSync(destRoot, { recursive: true });
     writeFileSync(join(destRoot, 'f.txt'), 'DO NOT OVERWRITE\n');
-    expect(() => salvageLane({ dir: lane, lane: 5, pool: 'p', branchRef: 'origin/main', salvageRoot, now: new Date('2026-09-27T02:00:00Z') })).toThrow();
+    const rec = salvageLane({ dir: lane, lane: 5, pool: 'p', branchRef: 'origin/main', salvageRoot, now: new Date('2026-09-27T02:00:00Z') });
+    expect(rec.outDir).toBe(join(salvageRoot, 'p', '20260927-020001'));
+    expect(readFileSync(join(rec.litter[0].dest, 'f.txt'), 'utf8')).toBe('fresh\n');
     expect(readFileSync(join(destRoot, 'f.txt'), 'utf8')).toBe('DO NOT OVERWRITE\n'); // never silently clobbered
   });
 
