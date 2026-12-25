@@ -90,8 +90,8 @@ export const sitemapCurlArgs = (url: string): string[] => ['-fsS', '--noproxy', 
 /** The sitemap standard's limit on the entries of one file. */
 const SITEMAP_MAX_ENTRIES = 50_000;
 
-/** One `<url>` at the current position: nothing but its own simple fields, each one closed. */
-const SITEMAP_ENTRY = /\s*<url>((?:\s*<(loc|lastmod|changefreq|priority)>[^<]*<\/\2>)*)\s*<\/url>/y;
+/** One `<url>` at the current position, as this site's template writes it: `<loc>`, then `<lastmod>` or nothing. */
+const SITEMAP_ENTRY = /\s*<url>\s*<loc>([^<]*)<\/loc>(?:\s*<lastmod>[^<]*<\/lastmod>)?\s*<\/url>/y;
 
 /** True when only white space is left from the current position. */
 const ONLY_SPACE_LEFT = /\s*$/y;
@@ -102,7 +102,7 @@ const ONLY_SPACE_LEFT = /\s*$/y;
  * that is not checked without anyone knowing. Every `<url>` gives exactly one address, or this throws.
  */
 export function parseSitemap(xml: string, url: string): string[] {
-  const fail = (why: string) => new Error(`[a11y routes] ${url} ${why}`);
+  const fail = (why: string) => new Error(`[a11y routes] ${printable(url)} ${why}`);
   const whole = xml.trimEnd();
   const head = /^\s*(?:<\?xml[^>]*\?>\s*)?<urlset(?:\s[^>]*)?>/.exec(whole);
   if (!head || !whole.endsWith('</urlset>')) {
@@ -111,10 +111,12 @@ export function parseSitemap(xml: string, url: string): string[] {
   const body = whole.slice(0, -'</urlset>'.length);
   const paths: string[] = [];
   let position = head[0].length;
+  // The number and the line only: nothing of the file is printed. The lines are counted without building a list.
   const place = (): string => {
     const start = position + Math.max(body.slice(position).search(/\S/), 0);
-    const line = body.slice(0, start).split('\n').length;
-    return `entry ${paths.length + 1}, line ${line}: ${JSON.stringify(body.slice(start, start + 120))}`;
+    let line = 1;
+    for (let at = body.indexOf('\n'); at !== -1 && at < start; at = body.indexOf('\n', at + 1)) line++;
+    return `entry ${paths.length + 1}, line ${line}`;
   };
   for (;;) {
     ONLY_SPACE_LEFT.lastIndex = position;
@@ -125,16 +127,17 @@ export function parseSitemap(xml: string, url: string): string[] {
     if (paths.length === SITEMAP_MAX_ENTRIES) {
       throw fail(`lists more than ${SITEMAP_MAX_ENTRIES} pages, the most one sitemap may hold`);
     }
-    const parts = entry[1].split('<loc>');
-    if (parts.length !== 2) throw fail(`has an entry with ${parts.length - 1} addresses instead of one (${place()})`);
-    const address = parts[1].slice(0, parts[1].indexOf('</loc>'));
-    let path: string;
+    const address = entry[1];
+    // XML writes an `&` of its own as `&amp;`. Nothing is decoded here, so such an address is not taken as it stands.
+    if (address.includes('&')) throw fail(`has an address with an XML escape, which is not read (${place()})`);
+    let path = '';
     try {
       path = new URL(address).pathname;
     } catch {
-      path = address;
+      // The template writes whole addresses, so anything else stays empty and is refused below.
     }
-    if (!path.startsWith('/')) throw fail(`has an entry without a usable address (${place()})`);
+    // Two slashes at the start name a host, not a page of this site.
+    if (!/^\/(?![/\\])/.test(path)) throw fail(`has an entry without a usable address (${place()})`);
     paths.push(path);
     position = SITEMAP_ENTRY.lastIndex;
   }
@@ -161,7 +164,7 @@ export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN, maxBytes = SITEMAP_M
     const { code, status, stderr, message } = error as NodeJS.ErrnoException & { status?: number | null; stderr?: string };
     if (code === 'ENOBUFS') {
       throw new Error(
-        `[a11y routes] ${url} is over the read limit of ${maxBytes} bytes, so no page list was taken from it. ` +
+        `[a11y routes] ${printable(url)} is over the read limit of ${maxBytes} bytes, so no page list was taken from it. ` +
           `If the site really grew that large, raise SITEMAP_MAX_BYTES in tests/a11y/sitemap-routes.ts; ` +
           `otherwise find what bloats the sitemap.`,
       );
@@ -170,7 +173,8 @@ export function fetchSitemapPaths(origin = ELEVENTY_ORIGIN, maxBytes = SITEMAP_M
       code === 'ENOENT' ? 'curl was not found on PATH'
       : status === CURL_UNKNOWN_HOST ? `unknown host (${stderr?.trim()})`
       : stderr?.trim() || message;
-    throw new Error(`[a11y routes] could not read ${url}: ${why}`);
+    // curl's own words and Node's can hold the address too.
+    throw new Error(`[a11y routes] could not read ${printable(url)}: ${printable(why)}`);
   }
   return parseSitemap(xml, url);
 }
@@ -185,12 +189,18 @@ export function gatedRoutes(origin = ELEVENTY_ORIGIN): string[] {
   const missing = ALWAYS_LISTED.filter((path) => !routes.includes(path));
   if (missing.length) {
     throw new Error(
-      `[a11y routes] ${origin}/sitemap.xml does not list ${missing.join(', ')}. If a page was removed or renamed on ` +
+      `[a11y routes] ${printable(origin)}/sitemap.xml does not list ${missing.join(', ')}. If a page was removed or renamed on ` +
         `purpose, change its entry in ALWAYS_LISTED in tests/a11y/sitemap-routes.ts.`,
     );
   }
   return routes;
 }
+
+/**
+ * What may be printed of an address, or of a text that holds one: no login, no query, no fragment. Every
+ * message here that shows an address goes through this.
+ */
+export const printable = (text: string): string => text.replace(/\/\/[^/\s?#]*@/g, '//').replace(/[?#]\S*/g, '');
 
 /**
  * Why a gated route's answer is not its own page to check, or null when it is. Both live gates call this:
@@ -204,59 +214,80 @@ export function routeAnswerProblem(
   finalUrl: string | undefined,
   origin = ELEVENTY_ORIGIN,
 ): string | null {
-  if (status === undefined || finalUrl === undefined) return `${path} gives no answer. Look at the server.`;
+  const page = printable(path);
+  if (status === undefined || finalUrl === undefined) return `${page} gives no answer. Look at the server.`;
   if (status === 404 || status === 410) {
-    return `${path} answers ${status}. The sitemap lists it, so the sitemap and the site disagree.`;
+    return `${page} answers ${status}. The sitemap lists it, so the sitemap and the site disagree.`;
   }
   if (status >= 400) {
-    return `${path} answers ${status}. The site failed to serve it; the route list is not what to change.`;
+    return `${page} answers ${status}. The site failed to serve it; the route list is not what to change.`;
   }
+  // Redirects are followed before this answer is read, so one that is left names no place to go.
+  if (status >= 300 && status !== 304) return `${page} answers ${status} with no place to go. Look at the server.`;
   const final = new URL(finalUrl);
   final.hash = '';
   const expectedOrigin = new URL(origin).origin;
   if (final.href === `${expectedOrigin}${path}`) return null;
   const target = final.href.startsWith(`${expectedOrigin}/`) ? final.href.slice(expectedOrigin.length) : final.href;
-  return `${path} redirects to ${target}, so its own page was not checked.`;
+  // The whole address was compared; of it, the query is only said to be there.
+  const query = target.includes('?') ? ' with a query' : '';
+  return `${page} redirects to ${printable(target)}${query}, so its own page was not checked.`;
 }
 
 /** How long after `load` the address is read: time for a meta refresh of 0 or a redirect script to act. */
 export const ROUTE_SETTLE_MS = 500;
 
-/** The longest wait for a quiet network after that. What is still open then is a fault, EventSource excepted. */
+/** How long no request may be open for the network to count as quiet, as long as the browser's `networkidle`. */
+export const ROUTE_QUIET_MS = 500;
+
+/** The longest wait for that quiet. What is still open then is a fault, EventSource excepted. */
 export const ROUTE_QUIET_LIMIT_MS = 15_000;
 
 /**
  * Check both the navigation response and the loaded page: browser redirects can change only the latter.
- * It waits for `load`, then ROUTE_SETTLE_MS, then for a quiet network up to ROUTE_QUIET_LIMIT_MS, so that
- * components loaded after `load` are in before the gates look. A request that is still open at that limit
- * fails the page, by name: a component module that never arrives gives no other sign. An EventSource stays
- * open by design. A redirect that has not changed the address by the end of these waits is not seen.
+ * It waits for `load`, then ROUTE_SETTLE_MS, then until no request has been open for ROUTE_QUIET_MS, at most
+ * ROUTE_QUIET_LIMIT_MS, so that components loaded after `load` are in before the gates look. The requests are
+ * counted here, as the browser's `networkidle` is remembered once reached. A page that has had no such quiet
+ * by the limit fails, with the open requests by name: a component module that never arrives gives no other
+ * sign. An EventSource stays open by design. A redirect that has not changed the address by the end of these
+ * waits is not seen.
  */
 export async function navigateGatedRoute(
-  page: Pick<Page, 'goto' | 'url' | 'waitForTimeout' | 'waitForLoadState' | 'on'>,
+  page: Pick<Page, 'goto' | 'url' | 'waitForTimeout' | 'on'>,
   path: string,
   origin = ELEVENTY_ORIGIN,
 ): Promise<string | null> {
+  const address = new URL(path, origin);
+  if (address.origin !== new URL(origin).origin) {
+    // The browser's own reading of the address is printed: in it the slashes stand as `printable` looks for them.
+    return `${printable(address.href)} is no page of ${printable(origin)}, so it was not opened.`;
+  }
   // Listening starts before the navigation, so that no request of this page is missed.
   const open = new Set<Request>();
-  page.on('request', (request) => open.add(request));
-  page.on('requestfinished', (request) => open.delete(request));
-  page.on('requestfailed', (request) => open.delete(request));
-  const response = await page.goto(new URL(path, origin).href, { waitUntil: 'load' });
-  await page.waitForTimeout(ROUTE_SETTLE_MS);
-  let quiet = true;
-  await page.waitForLoadState('networkidle', { timeout: ROUTE_QUIET_LIMIT_MS }).catch((error: Error) => {
-    if (error.name !== 'TimeoutError') throw error;
-    quiet = false;
+  let changed = 0;
+  page.on('request', (request) => {
+    if (request.resourceType() !== 'eventsource') open.add(request);
   });
+  const ended = (request: Request) => {
+    if (open.delete(request)) changed = Date.now();
+  };
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
+  const response = await page.goto(address.href, { waitUntil: 'load' }).catch((error: Error) => {
+    // Playwright's words can hold the address it was led to. The error's kind is kept.
+    throw Object.assign(new Error(printable(error.message)), { name: error.name });
+  });
+  await page.waitForTimeout(ROUTE_SETTLE_MS);
+  const limit = Date.now() + ROUTE_QUIET_LIMIT_MS;
+  const quiet = () => open.size === 0 && Date.now() - changed >= ROUTE_QUIET_MS;
+  while (!quiet() && Date.now() < limit) await page.waitForTimeout(100);
   // A redirect is reported as one, whatever is still loading.
   const problem =
     routeAnswerProblem(path, response?.status(), response?.url(), origin) ??
     routeAnswerProblem(path, response?.status(), page.url(), origin);
-  if (problem || quiet) return problem;
-  const waiting = [...open]
-    .filter((request) => request.resourceType() !== 'eventsource')
-    // Without the query, which can carry what a log should not.
-    .map((request) => request.url().split('?')[0]);
-  return waiting.length ? `${path} was still loading at the limit: ${waiting.join(', ')}` : null;
+  if (problem || quiet()) return problem;
+  const names = [...open].map((request) => printable(request.url()));
+  return names.length
+    ? `${printable(path)} was still loading at the limit: ${names.join(', ')}`
+    : `${printable(path)} was still asking at the limit, with no ${ROUTE_QUIET_MS} ms without a request.`;
 }

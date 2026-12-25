@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
 import {
@@ -142,14 +142,20 @@ describe('routeAnswerProblem — a gated route has to be a real page', () => {
     );
   });
 
-  it.each(['?fallback=1', '?preview=1&view=other', '?'])(
-    'refuses a redirect that changes only the query: %s',
+  it.each(['?fallback=1', '?t=zz&view=other', '?'])(
+    'refuses a redirect that changes only the query, without printing it: %s',
     (suffix) => {
       expect(answer('/mission/', 200, `${site}/mission/${suffix}`)).toBe(
-        `/mission/ redirects to /mission/${suffix}, so its own page was not checked.`,
+        '/mission/ redirects to /mission/ with a query, so its own page was not checked.',
       );
     },
   );
+
+  it('leaves out the query of an address on another origin too', () => {
+    expect(answer('/mission/', 200, 'http://elsewhere.test/in/?t=zz#top')).toBe(
+      '/mission/ redirects to http://elsewhere.test/in/ with a query, so its own page was not checked.',
+    );
+  });
 
   it.each(['#other', '#'])('accepts the page with a fragment of its own: %s', (suffix) => {
     expect(answer('/mission/', 200, `${site}/mission/${suffix}`)).toBeNull();
@@ -157,7 +163,7 @@ describe('routeAnswerProblem — a gated route has to be a real page', () => {
 
   it.each([
     ['/other/#section', '/other/'],
-    ['/mission/?view=other#section', '/mission/?view=other'],
+    ['/mission/?view=other#section', '/mission/ with a query'],
   ])('refuses another path or query, with or without a fragment: %s', (final, target) => {
     expect(answer('/mission/', 200, `${site}${final}`)).toBe(
       `/mission/ redirects to ${target}, so its own page was not checked.`,
@@ -186,99 +192,217 @@ describe('navigateGatedRoute — both live gates use the loaded browser address'
       goto: vi.fn().mockResolvedValue({ status: () => 200, url: () => responseUrl }),
       url: () => browserUrl,
       waitForTimeout: vi.fn().mockResolvedValue(undefined),
-      waitForLoadState: vi.fn().mockResolvedValue(undefined),
       on: vi.fn(),
     };
     const target = responseUrl !== 'http://site.test/mission/' ? responseUrl : browserUrl;
     const problem = await navigateGatedRoute(page, '/mission/', 'http://site.test');
     expect(problem).toBe(
-      `/mission/ redirects to ${target.slice('http://site.test'.length)}, so its own page was not checked.`,
+      `/mission/ redirects to ${target.slice('http://site.test'.length).replace('?fallback=1', ' with a query')}, ` +
+        'so its own page was not checked.',
     );
     expect(page.goto).toHaveBeenCalledWith('http://site.test/mission/', { waitUntil: 'load' });
   });
 
-  // A page whose network wait ends as given; the address changes during that wait.
-  const movingPage = (ending: Error | null) => {
+  it('reads the browser address after the waits', async () => {
     let address = 'http://site.test/mission/';
-    return {
+    const page = {
       goto: vi.fn().mockResolvedValue({ status: () => 200, url: () => 'http://site.test/mission/' }),
       url: () => address,
-      waitForTimeout: vi.fn().mockResolvedValue(undefined),
-      waitForLoadState: vi.fn(async () => {
+      waitForTimeout: vi.fn(async () => {
         address = 'http://site.test/other/';
-        if (ending) throw ending;
       }),
       on: vi.fn(),
     };
-  };
-  const timeout = () => Object.assign(new Error('Timeout'), { name: 'TimeoutError' });
+    expect(await navigateGatedRoute(page, '/mission/', 'http://site.test')).toBe(
+      '/mission/ redirects to /other/, so its own page was not checked.',
+    );
+    expect(page.waitForTimeout).toHaveBeenCalledWith(ROUTE_SETTLE_MS);
+  });
 
-  // A page that asks for these while it loads; the ones marked ended or failed are over before the limit.
-  const askingPage = (quiet: boolean, asked: { url: string; type?: string; end?: 'requestfinished' | 'requestfailed' }[]) => {
+  it.each(['//other.test/', '/\\other.test/', 'http://other.test/', '//who:zz@other.test/?t=zz#zz', '/\t/who:zz@other.test/'])(
+    'does not open an address on another host: %s',
+    async (path) => {
+      const page = { goto: vi.fn(), url: vi.fn(), waitForTimeout: vi.fn(), on: vi.fn() };
+      const problem = await navigateGatedRoute(page, path, 'http://site.test');
+      expect(problem).toContain('is no page of http://site.test, so it was not opened.');
+      expect(problem).not.toContain('zz');
+      expect(page.goto).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('navigateGatedRoute — the wait for a quiet network', () => {
+  // The limit is read from the clock, so the clock is the tests' own.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  type Asked = { url: string; type?: string };
+  type Step = [at: number, event: 'request' | 'requestfinished' | 'requestfailed', asked: Asked];
+
+  // A page on which these happen, each so many milliseconds after it is opened.
+  const askingPage = (steps: Step[], address = 'http://site.test/mission/') => {
     const listeners: Record<string, (request: unknown) => void> = {};
+    const requests = new Map<Asked, unknown>();
+    let passed = 0;
+    let done = 0;
+    const play = () => {
+      for (; done < steps.length && steps[done][0] <= passed; done++) {
+        const [, event, asked] = steps[done];
+        if (!requests.has(asked)) requests.set(asked, { url: () => asked.url, resourceType: () => asked.type ?? 'script' });
+        listeners[event]?.(requests.get(asked));
+      }
+    };
     return {
       on: vi.fn((event: string, listener: (request: unknown) => void) => {
         listeners[event] = listener;
       }),
       goto: vi.fn(async () => {
-        for (const one of asked) {
-          const request = { url: () => one.url, resourceType: () => one.type ?? 'script' };
-          listeners.request?.(request);
-          if (one.end) listeners[one.end]?.(request);
-        }
-        return { status: () => 200, url: () => 'http://site.test/mission/' };
+        play();
+        return { status: () => 200, url: () => address };
       }),
-      url: () => 'http://site.test/mission/',
-      waitForTimeout: vi.fn().mockResolvedValue(undefined),
-      waitForLoadState: vi.fn(async () => {
-        if (!quiet) throw timeout();
+      url: () => address,
+      waitForTimeout: vi.fn(async (ms: number) => {
+        vi.advanceTimersByTime(ms);
+        passed += ms;
+        play();
       }),
     };
   };
   const problemOf = (page: ReturnType<typeof askingPage>) =>
     navigateGatedRoute(page as never, '/mission/', 'http://site.test');
+  const named = (name: string) => `/mission/ was still loading at the limit: http://site.test/${name}`;
 
-  it('names what is still open at the limit, without its query, and not what ended or an EventSource', async () => {
-    const page = askingPage(false, [
-      { url: 'http://site.test/done.js', end: 'requestfinished' },
-      { url: 'http://site.test/broken.js', end: 'requestfailed' },
-      { url: 'http://site.test/events', type: 'eventsource' },
-      { url: 'http://site.test/a.ts?token=secret' },
-      { url: 'http://site.test/b.ts' },
+  it('names what is still open at the limit, bare, and not what ended or an EventSource', async () => {
+    const done = { url: 'http://site.test/done.js' };
+    const broken = { url: 'http://site.test/broken.js' };
+    const page = askingPage([
+      [0, 'request', done],
+      [0, 'requestfinished', done],
+      [0, 'request', broken],
+      [0, 'requestfailed', broken],
+      [0, 'request', { url: 'http://site.test/events', type: 'eventsource' }],
+      [0, 'request', { url: 'http://who:zz@site.test/a.ts?t=zz#zz' }],
+      [0, 'request', { url: 'http://site.test/b.ts' }],
     ]);
-    expect(await problemOf(page)).toBe(
-      '/mission/ was still loading at the limit: http://site.test/a.ts, http://site.test/b.ts',
+    expect(await problemOf(page)).toBe(`${named('a.ts')}, http://site.test/b.ts`);
+  });
+
+  it('names the page itself bare too', async () => {
+    const page = askingPage([[0, 'request', { url: 'http://site.test/b.ts' }]], 'http://site.test/mission/?t=zz');
+    expect(await navigateGatedRoute(page as never, '/mission/?t=zz', 'http://site.test')).toBe(named('b.ts'));
+  });
+
+  it.each([
+    ['nothing was asked', []],
+    ['only an EventSource is open', [[0, 'request', { url: 'http://site.test/events', type: 'eventsource' }]] as Step[]],
+  ])('waits no longer than the settle time when %s', async (_name, steps: Step[]) => {
+    const page = askingPage(steps);
+    expect(await problemOf(page)).toBeNull();
+    expect(page.waitForTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  const first = { url: 'http://site.test/first.js' };
+  const next = { url: 'http://site.test/next.js' };
+  it.each([
+    ['passes a request that ends', [[100, 'request', first], [900, 'requestfinished', first]] as Step[], null],
+    ['names one that never ends', [[100, 'request', first]] as Step[], named('first.js')],
+    [
+      'names one that starts just after another ended',
+      // Past the first 500 ms of waiting, so that only the end of the first request can start the quiet time.
+      [[100, 'request', first], [1300, 'requestfinished', first], [1500, 'request', next]] as Step[],
+      named('next.js'),
+    ],
+  ])('wants a fresh quiet time, and %s', async (_name, steps, expected) => {
+    expect(await problemOf(askingPage(steps))).toBe(expected);
+  });
+
+  it('fails a page that never has the quiet time, also with nothing open at the limit', async () => {
+    // A short request every 300 ms, for longer than the limit.
+    const steps = Array.from({ length: 60 }, (_, i): Step[] => {
+      const asked = { url: `http://site.test/poll/${i}` };
+      return [[i * 300, 'request', asked], [i * 300, 'requestfinished', asked]];
+    }).flat();
+    expect(await problemOf(askingPage(steps))).toBe(
+      '/mission/ was still asking at the limit, with no 500 ms without a request.',
+    );
+  });
+
+  it('passes on an error of the navigation with a bare address, as the same kind of error', async () => {
+    const page = askingPage([]);
+    page.goto.mockRejectedValue(
+      Object.assign(new Error('page.goto: Timeout\nnavigating to "http://who:zz@site.test/in/?t=zz#zz"'), {
+        name: 'TimeoutError',
+      }),
+    );
+    const error = (await problemOf(page).catch((thrown: Error) => thrown)) as Error;
+    expect(error.name).toBe('TimeoutError');
+    expect(error.message).toContain('navigating to "http://site.test/in/');
+    expect(error.message).not.toContain('zz');
+  });
+});
+
+describe('every message of the module prints an address bare', () => {
+  // A login, a query and a fragment: none of them may be printed.
+  const dirty = 'http://who:zz@site.test/in/?t=zz#zz';
+  const bare = (message: string | null) => {
+    expect(message).not.toContain('zz');
+    expect(message).not.toContain('who');
+    return message;
+  };
+
+  it('in what it says about an answer', () => {
+    const path = '/mission/?t=zz#zz';
+    expect(bare(routeAnswerProblem(path, undefined, undefined, dirty))).toBe('/mission/ gives no answer. Look at the server.');
+    for (const status of [302, 404, 500]) {
+      expect(bare(routeAnswerProblem(path, status, dirty, dirty))).toContain(`/mission/ answers ${status}`);
+    }
+    expect(bare(routeAnswerProblem(dirty, 200, dirty, 'http://site.test'))).toBe(
+      'http://site.test/in/ redirects to http://site.test/in/ with a query, so its own page was not checked.',
     );
   });
 
   it.each([
-    ['only an EventSource is open at the limit', false, 'eventsource'],
-    ['the network got quiet', true, 'script'],
-  ])('passes when %s', async (_name, quiet, type) => {
-    expect(await problemOf(askingPage(quiet, [{ url: 'http://site.test/events', type }]))).toBeNull();
+    ['is empty, not a sitemap or cut off', '<html></html>'],
+    ['lists no page', '<urlset></urlset>'],
+    ['has a broken entry (entry 1, line 1)', '<urlset><url><loc>http://who:zz@site.test/?t=zz</loc></urlset>'],
+    ['has an address with an XML escape', '<urlset><url><loc>http://who:zz@site.test/?a=zz&amp;b=zz</loc></url></urlset>'],
+    ['without a usable address', '<urlset><url><loc>who?t=zz</loc></url></urlset>'],
+    ['lists more than', `<urlset>${'<url><loc>http://site.test/</loc></url>'.repeat(50001)}</urlset>`],
+  ])('in what it says about a file: %s', (message, xml) => {
+    let thrown = '';
+    try {
+      parseSitemap(xml, dirty);
+    } catch (error) {
+      thrown = (error as Error).message;
+    }
+    expect(bare(thrown)).toContain(message);
   });
 
-  it.each([
-    ['the network gets quiet', null],
-    ['the network is still busy at the limit', timeout()],
-  ])('reads the browser address after both waits, when %s', async (_name, ending) => {
-    const page = movingPage(ending);
-    expect(await navigateGatedRoute(page, '/mission/', 'http://site.test')).toBe(
-      '/mission/ redirects to /other/, so its own page was not checked.',
-    );
-    expect(page.waitForTimeout).toHaveBeenCalledWith(ROUTE_SETTLE_MS);
-    expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: ROUTE_QUIET_LIMIT_MS });
-  });
-
-  it('does not swallow another error of the network wait', async () => {
-    await expect(
-      navigateGatedRoute(movingPage(new Error('page closed')), '/mission/', 'http://site.test'),
-    ).rejects.toThrow('page closed');
+  it('gives the line of a fault far down a file', () => {
+    expect(() => parseSitemap(`<urlset>${'\n'.repeat(1_000_000)}<url></urlset>`, 'fixture')).toThrow('(entry 1, line 1000001)');
   });
 });
 
 describe('parseSitemap — entry fields and document closure', () => {
   const entry = '<url><loc>https://example.test/mission/</loc></url>';
+
+  // The template writes whole addresses. A tab between two slashes is no different from any other such text.
+  it.each(['/in/?t=zz', '/\t/other.test/', '//other.test/'])('refuses an address without a scheme: %j', (address) => {
+    expect(() => parseSitemap(`<urlset>${entry}<url><loc>${address}</loc></url></urlset>`, 'fixture')).toThrow(
+      'has an entry without a usable address (entry 2, line 1',
+    );
+  });
+
+  it('refuses an address with an XML escape, which would name another page if taken as it stands', () => {
+    const escaped = '<url><loc>https://example.test/research&amp;development/</loc></url>';
+    expect(() => parseSitemap(`<urlset>${entry}${escaped}</urlset>`, 'fixture')).toThrow(
+      'has an address with an XML escape, which is not read (entry 2, line 1',
+    );
+  });
 
   it('rejects unexpected fields inside a sitemap entry', () => {
     const unknown = '<url><loc>https://example.test/other/</loc><unexpected>value</unexpected></url>';
@@ -319,6 +443,10 @@ require('node:http').createServer((req, res) => {
   if (kind === 'loose') return res.end(second('<loc>' + P2 + '</loc>'));
   if (kind === 'two') return res.end(second('<url><loc>' + P2 + '</loc><loc>' + P2 + '</loc></url>'));
   if (kind === 'none') return res.end(second('<url><lastmod>2026-12-25</lastmod></url>'));
+  if (kind === 'two-dates') return res.end(second('<url><loc>' + P2 + '</loc><lastmod>x</lastmod><lastmod>x</lastmod></url>'));
+  if (kind === 'date-first') return res.end(second('<url><lastmod>x</lastmod><loc>' + P2 + '</loc></url>'));
+  if (kind === 'priority') return res.end(second('<url><loc>' + P2 + '</loc><priority>1</priority></url>'));
+  if (kind === 'host') return res.end(second('<url><loc>https://example.test//other.test/</loc></url>'));
   if (kind === 'relative') return res.end(second('<url><loc>p2</loc></url>'));
   if (kind === 'line') return res.end(wrap('\\n<url>\\n<loc>' + P2 + '</loc>\\n</url>\\n<url>\\n<loc>' + P2 + '\\n</url>'));
   res.writeHead(200, { 'content-length': 5000 });
@@ -352,8 +480,12 @@ describe('reading the live sitemap', () => {
     ['an entry without </loc>', 'open-loc', 'has a broken entry (entry 2, line 1'],
     ['an entry without </url>', 'open-url', 'has a broken entry (entry 2,'],
     ['an address outside an entry', 'loose', 'has a broken entry (entry 2,'],
-    ['an entry with two addresses', 'two', 'has an entry with 2 addresses instead of one (entry 2,'],
-    ['an entry with no address', 'none', 'has an entry with 0 addresses instead of one (entry 2,'],
+    ['an entry with two addresses', 'two', 'has a broken entry (entry 2,'],
+    ['an entry with no address', 'none', 'has a broken entry (entry 2,'],
+    ['a date written twice', 'two-dates', 'has a broken entry (entry 2,'],
+    ['a date before the address', 'date-first', 'has a broken entry (entry 2,'],
+    ['a field the template does not write', 'priority', 'has a broken entry (entry 2,'],
+    ['an address that starts with a host', 'host', 'has an entry without a usable address (entry 2,'],
     ['an address that is no path', 'relative', 'has an entry without a usable address (entry 2,'],
     ['a broken entry further down', 'line', 'has a broken entry (entry 2, line 5'],
   ])('fails, with the place, on %s', (_name, kind, message) => {
@@ -387,6 +519,46 @@ describe('reading the live sitemap', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it.each([
+    ['could not read', 'error'],
+    ['is over the read limit', 'big'],
+    ['is empty, not a sitemap or cut off', 'cut'],
+  ])('prints a bare address when the read fails: %s', (message, kind) => {
+    const origin = `${site.replace('//', '//who:zz@')}/${kind}/x?t=zz#zz`;
+    let thrown = '';
+    try {
+      fetchSitemapPaths(origin, 1024);
+    } catch (error) {
+      thrown = (error as Error).message;
+    }
+    expect(thrown).toContain(message);
+    expect(thrown).not.toContain('zz');
+  });
+
+  it('prints a bare address when there is no site, the host is unknown or curl is missing', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const messages: string[] = [];
+    const read = (origin: string) => {
+      try {
+        fetchSitemapPaths(origin);
+      } catch (error) {
+        messages.push((error as Error).message);
+      }
+    };
+    try {
+      read('http://who:zz@127.0.0.1:1/?t=zz#zz');
+      read('http://who:zz@no-such-host.invalid/?t=zz#zz');
+      vi.stubEnv('PATH', '/nonexistent');
+      read('http://who:zz@site.test/?t=zz#zz');
+      messages.push(...warn.mock.calls.map(([message]) => String(message)));
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+    expect(messages).toHaveLength(3);
+    for (const message of messages) expect(message).not.toContain('zz');
   });
 
   it('says that curl is missing', () => {

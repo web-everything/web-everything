@@ -69,12 +69,12 @@ for (const path of gatedRoutes()) {
 // `to` is where it ends when that is not the page asked for, `loading` what is named as never arrived.
 const GUARD_CASES: { name: string; body?: string; location?: string; to?: string; loading?: string }[] = [
   { name: 'http', location: '/other/', to: '/other/' },
-  { name: 'query', location: '/query/?fallback=1', to: '/query/?fallback=1' },
+  { name: 'query', location: '/query/?fallback=1', to: '/query/ with a query' },
   { name: 'meta', body: '<meta http-equiv="refresh" content="0;url=/other/">', to: '/other/' },
   { name: 'script', body: '<script>location.replace("/other/")</script>', to: '/other/' },
   { name: 'late-script', body: '<script>onload = () => setTimeout(() => location.replace("/other/"), 200)</script>', to: '/other/' },
   { name: 'fragment-other-path', body: '<script>location.replace("/other/#section")</script>', to: '/other/' },
-  { name: 'fragment-other-query', body: '<script>history.replaceState(null, "", "?tab=1#section")</script>', to: '/fragment-other-query/?tab=1' },
+  { name: 'fragment-other-query', body: '<script>history.replaceState(null, "", "?tab=1#section")</script>', to: '/fragment-other-query/ with a query' },
   { name: 'none', body: '<h1>Mission</h1>' },
   { name: 'own-fragment', body: '<script>location.hash = "section"</script>' },
   { name: 'open-connection', body: '<script>new EventSource("/never")</script>' },
@@ -93,6 +93,12 @@ const GUARD_CASES: { name: string; body?: string; location?: string; to?: string
     fetch("/never?token=secret");
   </script>`, loading: '/never' },
   { name: 'endless-stream', body: '<script>fetch("/stream").then((r) => r.text())</script>', loading: '/stream' },
+  // `load` comes a second after the last answer, so the network is quiet, for good, before this import starts.
+  { name: 'import-after-quiet', body: '<script src="/busy.js"></script><script>onload = () => setTimeout(() => import("/never"), 100)</script>', loading: '/never' },
+  // The same, and the module arrives 2 s later: it is waited for, not reported.
+  { name: 'slow-import-after-quiet', body: '<script src="/busy.js"></script><script>onload = () => setTimeout(() => import("/slow.js"), 100)</script>' },
+  // What the page before a redirect still had open is not waited for.
+  { name: 'redirect-while-loading', body: '<script>fetch("/never"); setTimeout(() => location.replace("/other/"), 100)</script>', to: '/other/' },
   // Loaded as the site loads its components: an import() that `load` does not wait for.
   { name: 'late-failing-module', body: '<script type="module">import("/late-module.js").catch(() => {});</script>' },
 ];
@@ -109,6 +115,13 @@ test.describe('route guard refuses HTTP and browser redirects', () => {
       if (url === '/cut') return void response.destroy();
       if (url === '/moved') return void response.writeHead(302, { location: '/kept' }).end();
       if (url === '/kept') return void response.writeHead(200, { 'cache-control': 'max-age=60' }).end('kept');
+      // Holds the page back without asking for anything.
+      if (url === '/busy.js') {
+        return void response.writeHead(200, { 'content-type': 'text/javascript' }).end('const end = Date.now() + 1000; while (Date.now() < end);');
+      }
+      if (url === '/slow.js') {
+        return void setTimeout(() => response.writeHead(200, { 'content-type': 'text/javascript' }).end(''), 2000);
+      }
       // Answers, and then never ends.
       if (url === '/stream') return void response.writeHead(200, { 'content-type': 'text/plain' }).write('on and on');
       // A component module that arrives late and broken: the answer is cut off after 800 ms.
