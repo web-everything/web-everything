@@ -2,9 +2,11 @@
 bornAs: xuxe8m4
 kind: story
 size: 2
-status: open
+status: resolved
 scope: ["we:daemon-events.json"]
 dateOpened: "2026-11-02"
+dateResolved: "2026-12-24"
+graduatedTo: none
 tags: []
 ---
 
@@ -35,3 +37,7 @@ One line per class: either the handling, or `n/a: <why>`.
 5. **Identity scoping** — TODO: the handling, or n/a: <why>.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
+
+## Resolved 2026-12-24 (backlog review)
+
+The loader accepts clone names, labels and aliases: we:scripts/operations/__tests__/prototype-load-daemon-keys.test.mjs "resolves the watchdog label code to drain through the shipped alias" and "resolves the watchdog label wev-pass-readers".
