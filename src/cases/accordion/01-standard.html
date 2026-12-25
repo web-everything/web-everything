@@ -1,68 +1,43 @@
 <!-- 
   WEB CASE 1: Standard Accordion
-  Demonstrates the standard interaction pattern using Web Intents.
+  Three sections that open and close one at a time, on the browser's own details element, without a script.
 -->
-<script type="module" src="/js/patterns/accordion/index.js"></script>
-
 <style>
   /* Basic Visuals for the Case */
-  accordion-header {
-    display: block;
+  details {
     border: 1px solid #ccc;
-    background: #f9f9f9;
-    padding: 0.5rem;
+    padding: 0 1rem;
   }
-  accordion-header button {
-    width: 100%;
-    text-align: left;
-    background: none;
-    border: none;
-    font: inherit;
+  summary {
+    margin: 0 -1rem;
+    padding: 0.5rem;
+    background: #f9f9f9;
     cursor: pointer;
   }
-  accordion-panel {
-    display: block;
-    border: 1px solid #ccc; /* Border collapse not handled here */
-    border-top: none;
-    padding: 1rem;
+  summary h2 {
+    display: inline;
+    font: inherit;
   }
-  accordion-panel[hidden] {
-    display: none;
-  }
-  accordion-header[expanded="true"] button {
+  details[open] > summary {
     font-weight: bold;
   }
 </style>
 
-<accordion-group allow-collapse-all>
+<p>The <a href="/intents/disclosure/">disclosure</a> intent says that the reader opens and closes each section, here with at most one open; the browser fulfils it with <code>&lt;details name&gt;</code>, without a script.</p>
   
-  <accordion-item>
-    <accordion-header>
-       <h2><button type="button">Section 1: Personal Info</button></h2>
-    </accordion-header>
-    <accordion-panel>
-       <p>Name: Nicolas</p>
-       <p>Role: Tech Lead</p>
-    </accordion-panel>
-  </accordion-item>
+<details name="sample-profile">
+  <summary><h2>Section 1: Personal Info</h2></summary>
+  <p>Name: Example Person</p>
+  <p>Role: Example Role</p>
+</details>
 
-  <accordion-item>
-    <accordion-header>
-       <h2><button type="button">Section 2: Preferences</button></h2>
-    </accordion-header>
-    <accordion-panel>
-       <p>Theme: Dark</p>
-       <p>Notifications: Enabled</p>
-    </accordion-panel>
-  </accordion-item>
+<details name="sample-profile">
+  <summary><h2>Section 2: Preferences</h2></summary>
+  <p>Theme: Dark</p>
+  <p>Notifications: Enabled</p>
+</details>
 
-  <accordion-item>
-    <accordion-header>
-       <h2><button type="button">Section 3: Security</button></h2>
-    </accordion-header>
-    <accordion-panel>
-       <p>2FA: Disabled</p>
-    </accordion-panel>
-  </accordion-item>
-
-</accordion-group>
+<details name="sample-profile">
+  <summary><h2>Section 3: Security</h2></summary>
+  <p>2FA: Disabled</p>
+</details>
