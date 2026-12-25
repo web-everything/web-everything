@@ -90,7 +90,7 @@ import { markWorkerEnv } from '../operations/session-role.mjs';
 import { sanitizeSpawnEnv } from './gh-app-shim.mjs';
 import { quotaHoldRow } from './provider-quota-hold.mjs';
 import { killProcessTree, listMarkedPids } from './bounded-child.mjs';
-import { CONSTELLATION_REPOS } from './constellation-repos.mjs';
+import { CONSTELLATION_REPOS, PENDING_REPOS } from './constellation-repos.mjs';
 
 export const PROBE_TREE_SCRIPT = String.raw`H=<head commit>
 N=tree; if [ -e "$TMPDIR/tree2" ]; then N=tree2; fi
@@ -241,6 +241,48 @@ export const PROBE_ONE_TREE_RULE = [
 
 /** Probe copies are retained for the tmp-hygiene sweeper; the juror owns no deletion lifecycle. */
 export const PROBE_DIR_RULE = "Make every throwaway copy, clone or probe file under $TMPDIR, the scratch directory for this PR's review. Do not create other directories under /tmp or /private/tmp." + '\n\n' + PROBE_ONE_TREE_RULE;
+/**
+ * The other repositories of ours whose reviewers get a probe folder too, named one by one. Any other repository keeps
+ * the behaviour without one.
+ */
+const COPIED_TREE_REPOS = Object.freeze([
+  CONSTELLATION_REPOS['plateau-app'].slug,
+  CONSTELLATION_REPOS.frontierui.slug,
+  PENDING_REPOS.longshore.slug,
+]);
+
+/**
+ * Their rule is its own, not PROBE_ONE_TREE_RULE: that one links the checkout's node_modules into a git clone, and these
+ * repositories have workspace packages whose node_modules entries are relative links. Through a linked node_modules,
+ * an import by package name reads the CHECKOUT's source, so a planted error in the tree is never run. A block copy of
+ * the whole checkout (`cp -c`) keeps those links inside the tree and shares the file data. The two links beside the tree
+ * are for tests that read a neighbouring repository by a relative path.
+ */
+export const PROBE_COPIED_TREE_RULE = [
+  'ONE TREE FOR PLANTED ERRORS. When you need to run code, make one copy of the checkout you started in,',
+  '"$TMPDIR/tree", and use it for every test run of this review. Do not make a copy for each planted error, do not make',
+  'more copies to run tests side by side, and do not clone or fetch. From the checkout you started in, run these, with',
+  'the full head commit:',
+  '`[ -e "$TMPDIR/tree" ] || { [ -d .git ] && cp -c -R . "$TMPDIR/tree"; }`',
+  '`git -C "$TMPDIR/tree" update-index -q --refresh; git -C "$TMPDIR/tree" checkout --quiet --force --detach <head commit> && git -C "$TMPDIR/tree" status --porcelain`',
+  '`for r in frontierui webeverything; do [ ! -d "../$r" ] || [ -e "$TMPDIR/$r" ] || ln -sn "$(cd "../$r" && pwd -P)" "$TMPDIR/$r"; done`',
+  'The copy shares its disk space with the checkout, node_modules included, so install nothing. Files that status lists',
+  'were already in the checkout and are not part of the PR. The frontierui and webeverything links lead to the real',
+  "checkouts of other repositories, where tests expect them: never change anything through them. Run tests from the tree:",
+  '`cd "$TMPDIR/tree" && npx vitest run <test file>`.',
+  '',
+  'Plant one error at a time, by changing or removing files that git tracks; add no new files. After each error, also the',
+  'last, run',
+  '`git -C "$TMPDIR/tree" checkout --quiet --force --detach <head commit> && git -C "$TMPDIR/tree" status --porcelain`',
+  'and go on only if it lists nothing that it did not list at the start. Delete nothing else. If the tree cannot be put',
+  'back, plant no more errors. If cp fails, say so in your summary.',
+  '',
+  'When you planted errors, end your summary with: "Planted errors: <n> run, <n> left out, one tree", or',
+  '"Planted errors: <n> run, <n> left out, stopped because <reason>".',
+].join('\n');
+
+/** The same folder rule for COPIED_TREE_REPOS, with their own way to make the tree. */
+export const PROBE_COPIED_DIR_RULE = PROBE_DIR_RULE.slice(0, -PROBE_ONE_TREE_RULE.length) + PROBE_COPIED_TREE_RULE;
 
 /** Repeat what review-copy.mjs said about each copy, so that a full-size or failed one shows in the output of the review run. */
 function tellCopies(dir, told, log) {
@@ -256,7 +298,10 @@ function allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, 
     log('judge-spawn: probe-dir none (tool-free)');
     return null;
   }
-  if (probeRepo !== CONSTELLATION_REPOS.we.slug) {
+  // Why any repository was ever refused (DISK-HYGIENE.S2): a probe folder is named by PR number, and its sweeper asks
+  // about that number in this repository. The marker below carries the repository, and the sweeper keeps every folder
+  // whose marker is missing or names another one, so a listed repository's folder is kept, never judged as ours.
+  if (probeRepo !== CONSTELLATION_REPOS.we.slug && !COPIED_TREE_REPOS.includes(probeRepo)) {
     log('judge-spawn: probe-dir none (not-we-repo)');
     return null;
   }
@@ -1227,7 +1272,8 @@ export async function judgeSpawn({
   const firstArgv = buildJudgeArgv({ mandate, shape, model, effort, budget, sessionId: sid, allowedTools });
   assertNoForbiddenArgv(firstArgv);
   const probeDir = allocateProbeDir({ allowedTools, probeRepo, probePr, probeRoot, runId, lens, sessionId: sid, log });
-  const spawnMandate = probeDir ? mandate + '\n\n' + PROBE_DIR_RULE : mandate;
+  const rule = probeRepo === CONSTELLATION_REPOS.we.slug ? PROBE_DIR_RULE : PROBE_COPIED_DIR_RULE;
+  const spawnMandate = probeDir ? mandate + '\n\n' + rule : mandate;
   const setting = retries === undefined ? resolveUnparseableRetries({ env }) : { value: retries, source: 'caller' };
   retries = setting.value;
   const total = 1 + retries;
