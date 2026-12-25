@@ -63,7 +63,17 @@ interface Inputs {
 const smallest = 2;
 /** The names of the elements that a text would make if it were read as markup. */
 const tagsIn = (text: string) => [...text.matchAll(/<([a-z]+)/g)].map((m) => m[1]);
-const bare = (text: string) => text.replace(/<[^>]*>/g, '');
+/** Plain words for the faulty markup samples; discard even unmatched tag delimiters. */
+const bare = (text: string) => {
+  let words = '';
+  let inTag = false;
+  for (const character of text) {
+    if (character === '<') inTag = true;
+    else if (character === '>') inTag = false;
+    else if (!inTag) words += character;
+  }
+  return words;
+};
 
 /** Another drawing of the same part: the plot's height, and a hole before each later mark, in CSS pixels. */
 export interface Drawing { plot?: number; hole?: number }

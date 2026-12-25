@@ -33,6 +33,30 @@ describe('split bars and columns of record chart on the model', () => {
     expect(cases).toHaveLength(46);
   });
 
+  it.each([
+    ['before <b>bold</b> after', 'before bold after'],
+    ['<img src=x><b>two</b>', 'two'],
+    ['<scr<script>ipt>', 'ipt'],
+    ['<script', ''],
+    ['a > b < c', 'a  b '],
+  ])('the markup fault models leave no tag delimiters from %s', (text, plain) => {
+    const original = cases.find((v) => short(v.id) === 'markup-in-host-text-is-text')!;
+    const v = structuredClone(original);
+    const step = v.steps[0] as unknown as { properties: { partLabels: string[]; texts: string[][] } };
+    step.properties.partLabels[0] = text;
+    step.properties.texts[0][0] = text;
+
+    const partFault = runVector(v, 'reads a part name as markup');
+    expect((partFault.key as string[])[0]).toBe(plain);
+    expect((partFault.partOrder as string[])[0]).toBe(plain);
+    const wordingFault = runVector(v, 'reads a host wording as markup');
+    expect((wordingFault.rows as unknown[][])[0][1]).toBe(plain);
+
+    const right = runVector(v);
+    expect((right.key as string[])[0]).toBe(text);
+    expect((right.rows as unknown[][])[0][1]).toBe(text);
+  });
+
   it('every text that must be nowhere stands in the inputs of its case and in no other expected value', () => {
     for (const v of cases) {
       const { nowhere = [], matchers: _, ...others } = v.expect as { nowhere?: string[]; matchers?: unknown };
