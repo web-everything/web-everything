@@ -30,7 +30,7 @@ const lines = contract
 describe('split bars and columns of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(46);
+    expect(cases).toHaveLength(57);
   });
 
   it.each([
