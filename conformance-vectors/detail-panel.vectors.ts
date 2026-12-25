@@ -13,7 +13,7 @@ const close = (using = 'Close') => ({ do: 'close', with: using });
 const resize = (width: number) => ({ do: 'resize', width });
 
 // DP-7: typed text
-const type = (text: string, into: 'note' | 'region' = 'note') => ({ do: 'type', into, text });
+const type = (text: string, into: 'note' | 'region' | 'filter' = 'note') => ({ do: 'type', into, text });
 const keep = { do: 'decide', with: 'keep' };
 const discard = { do: 'decide', with: 'discard' };
 const saved = { do: 'call', call: 'saved' };
@@ -24,6 +24,13 @@ const reading = (using: 'normal' | 'held' | 'failing') => ({ do: 'reading', with
 const answerRead = (row: string, using: 'record' | 'failure' | 'nobody' = 'record') => ({ do: 'answer-read', row, with: using });
 const retry = { do: 'retry' };
 const scrollContent = { do: 'scroll-content' };
+// DP-3 to DP-6: address and history
+const panelBack = { do: 'panel-back' };
+const forward = { do: 'forward' };
+const reloadPage = { do: 'reload-page' };
+const focus = (to: string) => ({ do: 'focus', to });
+const dismiss = (by: 'platform-back' | 'screen-reader') => ({ do: 'dismiss', by });
+const filtered = type('ab', 'filter');
 
 /** A case given by its steps and what must be seen; `observeVia` is the keys of `expect`, lists compared as lists. */
 function graded(id: string, description: string, steps: Array<Record<string, unknown> & { do: string }>, expect: Record<string, unknown>) {
@@ -139,6 +146,118 @@ const loading = [
     { saysNoValue: true }),
   graded('content/optional-page-link/given', 'DP-9', [page(390, { record: 'full' })], { pageLink: true }),
   graded('content/optional-page-link/not-given', 'DP-9', [page(390, { record: 'plain' })], { pageLink: false }),
+];
+
+const listOnly = { shown: null, addressRecord: null };
+const at = (id: string) => ({ shown: id, addressRecord: id });
+const keptFilter = { filterInList: 'ab', filterInAddress: 'ab' };
+const jobs = { prefix: 'job-' };
+/** DP-3 and DP-5: the address of a record, and the rest of the address. */
+const addresses = [
+  graded('address/default-and-custom-prefix/default', 'DP-3, the prefix attribute', [page(1400), choose('2')],
+    { shown: '2', fragment: 'item-2' }),
+  graded('address/default-and-custom-prefix/default-shared', 'DP-3, the prefix attribute', [page(390, { record: '7' })],
+    { shown: '7' }),
+  graded('address/default-and-custom-prefix/custom', 'DP-3', [page(1400, jobs), choose('2')], { shown: '2', fragment: 'job-2' }),
+  graded('address/default-and-custom-prefix/custom-shared', 'DP-3', [page(390, { record: '7', ...jobs })], { shown: '7' }),
+  graded('address/default-and-custom-prefix/custom-link', 'DP-3, DP-4', [page(390, jobs), choose('2'), follow],
+    { shown: '3', fragment: 'job-3' }),
+  graded('address/default-and-custom-prefix/custom-close', 'DP-3, DP-5', [page(390, { record: '7', ...jobs }), close('Close')],
+    { shown: null, fragment: '' }),
+
+  ...([['pane', 1400], ['sheet', 390]] as const).map(([form, width]) =>
+    graded(`address/shared-record-opens/${form}`, 'DP-3', [page(width, { record: '7' })],
+      { ...at('7'), contentOf: '7', listDrawn: true })),
+  graded('address/shared-record-opens/then-another-row', 'DP-4', [page(1400, { record: '7' }), choose('9'), back],
+    { shown: null }),
+  graded('address/shared-record-opens/escape-leaves-no-step', 'DP-5',
+    [page(390, { record: '7' }), follow, close('Escape'), back], { onPageBefore: true }),
+  graded('address/shared-record-opens/beside-leaves-no-step', 'DP-5',
+    [page(390, { record: '7' }), follow, close('beside'), back], { onPageBefore: true }),
+
+  ...([['with-a-key', 'new-tab'], ['with-the-middle-button', 'middle']] as const).map(([name, using]) =>
+    graded(`address/new-tab/${name}`, 'DP-3', [page(1400), choose('2', using)],
+      { ...listOnly, stepsAdded: 0, newTab: '2' })),
+
+  graded('address/filter-survives-close-and-back/close', 'DP-5', [page(1400), choose('2'), filtered, close('Close')],
+    { addressRecord: null, ...keptFilter }),
+  graded('address/filter-survives-close-and-back/escape', 'DP-5', [page(1400), choose('2'), filtered, close('Escape')],
+    { addressRecord: null, ...keptFilter }),
+  graded('address/filter-survives-close-and-back/back', 'DP-5', [page(1400), choose('2'), filtered, back],
+    { addressRecord: null, ...keptFilter }),
+  graded('address/filter-survives-close-and-back/close-after-a-link', 'DP-5',
+    [page(1400), choose('2'), follow, filtered, close('Close')], { addressRecord: null, ...keptFilter }),
+  graded('address/filter-survives-close-and-back/back-after-a-link', 'DP-5',
+    [page(1400), choose('2'), follow, filtered, back], { ...at('2'), ...keptFilter }),
+  graded('address/filter-survives-close-and-back/close-from-a-shared-address', 'DP-5',
+    [page(1400, { record: '7' }), filtered, close('Close')], { addressRecord: null, ...keptFilter }),
+];
+
+/** DP-4, and DP-5 across a reload: what the history holds. Steps are counted by going back. */
+const linked = [choose('4'), follow];
+const histories = [
+  graded('history/reload-retains-ownership/close', 'DP-5', [page(390), choose('2'), reloadPage, close('Close')],
+    { ...listOnly, onPageBefore: false }),
+  graded('history/reload-retains-ownership/close-leaves-no-step', 'DP-5',
+    [page(390), choose('2'), reloadPage, close('Close'), back], { onPageBefore: true }),
+  graded('history/reload-retains-ownership/after-a-link', 'DP-5',
+    [page(390), choose('2'), follow, reloadPage, close('Close'), back], { onPageBefore: true }),
+  graded('history/reload-retains-ownership/shared-address', 'DP-5',
+    [page(390, { record: '7' }), reloadPage, close('Close')], { ...listOnly, onPageBefore: false }),
+  graded('history/reload-retains-ownership/back-control', 'DP-4', [page(390), ...linked, reloadPage],
+    { shown: '5', backControl: true }),
+  graded('history/reload-retains-ownership/back-control-works', 'DP-4', [page(390), ...linked, reloadPage, panelBack], at('4')),
+
+  graded('history/forward/after-back', 'DP-4', [page(1400), choose('4'), back, forward], { agrees: true }),
+  graded('history/forward/after-back-from-a-link', 'DP-4', [page(390), ...linked, back, forward], { agrees: true }),
+  graded('history/forward/after-close', 'DP-4, DP-5', [page(390), choose('4'), close('Close'), forward], { agrees: true }),
+  graded('history/forward/after-another-row', 'DP-4', [page(1400), ...linked, choose('9'), back, forward],
+    { agrees: true }),
+
+  graded('history/in-panel-back/not-from-a-row', 'DP-4', [page(390), choose('4')], { shown: '4', backControl: false }),
+  graded('history/in-panel-back/not-after-another-row', 'DP-4', [page(1400), choose('1'), choose('2')],
+    { shown: '2', backControl: false, entriesAdded: 1 }),
+  graded('history/in-panel-back/not-on-a-shared-address', 'DP-4', [page(390, { record: '7' })],
+    { shown: '7', backControl: false }),
+  graded('history/in-panel-back/after-a-link', 'DP-4', [page(390), ...linked], { backControl: true, backNamed: true }),
+  graded('history/in-panel-back/one-step', 'DP-4', [page(390), ...linked, panelBack],
+    { ...at('4'), contentOf: '4', backControl: false }),
+  graded('history/in-panel-back/adds-no-step', 'DP-4', [page(390), ...linked, panelBack, back],
+    { ...listOnly, onPageBefore: false, entriesAdded: 2 }),
+  graded('history/in-panel-back/two-links', 'DP-4', [page(390), ...linked, follow, panelBack],
+    { ...at('5'), backControl: true }),
+  graded('history/in-panel-back/gone-after-back', 'DP-4', [page(390), ...linked, back], { shown: '4', backControl: false }),
+  graded('history/in-panel-back/gone-after-another-row', 'DP-4', [page(1400), ...linked, choose('9')],
+    { shown: '9', backControl: false }),
+  graded('history/in-panel-back/from-a-shared-address', 'DP-4', [page(390, { record: '7' }), follow, panelBack],
+    { ...at('7'), backControl: false, onPageBefore: false }),
+
+  ...([['pane', 1400], ['drawer', 900], ['sheet', 390]] as const).map(([form, width]) =>
+    graded(`history/no-stacked-panels/${form}`, 'DP-4', [page(width), ...linked], { shown: '5', panels: 1 })),
+  graded('history/no-stacked-panels/two-links', 'DP-4', [page(390), ...linked, follow], { shown: '6', panels: 1 }),
+  graded('history/no-stacked-panels/another-row', 'DP-4', [page(1400), choose('1'), choose('2')], { shown: '2', panels: 1 }),
+];
+
+/** DP-5 and DP-6: the other ways of closing, and the platform's own. */
+const closings = [
+  graded('closing/drag/goes-to-the-list', 'DP-5', [page(390), choose('2'), follow, close('drag')], listOnly),
+  graded('closing/drag/leaves-no-step', 'DP-5', [page(390), choose('2'), follow, close('drag'), back], { onPageBefore: true }),
+
+  ...([['list', 'row:5'], ['panel', 'close'], ['nothing', 'nothing']] as const).map(([name, to]) =>
+    graded(`closing/escape-focus-states/${name}`, 'DP-5', [page(1400), choose('2'), focus(to), close('Escape')], listOnly)),
+  graded('closing/escape-focus-states/elsewhere', 'DP-5', [page(1400), choose('2'), focus('elsewhere'), close('Escape')], at('2')),
+
+  ...([['in-the-panel', 'tool'], ['in-the-list', 'list-tool']] as const).map(([name, to]) =>
+    graded(`closing/consumed-escape/${name}`, 'DP-5', [page(1400), choose('2'), focus(to), close('Escape')], at('2'))),
+
+  ...([['escape-in-a-drawer', 900], ['escape-in-a-sheet', 390]] as const).map(([name, width]) =>
+    graded(`closing/platform-back-versus-escape/${name}`, 'DP-6, DP-5', [page(width), ...linked, close('Escape')], listOnly)),
+  ...([['platform-back-versus-escape', 'platform-back'], ['screen-reader-dismissal', 'screen-reader']] as const).flatMap(([name, by]) => [
+    graded(`closing/${name}/to-the-record-before`, 'DP-6', [page(390), ...linked, dismiss(by)], at('4')),
+    graded(`closing/${name}/to-the-list`, 'DP-6', [page(390), choose('2'), dismiss(by)], listOnly),
+    graded(`closing/${name}/to-the-list-leaves-no-step`, 'DP-6', [page(390), choose('2'), dismiss(by), back],
+      { onPageBefore: true }),
+  ]),
 ];
 
 export const detailPanelSuite: ConformanceVectorSuite = {
@@ -303,5 +422,8 @@ export const detailPanelSuite: ConformanceVectorSuite = {
     },
     ...unsaved,
     ...loading,
+    ...addresses,
+    ...histories,
+    ...closings,
   ],
 };
