@@ -246,7 +246,10 @@ describe('PR-bound juror probe directories', () => {
     ['delete nothing else', 'Delete nothing else.'],
     ['stop when the tree cannot be put back', 'If the tree cannot be put back, plant no more errors.'],
     ['build again', 'build again after the return: git neither lists nor restores build output'],
-    ['a failed copy', 'If cp fails, do not use the tree, and say so in your summary.'],
+    ['a failed copy', 'If cp fails, or the checkout after it, do not use the tree, and say so in your summary.'],
+    ['built packages', 'if the exports of a package that they use point to build output (dist), build it in the tree before the first run, after each planted error and after each return'],
+    ['a package that cannot be built', 'count that error as left out, never as missed'],
+    ['no error through a link', 'never plant an error through a link: it would change the real file'],
     ['the closing line', '"Planted errors: <n> run, <n> left out, one tree"'],
     ['the closing line after a stop', '"Planted errors: <n> run, <n> left out, stopped because <reason>"'],
   ])('the copied-tree rule says: %s', (_name, text) => {
@@ -357,7 +360,7 @@ describe('PR-bound juror probe directories', () => {
         expect(fs.existsSync(tree())).toBe(false);
       }
       fs.chmodSync(join(checkout, 'node_modules', 'locked'), 0o600);
-      expect(judge.PROBE_COPIED_TREE_RULE).toContain('If cp fails, do not use the tree');
+      expect(judge.PROBE_COPIED_TREE_RULE).toContain('If cp fails, or the checkout after it, do not use the tree');
     });
     it.each([
       ['core.worktree is set', () => must('git config core.worktree "$PWD"')],
