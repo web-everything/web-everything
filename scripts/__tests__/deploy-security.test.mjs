@@ -352,6 +352,54 @@ const fixture = uses => `jobs:\n  deploy:\n    steps:\n      - uses: ${uses}\n`;
 const inJob = body => `jobs:\n  deploy:\n${body}`;
 const PIN = `o/r@${'a'.repeat(40)}`;
 
+// What starts the deploy, what its token may do, and what it reads, compared whole.
+const DEPLOY_SHAPE = {
+  triggers: {
+    workflow_run: { workflows: ['CI'], branches: ['main'], types: ['completed'] },
+    workflow_dispatch: {
+      inputs: {
+        break_glass: {
+          description: "Deploy even if the SHA's required checks are not green (emergency only — say why in the run notes)",
+          type: 'boolean',
+          default: false,
+        },
+      },
+    },
+  },
+  permissions: { contents: 'read', checks: 'read', statuses: 'read' },
+  jobs: ['deploy'],
+  jobPermissions: 'no block',
+  if: "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || "
+    + "(github.event.workflow_run.conclusion == 'success' &&\n"
+    + " github.event.workflow_run.event == 'push' &&\n"
+    + ' github.event.workflow_run.head_repository.full_name == github.repository)',
+  environment: 'production',
+  reads: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'FUI_READ_TOKEN'],
+};
+
+const ON_PURPOSE = 'deploy.yml differs from DEPLOY_SHAPE in the parts listed. If you changed the workflow on purpose, '
+  + 'check each listed part, then write its new value into DEPLOY_SHAPE in scripts/__tests__/deploy-security.test.mjs '
+  + 'in the same pull request. If you did not mean to change it, undo the change in the workflow.';
+
+/** The parts of `text` that are not as DEPLOY_SHAPE has them. Only the names of the parts come back. */
+function changedParts(text) {
+  const workflow = parse(text, WORKFLOW);
+  const job = workflow.jobs.deploy ?? {};
+  // Permissions and names are read the same way as for `RIGHTS`.
+  const held = rightsOf(text, WORKFLOW);
+  const reads = [held.workflow, ...Object.values(held.jobs)].flatMap(part => part.secrets);
+  const found = {
+    triggers: workflow.on,
+    permissions: held.workflow.permissions,
+    jobs: Object.keys(workflow.jobs),
+    jobPermissions: held.jobs.deploy?.permissions,
+    if: job.if,
+    environment: job.environment,
+    reads: [...new Set(reads)].sort(),
+  };
+  return Object.keys(DEPLOY_SHAPE).filter(part => !isDeepStrictEqual(found[part], DEPLOY_SHAPE[part]));
+}
+
 /** The message of the error that reading `text` as `file` throws, or an empty text. */
 function refusal(text, file = 'made-up.yml') {
   try {
@@ -570,6 +618,49 @@ describe('workflows and local actions: outside actions are pinned', () => {
     }
     expect(said).not.toBe('');
     expect(said).not.toMatch(/made[ _-]?up[ _-]?(value|password|line|tok|secret)|hunter/i);
+  });
+
+  it('has the triggers, permissions, job condition, environment and named values written here', () => {
+    expect(changedParts(source), ON_PURPOSE).toEqual([]);
+  });
+
+  // The samples change the parsed file, so they hold after the workflow is changed on purpose.
+  const changed = change => {
+    const doc = yaml.load(source);
+    change(doc, doc.jobs.deploy);
+    return changedParts(yaml.dump(doc));
+  };
+  const naming = text => (_doc, deploy) => { deploy.env = { ...deploy.env, MADE_UP: text }; };
+
+  it.each([
+    ['another branch may start it', doc => { doc.on.workflow_run.branches.push('made-up'); }, ['triggers']],
+    ['a new trigger', doc => { doc.on.made_up = {}; }, ['triggers']],
+    ['more permission', doc => { doc.permissions['made-up'] = 'write'; }, ['permissions']],
+    ['permission on the job', (_doc, deploy) => { deploy.permissions = 'write-all'; }, ['jobPermissions']],
+    ['a second job', doc => { doc.jobs.other = {}; }, ['jobs']],
+    ['a weaker condition', (_doc, deploy) => { deploy.if += ' || true'; }, ['if']],
+    ['another environment', (_doc, deploy) => { deploy.environment = 'made-up'; }, ['environment']],
+    ['one more name', naming('${{ secrets.MADE_UP }}'), ['reads']],
+    ['a name after a line break', naming('${{\nsecrets.MADE_UP\n}}'), ['reads']],
+    ['a name after a tab', naming('${{\tsecrets.MADE_UP }}'), ['reads']],
+    ['every value at once', naming('${{ toJSON(secrets) }}'), ['reads']],
+    ['every value at once, over two lines', naming('${{ toJSON(\nsecrets) }}'), ['reads']],
+  ])('sees %s', (_label, change, parts) => {
+    expect(changed(change)).toEqual(parts);
+  });
+
+  it('takes a step that only has the word secrets in it', () => {
+    expect(changed((_doc, deploy) => { deploy.steps.push({ name: 'Scan for secrets', run: '# no secrets.X here\n./scan' }); }))
+      .toEqual([]);
+  });
+
+  it.each([
+    ['a quoted value with blanks', '"made up value"'],
+    ['a lowercase name', 'made_up_password=hunter-made-up'],
+    ['a value over several lines', 'made up line one\nmade up line two'],
+    ['a value cut short', '"made-up-tok'],
+  ])('reports a part by name only: %s', (_label, value) => {
+    expect(changed((_doc, deploy) => { deploy.environment = value; })).toEqual(['environment']);
   });
 
   it('takes only actions named by id in the deploy', () => {
