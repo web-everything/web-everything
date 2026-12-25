@@ -292,6 +292,17 @@ describe('PR-bound juror probe directories', () => {
       expect(sh(make).status).not.toBe(0);
       expect(judge.PROBE_COPIED_TREE_RULE).toContain('If cp fails, do not use the tree');
     });
+    it.each([
+      ['core.worktree is set', () => must('git config core.worktree "$PWD"')],
+      ['.git is a link', () => must('mv .git ../store && ln -s ../store .git')],
+    ])('no copy comes about, and the checkout stays as it is, when %s', (_name, change) => {
+      change(); writeFileSync(join(checkout, 'app.mjs'), 'unsaved work');
+      const before = snapshot(checkout);
+      expect(sh(make).status).not.toBe(0);
+      expect(sh(settle).status).not.toBe(0); expect(sh(back).status).not.toBe(0);
+      expect(fs.existsSync(tree())).toBe(false);
+      expect(snapshot(checkout)).toEqual(before);
+    });
     it('started in a linked worktree, no copy comes about', () => {
       const worktree = join(fs.realpathSync(root), 'pool', 'linked');
       must(`git worktree add --quiet --detach '${worktree}'`);

@@ -263,7 +263,7 @@ export const PROBE_COPIED_TREE_RULE = [
   '"$TMPDIR/tree", and use it for every test run of this review. Do not make a copy for each planted error, do not make',
   'more copies to run tests side by side, and do not clone or fetch. From the checkout you started in, run these, with',
   'the full head commit:',
-  '`[ -e "$TMPDIR/tree" ] || { [ -d .git ] && cp -c -R . "$TMPDIR/tree"; }`',
+  '`[ -e "$TMPDIR/tree" ] || { [ -d .git ] && [ ! -L .git ] && [ -z "$(git config --get core.worktree)" ] && cp -c -R . "$TMPDIR/tree"; }`',
   '`git -C "$TMPDIR/tree" update-index -q --refresh; git -C "$TMPDIR/tree" checkout --quiet --force --detach <head commit> && git -C "$TMPDIR/tree" status --porcelain`',
   '`for r in frontierui webeverything; do [ ! -d "../$r" ] || [ -e "$TMPDIR/$r" ] || ln -sn "$(cd "../$r" && pwd -P)" "$TMPDIR/$r"; done`',
   'The copy shares its disk space with the checkout, node_modules included, so install nothing. Files that status lists',
