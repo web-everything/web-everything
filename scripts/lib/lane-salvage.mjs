@@ -759,7 +759,7 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
       // Stale registration: its recorded HEAD can still live in the lane's shared object database.
       if (!w.head) continue;
       try { git(dir, ['cat-file', '-e', w.head]); } catch (e) { if (e?.status === 1) continue; throw e; } // only a genuinely absent object is skippable
-      const aheadCount = Number(git(dir, ['rev-list', '--count', `${branchRef}..${w.head}`]).trim());
+      const aheadCount = wholeCount(git(dir, ['rev-list', '--count', `${branchRef}..${w.head}`]));
       if (aheadCount > 0) {
         snapshots.push({ worktree: w.name, dir: w.path, headSha: w.head, wipSha: null, wipTree: null, aheadCount, dirtyCount: 0, refs: null, nestedRepos: [] });
       }

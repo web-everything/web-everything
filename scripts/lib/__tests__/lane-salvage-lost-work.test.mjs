@@ -21,7 +21,7 @@ vi.mock('../atomic-json-file.mjs', async (importOriginal) => {
 });
 
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -88,6 +88,19 @@ const strayClone = () => {
 const sweep = () => sweepPoolLeftovers({ poolDir: pool, pool: 'p', salvageRoot, nowMs: Date.now() + 8 * DAY_MS });
 
 describe('a count that cannot be read keeps the lane or clone', () => {
+  it('keeps a stray clone when origin/main cannot be resolved', () => {
+    const { dir, sha } = strayClone();
+    git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
+    expect(() => git(dir, 'rev-parse', '--verify', 'origin/main')).toThrow();
+    const [row] = sweep().actions;
+    expect(existsSync(dir)).toBe(true);
+    expect(git(dir, 'rev-parse', 'side')).toBe(sha);
+    expect(git(dir, 'show', `${sha}:a.txt`)).toBe('only here');
+    expect(row.error).toBeTruthy();
+    expect(row.done).toBeUndefined();
+    expect(rows()).toEqual([]);
+  });
+
   it('keeps a stray clone when a remote branch points to a missing object', () => {
     const { dir } = strayClone();
     writeFileSync(join(dir, '.git/refs/remotes/origin/gone'), `${'1'.repeat(40)}\n`);
@@ -117,6 +130,31 @@ describe('a count that cannot be read keeps the lane or clone', () => {
       expect(folders()).toEqual([]);
     });
 
+  it.each([
+    ['fails', failed], ['times out', timedOut], ['is empty', () => ''],
+    ['is only whitespace', () => ' \n'], ['is not a number', () => 'many\n'],
+    ['is fractional', () => '1.5\n'], ['is negative', () => '-1\n'],
+  ])('keeps a deleted worktree registration and commit when its ahead count %s', (_name, answer) => {
+    const wt = join(lane, '.claude', 'worktrees', 'deleted');
+    git(lane, 'worktree', 'add', '-q', '--detach', wt, 'origin/main');
+    writeFileSync(join(wt, 'a.txt'), 'deleted worktree only\n');
+    git(wt, 'commit', '-qam', 'worktree only');
+    const sha = git(wt, 'rev-parse', 'HEAD');
+    git(lane, 'worktree', 'lock', wt);
+    rmSync(wt, { recursive: true });
+    const head = git(lane, 'rev-parse', 'HEAD');
+    const registration = git(lane, 'worktree', 'list', '--porcelain');
+    const injected = vi.fn(answer);
+    onCount((args) => args.includes(`origin/main..${sha}`), injected);
+    expect(save).toThrow();
+    expect(injected).toHaveBeenCalledTimes(1);
+    expect(git(lane, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(lane, 'worktree', 'list', '--porcelain')).toBe(registration);
+    expect(git(lane, 'show', `${sha}:a.txt`)).toBe('deleted worktree only');
+    expect(rows()).toEqual([]);
+    expect(folders()).toEqual([]);
+  });
+
   it('never repeats the count output in the error or the lane journal', () => {
     commitAhead();
     // Made-up values only: quoted with blanks, a lowercase name, over two lines, and one cut short.
@@ -141,6 +179,13 @@ describe('a count that cannot be read keeps the lane or clone', () => {
 });
 
 describe('the index row is never lost', () => {
+  it('appends to an empty index without a leading newline', () => {
+    mkdirSync(salvageRoot, { recursive: true });
+    writeFileSync(indexPath(), '');
+    appendSalvageIndex(salvageRoot, { stamp: 'first' });
+    expect(indexText()).toBe('{"stamp":"first"}\n');
+  });
+
   it('keeps both rows when a second process appends during a rewrite', async () => {
     appendSalvageIndex(salvageRoot, { stamp: 'first' });
     const script = join(root, 'append.mjs');
