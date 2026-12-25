@@ -529,7 +529,7 @@ describe('CI gate mirroring fails closed', () => {
     });
   const checkoutSteps = Object.entries(real.jobs)
     .filter(([job]) => ['changes', 'test-shard', 'coverage-merge', 'host-paths', 'integration-part', 'integration', 'standards'].includes(job))
-    .flatMap(([job, spec]) => spec.steps.flatMap((step, index) => step.uses === 'actions/checkout@v4' ? [[job, index, step.with?.path === 'frontierui']] : []));
+    .flatMap(([job, spec]) => spec.steps.flatMap((step, index) => step.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' ? [[job, index, step.with?.path === 'frontierui']] : []));
   it.each(checkoutSteps)('pins checkout source and directory for %s step %i (FUI=%s)', (job, index, fui) => {
     for (const [key, value] of [['ref', 'other-branch'], ['ref', null], ['path', 'unexpected'],
       ['repository', fui ? 'other/frontierui' : 'frontier-ui/frontierui'],

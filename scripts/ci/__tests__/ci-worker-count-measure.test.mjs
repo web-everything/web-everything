@@ -76,7 +76,7 @@ describe('CI worker count and shard measurements', () => {
       expect(measure.run).toContain('wall_seconds');
       const upload = job.steps.at(-1);
       expect(job.steps.at(-2)).toBe(measure);
-      expect(upload.uses).toBe('actions/upload-artifact@v4');
+      expect(upload.uses).toBe('actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02');
       expect(upload.if).toContain('always()');
       expect(upload['continue-on-error']).toBe(true);
       expect(upload.with.name).toBe(`shard-resources-${name.replace('-shard', '')}-` + '${{ matrix.shard }}');
@@ -188,7 +188,7 @@ describe('CI worker count and shard measurements', () => {
       const step = gate();
       expect(step).toBeDefined();
       expect(step.if).toBe("${{ always() && github.event_name == 'pull_request' && needs.changes.outputs.light != 'true' }}");
-      expect(step.uses).toBe('actions/github-script@v7');
+      expect(step.uses).toBe('actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b');
       expect(step['continue-on-error']).toBe(true);
       expect(jobs.test['continue-on-error']).toBeUndefined();
       expect(jobs.test.permissions).toEqual({ actions: 'read' });

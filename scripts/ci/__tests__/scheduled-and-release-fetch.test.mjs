@@ -18,7 +18,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 describe('live-tests.yml', () => {
   it('checks out only the commit under test', () => {
     const [checkout] = job('live-tests.yml', 'live').steps;
-    expect(checkout.uses).toBe('actions/checkout@v4');
+    expect(checkout.uses).toBe('actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
     expect(checkout.with).toBeUndefined(); // the default is one commit
   });
 
@@ -122,7 +122,7 @@ describe('publish-contracts.yml on a release branch', () => {
 describe.each([['publish-contracts.yml', [OWN_HISTORY]], ['release-please.yml', []]])('the publish job of %s', (file, extra) => {
   it("fetches 50 commits and main's history without old files, each with a limit, before anything else", () => {
     const [checkout, history, ...after] = job(file, 'publish').steps;
-    expect(checkout).toEqual({ uses: 'actions/checkout@v4', 'timeout-minutes': 3, with: { 'fetch-depth': 50 } });
+    expect(checkout).toEqual({ uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3, with: { 'fetch-depth': 50 } });
     expect(history).toEqual({
       name: 'Fetch main history (blobless)', 'timeout-minutes': 4, run: 'sh scripts/ci/fetch-main-history.sh',
     });

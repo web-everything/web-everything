@@ -64,6 +64,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: [test],
   })),
   {
+    test: 'scripts/__tests__/deploy-security.test.mjs', scope: 'full',
+    why: 'every outside action in every workflow and local action is named by id; local uses are followed across files, so a changed-file list would not show the whole path',
+    matches: (f) => /^\.github\/(?:workflows|actions)\//.test(f) || /(?:^|\/)action\.ya?ml$/.test(f),
+    inputs: ['scripts/__tests__/deploy-security.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/__tests__/planner-fact-cache-ttl.test.mjs', scope: 'files',
     why: 'pins review daemon cache construction using build-time source text in a temporary fixture',
     matches: (f) => f === 'skills-src/conveyor/review-daemon.mjs',

@@ -235,51 +235,51 @@ fi
 // Ordered uses-step signatures observed in ci.yml, independent of the input workflow.
 // Pin the complete with mapping: additions, removals and option changes require a mirror review.
 const siblingActions = [
-  { name: 'Checkout WE', uses: 'actions/checkout@v4', with: { path: 'web-everything', 'fetch-depth': 50 } },
-  { name: 'Checkout FUI (sibling)', uses: 'actions/checkout@v4', with: {
+  { name: 'Checkout WE', uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { path: 'web-everything', 'fetch-depth': 50 } },
+  { name: 'Checkout FUI (sibling)', uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: {
     repository: 'frontier-ui/frontierui', token: '${{ secrets.FUI_READ_TOKEN }}', 'persist-credentials': false, path: 'frontierui',
   } },
-  { name: undefined, uses: 'actions/setup-node@v4', with: {
+  { name: undefined, uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020', with: {
     'node-version': 22, cache: 'npm', 'cache-dependency-path': 'web-everything/package-lock.json\nfrontierui/package-lock.json\n',
   } },
 ];
 const mirroredActions = {
-  changes: [{ name: undefined, uses: 'actions/checkout@v4', with: { 'fetch-depth': 50 } }],
+  changes: [{ name: undefined, uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { 'fetch-depth': 50 } }],
   standards: siblingActions,
   'integration-part': [...siblingActions.map(step => ({ ...step, if: "${{ steps.gate.outputs.run == 'true' }}" })),
-    { name: 'Upload integration timings', if: "${{ needs.changes.outputs.light != 'true' && (always()) }}", uses: 'actions/upload-artifact@v4', with: {
+    { name: 'Upload integration timings', if: "${{ needs.changes.outputs.light != 'true' && (always()) }}", uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
       name: 'timing-integration-${{ matrix.group }}', path: 'web-everything/coverage/timing-integration-${{ matrix.group }}.json', 'if-no-files-found': 'ignore',
     } },
   ],
   integration: [],
   'test-shard': [...siblingActions.map(step => ({ ...step, if: "${{ needs.changes.outputs.light != 'true' }}" })),
-    { name: 'Upload shard coverage', if: "${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}", uses: 'actions/upload-artifact@v4', with: {
+    { name: 'Upload shard coverage', if: "${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}", uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
       name: 'coverage-shard-${{ matrix.shard }}', path: 'web-everything/coverage/coverage-final.json', 'if-no-files-found': 'error',
     } },
-    { name: 'Upload shard timings', if: "${{ needs.changes.outputs.light != 'true' && (always()) }}", uses: 'actions/upload-artifact@v4', with: {
+    { name: 'Upload shard timings', if: "${{ needs.changes.outputs.light != 'true' && (always()) }}", uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
       name: 'timing-unit-${{ matrix.shard }}', path: 'web-everything/coverage/timing-unit-${{ matrix.shard }}.json', 'if-no-files-found': 'ignore',
     } },
-    { name: 'Upload shard resources', if: "${{ always() && needs.changes.outputs.light != 'true' }}", 'continue-on-error': true, uses: 'actions/upload-artifact@v4', with: {
+    { name: 'Upload shard resources', if: "${{ always() && needs.changes.outputs.light != 'true' }}", 'continue-on-error': true, uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
       name: 'shard-resources-test-${{ matrix.shard }}', path: 'web-everything/shard-resources.json', 'if-no-files-found': 'ignore',
     } },
   ],
   'coverage-merge': [
-    { name: undefined, uses: 'actions/checkout@v4', with: { path: 'web-everything' } },
-    { name: undefined, uses: 'actions/setup-node@v4', with: {
+    { name: undefined, uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { path: 'web-everything' } },
+    { name: undefined, uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020', with: {
       'node-version': 22, cache: 'npm', 'cache-dependency-path': 'web-everything/package-lock.json',
     } },
-    { name: 'Download shard coverage', uses: 'actions/download-artifact@v4', with: {
+    { name: 'Download shard coverage', uses: 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093', with: {
       path: 'web-everything/coverage-shards', pattern: 'coverage-shard-*',
     } },
   ],
   'host-paths': [
-    { name: undefined, uses: 'actions/checkout@v4', with: undefined },
-    { name: undefined, uses: 'actions/setup-node@v4', with: { 'node-version': 22 } },
+    { name: undefined, uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: undefined },
+    { name: undefined, uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020', with: { 'node-version': 22 } },
   ],
   test: [{
     name: 'PR shards finish below 1050 seconds with no new failures',
     if: "${{ always() && github.event_name == 'pull_request' && needs.changes.outputs.light != 'true' }}",
-    uses: 'actions/github-script@v7',
+    uses: 'actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b',
     'continue-on-error': true,
     with: { script: `const { data } = await github.rest.actions.listJobsForWorkflowRun({
   ...context.repo, run_id: context.runId, filter: 'latest', per_page: 100,
@@ -398,7 +398,7 @@ export function ciGatePlan(workflow) {
     if (actualRuns.length !== expectedRuns.length || expectedRuns.some(text => actualRuns.filter(run => run === text).length !== 1))
       throw new Error(`unreadable-ci-gates: ${job} command layout; update the urgent verification mirror`);
     const sibling = ['standards', 'test-shard', 'integration-part'].includes(job);
-    const checkouts = steps.filter(s => s.uses === 'actions/checkout@v4');
+    const checkouts = steps.filter(s => s.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
     const expectedCheckouts = sibling ? 2 : ['test', 'integration'].includes(job) ? 0 : 1;
     if (checkouts.length !== expectedCheckouts || checkouts.some((checkout, index) => {
       const options = checkout.with ?? {};
@@ -435,10 +435,10 @@ export function ciGatePlan(workflow) {
   if (!covered || merge !== `npm run coverage:merge -- coverage-shards --threshold=80 --expect=${covered}`
     || host !== 'node scripts/lint-host-paths.mjs'
     || runText(integration) !== runText(mirroredRuns['integration-part'][1])
-    || upload.uses !== 'actions/upload-artifact@v4' || upload.with?.name !== 'coverage-shard-${{ matrix.shard }}'
+    || upload.uses !== 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' || upload.with?.name !== 'coverage-shard-${{ matrix.shard }}'
     || upload.with?.path !== 'web-everything/coverage/coverage-final.json' || upload.with?.['if-no-files-found'] !== 'error'
     || !upload.if?.includes(`matrix.shard != ${plan.length}`)
-    || download.uses !== 'actions/download-artifact@v4' || download.with?.path !== 'web-everything/coverage-shards'
+    || download.uses !== 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093' || download.with?.path !== 'web-everything/coverage-shards'
     || download.with?.pattern !== 'coverage-shard-*' || download.with?.['merge-multiple'] === true) throw new Error('unreadable-ci-gates');
   for (const job of ['standards', 'test-shard', 'integration-part']) {
     const fui = step(job, 'Install + build FUI tools'), install = step(job, 'Install');
