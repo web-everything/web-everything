@@ -68,3 +68,7 @@ Source and proposed artifact filenames (handoff references are by name only):
 D18-xx623wo.md
 backlog-split.md
 ```
+
+## Stays open (checked 2026-12-25)
+
+This decision is still open and concerns keeping private and business cards out of public repositories.

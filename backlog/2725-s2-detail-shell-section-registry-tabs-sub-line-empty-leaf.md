@@ -437,3 +437,7 @@ precisely). Confidence after fixes: **Medium-High** — the remaining residual i
 (MasterDetailBehavior adoption) this card correctly defers rather than resolves, and the fact that this card's
 own functional gates (vitest, render-conformance) cannot be run from this preparation PR itself (webeverything-
 only), so they are verified by specification and citation here, not by an actual green run.
+
+## Stays open (checked 2026-12-25)
+
+Other open cards are blocked by it (2726, 2727, 2729, 2730, 2734), and it is the detail pane a person opens for one feature.

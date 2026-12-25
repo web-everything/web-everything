@@ -254,3 +254,7 @@ this preparation, by a separately-sessioned reviewer) has NOT been run** — thi
 the checklist, that means "prepared," not yet "build-ready" in the strictest sense. Recommend an independent
 pass before dispatching a build, especially on the header-honesty-extension states and the retry-callback
 interface, the two places this prep made a judgment call beyond what the captured card stated.
+
+## Stays open (checked 2026-12-25)
+
+Open cards 2724 and 2734 are blocked by it, and it gives honest empty, loading and error states for the feature list.

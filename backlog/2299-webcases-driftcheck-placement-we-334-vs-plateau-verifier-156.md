@@ -147,3 +147,7 @@ as the reconciliation and leave driftCheck in WE. File as a #1294-child slice on
 Cluster 1 of the #1294 relocation epic; sibling of #2298 / #2300. Prep research:
 [we:reports/2026-07-09-webtraits-webcases-placement-cascade.md](../reports/2026-07-09-webtraits-webcases-placement-cascade.md);
 research topic [`webtraits-webcases-placement-cascade`](/research/webtraits-webcases-placement-cascade/).
+
+## Stays open (checked 2026-12-25)
+
+The decision is still open: where the mock-versus-real drift checker lives (we:webcases/driftCheck.ts is still there).

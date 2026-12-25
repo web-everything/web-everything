@@ -345,3 +345,7 @@ plateau-app can import it.**
 
 Both PRs are otherwise independently landable at their own pace once ordered correctly; neither needs a
 feature flag (the new form only appears once its wiring exists, and existing sources/verbs are untouched).
+
+## Stays open (checked 2026-12-25)
+
+A person could add a case source in the viewer and still have it after a restart, which is not built (no webcase-source write in plateau:src or we:contracts, and plateau:src/main.ts:716 still hard-codes the sources).

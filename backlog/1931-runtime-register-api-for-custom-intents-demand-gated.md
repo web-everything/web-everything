@@ -98,3 +98,7 @@ consumer.**
 - MDN — CSS `registerProperty()` (runtime hatch, dynamic-only): https://developer.mozilla.org/en-US/docs/Web/API/CSS/registerProperty_static
 - MDN — Registering custom properties / `@property` (declarative-first): https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Properties_and_values_API/Registering_properties
 - #1913 prior-art survey (7 systems): we:reports/2026-06-28-app-authored-custom-intents-meta-schema-registry.md
+
+## Stays open (checked 2026-12-25)
+
+A plugin or multi-tenant host could register intents while running, and no registerIntent exists yet in fui:.

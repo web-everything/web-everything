@@ -93,3 +93,7 @@ of scope here.)
 - **No-leakage boundary.** The on-device provider self-registers behind the same vendor-free seam as the
   hosted provider ([no-leakage-client](docs/agent/platform-decisions.md#no-leakage-client), #475); the
   teacher identity lives in each frame's `visionVerdict.provider`, never in the recipe.
+
+## Stays open (checked 2026-12-25)
+
+Item 514 is blocked by it, and a person would get screenshot sorting that runs on their own device.

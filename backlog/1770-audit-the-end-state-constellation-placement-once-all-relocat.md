@@ -372,3 +372,7 @@ predicted scope and is re-checked against the real diff at PR open.
 `we:scripts/__tests__/check-standards-rules.test.mjs` · `we:scripts/__tests__/check-standards.test.mjs` ·
 `we:docs/agent/platform-decisions.md`. All three parts extend existing rules in the two `check-standards*`
 modules, so their specs land in those two existing test files — no new spec file is predicted.
+
+## Stays open (checked 2026-12-25)
+
+The decision is still open: a person would get a check that flags runtime code or drifted copies landing in the standards repo.

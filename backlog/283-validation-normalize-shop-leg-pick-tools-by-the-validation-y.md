@@ -18,3 +18,7 @@ Third leg of the adapter-as-normalization-hub (spun out of #236). Browse which t
 > it batchable, but the body's own gate ("GATED on the configurator evolving well past its current POC,
 > directional, not an immediate build") makes it not-yet-actionable. Parked so it stops surfacing in the
 > ready pool; unpark once the Technical Configurator (#150/#236) matures past POC.
+
+## Stays open (checked 2026-12-25)
+
+A person would get a page to pick lint tools by rule, and no shop leg exists yet in we:scripts/validation-normalize/.

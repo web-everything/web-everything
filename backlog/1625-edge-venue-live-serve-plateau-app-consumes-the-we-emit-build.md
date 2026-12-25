@@ -24,3 +24,7 @@ plateau-app product slice, lineage #479/#699(a). Consume WE's bundler-neutral em
 - Placement ratified by [#699](/backlog/699-placement-of-the-live-edge-serve-runtime-plateau-app-product/) (option **a**): WE ships only the contract + pure emit-plan; the served runtime is a plateau-app product.
 - `blockedBy: #1624` — needs the WE-side emit-build-plan + its neutrality vector first.
 - **Defer-live-serve:** this is the product surface the open-core stance defers. Un-park trigger: a real MaaS-distribution need surfacing on epic #479 (#087/#088 distribution surfaces). Until then it stays blocked, not prioritized.
+
+## Stays open (checked 2026-12-25)
+
+A person would get component code built for their browser and served over HTTP once live serving is wanted.

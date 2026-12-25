@@ -72,3 +72,7 @@ The moat (per #142): a WE app's state is **declared and crosses introspectable s
 *If you'd rather decide go now or no (drop the candidate), say so — the verdict is the thing on the table.*
 
 Owner (backlog review 2026-12-24): Plateau.
+
+## Stays open (checked 2026-12-25)
+
+The decision is still open (privacy): a person would see where sensitive data is stored and sent.

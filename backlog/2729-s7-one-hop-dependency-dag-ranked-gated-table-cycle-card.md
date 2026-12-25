@@ -26,3 +26,7 @@ S5, S6; M34–M37 (+M38 spec).
 
 ## Acceptance
 DAG, lead, and ranked table agree on gated features + pts (contradiction test); an isolated node is honest; +N-more is faithful; cross-nav opens the target; M37 renders the cycle card (not a broken graph) with its own baseline; matches baseline in both themes; chart-anchor conformance.
+
+## Stays open (checked 2026-12-25)
+
+Open cards 2730, 2733 and 2734 are blocked by it, and it shows what a feature waits on and what waits on it.

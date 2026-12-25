@@ -25,3 +25,7 @@ Acceptance policy: a slice AUTO-LANDS when its machine gates are green (webcase 
 ## Build slices
 
 This epic is sliced by the ratified feature-tracker build plan into 18 buildable slices (S0r, S0a, S0b, S0c, S1a, S1b, S2, S3, S4, S5, S6a, S6b, S7, S8, S9, S10, S11, S12) + one decision (DEC · thresholds/keyboard/forecast-projection, prepared) + one human-gated milestone (REFREEZE · #2691 feature-tier baseline refreeze). S0r + S0a are the build-slices that deliver #2709 (case taxonomy → webcases). Ordering is enforced by each slice's `blockedBy`; scope-disjointness by each slice's `scope`.
+
+## Stays open (checked 2026-12-25)
+
+This epic has open child cards and the feature-tracking screen is not built (plateau:src/feature-tracker holds only the case list and design snapshots).

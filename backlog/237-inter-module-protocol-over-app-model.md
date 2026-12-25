@@ -44,3 +44,7 @@ model" mechanism), so this epic stays parked via `childlessReason: blocked` rath
   already own import-graph layering).
 - Component containment: protocol when it encodes a real context dependency; preference when purely
   organizational.
+
+## Stays open (checked 2026-12-25)
+
+A person would get enforced rules for how app modules talk to each other; this epic is waiting on the app model and nothing has replaced it.
