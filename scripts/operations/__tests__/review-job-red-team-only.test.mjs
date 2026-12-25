@@ -2970,3 +2970,139 @@ describe('R100 failed-seat recovery admission', () => {
       } finally { rmSync(f.dir, { recursive: true, force: true }); }
     });
 });
+
+describe('operator clearance owes a red team: planner and job end to end (CLEARANCE-OWES-RED-TEAM)', () => {
+  const policy = usePolicyFixture(new Date('2026-12-25T12:00:00Z'));
+  const clearance = (sha = head, login = OPERATOR_LOGINS[0]) => ({ id: 'IC_1', url: 'https://example.test/comment',
+    author: { login }, createdAt: '2026-12-25T11:00:00Z',
+    body: `✅ review — \`review:human\` cleared via the sanctioned path\n\nCleared by operator via \`review-set-label.mjs --to=clear-human\` (#2895).\n\n<!-- cleared-human: operator -->\n<!-- reviewed-sha: ${sha} -->` });
+  const withdrawal = () => ({ ...clearance(), id: 'IC_2', createdAt: '2026-12-25T11:30:00Z', body: '🔁 review — changes requested' });
+  const stored = (over = {}) => ({ verdict: { verdict: 'needs-human', humanRequired: true, lensVerdicts: { correctness: 'prevention-outstanding' } },
+    findings: { read: { netBasis: { rev: head }, netChangedFiles: ['scripts/example.mjs'] } }, ...over });
+  function setup(fn, { run = stored() } = {}) {
+    const root = mkdtempSync(join(policy.root, 'cleared-job-'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+    jobClaimHost.active = true;
+    const start = vi.spyOn(claimPids, 'pidStartTime').mockReturnValue('fixture-start');
+    const namespace = vi.spyOn(claimPids, 'pidNamespace').mockReturnValue('fixture-namespace');
+    try {
+      const env = { HOME: root, WE_PLATFORM_PREFERENCES_FILE: join(root, 'policy.json'), WE_SHARED_RUNS_DIR: join(root, 'runs') };
+      writeFileSync(env.WE_PLATFORM_PREFERENCES_FILE, '{}');
+      writeRun({ ...newRunRecord({ id: 'review-pr-cleared-fixture', op: 'review-pr', input: { repo, pr } }), ...run }, env.WE_SHARED_RUNS_DIR);
+      const path = join(redTeamStatusDir(env), `${encodeURIComponent(repo)}-${pr}-${head}.json`);
+      const live = { headSha: head, labels: ['review:accepted', 'red-team:pending'], comments: [clearance()], reviews: [] };
+      const exec = (file, args) => {
+        expect(file).toBe('gh');
+        if (args[0] === 'pr') return JSON.stringify({ headRefOid: live.headSha, labels: live.labels });
+        if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: live.comments.length } } } } });
+        return JSON.stringify(args[1].includes('/issues/') ? live.comments : live.reviews);
+      };
+      const controls = { rows: [] }, dir = join(root, 'jobs');
+      const evidence = () => ({ recorded: false, seatRecorded: false, completedRecorded: false, inFlight: false, queued: false });
+      const prod = productionJobIo({ root, env, dir, exec, readFile: () => '{}', now: () => Date.now(), isAlive: () => true,
+        readOwnershipRows: () => controls.rows, readSeatRecords: () => [], readEvidence: evidence,
+        recoveryProbe: { host: 'fixture-host', namespace: 'fixture-namespace', isAlive: () => false } });
+      const io = fakeIo({ root, now: () => Date.now(), acquireLane: () => ({ lanePath: join(root, 'lane-7') }) });
+      for (const method of ['readJobRecord', 'pidAlive', 'readOwnershipRows', 'readSourceRedTeamStatus', 'readSourceRedTeamWitness',
+        'readRedTeamAcceptEvidence', 'readRedTeamOnlyPayload', 'planRedTeamMode', 'redTeamStatus', 'clearRedTeamQueued']) io[method] = prod[method];
+      const owed = [];
+      io.runRedTeam = vi.fn(input => {
+        owed.push(redTeamOwedFor(input.loopPayload));
+        return { status: 'ran', findings: [], confirmedMissCount: 0, comment: { status: 'posted' } };
+      });
+      const jobs = [];
+      const invoke = (redTeamMode = 'fresh') => runReviewJob({ repo, pr, expectedHead: head, redTeamOnly: true, redTeamMode }, io);
+      // A fresh dispatch history every tick: a second tick and a daemon restart look the same.
+      const tick = () => runRedTeamOnSkip({ repo, env, plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr }] },
+        rawPrs: [{ number: pr, headRefOid: live.headSha, labels: live.labels, comments: live.comments, reviews: live.reviews }],
+        setting: { enabled: true, retryCooldownMin: 30, ciHeldRecordRetryMax: 3 }, lastDispatch: new Map(), syncLabels: vi.fn(),
+        mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'off', source: 'fixture' },
+        readEvidence: key => readDrainRedTeamEvidence({ ...key, env, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => [] }),
+        readStatus: key => readRedTeamStatus({ ...key, env }), capacity: { lanes: 1, budget: { left: 1 } },
+        settlePending: vi.fn(), publishCheck: vi.fn(() => ({ ok: true })),
+        dispatch: options => { jobs.push(invoke(options.redTeamMode)); return { jobPid: 42 }; } });
+      fn({ env, path, live, io, prod, controls, dir, root, owed, jobs, invoke, tick });
+    } finally {
+      start.mockRestore(); namespace.mockRestore(); jobClaimHost.active = false; cwd.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it('runs exactly one fresh red team through both, then keeps the hold on later ticks', () => setup(f => {
+    const first = f.tick();
+    expect(first.rows[0]).not.toHaveProperty('settle');
+    expect(first.dispatched).toEqual([{ prNumber: pr, jobPid: 42, mode: 'fresh' }]);
+    expect(f.jobs[0].outcome).toBe('red-team-only');
+    expect(f.io.runRedTeam).toHaveBeenCalledOnce();
+    expect(f.owed).toEqual([true]);
+    expect(readRedTeamStatus({ repo, pr, head, env: f.env })).toMatchObject({ status: 'finished', result: 'ran',
+      loopPayload: { operatorClearedHead: head, verdict: { verdict: 'needs-human' } } });
+    // The result acts through the usual gate; nothing here accepts, restamps or clears.
+    expect(f.io.runRedTeamGate).toHaveBeenCalledOnce();
+    expect(f.io.restampVerdict).not.toHaveBeenCalled();
+    for (const later of [f.tick(), f.tick()]) {
+      expect(later.dispatched).toEqual([]);
+      expect(later.rows[0]).toMatchObject({ action: 'skip' });
+      expect(later.rows[0]).not.toHaveProperty('settle');
+    }
+    expect(f.invoke().outcome).toBe('red-team-not-owed');
+    expect(f.io.runRedTeam).toHaveBeenCalledOnce();
+  }));
+  const blocking = { verdict: 'needs-human', humanRequired: true, lensVerdicts: { correctness: 'changes' } };
+  it.each([['a clean', []], ['a broken', [{ summary: 'break', impactIfUnfixed: 'broken', confirmedByRecheck: true }]]])(
+    'over a blocking finding, %s result neither accepts nor lifts a hold', (_name, findings) => setup(f => {
+      f.io.runRedTeam = vi.fn(() => ({ status: 'ran', findings, confirmedMissCount: findings.length, comment: { status: 'posted' } }));
+      const labels = [...f.live.labels];
+      expect(f.tick().dispatched).toHaveLength(1);
+      expect(f.io.runRedTeam).toHaveBeenCalledOnce();
+      expect(readRedTeamStatus({ repo, pr, head, env: f.env }).loopPayload.verdict).toEqual(blocking);
+      expect(f.io.runRedTeamGate).toHaveBeenCalledOnce();
+      expect(f.io.restampVerdict).not.toHaveBeenCalled();
+      expect(f.live.labels).toEqual(labels);
+      const later = f.tick();
+      expect(later.dispatched).toEqual([]);
+      expect(later.rows[0]).not.toHaveProperty('settle');
+    }, { run: stored({ verdict: blocking }) }));
+  it('its own reviewing label is not a hold when this job is the sole owner', () => setup(f => {
+    f.live.labels.push('review-status:reviewing');
+    f.controls.rows = [{ kind: 'review-job', name: `review-${pr}`, pid: process.pid, pr, repo, state: 'working' }];
+    writeJobRecord({ slug: `review-${pr}`, pid: process.pid, pr, repo, cwd: f.root }, f.dir);
+    expect(f.invoke().outcome).toBe('red-team-only');
+    expect(f.io.runRedTeam).toHaveBeenCalledOnce();
+  }));
+  it.each([
+    ['a clearance of another head', f => { f.live.comments = [clearance('b'.repeat(40))]; }],
+    ['an untrusted author', f => { f.live.comments = [clearance(head, 'outsider')]; }],
+    ['a withdrawn clearance', f => { f.live.comments.push(withdrawal()); }],
+    ['a moved head', f => { f.live.headSha = 'c'.repeat(40); }],
+    ['a review:changes label', f => { f.live.labels.push('review:changes'); }],
+    ['a formal review hold', f => { f.live.reviews = [{ state: 'CHANGES_REQUESTED', submitted_at: '2026-12-25T11:30:00Z' }]; }],
+    ['unreadable evidence', f => { f.io.readRedTeamAcceptEvidence = () => { throw Error('unreadable'); }; }],
+    ['a result already on head', f => { f.live.comments.push({ ...clearance(), id: 'IC_3', body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff` }); }],
+    ['a stored seal', f => { recordRedTeamStatus({ repo, pr, loopPayload: stored(), status: 'finished', result: 'ran' }, { env: f.env }); }],
+    ['a stored status without a result', f => { recordRedTeamStatus({ repo, pr, loopPayload: stored(), status: 'finished', result: 'error' }, { env: f.env }); }],
+  ])('the job still runs nothing with %s', (_name, change) => setup(f => {
+    change(f);
+    const before = existsSync(f.path) ? readFileSync(f.path, 'utf8') : null;
+    expect(f.invoke().outcome).toBe('red-team-not-owed');
+    expect(f.io.runRedTeam).not.toHaveBeenCalled();
+    expect(existsSync(f.path) ? readFileSync(f.path, 'utf8') : null).toBe(before);
+  }));
+  it('a flag stored in the review run is not a clearance', () => setup(f => {
+    f.live.comments = [];
+    expect(f.invoke().outcome).toBe('red-team-not-owed');
+    expect(f.io.runRedTeam).not.toHaveBeenCalled();
+    expect(existsSync(f.path)).toBe(false);
+  }, { run: stored({ operatorClearedHead: head }) }));
+  it('a clearance withdrawn between the check and the admission admits nothing', () => setup(f => {
+    const write = f.io.redTeamStatus;
+    f.io.redTeamStatus = input => {
+      expect(input.loopPayload.operatorClearedHead).toBe(head);
+      f.live.comments.push(withdrawal());
+      return write(input);
+    };
+    expect(f.invoke().outcome).toBe('blocked-on-infra');
+    expect(f.io.runRedTeam).not.toHaveBeenCalled();
+    expect(existsSync(f.path)).toBe(false);
+  }));
+});

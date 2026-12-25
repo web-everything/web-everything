@@ -15,3 +15,21 @@ describe('redTeamOwedFor: confirm-step accept of prevention-outstanding (live #6
     expect(redTeamOwedFor({ verdict: { verdict: 'changes' }, findings: { confirm: 'accept' } })).toBe(false);
   });
 });
+
+describe('redTeamOwedFor: operator clearance over a needs-human review (CLEARANCE-OWES-RED-TEAM)', () => {
+  const head = 'a'.repeat(40);
+  const cleared = (over = {}) => ({ verdict: { verdict: 'needs-human' }, operatorClearedHead: head,
+    findings: { read: { netBasis: { rev: head } } }, ...over });
+  it('owes one pass when the job proved the clearance on the reviewed head, leaving the verdict as it was', () => {
+    const payload = cleared();
+    expect(redTeamOwedFor(payload)).toBe(true);
+    expect(payload.verdict).toEqual({ verdict: 'needs-human' });
+  });
+  it.each([
+    ['no flag', { operatorClearedHead: undefined }], ['another head', { operatorClearedHead: 'b'.repeat(40) }],
+    ['a short head', { operatorClearedHead: 'a'.repeat(12) }], ['a carried verdict', { carriedFrom: 'b'.repeat(40) }],
+    ['another verdict', { verdict: { verdict: 'changes' } }], ['no reviewed head', { findings: {} }],
+  ])('owes nothing with %s', (_name, over) => {
+    expect(redTeamOwedFor(cleared(over))).toBe(false);
+  });
+});

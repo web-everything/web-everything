@@ -45,6 +45,12 @@ export function redTeamOwedFor(loopPayload) {
   if (verdict.verdict === VERDICTS.CHANGES && loopPayload.carriedFrom == null
     && typeof trustedAcceptHead === 'string' && /^[a-f0-9]{40}$/.test(trustedAcceptHead)
     && trustedAcceptHead === loopPayload.findings?.read?.netBasis?.rev) return true;
+  // An operator clearance over a needs-human review of this exact head owes one pass. Only the review job sets this
+  // flag, after proving the clearance itself; it only adds a check and never changes the verdict or lifts a hold.
+  const operatorClearedHead = loopPayload?.operatorClearedHead;
+  if (verdict.verdict === VERDICTS.NEEDS_HUMAN && loopPayload.carriedFrom == null
+    && typeof operatorClearedHead === 'string' && /^[a-f0-9]{40}$/.test(operatorClearedHead)
+    && operatorClearedHead === loopPayload.findings?.read?.netBasis?.rev) return true;
   // A confirm-step accept of a `prevention-outstanding` run is an accepted head too (live #6949).
   if (verdict.verdict === VERDICTS.PREVENTION_OUTSTANDING && loopPayload?.findings?.confirm === 'accept') return true;
   if (verdict.verdict !== VERDICTS.NEEDS_HUMAN || verdict.humanRequired !== true) return false;

@@ -162,17 +162,22 @@ export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now,
 }
 
 /** Pure decision on a raw witness. Probes and time are supplied by the caller. */
-export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, acceptedAt, comments, checkFact, standingRuling, releaseSetting, operatorRulings, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
+export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHead, operatorClearedHead, acceptedAt, comments, checkFact, standingRuling, releaseSetting, operatorRulings, env = process.env, setting = resolveReviewRedTeamOnSkip({ env }).value } = {}) {
   if (trustedAcceptHead != null) {
     const refusal = noRedTeamStateRefusal(w, { acceptedAt, now, probe });
     if (refusal && !(trustedAcceptHead === w?.head && trustedAcceptRetryWitness(w))) return { mode: 'skip', why: refusal };
   }
   if (w?.ok === false) return { mode: 'skip', why: w.reason };
+  if (operatorClearedHead != null && (operatorClearedHead !== w?.head || noRedTeamStateRefusal(w) !== null)) {
+    return { mode: 'skip', why: 'operator-cleared pass needs a head with no red-team state' };
+  }
   const raw = staleNotOwedWitness(w, { head: trustedAcceptHead, acceptedAt, now, probe }) ? null : w.rawWriter.parsed;
   let executionPrior = raw;
   const reject = why => ({ rawWriter: w.rawWriter, executionPrior, mode: 'skip', why });
   const provenHead = trustedAcceptHead ?? (trustedAcceptRetryWitness(w) ? w.head : null);
-  const payload = isRealHead(provenHead) && w.newest ? { ...w.newest, trustedAcceptHead: provenHead } : w.newest;
+  const newest = withoutOperatorClearedHead(w.newest);
+  const payload = isRealHead(operatorClearedHead) && newest ? { ...newest, operatorClearedHead }
+    : isRealHead(provenHead) && newest ? { ...newest, trustedAcceptHead: provenHead } : newest;
   if (!redTeamOwedFor(payload) || payload?.carriedFrom || payload?.findings?.read?.netBasis?.rev !== w.head) return reject('newest review does not owe a pass');
   const active = ['queued', 'running'].includes(raw?.status);
   let dead = !active;
@@ -462,6 +467,30 @@ export function trustedAcceptProof(input = {}) {
 }
 
 export function trustedAcceptOwesRedTeam(input = {}) { return trustedAcceptProof(input) !== null; }
+
+/** Drop a clearance flag found on stored evidence: only the review job's own fresh proof may set it. PURE. */
+export function withoutOperatorClearedHead(loopPayload) {
+  if (!loopPayload || !Object.hasOwn(loopPayload, 'operatorClearedHead')) return loopPayload;
+  const { operatorClearedHead: _stored, ...rest } = loopPayload;
+  return rest;
+}
+
+/** PURE. A proven operator clearance on exactly this head, over a stored needs-human review of it that owes no pass by
+ * itself, owes one fresh red team. Card-only and carried heads keep their settlement. The caller separately proves
+ * there is no red-team status, seat, seal or running pass for this head. */
+export function operatorClearanceOwesRedTeam(input = {}) {
+  try {
+    const { comments, reviews, labels, pr, head } = input;
+    const loopPayload = withoutOperatorClearedHead(input.loopPayload);
+    if (!isRealHead(head) || loopPayload?.verdict?.verdict !== VERDICTS.NEEDS_HUMAN || loopPayload.carriedFrom != null
+      || loopPayload.findings?.read?.netBasis?.rev !== head || redTeamOwedFor(loopPayload)
+      || redTeamCardOnly(loopPayload.findings.read) || redTeamForHead(comments, pr, head)) return false;
+    const acceptance = provenAcceptance({ comments, reviews, labels, head });
+    const clearance = acceptance && parseClearedHumanProse(comments[acceptance.index]?.body);
+    return clearance?.actor === 'operator' && clearance.reviewedSha === head
+      && publishableClearGuard({ labels, acceptance, comments, reviews, settlesPending: true }) === null;
+  } catch { return false; }
+}
 
 /** PURE. Explain only a valid not-owed proof; unreadable evidence retains the existing unnamed hold. */
 export function redTeamNotOwedCause(input = {}) {
@@ -903,9 +932,17 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       const pendingCardOnly = cardOnlySkipSettlementCandidate({ ...effEvidence, status: effStatus }, head);
       const noRedTeamState = effStatus == null && effEvidence.status == null && effEvidence.recorded === false
         && effEvidence.seatRecorded === false && effEvidence.completedRecorded !== true && effEvidence.inFlight === false && !effEvidence.queued;
+      // One pass per clearance: a head whose status already carries it is never settled or dispatched again here.
+      if ([effStatus, effEvidence].some(source => source?.loopPayload?.operatorClearedHead === head)) {
+        return skip('red team for this operator clearance already started on this head; not re-run');
+      }
+      // A stored seal counts as a result, so it keeps the settlement path and its refusal.
+      const clearanceOwed = noRedTeamState && !movedCardOnly && operatorClearanceOwesRedTeam({
+        loopPayload: effEvidence.loopPayload, comments: rawPr.comments, reviews, labels: rawPr.labels, pr, head })
+        && (readSeal?.({ repo, pr, head, env }) ?? null) === null;
       // Historical COMMENTED reviews are exempt only for a proven stale writer.
       // An absent writer keeps the original formal-review hold.
-      const owed = redTeamOwedFor(effEvidence?.loopPayload) || (noRedTeamState && (staleNotOwed || !laterReviewHold(reviews)) && trustedAcceptOwesRedTeam({
+      const owed = clearanceOwed || redTeamOwedFor(effEvidence?.loopPayload) || (noRedTeamState && (staleNotOwed || !laterReviewHold(reviews)) && trustedAcceptOwesRedTeam({
         loopPayload: effEvidence?.loopPayload, comments: rawPr.comments, reviews, labels: rawPr.labels, head }));
       const verdict = effEvidence?.loopPayload?.verdict?.verdict;
       const finishedNotOwed = [effEvidence?.status, effStatus].every(candidate => candidate?.status === 'finished'
@@ -1057,7 +1094,8 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
       else return skip(`prior result ${typeof prior === 'string' ? prior : 'unknown'} (status ${effStatus?.status ?? 'missing'}); not re-run`);
       // Even a policy-settlement fallback must not turn a spent retry into fresh provider work.
       if (mode === 'fresh' && effStatus?.retryCount >= 1) return skip('red-team retry already spent; inspect stored evidence');
-      return dispatchDecision({ action: 'dispatch', mode, why: mode === 'resume' ? 'recorded pass needs its result comment/effects' : 'head never had a red-team pass' });
+      return dispatchDecision({ action: 'dispatch', mode, why: mode === 'resume' ? 'recorded pass needs its result comment/effects'
+        : clearanceOwed ? 'operator clearance on this head owes a fresh red team' : 'head never had a red-team pass' });
     } catch { return skip('red-team evidence unreadable; inspect stored evidence before retrying'); }
   });
 }
