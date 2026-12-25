@@ -18,6 +18,8 @@ const waitForAnswer = { do: 'wait-for-answer' };
 /** Until just before, or past, one period of the slowest frequency the driver declares. */
 const waitBeforeSlowest = { do: 'wait-before-slowest' };
 const waitPastSlowest = { do: 'wait-past-slowest' };
+/** Until the filter's own result is drawn, at least 1 s, and at most 1 s after the time the driver declares. */
+const waitForFilter = { do: 'wait-for-filter' };
 /** Until 1 s after the time the driver declares for a good refresh by hand. */
 const waitForRefresh = { do: 'wait-for-refresh' };
 const mark = { do: 'mark' };
@@ -60,13 +62,16 @@ export const queryRefreshSuite: ConformanceVectorSuite = {
     vector('said/gone-answer-removes-the-data', 'QR-1', [open('timer'), answer('404'), waitForAnswer],
       { oldDataShown: false, saysRemoved: true }),
     vector('said/refused-data-stays-away', 'QR-1',
-      [open('timer'), answer('403'), waitForAnswer, answer('error'), waitForFailure],
-      { oldDataShown: false }),
+      [open('timer'), answer('403'), waitForAnswer, mark, answer('error'), waitForFailure],
+      { oldDataShown: false, goneDataShownAgain: false }),
     vector('said/gone-data-stays-away', 'QR-1',
-      [open('timer'), answer('404'), waitForAnswer, answer('error'), waitForFailure],
-      { oldDataShown: false }),
+      [open('timer'), answer('404'), waitForAnswer, mark, answer('error'), waitForFailure],
+      { oldDataShown: false, goneDataShownAgain: false }),
     vector('said/failure-keeps-data-and-time', 'QR-1', [open('timer'), answer('error'), waitForFailure],
       { amount: 100, rowsMatchFilter: true, readTimeTrue: true, saysNotRefreshed: true }),
+    vector('said/failure-keeps-the-time', 'QR-1',
+      [open('timer'), answer('none'), wait(60), answer('error'), waitForFailure, wait(120)],
+      { readTimeTrue: true }),
     vector('said/failure-keeps-data-and-time-with-silent', 'QR-1',
       [open('timer', 'silent'), answer('error'), waitForFailure],
       { amount: 100, readTimeTrue: true, saysNotRefreshed: true }),
@@ -78,8 +83,12 @@ export const queryRefreshSuite: ConformanceVectorSuite = {
       { readTimeTrue: true, saysNotRefreshed: false }),
     vector('push/pushed-change-is-drawn', 'QR-1', [open('push'), wait(300), change('amount'), wait(15)],
       { amount: 120, readTimeTrue: true, saysNotRefreshed: false }),
+    vector('push/pushed-change-moves-the-time', 'QR-1', [open('push'), wait(300), change('amount'), wait(120)],
+      { readTimeTrue: true }),
     vector('push/lost-connection-is-a-failure', 'QR-1', [open('push'), wait(30), lose, wait(31)],
       { amount: 100, readTimeTrue: true, saysNotRefreshed: true }),
+    vector('push/lost-connection-keeps-the-time', 'QR-1', [open('push'), wait(30), lose, wait(120)],
+      { readTimeTrue: true, saysNotRefreshed: true }),
 
     vector('push/refused-answer-removes-the-data', 'QR-1', [open('push'), answer('403'), waitForAnswer],
       { oldDataShown: false, saysRemoved: true }),
@@ -114,7 +123,8 @@ export const queryRefreshSuite: ConformanceVectorSuite = {
       { amount: 100, rowsMatchFilter: true, readTimeTrue: true, saysNotRefreshed: true, saysPaused: true }),
     vector('pause/control-stays-in-sight', 'QR-2', [open('timer'), pause, wait(60)],
       { controlInSight: true, saysPaused: true }),
-    vector('pause/holds-through-a-filter', 'QR-2', [open('timer'), pause, filter('1'), wait(1), change('amount'), wait(60)],
+    vector('pause/holds-through-a-filter', 'QR-2',
+      [open('timer'), pause, filter('1'), waitForFilter, change('amount'), wait(60)],
       { amount: 100, saysPaused: true }),
     vector('pause/holds-after-the-background', 'QR-2', [open('timer'), pause, change('amount'), away(600), wait(60)],
       { amount: 100, readTimeTrue: true, saysPaused: true }),
@@ -126,7 +136,7 @@ export const queryRefreshSuite: ConformanceVectorSuite = {
     vector('frequency/choice-changes-the-reading', 'QR-2', [open('timer'), mark, wait(120), slowest, mark, wait(120)],
       { fewerReads: true }),
     vector('frequency/holds-through-a-filter', 'QR-2',
-      [open('timer'), slowest, filter('1'), wait(1), change('amount'), waitBeforeSlowest],
+      [open('timer'), slowest, filter('1'), waitForFilter, change('amount'), waitBeforeSlowest],
       { amount: 100 }),
     vector('frequency/holds-after-the-background', 'QR-2',
       [open('timer'), slowest, away(30), wait(1), change('amount'), waitBeforeSlowest],
@@ -195,5 +205,8 @@ export const queryRefreshSuite: ConformanceVectorSuite = {
     vector('block/failure-keeps-the-value-hidden', 'QR-1, QR-4',
       [open('timer', 'block'), answer('error'), waitForFailure, wait(60)],
       { amount: null, saysNotRefreshed: true }),
+    vector('block/failure-does-not-bring-the-value-back', 'QR-1, QR-4',
+      [open('timer', 'block'), answer('none'), wait(60), mark, answer('error'), waitForFailure, wait(60)],
+      { amount: null, saysNotRefreshed: true, goneDataShownAgain: false }),
   ],
 };

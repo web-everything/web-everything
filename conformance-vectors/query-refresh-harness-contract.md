@@ -12,12 +12,13 @@ The filter shows the rows whose id contains its text, so filtering by `1` keeps 
 
 The page refreshes by itself. As a timer page it reads every 10 seconds. As a push page the server sends each change,
 and a sign that the connection works every 15 seconds. A lost connection is noticed within 30 seconds. The fresh
-window is 30 seconds. Where the control offers frequencies, the slowest is 120 seconds or more, and a page set to it
+window is 30 seconds. The page shows the time or the age of the last read to the minute or finer. A refresh by hand
+sends its read at once. Where the control offers frequencies, the slowest is 120 seconds or more, and a page set to it
 reads once in that time. The amount of record
 `1` is 100 until the server changes it. For the `block` cases the amounts are values that would mislead. On this page
 an answer of `403` means that the reader may no longer see the list, and `404` that the list is gone.
 
-These numbers are inputs of the sample page, not rules. A page that cannot take them is not graded; it is not failed.
+These numbers are inputs of the sample page, not rules. A page that cannot take them is not graded: it is not failed, and it is no pass.
 
 The driver declares these inputs of its own. Report them with the result.
 
@@ -26,6 +27,10 @@ The driver declares these inputs of its own. Report them with the result.
   at most 60 seconds, so a page that never says it still fails.
 - `slowestEvery`: the seconds between two reads at the slowest frequency the control offers, 120 or more. A page with
   no choice of frequency leaves it out.
+- `filterWithin`: the longest your page may take, from the moment text is put in the filter, until it shows the rows
+  that match and has the answer to any read the filter causes, when the server answers at once with `ok`. A wait before
+  filtering, such as a debounce, counts. It is at most 5 seconds; a page that needs longer is not graded on the two cases
+  that use `wait-for-filter`, which is no pass.
 - `handWithin`: the longest your page may take, from the moment the refresh control is used, until it shows what the
   refresh brought and has said its result, when the server answers at once with `ok`. It is at most 5 seconds.
 
@@ -43,7 +48,8 @@ takes pushes does the same for the source `timer`.
 ## Steps
 
 The clock stands still except during `background` and the steps whose names start with `wait`. The driver's server
-answers every read at once, unless a step says otherwise. No time is counted from something the page may put off.
+answers every read at once, unless a step says otherwise. No time is counted from something the page may put off; only
+`wait-for-filter` ends when the page has drawn, and it has a limit.
 
 - `open`: open the page fresh, as `source` says (`timer` or `push`), and wait until drawn. `staleness` is set as
   given; where it is not given, leave it out.
@@ -57,17 +63,18 @@ answers every read at once, unless a step says otherwise. No time is counted fro
   connection counts as that answer.
 - `wait-before-slowest`: move the clock until 2 seconds before `slowestEvery` has passed since `choose-slowest`.
 - `wait-past-slowest`: move the clock by `slowestEvery` and 1 second.
+- `wait-for-filter`: move the clock a second at a time, at least once, until the page shows the rows that match and has
+  the answer to any read the filter causes; at most `filterWithin` and 1 second.
 - `wait-for-refresh`: move the clock by `handWithin` and 1 second.
 - `change`: the server changes. `amount`: the amount of record `1` becomes 120. `rows-above`: two new records stand
   before record `1`. `many-rows-above`: thirty do, more than fit on the screen. A push page is sent the change.
 - `answer`: how the server answers reads from now on: `ok`, `error` (status 500), `403`, `404`, or `none` (no answer
-  comes).
+  comes). A read left without an answer under `none` gets the next answer set, at once.
 - `lose-connection`: the push connection stops carrying anything and cannot be opened again, and any read the page
   makes instead gets no answer either.
-- `mark`: start counting reads and announcements anew.
+- `mark`: start counting reads and announcements anew, and start watching for data shown again.
 - `pause`: use the control to stop the refreshing.
-- `choose-slowest`: use the control to choose the slowest frequency. A read made during this step is one the choice
-  causes, and is not counted.
+- `choose-slowest`: use the control to choose the slowest frequency.
 - `refresh`: use the control that refreshes by hand, and go straight to the next step. Do not wait for the page.
 - `filter`, `type`: put `text` in the filter or the note field.
 - `scroll-to`: scroll until row `row` is the first in view. Before the next step, check that row `1` is out of sight;
@@ -78,18 +85,20 @@ answers every read at once, unless a step says otherwise. No time is counted fro
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`, judged `exact`, or `deep-equal` for the lists. The driver returns what
-it read, never a value from `expect`. Keys are read after the last step.
+it read, never a value from `expect`. Keys are read after the last step; `goneDataShownAgain` is watched from the last
+`mark` until then.
 
 | Key | The driver returns |
 |---|---|
 | `amount` | the amount the page shows for record `1`, as a number, or `null` when it shows none |
 | `oldDataShown` | whether any row or amount from an earlier read is still on the page |
+| `goneDataShownAgain` | whether data that was off the page at the last `mark` was on it at any moment since, however short: the amount of record `1`, and, after a `403` or `404`, any row or amount from an earlier read. The driver watches every change of the page; a look at the end does not do |
 | `saysRemoved` | whether the page says in words that the data is gone or may no longer be seen (a person reads the words once) |
 | `readTimeTrue` | whether the page shows a time or an age of the last read, and it agrees with the driver's clock to the precision it shows. The last read is the last one whose data is shown: a read that a paused page holds back does not count. For a push page it is the last change, sign or read by hand that reached the page and is shown |
 | `saysNotRefreshed` | whether the page says in words that it could not be refreshed |
 | `controlInSight` | whether a control to pause the refreshing or to set its frequency, or, while paused, to end the pause, is visible |
 | `saysPaused` | whether the page says in words that the refreshing is paused |
-| `fewerReads` | whether the server got fewer reads that the reader did not ask for since the last `mark` than between the first mark and the last. A read that a filter causes is one the reader asked for. A read that a choice of frequency causes is not counted |
+| `fewerReads` | whether the server got fewer reads that the reader did not ask for since the last `mark` than between the first mark and the last. A read that a filter causes is one the reader asked for. Only reads after a `mark` count, so a read that the choice causes during `choose-slowest`, before the next `mark`, does not; one that comes later does |
 | `firstRowInView` | the id of the first row in view |
 | `rowOneInView` | whether row `1` is in view |
 | `rowsMatchFilter` | whether the rows on the page, in view or reached by scrolling, are exactly those of the sample's records that match the filter field (all 40 when it is empty) |
@@ -106,7 +115,7 @@ it read, never a value from `expect`. Keys are read after the last step.
 Which kind a message is, is settled before the run, not while looking at results. The page's author lists each status
 message the page can give, with its kind. Somebody else checks the list against the definitions above. The driver then
 only looks messages up, and the table is reported with the result. A case in which a message is heard that is not in the
-table is not graded until the message is added; it is not failed. A part that varies, such as a count or an amount, is
+table is not graded until the message is added; it is not failed, and it is no pass. A part that varies, such as a count or an amount, is
 listed once with its place marked.
 
 ## A page that only pauses, or only sets the frequency
@@ -127,26 +136,38 @@ Prove the driver before its results are used. For every key of every case, a fau
 that key: judge each key by itself, not only whether the case failed. The table names the main samples.
 `__tests__/query-refresh.fixture.ts` has all of them, each with the keys it must break.
 
+A refresh by hand that starts late sends its read after the time allowed. One that ends late draws after that time what
+the server holds then. Of the samples that take the time of a failed read, one takes it at every failed read and one at
+the first only.
+
+One exception to the rule above: on a page that shows minutes, a faulty sample cannot break `readTimeTrue` in
+`said/failure-keeps-data-and-time`, `push/pushed-change-is-drawn` or `push/lost-connection-is-a-failure`, which can look
+less than a minute later. `said/failure-keeps-the-time`, `push/pushed-change-moves-the-time` and
+`push/lost-connection-keeps-the-time` look 120 seconds later and prove it.
+
 | Vector, after `query-refresh/` | Faulty sample |
 |---|---|
 | `said/refused-answer-removes-the-data` | a 403 is treated as any failure, and the old data stays; and it goes, but 5 seconds late |
 | `said/gone-answer-removes-the-data` | a 404 is treated as any failure, and the old data stays; and it goes, but 5 seconds late |
-| `said/refused-data-stays-away` | after a 403, a later ordinary failure brings the old data back |
-| `said/gone-data-stays-away` | after a 404, a later ordinary failure brings the old data back |
+| `said/refused-data-stays-away` | after a 403, a later ordinary failure brings the old data back, to stay or for a moment |
+| `said/gone-data-stays-away` | after a 404, a later ordinary failure brings the old data back, to stay or for a moment |
 | `said/failure-keeps-data-and-time` | a failure clears what was shown, or all but one row; the failed read is shown as the last read; and a failure is never said |
+| `said/failure-keeps-the-time` | a failed read is shown as the last read, every one or only the first |
 | `said/failure-keeps-data-and-time-with-silent` | with `silent` set, the time and the failure are left out |
 | `said/age-stays-true` | the age is written once and never again |
 | `said/new-read-new-time` | the time of the first read is kept; new data is not drawn; and a good read is said to have failed |
 | `push/quiet-connection-is-up-to-date` | the time of the last change is shown, not of the last sign |
 | `push/pushed-change-is-drawn` | what the server sends is not drawn; the time of the last change is shown, not of the last sign; and a good change is said to have failed |
-| `push/lost-connection-is-a-failure` | a lost connection is not noticed |
+| `push/pushed-change-moves-the-time` | the time of the last change is shown, not of the last sign |
+| `push/lost-connection-is-a-failure` | a lost connection is not noticed, or noticed late; and it clears what was shown |
+| `push/lost-connection-keeps-the-time` | a lost connection is not noticed, and the time goes on as if it worked |
 | `pause/control-on-a-timer-page` | there is no control |
 | `pause/control-on-a-push-page` | only a timer page gets a control |
 | `pause/holds-timer-changes` | the control says paused and new reads are still drawn |
 | `pause/holds-pushed-changes` | a paused page still draws what the server sends |
 | `pause/refresh-by-hand` | refreshing by hand does nothing while paused; it starts, or ends, too late |
-| `pause/stays-paused-after-a-refresh-by-hand` | a refresh by hand ends the pause |
-| `pause/block-can-be-refreshed-by-hand` | a paused page with a hidden value cannot be refreshed |
+| `pause/stays-paused-after-a-refresh-by-hand` | a refresh by hand ends the pause; it starts, or ends, too late |
+| `pause/block-can-be-refreshed-by-hand` | a paused page with a hidden value cannot be refreshed; the refresh starts, or ends, too late |
 | `pause/refused-refresh-by-hand-removes-the-data` | a 403 on a refresh by hand is treated as any failure; the refresh starts, or ends, too late |
 | `pause/gone-refresh-by-hand-removes-the-data` | a 404 on a refresh by hand is treated as any failure; the refresh starts, or ends, too late |
 | `pause/failed-refresh-by-hand-keeps-the-data` | a failed refresh by hand clears what was shown, takes its time, says nothing, or ends the pause; it starts, or ends, too late |
@@ -154,12 +175,12 @@ that key: judge each key by itself, not only whether the case failed. The table 
 | `push/refused-answer-removes-the-data`, `push/gone-answer-removes-the-data` | what the server says on the connection is ignored; and acted on 5 seconds late |
 | `push/refresh-by-hand` | as for `pause/refresh-by-hand` |
 | the five `push/` cases on the reader's place | as for the `place/` case of the same name |
-| `frequency/refresh-by-hand-reads-at-the-choice` | a refresh by hand reads nothing |
-| `pause/holds-through-a-filter` | changing the address ends the pause |
+| `frequency/refresh-by-hand-reads-at-the-choice` | a refresh by hand reads nothing; it starts, or ends, too late |
+| `pause/holds-through-a-filter` | changing the address ends the pause; and it draws once on its own, 2 seconds after the filter's result |
 | `pause/holds-after-the-background` | coming back ends the pause |
 | `pause/block-hides-a-stale-value` | a paused page keeps a stale value in sight |
 | `frequency/choice-changes-the-reading` | the choice is shown and not followed |
-| `frequency/holds-through-a-filter` | changing the address forgets the choice |
+| `frequency/holds-through-a-filter` | changing the address forgets the choice; and it draws once on its own, 2 seconds after the filter's result |
 | `frequency/holds-after-the-background` | coming back forgets the choice |
 | `frequency/goes-on-reading-at-the-choice` | choosing the slowest ends the reading |
 | `age/true-after-the-background` | the age stands still while in the background and is not corrected |
@@ -178,11 +199,14 @@ that key: judge each key by itself, not only whether the case failed. The table 
 | `quiet/recovery-said-at-most-once` | every refresh after the recovery announces it again; the recovery is announced as a failure; and the failure text never goes away |
 | `quiet/refresh-by-hand-says-its-result` | a refresh by hand says nothing, or says that it failed; it starts, or ends, too late |
 | `quiet/failing-again-by-hand` | a refresh by hand says nothing while refreshing is already failing, or says that it worked; it starts, or ends, too late |
-| `quiet/refresh-by-hand-at-a-chosen-frequency` | a refresh by hand says nothing, or says that it failed |
+| `quiet/refresh-by-hand-at-a-chosen-frequency` | a refresh by hand says nothing, or says that it failed; it starts, or ends, too late |
 | `quiet/failing-again-by-hand-at-a-chosen-frequency` | as for `quiet/failing-again-by-hand` |
 | `block/failure-keeps-the-value-hidden` | a failure brings the hidden value back; and a failure is never said |
+| `block/failure-does-not-bring-the-value-back` | a failure brings the hidden value back, whenever it fails, only as the failing starts, or for a moment; and a failure is never said |
 
 ## Not graded
+
+Not graded is never a pass.
 
 The rules do not decide these, so no case asks for them:
 
@@ -210,6 +234,11 @@ These are decided by the rules and have no case yet, so a passing run says nothi
 - on a push page: a failed refresh by hand, and one answered `403` or `404`; old data staying away after access ended; a
   pause kept through a filter or the background; a choice of frequency, if the page offers one; `block`;
 - that the reading goes on at the chosen frequency after a filter;
+- under `block`, a page whose failing starts before the value is stale, and that shows the hidden value for a moment at
+  a later failed read;
+- old data shown for a moment after a `403` or `404` before any later failure;
+- on a page that shows minutes: the time of the first failed read taken as the last read's, when the page gives up a
+  silent read by itself in less than about 50 seconds, or takes the time at which that read was sent;
 - on a page that holds new data back while the filter is in use, what four cases would see in that data:
   `pause/holds-through-a-filter`, `frequency/holds-through-a-filter`, `place/filter-and-typed-text-stay` and
   `push/filter-and-typed-text-stay`. The faulty samples of these four are made from a page that does not hold data
