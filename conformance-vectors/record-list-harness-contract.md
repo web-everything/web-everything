@@ -70,7 +70,7 @@ a button that leads nowhere.
 | falls back to the other address when one is refused | `refused-action-says-so` | `tabStops` `saysRefused` |
 | takes action-href over actionLink | `action-link-wins-over-action-href` | `pressAction` |
 | makes no link from a link object | `action-link-wins-over-action-href` | `tabStops` |
-| links a script address | `script-address-is-no-link` | `tabStops` |
+| links a script address | `script-address-is-no-link` `script-link-object-is-no-link` | `tabStops` |
 | leads away without showing where | `another-site-shows-its-origin` | `text` |
 | refuses another site | `another-site-shows-its-origin` | `tabStops` `text` |
 | names the action piece as a link too | `action-named-after-the-record` | `actionPieces` |
@@ -81,7 +81,7 @@ a button that leads nowhere.
 | draws a button that leads nowhere | `no-address-no-action` `no-word-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `tabStops` |
 | shows the word without an address | `no-address-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `noText` |
 | uses action-href when a link object gives no address | `a-link-object-without-an-address-is-no-action` | `tabStops` `noText` |
-| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `script-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` | `pressAction` |
 | blocks script addresses only | `mail-address-is-no-link` `data-address-is-no-link` | `tabStops` |
 | links a refused address | `refused-action-says-so` | `tabStops` |
 | drops a refused action without a word | `refused-action-says-so` `refused-by-false-says-so` | `text` `saysRefused` |
@@ -97,6 +97,9 @@ Whether the words for an unreadable line and a refused action mean the right thi
 graded: the size of the title's link (RL-13), the name of the action on a row without a title, a link flagged
 `text-names-another-address`, the origin beside a link object of kind `address` on the page's own site, an address with
 a user name or a password, what the followed page is told about this one, and that a search leaves the action out.
+
+No case yet: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
+so a driver that replaced a row here would be grading its own code.
 
 ## Running them against an implementation
 

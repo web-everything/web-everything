@@ -8,7 +8,8 @@ a page can observe. It never asks for class names or a markup shape.
 - `render`: build one part with `attributes` (attribute name to text) and `properties` (the lists), all set before the
   element is connected, and wait until it is drawn. The page's language is `en`. Give it a box 300 CSS pixels wide
   and no styles of your own. The day of every case is 2 March 2026; run it on any later day. A value written NaN or
-  Infinity in a case is that JavaScript number, also when the cases are passed on as JSON, which cannot hold it.
+  Infinity in a case is that JavaScript number, also when the cases are passed on as JSON, which cannot hold it. Give
+  each build its own copy of the lists.
 - `set`: set the lists of `properties` anew, with the part in place, and wait until it is drawn again.
 
 ## What a driver returns
@@ -23,6 +24,7 @@ and `limitDiffers` may be read from a picture of the part.
 | `images` | how many images assistive technology finds in the part |
 | `otherMarks` | how many things are drawn that are not the line, a mark on a reading or the line of the limit with what stands on it, such as a tick, an axis, a grid or a key, with or without text |
 | `newestSaid` | whether the name says that the newest reading has no value (also "hidden" or "not known") or cannot be read |
+| `newestSaidUnreadable` | whether the name says that the newest reading cannot be read, and does not say that it has no value. Words such as "not readable" or "no readable value" say that it cannot be read |
 | `nowhere` | the expected texts found nowhere in the part: not in its name, its words, or a label, title or `data-` name of what it draws |
 | `across` | for each reading drawn, in time order, its place across the period, from 0 at the start to 1 at the end; a value within 0.05 of the expected one is returned as that one |
 | `limitOverHigh` | the height of the line of the limit above the bottom of the drawing, divided by that of the highest reading; a value within 0.15 of the expected one is returned as that one |
@@ -65,6 +67,8 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | makes each reading an image of its own | `look/nothing-but-the-line` | `images` |
 | draws ticks without text | `look/nothing-but-the-line` `limit/drawn-and-named` | `otherMarks` |
 | names both times without saying that the newest has no value | `name/newest-missing-is-said` `name/newest-unreadable-is-said` `name/newest-hidden-is-said` | `newestSaid` |
+| calls an unreadable newest reading missing | `name/newest-unreadable-is-said` | `newestSaidUnreadable` |
+| names what a hidden reading would show | `gap/missing-value-breaks` `name/newest-hidden-is-said` | `nowhere` |
 | shows a hidden value | `gap/missing-value-breaks` `name/newest-hidden-is-said` | `strokes` `places` `missingCount` `nowhere` `nameHas` `newestSaid` |
 | pins the limit to the top | `limit/drawn-and-named` | `limitOverHigh` |
 | scales by a hidden value | `gap/missing-value-breaks` | `highInUpperHalf` |

@@ -30,7 +30,23 @@ const lines = contract
 describe('split bars and columns of record chart on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordChartSuite)).not.toThrow();
-    expect(cases).toHaveLength(61);
+    expect(cases).toHaveLength(64);
+  });
+
+  it('no list or object of one case is shared with its expected values or with another case', () => {
+    const seen = new Map<object, string>();
+    const shared: string[] = [];
+    const visit = (value: unknown, where: string) => {
+      if (typeof value !== 'object' || value === null) return;
+      if (seen.has(value)) shared.push(`${seen.get(value)} and ${where}`);
+      seen.set(value, where);
+      for (const [key, inner] of Object.entries(value)) visit(inner, `${where}.${key}`);
+    };
+    for (const v of cases) {
+      visit((v.steps[0] as unknown as { properties: unknown }).properties, `${short(v.id)} properties`);
+      visit(v.expect, `${short(v.id)} expect`);
+    }
+    expect(shared).toEqual([]);
   });
 
   it.each([
@@ -68,6 +84,21 @@ describe('split bars and columns of record chart on the model', () => {
     }
   });
 
+  it('every host wording in thousands states the number it stands for (RC-11)', () => {
+    const off = cases.flatMap((v) => {
+      const p = (v.steps[0] as unknown as { properties: { values: unknown[]; texts?: unknown[] } }).properties;
+      return (p.texts ?? []).flatMap((row, i) => {
+        const values = p.values[i];
+        if (!Array.isArray(row) || !Array.isArray(values) || !values.every((n) => typeof n === 'number')) return [];
+        // The entry past the last part is the wording of the total.
+        const numbers = [...(values as number[]), (values as number[]).reduce((a, b) => a + b, 0)];
+        return row.flatMap((text, part) => (/^[\d.]+k$/.test(text) && Math.round(parseFloat(text) * 1000) !== numbers[part]
+          ? [`${short(v.id)} ${text} for ${numbers[part]}`] : []));
+      });
+    });
+    expect(off).toEqual([]);
+  });
+
   it('the table of rules names every rule from RC-12 to RC-19, and only cases that exist', () => {
     const table = contract.slice(contract.indexOf('## Rules and cases'), contract.indexOf('## Running them'));
     const rows = table.split('\n').filter((line) => /^\| RC-\d+ /.test(line))
@@ -89,7 +120,13 @@ describe('split bars and columns of record chart on the model', () => {
 
   it('a notice on a stack longer by less than a pixel passes', () => {
     const v = cases.find((one) => short(one.id) === 'a-record-too-short-for-its-marks')!;
-    expect(broken(v, runVector(v, undefined, undefined, { plot: 1600 }))).not.toContain('longerSaid');
+    expect(broken(v, runVector(v, undefined, undefined, { plot: 170000 }))).not.toContain('longerSaid');
+  });
+
+  it.each([100, 1600, 1750, 4000, 10000])('a record drawn longer without a word fails on a plot of %i px', (plot) => {
+    const v = cases.find((one) => short(one.id) === 'a-record-too-short-for-its-marks')!;
+    expect(broken(v, runVector(v, undefined, undefined, { plot }))).not.toContain('longerSaid');
+    expect(broken(v, runVector(v, 'does not say that a record is drawn longer', undefined, { plot }))).toContain('longerSaid');
   });
 
   it.each([30, 40, 60, 100, 200, 400])('a right part passes every length on a plot of %i px', (plot) => {

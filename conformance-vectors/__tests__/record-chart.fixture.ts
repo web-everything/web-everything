@@ -45,7 +45,8 @@ export const samples = [
   'shows what was given beside a hidden entry', 'reads a wording that is not a list on a split chart',
   'reads a list of wordings where the chart is not split', 'names a mark that is not there',
   'says a hidden part is unreadable', 'shows a number beside a hidden item',
-  'takes any list in absences as hidden',
+  'takes any list in absences as hidden', 'hides the count only where a hidden number is given',
+  'takes a reason from a list on a chart that is not split',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -116,10 +117,18 @@ export function runVector(
       return [label, read ? String(own) : value];
     });
     const wrote = JSON.stringify(rows);
+    // The reason of a value that is not given: a list says only hidden.
+    const why = (i: number) => {
+      const said = p.absences?.[i];
+      const items = Array.isArray(said) ? said : [said];
+      if (items.some((e) => e?.hidden === true || e?.reason === 'hidden')) return 'hidden';
+      const own = Array.isArray(said) && fault !== 'takes a reason from a list on a chart that is not split' ? [] : items;
+      return own.some((e) => e?.reason === 'unknown') ? 'unknown' : 'none';
+    };
     return {
       keys: 0,
       rows,
-      whyNot: rows.flatMap(([, value]) => (value === null ? ['hidden'] : [])),
+      whyNot: rows.flatMap(([, value], i) => (value === null ? [why(i)] : [])),
       nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),
     };
   }
@@ -218,8 +227,11 @@ export function runVector(
     const near = due !== undefined && (Math.abs(drawn - due) <= 0.015 || Math.abs(drawn - due) * plot < 1);
     return near ? due : Math.round(drawn * 100) / 100;
   };
-  const scale = is('takes the longest record from the raw lists') || is('counts a wholly hidden record in the sums and scale')
-    ? longest : Math.max(...stacks);
+  // As a driver measures it, against the longest drawn stack: a scale that is wrong for all stacks alike does not show.
+  const scale = Math.max(...stacks);
+  // The longest stack with every hidden number taken out. A drawing of the case with null there has this scale.
+  const scaleWithout = Math.max(...records.map((r) => r.cells
+    .reduce((sum, c) => sum + (!c.hidden && c.value !== null && c.value > 0 ? c.value : 0), 0)));
   const lengths = records.map((r, i) => {
     if (r.total === null) return 0;
     if (is('scales each record to the full length')) return 1;
@@ -279,8 +291,16 @@ export function runVector(
     const entry = p.absences?.[i];
     return Array.isArray(entry) ? entry.some((one) => one?.reason === 'hidden') : entry?.hidden === true;
   });
+  // Whether the host gave a number at a place that is hidden.
+  const numberGiven = p.labels.map((_, i) => {
+    const entry = p.absences?.[i];
+    const value = p.values[i] as unknown[] | null | undefined;
+    if (!Array.isArray(value)) return false;
+    return value.some((one, part) => typeof one === 'number' && hides(Array.isArray(entry) ? entry[part] : entry));
+  });
   const withheld = hidden.map((one, i) => one
-    && !(is('hides the count only when the whole record is hidden') && Array.isArray(p.absences?.[i]))
+    && !(is('hides the count only where a hidden number is given') && !numberGiven[i])
+    &&!(is('hides the count only when the whole record is hidden') && Array.isArray(p.absences?.[i]))
     && !(is('reads only one spelling of hidden for the count') && !oneSpelling[i]));
   const absent = (i: number) => records[i].cells.some((c) => c.why);
   // The host's own partial count of a record, when it is shown.
@@ -381,6 +401,9 @@ export function runVector(
     partOrder,
     marks,
     lengths,
+    // The longest stack in pixels is the plot, or the same share of it, whatever the scale says: what is compared is the
+    // total that the scale is made from.
+    scaleKept: longest === scaleWithout,
     partLengths,
     noElement: ((expected.noElement as string[] | undefined) ?? []).filter((tag) => !made.includes(tag)),
     firstColourAgain: !is('gives a seventh part a colour of its own'),
