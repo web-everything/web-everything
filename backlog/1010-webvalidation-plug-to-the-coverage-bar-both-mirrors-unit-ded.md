@@ -53,4 +53,10 @@ Resolution-evidence prevention: #8761.
 
 ## Built (checked 2026-12-25)
 
-https://github.com/frontier-ui/frontierui/pull/186 and /pull/201 ; fui:tests/layout/validation.spec.ts:44 runs both controls with and without patching. Card only needs resolving.
+The coverage review of 2026-12-24 is met. Browser test file fui:tests/layout/validation.spec.ts (merged in https://github.com/frontier-ui/frontierui/pull/186 and https://github.com/frontier-ui/frontierui/pull/201). Its fixture nests `validity-merge-field` inside `async-validator-field`, and every case below runs once patching the page and once without:
+
+- "a wrong address is said beside the field, and the form is not sent": `aria-invalid`, the field description, `:invalid` on the merge field, nothing sent.
+- "while the check runs the form is not sent, and its answer decides": `data-validity` goes pending then valid, the refusal text shows and hides, the send count.
+- "an answer that comes late, for an address that was changed since, does not count": the late refusal is ignored and the form is sent once.
+
+A further case, "the form without patching leaves the page as it was", checks which names each start adds to the window.

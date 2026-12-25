@@ -193,9 +193,9 @@ level, interfaces at every seam, ordered tasks, delivery shape). **Item 9 (indep
 preparation) has not happened** — per the checklist this card is *prepared*, not yet *build-ready*, until
 that review runs.
 
-## Ready to start (2026-12-25)
+## Next steps (2026-12-25): not ready to build yet
 
 - Gets: the owner sees which pages are read; the privacy page stays true.
 - Files: we:src/_data/site.js, we:src/_layouts/base.njk, we:src/privacy.njk, we:.github/workflows/deploy.yml, we:functions/README.md.
 - Test: build with no token (no script tag) and with a dummy token (tag on home and a nested page); vitest run of we:functions.
-- Waits for: an owner choice to build now or after 1137 (the card flags it); a person creating the analytics token.
+- Waits for: the independent review of this preparation (item 9 above), which has not happened; an owner choice to build now or after 1137 (the card flags it); a person creating the analytics token.
