@@ -19,7 +19,10 @@
     { "name": "max", "type": "number", "description": "The end of the range. Default 1." },
     { "name": "label", "type": "string", "description": "The name, visible unless label-hidden is set. Required." },
     { "name": "label-hidden", "type": "boolean", "description": "Hides the name from sight only. Use it only where words in sight beside the part name the same thing." },
-    { "name": "valuetext", "type": "string", "description": "The reading in words, for assistive technology." }
+    { "name": "valuetext", "type": "string", "description": "The reading in words, for assistive technology." },
+    { "name": "limit", "type": "number", "description": "A limit in the unit of the value, marked by one line on the bar." },
+    { "name": "limit-text", "type": "string", "description": "The sentence that names what happens at the limit, written by the part." },
+    { "name": "said-beside", "type": "boolean", "description": "The page's visible words beside the part give the reading, its unit and the rule, so the bar is hidden from assistive technology." }
   ],
   "webStandards": {
     "meterElement": {

@@ -6,7 +6,8 @@ The words come from the block pages. A vector asks only for what a reader or a p
 
 Not graded: what a host has to do. Where no rule makes the part draw the reading in words, the host has them
 beside the part (PG-3). The vectors build one part alone, so they say nothing about those words. The same holds
-for PG-6, MT-6 and the page duties of the rules for plain parts.
+for PG-6, MT-6 and the page duties of the rules for plain parts. Also not graded: whether a meter's `limit-text` names
+the effect and the limit (MT-7), and whether a page may set `said-beside` (MT-12).
 
 ## Steps
 
@@ -15,6 +16,9 @@ for PG-6, MT-6 and the page duties of the rules for plain parts.
   `{ text }` alone). Set everything before the element is connected. Build it the way a host would (the tag, or a
   factory), and wait until it is drawn. The page's language is `en`, so that numbers are written with the digits 0 to 9; a part
   that writes them otherwise in another language is not at fault. Several `render` steps build several parts in the same tree, in order.
+  For a meter's limit cases, give each part a box 300 CSS pixels wide and no styles of your own. A step with
+  `forcedColors: true` is drawn and read with forced colours on; a runner that cannot do that reports the vector as
+  not run. Draw at 4 or more device pixels per CSS pixel to read `limitPast` and `limitContrast`.
 - `activate`: act on the control of the last part built. `with` is `click`, `Enter` or `Space`.
 
 ## What a driver returns
@@ -39,6 +43,12 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `pieceWords` | that piece has visible text |
 | `hiddenFromAt` | that piece is hidden from assistive technology |
 | `noElement` | the part contains no element of this tag name |
+| `exposedToAt` | the part has that piece and it is not hidden from assistive technology |
+| `valueTextLacks` | the text that assistive technology gets for the value does not contain it |
+| `saidOnce` | assistive technology gets it exactly once from the part, counting text in reading order, names, value texts and descriptions |
+| `nextAfterMeter` | the first thing read after the meter, in reading order, contains it |
+| `notSaid` | assistive technology gets it nowhere from the part: not as text, and not in a name, value text or description |
+| `piecesInOrder` | the part has that piece, and it comes in reading order after the entry before (stop at the first that does not) |
 
 Words that are hidden from sight only are not visible text. They can still be part of the accessible name.
 
@@ -69,6 +79,14 @@ value is not readable, the driver returns them too.
 | `focused` | `control` when the focus is on the control, else `null` |
 | `tone` | the `data-tone` of the outermost piece |
 | `missing` | the `data-missing` of the piece that carries one, or `null` |
+| `meters` | how many elements of the part have the role `meter` or `progressbar` |
+| `metersHeard` | how many of those assistive technology gets |
+| `limitAt` | where the middle of the line (piece `limit`) stands across the bar, from 0 at the end where the fill starts to 1; `null`: no line is seen. A place within 1 CSS pixel, or 1% of the bar's width, of the expected one is returned as that one; so is a line at 0 or 1 that is moved inwards by half its width |
+| `limitPast` | whether the line reaches past what is drawn of the bar, above and below, by 1.5 CSS pixels or more (2 asked, half a pixel left for rounding) |
+| `limitContrast` | whether, left and right of the line at the middle of the bar, and past the bar, the line or its edge has a contrast of 3:1 or more against the colour next to it. Read drawn pixels, not the edge pixels that smoothing mixes |
+| `limitSilent` | whether the line has no role, name or text of its own |
+| `sameFill` | whether the filled part of the bar has the same colour in the last part as in the first |
+| `noNativeZones` | whether the native bar has no `low`, `high` or `optimum` attribute |
 
 **Not graded.** Whether the part's own words mean the right thing (`partWords`, `missingWords`, `pieceWords`): they depend
 on the page's language, so a person has to read them. A result of these suites does not say that they were read.
@@ -77,13 +95,15 @@ Ask for the role of each element by itself. A query on an element that the acces
 nothing, although an element inside it has a role.
 
 A runner with a simulated DOM MAY not be able to see a role set through `ElementInternals`, or the native
-behaviour of `details`. Grade those vectors in a real browser and report them as not run elsewhere.
+behaviour of `details`. Grade those vectors in a real browser and report them as not run elsewhere. The same holds
+for `limitAt`, `limitPast`, `limitContrast` and `sameFill`, which need drawn pixels.
 
 ## On another platform
 
 The keys below are read from the web's tags, attributes, roles and `data-` names. **Only the web can grade them:**
 `role`, `noRole`, `anyRole`, `noElement`, `noNativeValue`, `noTooltip`, `pieces`, `pieceWords`, `hiddenFromAt`,
-`tone`, `missing` and `missingWords`.
+`tone`, `missing`, `missingWords`, `exposedToAt`, `noNativeZones`, `meters`, `metersHeard`, `limitSilent` and
+`piecesInOrder`.
 
 A driver on another platform grades the other keys from what its reader gets and maps `attributes` to the inputs
 of its own part. Where a key speaks of "the element with the role", it means the element that a screen reader
@@ -101,6 +121,48 @@ A result with keys not graded does not say that the part passes the vector. A ve
 On another platform these are at least `card/heading/no-tooltip`, `disclosure/count/unreadable` and
 `disclosure/empty/says-so`; a person checks what the last two ask. The rules on the block pages still hold for
 what is not graded.
+
+## Faulty samples for a meter's limit
+
+Each sample MUST fail the keys of its line, in every case of its line. The names of the cases are those under
+`meter/limit/`.
+
+| Faulty sample | Cases | Keys |
+|---|---|---|
+| draws a second meter for the limit | `floor-is-drawn-and-said` `no-colour-below-it` `no-limit-no-line` | `meters` |
+| reports the limit as the value | `floor-is-drawn-and-said` `ceiling-is-drawn` `unreadable-is-said` `no-words-no-line` | `valueNow` |
+| writes the sentence over the value text | `floor-is-drawn-and-said` | `valueText` `valueTextLacks` |
+| puts the sentence in the name | `floor-is-drawn-and-said` | `nameLacks` |
+| says the sentence twice | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
+| says another thing before the sentence | `floor-is-drawn-and-said` | `nextAfterMeter` |
+| gives the line a name of its own | `floor-is-drawn-and-said` | `limitSilent` |
+| gives the pieces other names | `floor-is-drawn-and-said` | `pieces` |
+| writes no sentence | `floor-is-drawn-and-said` `ceiling-is-drawn` `unreadable-is-said` `above-max-is-not-drawn` `below-zero-is-not-drawn` `empty-is-no-limit` `no-value-keeps-the-words` `words-written-as-text` `said-beside-keeps-the-sentence` | `text` |
+| draws the line a tenth of the bar away | `floor-is-drawn-and-said` `ceiling-is-drawn` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` `zero-is-drawn` `max-is-drawn` `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `limitAt` |
+| draws the line as high as the bar | `floor-is-drawn-and-said` `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
+| draws a pale line with no edge | `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` | `limitContrast` |
+| draws the line with a background that forced colours remove | `seen-in-forced-colours` | `limitContrast` |
+| colours the bar below the limit | `no-colour-below-it` | `sameFill` |
+| colours the bar above the limit | `no-colour-above-it` | `sameFill` |
+| passes the limit to the native bar as low | `no-colour-below-it` `no-colour-above-it` | `noNativeZones` |
+| draws a limit outside the range at the nearest end | `above-max-is-not-drawn` `below-zero-is-not-drawn` | `limitAt` |
+| draws an unreadable limit at zero | `unreadable-is-said` | `limitAt` |
+| says nothing about an unreadable limit | `unreadable-is-said` | `missing` `pieceWords` |
+| reads an empty limit as zero | `empty-is-no-limit` | `limitAt` |
+| draws a line at zero with no limit | `no-limit-no-line` | `limitAt` |
+| says unreadable where there is no limit | `empty-is-no-limit` `no-limit-no-line` `no-words-no-line` | `missing` |
+| draws a line without words | `no-words-no-line` | `limitAt` |
+| makes up words for the limit | `no-words-no-line` | `noText` |
+| draws an empty bar with the line when there is no value | `no-value-keeps-the-words` | `noRole` `limitAt` `missing` |
+| writes the sentence as markup | `words-written-as-text` | `text` `noElement` |
+| ignores said-beside | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `metersHeard` `notSaid` |
+| hides the bar piece and keeps the meter around it | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `metersHeard` `notSaid` |
+| keeps the reading in words hidden from sight | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `notSaid` |
+| hides its words about the value under said-beside | `said-beside-keeps-no-value` `said-beside-keeps-out-of-range` | `exposedToAt` |
+| hides the name where there is no bar | `said-beside-keeps-no-value` | `saidOnce` |
+| writes the note in place of the sentence | `unreadable-is-said` | `text` `piecesInOrder` |
+| puts the sentence before the words about the value | `no-value-keeps-the-words` | `piecesInOrder` |
+| hides the whole part | `floor-is-drawn-and-said` `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` `said-beside-keeps-no-value` `said-beside-keeps-out-of-range` | `exposedToAt` |
 
 ## Running them against an implementation
 
