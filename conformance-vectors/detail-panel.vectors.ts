@@ -32,6 +32,27 @@ const focus = (to: string) => ({ do: 'focus', to });
 const dismiss = (by: 'platform-back' | 'screen-reader') => ({ do: 'dismiss', by });
 const filtered = type('ab', 'filter');
 
+/** The two cases that cannot grade a part that reads every record when the page opens. */
+const NOT_GRADED_AFTER_EVERY_ROW = ['detail-panel/api/load-lifecycle/abort-back-and-forth',
+  'detail-panel/api/load-lifecycle/abort-on-the-row-before'];
+
+/**
+ * The judgement of one case from what a driver observed. `readEveryRowAtOpen`: the part had read records `1` to `24`
+ * before the first row was chosen. A case that is not graded has not passed, so the run is not green.
+ */
+export function judgeDetailPanel(
+  vector: ConformanceVectorSuite['vectors'][number],
+  observed: Readonly<Record<string, unknown>>,
+  seen: { readonly readEveryRowAtOpen: boolean },
+) {
+  const expected = vector.expect as Readonly<Record<string, unknown>>;
+  const notGraded = seen.readEveryRowAtOpen && NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id);
+  const wrong = notGraded ? []
+    : vector.observeVia.filter((key) => JSON.stringify(observed[key]) !== JSON.stringify(expected[key]));
+  if (!notGraded && observed.failed === true) wrong.unshift('failed');
+  return { id: vector.id, passed: !notGraded && wrong.length === 0, wrong, notGraded };
+}
+
 /** A case given by its steps and what must be seen; `observeVia` is the keys of `expect`, lists compared as lists. */
 function graded(id: string, description: string, steps: Array<Record<string, unknown> & { do: string }>, expect: Record<string, unknown>) {
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
@@ -441,6 +462,18 @@ const element = [
   api('load-lifecycle/abort-every-older-read', 'load signal of a read not yet answered',
     [page(1400), reading('held'), choose('1'), choose('5'), choose('1'), choose('5')],
     { readAnew: ['1', '5'], abortedReads: ['1'], liveReads: ['5'] }),
+  // One row at a time: each step goes to the row beside, and rows 1 to 8 end up more than three rows behind.
+  api('load-lifecycle/abort-after-a-row-beside', 'load signal of a read not yet answered',
+    [page(1400), reading('held'), ...Array.from({ length: 12 }, (_, i) => choose(String(i + 1)))],
+    { abortedReads: ['1', '2', '3', '4', '5', '6', '7', '8'], liveReads: ['12'] }),
+  // Back and forth between two rows, far from the row first shown, whose record has come.
+  api('load-lifecycle/abort-back-and-forth', 'load signal of a read not yet answered',
+    [page(1400), choose('9'), reading('held'), choose('5'), choose('6'), choose('5'), choose('6')],
+    { abortedReads: ['5'], liveReads: ['6'] }),
+  // One step back, from the same start.
+  api('load-lifecycle/abort-on-the-row-before', 'load signal of a read not yet answered',
+    [page(1400), choose('9'), reading('held'), choose('6'), choose('5')],
+    { abortedReads: ['6'], liveReads: ['5'] }),
   api('load-lifecycle/abort-on-close', 'load signal of a read not yet answered',
     [page(390), reading('held'), choose('1'), close('Close')], { abortedReads: ['1'] }),
   api('load-lifecycle/chosen-again-is-read-again', 'load: a record that was read is read again when chosen again',

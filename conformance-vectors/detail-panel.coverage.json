@@ -291,7 +291,10 @@
         "api/load-lifecycle/load-given-late", "api/load-lifecycle/answer-at-once", "api/load-lifecycle/answer-later",
         "api/load-lifecycle/chosen-again-is-read-again"] },
       { "text": "signal is an AbortSignal, aborted when the answer is no longer wanted.", "cases": [
-        "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read", "api/load-lifecycle/abort-on-close"] },
+        "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read", "api/load-lifecycle/abort-on-close",
+        "api/load-lifecycle/abort-after-a-row-beside",
+        "api/load-lifecycle/abort-back-and-forth",
+        "api/load-lifecycle/abort-on-the-row-before"] },
       { "text": "Until there is a load, the panel says that it is loading.", "cases": ["api/load-lifecycle/no-load-yet"] },
       { "text": "The answer has title (a text)", "cases": ["loading/title-and-status/read"] },
       { "text": "and content (a text, or a node that the page built),", "cases": ["text/written-as-text", "api/load-lifecycle/answer-later"] },

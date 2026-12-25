@@ -62,6 +62,19 @@ The driver's author declares these before the run, and reports them with the res
   the second time it is chosen, from a read of it that no choice of record `2` made: one made before record `2` was first
   chosen, or while another record was shown. The abort cases choose rows that are
   not next to each other, so that a part that reads ahead the records beside the one shown is run on them.
+  Three abort cases do go to the row beside. `api/load-lifecycle/abort-after-a-row-beside` goes one row at a time from
+  row `1` to row `12`; rows `1` to `8` end up more than three rows behind.
+  `api/load-lifecycle/abort-back-and-forth` goes back and forth between rows `5` and `6`. It has also not been run when the part read record `8`
+  while record `9` was shown, or record `4` while record `5` was shown: a part that reads the row before the one
+  shown may rightly keep the row left.
+  `api/load-lifecycle/abort-on-the-row-before` steps from row `6` back to row `5`. It has not been run when the part
+  read record `10` while record `9` was shown, or record `7` while record `6` was shown: a part that reads the row
+  after the one shown may rightly keep the row left.
+  Neither of these two cases can grade a part that reads every row when the page opens. A part that has read records
+  `1` to `24` before the first row is chosen is not graded on them, whatever it then does. A run with a case that is
+  not graded for this reason is not green until a person has looked and written down the decision, and it names the
+  case. `judgeDetailPanel` of `detail-panel.vectors.ts` holds this: the driver tells it what it saw read before the
+  first choice.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before the next step and before it reads a key. With a part that doesn't stop,
@@ -344,7 +357,7 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `formProperty`, `openId` | what the element's properties `form` and `openId` give when the page's script reads them |
 | `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
 | `abortedReads`, `liveReads` | the page keeps the signal given with each read, and whether it has given that read its answer. A read that has its answer is under way no more and is left out: there is nothing left to stop. The list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it that is still under way; an entry of `liveReads` when a read of it is under way, `aborted` is false on the signal of the last such read and true on that of every earlier one |
-| `readAnew` | the list: an entry holds when the page was asked to read that record after the start of the last step that asks for it (the last `choose` of its row, or, for the record then shown, a later `call` with `reload`), or when a read of it that was under way at that start, its signal not aborted, still is under way and not aborted: the part shares that read, whichever step began it. A read that had its answer before the step does not count |
+| `readAnew` | the list: an entry holds when the page was asked to read that record after the start of the last step that asks for it (the last `choose` of its row, or, for the record then shown, a later `call` with `reload`). For a `choose` it holds also when a read of the record that was under way at that start, its signal not aborted, still is under way and not aborted: the part shares that read, whichever step began it. After `reload` only a read begun after the call counts: one begun before it may bring what was there before. A read that had its answer before the step does not count |
 | `changes` | the driver listens for `detail-panel-change` on the window in the capture phase, from before the panel is on the page, so that it also hears an event that does not bubble, and one sent on the document or the window itself; the whole list of the ids in `detail.id` of the events heard there, in order, `null` for none. An event that does not bubble, or whose target is not the panel (from a shadow tree: whose path does not hold the panel), is returned as `not from the panel` in its place. A second listener on the document, not in the capture phase, checks apart that each other event comes up to it: one that does not is returned as `did not reach the document` in its place. Unlike the other lists, this one is all that was heard |
 | `pieces` | the list: an entry holds when an element of the panel has that name in `data-piece` and is what the name says (see the pieces above) |
 | `takesColour` | whether the colour of the `colour` step is drawn: found in a picture of the panel and what it draws behind itself, or as a computed value on something that shows it (text with letters; a background with a size; a border or outline with a width and a style). A listed property for which the author can declare no state gives `false` |
@@ -671,7 +684,15 @@ As above.
 | the first read of the record shown last is never given up, and the record is read again beside it | `api/load-lifecycle/abort-every-older-read` | `liveReads` |
 | a record opened a second time is not read again | `api/load-lifecycle/abort-every-older-read`, `api/load-lifecycle/chosen-again-is-read-again` | `readAnew` |
 | no signal is ever aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-on-close` | `abortedReads` |
-| every signal is aborted | `api/load-lifecycle/abort-on-another-row` | `liveReads` |
+| every signal is aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-after-a-row-beside`, `api/load-lifecycle/abort-back-and-forth` | `liveReads` |
+| a part that reads the next record ahead shows that read and returns before it stops the read of the row left | `api/load-lifecycle/abort-after-a-row-beside` | `abortedReads` |
+| a part that reads the next record ahead stops every read and then shows the one it has just stopped | `api/load-lifecycle/abort-after-a-row-beside` | `liveReads` |
+| a part that reads the next record ahead reads the chosen record again beside that read, and both run | `api/load-lifecycle/abort-after-a-row-beside` | `liveReads` |
+| on a move to the row beside, the read of the row left keeps running | `api/load-lifecycle/abort-back-and-forth` | `abortedReads` |
+| on a move to the row before, the read of the row left keeps running | `api/load-lifecycle/abort-on-the-row-before` | `abortedReads` |
+| on a move to the row before, the read of the chosen record is stopped too | `api/load-lifecycle/abort-on-the-row-before` | `liveReads` |
+| a part that reads the next record only once the shown one has come shows a read still under way and returns before it stops the read of the row left | `api/load-lifecycle/abort-back-and-forth` | `abortedReads` |
+| a part that reads the next record only once the shown one has come reads the chosen record again beside a read still under way, and both run | `api/load-lifecycle/abort-back-and-forth` | `liveReads` |
 | `open()` does nothing | `api/methods-and-row-refresh/open`, `api/methods-and-row-refresh/open-another` | `shown`, `openId` |
 | `close()` does nothing | `api/methods-and-row-refresh/close` | `shown`, `openId` |
 | `close()` hides the panel and leaves the address | `api/methods-and-row-refresh/close` | `addressRecord` |

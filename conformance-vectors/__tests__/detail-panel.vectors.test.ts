@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { detailPanelSuite } from '../detail-panel.vectors.js';
+import { detailPanelSuite, judgeDetailPanel } from '../detail-panel.vectors.js';
 import { earlierSamples, LINKS, runVector, samples, type Addresses, type Kind } from './detail-panel.fixture.js';
 
 const short = (id: string) => id.replace('detail-panel/', '');
@@ -33,7 +33,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(290);
+    expect(cases).toHaveLength(293);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -54,10 +54,15 @@ describe('detail panel cases on the model', () => {
     ['gets no focus from a click', { clickGivesNoFocus: true }, null],
     ['makes no touch gestures', { noTouch: true }, /^gestures\/control-handle-and-edges\/(sheet-from-the-left-edge|sheet-from-the-right-edge|drawer-from-the-bottom-edge)$/],
     ['has other widths of its own', { otherOwnWidths: true }, null],
-    ['reads the next record ahead', { readsNextAhead: true }, null],
-    ['reads the records on both sides ahead', { readsNeighbours: true }, null],
+    ['reads the next record ahead', { readsNextAhead: true }, /^api\/load-lifecycle\/abort-on-the-row-before$/],
+    ['reads the records on both sides ahead', { readsNeighbours: true },
+      /^api\/load-lifecycle\/abort-(back-and-forth|on-the-row-before)$/],
+    ['reads the next record once the shown one has come', { readsNextAhead: true, aheadOnceCome: true },
+      /^api\/load-lifecycle\/abort-on-the-row-before$/],
+    ['reads both sides once the shown one has come', { readsNeighbours: true, aheadOnceCome: true },
+      /^api\/load-lifecycle\/abort-(back-and-forth|on-the-row-before)$/],
     ['reads three on each side and shows each answer once', { readsThreeBeside: true },
-      /^api\/load-lifecycle\/chosen-again-is-read-again$/],
+      /^api\/load-lifecycle\/(chosen-again-is-read-again|abort-back-and-forth|abort-on-the-row-before)$/],
     ['has own widths below the widths of the rule page', { ownWidths: { pane: 800, drawer: 500 } }, null],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
@@ -142,6 +147,37 @@ describe('detail panel cases on the model', () => {
     for (const kind of [{}, { readsAhead: true }, { readsAllRows: true }]) {
       expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>)).toEqual([]);
       expect(broken(v, runVector(v, 'reloadDead', kind) as Record<string, unknown>)).toEqual(['readAnew', 'saysFailed']);
+    }
+  });
+
+  it.each([['reads nothing ahead', {}], ['reads both neighbours ahead', { readsNeighbours: true }]] as const)(
+    'a read under way before reload() does not serve it, in a part that %s', (_, kind) => {
+      const source = cases.find((one) => short(one.id) === 'api/methods-and-row-refresh/reload')!;
+      const [render, choose] = source.steps as Array<{ do: string }>;
+      const steps = [render, { do: 'reading', with: 'held' }, choose, { do: 'call', call: 'reload' }];
+      const expectKeys = { readAnew: ['2'], liveReads: ['2'] };
+      const v = { ...source, steps, expect: expectKeys, observeVia: Object.keys(expectKeys) };
+      expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>)).toEqual([]);
+      expect(broken(v, runVector(v, 'reloadShares', kind) as Record<string, unknown>)).toEqual(['readAnew']);
+    });
+
+  it.each([['nothing ahead', {}], ['the next one', { readsNextAhead: true }], ['both neighbours', { readsNeighbours: true }],
+    ['three on each side', { readsThreeBeside: true }]] as const)(
+    'reads left running in the middle of the walk are seen, in a part that reads %s', (_, kind) => {
+      const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-after-a-row-beside')!;
+      expect(broken(v, runVector(v, 'keepsMiddleReads', kind) as Record<string, unknown>)).toEqual(['abortedReads']);
+    });
+
+  it('does not pass a part that read every row at page open on the two cases that cannot grade it', () => {
+    const kind = { readsAllRows: true };
+    for (const name of ['abort-back-and-forth', 'abort-on-the-row-before', 'abort-after-a-row-beside']) {
+      const v = cases.find((one) => short(one.id) === `api/load-lifecycle/${name}`)!;
+      const got = runVector(v, undefined, kind) as Record<string, unknown>;
+      const notGraded = name !== 'abort-after-a-row-beside';
+      // The observations are as expected, and that does not pass the two cases.
+      expect(judgeDetailPanel(v, got, { readEveryRowAtOpen: true }))
+        .toEqual({ id: v.id, passed: !notGraded, wrong: [], notGraded });
+      expect(judgeDetailPanel(v, got, { readEveryRowAtOpen: false }).passed).toBe(true);
     }
   });
 
