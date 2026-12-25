@@ -103,7 +103,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           fetch-depth: 1 # tip only; the history comes from the blobless fetch below (no blobs of old commits)
@@ -118,7 +118,7 @@ jobs:
           [ "$(git rev-parse --is-shallow-repository)" = "false" ] || { echo "::error::merge-gate: history is still shallow after the blobless fetch — failing closed." >&2; exit 1; }
           git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}' >/dev/null || { echo "::error::merge-gate: main tip does not resolve — failing closed." >&2; exit 1; }
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           # no `cache:` — a pull_request_target run must not write the base branch's cache scope

@@ -34,7 +34,7 @@ jobs:
     steps:
       # Never the whole repository: with all branches and old files, checkout alone used up the 15 minutes. Each step
       # that uses the network has its own limit, so a hanging one fails by name; 3 minutes always stay for the rest.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 3
         with:
           fetch-depth: 50 # as in ci.yml: Standards compares this branch with origin/main
@@ -43,7 +43,7 @@ jobs:
         if: ${{ matrix.flags == '' }}
         timeout-minutes: 4
         run: sh scripts/ci/fetch-main-history.sh
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         timeout-minutes: 1
         with:
           node-version: 22

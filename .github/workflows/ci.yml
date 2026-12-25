@@ -93,7 +93,7 @@ jobs:
       pull-requests: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 50
       - name: Is this a card-only PR?
@@ -166,7 +166,7 @@ jobs:
     steps:
       # Same sibling layout as the shards — check:standards shells out to FUI's render CLI.
       - name: Checkout WE
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
           fetch-depth: 50 # backlog scope guards compare the PR against origin/main
@@ -176,14 +176,14 @@ jobs:
         run: sh scripts/ci/fetch-main-history.sh
       # The fleet App key is never loaded into a PR-reachable job: this job runs PR-controlled installs.
       - name: Checkout FUI (sibling)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frontier-ui/frontierui
           token: ${{ secrets.FUI_READ_TOKEN }}
           persist-credentials: false
           path: frontierui
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -256,7 +256,7 @@ jobs:
       #   $GITHUB_WORKSPACE/frontierui      (the sibling)
       - name: Checkout WE
         if: ${{ needs.changes.outputs.light != 'true' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
           fetch-depth: 50 # live-git tests use the HEAD window; main's full history comes from the blobless fetch below
@@ -267,14 +267,14 @@ jobs:
         run: sh scripts/ci/fetch-main-history.sh
       - name: Checkout FUI (sibling)
         if: ${{ needs.changes.outputs.light != 'true' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frontier-ui/frontierui
           token: ${{ secrets.FUI_READ_TOKEN }}
           persist-credentials: false
           path: frontierui
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: ${{ needs.changes.outputs.light != 'true' }}
         with:
           node-version: 22
@@ -363,7 +363,7 @@ jobs:
       # is the second line of defence. The no-coverage group (shard 10) produces none.
       - name: Upload shard coverage
         if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage-shard-${{ matrix.shard }}
           path: web-everything/coverage/coverage-final.json
@@ -373,7 +373,7 @@ jobs:
       # --suite=unit --update=<these>`). Weekly ci-timings-refresh.yml automates the refresh. Evidence only; never gates.
       - name: Upload shard timings
         if: ${{ needs.changes.outputs.light != 'true' && (always()) }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: timing-unit-${{ matrix.shard }}
           path: web-everything/coverage/timing-unit-${{ matrix.shard }}.json
@@ -418,7 +418,7 @@ jobs:
       - name: Upload shard resources
         if: ${{ always() && needs.changes.outputs.light != 'true' }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: shard-resources-test-${{ matrix.shard }}
           path: web-everything/shard-resources.json
@@ -439,7 +439,7 @@ jobs:
         part: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout WE
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
           fetch-depth: 50
@@ -448,13 +448,13 @@ jobs:
         working-directory: web-everything
         run: sh scripts/ci/fetch-main-history.sh
       - name: Checkout FUI (sibling)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frontier-ui/frontierui
           token: ${{ secrets.FUI_READ_TOKEN }}
           persist-credentials: false
           path: frontierui
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -493,10 +493,10 @@ jobs:
             echo "::error::Unit shards did not succeed; refusing incomplete coverage. See the shard annotations for diagnostics."
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -506,7 +506,7 @@ jobs:
         run: npm ci
       # Separate artifact subdirectories prevent coverage-final.json collisions.
       - name: Download shard coverage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: web-everything/coverage-shards
           pattern: coverage-shard-*
@@ -519,8 +519,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       # Uses only Node built-ins and local helpers, without an install. Runs on card-only PRs too.
@@ -598,7 +598,7 @@ jobs:
       # Advisory rollout diagnostics: runner variance and missing timing evidence cannot block test.
       - name: PR shards finish below 1050 seconds with no new failures
         if: ${{ always() && github.event_name == 'pull_request' && needs.changes.outputs.light != 'true' }}
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         continue-on-error: true
         with:
           script: |
@@ -668,7 +668,7 @@ jobs:
       # Same sibling layout as the shards.
       - name: Checkout WE
         if: ${{ steps.gate.outputs.run == 'true' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
           fetch-depth: 50
@@ -679,14 +679,14 @@ jobs:
         run: sh scripts/ci/fetch-main-history.sh
       - name: Checkout FUI (sibling)
         if: ${{ steps.gate.outputs.run == 'true' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frontier-ui/frontierui
           token: ${{ secrets.FUI_READ_TOKEN }}
           persist-credentials: false
           path: frontierui
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: ${{ steps.gate.outputs.run == 'true' }}
         with:
           node-version: 22
@@ -731,7 +731,7 @@ jobs:
       # (upload-artifact@v4 refuses a duplicate name across matrix legs).
       - name: Upload integration timings
         if: ${{ needs.changes.outputs.light != 'true' && (always()) }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: timing-integration-${{ matrix.group }}
           path: web-everything/coverage/timing-integration-${{ matrix.group }}.json
@@ -797,7 +797,7 @@ jobs:
       run: ${{ steps.scope.outputs.run }}
       shards: ${{ steps.scope.outputs.shards }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 50
 
@@ -946,7 +946,7 @@ jobs:
         continue-on-error: true
         run: echo "SHARD_START_SECONDS=$(date +%s)" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # quarantine-skip proves the PR's changed files against its merge base: depth 50 plus blobless main
           # (below); quarantine-skip deepens further, or fails closed (runs everything), if the base is unprovable.
@@ -955,7 +955,7 @@ jobs:
         timeout-minutes: 4
         run: sh scripts/ci/fetch-main-history.sh
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -1015,7 +1015,7 @@ jobs:
       - name: Upload shard resources
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: shard-resources-soak-${{ matrix.shard }}
           path: shard-resources.json
@@ -1119,19 +1119,19 @@ jobs:
       #   $GITHUB_WORKSPACE/frontierui      (the tool sibling)
       - name: Checkout WE
         if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
       - name: Checkout FUI (sibling)
         if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frontier-ui/frontierui
           token: ${{ secrets.FUI_READ_TOKEN }}
           persist-credentials: false
           path: frontierui
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
         with:
           node-version: 22
@@ -1231,18 +1231,18 @@ jobs:
       #   $GITHUB_WORKSPACE/web-everything  (this repo)
       #   $GITHUB_WORKSPACE/frontierui      (the tool sibling)
       - name: Checkout WE
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
       - name: Checkout FUI (sibling)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frontier-ui/frontierui
           token: ${{ secrets.FUI_READ_TOKEN }}
           persist-credentials: false
           path: frontierui
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -1300,7 +1300,7 @@ jobs:
 
       - name: Upload Playwright report
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: visual-regression-report
           path: web-everything/playwright-report/

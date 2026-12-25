@@ -47,7 +47,7 @@ describe('ci.yml caches beyond the npm download cache', () => {
     });
 
     it('retains the npm download cache without caching the private checkout or build output', () => {
-      const setup = step(name, (s) => s.uses === 'actions/setup-node@v4');
+      const setup = step(name, (s) => s.uses === 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020');
       expect(setup.with['node-version']).toBe(22);
       expect(setup.with.cache).toBe('npm');
       expect(paths(setup.with['cache-dependency-path'])).toEqual([
