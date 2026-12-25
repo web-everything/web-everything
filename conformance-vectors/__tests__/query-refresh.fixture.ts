@@ -18,7 +18,8 @@ export type Fault =
   | 'pause-not-said' | 'refresh-ends-pause' | 'choice-stops-reading' | 'selection-dropped' | 'typed-reset'
   | 'filter-field-reset' | 'block-never-hides' | 'failure-said-as-success' | 'failure-not-announced'
   | 'recovery-said-as-failure' | 'hand-said-wrong-kind' | 'failure-drops-other-rows' | 'hand-reads-nothing'
-  | 'control-gone-while-paused' | 'hand-starts-late' | 'hand-ends-late';
+  | 'control-gone-while-paused' | 'hand-starts-late' | 'hand-ends-late' | 'removed-flashes-back'
+  | 'failure-entry-restores-blocked' | 'failure-flashes-blocked' | 'first-failed-read-takes-the-time';
 
 export interface SampleOptions {
   /** The time the driver declares that its page may take to say a failed read; at most 60. */
@@ -27,6 +28,12 @@ export interface SampleOptions {
   readonly retryFor?: number;
   /** Other ways a page may keep the rules. It filters on the server, a moment after the text is put in. */
   readonly serverFilter?: boolean;
+  /** Seconds that moment is, a debounce for one; at most `filterWithin`. */
+  readonly filterAfter?: number;
+  /** The time the driver declares for the filter to settle; at most 5. */
+  readonly filterWithin?: number;
+  /** It shows the time of the last read as an age in whole minutes. */
+  readonly showsMinutes?: boolean;
   /** It goes on reading while paused and holds back what it gets. */
   readonly readsWhilePaused?: boolean;
   /** It reads at once when it comes back from the background. */
@@ -60,6 +67,7 @@ export function runVector(
     saidWithin = 60, retryFor = 0,
     serverFilter = false, readsWhilePaused = false, readsOnReturn = false, readsOnChoose = false,
     slowestEvery = 300, lostNoticedAfter = 1,
+    filterAfter = 1, filterWithin = 5, showsMinutes = false,
     handWithin = 5, answersAfter = 0, announceDelay = 0, holdsWhileFiltering = false,
   }: SampleOptions = {},
 ): Record<string, unknown> {
@@ -111,6 +119,10 @@ export function runVector(
   let ownReads = 0;
   let earlierReads = 0;
   let listReplaced = false;
+  let watching = false;
+  let goneAtMark = false;
+  let shownAgain = false;
+  let restoredHidden = false;
 
   const heard = (kind: 'success' | 'failure') => {
     announced += 1;
@@ -145,6 +157,11 @@ export function runVector(
     trueReadAt = now;
     if (fault !== 'first-time-kept') saidAt = now;
     removed = false;
+  };
+
+  /** Data that was off the page at the last mark, seen on it since. */
+  const look = () => {
+    if (watching && (!hidden() || (goneAtMark && rows.length > 0))) shownAgain = true;
   };
 
   const attempt = (byHand: boolean, retried = false) => {
@@ -186,12 +203,25 @@ export function runVector(
       removed = false;
       amount = 100;
       rows = serverRows;
+      look();
+    }
+    if (removed && fault === 'removed-flashes-back') {
+      amount = 100;
+      rows = serverRows;
+      look();
+      remove();
     }
     if (fault === 'failure-never-said') return;
     const first = !failing;
+    // Only a value that is already hidden when the failure is first taken in can come back this way.
+    if (first && staleness === 'block' && hidden()) {
+      if (fault === 'failure-entry-restores-blocked') restoredHidden = true;
+      if (fault === 'failure-flashes-blocked') shownAgain = true;
+    }
     failing = true;
     if (fault === 'failure-clears') amount = null;
     if (fault === 'failed-read-takes-the-time') saidAt = now;
+    if (first && fault === 'first-failed-read-takes-the-time') saidAt = now;
     if (fault === 'failure-drops-other-rows') rows = rows.slice(0, 1);
     if (byHand) { if (!(fault === 'repeat-failure-silent' && !first)) sayHand('failure'); return; }
     if ((first && fault !== 'failure-not-announced') || fault === 'every-failure-said') {
@@ -201,6 +231,7 @@ export function runVector(
 
   const tick = () => {
     now += 1;
+    look();
     if (removeAt === now) remove();
     for (const due of dueWords) if (due.at === now) heard(due.kind);
     dueWords = dueWords.filter((due) => due.at > now);
@@ -236,6 +267,7 @@ export function runVector(
 
   const hidden = () => {
     if (amount === null) return true;
+    if (restoredHidden) return false;
     if (staleness !== 'block' || now - trueReadAt <= FRESH_WINDOW || fault === 'block-never-hides') return false;
     if (paused && fault === 'paused-block-shows') return false;
     return !(failing && fault === 'failure-restores-blocked');
@@ -267,6 +299,7 @@ export function runVector(
         break;
       case 'wait-before-slowest': tickUntil(() => now >= chosenAt + slowestEvery - 2, slowestEvery); break;
       case 'wait-past-slowest': for (let i = 0; i <= slowestEvery; i += 1) tick(); break;
+      case 'wait-for-filter': for (let i = 0; i <= filterWithin; i += 1) tick(); break;
       case 'wait-for-refresh': for (let i = 0; i <= handWithin; i += 1) tick(); break;
       case 'change':
         if (step.what === 'amount') serverAmount = 120;
@@ -285,10 +318,19 @@ export function runVector(
         refreshedAt = null;
         // A push server says at once, on the connection, that access ended or the list is gone.
         if (source === 'push' && (answer === '403' || answer === '404')) attempt(false);
+        // A read left without an answer gets the new one at once; it was counted when it was sent.
+        if (waiting && answer !== 'none') {
+          waiting = false;
+          const counted = ownReads;
+          attempt(false);
+          ownReads = counted;
+          look();
+        }
         break;
       case 'lose-connection': connected = false; lostAt = now; break;
       case 'mark':
         earlierReads = ownReads; ownReads = 0; announced = 0; announcedResult = null; announcedFailure = false;
+        watching = true; goneAtMark = removed; shownAgain = false; look();
         break;
       case 'pause': paused = true; break;
       case 'choose-slowest':
@@ -306,7 +348,7 @@ export function runVector(
       case 'filter':
         filterText = step.text as string;
         rowsFilteredBy = filterText;
-        if (serverFilter) filterDueAt = now + 1;
+        if (serverFilter) filterDueAt = now + filterAfter;
         if (fault === 'choice-forgotten-on-filter') period = PERIOD;
         if (fault === 'filter-ends-pause') paused = false;
         break;
@@ -334,11 +376,15 @@ export function runVector(
   const shownRows = listReplaced ? [] : rows;
   const matching = (all: readonly string[], text: string) => all.filter((id) => id.includes(text)).join();
   const silentlyHidden = fault === 'silent-hides-failure' && vector.steps[0].staleness === 'silent';
+  const shownAs = (age: number) => (showsMinutes ? Math.floor(age / 60) : age);
+  const timeAgrees = saidAge !== null && shownAs(saidAge) === shownAs(now - trueReadAt);
+  look();
   const observed: Record<string, unknown> = {
     amount: hidden() ? null : amount,
     oldDataShown: amount !== null || rows.length > 0,
     saysRemoved: removed,
-    readTimeTrue: !silentlyHidden && saidAge === now - trueReadAt,
+    readTimeTrue: !silentlyHidden && timeAgrees,
+    goneDataShownAgain: shownAgain,
     saysNotRefreshed: fault !== 'failure-never-said' && !silentlyHidden && (failing || textStuck),
     rowOneInView: shownRows.slice(offset, offset + ROWS_IN_VIEW).includes('1'),
     // The rows on the page against the server's records that match.
@@ -373,16 +419,21 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
     'removal-late': ['oldDataShown', 'saysRemoved'],
   },
   'said/refused-data-stays-away': {
-    'refusal-forgotten': ['oldDataShown'],
+    'refusal-forgotten': ['oldDataShown', 'goneDataShownAgain'],
+    'removed-flashes-back': ['goneDataShownAgain'],
   },
   'said/gone-data-stays-away': {
-    'gone-forgotten': ['oldDataShown'],
+    'gone-forgotten': ['oldDataShown', 'goneDataShownAgain'],
+    'removed-flashes-back': ['goneDataShownAgain'],
   },
   'said/failure-keeps-data-and-time': {
     'failure-clears': ['amount'],
     'failure-drops-other-rows': ['rowsMatchFilter'],
-    'failed-read-takes-the-time': ['readTimeTrue'],
     'failure-never-said': ['saysNotRefreshed'],
+  },
+  'said/failure-keeps-the-time': {
+    'failed-read-takes-the-time': ['readTimeTrue'],
+    'first-failed-read-takes-the-time': ['readTimeTrue'],
   },
   'said/failure-keeps-data-and-time-with-silent': {
     'failure-clears': ['amount'],
@@ -402,8 +453,11 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
   },
   'push/lost-connection-is-a-failure': {
     'failure-clears': ['amount'],
-    'lost-connection-unnoticed': ['readTimeTrue', 'saysNotRefreshed'],
+    'lost-connection-unnoticed': ['saysNotRefreshed'],
     'lost-noticed-late': ['saysNotRefreshed'],
+  },
+  'push/lost-connection-keeps-the-time': {
+    'lost-connection-unnoticed': ['readTimeTrue', 'saysNotRefreshed'],
   },
   'pause/control-on-a-timer-page': {
     'no-control': ['controlInSight'],
@@ -428,6 +482,8 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
     'refresh-ends-pause': ['saysPaused'],
   },
   'pause/stays-paused-after-a-refresh-by-hand': {
+    'hand-starts-late': ['amount'],
+    'hand-ends-late': ['amount'],
     'refresh-ends-pause': ['amount', 'saysPaused'],
   },
   'pause/holds-through-a-filter': {
@@ -443,6 +499,8 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
     'pause-not-said': ['saysPaused'],
   },
   'pause/block-can-be-refreshed-by-hand': {
+    'hand-starts-late': ['amount'],
+    'hand-ends-late': ['amount'],
     'no-refresh-while-paused': ['amount'],
   },
   'frequency/choice-changes-the-reading': {
@@ -522,6 +580,8 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
     'hand-said-wrong-kind': ['announcedResult'],
   },
   'frequency/refresh-by-hand-reads-at-the-choice': {
+    'hand-starts-late': ['amount'],
+    'hand-ends-late': ['amount'],
     'hand-reads-nothing': ['amount'],
   },
   'push/pushed-change-is-drawn': {
@@ -586,15 +646,21 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
     'pause-not-said': ['saysPaused'],
   },
   'quiet/refresh-by-hand-at-a-chosen-frequency': {
+    'hand-starts-late': ['announced', 'announcedResult'],
+    'hand-ends-late': ['announced', 'announcedResult'],
     'hand-result-silent': ['announced', 'announcedResult'],
     'hand-said-wrong-kind': ['announcedResult'],
   },
   'quiet/failing-again-by-hand-at-a-chosen-frequency': {
+    'hand-starts-late': ['announced', 'announcedResult'],
+    'hand-ends-late': ['announced', 'announcedResult'],
     'repeat-failure-silent': ['announced', 'announcedResult'],
     'hand-said-wrong-kind': ['announcedResult'],
   },
   'block/failure-keeps-the-value-hidden': {
-    'failure-restores-blocked': ['amount'],
+    'failure-restores-blocked': ['amount', 'goneDataShownAgain'],
+    'failure-entry-restores-blocked': ['amount', 'goneDataShownAgain'],
+    'failure-flashes-blocked': ['goneDataShownAgain'],
     'failure-never-said': ['saysNotRefreshed'],
   },
 };

@@ -29,11 +29,19 @@ const rightPages: SampleOptions[] = [
   { saidWithin: 7, retryFor: 6, announceDelay: 1, answersAfter: 4 },
   { saidWithin: 0, handWithin: 0 },
   { saidWithin: 0, holdsWhileFiltering: true },
+  { saidWithin: 0, serverFilter: true, filterAfter: 2 },
+  { saidWithin: 60, serverFilter: true, filterAfter: 5 },
+  { saidWithin: 0, showsMinutes: true },
+  { saidWithin: 60, retryFor: 60, showsMinutes: true },
   {
     saidWithin: 7, retryFor: 7, slowestEvery: 120, lostNoticedAfter: 30, announceDelay: 1, answersAfter: 5,
     serverFilter: true, readsWhilePaused: true, readsOnReturn: true, readsOnChoose: true,
+    filterAfter: 2, showsMinutes: true,
   },
 ];
+
+/** The faulty samples are made from these pages: the plain one, times in minutes, and a slow filter. */
+const faultyFrom: SampleOptions[] = [{}, { showsMinutes: true }, { serverFilter: true, filterAfter: 5 }];
 
 describe('query-refresh conformance vectors', () => {
   it('the suite is well-formed', () => {
@@ -63,12 +71,14 @@ describe('query-refresh conformance vectors', () => {
 
     it(`${short(vector.id)}: each faulty sample breaks its own keys, at both ends of the declared time`, () => {
       for (const [fault, keys] of Object.entries(faultsFor[short(vector.id)])) {
-        for (const saidWithin of [0, 60]) {
-          const got = runVector(vector, fault as Fault, { saidWithin });
-          const broken = vector.observeVia.filter(
-            (key) => JSON.stringify(got[key]) !== JSON.stringify(vector.expect[key]),
-          );
-          expect(broken.sort(), `${fault} ${saidWithin}`).toEqual([...keys!].sort());
+        for (const page of faultyFrom) {
+          for (const saidWithin of [0, 60]) {
+            const got = runVector(vector, fault as Fault, { ...page, saidWithin });
+            const broken = vector.observeVia.filter(
+              (key) => JSON.stringify(got[key]) !== JSON.stringify(vector.expect[key]),
+            );
+            expect(broken.sort(), `${fault} ${saidWithin} ${JSON.stringify(page)}`).toEqual([...keys!].sort());
+          }
         }
       }
     });
