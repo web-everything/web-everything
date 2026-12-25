@@ -3,9 +3,7 @@ bornAs: xjsj7pg
 kind: story
 size: 3
 parent: "3718"
-status: closed
-closedReason: obsolete
-dateClosed: "2026-12-24"
+status: open
 relatedTo: ["3612", "3438", "3720"]
 scope: ["we:scripts/operations/review-dispatch.mjs", "we:scripts/conveyor/reconcile-fix-dispatch.mjs", "we:scripts/lib/lane-concurrency.mjs", "we:skills-src/conveyor/runner.mjs"]
 dateOpened: "2026-09-19"
@@ -47,6 +45,6 @@ The units budget and the kind weights this card's finding asks `review-dispatch`
 - **Stuck sessions eat the budget.** On 2026-09-23/24 the plateau-app pool sat at 14/14 held, largely by review sessions stuck `blocked` (#3951). A ceiling that counts them as live work starves new dispatch, and a ceiling that ignores them over-admits. Count a session whose transcript has not moved for longer than the stale threshold (the `transcriptAgeS` field added to #3932) separately, report it as `held-by-stale`, and let the reaper (#3721, #3624) free it. Do not silently drop it from the count.
 - **Machine load (operator proposal 7).** The load-aware part is owned by #3807 (tracked budget), #3808 (capacity review) and #3611 (adaptive admission). This card only needs to read the one resolver; no second load rule here.
 
-## Closed 2026-12-24 (backlog review)
+## Reopened 2026-12-24 (check after review)
 
-Replaced by the review daemon's live-round cap (we:scripts/settings/review-concurrency.json); the operator's per-lane-type weights stay in open item 3800.
+Reopened: the cited cap covers review rounds only. It does not give review and fix dispatch the shared ceiling this card requires.

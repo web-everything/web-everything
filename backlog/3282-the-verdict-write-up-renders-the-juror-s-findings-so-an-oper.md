@@ -94,7 +94,7 @@ if (control.resume && Object.keys(raw).length) {
 Fired, not read:
 
 ```
-$ node we:scripts/operations/run.mjs review-pr --resume=nonexistent-run --answer=changes --actor=someone
+$ node scripts/operations/run.mjs review-pr --resume=nonexistent-run --answer=changes --actor=someone
 error: a --resume carries no input: the run record already holds it. Drop the input flags.
 ```
 
