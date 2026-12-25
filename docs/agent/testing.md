@@ -6685,6 +6685,12 @@ Every tracked test file must be run by a suite of CI, or be named with a reason 
 line that declares a case among the files the check reads: JS and TS files, files inside `__tests__/`, and files with
 `.test.`, `.spec.` or `.tests.` in the path. Markdown outside `__tests__/` is not a test file. Links are not read (one
 with a test name counts by its name), and neither are other files.
+A `via` entry requires a top-level side-effect import (`import './cases.test.mjs'`) in the file a suite runs.
+Imports with bindings receive no credit: the TypeScript runner can erase unused values as well as types.
+The inventory also checks that each counted suite has its command in `.github/workflows/ci.yml` or
+`live-tests.yml`, with neither the job nor step set to `if: false` (including `${{ false }}`). It checks the
+package script's runner/config too. This is a contract for the current commands, not a shell or Actions
+expression evaluator; reviewers still compare changes to other conditions and shell control flow.
 A line in `removed-tests.json` does not stand in for that. `null` has to work while the old path is still
 timed: the bot measures `main` and drops a timing only after the deletion has landed.
 
@@ -6694,6 +6700,10 @@ follow-up work (#8760).
 
 The inventory check's named regressions in `scripts/ci/__tests__/shard-assign.test.mjs` pin these guarantees:
 `via import syntax` rejects apparent imports in templates and type-only declarations;
+`via imports survive the runner transformation` runs TypeScript wrappers with the actual unit runner config
+and checks registration through side-effect, unused default, named, namespace, and mixed type/value imports;
+`inventory suites have enabled workflow commands` checks both workflow files and refuses missing steps,
+replacement commands, disabled jobs/steps, unexecuted command arrays, and changed package scripts;
 `matches NOT_RUN paths case-sensitively` rejects a stale entry and reports the differently cased test as unaccounted for;
 `timing discovery requires exact path case` checks suite selection, removal entries and replacement paths.
 `reads the list only as a plain bounded file, with a plain refusal` and

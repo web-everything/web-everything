@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import micromatch from 'micromatch';
 import ts from 'typescript';
+import yaml from 'js-yaml';
 import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT } from '../shard-assign.mjs';
 import { validateNoDuplicateManifestKeys } from '../../check-standards-rules.mjs';
 import { listAllSoakFiles } from '../../conveyor/soak/shard-files.mjs';
@@ -229,7 +230,7 @@ const NOT_RUN = [
   { file: 'scripts/lib/__tests__/verdict-ledger-store-conformance.mjs', reason: 'helper of listed tests' },
 ];
 
-/** Does the file at `from` have a top-level runtime import declaration that leads to `file`? */
+/** Require a side-effect import: runners may erase unused value bindings as well as types. */
 function imports(root, from, file) {
   if (!onDisk(root, from)?.isFile()) return false;
   const source = ts.createSourceFile(from, readFileSync(join(root, from), 'utf8'), ts.ScriptTarget.Latest);
@@ -237,11 +238,7 @@ function imports(root, from, file) {
   if (source.parseDiagnostics.length) return false;
   return source.statements.some((node) => {
     if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) return false;
-    const clause = node.importClause;
-    if (clause?.isTypeOnly) return false;
-    const bindings = clause?.namedBindings;
-    if (!clause?.name && bindings && ts.isNamedImports(bindings)
-      && bindings.elements.length && bindings.elements.every((element) => element.isTypeOnly)) return false;
+    if (node.importClause) return false;
     const path = node.moduleSpecifier.text;
     return path.startsWith('.') && join(root, dirname(from), path) === join(root, file);
   });
@@ -282,6 +279,47 @@ async function ciBrowserTestFiles(files) {
   ];
 }
 
+// Keep the inventory's discoveries linked to CI execution, including both unit groups.
+// These are command contracts, not an interpreter for arbitrary shell or Actions expressions.
+const CI_SUITE_STEPS = [
+  { workflow: 'ci.yml', job: 'test-shard', step: 'covered', script: 'test:coverage:shard', array: true,
+    command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --coverage --coverage.reporter=json --coverage.thresholds.lines=0 --coverage.thresholds.functions=0 --coverage.thresholds.branches=0 --coverage.thresholds.statements=0' },
+  { workflow: 'ci.yml', job: 'test-shard', step: 'nocov', script: 'test:unit', array: true,
+    command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run' },
+  { workflow: 'ci.yml', job: 'integration-part', step: 'suite', script: 'test:integration:vitest', array: true,
+    command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --config vitest.integration.config.ts' },
+  { workflow: 'ci.yml', job: 'soak-shard', step: 'suite', script: 'test:soak:shard', array: true,
+    command: 'node scripts/readiness/heavy-admission.mjs run -- node scripts/conveyor/soak/run-shard.mjs' },
+  { workflow: 'ci.yml', job: 'smoke', step: 'Interaction lane', script: 'test:interaction',
+    command: 'node scripts/readiness/heavy-admission.mjs run -- playwright test --project=interaction' },
+  { workflow: 'ci.yml', job: 'smoke', step: 'Rendered content and accessibility',
+    command: 'node scripts/readiness/heavy-admission.mjs run -- node node_modules/@playwright/test/cli.js test --config=tests/content/playwright.config.ts' },
+  { workflow: 'live-tests.yml', job: 'live', step: 'live', script: 'test:live',
+    command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --config vitest.live.config.ts',
+    run: 'npm run test:live -- --reporter=default 2>&1 | tee live-tests.log; exit ${PIPESTATUS[0]}' },
+];
+
+function ciWorkflows(root = REPO_ROOT) {
+  return Object.fromEntries(['ci.yml', 'live-tests.yml'].map((file) =>
+    [file, yaml.safeLoad(readFileSync(join(root, '.github/workflows', file), 'utf8'))]));
+}
+
+function ciWorkflowProblems(workflows = ciWorkflows(), scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts) {
+  const disabled = (condition) => condition === false || /^(?:false|\$\{\{\s*false\s*\}\})$/i.test(String(condition).trim());
+  return CI_SUITE_STEPS.flatMap((suite) => {
+    const job = workflows[suite.workflow]?.jobs?.[suite.job];
+    const step = job?.steps?.find((step) => (step.id ?? step.name) === suite.step);
+    const run = step?.run?.trim() ?? '';
+    const hasCommand = suite.array
+      ? run.split('\n').some((line) => line.trim().startsWith(`test_args=(npm run ${suite.script} -- `))
+        && /^\s*"\$\{test_args\[@\]\}"(?:\s|$)/m.test(run)
+      : run === (suite.run ?? (suite.script ? `npm run ${suite.script}` : suite.command));
+    return job && step && !disabled(job.if) && !disabled(step.if) && hasCommand
+      && (!suite.script || scripts?.[suite.script] === suite.command) ? []
+      : [`${suite.workflow}:${suite.job}:${suite.step}: inventory suite needs its enabled CI command; restore the step and package script or update suite accounting`];
+  });
+}
+
 describe('shard-assign — persisted unit timing freshness', () => {
   // Discovery is made once and shared by the two checks of the committed tree.
   let blocking;
@@ -298,6 +336,7 @@ describe('shard-assign — persisted unit timing freshness', () => {
   }, 30_000);
 
   it('every test file is run by a suite of CI or has an entry in NOT_RUN', async () => {
+    expect(ciWorkflowProblems()).toEqual([]);
     const files = testFiles(trackedFiles(REPO_ROOT));
     const run = new Set([
       ...(await blockingSuites()).flat(),
@@ -491,6 +530,47 @@ describe('shard-assign — persisted unit timing freshness', () => {
       }
     };
 
+    it('via imports survive the runner transformation', () => {
+      const root = mkdtempSync(join(tmpdir(), 'shard-via-runner-'));
+      try {
+        symlinkSync(join(REPO_ROOT, 'node_modules'), join(root, 'node_modules'), 'dir');
+        writeFileSync(join(root, 'package.json'), '{"type":"module"}');
+        writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ extends: join(REPO_ROOT, 'tsconfig.json') }));
+        writeFileSync(join(root, 'vitest.config.mts'), `import config from ${JSON.stringify(join(REPO_ROOT, 'vitest.config.ts'))};
+export default { ...config, test: { ...config.test, root: ${JSON.stringify(root)}, include: ['*.test.ts'],
+  setupFiles: [], globalSetup: [], environment: 'node', reporters: ['json'], pool: 'forks',
+  poolOptions: { forks: { singleFork: true } } } };`);
+        const forms = [
+          ['side-effect', "import './cases-SUFFIX.ts';"],
+          ['default', "import value from './cases-SUFFIX.ts';"],
+          ['named', "import { value } from './cases-SUFFIX.ts';"],
+          ['namespace', "import * as cases from './cases-SUFFIX.ts';"],
+          ['mixed-type', "import { type Case, value } from './cases-SUFFIX.ts';"],
+        ];
+        for (const [name, template] of forms) {
+          writeFileSync(join(root, `cases-${name}.ts`), `import { it } from 'vitest';
+export default 1; export const value = 1; export type Case = string;
+it('registered through ${name}', () => {});`);
+          writeFileSync(join(root, `${name}.test.ts`), `${template.replace('SUFFIX', name)}
+import { it } from 'vitest'; it('wrapper loaded', () => {});`);
+        }
+        const child = spawnSync(process.execPath, [join(REPO_ROOT, 'node_modules/vitest/vitest.mjs'), 'run',
+          '--config', join(root, 'vitest.config.mts')], { cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 });
+        expect(child.status, child.stdout + child.stderr).toBe(0);
+        const report = JSON.parse(child.stdout);
+        for (const [name] of forms) {
+          const registered = report.testResults.find((file) => file.name === join(root, `${name}.test.ts`))
+            .assertionResults.some((test) => test.title === `registered through ${name}`);
+          expect(registered, name).toBe(name === 'side-effect');
+          const problems = notRunProblems([`cases-${name}.ts`], new Set([`${name}.test.ts`]),
+            [{ file: `cases-${name}.ts`, via: `${name}.test.ts`, reason: 'wrapper' }], root);
+          expect(problems.length === 0, `${name}: via credit must imply test registration`).toBe(registered);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 45_000);
+
     it.each([
       ['multiline template', "const text = `\nimport '../lib.test.mjs';\n`;"],
       ['tagged template', "const text = String.raw`\nimport '../lib.test.mjs';\n`;"],
@@ -502,6 +582,11 @@ describe('shard-assign — persisted unit timing freshness', () => {
       ['uncalled dynamic import', "function later() {\nimport('../lib.test.mjs');\n}"],
       ['type-only declaration', "import type { Case } from '../lib.test.mjs';"],
       ['type-only specifier', "import { type Case } from '../lib.test.mjs';"],
+      ['unused named value', "import {\n  value\n} from '../lib.test.mjs';"],
+      ['unused default value', "import value from '../lib.test.mjs';"],
+      ['unused namespace', "import * as cases from '../lib.test.mjs';"],
+      ['mixed type and value', "import { type Case, value } from '../lib.test.mjs';"],
+      ['empty binding', "import {} from '../lib.test.mjs';"],
       ['malformed source', "import '../lib.test.mjs';\nconst broken = `unterminated"],
     ])('rejects apparent imports in %s', (_, content) => {
       expect(check(content)).toEqual([
@@ -511,10 +596,6 @@ describe('shard-assign — persisted unit timing freshness', () => {
 
     it.each([
       "const text = `\nimport '../other.test.mjs';\n`;\nimport '../lib.test.mjs';",
-      "import {\n  value\n} from '../lib.test.mjs';",
-      "import value from '../lib.test.mjs';",
-      "import * as cases from '../lib.test.mjs';",
-      "import { type Case, value } from '../lib.test.mjs';",
       "import '../lib\\u002etest.mjs';",
     ])('accepts a real static import: %s', (content) => {
       expect(check(content)).toEqual([]);
@@ -525,6 +606,58 @@ describe('shard-assign — persisted unit timing freshness', () => {
     const specs = ['tests/content/a.spec.ts', 'tests/interaction/a.spec.ts'];
     const others = ['blocks/x/__tests__/a.spec.ts', 'tests/a11y/a.spec.ts', 'tests/smoke/a.spec.ts', 'tests/visual/a.spec.ts'];
     expect((await ciBrowserTestFiles([...specs, ...others])).sort()).toEqual(specs);
+  });
+
+  describe('inventory suites have enabled workflow commands', () => {
+    const scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts;
+    it('links every counted suite to ci.yml or live-tests.yml and its package command', () => {
+      expect(ciWorkflowProblems(ciWorkflows(), scripts)).toEqual([]);
+    });
+
+    it.each(CI_SUITE_STEPS)('refuses missing, disabled or replaced execution for $workflow:$job:$step', (suite) => {
+      const original = ciWorkflows();
+      const mutations = [
+        ['missing workflow', (workflows) => { delete workflows[suite.workflow]; }],
+        ['missing job', (workflows) => { delete workflows[suite.workflow].jobs[suite.job]; }],
+        ['missing step', (_workflows, job, step) => { job.steps.splice(job.steps.indexOf(step), 1); }],
+        ['renamed step', (_workflows, _job, step) => { step.name = 'renamed'; step.id = 'renamed'; }],
+        ['replaced command', (_workflows, _job, step) => { step.run = 'true'; }],
+        ['commented command', (_workflows, _job, step) => { step.run = step.run.split('\n').map((line) => `# ${line}`).join('\n'); }],
+        ...[false, 'false', '${{ false }}', '${{\n false\n}}'].flatMap((condition) => [
+          [`disabled job ${JSON.stringify(condition)}`, (_workflows, job) => { job.if = condition; }],
+          [`disabled step ${JSON.stringify(condition)}`, (_workflows, _job, step) => { step.if = condition; }],
+        ]),
+      ];
+      if (suite.array) mutations.push(['unexecuted argument array', (_workflows, _job, step) => {
+        step.run = step.run.replace(/^\s*"\$\{test_args\[@\]\}".*$/m, 'true');
+      }]);
+      for (const [variant, mutate] of mutations) {
+        const workflows = structuredClone(original);
+        const job = workflows[suite.workflow].jobs[suite.job];
+        const step = job.steps.find((step) => (step.id ?? step.name) === suite.step);
+        mutate(workflows, job, step);
+        expect(ciWorkflowProblems(workflows, scripts), variant)
+          .toEqual(expect.arrayContaining([expect.stringContaining(`${suite.workflow}:${suite.job}:${suite.step}:`)]));
+      }
+      if (suite.script) {
+        expect(ciWorkflowProblems(original, { ...scripts, [suite.script]: 'true' }))
+          .toEqual(expect.arrayContaining([expect.stringContaining(`${suite.workflow}:${suite.job}:${suite.step}:`)]));
+      }
+    });
+
+    it('refuses unreadable or malformed workflow evidence', () => {
+      const root = mkdtempSync(join(tmpdir(), 'shard-workflows-'));
+      try {
+        expect(() => ciWorkflows(root)).toThrow(/ENOENT/);
+        mkdirSync(join(root, '.github/workflows'), { recursive: true });
+        writeFileSync(join(root, '.github/workflows/ci.yml'), 'jobs: [');
+        expect(() => ciWorkflows(root)).toThrow();
+        writeFileSync(join(root, '.github/workflows/ci.yml'), 'jobs: {}');
+        expect(() => ciWorkflows(root)).toThrow(/ENOENT/); // live-tests.yml is required too.
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 
   it('keeps of one folder only the files its config matches and does not ignore', async () => {
