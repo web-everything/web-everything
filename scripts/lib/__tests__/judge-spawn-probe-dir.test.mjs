@@ -286,6 +286,26 @@ describe('PR-bound juror probe directories', () => {
       }
       expect(fs.existsSync(tree('app'))).toBe(false);
     });
+    it('an interrupted copy cannot be promoted by a later successful copy attempt', () => {
+      const before = snapshot(checkout);
+      // Model cp reporting failure after leaving files behind, without relying on file permissions.
+      expect(sh(`cp() { command cp "$@" && return 1; }; ${make}`).status).not.toBe(0);
+      expect(fs.existsSync(join(temp, 'tree.part', 'app.mjs'))).toBe(true);
+      expect(fs.existsSync(tree())).toBe(false);
+      expect(sh(make).status).not.toBe(0);
+      expect(sh(settle).status).not.toBe(0);
+      expect(fs.existsSync(tree())).toBe(false);
+      expect(snapshot(checkout)).toEqual(before);
+    });
+    it.each(['directory', 'file', 'dangling link'])('a pre-existing staging %s refuses copying', (kind) => {
+      const part = join(temp, 'tree.part');
+      if (kind === 'directory') mkdirSync(part);
+      else if (kind === 'file') writeFileSync(part, 'unfinished');
+      else fs.symlinkSync(join(temp, 'missing'), part);
+      expect(sh(make).status).not.toBe(0);
+      expect(fs.existsSync(tree())).toBe(false);
+      expect(fs.lstatSync(part)).toBeDefined();
+    });
     // Root reads every file, so no copy can be made to fail that way.
     it.skipIf(process.getuid?.() === 0)('a failed copy is not used: the line fails and the rule says so', () => {
       writeFileSync(join(checkout, 'node_modules', 'locked'), 'x', { mode: 0 });
