@@ -45,3 +45,34 @@ it('the diagnostics subdirectory is not a live-job record or incomplete listing'
   expect(rows).toEqual([]);
   expect(rows).not.toHaveProperty('incomplete');
 });
+
+it("a running review's own side files are neither jobs nor damaged records", () => {
+  readdirSync.mockReturnValueOnce(['review-7.json', 'review-7.spec-red-team.read.json', 'review-7.spec-red-team.pass.json',
+    'review-pa-338.spec-seats.read.json', 'review-pa-338.spec-seats.pass.json']);
+  readFileSync.mockImplementationOnce(() => JSON.stringify({ slug: 'review-7', pid: 123, pr: 7 }));
+  for (let i = 0; i < 2; i++) {
+    readFileSync.mockImplementationOnce(() => JSON.stringify({ pr: 7, read: {}, repo: 'o/r', runId: 'review-pr-1' }));
+    readFileSync.mockImplementationOnce(() => JSON.stringify({ rev: 'a', status: 'speculated' }));
+  }
+  const rows = listReviewJobAgents({ dir: 'fixture', isAlive: () => true, readOnly: true });
+  expect(rows.map(row => row.name)).toEqual(['review-7']);
+  expect(rows).not.toHaveProperty('incomplete');
+});
+it('a job record under the name of a side file is still listed', () => {
+  const slug = 'review-7.spec-red-team.read';
+  readdirSync.mockReturnValueOnce([`${slug}.json`]);
+  readFileSync.mockImplementationOnce(() => JSON.stringify({ slug, pid: 123, pr: 7 }));
+  expect(listReviewJobAgents({ dir: 'fixture', isAlive: () => true, readOnly: true }).map(row => row.name)).toEqual([slug]);
+});
+it.each([
+  ...['{', '{}', '[]', 'true', '42', '"damaged"', '{"status":"speculated"}'].map(text => ['review-7.spec-red-team.read.json', text]),
+  ...['{}', '{"status":""}', '{"runId":"review-pr-1"}'].map(text => ['review-7.spec-seats.pass.json', text]),
+  ['review-7.spec-seats.pass.json', JSON.stringify({ pid: -1, status: 'speculated' })],
+  ['review-7.spec-seats.pass.json', JSON.stringify({ slug: 'review-7', status: 'speculated' })],
+  ...['review-7.spec-red-team.json', 'review-7.spec-other.pass.json', 'review-7.pass.json', 'other-7.spec-seats.pass.json']
+    .map(name => [name, JSON.stringify({ status: 'speculated' })]),
+])('a damaged side file or another file without a process (%s, %s) marks the listing incomplete', (name, text) => {
+  readdirSync.mockReturnValueOnce([name]);
+  readFileSync.mockImplementationOnce(() => text);
+  expect(listReviewJobAgents({ dir: 'fixture', isAlive: () => true, readOnly: true }).incomplete).toEqual(['review-job-unreadable']);
+});

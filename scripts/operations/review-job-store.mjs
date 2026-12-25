@@ -39,6 +39,16 @@ export function reviewJobsDir(env = process.env, root = REPO_ROOT) {
 }
 
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const REVIEW_JOB_SIDECAR_RE = /^review-(?:[a-z]+-)?\d+\.spec-(?:red-team|seats)\.(read|pass)\.json$/;
+/** What a running review job keeps beside its own record (`review-job.mjs`: the early red team's and the added seats'
+ * read and pass). It names neither a job nor a process: counted as a damaged record, any running review made the whole
+ * listing incomplete. The name alone excuses nothing: a read must carry its run, a pass its status. */
+function isReviewJobSidecar(name, rec) {
+  const kind = REVIEW_JOB_SIDECAR_RE.exec(name)?.[1];
+  if (!kind || !rec || typeof rec !== 'object' || Array.isArray(rec) || Object.hasOwn(rec, 'slug') || Object.hasOwn(rec, 'pid')) return false;
+  const mark = kind === 'read' ? rec.runId : rec.status;
+  return typeof mark === 'string' && mark.trim().length > 0;
+}
 function assertSlug(slug) {
   if (!SLUG_RE.test(String(slug ?? ''))) throw new TypeError(`review-job: invalid job slug ${JSON.stringify(slug)}`);
 }
@@ -116,6 +126,7 @@ export function listReviewJobAgents({ dir = reviewJobsDir(), isAlive = pidAlive,
   for (const name of names) {
     const slug = name.slice(0, -'.json'.length);
     const rec = SLUG_RE.test(slug) ? readJobRecord(slug, dir) : null;
+    if (isReviewJobSidecar(name, rec)) continue;
     if (!rec || rec.slug !== slug || !Number.isInteger(rec.pid) || rec.pid <= 0) { incomplete.push('review-job-unreadable'); continue; }
     let alive;
     try { alive = isAlive(rec.pid); } catch { /* Unknown liveness is incomplete evidence. */ }
