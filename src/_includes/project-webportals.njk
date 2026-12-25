@@ -156,7 +156,11 @@ html`
 {{ pc.standardSection('id="concept"') }}
   <h3 id="the-concept">How Web Portals Works</h3>
   <p>
-    Web Portals uses a <code>&lt;template is="portal"&gt;</code> directive (via <a href="/projects/webdirectives/">Web Directives</a>) that renders content at a target DOM location while maintaining logical relationships:
+    Web Portals uses a <code>&lt;template type="portal"&gt;</code> directive (via <a href="/projects/webdirectives/">Web Directives</a>) that renders content at a target DOM location while maintaining logical relationships. <code>target</code> is the id of the element to render into:
+  </p>
+  <p class="text-sm">
+    The HTML samples show what Frontier UI reads. Frontier UI has no <code>&lt;Portal&gt;</code> component: the JSX and
+    template-string tabs are proposals.
   </p>
   <ul>
     <li><strong>Context Preservation:</strong> Portaled content queries contexts from its <em>logical</em> ancestors via <a href="/projects/webcontexts/">Web Contexts</a>, not its physical DOM location.</li>
@@ -172,11 +176,11 @@ html`
   <main>
     <article-view>
       <!-- Article is deeply nested, but contributes to sidebar -->
-      <template is="portal" target="#sidebar-content">
+      <template type="portal" target="sidebar-content">
         <nav class="table-of-contents">
           <!-- Accesses article's headings context -->
           <h3>In this article</h3>
-          <template is="for-each" items="headings">
+          <template type="for-each" items="headings">
             <a href="#{{ id }}" data-bind="text"></a>
           </template>
         </nav>
@@ -403,7 +407,7 @@ customElements.define('portal-outlet', PortalOutlet);
   <ul style="font-size: 0.9rem; color: var(--color-text-muted); margin-top: 1rem;">
     <li><strong>Ordering:</strong> Multiple portals to the same outlet append in attachment order (like Vue)</li>
     <li><strong>Top Layer Integration:</strong> Can be combined with <code>popover</code> attribute for automatic top-layer rendering</li>
-    <li><strong>Named outlets:</strong> Target by ID, CSS selector, or direct reference</li>
+    <li><strong>Named outlets:</strong> Target by ID. A CSS selector or a direct reference is not built.</li>
   </ul>
 
   <h4 id="primitive-4" style="margin-top: 2rem;">4. Focus containment — composed, not owned</h4>
@@ -415,47 +419,34 @@ customElements.define('portal-outlet', PortalOutlet);
 
   <h4 id="primitive-5" style="margin-top: 2rem;">5. The Portal Directive</h4>
   <p>
-    The high-level API using <a href="/projects/webdirectives/">CustomTemplateDirective</a>. This is what developers typically interact with.
+    The high-level API is a <a href="/projects/webdirectives/#directive-on-a-template">CustomTemplateType</a>. Frontier UI ships it as <code>PortalDirective</code>; you register it, you do not write it.
   </p>
   {% highlight "typescript" %}
-class PortalDirective extends CustomTemplateDirective {
+class PortalDirective extends CustomTemplateType {
   static observedAttributes = ['target', 'disabled', 'required'];
 
-  // The target outlet (selector, element reference, or 'body')
-  target: string | Element = 'body';
+  get target(): string;    // id of the outlet element
+  get disabled(): boolean; // content is rendered in place, after the template
+  get required(): boolean; // a missing outlet throws at once instead of waiting
 
-  // Disable the portal (content stays in place)
-  disabled: boolean = false;
-
-  // Fail-fast: throw synchronously in connectedCallback if the target is absent,
-  // instead of the deferred-by-default attach-or-observe behavior. (ratified #1000, Fork 4)
-  required: boolean = false;
-
-  // The rendered content
-  readonly content: DocumentFragment | null;
-
-  // Lifecycle
   connectedCallback(): void {
-    // 1. Resolve target outlet (deferred-by-default — ratified #1000, Fork 4):
-    //      present -> attach immediately;
-    //      absent  -> observe via the shared root InjectorRoot MutationObserver and attach
-    //                 when it appears. An unresolved target is warned at a STRUCTURAL trigger
-    //                 (DOMContentLoaded on initial load, or one requestAnimationFrame after a
-    //                 post-load connection) — never a wall-clock timeout. `required` instead
-    //                 throws synchronously here.
-    // 2. Instantiate template content
-    // 3. Set logicalParent on content root to this directive's parent (the declaration element)
-    // 4. Append content to target
-    // 5. Set up event proxying (logical retarget host = this declaration element — Fork 2)
+    // 1. Find the outlet by id. Absent: wait for it with one shared MutationObserver,
+    //    and warn if it has not appeared at DOMContentLoaded (or one frame later).
+    // 2. Move the template's content into the outlet (the content is moved, not copied).
+    // 3. Set logicalParent on each moved element to the template, for context and events.
   }
 
   disconnectedCallback(): void {
-    // 1. Remove content from target
-    // 2. Clean up event listeners (incl. the deferred-resolution observer subscription)
+    // Move the content back into the template and drop the logical links.
   }
 }
+  {% endhighlight %}
+  {% highlight "javascript" %}
+import { registerPortal, applyPatches } from '@frontierui/plugs/webportals';
 
-customElements.define('portal', PortalDirective, { extends: 'template' });
+applyPatches(); // logical tree, logical events, <portal-outlet>
+registerPortal(window.customTemplateTypes); // the registry that bootstrap creates
+window.customTemplateTypes.upgrade(document.body);
   {% endhighlight %}
 
   <p style="margin-top: 1.5rem;">Usage example:</p>
@@ -463,7 +454,7 @@ customElements.define('portal', PortalDirective, { extends: 'template' });
 {% highlight "html" %}
 <!-- Usage: content renders to #modals but maintains logical context -->
 <my-widget>
-  <template is="portal" target="#modals">
+  <template type="portal" target="modals">
     <dialog class="widget-modal">
       <!-- Focus trap/restore via the Focus Containment Intent (dialog.showModal), not a portal primitive -->
       <!-- Full access to my-widget's contexts and injectors -->
@@ -528,7 +519,7 @@ html`
   </p>
 {% highlight "html" %}
 <my-menu-trigger>
-  <template is="portal" target="#popovers">
+  <template type="portal" target="popovers">
     <div popover id="my-menu" anchor="menu-trigger">
       <!-- In top layer + light dismiss from popover -->
       <!-- Context from my-menu-trigger via Web Contexts -->
@@ -546,7 +537,7 @@ html`
   </p>
 {% highlight "html" %}
 <my-form>
-  <template is="portal" target="#dialogs">
+  <template type="portal" target="dialogs">
     <dialog id="confirm-dialog">
       <!-- Native modal behavior, focus trap, ESC to close -->
       <!-- Context from my-form via Web Contexts -->
@@ -575,7 +566,7 @@ html`
 
 <data-cell>
   <span anchor-name="--tooltip-anchor" data-bind="value"></span>
-  <template is="portal" target="#tooltips">
+  <template type="portal" target="tooltips">
     <div class="tooltip-content" popover="hint">
       <!-- Positioned via anchor, in top layer via popover -->
       <!-- Context from data-cell via Web Contexts -->
@@ -618,10 +609,10 @@ html`
   {{ formatSelector("nested-portals") }}
 {% highlight "html" %}
 <app-root>
-  <template is="portal" target="#modals">
+  <template type="portal" target="modals">
     <div class="modal">
       <!-- Logical parent: app-root -->
-      <template is="portal" target="#tooltips">
+      <template type="portal" target="tooltips">
         <div class="tooltip">
           <!-- Logical parent chain: modal → app-root -->
           <!-- Can access contexts from both! -->
@@ -676,7 +667,8 @@ html`
   {{ formatSelector("conditional-portal") }}
 {% highlight "html" %}
 <!-- Mobile: render inline. Desktop: portal to sidebar -->
-<template is="portal" target="#sidebar" disabled="{{ isMobile }}">
+<!-- The attribute being present turns the portal off, whatever its value -->
+<template type="portal" target="sidebar" disabled>
   <nav class="table-of-contents">
     <!-- Same content, different render location based on viewport -->
   </nav>
@@ -718,8 +710,8 @@ html`
 {% highlight "html" %}
 <notification-manager>
   <!-- Each notification portals to the same outlet -->
-  <template is="for-each" items="notifications">
-    <template is="portal" target="#notification-area">
+  <template type="for-each" items="notifications">
+    <template type="portal" target="notification-area">
       <div class="notification" data-bind="message"></div>
     </template>
   </template>
@@ -772,7 +764,7 @@ html`<portal-outlet id="notification-area" class="notification-stack"></portal-o
   {{ formatSelector("event-handling") }}
 {% highlight "html" %}
 <form-container on-submit="handleSubmit">
-  <template is="portal" target="#modals">
+  <template type="portal" target="modals">
     <div class="modal">
       <!-- This submit bubbles logically to form-container -->
       <button type="submit">Submit</button>
@@ -881,7 +873,7 @@ html`
   <ul style="font-size: 0.9rem;">
     <li><a href="/projects/webinjectors/">Web Injectors</a> — Provides the injector hierarchy that serves as the logical tree backbone</li>
     <li><a href="/projects/webcontexts/">Web Contexts</a> — Context resolution via logical ancestry</li>
-    <li><a href="/projects/webdirectives/">Web Directives</a> — The <code>CustomTemplateDirective</code> base for the portal directive</li>
+    <li><a href="/projects/webdirectives/">Web Directives</a> — The <code>CustomTemplateType</code> base for the portal directive</li>
   </ul>
   <h4 style="margin-top: 1rem;">Resolved Questions</h4>
   <p style="font-size: 0.9rem; color: var(--color-text-muted);">

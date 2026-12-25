@@ -21,7 +21,7 @@ describe('plug summary lifecycle contracts', () => {
     expect(summary).toContain('Attaches to a DOM node through the injector system');
     expect(summary).toContain('provides state and tracks subscriptions to the full value');
     expect(summary).toContain('unsubscribe handle for cleanup');
-    expect(summary).toContain('current customExpressionParsers registry cannot resolve it');
+    expect(summary).toContain('Subscribing to an expression gives its value when the context was attached where a customExpressionParsers registry with a parser is found');
     expect(summary).toContain('detachedCallback, adoptedCallback and contextConsumedCallback are declared but are not invoked');
   });
 

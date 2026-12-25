@@ -2,8 +2,11 @@
 bornAs: x6hbdjq
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#standard-ids-carry-breaking-version"
 tags: [decision-filing, everstandards]
 relatedTo: ["5405", "186"]
 preparedDate: "2026-11-20"
@@ -15,7 +18,7 @@ Ask: Use everstandards.dev with one full-word slug per standard. Confirm registr
 
 ## Digest
 
-Prepared, not ratified except the later source naming ruling. Two calls: umbrella authority **everstandards.dev/<slug>** and breaking-unit version ids. The prep's later `standards.namingStrategy` ruling (2026-11-21 02:51) selects full-word slugs **web, ship, platform, flow**; examples below incorporate it. RDAP is not ownership proof.
+Prepared on 2026-11-20, ratified since (see "Ruled" below). Two calls: umbrella authority **everstandards.dev/<slug>** and breaking-unit version ids. The prep's later `standards.namingStrategy` ruling (2026-11-21 02:51) selects full-word slugs **web, ship, platform, flow**; examples below incorporate it. RDAP is not ownership proof.
 
 ## Fork 1 — Public identifier authority
 
@@ -27,7 +30,7 @@ Either/or: exact-string $id/type/predicate identities cannot have two canonical 
 
 Evidence:
 - `2026-11-20-es-adopted-norms` §5b; `2026-11-20-gov-stewards-legal-namespaces` §C; #5405/#186 trademark review.
-- Prep RDAP/DNS snapshot (2026-11-20): everstandards.dev, shipevermore.dev, platformforever.dev registered together 2026-10-08 at Squarespace; expiry 2027-10-08. Ownership UNVERIFIED; operator registrar confirmation and auto-renew required.
+- Prep RDAP/DNS snapshot (2026-11-20): everstandards.dev, shipevermore.dev, platformforever.dev registered together 2026-10-08 at Squarespace; expiry 2027-10-08. Ownership was unverified at that time; the operator has since confirmed it for everstandards.dev (see "Ruled" below). Auto-renew is required.
 - OWS namespace rename requires both names through 1.x: [releases](https://github.com/serverlessworkflow/specification/releases).
 
 Skeptic: SURVIVES-WITH-AMENDMENT; brand domains remain useful without being identity authorities. Screen: clear.
@@ -50,7 +53,7 @@ Skeptic: SURVIVES-WITH-AMENDMENT; changed “major only” to breaking unit and 
 
 ## What ratifying unlocks
 
-Publication-time identifier/redirect work and final predicate/event registry strings (#8632). Private drafting continues; operator ownership/access is still required beyond ratification.
+Publication-time identifier/redirect work and final predicate/event registry strings (#8632). Private drafting continues; ownership is confirmed, and publishing requires access to the domain.
 
 ## Trust boundary and threat model
 
@@ -72,6 +75,6 @@ Source and proposed artifact filenames (handoff references are by name only):
 D11-x6hbdjq.md
 ```
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D11. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D11): ids live under everstandards.dev, whose ownership the operator confirmed, and carry the breaking version; each schema `$id` names one exact frozen release. The rule is in `codifiedIn`; where the preparation above differs, the rule counts.

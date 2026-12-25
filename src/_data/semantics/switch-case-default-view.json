@@ -1,5 +1,5 @@
 {
   "term": "switch/case/default (view)",
   "definition": "Multi-branch conditional rendering where one case is shown based on expression value. More declarative than multiple if statements.",
-  "usage": "Implemented by ViewSwitchDirective. Matches Angular ngSwitch, Solid Switch/Match. Use <code>view:switch</code> on parent, <code>view:case</code>/<code>view:default</code> on children."
+  "usage": "Implemented by ViewSwitchDirective. Matches Angular ngSwitch, Solid Switch/Match. Use <code>&lt;template type=\"switch\" match=\"…\"&gt;</code> with <code>&lt;template case&gt;</code> and <code>&lt;template default&gt;</code> inside it."
 }

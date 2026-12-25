@@ -121,7 +121,8 @@ title: Project Lifecycle - Web Everything
     <ul>
         <li>
             <strong>Draft</strong>, otherwise no stage and no export: the entry has a valid record, in which every requirement
-            has its own id. No stage is given by default, not even this one.
+            has its own id. Draft is a check of form: it needs no test result and claims nothing about behaviour. No stage
+            is given by default, not even this one.
         </li>
         <li>
             <strong>Candidate</strong>, otherwise Draft: the entry has at least one MUST, and none is under dispute or left out
@@ -132,10 +133,10 @@ title: Project Lifecycle - Web Everything
             <strong>Stable</strong>, otherwise Candidate: everything that Candidate needs, and:
             <ul>
                 <li>Two implementations on that list each pass every MUST by themselves, on the same version of the tests.</li>
-                <li>The two are independent. They share no code in the part that is tested, and come from different authors or organizations, unless the entry says that two from one organization count. A person with the authority to do so, not the maker of either one, has approved their place on the list, and there is a record of how the code of each was made.</li>
+                <li>The two are independent. They have separate code bases and share no code in the part that carries out the requirements, tested or not. They come from different organizations, or from different authors who do not belong to the same one. Two from one organization, even by different authors, count only if the entry explicitly allows it and the list shows that. A person with the authority to do so, not the maker of either one, has approved their place on the list, and there is a record of how the code of each was made.</li>
                 <li>The two have also passed a test in which they work with each other.</li>
                 <li>No outside standard that the entry builds on is still at version 0.x.</li>
-                <li>The governance is neutral. The rules do not define yet what that means, so nothing can be Stable today.</li>
+                <li>The governance is neutral, as <a href="/rules/platform-decisions/#everstandards-shared-core">the rule on the shared core</a> requires. The rule does not define yet what that means, so nothing can be Stable today.</li>
             </ul>
         </li>
         <li>

@@ -23,7 +23,7 @@ unknown.
 ## Archetype — a validation-gate *disposition*, not a fork
 
 This item **applies an already-ratified test** (#2092, ratified 2026-07-02, codified in
-[we:docs/agent/backlog-workflow.md](../docs/agent/backlog-workflow.md)) to a fixed set of sibling gates. It rules
+[we:docs/agent/backlog-workflow.md](/rules/backlog-workflow/)) to a fixed set of sibling gates. It rules
 on **nothing new** — there is no excluded/broken branch and no either/or, so it is *not* a `## Fork N` decision and
 not its own validation gate; it is the **screen-output disposition** #2092's own Disposition explicitly handed off
 ("a follow-up runs the fresh-context screen per card"). Its prepared shape is therefore the **verdict table + the
@@ -82,7 +82,7 @@ resolved* (graduated to #1663), and #1650's prereq #095 is *already resolved* (g
 + `npm run autofix`) — so their ordering edges are real `blockedBy` DAG edges, largely already satisfiable, which
 *strengthens* DISSOLVE. #1648 is correctly and uniquely KEEP (its moat evaporates without a state-model facet that
 may never exist). **Framing (Pass B):** confirmed a validation-gate *disposition*, not a `## Fork N` — the
-dissolve/keep criteria are #2092 (resolved, codified at [we:docs/agent/backlog-workflow.md:380,398](../docs/agent/backlog-workflow.md#L380)),
+dissolve/keep criteria are #2092 (resolved, codified at [we:docs/agent/backlog-workflow.md:380,398](/rules/backlog-workflow/)),
 executed here, not invented; the single human action stays a batch-confirm nod + the #1648 keep-ratify, never an
 auto-resolve. Scope count verified exact (8 resolved out-of-scope, 11 open in-scope).
 

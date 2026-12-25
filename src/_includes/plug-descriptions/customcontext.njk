@@ -1,7 +1,23 @@
 {% from "mode-selector.njk" import pluggedContent, unpluggedContent, comparisonContent, endContent %}
 
 <h3 id="overview">Overview</h3>
-<p>Base class for defining context providers with lifecycle callbacks and value subscriptions. Subscribing to an expression is declared, but the current <code>customExpressionParsers</code> registry cannot resolve it.</p>
+<p>Base class for defining context providers with lifecycle callbacks and value subscriptions.</p>
+<p>
+    A subscriber can ask for an expression, such as <code>theme.subscribe('mode', ...)</code> or
+    <code>'@theme.mode'</code>. That needs a <code>customExpressionParsers</code> registry with a parser, found where the
+    context is attached with <code>attach(element)</code> (<code>@frontierui/plugs/bootstrap</code> registers one on the
+    document); without it the value is <code>undefined</code>. The <code>value</code> on the returned handle is also
+    <code>undefined</code> while the context only has the starting value of <code>initialValue</code>.
+</p>
+<p>With the bootstrap loaded and the context defined as below:</p>
+{% highlight "javascript" %}
+import '@frontierui/plugs/bootstrap';
+
+await theme.attach(element);
+{% endhighlight %}
+<p>
+    Put the element in the document first: attaching to one that is not there yet fails.
+</p>
 
 <h3 id="interface">Interface</h3>
 {% highlight "typescript" %}
@@ -21,19 +37,29 @@ abstract class CustomContext<ContextValue> {
 
 <h3 id="usage-example">Usage Example</h3>
 
+<p>
+    Give the starting value in <code>initialValue</code> and change it by assigning a new object to
+    <code>this.value</code>: that is what tells subscribers. Do not declare a class field named <code>value</code>,
+    because it hides the base class's <code>value</code> and no subscriber hears of a change.
+</p>
+
 {{ pluggedContent("context-class-example", code=true) }}
 {% highlight "javascript" %}
 // Define a theme context
 class ThemeContext extends CustomContext {
-    value = 'light';
+    initialValue = { mode: 'light' };
 
     toggle() {
-        this.value = this.value === 'light' ? 'dark' : 'light';
+        this.value = { mode: this.value.mode === 'light' ? 'dark' : 'light' };
     }
 }
 
-// Register globally
-customContextTypes.define('theme', ThemeContext);
+// Register globally (Frontier UI's name for this registry is window.contexts)
+window.contexts.define('theme', ThemeContext);
+
+const theme = new ThemeContext();
+theme.subscribe(null, (value) => console.log(value.mode));
+theme.toggle(); // logs "dark"
 {% endhighlight %}
 
 {{ unpluggedContent("context-class-example", code=true) }}
@@ -45,10 +71,10 @@ consume {
 
 // Define a theme context
 class ThemeContext extends CustomContext {
-    value = 'light';
+    initialValue = { mode: 'light' };
 
     toggle() {
-        this.value = this.value === 'light' ? 'dark' : 'light';
+        this.value = { mode: this.value.mode === 'light' ? 'dark' : 'light' };
     }
 }
 
@@ -63,10 +89,10 @@ customContextTypes.define('theme', ThemeContext);
 {% highlight "javascript" %}
 // Global availability
 class Theme extends CustomContext {
-  value = 'light';
+  initialValue = { mode: 'light' };
 }
 
-customContextTypes.define(
+window.contexts.define(
   'theme', Theme
 );
 {% endhighlight %}
@@ -80,7 +106,7 @@ consume {
 } of '@web-contexts';
 
 class Theme extends CustomContext {
-  value = 'light';
+  initialValue = { mode: 'light' };
 }
 
 customContextTypes.define(

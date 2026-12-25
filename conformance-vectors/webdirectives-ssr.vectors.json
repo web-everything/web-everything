@@ -716,5 +716,1431 @@
       },
       "expectedError": "UnsafeTemplateExpression"
     }
+  ],
+  "typeVectors": [
+    {
+      "id": "webdirectives-ssr/type/for-each/keyed-items-expanded",
+      "description": "A keyed `for-each` expands every item between paired markers; each item carries `data-key` (the only key channel). The open marker carries `count` (item count) and `key-hash` (DJB2 of the comma-joined projected key strings) as bounded resume tokens — raw key values stay on `data-key`, never in comment text. Marker space-padding is byte-exact.",
+      "input": "<template type=\"for-each\" items=\"users\" key=\"id\"><div class=\"user-row\">{{@item.name}}</div></template>",
+      "data": {
+        "users": [
+          {
+            "id": 1,
+            "name": "Alice"
+          },
+          {
+            "id": 2,
+            "name": "Bob"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users\" key=\"id\" count=\"2\" key-hash=\"0b866f0a\" -->\n<div class=\"user-row\" data-key=\"1\">Alice</div>\n<div class=\"user-row\" data-key=\"2\">Bob</div>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/empty-list-markers-only",
+      "description": "A keyed `for-each` over an empty list emits the paired markers with `count=\"0\"` and no item content (the region is still delimited so the client can hydrate an empty keyed region; no `key-hash` is emitted when the list is empty — nothing to hash).",
+      "input": "<template type=\"for-each\" items=\"users\" key=\"id\"><div class=\"user-row\">{{@item.name}}</div></template>",
+      "data": {
+        "users": []
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users\" key=\"id\" count=\"0\" -->\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/values-and-keys-escaped",
+      "description": "Every value is text, never markup: `&`, `<`, `>`, `\"` and `'` are escaped (`&` first) in text, in an attribute value and in `data-key`, and a value that already looks escaped is escaped again. `key-hash` is computed over the keys BEFORE escaping (#3534).",
+      "input": "<template type=\"for-each\" items=\"users\" key=\"id\"><div class=\"user-row\" title=\"{{@item.name}}\">{{@item.name}}</div></template>",
+      "data": {
+        "users": [
+          {
+            "id": "k\"<1>",
+            "name": "<b title=\"x\">A & B's</b>"
+          },
+          {
+            "id": "k'&2",
+            "name": "&lt;"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users\" key=\"id\" count=\"2\" key-hash=\"59599f4b\" -->\n<div class=\"user-row\" title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;\" data-key=\"k&quot;&lt;1&gt;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;</div>\n<div class=\"user-row\" title=\"&amp;lt;\" data-key=\"k&#39;&amp;2\">&amp;lt;</div>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/value-escaped",
+      "description": "A value inside a live `if` branch is escaped in text and in an initially unquoted attribute, whose output must be quoted. Kept apart because some renderers own `if` and not `for-each` (#3534).",
+      "input": "<template type=\"if\" condition=\"show\"><p title={{note}}>{{note}}</p></template>",
+      "data": {
+        "show": true,
+        "note": "<b title=\"x\">A & B's</b>"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/value-escaped",
+      "description": "The selected switch branch escapes resolved values in text and attributes, including CR and literal entity text; inactive branches remain absent.",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"active\"><p title=\"{{note}}\">{{note}}</p></template><template case=\"idle\"><p>INACTIVE</p></template></template>",
+      "data": {
+        "status": "active",
+        "note": "<b title=\"x\">A & B's</b>\r&amp;"
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/resource-loader/value-escaped",
+      "description": "Resolved resource data is escaped in text and attributes, including CR and literal entity text.",
+      "input": "<template type=\"resource-loader\" name=\"user-profile\"><user-card title=\"{{profile.name}}\">{{profile.name}}</user-card></template>",
+      "data": {
+        "profile": {
+          "name": "<b title=\"x\">A & B's</b>\r&amp;"
+        }
+      },
+      "expectedHtml": "<!-- resource:loader name=\"user-profile\" -->\n<user-card title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</user-card>\n<!-- /resource:loader -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/defer/placeholder-value-escaped",
+      "description": "The server-rendered defer placeholder escapes values in text and attributes, including CR and literal entity text; deferred content remains absent.",
+      "input": "<template type=\"defer\" on=\"visible\"><template slot=\"placeholder\"><p title=\"{{note}}\">{{note}}</p></template><template slot=\"content\"><article>DEFERRED</article></template></template>",
+      "data": {
+        "note": "<b title=\"x\">A & B's</b>\r&amp;"
+      },
+      "expectedHtml": "<!-- defer on=\"visible\" -->\n<p title=\"&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;\">&lt;b title=&quot;x&quot;&gt;A &amp; B&#39;s&lt;/b&gt;&#13;&amp;amp;</p>\n<!-- /defer -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/expression-like-data",
+      "description": "Expression-like keys and values, including delimiters assembled from adjacent values, are emitted verbatim in text and attributes, never evaluated a second time.",
+      "input": "<template type=\"for-each\" items=\"users\" key=\"id\"><p title=\"{{@item.name}}\">{{@item.name}}|{{@item.left}}{{@item.right}}</p></template>",
+      "data": {
+        "users": [
+          {
+            "id": "{{otherField}}",
+            "name": "{{otherField}}",
+            "left": "{",
+            "right": "{otherField}}",
+            "otherField": "SECOND_PASS"
+          }
+        ],
+        "otherField": "SECOND_PASS"
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users\" key=\"id\" count=\"1\" key-hash=\"aae9a3e3\" -->\n<p title=\"{{otherField}}\" data-key=\"{{otherField}}\">{{otherField}}|{{otherField}}</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/carriage-returns-preserved",
+      "description": "CR, LF, CRLF and literal character-reference text retain distinct identities in keys, text and attributes. CR is written as &#13;, LF is unchanged, and key-hash uses the original keys without line-ending normalization.",
+      "input": "<template type=\"for-each\" items=\"xs\" key=\"id\"><p title=\"{{@item.id}}\">{{@item.id}}</p></template>",
+      "data": {
+        "xs": [
+          {
+            "id": "a\rb"
+          },
+          {
+            "id": "a\nb"
+          },
+          {
+            "id": "a\r\nb"
+          },
+          {
+            "id": "a&#13;b"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"xs\" key=\"id\" count=\"4\" key-hash=\"bc262bf5\" -->\n<p title=\"a&#13;b\" data-key=\"a&#13;b\">a&#13;b</p>\n<p title=\"a\nb\" data-key=\"a\nb\">a\nb</p>\n<p title=\"a&#13;\nb\" data-key=\"a&#13;\nb\">a&#13;\nb</p>\n<p title=\"a&amp;#13;b\" data-key=\"a&amp;#13;b\">a&amp;#13;b</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/carriage-returns-preserved",
+      "description": "An if-only renderer also preserves CR, LF, CRLF and literal character-reference text in text and attributes.",
+      "input": "<template type=\"if\" condition=\"show\"><p title={{note}}>{{note}}</p></template>",
+      "data": {
+        "show": true,
+        "note": "\r|\n|\r\n|&#13;"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"&#13;|\n|&#13;\n|&amp;#13;\">&#13;|\n|&#13;\n|&amp;#13;</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/true-branch-emitted",
+      "description": "A live `if` emits only the matching branch inside its markers; the `condition` resume token rides the open marker (state-token layout).",
+      "input": "<template type=\"if\" condition=\"isAdmin\"><button class=\"admin-action\">Delete</button></template>",
+      "data": {
+        "isAdmin": true
+      },
+      "expectedHtml": "<!-- control:if condition=\"isAdmin\" -->\n<button class=\"admin-action\">Delete</button>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/false-branch-empty-markers",
+      "description": "A false `if` emits empty markers only — zero-JS baseline shows nothing, and the client can toggle the region on without re-parsing structure.",
+      "input": "<template type=\"if\" condition=\"isAdmin\"><button class=\"admin-action\">Delete</button></template>",
+      "data": {
+        "isAdmin": false
+      },
+      "expectedHtml": "<!-- control:if condition=\"isAdmin\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/active-case-only",
+      "description": "A `switch` emits only the active case branch; the `value` resume token rides the open marker so the client resolves the same case on hydration (bounded in-marker state).",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"active\"><span class=\"badge success\">Active</span></template><template case=\"idle\"><span class=\"badge muted\">Idle</span></template></template>",
+      "data": {
+        "status": "active"
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<span class=\"badge success\">Active</span>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/resource-loader/resolved-data-inline",
+      "description": "A `resource:loader` emits the success template with resolved data inline (zero-JS baseline shows the resolved content); the non-`control` namespace still obeys the same space-padded marker grammar.",
+      "input": "<template type=\"resource-loader\" name=\"user-profile\"><user-card>{{profile.name}}</user-card></template>",
+      "data": {
+        "profile": {
+          "name": "Alice"
+        }
+      },
+      "expectedHtml": "<!-- resource:loader name=\"user-profile\" -->\n<user-card>Alice</user-card>\n<!-- /resource:loader -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/defer/placeholder-branch-emitted",
+      "description": "A `defer` emits the placeholder (pre-trigger) branch plus its markers; the content branch is stamped client-side when the trigger fires, so the server bytes carry only the placeholder.",
+      "input": "<template type=\"defer\" on=\"visible\"><template slot=\"placeholder\"><div class=\"skeleton\"></div></template><template slot=\"content\"><article>Loaded</article></template></template>",
+      "data": {},
+      "expectedHtml": "<!-- defer on=\"visible\" -->\n<div class=\"skeleton\"></div>\n<!-- /defer -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/state-tokens-three-items",
+      "description": "A keyed `for-each` over three items carries `count=\"3\"` and the DJB2 `key-hash` of the comma-joined projected keys as bounded resume tokens in the open marker. This is the canonical state-serialization test for `for-each` (independent of the existing two-item keyed vector).",
+      "input": "<template type=\"for-each\" items=\"products\" key=\"sku\"><li class=\"product\">{{@item.name}}</li></template>",
+      "data": {
+        "products": [
+          {
+            "sku": "A1",
+            "name": "Alpha"
+          },
+          {
+            "sku": "B2",
+            "name": "Beta"
+          },
+          {
+            "sku": "C3",
+            "name": "Gamma"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"products\" key=\"sku\" count=\"3\" key-hash=\"d792ea35\" -->\n<li class=\"product\" data-key=\"A1\">Alpha</li>\n<li class=\"product\" data-key=\"B2\">Beta</li>\n<li class=\"product\" data-key=\"C3\">Gamma</li>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/state-tokens/if-condition-resume-token",
+      "description": "`if` open marker carries `condition=\"<attr-name>\"` as the bounded resume token (so the client resolves the same branch on hydration without re-evaluating the data). The token is the attribute name, not the resolved value — a non-user-data string, safe in comment text.",
+      "input": "<template type=\"if\" condition=\"showBanner\"><div class=\"banner\">Welcome</div></template>",
+      "data": {
+        "showBanner": true
+      },
+      "expectedHtml": "<!-- control:if condition=\"showBanner\" -->\n<div class=\"banner\">Welcome</div>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/state-tokens/switch-value-resume-token",
+      "description": "`switch` open marker carries `value=\"<attr-name>\"` as the bounded resume token (so the client resolves the same case on hydration without re-evaluating the data). The token is the attribute name, not the resolved user-data value.",
+      "input": "<template type=\"switch\" match=\"theme\"><template case=\"dark\"><body class=\"dark\"></body></template><template case=\"light\"><body class=\"light\"></body></template></template>",
+      "data": {
+        "theme": "dark"
+      },
+      "expectedHtml": "<!-- control:switch value=\"theme\" -->\n<body class=\"dark\"></body>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-scheme-refused",
+      "description": "An address with a scheme that is not on the list loses its attribute; the element, its content and its other attributes stay. Capitals, a tab inside the scheme and a leading space do not hide it, and an empty address is refused too.",
+      "input": "<template type=\"if\" condition=\"show\"><a class=\"k\" href=\"{{a}}\">go</a><a class=\"k\" href=\"{{b}}\">go</a><a class=\"k\" href=\"{{c}}\">go</a><a class=\"k\" href=\"{{d}}\">go</a><a class=\"k\" href=\"{{e}}\">go</a><a class=\"k\" href=\"{{f}}\">go</a><a class=\"k\" href=\"{{g}}\">go</a></template>",
+      "data": {
+        "show": true,
+        "a": "javascript:alert(1)",
+        "b": "JaVaScRiPt:alert(1)",
+        "c": "java\tscript:alert(1)",
+        "d": " javascript:alert(1)",
+        "e": "vbscript:x",
+        "f": "data:text/html,x",
+        "g": ""
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a><a class=\"k\">go</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-kept",
+      "description": "The four schemes and every address without a scheme are kept, written as they are and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
+      "input": "<template type=\"if\" condition=\"show\"><a href=\"{{a}}\">go</a><a href=\"{{b}}\">go</a><a href=\"{{c}}\">go</a><a href=\"{{d}}\">go</a><a href=\"{{e}}\">go</a><a href=\"{{f}}\">go</a><a href=\"{{g}}\">go</a><a href=\"{{h}}\">go</a></template>",
+      "data": {
+        "show": true,
+        "a": "https://a.example/?a=1&b=2",
+        "b": "HTTP://a.example/",
+        "c": "mailto:a@b.example",
+        "d": "tel:+1",
+        "e": "/path",
+        "f": "?q=a:b",
+        "g": "#a:b",
+        "h": "a/b:c"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"https://a.example/?a=1&amp;b=2\">go</a><a href=\"HTTP://a.example/\">go</a><a href=\"mailto:a@b.example\">go</a><a href=\"tel:+1\">go</a><a href=\"/path\">go</a><a href=\"?q=a:b\">go</a><a href=\"#a:b\">go</a><a href=\"a/b:c\">go</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-built-from-parts",
+      "description": "The whole value is checked: a scheme built from two values, or from the template's own character reference and a value, is refused, and a value behind a path is only a part of the path.",
+      "input": "<template type=\"if\" condition=\"show\"><a href=\"{{a}}{{b}}\">one</a><a href=\"java&#115;cript:{{c}}\">two</a><a href=\"java&#x73;cript:{{c}}\">three</a><a href=\"javascript&colon;{{c}}\">four</a><a href=\"/u/{{d}}\">five</a></template>",
+      "data": {
+        "show": true,
+        "a": "java",
+        "b": "script:alert(1)",
+        "c": "alert(1)",
+        "d": "javascript:x"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a>one</a><a>two</a><a>three</a><a>four</a><a href=\"/u/javascript:x\">five</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/template-text-joins-no-value",
+      "description": "The template's own `&` cannot make a character reference together with a value, so no scheme appears after the check; a complete reference of the template stays as it is.",
+      "input": "<template type=\"if\" condition=\"show\"><a href=\"{{a}}&{{b}}\">one</a><a href=\"{{a}}&#{{c}}\">two</a><a href=\"/a?b=1&c={{d}}\">three</a><b title=\"&eacute;{{d}}\">four</b><a href=\"{{a}}&#5{{e}}\">five</a></template>",
+      "data": {
+        "show": true,
+        "a": "javascript",
+        "b": "colon;alert(1)",
+        "c": "58;alert(1)",
+        "d": "2",
+        "e": "8;alert(1)"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"javascript&amp;colon;alert(1)\">one</a><a href=\"javascript&amp;#58;alert(1)\">two</a><a href=\"/a?b=1&amp;c=2\">three</a><b title=\"&eacute;2\">four</b><a href=\"javascript&#5;8;alert(1)\">five</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-names-in-capitals",
+      "description": "Attribute names are compared without regard to case, so an address in capitals is checked too, and so is the start of an image address.",
+      "input": "<template type=\"if\" condition=\"show\"><a HREF=\"{{a}}\">go</a><iframe SrC=\"{{a}}\"></iframe><img src=\"{{b}}\"></template>",
+      "data": {
+        "show": true,
+        "a": "javascript:alert(1)",
+        "b": "DATA:Image/png;base64,AA"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a>go</a><iframe></iframe><img src=\"DATA:Image/png;base64,AA\">\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/author-text-stays-escaped",
+      "description": "What the author escaped stays escaped, at the top level, in an element and in an attribute.",
+      "input": "<template type=\"if\" condition=\"show\">&lt;i &amp;lt;<p title=\"&quot; onclick=&quot;x\">&lt;script src=x {{a}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "ok"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n&lt;i &amp;lt;<p title=\"&quot; onclick=&quot;x\">&lt;script src=x ok</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/marker-option-cannot-end-marker",
+      "description": "The value of a directive attribute is written into the open marker so that it cannot close the comment: quotes, angle brackets and a bare ampersand are escaped, a second hyphen is a reference, and a complete reference of the author stays as it is.",
+      "input": "<template type=\"if\" condition=\"show\" note='--&gt;<img src=\"x\"> --!> --- a&b &copy; &copy x &#38 &quot;'><p>{{a}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "ok"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" note=\"-&#45;&gt;&lt;img src=&quot;x&quot;&gt; -&#45;!&gt; -&#45;&#45; a&amp;b &copy; &amp;copy x &#38; &quot;\" -->\n<p>ok</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/marker-option-one-line",
+      "description": "A tab and a line break in a directive attribute are references in the marker, which stays on one line; spaces and an apostrophe stay, and an attribute without a value gets an empty one.",
+      "input": "<template type=\"if\" condition=\"show\" note=\"a\tb\nc\r\nd\re  it's\" lazy><p>{{a}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "ok"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" note=\"a&#9;b&#10;c&#10;d&#10;e  it's\" lazy=\"\" -->\n<p>ok</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/svg-use-fragment-kept",
+      "description": "A `use` whose file the template names itself may take the name of the part from the data.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><use href=\"/icons.svg#{{name}}\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "name": "star"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<svg><use href=\"/icons.svg#star\"></use></svg>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/inner-template-unread",
+      "description": "An inner template that the renderer does not expand keeps its expressions unread, on its own tag and in its content, because a client that stamps it would read a value there as an expression. What stands beside it is filled.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{a}}</p><template is=\"unknown\" data-from=\"{{b}}\"><b title=\"{{a}}\">{{a}}</b><template shadowrootmode=\"open\"><i>{{a}}</i></template></template><template><i>{{a}}</i></template><template is=\"unknown\" shadowrootmode=\"open\">{{a}}</template><template shadowrootmode=\"on\">{{a}}</template><p>{{b}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "{{@secrets.token}}",
+        "b": "rows"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>{{@secrets.token}}</p><template is=\"unknown\" data-from=\"{{b}}\"><b title=\"{{a}}\">{{a}}</b><template shadowrootmode=\"open\"><i>{{a}}</i></template></template><template><i>{{a}}</i></template><template is=\"unknown\" shadowrootmode=\"open\">{{a}}</template><template shadowrootmode=\"on\">{{a}}</template><p>rows</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/declared-shadow-root-filled",
+      "description": "The browser makes a shadow root of a `template` with `shadowrootmode`, so its content is filled and escaped like the rest.",
+      "input": "<template type=\"if\" condition=\"show\"><div><template shadowrootmode=\"open\"><b title=\"{{a}}\">{{a}}</b></template></div></template>",
+      "data": {
+        "show": true,
+        "a": "<i>&"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<div><template shadowrootmode=\"open\"><b title=\"&lt;i&gt;&amp;\">&lt;i&gt;&amp;</b></template></div>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-other-attributes",
+      "description": "`action`, `formaction`, `xlink:href`, `src` on `iframe` and `poster` follow the same rule as `href`.",
+      "input": "<template type=\"if\" condition=\"show\"><form action=\"{{a}}\"><button formaction=\"{{a}}\">go</button></form><svg><a xlink:href=\"{{a}}\"></a></svg><iframe src=\"{{a}}\"></iframe><video poster=\"{{a}}\"></video></template>",
+      "data": {
+        "show": true,
+        "a": "javascript:alert(1)"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<form><button>go</button></form><svg><a></a></svg><iframe></iframe><video></video>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-image-data",
+      "description": "`data:image/` is allowed where only an image, sound or film is loaded, not in a link or an `iframe`; other `data:` addresses are refused everywhere.",
+      "input": "<template type=\"if\" condition=\"show\"><img src=\"{{a}}\"><img src=\"{{b}}\"><a href=\"{{a}}\">go</a><iframe src=\"{{a}}\"></iframe><video poster=\"{{a}}\"></video></template>",
+      "data": {
+        "show": true,
+        "a": "data:image/png;base64,AA",
+        "b": "data:text/html,x"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<img src=\"data:image/png;base64,AA\"><img><a>go</a><iframe></iframe><video poster=\"data:image/png;base64,AA\"></video>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/value-attribute-double-quotes",
+      "description": "An attribute that holds a value is written with double quotes, whatever the template used, and the template's own quotes inside it are escaped.",
+      "input": "<template type=\"if\" condition=\"show\"><b title='say \"hi\" {{note}}'>a</b><b title={{note}}>b</b></template>",
+      "data": {
+        "show": true,
+        "note": "it's"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<b title=\"say &quot;hi&quot; it&#39;s\">a</b><b title=\"it&#39;s\">b</b>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/author-code-kept",
+      "description": "The template's own code is not data: a place that takes no value is written as the author wrote it when it holds no expression.",
+      "input": "<template type=\"if\" condition=\"show\"><b onclick=\"go()\">{{note}}</b><script>go()</script></template>",
+      "data": {
+        "show": true,
+        "note": "a"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<b onclick=\"go()\">a</b><script>go()</script>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/named-item",
+      "description": "`items=\"users as user\"` names the item of a row, and the marker carries the attribute as the author wrote it. A name without `@` is read from the data of the page, not from the row.",
+      "input": "<template type=\"for-each\" items=\"users as user\" key=\"id\"><p>{{@user.name}}: {{title}}</p></template>",
+      "data": {
+        "title": "{{@user.secret}}",
+        "users": [
+          {
+            "id": 1,
+            "name": "Alice",
+            "title": "Lead",
+            "secret": "NO"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users as user\" key=\"id\" count=\"1\" key-hash=\"0002b594\" -->\n<p data-key=\"1\">Alice: {{@user.secret}}</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/context-path",
+      "description": "`items=\"@users as u\"` with `key=\"@u.id\"`; `{{@site.title}}` in a row reads the data of the page. The row's name covers the page's `u`: what the row does not have is not looked up there.",
+      "input": "<template type=\"for-each\" items=\"@users as u\" key=\"@u.id\"><p>{{@u.name}}|{{@u.nick}}|{{@site.title}}</p></template>",
+      "data": {
+        "users": [
+          {
+            "id": 1,
+            "name": "Alice"
+          },
+          {
+            "id": 2,
+            "name": "Bob"
+          }
+        ],
+        "site": {
+          "title": "Team"
+        },
+        "u": {
+          "name": "PAGE",
+          "nick": "PAGE"
+        }
+      },
+      "expectedHtml": "<!-- control:for-each items=\"@users as u\" key=\"@u.id\" count=\"2\" key-hash=\"0b866f0a\" -->\n<p data-key=\"1\">Alice||Team</p>\n<p data-key=\"2\">Bob||Team</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/row-name-covers-page",
+      "description": "The same for the default name `item`; `key=\"item.id\"` without `@` is the `id` of the row.",
+      "input": "<template type=\"for-each\" items=\"users\" key=\"item.id\"><p>{{@item.name}}|{{@item.nick}}</p></template>",
+      "data": {
+        "users": [
+          {
+            "id": 1,
+            "name": "Alice"
+          }
+        ],
+        "item": {
+          "id": 9,
+          "name": "PAGE",
+          "nick": "PAGE"
+        }
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users\" key=\"item.id\" count=\"1\" key-hash=\"0002b594\" -->\n<p data-key=\"1\">Alice|</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/own-entries-only",
+      "description": "What a language adds to a value is not in the data: it is written as nothing.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{constructor}}|{{toString}}|{{@state.constructor}}|{{@state.__proto__}}|{{@state.toString}}|{{@state.__class__}}|{{@users.map}}</p></template>",
+      "data": {
+        "show": true,
+        "state": {},
+        "users": [
+          "a"
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>||||||</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/not-an-entry-constructor",
+      "description": "`condition=\"constructor\"` is false: the data holds no such entry.",
+      "input": "<template type=\"if\" condition=\"constructor\"><p>in</p></template>",
+      "data": {
+        "state": {},
+        "users": [
+          "a"
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"constructor\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/not-an-entry-toString",
+      "description": "`condition=\"toString\"` is false: the data holds no such entry.",
+      "input": "<template type=\"if\" condition=\"toString\"><p>in</p></template>",
+      "data": {
+        "state": {},
+        "users": [
+          "a"
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"toString\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/not-an-entry-state-constructor",
+      "description": "`condition=\"@state.constructor\"` is false: the data holds no such entry.",
+      "input": "<template type=\"if\" condition=\"@state.constructor\"><p>in</p></template>",
+      "data": {
+        "state": {},
+        "users": [
+          "a"
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"@state.constructor\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/not-an-entry-state-__proto__",
+      "description": "`condition=\"@state.__proto__\"` is false: the data holds no such entry.",
+      "input": "<template type=\"if\" condition=\"@state.__proto__\"><p>in</p></template>",
+      "data": {
+        "state": {},
+        "users": [
+          "a"
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"@state.__proto__\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/not-an-entry-state-__class__",
+      "description": "`condition=\"@state.__class__\"` is false: the data holds no such entry.",
+      "input": "<template type=\"if\" condition=\"@state.__class__\"><p>in</p></template>",
+      "data": {
+        "state": {},
+        "users": [
+          "a"
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"@state.__class__\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/not-an-entry-users-map",
+      "description": "`condition=\"@users.map\"` is false: the data holds no such entry.",
+      "input": "<template type=\"if\" condition=\"@users.map\"><p>in</p></template>",
+      "data": {
+        "state": {},
+        "users": [
+          "a"
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"@users.map\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/own-entry-with-such-a-name",
+      "description": "An entry of the data that is itself called `constructor`, `length` or `toString` is read.",
+      "input": "<template type=\"if\" condition=\"@state.constructor\"><p>{{@state.constructor}}|{{@state.length}}|{{@state.toString}}</p></template>",
+      "data": {
+        "state": {
+          "constructor": "mine",
+          "length": "long",
+          "toString": "text"
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"@state.constructor\" -->\n<p>mine|long|text</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/own-entries-in-a-row",
+      "description": "In a row too: only an entry that the row holds is written.",
+      "input": "<template type=\"for-each\" items=\"xs\" key=\"id\"><p>{{@item.constructor}}</p></template>",
+      "data": {
+        "xs": [
+          {
+            "id": 1
+          },
+          {
+            "id": 2,
+            "constructor": "mine"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"xs\" key=\"id\" count=\"2\" key-hash=\"0b866f0a\" -->\n<p data-key=\"1\"></p>\n<p data-key=\"2\">mine</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/list-length-and-positions",
+      "description": "On a list, `length` and a position written as a plain whole number from 0 are steps.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{@users.length}}|{{@users.0.name}}|{{@users.1.name}}|{{@users.2.name}}|{{@users.01.name}}|{{@users.-1.name}}|{{@users.1.0}}</p></template>",
+      "data": {
+        "show": true,
+        "users": [
+          {
+            "name": "Ann"
+          },
+          {
+            "name": "Bo"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>2|Ann|Bo||||</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/text-has-no-length-or-positions",
+      "description": "On a text, `length` and a position are `undefined`, because languages count characters differently.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{@word.length}}|{{@word.0}}</p></template>",
+      "data": {
+        "show": true,
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>|</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/condition-list-length",
+      "description": "`condition=\"@users.length\"` is true.",
+      "input": "<template type=\"if\" condition=\"@users.length\"><p>in</p></template>",
+      "data": {
+        "users": [
+          "a"
+        ],
+        "none": [],
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"@users.length\" -->\n<p>in</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/condition-empty-list-length",
+      "description": "`condition=\"@none.length\"` is false.",
+      "input": "<template type=\"if\" condition=\"@none.length\"><p>in</p></template>",
+      "data": {
+        "users": [
+          "a"
+        ],
+        "none": [],
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"@none.length\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/condition-list-position",
+      "description": "`condition=\"@users.0\"` is true.",
+      "input": "<template type=\"if\" condition=\"@users.0\"><p>in</p></template>",
+      "data": {
+        "users": [
+          "a"
+        ],
+        "none": [],
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"@users.0\" -->\n<p>in</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/condition-list-position-past-the-end",
+      "description": "`condition=\"@users.1\"` is false.",
+      "input": "<template type=\"if\" condition=\"@users.1\"><p>in</p></template>",
+      "data": {
+        "users": [
+          "a"
+        ],
+        "none": [],
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"@users.1\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/condition-list-position-with-a-leading-zero",
+      "description": "`condition=\"@users.00\"` is false.",
+      "input": "<template type=\"if\" condition=\"@users.00\"><p>in</p></template>",
+      "data": {
+        "users": [
+          "a"
+        ],
+        "none": [],
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"@users.00\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/condition-list-position-negative",
+      "description": "`condition=\"@users.-1\"` is false.",
+      "input": "<template type=\"if\" condition=\"@users.-1\"><p>in</p></template>",
+      "data": {
+        "users": [
+          "a"
+        ],
+        "none": [],
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"@users.-1\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/condition-text-length",
+      "description": "`condition=\"@word.length\"` is false.",
+      "input": "<template type=\"if\" condition=\"@word.length\"><p>in</p></template>",
+      "data": {
+        "users": [
+          "a"
+        ],
+        "none": [],
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"@word.length\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/condition-text-position",
+      "description": "`condition=\"@word.0\"` is false.",
+      "input": "<template type=\"if\" condition=\"@word.0\"><p>in</p></template>",
+      "data": {
+        "users": [
+          "a"
+        ],
+        "none": [],
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:if condition=\"@word.0\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/inherited-name-after-at",
+      "description": "The first step after `@` reads an entry that the data itself holds, like every other step.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{@constructor}}|{{@toString}}|{{@__proto__}}</p></template>",
+      "data": {
+        "show": true
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>||</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/inherited-context-in-condition",
+      "description": "`condition=\"@toString\"` is false: the data holds no such entry.",
+      "input": "<template type=\"if\" condition=\"@toString\"><p>in</p></template>",
+      "data": {},
+      "expectedHtml": "<!-- control:if condition=\"@toString\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/object-has-no-length",
+      "description": "An object has no `length` unless it holds an entry of that name; its entries are not counted.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{@state.length}}</p></template>",
+      "data": {
+        "show": true,
+        "state": {
+          "a": 1,
+          "b": 2
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p></p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/null-is-nothing",
+      "description": "`null` is written as nothing, in text and in an attribute.",
+      "input": "<template type=\"if\" condition=\"show\"><p title=\"{{@state.x}}\">{{@state.x}}</p></template>",
+      "data": {
+        "show": true,
+        "state": {
+          "x": null
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"\"></p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/number-and-truth-as-text",
+      "description": "A whole number is written in plain digits, and true and false as `true` and `false`.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{@n.three}}|{{@n.zero}}|{{@n.on}}|{{@n.off}}</p></template>",
+      "data": {
+        "show": true,
+        "n": {
+          "three": 3,
+          "zero": 0,
+          "on": true,
+          "off": false
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>3|0|true|false</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/text-zero-is-true",
+      "description": "Any text that is not empty is true in a condition, the text `0` too.",
+      "input": "<template type=\"if\" condition=\"@state.flag\"><p>{{@state.flag}}</p></template>",
+      "data": {
+        "state": {
+          "flag": "0"
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"@state.flag\" -->\n<p>0</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/object-or-list-key",
+      "description": "An object or a list as the key of a row gives `data-key=\"\"`, and the row is counted.",
+      "input": "<template type=\"for-each\" items=\"users as u\" key=\"id\"><p>{{@u.name}}</p></template>",
+      "data": {
+        "users": [
+          {
+            "id": {
+              "passwordHash": "made-up-hash"
+            },
+            "name": "Alice"
+          },
+          {
+            "id": [
+              "made-up-code"
+            ],
+            "name": "Bob"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users as u\" key=\"id\" count=\"2\" key-hash=\"0002b589\" -->\n<p data-key=\"\">Alice</p>\n<p data-key=\"\">Bob</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/row-without-key",
+      "description": "A row whose key is missing or `null` gives `data-key=\"\"`, and the row is counted.",
+      "input": "<template type=\"for-each\" items=\"users as u\" key=\"id\"><p>{{@u.name}}</p></template>",
+      "data": {
+        "users": [
+          {
+            "name": "Alice"
+          },
+          {
+            "id": null,
+            "name": "Bob"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users as u\" key=\"id\" count=\"2\" key-hash=\"0002b589\" -->\n<p data-key=\"\">Alice</p>\n<p data-key=\"\">Bob</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/object-value-is-empty-text",
+      "description": "An object as the value of `switch` counts as empty text, so `case=\"\"` takes it.",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"\"><p>Empty</p></template><template default><p>Other</p></template></template>",
+      "data": {
+        "status": {
+          "passwordHash": "made-up-hash"
+        }
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>Empty</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/object-writes-nothing",
+      "description": "An object writes nothing, in text and in an attribute: none of its entries appear.",
+      "input": "<template type=\"if\" condition=\"show\"><p title=\"{{@user}}\">{{@user}}</p></template>",
+      "data": {
+        "show": true,
+        "user": {
+          "name": "Alice",
+          "passwordHash": "made-up-hash"
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"\"></p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/list-of-texts-writes-nothing",
+      "description": "A list writes nothing, in text and in an attribute, also when its entries are texts.",
+      "input": "<template type=\"if\" condition=\"show\"><p title=\"{{@codes}}\">{{@codes}}</p></template>",
+      "data": {
+        "show": true,
+        "codes": [
+          "made-up-code-1",
+          "made-up-code-2"
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"\"></p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/list-of-objects-writes-nothing",
+      "description": "A list of objects writes nothing: no entry of an object inside it appears.",
+      "input": "<template type=\"if\" condition=\"show\"><p title=\"{{@users}}\">{{@users}}</p></template>",
+      "data": {
+        "show": true,
+        "users": [
+          {
+            "name": "Alice",
+            "passwordHash": "made-up-hash"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p title=\"\"></p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/number-value",
+      "description": "The value 2 takes `case=\"2\"`: it is a value, not a missing one.",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"2\"><p>hit</p></template><template default><p>Other</p></template></template>",
+      "data": {
+        "status": 2
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>hit</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/zero-value",
+      "description": "The value 0 takes `case=\"0\"`: it is a value, not a missing one.",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"0\"><p>hit</p></template><template default><p>Other</p></template></template>",
+      "data": {
+        "status": 0
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>hit</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/true-value",
+      "description": "The value true takes `case=\"true\"`: it is a value, not a missing one.",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"true\"><p>hit</p></template><template default><p>Other</p></template></template>",
+      "data": {
+        "status": true
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>hit</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/false-value",
+      "description": "The value false takes `case=\"false\"`: it is a value, not a missing one.",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"false\"><p>hit</p></template><template default><p>Other</p></template></template>",
+      "data": {
+        "status": false
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>hit</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/items-not-a-list",
+      "description": "A value that is not a list has no rows, a text too: its characters are not rows.",
+      "input": "<template type=\"for-each\" items=\"@word\" key=\"id\"><p>{{@item.id}}</p></template>",
+      "data": {
+        "word": "abc"
+      },
+      "expectedHtml": "<!-- control:for-each items=\"@word\" key=\"id\" count=\"0\" -->\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/item-is-not-the-row",
+      "description": "In a row named `u`, `item` is no name of the row: without an `item` in the data it is `undefined`.",
+      "input": "<template type=\"for-each\" items=\"users as u\" key=\"id\"><p>{{@u.name}}|{{@item.name}}</p></template>",
+      "data": {
+        "users": [
+          {
+            "id": 1,
+            "name": "Alice"
+          }
+        ]
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users as u\" key=\"id\" count=\"1\" key-hash=\"0002b594\" -->\n<p data-key=\"1\">Alice|</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/item-from-the-data",
+      "description": "In a row named `u`, `@item` reads the `item` of the data.",
+      "input": "<template type=\"for-each\" items=\"users as u\" key=\"id\"><p>{{@u.name}}|{{@item.name}}</p></template>",
+      "data": {
+        "users": [
+          {
+            "id": 1,
+            "name": "Alice"
+          }
+        ],
+        "item": {
+          "name": "PAGE"
+        }
+      },
+      "expectedHtml": "<!-- control:for-each items=\"users as u\" key=\"id\" count=\"1\" key-hash=\"0002b594\" -->\n<p data-key=\"1\">Alice|PAGE</p>\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/negated-true",
+      "description": "A leading `!` turns a true value into false.",
+      "input": "<template type=\"if\" condition=\"!@state.busy\"><p>idle</p></template>",
+      "data": {
+        "state": {
+          "busy": true
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"!@state.busy\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/for-each/missing-list",
+      "description": "A list name that is not in the data gives no rows.",
+      "input": "<template type=\"for-each\" items=\"@nobody as u\" key=\"@u.id\"><p>{{@u.name}}</p></template>",
+      "data": {},
+      "expectedHtml": "<!-- control:for-each items=\"@nobody as u\" key=\"@u.id\" count=\"0\" -->\n<!-- /control:for-each -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/context-path",
+      "description": "`condition=\"@state.loggedIn\"` reads `state.loggedIn` of the data.",
+      "input": "<template type=\"if\" condition=\"@state.loggedIn\"><p>{{@state.name}}</p></template>",
+      "data": {
+        "state": {
+          "loggedIn": true,
+          "name": "Alice"
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"@state.loggedIn\" -->\n<p>Alice</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/missing-condition",
+      "description": "A condition that is not in the data is false.",
+      "input": "<template type=\"if\" condition=\"@state.loggedIn\"><p>in</p></template>",
+      "data": {},
+      "expectedHtml": "<!-- control:if condition=\"@state.loggedIn\" -->\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/missing-name-negated",
+      "description": "A leading `!` turns a missing condition into true; a missing value is written as nothing, never as its expression.",
+      "input": "<template type=\"if\" condition=\"!@state.hasItems\"><p title=\"{{@state.label}}\">{{@nobody}}</p></template>",
+      "data": {},
+      "expectedHtml": "<!-- control:if condition=\"!@state.hasItems\" -->\n<p title=\"\"></p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/context-path",
+      "description": "`match=\"@state.status\"` reads `state.status` of the data.",
+      "input": "<template type=\"switch\" match=\"@state.status\"><template case=\"idle\"><p>Idle</p></template><template case=\"active\"><p>Active</p></template></template>",
+      "data": {
+        "state": {
+          "status": "active"
+        }
+      },
+      "expectedHtml": "<!-- control:switch value=\"@state.status\" -->\n<p>Active</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/both-forms-of-a-name",
+      "description": "`@state.title` reads the `state` entry of the data and `title` the top level; data for a template that uses both forms gives both.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{title}} {{@state.title}}</p></template>",
+      "data": {
+        "show": true,
+        "title": "top",
+        "state": {
+          "title": "entry"
+        }
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>top entry</p>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/default-taken",
+      "description": "No case matches, so the default is written, wherever it stands.",
+      "input": "<template type=\"switch\" match=\"status\"><template default><p>Other</p></template><template case=\"a\"><p>A</p></template></template>",
+      "data": {
+        "status": "zzz"
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>Other</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/case-over-default",
+      "description": "A matching case wins over a default that stands before it.",
+      "input": "<template type=\"switch\" match=\"status\"><template default><p>Other</p></template><template case=\"a\"><p>A</p></template></template>",
+      "data": {
+        "status": "a"
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>A</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/missing-value-default",
+      "description": "A value that is not in the data takes the default, not `case=\"\"`.",
+      "input": "<template type=\"switch\" match=\"@state.status\"><template case=\"\"><p>Empty</p></template><template case=\"a\"><p>A</p></template><template default><p>Other</p></template></template>",
+      "data": {},
+      "expectedHtml": "<!-- control:switch value=\"@state.status\" -->\n<p>Other</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/null-value-default",
+      "description": "`null` counts as missing.",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"\"><p>Empty</p></template><template default><p>Other</p></template></template>",
+      "data": {
+        "status": null
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>Other</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/empty-text-case",
+      "description": "An empty text is a value: `case=\"\"` takes it.",
+      "input": "<template type=\"switch\" match=\"status\"><template default><p>Other</p></template><template case=\"\"><p>Empty</p></template></template>",
+      "data": {
+        "status": ""
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<p>Empty</p>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/no-match-no-default",
+      "description": "No case and no default: the markers stay empty.",
+      "input": "<template type=\"switch\" match=\"status\"><template case=\"a\"><p>A</p></template></template>",
+      "data": {
+        "status": "zzz"
+      },
+      "expectedHtml": "<!-- control:switch value=\"status\" -->\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/typed-inner-template-unread",
+      "description": "An inner template with an unknown `type` is passed through unread, also with `shadowrootmode` and also when `is` names a directive; a `case` outside a `switch` makes no branch.",
+      "input": "<template type=\"if\" condition=\"show\"><p>{{a}}</p><template type=\"unknown\" shadowrootmode=\"open\">{{a}}</template><template type=\"unknown\" is=\"if\" condition=\"show\">{{a}}</template><template case=\"x\">{{a}}</template></template>",
+      "data": {
+        "show": true,
+        "a": "{{@secrets.token}}"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>{{@secrets.token}}</p><template type=\"unknown\" shadowrootmode=\"open\">{{a}}</template><template type=\"unknown\" is=\"if\" condition=\"show\">{{a}}</template><template case=\"x\">{{a}}</template>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/switch/inner-template-in-case-unread",
+      "description": "A plain inner template of the taken case is passed through unread.",
+      "input": "<template type=\"switch\" match=\"k\"><template case=\"a\"><template>{{a}}</template></template></template>",
+      "data": {
+        "k": "a",
+        "a": "{{@secrets.token}}"
+      },
+      "expectedHtml": "<!-- control:switch value=\"k\" -->\n<template>{{a}}</template>\n<!-- /control:switch -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/defer/inner-template-in-placeholder-unread",
+      "description": "A plain inner template of the placeholder is passed through unread.",
+      "input": "<template type=\"defer\" on=\"visible\"><template slot=\"placeholder\"><template>{{a}}</template></template><template slot=\"content\"><i></i></template></template>",
+      "data": {
+        "a": "{{@secrets.token}}"
+      },
+      "expectedHtml": "<!-- defer on=\"visible\" -->\n<template>{{a}}</template>\n<!-- /defer -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/type-leads-over-is",
+      "description": "With both attributes on one template, `type` names the directive and `is` is ignored; neither is written into the marker.",
+      "input": "<template type=\"if\" is=\"for-each\" condition=\"show\"><p>{{a}}</p></template>",
+      "data": {
+        "show": true,
+        "a": "ok"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<p>ok</p>\n<!-- /control:if -->"
+    }
+  ],
+  "typeRefusals": [
+    {
+      "id": "webdirectives-ssr/type/refused/tag-name",
+      "description": "Refused: an expression as a tag name.",
+      "input": "<template type=\"if\" condition=\"show\"><{{x}}>a</{{x}}></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/attribute-name",
+      "description": "Refused: an expression as an attribute name.",
+      "input": "<template type=\"if\" condition=\"show\"><b {{x}}=\"a\">a</b></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/script-content",
+      "description": "Refused: inside `script`.",
+      "input": "<template type=\"if\" condition=\"show\"><script>{{x}}</script></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/style-content",
+      "description": "Refused: inside `style`.",
+      "input": "<template type=\"if\" condition=\"show\"><style>{{x}}</style></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/comment",
+      "description": "Refused: inside an HTML comment.",
+      "input": "<template type=\"if\" condition=\"show\"><!-- {{x}} --></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/event-handler",
+      "description": "Refused: an event handler attribute, also in capitals.",
+      "input": "<template type=\"if\" condition=\"show\"><A ONCLICK=\"{{x}}\">a</A></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/srcdoc",
+      "description": "Refused: `srcdoc`.",
+      "input": "<template type=\"if\" condition=\"show\"><iframe srcdoc=\"{{x}}\"></iframe></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/script-src",
+      "description": "Refused: `src` on `script`.",
+      "input": "<template type=\"if\" condition=\"show\"><script src=\"{{x}}\"></script></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/embed-src",
+      "description": "Refused: `src` on `embed`.",
+      "input": "<template type=\"if\" condition=\"show\"><embed src=\"{{x}}\"></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/object-data",
+      "description": "Refused: `data` on `object`.",
+      "input": "<template type=\"if\" condition=\"show\"><object data=\"{{x}}\"></object></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/base-href",
+      "description": "Refused: `href` on `base`.",
+      "input": "<template type=\"if\" condition=\"show\"><base href=\"{{x}}\"></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/link-href",
+      "description": "Refused: `href` on `link`.",
+      "input": "<template type=\"if\" condition=\"show\"><link href=\"{{x}}\"></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/svg-script-href",
+      "description": "Refused: `href` on an SVG `script`.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><script href=\"{{x}}\"></script></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/svg-script-xlink-href",
+      "description": "Refused: `xlink:href` on an SVG `script`.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><script xlink:href=\"{{x}}\"></script></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/svg-use-href",
+      "description": "Refused: `href` on an SVG `use`: the file could be one that a user uploaded.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><use href=\"{{x}}#star\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/svg-use-xlink-href",
+      "description": "Refused: `xlink:href` on an SVG `use`.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><use xlink:href=\"{{x}}\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/svg-use-reference",
+      "description": "Refused: a `#` that is only part of a character reference names no file.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><use href=\"/&#105;/{{x}}\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/after-plaintext",
+      "description": "Refused: whatever follows a `plaintext` tag is its text for a browser, end tags too.",
+      "input": "<template type=\"if\" condition=\"show\"><plaintext></plaintext><b>{{x}}</b></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/before-plaintext",
+      "description": "Refused: the position does not matter: in a list, the next row comes after the tag.",
+      "input": "<template type=\"if\" condition=\"show\"><b>{{x}}</b><plaintext></plaintext></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/after-plaintext-in-inner-template",
+      "description": "Refused: a browser never sees the end of this inner template, so the value would land in it.",
+      "input": "<template type=\"if\" condition=\"show\"><template type=\"unknown\"><plaintext></template><b>{{x}}</b></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/svg-use-hex-reference",
+      "description": "Refused: the same with a hexadecimal reference.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><use href=\"/&#x69;/{{x}}\"></use></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/meta-http-equiv-content",
+      "description": "Refused: `content` on a `meta` with `http-equiv`, whatever the order of the two.",
+      "input": "<template type=\"if\" condition=\"show\"><meta content=\"{{x}}\" http-equiv=\"refresh\"></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/animate-to",
+      "description": "Refused: `to` on `animate`.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><animate to=\"{{x}}\"></animate></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/set-attribute-name",
+      "description": "Refused: `attributeName` on `set`.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><set attributeName=\"{{x}}\"></set></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/animate-transform-values",
+      "description": "Refused: `values` on `animateTransform`.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><animateTransform values=\"{{x}}\"></animateTransform></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/animate-motion-from",
+      "description": "Refused: `from` on `animateMotion`.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><animateMotion from=\"{{x}}\"></animateMotion></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/set-by",
+      "description": "Refused: `by` on `set`.",
+      "input": "<template type=\"if\" condition=\"show\"><svg><set by=\"{{x}}\"></set></svg></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/unquoted-handler",
+      "description": "Refused: an event handler without quotes, after a slash.",
+      "input": "<template type=\"if\" condition=\"show\"><img src=\"x\"/onerror={{x}}></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/comment-closed-early",
+      "description": "Refused: an event handler behind a comment that ends earlier than it seems.",
+      "input": "<template type=\"if\" condition=\"show\"><!--><img src=x title=\"-->\" onerror={{x}}></template>",
+      "data": {
+        "show": true,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/branch-not-taken",
+      "description": "Refused although the branch is not taken: the answer does not depend on the data.",
+      "input": "<template type=\"if\" condition=\"show\"><b onclick=\"{{x}}\">a</b></template>",
+      "data": {
+        "show": false,
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/case-not-taken",
+      "description": "Refused although another case is taken.",
+      "input": "<template type=\"switch\" match=\"kind\"><template case=\"a\">one</template><template case=\"b\"><b onclick=\"{{x}}\">two</b></template></template>",
+      "data": {
+        "kind": "a",
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/value-missing",
+      "description": "Refused although the data has no such value: the template is judged before any data is read.",
+      "input": "<template type=\"if\" condition=\"show\"><script>{{missing}}</script></template>",
+      "data": {
+        "show": true
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    },
+    {
+      "id": "webdirectives-ssr/type/refused/default-not-taken",
+      "description": "Refused although a case is taken and the default is not.",
+      "input": "<template type=\"switch\" match=\"kind\"><template case=\"a\">one</template><template default><b onclick=\"{{x}}\">two</b></template></template>",
+      "data": {
+        "kind": "a",
+        "x": "a"
+      },
+      "expectedError": "UnsafeTemplateExpression"
+    }
   ]
 }
