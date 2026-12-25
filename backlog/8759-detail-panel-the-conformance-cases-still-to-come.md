@@ -36,6 +36,7 @@ close request, and those of `closing/screen-reader-dismissal`, also need the dev
 
 - proof on a device or emulator, for the cases that send a close request, the case with the on-screen keyboard and the
   touch gestures;
+- for groups 3 to 8, proof that each faulty sample fails its cases (the pass above does not show that);
 - a recorded reader check of the questions of group 9;
 - `unsaved/document-exit-warning`, which waits for the open question below.
 
