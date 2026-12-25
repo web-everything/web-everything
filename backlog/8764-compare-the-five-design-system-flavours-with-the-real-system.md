@@ -1,4 +1,5 @@
 ---
+bornAs: xtkghx2
 kind: story
 size: 5
 parent: "1226"

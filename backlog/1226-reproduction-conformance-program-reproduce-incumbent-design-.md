@@ -37,4 +37,4 @@ All nine listed children are resolved, but it is marked ongoing and a person wou
 
 ## What is left (2026-12-25)
 
-The other child items are resolved and each of the five targets has its gap list under we:reports/. The one thing never done is comparing the flavours with the real design systems by picture and structure: item xtkghx2. This epic closes when that does; it is no longer held open as ongoing work.
+The other child items are resolved and each of the five targets has its gap list under we:reports/. The one thing never done is comparing the flavours with the real design systems by picture and structure: item 8764. This epic closes when that does; it is no longer held open as ongoing work.
