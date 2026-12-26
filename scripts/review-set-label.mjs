@@ -2269,6 +2269,8 @@ export function runReviewLabelCli({
   const ledgerVerdict = verdictForLabelTarget(to);
   let clearingLedgerMiss = false;
   let clearingLedgerError;
+  // What a clearance has written so far: a refusal at the swap names it, because none of it is taken back.
+  const standing = [];
   try {
     const appended = appendLedgerVerdict(buildVerdictRecord({
       repo,
@@ -2302,6 +2304,7 @@ export function runReviewLabelCli({
       // verdict, not an approval. A refused append blocks the swap (F4), so a clearance never lands without its row.
       // The two appends are not atomic: a retry after a lost approval appends a second clearing verdict, which is
       // harmless (clearing is idempotent).
+      standing.push('the ledger verdict row');
       assertClearHumanHead();
       let approval;
       try {
@@ -2323,7 +2326,7 @@ export function runReviewLabelCli({
         process.stderr.write(`review-set-label: approval-ledger append REFUSED (#5649) — ${(approval?.errors ?? []).join('; ')}\n`);
         clearingLedgerMiss = true;
         clearingLedgerError = approval?.git?.error ?? approval?.errors?.join('; ');
-      }
+      } else standing.push('the approval row');
     }
   } catch (e) {
     if (to === 'clear-human') {
@@ -2342,6 +2345,7 @@ export function runReviewLabelCli({
   // `gh pr edit --remove-label` is never handed an absent label (which errors).
   let preSwapLabels;
   let swapped = false;
+  const stillStanding = () => (standing.length ? `; already recorded and still standing: ${standing.join(', ')}` : '');
   const applySwap = () => {
     try {
       if (['accepted', 'restamp', 'clear-human'].includes(to)) {
@@ -2363,7 +2367,7 @@ export function runReviewLabelCli({
         assertNothingNew(fresh.comments);
       }
     } catch (e) {
-      fail(ghErr(e, 'gh pr edit failed'), 1);
+      fail(`${ghErr(e, 'gh pr edit failed')}${stillStanding()}`, 1);
     }
     recheckMissingRearm();
     if (to === 'rearm') {
@@ -2382,7 +2386,7 @@ export function runReviewLabelCli({
       provider.setLabels(repo, pr, { add: decision.addLabel, remove: removals });
       swapped = true;
     } catch (e) {
-      fail(ghErr(e, 'gh pr edit failed'), 1);
+      fail(`${ghErr(e, 'gh pr edit failed')}${stillStanding()}`, 1);
     }
   };
 
@@ -2425,6 +2429,7 @@ export function runReviewLabelCli({
       try {
         restampedAt = Date.now();
         provider.postComment(repo, pr, commentBody);
+        if (to === 'clear-human') standing.push('the clearance comment');
         return;
       } catch (e) { commentFailure = ghErr(e, 'gh pr comment failed'); }
       if (pinnedPlainRearm && attempt < 2) rearmRetrySleep(1000);

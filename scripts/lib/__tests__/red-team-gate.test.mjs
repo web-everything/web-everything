@@ -345,6 +345,9 @@ describe('readRedTeamDisposition: only a human operator releases a break held at
     it('counts for nothing with a damaged field', () => expect(heldBy(saying('<!-- cleared-seen: IC cap -->'))).toBe(1));
     const heldNamed = (...after) => readRedTeamDisposition({ comments: [result, { ...capped, id: 'IC_cap' }, ...after], pr: PR, head,
       env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' } }).held.length;
+    it('counts for nothing with the field spelled another way', () => {
+      expect(heldNamed(saying('<!-- Cleared_Seen: IC_cap -->'))).toBe(1);
+    });
     it('counts for nothing with the field written twice', () => {
       expect(heldNamed(naming('IC_cap'))).toBe(0);
       expect(heldNamed(saying('<!-- cleared-seen: IC_cap -->', '<!-- cleared-seen: IC_cap -->'))).toBe(1);
