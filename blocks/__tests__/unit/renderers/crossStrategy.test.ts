@@ -204,7 +204,7 @@ describe('lift — declarative-static → vdom JSX', () => {
 
   it('puts a fragment around a body that is no element', () => {
     expect(lift('<template is="if" condition="ok"><template type="for-each" items="users as user">{{@user.name}}, </template></template>').code)
-      .toBe('{ok && <>{users.map(user => <>{user.name},</>)}</>}');
+      .toBe('{ok && <>{users.map(user => <>{user.name}, </>)}</>}');
   });
 
   it.each([
@@ -281,6 +281,32 @@ describe('lift — declarative-static → vdom JSX', () => {
     expect(lift('<template type="for-each" items="this.rows as row"><b>{{@row.class}}</b></template>').code).toBe('{this.rows.map(row => <b>{row.class}</b>)}');
     expect(lift('<b>{{true}} {{null}}</b>').code).toBe('<b>{true} {null}</b>');
     expect(lift('<b>{{class}}</b>')).toMatchObject({ code: '<b>{{class}}</b>', diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it.each(['@true', '@this.name', '@null', '@arguments', '!@false'])('leaves {{%s}}: a name of the template is no value of JavaScript', (path) => {
+    expect(lift(`<b>{{${path}}}</b>`)).toMatchObject({ code: `<b>{{${path}}}</b>`, diagnostics: [{ rule: 'no-javascript-name' }] });
+    expect(lift(`<b>{{${path.replace('@', '')}}}</b>`).diagnostics).toEqual([]);
+  });
+
+  it('leaves a loop over a list whose name after the @ is a word of JavaScript', () => {
+    const loop = '<template type="for-each" items="@this.rows"><b>{{@item.a}}</b></template>';
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-not-one-path' }] });
+  });
+
+  it('leaves a loop of the new spelling that names its row as the older one does', () => {
+    const loop = '<template type="for-each" items="rows" item="user"><b>{{@item.name}}</b></template>';
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-not-read', message: expect.stringContaining('after "as"') }] });
+  });
+
+  it.each([['rows.length-1', 'rows.length - 1'], ['a-b', 'a - b'], ['user.first', 'user.first']])('reads the resource %s back as the same expression', (from, written) => {
+    const down = lower(`<Suspense>{use(${from})}<b>x</b></Suspense>`);
+    expect(down.code).toBe(`<template is="resource" from="${written}"><b>x</b></template>`);
+    expect(lift(down.code)).toMatchObject({ code: `<Suspense>{use(${written})}<b>x</b></Suspense>`, diagnostics: [] });
+  });
+
+  it('finds the key of an element whose attributes have spaces around the =', () => {
+    const loop = '<template type="for-each" items="rows" key="id"><p title = {x => x > 1} key={other}></p></template>';
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'key-already-there' }] });
   });
 
   it.each(['import.meta.env.MODE', 'import.meta', 'super.title', 'super.title.length', 'new.target', 'new.target.name'])('lifts %s, which JavaScript reads as one value', (value) => {
@@ -755,7 +781,7 @@ describe('the lifted JSX shows what the templates say', () => {
   });
 
   it.each(['<p><p>a</p></p>', '<p/>', '<br>', '<x-row a="1>2"><b></b></x-row>', '<p title="a/>b">x</p>', '<a.b><a.b/></a.b>', "<p title='</p>'></p>"])('puts no fragment around %s', (body) => {
-    expect(lift(`<template is="if" condition="ok"> ${body}\n</template>`).code).toBe(`{ok && ${body}}`);
+    expect(lift(`<template is="if" condition="ok">\n  ${body}\n</template>`).code).toBe(`{ok && ${body}}`);
   });
 
   it.each(['format(\\u0069tem)', 'format(\\u{69}tem)', 'ite\\u006D + 1', "'a' + \\u0069tem", '`${\\u0069tem}`'])('leaves a loop whose body reads a name with a backslash in it: %s', (text) => {
@@ -807,6 +833,8 @@ describe('the lifted JSX shows what the templates say', () => {
     ['templates in a row', (n) => `${open}</template>`.repeat(n), 8_000],
     ['templates in each other', (n) => `${open.repeat(n)}x${'</template>'.repeat(n)}`, 400],
     ['a template with many elements', (n) => `${open}<p>${'<p></p>'.repeat(n)}</p></template>`, 20_000],
+    ['comments without an end in attributes', (n) => `${'<b a={/*'.repeat(n)}*/`, 16_000],
+    ['escaped quotes after one that never closes', (n) => `<template type="for-each" items="rows as row"><b>{{ "${'\\"'.repeat(n)} }}</b></template>`, 60_000],
     ['a condition with many brackets', (n) => `<template is="if" condition="${'('.repeat(n)}ok${')'.repeat(n)}">x</template>`, 16_000],
   ])('reads %s in steady time', (_name, source, length) => expectSteady(source, length));
 });
@@ -1039,7 +1067,19 @@ describe('a tag is read as a whole', () => {
     expect(lift('<template type="for-each" items="users"><menu.item class="item">each item {{@item.name}}, {{f({ a: 1 })}}</menu.item></template>')).toEqual({ code: '{users.map(item => <menu.item class="item">each item {item.name}, {f({ a: 1 })}</menu.item>)}', lossy: false, diagnostics: [] });
   });
 
-  it.each(['<b>x</b> ', ' <b>x</b>', '{{@item.name}}, ', ' {{@item.name}}', 'x\t', ' ', '<b>x</b>\u00a0', '\n <b>x</b> ', '\n\u00a0<b>x</b>\n', ' <template is="if" condition="ok"><b>x</b></template>', '{/* a */} '])('leaves a loop without a name whose body has a space at its edge: %j', (body) => {
+  const EDGES: [string, string][] = [
+    ['<b>x</b> ', '<b>x</b> '], [' <b>x</b>', ' <b>x</b>'], ['{{@row.name}}, ', '{row.name}, '], [' {{@row.name}}', ' {row.name}'], ['x\t', 'x\t'], [' ', ' '], ['<b>x</b>\u00a0', '<b>x</b>\u00a0'],
+    ['\n <b>x</b> ', '\n <b>x</b> '], ['\n\u00a0<b>x</b>\n', '\n\u00a0<b>x</b>\n'], [' <template is="if" condition="ok"><b>x</b></template>', ' {ok && <b>x</b>}'],
+  ];
+  it.each(EDGES)('keeps the space at the edge of a body: %j', (body, lifted) => {
+    for (const [open, code] of [
+      ['is="if" condition="ok"', `{ok && <>${lifted}</>}`],
+      ['type="for-each" items="rows as row"', `{rows.map(row => <>${lifted}</>)}`],
+      ['is="for-each" items="rows" item="row"', `{rows.map(row => <>${lifted}</>)}`],
+    ]) expect(lift(`<p><template ${open}>${body}</template></p>`)).toEqual({ code: `<p>${code}</p>`, lossy: false, diagnostics: [] });
+  });
+
+  it.each([...EDGES.map(([body]) => body.replace('@row.', '@item.')), '{/* a */} ', ' {a}', '<br> ', 'a < b '])('leaves a loop without a name whose body has a space at its edge: %j', (body) => {
     for (const key of ['', ' key="id"']) {
       const loop = `<template type="for-each" items="rows"${key}>${body}</template>`;
       const diagnostics = [{ rule: 'loop-loses-space', fragment: `<template type="for-each" items="rows"${key}>` }];
@@ -1047,6 +1087,58 @@ describe('a tag is read as a whole', () => {
       expect(lift(`<template is="if" condition="ok">${loop}</template>`)).toMatchObject({ code: `{ok && ${loop}}`, diagnostics });
       expect(lift(`<template type="for-each" items="lists as list"><p>${loop}</p></template>`)).toMatchObject({ code: `{lists.map(list => <p>${loop}</p>)}`, diagnostics });
     }
+  });
+
+  it.each([
+    ['of 1,160 signs', `/${'ab'.repeat(578)}}/`], ['with 1,000 parts and a set', `/${'a'.repeat(1000)}[}/]/`], ['with a set of 1,000 signs', `/[${'a'.repeat(1000)}/}]/`],
+    ['with a set after an escaped one', '/\\[}[/}]/'], ['with an escaped slash', '/\\/}/'],
+  ])('reads a pattern %s to its end', (_, pattern) => {
+    for (const directive of ['is="if" condition="ready"', 'type="for-each" items="rows"', 'type="for-each" items="rows as r"']) {
+      const template = `<template ${directive}><i>x</i></template>`;
+      const source = `<div>{${pattern}.test(x) && ${template}}</div>`;
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+    }
+  });
+
+  it.each(['<b>x</b> ', ' <b>x</b>', '\n <b>x</b> ', '<b>x</b>\u00a0'])('leaves a loop with a key whose body has a space at its edge, as the key stands on the element alone: %j', (body) => {
+    for (const loop of ['type="for-each" items="rows"', 'type="for-each" items="rows as row"', 'is="for-each" items="rows" item="row"']) {
+      const source = `<template ${loop} key="id">${body}</template>`;
+      expect(lift(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'loop-loses-space', fragment: `<template ${loop} key="id">` }] });
+    }
+  });
+
+  it.each(['{ __proto__: a }', "{ '__proto__': a }", '{ b: 1, __proto__: a }', "{ '\\u005f_proto__': a }", "{ '\\x5f_proto__': a }"])('leaves an object with a key that sets something else: %s', (value) => {
+    const source = `<b>{{ ${value} }}</b>`;
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it('leaves a function with a new line before its arrow, which JavaScript refuses', () => {
+    for (const line of ['\n', '\r\n', '\u2028', '\u2029']) for (const name of ['a', '(a)']) {
+      const source = `<b>{{ f(${name}${line}=> a) }}</b>`;
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
+    }
+    expect(lift('<b>{{ f(a =>\n a) }}</b>').code).toBe('<b>{ f(a =>\n a) }</b>'.replace('{ f(a =>\n a) }', '{f(a =>\n a)}'));
+  });
+
+  it.each(['1st.name', '-1st', '-1-2', '-010', '010', '-'])('leaves %s, which is no number and no name', (value) => {
+    const source = `<b>{{${value}}}</b>`;
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it.each(['" + user.x', "' + user.x", '"\\" + user.x', '"a" + "\\" + user.x \\'])('counts every word after a quote that never closes: %s', (text) => {
+    const loop = `<template type="for-each" items="rows as user"><b>{{${text}}}</b></template>`;
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-name-hides-page-value' }] });
+  });
+
+  it.each([' ', '\n', '\r\n  '])('reads the braces of an attribute after %j behind its `=` as those right behind it', (blank) => {
+    const template = '<template is="if" condition="ok"><i>x</i></template>';
+    for (const value of [template, `x > 1 && ${template}`, `'}' + (x > 1) + {}`]) {
+      const [near, far] = ['', blank].map((between) => lift(`<div><p a=${between}{${value}}>t</p>{{q}}</div>`));
+      expect(far).toEqual({ ...near, code: near.code.replace('a={', `a=${blank}{`) });
+      expect(far.code).toContain('{q}');
+    }
+    const source = `<div>{ok ? <p a=${blank}{x > 1 ? '</p>' : 2}>t</p> : ${template}}</div>`;
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
   });
 
   it.each(['\n  <b>x</b>\n', '\r\n\t<b>x</b> \n ', '<b> x </b>', '<b>x</b> <i>y</i>', '<b>x</b>'])('converts a loop without a name whose body has no space at its edge that JSX would show: %j', (body) => {
@@ -1185,7 +1277,7 @@ describe('a tag is read as a whole', () => {
   });
 
   it('takes steady time for slashes in braces of JavaScript', () => {
-    for (const part of ['=/[', '=/', '= / ', '//', '/*', '-/[a]']) expectSteady((length) => `{${part.repeat(length)}`, 60_000);
+    for (const part of ['=/[', `[${'=/'.repeat(90)}]`, '=/', '= / ', '//', '/*', '-/[a]']) expectSteady((length) => `{${part.repeat(length)}`, 60_000);
   }, 60_000);
 
   it('converts a resource in braces of JavaScript, for it gives an element', () => {
@@ -1326,7 +1418,7 @@ describe('random sources', () => {
 
   /** Every template that `makePart` made, with its body and its end tag. */
   const templates: string[] = [];
-  /** An `if` is written as `{COND && BODY}`, so a condition that is `0` shows. */
+  /** An `if` is written as `{COND && BODY}`, so a condition that is `0` or `NaN` shows, where the page shows nothing: card 8780, "Stays as it is". */
   const makePart = (random: Random, names: string[], depth: number): Part => {
     const path = () => {
       const alias = names.length && random.chance(0.6) ? `@${random.one(names)}.` : random.one(['', '', '@', 'item.', '@user.']);
@@ -1342,6 +1434,9 @@ describe('random sources', () => {
     };
     const inside = (known = names): Part => {
       const parts = Array.from({ length: random.one([1, 1, 1, 2, 3]) }, () => makePart(random, known, depth - 1));
+      const space: Part = { html: ' ', shows: () => ' ' };
+      if (random.chance(0.1)) parts.unshift(space);
+      if (random.chance(0.1)) parts.push(space);
       return { html: parts.map(({ html }) => html).join(''), shows: (rows) => parts.map(({ shows }) => shows(rows)).join('') };
     };
     const element = (body: Part): Part => {

@@ -246,6 +246,7 @@ const PARTS_OF_A_TYPE = new Set(kindsNamed(`
   LessThanToken MinusToken OpenBraceToken OpenBracketToken OpenParenToken PlusToken QuestionToken SemicolonToken SyntaxList`));
 /** Where some of them may stand; elsewhere they are part of a value, or of no type. */
 const ONLY_IN = new Map(Object.entries({
+  AbstractKeyword: 'ConstructorType', InKeyword: 'TypeParameter', ReadonlyKeyword: 'TypeOperator MappedType PropertySignature IndexSignature',
   ConstKeyword: 'TypeParameter', DotToken: 'QualifiedName PropertyAccessExpression', EqualsToken: 'TypeParameter', MinusToken: 'PrefixUnaryExpression MappedType', PlusToken: 'MappedType',
   PrefixUnaryExpression: 'LiteralType', PropertyAccessExpression: 'ComputedPropertyName PropertyAccessExpression', TypePredicate: 'FunctionType CallSignature MethodSignature',
 }).map(([name, places]) => [ts.SyntaxKind[name], kindsNamed(places)]));
@@ -340,7 +341,7 @@ function assertCustomElement(decl) {
 const tsType = (decl, kind, { name, type }, missing = 'unknown') => {
   if (!type?.text) return missing;
   const text = typeIn(String(type.text).replace(/(^\s*|\|\s*)function(?=\s*(?:\||$))/g, '$1Function'));
-  if (text === undefined) throw new Error(`genWrapper: the ${kind} ${JSON.stringify(name)} of <${decl.tagName}> has a type that is not one TypeScript type: ${JSON.stringify(type.text)}`);
+  if (text === undefined) throw new Error(`genWrapper: the ${kind} ${JSON.stringify(name)} of <${decl.tagName}> has a type that is not one TypeScript type which this generator writes: ${JSON.stringify(type.text)}`);
   return text;
 };
 

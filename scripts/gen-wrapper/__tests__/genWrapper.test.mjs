@@ -666,6 +666,7 @@ describe('attributes and properties of different names', () => {
 
   it.each(["import('x')", "typeof import('x')", "import('x', { with: { a: 'b' } })", '{ get a(): string { f() } }', '{ get a(): string }', '<T extends ~f()>() => void', 'Array .<string>', 'asserts a is string', 'a is string', '{ b: asserts a is string }',
     '{ [-f()]: string }', '{ [`a${b}`]: string }', '{ [a?.b]: string }', '(public a: string) => void', '-a', '{ \\u0061: string }', '(a: string = b) => void',
+    '(readonly a: string) => void', '{ abstract a: string }', '{ in a: string }', '{ readonly a(): void }',
     '<out T>(a: T) => T', '{ const a: string }', '({ a }: Row) => void', '([a]: Row[]) => void', '{ set a(b: string) }', '{ [-1]: string }', '{\n  /** a note */\n  [f()]: string }', '<const T extends typeof f()>(a: T) => T'])('refuses the type %s of a property for React, as it is not on the list', (text) => {
     expect(() => generate({ ...view, attributes: [], members: [{ kind: 'field', name: 'entries', type: { text } }] }, 'react')).toThrow('<view-sample> has a type that is not one TypeScript type');
   });
