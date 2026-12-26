@@ -7,6 +7,7 @@ import { join, resolve, relative, isAbsolute, win32, basename } from 'node:path'
 import { tmpdir, homedir } from 'node:os';
 import { randomBytes, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { types } from 'node:util';
 import { allowedCommand, allowedEnv, normalizeScanFilesValue, digestInput, digestArgv, digestLock, isTestFile, validateTestNames, pathParts, bytePath, splitPaths, manifestWire, digestManifest, readManifestFile, SIBLING_PATHS, siblingShas, sameSiblingShas } from './forge-exec-run.mjs';
 
 import {trackedTree, validateTrackedFile, logManifestVerdict, FORGE_MANIFEST_FILE_CAP, FORGE_MANIFEST_TOTAL_CAP, FORGE_MANIFEST_SIZE_EXCEPTIONS} from './forge-manifest-tracked.mjs';
@@ -1489,6 +1490,16 @@ export function detectTestNeedsGit({argv,cwd,route=routeNeedsGit,unproven=select
   try{return route({argv,cwd}).local===true||unproven({argv,cwd})===true;}catch{return true;}
 }
 
+/** What a warning callback or sink returns: only a native promise is watched, for its rejection. No other `then` is
+ * called, because what it hands on cannot be watched; `failed` is run for such an answer instead. */
+function watchNativeOnly(answer,failed){
+  if(types.isPromise(answer)){
+    // The built-in `then` asks the promise for its constructor; the answer must not decide that.
+    Reflect.defineProperty(answer,'constructor',{value:Promise,configurable:true});
+    Promise.prototype.then.call(answer,undefined,failed);
+  } else if(typeof answer?.then==='function')failed(new Error('answer not followed'));
+}
+
 async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = process.env, runId = newRunId(), host = 'forge', root = '/srv/forge-exec', exec = defaultExec, listFiles, fs = filesystem, clock, timings, begin, disableDelta=false, sshOptions, cancelSignal, onRun, slotUnits = 1, transport, manifestMode = 'legacy', shadow = false, onCapabilities, onWarning, bundleMainMaxAgeMs = 600000, log = text=>process.stderr.write(text) } = {}) {
   let warningCount=0;
   // The credential-warn log is what a later re-tightening reads: never drop a warning silently. With no callback,
@@ -1502,8 +1513,9 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   const reportWarning=(reason,detail)=>{
     if(warningCount++>=20)return;
     const record=()=>{
-      try {Promise.resolve(sink(reason,detail)).catch(error=>{try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }});}
-      catch(error) {try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }}
+      const unsaved=error=>{try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }};
+      try {watchNativeOnly(sink(reason,detail),unsaved);}
+      catch(error) {unsaved(error);}
     };
     // The callback may be synchronous or asynchronous; its failure is handled once.
     let handled=false;
@@ -1516,11 +1528,8 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
     if(!onWarning){record();return;}
     try {
       const done=onWarning(reason,detail);
-      const then=done?.then;
-      // Assimilate resolved values, and also watch a custom `then` method's return value.
-      if(typeof then==='function')new Promise((resolve,reject)=>{
-        Promise.resolve(then.call(done,resolve,reject)).catch(failed);
-      }).catch(failed);
+      // No caller needs the answer, so it is not followed.
+      watchNativeOnly(done,failed);
     } catch(error) {failed(error);}
   };
   const fallback = (reason, detail) => ({ mode: 'not-started', terminated: true, reason, detail });

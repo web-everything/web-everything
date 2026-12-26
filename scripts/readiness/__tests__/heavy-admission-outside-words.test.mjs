@@ -431,6 +431,13 @@ describe('the rows a finished remote run leaves hold ids and numbers only', () =
     expect(JSON.parse(report)).toStrictEqual({ location: 'remote', receiptId: RUN, exitCode: 0 });
   });
 
+  it('each known resource field is read exactly once', async () => {
+    const reads = {};
+    const resources = new Proxy({ slotCpus: 2 }, { get: (target, key) => { reads[key] = (reads[key] ?? 0) + 1; return target[key]; } });
+    await finished({ mode: 'remote', code: 0, run: RUN, resources });
+    expect(reads).toStrictEqual({ slotCpus: 1, cpuUsec: 1, memoryPeakBytes: 1, throttledUsec: 1, nrThrottled: 1, oomKills: 1 });
+  });
+
   it('only the known resource fields are read', async () => {
     const read = new Set();
     let listed = 0;

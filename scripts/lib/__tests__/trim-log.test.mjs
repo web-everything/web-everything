@@ -2,12 +2,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, lstatSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 // Each hook is off unless a test sets it; every call otherwise goes to the real `node:fs`.
-const hooks = vi.hoisted(() => ({ read: null, fstat: null, fchmod: null, written: null }));
+const hooks = vi.hoisted(() => ({ read: null, fstat: null, fchmod: null, written: null, folder: null }));
 vi.mock('node:fs', async (importOriginal) => {
   const real = await importOriginal();
   return {
@@ -16,6 +16,7 @@ vi.mock('node:fs', async (importOriginal) => {
     fstatSync: (...args) => (hooks.fstat ? hooks.fstat(real.fstatSync, ...args) : real.fstatSync(...args)),
     fchmodSync: (...args) => (hooks.fchmod ? hooks.fchmod(real.fchmodSync, ...args) : real.fchmodSync(...args)),
     writeFileSync: (...args) => { real.writeFileSync(...args); if (typeof args[0] === 'number') hooks.written?.(); },
+    mkdtempSync: (...args) => { const made = real.mkdtempSync(...args); hooks.folder?.(made); return made; },
   };
 });
 
@@ -139,6 +140,15 @@ describe('trimLog keeps the rights of the old log', () => {
     const left = readdirSync(root).filter((name) => name !== 'log.jsonl');
     expect(left).toHaveLength(1);
     expect(rights(join(root, left[0]))).toBe(0o700);
+  });
+
+  // A folder made under a parent with the set-group bit carries it on Linux; the hook sets it, so every system sees it.
+  it('keeps the set-group bit of the folder it makes for the new file', async () => {
+    const { file } = log();
+    let seen;
+    hooks.folder = (made) => chmodSync(made, 0o2700);
+    await trimLog(file, 4096, { rename: (from, to) => { seen = statSync(dirname(from)).mode & 0o7777; renameSync(from, to); } });
+    expect(seen.toString(8)).toBe('2700');
   });
 
   // The first look is at the old log, the second at the new file.
