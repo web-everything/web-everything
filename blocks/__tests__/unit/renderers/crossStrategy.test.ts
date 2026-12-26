@@ -1057,8 +1057,15 @@ describe('a tag is read as a whole', () => {
     expect(lift(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'directive-in-code' }] });
   });
 
-  it('leaves a directive in braces of JavaScript, after a slash that begins the text of an element there', () => {
-    const source = `<p>{ok && <b a={/["]/.test(x)}> / {/["]/.test(x)}t</b> + "}" + ok ? <template is="if" condition="ok"><i>z</i></template> : a / b} " </p>`;
+  it.each(['<>a</>, {b: c/d}', '<>see http://x.y/{\n id}</>', '<>a - /{b / c}</>', '<><>a</>http://x.y/{\n id}</>'])('leaves a directive in braces of JavaScript, after a fragment: %s', (value) => {
+    for (const directive of ['type="for-each" items="rows"', 'is="if" condition="ok"']) {
+      const source = `<p>{f(${value}, <template ${directive}><i>z</i></template>)}</p>`;
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+    }
+  });
+
+  it.each(['', '\n', '\r\n  '])('leaves a directive in braces of JavaScript, after a slash that begins the text of an element there, with %j before its `>`', (space) => {
+    const source = `<p>{ok && <b a={/["]/.test(x)}${space}> / {/["]/.test(x)}t</b> + "}" + ok ? <template is="if" condition="ok"><i>z</i></template> : a / b} " </p>`;
     expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
   });
 
@@ -1076,7 +1083,7 @@ describe('a tag is read as a whole', () => {
   });
 
   it.each([
-    ['{x}', ''], ["{'{'}", ''], ["{'}'} {x}", ''], ["{/* don't */ x}", ''], ["{'it\\'s {'}", ''], ['{{ f({ a: 1 }) }}', ''], ['<b title="{">y</b>', ''], ["<b a={'{'}/>", ''], ['{ok && <b>', '</b>}'], ["{ok && <b>{x} don't ", '</b>}'],
+    ['{x}', ''], ["{'{'}", ''], ["{'}'} {x}", ''], ["{/* don't */ x}", ''], ["{'it\\'s {'}", ''], ['{{ f({ a: 1 }) }}', ''], ['<b title="{">y</b>', ''], ["<b a={'{'}/>", ''], ['{ok && <b>', '</b>}'], ['{ok && <>', '</>}'], ['{ok && <>http://x.y</>}', ''], ["{ok && <b>{x} don't ", '</b>}'],
     ['{/* { */ x}', ''], ['{/["]/.test(x)} "', ''], ['{!/[{"]/.test(x)} "', ''], ['{a.map((x) => /\\/"{/.test(x))} "', ''], ['{a / b} {c / d}', ''], ['{(a) / 2 + "{" + b / 2}', ''], ['{a / b} / x', ''], ['{/[/"]/.test(x)} "', ''], ["{'a' + /[\"]/.source}", ''], ['{x > /["]/.lastIndex}\n', ''], ['{a++ / b} / x', ''], ['{a-- / b} / x', ''], ['{a.of / b} / x', ''], ['{$in / b} / x', ''],
     ['{// {\n x}', ''], ["{// don't\n x} '", ''], ["{x // '{'\n}", ''], ["{'//'} {x}", ''],
   ])('converts a directive between %s and %s', (before, after) => {

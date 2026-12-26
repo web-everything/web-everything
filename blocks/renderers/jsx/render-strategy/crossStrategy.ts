@@ -713,10 +713,11 @@ const hasTextAfterEquals = (inside: string): boolean => {
 
 /**
  * A regular expression, and what stands before one: after a name, a number or a bracket that closes, `/` divides. A `>` without a space
- * before it may end a tag. Both have a longest length, so that many slashes in one line take no longer than their number.
+ * before it, or as the first on its line, may end a tag. Both have a longest length, so that many slashes in one line take no longer
+ * than their number.
  */
 const PATTERN = /\/(?![*/])(?:[^\\/[\r\n]|\\.|\[(?:[^\\\]\r\n]|\\.){0,200}\]){1,200}\//y;
-const BEFORE_PATTERN = new RegExp(String.raw`(?:[({[,=:;&|?*%~<]|=>|\s>|(?:^|[^+])\+|(?:^|[^-])-|(?:^|[^\w$)\]!])!|`
+const BEFORE_PATTERN = new RegExp(String.raw`(?:[({[,=:;&|?*%~<]|=>|\S[^\S\r\n]+>|(?:^|[^+])\+|(?:^|[^-])-|(?:^|[^\w$)\]!])!|`
   + String.raw`(?:^|[^\w$.])(?:typeof|return|void|in|of|case|delete|new|instanceof|else|do|await|yield|throw))\s{0,40}$`);
 
 /** The directives that this converter knows. */
@@ -875,6 +876,13 @@ class Lift {
           if (quote) {
             if (sign === '\\') now++;
             else if (sign === quote) quote = '';
+          } else if (open.length && src.startsWith('<>', now)) {
+            // A fragment is no piece, but its text is no code either.
+            open.push('<');
+            now++;
+          } else if (open.at(-1) === '<' && src.startsWith('</>', now)) {
+            open.pop();
+            now += 2;
           } else if (sign === '{') open.push('{');
           else if (open.at(-1) !== '{') continue;
           else if (sign === '}') open.pop();
