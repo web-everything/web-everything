@@ -12,7 +12,7 @@ tags: []
 
 web-everything#8073 made we:scripts/gen-wrapper/genWrapper.mjs keep attribute names with letters outside ASCII, refuse names that can't be written, and read an attribute without a type as the type of its field. This item adds the one test that is missing (A1) and settles the odd types that are left (A4 to A6, A8). None of our contracts has such a type. A7 is a question about our own contract of `dropdown`.
 
-A1 to A6 and A8 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Open is A7: the contract of `dropdown` has to say that the list is read-only, once the manifest generator reads that word. Open is also A9.
+A1 to A6 and A8 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Open is A7: the contract of `dropdown` has to say that the list is read-only, once the manifest generator reads that word. Open are also A11 to A15, which are rare.
 
 ## Acceptance
 
@@ -22,9 +22,15 @@ A1 to A6 and A8 are done; `npx vitest run scripts/gen-wrapper` has a case for ea
 - [A4] A type that is only a name, such as `Row`, is either looked up or refused with a message that names the attribute; today it is written as text.
 - [A5] A list or an object for an attribute without a type of its own, whose field is private, read-only, static or not declared, is refused with a message; today it is written as text.
 - [A6] In Vue, `false` for an attribute that has neither a type nor a field removes the attribute; today the text "false" is written.
-- [A7] The contract of `dropdown` says `string` for `options` beside a field that is a list. Decide which of the two is meant, and let the contract say it. Decided: the attribute is a text, a reference or JSON, and the list made from it is read-only from outside.
-- [A8] For an attribute without a type of its own, the React wrapper names the type of its field. A field type that can't be read is refused with a message that names the element, and a type that is only a name is imported or written as `unknown`; today the first gives a wrapper that doesn't parse and the second names a type that isn't imported.
-- [A9] An attribute without a type of its own whose field has a plain type with a note (`string // note`) gets the type without the note, in React and Vue; today it takes text, numbers and booleans.
+- [A7] The contract of `dropdown` says `string` for `options` beside a field that is a list. Decide which of the two is meant, and let the contract say it. Decided: the attribute is a text, a reference or JSON, and the list made from it is read-only from outside. The case "takes the options of our own dropdown contract as text, and never sets the list" holds the first half; the second needs the word in the contract.
+- [A8] For an attribute without a type of its own, the React wrapper names the type of its field. A field type that can't be read is refused with a message that names the element, and with a type that is only a name the attribute takes `string | number | boolean | null`, as that is what it can hold; before, the first gave a wrapper that doesn't parse and the second named a type that isn't imported. The case is "writes text, numbers and booleans to an attribute whose type is not known, and refuses the rest".
+- [A9] An attribute without a type of its own whose field has a plain type with a note (`string // note`), a decimal (`1.5`) or a minus (`-1`) gets that type, without the note, in React and Vue; before, it took text, numbers and booleans. The case is "inherits the plain type of a field without the notes around it".
+- [A10] A key `loose` on an attribute of the manifest has no effect; before, it loosened the type in the wrapper. The case is "does not ask the manifest whether an attribute is loose".
+- [A11] A value that waits to be brought back, and that the page changes in a listener that runs while the wrapper itself writes, stays as the page set it; today the wrapper takes that change for its own.
+- [A12] Notes inside a type are not written into the wrapper; today they are.
+- [A13] A component named `Map`, `Set`, `Object` or `React` is refused, or gets a wrapper that works; today its name hides the one that the wrapper uses.
+- [A14] A property that never takes its first value back reports that once; today it does at each draw.
+- [A15] A type with a name that TypeScript's parser lets pass but no file can hold, such as `default` or `[readonly?: string]`, is refused with the name of the element; today the wrapper is written and the build stops at it.
 
 ## Non-goals
 

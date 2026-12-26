@@ -227,12 +227,49 @@ const isVariable = (name) => /^(?!\$)[\p{ID_Start}_][\p{ID_Continue}$\u200c\u200
 /** Attributes in which `true` and `false` are words, where others are there or not. */
 const isWord = (name) => /^(?:contenteditable|draggable|spellcheck|writingsuggestions|aria-.+)$/i.test(name);
 
+/** Reads a source as the kind of file that it is written to: `<a>` begins an element in a `.tsx` file, and nothing like it in a `.ts` file. */
+const readFile = (source, extension) => ts.createSourceFile(`wrapper.${extension}`, source, ts.ScriptTarget.Latest, true, extension === 'tsx' ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+const kindsNamed = (names) => names.trim().split(/\s+/).map((name) => ts.SyntaxKind[name]);
+/**
+ * All that a type may be made of, down to its last sign: other types, names, plain texts and numbers. What isn't here is refused,
+ * so nothing that TypeScript's parser lets pass in a type, now or later, is written without having been thought of.
+ */
+const PARTS_OF_A_TYPE = new Set(kindsNamed(`
+  AnyKeyword BigIntKeyword BooleanKeyword NeverKeyword NullKeyword NumberKeyword ObjectKeyword StringKeyword SymbolKeyword UndefinedKeyword UnknownKeyword VoidKeyword
+  ArrayType ConditionalType ConstructorType FunctionType IndexedAccessType InferType IntersectionType LiteralType MappedType NamedTupleMember OptionalType ParenthesizedType
+  RestType TemplateLiteralType TemplateLiteralTypeSpan ThisType TupleType TypeLiteral TypeOperator TypePredicate TypeQuery TypeReference UnionType
+  CallSignature ConstructSignature IndexSignature MethodSignature PropertySignature Parameter TypeParameter ComputedPropertyName
+  Identifier QualifiedName PropertyAccessExpression StringLiteral NoSubstitutionTemplateLiteral TemplateHead TemplateMiddle TemplateTail
+  NumericLiteral BigIntLiteral PrefixUnaryExpression TrueKeyword FalseKeyword
+  AbstractKeyword AsKeyword AssertsKeyword ExtendsKeyword InKeyword InferKeyword IsKeyword KeyOfKeyword NewKeyword ReadonlyKeyword ThisKeyword TypeOfKeyword UniqueKeyword
+  AmpersandToken BarToken CloseBraceToken CloseBracketToken CloseParenToken ColonToken CommaToken DotDotDotToken DotToken EqualsGreaterThanToken EqualsToken GreaterThanToken
+  LessThanToken MinusToken OpenBraceToken OpenBracketToken OpenParenToken PlusToken QuestionToken SemicolonToken SyntaxList`));
+/** Where some of them may stand; elsewhere they are part of a value, or of no type. */
+const ONLY_IN = new Map(Object.entries({
+  DotToken: 'QualifiedName PropertyAccessExpression', EqualsToken: 'TypeParameter', MinusToken: 'PrefixUnaryExpression MappedType', PlusToken: 'MappedType',
+  PrefixUnaryExpression: 'LiteralType', PropertyAccessExpression: 'ComputedPropertyName PropertyAccessExpression', TypePredicate: 'FunctionType CallSignature MethodSignature',
+}).map(([name, places]) => [ts.SyntaxKind[name], kindsNamed(places)]));
+/** If a node is a type with nothing else in it. `getChildren` gives each sign of the text but notes, also one that the tree has no word for. */
+const isType = (node, file, parent) => PARTS_OF_A_TYPE.has(node.kind) && (ONLY_IN.get(node.kind)?.includes(parent) ?? true) &&
+  (!ts.isIdentifier(node) || /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(node.getText(file))) &&
+  node.getChildren(file).every((child) => isType(child, file, node.kind === ts.SyntaxKind.SyntaxList ? parent : node.kind));
+/** The one TypeScript type that a text holds, without what stands around it; `undefined` where it holds anything else. */
+const typeIn = (text) => {
+  try {
+    const file = readFile(`type X = ${text}`, 'tsx');
+    const [first, ...more] = file.statements;
+    if (!more.length && !file.parseDiagnostics.length && isType(first.type, file)) return first.type.getText(file);
+  } catch { /* nested too deep to be read */ }
+  return undefined;
+};
+
 /** A type that means the same in every file: words of TypeScript, texts and numbers, with `|` and brackets. */
-const isPlain = (text) => /^(?:[\s|()[\]]|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w$'"])(?:string|number|boolean|bigint|symbol|null|undefined|true|false|\d+))+$/.test(text);
+const isPlain = (text) => /^(?:[\s|()[\]]|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w$'"])(?:string|number|boolean|bigint|symbol|null|undefined|true|false|-?\d+(?:\.\d+)?))+$/.test(text);
 /**
  * An attribute without a type of its own has the type of its field. Where that says nothing here, the attribute is `loose`:
  * it takes text, numbers and booleans, and the wrapper refuses lists, objects and functions when they are given. It is so
  * without a field or a type, with a list, an object or a function that can't be set, and with a name from another file.
+ * A type of its own that says nothing, such as `unknown`, makes it loose too.
  */
 const withFieldType = (decl, a, fields, settable) => {
   if (a.type?.text) return a;
@@ -240,13 +277,14 @@ const withFieldType = (decl, a, fields, settable) => {
   const { readable, lists, objects, functions } = readType(field?.type);
   if (!readable) throw new Error(`genWrapper: <${decl.tagName}> has a field ${JSON.stringify(field.name)} whose type can't be read: ${JSON.stringify(field.type.text)}`);
   if (lists || objects || functions) return settable.has(field.name) ? { ...a, type: field.type } : { ...a, type: undefined, loose: true };
-  return field?.type?.text && isPlain(field.type.text) ? { ...a, type: field.type } : { ...a, type: undefined, loose: true };
+  const text = field?.type?.text && typeIn(field.type.text);
+  return text && isPlain(text) ? { ...a, type: { text } } : { ...a, type: undefined, loose: true };
 };
 const attributesOf = (decl) => {
   const fields = new Map((decl.members || []).filter((m) => m.kind === 'field' && m.static !== true).map((m) => [m.name, m]));
   const settable = new Set(propertyMembers(decl).map((m) => m.name));
   const seen = new Map();
-  return (decl.attributes || []).flatMap((given) => {
+  return (decl.attributes || []).flatMap(({ loose: _, ...given }) => { // `loose` is ours, not the manifest's
     if (!isAttributeName(given.name)) throw new Error(`genWrapper: <${decl.tagName}> has an attribute name that not every browser can set: ${JSON.stringify(given.name)}`);
     const same = seen.get(folded(given.name));
     if (same !== undefined) throw new Error(`genWrapper: <${decl.tagName}> has two attributes that are one in HTML: ${JSON.stringify(same)} and ${JSON.stringify(given.name)}`);
@@ -259,7 +297,7 @@ const attributesOf = (decl) => {
       if (type.others.length && type.others.every((kind) => kind.startsWith('name'))) {
         throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> has the type "${a.type.text}", a name that can't be looked up here; write out what it stands for`);
       }
-      return [a];
+      return [type.others.includes('anything') ? { ...a, type: undefined, loose: true } : a];
     }
     // An attribute holds text, so one that may be a list, an object or a function is left to the property that it stands for.
     if (settable.has(attrFieldName(a))) return [];
@@ -298,15 +336,6 @@ function assertCustomElement(decl) {
   }
 }
 
-/** The one TypeScript type that a text holds, without what stands around it; `undefined` where it holds anything else. */
-const typeIn = (text) => {
-  try {
-    const file = ts.createSourceFile('type.ts', `type X = ${text}`, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const [first, ...more] = file.statements;
-    if (!more.length && !file.parseDiagnostics.length) return first.type.getText(file);
-  } catch { /* nested too deep to be read */ }
-  return undefined;
-};
 /** The type of an attribute, a property or an event, as it is written into a wrapper. Every type text of a manifest comes through here. */
 const tsType = (decl, kind, { name, type }, missing = 'unknown') => {
   if (!type?.text) return missing;
@@ -491,9 +520,13 @@ ${propEffects}
       $ever.add(name);
       $element[name] = value;
     }
-    for (const name of $back) {
-      $owed.delete(name);
-      try { if ($first.has(name) && !Object.is($element[name], $first.get(name))) $owed.set(name, $element[name]); } catch { /* it can't be read now */ }
+    // What waits is read again after this draw's own changes, so that only somebody else's count as a change.
+    for (const name of new Set([...$owed.keys(), ...$back])) {
+      if ($given.has(name)) $owed.delete(name);
+      else try {
+        if ($first.has(name) && !Object.is($element[name], $first.get(name))) $owed.set(name, $element[name]);
+        else $owed.delete(name);
+      } catch { /* it can't be read now, and waits on */ }
     }
 ` : ''}${eventEffects ? eventEffects + '\n' : ''}    return () => $cleanups.forEach((c) => c());
   });
@@ -570,6 +603,12 @@ ${renderBindings}
 }
 
 const EMITTERS = { react: reactWrapper, vue: vueWrapper };
+/** The statements of a wrapper. One with loose attributes has `$text` before its last ones. */
+const PARTS = {
+  react: [ts.isImportDeclaration, ts.isInterfaceDeclaration, ts.isFunctionDeclaration, ts.isExportAssignment],
+  vue: [ts.isImportDeclaration, ts.isExportAssignment],
+};
+const isText = (statement) => ts.isVariableStatement(statement) && statement.declarationList.declarations.map(({ name }) => name.getText()).join() === '$text';
 
 /** File extension for a target's wrapper source. */
 export const wrapperExtension = (target) => (target === 'vue' ? 'ts' : 'tsx');
@@ -582,9 +621,17 @@ export const wrapperExtension = (target) => (target === 'vue' ? 'ts' : 'tsx');
  */
 export function generateWrapper(declaration, target) {
   assertCustomElement(declaration);
+  if (typeof declaration.name !== 'string' || !declaration.name) throw new Error(`genWrapper: the declaration of <${declaration.tagName}> has no name`);
   const emit = EMITTERS[target];
   if (!emit) throw new Error(`genWrapper: unknown target "${target}" (supported: ${TARGETS.join(', ')})`);
-  return emit(declaration);
+  const source = emit(declaration);
+  // Whatever a manifest holds, the file is the one that is meant: it can be read, and nothing stands in it beside the wrapper.
+  const file = readFile(source, wrapperExtension(target));
+  const parts = file.statements.filter((statement) => !isText(statement));
+  if (file.parseDiagnostics.length || parts.length !== PARTS[target].length || !parts.every((statement, at) => PARTS[target][at](statement))) {
+    throw new Error(`genWrapper: the ${target} wrapper of <${declaration.tagName}> would not be the file that is meant; a name or a type in its manifest does not fit`);
+  }
+  return source;
 }
 
 /**
