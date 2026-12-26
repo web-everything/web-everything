@@ -9,9 +9,9 @@
  * so an import and its entry cannot arrive in the same change. All other pairs are counted and never block. Imports in test code
  * are counted apart and never block. Test code that other code imports, through any number of steps, counts as other code. For that
  * question alone a second reader counts as well. It goes by text patterns, so it also takes a path in a comment or a text and in
- * `import('./a.mjs' + x)`. An import whose file neither reader can name is not known: a home that starts a blocked pair may hold no
+ * `import('…/a.mjs' + x)`. An import whose file neither reader can name is not known: a home that starts a blocked pair may hold no
  * computed one, but one in another home leaves the test code counted as test code, such as `import(`…/${name}.test.mjs`)`,
- * `import(`./a.mjs${x}`)`, `import('./' + 'a.mjs')`, `import('./a.mjs'.trim())`, or a text with a computed path, `eval("import('./'
+ * `import(`./a.mjs${x}`)`, `import('./' + 'a.mjs')`, `import('…/a.mjs'.trim())`, or a text with a computed path, `eval("import('./'
  * + x)")`.
  *
  * TypeScript's parser reads every JS and TS file. Seen: relative imports (static, re-export, `import a = require('…')`, types, and
