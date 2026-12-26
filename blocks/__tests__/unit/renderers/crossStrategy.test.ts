@@ -1071,6 +1071,27 @@ describe('a tag is read as a whole', () => {
     }
   });
 
+  it.each(['/* this <div> is needed */', '/* the end of </div> */', '// this <div> is needed\n', '// the end of </div>\n', '/*\n * a <div className="a">\n * and a </p>\n */'])('leaves a directive in braces of JavaScript, after an element with the comment %j, which has a tag of its name', (comment) => {
+    for (const directive of ['type="for-each" items="rows"', 'type="for-each" items="rows as r"', 'is="if" condition="ready"']) {
+      const template = `<template ${directive}><b>x</b></template>`;
+      for (const source of [
+        `<div>{ok ? <div>{${comment}}a</div> : ${template}}</div>`,
+        `<div>\n  {ok ? (\n    <div className="a">\n      {${comment}}\n      <span>text</span>\n    </div>\n  ) : (\n    ${template}\n  )}\n</div>`,
+      ]) expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+      // Beside that element it is converted, as without the comment.
+      const page = (one: string) => `<div><div>{${comment}}a</div>${one}</div>`;
+      const { code, lossy } = lift(page(template));
+      expect(code).toBe(page(lift(template).code));
+      expect(lossy).toBe(false);
+    }
+  });
+
+  it('converts a resource without an end tag beside a comment with a tag', () => {
+    const page = (one: string) => `<div>{/* <i> */}${one}</div>`;
+    const resource = '<template is="resource" from="r"/>';
+    expect(lift(page(resource))).toMatchObject({ code: page(lift(resource).code), lossy: false });
+  });
+
   it.each(['', '\n', '\r\n  '])('leaves a directive in braces of JavaScript, after a slash that begins the text of an element there, with %j before its `>`', (space) => {
     const source = `<p>{ok && <b a={/["]/.test(x)}${space}> / {/["]/.test(x)}t</b> + "}" + ok ? <template is="if" condition="ok"><i>z</i></template> : a / b} " </p>`;
     expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });

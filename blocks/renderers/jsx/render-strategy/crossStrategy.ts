@@ -731,12 +731,15 @@ class Lift {
   readonly diagnostics: Diagnostic[] = [];
   private readonly ends: ReturnType<typeof endsIn>;
   private readonly pieces: Piece[];
+  /** For a tag in a comment: where that comment ends. */
+  private readonly comments = new Map<number, number>();
   private readonly stands: ('child' | 'code' | 'text')[];
 
   constructor(private readonly src: string) {
     this.ends = endsIn(src);
     this.pieces = piecesOf(src, this.ends);
-    this.stands = this.places();
+    const first = this.places();
+    this.stands = this.pairAgain() ? this.places() : first;
   }
 
   all(): string {
@@ -866,7 +869,10 @@ class Lift {
     let until = 0;
     return pieces.map(({ kind, at, end, partner }, index) => {
       const place = quote ? 'text' : open.at(-1) === '{' ? 'code' : 'child';
-      if (end <= until) return place;
+      if (end <= until) {
+        if (kind === 'open' || kind === 'close') this.comments.set(index, until);
+        return place;
+      }
       if (quote && kind !== 'text') {
         if (src.slice(at, end).split(quote).length % 2 === 0) quote = '';
       } else if (kind === 'open' && partner !== undefined && partner > index) {
@@ -906,6 +912,25 @@ class Lift {
       }
       return place;
     });
+  }
+
+  /** Pairs the tags anew, each comment on its own, if a tag stands in a comment. */
+  private pairAgain(): boolean {
+    if (!this.comments.size) return false;
+    const open = new Map<string, number[]>();
+    this.pieces.forEach((piece, index) => {
+      if (piece.kind !== 'open' && piece.kind !== 'close' || piece.partner === index) return;
+      const name = `${this.comments.get(index) ?? ''} ${piece.name}`;
+      if (piece.kind === 'open') {
+        piece.partner = undefined;
+        if (!open.has(name)) open.set(name, []);
+        open.get(name)!.push(index);
+      } else {
+        const opened = open.get(name)?.pop();
+        if (opened !== undefined) this.pieces[opened].partner = index;
+      }
+    });
+    return true;
   }
 
   /** What stands for a template, and the piece after it; `null` if it is no directive. */
