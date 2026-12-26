@@ -2386,20 +2386,21 @@ export function runReviewLabelCli({
   // (and `reviewed-diff`) marker the #2409 staleness gate reads.
   let restampedAt;
   const postComment = () => {
-    let live;
-    try { live = assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
-    if (to === 'clear-human') {
-      try { assertNothingNew(live.comments); } catch (e) {
-        // Refused after the swap: put back the holds it removed, so none is dropped without a record.
-        const holds = swapped ? removals.filter(l => [REVIEW_LABELS.human, REVIEW_LABELS.heldMechanical,
-          REVIEW_LABELS.changes, REVIEW_LABELS.awaitingAdvisory].includes(l)) : [];
-        let restore = '';
-        if (holds.length) {
-          try { provider.setLabels(repo, pr, { add: holds.join(','), remove: [] }); }
-          catch { restore = `; could NOT put back ${holds.join(', ')}, add it by hand`; }
-        }
-        fail(`${ghErr(e, 'clearance evidence unreadable')}${restore}`, 1);
+    // Refused or failed after the swap: put back the holds it removed, so none is dropped without a record.
+    const failKeepingHolds = (message, code) => {
+      const holds = to === 'clear-human' && swapped ? removals.filter(l => [REVIEW_LABELS.human,
+        REVIEW_LABELS.heldMechanical, REVIEW_LABELS.changes, REVIEW_LABELS.awaitingAdvisory].includes(l)) : [];
+      let restore = '';
+      if (holds.length) {
+        try { provider.setLabels(repo, pr, { add: holds.join(','), remove: [] }); }
+        catch { restore = `; could NOT put back ${holds.join(', ')}, add it by hand`; }
       }
+      fail(`${message}${restore}`, code);
+    };
+    let live;
+    try { live = assertClearHumanHead(); } catch (e) { failKeepingHolds(ghErr(e, 'gh pr view failed'), 2); }
+    if (to === 'clear-human') {
+      try { assertNothingNew(live.comments); } catch (e) { failKeepingHolds(ghErr(e, 'clearance evidence unreadable'), 1); }
     }
     let commentFailure;
     for (let attempt = 0; attempt < (pinnedPlainRearm ? 3 : 1); attempt++) {
@@ -2423,7 +2424,7 @@ export function runReviewLabelCli({
       } catch (e) { commentFailure = ghErr(e, 'gh pr comment failed'); }
       if (pinnedPlainRearm && attempt < 2) rearmRetrySleep(1000);
     }
-    if (!pinnedPlainRearm) fail(commentFailure, 1);
+    if (!pinnedPlainRearm) failKeepingHolds(commentFailure, 1);
     if (resumePinnedRearm) fail(`${commentFailure}; PR is review:pending without a marker — retry the same pinned re-arm`, 1);
     try {
       const { fresh, freshComments } = recheckRearmClearance({

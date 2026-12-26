@@ -333,6 +333,10 @@ describe('readRedTeamDisposition: only a human operator releases a break held at
       expect(heldBy(clear({ author: { login: 'chalbert[bot]' } }))).toBe(1);
     });
     it('posted by a human operator releases it', () => expect(heldBy(clear(human))).toBe(0));
+    // The plain `clear(human)` above has no field and releases; a field that names nothing in the thread must not.
+    const naming = seen => ({ ...human, body: `${clearBody} <!-- cleared-seen: ${seen} -->` });
+    it('that saw nothing (`cleared-seen: none`) releases nothing', () => expect(heldBy(naming('none'))).toBe(1));
+    it('that names a comment not in the thread releases nothing', () => expect(heldBy(naming('IC_gone'))).toBe(1));
   });
 });
 
