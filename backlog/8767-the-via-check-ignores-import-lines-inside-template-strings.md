@@ -32,3 +32,5 @@ In we:scripts/ci/__tests__/shard-assign.test.mjs (arrives with web-everything#80
 5. **Identity scoping**: n/a: none.
 6. **State over time**: n/a: none.
 7. **Who wrote it**: the same rule for every author.
+
+Checked 2026-12-25 after web-everything#8047: A1 has a named test ("rejects apparent imports in %s", case "multiline template", in `we:scripts/ci/__tests__/shard-assign.test.mjs`). Left: A2 (only side-effect imports count now, so re-exports and imports with bindings do not; the point needs rewording or a test), A3 and A4 (no test shows either as met).
