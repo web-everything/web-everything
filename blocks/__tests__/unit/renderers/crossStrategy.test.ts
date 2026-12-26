@@ -680,10 +680,37 @@ describe('the lifted JSX shows what the templates say', () => {
     expect(lift("<template type=\"for-each\" items=\"rows\"><b>{{format('\\u0069tem')}}</b></template>").code).toBe("{rows.map(item => <b>{format('\\u0069tem')}</b>)}");
   });
 
+  const IN_ATTRIBUTES = ['<template>', '</template>', '<template is="if">'.replaceAll('"', ''), '</p>', '<p>', '<p', 'a > b', "it's"];
+  it.each(IN_ATTRIBUTES)('counts %s in an attribute for text', (text) => {
+    const body = `<p title="${text}">x</p>`;
+    expect(lift(`<template is="if" condition="ok">${body}</template><i></i>`)).toEqual({ code: `{ok && ${body}}<i></i>`, lossy: false, diagnostics: [] });
+    expect(lift(`<template is="resource" from="load"><input title="${text}"/>${body}</template>`)).toEqual({ code: `<Suspense>{use(load)}<input title="${text}"/>${body}</Suspense>`, lossy: false, diagnostics: [] });
+    expect(lift(`<template type="for-each" items="rows as r" key="id"><p><x-row title="${text}">{{@r.name}}</x-row></p></template>`))
+      .toEqual({ code: `{rows.map(r => <p key={r.id}><x-row title="${text}">{r.name}</x-row></p>)}`, lossy: false, diagnostics: [] });
+    expect(lift(`<x-row title="${text}"><template is="if" condition="ok">${body}${body}</template></x-row>`).code).toBe(`<x-row title="${text}">{ok && <>${body}${body}</>}</x-row>`);
+  });
+
+  it.each(['<p <', 'a <b ', '<p title=', '<3 '])('lifts what comes after a tag that has no end: %s', (before) => {
+    expect(lift(`${before}<template is="if" condition="ok"><b>x</b></template>`).code).toBe(`${before}{ok && <b>x</b>}`);
+  });
+
+  it('names a loop with a "<" outside of quotes, and leaves it', () => {
+    const loop = '<template type="for-each" items=a<b><b>{{@item.x}}</b></template>';
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-not-read' }] });
+  });
+
+  it.each(['type="for-each" items="rows"', 'is="if" condition="ok"', 'is="resource" from="load"'])('leaves what is nested too deep, and says so once: %s', (directive) => {
+    const nested = (levels: number) => `${`<template ${directive}><p>`.repeat(levels)}x${'</p></template>'.repeat(levels)}`;
+    expect(lift(nested(500))).toMatchObject({ lossy: false, code: expect.not.stringContaining('<template') });
+    const { code, diagnostics } = lift(nested(5_000));
+    expect(code).toContain(`<p>${nested(4_500)}</p>`);
+    expect(diagnostics).toEqual([{ rule: 'nested-too-deep', message: expect.stringContaining('500'), fragment: `<template ${directive}>` }]);
+  });
+
   it('reads many templates in no time', () => {
     const start = performance.now();
     const open = '<template is="if" condition="ok">';
-    for (const body of [open.repeat(5_000), '</template>'.repeat(20_000), `${open}</template>`.repeat(5_000), `${open.repeat(300)}x${'</template>'.repeat(300)}`, `${open}<p>${'<p></p>'.repeat(20_000)}</p></template>`,
+    for (const body of ['<p '.repeat(10_000), `${open}${'<p '.repeat(10_000)}</template>`, open.repeat(5_000), '</template>'.repeat(20_000), `${open}</template>`.repeat(5_000), `${open.repeat(300)}x${'</template>'.repeat(300)}`, `${open}<p>${'<p></p>'.repeat(20_000)}</p></template>`,
       `<template is="if" condition="${'('.repeat(10_000)}ok${')'.repeat(10_000)}">x</template>`]) lift(body);
     expect(performance.now() - start).toBeLessThan(1_000);
   });

@@ -211,6 +211,17 @@ const trimmed = (text: string): string => text.replace(/^[\t\n\f\r ]+|[\t\n\f\r 
 /** Puts a text aside that stays as it is, and gives what stands for it meanwhile: a number after `mark`, with a mark of its own at the end. */
 type Keep = ((text: string) => string) & { readonly mark: string };
 
+/**
+ * Finds the tags with this name, opening and closing, as group 1. It also steps over every other opening tag as a whole,
+ * without a group, so that a tag in the text of an attribute counts for nothing.
+ */
+const tagsNamed = (name: string): RegExp => {
+  const written = name.replace(/\./g, '\\.');
+  // Only a template may have a `<` outside of quotes, so that a broken one is seen and named.
+  const other = name === 'template' ? `[^>"']` : `[^<>"']`;
+  return new RegExp(`(<${written}(?=[\\s/>])(?:"[^"]*"|'[^']*'|${other})*>|</${written}\\s*>)|<[A-Za-z](?:"[^"]*"|'[^']*'|[^<>"'])*>`, 'g');
+};
+
 /** An element that never has an end tag. */
 const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 
@@ -218,9 +229,10 @@ const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr
 function isOneElement(body: string): boolean {
   const name = /^<([A-Za-z][\w.:-]*)/.exec(body)?.[1];
   if (!name) return false;
-  const tags = new RegExp(`<${name.replace(/\./g, '\\.')}(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>|</${name.replace(/\./g, '\\.')}\\s*>`, 'g');
+  const tags = tagsNamed(name);
   let open = 0;
   for (let tag = tags.exec(body); tag; tag = tags.exec(body)) {
+    if (!tag[1]) continue;
     if (tag[0].startsWith('</')) open--;
     else if (!tag[0].endsWith('/>') && !VOID.test(name)) open++;
     if (open <= 0) return tags.lastIndex === body.length;
@@ -300,20 +312,21 @@ const hidesPageValue = (body: string, alias: string): string | undefined => {
 };
 
 /** A template in the source: its opening tag, where it stands, and where its body and all of it end. Without an end tag, `end` is missing. */
-interface Template { open: string; at: number; from: number; end?: number; after: number }
+interface Template { open: string; depth: number; at: number; from: number; end?: number; after: number }
 
 /** All templates in the source, in the order of their opening tags, each with the end tag that belongs to it. */
 function templatesIn(src: string): Template[] {
-  const tags = /<template(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>|<\/template\s*>/g;
+  const tags = tagsNamed('template');
   const all: Template[] = [];
   const open: Template[] = [];
   for (let tag = tags.exec(src); tag; tag = tags.exec(src)) {
+    if (!tag[1]) continue;
     if (tag[0].startsWith('</')) {
       const template = open.pop();
       if (template) Object.assign(template, { end: tag.index, after: tags.lastIndex });
       continue;
     }
-    const template: Template = { open: tag[0], at: tag.index, from: tags.lastIndex, after: src.length };
+    const template: Template = { open: tag[0], depth: open.length, at: tag.index, from: tags.lastIndex, after: src.length };
     all.push(template);
     // `lower` and `lift` both know `<template … />`
     if (tag[0].endsWith('/>')) Object.assign(template, { end: template.from, after: template.from });
@@ -345,9 +358,16 @@ function liftTemplates(src: string, diags: Diagnostic[], keep: Keep): string {
   return between(0, src.length);
 }
 
+/** A template in this many others stays as it is: each level takes room on the stack. */
+const DEEPEST = 500;
+
 /** What stands for one template; `null` if it is no directive that this converter knows. `lifted` gives its lifted body. */
-function liftTemplate({ open, at, from, end, after }: Template, src: string, lifted: () => string, diags: Diagnostic[], keep: Keep): string | null {
+function liftTemplate({ open, depth, at, from, end, after }: Template, src: string, lifted: () => string, diags: Diagnostic[], keep: Keep): string | null {
   const whole = src.slice(at, after);
+  if (depth >= DEEPEST && /\s(?:type|is)\s*=/.test(open)) {
+    diags.push({ rule: 'nested-too-deep', message: `it stands in ${depth} other templates; it is left as it is.`, fragment: open });
+    return keep(whole);
+  }
   if (/\s(?:type|is)\s*=\s*(["']?)for-each\1(?=[\s/>])/.test(open)) {
     const parts = /^<template\s+(type|is)="for-each"\s+items="([^"]*)"(?:\s+item="([^"]*)")?(?:\s+key="([^"]*)")?\s*>$/.exec(open);
     if (end !== undefined && parts) return liftLoop(parts, src.slice(from, end), whole, lifted, diags, keep);
