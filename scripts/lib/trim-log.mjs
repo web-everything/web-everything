@@ -9,6 +9,7 @@
  *   There is no lock. Right before the rename the log is looked at again, and the trim is given up when its size or
  *   the file under its name has changed. A line added between that look and the rename is lost, and so is one that a writer
  *   which opened the log before the rename adds after it.
+ *   Only verify-lane's writer of the run log uses this; heavy-admission trims its own writes of that log in place.
  */
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';

@@ -979,7 +979,7 @@ describe('remote client override', () => {
     if (kind === 'selected') expect(f.seams.log).toHaveBeenCalledWith(expect.stringContaining(displayPath));
     if (kind === 'unreadable') {
       expect(importClient).not.toHaveBeenCalled();
-      expect(f.seams.log).toHaveBeenCalledWith(expect.stringContaining('override ignored (clientPath unreadable: read?? failed:'));
+      expect(f.seams.log).toHaveBeenCalledWith(expect.stringContaining('override ignored (clientPath unreadable: error)'));
     }
   });
 

@@ -844,7 +844,8 @@ describe('standards input parity', () => {
     })).toEqual({handled:false});
     expect(log).toHaveBeenCalledWith(expect.stringContaining('falling back to local admission'));
     const rows = readFileSync(join(f.lockRoot,'remote-fallbacks.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
-    expect(rows).toContainEqual(expect.objectContaining({kind:'standards',reason:'incomplete-standards-inputs',detail:outcome}));
+    // The client hands back the output line; the saved row does not copy it.
+    expect(rows).toContainEqual(expect.objectContaining({kind:'standards',reason:'incomplete-standards-inputs',detail:'withheld'}));
   });
 
   it.each(['skipping', 'no-scope', 'ENOENT'])('refuses captured standards %s on stderr after bounded streaming history', async outcome => {

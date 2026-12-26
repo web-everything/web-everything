@@ -862,7 +862,7 @@ describe('R857 advisory bundle credential policy',()=>{
         expect(await runWithRemoteDecision({targetExec:async()=>({code:0}),argv:options.argv,cwd:lane,env:{},policy,lockRoot,readTelemetry,log:()=>{},
           remoteExec:request=>runRemote({...options,...request})})).toEqual({handled:true,exitCode:0,remoteResult:expect.objectContaining({mode:"remote",code:0})});
         const rows=(await fs.readFile(join(lockRoot,'remote-fallbacks.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
-        expect(rows).toEqual([expect.objectContaining({reason:'credential-warn',detail:'note-00.md: high-entropy-key'})]);
+        expect(rows).toEqual([expect.objectContaining({reason:'credential-warn',detail:'note-00.md'})]);
       } else expect(await runRemote(options)).toMatchObject({mode:'remote',code:0});
       expect(request.manifest.git.head).toBe(head);
       if(rsync)expect(request.bundle).toBeUndefined();
