@@ -100,11 +100,14 @@ import {
   decideContradictoryVerdictHeal, buildContradictoryVerdictHealComment,
   // The merge gate's own "does this test-gaming finding still hold the head" rule.
   shouldReparkForTestTampering,
+  REVIEW_HOLD_LABELS,
 } from './lib/review-escalation.mjs';
+import { CHANGES_HEAD } from './lib/review-head-index.mjs';
+import { parseVerdictCarriedMarker } from './lib/review-verdict-carried-marker.mjs';
 // #4140 — `decideRestampHumanClearance` names the carried clearance's actor from TRUSTED comments only, so a later
 // untrusted `cleared-human` marker cannot rename it (the other three parsers it reaches gate themselves).
 import { isTrustedMarkerAuthor, AUTOMATION_LOGINS } from './lib/marker-authorship.mjs';
-import { GATE_OUTCOMES, readRedTeamDisposition } from './lib/red-team-gate.mjs';
+import { GATE_OUTCOMES, readRedTeamDisposition, redTeamHeadRecords, buildClearedSeenMarker } from './lib/red-team-gate.mjs';
 import { REARM_COMMENT_MARKER } from './conveyor/rearm-review.mjs';
 import { sleepSyncMs } from './readiness/drain-lock.mjs';
 
@@ -377,6 +380,42 @@ export function reassertHumanClearance({ provider, repo, pr, headSha, warn = s =
     warn(`review-set-label: post-clearance label re-check failed (${String(e?.message ?? e).split('\n')[0]}); confirm review:human is gone\n`);
     return { reapplied: false, error: true };
   }
+}
+
+/**
+ * The red-team results, gate records and review verdicts for `headSha` that `fresh` holds and `first` did not. A
+ * verdict that names no head counts. `ownBody` is this run's own comment. PURE.
+ */
+export function newRulingsSince({ first, fresh, pr, headSha, ownBody = '' }) {
+  const head = String(headSha).toLowerCase();
+  const text = body => String(body).replace(/\r\n/g, '\n').trim();
+  const isVerdict = body => {
+    // The destination binds a carried verdict even when it retains a review heading or the source's SHA marker.
+    // An unreadable carry cannot prove that the verdict belongs to another head.
+    if (/^<!-- review-verdict-carried /m.test(body)) {
+      const carried = parseVerdictCarriedMarker(body);
+      return !carried || carried.toSha === head;
+    }
+    if (!CHANGES_HEAD.test(body) && !/^(?:✅|🔁|📌) (?:human )?review — /.test(body)) {
+      return false;
+    }
+    const named = [...body.matchAll(/<!--\s*reviewed-sha:\s*([0-9a-f]{7,40})/gi)];
+    return !named.length || named.some(([, sha]) => head.startsWith(sha.toLowerCase()));
+  };
+  const rulings = thread => [
+    ...redTeamHeadRecords(thread, pr, head),
+    ...thread.filter(c => isTrustedMarkerAuthor(c) && typeof c?.body === 'string' && text(c.body) !== text(ownBody)
+      && isVerdict(text(c.body))).map(c => ({ what: 'a review verdict', id: c.node_id ?? c.id ?? null, body: c.body })),
+  ];
+  // The id tells a comment posted again with the same words; the words tell an edit, and stand alone without an id.
+  const key = r => `${r.id ?? ''}\n${r.what}\n${text(r.body)}`;
+  const seen = new Map();
+  for (const r of rulings(first)) seen.set(key(r), (seen.get(key(r)) ?? 0) + 1);
+  return rulings(fresh).filter(r => {
+    const left = seen.get(key(r)) ?? 0;
+    seen.set(key(r), left - 1);
+    return left <= 0;
+  });
 }
 
 /**
@@ -1349,7 +1388,8 @@ export function runReviewLabelCli({
     // land in the durable comment: a clearance nobody authorised now requires inventing a name AND inventing a
     // quoted instruction, which is a far brighter line than quietly adding a label. `we:skills-src/review/`
     // `SKILL.md` binds the agent side: `--reason` must quote the operator's in-conversation instruction.
-    if (!actorArg.trim()) {
+    // Judged as the record will hold it: a name that the marker builder reduces to nothing is no name.
+    if (!buildClearedHumanMarker(actorArg)) {
       fail(
         '--to=clear-human requires an explicit --actor=<name> — the clearance record must name who asked for '
         + 'it, and the default actor is not an answer (#2895)',
@@ -1463,7 +1503,16 @@ export function runReviewLabelCli({
   // `referralEvidenceCarry`); the durable comment then records which head, which run and which diff fingerprint.
   let referralCarry = null;
   try {
-    const parsed = provider.readPrState(repo, pr);
+    let parsed = provider.readPrState(repo, pr);
+    // A clearance judges the whole thread: one full reading, used for every question below.
+    if (to === 'clear-human' && parsed.comments?.length >= PR_COMMENTS_PAGE_SIZE) {
+      const whole = provider.readComments(repo, pr);
+      if (!Array.isArray(whole) || whole.length < parsed.comments.length
+        || !parsed.comments.every(c => whole.some(full => sameThreadComment(full, c)))) {
+        throw new Error('complete comment thread unreadable');
+      }
+      parsed = { ...parsed, comments: whole };
+    }
     if (['accepted', 'restamp', 'clear-human'].includes(to)) {
       referralCarry = assertMandatoryReferralsCleared(parsed, { repo, pr, ...referralOptions })?.carry ?? null;
     }
@@ -1564,7 +1613,8 @@ export function runReviewLabelCli({
       const valid = thread => Array.isArray(thread) && thread.every(c => c !== null
         && typeof c === 'object' && !Array.isArray(c) && typeof c.body === 'string');
       if (!valid(page) || typeof head !== 'string' || !/^[0-9a-f]{40}$/i.test(head)) throw new Error('send-back evidence unreadable');
-      const thread = page.length < PR_COMMENTS_PAGE_SIZE ? page : provider.readComments(repo, pr);
+      const thread = page.length < PR_COMMENTS_PAGE_SIZE || (to === 'clear-human' && page === prComments)
+        ? page : provider.readComments(repo, pr);
       if (!valid(thread) || thread.length < page.length
         || !page.every(c => thread.some(full => sameThreadComment(full, c)))) {
         throw new Error('send-back thread incomplete');
@@ -1648,7 +1698,7 @@ export function runReviewLabelCli({
   // On an accepted PR the ceremony's comment is that ruling. It never manufactures an acceptance: a PR without
   // `review:accepted` still owes its review first. A round-capped thread is long, so read all of it when the page is full.
   const fullThread = (page = prComments, threadHead = headSha, refuse = refuseRearm) => {
-    if (page.length < PR_COMMENTS_PAGE_SIZE) return page;
+    if (page.length < PR_COMMENTS_PAGE_SIZE || (to === 'clear-human' && page === prComments)) return page;
     let comments;
     try { comments = provider.readComments(repo, pr); } catch (e) {
       if (to === 'rearm') return refuse('comments unreadable — cannot prove no human clearance');
@@ -2026,8 +2076,15 @@ export function runReviewLabelCli({
     // accept that ends the chain, so post exactly that: a plain restamp, never a `cleared-human` record nobody proved.
     humanClearance = sourceId ? { ...humanClearance, sourceId } : null;
   }
+  // `none`: nothing was held when this was read, so it lifts no red-team hold. A hold that cannot be named is not
+  // cleared: a record without the field would count for every hold.
+  const newest = to === 'clear-human' ? redTeamHeadRecords(prComments, pr, headSha).filter(r => r.holds).at(-1) : null;
+  const seenHold = to !== 'clear-human' ? null : newest ? newest.id : 'none';
+  if (to === 'clear-human' && !buildClearedSeenMarker(seenHold)) {
+    fail('clearance refused: the newest hold on this head has no usable comment id, so the record cannot name what it saw', 1);
+  }
   const commentBody = buildComment({
-    to, actor, decision, headSha, reason: clearReason, reviewedDiff, clearerId, independence, humanClearance,
+    to, actor, decision, headSha, reason: clearReason, reviewedDiff, clearerId, independence, humanClearance, seenHold,
   }) + renderReferralCarryRecord(referralCarry) + rearmBinding;
 
   // we:scripts/review-set-label.mjs#runReviewLabelCli — THE SIZE GUARD, on the RENDERED bytes, before ANY write.
@@ -2184,12 +2241,33 @@ export function runReviewLabelCli({
     }
   }
 
+  // Returns the state it read, so the thread check below needs no second read.
   const assertClearHumanHead = () => {
-    if (pinnedClearHuman && provider.readPrState(repo, pr).headRefOid !== expectedHead) {
-      throw new Error('live head differs from --expect-head');
+    if (!pinnedClearHuman) return null;
+    const live = provider.readPrState(repo, pr);
+    if (live.headRefOid !== expectedHead) throw new Error('live head differs from --expect-head');
+    return live;
+  };
+  // A clearance covers only what its first reading held: asked before the ledger row, the swap and the comment.
+  const assertNothingNew = page => {
+    if (to !== 'clear-human') return;
+    const fresh = page?.length >= PR_COMMENTS_PAGE_SIZE ? provider.readComments(repo, pr) : page;
+    const rulings = { pr, headSha, ownBody: commentBody };
+    // A thread that lacks a comment just read, or a ruling read at first, proves nothing about what is new.
+    if (!Array.isArray(fresh) || fresh.length < page.length
+      || !page.every(c => fresh.some(full => sameThreadComment(full, c)))
+      || newRulingsSince({ ...rulings, first: fresh, fresh: prComments }).length) {
+      throw new Error('complete comment thread unreadable before the clearance write');
+    }
+    const added = newRulingsSince({ ...rulings, first: prComments, fresh });
+    if (added.length) {
+      const what = added.map(r => `${r.what}${r.id ? ` (comment ${r.id})` : ''}`).join(', ');
+      throw new Error(`clearance refused, new on this head since the first reading: ${what}; read it, then run the command again`);
     }
   };
-  try { assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+  let prWrite;
+  try { prWrite = assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+  try { assertNothingNew(prWrite?.comments); } catch (e) { fail(ghErr(e, 'clearance evidence unreadable'), 1); }
   // As for an accept: the test-gaming conditions are asked again on fresh state before the ledger row and at the swap.
   const assertTestGamingStillClears = (fresh) => {
     if (fresh.headRefOid !== headSha) throw new Error('head changed before the clearance; hold retained');
@@ -2203,6 +2281,8 @@ export function runReviewLabelCli({
   const ledgerVerdict = verdictForLabelTarget(to);
   let clearingLedgerMiss = false;
   let clearingLedgerError;
+  // What a clearance has written so far: a refusal at the swap names it, because none of it is taken back.
+  const standing = [];
   try {
     const appended = appendLedgerVerdict(buildVerdictRecord({
       repo,
@@ -2236,6 +2316,7 @@ export function runReviewLabelCli({
       // verdict, not an approval. A refused append blocks the swap (F4), so a clearance never lands without its row.
       // The two appends are not atomic: a retry after a lost approval appends a second clearing verdict, which is
       // harmless (clearing is idempotent).
+      standing.push('the ledger verdict row');
       assertClearHumanHead();
       let approval;
       try {
@@ -2257,7 +2338,7 @@ export function runReviewLabelCli({
         process.stderr.write(`review-set-label: approval-ledger append REFUSED (#5649) — ${(approval?.errors ?? []).join('; ')}\n`);
         clearingLedgerMiss = true;
         clearingLedgerError = approval?.git?.error ?? approval?.errors?.join('; ');
-      }
+      } else standing.push('the approval row');
     }
   } catch (e) {
     if (to === 'clear-human') {
@@ -2275,6 +2356,17 @@ export function runReviewLabelCli({
   // (argv array, no shell). Intersect the decision's removals with the labels the PR ACTUALLY carries so
   // `gh pr edit --remove-label` is never handed an absent label (which errors).
   let preSwapLabels;
+  let swapped = false;
+  const stillStanding = () => (standing.length ? `; already recorded and still standing: ${standing.join(', ')}` : '');
+  // Adds back the holds a clearance's swap removes, whether or not that write reported success: adding a label that
+  // is still there is harmless. Answers what it could not do.
+  const putBackHolds = () => {
+    const holds = to === 'clear-human'
+      ? removals.filter(l => [...REVIEW_HOLD_LABELS, REVIEW_LABELS.awaitingAdvisory].includes(l)) : [];
+    if (!holds.length) return '';
+    try { provider.setLabels(repo, pr, { add: holds.join(','), remove: [] }); return ''; }
+    catch { return `; could NOT put back ${holds.join(', ')}, add it by hand`; }
+  };
   const applySwap = () => {
     try {
       if (['accepted', 'restamp', 'clear-human'].includes(to)) {
@@ -2293,9 +2385,10 @@ export function runReviewLabelCli({
           && isHumanSurfacePark({ provider, repo, pr, labels: fresh.labels, headSha, comments: fresh.comments })) {
           removals = [...removals, REVIEW_LABELS.human];
         }
+        assertNothingNew(fresh.comments);
       }
     } catch (e) {
-      fail(ghErr(e, 'gh pr edit failed'), 1);
+      fail(`${ghErr(e, 'gh pr edit failed')}${stillStanding()}`, 1);
     }
     recheckMissingRearm();
     if (to === 'rearm') {
@@ -2312,8 +2405,10 @@ export function runReviewLabelCli({
     }
     try {
       provider.setLabels(repo, pr, { add: decision.addLabel, remove: removals });
+      swapped = true;
     } catch (e) {
-      fail(ghErr(e, 'gh pr edit failed'), 1);
+      // The write may have landed, in whole or in part, before it reported the failure.
+      fail(`${ghErr(e, 'gh pr edit failed')}${putBackHolds()}${stillStanding()}`, 1);
     }
   };
 
@@ -2322,7 +2417,13 @@ export function runReviewLabelCli({
   // (and `reviewed-diff`) marker the #2409 staleness gate reads.
   let restampedAt;
   const postComment = () => {
-    try { assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+    // Refused or failed after the swap: put back the holds it removed, so none is dropped without a record.
+    const failKeepingHolds = (message, code) => fail(`${message}${swapped ? putBackHolds() : ''}`, code);
+    let live;
+    try { live = assertClearHumanHead(); } catch (e) { failKeepingHolds(ghErr(e, 'gh pr view failed'), 2); }
+    if (to === 'clear-human') {
+      try { assertNothingNew(live.comments); } catch (e) { failKeepingHolds(ghErr(e, 'clearance evidence unreadable'), 1); }
+    }
     let commentFailure;
     for (let attempt = 0; attempt < (pinnedPlainRearm ? 3 : 1); attempt++) {
       // Keep pin failures outside the provider retry catch: a moved head must
@@ -2341,11 +2442,14 @@ export function runReviewLabelCli({
       try {
         restampedAt = Date.now();
         provider.postComment(repo, pr, commentBody);
+        if (to === 'clear-human') standing.push('the clearance comment');
         return;
       } catch (e) { commentFailure = ghErr(e, 'gh pr comment failed'); }
       if (pinnedPlainRearm && attempt < 2) rearmRetrySleep(1000);
     }
-    if (!pinnedPlainRearm) fail(commentFailure, 1);
+    // A post that reports a failure may still have landed, so the refusal does not say that no record was made.
+    const maybePosted = to === 'clear-human' ? `; the clearance comment may have been posted all the same${stillStanding()}` : '';
+    if (!pinnedPlainRearm) failKeepingHolds(`${commentFailure}${maybePosted}`, 1);
     if (resumePinnedRearm) fail(`${commentFailure}; PR is review:pending without a marker — retry the same pinned re-arm`, 1);
     try {
       const { fresh, freshComments } = recheckRearmClearance({
@@ -2628,7 +2732,7 @@ export function runReviewLabelCli({
  */
 export function buildVerdictComment({
   to, actor, headSha = '', body = '', reason = '', reviewedDiff = '', clearerId = '', independence = null,
-  channel = '', humanClearance = null,
+  channel = '', humanClearance = null, seenHold = null,
 } = {}) {
   // #2895 — `clear-human` stamps the marker for the same reason `accepted` does: it IS an acceptance (it adds
   // review:accepted), so the drain must be able to refuse it later if the head advances past the cleared tree.
@@ -2660,7 +2764,7 @@ export function buildVerdictComment({
       buildReviewedShaMarker(headSha),
       buildReviewedDiffMarker(reviewedDiff),
       buildReviewedContributionMarker(reviewedDiff),
-      to === 'clear-human' ? buildClearedHumanMarker(actor)
+      to === 'clear-human' ? [buildClearedHumanMarker(actor), buildClearedSeenMarker(seenHold)].filter(Boolean).join(' ')
         : carriesHumanClearance ? buildClearedHumanMarker(humanClearance.actor) : '',
       carriesHumanClearance ? buildClearedFromMarker(humanClearance.sourceId) : '',
       // The shared marker builder refuses only `\n`; a CR or U+2028/9 in the id would still end the marker's line
@@ -2982,9 +3086,9 @@ if (IS_CLI) {
     // (#xd6moh1). The rendered body still comes from the `buildComment` closure below — same text, one read.
     verdictBody,
     usage: 'usage: review-set-label.mjs <pr> --repo=<owner/name> --to=accepted|changes|clear-human [--actor=<name>] [--channel=<surface>] [--body-file=<path>]  (pr must be a positive integer; changes REQUIRES --body-file=<the findings>; clear-human additionally requires --actor and --reason=<stated reason>)',
-    buildComment: ({ to, actor, headSha, reason, reviewedDiff, clearerId, independence, humanClearance }) => buildVerdictComment({
+    buildComment: ({ to, actor, headSha, reason, reviewedDiff, clearerId, independence, humanClearance, seenHold }) => buildVerdictComment({
       to, actor, headSha, reason, reviewedDiff, clearerId, independence, body: verdictBody, channel: verdictChannel,
-      humanClearance,
+      humanClearance, seenHold,
     }),
     successResult: ({ pr, to, labels }) => ({ ok: true, pr, to, labels }),
     // `refused` marks a DECISION (as opposed to a crash / gh failure, which prints `{error}` too); `retryable` marks a

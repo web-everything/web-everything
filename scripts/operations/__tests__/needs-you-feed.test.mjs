@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import { feedPath, diffFeed, itemsFromReport, parseFeedLine, appendLines, replay, unacknowledged, acknowledge, resolveSettings, runOnce, gateReadyItems, readBreakPolicy, REPORT_KINDS, GATE_KINDS, assertProducerCheckout, monitorCommand, main, sidecarsOf } from '../needs-you-feed.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
-import { GATE_OUTCOMES, parseRedTeamComment, redTeamGateMarker, redTeamResultId } from '../../lib/red-team-gate.mjs';
+import { GATE_OUTCOMES, buildClearedSeenMarker, parseRedTeamComment, redTeamGateMarker, redTeamResultId } from '../../lib/red-team-gate.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../../lib/review-escalation.mjs';
 import { isReadOnlyOperation } from '../registry.mjs';
 import { operatorSessionBootstrapOperation } from '../operator-session-bootstrap.mjs';
@@ -415,6 +415,21 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
       expect(kept).toEqual([{ ...original, head }]);
       expect(kept[0].command ?? kept[0].pick).toBeTruthy();
     }
+  });
+  it('keeps your review for a clearance that names the round-cap record it saw', async () => {
+    const r = { ready: [{ repo, number: 5768, title: 't', command: 'human merge' }] };
+    const [res, record] = gateComments({ outcome: GATE_OUTCOMES.ROUND_CAP, broken: true });
+    const clearance = { user: { login: 'chalbert', type: 'User' }, created_at: '2026-10-10T02:07:00Z',
+      body: ['\u2705 review \u2014 `review:human` cleared via the sanctioned path', '',
+        'Cleared by chalbert via `review-set-label.mjs --to=clear-human` (gate-self).', '',
+        buildReviewedShaMarker(head), `${buildClearedHumanMarker('chalbert')} ${buildClearedSeenMarker('IC_cap')}`].join('\n') };
+    const original = itemsFromReport(r)[0];
+    const live = async (named) => (await gateReadyItems([original], r, {
+      gh: gate({ headRefOid: head, labels: [] }, [{ ...res, node_id: 'IC_result' }, { ...record, node_id: named }, clearance]),
+      log: () => {}, fixClaimLive: () => false,
+    })).kept;
+    expect(await live('IC_cap')).toEqual([{ ...original, head }]);
+    expect(await live('IC_other')).toMatchObject([{ kind: 'confirmed-break-owed-send-back' }]); // it saw another record
   });
   it.each([[[1]], [[1, 2]]])('operator card covering %j releases approval only after every confirmed finding is settled', async indices => {
     vi.stubEnv('WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE', 'false');
