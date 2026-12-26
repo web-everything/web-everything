@@ -362,6 +362,9 @@ function liftTemplates(src: string, diags: Diagnostic[], keep: Keep): string {
 /** A template in this many others stays as it is: each level takes room on the stack. */
 const DEEPEST = 500;
 
+/** The resource spelling that emits the page's `use` and `Suspense` names. */
+const RESOURCE = /^<template\s+is="resource"\s+from="([^"]+)"\s*\/?>$/;
+
 /** What stands for one template; `null` if it is no directive that this converter knows. `lifted` gives its lifted body. */
 function liftTemplate({ open, depth, at, from, end, after }: Template, src: string, lifted: () => string, diags: Diagnostic[], keep: Keep): string | null {
   const whole = src.slice(at, after);
@@ -383,7 +386,7 @@ function liftTemplate({ open, depth, at, from, end, after }: Template, src: stri
   };
   const condition = /^<template\s+is="if"\s+condition="([^"]+)"\s*>$/.exec(open)?.[1];
   if (condition !== undefined) return liftConditional(condition, src.slice(from, end), lifted, (text) => leave(text, 'if'));
-  const source = /^<template\s+is="resource"\s+from="([^"]+)"\s*\/?>$/.exec(open)?.[1];
+  const source = RESOURCE.exec(open)?.[1];
   if (source !== undefined) return liftResource(source, lifted, (text) => leave(text, 'resource'));
   return null;
 }
@@ -410,6 +413,10 @@ function liftLoop([open, form, items, itemAlias, keyText]: RegExpExecArray, body
     : !NAME.test(alias) || RESERVED.has(alias) || typed && !STEP.test(alias) ? alias
     : key && !path.test(key) ? key : undefined;
   if (wrong !== undefined) return leave('loop-not-one-path', `"${wrong}" is not one path, or not a name that JavaScript takes`);
+  // Both loop spellings must leave the names that resource lifting itself reads in scope.
+  if ((alias === 'use' || alias === 'Suspense') && templatesIn(body).some(({ open, end }) => end !== undefined && RESOURCE.test(open))) {
+    return leave('loop-name-hides-page-value', `the resource reads the page's "${alias}", which the loop's own "${alias}" would hide`);
+  }
   // With `type`, `{{A}}` is the page's value and `{{@A}}` the row's. JavaScript has one variable for both.
   const hidden = typed ? hidesPageValue(body, alias) : undefined;
   if (hidden) return leave('loop-name-hides-page-value', hidden);

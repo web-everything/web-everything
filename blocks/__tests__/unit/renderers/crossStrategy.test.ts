@@ -435,11 +435,45 @@ describe('lift — declarative-static → vdom JSX', () => {
       .toBe('{groups.map(item => <ul>{item.rows.map(item => <li>{item.name}</li>)}</ul>)}');
   });
 
-  it.each(['\uE000', '\uE0000\uE000', '\uE000\uE001'])('leaves a character for private use where it stands: %j', (sign) => {
+  it.each(['use', 'Suspense'].flatMap((alias) => [
+    `type="for-each" items="rows as ${alias}"`,
+    `is="for-each" items="rows" item="${alias}"`,
+  ].flatMap((attributes) => [
+    `<template is="resource" from="@${alias}.r"><b></b></template>`,
+    `<template is="resource" from="@${alias}.r" />`,
+    `<template is="if" condition="ok"><template is="resource" from="@${alias}.r"><b></b></template></template>`,
+    '<template type="for-each" items="children as child"><template is="resource" from="@child.r"><b></b></template></template>',
+  ].map((body) => [alias, attributes, body]))))('keeps %s available to a resource inside %s: %s', (alias, attributes, body) => {
+    const open = `<template ${attributes}>`;
+    const source = `${open}<p>${body}</p></template>`;
+    expect(lift(source)).toEqual({ code: source, lossy: true, diagnostics: [{
+      rule: 'loop-name-hides-page-value', message: expect.stringContaining(`"${alias}"`), fragment: open,
+    }] });
+  });
+
+  it.each(['use', 'Suspense'])('lifts a row named %s when resource markup is only attribute text', (alias) => {
+    const body = `<p title='<template is="resource" from="r" />'>{{@${alias}.name}}</p>`;
+    expect(lift(`<template type="for-each" items="rows as ${alias}">${body}</template>`)).toEqual({
+      code: `{rows.map(${alias} => ${body.replace(`{{@${alias}.name}}`, `{${alias}.name}`)})}`,
+      lossy: false, diagnostics: [],
+    });
+  });
+
+  it.each(['\uE000', '\uE0000\uE000', '\uE000\uE001', '\uE0000\uE001'])('leaves a character for private use where it stands: %j', (sign) => {
     const loop = '<template type="for-each" items="users.slice(0)"><i></i></template>';
     expect(lift(`<p>${sign}</p>${loop}`).code).toBe(`<p>${sign}</p>${loop}`);
     expect(lift(`<template is="if" condition="ok">${sign}</template>`).code).toBe(`{ok && <>${sign}</>}`);
     expect(lift(`<template is="if" condition="ok">${loop}</template>${sign}`).code).toBe(`{ok && ${loop}}${sign}`);
+  });
+
+  it('keeps eleven distinct loops in place with a digit after every loop', () => {
+    const source = Array.from({ length: 11 }, (_, index) =>
+      `<template type="for-each" items="rows.slice(${index})"><i>{{@item.name}}</i></template>0`
+    ).join('');
+    const out = lift(source);
+    expect(out.code).toBe(source);
+    expect(out.lossy).toBe(true);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(Array(11).fill('loop-not-one-path'));
   });
 
   it('counts an empty key as no key', () => {
@@ -624,6 +658,22 @@ describe('the lifted JSX shows what the templates say', () => {
   const directives = Object.keys(DIRECTIVES);
   const bodies = Object.keys(BODIES);
   const within = (names: string[], body: string, last: Piece): Piece => names.reduceRight((inner, name) => DIRECTIVES[name](BODIES[body](inner)), last);
+
+  it.each(['use', 'Suspense'].flatMap((alias) => directives.flatMap((outer) => directives.map((inner) => [alias, inner, outer]))))(
+    'a row named %s with a %s in a %s preserves resource names', (alias, inner, outer) => {
+      const nested = within([outer, inner], 'in an element', NAME);
+      const source = nested.html('', 1).replace(/\br\d+\b/g, alias);
+      const out = lift(source);
+      if (outer.startsWith('loop') && inner === 'resource') {
+        expect(out.code).toBe(source);
+        expect(out.lossy).toBe(true);
+        expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['loop-name-hides-page-value']);
+      } else {
+        expect(out.lossy, source).toBe(false);
+        expect(show(out.code), source).toBe(nested.shows(page));
+      }
+    }
+  );
 
   it.each(directives.flatMap((outer) => directives.map((inner) => [inner, outer])))('a %s in a %s', (inner, outer) => {
     for (const around of bodies) for (const body of bodies) {
