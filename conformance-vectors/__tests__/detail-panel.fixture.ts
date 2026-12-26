@@ -43,7 +43,8 @@ export type Fault =
   | 'rowsRedrawn' | 'closeControlGone' | 'earlyPane' | 'currentEmpty' | 'edgeFollows' | 'linksSwapped' | 'enterDead'
   | 'sendsSameOrigin' | 'sendsSameOriginPage' | 'abortsFirstOnly' | 'eventOnDocument' | 'eventOnDocumentToo'
   | 'firstOfShownLeft' | 'readsOnce' | 'eventStopped' | 'reloadDead' | 'enterOnRefused' | 'takenGivenUp' | 'paneNameLost' | 'paneNameWaits' | 'reloadShares' | 'returnsEarly' | 'showsStopped' | 'readsTwice' | 'keepsMiddleReads' | 'leavesRowBeside'
-  | 'lateReturnsEarly' | 'lateReadsTwice' | 'leavesRowAfter' | 'stopsRowBefore' | 'closeWithoutId';
+  | 'lateReturnsEarly' | 'lateReadsTwice' | 'leavesRowAfter' | 'stopsRowBefore' | 'closeWithoutId'
+  | 'eightAhead' | 'eightAtOpen' | 'readsUnderPointer' | 'readsAfterClose';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -78,6 +79,16 @@ export interface Kind {
   window?: number;
   /** Reads this many records after the one shown, and none before it. */
   forward?: number;
+  /** Reads the records at these distances from the one shown: `-1` is the record before it. */
+  distances?: readonly number[];
+  /** Reads this many records ahead of the one shown, the way the reader is going through the list. */
+  direction?: number;
+  /** Reads the first this many records when the page opens. */
+  atOpen?: number;
+  /** After a move farther than to the row beside, reads this many records on each side. Set with `window`. */
+  afterAJump?: number;
+  /** Leaves every read running but that of the row left. */
+  stopsOnlyTheRowLeft?: boolean;
   /** Explicit declared defaults, including fractional adjacent breakpoints. */
   ownWidths?: { pane: number; drawer: number };
 }
@@ -145,11 +156,16 @@ function judge(address: string | undefined, place: 'trail' | 'page', f: (name: F
 /** The way of reading that a sample has: some are parts that read in one way, whatever right way they are run beside. */
 export function kindOf(fault: Fault | undefined, given: Kind): Kind {
   const f = (name: Fault) => fault === name;
+  if (f('eightAhead') || f('eightAtOpen')) {
+    return { ...given, readsNextAhead: false, readsNeighbours: false, readsThreeBeside: false, readsAllRows: false,
+      readsAhead: false, forward: undefined, distances: undefined, direction: undefined,
+      ...(f('eightAhead') ? { window: 8, atOpen: undefined } : { window: undefined, atOpen: 8 }) };
+  }
   const late = f('lateReturnsEarly') || f('lateReadsTwice');
   const nextAhead = late || f('returnsEarly') || f('showsStopped') || f('readsTwice');
   return !nextAhead && !f('leavesRowAfter') ? given : {
     ...given, readsNextAhead: nextAhead, aheadOnceCome: late, readsNeighbours: false, readsThreeBeside: false, readsAllRows: false,
-    window: undefined, forward: undefined,
+    window: undefined, forward: undefined, distances: undefined, direction: undefined,
   };
 }
 
@@ -215,7 +231,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   let windowWidth = 0;
   let sizes: Record<string, string> = {};
   /** `answered`: the page has given its answer, so nothing is left to stop. */
-  type Read = { id: string; aborted: boolean; answered: boolean; beside?: boolean; used?: boolean; during?: string | null };
+  type Read = { id: string; aborted: boolean; answered: boolean; beside?: boolean; used?: boolean;
+    /** The row shown when the read began. */
+    shown: string | null };
   const reads: Read[] = [];
   const underWay = (one: Read) => !one.answered && !one.aborted;
   /** For each record, at the start of the step that last asked for it: how many reads there were, and which of its own
@@ -238,8 +256,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     if (f('neverAborts')) return;
     for (const one of reads) {
       if (kept.includes(one.id) && !one.aborted) continue;
+      if (kind.stopsOnlyTheRowLeft && one.id !== left) continue;
       if (f('keepsMiddleReads') && Number(one.id) >= 3 && Number(one.id) <= 7) continue;
-      if (f('firstOfShownLeft') && reads.find((other) => other.id === '20' && !other.answered) === one) continue;
+      if (f('firstOfShownLeft') && reads.find((other) => other.id === '24' && !other.answered) === one) continue;
       if (!f('abortsFirstOnly') || reads.find((other) => other.id === one.id && !other.answered) === one) one.aborted = true;
     }
   };
@@ -347,12 +366,20 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       if (f('noLoadNotThere')) { says = null; tell('not-there'); }
       return;
     }
-    const readsBeside = kind.readsNextAhead || kind.readsNeighbours || kind.readsThreeBeside || !!kind.window || !!kind.forward;
-    const far = kind.window ?? kind.forward ?? (kind.readsThreeBeside ? 3 : 1);
+    /** It shows each answer once. */
+    const once = kind.readsThreeBeside || !!kind.window || !!kind.forward || !!kind.distances || !!kind.direction;
+    const readsBeside = once || kind.readsNextAhead || kind.readsNeighbours;
+    const jumped = left !== null && Math.abs(Number(id) - Number(left)) > 1;
+    const far = (jumped ? kind.afterAJump : undefined) ?? kind.window ?? kind.forward ?? (kind.readsThreeBeside ? 3 : 1);
     const onlyAfter = kind.readsNextAhead || !!kind.forward;
+    /** Which way the reader went: down the list from the first row chosen. */
+    const way = left === null ? 1 : Math.sign(Number(id) - Number(left)) || 1;
+    const offsets = kind.distances
+      ?? (kind.direction ? Array.from({ length: kind.direction }, (_, i) => way * (i + 1))
+        : Array.from({ length: 2 * far + 1 }, (_, i) => i - far).filter((from) => from > 0 || !onlyAfter));
     const beside = !readsBeside || !/^\d+$/.test(id) ? []
-      : Array.from({ length: 2 * far + 1 }, (_, i) => Number(id) - far + i)
-        .filter((other) => other >= 1 && other <= 24 && other !== Number(id) && (other > Number(id) || !onlyAfter)).map(String);
+      : offsets.map((from) => Number(id) + from)
+        .filter((other) => other >= 1 && other <= 24 && other !== Number(id)).map(String);
     if (anew && f('reloadShares') && reads.some((one) => one.id === id && underWay(one))) return;
     const running = reads.find((one) => one.id === id && underWay(one));
     // One sample returns before it stops anything, another stops the read it is about to show.
@@ -363,9 +390,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     }
     /** A read of the record that the part still holds and may show. */
     const inHand = (wanted: string, ahead = false) => reads.find((one) => one.id === wanted && !one.aborted
-      && (!ahead || one.beside) && !((kind.readsThreeBeside || kind.window || kind.forward) && one.used && one.answered));
+      && (!ahead || one.beside) && !(once && one.used && one.answered));
     // The read that is never given up is one the part has lost track of: it does not share it.
-    const lost = f('firstOfShownLeft') && id === '20';
+    const lost = f('firstOfShownLeft') && id === '24';
     /** The read of this record that the part makes now, if it makes one. */
     let made: Read[] = [];
     const shared = lost ? undefined : reads.find((one) => one.id === id && underWay(one));
@@ -377,7 +404,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       else if (f('takenGivenUp')) shared.aborted = true;
       (shared ?? ahead)!.used = true;
     } else if (!f('readsOnce') || !reads.some((one) => one.id === id)) {
-      made = [{ id, aborted: f('allAborted'), answered: false, used: true }];
+      made = [{ id, aborted: f('allAborted'), answered: false, used: true, shown }];
       reads.push(...made);
     }
     if (f('stopsRowBefore') && left !== null && Number(left) - Number(id) === 1) {
@@ -385,7 +412,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     }
     for (const other of kind.aheadOnceCome && mode === 'held' ? [] : beside) {
       if (inHand(other)) continue;
-      reads.push({ id: other, aborted: f('allAborted'), answered: mode !== 'held', beside: true, during: shown });
+      reads.push({ id: other, aborted: f('allAborted'), answered: mode !== 'held', beside: true, shown });
     }
     if (mode === 'held') held.push(id);
     else if ((how === 'at-once' && f('onlyPromise')) || (how === 'later' && f('onlyAtOnce'))) return;
@@ -408,7 +435,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     if (kind.readsAhead && loadGiven && /^\d+$/.test(id)) {
       if (mode !== 'normal') unread = true;
       // With no `load` when the page opened, it reads ahead only now.
-      if (!reads.some((one) => one.id === id)) reads.push({ id, aborted: false, answered: true });
+      if (!reads.some((one) => one.id === id)) reads.push({ id, aborted: false, answered: true, shown });
       fromAhead.add(id);
       answer(id, 'record');
     } else read(id);
@@ -577,7 +604,10 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         at = 1;
         loadGiven = step.load !== 'not-yet';
         if ((kind.readsAhead || kind.readsAllRows) && loadGiven) {
-          for (let row = 1; row <= 24; row += 1) reads.push({ id: String(row), aborted: false, answered: true });
+          for (let row = 1; row <= 24; row += 1) reads.push({ id: String(row), aborted: false, answered: true, shown });
+        }
+        for (let row = 1; row <= (loadGiven ? kind.atOpen ?? 0 : 0); row += 1) {
+          reads.push({ id: String(row), aborted: false, answered: true, shown });
         }
         if (step.inShadow && f('documentOnly')) marked = false;
         if (kind.listUnderShared && step.record) {
@@ -667,7 +697,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         if (step.by !== 'a-little') listAtEnd = true;
         break;
       case 'activate': activated.push(step.on); break;
-      case 'hover': break;
+      case 'hover':
+        // A pointer on a row: this sample reads its record there and then.
+        if (step.row && loadGiven && f('readsUnderPointer')) {
+          reads.push({ id: step.row, aborted: false, answered: mode !== 'held', shown });
+        }
+        break;
       case 'forward': {
         if (at === history.length - 1) break;
         at += 1;
@@ -755,6 +790,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       case 'scroll-content': scrolled = true; break;
       default: throw new Error(`no step ${step.do}`);
     }
+    if (f('readsAfterClose') && before !== null && shown === null) {
+      reads.push({ id: String(Number(before) + 1), aborted: false, answered: mode !== 'held', shown });
+    }
     if (openedFirst === null) openedFirst = shown;
     const unchanged = shown !== null && shown === before;
     tellPage();
@@ -762,7 +800,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   }
   if (unread) return 'not-run';
   // A part that reads a row beside the one shown may rightly keep it: the row before, or the row after.
-  const readBeside = (row: string, during: string) => reads.some((one) => one.id === row && one.during === during);
+  const readBeside = (row: string, during: string) => reads.some((one) => one.beside && one.id === row && one.shown === during);
   if (/\/abort-back-and-forth$/.test(vector.id) && (readBeside('8', '9') || readBeside('4', '5'))) return 'not-run';
   if (/\/abort-on-the-row-before$/.test(vector.id) && (readBeside('10', '9') || readBeside('7', '6'))) return 'not-run';
   const expected = vector.expect as any;
@@ -927,12 +965,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     noText: wanted<string>('noText').filter((words) => !failureText.includes(words)),
   };
 
-  // Not a key of a case: the farthest record before the row shown that a read ahead began for while that row was shown.
-  const chosen = new Set(steps.flatMap((step) => (step.do === 'choose' ? [step.row] : [])));
-  const behind = reads.filter((one) => one.during && !chosen.has(one.id) && Number(one.during) > Number(one.id))
-    .sort((a, b) => (Number(b.during) - Number(b.id)) - (Number(a.during) - Number(a.id)))[0];
   return {
-    behindSeen: behind ? { shown: behind.during, read: behind.id } : null,
+    readsBegun: reads.map((one) => ({ id: one.id, shown: one.shown, running: underWay(one) })),
     failed,
     ...linkKeys,
     ...elementKeys,
@@ -1261,6 +1295,10 @@ export const samples: Record<string, Fault> = {
   'on a move to the row before, the read of the row left keeps running': 'leavesRowAfter',
   'on a move to the row before, the read of the chosen record is stopped too': 'stopsRowBefore',
   'closing is told with no id': 'closeWithoutId',
+  'the part reads eight rows ahead on each side': 'eightAhead',
+  'the part reads the first eight rows when the list is first drawn': 'eightAtOpen',
+  'the part reads the row under the pointer': 'readsUnderPointer',
+  'the part reads a record after closing': 'readsAfterClose',
   'a part that reads the next record only once the shown one has come shows a read still under way and returns before it stops the read of the row left': 'lateReturnsEarly',
   'a part that reads the next record only once the shown one has come reads the chosen record again beside a read still under way, and both run': 'lateReadsTwice',
   'a part that reads the next record ahead stops every read and then shows the one it has just stopped': 'showsStopped',
