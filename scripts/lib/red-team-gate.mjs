@@ -209,10 +209,10 @@ export function readConfirmedBreaks({ env = process.env, path = RED_TEAM_SETTING
   return { ...resolved, value: { ...resolved.value, findingClasses: readFindingClassPolicy({ env }) } };
 }
 
-/** Repo-reading and card-only controls share the standard/platform/tool/env cascade. */
-export const RED_TEAM_PROBE_DEFAULTS = Object.freeze({ recheckReadsRepo: true, skipCardOnly: true, statusLabels: true });
+/** Repo-reading, card-only and no-way-in controls share the standard/platform/tool/env cascade. */
+export const RED_TEAM_PROBE_DEFAULTS = Object.freeze({ recheckReadsRepo: true, skipCardOnly: true, skipNoWayIn: false, statusLabels: true });
 export const RED_TEAM_PROBE_ENV = Object.freeze({
-  recheckReadsRepo: 'WE_RED_TEAM_RECHECK_READS_REPO', skipCardOnly: 'WE_RED_TEAM_SKIP_CARD_ONLY', statusLabels: 'WE_RED_TEAM_STATUS_LABELS',
+  recheckReadsRepo: 'WE_RED_TEAM_RECHECK_READS_REPO', skipCardOnly: 'WE_RED_TEAM_SKIP_CARD_ONLY', skipNoWayIn: 'WE_RED_TEAM_SKIP_NO_WAY_IN', statusLabels: 'WE_RED_TEAM_STATUS_LABELS',
 });
 export function resolveRedTeamProbes({ file = {}, platform, env = {} } = {}) {
   const envValues = {};

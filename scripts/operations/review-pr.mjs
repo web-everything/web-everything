@@ -1,5 +1,5 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
-import { redTeamCardOnly, redTeamEnabled, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
 import { resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
@@ -2394,8 +2394,10 @@ export function renderAdvisoryNote({ read, verdict } = {}) {
 // Shared by every acceptance publication path, including comment-only effects.
 function acceptanceRedTeamOwed(verdict, read) {
   // Every caller is an accepted publication, so a prevention-outstanding verdict here was accepted at confirm.
+  const { skipCardOnly, skipNoWayIn } = readRedTeamProbes({ env: process.env }).value;
   return redTeamOwedFor({ verdict, findings: { read, confirm: 'accept' } })
-    && !(readRedTeamProbes({ env: process.env }).value.skipCardOnly && redTeamCardOnly(read))
+    && !(skipCardOnly && redTeamCardOnly(read))
+    && !(skipNoWayIn && redTeamNoWayIn({ repo: read?.repo, read, loopPayload: { verdict } }))
     && redTeamEnabled(process.env);
 }
 

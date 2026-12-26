@@ -21,6 +21,7 @@ export const SAFE_DIRECTION = Object.freeze({
   'drain.mqEjectAfterFailures': { kind: 'safety', safe: 'min' },
   'redTeam.recheckReadsRepo': { kind: 'safety', safe: 'true' },
   'redTeam.skipCardOnly': { kind: 'safety', safe: 'false' },
+  'redTeam.skipNoWayIn': { kind: 'safety', safe: 'false' },
 });
 
 const keyOf = (policy, leaf) => (leaf ? `${policy}.${leaf}` : String(policy));
