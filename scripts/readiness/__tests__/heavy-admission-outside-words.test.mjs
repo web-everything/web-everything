@@ -189,6 +189,12 @@ describe('a file name is kept only from the built-in client\'s own refusal', () 
       expect(sent.f.everything(sent.outcome)).not.toContain(field);
     });
 
+    it('a rule that holds a colon and a blank leaves the fixed word', async () => {
+      const sent = await send('docs/notes.md: some-rule-Sample Field: door 42');
+      expect(sent.detail).toBe('withheld');
+      expect(sent.f.everything(sent.outcome)).not.toContain('door 42');
+    });
+
     it('a made-up marker behind the name', async () => {
       const mark = made();
       const sent = await send(`docs/notes.md: some-rule-${mark}`);
@@ -336,14 +342,20 @@ describe('a file name is kept only in the form of a path or a name our code give
     expect((await row('sibling-inventory-failed', detail)).detail).toBe('withheld');
   });
 
-  const warned = async detail => {
+  const warned = async (detail, extra) => {
     const f = fixture(options => {
       options.onWarning('credential-warn', detail);
       return { mode: 'not-started', terminated: true, reason: 'forge-busy' };
-    });
+    }, extra);
     const outcome = await runWithRemoteDecision(f);
     return { f, outcome, detail: f.fallbacks().find(line => line.reason === 'credential-warn').detail };
   };
+
+  it('another client\'s warning name is withheld', async () => {
+    const sent = await warned('docs/notes.md: some-rule', { remoteClientOverride: '/x/remote-exec.mjs' });
+    expect(sent.detail).toBe('withheld');
+    expect(sent.f.everything(sent.outcome)).not.toContain('docs/notes.md');
+  });
 
   it('a warning keeps the name and not the rule', async () => {
     const mark = made(), sent = await warned(`docs/notes.md: ${mark}`);
