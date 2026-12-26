@@ -1,6 +1,6 @@
 ---
 kind: story
-size: 3
+size: 2
 status: open
 scope: ["we:scripts/lib/constellation-boundary.mjs", "we:scripts/lib/__tests__/constellation-boundary.test.mjs"]
 dateOpened: "2026-12-26"
@@ -9,15 +9,15 @@ tags: []
 
 # The boundary check knows timers taken over later, and says what it does with a replaced file
 
-Three forms in which a file with its own timer name takes the global one over later pass the boundary check; and its text about a file replaced by renaming says more than the check does.
+A file with its own timer name can take the global one over later: a text for it then passes the boundary check, unless the word `import` or `require` stands in the call or the text would load a file. And the check's text about a file replaced by renaming says more than the check does.
 
 ## Acceptance
 
-- [A1] **Executable** — `npx vitest run constellation-boundary` (we:scripts/lib/__tests__/constellation-boundary.test.mjs) has a case "counts a global timer that a file with its own timer name takes over later": code run from a text through such a timer is a finding, in each of the three forms that pass today. It fails before this item lands.
+- [A1] **Executable** — `npx vitest run constellation-boundary` (we:scripts/lib/__tests__/constellation-boundary.test.mjs) has a case "counts a global timer that a file with its own timer name takes over later": code run from a text through such a timer is a finding, also if the text loads nothing that the check can see, in each of the three forms that pass today. It fails before this item lands.
 - [A2] A file with its own timer that never touches the global one still has no finding.
 - [A3] For a file that is replaced by renaming right after it is opened, the check and the text at the head of we:scripts/lib/constellation-boundary.mjs say the same. Today the check refuses it, and the text says that it is read whole. The next run reads the new file either way.
-- [A4] A file's own timer name exempts only the calls that really use it, and code in a text is a finding in the blocked home however the text reaches what runs it, or the head of the module names the form as not seen. Each has a test, and no file of today gets a new finding.
-- [A5] What the check can read of a file that is loaded counts as imported, also if the rest is computed: the fixed beginning of a computed path that already names a whole file, however the rest is joined or changed, and a fixed import in a text that is run as code. Test code that other code imports in such a way counts as used, also from another home. A form that stays unseen is named at the head of the module.
+- [A4] Code in a text is a finding in the blocked home however the text reaches what runs it, also through another program as in `node -e`; or the head of the module names the form as not seen, as it does today. Each has a test, and no file of today gets a new finding.
+- [A5] Test code that code of another home loads in a way that neither reader of the check can name counts as used, or the head of the module names the form, as it does today: a template with a computed part after the whole file name, a name that is joined from parts, a name that a call changes, and a text with a computed path.
 
 ## Non-goals
 

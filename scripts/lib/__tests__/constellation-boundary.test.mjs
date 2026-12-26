@@ -93,6 +93,14 @@ describe('collectEdges', () => {
     ['an import with an argument on the next line of a comment with "/*"', "// loaded from /*\nawait import(/* @vite-ignore */ '../scripts/a.mjs' || n);", 3],
     ['an import after a regular expression that looks like a comment', "/[/*]/.test(n); await import('../scripts/a.mjs'); /* */"],
     ...['mock', 'doMock', 'unmock', 'doUnmock', 'importActual', 'importMock'].map((name) => [`vi.${name}`, `vi.${name}('../scripts/a.mjs');`]),
+    ['require with "$" before its name', "const $require = createRequire(import.meta.url); $require('../scripts/a.mjs');"],
+    ['a private require', "class A { #require = load; a() { this.#require('../scripts/a.mjs'); } }"],
+    ['a member require with "$" before its name', "o.$require('../scripts/a.mjs');"],
+    ['require after a name with "$"', "load$require('../scripts/a.mjs');"],
+    ['require after a letter outside ASCII', "érequire('../scripts/a.mjs');"],
+    ['require with "$" before its name and new', "new $require('../scripts/a.mjs');"],
+    ['import with "$" before its name', "await $import('../scripts/a.mjs');"],
+    ['a mock with "$" before its name', "vi.$mock('../scripts/a.mjs');"],
   ])('sees %s with its line', (_name, code, line = 2) => {
     expect(plain(collect({ 'contracts/x.ts': `// first line\n${code}\n`, 'scripts/a.mjs': '' })))
       .toEqual([{ from: 'contracts/x.ts', to: 'scripts/a.mjs', pair: PAIR, test: false, line }]);
@@ -157,6 +165,54 @@ describe('collectEdges', () => {
       const edges = collect({ [user]: 'await import(`../contracts/__tests__/t.mjs?v=${n}`);\n', 'contracts/__tests__/t.mjs': "import '../../scripts/a.mjs';\n", 'scripts/a.mjs': '' });
       expect(edges.filter((edge) => edge.to === 'scripts/a.mjs').map((edge) => [edge.from, edge.test, edge.way]), user).toEqual([['contracts/__tests__/t.mjs', false, [user]]]);
     }
+  });
+
+  // The rule: test code counts as used if the parser or the text patterns see an import of it. In each of these forms only the patterns do.
+  it.each([
+    ['a joined text', "await import('../contracts/__tests__/t.mjs' + n);"],
+    ['a joined text after a type in angle brackets', "await import('../contracts/__tests__/t' as Path<string> + n);"],
+    ['an ending after a choice', "await import(('../contracts/__tests__/t' || name) + '.mjs');"],
+    ['one character of a text', "await import('../contracts/__tests__/t.mjs'[n]);"],
+    ['a text that is compared', "await import('../contracts/__tests__/t.mjs' === n);"],
+    ['a line comment', "// import '../contracts/__tests__/t.mjs';"],
+    ['a block comment', "/* require('../contracts/__tests__/t.mjs') */"],
+    ['a text', `const a = "import('../contracts/__tests__/t.mjs')";`],
+    ['a text that is run', `eval("import('../contracts/__tests__/t.mjs')");`],
+    ['a text that is run in another way', `runInThisContext("import('../contracts/__tests__/t.mjs')");`],
+  ])('counts test code as used by everything that looks like an import of it, from its own home or another: %s', (_name, code) => {
+    for (const user of ['contracts/x.ts', 'scripts/x.mjs']) {
+      const edges = collect({ [user]: `${code}\n`, 'contracts/__tests__/t.mjs': "import '../../scripts/a.mjs';\n", 'scripts/a.mjs': '' });
+      // The import in the test code is no longer exempt, and what only looks like an import is none itself.
+      expect(edges.map((edge) => [edge.from, edge.to, edge.test, edge.way]), user).toEqual([['contracts/__tests__/t.mjs', 'scripts/a.mjs', false, [user]]]);
+    }
+  });
+
+  it('counts test code as used by an import that only the parser sees', () => {
+    const edges = collect({ 'contracts/x.ts': "await import(on ? '' : './__tests__/t.mjs');\n", 'contracts/__tests__/t.mjs': "import '../../scripts/a.mjs';\n", 'scripts/a.mjs': '' });
+    expect(edges.map((edge) => [edge.from, edge.test, edge.way])).toEqual([['contracts/__tests__/t.mjs', false, ['contracts/x.ts']]]);
+  });
+
+  it('counts test code as used through test code and a package.json, too, if it only looks like an import, and says so', () => {
+    const edges = collect({
+      'contracts/x.cjs': "// require('./p');\n", 'contracts/p/package.json': '{"main":"../__tests__/t.cjs"}',
+      'contracts/__tests__/t.cjs': "// require('./u.cjs')\n", 'contracts/__tests__/u.cjs': "require('../../scripts/a.mjs');\n", 'scripts/a.mjs': '',
+    });
+    expect(edges).toMatchObject([{
+      from: 'contracts/__tests__/u.cjs', test: false, way: ['contracts/x.cjs', 'contracts/__tests__/t.cjs'], manifests: ['contracts/p/package.json'],
+    }]);
+    const [finding] = checkEdges({ edges, pairs: { [PAIR]: [] }, mainPairs: null });
+    expect(finding.message).toContain('A comment or text that looks like an import counts for this too.');
+  });
+
+  it('leaves out calls with another name, as the text patterns do', () => {
+    const computed = [];
+    const codes = ['_require', 'xrequire', 'require1', "o['no-require']"].flatMap((name) => [`${name}('../scripts/a.mjs')`, `${name}(n)`]);
+    const edges = collectEdges({ tracked: ['contracts/x.ts', 'scripts/a.mjs'], readText: (path) => (path === 'contracts/x.ts' ? `${codes.join(';\n')};\n` : ''), map: MAP, computed });
+    expect([edges, computed]).toEqual([[], []]);
+  });
+
+  it('names a file with a path that is too long, also in a comment', () => {
+    expect(() => collect({ 'contracts/x.ts': `// import './${'a'.repeat(5000)}';\n` })).toThrow('has a path of more than 4096 characters');
   });
 
   it.each([
@@ -272,6 +328,23 @@ describe('collectEdges', () => {
     const computed = [];
     collectEdges({ tracked: ['contracts/x.ts'], readText: () => `${code}\nsetTimeout('run()');\n`, map: MAP, computed });
     expect(computed.map((one) => [one.line, one.code])).toEqual([[2, true]]);
+  });
+
+  it.each([
+    ['import', `setTimeout("import('../scripts/gone.mjs')");`],
+    ['require', 'setTimeout("require(name)");'],
+    ['import in a computed part', "setTimeout('x' + (() => import(name)));"],
+    ['a mock', `setTimeout("mock('./gone.mjs')");`],
+    ['a mock with a computed path', 'setTimeout("mock(name)");'],
+    ['a mock in a template', 'setTimeout(`${n}; mock(name)`);'],
+    ['a mock in a computed part', `setTimeout('x' + f("mock(name)"));`],
+    ['a word in two parts', `setTimeout("imp" + "ort(name)");`],
+  ])('counts a text for a timer of the own file if the call loads a file: %s', (_word, code) => {
+    const see = (text) => { const computed = []; collectEdges({ tracked: ['contracts/x.ts'], readText: () => text, map: MAP, computed }); return computed.filter((one) => one.code).map((one) => one.line); };
+    const own = 'const setTimeout = later;';
+    expect(see(`require('a');\n${own}\nsetTimeout('retry');\n${code}\nsetTimeout('retry');\nimport('b');\n`)).toEqual([4]);
+    // A word that only holds it is a name.
+    expect(see(`${own}\nsetTimeout('required');\nsetTimeout('important things');\n`)).toEqual([]);
   });
 
   it('does not take a member or a type with the name of a timer for an own one', () => {

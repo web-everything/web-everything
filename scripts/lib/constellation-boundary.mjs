@@ -4,21 +4,25 @@
  * we:config/constellation-ownership.json gives every file one home. This module counts the imports from a file of one
  * home into a file of another, per pair of homes, and refuses new ones in the blocked pairs.
  *
- * we:config/constellation-boundary-allowlist.json names the blocked pairs, each with exactly the imports that exist
- * today. The list can only shrink: a new import fails, a listed import that is gone fails, and an entry that is not in
- * the list on main fails too, so an import and its entry cannot arrive in the same change. All other pairs are counted
- * and never block. Imports in test code are counted apart and never block. Test code that other code imports, through any
- * number of steps, counts as other code. If that import is computed it is not known: a home that starts a blocked pair may hold no
- * such import, but one in another home, such as `import(`…/${name}.test.mjs`)`, leaves the test code counted as test code.
+ * we:config/constellation-boundary-allowlist.json names the blocked pairs, each with exactly the imports that exist today. The list
+ * can only shrink: a new import fails, a listed import that is gone fails, and an entry that is not in the list on main fails too,
+ * so an import and its entry cannot arrive in the same change. All other pairs are counted and never block. Imports in test code
+ * are counted apart and never block. Test code that other code imports, through any number of steps, counts as other code. For that
+ * question alone a second reader counts as well. It goes by text patterns, so it also takes a path in a comment or a text and in
+ * `import('./a.mjs' + x)`. An import whose file neither reader can name is not known: a home that starts a blocked pair may hold no
+ * computed one, but one in another home leaves the test code counted as test code, such as `import(`…/${name}.test.mjs`)`,
+ * `import(`./a.mjs${x}`)`, `import('./' + 'a.mjs')`, `import('./a.mjs'.trim())`, or a text with a computed path, `eval("import('./'
+ * + x)")`.
  *
  * TypeScript's parser reads every JS and TS file. Seen: relative imports (static, re-export, `import a = require('…')`, types, and
- * calls of `import`, `require` and the `mock` family of vitest, also with `new`), whatever brackets, types, `await` or `0, ` stand
- * around the function, its object or its name in quotes. No other kind of node loads a file: a tagged template hands a list to
- * `require`, which refuses it. `require` finds what Node finds: also `.json`, `.node` and folders. If the `main` of a package.json
- * is absolute or leaves the repository, what it names depends on where the repository stands. Then the index file of its folder
- * always counts, and also the file that `main` names here, if it is in the repository. Beside such a `main` an `index.mjs` or
- * `index.ts` does not count: Node never loads them as the index of a folder. What only looks like an import, in a comment or text,
- * does not count. A type in a JSDoc comment counts where TypeScript attaches the comment to code.
+ * calls of `import`, `require` and the `mock` family of vitest, also with `new`, and with a sign such as `$` or `#` before the
+ * name, as in `$require` and `this.#require`), whatever brackets, types, `await` or `0, ` stand around the function, its object or
+ * its name in quotes. No other kind of node loads a file: a tagged template hands a list to `require`, which refuses it. `require`
+ * finds what Node finds: also `.json`, `.node` and folders. If the `main` of a package.json is absolute or leaves the repository,
+ * what it names depends on where the repository stands. Then the index file of its folder always counts, and also the file that
+ * `main` names here, if it is in the repository. Beside such a `main` an `index.mjs` or `index.ts` does not count: Node never loads
+ * them as the index of a folder. What only looks like an import, in a comment or text, does not count, except for the question
+ * whether test code is used. A type in a JSDoc comment counts where TypeScript attaches the comment to code.
  *
  * Every fixed text that can be the value of the argument counts, through `||`, `??`, `&&`, `? :`, a comma, brackets, types and
  * `await`. Any other value, also a joined or assigned text or a template with a computed part, cannot be followed; only for the
@@ -37,15 +41,17 @@
  *   - `/// <reference path>`, `@jsxImportSource`, `@vitest-environment`, `declare module '…'`, and a path that is given to any other
  *     function, such as `require.resolve('…')`, `import.meta.glob('…')`, `new URL('…', import.meta.url)` or `new Worker('…')`;
  *   - `createRequire(…)('…')`, and any of these functions under another name, computed or handed on: `const load = require`,
- *     `require.call(null, '…')`, `['…'].map(require)`, `(require || other)('…')`, `(load = require)('…')`,
- *     `module['req' + 'uire']('…')`;
- *   - code in a text that is run in another way: by `node:vm`, by a timer that gets the text in a variable, by
- *     `(() => {}).constructor('…')`, or by `eval` or `Function` under another name, computed or handed on: `eval.call(null, '…')`,
- *     `Reflect.construct(Function, ['…'])`, `['…'].map(eval)`, `(eval || other)('…')`, `top.eval('…')`;
- *   - a text for `setTimeout` or `setInterval` if the file has a function of its own with that name anywhere: declared, imported, or a
- *     parameter. `declare`, a type and a global object, as in `const { setTimeout } = globalThis`, give none, but a global object
- *     under another name is not recognised. The other way round, `eval` of an own object named `self`, `window` or
- *     `global`, and an own function named `Function`, count as the real ones;
+ *     `require.call(null, '…')`, `['…'].map(require)`, `(require || other)('…')`, `(load = require)('…')`, `module['req' +
+ *     'uire']('…')`;
+ *   - code in a text that is run in another way, for example by `node:vm`, by another program, as in `node -e`, by a script in an
+ *     HTML text, by a timer that gets the text in a variable or from a call, by `(() => {}).constructor('…')`, or by `eval` or
+ *     `Function` under another name, computed or handed on: `eval.call(null, '…')`, `Reflect.construct(Function, ['…'])`,
+ *     `['…'].map(eval)`, `(eval || other)('…')`, `top.eval('…')`;
+ *   - a text for `setTimeout` or `setInterval` if the file has a function of its own with that name anywhere: declared, imported,
+ *     or a parameter; but a call that holds the word `import` or `require`, or a text that would load a file, is refused all the
+ *     same. `declare`, a type and a global object, as in `const { setTimeout } = globalThis`, give none, but a global object under
+ *     another name is not recognised. The other way round, `eval` of an own object named `self`, `window` or `global`, and an own
+ *     function named `Function`, count as the real ones;
  *   - in a CommonJS file, what follows `<!--`, which is a comment there and two signs for the parser. A variable named `await`
  *     is read as one only if the file has an error as a module and none as a script;
  *   - a route through a linked folder, or through a link that is no JS or TS file;
@@ -53,13 +59,13 @@
  *
  * Only regular files of at most MAX_BYTES are read. A listed file in a linked folder fails the check by name. So does a JS or TS
  * file, or one of the two configuration files, that is something else, a file with an import path of more than MAX_PATH characters,
- * which is not followed, a file that is nested too deeply for the parser, and a file that is written in place while it is read.
- * That is seen by its size and its time of writing, so not if the size stays and the clock has not moved on, or if the time is set
- * back. A file that is replaced by renaming once it is open is read whole in its old text, as if the check had run a moment
- * earlier. A program that swaps a folder for a link and back in a simple loop during the check gets a file outside read at times;
- * nothing of it is repeated. A byte-order mark at the start of a package.json or of code is skipped, as in Node; the readers of the
- * two configuration files do not skip it, so there it fails the check, as does any file in UTF-16. Messages never repeat what a
- * malformed file holds.
+ * also in a comment or text, which is not followed, a file that is nested too deeply for the parser, and a file that is written in
+ * place while it is read. That is seen by its size and its time of writing, so not if the size stays and the clock has not moved
+ * on, or if the time is set back. A file that is replaced by renaming once it is open is read whole in its old text, as if the
+ * check had run a moment earlier. A program that swaps a folder for a link and back in a simple loop during the check gets a file
+ * outside read at times; nothing of it is repeated. A byte-order mark at the start of a package.json or of code is skipped, as in
+ * Node; the readers of the two configuration files do not skip it, so there it fails the check, as does any file in UTF-16.
+ * Messages never repeat what a malformed file holds.
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -123,7 +129,10 @@ function requireResolver(fileSet, readText, roots) {
 }
 
 const { SyntaxKind: KIND } = ts;
-const CALLS = new Set(['import', 'require', 'importActual', 'importMock', 'mock', 'doMock', 'unmock', 'doUnmock']);
+// The words with which code can load a file.
+const LOADS = /import|require|mock/i;
+// The names of a call that imports. `$`, `#` or a letter outside ASCII can stand before them, as in `$require` and `this.#require`.
+const CALL = /(?:^|[$#\x80-\uffff])(importActual|importMock|import|require|mock|doMock|unmock|doUnmock)$/;
 // The value of a choice is either side; that of "&&" the right side, because an empty left side names no file.
 const EITHER = new Set([KIND.BarBarToken, KIND.QuestionQuestionToken]);
 
@@ -228,9 +237,35 @@ function runsText(node) {
   return (!isMember(called) || isGlobal(called.expression)) && (RUNS.has(name) || [...choicesOf(given)].some(isText));
 }
 
+/** The parts of a joined text or a template, in their order; or null. */
+const partsOf = (node) => (signOf(node) === KIND.PlusToken ? [node.left, node.right]
+  : ts.isTemplateExpression(node) ? [node.head, ...node.templateSpans.flatMap((span) => [span.expression, span.literal])] : null);
+const isFixed = (node) => ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node);
+
+/**
+ * The texts in the call `node`: their fixed parts, with a `0` for each computed one. A text in a computed part counts by itself. What
+ * runs a text of its own in there is left out: it has its own turn.
+ */
+function* textsOf(node) {
+  for (const left = [...(node.arguments ?? [node.template])]; left.length;) {
+    let code = '';
+    for (const parts = [left.pop()]; parts.length;) {
+      const part = bare(parts.pop());
+      const inner = partsOf(part);
+      if (inner) for (const one of inner.reverse()) parts.push(one);
+      else if (isFixed(part)) code += part.text;
+      else { code += '0'; if (!runsText(part)) ts.forEachChild(part, (child) => { left.push(child); }); }
+    }
+    yield code;
+  }
+}
+
+/** Whether a text in the call `node` would load a file if it were run. */
+const loadsFile = (node, from) => [...textsOf(node)].some((code) => LOADS.test(code) && [...pathsIn(code, from)].some((one) => !one.unreadable));
+
 /** The expression that names what `node` imports, if it is an import, and the kind of call. */
 function importOf(node) {
-  if (ts.isCallExpression(node) || ts.isNewExpression(node)) { const call = calledName(node); return CALLS.has(call) ? [node.arguments?.[0], call] : []; }
+  if (ts.isCallExpression(node) || ts.isNewExpression(node)) { const call = CALL.exec(calledName(node))?.[1]; return call ? [node.arguments?.[0], call] : []; }
   if (ts.isExternalModuleReference(node)) return [node.expression, 'require'];
   if (ts.isImportTypeNode(node)) return [node.argument.literal ?? node.argument, 'import'];
   return ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isJSDocImportTag(node) ? [node.moduleSpecifier, 'import'] : [];
@@ -298,20 +333,154 @@ function* pathsIn(text, from) {
     if (argument) for (const { node: value, path } of valuesOf(argument, call)) yield { path, ...where(value.getStart(source)), call };
     if (runsText(node)) runs.push(node);
   }
-  // A timer of the file's own, such as the one of node:timers/promises, runs no text.
   const own = runs.length ? ownTimers(source) : null;
-  for (const node of runs) if (!own.has(calledFunction(node).text)) yield { path: null, ...where(node.getStart(source)), code: true };
+  const words = own?.size ? [...text.matchAll(/\b(?:import|require)\b/g)] : [];
+  let next = 0;
+  for (const node of runs.sort((a, b) => a.pos - b.pos)) {
+    const here = where(node.getStart(source));
+    while (words[next]?.index < here.place) next += 1;
+    // A timer of the file's own, such as the one of node:timers/promises, runs no text; but one that is to load a file is no name.
+    if (!own.has(calledFunction(node).text) || words[next]?.index < node.end || loadsFile(node, from)) yield { path: null, ...here, code: true };
+  }
+}
+
+// The reader by text patterns, from here to the end of pathsByPattern. It read the imports before the parser did, and is kept word for
+// word for one question: does other code import a test file (testCodeInUse)? There its answer is added to the parser's. So an import
+// that made test code count as used before the parser still does, in whatever way it is written. It also takes what only looks like an
+// import; that can only take an exemption away. Nothing else uses it: it gives no import between homes and no computed one. Do not
+// extend it. What should be seen as an import belongs in pathsIn.
+
+// The words before an import. After a word with a bracket the path is an argument.
+const WORD = /\b(?:from|(importActual|importMock|import|require|mock|doMock|unmock|doUnmock))/g;
+// The complete path of a template in which only the query or fragment is computed. What follows does not matter.
+const COMPUTED_QUERY = /`(\.{1,2}(?:\/(?:[^'"`?#$]|\$(?!\{))*)?)[?#](?:[^`$]|\$(?!\{))*\$\{/y;
+// The query or fragment may hold the other two kinds of quote, and a template may hold line breaks.
+const QUOTED = /(['"])(\.{1,2}(?:\/[^'"`\n?#]*(?:[?#](?:(?!\1)[^\n])*)?)?)\1/y;
+const TEMPLATE = /(`)(\.{1,2}(?:\/[^'"`?#]*(?:[?#][^`]*)?)?)`/y;
+// A type of plain names. After any other type the path counts, whatever follows.
+const TYPE = /(?:as|satisfies)\s+[\w$.]+(?:\[\])*(?:\s*[|&]\s*[\w$.]+(?:\[\])*)*/y;
+// What stands between the parts of a choice.
+const CHOICE = /\|\||\?\?|&&|[?:]/y;
+const BLANKS = /\s*/y;
+
+/** Match `pattern` exactly at `place`. */
+function matchAt(pattern, text, place) {
+  pattern.lastIndex = place;
+  // The engine gives up on a text without an end that fills a file.
+  try { return pattern.exec(text); } catch { throw new Error('has a text that is too long to read as a path'); }
 }
 
 /**
- * The files that `text`, the content of `from`, imports, each with the line of its first import and the package.json that chose it.
- * `computed` gets the place and line of each import that cannot be followed, `asked` each package.json that a `require` asks.
+ * Gives a function: from a place in `text` to the place after all blanks and comments there. Every answer is kept and the ends
+ * of comments are listed once, so a text full of comments that never end does not take a new search to its end for each.
  */
-function importsOf(from, text, fileSet, resolveRequire, computed, asked) {
+function gapSkipper(text) {
+  const places = (mark) => {
+    let list;
+    return (from) => {
+      list ??= [...text.matchAll(mark)].map((match) => match.index);
+      let [low, high] = [0, list.length];
+      while (low < high) { const middle = (low + high) >> 1; if (list[middle] < from) low = middle + 1; else high = middle; }
+      return list[low] ?? -Infinity;
+    };
+  };
+  const [close, newline] = [places(/\*\//g), places(/\n/g)];
+  const known = new Map();
+  return (start) => {
+    const passed = [];
+    let place = start;
+    while (!known.has(place)) {
+      passed.push(place);
+      const next = place + matchAt(BLANKS, text, place)[0].length;
+      const mark = text.slice(next, next + 2);
+      const end = mark === '/*' ? close(next + 2) + 2 : mark === '//' ? newline(next + 2) + 1 : next;
+      if (end > next) place = end; else known.set(place, next);
+    }
+    for (const one of passed) known.set(one, known.get(place));
+    return known.get(place);
+  };
+}
+
+/** The relative paths in `text` that are imported, each with its place. Backticks count only in a call: elsewhere they are prose. */
+function* pathsByPattern(text, from) {
+  const skip = gapSkipper(text);
+  // Parse at most once, and only for a computed query. A regex cannot find the closing backtick when interpolation holds
+  // another template, a quoted backtick, a regex or a comment. The parser gives spans without evaluating any source.
+  let templateEnds;
+  const templateEnd = (place) => {
+    if (!templateEnds) {
+      templateEnds = new Map();
+      const source = ts.createSourceFile(from, text, ts.ScriptTarget.Latest, false);
+      const pending = [source];
+      while (pending.length) {
+        const node = pending.pop();
+        if (ts.isTemplateExpression(node)) {
+          const tail = node.templateSpans.at(-1).literal;
+          if (tail.kind === ts.SyntaxKind.TemplateTail && !tail.isUnterminated) templateEnds.set(node.getStart(source), node.end);
+        }
+        ts.forEachChild(node, (child) => { pending.push(child); });
+      }
+    }
+    return templateEnds.get(place);
+  };
+  // Many words can lead to one place, through a comment that all of them leave open. So each place is read once per kind of
+  // word, and the end of each run of "!" and types is kept, as the skipper does for blanks and comments.
+  const read = new Set();
+  const first = (kind, place) => { const key = kind + place; return !read.has(key) && read.add(key); };
+  const kept = new Map();
+  const pastTypes = (start) => {
+    const passed = [];
+    let place = start;
+    while (!kept.has(place)) {
+      passed.push(place);
+      const length = text[place] === '!' ? 1 : matchAt(TYPE, text, place)?.[0].length;
+      if (length) place = skip(place + length); else kept.set(place, place);
+    }
+    for (const one of passed) kept.set(one, kept.get(place));
+    return kept.get(place);
+  };
+  for (const { 0: word, 1: call, index } of text.matchAll(WORD)) {
+    let place = skip(index + word.length);
+    if (!call || text[place] !== '(') {
+      // Only `from` and `import` take a path without a bracket.
+      if ((call && call !== 'import') || !first('static ', place)) continue;
+      const path = matchAt(QUOTED, text, place)?.[2];
+      if (path) yield { path, place, call };
+      continue;
+    }
+    place = skip(place + 1);
+    for (let depth = 1; first(call === 'require' ? 'require ' : 'call ', place);) {
+      for (; text[place] === '('; place = skip(place + 1)) depth += 1;
+      const computed = matchAt(COMPUTED_QUERY, text, place);
+      const [whole, quote, path] = computed ? [computed[0], '`', computed[1]] : (matchAt(QUOTED, text, place) ?? matchAt(TEMPLATE, text, place)) || [];
+      if (!whole || (!computed && quote === '`' && path.includes('${'))) break;
+      if (computed) {
+        yield { path, place, call };
+      }
+      // Apparent imports in comments/strings, or incomplete source, may have no parsed template. Keep their prefix
+      // accounting, but do not guess an endpoint inside interpolation and mistake its contents for a choice arm.
+      const end = computed ? templateEnd(place) : place + whole.length;
+      if (end === undefined) break;
+      let next = pastTypes(skip(end));
+      for (; text[next] === ')' && depth > 1; depth -= 1) next = pastTypes(skip(next + 1));
+      // Joined or changed: complete only if the query or fragment has begun, or if what is joined follows the ending of a JS or
+      // TS file. Any other sign, also an unknown one, counts.
+      const open = { '+': !isGraphSourceFile(path.trimEnd()), '.': true }[text[next]];
+      if (!computed && (!open || /[?#]/.test(path))) yield { path, place, call };
+      const sign = matchAt(CHOICE, text, next);
+      if (!sign) break;
+      place = skip(next + sign[0].length);
+    }
+  }
+}
+
+/**
+ * The files that `paths`, read in `from`, name, each with the line of its first path and the package.json that chose it.
+ * `asked` gets each package.json that a `require` asks.
+ */
+function importsOf(from, paths, fileSet, resolveRequire, asked) {
   const found = new Map();
-  const paths = [];
-  for (const one of pathsIn(text, from)) (one.path === null ? computed : paths).push(one);
-  for (const { path, line, call } of paths.sort((a, b) => a.place - b.place)) {
+  for (const { path, line, call } of paths) {
     const look = (spec) => {
       const known = call === 'require' ? resolveRequire(from, spec) : { files: [] };
       if (known.manifest) asked.add(known.manifest);
@@ -393,6 +562,8 @@ function testCodeInUse(imports, homes) {
 export function collectEdges({ tracked, untracked = [], readText, map, roots = ['/'], computed = [], asked = new Map() }) {
   const fileSet = new Set([...tracked, ...untracked]);
   const imports = [];
+  // What looks like an import to the text patterns. Only for testCodeInUse.
+  const alike = [];
   const unfollowed = [];
   const resolveRequire = requireResolver(fileSet, readText, roots);
   for (const from of fileSet) {
@@ -401,13 +572,19 @@ export function collectEdges({ tracked, untracked = [], readText, map, roots = [
     if (text === null) continue;
     const places = [];
     const manifests = new Set();
-    for (const [to, where] of at(from, () => importsOf(from, text, fileSet, resolveRequire, places, manifests))) imports.push({ from, to, ...where });
+    at(from, () => {
+      const paths = [];
+      for (const one of pathsIn(text, from)) (one.path === null ? places : paths).push(one);
+      paths.sort((a, b) => a.place - b.place);
+      for (const [to, where] of importsOf(from, paths, fileSet, resolveRequire, manifests)) imports.push({ from, to, ...where });
+      for (const [to, { manifest }] of importsOf(from, pathsByPattern(text, from), fileSet, resolveRequire, new Set())) alike.push({ from, to, manifest });
+    });
     if (manifests.size) asked.set(from, manifests);
     for (const { line, unreadable, code } of places.sort((a, b) => a.place - b.place)) unfollowed.push({ from, line, unreadable, code });
   }
 
   const loose = new Set(untracked);
-  const used = [...new Set([...imports.flatMap(({ from, to }) => [from, to]), ...unfollowed.map(({ from }) => from)])];
+  const used = [...new Set([...imports.flatMap(({ from, to }) => [from, to]), ...alike.map(({ from }) => from), ...unfollowed.map(({ from }) => from)])];
   const homes = homesOf(used.filter((path) => !loose.has(path)), map);
   for (const path of used.filter((file) => loose.has(file))) {
     try { homes.set(path, classify([path], map).files[0].destination); } catch (error) {
@@ -415,7 +592,7 @@ export function collectEdges({ tracked, untracked = [], readText, map, roots = [
     }
   }
 
-  const ways = testCodeInUse(imports, homes);
+  const ways = testCodeInUse([...imports, ...alike], homes);
   for (const { from, ...one } of unfollowed) {
     if (homes.has(from)) computed.push({ from, ...one, home: homes.get(from), test: isTestCode(from) && !ways.has(from), ...(ways.get(from) ?? DIRECT) });
   }
@@ -458,7 +635,7 @@ function parseAllowlist(text) {
 export function checkEdges({ edges, pairs, mainPairs, computed = [], asked = new Map() }) {
   const findings = [];
   const add = (kind, file, message, more = {}) => findings.push({ kind, file, message, ...more });
-  const because = ({ way, from }) => (way.length ? ` This test code counts because other code imports it: ${[...way, from].join(' > ')}.` : '');
+  const because = ({ way, from }) => (way.length ? ` This test code counts because other code imports it: ${[...way, from].join(' > ')}. A comment or text that looks like an import counts for this too.` : '');
   const starts = new Set(Object.keys(pairs).map((pair) => pair.split(SEPARATOR)[0]));
   for (const one of computed.filter(({ home, test }) => !test && starts.has(home))) {
     add('constellation-boundary-computed', one.from,
