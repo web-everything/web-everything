@@ -152,6 +152,86 @@ describe('clear-human CLI hold ceremony', () => {
       }
     });
   });
+  describe('a clearance counts only for what it has seen', () => {
+    const bot = { author: { login: 'web-everything' } };
+    const result = (id, at) => ({ ...bot, id, createdAt: at, body: renderRedTeamComment({ pr: 7, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
+      findings: [{ summary: 'two writers', category: 'edge-case', impactIfUnfixed: 'broken', file: 'a.mjs', line: 1, confirmedByRecheck: true }] }) });
+    const cap = (id, at) => ({ ...bot, id, createdAt: at, body: redTeamGateMarker(7, head, 'round-cap') });
+    const seen = [result('IC_result', '2026-10-18T01:00:00Z'), cap('IC_cap', '2026-10-18T02:00:00Z')];
+    const late = cap('IC_late', '2026-10-18T02:30:00Z');
+    const held = comments => redTeamRulingNeeded({ number: 7, headRefOid: head, labels, comments });
+    const asRuling = body => ({ author: { login: 'chalbert' }, id: 'IC_ruling', createdAt: '2026-10-18T03:00:00Z', body });
+
+    // `arrive(written)` answers whether the late record is in the thread, given what was written so far.
+    function ceremony(prLabels, first, arrive = () => false, extra = late) {
+      const written = [];
+      let live = [...prLabels];
+      const thread = () => [...first, ...(arrive(written) ? [extra] : [])];
+      const provider = {
+        currentRepo: () => 'o/n', name: 'stub',
+        readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+        readPrState: () => ({ state: 'OPEN', headRefOid: head, headRefName: 'lane/x', baseRefName: 'release', labels: [...live], comments: thread(), body: '' }),
+        readComments: () => thread(), readLabels: () => [...live],
+        setLabels: vi.fn((_r, _n, { add, remove = [] }) => { written.push('labels'); live = [...new Set([...live.filter(l => !remove.includes(l)), ...String(add).split(',')])]; }),
+        postComment: vi.fn((_r, _n, body) => written.push(body)),
+      };
+      vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const chunks = [];
+      let exitCode = 0;
+      try {
+        runReviewLabelCli({ argv: ['7', '--repo=o/n', '--to=clear-human', '--actor=operator', '--reason=ruled', `--expect-head=${head}`], allowClearHuman: true, defaultActor: 'test', usage: 'test', provider, readHumanOnlyHold: () => true, buildComment: buildVerdictComment, successResult: o => ({ ok: true, ...o }), refusalResult: ({ decision }) => ({ error: decision.reason }), emit: s => chunks.push(s), readGrantScope: () => null });
+      } catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
+      // A refusal is written to fd 1 by the CLI, not to `emit`.
+      return { provider, written, exitCode, live };
+    }
+
+    it('writes nothing when a hold arrives between the first reading and the swap', () => {
+      let reads = 0;
+      const r = ceremony(labels, seen, () => reads++ > 0);
+      expect(r.exitCode).not.toBe(0);
+      expect(r.provider.setLabels).not.toHaveBeenCalled();
+      expect(r.provider.postComment).not.toHaveBeenCalled();
+    });
+    it('posts nothing, and puts the hold label back, when a hold arrives between the swap and the comment', () => {
+      const r = ceremony([...labels, 'review:human'], seen, written => written.includes('labels'));
+      expect(r.exitCode).not.toBe(0);
+      expect(r.provider.postComment).not.toHaveBeenCalled();
+      expect(r.live).toContain('review:human');
+    });
+    it('does not swap labels when a hold arrives after the comment of a not-yet-accepted PR', () => {
+      const r = ceremony(['review:human'], seen, written => written.length > 0);
+      expect(r.exitCode).not.toBe(0);
+      expect(r.provider.setLabels).not.toHaveBeenCalled();
+      expect(held([...seen, late, asRuling(r.written[0])])).not.toBeNull();
+    });
+    it('refuses a second clearance when the first one is past the first page of comments', () => {
+      const page = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({ ...bot, body: `note ${i}` }));
+      const provider = {
+        currentRepo: () => 'o/n', name: 'stub', readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+        readPrState: () => ({ state: 'OPEN', headRefOid: head, labels, comments: page, body: '' }),
+        readComments: () => [...page, clearance], readLabels: () => labels, setLabels: vi.fn(), postComment: vi.fn(),
+      };
+      const readHumanOnlyHold = vi.fn(({ comments }) => !comments.includes(clearance));
+      vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
+      expect(() => runReviewLabelCli({ argv: ['7', '--repo=o/n', '--to=clear-human', '--actor=operator', '--reason=again', `--expect-head=${head}`], allowClearHuman: true, defaultActor: 'test', usage: 'test', provider, readHumanOnlyHold, buildComment: buildVerdictComment, successResult: o => o, refusalResult: ({ decision }) => ({ error: decision.reason }), emit: () => {} })).toThrow('exit');
+      expect(provider.setLabels).not.toHaveBeenCalled();
+      expect(provider.postComment).not.toHaveBeenCalled();
+    });
+    it('names the newest hold it saw, and does not lift a newer one', () => {
+      const r = ceremony(labels, seen);
+      expect(r.exitCode).toBe(0);
+      const ruling = asRuling(r.provider.postComment.mock.calls[0][2]);
+      expect(ruling.body).toContain('<!-- cleared-seen: IC_cap -->');
+      expect(held([...seen, ruling])).toBeNull();
+      expect(held([...seen, late, ruling])).not.toBeNull();
+    });
+    it('counts a clearance without the field as before', () => {
+      const ruling = asRuling(buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: head, reason: 'ruled' }));
+      expect(ruling.body).not.toContain('cleared-seen');
+      expect(held([...seen, late, ruling])).toBeNull();
+    });
+  });
   it('refuses an absent hold without writing', () => {
     const r = run(false);
     expect(r.exitCode).toBe(1);

@@ -658,6 +658,24 @@ function firstReviewIndex(records, pr, head) {
 
 /** Gate decisions that (re)hold a break; operator-block records from any author only add a hold. */
 const HOLDING_OUTCOMES = Object.freeze([GATE_OUTCOMES.ROUND_CAP, GATE_OUTCOMES.SENT_BACK, 'operator-block']);
+
+/** This head's red-team results and gate records from trusted authors, in thread order. PURE. */
+export function redTeamHeadRecords(comments, pr, head) {
+  const sha = String(head ?? '').toLowerCase();
+  return indexedRecords(comments).flatMap(r => {
+    const body = recordBody(r), result = parseRedTeamComment(body), gate = parseRedTeamGateMarker(body);
+    const id = r.c?.node_id ?? r.c?.id ?? null;
+    if (result?.pr === Number(pr) && result.rev === sha) return [{ what: 'a red-team result', holds: true, id, body }];
+    if (gate?.pr !== Number(pr) || gate.rev !== sha) return [];
+    const what = gate.outcome === GATE_OUTCOMES.ROUND_CAP ? 'a round-cap hold' : 'a red-team gate record';
+    return [{ what, holds: HOLDING_OUTCOMES.includes(gate.outcome), id, body }];
+  });
+}
+
+/** The newest result or hold a clearance had seen, written beside its `cleared-human` marker. */
+export const buildClearedSeenMarker = id => (/^[\w=-]+$/.test(String(id ?? '')) ? `<!-- cleared-seen: ${id} -->` : '');
+const CLEARED_SEEN_RE = /^<!-- cleared-human: [^<>\n]*--> <!-- cleared-seen: ([\w=-]+) -->\r?$/m;
+
 /**
  * Did the operator rule on the head's confirmed breaks? The gate handed THIS result over (a `round-cap` record that
  * decides it), and a trusted clear-human ceremony for that head came after the result and every send-back/cap record.
@@ -699,8 +717,12 @@ function operatorRuled(records, pr, head, index) {
       // (it cites the original human comment); a single comment alone never proves it.
       && !(parseLatestHumanClearedSha([r.c]) !== null
         || (r.c && parseLatestHumanClearedSha(trusted.filter(x => !x.from && x.at <= r.at).map(x => x.c)) === reviewedShaOf(recordBody(r)))));
-    if (cap && cleared && !reaccepted && cleared.at > result.at && gates.every(r =>
-      !holds(r) || cleared.at > r.at)) return cleared;
+    // A clearance that names what it saw counts only up to that comment; one that is not in the thread counts for
+    // nothing. A clearance without the field is judged by thread order alone.
+    const seen = cleared && CLEARED_SEEN_RE.exec(recordBody(cleared))?.[1];
+    const upTo = seen ? records.find(r => [r.c?.id, r.c?.node_id].some(id => String(id) === seen))?.at ?? -1 : Infinity;
+    if (cap && cleared && !reaccepted && cleared.at > result.at && result.at <= upTo && gates.every(r =>
+      !holds(r) || (cleared.at > r.at && r.at <= upTo))) return cleared;
     // A ruling inherited through a carry cannot approve this head's own later gate decisions.
     if (gates.some(r => !r.from && holds(r))) return false;
     if (!result.from) return false;
