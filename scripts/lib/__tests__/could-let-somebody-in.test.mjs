@@ -255,7 +255,8 @@ describe('may the red team be skipped', () => {
 
   it('a history row that cannot be read may be an earlier break', () => {
     const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1 };
-    for (const bad of [null, undefined, 'row', 7, [], { ...row, pr: null }, { ...row, pr: 'x' }, { ...row, repo: 5 }])
+    for (const bad of [null, undefined, 'row', 7, [], { ...row, pr: null }, { ...row, pr: 'x' }, { ...row, repo: 5 }, { ...row, repo: ' ' },
+      { ...row, seat: undefined }, { ...row, dispatchKind: undefined }, {}])
       expect(redTeamBrokePr([bad], 7, WE), JSON.stringify(bad)).toBe(true);
     expect(redTeamBrokePr([{ ...row, pr: 8 }, { ...row, repo: 'frontier-ui/frontierui' }, { dispatchKind: 'other' }], 7, WE)).toBe(false);
   });

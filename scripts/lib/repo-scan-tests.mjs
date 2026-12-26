@@ -71,8 +71,8 @@ export const REPO_SCAN_TESTS = Object.freeze([
   },
   {
     test: 'scripts/lib/__tests__/could-let-somebody-in.test.mjs', scope: 'full',
-    why: 'follows the imports of the deploy build, check-standards, the operations and the services from file to file, so a changed-file list would not show the whole chain',
-    matches: (f) => SOURCE_EXT.test(f) && !skipped(f) && (!f.includes('/') || inTree(f, ['scripts', 'eleventy', 'src', 'blocks'])),
+    why: 'follows the imports of the deploy build, check-standards, the operations and the services from file to file, and looks for guard-like names and exports in every folder, so a changed-file list would not show the whole chain',
+    matches: (f) => /\.(?:[cm]?[jt]sx?|njk|html)$/.test(f) && !skipped(f),
     inputs: ['scripts/lib/could-let-somebody-in.mjs', 'scripts/lib/__tests__/could-let-somebody-in.test.mjs'],
   },
   {
