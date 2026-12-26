@@ -1051,10 +1051,25 @@ describe('a tag is read as a whole', () => {
   it.each([
     '{ok && <template type="for-each" items="rows"><b>x</b></template>}', '{ok && <template type="for-each" items="rows as r"><b>{{@r.id}}</b></template>}', '{ok ? <template is="if" condition="a"><b>x</b></template> : null}',
     `{'<template type="for-each" items="rows">' + item + '</template>'}`, `{'<template is="if" condition="ok">x</template>'}`, `{'<b><template type="for-each" items="rows">x</template></b>'}`, `{f(<b>don't</b>, <template type="for-each" items="rows"><b>x</b></template>)}`,
+    ...['typeof /}/', 'x > /[}]/.lastIndex', 'x < /}/.lastIndex', '1 - /}/.lastIndex', '2 * /}/.lastIndex', '~/}/.lastIndex', 'x in /}/', '(() => { return /}/ })()', 'f(() => /}/)', '// }\n ok', 'x // it\'s }\n'].map((value) => `{${value} && <template type="for-each" items="rows"><b>x</b></template>}`),
   ])('leaves a directive that stands in braces of JavaScript: %s', (code) => {
     const source = `<p>${code}</p>`;
     expect(lift(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'directive-in-code' }] });
   });
+
+  it('leaves a directive in braces of JavaScript, after a slash that begins the text of an element there', () => {
+    const source = `<p>{ok && <b a={/["]/.test(x)}> / {/["]/.test(x)}t</b> + "}" + ok ? <template is="if" condition="ok"><i>z</i></template> : a / b} " </p>`;
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+  });
+
+  it('converts a directive after a string that ends inside of what looks like a comment', () => {
+    const before = `<p>{"<!--" + x + '-->'}</p>`;
+    expect(lift(`${before}<template type="for-each" items="rows"><u/></template>`)).toMatchObject({ code: `${before}{rows.map(item => <u/>)}`, diagnostics: [{ rule: 'comment-not-jsx' }] });
+  });
+
+  it('takes steady time for slashes in braces of JavaScript', () => {
+    for (const part of ['=/[', '=/', '= / ', '//', '/*', '-/[a]']) expectSteady((length) => `{${part.repeat(length)}`, 60_000);
+  }, 60_000);
 
   it('converts a resource in braces of JavaScript, for it gives an element', () => {
     expect(lift('<p>{ok && <template is="resource" from="r"><b>x</b></template>}</p>')).toMatchObject({ code: expect.stringContaining('{ok && <Suspense>'), lossy: false });
@@ -1062,7 +1077,8 @@ describe('a tag is read as a whole', () => {
 
   it.each([
     ['{x}', ''], ["{'{'}", ''], ["{'}'} {x}", ''], ["{/* don't */ x}", ''], ["{'it\\'s {'}", ''], ['{{ f({ a: 1 }) }}', ''], ['<b title="{">y</b>', ''], ["<b a={'{'}/>", ''], ['{ok && <b>', '</b>}'], ["{ok && <b>{x} don't ", '</b>}'],
-    ['{/* { */ x}', ''], ['{/["]/.test(x)} "', ''], ['{!/[{"]/.test(x)} "', ''], ['{a.map((x) => /\\/"{/.test(x))} "', ''], ['{a / b} {c / d}', ''], ['{(a) / 2 + "{" + b / 2}', ''], ['{a / b} / x', ''], ['{/[/"]/.test(x)} "', ''], ["{'a' + /[\"]/.source}", ''], ['{x > /["]/.lastIndex}\n', ''], ['{a++ / b} / x', ''],
+    ['{/* { */ x}', ''], ['{/["]/.test(x)} "', ''], ['{!/[{"]/.test(x)} "', ''], ['{a.map((x) => /\\/"{/.test(x))} "', ''], ['{a / b} {c / d}', ''], ['{(a) / 2 + "{" + b / 2}', ''], ['{a / b} / x', ''], ['{/[/"]/.test(x)} "', ''], ["{'a' + /[\"]/.source}", ''], ['{x > /["]/.lastIndex}\n', ''], ['{a++ / b} / x', ''], ['{a-- / b} / x', ''], ['{a.of / b} / x', ''], ['{$in / b} / x', ''],
+    ['{// {\n x}', ''], ["{// don't\n x} '", ''], ["{x // '{'\n}", ''], ["{'//'} {x}", ''],
   ])('converts a directive between %s and %s', (before, after) => {
     for (const directive of ['type="for-each" items="rows"', 'type="for-each" items="rows as r"', 'is="if" condition="ok"']) {
       const { code, lossy } = lift(`<p>${before}<template ${directive}><b>x</b></template>${after}</p>`);
@@ -1277,6 +1293,20 @@ describe('random sources', () => {
     expect(right).toBeGreaterThan(ROUNDS / 2);
   }, 600_000);
 
+  it('lift: what stands beside or around a part that stays comes out as it does alone', () => {
+    const KEPT = ['<template is="if" condition="a | b"><i>k</i></template>', '<template type="for-each" items="a b c"><i>k</i></template>', '<b on:click="save(1)">s</b>', '{{ a | b }}', '<b bind-text="a | b"></b>', '<template type="for-each" items="rows"><b>{{item.n}}</b></template>', '<p>{ok && <template is="if" condition="a"><b/></template>}</p>'];
+    for (let seed = 1; seed <= ROUNDS; seed++) {
+      const random = randomFrom(seed);
+      const parts = [makePart(random, [], seed % 3).html, random.one(KEPT), makePart(random, [], seed % 3).html];
+      const alone = parts.map((part) => lift(part));
+      const all = lift(`<b>${parts.join('')}</b>`);
+      const expected = `<b>${alone.map(({ code }) => code).join('')}</b>`;
+      if (all.code !== expected) expect.fail(`seed ${seed}: ${parts.join('')}\n${all.code}\nand not ${expected}`);
+      expect(all.diagnostics.length).toBe(alone.reduce((sum, { diagnostics }) => sum + diagnostics.length, 0));
+      expect(all.lossy).toBe(true);
+    }
+  }, 600_000);
+
   it('lift beside lone quotes in braces: each part comes out as it does alone, or there is a word on it', () => {
     const VALUES = ["/'/", '/["]/', "/* don't */ 1", '<i>5" x</i>', "<i>don't</i>", "'}'", '"}"', '`"`', "'a'", 'x', '1 > 0', '() => 1', '<i/>'];
     const TEXTS = [['x={{q}}', 'x={q}'], ['{{q}}', '{q}'], ['={{q}}=', '={q}='], ['x', 'x'], ['}', '}'], ['{', '{'], ["don't", "don't"], ['5"', '5"'], ['<b on:click="f($event)">x</b>', '<b onclick={f}>x</b>'], ['<template is="if" condition="ok"><b>x</b></template>', '{ok && <b>x</b>}'],
@@ -1286,19 +1316,23 @@ describe('random sources', () => {
     let right = 0;
     for (let seed = 1; seed <= ROUNDS * 6; seed++) {
       const random = randomFrom(seed);
+      const either = (one: string, other: string) => `(?:${[one, other].map((text) => text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|')})`;
       const make = (depth: number): string[] => {
         const parts = Array.from({ length: 1 + random.below(4) }, () => {
-          if (random.chance(0.5)) return random.one(TEXTS);
+          if (random.chance(0.5)) { const [own, lifted] = random.one(TEXTS); return [own, lifted, either(own, lifted)]; }
           const open = `<${random.one(['p', 'i'])} ${random.one(['', 'c="d" '])}a={${random.one(VALUES)}}${random.one(['', '', ' style={{ b: 1 }}'])}`;
-          if (depth === 0 || random.chance(0.4)) return [`${open}/>`, `${open}/>`];
-          return make(depth - 1).map((body) => `${open}>${body}</${open[1]}>`);
+          if (depth === 0 || random.chance(0.4)) return [`${open}/>`, `${open}/>`, either(`${open}/>`, `${open}/>`)];
+          return make(depth - 1).map((body, at) => `${at === 2 ? either(`${open}>`, `${open}>`) : `${open}>`}${body}</${open[1]}>`);
         });
-        return [0, 1].map((at) => parts.map((part) => part[at]).join(''));
+        return [0, 1, 2].map((at) => parts.map((part) => part[at]).join(''));
       };
-      const [source, expected] = make(2);
+      const [source, expected, eitherWay] = make(2);
       const { code, lossy, diagnostics } = lift(source);
       expect(lossy).toBe(diagnostics.length > 0);
-      if (lossy) continue;
+      if (lossy) {
+        if (!new RegExp(`^${eitherWay}$`).test(code)) expect.fail(`seed ${seed}: ${source}\n${code}\nhas a part that is neither lifted nor left`);
+        continue;
+      }
       if (code !== expected) expect.fail(`seed ${seed}: ${source}\n${code}\nand not ${expected}`);
       right++;
     }
@@ -1329,7 +1363,11 @@ describe('random sources', () => {
       const random = randomFrom(seed);
       const source = `<template type="for-each" items="rows">${body(random, 2)}</template>`;
       const { code, diagnostics } = lift(source);
-      if (diagnostics.length) continue;
+      if (diagnostics.length) {
+        for (const { rule, fragment } of diagnostics) if (rule !== 'bind-text-collapses-to-eager' && !code.includes(fragment)) expect.fail(`seed ${seed}: ${source}\n${code}\nlost ${fragment}`);
+        if (code.startsWith('<template') && code !== source) expect.fail(`seed ${seed}: ${source}\nstays, but not as it was: ${code}`);
+        continue;
+      }
       if (!isJsx(code)) {
         // Only where the body is no JSX before it is lifted either.
         if (isJsx(source.replace(/\{\{@?[\w.]+\}\}/g, '{0}'))) expect.fail(`seed ${seed}: ${source}\nis no JSX: ${code}`);
@@ -1381,7 +1419,11 @@ describe('random sources', () => {
         const { code, lossy } = lift(lowered.code);
         const back = read.exec(code)?.[1];
         // In `a || b && <b>x</b>` the `&&` belongs to `b`, so that comes back as it was.
-        if (lossy || lowered.diagnostics.some(({ rule }) => rule === 'expression-with-markup')) continue;
+        const refused = lowered.diagnostics.some(({ rule }) => rule === 'expression-with-markup');
+        if (lossy || refused) {
+          if (code !== lowered.code || (refused && code !== source)) expect.fail(`seed ${seed}: ${source}\nstays, but not as it was: ${lowered.code}\n${code}`);
+          continue;
+        }
         const same = () => { try { return Object.is(valueOf(back!, {}), expected); } catch { return false; } };
         if (back === undefined || !same()) expect.fail(`seed ${seed}: ${source}\n${lowered.code}\n${code}`);
         right++;

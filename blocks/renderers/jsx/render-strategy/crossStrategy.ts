@@ -711,9 +711,13 @@ const hasTextAfterEquals = (inside: string): boolean => {
   return false;
 };
 
-/** A regular expression, and what stands before one: after a name, a number or a bracket that closes, `/` divides. */
-const PATTERN = /\/(?![*/])(?:[^\\/[\r\n]|\\.|\[(?:[^\\\]\r\n]|\\.)*\])+\//y;
-const BEFORE_PATTERN = /(?:[({[,=:;&|?]|=>|(?:^|[^+])\+|(?:^|[^\w$)\]!])!)\s*$/;
+/**
+ * A regular expression, and what stands before one: after a name, a number or a bracket that closes, `/` divides. A `>` without a space
+ * before it may end a tag. Both have a longest length, so that many slashes in one line take no longer than their number.
+ */
+const PATTERN = /\/(?![*/])(?:[^\\/[\r\n]|\\.|\[(?:[^\\\]\r\n]|\\.){0,200}\]){1,200}\//y;
+const BEFORE_PATTERN = new RegExp(String.raw`(?:[({[,=:;&|?*%~<]|=>|\s>|(?:^|[^+])\+|(?:^|[^-])-|(?:^|[^\w$)\]!])!|`
+  + String.raw`(?:^|[^\w$.])(?:typeof|return|void|in|of|case|delete|new|instanceof|else|do|await|yield|throw))\s{0,40}$`);
 
 /** The directives that this converter knows. */
 const DIRECTIVE = /^(?:for-each|if|resource)$/;
@@ -875,7 +879,10 @@ class Lift {
           else if (open.at(-1) !== '{') continue;
           else if (sign === '}') open.pop();
           else if (src.startsWith('/*', now)) now = Math.max(now, this.ends.after('*/', now + 2) - 1);
-          else if (sign === '/' && BEFORE_PATTERN.test(src.slice(Math.max(0, now - 20), now))) {
+          else if (src.startsWith('//', now)) {
+            while (now + 1 < end && !/[\r\n\u2028\u2029]/.test(src[now + 1])) now++;
+          }
+          else if (sign === '/' && BEFORE_PATTERN.test(src.slice(Math.max(0, now - 60), now))) {
             const past = now + (matchAt(PATTERN, src, now)?.length ?? 0);
             if (past > now && past <= end) now = past - 1;
           } else if (/["'`]/.test(sign)) {

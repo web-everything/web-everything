@@ -25,6 +25,7 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | a loop around `{{@item.name}}, ` | the space after the comma is lost |
 | an `if` whose condition is `0` or `NaN` | `{COND && BODY}` shows that number, where the page shows nothing |
 | `<template type="for-each" items="rows as user"><p title={user.name}>x</p></template>` | the braces are kept, and their `user` is now the row, without a diagnostic; a template gives such braces no value. A loop without `as` whose body has a single brace beside the `{{ }}` of texts stays as it is, with a diagnostic, when it says `item` there or reads it without `@`; otherwise it is converted. A `{{ }}` that holds neither an expression nor a name counts as such a brace. A loop with `item="item"` and `title={item.x}` in its body was converted before that PR; now it stays, with the diagnostic |
+| `<b a={ok ? <i a={(x) => /}/}>t</i> : ok && <template is="if" condition="ok">x</template>}/>` | a `}` in a regular expression or a comment in the braces of an attribute ends the tag too early. When that tag stands in other braces, a directive after it there is converted, without a diagnostic, and the result is no JSX. It was so before that PR |
 | `<p>{'{{x}}'}</p>` | a `{{ }}` that stands inside a JavaScript string is converted too, without a diagnostic. It was so before that PR |
 | `<p a={<i c={x > 1} style={{ b: 1 }}/>}/>`, `<p a={<i c="a>b" style={{ b: 1 }}/>}/>`, `<p a={() => 1} style = {{ b: 1 }}/>`, `<p a={<i style={{ b: 1 }}>x</i>}/>` | right, but with a diagnostic that isn't needed. New with that PR |
 
@@ -49,4 +50,3 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 
 1. Each row has a named test in `we:blocks/__tests__/unit/renderers/crossStrategy.test.ts` that expects the right result, or the source unchanged with a diagnostic.
 2. The random sources in that file also make texts with braces, elements without an end tag, lone quotes in the braces of an attribute, an `if` in an `if`, and choices with two branches, in both directions, and find no wrong result without a diagnostic.
-3. The random tests also look at sources with a diagnostic: each of several parts comes out as it does alone, and in the round trip what is refused stays as it was written. Each is shown once with a converter broken on purpose.
