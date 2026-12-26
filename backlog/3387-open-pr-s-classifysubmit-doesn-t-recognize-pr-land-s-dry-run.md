@@ -2,7 +2,9 @@
 bornAs: xwejxwm
 kind: task
 parent: "3029"
-status: open
+status: closed
+closedReason: fixed-elsewhere
+dateClosed: "2026-12-25"
 dateOpened: "2026-08-29"
 tags: []
 ---
@@ -18,3 +20,7 @@ Done: `HOME_REASONS` maps `dry-run` and `enqueued` to `opened`; a test pins that
 ## Done when
 
 1. **Executable** — `we:scripts/operations/open-pr.mjs`'s `HOME_REASONS` maps `dry-run` and `enqueued` to `opened`, and a new test in `we:scripts/operations/open-pr.test.mjs` (or wherever `classifySubmit` is already covered) asserts `classifySubmit({ stdout: JSON.stringify({ reason: 'dry-run', ... }) }).outcome === 'opened'` and the same for `reason: 'enqueued'` — a test that fails against today's map (both currently resolve to `unrun`) and passes once the map is updated.
+
+## Closed 2026-12-25: fixed elsewhere
+
+The misreport is gone. `enqueued` maps to `opened` in `we:scripts/operations/pr-land-reasons.mjs`; test "splits the home's vocabulary by what the caller should DO about it" in `we:scripts/operations/__tests__/open-pr.test.mjs`. `dry-run` is handled another way: it stays `unrun` but is not a failure and reads "dry run — nothing opened"; same test file, "does NOT throw on a requested dry run, even though it is also unrun" and the dry-run row of the submit summary cases. Mapping it to `opened`, as this card asked, would now be wrong.

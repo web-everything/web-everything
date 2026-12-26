@@ -1,7 +1,9 @@
 ---
 bornAs: xudsp7g
 kind: task
-status: open
+status: closed
+closedReason: fixed-elsewhere
+dateClosed: "2026-12-25"
 dateOpened: "2026-09-06"
 tags: []
 relatedReport: reports/2026-09-06-open-story-staleness-audit.md
@@ -32,3 +34,7 @@ unguarded write the lane guard and the mechanical verbs exist to prevent, and ea
 
 Pairs with #3502: that card stops a bad resolve from landing; this one makes the cleanup mechanical
 when one does.
+
+## Closed 2026-12-25: fixed elsewhere
+
+The need is met by another verb. `we:scripts/backlog.mjs unresolve <NNN> --reason=<why> --force` takes a resolved card back to open, drops `dateResolved`, `graduatedTo` and `codifiedIn`, and refuses without a reason or on a card that is not resolved. Tests in `we:scripts/backlog/__tests__/frontmatter.test.mjs`: "GREEN: unresolve flips resolved → open, drops dateResolved, and requires + records a reason", "unresolve without --reason is refused — never a silent correction", "unresolve refuses anything that is not resolved (never reopens a card that is already open/active)", "also drops graduatedTo/codifiedIn — neither was legitimately earned by a resolve that should never have happened". Differences from this card: the reason is kept in frontmatter, not in a body section, and `reopen` now means closed to open.
