@@ -2081,6 +2081,125 @@ test.describe('a change of account in place', () => {
     expect(await read(page, 'drafts')).toEqual([['ann', 'data', 'data'], ['ann', 'data', 'data']]);
   });
 
+  test('1. no draft is asked of a router that shows no page by then', async ({ page }) => {
+    await inPlace(page, '/app/both');
+    await drafts(page);
+    await page.evaluate(() => { let asked = 0; (window as any).t.answer = () => { asked += 1; return asked === 1; }; }); // the second router is refused
+    await run(page, 'reload', true);
+    await poll(() => screen(page)).toEqual(['both: data', 'undefined: undefined']);
+    await set(page, 'answer', '() => true');
+    await set(page, 'load', 't.wait');
+    await change(page, 'ben');
+    expect(await read(page, 'drafts')).toEqual([['ann', 'data']]);
+  });
+
+  /** The attribute "hidden" of the part outside the routers, and of each router. */
+  const hidden = (page: Page) => page.evaluate(() => { const { t, place } = window as any; return [...place.app.outside, ...t.routers].map((part) => part.getAttribute('hidden')); });
+
+  test('1. a part outside the routers with hidden="until-found" gets plain hidden, and its value back when the page shows it with new content', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => { (window as any).place.app.outside[0].hidden = 'until-found'; });
+    await set(page, 'load', 't.wait');
+    await change(page, 'ben');
+    expect(await hidden(page)).toEqual(['', '', '']);
+    await page.evaluate(() => { const { place } = window as any; const [part] = place.app.outside; part.value = 'of ben'; place.show(part); });
+    expect(await hidden(page)).toEqual(['until-found', '', '']);
+  });
+
+  /** A field in the part outside the routers, or in the router in a closed shadow root. The person types in it; its events note the account. */
+  const typeIn = async (page: Page, where: 'outside' | 'router') => {
+    await inPlace(page, '/app/full');
+    await page.evaluate((which) => {
+      const { t, place } = window as any;
+      const field = t.field = which === 'outside' ? place.app.outside[0] : t.routers[1].querySelector('input');
+      t.told = [];
+      place.app.saveDraft = () => { t.told.push('draft'); };
+      field.addEventListener('change', () => { t.told.push('change: ' + place.app.current.account); });
+      field.focus();
+    }, where);
+    await page.keyboard.type('x');
+    await set(page, 'load', 't.wait');
+  };
+  const noFocus = (page: Page) => page.evaluate(() => document.activeElement === document.body);
+
+  for (const where of ['outside', 'router'] as const) {
+    test(`1. a field that has the focus is told of its change before the draft is saved, for the old account: ${where}`, async ({ page }) => {
+      await typeIn(page, where);
+      await change(page, 'ben');
+      expect([await read(page, 'told'), await noFocus(page)]).toEqual([['change: ann', 'draft'], true]);
+      await waiting(page, 2);
+      await settled(page);
+      expect(await read(page, 'told')).toEqual(['change: ann', 'draft']);
+    });
+  }
+
+  test('1. a field that takes the focus back loses it again, still for the old account', async ({ page }) => {
+    await typeIn(page, 'outside');
+    await page.evaluate(() => {
+      const { t, place } = window as any;
+      t.left = [];
+      t.field.addEventListener('blur', () => { t.left.push(place.app.current.account); if (t.left.length === 1) t.field.focus(); });
+    });
+    await change(page, 'ben');
+    expect([await read(page, 'left'), await noFocus(page)]).toEqual([['ann', 'ann'], true]);
+  });
+
+  test('1. what the page puts in the place of a field at its blur is hidden with the rest', async ({ page }) => {
+    await typeIn(page, 'outside');
+    await page.evaluate(() => {
+      const { t, place } = window as any;
+      t.field.addEventListener('blur', () => {
+        t.text = document.createElement('p');
+        t.text.textContent = t.field.value;
+        t.field.replaceWith(t.text);
+        place.app.outside = [t.text];
+      }, { once: true });
+    });
+    await change(page, 'ben');
+    expect(await page.evaluate(() => { const { text } = (window as any).t; return text && [text.textContent, text.checkVisibility()]; })).toEqual(['x', false]);
+  });
+
+  test('5. a change of language does not end the wait of a change of account before it', async ({ page }) => {
+    await inPlace(page);
+    await set(page, 'load', 't.wait');
+    await change(page, 'ben');
+    await waiting(page, 2);
+    await page.evaluate(() => { // the step of the change of language is stopped
+      const { place, navigation } = window as any;
+      navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true });
+      place.changeInPlace('ben', 'en');
+    });
+    await page.waitForFunction(() => !('old' in window) && 't' in window);
+    await shows(page, 'home');
+  });
+
+  test('5. a second change while the new document is on its way leads where that change leads', async ({ page }) => {
+    await inPlace(page, '/app/both');
+    await drafts(page);
+    await set(page, 'load', '() => { throw new Error("no"); }');
+    served.get(page)!.held = true; // the browser stays on the emptied page
+    await change(page, 'ben');
+    await poll(() => served.get(page)!.count).toBe(2);
+    expect(await page.evaluate(() => document.body.childNodes.length)).toBe(0);
+    const [asked] = await Promise.all([page.waitForRequest((request) => request.isNavigationRequest()), change(page, '')]);
+    expect(new URL(asked.url()).pathname).toBe('/login');
+    expect(await read(page, 'drafts')).toEqual([['ann', 'data', 'data']]);
+  });
+
+  test('4. a router with hidden="until-found" gets plain hidden, and its value back once it has drawn, also after a second change', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => { (window as any).t.routers[0].hidden = 'until-found'; });
+    await set(page, 'load', 't.wait');
+    await change(page, 'ben');
+    await waiting(page, 2);
+    await change(page, 'cat');
+    await waiting(page, 6);
+    expect(await hidden(page)).toEqual(['', '', '']);
+    await answer(page, 4, 'of cat');
+    await answer(page, 5, 'of cat');
+    await poll(() => hidden(page)).toEqual(['', 'until-found', null]);
+  });
+
   test('4. a page that was being drawn at the change does not count: its router stays hidden, and no draft is saved from it', async ({ page }) => {
     await inPlace(page);
     await drafts(page);
@@ -2152,6 +2271,84 @@ test.describe('a change of account in place', () => {
     } finally {
       await page.unroute(none);
     }
+  });
+
+  /** Notes the time limits that run now. None is over by itself: the test says when. */
+  const limits = (page: Page) => page.evaluate(() => {
+    const { t, place } = window as any;
+    const [later, clear] = [window.setTimeout.bind(window), window.clearTimeout.bind(window)];
+    t.limits = new Map();
+    (window as any).setTimeout = (act: () => void, time?: number) => {
+      if (time !== place.app.limit) return later(act, time);
+      const id = later(() => {}, time);
+      t.limits.set(id, act);
+      return id;
+    };
+    (window as any).clearTimeout = (id: number) => { t.limits.delete(id); clear(id); };
+  });
+  const running = (page: Page) => page.evaluate(() => [...(window as any).t.limits.keys()] as number[]);
+  /** A step to another document that brings none. */
+  const none = '**/app/export*';
+  const withoutDocument = async (page: Page, count: number) => { await Promise.all([page.waitForResponse(none), start(page, `/app/export?${count}`)]); };
+
+  test('5. a slow step that goes on in the same document, after one that brought none, is not cut off', async ({ page }) => {
+    await page.route(none, (route) => route.fulfill({ status: 204 }));
+    try {
+      await inPlace(page);
+      await set(page, 'load', 't.wait');
+      await limits(page);
+      await change(page, 'ben');
+      await waiting(page, 2);
+      await withoutDocument(page, 1);
+      await poll(async () => (await running(page)).length).toBe(1);
+      await start(page, '/app/loaded?2');
+      await waiting(page, 4);
+      await settled(page);
+      expect(await running(page)).toEqual([]);
+      await answer(page, 2, 'of ben');
+      await answer(page, 3, 'of ben');
+      await poll(() => screen(page)).toEqual(['loaded: of ben', 'loaded: of ben']);
+      expect(await page.evaluate(() => 'old' in window)).toBe(true);
+    } finally {
+      await page.unroute(none);
+    }
+  });
+
+  test('5. a second step that brings no document has a time of its own, and then a whole new document is loaded', async ({ page }) => {
+    await page.route(none, (route) => route.fulfill({ status: 204 }));
+    try {
+      await inPlace(page);
+      await set(page, 'load', 't.wait');
+      await limits(page);
+      await change(page, 'ben');
+      await waiting(page, 2);
+      await withoutDocument(page, 1);
+      await poll(async () => (await running(page)).length).toBe(1);
+      const [first] = await running(page);
+      await withoutDocument(page, 2);
+      await poll(async () => (await running(page)).filter((id) => id !== first).length).toBe(1);
+      expect(await running(page)).not.toContain(first);
+      await page.evaluate(() => { for (const act of (window as any).t.limits.values()) act(); });
+      await page.waitForFunction(() => !('old' in window) && 't' in window);
+      await shows(page, 'home');
+    } finally {
+      await page.unroute(none);
+    }
+  });
+
+  test('after a change of language alone the page waits for nothing, also when the step is stopped', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => {
+      const { t, place, navigation } = window as any;
+      const add = navigation.addEventListener;
+      t.signals = [];
+      navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true });
+      navigation.addEventListener = (type: string, act: unknown, options?: { signal?: AbortSignal }) => { t.signals.push(options?.signal); add.call(navigation, type, act, options); };
+      place.changeInPlace('ann', 'fr');
+    });
+    await settled(page);
+    expect(await page.evaluate(() => (window as any).t.signals.filter((signal?: AbortSignal) => !signal?.aborted).length)).toBe(0);
+    expect(await screen(page)).toEqual(['loaded: data', 'loaded: data']);
   });
 
   test('3. a router that is taken out, and put back in the same step after the change, is hidden until it has drawn anew', async ({ page }) => {
