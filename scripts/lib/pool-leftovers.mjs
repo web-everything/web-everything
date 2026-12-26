@@ -20,7 +20,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readGit } from './proc-read.mjs';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { resolveSalvageRoot, salvageLane, salvageStamp, appendSalvageIndex, readLiveCwds, pidsWithCwdIn } from './lane-salvage.mjs';
 
@@ -105,9 +105,10 @@ export function sweepPoolLeftovers({
       if (cls.action === 'index-then-delete') {
         const stamp = salvageStamp(new Date(nowMs));
         const outDir = join(salvageRoot, pool, stamp, 'pool-leftovers');
-        mkdirSync(outDir, { recursive: true });
+        mkdirSync(outDir, { recursive: true, mode: 0o700 }); // the store is for its owner only
         const dest = join(outDir, name);
         copyFileSync(path, dest);
+        chmodSync(dest, 0o600);
         appendSalvageIndex(salvageRoot, {
           ts: new Date(nowMs).toISOString(), pool, lane: null, dir: null, stamp, outDir, bundle: null, patches: [dest],
           reason: `loose patch left in the pool dir (${name})`, lastHolder: null, branch: null, head: null, cards: cardsFromName(name),

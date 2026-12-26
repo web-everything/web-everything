@@ -196,7 +196,7 @@ import { gitStatusSummary, aheadCommits, aheadCommitsPreserved, filePreservedInM
 import { guessCardIds } from './lib/lane-whois-core.mjs';
 import { realSalvageIo, redactUrlCredentials, releasePushTarget, salvagePushLane, salvageRefName } from './lib/lane-pool-salvage-push.mjs';
 import {
-  salvageLane, removeLitterWorktrees, listLitterWorktrees, laneLivenessGate,
+  salvageLane, removeLitterWorktrees, listLitterWorktrees, laneLivenessGate, contentNotOnDisk,
 } from './lib/lane-salvage.mjs';
 // #x5n4zn3 — the SAME shared budget policy `we:scripts/lib/bounded-child.mjs`'s async `runBounded` rollout
 // uses elsewhere (dispatch-plan.mjs's collectors), reused here for its CONSTANTS only (`resolveChildTimeoutMs`
@@ -5947,7 +5947,8 @@ function laneReclaimPreservationProof(dir, branch, repo) {
     const primary = liveBranch || refs.shift();
     return !!primary && filePreservedInMain(dir, path, primary, local, refs);
   };
-  const unpreservedFiles = dirtyPaths.filter((p) => !provenFile(p));
+  // The proof above reads files on disk only. What the index alone holds, or what its flags hide, is listed too.
+  const unpreservedFiles = [...new Set([...dirtyPaths.filter((p) => !provenFile(p)), ...contentNotOnDisk(dir)])];
   const unpreservedCommits = commits.filter((c) => !commitPreserved.get(c.sha));
   const preserved = unpreservedFiles.length === 0 && unpreservedCommits.length === 0;
   const reason = preserved

@@ -52,7 +52,7 @@ const onCount = (match, answer) => {
     file === 'git' && args.includes('rev-list') && args.includes('--count') && match(args) ? answer() : real(file, args, opts));
 };
 const aheadOfMain = (args) => args.some((a) => a.startsWith('origin/main..'));
-const notOnRemotes = (args) => args.includes('--remotes');
+const notOnRemotes = (args) => args.includes('--remotes=origin');
 const timedOut = () => { throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }); };
 const failed = () => { throw Object.assign(new Error('injected fault: git rev-list'), { status: 128 }); };
 

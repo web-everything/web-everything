@@ -114,6 +114,8 @@ export function isSalvageLanded(entry, { repoDir, branchRef = 'origin/main' }) {
   if ((entry.changedFiles || []).some((f) => !covered.has(f))) return null;
   // Nested-repo copies are plain files no git tip carries, so landing can never be proven for them.
   if ((entry.nestedRepos || []).length) return null;
+  // Content that was only in the index is in no tip's own files.
+  if (entry.stagedContent) return null;
   return covered.size > 0 ? true : null;
 }
 

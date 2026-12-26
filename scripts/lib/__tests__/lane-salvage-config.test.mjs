@@ -11,8 +11,8 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { salvageLane, laneLivenessGate, nestedGitMeta } from '../lane-salvage.mjs';
-import { updateSalvageIndex } from '../salvage-index.mjs';
+import { salvageLane, laneLivenessGate, nestedGitMeta, appendSalvageIndex } from '../lane-salvage.mjs';
+import { updateSalvageIndex, isSalvageLanded } from '../salvage-index.mjs';
 import { sweepPoolLeftovers } from '../pool-leftovers.mjs';
 
 const NOW = new Date('2026-09-27T02:00:00Z');
@@ -268,6 +268,15 @@ describe('a nested repository held as a gitlink', () => {
     expect(readFileSync(join(copy.dest, 'unsaved.txt'), 'utf8')).toBe('not in any commit\n');
   });
 
+  it('in a folder whose name has non-ASCII letters, a tab and a quote mark: copied whole, the save goes on', () => {
+    const at = join(lane, 'sü\tb"é');
+    nested(at);
+    git(lane, 'add', '.'); git(lane, 'commit', '-qm', 'gitlink'); git(lane, 'rm', '-q', '--cached', 'sü\tb"é');
+    const [copy] = save().nestedRepos;
+    expect(copy.rel).toBe('sü\tb"é');
+    expect(git(copy.dest, 'cat-file', '-t', 'HEAD')).toBe('commit');
+  });
+
   it('in HEAD only, and the copied repository lacks the named commit: refused', () => {
     headOnly();
     rmSync(sub(), { recursive: true, force: true });
@@ -374,6 +383,56 @@ describe('every changed file is in the store', () => {
   });
 });
 
+describe('content that was only in the index', () => {
+  const stage = () => { writeFileSync(join(lane, 'n.txt'), 'staged\n'); git(lane, 'add', 'n.txt'); };
+
+  it('is not judged landed by the files on disk', () => {
+    stage(); rmSync(join(lane, 'n.txt'));
+    writeFileSync(join(lane, 'a.txt'), 'changed\n');
+    const record = save();
+    expect(record.stagedContent).toBe(true);
+    git(lane, 'commit', '-qam', 'same as the work tree'); git(lane, 'push', '-q', 'origin', 'HEAD:main'); git(lane, 'fetch', '-q');
+    expect(isSalvageLanded(record, { repoDir: lane })).toBeNull();
+  });
+
+  it('is saved although an earlier save has the same files on disk', () => {
+    writeFileSync(join(lane, 'a.txt'), 'changed\n');
+    const first = save();
+    writeFileSync(join(lane, 'a.txt'), 'staged\n'); git(lane, 'add', 'a.txt'); writeFileSync(join(lane, 'a.txt'), 'changed\n');
+    const second = save();
+    expect(second.outDir).not.toBe(first.outDir);
+    expect(git(lane, 'show', `${second.refs.find((r) => r.endsWith('-wip'))}^2:a.txt`)).toBe('staged');
+  });
+
+  it('with entries left unmerged: a named refusal', () => {
+    git(lane, 'checkout', '-qb', 'side'); writeFileSync(join(lane, 'a.txt'), 'side\n'); git(lane, 'commit', '-qam', 'side');
+    git(lane, 'checkout', '-q', 'main'); writeFileSync(join(lane, 'a.txt'), 'main\n'); git(lane, 'commit', '-qam', 'main');
+    expect(() => git(lane, 'merge', 'side')).toThrow();
+    stage(); rmSync(join(lane, 'n.txt'));
+    expect(save).toThrow(/only in the index/);
+  });
+});
+
+describe('a worktree of the clone whose folder is gone', () => {
+  const removed = (commit) => {
+    writeFileSync(join(lane, '.git', 'info', 'exclude'), 'ops\n');
+    const at = join(lane, 'ops', 'wt-1');
+    git(lane, 'worktree', 'add', '-q', '--detach', at, 'origin/main');
+    if (commit) { writeFileSync(join(at, 'new.txt'), 'x\n'); git(at, 'add', '.'); git(at, 'commit', '-qm', 'two'); }
+    rmSync(at, { recursive: true, force: true });
+  };
+
+  it('with a commit no remote has: refused', () => {
+    removed(true);
+    expect(save).toThrow(/repository the save does not carry/);
+  });
+
+  it('with a commit a remote has: the save goes on', () => {
+    removed(false);
+    expect(save).not.toThrow();
+  });
+});
+
 describe('who can read a save', () => {
   it('copies stay owner-only and keep the owner’s right to run', () => {
     execFileSync('git', ['init', '-q', join(lane, 'nested')]);
@@ -383,26 +442,56 @@ describe('who can read a save', () => {
     expect(lstatSync(join(copy.dest, 'run.sh')).mode & 0o777).toBe(0o700);
   });
 
-  it('every folder is 0700 and every file 0600, the index after a rewrite included', () => {
-    writeFileSync(join(lane, 'a.txt'), 'ahead\n'); git(lane, 'commit', '-qam', 'unpushed work');
-    writeFileSync(join(lane, 'run.sh'), 'x\n'); chmodSync(join(lane, 'run.sh'), 0o755);
-    mkdirSync(join(lane, '.claude', 'worktrees', 'litter'), { recursive: true });
-    writeFileSync(join(lane, '.claude', 'worktrees', 'litter', 'note'), 'note\n');
-    execFileSync('git', ['init', '-q', join(lane, 'nested')]);
-    writeFileSync(join(lane, 'nested', 'notes.txt'), 'n\n');
-    mkdirSync(join(salvageRoot, 'p'), { recursive: true });
-    chmodSync(salvageRoot, 0o755); chmodSync(join(salvageRoot, 'p'), 0o755);
-    save();
+  /** Everything under `top` that another account could use, or whose owner lost a right it needs. A file the owner
+   *  may run keeps that right; git's own hook samples are such files. */
+  const openModes = (top) => {
     const open = [];
     const walk = (path) => {
       const st = lstatSync(path);
       if (st.isSymbolicLink()) return;
-      const want = st.isDirectory() ? 0o700 : 0o600;
-      if ((st.mode & 0o777) !== want) open.push(`${path.slice(salvageRoot.length)} ${(st.mode & 0o777).toString(8)}`);
+      const mode = st.mode & 0o777;
+      const fine = st.isDirectory() ? mode === 0o700 : mode === 0o600 || mode === 0o700;
+      if (!fine) open.push(`${path.slice(top.length)} ${mode.toString(8)}`);
       if (st.isDirectory()) for (const name of readdirSync(path)) walk(join(path, name));
     };
-    walk(salvageRoot);
-    expect(open).toEqual([]);
+    walk(top);
+    return open;
+  };
+
+  it('an index that others could read is narrowed by the next row added to it', () => {
+    mkdirSync(salvageRoot, { recursive: true });
+    const index = join(salvageRoot, 'index.jsonl');
+    writeFileSync(index, `${JSON.stringify({ pool: 'p', lane: 1 })}\n`);
+    chmodSync(index, 0o644);
+    appendSalvageIndex(salvageRoot, { pool: 'p', lane: 2 });
+    expect(lstatSync(index).mode & 0o777).toBe(0o600);
+  });
+
+  it('a loose patch the sweep takes into the store is for the owner only', () => {
+    const pool = join(root, 'pool');
+    mkdirSync(pool);
+    writeFileSync(join(pool, 'left.patch'), 'x\n', { mode: 0o644 });
+    sweepPoolLeftovers({ poolDir: pool, pool: 'p', salvageRoot, nowMs: Date.now() + 8 * 86_400_000 });
+    expect(openModes(salvageRoot)).toEqual([]);
+  });
+
+  it('every folder is 0700 and every file for its owner only, the index after a rewrite included', () => {
+    writeFileSync(join(lane, 'a.txt'), 'ahead\n'); git(lane, 'commit', '-qam', 'unpushed work');
+    writeFileSync(join(lane, 'run.sh'), 'x\n'); chmodSync(join(lane, 'run.sh'), 0o755);
+    mkdirSync(join(lane, '.claude', 'worktrees', 'litter'), { recursive: true });
+    writeFileSync(join(lane, '.claude', 'worktrees', 'litter', 'note'), 'note\n');
+    // Its own template, so that a hook sample that may be run is there whatever git ships with.
+    const template = join(root, 'template');
+    mkdirSync(join(template, 'hooks'), { recursive: true });
+    writeFileSync(join(template, 'hooks', 'made.sample'), '#!/bin/sh\n', { mode: 0o755 });
+    execFileSync('git', ['init', '-q', `--template=${template}`, join(lane, 'nested')]);
+    writeFileSync(join(lane, 'nested', 'notes.txt'), 'n\n');
+    mkdirSync(join(salvageRoot, 'p'), { recursive: true });
+    chmodSync(salvageRoot, 0o755); chmodSync(join(salvageRoot, 'p'), 0o755);
+    const [copy] = save().nestedRepos;
+    expect(openModes(salvageRoot)).toEqual([]);
+    expect(lstatSync(join(copy.dest, '.git', 'hooks', 'made.sample')).mode & 0o777).toBe(0o700);
+    expect(lstatSync(join(copy.dest, 'notes.txt')).mode & 0o777).toBe(0o600);
     updateSalvageIndex(salvageRoot, (rows) => rows.map((r) => ({ ...r, note: 'x' })));
     expect(lstatSync(join(salvageRoot, 'index.jsonl')).mode & 0o777).toBe(0o600);
   });

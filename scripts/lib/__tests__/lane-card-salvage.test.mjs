@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, openSync, closeSync, writeSync, fsyncSync, fstatSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, openSync, closeSync, writeSync, fsyncSync, fstatSync, statSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -184,6 +184,28 @@ describe('unstaging failures — injected Git, real file retirement', () => {
 
 describe('salvageLaneCards — real git', () => {
   realGitFixtures();
+  /** Each entry of the store with its permission bits, when a folder or file is open to anyone but the owner. */
+  const openToOthers = (at) => {
+    const mode = statSync(at).mode & 0o777;
+    const own = mode & 0o077 ? [`${at.slice(salvageRoot.length)} ${mode.toString(8)}`] : [];
+    if (!statSync(at).isDirectory()) return own;
+    return [...own, ...readdirSync(at).flatMap((name) => openToOthers(join(at, name)))];
+  };
+  it.each(['salvage', 'filed'])('keeps the card copies for the owner only (%s)', (mode) => {
+    // An existing store is narrowed too.
+    mkdirSync(join(salvageRoot, 'web-everything'), { recursive: true });
+    for (const at of [salvageRoot, join(salvageRoot, 'web-everything')]) chmodSync(at, 0o755);
+    leaveCards();
+    for (const path of ['backlog/xfmkody-prevention-guard.md', 'backlog/raised-by/5360/5771-abc.md']) chmodSync(join(lane, path), 0o644);
+    const options = { dir: lane, lane: 7, salvageRoot, isLeaseCurrent: () => true };
+    if (mode === 'salvage') expect(salvageLaneCards(options).status).not.toBe('failed');
+    else {
+      const expected = new Map(['backlog/xfmkody-prevention-guard.md', 'backlog/raised-by/5360/5771-abc.md']
+        .map((path) => [path, readFileSync(join(lane, path), 'utf8')]));
+      expect(removeFiledCards({ ...options, expected })).toHaveLength(2);
+    }
+    expect(openToOthers(salvageRoot)).toEqual([]);
+  });
   it.each([
     ['salvage', 'status'], ['salvage', 'mutation'], ['filed', 'status'], ['filed', 'mutation'],
   ])('keeps an unsaved index version staged across cleanup and retry (%s, %s)', (mode, boundary) => {
