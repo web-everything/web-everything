@@ -85,7 +85,20 @@ describe('could a fault here let somebody in', () => {
   });
 
   const root = fileURLToPath(new URL('../../../', import.meta.url));
-  const isFile = path => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
+  const isFile = path => {
+    const file = posix.normalize(path);
+    // Quoted parent references can name a sibling checkout or the live lane pool. This scan owns repository files only.
+    if (posix.isAbsolute(file) || file === '..' || file.startsWith('../')) return false;
+    return existsSync(join(root, file)) && statSync(join(root, file)).isFile();
+  };
+
+  it('import scanning stays inside the repository before probing the filesystem', () => {
+    for (const path of ['..', '../', '../package.json', 'scripts/../../', 'scripts/../../package.json', posix.resolve(root, '..')])
+      expect(isFile(path), path).toBe(false);
+    expect(isFile('package.json')).toBe(true);
+    expect(isFile('scripts/../package.json')).toBe(true);
+  });
+
   const walk = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => e.name !== 'node_modules' && e.name !== '__tests__')
     .flatMap(e => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
   /** Every file of this repository that `roots` load: relative imports, and quoted paths to code (bundled, read and run). */
