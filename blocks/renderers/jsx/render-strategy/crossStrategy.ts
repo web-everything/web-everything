@@ -101,12 +101,12 @@ const jsSteps = (steps: string[], later: '.' | '?.'): string =>
 /**
  * A path as JavaScript reads it: `@state.title` → `state.title`, `user.first-name` → `user["first-name"]`.
  * `null` means that JavaScript can't read it: it is no path, or starts with no JavaScript name or with a word that JavaScript
- * keeps for itself.
+ * keeps for itself. After an `@` stands a name of the template, so `@true` and `@this` aren't the values of JavaScript.
  */
 function jsPath(text: string): string | null {
   if (!OLDER_PATH.test(text)) return null;
   const [name, ...steps] = text.replace(/^@/, '').split('.');
-  return NAME.test(name) && (!RESERVED.has(name) || VALUES.has(name) || WITH_STEP.test(text)) ? name + jsSteps(steps, '.') : null;
+  return NAME.test(name) && (!RESERVED.has(name) || VALUES.has(name) && !text.startsWith('@') || WITH_STEP.test(text)) ? name + jsSteps(steps, '.') : null;
 }
 
 /** A number as JavaScript writes it, without a sign. One with a leading zero, such as `010`, is none: strict code refuses it. */
@@ -240,8 +240,8 @@ function readExpression(text: string): Expression | null {
     if (literal !== undefined) at += literal.length;
     const name = literal === undefined ? word() : undefined;
     if (literal === undefined && name === undefined) fail();
-    // `__proto__: x` may stand only once, and sets something else.
-    if (name === '__proto__' || literal?.includes('__proto__')) fail();
+    // `__proto__: x` may stand only once, and sets something else. A backslash can hide it.
+    if (name === '__proto__' || literal !== undefined && /__proto__|\\/.test(literal)) fail();
     if (takes(':')) return value();
     if (!isName(name) || VALUES.has(name)) fail();
   };
@@ -492,7 +492,7 @@ function lowerResource(src: string, diags: Diagnostic[]): string {
         message: `use(${ref}) suspends on read (throws to <Suspense> via the scheduler); the declarative <template is="resource"> resolves through the Resource Loader's explicit pending/success/error states instead — the suspend-on-read semantics have no declarative equivalent and are dropped.`,
         fragment: `use(${ref})`,
       });
-      return `<template is="resource" from="${ref}">${body}</template>`;
+      return `<template is="resource" from="${lowerExpression(ref)}">${body}</template>`;
     }
   );
 }
@@ -543,10 +543,16 @@ function endsIn(src: string) {
   const [noTag, noTemplate] = [0, 1].map(() => new Uint8Array(src.length + 1));
   /** From where on a sign is nowhere any more. */
   const missing = new Map<string, number>();
+  /** For each sign: from where on it was last searched, and where it was found. */
+  const found = new Map<string, { from: number; at: number }>();
   /** The place after the next `sign`. */
   const after = (sign: string, from: number): number => {
-    const at = from >= (missing.get(sign) ?? Infinity) ? -1 : src.indexOf(sign, from);
-    if (at < 0) missing.set(sign, Math.min(from, missing.get(sign) ?? Infinity));
+    if (from >= (missing.get(sign) ?? Infinity)) return -1;
+    const last = found.get(sign);
+    if (last && last.from <= from && from <= last.at) return last.at + sign.length;
+    const at = src.indexOf(sign, from);
+    if (at < 0) missing.set(sign, from);
+    else found.set(sign, { from, at });
     return at < 0 ? -1 : at + sign.length;
   };
   /** The last text that was read in each kind of quotes. A quote of that kind in it is escaped, so a text from there ends in the same place. */
@@ -590,6 +596,33 @@ function endsIn(src: string) {
       } else at = /["'`]/.test(sign) ? afterText(at) : at + 1;
     }
   };
+  /** For each place in a regular expression, outside and inside of its `[ ]`: the place after its last `/`, or -1. */
+  const patterns = [0, 1].map(() => new Int32Array(src.length + 1));
+  /** The place after the regular expression that begins with the `/` here; -1 if it has no end on its line. */
+  const afterPattern = (from: number): number => {
+    if (/[*/]/.test(src[from + 1] ?? '')) return -1;
+    const seen: [number, number][] = [];
+    let set = 0;
+    let end = 0;
+    for (let at = from + 1; !end;) {
+      const sign = src[at];
+      end = sign === undefined || /[\r\n\u2028\u2029]/.test(sign) ? -1 : patterns[set][at] || (sign === '/' && !set ? at + 1 : 0);
+      if (end) break;
+      seen.push([set, at]);
+      if (sign === '[') set = 1;
+      else if (sign === ']') set = 0;
+      // What a backslash stands before is no sign of its own, but the end of the line is.
+      at += sign === '\\' && !/[\r\n\u2028\u2029]/.test(src[at + 1] ?? '\n') ? 2 : 1;
+    }
+    for (const [inSet, at] of seen) patterns[inSet][at] = end;
+    return end;
+  };
+  /** If the braces that begin here are the value of an attribute; blanks may stand after its `=`. */
+  const isValue = (at: number): boolean => {
+    let before = at - 1;
+    while (/\s/.test(src[before] ?? '')) before--;
+    return src[before] === '=';
+  };
   /**
    * The place after the first `>` outside of quotes and of braces. Another `<` before it says that this is no tag; only a template
    * may have one, so that a broken one is seen and named.
@@ -602,12 +635,12 @@ function endsIn(src: string) {
       if (sign === '>') return at + 1;
       if (sign === '<' && !template) break;
       seen.push(at);
-      at = sign === '"' || sign === "'" ? after(sign, at + 1) : sign === '{' && src[at - 1] === '=' ? afterBraces(at) : at + 1;
+      at = sign === '"' || sign === "'" ? after(sign, at + 1) : sign === '{' && isValue(at) ? afterBraces(at) : at + 1;
     }
     for (const at of seen) noEnd[at] = 1;
     return -1;
   };
-  return { after, afterBraces, afterTag };
+  return { after, afterBraces, afterPattern, afterTag, isValue };
 }
 
 /** Cuts the source into its tags and the text between them, in one walk. What begins like a tag and has no end is text. */
@@ -671,7 +704,7 @@ function pageNames(text: string): { names: string[]; escaped: boolean } {
   if (OLDER_PATH.test(path)) return { names: path.startsWith('@') ? [] : [path.split('.')[0]], escaped: false };
   // Not what stands in quotes. Where a template literal, a regular expression or a comment may begin outside of them, or a
   // quote is left over, a quote need not begin a text; every word counts then.
-  const unquoted = text.replace(/'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"/g, ' ');
+  const unquoted = text.replace(/'(?:[^'\\]|\\[\s\S])*(?:(')|\\?$)|"(?:[^"\\]|\\[\s\S])*(?:(")|\\?$)/g, (whole, single, double) => (single ?? double ? ' ' : whole));
   const read = /[`/'"]/.test(unquoted) ? text : unquoted;
   // After a dot only what `...` spreads. JavaScript also reads `\u0061` in a name, as `a`.
   return { names: read.match(/(?<![\w$@])(?<!(?<!\.\.)\.)[A-Za-z_$][\w$]*/g) ?? [], escaped: read.includes('\\u') };
@@ -716,11 +749,9 @@ const hasTextAfterEquals = (inside: string): boolean => {
 };
 
 /**
- * A regular expression, and what stands before one: after a name, a number or a bracket that closes, `/` divides. A `>` without a space
- * before it, or as the first on its line, may end a tag. Both have a longest length, so that many slashes in one line take no longer
- * than their number.
+ * What stands before a regular expression: after a name, a number or a bracket that closes, `/` divides. A `>` without a space
+ * before it, or as the first on its line, may end a tag.
  */
-const PATTERN = /\/(?![*/])(?:[^\\/[\r\n]|\\.|\[(?:[^\\\]\r\n]|\\.){0,200}\]){1,200}\//y;
 const BEFORE_PATTERN = new RegExp(String.raw`(?:[({[,=:;&|?*%~<]|=>|\S[^\S\r\n]+>|(?:^|[^+])\+|(?:^|[^-])-|(?:^|[^\w$)\]!])!|`
   + String.raw`(?:^|[^\w$.])(?:typeof|return|void|in|of|case|delete|new|instanceof|else|do|await|yield|throw))\s{0,40}$`);
 
@@ -791,13 +822,6 @@ class Lift {
     return this.written(index);
   }
 
-  /** If the braces are the value of an attribute with a blank after its `=`, as in `style = {{ a: 1 }}`. */
-  private isObject(at: number): boolean {
-    let before = at - 1;
-    while (/\s/.test(this.src[before] ?? '')) before--;
-    return this.src[before] === '=';
-  }
-
   private attributes(index: number): Attribute[] {
     const piece = this.pieces[index];
     if (piece.attributes) return piece.attributes;
@@ -813,7 +837,7 @@ class Lift {
         const [whole, attribute, double, single, bare] = read;
         all.push({ name: attribute, value: double ?? single ?? bare, at, end: at + whole.length });
         at += whole.length;
-      } else if (/["']/.test(this.src[at]) || this.src[at] === '{' && this.src[at - 1] === '=') {
+      } else if (/["']/.test(this.src[at]) || this.src[at] === '{' && (this.src[at - 1] === '=' || !crossed && this.ends.isValue(at))) {
         const from = at;
         at = this.src[at] === '{' ? this.ends.afterBraces(at) : this.ends.after(this.src[at], at + 1);
         // A quote in a regular expression, a comment or a text can pair with one in a later tag, and then all between them is in here.
@@ -825,7 +849,7 @@ class Lift {
         crossed ||= inside.includes('>');
       } else {
         // Beside every value there are no braces like these in JSX, so a text may have ended up in this tag.
-        if (!loose && this.src.startsWith('{{', at) && (crossed || !this.isObject(at))) {
+        if (!loose && this.src.startsWith('{{', at) && (crossed || !this.ends.isValue(at))) {
           loose = true;
           const close = this.src.indexOf('}}', at);
           (piece.unread ??= []).push(this.src.slice(at, close < 0 || close > end - 2 ? at + 2 : close + 2));
@@ -866,8 +890,18 @@ class Lift {
     return first <= last && this.pieces[first].kind === 'open' && this.pieces[first].partner === last ? first : undefined;
   }
 
-  /** What is in a template, as one value in JavaScript: one element is that, and anything else needs a fragment around it. */
-  private asValue(template: number, lifted: string): string {
+  /** If the body of a template begins or ends with a space that JSX would show. */
+  private hasEdgeSpace(template: number): boolean {
+    return hasEdgeSpace(this.src.slice(this.pieces[template].end, this.pieces[this.pieces[template].partner!].at));
+  }
+
+  /**
+   * What is in a template, as one value in JavaScript: one element is that, and anything else needs a fragment around it, a space
+   * at its edge too.
+   */
+  private asValue(template: number, body: string): string {
+    if (this.hasEdgeSpace(template)) return `<>${body}</>`;
+    const lifted = body.trim();
     return this.onlyElement(template) !== undefined && !lifted.startsWith('{') ? lifted : `<>${lifted}</>`;
   }
 
@@ -918,8 +952,8 @@ class Lift {
             until = now + 1;
           }
           else if (sign === '/' && BEFORE_PATTERN.test(src.slice(Math.max(0, now - 60), now))) {
-            const past = now + (matchAt(PATTERN, src, now)?.length ?? 0);
-            if (past > now && past <= end) now = past - 1;
+            const past = this.ends.afterPattern(now);
+            if (past > 0 && past <= end) now = past - 1;
           } else if (/["'`]/.test(sign)) {
             // One without a partner on its line begins no string: it may stand in what is not read here.
             const close = this.ends.after(sign, now + 1);
@@ -988,7 +1022,7 @@ class Lift {
     if (!read) return leave('no-javascript-name', `"${trimmed(value)}" is nothing that JavaScript reads; the ${kind} is left as it is.`);
     if (condition === undefined) return [liftResource(read.js, lifted()), partner + 1];
     // `<template is="if" condition="C">BODY</template>` → `{C && BODY}`
-    return [`{${read.loose ? `(${read.js})` : read.js} && ${this.asValue(index, lifted().trim())}}`, partner + 1];
+    return [`{${read.loose ? `(${read.js})` : read.js} && ${this.asValue(index, lifted())}}`, partner + 1];
   }
 
   /**
@@ -1004,6 +1038,7 @@ class Lift {
     const as = /[\t\n\f\r ]as[\t\n\f\r ]/.exec(list);
     const [source, asAlias] = as ? [trimmed(list.slice(0, as.index)), trimmed(list.slice(as.index + 4))] : [list, undefined];
     const key = trimmed(keyText ?? '');
+    if (typed && itemAlias !== undefined) return { rule: 'loop-not-read', message: 'only the older spelling names the row with "item"; here a name stands after "as" in "items"' };
     const alias = asAlias ?? itemAlias ?? (typed ? 'item' : undefined);
     if (!alias) return { rule: 'loop-without-name', message: 'the older spelling gives no name for the row' };
     // The directive refuses what is not one path, so JSX that works would hide the mistake.
@@ -1024,14 +1059,15 @@ class Lift {
     if (typed && asAlias === undefined && this.says(index + 1, partner!, alias)) {
       return { rule: 'loop-name-hides-page-value', message: `the body has braces and says "${alias}", and the loop gives that name without saying so; name the row with "as"` };
     }
-    if (typed && asAlias === undefined && itemAlias === undefined && hasEdgeSpace(this.src.slice(end, this.pieces[partner!].at))) {
-      return { rule: 'loop-loses-space', message: 'a space at the edge of its body would be lost' };
+    if (typed && asAlias === undefined && this.hasEdgeSpace(index)) {
+      return { rule: 'loop-loses-space', message: `a space stands at the edge of its body${key ? '' : '; name the row with "as", and it is converted with that space'}` };
     }
     const root = this.onlyElement(index);
-    if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted().trim())})}`;
+    if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted())})}`;
     if (root === undefined || this.pieces[root].name === 'template') {
       return { rule: 'key-without-element', message: 'the key has no element to stand on, because the body is not one element' };
     }
+    if (this.hasEdgeSpace(index)) return { rule: 'loop-loses-space', message: 'a space at the edge of its body would be lost, as the key stands on the element alone' };
     if (this.attributes(root).some(({ name }) => name === 'key')) return { rule: 'key-already-there', message: 'the element in it has a key of its own' };
     // Keys are item-relative paths, optionally prefixed by the alias (with or without @). A row may lack a part of one.
     const steps = key.replace(/^@/, '');
