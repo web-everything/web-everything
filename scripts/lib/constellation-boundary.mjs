@@ -41,6 +41,7 @@
  */
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import ts from 'typescript';
 import { pinnedMergeBase } from '../readiness/test-selection.mjs';
 import { classify } from './constellation-ownership.mjs';
 import { readGit } from './proc-read.mjs';
@@ -129,7 +130,9 @@ function requireResolver(fileSet, readText, roots) {
     const manifest = posix.join(folder, 'package.json');
     if (folders.has(manifest)) return folders.get(manifest);
     const main = fileSet.has(manifest) && at(manifest, () => {
-      const value = parseJson(readText(manifest))?.main;
+      const text = readText(manifest);
+      // Node accepts one UTF-8 BOM at the start of a package manifest. Other JSON readers keep their own policy.
+      const value = parseJson(text?.charCodeAt(0) === 0xFEFF ? text.slice(1) : text)?.main;
       return typeof value === 'string' && followed(value);
     });
     // As Node does: an absolute path starts at the root of the disk, and "lib/" finds lib.js before the folder.
@@ -148,8 +151,27 @@ function requireResolver(fileSet, readText, roots) {
 }
 
 /** The relative paths in `text` that are imported, each with its place. Backticks count only in a call: elsewhere they are prose. */
-function* pathsIn(text) {
+function* pathsIn(text, from) {
   const skip = gapSkipper(text);
+  // Parse at most once, and only for a computed query. A regex cannot find the closing backtick when interpolation holds
+  // another template, a quoted backtick, a regex or a comment. The parser gives spans without evaluating any source.
+  let templateEnds;
+  const templateEnd = (place) => {
+    if (!templateEnds) {
+      templateEnds = new Map();
+      const source = ts.createSourceFile(from, text, ts.ScriptTarget.Latest, false);
+      const pending = [source];
+      while (pending.length) {
+        const node = pending.pop();
+        if (ts.isTemplateExpression(node)) {
+          const tail = node.templateSpans.at(-1).literal;
+          if (tail.kind === ts.SyntaxKind.TemplateTail && !tail.isUnterminated) templateEnds.set(node.getStart(source), node.end);
+        }
+        ts.forEachChild(node, (child) => { pending.push(child); });
+      }
+    }
+    return templateEnds.get(place);
+  };
   // Many words can lead to one place, through a comment that all of them leave open. So each place is read once per kind of
   // word, and the end of each run of "!" and types is kept, as the skipper does for blanks and comments.
   const read = new Set();
@@ -179,15 +201,21 @@ function* pathsIn(text) {
     for (let depth = 1; first(call === 'require' ? 'require ' : 'call ', place);) {
       for (; text[place] === '('; place = skip(place + 1)) depth += 1;
       const computed = matchAt(COMPUTED_QUERY, text, place);
-      if (computed) yield { path: computed[1], place, call };
-      const [whole, quote, path] = !computed && (matchAt(QUOTED, text, place) ?? matchAt(TEMPLATE, text, place)) || [];
-      if (!whole || (quote === '`' && path.includes('${'))) break;
-      let next = pastTypes(skip(place + whole.length));
+      const [whole, quote, path] = computed ? [computed[0], '`', computed[1]] : (matchAt(QUOTED, text, place) ?? matchAt(TEMPLATE, text, place)) || [];
+      if (!whole || (!computed && quote === '`' && path.includes('${'))) break;
+      if (computed) {
+        yield { path, place, call };
+      }
+      // Apparent imports in comments/strings, or incomplete source, may have no parsed template. Keep their prefix
+      // accounting, but do not guess an endpoint inside interpolation and mistake its contents for a choice arm.
+      const end = computed ? templateEnd(place) : place + whole.length;
+      if (end === undefined) break;
+      let next = pastTypes(skip(end));
       for (; text[next] === ')' && depth > 1; depth -= 1) next = pastTypes(skip(next + 1));
       // Joined or changed: complete only if the query or fragment has begun, or if what is joined follows the ending of a JS or
       // TS file. Any other sign, also an unknown one, counts.
       const open = { '+': !isGraphSourceFile(path.trimEnd()), '.': true }[text[next]];
-      if (!open || /[?#]/.test(path)) yield { path, place, call };
+      if (!computed && (!open || /[?#]/.test(path))) yield { path, place, call };
       const sign = matchAt(CHOICE, text, next);
       if (!sign) break;
       place = skip(next + sign[0].length);
@@ -198,7 +226,7 @@ function* pathsIn(text) {
 /** The files that `text`, the content of `from`, imports, each with the place in `text` of its first import. */
 function importsOf(from, text, fileSet, resolveRequire) {
   const found = new Map();
-  for (const { path, place, call } of pathsIn(text)) {
+  for (const { path, place, call } of pathsIn(text, from)) {
     const look = (spec) => {
       const files = call === 'require' ? resolveRequire(from, spec) : [];
       return files.length ? files : [resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet)].filter(Boolean);

@@ -173,6 +173,105 @@ describe('collectEdges', () => {
   });
 
   it.each([
+    ["'./local.mjs?v=${stamp}' && '../scripts/build.mjs'"],
+    ['`./local.mjs?v=${stamp}` && \'../scripts/build.mjs\''],
+    ['`./local.mjs#${stamp}` && \'../scripts/build.mjs\''],
+    ['(`./local.mjs?v=${stamp}` as string) && \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${stamp}` /* choice */ || \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${stamp}` ?? \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${stamp}` ? \'./local.mjs\' : \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${stamp}` && `./local.mjs#${other}` && \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${`nested${stamp}`}` && \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${"`"}` && \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${/}/.source}` && \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${({ value: stamp }).value}` && \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${stamp /* ` */}` && \'../scripts/build.mjs\''],
+    ['`./local.mjs?v=${stamp}\\`tail` && \'../scripts/build.mjs\''],
+  ])('send-back 2: checks later choice arms after a complete query path: %s', (expression) => {
+    for (const call of ['import', 'require', 'vi.mock', 'vi.importActual']) {
+      const edges = collect({
+        'contracts/x.ts': `${call}(${expression});\n`, 'contracts/local.mjs': '', 'scripts/build.mjs': '',
+      });
+      expect(edges.map((edge) => edge.to), call).toEqual(['scripts/build.mjs']);
+      expect(kinds(checkEdges({ edges, pairs: { [PAIR]: [] }, mainPairs: null })), call).toEqual(['constellation-boundary-new']);
+    }
+  });
+
+  it.each([
+    ['index fallback', {}, 'scripts/pkg/index.js'],
+    ['explicit index main', { main: 'index.js' }, 'scripts/pkg/index.js'],
+    ['main file', { main: 'start' }, 'scripts/pkg/start.js'],
+    ['main folder', { main: 'lib' }, 'scripts/pkg/lib/index.json'],
+    ['missing main fallback', { main: 'gone.js' }, 'scripts/pkg/index.js'],
+  ])('send-back 1: accepts a BOM-prefixed package manifest with %s', (_name, manifest, target) => {
+    const root = mkdtempSync(join(tmpdir(), 'boundary-bom-'));
+    const files = {
+      'contracts/x.cjs': "require('../scripts/pkg');\n", 'scripts/pkg/package.json': `\uFEFF${JSON.stringify(manifest)}`, [target]: '{}',
+    };
+    try {
+      for (const [file, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), text);
+      }
+      expect(relative(realpathSync(root), createRequire(join(root, 'contracts/x.cjs')).resolve('../scripts/pkg'))).toBe(target);
+      const edges = collect(files);
+      expect(edges.map((edge) => edge.to)).toEqual([target]);
+      expect(kinds(checkEdges({ edges, pairs: { [PAIR]: [] }, mainPairs: null }))).toEqual(['constellation-boundary-new']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['\uFEFF{broken', '\uFEFF\uFEFF{}', '{\uFEFF"main":"index.js"}'])('send-back 1: still refuses malformed manifest %j', (manifest) => {
+    expect(() => collect({
+      'contracts/x.cjs': "require('../scripts/pkg');\n", 'scripts/pkg/package.json': manifest, 'scripts/pkg/index.js': '',
+    })).toThrow('malformed');
+  });
+
+  it('send-back 1: retains index fallback for a manifest that disappeared during the read', () => {
+    expect(collect({
+      'contracts/x.cjs': "require('../scripts/pkg');\n", 'scripts/pkg/package.json': null, 'scripts/pkg/index.js': '',
+    }).map((edge) => edge.to)).toEqual(['scripts/pkg/index.js']);
+  });
+
+  it.each([
+    '// import(`../scripts/build.mjs?v=${stamp}` && "./local.mjs");',
+    'const example = \'import(`../scripts/build.mjs?v=${stamp}`)\';',
+    'import(`../scripts/build.mjs?v=${stamp',
+  ])('send-back 2: retains prefix accounting without a parsed template endpoint: %s', (text) => {
+    const edges = collect({ 'contracts/x.ts': text, 'scripts/build.mjs': '', 'contracts/local.mjs': '' });
+    expect(edges.map((edge) => edge.to)).toEqual(['scripts/build.mjs']);
+  });
+
+  it.each(['x.tsx', 'x.jsx'])('send-back 2: follows choices in JSX source %s', (file) => {
+    const edges = collect({
+      [`contracts/${file}`]: 'const view = <div>{import(`./local.mjs?v=${stamp}` && "../scripts/build.mjs")}</div>;',
+      'contracts/local.mjs': '', 'scripts/build.mjs': '',
+    });
+    expect(edges.map((edge) => edge.to)).toEqual(['scripts/build.mjs']);
+  });
+
+  it('send-back 3: checks an absolute main across homes without a fallback index', () => {
+    const root = mkdtempSync(join(tmpdir(), 'boundary-absolute-main-'));
+    const files = {
+      'contracts/x.cjs': "require('../contracts');\n",
+      'contracts/package.json': JSON.stringify({ main: join(root, 'scripts/build.cjs') }), 'scripts/build.cjs': '',
+    };
+    try {
+      for (const [file, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), text);
+      }
+      expect(relative(realpathSync(root), createRequire(join(root, 'contracts/x.cjs')).resolve('../contracts'))).toBe('scripts/build.cjs');
+      const edges = collectEdges({ tracked: Object.keys(files), readText: (file) => files[file], map: MAP, roots: [root] });
+      expect(edges.map((edge) => edge.to)).toEqual(['scripts/build.cjs']);
+      expect(kinds(checkEdges({ edges, pairs: { [PAIR]: [] }, mainPairs: null }))).toEqual(['constellation-boundary-new']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     ['import', "import './NAME';", 'a.mjs'],
     ['a re-export', "export * from './NAME';", 'a.mjs'],
     ['a dynamic import', "await import('./NAME');", 'a.mjs'],
