@@ -1,7 +1,9 @@
 /** @file constellation-boundary.test.mjs — imports between planned homes: counted, and refused in the blocked pairs (#5482). */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
@@ -47,15 +49,7 @@ describe('collectEdges', () => {
     ['a path with a fragment and a query', "import a from '../scripts/a.mjs#part?raw';"],
     ['a fixed path in backticks', 'require(`../scripts/a.mjs`);'],
     ['a path in plain quotes with ${ in its query', "await import('../scripts/a.mjs?${raw}');"],
-    ['a template with a computed query', 'await import(`../scripts/a.mjs?v=${n}`);'],
-    ['a template with a computed fragment', 'await import(`../scripts/a.mjs#${n}`);'],
-    ['a template in require with a computed query', 'require(`../scripts/a.mjs?v=${n}`);'],
-    ['a computed query with quotes in it', "await import(`../scripts/a.mjs?v=${stamp('now')}&w=${{ a: 1 }.a}`);"],
-    ['a computed query with a template in it', 'await import(`../scripts/a.mjs?v=${on ? `one` : 2}`);'],
     ['a static import before a line that starts with a plus', "import '../scripts/a.mjs'\n+n;"],
-    ['a computed query with nested braces', 'await import(`../scripts/a.mjs?v=${JSON.stringify({ a: { b: 1 } })}`);'],
-    ['a computed query with a lone brace in quotes', "await import(`../scripts/a.mjs?v=${n + '{'}`);"],
-    ['a computed query with a call after it', 'await import(`../scripts/a.mjs?v=${n}`.trim());'],
     ['a path with a type in angle brackets', "await import('../scripts/a.mjs' as Path<string>);"],
     ['a path with two types', "require('../scripts/a.mjs' as string | URL);"],
     ['a path with a "!"', "await import('../scripts/a.mjs'!);"],
@@ -63,21 +57,10 @@ describe('collectEdges', () => {
     ['quotes in the fragment of a dynamic import', "await import('../scripts/a.mjs#\"x\"');"],
     ['quotes in the query of a template', "await import(`../scripts/a.mjs?q='x'`);"],
     ['quotes in the query of require', "require('../scripts/a.mjs?q=`x`');"],
-    ['a query that is changed by a call', "require('../scripts/a.mjs?v=1'.replace('1', n));"],
     ['an escaped quote in a query', "require('../scripts/a.mjs?q=\\'x');"],
-    ['a joined query after a type', "await import('../scripts/a.mjs?v=' as string + n);"],
-    ['a joined query after a checked type', "require('../scripts/a.mjs?v=' satisfies string + n);"],
-    ['a joined query after a "!"', "await import('../scripts/a.mjs?v='! + n);"],
-    ['a joined query after a type in brackets', "await import(('../scripts/a.mjs?v=' as string) + n);"],
-    ['a text joined after the ending of a file', "await import('../scripts/a.mjs' + query);"],
-    ['a text joined after the ending of a file in require', "require('../scripts/a.mjs' + query);"],
-    ['a text joined after the ending of a file and a type', "await import('../scripts/a.mjs' as string + query);"],
     ['a template with a line break after the path', 'await import(`../scripts/a.mjs\n`);'],
     ['a template with a line break in the path', 'await import(`../scripts/\na.mjs`);'],
     ['a template with a line break in its query', 'await import(`../scripts/a.mjs?x\ny`);'],
-    ['a template with a line break before a computed query', 'await import(`../scripts/a.mjs\n?v=${n}`);'],
-    ['a text joined after a template with a line break', 'await import(`../scripts/a.mjs\n` + query);'],
-    ['a path after a comment that another word opens', "mock/* from/* */ '../scripts/a.mjs';"],
     ['a path in brackets', "await import(('../scripts/a.mjs'));"],
     ['an import with a call after it', "import('../scripts/a.mjs').then(use);"],
     ['a path in brackets in an import with a call after it', "import(('../scripts/a.mjs')).then(use);"],
@@ -86,25 +69,33 @@ describe('collectEdges', () => {
     ['a path before "||" in require', "require('../scripts/a.mjs' || other);"],
     ['a path before "??"', "await import('../scripts/a.mjs' ?? other);"],
     ['a path before "??" in require', "require('../scripts/a.mjs' ?? other);"],
-    ['a path before "?"', "await import('../scripts/a.mjs' ? one : two);"],
-    ['a path before "?" in require', "require('../scripts/a.mjs' ? one : two);"],
-    ['a path before an unknown sign', "await import('../scripts/a.mjs' % other);"],
     ['a path at the end of the file', "import('../scripts/a.mjs'"],
     ['a path with a type and "||"', "await import('../scripts/a.mjs' as string || other);"],
     ['a path with a type that holds a quote', "await import('../scripts/a.mjs' as 'a');"],
     ['a path with a type that holds a "+"', "await import('../scripts/a.mjs' as { +readonly [K in Key]: string });"],
     ['a path with a comment that holds a "+" after its type', "await import('../scripts/a.mjs' as string /* + */);"],
     ['a path with a comment between a "!" and the end', "await import('../scripts/a.mjs'! /* why */);"],
-    ['a joined query', "await import('../scripts/a.mjs?v=' + n);"],
-    ['a joined fragment', "require('../scripts/a.mjs#' + n);"],
-    ['a template with a joined query', 'await import(`../scripts/a.mjs?v=${n}` + more);'],
     ['a comment after the path of a dynamic import', "await import('../scripts/a.mjs' /* why */);"],
     ['a path with a type', "await import('../scripts/a.mjs' as string);"],
     ['a path with a checked type', "require('../scripts/a.mjs' satisfies string);"],
+    ['a type', "type A = import('../scripts/a.mjs').A;"],
+    ['the type of a module', "let a: typeof import('../scripts/a.mjs');"],
+    ['a type in a JSDoc comment', "/** @type {import('../scripts/a.mjs').A} */ let a;"],
+    ['a JSDoc import', "/** @import { A } from '../scripts/a.mjs' */ let a;"],
+    ['a TypeScript require', "import a = require('../scripts/a.mjs');"],
+    ['require as another type', "(require as any)('../scripts/a.mjs');"],
+    ['require with a "!"', "require!('../scripts/a.mjs');"],
+    ['require in brackets', "(require)('../scripts/a.mjs');"],
+    ['require after a comma', "(0, require)('../scripts/a.mjs');"],
+    ['require of a module', "module.require('../scripts/a.mjs');"],
+    ['require by its name in quotes', "module['require']('../scripts/a.mjs');"],
+    ['require with an escape in its name', "\\u0072equire('../scripts/a.mjs');"],
+    ['an import with an argument on the next line of a comment with "/*"', "// loaded from /*\nawait import(/* @vite-ignore */ '../scripts/a.mjs' || n);", 3],
+    ['an import after a regular expression that looks like a comment', "/[/*]/.test(n); await import('../scripts/a.mjs'); /* */"],
     ...['mock', 'doMock', 'unmock', 'doUnmock', 'importActual', 'importMock'].map((name) => [`vi.${name}`, `vi.${name}('../scripts/a.mjs');`]),
-  ])('sees %s with its line', (_name, code) => {
+  ])('sees %s with its line', (_name, code, line = 2) => {
     expect(plain(collect({ 'contracts/x.ts': `// first line\n${code}\n`, 'scripts/a.mjs': '' })))
-      .toEqual([{ from: 'contracts/x.ts', to: 'scripts/a.mjs', pair: PAIR, test: false, line: 2 }]);
+      .toEqual([{ from: 'contracts/x.ts', to: 'scripts/a.mjs', pair: PAIR, test: false, line }]);
   });
 
   it('gives the line of the path in an import that is written over several lines', () => {
@@ -117,6 +108,56 @@ describe('collectEdges', () => {
     expect(edge.line).toBe(2);
   });
 
+  it.each([
+    ['a template with a computed query', 'await import(`../scripts/a.mjs?v=${n}`);'],
+    ['a template with a computed fragment', 'await import(`../scripts/a.mjs#${n}`);'],
+    ['a template in require with a computed query', 'require(`../scripts/a.mjs?v=${n}`);'],
+    ['a computed query with quotes in it', "await import(`../scripts/a.mjs?v=${stamp('now')}&w=${{ a: 1 }.a}`);"],
+    ['a computed query with a template in it', 'await import(`../scripts/a.mjs?v=${on ? `one` : 2}`);'],
+    ['a computed query with nested braces', 'await import(`../scripts/a.mjs?v=${JSON.stringify({ a: { b: 1 } })}`);'],
+    ['a computed query with a lone brace in quotes', "await import(`../scripts/a.mjs?v=${n + '{'}`);"],
+    ['a joined query after a type', "await import('../scripts/a.mjs?v=' as string + n);"],
+    ['a joined query after a checked type', "require('../scripts/a.mjs?v=' satisfies string + n);"],
+    ['a joined query after a "!"', "await import('../scripts/a.mjs?v='! + n);"],
+    ['a joined query after a type in brackets', "await import(('../scripts/a.mjs?v=' as string) + n);"],
+    ['a text joined after the ending of a file', "await import('../scripts/a.mjs' + query);"],
+    ['a text joined after the ending of a file in require', "require('../scripts/a.mjs' + query);"],
+    ['a text joined after the ending of a file and a type', "await import('../scripts/a.mjs' as string + query);"],
+    ['a template with a line break before a computed query', 'await import(`../scripts/a.mjs\n?v=${n}`);'],
+    ['a text joined after a template with a line break', 'await import(`../scripts/a.mjs\n` + query);'],
+    ['a joined query', "await import('../scripts/a.mjs?v=' + n);"],
+    ['a joined fragment', "require('../scripts/a.mjs#' + n);"],
+    ['a template with a joined query', 'await import(`../scripts/a.mjs?v=${n}` + more);'],
+  ])('counts %s as computed', (_name, code) => {
+    const computed = [];
+    const edges = collectEdges({ tracked: ['contracts/x.ts', 'scripts/a.mjs'], readText: (path) => (path === 'contracts/x.ts' ? `${code}\n` : ''), map: MAP, computed });
+    expect([edges, computed.length]).toEqual([[], 1]);
+  });
+
+  it('drops every sign up to the blank at the end of the path of an import, as Node does', () => {
+    const sees = (code) => collect({ 'contracts/x.ts': `${code}\n`, 'scripts/a.mjs': '' }).length;
+    for (const end of [' ', '  ', '\\0', '\\x1f', '\\t \\n', '?q ']) {
+      for (const code of [`import '../scripts/a.mjs${end}';`, `export * from '../scripts/a.mjs${end}';`, `import('../scripts/a.mjs${end}');`]) expect(sees(code), code).toBe(1);
+    }
+    for (const end of ['\\xa0', ' ?q']) expect(sees(`import '../scripts/a.mjs${end}';`), end).toBe(0);
+    expect(sees("require('../scripts/a.mjs ');")).toBe(0);
+  });
+
+  it('leaves out what only looks like an import, in a comment or a text', () => {
+    const text = "// import '../scripts/a.mjs';\n/* require('../scripts/a.mjs') */\nconst a = 'import(\"../scripts/a.mjs\")' + `import '../scripts/a.mjs'`;\n/** See import('../scripts/a.mjs'). */\nlet b;\n";
+    expect(collect({ 'contracts/x.ts': text, 'scripts/a.mjs': '' })).toEqual([]);
+  });
+
+  it.each([
+    ["// loaded from /*\nimport(/* @vite-ignore */ on ? '../scripts/a.mjs' : name);", 1],
+    ["// all from /*.js\nimport(/* why */ on ? '../scripts/a.mjs' : '');", 0],
+    ["const all = 'from /**';\nimport(/* why */ on ? '../scripts/a.mjs' : '');", 0],
+  ])('finds an import after an open "/*" in a comment or text: %j', (text, count) => {
+    const computed = [];
+    const edges = collectEdges({ tracked: ['contracts/x.ts', 'scripts/a.mjs'], readText: () => text, map: MAP, computed });
+    expect([edges.filter((edge) => edge.from === 'contracts/x.ts').map((edge) => [edge.to, edge.line]), computed.filter((one) => one.from === 'contracts/x.ts').length]).toEqual([[['scripts/a.mjs', 2]], count]);
+  });
+
   it('leaves out a path in backticks after a word in a comment', () => {
     const text = '// Moved here from `../scripts/a.mjs`.\n/* What we import `../scripts/a.mjs` for. */\n';
     expect(collect({ 'contracts/x.ts': text, 'scripts/a.mjs': '' })).toEqual([]);
@@ -124,7 +165,7 @@ describe('collectEdges', () => {
 
   it('leaves out imports inside one home, packages and computed imports', () => {
     expect(collect({
-      'contracts/x.ts': "import './y';\nimport 'vitest';\nawait import(name);\n", 'contracts/y.ts': '', 'scripts/a.mjs': '',
+      'contracts/x.ts': "import './y';\nimport 'vitest';\nawait import(name);\nnew require;\nrequire('x/../../scripts/a.mjs');\n", 'contracts/y.ts': '', 'scripts/a.mjs': '',
     })).toEqual([]);
   });
 
@@ -156,20 +197,97 @@ describe('collectEdges', () => {
   it.each([
     ["'../scripts/a.mjs' || '../scripts/b.mjs'", 'ab'],
     ["'../scripts/a.mjs' ?? ('../scripts/b.mjs' as string) ?? '../scripts/c.mjs'", 'abc'],
-    ["'../scripts/a.mjs' && '../scripts/b.mjs'", 'ab'],
-    ["'../scripts/a.mjs' ? '../scripts/b.mjs' : '../scripts/c.mjs'", 'abc'],
+    ["'../scripts/a.mjs' && '../scripts/b.mjs'", 'b'],
+    ["'../scripts/a.mjs' ? '../scripts/b.mjs' : '../scripts/c.mjs'", 'bc'],
     ["('../scripts/a.mjs' || '../scripts/b.mjs') as string", 'ab'],
-    ["'../scripts/a.mjs' || '../scripts/b' + end", 'a'],
-    ["'../scripts/a' + end || '../scripts/b.mjs'", ''],
-    ["'../scripts/a.mjs' || `../scripts/b.mjs?v=${n}`", 'ab'],
-    ["'../scripts/a.mjs' || other || '../scripts/b.mjs'", 'a'],
-    ["on ? '../scripts/a.mjs' : '../scripts/b.mjs'", ''],
+    ["'../scripts/a.mjs' || '../scripts/b' + end", 'a', 1],
+    ["'../scripts/a' + end || '../scripts/b.mjs'", 'b', 1],
+    ["'../scripts/a.mjs' || `../scripts/b.mjs?v=${n}`", 'a', 1],
+    ["'../scripts/a.mjs?v=' + n", '', 1],
+    ["'../scripts/h#' + n", '', 1],
+    ['`../scripts/a.mjs?v=${n}`.trim()', '', 1],
+    ["'../scripts/a.mjs?v=1'.replace('1', n)", '', 1],
+    ["'../scripts/a.mjs' % other", '', 1],
+    ["'../scripts/a.mjs' || other || '../scripts/b.mjs'", 'ab', 1],
+    ["on ? '../scripts/a.mjs' : '../scripts/b.mjs'", 'ab'],
+    ['on ? `../scripts/${name}` : "../scripts/b.mjs"', 'b', 1],
+    ['`./${name}.mjs` && "../scripts/b.mjs"', 'b'],
+    ['`./${name}.mjs` || "../scripts/b.mjs"', 'b', 1],
+    ['`./${name}.mjs` ?? "../scripts/b.mjs"', 'b', 1],
+    ['`../scripts/a.mjs?v=${on ? "x" : `}${n}`}` /* || ( */ && "../scripts/b.mjs"', 'b'],
+    ["((name && '../scripts/a.mjs') ?? find('../scripts/c.mjs')) || '../scripts/b.mjs'", 'ab', 1],
+    ["one ? two ? '../scripts/a.mjs' : other : (three && '../scripts/b.mjs')", 'ab', 1],
+    ["(warn('('), '../scripts/a.mjs')", 'a'],
+    ["name as Map<string, string> || '../scripts/a.mjs'", 'a', 1],
+    ["(() => { if (one) /'/.test(two); return name; })() || '../scripts/a.mjs'", 'a', 1],
+    ["/['\"/(]/.test(name) ? '../scripts/a.mjs' : '../scripts/b.mjs'", 'ab'],
+    ["await ('../scripts/a.mjs' satisfies string)!", 'a'],
+    ["<string>'../scripts/a.mjs'", 'a'],
+    ["name = '../scripts/a.mjs'", '', 1],
+    ["name ||= '../scripts/a.mjs'", '', 1],
+    ["name ??= '../scripts/a.mjs'", '', 1],
+    ["name &&= '../scripts/a.mjs'", '', 1],
+    ["'../scripts/' + ('a' + `.${'mjs'}`)", '', 1],
+    ["on || '../scripts/a.mjs' + query", '', 2],
+    ["on || '../scripts/a.mjs?v=' + n", '', 2],
+    ["on || `../scripts/a.mjs#${n}`", '', 2],
+    ["'\\x2e./scripts/a.mjs'", 'a'],
+    ["'vitest' || '../scripts/a.mjs'", 'a'],
+    ["'../scripts/\\x61.mjs'", 'a'],
+    ['`../scripts/a.mjs?v=\\`, tail` && "../scripts/b.mjs"', 'b'],
+    ['`../scripts/a.mjs?v=\\`tail` && "../scripts/b.mjs"', 'b'],
+    ['`../scripts/a.mjs?v=\\`${n}\\`` && "../scripts/b.mjs"', 'b'],
+    ["name; '' || '../scripts/a.mjs'", '', 2],
     ["'../scripts/a.mjs', '../scripts/b.mjs'", 'a'],
-  ])('finds the fixed paths of the choice %s', (code, names) => {
+    ["other, '../scripts/b.mjs'", '', 1],
+    ['name', '', 1],
+    ['find("../scripts/a.mjs")', '', 1],
+    ['["../scripts/a.mjs"][0]', '', 1],
+    ['`../scripts/${name}.mjs`', '', 1],
+    ['`${name}/a.mjs`', '', 1],
+    ['"../scripts/" + name', '', 1],
+    ['"/" + name', '', 1],
+    ['"file://" + name', '', 1],
+    ['...names', '', 1],
+    ['"vitest/" + name', '', 1],
+    ['"vitest"', ''],
+    // A condition is no value, also if it is a choice itself.
+    ["(one || two) ? '../scripts/a.mjs' : '../scripts/b.mjs'", 'ab'],
+    ["(one && two) && '../scripts/a.mjs'", 'a'],
+    ["(one, two) ? '../scripts/a.mjs' : name", 'a', 1],
+    ["(one = two) ? '../scripts/a.mjs' : '../scripts/b.mjs'", 'ab'],
+    ["(one && two) || '../scripts/a.mjs'", 'a', 1],
+  ])('finds the fixed paths of the argument %s, and counts what is computed', (code, names, count = 0) => {
     const files = { 'scripts/a.mjs': '', 'scripts/b.mjs': '', 'scripts/c.mjs': '' };
-    for (const call of ['import', 'require']) {
-      expect(collect({ ...files, 'contracts/x.ts': `${call}(${code});\n` }).map((edge) => edge.to)).toEqual([...names].map((name) => `scripts/${name}.mjs`));
+    for (const call of ['import', 'require', 'vi.importActual<Type>', 'require?.', 'import.defer', 'new require', 'new (require)']) {
+      const computed = [];
+      const text = `${call}(${code});\n`;
+      const edges = collectEdges({ tracked: [...Object.keys(files), 'contracts/x.ts'], readText: (path) => files[path] ?? text, map: MAP, computed });
+      expect(edges.map((edge) => edge.to), call).toEqual([...names].map((name) => `scripts/${name}.mjs`));
+      expect(computed.map(({ from, home, test, line }) => [from, home, test, line]), call).toEqual(Array(count).fill(['contracts/x.ts', 'standard-def', false, 1]));
     }
+  });
+
+  it.each([['LF', '\n', 2], ['CR', '\r', 2], ['CR LF', '\r\n', 2], ['U+2028', '\u2028', 2], ['U+2029', '\u2029', 2]])('ends a line comment at %s, as JavaScript does', (_name, end, line) => {
+    for (const code of ["import('../scripts/a.mjs');", "import(on ? other : '../scripts/a.mjs');", "import '../scripts/a.mjs';"]) {
+      const word = /^\w+\(?/.exec(code)[0];
+      const text = `${word}// why${end}${code.slice(word.length)}\n`;
+      expect(collect({ 'contracts/x.ts': text, 'scripts/a.mjs': '' }).map((edge) => [edge.to, edge.line]), text).toEqual([['scripts/a.mjs', line]]);
+    }
+    // The end of the line itself is no part of the comment, so what follows it is read.
+    expect(collect({ 'contracts/x.ts': `// why${end}import('../scripts/a.mjs');`, 'scripts/a.mjs': '' })).toHaveLength(1);
+  });
+
+  it('reads escapes and odd quotes in a static import, and counts one import once', () => {
+    const files = { 'scripts/a.mjs': '', "scripts/it's.mjs": '' };
+    const found = (code) => { const computed = []; const text = `\n${code}\n`; return [collectEdges({ tracked: [...Object.keys(files), 'contracts/x.ts'], readText: (path) => files[path] ?? text, map: MAP, computed }).map((edge) => [edge.to, edge.line]), computed.length]; };
+    expect(found("export * from '\\x2e./scripts/a.mjs';")).toEqual([[['scripts/a.mjs', 2]], 0]);
+    expect(found("import \"../scripts/it's.mjs\";")).toEqual([[["scripts/it's.mjs", 2]], 0]);
+    expect(found("import(on ? '../scripts/a.mjs' : '../scripts/a.mjs');")).toEqual([[['scripts/a.mjs', 2]], 0]);
+    // The first import of a file gives the line, also when only the parser sees it.
+    expect(found("import(on ? '' : '../scripts/a.mjs');\nimport '../scripts/a.mjs';")).toEqual([[['scripts/a.mjs', 2]], 0]);
+    // An import of a module, an object or a function is no path. The import in it counts by itself.
+    expect(found("vi.mock(import('../scripts/a.mjs'), () => ({}));\nmock({ a: 1 });\nmock(() => 1);")).toEqual([[['scripts/a.mjs', 2]], 0]);
   });
 
   it.each([
@@ -235,12 +353,11 @@ describe('collectEdges', () => {
   });
 
   it.each([
-    '// import(`../scripts/build.mjs?v=${stamp}` && "./local.mjs");',
-    'const example = \'import(`../scripts/build.mjs?v=${stamp}`)\';',
     'import(`../scripts/build.mjs?v=${stamp',
-  ])('send-back 2: retains prefix accounting without a parsed template endpoint: %s', (text) => {
-    const edges = collect({ 'contracts/x.ts': text, 'scripts/build.mjs': '', 'contracts/local.mjs': '' });
-    expect(edges.map((edge) => edge.to)).toEqual(['scripts/build.mjs']);
+  ])('send-back 2: counts a template without an end as computed, and its file as one with an error: %s', (text) => {
+    const computed = [];
+    const edges = collectEdges({ tracked: ['contracts/x.ts', 'scripts/build.mjs'], readText: (path) => (path === 'contracts/x.ts' ? text : ''), map: MAP, computed });
+    expect([edges, computed.map((one) => !!one.unreadable).sort()]).toEqual([[], [false, true]]);
   });
 
   it.each(['x.tsx', 'x.jsx'])('send-back 2: follows choices in JSX source %s', (file) => {
@@ -290,17 +407,22 @@ describe('collectEdges', () => {
     expect(collectEdges({ tracked: ['scripts/x.ts', 'scripts/t#x.ts'], readText: () => code.replace('NAME', 't#x'), map }).map((edge) => edge.to)).toEqual(['scripts/t#x.ts']);
   });
 
-  it('says clearly that a query without an end is too long, where the engine gives up on it', () => {
+  it('says clearly that a query without an end is too long', () => {
     const start = "import './y?";
-    let message = '';
-    try { collect({ 'contracts/x.ts': start + 'a'.repeat(MAX_BYTES - start.length), 'contracts/y.ts': '' }); } catch (error) { message = `${error.failedAt}: ${error.message}`; }
-    // An engine that can read it finds no import, which is right too.
-    expect(['', 'contracts/x.ts: has a text that is too long to read as a path']).toContain(message);
+    expect(() => collect({ 'contracts/x.ts': start + 'a'.repeat(MAX_BYTES - start.length), 'contracts/y.ts': '' })).toThrow('has a path of more than 4096 characters');
   });
 
   it('gives the line of the first import of a file, also when a later one stands on one line', () => {
     const [edge] = collect({ 'contracts/x.ts': "await import(\n  '../scripts/a.mjs'\n);\n\nimport '../scripts/a.mjs';\n", 'scripts/a.mjs': '' });
     expect(edge.line).toBe(2);
+  });
+
+  it('gives the lines of many computed imports after many line breaks without reading the file again for each', () => {
+    // Splitting the text for each of them takes over half a minute, so the time limit of the test fails it.
+    const computed = [];
+    const text = '\n'.repeat(1024 * 1024) + 'import(name);\n'.repeat(2000);
+    collectEdges({ tracked: ['contracts/x.ts'], readText: () => text, map: MAP, computed });
+    expect(checkEdges({ edges: [], computed, pairs: { [PAIR]: [] }, mainPairs: null }).at(-1).message).toContain(`contracts/x.ts:${1024 * 1024 + 2000} imports a path that is computed`);
   });
 
   it('gives the line at the end of a very long file without reading it again for each line', () => {
@@ -326,12 +448,17 @@ describe('collectEdges', () => {
     ['a type after comments that end at one place', (n) => `${"import('./y'/*".repeat(n / 2)}*/ as ${'a|'.repeat(n * 2)}`],
     ['a path in a call after comments that end at one place', (n) => `${'import(/*'.repeat(n)}*/'./y?${'a'.repeat(n * 4)}`],
     ['a path without a bracket after comments that end at one place', (n) => `${'from/*'.repeat(n)}*/'./y?${'a'.repeat(n * 4)}`],
+    ['a path with blanks in it', (n) => `import './y${' '.repeat(n * 8)}x'`],
+    ['computed imports', (n) => 'import(x);'.repeat(n * 8)],
+    ['one package name after comments that end at one place', (n) => `${'import(/*'.repeat(n)}*/'y${'a'.repeat(n * 8)}')`],
+    ['a text of many computed parts', (n) => `import(\`${'${a}'.repeat(n * 8)}\`)`],
     ['queries that never end', (n) => "import'./y?\"".repeat(n / 2)],
     ['one query that never ends', (n) => `import'./y?${'"'.repeat(n * 8)}`],
   ])('reads a long file with %s about as fast as an ordinary one', (_name, make) => {
     const time = (text) => {
       const start = performance.now();
-      collect({ 'contracts/x.ts': text, 'contracts/y.ts': '' });
+      // A file with so many brackets in each other, or so long a path, is not read; that is said clearly, and soon.
+      try { collect({ 'contracts/x.ts': text, 'contracts/y.ts': '' }); } catch (error) { expect(error.message).toMatch(/^(?:is nested too deeply to read|has a path of more than 4096 characters.*)$/); }
       return performance.now() - start;
     };
     // Measured against ordinary imports of the same size on the same machine, so its speed does not matter. Reading to the end
@@ -410,7 +537,7 @@ describe('collectEdges', () => {
 });
 
 describe('checkEdges', () => {
-  const edge = (from, to, extra) => ({ from, to, pair: PAIR, test: false, way: [], line: 7, ...extra });
+  const edge = (from, to, extra) => ({ from, to, pair: PAIR, test: false, way: [], manifests: [], line: 7, ...extra });
   const one = edge('contracts/x.ts', 'scripts/a.mjs');
   const entry = 'contracts/x.ts -> scripts/a.mjs';
   const check = (edges, listed, mainPairs = null) => checkEdges({ edges, pairs: { [PAIR]: listed }, mainPairs });
@@ -421,7 +548,6 @@ describe('checkEdges', () => {
     expect(finding).toMatchObject({ kind: 'constellation-boundary-new', file: 'contracts/x.ts' });
     expect(finding.message).toContain('contracts/x.ts:7 imports scripts/a.mjs');
     expect(finding.message).toContain('Remove the import');
-    expect(finding.message).toContain('A comment or text that looks like an import counts too; reword it.');
   });
 
   it('fails a run that is limited to the importing file, the imported file, the ownership map or the list', () => {
@@ -432,6 +558,37 @@ describe('checkEdges', () => {
       for (const file of ['contracts/x.ts', 'scripts/a.mjs', OWNERSHIP_PATH, ALLOWLIST_PATH]) expect(blocks(file), `${finding.kind} ${file}`).toBe(true);
       expect(blocks('contracts/other.ts')).toBe(false);
     }
+  });
+
+  it('fails a run that is limited to the package.json that chose the imported file, or that would choose it', () => {
+    const blocks = (files, path) => {
+      const [{ message, ...descriptor }, ...rest] = checkEdges({ edges: collect({ 'contracts/x.cjs': "require('./p');\n", ...files }), pairs: { [PAIR]: [] }, mainPairs: null });
+      expect(rest).toEqual([]);
+      return partitionLocal([{ message, descriptor }], { local: true, fileSet: new Set([path]) }).blocking.length;
+    };
+    const manifest = 'contracts/p/package.json';
+    expect(blocks({ [manifest]: '{"main":"../../scripts/a.js"}', 'scripts/a.js': '' }, manifest)).toBe(1);
+    expect(blocks({ 'contracts/x.cjs': "require('../scripts/p');\n", 'scripts/p/index.js': '' }, 'scripts/p/package.json')).toBe(1);
+    expect(blocks({ 'contracts/x.cjs': "require('../scripts/a');\n", 'scripts/a.js': '' }, 'scripts/a/package.json')).toBe(0);
+  });
+
+  it('fails a run that is limited to a package.json that took a listed import away, or that chose a file on the way', () => {
+    const run = (files, listed) => {
+      const asked = new Map();
+      const computed = [];
+      const edges = collectEdges({ tracked: Object.keys(files), readText: (path) => files[path], map: MAP, asked, computed });
+      const findings = checkEdges({ edges, computed, asked, pairs: { [PAIR]: listed }, mainPairs: null });
+      const blocks = (path) => partitionLocal(findings.map(({ message, ...descriptor }) => ({ message, descriptor })), { local: true, fileSet: new Set([path]) }).blocking.length;
+      return [kinds(findings), blocks('contracts/p/package.json'), blocks('contracts/other/package.json')];
+    };
+    const p = (main) => ({ 'contracts/p/package.json': JSON.stringify({ main }) });
+    const x = { 'contracts/x.cjs': "require('./p');\n", 'contracts/y.cjs': '', 'scripts/a.js': '' };
+    // It names another file, a file that is not there, or it is gone itself.
+    for (const files of [{ ...x, ...p('../y.cjs') }, { ...x, ...p('gone.js') }, x]) expect(run(files, ['contracts/x.cjs -> scripts/a.js'])).toEqual([['constellation-boundary-stale'], 1, 0]);
+    const helper = 'contracts/__tests__/helper.cjs';
+    const way = { ...x, ...p('../__tests__/helper.cjs') };
+    expect(run({ ...way, [helper]: "require('../../scripts/a');\n" }, [])).toEqual([['constellation-boundary-new'], 1, 0]);
+    expect(run({ ...way, [helper]: "require('./more');\n", 'contracts/__tests__/more.js': 'import(name);\n' }, [])).toEqual([['constellation-boundary-computed'], 1, 0]);
   });
 
   it('accepts an import that is listed here and on main', () => {
@@ -660,6 +817,50 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     expect(result.message).toContain(`Blocked: ${PAIR} 0. Counted only: plateau -> longshore 1.`);
   });
 
+  it('refuses a computed import and a file with an error in a blocked home, and counts the others', () => {
+    write('contracts/x.ts', '\nimport(name);\n');
+    write('blocks/x.ts', 'import(name);\n');
+    write('contracts/__tests__/x.test.ts', 'import(name);\n');
+    const result = scan(base);
+    expect(result.errors).toMatchObject([{ descriptor: { kind: 'constellation-boundary-computed', file: 'contracts/x.ts', files: [OWNERSHIP_PATH, ALLOWLIST_PATH] } }]);
+    expect(result.errors[0].message).toBe('contracts/x.ts:2 imports a path that is computed, so it cannot be checked against the boundary of standard-def (#5482). Write each path as one fixed text.');
+    expect(result.computed.map(({ from, home, test }) => [from, home, test]).sort()).toEqual([['blocks/x.ts', 'plateau', false], ['contracts/__tests__/x.test.ts', 'standard-def', true], ['contracts/x.ts', 'standard-def', false]]);
+    expect(result.message).toContain('Not followed, because the path is computed or the file cannot be parsed: 2, and 1 in test files.');
+    // Test code that other code imports counts as other code.
+    write('contracts/x.ts', '\nimport(name);\nimport(other);\n');
+    expect(scan(base).errors.map((error) => error.message.split(' ')[0])).toEqual(['contracts/x.ts:2', 'contracts/x.ts:3']);
+    write('contracts/x.ts', "import './__tests__/x.test';\n");
+    expect(scan(base).errors.map((error) => error.message)).toEqual([expect.stringContaining('other code imports it: contracts/x.ts > contracts/__tests__/x.test.ts.')]);
+    rmSync(join(root, 'contracts/__tests__'), { recursive: true });
+    write('blocks/x.ts', 'const = 1;\n');
+    write('contracts/x.ts', "\nconst = 1;\nimport '../scripts/a.mjs';\n");
+    expect(found(scan(base))).toEqual(['constellation-boundary-computed', 'constellation-boundary-new']);
+    expect(scan(base).errors[0].message).toContain('contracts/x.ts:2 cannot be read as JavaScript or TypeScript');
+  });
+
+  it('names the package.json that took a listed import away', () => {
+    write('contracts/x.cjs', "require('./p');\n");
+    write('contracts/p/package.json', '{"main":"gone.js"}');
+    list(['contracts/x.cjs -> scripts/a.mjs']);
+    base = commit();
+    expect(scan(base).errors).toMatchObject([{ descriptor: { kind: 'constellation-boundary-stale', files: ['scripts/a.mjs', 'contracts/p/package.json', OWNERSHIP_PATH, ALLOWLIST_PATH] } }]);
+  });
+
+  it('says clearly that a configuration file has a byte-order mark, and that a file is in UTF-16', () => {
+    for (const path of [OWNERSHIP_PATH, ALLOWLIST_PATH]) {
+      const before = readFileSync(join(root, path), 'utf8');
+      write(path, `\ufeff${before}`);
+      expect(failure()).toEqual([path, 'starts with a byte-order mark; save it without one']);
+      write(path, before);
+    }
+    write('contracts/x.ts', "\ufeffimport '../scripts/a.mjs';\n");
+    expect(found(scan(base))).toEqual(['constellation-boundary-new']);
+    for (const bytes of [Buffer.from("\ufeffimport '../scripts/a.mjs';\n", 'utf16le'), Buffer.from("\ufeffimport '../scripts/a.mjs';\n", 'utf16le').swap16()]) {
+      write('contracts/x.ts', bytes);
+      expect(failure()).toEqual(['contracts/x.ts', 'is written in UTF-16; only UTF-8 is read']);
+    }
+  });
+
   it('does not count a file that was deleted but is still listed', () => {
     write('contracts/x.ts', "import '../scripts/a.mjs';\n");
     list(['contracts/x.ts -> scripts/a.mjs']);
@@ -674,17 +875,16 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     expect(found(scan(base))).toEqual(['constellation-boundary-stale']);
   });
 
-  /** The one failure of a scan: its file, and what the message says after the name of the file. */
-  const failure = () => {
-    const { errors, message } = scan(base);
+  /** The one failure of a scan: its file, and what the message says after the name of the file. `files`: other file calls for it. */
+  const failure = (files) => {
+    const { errors, message } = scanConstellationBoundary(root, { base, files });
     expect(errors).toMatchObject([{ message, descriptor: { kind: 'constellation-boundary-failed' } }]);
     const { file } = errors[0].descriptor;
     return [file, message.split(`, at ${file}: `)[1]];
   };
 
   it('reads only regular files of a limited size, and names any other', () => {
-    write('contracts/x.ts', '');
-    truncateSync(join(root, 'contracts/x.ts'), MAX_BYTES);
+    write('contracts/x.ts', ' '.repeat(MAX_BYTES));
     expect(found(scan(base))).toEqual([]);
     truncateSync(join(root, 'contracts/x.ts'), MAX_BYTES + 1);
     expect(failure()).toEqual(['contracts/x.ts', `has more than ${MAX_BYTES} bytes`]);
@@ -715,6 +915,89 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     expect(failure()).toEqual(['scripts/main/package.json', reason]);
   });
 
+  const LINKED = 'is in a linked folder, which is not followed';
+
+  it('refuses a listed file in a linked folder, whether it is there or not', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'constellation-boundary-outside-'));
+    try {
+      write('contracts/deep/er/y.ts', '');
+      write('scripts/deep/notes.md', '');
+      commit();
+      mkdirSync(join(outside, 'er'));
+      for (const [folder, path] of [['contracts/deep', 'contracts/deep/er/y.ts'], ['scripts/deep', 'scripts/deep/notes.md']]) {
+        renameSync(join(root, folder), join(root, 'kept'));
+        symlinkSync(outside, join(root, folder));
+        expect(failure()).toEqual([path, LINKED]);
+        writeFileSync(join(outside, 'er/y.ts'), "import '../../../scripts/a.mjs';\n");
+        writeFileSync(join(outside, 'notes.md'), '');
+        expect(failure()).toEqual([path, LINKED]);
+        rmSync(join(root, folder));
+        renameSync(join(root, 'kept'), join(root, folder));
+        expect(found(scan(base))).toEqual([]);
+      }
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('reads a file to its end when it comes in small parts, and closes each file', () => {
+    const open = new Set();
+    let opened = 0;
+    let parts = 0;
+    const files = {
+      openSync: (...args) => { const file = openSync(...args); open.add(file); opened += 1; return file; },
+      readSync: (file, bytes, start, length, place) => { parts += 1; return readSync(file, bytes, start, Math.min(length, 700), place); },
+      closeSync: (file) => { open.delete(file); closeSync(file); },
+    };
+    write('contracts/x.ts', `${' '.repeat(1000)}\nimport '../scripts/a.mjs';\n`);
+    write('contracts/y.ts', Buffer.from('\ufeffa', 'utf16le'));
+    expect(failure(files)[0]).toBe('contracts/y.ts');
+    rmSync(join(root, 'contracts/y.ts'));
+    [opened, parts] = [0, 0];
+    expect(found(scanConstellationBoundary(root, { base, files }))).toEqual(['constellation-boundary-new']);
+    // The two configuration files, contracts/x.ts and scripts/a.mjs. Each takes a part more to find its end, contracts/x.ts two.
+    expect([opened, parts]).toEqual([4, 8]);
+    expect([...open]).toEqual([]);
+  });
+
+  it('reads the file that it opened, whatever takes its place in between', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'constellation-boundary-outside-'));
+    const file = join(root, 'contracts/x.ts');
+    const folder = join(root, 'contracts');
+    const kept = join(root, 'kept');
+    /** The failure of a scan in which `first` runs just before contracts/x.ts is opened, and `then` just after. */
+    const during = (first, then = () => {}) => {
+      let swaps = 0;
+      const result = failure({ openSync: (path, ...more) => {
+        if (path !== file) return openSync(path, ...more);
+        swaps += 1;
+        first();
+        try { return openSync(path, ...more); } finally { then(); }
+      } });
+      expect(swaps, 'contracts/x.ts was opened by the given call').toBe(1);
+      return result;
+    };
+    const away = () => { renameSync(folder, kept); symlinkSync(outside, folder); };
+    const back = () => { rmSync(folder); renameSync(kept, folder); };
+    try {
+      writeFileSync(join(outside, 'x.ts'), "import '../scripts/a.mjs';\n");
+      expect(during(away)).toEqual(['contracts/x.ts', LINKED]);
+      back();
+      const changed = ['contracts/x.ts', 'changed while it was read; run the check again'];
+      expect(during(away, back)).toEqual(changed);
+      // An editor that saves by putting a new file in its place, and a file that is deleted.
+      expect(during(() => {}, () => { writeFileSync(join(root, 'new'), ''); renameSync(join(root, 'new'), file); })).toEqual(changed);
+      expect(during(() => {}, () => rmSync(file))).toEqual(changed);
+      writeFileSync(file, '');
+      // The same number of a file on another disk.
+      expect(failure({ fstatSync: (opened) => Object.assign(fstatSync(opened), { dev: -1 }) })[1]).toBe(changed[1]);
+      expect(during(() => {}, () => appendFileSync(file, ' '.repeat(MAX_BYTES + 1)))).toEqual(['contracts/x.ts', `has more than ${MAX_BYTES} bytes`]);
+      expect(during(() => { rmSync(file); symlinkSync(join(outside, 'x.ts'), file); })).toEqual(['contracts/x.ts', 'is a link; only a regular file is read']);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('does not wait for a pipe in the place of a file', () => {
     rmSync(join(root, 'contracts/x.ts'));
     execFileSync('mkfifo', [join(root, 'contracts/x.ts')]);
@@ -734,14 +1017,17 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
         rmSync(join(root, path));
         expect(failure()).toEqual([path, 'is not there']);
         symlinkSync(join(outside, 'valid.json'), join(root, path));
-        expect(failure()).toEqual([path, 'is a link, or in a linked folder']);
+        expect(failure()).toEqual([path, 'is a link; only a regular file is read']);
         rmSync(join(root, path));
         write(path, text);
       }
       expect(found(scan(base))).toEqual([]);
       renameSync(join(root, 'config'), join(outside, 'config'));
       symlinkSync(join(outside, 'config'), join(root, 'config'));
-      expect(failure()).toEqual([OWNERSHIP_PATH, 'is a link, or in a linked folder']);
+      expect(failure()).toEqual([ALLOWLIST_PATH, LINKED]);
+      // Also when git does not list it.
+      git('rm', '-q', '-r', '--cached', 'config');
+      expect(failure()).toEqual([OWNERSHIP_PATH, LINKED]);
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
