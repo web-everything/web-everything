@@ -24,7 +24,8 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | `<b>{{ '&lt;' }}</b>` | `{'&lt;'}` shows `&lt;`, where the page shows `<` |
 | a loop around `{{@item.name}}, ` | the space after the comma is lost |
 | an `if` whose condition is `0` or `NaN` | `{COND && BODY}` shows that number, where the page shows nothing |
-| `<template type="for-each" items="rows as user"><p title={user.name}>x</p></template>` | the braces are kept, and their `user` is now the row, without a diagnostic; a template gives such braces no value. A loop without `as` stays as it is, with a diagnostic |
+| `<template type="for-each" items="rows as user"><p title={user.name}>x</p></template>` | the braces are kept, and their `user` is now the row, without a diagnostic; a template gives such braces no value. A loop without `as` is converted only when the word `item` stands nowhere in its body but in `{{ }}`, in names of tags and in the values of attributes in quotes; otherwise it stays as it is, with a diagnostic |
+| `<p a={<i c={x > 1} style={{ b: 1 }}/>}/>`, `<p a={<i c="a>b" style={{ b: 1 }}/>}/>`, `<p a={() => 1} style = {{ b: 1 }}/>` | right, but with a diagnostic that isn't needed. New with that PR |
 
 ## `lower`
 

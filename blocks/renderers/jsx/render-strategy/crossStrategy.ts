@@ -760,12 +760,21 @@ class Lift {
     return this.written(index);
   }
 
+  /** If the braces are the value of an attribute with a blank after its `=`, as in `style = {{ a: 1 }}`. */
+  private isObject(at: number): boolean {
+    let before = at - 1;
+    while (/\s/.test(this.src[before] ?? '')) before--;
+    return this.src[before] === '=';
+  }
+
   private attributes(index: number): Attribute[] {
     const piece = this.pieces[index];
     if (piece.attributes) return piece.attributes;
     const { at: start, end, name } = piece;
     const all: Attribute[] = piece.attributes = [];
     let loose = false;
+    /** If a value before it holds a `>`, where a tag may have ended. */
+    let crossed = false;
     for (let at = start + name.length + 1; at > 0 && at < end;) {
       ATTRIBUTE.lastIndex = at;
       const read = ATTRIBUTE.exec(this.src);
@@ -782,9 +791,10 @@ class Lift {
         const unread = inside.includes('</') ? /.\{\{|<\/?template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/s.test(inside)
           : /[^=]\{\{|<template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/.test(inside.slice(inside.indexOf('>') >>> 0)) || hasTextAfterEquals(inside);
         if (unread) (piece.unread ??= []).push(inside);
+        crossed ||= inside.includes('>');
       } else {
         // Beside every value there are no braces like these in JSX, so a text may have ended up in this tag.
-        if (!loose && this.src.startsWith('{{', at)) {
+        if (!loose && this.src.startsWith('{{', at) && (crossed || !this.isObject(at))) {
           loose = true;
           const close = this.src.indexOf('}}', at);
           (piece.unread ??= []).push(this.src.slice(at, close < 0 || close > end - 2 ? at + 2 : close + 2));
@@ -795,21 +805,27 @@ class Lift {
     return all;
   }
 
-  /** If a word stands in the single braces of a piece, or may: a text or a comment in them counts too, and a backslash can hide it. */
-  private bracesName(index: number, word: string): boolean {
-    const { kind, end } = this.pieces[index];
+  /**
+   * If a word stands anywhere from one piece up to another, but in `{{ }}` of a text, in names of tags and in the values of attributes. A backslash
+   * can hide it. A value without quotes counts too, unless it begins with `@`: in braces, `{ ...f(a = item) }` looks like one.
+   */
+  private says(from: number, to: number, word: string): boolean {
     let rest = '';
-    if (kind === 'text') rest = this.written(index).split('{{').map((part, at) => (at ? part.slice(part.indexOf('}}') + 1) : part)).join(' ');
-    if (kind === 'open') {
-      let done = this.pieces[index].at;
-      for (const attribute of this.attributes(index)) {
-        rest += this.src.slice(done, attribute.at);
-        done = attribute.end;
+    for (let index = from; index < to; index++) {
+      const { kind, at, end, name: tag } = this.pieces[index];
+      if (kind === 'text') rest += this.written(index).split('{{').map((part, count) => (count ? part.slice(part.indexOf('}}') + 1) : part)).join(' ');
+      else if (kind === 'comment') rest += this.written(index);
+      else if (kind === 'open') {
+        let done = at + 1 + tag.length;
+        for (const { name, value, at: begins, end: ends } of this.attributes(index)) {
+          if (value === undefined || !/["']/.test(this.src[ends - 1]) && !value.startsWith('@')) continue;
+          rest += `${this.src.slice(done, begins)} ${name} `;
+          done = ends;
+        }
+        rest += this.src.slice(done, end);
       }
-      rest += this.src.slice(done, end);
     }
-    const from = rest.indexOf('{');
-    return from >= 0 && (rest.slice(from).match(/[\w$]+|\\u/g) ?? []).some((name) => name === word || name === '\\u');
+    return (rest.match(/[\w$]+|\\u/g) ?? []).some((name) => name === word || name === '\\u');
   }
 
   /** The one element that a template holds, if it holds one and nothing beside it. */
@@ -893,9 +909,9 @@ class Lift {
     // With `type`, `{{A}}` is the page's value and `{{@A}}` the row's. JavaScript has one variable for both.
     const hidden = typed ? hidesPageValue(this.src.slice(end, this.pieces[partner!].at), inside.flatMap(({ kind }, at) => (kind === 'open' ? this.attributes(index + 1 + at) : [])), alias) : undefined;
     if (hidden) return { rule: 'loop-name-hides-page-value', message: hidden };
-    // The source doesn't say that name here, so whoever wrote it in the braces of JSX may well mean the page's.
-    if (typed && asAlias === undefined && inside.some((piece, at) => this.bracesName(index + 1 + at, alias))) {
-      return { rule: 'loop-name-hides-page-value', message: `braces in the body read "${alias}", which the loop gives without saying so; name the row with "as"` };
+    // The source doesn't say that name here, so whoever wrote it anywhere in JSX may well mean the page's.
+    if (typed && asAlias === undefined && this.says(index + 1, partner!, alias)) {
+      return { rule: 'loop-name-hides-page-value', message: `the body says "${alias}" outside of "{{ }}", and the loop gives that name without saying so; name the row with "as"` };
     }
     const root = this.onlyElement(index);
     if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted().trim())})}`;

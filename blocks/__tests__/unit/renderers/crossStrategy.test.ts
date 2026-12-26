@@ -400,7 +400,7 @@ describe('lift — declarative-static → vdom JSX', () => {
   });
 
   it('takes the text between two expressions for no expression', () => {
-    expect(lift('<template type="for-each" items="users"><b>{{x}} item {{f({ a: 1 })}} item</b></template>').code).toContain('users.map(item =>');
+    expect(lift('<template type="for-each" items="users as item"><b>{{x}} item {{f({ a: 1 })}} item</b></template>').code).toContain('users.map(item =>');
     for (const quote of [`'`, '"']) expect(lift(`<template type="for-each" items="users"><b>{{f(${quote}a\\\nitem${quote})}}</b></template>`).code).toContain('users.map(item =>');
   });
 
@@ -979,7 +979,7 @@ describe('a tag is read as a whole', () => {
     expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['directive-in-braces']);
   });
 
-  it.each(['<p a={() => <i style={{ b: 1 }}/>}>x</p>', '<p a={() => <i c={() => 1} style={{ b: 1 }}/>}>x</p>', '<p a={x > 1} style={{ b: 1 }}>x</p>', '<p a={() => <i/>}>x</p>'])('says nothing of plain JSX in the braces of an attribute: %s', (source) => {
+  it.each(['<p a={() => <i style={{ b: 1 }}/>}>x</p>', '<p a={() => <i c={() => 1} style={{ b: 1 }}/>}>x</p>', '<p a={x > 1} style={{ b: 1 }}>x</p>', '<p style = {{ b: 1 }}>x</p>', '<p c={d} style= {{ b: 1 }}/>', '<p a={() => <i/>}>x</p>'])('says nothing of plain JSX in the braces of an attribute: %s', (source) => {
     expect(lift(source)).toEqual({ code: source, lossy: false, diagnostics: [] });
   });
 
@@ -989,15 +989,15 @@ describe('a tag is read as a whole', () => {
     expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['directive-in-braces']);
   });
 
-  it('says so when braces end up in a tag beside its values', () => {
-    const source = `<p a={/["]/}><i a={"}"}/><i c="d"/>5"{{q}}don't</p><p a={/'/}/>`;
+  it.each(['', ' = '])('says so when braces end up in a tag beside its values, after "%s"', (sign) => {
+    const source = `<p a={/["]/}><i a={"}"}/><i c="d"/>5"${sign}{{q}}don't</p><p a={/'/}/>`;
     const out = lift(source);
     expect(out).toMatchObject({ code: source, lossy: true });
     expect(out.diagnostics.at(-1)).toMatchObject({ rule: 'directive-in-braces', fragment: '{{q}}' });
   });
 
   it.each([
-    'onClick={() => item.save()}', 'title={item.name}', 'title={ item }', '{...item}', 'title={a[item]}', "title={'item'}", 'title={\\u0069tem.name}', 'a="b" title={`${item.name}`}', 'title={x} data-n={item}',
+    'onClick={() => item.save()}', 'title={item.name}', 'title={ item }', '{...item}', 'title={a[item]}', "title={'item'}", 'title={\\u0069tem.name}', 'a="b" title={`${item.name}`}', 'title={x} data-n={item}', '{ ...item }', '{... item}', '{ ...item.a }', '{ ...f(a = item) }', 'title = {item}', 'title={x.item}', 'item={x}', 'item="x"',
   ])('leaves a loop without a name whose body has "item" in the braces %s', (attribute) => {
     for (const body of [`<button ${attribute}/>`, `<p>{{@item.name}}<b ${attribute}>x</b></p>`, `<template is="if" condition="ok"><b ${attribute}>x</b></template>`]) {
       const loop = (as: string) => `<template type="for-each" items="users${as}">${body}</template>`;
@@ -1008,14 +1008,29 @@ describe('a tag is read as a whole', () => {
     }
   });
 
-  it('leaves a loop without a name whose body has "item" in the braces of a text', () => {
-    const loop = '<template type="for-each" items="users"><p>{item.name}</p></template>';
-    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-name-hides-page-value' }] });
+  it.each(['{item.name}', '{ok ? <b/> : item.name}', '{f(<b/>, item)}', '{...ok ? <b/> : item}', '{x} item', '<i a={{ b: item }}/>', 'each item', '<!-- item -->'])('leaves a loop without a name whose body has "item" in the text %s', (text) => {
+    const loop = `<template type="for-each" items="users"><p>${text}</p></template>`;
+    expect(lift(loop)).toMatchObject({ code: loop, lossy: true, diagnostics: [{ rule: 'loop-name-hides-page-value' }] });
+  });
+
+  it.each(['<b { ...item }/>', '<p>{ok ? <b/> : item.name}</p>'])('leaves a loop without a name in another loop beside %s', (body) => {
+    const inner = `<template type="for-each" items="@v.rows">${body}</template>`;
+    for (const [open, close] of [['', ''], ['<template is="if" condition="ok">', '</template>']]) {
+      const out = lift(`<template type="for-each" items="rows as v">${open}${inner}${close}</template>`);
+      expect(out.code).toContain(inner);
+      expect(out.diagnostics).toMatchObject([{ rule: 'loop-name-hides-page-value' }]);
+      const outer = `<template type="for-each" items="rows">${open}${inner.replace('@v.rows', '@item.rows as v')}${close}</template>`;
+      expect(lift(outer)).toMatchObject({ code: outer, diagnostics: [{ rule: 'loop-name-hides-page-value' }] });
+    }
+  });
+
+  it('converts a loop without a name whose body reads "@item" without quotes', () => {
+    expect(lift('<template type="for-each" items="users"><b bind-text=@item.name></b></template>').code).toBe('{users.map(item => <b>{item.name}</b>)}');
   });
 
   it.each(['title={items}', 'title={x.itemName}', 'title={$item}', 'title="item"', 'title="{item}"', 'class="item" title={x}'])('converts a loop without a name beside %s', (attribute) => {
     const body = `<b ${attribute}>`;
-    expect(lift(`<template type="for-each" items="users">${body}item {{@item.name}}</b></template>`)).toEqual({ code: `{users.map(item => ${body}item {item.name}</b>)}`, lossy: false, diagnostics: [] });
+    expect(lift(`<template type="for-each" items="users">${body}items {{@item.name}}</b></template>`)).toEqual({ code: `{users.map(item => ${body}items {item.name}</b>)}`, lossy: false, diagnostics: [] });
   });
 
   it('reads a text in braces as one, after a lone quote in the braces of another tag', () => {
@@ -1250,6 +1265,35 @@ describe('random sources', () => {
       right++;
     }
     expect(right).toBeGreaterThan(ROUNDS);
+  }, 600_000);
+
+  it('lift a loop without a name: `item` anywhere in its body is the row only where the source says `@item`', () => {
+    const FORMS = ['{{@item.name}}', '{{x}}', '<b on:click="@item.load($event)"/>', '<i class="item" data-a={x}/>', '<b title={x}>', '</b>', '<b { ...item }/>', '<b a = {item}/>', '{ok ? <b/> : item.name}', '{ok ? <b/> : ', '}', '{', 'item', ' ...item', '(item)', '{[<i/>, item]}', ' text ', '<i a={() => item.save()}/>', '<i a={{ b: item }}/>',
+    ];
+    const TEMPLATES = ['is="if" condition="@item.ok"', 'type="for-each" items="@item.rows"', 'type="for-each" items="rows as r"'];
+    const body = (random: Random, depth: number): string => Array.from({ length: 1 + random.below(4) }, () => (depth && random.chance(0.3) ? `<template ${random.one(TEMPLATES)}>${body(random, depth - 1)}</template>` : random.one(FORMS))).join('');
+    const paths = (code: string) => {
+      const file = ts.createSourceFile('a.jsx', `<>${code}</>`, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
+      let count = 0;
+      const visit = (node: ts.Node) => {
+        // The name of a row, a step after a dot and the name of an attribute read nothing.
+        if (ts.isIdentifier(node) && node.text === 'item' && !ts.isParameter(node.parent) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) && !ts.isJsxAttribute(node.parent)) count++;
+        ts.forEachChild(node, visit);
+      };
+      visit(file);
+      return count;
+    };
+    let right = 0;
+    for (let seed = 1; seed <= ROUNDS * 6; seed++) {
+      const random = randomFrom(seed);
+      const source = `<template type="for-each" items="rows">${body(random, 2)}</template>`;
+      const { code, diagnostics } = lift(source);
+      if (diagnostics.length || !isJsx(code)) continue;
+      const meant = source.split('@item').length - 1;
+      if (paths(code) !== meant) expect.fail(`seed ${seed}: ${source}\n${code}`);
+      right++;
+    }
+    expect(right).toBeGreaterThan(ROUNDS / 10);
   }, 600_000);
 
   it('a text that is lifted is one expression in JavaScript', () => {
