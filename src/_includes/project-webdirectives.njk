@@ -733,7 +733,8 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
             <strong>Addresses are checked.</strong> Escaping does not stop <code>javascript:</code> in a link. A renderer MUST check
             the value of these attributes when the template has an expression in them (here and in the next item, element and attribute
             names are compared without regard to ASCII case, so <code>HREF</code> is checked too): <code>href</code>,
-            <code>xlink:href</code>, <code>action</code>, <code>formaction</code>, <code>src</code> and <code>poster</code>, except
+            <code>xlink:href</code>, <code>action</code>, <code>formaction</code>, <code>src</code>, <code>poster</code> and
+            <code>route:link</code> (a router writes its value into <code>href</code>), except
             in the places that the next item refuses. It checks the whole value, after every expression in it is filled in and
             before escaping, because <code>href="{{ '{{' }}a{{ '}}' }}{{ '{{' }}b{{ '}}' }}"</code> can build a scheme from two harmless parts. For the check,
             these references in the template's own text are decoded: the numeric ones, and <code>&amp;colon;</code>,
@@ -752,7 +753,7 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
                     without regard to case, is allowed too.</li>
             </ol>
             When the value is refused, the renderer MUST leave out the attribute and MUST write the element, its content and its
-            other attributes as usual; this is not an error. An allowed value is not changed: only escaped, once. An attribute
+            other attributes as usual. A refused address is not an error: nothing is thrown and the page goes on. It is left out, and a warning names the element and the attribute, without printing the address. An empty address is left out in silence, with no warning, since its data may just not be there yet. An allowed value is not changed: only escaped, once. An attribute
             without an expression is the author's own and is not checked. A renderer MUST NOT offer an option that turns the check off.
         </li>
         <li>
@@ -865,6 +866,14 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
         pre-existing conformance gap reconciled to this standard separately
         (<a href="/backlog/2068-reconcile-fui-runtime-directive-markers-to-the-standard-open/">#2068</a>).
     </p>
+
+    <h4 id="client-places">In the Browser</h4>
+    <p>The same places and address rules as in the <a href="#ssr-wire-format">wire format</a> hold for a client that writes a value into an element of the page.</p>
+    <ul class="list-disc ml-6 text-gray-600 text-sm">
+        <li><strong>Every way a value gets there:</strong> these rules, and the rule that values are text, never markup, hold however the client writes the value: into an attribute, through a property that sets it (such as <code>href</code> or <code>srcdoc</code>), or because a <code>data-bind-*</code> attribute names it. A client MUST NOT write a value as markup (<code>innerHTML</code>, <code>outerHTML</code>), except where a page states the check for it: <code>trusted:html</code> and <code>sanitize:content</code>, the <a href="/blocks/rich-text-editor/">Rich Text Editor</a> and the <a href="/blocks/trusted-html-behavior/">Trusted HTML Behavior</a>.</li>
+        <li><strong>Places that take no value:</strong> where a renderer refuses the whole template, a client MUST leave out only that attribute, not writing even an empty value, or write nothing in a place that is text, and MUST report <code>UnsafeTemplateExpression</code>, because the rest of the page is already there. A tag name has no attribute or text to leave out: a client makes no element from the value, and reports the same error. The rule on a <code>plaintext</code> tag is about how a renderer reads a source, and does not apply to a client.</li>
+        <li><strong>Addresses:</strong> a client MUST check the value of the same attributes in the same way; a refused value leaves the element without the attribute, so one that the client or the server wrote from an earlier, good value is taken away. A refused address is not an error: nothing is thrown and the page goes on. It is left out, and a warning names the element and the attribute, without printing the address. An empty address is left out in silence, with no warning, since its data may just not be there yet.</li>
+    </ul>
 
     <h4 id="ssr-hydration-expectations">Client Hydration Expectations</h4>
     <ul class="list-disc ml-6 text-gray-600 text-sm">

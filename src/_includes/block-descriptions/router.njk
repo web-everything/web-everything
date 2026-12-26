@@ -672,7 +672,7 @@ class RouteOutletElement extends HTMLElement {
  *
  * Default registration name: route:link
  * Registered on: CustomAttributeRegistry
- * Value: target path (e.g., "/users/123")
+ * Value: target path (e.g., "/users/123"), or none: the link's own href is the address
  *
  * @example
  * ```html
@@ -745,6 +745,8 @@ interface NavigationResult {
 &lt;style&gt;
   [route\:link].active { font-weight: bold; }
 &lt;/style&gt;</code></pre></we-code-view>
+
+<p>A router writes the value of <code>route:link</code> into the link's <code>href</code>. It MUST NOT write an address that the <a href="/projects/webdirectives/#ssr-wire-format">address rules</a> refuse, nor go to it on a click, whoever wrote the attribute. A refused address is not an error: nothing is thrown and the page goes on. It is left out, and a warning names the element and the attribute, without printing the address. An empty address is left out in silence, with no warning, since its data may just not be there yet. Without a value (<code>&lt;a href="/about" route:link&gt;</code>), the link's own <code>href</code> is the address: the router writes nothing there, the same address rules hold for following it, and it MUST cancel a click on a refused one. When <code>route:link</code> is taken away, set to empty or turns into a refused address, the router MUST remove the <code>href</code> that it wrote; if the link had its own <code>href</code> before, that one comes back. <code>route:prefetch</code> MUST skip a refused address.</p>
 
 <h4>Pattern 3: Route Parameters</h4>
 <we-code-view><pre><code class="language-html">&lt;!-- URLPattern syntax for params --&gt;

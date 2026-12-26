@@ -432,6 +432,20 @@ const isSpellingSuite = {
         '\n<!-- /control:if -->',
     },
     {
+      id: 'webdirectives-ssr/if/address-route-link-kept',
+      description: '`route:link` holds an address, because a router writes it into `href`. A kept one is written as it is.',
+      input: '<template is="if" condition="show"><a route:link="{{a}}">go</a></template>',
+      data: { show: true, a: '/users/1' },
+      expectedHtml: '<!-- control:if condition="show" -->\n<a route:link="/users/1">go</a>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/if/address-route-link-refused',
+      description: 'A `route:link` with a scheme that is not on the list loses that attribute; the rest stays.',
+      input: '<template is="if" condition="show"><a class="k" route:link="{{a}}">go</a></template>',
+      data: { show: true, a: 'javascript:alert(1)' },
+      expectedHtml: '<!-- control:if condition="show" -->\n<a class="k">go</a>\n<!-- /control:if -->',
+    },
+    {
       id: 'webdirectives-ssr/if/address-built-from-parts',
       description:
         'The whole value is checked: a scheme built from two values, or from the template\'s own character ' +
