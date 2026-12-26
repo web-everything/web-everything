@@ -18,10 +18,6 @@ Filed mechanically ON APPROVAL (operator rule, 2026-09-27 — "prevention outsta
 
 Idempotency key (do not edit): approval-prevention-key:web-everything/web-everything#4505@8e9f38aafb352031eb90f919b9a08b518d347c0a
 
-## Done when
-
-1. Every acceptance line below, taken over and added, has its named test passing.
-
 ## Edge cases this change must handle
 
 One line per class: either the handling, or `n/a: <why>`.
@@ -126,7 +122,9 @@ All cases below belong in the planned file we:scripts/__tests__/backlog-resoluti
 
 Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs as a focused unit suite from the WE checkout when implementing these guards. A passing completeness check establishes mapping completeness; reviewers must still inspect the cited assertions and execution evidence before accepting a behavioral claim.
 
-### Acceptance
+## Acceptance
+
+Every acceptance line below, taken over and added, has its named test passing.
 
 - [A1] For a card being prepared, each behaviour acceptance line must give a repo-qualified test file, a named or planned case and an observable assertion; a line missing any of the three, or marked TODO, is refused, and a justified n/a passes. (from #6697, #5590, #5668, #6245, #6484, #6589, #7207)
   Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesMappingMissingFileCaseOrAssertion
@@ -177,9 +175,34 @@ Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs a
 
 ### Review points (no automatic check)
 
-- 4883: a wiring card lists every branch of the decision helper at each call site, with one test per branch.
+4883: a wiring card lists every branch of the decision helper at each call site, with one test per branch.
 
-### Also raised by (moved from merged cards)
+### Added on merge
+
+- [A24] B1. Resolving needs, per behaviour, a repo-qualified file, an existing case and its assertion. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "rejects incomplete resolution evidence: %s".
+- [A25] B2. A rejection test alone cannot prove pre-filling works. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "rejection evidence cannot resolve pre-filling".
+- [A26] B3. Every listed input form (clone-folder names, event labels, aliases) has its own mapping. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "rejects an unmapped input form: %s".
+- [A27] B4. Planned or missing cases cannot resolve a card. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "planned or missing cases cannot resolve a card".
+- [A28] B5. Both the resolve command and the standards check refuse, including a hand-edited status. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "resolution command and standards reject incomplete mappings".
+- [A29] B6. A default guarantee has a case with the setting absent, apart from explicit, invalid and missing-file cases (#5546, #5703, 5360 Done when 3). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case requires_omitted_setting_default_case.
+- [A30] B7. Every value of an enumerated setting is covered; precedence against overlapping settings is stated and mapped (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesUncoveredSettingValueOrPrecedence.
+- [A31] B8. Comma lists ("WITH ...", "facts (...)") split into one mapping or explicit waiver per item (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesUnmappedListItem.
+- [A32] B9. A testable claim cannot hide behind n/a (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesNaOnTestableClaim.
+- [A33] B10. A card loosening a refusal has both Must lines mapped, with missing, errored, empty and truncated reads (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesLooseningWithoutBothMustMappings.
+- [A34] B11. Fixtures from the three ledger-promotion cards assert PR/head isolation, append-only writes, clock reset and digest, and unchanged live merge results (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case ledgerPromotionCardsRequireIsolationAndAppendOnlyMappings.
+- [A35] B12. Each mapping names its validation command (#5599, #5582, #5586). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesMappingWithoutValidationCommand.
+- [A36] B13. Every caller the card names has its own mapping (#5628 finding 3). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesUnmappedNamedCaller.
+- [A37] B14. Where independence of entry points applies, an explicit review assertion is required (#5682). The check requires the line; a reviewer judges it. Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case requiresEntryPointReviewAssertion.
+- [A38] B15. Failure-handling guarantees name the injected failure (#5885). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesFailureGuaranteeWithoutInjectedFailure.
+- [A39] B16. Risk entries on any card, not only decision cards, need mappings (#5859). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesStoryRiskWithoutMapping.
+- [A40] B17. Resource limits and counted bounds each have an ID and mapping (#5957, #5967). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesBoundWithoutMapping.
+- [A41] B18. An implemented mapping's case title must exist in the named file (#5890, #5909, #5956). Planned cases are allowed only before the build. Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesImplementedMappingWithAbsentTitle.
+- [A42] B19. A prose mention of a test elsewhere does not satisfy a guarantee; a planned file not yet created does (5360 Done when 2). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case requires_repository_case_and_observable_assertion_per_guarantee.
+- [A43] B20. From 5360's #5809 follow-up, in we:scripts/lib/__tests__/overlay-review-test-mappings.test.mjs: cases "rejects an acceptance mapping without operation inputs and results", "rejects mapping-presence evidence for a behavioral checker promise", "accepts operation-specific behavioral acceptance mappings".
+
+the check is structural only and does not judge whether an assertion proves the guarantee; preparation review still does, including caller wiring and error/recovery paths (5360 Done when 5). This was already a review duty, not a move.
+
+## Also raised by (moved from merged cards)
 
 - Also raised by web-everything/web-everything#5611 (correctness/COVERAGE: `we:backlog/6305-we-file-claims-last-until-the-pr-merges-or-closes-overlappin.md` — Add a deterministic card-validation gate requiring every behavioral edge-case requirement to reference a repository-qualified planned test file, named case, and observable assertion. Reject a card when any of those three fields is absent; add negative fixtures for each omission and a positive fixture with all three.)
 - Also raised by web-everything/web-everything#5525 (finding 2: `we:backlog/6240-overlap-yield-known-holds.md:43` — Card-lint gate: each Edge case item must map to an Acceptance ID.)
@@ -211,27 +234,3 @@ Run the planned file we:scripts/__tests__/backlog-resolution-evidence.test.mjs a
 - Also raised by web-everything/web-everything#5635 (finding 3: `we:backlog/6363-run-record-retention-tiered-prune-and-archive-of-old-operati.md:44` — Give behavioral constraints structured identifiers and gate cards on complete mappings to named planned tests and assertions, including explicit default-setting cases.)
 - Also raised by web-everything/web-everything#5839 (finding 10: `we:backlog/xqccjvp-make-explicit-lanes-refusal-test-deterministic.md:19` — Require explicit case names alongside repository-qualified test paths in executable Acceptance mappings, checked by a backlog validation gate.)
 - Also raised by web-everything/web-everything#5870 (finding 1: `we:backlog/6985-prevention-add-a-test-that-iterates-every-key-of-detector-de.md:23` — Add a deterministic card-readiness check requiring each behavioral acceptance ID to reference a repository-qualified test file, named case, and observable assertion; allow explicitly planned cases for preparation reviews.) · key `approval-prevention-key:web-everything/web-everything#5870@f5fcc11518ce70372f9d3abc50b2471c817a4876`
-
-### Added on merge
-
-- B1. Resolving needs, per behaviour, a repo-qualified file, an existing case and its assertion. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "rejects incomplete resolution evidence: %s".
-- B2. A rejection test alone cannot prove pre-filling works. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "rejection evidence cannot resolve pre-filling".
-- B3. Every listed input form (clone-folder names, event labels, aliases) has its own mapping. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "rejects an unmapped input form: %s".
-- B4. Planned or missing cases cannot resolve a card. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "planned or missing cases cannot resolve a card".
-- B5. Both the resolve command and the standards check refuse, including a hand-edited status. Test: we:scripts/__tests__/backlog-resolution-evidence.test.mjs, case "resolution command and standards reject incomplete mappings".
-- B6. A default guarantee has a case with the setting absent, apart from explicit, invalid and missing-file cases (#5546, #5703, 5360 Done when 3). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case requires_omitted_setting_default_case.
-- B7. Every value of an enumerated setting is covered; precedence against overlapping settings is stated and mapped (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesUncoveredSettingValueOrPrecedence.
-- B8. Comma lists ("WITH ...", "facts (...)") split into one mapping or explicit waiver per item (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesUnmappedListItem.
-- B9. A testable claim cannot hide behind n/a (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesNaOnTestableClaim.
-- B10. A card loosening a refusal has both Must lines mapped, with missing, errored, empty and truncated reads (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesLooseningWithoutBothMustMappings.
-- B11. Fixtures from the three ledger-promotion cards assert PR/head isolation, append-only writes, clock reset and digest, and unchanged live merge results (#5546). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case ledgerPromotionCardsRequireIsolationAndAppendOnlyMappings.
-- B12. Each mapping names its validation command (#5599, #5582, #5586). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesMappingWithoutValidationCommand.
-- B13. Every caller the card names has its own mapping (#5628 finding 3). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesUnmappedNamedCaller.
-- B14. Where independence of entry points applies, an explicit review assertion is required (#5682). The check requires the line; a reviewer judges it. Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case requiresEntryPointReviewAssertion.
-- B15. Failure-handling guarantees name the injected failure (#5885). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesFailureGuaranteeWithoutInjectedFailure.
-- B16. Risk entries on any card, not only decision cards, need mappings (#5859). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesStoryRiskWithoutMapping.
-- B17. Resource limits and counted bounds each have an ID and mapping (#5957, #5967). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesBoundWithoutMapping.
-- B18. An implemented mapping's case title must exist in the named file (#5890, #5909, #5956). Planned cases are allowed only before the build. Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case refusesImplementedMappingWithAbsentTitle.
-- B19. A prose mention of a test elsewhere does not satisfy a guarantee; a planned file not yet created does (5360 Done when 2). Test: we:scripts/__tests__/check-standards-rules-content-lint.test.mjs, case requires_repository_case_and_observable_assertion_per_guarantee.
-- B20. From 5360's #5809 follow-up, in we:scripts/lib/__tests__/overlay-review-test-mappings.test.mjs: cases "rejects an acceptance mapping without operation inputs and results", "rejects mapping-presence evidence for a behavioral checker promise", "accepts operation-specific behavioral acceptance mappings".
-- the check is structural only and does not judge whether an assertion proves the guarantee; preparation review still does, including caller wiring and error/recovery paths (5360 Done when 5). This was already a review duty, not a move.
