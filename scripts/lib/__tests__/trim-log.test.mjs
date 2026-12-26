@@ -2,12 +2,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, lstatSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 // Each hook is off unless a test sets it; every call otherwise goes to the real `node:fs`.
-const hooks = vi.hoisted(() => ({ read: null, fstat: null, fchmod: null, written: null }));
+const hooks = vi.hoisted(() => ({ read: null, fstat: null, fchmod: null, written: null, folder: null }));
 vi.mock('node:fs', async (importOriginal) => {
   const real = await importOriginal();
   return {
@@ -16,6 +16,7 @@ vi.mock('node:fs', async (importOriginal) => {
     fstatSync: (...args) => (hooks.fstat ? hooks.fstat(real.fstatSync, ...args) : real.fstatSync(...args)),
     fchmodSync: (...args) => (hooks.fchmod ? hooks.fchmod(real.fchmodSync, ...args) : real.fchmodSync(...args)),
     writeFileSync: (...args) => { real.writeFileSync(...args); if (typeof args[0] === 'number') hooks.written?.(); },
+    mkdtempSync: (...args) => { const made = real.mkdtempSync(...args); hooks.folder?.(made); return made; },
   };
 });
 
@@ -94,7 +95,7 @@ describe('trimLog keeps the rights of the old log', () => {
   `;
 
   for (const mode of [0o600, 0o640, 0o400]) {
-    for (const mask of [0o000, 0o077]) {
+    for (const mask of [0o000, 0o077, 0o700]) {
       it(`a ${mode.toString(8)} log under umask ${mask.toString(8)}`, () => {
         const { file } = log();
         chmodSync(file, mode);
@@ -107,6 +108,48 @@ describe('trimLog keeps the rights of the old log', () => {
       });
     }
   }
+
+  it('makes the new file in a folder that only the owner can open, also as left by a process that ends meanwhile', () => {
+    const { root, file } = log();
+    chmodSync(file, 0o640);
+    // The child takes the group right off the log and ends right after the new file has its last rights.
+    const ending = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const [module, file] = process.argv.slice(1);
+      const change = fs.fchmodSync;
+      fs.fchmodSync = (fd, mode) => {
+        if (mode & 0o077) fs.chmodSync(file, 0o600);
+        change(fd, mode);
+        if (mode & 0o077) process.exit(0);
+      };
+      syncBuiltinESMExports();
+      const { trimLog } = await import(module);
+      trimLog(file, 4096);
+      process.exit(1);
+    `;
+    execFileSync(process.execPath, ['--input-type=module', '-e', ending, module, file]);
+    // Files another user could read, going only into folders another user could enter.
+    const open = (folder) => readdirSync(folder).flatMap((name) => {
+      const path = join(folder, name);
+      const found = lstatSync(path);
+      if (found.isDirectory()) return found.mode & 0o011 ? open(path) : [];
+      return found.mode & 0o044 ? [name] : [];
+    });
+    expect(open(root)).toEqual([]);
+    const left = readdirSync(root).filter((name) => name !== 'log.jsonl');
+    expect(left).toHaveLength(1);
+    expect(rights(join(root, left[0]))).toBe(0o700);
+  });
+
+  // A folder made under a parent with the set-group bit carries it on Linux; the hook sets it, so every system sees it.
+  it('keeps the set-group bit of the folder it makes for the new file', async () => {
+    const { file } = log();
+    let seen;
+    hooks.folder = (made) => chmodSync(made, 0o2700);
+    await trimLog(file, 4096, { rename: (from, to) => { seen = statSync(dirname(from)).mode & 0o7777; renameSync(from, to); } });
+    expect(seen.toString(8)).toBe('2700');
+  });
 
   // The first look is at the old log, the second at the new file.
   it.each([['group', { gid: 1 }], ['owner', { uid: 1 }]])('a new file of another %s keeps only the owner bits', async (_name, other) => {

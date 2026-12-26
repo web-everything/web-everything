@@ -7,7 +7,7 @@ import * as fs from 'node:fs/promises';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { routeNeedsGit } from '../needs-git-route.mjs';
-import { detectTestNeedsGit, runRemote } from '../remote-exec.mjs';
+import { detectTestNeedsGit, runRemote, safeFallbackDetail } from '../remote-exec.mjs';
 import { materializeWorktree, mirrorReadOnlyForSlots, validBundleEvidence, readMainFetchAge, BUNDLE_MAIN_MAX_AGE_CEILING_MS } from '../forge-exec-bases.mjs';
 import { manifestWire, digestManifest } from '../forge-exec-manifest.mjs';
 import { planBundle, bundleEvidence, resolveTransport, runnerSupportsBundle, capabilityRecord, capabilityAdvertisesBundle, capabilityBundleVerdict, scanBundleRange, mainFreshness, MAIN_MAX_AGE_CEILING_MS } from '../remote-git-bundle.mjs';
@@ -884,6 +884,8 @@ describe('R857 advisory bundle credential policy',()=>{
 describe('what the client prints and saves about a refusal or a warning', () => {
   // All values are made at run time.
   const made = () => `ZqMark${randomBytes(4).toString('hex')}`;
+  // Each piece alternates letters and digits, made at run time.
+  const mixed = n => Array.from(randomBytes(n), (b, i) => i % 2 ? String(b % 10) : 'abcdefghijklmnopqrstuvwxyz'[b % 26]).join('');
   const answering = async call => {
     if (call.file === 'git') return exec(call);
     if (call.file === 'rsync') return { code: 0, stdout: '' };
@@ -919,14 +921,16 @@ describe('what the client prints and saves about a refusal or a warning', () => 
   };
 
   it.each([['a short name stays', () => 'note.md', name => `${name}: high-entropy-key`],
-    ['a name in the form of a key is left out', () => `${randomBytes(20).toString('hex')}.md`, () => 'unavailable']])(
+    ['a name in the form of a key is left out', () => `${randomBytes(20).toString('hex')}.md`, () => 'unavailable'],
+    ['another form of name is left out', () => `${mixed(8)}_${mixed(8)}_${mixed(8)}.md`, () => 'unavailable'],
+    ['a second other form of name is left out', () => `plan: ${mixed(8)}.md`, () => 'unavailable']])(
     'the client\'s own warning row: %s', async (_case, file, kept) => {
       const name = file(), sent = await warned(name, {});
       await vi.waitFor(async () => expect(await sent.rows()).toEqual(
         [expect.objectContaining({ reason: 'credential-warn', detail: kept(name) })]));
     });
 
-  it('the admission row keeps a whole file name that holds a colon and a blank', async () => {
+  it('the admission row for a name outside the form holds the fixed word', async () => {
     const content = `key: ${randomBytes(24).toString('base64url')}`;
     await commit(lane, { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n', 'plan: draft.md': content }, 'history');
     const lockRoot = join(root, 'heavy');
@@ -937,7 +941,137 @@ describe('what the client prints and saves about a refusal or a warning', () => 
       readTelemetry: async () => ({ sampledAtET: easternTimestamp(Date.now()), cores: 8, loadPerCore: 0.1, memFreePct: 90, activeRuns: 0, recent: [] }),
       remoteExec: request => runRemote({ ...request, env: {}, exec: answering, log: () => {} }) });
     const rows = (await fs.readFile(join(lockRoot, 'remote-fallbacks.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-    expect(rows.filter(row => row.reason === 'credential-warn').map(row => row.detail)).toEqual(['plan: draft.md']);
+    expect(rows.filter(row => row.reason === 'credential-warn').map(row => row.detail)).toEqual(['withheld']);
+  });
+
+  // What a callback may return, each failing with a text made at run time.
+  const returned = [
+    ['a promise', text => () => Promise.reject(new Error(text))],
+    ['an object with an asynchronous then', text => () => ({ then: async () => { throw new Error(text); } })],
+    ['an object whose then returns a promise', text => () => ({ then: () => Promise.reject(new Error(text)) })],
+    ['an object whose then throws', text => () => ({ then: () => { throw new Error(text); } })],
+    ['an object that answers twice', text => () => ({ then: (_done, fail) => { fail(new Error(text)); return Promise.reject(new Error(text)); } })],
+    ['a thenable resolving to a rejected promise', text => () => ({ then(resolve) { resolve(Promise.reject(new Error(text))); } })],
+    ['a thenable resolving asynchronously to a rejected promise', text => () => ({ then(resolve) {
+      queueMicrotask(() => resolve(Promise.reject(new Error(text))));
+    } })],
+    ['a thenable resolving to another rejecting thenable', text => () => ({ then(resolve) {
+      resolve({ then(nestedResolve) { nestedResolve(Promise.reject(new Error(text))); } });
+    } })],
+    ['a thenable resolving to a value whose then getter throws', text => () => ({ then(resolve) {
+      resolve({ get then() { throw new Error(text); } });
+    } })],
+  ];
+  it.each(returned)('a warning callback may return %s', async (_form, make) => {
+    const mark = made(), warningSink = vi.fn(), onWarning = vi.fn(make(`db_password=${mark}`));
+    const sent = await warned('note.md', { warningSink, onWarning });
+    await vi.waitFor(() => expect(warningSink).toHaveBeenCalledWith('credential-warn', 'note.md: high-entropy-key'));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(warningSink.mock.calls.length).toBe(onWarning.mock.calls.length);
+    expect(sent.logged.join('')).toContain('remote-exec: onWarning callback failed (error); recording the warning');
+    expect(sent.logged.join('')).not.toContain(mark);
+  });
+
+  it.each(['synchronous', 'microtask'])('a %s resolving thenable is not followed, and the client saves the warning', async timing => {
+    const resolved = vi.fn(), warningSink = vi.fn(), transport = vi.fn(answering);
+    const onWarning = vi.fn(() => ({ then(resolve) {
+      const finish = () => { resolve(); resolved(); };
+      if (timing === 'microtask') queueMicrotask(finish);
+      else finish();
+    } }));
+    const sent = await warned('note.md', { warningSink, onWarning, exec: transport });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(onWarning).toHaveBeenCalledWith('credential-warn', 'note.md: high-entropy-key');
+    expect(resolved).not.toHaveBeenCalled();
+    expect(warningSink.mock.calls.length).toBe(onWarning.mock.calls.length);
+    expect(sent.logged.join('')).toContain('remote-exec: onWarning callback failed (error); recording the warning');
+    expect(transport.mock.calls.some(([call]) => call.file === 'ssh' && call.args.at(-1).split(' ').at(-1) === 'run')).toBe(true);
+  });
+
+  it('a warning callback may return a value that is no promise', async () => {
+    const warningSink = vi.fn(), onWarning = vi.fn(() => ({ then: 1 }));
+    await warned('note.md', { warningSink, onWarning });
+    expect(onWarning).toHaveBeenCalled();
+    expect(warningSink).not.toHaveBeenCalled();
+  });
+
+  // In a child process, so that how the process ends is part of the result.
+  it.each([
+    ['an object whose then hands over a second object', 'nested'],
+    ['an object with an asynchronous then', 'one'],
+    ['an object whose then cannot be read', 'getter'],
+    ['a rejecting async function', 'async'],
+    ['a native promise that will not say what made it', 'maker'],
+    ['a native promise with a non-configurable, writable constructor', 'fixed'],
+    ['an object whose then hands over a second object, from the sink', 'sink-nested'],
+    ['an object with an asynchronous then, from the sink', 'sink-one'],
+    ['a rejecting async function, from the sink', 'sink-async'],
+    ['a native promise that will not say what made it, from the sink', 'sink-maker'],
+  ])('the process ends well and the warning is handled once when the answer is %s', async (_form, kind) => {
+    await commit(lane, { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n',
+      'note.md': `key: ${randomBytes(24).toString('base64url')}` }, 'history');
+    const pool = join(root, 'pool');
+    const child = `
+      const [module, cwd, pool, main, kind] = process.argv.slice(1);
+      const { runRemote, defaultExec } = await import(module);
+      const exec = async call => {
+        if (call.file === 'git') return defaultExec(call);
+        if (call.file === 'rsync') return { code: 0, stdout: '' };
+        const action = call.args.at(-1).split(' ').at(-1);
+        if (action === 'true') return { code: 0, stdout: '' };
+        if (action === 'bases') return { code: 254, stdout: '' };
+        if (action === 'prepare') return { code: 0, stdout: JSON.stringify({ run: 'r-' + JSON.parse(call.input).nonce,
+          capabilities: { commandClasses: 1, gitWorktree: 2, gitBundle: 1, gitBundleBase: main, gitBundleMainAgeMs: 0 } }) };
+        return { code: 255, stdout: '' };
+      };
+      const bad = async () => { throw new Error('made to fail'); };
+      const answers = {
+        nested: () => ({ then: () => ({ then: bad }) }),
+        one: () => ({ then: bad }),
+        getter: () => ({ get then() { throw new Error('made to fail'); } }),
+        async: bad,
+        maker: () => Object.defineProperty(bad(), 'constructor', { configurable: true, get() { throw new Error('made to fail'); } }),
+        fixed: () => Object.defineProperty(bad(), 'constructor', { writable: true, value: 0 }),
+      };
+      let calls = 0, unsaved = 0;
+      const sink = kind.startsWith('sink-');
+      const answer = () => { calls += 1; return answers[kind.replace('sink-', '')](); };
+      await runRemote({ cwd, argv: ['npm', 'run', 'check:standards'], env: { LANE_POOL_ROOT: pool }, transport: 'git-bundle',
+        exec, log: text => { if (text.includes('could not record')) unsaved += 1; },
+        ...(sink ? { warningSink: answer } : { onWarning: answer }) });
+      process.on('exit', () => process.stdout.write(calls + ' ' + unsaved));
+    `;
+    const module = new URL('../remote-exec.mjs', import.meta.url).href;
+    const ended = spawnSync(process.execPath, ['--input-type=module', '-e', child, module, lane, pool, runnerMain, kind],
+      { encoding: 'utf8', timeout: 60_000 });
+    // A sink that did not save is reported in one line; the client's own row is saved otherwise.
+    const sink = kind.startsWith('sink-');
+    expect({ status: ended.status, counts: ended.stdout }).toEqual({ status: 0, counts: sink ? '1 1' : '1 0' });
+    if (sink) return;
+    const rows = (await fs.readFile(join(pool, '.admission', 'heavy', 'remote-fallbacks.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    expect(rows.map(row => [row.reason, row.detail])).toEqual([['credential-warn', 'note.md: high-entropy-key']]);
+  });
+
+  it('the client\'s own warning row holds the fixed word for a field of another form', async () => {
+    const field = `key_${mixed(8)}_${mixed(8)}_${mixed(8)}`;
+    await commit(lane, { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n',
+      'note.md': `${field}: ${randomBytes(24).toString('base64url')}` }, 'history');
+    const pool = join(root, 'pool');
+    await runRemote({ cwd: lane, argv: ['npm', 'run', 'check:standards'], env: { LANE_POOL_ROOT: pool }, transport: 'git-bundle',
+      exec: answering, log: () => {} });
+    await vi.waitFor(async () => expect((await fs.readFile(join(pool, '.admission', 'heavy', 'remote-fallbacks.jsonl'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line).detail)).toEqual(['unavailable']));
+  });
+
+  it.each(['excluded-source-file', 'bundle-credential-hit', 'sibling-inventory-failed'])('the returned detail of %s judges the name', kind => {
+    const detail = name => kind === 'sibling-inventory-failed' ? name : `${name}: high-entropy-key`;
+    expect(safeFallbackDetail(kind, detail(`${mixed(8)}_${mixed(8)}_${mixed(8)}.md`))).toBe('unavailable');
+    expect(safeFallbackDetail(kind, detail('note.md'))).toBe(detail('note.md'));
+  });
+
+  it.each(['excluded-source-file', 'bundle-credential-hit'])('the returned detail of %s judges the rule too', kind => {
+    expect(safeFallbackDetail(kind, `note.md: key_${mixed(8)}_${mixed(8)}_${mixed(8)}`)).toBe('unavailable');
+    expect(safeFallbackDetail(kind, 'note.md: high-entropy-field-sha256-0123456789ab')).toBe('note.md: high-entropy-field-sha256-0123456789ab');
   });
 
   // An error's own text in the forms a masker can miss: quoted with blanks, a lowercase name, several lines, cut short.
