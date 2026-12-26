@@ -1495,7 +1495,7 @@ export function detectTestNeedsGit({argv,cwd,route=routeNeedsGit,unproven=select
 function watchNativeOnly(answer,failed){
   if(types.isPromise(answer)){
     // The built-in `then` asks the promise for its constructor; the answer must not decide that.
-    Reflect.defineProperty(answer,'constructor',{value:Promise,configurable:true});
+    Reflect.defineProperty(answer,'constructor',{value:Promise});
     Promise.prototype.then.call(answer,undefined,failed);
   } else if(typeof answer?.then==='function')failed(new Error('answer not followed'));
 }

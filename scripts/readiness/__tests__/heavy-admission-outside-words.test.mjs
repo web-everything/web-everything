@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { main, runWithRemoteDecision, resolveAdmissionPolicy, resolveRemoteClient, resolveRunClientOverride } from '../heavy-admission.mjs';
+import { main, runWithRemoteDecision, resolveAdmissionPolicy, resolveRemoteClient, resolveRunClientOverride, keptName } from '../heavy-admission.mjs';
 import { checkRemoteHealth, peekRemoteBreaker, remoteHealthFile } from '../forge-remote-health.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
 import { readRemoteReport, phaseRunLocation } from '../../lib/verify-remote-routing.mjs';
@@ -341,6 +341,20 @@ describe('a file name is kept only in the form of a path or a name our code give
     const detail = `cause=check:code-${mixed(8)}-${mixed(8)}-${mixed(8)}`;
     expect((await row('sibling-inventory-failed', detail)).detail).toBe('withheld');
   });
+
+  it('a sibling refusal whose name is of another form is withheld', async () => {
+    const name = `${mixed(8)}_${mixed(8)}_${mixed(8)}`, sent = await row('sibling-inventory-failed', `${name} cause=check:msg-x`);
+    expect(sent.detail).toBe('withheld');
+    expect(sent.f.everything(sent.outcome)).not.toContain(name);
+  });
+
+  it.each([['line feed', '\n'], ['carriage return', '\r'], ['line separator', '\u2028'], ['paragraph separator', '\u2029']])(
+    'a name that ends with a %s is not kept', (_kind, end) => {
+      for (const name of ['.', 'src/a.mjs', 'HEAD links unreadable', `design-refs/items/${hex(8)}/meta.json`]) {
+        expect(keptName(name)).toBe(true);
+        expect(keptName(`${name}${end}`)).toBe(false);
+      }
+    });
 
   const warned = async (detail, extra) => {
     const f = fixture(options => {

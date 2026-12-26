@@ -36,6 +36,10 @@ One line per class: either the handling, or `n/a: <why>`.
 6. **State over time** — TODO: the handling, or n/a: <why>.
 7. **Who wrote it** — TODO: the handling, or n/a: <why>.
 
+## Open: a warning answer that is not watched
+
+- One made-up form of answer from a warning callback or sink is not watched for a later failure. No caller in this repository gives such an answer, and the warning itself is still handled. No fix is known; look again when this function changes.
+
 ## Duplicate admission
 
 Checked candidate list; no card covers the bundle-credential-hit fallback class (found live in R817).

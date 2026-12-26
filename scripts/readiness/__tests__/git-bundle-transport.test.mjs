@@ -1002,6 +1002,7 @@ describe('what the client prints and saves about a refusal or a warning', () => 
     ['an object whose then cannot be read', 'getter'],
     ['a rejecting async function', 'async'],
     ['a native promise that will not say what made it', 'maker'],
+    ['a native promise with a non-configurable, writable constructor', 'fixed'],
     ['an object whose then hands over a second object, from the sink', 'sink-nested'],
     ['an object with an asynchronous then, from the sink', 'sink-one'],
     ['a rejecting async function, from the sink', 'sink-async'],
@@ -1030,6 +1031,7 @@ describe('what the client prints and saves about a refusal or a warning', () => 
         getter: () => ({ get then() { throw new Error('made to fail'); } }),
         async: bad,
         maker: () => Object.defineProperty(bad(), 'constructor', { configurable: true, get() { throw new Error('made to fail'); } }),
+        fixed: () => Object.defineProperty(bad(), 'constructor', { writable: true, value: 0 }),
       };
       let calls = 0, unsaved = 0;
       const sink = kind.startsWith('sink-');
@@ -1059,6 +1061,12 @@ describe('what the client prints and saves about a refusal or a warning', () => 
       exec: answering, log: () => {} });
     await vi.waitFor(async () => expect((await fs.readFile(join(pool, '.admission', 'heavy', 'remote-fallbacks.jsonl'), 'utf8'))
       .trim().split('\n').map(line => JSON.parse(line).detail)).toEqual(['unavailable']));
+  });
+
+  it.each(['excluded-source-file', 'bundle-credential-hit', 'sibling-inventory-failed'])('the returned detail of %s judges the name', kind => {
+    const detail = name => kind === 'sibling-inventory-failed' ? name : `${name}: high-entropy-key`;
+    expect(safeFallbackDetail(kind, detail(`${mixed(8)}_${mixed(8)}_${mixed(8)}.md`))).toBe('unavailable');
+    expect(safeFallbackDetail(kind, detail('note.md'))).toBe(detail('note.md'));
   });
 
   it.each(['excluded-source-file', 'bundle-credential-hit'])('the returned detail of %s judges the rule too', kind => {
