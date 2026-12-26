@@ -7,12 +7,44 @@
  */
 import { describe, it, expect } from 'vitest';
 import { transformSync } from 'esbuild';
-import { lower, lift } from '../../../renderers/jsx/render-strategy/crossStrategy';
+import { lower, lift, tagsNamed } from '../../../renderers/jsx/render-strategy/crossStrategy';
 
 /** Throws where the text is no JSX. */
 const parseJsx = (jsx: string) => transformSync(`(<>${jsx}</>);`, { loader: 'jsx', format: 'esm' });
 
 const norm = (s: string) => s.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim();
+
+describe('tagsNamed — literal names in regular expressions', () => {
+  it.each([
+    ['template', 'templates'],
+    ['x-row', 'x-rows'],
+    ['x.y', 'xay'],
+    ['x\\d', 'x7'],
+    ['x\\', 'x'],
+    ['x.y\\d', 'xay7'],
+    ['x[ab]', 'xa'],
+    ['x(a|b)', 'xb'],
+    ['x+a', 'xxa'],
+    ['x?', 'x'],
+    ['x*', 'xxx'],
+    ['x^a$', 'xa'],
+    ['x{2}', 'xx'],
+  ])('matches %j literally, including both tags and the self-closing form', (name, other) => {
+    const open = `<${name} title="text">`;
+    const close = `</${name}>`;
+    const single = `<${name}/>`;
+    const source = `<${other}></${other}>${open}${close}${single}<${other}/>`;
+    const matches = [...source.matchAll(tagsNamed(name))].filter((match) => match[1]);
+    expect(matches.map((match) => match[1])).toEqual([open, close, single]);
+  });
+
+  it('skips literal tag text inside another opening tag', () => {
+    const name = 'x.y\\d';
+    const source = `<div title="<${name}></${name}>" data-note='<${name}/>'><${name}/></div>`;
+    const matches = [...source.matchAll(tagsNamed(name))].filter((match) => match[1]);
+    expect(matches.map((match) => match[1])).toEqual([`<${name}/>`]);
+  });
+});
 
 describe('lower — vdom JSX → declarative-static', () => {
   it('lowers .map() to a for-each template, preserving the alias', () => {

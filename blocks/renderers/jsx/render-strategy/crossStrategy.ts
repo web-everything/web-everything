@@ -214,9 +214,10 @@ type Keep = ((text: string) => string) & { readonly mark: string };
 /**
  * Finds the tags with this name, opening and closing, as group 1. It also steps over every other opening tag as a whole,
  * without a group, so that a tag in the text of an attribute counts for nothing.
+ * @internal Exported for direct tests of the regex construction boundary.
  */
-const tagsNamed = (name: string): RegExp => {
-  const written = name.replace(/\./g, '\\.');
+export const tagsNamed = (name: string): RegExp => {
+  const written = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Only a template may have a `<` outside of quotes, so that a broken one is seen and named.
   const other = name === 'template' ? `[^>"']` : `[^<>"']`;
   return new RegExp(`(<${written}(?=[\\s/>])(?:"[^"]*"|'[^']*'|${other})*>|</${written}\\s*>)|<[A-Za-z](?:"[^"]*"|'[^']*'|[^<>"'])*>`, 'g');
