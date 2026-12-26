@@ -4,6 +4,7 @@ import {
   generateWrapper,
   customElementDeclarations,
   wrapperExtension,
+  HANDLERS,
   TARGETS,
 } from '../genWrapper.mjs';
 
@@ -173,7 +174,7 @@ describe('a property that is left out again (React)', () => {
     draw({ entries: null });
     expect(element.entries).toBe(null);
     draw({});
-    expect(element.entries).toEqual(['its own']);
+    expect(element.entries).toBe(own); // always what was there before the wrapper set anything
   });
 
   it('shows what the element brings along when it is defined only after the first value', () => {
@@ -210,9 +211,88 @@ describe('a property that is left out again (React)', () => {
     expect(element.open).toBe(false);
   });
 
+  const door = () => ({ open: false, get closed() { return !this.open; }, set closed(value) { this.open = !value; } });
+  const field = (value) => ({ value, get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); }, set valueAsNumber(next) { this.value = Number.isNaN(next) ? '' : String(next); } });
+  it.each([[['open', 'closed']], [['closed', 'open']]])('goes back to what was there at first when the times of two overlap: %s', (names) => {
+    const steps = [{ open: true }, { closed: false }, { open: true, closed: false }, { open: false }, { closed: true }, { open: false, closed: true }];
+    for (const start of [false, true]) for (const a of steps) for (const b of steps) for (const c of steps) {
+      const element = Object.assign(door(), { open: start });
+      const draw = component(element, names);
+      for (const props of [a, b, c]) {
+        draw(props);
+        expect(element.open, JSON.stringify([start, a, b, c])).toBe(props.open ?? !props.closed);
+      }
+      draw({});
+      expect(element.open, JSON.stringify([start, a, b, c])).toBe(start);
+    }
+  });
+
+  it.each([[['value', 'valueAsNumber']], [['valueAsNumber', 'value']]])('goes back to a first value that the other property cannot say: %s', (names) => {
+    const element = field('abc');
+    const draw = component(element, names);
+    draw({ value: '1' });
+    draw({ value: '2', valueAsNumber: 2 });
+    draw({});
+    expect(element.value).toBe('abc');
+  });
+
+  it('reads nothing as long as nothing is given', () => {
+    const draw = component({ get entries() { throw new Error('read'); }, get route() { this.reads = (this.reads ?? 0) + 1; return 1; } });
+    draw({});
+    draw({});
+    const element = { get route() { this.reads = (this.reads ?? 0) + 1; return 1; } };
+    component(element)({});
+    expect(element.reads).toBe(undefined);
+  });
+
+  it('never takes a value that was given for the first one', () => {
+    // It cannot be read at first; later it can.
+    let ready = false;
+    const element = { kept: undefined, get entries() { if (!ready) throw new Error('no content yet'); return this.kept; }, set entries(value) { this.kept = value; } };
+    const draw = component(element, ['entries']);
+    draw({ entries: ['a'] });
+    ready = true;
+    draw({});
+    draw({ entries: ['b'] });
+    draw({});
+    expect(element.kept).toEqual(['b']); // the first value is not known, so the last one stays
+    // It does not take its first value back.
+    const errors = [];
+    const strict = { kept: undefined, get entries() { return this.kept; }, set entries(value) { if (!value) throw new Error('no value'); this.kept = value; } };
+    const again = component(strict, ['entries'], errors);
+    for (const props of [{ entries: ['a'] }, {}, { entries: ['b'] }, {}]) again(props);
+    expect(strict.kept).toEqual(['b']);
+    expect(errors).toEqual(['no value', 'no value']);
+  });
+
+  it('leaves the value where the element is defined between two values and cannot be read', () => {
+    const element = {};
+    const draw = component(element, ['entries']);
+    draw({ entries: ['a'] });
+    draw({});
+    let held;
+    Object.setPrototypeOf(element, { get entries() { throw new Error('no content yet'); }, set entries(value) { held = value; } });
+    draw({ entries: ['b'] });
+    draw({});
+    expect(held).toEqual(['b']);
+  });
+
+  it('finds the first value of an element that is defined between two values', () => {
+    const element = {};
+    const draw = component(element, ['entries']);
+    draw({ entries: ['a'] });
+    draw({});
+    let held = 'own';
+    Object.setPrototypeOf(element, { get entries() { return held; }, set entries(value) { held = value; } });
+    draw({ entries: ['b'] });
+    expect(held).toEqual(['b']);
+    draw({});
+    expect(held).toBe('own');
+  });
+
   it('writes a value that is given once each time, and nothing else', () => {
     const writes = [];
-    const draw = component({ get entries() { return 'own'; }, set entries(value) { writes.push(value); } }, ['entries']);
+    const draw = component({ kept: 'own', get entries() { return this.kept; }, set entries(value) { this.kept = value; writes.push(value); } }, ['entries']);
     for (const props of [{}, { entries: 'a' }, { entries: 'b' }, { entries: 'b' }, {}, {}]) draw(props);
     expect(writes).toEqual(['a', 'b', 'b', 'own']);
   });
@@ -266,6 +346,8 @@ describe('attributes and properties of different names', () => {
     ],
   };
 
+  // This looks at the code only: neither React nor Vue is installed here. That the attributes are there in `connectedCallback`,
+  // and in what a server writes, is tested with both in Frontier UI, whose generator writes them in the same way.
   it('writes attributes by their own name, in a way that sets no property', () => {
     expect(generateWrapper(view, 'react')).toContain("{ ref, 'SCROLL': scrollMode, 'KEEP-ALIVE': keepAlive }");
     const vue = generateWrapper(view, 'vue');
@@ -313,13 +395,23 @@ describe('attributes and properties of different names', () => {
     }
   });
 
-  it.each(['{ label: string } & ((value: string) => number)', '((value: string) => number) & { label: string }', '{ label: string }\n& (<T>(value: T) => string | T[])', 'Row & (new () => Row)', 'Row & Function',
+  it.each(['{ (value: string): number }', '{ label: string; (value: string): number }', '{ (value: string): number, label: string }', '{ label: string, (value: string): number }', '{ new (value: string): Row }', '{ label: string; new <T>(): T[] }', '{ <T>(value: T): T }',
+    '{\n  label: string\n  (value: string): number\n}', '{\n  label: { a: 1 }[]\n  new (): Row\n}', '{ a(): void\n (): void }', '{ (): void } | null',
+    '{ label: string } & ((value: string) => number)', '((value: string) => number) & { label: string }', '{ label: string }\n& (<T>(value: T) => string | T[])', 'Row & (new () => Row)', 'Row & Function',
     'null | ((value: string) => number)', '(\n  value: string,\n) => number', 'function(string): number', 'abstract new () => Row'])('sets the function %s by its property, or writes its name where there is none', (text) => {
     for (const target of TARGETS) {
       expect(entries(text, true, target)).toMatch(PROPERTY);
       expect(entries(text, false, target)).toMatch(ATTRIBUTE);
     }
     expect(entries(text, true, 'vue')).toMatch(/entries: \{ type: (?:Function|null),/);
+  });
+
+  it.each(['{ call(value: string): number }', '{ new: (value: string) => number }', '{ new?: string; call?<T>(): T }', '{ a: (value: string) => number; b: new () => Row }', '{ a:\n  (value: string) => number\n  b: string }',
+    '{ a: string |\n (() => void) }', '{ a: (b: string) =>\n  (string)\n  b: 1 }', '{ readonly [key: string]: () => void }', '{ [K in keyof Row]:\n  (Row[K]) }', '{ call\n  (value: string): number }', '{ a: 1; call\n  (value: string): number }'])('takes %s for an object, not for a function', (text) => {
+    for (const target of TARGETS) {
+      expect(entries(text, true, target)).toMatch(PROPERTY);
+      expect(() => entries(text, false, target)).toThrow('"entries" of <view-sample>');
+    }
   });
 
   it.each(['string[', 'string)', '(string[]', 'Array<string', '[}', 'string[] string', '=> string[]', '(', '#', "'", '('.repeat(100_000)])('writes a text that is no type as an attribute: %.20s', (text) => {
@@ -348,8 +440,13 @@ describe('attributes and properties of different names', () => {
 
   const written = (name, target, type = 'string', fieldName) => generateWrapper({ ...view, attributes: [{ name, fieldName, type: { text: type } }], members: [] }, target);
 
-  it.each(['onclick', 'ONCLICK', 'onPointerDown', 'ontouchstart', 'onwebkitanimationend', 'onbegin'])('refuses the event handler %s as an attribute', (name) => {
+  it.each(['onclick', 'ONCLICK', 'onPointerDown', 'ontouchstart', 'onwebkitanimationend', 'onbegin', 'onmsgesturestart', 'onMSPointerDown'])('refuses the event handler %s as an attribute', (name) => {
     for (const target of TARGETS) for (const fieldName of [undefined, 'onClick', 'action']) expect(() => written(name, target, 'string', fieldName)).toThrow(`"${name}" of <view-sample>`);
+  });
+
+  it('refuses every handler of the list, and none is lost from it', () => {
+    expect(HANDLERS.size).toBe(173);
+    for (const name of HANDLERS) for (const target of TARGETS) expect(() => written(`on${name}`, target), name).toThrow('is an event handler of HTML');
   });
 
   it('writes other names that start with on, in small letters for React', () => {
@@ -361,7 +458,7 @@ describe('attributes and properties of different names', () => {
   });
 
   it('writes true and false as words where HTML reads them so', () => {
-    for (const name of ['contenteditable', 'draggable', 'spellcheck', 'aria-expanded', 'ARIA-Busy']) {
+    for (const name of ['contenteditable', 'draggable', 'spellcheck', 'writingsuggestions', 'aria-expanded', 'ARIA-Busy']) {
       expect(written(name, 'react', 'boolean', 'field')).toContain(`'${name.toUpperCase()}': field == null ? undefined : String(field)`);
       expect(written(name, 'vue', 'boolean', 'field')).toContain(`'^${name}': props.field == null ? null : String(props.field),`);
       expect(written(name, 'vue', 'boolean', 'field')).toContain('field: { type: Boolean, required: false, default: undefined },');

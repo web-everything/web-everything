@@ -50,13 +50,20 @@ const propertyMembers = (decl) =>
 const typeTokens = (text) => {
   const token = /\s+|\/\*[\s\S]*?\*\/|\/\/[^\n]*|(=>|\.\.\.|'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|`(?:[^`\\]|\\[\s\S])*`|[\w$\u0080-\uffff]+|[[\](){}<>|&?:;,.=!*+-])/y;
   const tokens = [];
+  const newLines = new Set(); // the tokens that begin a line, for the one place where that counts
+  let newLine = false;
   while (token.lastIndex < text.length) {
     const at = token.lastIndex;
     const match = token.exec(text);
     if (!match) throw new SyntaxError(`no type: ${text.slice(at)}`);
-    if (match[1]) tokens.push(match[1]);
+    if (!match[1]) newLine ||= /[\r\n\u2028\u2029]/.test(match[0]);
+    else {
+      if (newLine) newLines.add(tokens.length);
+      newLine = false;
+      tokens.push(match[1]);
+    }
   }
-  return tokens;
+  return { tokens, newLines };
 };
 const CLOSING = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 const CLOSINGS = new Set(CLOSING.values());
@@ -70,7 +77,7 @@ const KIND_OF_NAME = [
 
 /** The kinds of value that a type text allows, read once from left to right as TypeScript does. */
 const kindsOf = (text) => {
-  const tokens = typeTokens(text);
+  const { tokens, newLines } = typeTokens(text);
   // Where each bracket ends.
   const ends = new Map();
   const open = [];
@@ -89,6 +96,22 @@ const kindsOf = (text) => {
   const skip = () => { at = ends.get(at) + 1; };
   /** What a function gives back reaches to the end of the bracket that it stands in. */
   const skipRest = () => { while (at < tokens.length && !/^[)\]}>,]$/.test(tokens[at])) { if (ends.has(at)) skip(); else at++; } };
+
+  /** Whether an object type has a member without a name, `(value: string): number` or `new (): Row`: it is a function then. */
+  const canBeCalled = (from, to) => {
+    let begins = true; // a member begins here
+    let typed = false; // its type has begun
+    for (let index = from; index < to; index = (ends.get(index) ?? index) + 1) {
+      const sign = tokens[index];
+      // A new line also ends a member, where its type can end.
+      begins ||= typed && newLines.has(index) && !/^(?:[:|&?.=]|=>|keyof|readonly|unique|infer|is|asserts|extends|typeof|new|abstract)$/.test(tokens[index - 1]);
+      if (begins && /^[(<]$/.test(tokens[sign === 'new' ? index + 1 : index])) return true;
+      if (begins) typed = false;
+      typed ||= sign === ':';
+      begins = sign === ';' || sign === ',';
+    }
+    return false;
+  };
 
   const whole = () => {
     take('|');
@@ -135,8 +158,9 @@ const kindsOf = (text) => {
     if (start === '[') { skip(); return new Set(['list']); }
     if (start === '{') {
       const empty = ends.get(at) === at + 1;
+      const called = canBeCalled(at + 1, ends.get(at));
       skip();
-      return new Set([empty ? 'name' : 'object']); // `{}` is anything but null
+      return new Set([called ? 'function' : empty ? 'name' : 'object']); // `{}` is anything but null
     }
     at++;
     if (start === '-') return single(); // a number
@@ -180,7 +204,7 @@ const readType = (type) => {
   };
 };
 /** What HTML and the browsers run as code when it stands in an attribute, each after `on`. */
-const HANDLERS = new Set(`abort activate afterprint afterscriptexecute animationcancel animationend animationiteration animationstart appinstalled auxclick
+export const HANDLERS = new Set(`abort activate afterprint afterscriptexecute animationcancel animationend animationiteration animationstart appinstalled auxclick
   beforecopy beforecut beforeinput beforeinstallprompt beforeload beforematch beforepaste beforeprint beforescriptexecute beforetoggle beforeunload
   beforexrselect begin blur bounce cancel canplay canplaythrough change click close command contentvisibilityautostatechange contextlost contextmenu
   contextrestored copy cuechange cut dblclick devicemotion deviceorientation deviceorientationabsolute drag dragend dragenter dragexit dragleave dragover
@@ -274,7 +298,7 @@ function reactWrapper(decl) {
   ].join(', ');
 
   // Reactive properties: assigned on the element instance, never serialized to attributes. One that is left out again
-  // gets the value that the element had before the first one was assigned; one that it did not have is taken off.
+  // gets the value that the element had before the wrapper assigned any; one that it did not have is taken off.
   const propEffects = props
     .map(
       (p) =>
@@ -308,7 +332,7 @@ ${propTypeLines.join('\n')}
  */
 export function ${comp}({ ${destructure} }: ${comp}Props) {
   const ref = useRef<HTMLElement>(null);${props.length ? `
-  const $own = useRef(new Map<string, () => void>());` : ''}
+  const $own = useRef({ first: new Map<string, unknown>(), none: new Set<string>(), given: new Set<string>(), ever: new Set<string>() });` : ''}
 
   useEffect(() => {
     const el = ref.current;
@@ -318,30 +342,37 @@ ${props.length ? `    const $element = el as unknown as Record<string, unknown>;
     const $props: Array<[string, unknown]> = [
 ${propEffects}
     ];
-    const $given = new Set($props.filter(([, value]) => value !== undefined).map(([name]) => name));
-    // First what is left out, the last one first, so that it can't replace what is given.
-    for (const [name, putBack] of [...$own.current].reverse()) {
-      if ($given.has(name)) continue;
-      $own.current.delete(name);
-      try { putBack(); } catch (error) { reportError(error); } // the page stays
-    }
-    for (const name of $given) {
-      if ($own.current.has(name)) continue;
-      let putBack = () => {}; // for a property that can't be read: its value stays
+    const { first, none, given, ever } = $own.current;
+    const $given = new Map($props.filter(([, value]) => value !== undefined));
+    // What the element has before anything is set, all at once, because one property can change another.
+    if ($given.size) for (const [name] of $props) {
+      if (first.has(name) || given.has(name) || (ever.has(name) && !none.has(name))) continue;
+      none.delete(name);
       try {
-        if (name in $element) {
-          const own = $element[name];
-          putBack = () => { $element[name] = own; };
-        } else {
-          putBack = () => {
-            if (Object.prototype.hasOwnProperty.call($element, name)) delete $element[name];
-            else $element[name] = undefined;
-          };
-        }
-      } catch { /* as said */ }
-      $own.current.set(name, putBack);
+        if (name in $element) first.set(name, $element[name]);
+        else none.add(name);
+      } catch { /* It can't be read, so what is set will stay. */ }
     }
-    for (const [name, value] of $props) if (value !== undefined) $element[name] = value;
+    // What is left out goes back before anything is set, so that it can't replace what is given.
+    for (const name of given) {
+      if ($given.has(name)) continue;
+      given.delete(name);
+      try {
+        if (first.has(name)) {
+          // Another one may have put it back already. One that can only be set always reads as undefined.
+          const value = first.get(name);
+          if (value === undefined || !Object.is($element[name], value)) $element[name] = value;
+        } else if (none.has(name)) {
+          if (Object.prototype.hasOwnProperty.call($element, name)) delete $element[name];
+          else $element[name] = undefined;
+        }
+      } catch (error) { reportError(error); } // the page stays
+    }
+    for (const [name, value] of $given) {
+      given.add(name);
+      ever.add(name);
+      $element[name] = value;
+    }
 ` : ''}${eventEffects ? eventEffects + '\n' : ''}    return () => cleanups.forEach((c) => c());
   });
 
