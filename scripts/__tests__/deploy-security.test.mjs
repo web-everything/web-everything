@@ -663,13 +663,38 @@ const RIGHTS = {
 
 const RIGHTS_HELP = 'If this is meant, change the file\'s entry in RIGHTS in scripts/__tests__/deploy-security.test.mjs '
   + 'in the same pull request and ask its reviewer to look at that line; a new write right or a new secret needs a '
-  + 'security review. `?` is a mention of secrets without a name, or with a name this test does not write yet. In a '
+  + 'security review. `?` is a mention of secrets without a name, or with a name this test does not write yet: name the '
+  + 'secret, in the workflow too, as no entry may hold `?` for one. In a '
   + 'trigger, `?` is a filter this test does not know, or a value to copy from the workflow. Elsewhere it is a right or '
   + 'an event this test does not know. Add an unknown filter, right or event to FILTERS, RIGHT_NAMES or EVENT_NAMES first, '
   + 'then write its name in RIGHTS. `job 2` is the second job of the file: '
   + 'RIGHTS does not name it yet. Write its id there, in lower case, not its number. '
   + '`step 3` is the third step of its job: write its `name` there or, where it has none, its action without `@` and what follows, or the '
   + 'first line of its script.';
+
+/**
+ * Where an entry of `RIGHTS` holds a `job 2`, `step 3` or `?` copied from a message. It would take any job, step, right,
+ * event, filter or secret there. The value of a filter is not looked at: an upstream workflow may be named `?`.
+ */
+function placeholdersIn({ triggers, workflow, jobs }) {
+  const held = ({ permissions, secrets = [] }, where) => [
+    ...(textsIn(permissions).includes('?') ? [`${where}: a right`] : []),
+    ...(secrets.includes('?') ? [`${where}: a secret`] : []),
+  ];
+  return [
+    ...Object.entries(triggers).flatMap(([event, filters]) => [
+      ...(event === '?' ? ['an event'] : []), ...(Object.hasOwn(filters, '?') ? [`${event}: a filter`] : []),
+    ]),
+    ...held(workflow, 'the workflow'),
+    ...Object.entries(jobs).flatMap(([id, one]) => [
+      ...(/^[a-z_][a-z0-9_-]*$/.test(id) ? [] : [`${id}: no job id in lower case`]),
+      ...held(one, id),
+      ...Object.entries(one.steps ?? {}).flatMap(([name, secrets]) => [
+        ...(/^step \d+$/.test(name) ? [`${id}: ${name}`] : []), ...(secrets.includes('?') ? [`${id}, ${name}: a secret`] : []),
+      ]),
+    ]),
+  ];
+}
 
 // A word in a list is told only where this test already writes it: a secret's "name" may be any text of the file.
 const WRITTEN = new Set([...EVENT_NAMES, ...textsIn(RIGHTS)]);
@@ -1103,16 +1128,55 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(rightsDiff(read(file), file), RIGHTS_HELP).toEqual([]);
   });
 
-  // A `job 2`, `step 3` or `?` copied from a message would take any job, step, right or event there.
-  it.each(Object.keys(RIGHTS))('names each job, step, right and event of %s, not its number or `?`', file => {
-    const { triggers, workflow, jobs } = RIGHTS[file];
-    expect(textsIn(triggers), RIGHTS_HELP).not.toContain('?');
-    expect(textsIn(workflow.permissions), RIGHTS_HELP).not.toContain('?');
-    for (const [id, { permissions, steps = {} }] of Object.entries(jobs)) {
-      expect(id, RIGHTS_HELP).toMatch(/^[a-z_][a-z0-9_-]*$/);
-      expect(textsIn(permissions), RIGHTS_HELP).not.toContain('?');
-      for (const name of Object.keys(steps)) expect(name, RIGHTS_HELP).not.toMatch(/^step \d+$/);
-    }
+  it.each(Object.keys(RIGHTS))('holds no job number, step number or `?` in the entry of %s', file => {
+    expect(placeholdersIn(RIGHTS[file]), RIGHTS_HELP).toEqual([]);
+  });
+
+  /** A made-up entry without a placeholder, after `change`. */
+  const madeUp = (change = () => {}) => {
+    const entry = {
+      triggers: { push: { branches: ['main'] } },
+      workflow: { permissions: { contents: 'read' }, secrets: [] },
+      jobs: { build: { permissions: 'no block', secrets: ['ONE'], steps: { 'Check out': ['TWO'] } } },
+    };
+    change(entry);
+    return placeholdersIn(entry);
+  };
+
+  it('finds no placeholder in an entry that names everything', () => {
+    expect(madeUp()).toEqual([]);
+  });
+
+  it('refuses the number of a job in place of its id', () => {
+    expect(madeUp(({ jobs }) => { jobs['job 2'] = jobs.build; })).toEqual(['job 2: no job id in lower case']);
+  });
+
+  it('refuses the number of a step in place of its name', () => {
+    expect(madeUp(({ jobs }) => { jobs.build.steps['step 3'] = ['TWO']; })).toEqual(['build: step 3']);
+  });
+
+  it('refuses `?` for a right, as its name, as its value and as the whole block', () => {
+    expect(madeUp(({ workflow }) => { workflow.permissions = { '?': 'read' }; })).toEqual(['the workflow: a right']);
+    expect(madeUp(({ jobs }) => { jobs.build.permissions = { contents: '?' }; })).toEqual(['build: a right']);
+    expect(madeUp(({ jobs }) => { jobs.build.permissions = '?'; })).toEqual(['build: a right']);
+  });
+
+  it('refuses `?` for an event', () => {
+    expect(madeUp(({ triggers }) => { triggers['?'] = {}; })).toEqual(['an event']);
+  });
+
+  it('refuses `?` for a filter', () => {
+    expect(madeUp(({ triggers }) => { triggers.push['?'] = ['main']; })).toEqual(['push: a filter']);
+  });
+
+  it('refuses `?` for a secret of the workflow, of a job and of a step', () => {
+    expect(madeUp(({ workflow }) => { workflow.secrets.push('?'); })).toEqual(['the workflow: a secret']);
+    expect(madeUp(({ jobs }) => { jobs.build.secrets.push('?'); })).toEqual(['build: a secret']);
+    expect(madeUp(({ jobs }) => { jobs.build.steps['Check out'].push('?'); })).toEqual(['build, Check out: a secret']);
+  });
+
+  it('takes an upstream workflow that is really named `?`', () => {
+    expect(madeUp(({ triggers }) => { triggers.workflow_run = { workflows: ['?'], types: ['completed'] }; })).toEqual([]);
   });
 
   const SAMPLED = ['.github/workflows/ci.yml', WORKFLOW];
@@ -1339,10 +1403,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(said.join('\n')).not.toMatch(/made[_-]up/);
   });
 
-  it.each([
-    ['that is no job id', 'made up value'], ['written like a job id', 'made_up_value'],
-    ['in upper case', 'MADE_UP_VALUE'], ['every object has', 'constructor'],
-  ])('tells a key %s by its number', (_label, key) => {
+  const tellsByNumber = key => {
     const file = `${W}review-gate.yml`;
     const doc = parse(read(file), file);
     alter(() => { doc.jobs[key] = {}; });
@@ -1354,7 +1415,13 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(said).toContain(`${file} job ${Object.keys(doc.jobs).length}: has `);
     expect(said).toContain(`"job ${Object.keys(doc.jobs).length}":{`); // in the entry for the added file
     expect(said.toLowerCase()).not.toContain(key.toLowerCase());
-  });
+  };
+
+  it('tells a key that is no job id by its number', () => tellsByNumber('made up value'));
+
+  it.each([
+    ['written like a job id', 'made_up_value'], ['in upper case', 'MADE_UP_VALUE'], ['every object has', 'constructor'],
+  ])('tells a key %s by its number', (_label, key) => tellsByNumber(key));
 
   it.each(SAMPLED.flatMap(file => [
     ['a wider right', file, doc => { doc.permissions.contents = 'write'; }],
