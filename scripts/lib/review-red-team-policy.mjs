@@ -9,12 +9,14 @@ import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
- *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list count as a break. PURE. */
+ *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
+ *  count as a break. A red-team row whose pull request or repository cannot be read may be about this one. PURE. */
 export function redTeamBrokePr(records, pr, repo) {
-  return !Array.isArray(records) || records.some(r => r?.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && r.seat === 'red-team'
-    && Number(r.pr) === Number(pr) && (r.repo == null || r.repo === repo)
-    && (r.confirmedMissCount > 0 || r.foldedVerdict === 'changes'
-      || (completedRedTeamSeat(r) && !(r.confirmedMissCount === 0 && r.foldedVerdict === 'accept'))));
+  return !Array.isArray(records) || records.some(r => !r || typeof r !== 'object' || Array.isArray(r)
+    || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && r.seat === 'red-team'
+      && (!(Number(r.pr) > 0) || Number(r.pr) === Number(pr)) && (typeof r.repo !== 'string' || r.repo === repo)
+      && (r.confirmedMissCount > 0 || r.foldedVerdict === 'changes'
+        || (completedRedTeamSeat(r) && !(r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')))));
 }
 
 /**
@@ -101,10 +103,10 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
   const verdict = loopPayload?.verdict;
   if (loopPayload?.trustedAcceptHead || loopPayload?.operatorClearedHead || loopPayload?.carriedFrom != null) return false;
   // A review with a missing field is no result, never "no harm": the pass is owed.
-  if (typeof verdict?.verdict !== 'string' || ![verdict.lenses, verdict.findings, verdict.deferredAdvisory, verdict.referrals].every(Array.isArray)) return false;
+  if (!Object.values(VERDICTS).includes(verdict?.verdict) || ![verdict.lenses, verdict.findings, verdict.deferredAdvisory, verdict.referrals].every(Array.isArray)) return false;
   // The panel writes a finding's category as `<lens>` or `<lens>/<category>`; a referral is a confirmed serious claim.
   if (!verdict.lenses.includes('security') || verdict.referrals.length) return false;
-  if ([...verdict.findings, ...verdict.deferredAdvisory].some(f => typeof f?.category !== 'string' || !f.category || isSecurityFinding(f))) return false;
+  if ([...verdict.findings, ...verdict.deferredAdvisory].some(f => typeof f?.category !== 'string' || !f.category.trim() || isSecurityFinding(f))) return false;
   return redTeamPathsNoWayIn({ repo, read });
 }
 

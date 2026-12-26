@@ -1,6 +1,6 @@
 // @vitest-environment node
 // @repo-scanning-test scope=full: follows imports from file to file (see scripts/lib/repo-scan-tests.mjs)
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import { matchesSome } from '../audit-path.mjs';
 import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
 import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
 import { NOT_A_WAY_IN, WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
-import { redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
+import { redTeamBrokePr, redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
 
 const WE = 'web-everything/web-everything';
 const ask = (repo, ...paths) => couldLetSomebodyIn({ repo, paths, complete: true });
@@ -71,6 +71,13 @@ describe('could a fault here let somebody in', () => {
     ['frontier-ui/frontierui', 'blocks/badge/Badge.ts'], ['frontier-ui/frontierui', 'blocks/card/Card.ts'], ['frontier-ui/frontierui', 'blocks/tag/Tag.ts'],
     ['frontier-ui/frontierui', 'blocks/light-leaf/pieces.ts'], ['frontier-ui/frontierui', 'blocks/renderers/component-render/buildHarness.ts'],
     ['frontier-ui/frontierui', 'blocks/renderers/serializeMarkup.ts'], ['longshoreai/longshore', 'packages/trial/src/drive.mjs'],
+    [WE, 'blocks/trusted-html/TrustedHtmlBehavior.ts'], ['frontier-ui/frontierui', 'blocks/rich-text-editor/sanitize.ts'],
+    ['frontier-ui/frontierui', 'plugs/webvalidation/CustomSanitizerRegistry.ts'], ['frontier-ui/frontierui', 'blocks/renderers/escapeMarkup.ts'],
+    ['frontier-ui/frontierui', 'plugs/core/attributeSafety.ts'], ['frontier-ui/frontierui', 'plugs/webdirectives/ssr/unsafePlaces.ts'],
+    ['frontier-ui/frontierui', 'blocks/breadcrumb/Breadcrumb.ts'], ['frontier-ui/frontierui', 'plugs/guardsUnplugged.ts'],
+    ['plateauapp/plateau-app', 'src/backlog-view/backlog-view.ts'], ['plateauapp/plateau-app', 'src/plateau/view-docs/document.ts'],
+    ['plateauapp/plateau-app', 'tools/explorer/authRecipe.ts'], ['plateauapp/plateau-app', 'src/delivery/delivery-validate.ts'],
+    ['plateauapp/plateau-app', 'packages/saas/src/profiles/gate-enforcement.ts'],
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['CLAUDE.md', 'AGENTS.md', 'docs/agent/platform-decisions.md', 'agent-memory-src/note.md'].map(path => [repo, path])),
   ])('a known way in answers yes: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });
@@ -85,18 +92,43 @@ describe('could a fault here let somebody in', () => {
   });
 
   const root = fileURLToPath(new URL('../../../', import.meta.url));
-  const isFile = path => {
+  const isFile = (path, probe = { existsSync, statSync }) => {
     const file = posix.normalize(path);
     // Quoted parent references can name a sibling checkout or the live lane pool. This scan owns repository files only.
     if (posix.isAbsolute(file) || file === '..' || file.startsWith('../')) return false;
-    return existsSync(join(root, file)) && statSync(join(root, file)).isFile();
+    return probe.existsSync(join(root, file)) && probe.statSync(join(root, file)).isFile();
   };
 
   it('import scanning stays inside the repository before probing the filesystem', () => {
+    const probe = { existsSync: vi.fn(existsSync), statSync: vi.fn(statSync) };
     for (const path of ['..', '../', '../package.json', 'scripts/../../', 'scripts/../../package.json', posix.resolve(root, '..')])
-      expect(isFile(path), path).toBe(false);
-    expect(isFile('package.json')).toBe(true);
-    expect(isFile('scripts/../package.json')).toBe(true);
+      expect(isFile(path, probe), path).toBe(false);
+    expect(probe.existsSync).not.toHaveBeenCalled();
+    expect(probe.statSync).not.toHaveBeenCalled();
+    expect(isFile('package.json', probe)).toBe(true);
+    expect(isFile('scripts/../package.json', probe)).toBe(true);
+    expect(probe.statSync).toHaveBeenCalledTimes(2);
+  });
+
+  it('a file of ours with the name or an export of a guard answers yes, or stands in a short list with a reason', () => {
+    const NOT_A_GUARD = {
+      'capability-manifest/guard.ts': 'warns a developer in dev mode and blocks nothing',
+      'contracts/guard.ts': 'types only',
+      'src/_includes/': 'site text about the standards',
+      'tools/trait-enforcer/traitManifestContract.ts': 'the characters allowed in a trait name',
+    };
+    const word = /sanitiz|sanitis|escape|trusted|isadmin|permission|allow|authori[sz]|authenti|csrf|xss|guard/i;
+    const skipped = new Set(['node_modules', '__tests__', '__mocks__', 'tests', 'fixtures', 'dist', '_site', 'coverage', 'test-results', 'playwright-report']);
+    const all = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => !skipped.has(e.name) && !e.name.startsWith('.'))
+      .flatMap(e => (e.isDirectory() ? all(posix.join(dir, e.name)) : e.isFile() ? [posix.join(dir, e.name)] : []));
+    const exported = path => [...readFileSync(join(root, path), 'utf8')
+      .matchAll(/^export\s+(?:default\s+)?(?:async\s+)?(?:abstract\s+)?(?:function\*?|const|let|class)\s+([A-Za-z0-9_$]+)/gm)].map(m => m[1]);
+    const unlisted = all('.').filter(path => /\.([cm]?[jt]sx?|njk|html)$/.test(path) && !/\.(test|spec)\./.test(path) && !ask(WE, path).answer)
+      .filter(path => word.test(posix.basename(path)) || exported(path).some(name => word.test(name)));
+    const excused = path => Object.keys(NOT_A_GUARD).find(start => path === start || (start.endsWith('/') && path.startsWith(start)));
+    expect(unlisted.filter(path => !excused(path))).toEqual([]);
+    // An entry nothing needs any more is removed, so the list stays short.
+    expect([...new Set(unlisted.map(excused))].filter(Boolean).sort()).toEqual(Object.keys(NOT_A_GUARD).sort());
   });
 
   const walk = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => e.name !== 'node_modules' && e.name !== '__tests__')
@@ -112,7 +144,7 @@ describe('could a fault here let somebody in', () => {
       const code = readFileSync(join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
       for (const [, imported, quoted] of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"`](\.[^'"`$\n]*)['"`]|['"`](\/?\.\.\/[\w./-]+)['"`]/g)) {
         const at = posix.join(posix.dirname(file), imported ?? `./${quoted.replace(/^\//, '')}`);
-        const hit = [at, `${at}.ts`, `${at}.tsx`, `${at}.js`, `${at}.mjs`, `${at}.cjs`, `${at}/index.ts`, `${at}/index.js`, `${at}/index.mjs`].find(isFile);
+        const hit = [at, `${at}.ts`, `${at}.tsx`, `${at}.js`, `${at}.mjs`, `${at}.cjs`, `${at}/index.ts`, `${at}/index.js`, `${at}/index.mjs`].find(candidate => isFile(candidate));
         if (hit) queue.push(hit);
       }
     }
@@ -211,11 +243,21 @@ describe('may the red team be skipped', () => {
     ['no set-aside list', { deferredAdvisory: undefined }],
     ['no referral list', { referrals: undefined }],
     ['no verdict', { verdict: undefined }],
+    ['an empty verdict', { verdict: '' }],
+    ['an unknown verdict', { verdict: 'approved' }],
+    ['a finding with a blank category', { findings: [{ category: '  ' }] }],
     ['a finding without a category', { findings: [{ summary: 'x' }] }],
     ['an empty finding', { findings: [null] }],
     ['a set-aside finding without a category', { deferredAdvisory: [{ category: '' }] }],
   ])('never after a review with %s', (_name, change) => {
     expect(skip(read(), verdict(change))).toBe(false);
+  });
+
+  it('a history row that cannot be read may be an earlier break', () => {
+    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1 };
+    for (const bad of [null, undefined, 'row', 7, [], { ...row, pr: null }, { ...row, pr: 'x' }, { ...row, repo: 5 }])
+      expect(redTeamBrokePr([bad], 7, WE), JSON.stringify(bad)).toBe(true);
+    expect(redTeamBrokePr([{ ...row, pr: 8 }, { ...row, repo: 'frontier-ui/frontierui' }, { dispatchKind: 'other' }], 7, WE)).toBe(false);
   });
 
   it('never without a finished review, nor where a proof added the pass', () => {

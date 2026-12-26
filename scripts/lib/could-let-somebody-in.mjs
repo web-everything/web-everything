@@ -24,8 +24,12 @@ const EVERYWHERE = {
     // installed packages run beside the keys
     '**package.json', '**package-lock.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
   'who may approve or merge': ['.github/', '**release-please*'],
-  // the last four are what every agent with push and merge rights is told
-  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**could-let-somebody-in**', '**CLAUDE.md', '**AGENTS.md', 'docs/agent/', 'agent-memory-src/'],
+  // the second line is what every agent with push and merge rights is told; the rest are the usual names of a guard
+  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**could-let-somebody-in**',
+    '**CLAUDE.md', '**AGENTS.md', 'docs/agent/', 'agent-memory-src/',
+    '**sanitiz**', '**sanitis**', '**escapemarkup**', '**escape-markup**', '**escapehtml**', '**escape-html**', '**htmlescape**', '**html-escape**',
+    '**trusted-html**', '**trustedhtml**', '**trusted-type**', '**trustedtype**', '**permission**', '**authoriz**', '**authentic**',
+    '**allowlist**', '**allow-list**', '**denylist**', '**deny-list**', '**csrf**', '**xss**', '**content-security**', '**access-control**'],
 };
 const repository = own => Object.freeze(Object.fromEntries(WAYS_IN.map(way => [way, Object.freeze([...EVERYWHERE[way], ...(own[way] ?? [])])])));
 
@@ -45,12 +49,14 @@ export const WAY_IN_PATHS = Object.freeze({
   'plateauapp/plateau-app': repository({
     'sign-in and access': ['tools/org-database/', 'src/plateau/standards/', 'src/return-to*', 'src/wip/', 'mocks/api/me*', 'mocks/api/me/',
       // they take live data out of the browser when the sign-in ends
-      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts'],
+      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts',
+      // the admin gate of the paid Build-now action; the view documents that hide redacted fields
+      'src/backlog-view/backlog-view.ts', 'src/plateau/view-docs/'],
     'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
       'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/**write**', 'src/backlog-view/**action**',
       'src/backlog-view/**-read*', 'src/backlog-view/loader*', 'src/telemetry/', 'src/graduation/'],
-    'keys and secrets': ['tools/live-adapters/', 'tools/wip-publisher/', 'src/diagnostics/'],
-    'who may approve or merge': ['tools/drain-daemon/', 'scripts/'],
+    'keys and secrets': ['tools/live-adapters/', 'tools/wip-publisher/', 'src/diagnostics/', 'tools/explorer/authRecipe.ts', 'src/delivery/delivery-validate.ts'],
+    'who may approve or merge': ['tools/drain-daemon/', 'scripts/', 'packages/saas/src/profiles/gate-enforcement.ts'],
   }),
   'frontier-ui/frontierui': repository({
     'sign-in and access': ['plugs/webidentity/', 'webpolicy/'],
@@ -60,7 +66,9 @@ export const WAY_IN_PATHS = Object.freeze({
       'blocks/badge/', 'blocks/card/', 'blocks/tag/', 'blocks/light-leaf/', 'blocks/renderers/component-render/', 'blocks/renderers/data-table/',
       'blocks/renderers/serializeMarkup.ts', 'tools/data-table-build/', 'webtheme/', 'plugs/webtheme/', '**tsconfig*.json', '**.nvmrc'],
     'who may approve or merge': ['scripts/', 'web-everything.commit', 'packages/auto-update-orchestrator/'],
-    'guards on these': ['blocks/content-security/', 'blocks/guard/', 'plugs/webguards/'],
+    'guards on these': ['blocks/content-security/', 'blocks/guard/', 'plugs/webguards/', 'plugs/guardsUnplugged.ts',
+      // what a value from data may put into markup or a link
+      'plugs/core/attributeSafety.ts', 'plugs/webdirectives/ssr/', 'blocks/breadcrumb/Breadcrumb.ts'],
   }),
   'longshoreai/longshore': repository({
     'reachable from outside': ['packages/runner-**', 'packages/executor-**', 'packages/builder/', 'packages/starter/', 'packages/rehearse/', 'packages/workspaces/'],
