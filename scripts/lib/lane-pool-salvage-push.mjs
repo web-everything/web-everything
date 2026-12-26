@@ -314,13 +314,13 @@ export function realSalvageIo({ repo, preflightLaneDir, backupRoot = process.env
     remoteHeadEntries,
     /** The tips of {@link remoteHeadEntries}, in the same order. */
     remoteHeads: () => remoteHeadEntries().map(entry => entry.sha),
-    aheadShas: dir => git(dir, ['rev-list', `origin/${repo.branch}..HEAD`]).split('\n').filter(Boolean),
+    aheadShas: dir => git(dir, ['rev-list', `refs/remotes/origin/${repo.branch}..HEAD`]).split('\n').filter(Boolean),
     unmatchedShas: (dir, ahead) => {
       // All branch tips are needed for exact-SHA reachability, but only the integration branch
       // participates in patch equivalence.
       fetchHeads(dir);
       const matched = new Set();
-      for (const line of git(dir, ['cherry', `origin/${repo.branch}`, 'HEAD']).split('\n')) {
+      for (const line of git(dir, ['cherry', `refs/remotes/origin/${repo.branch}`, 'HEAD']).split('\n')) {
         if (line.startsWith('- ')) matched.add(line.slice(2).trim());
       }
       return ahead.filter(sha => !matched.has(sha)
