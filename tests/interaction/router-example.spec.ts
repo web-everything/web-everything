@@ -454,7 +454,7 @@ test.describe('enter guards', () => {
     await poll(() => path(page)).toBe('/app/a');
     await shows(page, 'a');
     await poll(async () => (await read(page, 'events')).length).toBe(events + 1); // the way back
-    expect(errors.get(page)!.slice(before).filter((text) => adapter.reports.nothingToShow(text, '/app/held')).length).toBe(1);
+    expect(errors.get(page)!.slice(before).filter((text) => text.includes('/app/held')).map((text) => adapter.reports.nothingToShow(text, '/app/held'))).toEqual([true]);
 
     await go(page, '/app/leave'); // a page with a leave guard
     await shows(page, 'leave');
@@ -463,7 +463,7 @@ test.describe('enter guards', () => {
     expect(await go(page, '/app/held')).toBe('done');
     expect([await views(page), await path(page)]).toEqual([[''], '/app/held']);
     expect(await page.evaluate(() => (document.querySelector('route-view') as any).route)).toBe(null);
-    expect(errors.get(page)!.slice(before).filter((text) => adapter.reports.nothingToShow(text, '/app/held')).length).toBe(1);
+    expect(errors.get(page)!.slice(before).filter((text) => text.includes('/app/held')).map((text) => adapter.reports.nothingToShow(text, '/app/held'))).toEqual([true]);
     expect([(await read(page, 'asked')).length, await read(page, 'loads'), (await read(page, 'events')).length]).toEqual([2, [], events + 2]);
     await set(page, 'leave', '() => { t.loads.push("leave"); return true; }');
     await go(page, '/app/a');
