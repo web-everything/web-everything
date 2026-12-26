@@ -2174,6 +2174,36 @@ test.describe('a component may navigate, or take the view out, while its page is
     expect(errors.get(page)!.join()).toContain('/app/x');
   });
 
+  for (const [how, act] of [
+    ['once', '() => { document.body.append(t.view); }'],
+    ['twice, the second time right after the drawing', '() => { queueMicrotask(() => { document.body.append(t.view); }); document.body.append(t.view); }'],
+    ['once, and then calls history.replaceState()', '() => { document.body.append(t.view); history.replaceState(null, "", "/app/x"); }'],
+  ]) test(`one that moves the view ${how}: its page is drawn, with one route-change, and starts at the top`, async ({ page }) => {
+    await acts(page, 'comes', act);
+    await poll(async () => (await read(page, 'changes')).length).toBe(1);
+    await settled(page);
+    expect([await all(page), await place(page), errors.get(page)]).toEqual([[['x'], '/app/x', '/app/x'], 0, []]);
+    expect((await read(page, 'changes')).length).toBe(1);
+  });
+
+  test('a listener to route-load-start that moves the view each time: it stops at the limit, and the page before is shown', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await page.evaluate(() => {
+      const { t } = window as any;
+      const view = document.querySelector('route-view')!;
+      t.starts = 0;
+      view.addEventListener('route-load-start', () => { t.starts += 1; if (t.starts < 60) document.body.append(view); }); // far above the limit it ends by itself
+    });
+    await start(page, '/app/loaded');
+    await poll(() => errors.get(page)!.length).toBe(1);
+    await poll(() => path(page)).toBe('/app/a');
+    await shows(page, 'a');
+    await settled(page);
+    expect([await read(page, 'starts'), (await read(page, 'loads')).length]).toEqual([21, 0]);
+    expect(errors.get(page)!.join()).toContain('/app/loaded');
+  });
+
   test('a listener to route-load-end takes the view out at clearPrefetched(): the guard is not asked again', async ({ page }) => {
     await open(page);
     await shows(page, 'a');

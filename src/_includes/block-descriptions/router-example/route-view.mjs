@@ -77,12 +77,25 @@ export class RouteViewElement extends HTMLElement {
       else if (visit.count <= limit) this.#visit(event, to, visit, where).catch(reportError);
       else { report('refused, started again too often:', to.target.path); this.#refuse(to, visit); }
     };
-    if (performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart) start(); // added later
-    else document.addEventListener('DOMContentLoaded', start, { once: true, signal });
+    // Moved while it draws a page, that page goes at once, and is drawn anew.
+    if (this.#where?.drawing) this.#nodes.splice(0).forEach((node) => node.remove());
+    if (!performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart) document.addEventListener('DOMContentLoaded', start, { once: true, signal });
+    // A restart from within a run gets a step of its own: the browser allows only so many calls inside each other.
+    else if (this.#where?.drawing || this.#where?.starting) queueMicrotask(start);
+    else start(); // added later
   }
 
   /** The visit under way ends too. It goes on only if the view is put back in the same step. */
-  disconnectedCallback() { this.#latest = {}; this.#off.abort(); this.#throwAway(); queueMicrotask(() => { if (!this.isConnected) this.#restart = null; }); }
+  disconnectedCallback() {
+    this.#latest = {};
+    this.#off.abort();
+    this.#throwAway();
+    queueMicrotask(() => {
+      if (this.isConnected) return;
+      this.#restart = null;
+      if (this.#where) this.#where.drawing = false;
+    });
+  }
 
   #match(event) {
     const url = new URL(event.destination.url);
@@ -139,9 +152,9 @@ export class RouteViewElement extends HTMLElement {
     }
 
     // A move that changes only the '#' part of the page shown is no navigation of the router: no guard, no loader, no
-    // drawing. The browser scrolls and sets the focus. (It is a visit while another one is still under way.)
+    // drawing. The browser scrolls and sets the focus. (It is a visit while another one is still under way, or while the page is not on the screen.)
     const inside = type === 'traverse' ? event.hashChange : event.destination.sameDocument;
-    if (inside && shown && !this.#restart && samePage(url, left)) { this.#latest = { part: to.target }; return; }
+    if (inside && shown && this.#nodes.length && !this.#restart && samePage(url, left)) { this.#latest = { part: to.target }; return; }
 
     // The leave guard is asked before the address changes, about the first destination only, and only if it can hold the person.
     const leave = own || !event.cancelable ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
@@ -241,7 +254,12 @@ export class RouteViewElement extends HTMLElement {
     let loading = !!loader;
     const loaded = (data) => { if (loading) { loading = false; this.#send('route-load-end', { route: matched, data }); } };
     signal.addEventListener('abort', () => loaded());
-    if (loader) this.#send('route-load-start', { route: matched });
+    if (loader) {
+      const now = this.#where;
+      now.starting = true;
+      this.#send('route-load-start', { route: matched });
+      now.starting = false;
+    }
     const ahead = this.#ahead.get(target.path + target.url.search);
     let result = ahead && Date.now() < ahead.until ? await ahead.result : null;
     if (over()) { loaded(); return; }
@@ -285,7 +303,7 @@ export class RouteViewElement extends HTMLElement {
     where.drawing = true;
     old.forEach((node) => node.remove());
     if (stands()) this.append(content);
-    where.drawing = false;
+    if (!off.aborted) where.drawing = false; // otherwise it is still to be drawn, if the view was moved
     if (stands() && this.#where === where) this.#where = null; // otherwise a newer visit counts on
     return stands;
   }
