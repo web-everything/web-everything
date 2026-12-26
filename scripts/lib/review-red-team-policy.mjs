@@ -7,13 +7,16 @@ import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
 import { completedRedTeamSeat, isSecurityFinding } from './red-team-run-result.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 
+const named = value => typeof value === 'string' && value.trim() !== '';
+
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
- *  count as a break. A row without its kind, seat, pull request or repository may be about this one. PURE. */
+ *  count as a break. A row whose kind, seat, pull request or repository is missing, blank or of the wrong type may be
+ *  about this one. PURE. */
 export function redTeamBrokePr(records, pr, repo) {
   return !Array.isArray(records) || records.some(r => !r || typeof r !== 'object' || Array.isArray(r)
-    || !r.dispatchKind || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!r.seat || r.seat === 'red-team')
-      && (!(Number(r.pr) > 0) || Number(r.pr) === Number(pr)) && (typeof r.repo !== 'string' || !r.repo.trim() || r.repo === repo)
+    || !named(r.dispatchKind) || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!named(r.seat) || r.seat === 'red-team')
+      && (!(Number(r.pr) > 0) || Number(r.pr) === Number(pr)) && (!named(r.repo) || r.repo === repo)
       && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
 }
 

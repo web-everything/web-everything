@@ -53,7 +53,7 @@ export const WAY_IN_PATHS = Object.freeze({
   'plateauapp/plateau-app': repository({
     'sign-in and access': ['tools/org-database/', 'src/plateau/standards/', 'src/return-to*', 'src/wip/', 'mocks/api/me*', 'mocks/api/me/',
       // they take live data out of the browser when the sign-in ends
-      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts',
+      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts', 'src/main.ts', 'src/plateau/source.ts',
       // the admin gate of the paid Build-now action; the view documents that hide redacted fields
       'src/backlog-view/backlog-view.ts', 'src/plateau/view-docs/'],
     'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
@@ -94,11 +94,14 @@ export const NOT_A_WAY_IN = {
 
 /**
  * The plain names of an access check, in every repository: a file or folder name that holds one as a whole word
- * (`auth.ts`, `session/`, `api-token.mjs`; not `tokens.css`, `design-tokens` or `author.njk`).
+ * (`auth.ts`, `session/`, `api-token.mjs`, `authGuard.ts`; not `tokens.css`, `design-tokens` or `author.njk`). No plurals:
+ * `tokens` are colours and sizes here, `sessions` are work sessions on a page.
  */
 export const ACCESS_WORDS = Object.freeze(['auth', 'session', 'token', 'middleware']);
 // A design token is a colour or a size, not a key.
 const ACCESS_WORD = new RegExp(`(^|[/._-])(?<!design[_-])(${ACCESS_WORDS.join('|')})([/._-]|$)`, 'i');
+// `accessToken.ts` reads as `access-token.ts`, `useSignIn.ts` as `use-sign-in.ts`.
+const splitWords = path => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
 
 const yes = reason => ({ answer: true, reason });
 
@@ -116,7 +119,10 @@ export function couldLetSomebodyIn({ repo, paths, complete } = {}) {
     if (matchesSome(path, [])) return yes('unreadable path');
     const way = WAYS_IN.find(w => matchesSome(path, listed[w]) && !(w === 'who may approve or merge' && out.some(start => path.startsWith(start))));
     if (way) return yes(`${way}: ${path}`);
-    if (ACCESS_WORD.test(path)) return yes(`sign-in and access: ${path}`);
+    const split = splitWords(path);
+    if (ACCESS_WORD.test(split)) return yes(`sign-in and access: ${path}`);
+    const joined = split !== path && WAYS_IN.find(w => matchesSome(split, EVERYWHERE[w] ?? []));
+    if (joined) return yes(`${joined}: ${path}`);
   }
   return { answer: false, reason: 'no path is behind one of the five ways in' };
 }

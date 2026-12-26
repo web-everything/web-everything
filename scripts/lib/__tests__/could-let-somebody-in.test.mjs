@@ -80,7 +80,11 @@ describe('could a fault here let somebody in', () => {
     ['plateauapp/plateau-app', 'packages/saas/src/profiles/gate-enforcement.ts'],
     [WE, 'playwright.config.ts'], [WE, 'playwright.layout.config.ts'], [WE, 'tests/visual/home.spec.ts'],
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['.gitignore', 'tools/.gitignore', 'src/auth.ts', 'src/auth/check.ts', 'src/session.ts', 'src/token.ts',
-      'src/api-token.mjs', 'src/middleware.ts'].map(path => [repo, path])),
+      'src/api-token.mjs', 'src/middleware.ts', 'src/authGuard.ts', 'src/useAuth.ts', 'src/accessToken.ts', 'src/APIToken.ts', 'src/sessionStore.ts',
+      'src/signIn.ts', 'src/apiKey.ts'].map(path => [repo, path])),
+    // Rows written out, so that dropping one from the list fails here.
+    ...['live-hosted.js', 'wip-relay.js', 'src/return-to.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/build-runner/run.ts', 'tools/wip-publisher/send.mjs']
+      .map(path => ['plateauapp/plateau-app', path]),
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['CLAUDE.md', 'AGENTS.md', 'docs/agent/platform-decisions.md', 'agent-memory-src/note.md'].map(path => [repo, path])),
   ])('a known way in answers yes: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });
@@ -187,7 +191,8 @@ describe('could a fault here let somebody in', () => {
     expect(imported('scripts/lib/review-red-team-policy.mjs')).not.toContain(store);
   });
 
-  it.each(['src/tokens.css', 'src/design-tokens/colors.ts', 'src/design-token-theming.njk', 'src/author.njk', 'src/authors.ts','blocks/tokenizer.ts'])(
+  it.each(['src/tokens.css', 'src/design-tokens/colors.ts', 'src/design-token-theming.njk', 'src/author.njk', 'src/authors.ts', 'blocks/tokenizer.ts', 'src/designTokens.ts',
+    'src/designToken.ts', 'src/authorCard.ts', 'src/plateau/types/sessions/views.ts'])(
     'a word that only looks like an access name answers no: %s', path => {
       for (const repo of Object.keys(WAY_IN_PATHS)) expect(ask(repo, path), repo).toMatchObject({ answer: false });
     });
@@ -288,7 +293,8 @@ describe('may the red team be skipped', () => {
   it('a history row that cannot be read may be an earlier break', () => {
     const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1 };
     for (const bad of [null, undefined, 'row', 7, [], { ...row, pr: null }, { ...row, pr: 'x' }, { ...row, repo: 5 }, { ...row, repo: ' ' },
-      { ...row, seat: undefined }, { ...row, dispatchKind: undefined }, {},
+      { ...row, seat: undefined }, { ...row, seat: ' ' }, { ...row, seat: 7 }, { ...row, seat: ['red-team'] },
+      { ...row, dispatchKind: undefined }, { ...row, dispatchKind: ' ' }, { ...row, dispatchKind: 7 }, { ...row, dispatchKind: ['review-seat'] }, {},
       // unfinished or failed, with no outcome fields: nothing says it found no break
       { ...row, status: 'error', confirmedMissCount: undefined }, { ...row, status: undefined, confirmedMissCount: undefined }])
       expect(redTeamBrokePr([bad], 7, WE), JSON.stringify(bad)).toBe(true);
