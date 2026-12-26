@@ -85,14 +85,19 @@ export class RouteViewElement extends HTMLElement {
     else start(); // added later
   }
 
-  /** The visit under way ends too. It goes on only if the view is put back in the same step. */
+  /**
+   * The visit under way ends too. It goes on only if the view is put back in the same step. Otherwise the view gives up its
+   * content, and draws anew once it is put back. It still knows which page it showed: a guard hears of it as `from`, and a
+   * refusal leads back to it.
+   */
   disconnectedCallback() {
     this.#latest = {};
     this.#off.abort();
     this.#throwAway();
     queueMicrotask(() => {
       if (this.isConnected) return;
-      this.#restart = null;
+      this.#restart = this.route = null;
+      this.#nodes.splice(0).forEach((node) => node.remove());
       if (this.#where) this.#where.drawing = false;
     });
   }
@@ -146,7 +151,7 @@ export class RouteViewElement extends HTMLElement {
     const [shown, left] = [this.#shown, this.#shown?.target.url];
 
     // The place is kept with the page, and with its history entry as long as that holds this page.
-    if (shown && !this.#moved) {
+    if (shown && this.#nodes.length && !this.#moved) { // an empty view may have made the page shorter
       shown.place = [scrollX, scrollY];
       if (!shown.entry || navigation.entries().includes(shown.entry)) places.set(shown.entry?.key, shown.place).set(left.href, shown.place);
     }
@@ -156,8 +161,9 @@ export class RouteViewElement extends HTMLElement {
     const inside = type === 'traverse' ? event.hashChange : event.destination.sameDocument;
     if (inside && shown && this.#nodes.length && !this.#restart && samePage(url, left)) { this.#latest = { part: to.target }; return; }
 
-    // The leave guard is asked before the address changes, about the first destination only, and only if it can hold the person.
-    const leave = own || !event.cancelable ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
+    // The leave guard is asked before the address changes, about the first destination only, and only if it can hold the
+    // person and its page is on the screen.
+    const leave = own || !event.cancelable || !this.#nodes.length ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
     if (leave) {
       const answer = leave(to.target, shown.target);
       if (event.signal.aborted) return; // the guard has navigated on by itself
