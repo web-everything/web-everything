@@ -38,10 +38,10 @@ function mapOf(value, file, where) {
   return map;
 }
 
-/** The YAML of a file. The parser's own message quotes the file, so it is not passed on. */
+/** The YAML of a file, as plain data only: a tag that builds a function is refused. The parser's own message quotes the file, so it is not passed on. */
 function parse(text, file) {
   try {
-    return yaml.load(text);
+    return yaml.safeLoad(text);
   } catch {
     throw new Error(`${file}: is not valid YAML`);
   }
@@ -97,7 +97,9 @@ function usesOf(text, file = WORKFLOW) {
   }
   need(found.length === standing, file, 'a `uses` stands where this test does not read it');
   // An action's `image` is always judged, so that a Dockerfile is refused like a tag.
-  return isAction && map.has('image') ? [...found, String(map.get('image'))] : found;
+  if (!isAction || !map.has('image')) return found;
+  need(typeof map.get('image') === 'string', file, 'the `image` of the action is not text');
+  return [...found, map.get('image')];
 }
 
 // Only `owner/repo@<full commit id>` or a docker image by digest passes. A local `./…` path passes only when the
@@ -1573,6 +1575,12 @@ describe('workflows and local actions: outside actions are pinned', () => {
       'w.yml': fixture('./.github/actions/x'),
       '.github/actions/x/action.yml': `runs:\n  using: docker\n  image: ${image}\n`,
     })).toEqual([{ file: '.github/actions/x/action.yml', uses: image }]);
+  });
+
+  it('refuses an action whose image is not text, and a file that holds a function', () => {
+    const image = value => `runs:\n  using: docker\n  image: ${value}\n`;
+    expect(refusal(image('{ a: b }'), 'a/action.yml')).toBe('a/action.yml: the `image` of the action is not text');
+    expect(refusal(image('!!js/function "function () {}"'), 'a/action.yml')).toBe('a/action.yml: is not valid YAML');
   });
 
   it('passes an action that runs an image by digest', () => {
