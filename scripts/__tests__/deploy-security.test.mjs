@@ -2248,8 +2248,9 @@ exit "$STUB_CURL_EXIT"
       // The package is one folder down, so that a file beside it is a real file outside the package.
       const root = join(dir, 'package');
       for (const [name, text] of Object.entries(files)) {
-        mkdirSync(join(root, name, '..'), { recursive: true });
-        writeFileSync(join(root, name), text);
+        // A name that ends in a slash is an empty folder.
+        mkdirSync(join(root, name, name.endsWith('/') ? '.' : '..'), { recursive: true });
+        if (!name.endsWith('/')) writeFileSync(join(root, name), text);
       }
       const done = spawnSync(process.execPath, [join(ROOT, CHECKER), root], { encoding: 'utf8', timeout: 20000 });
       return { exit: done.status, out: done.stdout + done.stderr };
@@ -2262,8 +2263,205 @@ exit "$STUB_CURL_EXIT"
     ...WHOLE, 'package.json': JSON.stringify({ ...JSON.parse(WHOLE['package.json']), ...change }),
   });
 
-  it('passes a package that holds all it names', () => {
+  it('passes a package whose checked entries and imports are all there', () => {
     expect(checkPacked(WHOLE)).toMatchObject({ exit: 0 });
+  });
+
+  const plus = (name, text, others = {}) => ({ ...WHOLE, ...others, [name]: text });
+  const A = { 'x.js': '', 'x.d.ts': '' };
+
+  // One refused sample for each manifest field that is checked.
+  it.each([
+    ['exports', { exports: { './a': './gone.js' } }],
+    ['exports, under a `types` condition', { exports: { './a': { types: './gone.d.ts', default: './a.ts' } } }],
+    ['imports', { imports: { '#a': './gone.js' } }],
+    ['main', { main: './gone.js' }],
+    ['module', { module: './gone.js' }],
+    ['types', { types: './gone.d.ts' }],
+    ['typings', { typings: './gone.d.ts' }],
+    ['typesVersions', { typesVersions: { '*': { a: ['gone.d.ts'] } } }],
+    ['bin as one path', { bin: './gone.js' }],
+    ['bin by name', { bin: { a: 'gone.js' } }],
+    ['man', { man: ['./gone.1'] }],
+    ['browser as one path', { browser: './gone.js' }],
+    ['browser as a map', { browser: { './a.ts': './gone.js' } }],
+    ['directories.bin', { directories: { bin: './gone' } }],
+    ['directories.man', { directories: { man: './gone' } }],
+  ])('refuses a manifest whose %s names a missing file', (_label, change) => {
+    expect(checkPacked(withManifest(change)).exit).toBe(1);
+  });
+
+  it('refuses a `types` entry that names a missing script, with a declaration beside it', () => {
+    const manifest = withManifest({ types: './x.js' })['package.json'];
+    expect(checkPacked(plus('x.d.ts', '', { 'package.json': manifest })).exit).toBe(1);
+  });
+
+  it('passes what the manifest names when it is there, and names of other packages', () => {
+    const run = checkPacked(plus('package.json', withManifest({
+      imports: { '#a': './x.js', '#b': 'made-up-package' }, main: './x.js', types: './x.js', bin: { a: 'x.js' },
+      browser: { './x.js': false, made: 'other', './a.ts': './x.js' }, typesVersions: { '*': { '*': ['dist/*'] } },
+      directories: { bin: './dist', lib: './gone' }, files: ['gone'],
+    })['package.json'], A));
+    expect(run).toMatchObject({ exit: 0 });
+  });
+
+  // One refused sample for each form of import, each in a file that holds nothing it names.
+  it.each([
+    ['import with a name', "import { a } from './gone';"],
+    ['import for its effect', "import './gone';"],
+    ['import after another statement', "export {}; import './gone';"],
+    ['import with no space', "import'./gone';"],
+    ['export from', "export * from './gone';"],
+    ['export after a string holding a comment start', "const s = 'src/*';\nexport * from './gone';\n/** c */"],
+    ['import()', "const a = import('./gone');"],
+    ['import() of a template with no part filled in', 'const a = import(`./gone`);'],
+    ['import() in a type', "export type A = import('./gone').A;"],
+    ['import = require', "import a = require('./gone');"],
+    ['require', "const a = require('./gone');"],
+    ['module.require', "const a = module.require('./gone');"],
+    ['require.resolve', "const a = require.resolve('./gone');"],
+    ['import.meta.resolve', "const a = import.meta.resolve('./gone');"],
+    ['new URL of a file', "const a = new URL('./gone.json', import.meta.url);"],
+    ['new URL without a dot', "const a = new URL('gone.json', import.meta.url);"],
+    ['declare module of a path', "export {};\ndeclare module './gone' {}"],
+    ['reference path', '/// <reference path="./gone.d.ts" />'],
+    ['reference types of a path', '/// <reference types="../gone" />'],
+    ['a path from the root', "import '/gone';"],
+  ])('refuses a missing %s', (_label, text) => {
+    expect(checkPacked(plus('b.ts', text)).exit).toBe(1);
+  });
+
+  // One refused sample for each ending that is read.
+  it.each(['js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'd.ts', 'd.mts', 'd.cts'])(
+    'reads a file ending in .%s', ending => {
+      expect(checkPacked(plus(`b.${ending}`, "import './gone';")).exit).toBe(1);
+    });
+
+  // An import that runs needs a file that runs; one for types needs source or a declaration.
+  it.each([
+    ['a script that imports a file with only a declaration', 'b.js', "import './x.js';", { 'x.d.ts': '' }],
+    ['source that imports a value with only a declaration', 'b.ts', "import { a } from './x';", { 'x.d.ts': '' }],
+    ['a script that requires a file with only source', 'b.cjs', "require('./x');", { 'x.ts': '' }],
+    ['a declaration that takes from a script with no declaration', 'b.d.ts', "export type { A } from './x.js';",
+      { 'x.js': '' }],
+    ['source that takes a type from a script with no declaration', 'b.ts', "import type { A } from './x';",
+      { 'x.js': '' }],
+  ])('refuses %s', (_label, name, text, others) => {
+    expect(checkPacked(plus(name, text, others)).exit).toBe(1);
+  });
+
+  it('refuses a `types` entry that is a script with no declaration', () => {
+    expect(checkPacked(plus('x.js', '', { 'package.json': withManifest({ types: './x.js' })['package.json'] })).exit)
+      .toBe(1);
+  });
+
+  it.each([
+    ['a script and the script it imports', 'b.js', "import './x.js'; require('./x'); new URL('./', import.meta.url);"],
+    ['types taken from a declaration', 'b.ts', "import type { A } from './x.js'; export type * from './x';"],
+    ['text that only looks like an import', 'b.ts', "const s = \"from './gone'\"; // import './gone'\nexport default s;"],
+    ['another package and an address', 'b.js', "import 'made-up'; new URL('https://example.com/', import.meta.url);"],
+  ])('passes %s', (_label, name, text) => {
+    expect(checkPacked(plus(name, text, A))).toMatchObject({ exit: 0 });
+  });
+
+  it.each([
+    ['import()', "const a = import('./x/' + name);"],
+    ['import() of a template', 'const a = import(`./x/${name}`);'],
+    ['require', 'const a = require(name);'],
+    ['new URL', 'const a = new URL(name, import.meta.url);'],
+  ])('refuses a computed name in %s', (_label, text) => {
+    const run = checkPacked(plus('b.js', text, A));
+    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('imports by a computed name: "b.js"') });
+  });
+
+  const manifested = (change, others = {}) => ({ ...withManifest(change), ...others });
+
+  // `exports` in a form Node does not take.
+  it.each([
+    ['a target without a leading dot', { './a': 'x.js' }],
+    ['a target that steps back', { './a': './d/../x.js' }],
+    ['subpaths mixed with conditions', { './a': './x.js', import: './x.js' }],
+    ['a key without a leading dot and slash', { a: './x.js' }],
+    ['a key that starts with a dot and no slash', { '.a': './x.js' }],
+    ['a subpath under a condition', { './a': { import: { './b': './x.js' } } }],
+  ])('refuses `exports` with %s', (_label, exports) => {
+    const run = checkPacked(manifested({ exports }, A));
+    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+  });
+
+  it('refuses `imports` with a target that steps back', () => {
+    expect(checkPacked(manifested({ imports: { '#a': './d/../x.js' } }, A)).exit).toBe(1);
+  });
+
+  // An import by the package's own name goes through `exports`.
+  const OWN_NAME = { name: 'made-up', exports: { '.': './x.js', './b': './x.js', './c/*': null } };
+  it.each([
+    ['a part that is not in `exports`', "import 'made-up/gone';"],
+    ['a part that `exports` shuts', "import 'made-up/c/d';"],
+    ['the whole, in a require', "require('made-up/other');"],
+  ])('refuses an import of its own name: %s', (_label, text) => {
+    expect(checkPacked(manifested(OWN_NAME, { ...A, 'b.js': text })).exit).toBe(1);
+  });
+
+  it('passes an import of its own name that `exports` holds, and of a name that only starts like it', () => {
+    const text = "import 'made-up'; import 'made-up/b'; import 'made-up-other/gone';";
+    expect(checkPacked(manifested(OWN_NAME, { ...A, 'b.js': text }))).toMatchObject({ exit: 0 });
+  });
+
+  it('refuses a runtime import of its own name where `exports` has types only', () => {
+    const exports = { '.': './x.js', './t': { types: './x.d.ts' } };
+    expect(checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': "import 'made-up/t';" })).exit).toBe(1);
+  });
+
+  it.each(['main', 'module', 'bin'])('refuses a declaration as `%s`', field => {
+    expect(checkPacked(manifested({ [field]: './x.d.ts' }, A)).exit).toBe(1);
+  });
+
+  it('refuses a source ending written in capitals', () => {
+    const run = checkPacked(plus('b.JS', ''));
+    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('cannot be read as source: "b.JS"') });
+  });
+
+  it.each([
+    ['a command named `types`', manifested({ bin: { types: './x.js' } }, A)],
+    ['a declaration that imports a style sheet', plus('b.d.ts', "import './a.css';", { 'a.css': '' })],
+    ['a declaration that imports a script for its effect', plus('b.d.ts', "import './x.js';", { 'x.js': '' })],
+    ['a declaration made for a style sheet', plus('b.ts', "import type c from './a.css';", { 'a.d.css.ts': '' })],
+    ['a long chain', plus('b.js', `const made = ${'1+'.repeat(20000)}1;`)],
+    ['a folder named with a slash', plus('b.cjs', "require('./d/');", { 'd/index.js': '' })],
+  ])('passes %s', (_label, files) => {
+    expect(checkPacked(files)).toMatchObject({ exit: 0 });
+  });
+
+  it('refuses a file path named with a slash', () => {
+    expect(checkPacked(plus('b.js', "import './x.js/';", A)).exit).toBe(1);
+  });
+
+  it.each(['mjs', 'cjs'])('does not take a `.tsx` file for an import of a `.%s` name', ending => {
+    expect(checkPacked(plus('b.ts', `import './x.${ending}';`, { 'x.tsx': '' })).exit).toBe(1);
+  });
+
+  // One sample for each rule a wrong change could leave unseen.
+  it.each([
+    ['a declaration named outright, for an import that runs', plus('b.js', "import './x.d.ts';", { 'x.d.ts': '' })],
+    ['an empty folder of commands', manifested({ directories: { bin: './empty' } }, { 'empty/': '' })],
+    ['a `types` condition that is a script with no declaration',
+      manifested({ exports: { './a': { types: './x.js', default: './x.js' } } }, { 'x.js': '' })],
+  ])('refuses %s', (_label, files) => {
+    expect(checkPacked(files).exit).toBe(1);
+  });
+
+  it.each([
+    ['a `.d.mts` declaration for a `.mjs` name', plus('b.d.ts', "export type { A } from './x.mjs';", { 'x.d.mts': '' })],
+    ['a `.tsx` file for a `.js` name', plus('b.d.ts', "export type { A } from './x.js';", { 'x.tsx': '' })],
+    ['a bundled package that lacks a file', plus('node_modules/m/i.js', "import './gone';")],
+  ])('passes %s', (_label, files) => {
+    expect(checkPacked(files)).toMatchObject({ exit: 0 });
+  });
+
+  it('refuses a file the parser cannot read', () => {
+    const run = checkPacked(plus('b.ts', 'const = ;'));
+    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('cannot be read as source: "b.ts"') });
   });
 
   it.each([
@@ -2286,9 +2484,19 @@ exit "$STUB_CURL_EXIT"
     ['quoted text with blanks', "../gone/made_up_name='made up secret with blanks'"],
     ['a lower-case name', '../gone/made_up_token_name=made-up-value'],
     ['a value cut short', '../gone/made-up-value-cut-sho'],
+    ['more than one line', '../gone/made_up_name=made-up-first-line\\nmade-up-second-line'],
   ])('does not print what a file holds: %s', (_label, value) => {
     for (const files of [
       { ...WHOLE, 'a.ts': `export type * from "${value}";\n` },
+      { ...WHOLE, 'b.js': `require("${value}");\n` },
+      { ...WHOLE, 'package.json': JSON.stringify({ name: 'made-up', version: '1.2.3', exports: { a: value, './b': value } }) },
+      {
+        ...WHOLE, 'b.js': `import "made-up-own/${value}";\n`,
+        'package.json': JSON.stringify({ name: 'made-up-own', version: '1.2.3', exports: { './a': './a.ts' } }),
+      },
+      { ...WHOLE, 'b.js': `import("${value}" + made_up_name);\n` },
+      { ...WHOLE, 'b.ts': `const made_up_name = = "${value}";\n` },
+      { ...WHOLE, 'package.json': JSON.stringify({ version: '1.2.3', exports: { './a': './a.ts' }, bin: value }) },
       { ...WHOLE, 'package.json': JSON.stringify({ version: '1.2.3', exports: { './a': value } }) },
       { ...WHOLE, 'package.json': `{ "made_up_name": "${value}"\nmade-up-second-line` },
     ]) {
