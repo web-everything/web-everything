@@ -955,7 +955,7 @@ describe('runWithRemoteDecision', () => {
   it.each([
     ['fixtures/link','fixtures/link'],
     ['fixtures/unsafe\n\x1b\tlink','withheld'],
-    ['x'.repeat(100),'x'.repeat(80)],
+    ['abcdefghi-'.repeat(10),'abcdefghi-'.repeat(8)],
   ])('logs the sanitized and bounded refusal detail %j before local admission', async (detail,display) => {
     const f=fixture({result:{mode:'not-started',terminated:true,reason:'unshipped-symlink',detail}});
     expect(await runWithRemoteDecision(f)).toEqual({handled:false});

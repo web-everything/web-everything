@@ -398,10 +398,13 @@ export function classifyManifestPath(path) {
 // Warnings are bounded, scrubbed diagnostics and must never affect dispatch.
 export function warnCredential(onWarning,path,finding) {
   if(!onWarning||!finding)return;
-  let detail=`${path}: ${finding}`;
-  for(const [pattern] of secretText)detail=detail.replace(new RegExp(pattern.source,'g'),value=>`[sha256:${sha(value).slice(0,12)}]`);
-  detail=detail.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,'?').slice(0,4096);
-  try {onWarning('credential-warn',detail);} catch { /* advisory only */ }
+  const clean=text=>{
+    for(const [pattern] of secretText)text=text.replace(new RegExp(pattern.source,'g'),value=>`[sha256:${sha(value).slice(0,12)}]`);
+    return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,'?').slice(0,4096);
+  };
+  const detail=clean(`${path}: ${finding}`),name=clean(String(path));
+  // A name that holds `: ` cannot be told apart from the rule after it, so it is also passed by itself.
+  try {onWarning('credential-warn',detail,...(name.includes(': ')?[name]:[]));} catch { /* advisory only */ }
 }
 export function manifestEntry(path,content,executable,tracked,onWarning) {
   pathParts(path);
