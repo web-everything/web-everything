@@ -15,6 +15,22 @@ const parseJsx = (jsx: string) => transformSync(`(<>${jsx}</>);`, { loader: 'jsx
 
 const norm = (s: string) => s.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim();
 
+/**
+ * Whether `lift` takes four times as long for four times as much, and not sixteen times. A clock alone would also measure what else
+ * the machine does, so the best of up to five tries counts. Under 50 ms nothing is slow: at these
+ * lengths a reader that looks at everything again and again takes longer.
+ */
+const expectSteady = (source: (length: number) => string, length: number) => {
+  const time = (text: string) => { const start = performance.now(); lift(text); return performance.now() - start; };
+  const [short, long] = [source(length / 4), source(length)];
+  let [least, most] = [Infinity, Infinity];
+  for (let round = 0; round < 5 && most >= 50 && !(most < 8 * least); round++) {
+    least = Math.min(least, time(short));
+    most = Math.min(most, time(long));
+  }
+  if (most >= 50) expect(most / least, `${most} ms, and ${least} ms for a quarter of it`).toBeLessThan(8);
+};
+
 describe('lower — vdom JSX → declarative-static', () => {
   it('lowers .map() to a for-each template, preserving the alias', () => {
     const out = lower(`{users.map(user => <li>{user.name}</li>)}`);
@@ -388,11 +404,8 @@ describe('lift — declarative-static → vdom JSX', () => {
     for (const quote of [`'`, '"']) expect(lift(`<template type="for-each" items="users"><b>{{f(${quote}a\\\nitem${quote})}}</b></template>`).code).toContain('users.map(item =>');
   });
 
-  it('reads many loose braces in no time', () => {
-    const loop = (body: string) => `<template type="for-each" items="users"><b>${body}</b></template>`;
-    const start = performance.now();
-    for (const body of ['{{'.repeat(40_000), '{{ x '.repeat(20_000), '{{}}'.repeat(20_000), '}}'.repeat(40_000)]) lift(loop(body));
-    expect(performance.now() - start).toBeLessThan(300);
+  it.each(['{{', '{{ x ', '{{}}', '}}'])('reads many loose braces in steady time: %s', (braces) => {
+    expectSteady((length) => `<template type="for-each" items="users"><b>${braces.repeat(length)}</b></template>`, 40_000);
   });
 
   it.each(["`'${n}'`", "`${`'${n}'`}`", "f('`item`')", "f('item/x')", '`${@item.x}`'])('lifts a loop whose literals read no page value of its name: %s', (text) => {
@@ -779,13 +792,17 @@ describe('the lifted JSX shows what the templates say', () => {
     expect(diagnostics).toEqual([{ rule: 'nested-too-deep', message: expect.stringContaining('500'), fragment: `<template ${directive}>` }]);
   });
 
-  it('reads many templates in no time', () => {
-    const start = performance.now();
-    const open = '<template is="if" condition="ok">';
-    for (const body of ['<p '.repeat(10_000), `${open}${'<p '.repeat(10_000)}</template>`, open.repeat(5_000), '</template>'.repeat(20_000), `${open}</template>`.repeat(5_000), `${open.repeat(300)}x${'</template>'.repeat(300)}`, `${open}<p>${'<p></p>'.repeat(20_000)}</p></template>`,
-      `<template is="if" condition="${'('.repeat(10_000)}ok${')'.repeat(10_000)}">x</template>`]) lift(body);
-    expect(performance.now() - start).toBeLessThan(1_000);
-  });
+  const open = '<template is="if" condition="ok">';
+  it.each<[string, (length: number) => string, number]>([
+    ['tags without an end', (n) => '<p '.repeat(n), 16_000],
+    ['tags without an end in a template', (n) => `${open}${'<p '.repeat(n)}</template>`, 16_000],
+    ['templates without an end tag', (n) => open.repeat(n), 16_000],
+    ['end tags alone', (n) => '</template>'.repeat(n), 20_000],
+    ['templates in a row', (n) => `${open}</template>`.repeat(n), 8_000],
+    ['templates in each other', (n) => `${open.repeat(n)}x${'</template>'.repeat(n)}`, 400],
+    ['a template with many elements', (n) => `${open}<p>${'<p></p>'.repeat(n)}</p></template>`, 20_000],
+    ['a condition with many brackets', (n) => `<template is="if" condition="${'('.repeat(n)}ok${')'.repeat(n)}">x</template>`, 16_000],
+  ])('reads %s in steady time', (_name, source, length) => expectSteady(source, length));
 });
 
 describe('round trip: lower, then lift, gives JSX with the same value', () => {
@@ -1001,13 +1018,28 @@ describe('a tag is read as a whole', () => {
     expect(source).toContain(out.diagnostics[0].fragment);
   });
 
-  it('reads long and broken sources in no time', () => {
-    const start = performance.now();
-    const loop = '<template type="for-each" items="a..b"></template>';
-    for (const source of [loop.repeat(5_000), '<p a={'.repeat(20_000), '<p a={'.repeat(12_000) + '}'.repeat(12_000), '<p a={\\"'.repeat(16_000), '<template a={\\"'.repeat(8_000), `${'<p a={\\"'.repeat(16_000)}"`, `${'<template a={\\"'.repeat(16_000)}"`, `<p a={"${'\\"'.repeat(40_000)}}>`, `<template is="if" condition="a${' '.repeat(70_000)}b"></template>`, '<p a="'.repeat(20_001), `<p '"`.repeat(20_000), '<template '.repeat(10_000), '<template "'.repeat(10_001), '<!--'.repeat(20_000), '<p a={"'.repeat(20_001), '\uE000'.repeat(10_000),
-      `<template type="for-each" items="a${' '.repeat(70_000)}b"></template>`, `<b>{{${'a.'.repeat(20_000)}}}</b>`, `<p ${'a '.repeat(20_000)}>`, `<b>{{${'[a,'.repeat(20_000)}}}</b>`]) lift(source);
-    expect(performance.now() - start).toBeLessThan(2_000);
-  });
+  it.each<[string, (length: number) => string, number]>([
+    ["loops that aren't read", (n) => '<template type="for-each" items="a..b"></template>'.repeat(n), 8_000],
+    ['braces without an end', (n) => '<p a={'.repeat(n), 20_000],
+    ['braces in each other', (n) => '<p a={'.repeat(n) + '}'.repeat(n), 16_000],
+    ['escaped quotes without an end', (n) => '<p a={\\"'.repeat(n), 16_000],
+    ['escaped quotes in templates without an end', (n) => '<template a={\\"'.repeat(n), 16_000],
+    ['escaped quotes with an end', (n) => `${'<p a={\\"'.repeat(n)}"`, 16_000],
+    ['escaped quotes in templates with an end', (n) => `${'<template a={\\"'.repeat(n)}"`, 16_000],
+    ['many escaped quotes in one text', (n) => `<p a={"${'\\"'.repeat(n)}}>`, 40_000],
+    ['a condition with many blanks', (n) => `<template is="if" condition="a${' '.repeat(n)}b"></template>`, 70_000],
+    ['a list with many blanks', (n) => `<template type="for-each" items="a${' '.repeat(n)}b"></template>`, 70_000],
+    ['an odd number of double quotes', (n) => '<p a="'.repeat(n + 1), 20_000],
+    ['both kinds of quotes', (n) => `<p '"`.repeat(n), 20_000],
+    ['begun templates', (n) => '<template '.repeat(n), 16_000],
+    ['begun templates with an odd number of quotes', (n) => '<template "'.repeat(n + 1), 16_000],
+    ['begun comments', (n) => '<!--'.repeat(n), 20_000],
+    ['begun texts in braces', (n) => '<p a={"'.repeat(n + 1), 20_000],
+    ['signs for private use', (n) => '\uE000'.repeat(n), 20_000],
+    ['a long path', (n) => `<b>{{${'a.'.repeat(n)}}}</b>`, 20_000],
+    ['many attributes', (n) => `<p ${'a '.repeat(n)}>`, 20_000],
+    ['lists in each other', (n) => `<b>{{${'[a,'.repeat(n)}}}</b>`, 20_000],
+  ])('reads %s in steady time', (_name, source, length) => expectSteady(source, length));
 });
 
 /**
