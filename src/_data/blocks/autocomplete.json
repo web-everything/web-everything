@@ -43,7 +43,8 @@
     {
       "name": "selectedOption",
       "type": "{ value: string; label: string } | null",
-      "description": "Gets the rich, programmatic representation of the committed option; not form-submittable."
+      "readonly": true,
+      "description": "Gets the rich, programmatic representation of the committed option; not form-submittable. Read-only."
     }
   ],
   "element": true,

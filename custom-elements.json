@@ -393,7 +393,8 @@
               "type": {
                 "text": "{ value: string; label: string } | null"
               },
-              "description": "Gets the rich, programmatic representation of the committed option; not form-submittable."
+              "description": "Gets the rich, programmatic representation of the committed option; not form-submittable. Read-only.",
+              "readonly": true
             }
           ],
           "x-webeverything": {
@@ -2684,7 +2685,8 @@
               "type": {
                 "text": "Option[]"
               },
-              "description": "The resolved option set, re-exposed on the component-local `@options` injector context for descendants."
+              "description": "Gets the resolved option set, re-exposed on the component-local `@options` injector context for descendants. The page gives the options with the `options` attribute. Read-only.",
+              "readonly": true
             }
           ],
           "events": [
@@ -6816,6 +6818,7 @@
                 "text": "string | null"
               },
               "description": "Gets the value of the scroll attribute on <we-route-view> ('auto' | 'manual' | 'none'), or null when it has none, which counts as auto. Read-only.",
+              "readonly": true,
               "attribute": "scroll"
             },
             {
@@ -6826,6 +6829,7 @@
                 "text": "string"
               },
               "description": "Gets the value of the base attribute on <we-route-view>, the base path prepended to all route patterns, or an empty text. Read-only.",
+              "readonly": true,
               "attribute": "base"
             },
             {
@@ -6836,6 +6840,7 @@
                 "text": "boolean"
               },
               "description": "Gets whether <we-route-view> has the transition attribute, so that route changes use the View Transitions API. Read-only.",
+              "readonly": true,
               "attribute": "transition"
             },
             {
@@ -6846,6 +6851,7 @@
                 "text": "boolean"
               },
               "description": "Gets whether <we-route-view> has the keep-alive attribute, so that deactivated route content is cached instead of destroyed. Read-only.",
+              "readonly": true,
               "attribute": "keep-alive"
             },
             {
@@ -6864,7 +6870,8 @@
               "type": {
                 "text": "string"
               },
-              "description": "Gets the value of the entry attribute on <we-route-view>, or an empty text. Read-only."
+              "description": "Gets the value of the entry attribute on <we-route-view>, or an empty text. Read-only.",
+              "readonly": true
             },
             {
               "kind": "field",
@@ -6873,7 +6880,8 @@
               "type": {
                 "text": "MatchedRoute | null"
               },
-              "description": "Gets the currently matched and active route on <we-route-view> (null before the first navigation)."
+              "description": "Gets the currently matched and active route on <we-route-view> (null before the first navigation). Read-only.",
+              "readonly": true
             },
             {
               "kind": "field",
@@ -6882,7 +6890,8 @@
               "type": {
                 "text": "Element | null"
               },
-              "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty)."
+              "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty). Read-only.",
+              "readonly": true
             },
             {
               "kind": "field",
@@ -6891,7 +6900,8 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>)."
+              "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>). Read-only.",
+              "readonly": true
             }
           ],
           "x-webeverything": {
@@ -8058,7 +8068,8 @@
               "type": {
                 "text": "string[]"
               },
-              "description": "Gets the list of attribute names to exclude from transfer to the replacement element (defaults to an empty array)."
+              "description": "Gets the list of attribute names to exclude from transfer to the replacement element (defaults to an empty array). Read-only.",
+              "readonly": true
             }
           ],
           "slots": [
