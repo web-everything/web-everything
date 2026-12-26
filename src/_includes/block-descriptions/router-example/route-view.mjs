@@ -1,6 +1,6 @@
 // An example that shows the router's contract. It is not a product: it leaves out what the page only
-// describes, such as links (route:link), the element's other methods and properties, named outlets, error
-// boundaries, nested views, base, keep-alive, view transitions, Resource Actions, the loading state,
+// describes, such as links (route:link), speculation rules, the element's other methods and properties, named outlets, error
+// boundaries, nested views, routes that name a component, base, keep-alive, view transitions, Resource Actions, the loading state,
 // a jump to a part where the CSS asks for smooth scrolling, and browsers without the Navigation API.
 
 // In a project both come from the contexts @routeGuard and @routeLoader.
@@ -18,6 +18,7 @@ const entryOf = (url) => (navigation.currentEntry.url === url.href ? navigation.
 class Visit { count = 0; back = null; }
 
 const report = (...words) => console.error('[router]', ...words);
+const isEmpty = ({ content }) => !content.firstElementChild && !content.textContent.trim(); // a template with nothing to show
 const samePage = (a, b) => a.origin === b.origin && a.pathname === b.pathname && a.search === b.search;
 
 /** The address rules: no scheme or one of these four, and the browser can read it. The warning does not show the address. */
@@ -46,6 +47,8 @@ export class RouteViewElement extends HTMLElement {
   #restart = null; // starts the visit again that has not drawn yet
   #ahead = new Map(); // what was fetched ahead, by path and query
   #off = new AbortController();
+  #drawn = false; // it has drawn a page before
+  #where = null; // where the last visit leads to
 
   connectedCallback() {
     const { signal } = this.#off = new AbortController();
@@ -57,17 +60,22 @@ export class RouteViewElement extends HTMLElement {
     }, { signal });
     // A first load gives no navigate event. It runs the same steps, once the page's own scripts have run.
     const first = new AbortController();
-    const event = { destination: navigation.currentEntry, navigationType: 'push', signal: AbortSignal.any([signal, first.signal]), first };
+    const event = { destination: entryOf(location) ?? { url: location.href }, navigationType: 'push', signal: AbortSignal.any([signal, first.signal]), first };
     this.#latest = event;
     const start = () => {
-      const to = this.#latest === event && this.#match(event);
-      if (to) this.#visit(event, to, new Visit(), {}).catch(reportError);
+      if (this.#latest !== event) return;
+      const to = this.#match(event);
+      // Put back, the person stays in place. If it was moved while a visit was under way, that visit goes on to its place.
+      const where = this.#restart && this.#where.href === location.href ? this.#where : { stays: this.#drawn };
+      if (to) this.#visit(event, to, new Visit(), where).catch(reportError);
+      else this.#clear();
     };
     if (performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart) start(); // added later
     else document.addEventListener('DOMContentLoaded', start, { once: true, signal });
   }
 
-  disconnectedCallback() { this.#off.abort(); this.#throwAway(); }
+  /** The visit under way ends too. It goes on only if the view is put back in the same step. */
+  disconnectedCallback() { this.#latest = {}; this.#off.abort(); this.#throwAway(); queueMicrotask(() => { if (!this.isConnected) this.#restart = null; }); }
 
   #match(event) {
     const url = new URL(event.destination.url);
@@ -82,16 +90,15 @@ export class RouteViewElement extends HTMLElement {
     return null;
   }
 
-  /** The routes as the page writes them. One that is empty or cannot be read is reported and left out. */
+  /** The routes as the page writes them. One that cannot be read, or has neither content nor a guard, is reported and left out. */
   #definitions() {
     return [...this.querySelectorAll(':scope > template[route]')].flatMap((template) => {
       const value = (name) => template.getAttribute(name) ?? undefined;
-      const path = value('route');
-      const guard = value('route:guard');
+      const [path, guard] = [value('route'), value('route:guard')];
       let pattern;
       try { pattern = path && new URLPattern({ pathname: path }); } catch { /* reported below */ }
-      if (pattern) return { pattern, template, guard, guardLeave: value('route:guard-leave'), loader: value('route:loader'), isErrorBoundary: false };
-      report(`the route "${path}" cannot be read`, guard === undefined ? '' : `and its guard "${guard}" protects nothing`);
+      if (pattern && (guard !== undefined || !isEmpty(template))) return { pattern, template, guard, guardLeave: value('route:guard-leave'), loader: value('route:loader'), isErrorBoundary: false };
+      report(`the route "${path}" ${pattern ? 'has nothing to show' : 'cannot be read'}`, guard === undefined ? '' : `and its guard "${guard}" protects nothing`);
       return [];
     });
   }
@@ -99,8 +106,8 @@ export class RouteViewElement extends HTMLElement {
   /** The function that a route names, or undefined when it names none. A name without a function gives the fallback. */
   #named(functions, name, attribute, fallback) {
     if (name === undefined) return undefined;
-    if (Object.hasOwn(functions, name) && typeof functions[name] === 'function') return functions[name];
-    report(`nothing is registered for ${attribute}="${name}"`);
+    if (name && Object.hasOwn(functions, name) && typeof functions[name] === 'function') return functions[name];
+    report(`no function is registered for ${attribute}="${name}"`);
     return fallback;
   }
 
@@ -111,12 +118,10 @@ export class RouteViewElement extends HTMLElement {
     this.#latest = event;
     const to = this.#match(event);
     if (!to) return;
-    const { url } = to.target;
-    const type = event.navigationType;
+    const { url, navigationType: type } = to.target;
     const own = event.info instanceof Visit;
     const visit = own ? event.info : new Visit();
-    const shown = this.#shown;
-    const left = shown?.target.url;
+    const [shown, left] = [this.#shown, this.#shown?.target.url];
 
     // The place is kept with the page, and with its history entry as long as that holds this page.
     if (shown && !this.#moved) {
@@ -127,13 +132,9 @@ export class RouteViewElement extends HTMLElement {
     // A move that changes only the '#' part of the page shown is no navigation of the router: no guard, no loader, no
     // drawing. The browser scrolls and sets the focus. (It is a visit while another one is still under way.)
     const inside = type === 'traverse' ? event.hashChange : event.destination.sameDocument;
-    if (inside && shown && !this.#restart && samePage(url, left)) {
-      this.#latest = { part: to.target };
-      return;
-    }
+    if (inside && shown && !this.#restart && samePage(url, left)) { this.#latest = { part: to.target }; return; }
 
-    // The leave guard answers at once, before the address changes. It is asked about the first destination
-    // only, and not when nothing could hold the person.
+    // The leave guard is asked before the address changes, about the first destination only, and only if it can hold the person.
     const leave = own || !event.cancelable ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
     if (leave) {
       const answer = leave(to.target, shown.target);
@@ -145,6 +146,7 @@ export class RouteViewElement extends HTMLElement {
         if (address) { visit.count += 1; navigation.navigate(address, { info: visit }); }
         return;
       }
+      this.#latest.first?.abort(); // the guard has moved the view in the page
     }
 
     // On a reload, on a filter (only the query changes) and on the way back the person stays in place.
@@ -159,7 +161,7 @@ export class RouteViewElement extends HTMLElement {
       handler: async () => {
         if (type === 'traverse') this.#moved = true;
         if (type === 'reload') this.#throwAway();
-        await this.#visit(event, to, visit, { stays, place }).finally(() => { if (this.#latest === event) this.#stay(); });
+        await this.#visit(event, to, visit, { stays, place, goes: true }).finally(() => { if (this.#latest === event) this.#stay(); });
       },
     });
   }
@@ -173,18 +175,21 @@ export class RouteViewElement extends HTMLElement {
 
   /** Runs the steps. clearPrefetched() starts them again; what an earlier start still brings no longer counts. */
   #visit(event, to, visit, where) {
+    this.#where = { ...where, href: to.target.url.href };
     return new Promise((resolve, reject) => {
-      event.signal.addEventListener('abort', resolve);
+      const ends = AbortSignal.any([event.signal, this.#off.signal]); // a newer visit, or the view is taken out
+      if (ends.aborted) { resolve(); return; }
+      ends.addEventListener('abort', resolve);
       let run;
       const start = () => {
         run?.abort();
         run = new AbortController();
-        const signal = AbortSignal.any([event.signal, run.signal]);
+        const signal = AbortSignal.any([ends, run.signal]);
         const end = (settle) => (value) => { if (!signal.aborted) { this.#restart = null; settle(value); } };
         this.#steps(event, to, visit, where, signal).then(end(resolve), end(reject));
       };
       this.#restart = () => {
-        if (event.signal.aborted) return;
+        if (ends.aborted) return;
         visit.count += 1;
         if (visit.count <= limit) { start(); return; }
         run.abort();
@@ -198,9 +203,10 @@ export class RouteViewElement extends HTMLElement {
 
   async #steps(event, to, visit, where, signal) {
     const { definition, target } = to;
+    const empty = isEmpty(definition.template);
+    if (empty) report(`the route "${definition.pattern.pathname}" has nothing to show`);
     const enter = this.#named(guards, definition.guard, 'route:guard', () => false);
-    // If the guard throws, nothing new is shown and the navigation fails.
-    const answer = enter ? await enter(target, (this.#shown ?? visit.back)?.target ?? null) : true;
+    const answer = enter ? await enter(target, (this.#shown ?? visit.back)?.target ?? null) : true; // if it throws, the navigation fails
     if (signal.aborted) return; // overtaken
     if (answer !== true) { // only true lets a person in
       const address = addressFrom(answer, target.url);
@@ -209,6 +215,7 @@ export class RouteViewElement extends HTMLElement {
       this.#refuse(to, visit);
       return;
     }
+    if (empty) { this.#clear(); return; }
 
     // A fresh result that was fetched ahead takes the loader's place. A fetch that failed counts as nothing.
     const loader = this.#named(loaders, definition.loader, 'route:loader');
@@ -227,20 +234,15 @@ export class RouteViewElement extends HTMLElement {
     }
     this.#ahead.delete(target.path + target.url.search); // it counts for one visit
 
-    const from = this.#shown?.target ?? null;
-    const moves = this.#moves;
+    const [from, moves] = [this.#shown?.target ?? null, this.#moves];
     const place = moves ? where.place : null;
     this.#draw(to, result, place);
-    if (!place && !where.stays) this.#toStart(event, target.url, moves);
+    if (!place && !where.stays && (where.goes || target.hash)) this.#toStart(event, target.url, moves);
     this.#send('route-change', { from, to: target, matched });
     // An old place comes after route-change: what the page draws then is there. Not if a listener has navigated on.
-    if (place && !signal.aborted) {
-      scrollTo({ left: place[0], top: place[1], behavior: 'instant' });
-      this.#moved = false;
-    }
+    if (place && !signal.aborted) { scrollTo({ left: place[0], top: place[1], behavior: 'instant' }); this.#moved = false; }
     loaded(result?.data);
-    // Last, so that a listener may navigate at once.
-    if (result && 'error' in result) this.#send('route-error', { route: matched, error: result.error });
+    if (result && 'error' in result) this.#send('route-error', { route: matched, error: result.error }); // last: a listener may navigate
   }
 
   #send(type, detail) { this.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true, detail })); }
@@ -255,6 +257,7 @@ export class RouteViewElement extends HTMLElement {
     this.route = { params, data: result?.data, error: result?.error ?? null, path, query, state }; // hash: see #hold
     this.#shown = { definition, state, place: place ?? [scrollX, scrollY] };
     this.#hold(target);
+    this.#drawn = true;
     this.#moved = !!place; // until the page is in that place
     this.#restart = null;
   }
@@ -270,13 +273,16 @@ export class RouteViewElement extends HTMLElement {
   /** Back to the page shown before, once: no page is current until one is shown, so a second refusal finds none. */
   #refuse(to, visit) {
     const shown = this.#shown;
-    this.#shown = this.#restart = null;
-    if (!shown || samePage(shown.target.url, to.target.url)) {
-      this.#nodes.splice(0).forEach((node) => node.remove());
-      return;
-    }
+    if (!shown || samePage(shown.target.url, to.target.url)) { this.#clear(); return; }
+    this.#shown = this.#restart = this.route = null;
     visit.back = shown;
     navigation.navigate(shown.target.url.href, { info: visit, state: shown.state });
+  }
+
+  /** Nothing is shown, and no page is current. */
+  #clear() {
+    this.#shown = this.#restart = this.route = null;
+    this.#nodes.splice(0).forEach((node) => node.remove());
   }
 
   /** The router moves the page, unless the page says that it does so itself. */
@@ -288,7 +294,6 @@ export class RouteViewElement extends HTMLElement {
 
   /** The top of a new page, or the part that the address names. */
   #toStart(event, url, moves) {
-    if (event.first && !url.hash) return;
     if (event.navigationType !== 'traverse') {
       let name = url.hash.slice(1);
       try { name = decodeURIComponent(name); } catch { /* taken as it is written */ }
@@ -317,7 +322,7 @@ export class RouteViewElement extends HTMLElement {
 
   /** What a link with route:prefetch does. The loader of a guarded route is not run ahead. */
   prefetch(address) {
-    if (!address.trim() || !allowed(address)) return;
+    if (!this.isConnected || !address.trim() || !allowed(address)) return;
     const url = new URL(address, document.baseURI);
     const to = url.origin === location.origin && this.#match({ destination: { url: url.href } }); // not for another site
     const loader = to && to.definition.guard === undefined && this.#named(loaders, to.definition.loader, 'route:loader');
@@ -332,10 +337,7 @@ export class RouteViewElement extends HTMLElement {
     this.#ahead.set(path + url.search, ahead);
   }
 
-  #throwAway() {
-    this.#ahead.forEach((ahead) => ahead.run.abort());
-    this.#ahead.clear();
-  }
+  #throwAway() { this.#ahead.forEach((ahead) => ahead.run.abort()); this.#ahead.clear(); }
 
   clearPrefetched() { this.#throwAway(); this.#restart?.(); }
 }

@@ -47,8 +47,8 @@
       document.addEventListener(type, () => t.events.push([type, t.views()[0], Math.round(scrollY)]));
     }
     document.addEventListener('route-change', ({ detail }) => t.states.push(detail.to.state));
-    // A second view, when the address asks for it.
-    if (sessionStorage.getItem('two')) document.body.append(document.getElementById('main').cloneNode(true));
+    // A second view, when the spec asks for it.
+    if (window.two) document.body.append(document.getElementById('main').cloneNode(true));
     window.prepare?.(t);
     customElements.define('route-view', RouteViewElement);
   </script>

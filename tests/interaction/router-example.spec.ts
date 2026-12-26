@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test as base, type Page } from '@playwright/test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -8,16 +8,39 @@ const FIXTURE = 'tests/interaction/fixtures/router-example.html';
 const EXAMPLE = 'src/_includes/block-descriptions/router-example';
 
 const errors = new WeakMap<Page, string[]>();
+/** What a tab's addresses give now, and how often a document was asked for. With `held` the browser stays on the page it has. */
+const served = new WeakMap<Page, { body: string; count: number; held: boolean }>();
 
-async function open(page: Page, address = '/app/a', { two = false, alone = false, css = '' } = {}) {
-  const found: string[] = [];
-  errors.set(page, found);
-  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && /^\[router\]/i.test(message.text())) found.push(message.text()); });
-  const body = readFileSync(FIXTURE, 'utf8').replace('</style>', `${css}</style>`);
-  await page.route((url) => url.pathname.startsWith('/app/') || ['/', '/login'].includes(url.pathname), (route) => route.fulfill({ contentType: 'text/html', body }));
-  if (two) await page.addInitScript(() => sessionStorage.setItem('two', 'yes'));
+/** Prepares a tab, once. */
+async function prepare(page: Page) {
+  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && /^\[router\]/i.test(message.text())) errors.get(page)!.push(message.text()); });
+  await page.route((url) => url.pathname.startsWith('/app/') || ['/', '/login'].includes(url.pathname), (route) => {
+    const now = served.get(page)!;
+    now.count += 1;
+    return route.fulfill(now.held ? { status: 204 } : { contentType: 'text/html', body: now.body });
+  });
+  return page;
+}
+
+// The tests of a worker share one tab, since a new one costs as much as most tests. open() gives each test a new
+// document, so only the tab's history is left of the test before. A red test ends the worker, and its tab with it.
+let shared: Page | undefined;
+const test = base.extend({
+  page: async ({ browser, baseURL }, use) => {
+    shared ??= await prepare(await (await browser.newContext({ baseURL })).newPage());
+    await use(shared);
+  },
+});
+
+/** Another tab beside it, for one test, which closes it. */
+const beside = async (page: Page) => prepare(await page.context().newPage());
+
+/** `first` runs in each document of this test, before the page's own scripts. */
+async function open(page: Page, address = '/app/a', { two = false, alone = false, css = '', first = () => {} } = {}) {
+  const scripts = [first];
+  if (two) scripts.push(() => { (window as any).two = true; });
   if (alone) { // the browser does not bring the place back by itself, so that only the router's part is seen
-    await page.addInitScript(() => {
+    scripts.push(() => {
       const called = new WeakSet();
       (window as any).NavigateEvent.prototype.scroll = function scroll() {
         if (called.has(this)) throw new DOMException('Called twice', 'InvalidStateError');
@@ -25,9 +48,18 @@ async function open(page: Page, address = '/app/a', { two = false, alone = false
       };
     });
   }
+  const head = `${css}</style><script>${scripts.map((script) => `(${script})();`).join('\n')}</script>`;
+  served.set(page, { body: readFileSync(FIXTURE, 'utf8').replace('</style>', () => head), count: 0, held: false });
+  errors.set(page, []);
+  if (address.includes('#')) await page.goto('about:blank'); // at the same address, a '#' alone gives no new document
   await page.goto(address);
   await page.waitForFunction(() => 't' in window && !!customElements.get('route-view'));
 }
+
+/** Asks again soon: most answers are there within a few milliseconds. */
+const poll = <T>(ask: () => T | Promise<T>, message?: string) => expect.poll(ask, { message, intervals: [5, 10, 20, 40, 80] });
+/** Lets the page do all that it can do now: some turns of its event loop, not a length of time. */
+const settled = (page: Page) => page.evaluate(async () => { for (let turn = 0; turn < 8; turn += 1) await new Promise((next) => { setTimeout(next); }); });
 
 /**
  * Runs a navigation and waits for its end. Gives 'done' or the error's text. It listens to the events, because
@@ -55,7 +87,7 @@ const set = (page: Page, name: string, code: string) => page.evaluate(([key, tex
 const answer = (page: Page, index: number, value: unknown) => page.evaluate(([at, what]) => { (window as any).t.open[at as number].resolve(what); }, [index, value] as const);
 const scroll = async (page: Page, top: number) => {
   await page.evaluate((to) => scrollTo({ top: to, behavior: 'instant' }), top);
-  await expect.poll(() => place(page)).toBe(top);
+  await poll(() => place(page)).toBe(top);
 };
 const place = (page: Page) => page.evaluate(() => Math.round(scrollY));
 const read = (page: Page, name: string) => page.evaluate((key) => (window as any).t[key], name);
@@ -63,8 +95,8 @@ const views = (page: Page) => page.evaluate(() => (window as any).t.views());
 const path = (page: Page) => page.evaluate(() => location.pathname + location.search + location.hash);
 /** The state of the page that is shown, as route-change gives it. */
 const state = (page: Page) => page.evaluate(() => (window as any).t.states.at(-1));
-const waiting = (page: Page, count: number) => expect.poll(() => page.evaluate(() => (window as any).t.open.length)).toBe(count);
-const shows = async (page: Page, ...names: string[]) => { await expect.poll(() => views(page)).toEqual(names); };
+const waiting = (page: Page, count: number) => poll(() => page.evaluate(() => (window as any).t.open.length)).toBe(count);
+const shows = async (page: Page, ...names: string[]) => { await poll(() => views(page)).toEqual(names); };
 const ahead = (page: Page, address: string) => page.evaluate((to) => (document.querySelector('route-view') as any).prefetch(to), address);
 const clear = (page: Page) => page.evaluate(() => (document.querySelector('route-view') as any).clearPrefetched());
 const add = (page: Page, html: string) => page.evaluate((text) => { document.querySelector('route-view')!.insertAdjacentHTML('beforeend', text); }, html);
@@ -87,7 +119,7 @@ test('the page can show the files as they are', () => {
 test('routes that cannot be read are reported and left out, with the guard they name', async ({ page }) => {
   await open(page);
   await shows(page, 'a');
-  await add(page, '<template route=""></template><template route="/app/(" route:guard="asked"></template><template route="/app/last"><h1>last</h1></template>');
+  await add(page, '<template route=""><h1>x</h1></template><template route="/app/(" route:guard="asked"><h1>x</h1></template><template route="/app/last"><h1>last</h1></template>');
   await go(page, '/app/last');
   await shows(page, 'last');
   expect(errors.get(page)!.length).toBe(2);
@@ -95,8 +127,7 @@ test('routes that cannot be read are reported and left out, with the guard they 
 });
 
 test('the first load waits for the scripts of the page; a view added later starts, one taken away stops', async ({ page }) => {
-  await page.addInitScript(() => { (window as any).prepare = (t: any) => { t.answer = () => false; document.addEventListener('DOMContentLoaded', () => { t.answer = () => true; }); }; });
-  await open(page, '/app/asked');
+  await open(page, '/app/asked', { first: () => { (window as any).prepare = (t: any) => { t.answer = () => false; document.addEventListener('DOMContentLoaded', () => { t.answer = () => true; }); }; } });
   await shows(page, 'asked');
   await page.evaluate(() => {
     const view = document.querySelector('route-view')!;
@@ -122,6 +153,7 @@ test('a form sent with POST and a download go their normal way', async ({ page }
   const sent = page.waitForRequest((request) => request.method() === 'POST');
   await page.evaluate(() => { setTimeout(() => document.querySelector('form')!.requestSubmit()); });
   expect((await sent).postData()).toBe('x=1');
+  await page.waitForURL('**/app/b');
 });
 
 test.describe("a move that changes only the '#' part", () => {
@@ -137,7 +169,7 @@ test.describe("a move that changes only the '#' part", () => {
     };
     for (let times = 1; times <= 2; times += 1) { // the same link twice
       await page.evaluate(() => document.querySelector<HTMLElement>('a[href="#part"]')!.click());
-      await expect.poll(() => place(page)).toBeGreaterThan(1000);
+      await poll(() => place(page)).toBeGreaterThan(1000);
       await nothing();
       await scroll(page, 200);
     }
@@ -168,7 +200,7 @@ test.describe("a move that changes only the '#' part", () => {
     await go(page, '/app/b');
     await step(page, -2);
     await shows(page, 'part');
-    await expect.poll(() => place(page)).toBe(300);
+    await poll(() => place(page)).toBe(300);
   });
 
   test('counts for the way back, for the state and for the place', async ({ page }) => {
@@ -179,9 +211,9 @@ test.describe("a move that changes only the '#' part", () => {
     await scroll(page, 900);
     await set(page, 'answer', '() => false');
     await go(page, '/app/asked');
-    await expect.poll(() => path(page)).toBe('/app/a#x');
-    await expect.poll(() => state(page)).toEqual({ n: 1 });
-    await expect.poll(() => place(page)).toBe(900);
+    await poll(() => path(page)).toBe('/app/a#x');
+    await poll(() => state(page)).toEqual({ n: 1 });
+    await poll(() => place(page)).toBe(900);
   });
 
   test('is a visit while another one is under way, and so is another address that the page writes itself', async ({ page }) => {
@@ -193,7 +225,7 @@ test.describe("a move that changes only the '#' part", () => {
     await start(page, '/app/asked#x');
     await waiting(page, 2);
     await answer(page, 1, true);
-    await expect.poll(async () => (await read(page, 'events')).length).toBe(2);
+    await poll(async () => (await read(page, 'events')).length).toBe(2);
     await page.evaluate(() => history.pushState(null, '', '/app/b'));
     await shows(page, 'b');
   });
@@ -208,7 +240,7 @@ test('an address that the address rules refuse is not followed, and the warning 
   const refused = ['javascript:document.title="secret"', ' java\nscript:"secret"', 'DATA:text/html,secret', 'blob:secret', 'http://', 'https://[secret'];
   const router = (how: string, address: string) => page.evaluate(async ([name, to]) => { (document.querySelector('route-view') as any)[name](to); }, [how, address]); // nobody looks at the promises
   for (const how of ['navigate', 'prefetch']) for (const address of [...refused, '', ' ']) await router(how, address); // an empty one in silence
-  await expect.poll(() => errors.get(page)!.length).toBe(12);
+  await poll(() => errors.get(page)!.length).toBe(12);
   expect(errors.get(page)!.join()).not.toContain('secret');
   expect(await page.evaluate(() => [location.pathname, document.title, (window as any).before === document.querySelector('h1')])).toEqual(['/app/a', 'Router example', true]);
   expect(await page.evaluate(async () => {
@@ -227,13 +259,13 @@ test('an address that the address rules refuse is not followed, and the warning 
   await page.evaluate(() => { (document.querySelector('route-view') as any).navigate('/app/b?at=1:2', { state: { n: 1 } }); }); // no scheme
   await shows(page, 'b');
   expect(await state(page)).toEqual({ n: 1 });
-  await router('navigate', `\n ht\ntp${(await page.evaluate(() => location.origin)).slice(4)}/app/a`); // read as the browser reads it
+  await router('navigate', `\n HT\ntP${(await page.evaluate(() => location.origin)).slice(4)}/app/a`); // read as the browser reads it
   await shows(page, 'a');
-  const entries = () => page.evaluate(() => history.length);
-  const before = await entries();
+  const entry = () => page.evaluate(() => (window as any).navigation.currentEntry.key); // a replace keeps it
+  const before = await entry();
   await page.evaluate(() => { (document.querySelector('route-view') as any).navigate('/app/b', { replace: true }); });
   await shows(page, 'b');
-  expect(await entries()).toBe(before);
+  expect(await entry()).toBe(before);
 });
 
 test('a guard that answers with a refused address counts as a no', async ({ page }) => {
@@ -245,8 +277,8 @@ test('a guard that answers with a refused address counts as a no', async ({ page
   await set(page, 'leave', '() => true');
   await set(page, 'answer', '() => "javascript:secret"');
   await start(page, '/app/asked');
-  await expect.poll(() => errors.get(page)!.length).toBe(2);
-  await expect.poll(() => path(page)).toBe('/app/leave');
+  await poll(() => errors.get(page)!.length).toBe(2);
+  await poll(() => path(page)).toBe('/app/leave');
   await shows(page, 'leave');
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
@@ -265,7 +297,8 @@ test('no message shows a query or a login', async ({ page }) => {
   });
   for (const query of ['plain&secret', 'same&secret']) await go(page, `/app/asked?${query}`);
   await start(page, '/app/asked?secret');
-  await page.waitForTimeout(100);
+  // For an address with a login Chromium loads a new document; in WebKit the router goes on, up to the limit.
+  await page.waitForFunction(() => { const { t } = window as any; return document.readyState === 'complete' && (t?.asked[0]?.[1] === null || t?.count > 20); });
   expect(errors.get(page)!.length).toBeGreaterThan(1);
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
@@ -282,7 +315,7 @@ test.describe('enter guards', () => {
       const before = errors.get(page)!.length;
       await set(page, 'answer', code);
       await go(page, '/app/asked?y=1');
-      await expect.poll(() => path(page), code).toBe('/app/a');
+      await poll(() => path(page), code).toBe('/app/a');
       await shows(page, 'a');
       expect(errors.get(page)!.length, code).toBe(before + 1);
     }
@@ -294,8 +327,8 @@ test.describe('enter guards', () => {
     await scroll(page, 700);
     await set(page, 'answer', '() => false');
     await go(page, '/app/asked');
-    await expect.poll(() => path(page)).toBe('/app/b?q=1#x');
-    await expect.poll(() => state(page)).toEqual({ n: 1 });
+    await poll(() => path(page)).toBe('/app/b?q=1#x');
+    await poll(() => state(page)).toEqual({ n: 1 });
     await shows(page, 'b');
     expect(await place(page)).toBe(700);
     expect(errors.get(page)).toEqual([]);
@@ -306,20 +339,20 @@ test.describe('enter guards', () => {
     await shows(page, 'asked');
     await set(page, 'answer', '(to) => to.query.get("q") === "one"');
     await go(page, '/app/asked?q=two');
-    await expect.poll(() => path(page)).toBe('/app/asked?q=one');
+    await poll(() => path(page)).toBe('/app/asked?q=one');
     await shows(page, 'asked');
-    expect((await read(page, 'asked')).at(-1)).toEqual(['/app/asked?q=one', '/app/asked']); // the guard still gets where the person was
+    await poll(async () => (await read(page, 'asked')).at(-1)).toEqual(['/app/asked?q=one', '/app/asked']); // the guard still gets where the person was
   });
 
   test('on a first load a refusal shows nothing; a second refusal in a row clears the view', async ({ page }) => {
     await open(page, '/app/missing');
-    await expect.poll(() => errors.get(page)!.length).toBe(1);
+    await poll(() => errors.get(page)!.length).toBe(1);
     await shows(page, '');
     await go(page, '/app/asked');
     await shows(page, 'asked');
     await set(page, 'answer', '() => false');
     await go(page, '/app/missing');
-    await expect.poll(() => path(page)).toBe('/app/asked');
+    await poll(() => path(page)).toBe('/app/asked');
     await shows(page, '');
   });
 
@@ -329,7 +362,7 @@ test.describe('enter guards', () => {
     await set(page, 'answer', '(to) => (to.path === "/app/asked" ? "/app/missing" : false)');
     await start(page, '/app/missing');
     await shows(page, '');
-    await page.waitForTimeout(50);
+    await settled(page);
     expect((await read(page, 'asked')).length).toBe(2);
   });
 
@@ -337,8 +370,8 @@ test.describe('enter guards', () => {
     await open(page);
     await add(page, '<template route="/app/odd" route:guard="toString"><h1>odd</h1></template>');
     await start(page, '/app/odd');
-    await expect.poll(() => errors.get(page)!.length).toBe(1);
-    await expect.poll(() => path(page)).toBe('/app/a');
+    await poll(() => errors.get(page)!.length).toBe(1);
+    await poll(() => path(page)).toBe('/app/a');
   });
 
   /** Puts a value that is no function under a name. */
@@ -346,31 +379,117 @@ test.describe('enter guards', () => {
     (await import(file as string))[list as string][key as string] = what;
   }, [kind, name, value, `/${EXAMPLE}/route-view.mjs`] as const);
 
-  for (const value of [undefined, null, false, 'text']) {
-    test(`a name with ${value} under it counts as a missing guard`, async ({ page }) => {
-      await open(page);
-      await shows(page, 'a');
-      await add(page, '<template route="/app/odd" route:guard="odd"><h1>odd</h1></template>');
+  const noFunctions = [undefined, null, false, 'text'];
+
+  test('a name with something else than a function under it counts as a missing guard', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await add(page, '<template route="/app/odd" route:guard="odd"><h1>odd</h1></template>');
+    for (const [index, value] of noFunctions.entries()) {
       await register(page, 'guards', 'odd', value);
       await start(page, '/app/odd');
-      await expect.poll(() => errors.get(page)!.length).toBe(1);
-      expect(errors.get(page)![0]).toContain('route:guard="odd"');
-      await expect.poll(() => path(page)).toBe('/app/a');
-      await expect.poll(async () => (await read(page, 'events')).map(([, shown]: string[]) => shown)).toEqual(['a', 'a']); // never 'odd'
-    });
+      await poll(() => errors.get(page)!.length, String(value)).toBe(index + 1);
+      expect(errors.get(page)![index]).toContain('route:guard="odd"');
+      await poll(() => path(page)).toBe('/app/a');
+      await poll(async () => (await read(page, 'events')).map(([, shown]: string[]) => shown), String(value)).toEqual(Array(index + 2).fill('a')); // never 'odd'
+    }
+  });
 
-    test(`a name with ${value} under it counts as a missing leave guard or loader`, async ({ page }) => {
-      await open(page);
+  test('a name with something else than a function under it counts as a missing leave guard or loader', async ({ page }) => {
+    await open(page);
+    for (const [index, value] of noFunctions.entries()) {
       await go(page, '/app/leave');
       await register(page, 'guards', 'leave', value);
       await register(page, 'loaders', 'load', value);
       await go(page, '/app/loaded');
       await shows(page, 'loaded');
-      expect(errors.get(page)!.length).toBe(2);
-      expect(errors.get(page)![0]).toContain('route:guard-leave="leave"');
-      expect(errors.get(page)![1]).toContain('route:loader="load"');
-    });
-  }
+      expect(errors.get(page)!.length, String(value)).toBe(2 * index + 2);
+      expect(errors.get(page)![2 * index]).toContain('route:guard-leave="leave"');
+      expect(errors.get(page)![2 * index + 1]).toContain('route:loader="load"');
+    }
+  });
+
+  test('an empty name counts as missing for a guard, a leave guard and a loader, whatever is registered under it', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await page.evaluate(async (file) => {
+      const { t } = window as any;
+      const { guards, loaders } = await import(file);
+      guards[''] = () => { t.loads.push('guard'); return true; };
+      loaders[''] = () => { t.loads.push('loader'); };
+    }, `/${EXAMPLE}/route-view.mjs`);
+    await add(page, '<template route="/app/blank" route:guard="" route:loader="load"><h1>blank</h1></template><template route="/app/names" route:guard-leave="" route:loader=""><h1>names</h1></template>');
+    await ahead(page, '/app/blank');
+    await ahead(page, '/app/names');
+    expect(errors.get(page)!.splice(0).length).toBe(1); // the loader
+    await start(page, '/app/blank');
+    await poll(() => errors.get(page)!.length).toBe(1);
+    await poll(() => path(page)).toBe('/app/a');
+    await poll(async () => (await read(page, 'events')).map(([, shown]: string[]) => shown)).toEqual(['a', 'a']); // never 'blank'
+    await go(page, '/app/names');
+    await shows(page, 'names');
+    await go(page, '/app/a');
+    await shows(page, 'a');
+    expect([errors.get(page)!.length, await read(page, 'loads')]).toEqual([3, []]);
+  });
+
+  test('a route with nothing to show is reported: left out without a guard, else asked, and it clears the view', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await add(page, `<template route="/app/none" route:loader="load"></template><template route="/app/none"><h1>later</h1></template>
+      <template route="/app/held" route:guard="asked" route:guard-leave="leave" route:loader="load"> <!-- nothing --> </template><template route="/app/held"><h1>later</h1></template>`);
+    await go(page, '/app/none');
+    await shows(page, 'later');
+    expect(errors.get(page)![0]).toContain('"/app/none"');
+    await go(page, '/app/a');
+    await shows(page, 'a');
+    const events = (await read(page, 'events')).length;
+
+    await set(page, 'answer', '() => false');
+    let before = errors.get(page)!.length;
+    await go(page, '/app/held');
+    await poll(() => path(page)).toBe('/app/a');
+    await shows(page, 'a');
+    await poll(async () => (await read(page, 'events')).length).toBe(events + 1); // the way back
+    expect(errors.get(page)!.slice(before).filter((text) => text.includes('"/app/held"')).length).toBe(1);
+
+    await go(page, '/app/leave'); // a page with a leave guard
+    await shows(page, 'leave');
+    await set(page, 'answer', '() => true');
+    before = errors.get(page)!.length;
+    expect(await go(page, '/app/held')).toBe('done');
+    expect([await views(page), await path(page)]).toEqual([[''], '/app/held']);
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route)).toBe(null);
+    expect(errors.get(page)!.slice(before).filter((text) => text.includes('"/app/held"')).length).toBe(1);
+    expect([(await read(page, 'asked')).length, await read(page, 'loads'), (await read(page, 'events')).length]).toEqual([2, [], events + 2]);
+    await set(page, 'leave', '() => { t.loads.push("leave"); return true; }');
+    await go(page, '/app/a');
+    await shows(page, 'a');
+    expect(await read(page, 'loads')).toEqual([]); // nothing was current, so there is nothing to leave
+  });
+
+  test('no route is current on the way back after a refusal', async ({ page }) => {
+    await open(page, '/app/asked');
+    await shows(page, 'asked');
+    await set(page, 'answer', 't.wait');
+    await start(page, '/app/missing');
+    await waiting(page, 1); // the page to go back to asks its guard
+    const route = () => page.evaluate(() => (document.querySelector('route-view') as any).route?.path ?? null);
+    expect(await route()).toBe(null);
+    await answer(page, 0, true);
+    await poll(route).toBe('/app/asked');
+  });
+
+  test('a template with only text, or with an element without text, has something to show', async ({ page }) => {
+    await open(page);
+    await add(page, '<template route="/app/text">only text</template><template route="/app/element"><hr></template>');
+    const shown = () => page.evaluate(() => [document.querySelector('route-view')!.lastChild!.nodeName, (document.querySelector('route-view') as any).route.path]);
+    await go(page, '/app/text');
+    expect(await shown()).toEqual(['#text', '/app/text']);
+    await go(page, '/app/element');
+    expect(await shown()).toEqual(['HR', '/app/element']);
+    expect(errors.get(page)).toEqual([]);
+  });
 
   test('a guard that throws leaves the old page and fails the navigation', async ({ page }) => {
     await open(page);
@@ -390,13 +509,13 @@ test.describe('enter guards', () => {
     await waiting(page, 1);
     await page.evaluate(() => (window as any).navigation.updateCurrentEntry({ state: { of: 'pending' } }));
     await answer(page, 0, false);
-    await expect.poll(() => path(page)).toBe('/app/b');
-    await expect.poll(() => state(page)).toEqual({ of: 'b' });
+    await poll(() => path(page)).toBe('/app/b');
+    await poll(() => state(page)).toEqual({ of: 'b' });
     await page.evaluate(() => (window as any).navigation.updateCurrentEntry({ state: { of: 'b', more: 1 } }));
     await set(page, 'answer', '() => false');
     await go(page, '/app/asked');
-    await expect.poll(() => path(page)).toBe('/app/b');
-    await expect.poll(() => state(page)).toEqual({ of: 'b', more: 1 });
+    await poll(() => path(page)).toBe('/app/b');
+    await poll(() => state(page)).toEqual({ of: 'b', more: 1 });
   });
 });
 
@@ -405,7 +524,7 @@ test.describe('redirects', () => {
     await open(page);
     await set(page, 'answer', '() => "b?from=guard"');
     await go(page, '/app/asked');
-    await expect.poll(() => path(page)).toBe('/app/b?from=guard');
+    await poll(() => path(page)).toBe('/app/b?from=guard');
     await shows(page, 'b');
   });
 
@@ -414,7 +533,7 @@ test.describe('redirects', () => {
     await page.evaluate(() => { const base = document.createElement('base'); base.href = '/app/deep/x/'; document.head.append(base); });
     await set(page, 'answer', '() => "../../b"');
     await start(page, '/app/asked');
-    await expect.poll(() => path(page)).toBe('/app/b');
+    await poll(() => path(page)).toBe('/app/b');
   });
 
   test('before and after a refusal count together', async ({ page }) => {
@@ -423,7 +542,8 @@ test.describe('redirects', () => {
     await set(page, 'answer', '(to) => { const n = Number(to.query.get("n")); return n === 12 ? false : "/app/asked?n=" + (n + 1); }');
     await start(page, '/app/asked?n=0');
     await shows(page, '');
-    await page.waitForTimeout(50);
+    await poll(async () => (await read(page, 'asked')).length).toBe(1 + 13 + 9);
+    await settled(page);
     expect((await read(page, 'asked')).length).toBe(1 + 13 + 9);
   });
 
@@ -433,8 +553,8 @@ test.describe('redirects', () => {
     await set(page, 'answer', '(to) => "/app/asked?n=" + (Number(to.query.get("n")) + 1)');
     for (const times of [1, 2]) {
       await go(page, '/app/asked?n=0');
-      await expect.poll(() => errors.get(page)!.length).toBe(times);
-      await expect.poll(() => path(page)).toBe('/app/a');
+      await poll(() => errors.get(page)!.length).toBe(times);
+      await poll(() => path(page)).toBe('/app/a');
       await shows(page, 'a');
       expect(await page.evaluate(() => (window as any).t.asked.length)).toBe(21 * times);
     }
@@ -449,7 +569,7 @@ test.describe('leave guards', () => {
     await set(page, 'leave', '() => "/app/asked?n=0"');
     await page.evaluate(() => { const { t } = window as any; let n = 0; t.answer = () => { n += 1; return `/app/asked?n=${n}`; }; });
     await start(page, '/app/a');
-    await expect.poll(() => errors.get(page)!.length).toBe(1);
+    await poll(() => errors.get(page)!.length).toBe(1);
     expect((await read(page, 'asked')).length).toBe(20);
     expect(errors.get(page)![0]).toContain('/app/asked /app/asked');
   });
@@ -483,7 +603,7 @@ test.describe('leave guards', () => {
     for (const [index, text] of answers.entries()) {
       await set(page, 'leave', `() => ${JSON.stringify(text)}`);
       await go(page, '/app/a');
-      await expect.poll(() => errors.get(page)!.length, text).toBe(index + 1);
+      await poll(() => errors.get(page)!.length, text).toBe(index + 1);
       expect(await path(page)).toBe('/app/leave?x=1');
       expect(await page.evaluate(() => (window as any).before === document.querySelector('h1'))).toBe(true);
     }
@@ -493,12 +613,13 @@ test.describe('leave guards', () => {
     await open(page, '/app/a');
     await go(page, '/app/leave');
     await dialog(page);
-    const length = await page.evaluate(() => history.length);
+    const entry = () => page.evaluate(() => (window as any).navigation.currentEntry.key); // a replace keeps it
+    const before = await entry();
     await go(page, '/app/b', { history: 'replace', state: { cart: 1 } });
     await answer(page, 0, true);
     await shows(page, 'b');
     expect(await state(page)).toEqual({ cart: 1 });
-    expect(await page.evaluate(() => history.length)).toBe(length);
+    expect(await entry()).toBe(before);
   });
 
   test('a no in the dialog keeps the person, and it asks again the next time', async ({ page }) => {
@@ -506,7 +627,7 @@ test.describe('leave guards', () => {
     await dialog(page);
     await go(page, '/app/a');
     await answer(page, 0, false);
-    await page.waitForTimeout(50);
+    await settled(page);
     expect(await path(page)).toBe('/app/leave');
     await go(page, '/app/a');
     await answer(page, 1, true);
@@ -537,14 +658,14 @@ test.describe('leave guards', () => {
     await waiting(page, 1);
     await set(page, 'leave', '() => false');
     await start(page, '/app/b');
-    await expect.poll(() => place(page)).toBe(400);
+    await poll(() => place(page)).toBe(400);
     await scroll(page, 1200);
     await set(page, 'leave', '() => true');
     await startStep(page, 1);
-    await expect.poll(() => path(page)).toBe('/app/leave');
-    await page.waitForTimeout(50);
+    await poll(() => path(page)).toBe('/app/leave');
+    await settled(page);
     await shows(page, 'leave');
-    await expect.poll(() => place(page)).toBe(1200);
+    await poll(() => place(page)).toBe(1200);
   });
 
   test('a late yes counts only while no page has been drawn since', async ({ page }) => {
@@ -554,10 +675,10 @@ test.describe('leave guards', () => {
     await go(page, '/app/a?2');
     await waiting(page, 2);
     await answer(page, 0, true);
-    await expect.poll(() => path(page)).toBe('/app/a?1');
+    await poll(() => path(page)).toBe('/app/a?1');
     await shows(page, 'a');
     await answer(page, 1, true);
-    await page.waitForTimeout(100);
+    await settled(page);
     expect(await path(page)).toBe('/app/a?1');
   });
 });
@@ -569,15 +690,14 @@ test('a navigation that is overtaken changes nothing, on the first load too', as
   await waiting(page, 1);
   await go(page, '/app/b');
   await answer(page, 0, '/login');
-  await page.waitForTimeout(50);
+  await settled(page);
   await shows(page, 'b');
 
-  await page.addInitScript(() => { (window as any).prepare = (t: any) => { t.answer = () => t.wait(); }; });
-  await page.goto('/app/asked');
+  await open(page, '/app/asked', { first: () => { (window as any).prepare = (t: any) => { t.answer = () => t.wait(); }; } });
   await waiting(page, 1);
   await go(page, '/app/b');
   await answer(page, 0, true);
-  await page.waitForTimeout(50);
+  await settled(page);
   await shows(page, 'b');
 });
 
@@ -611,6 +731,16 @@ test.describe('the place on the page', () => {
     await go(page, '/app/part#part');
     expect(await focus(page)).toBe('H1');
     expect(await place(page)).toBe(500);
+    await add(page, '<template route="/app/main"><main>main</main></template><template route="/app/own"><h1 tabindex="0">own</h1></template><template route="/app/coded"><h1>coded</h1><h2 id="über"><input aria-label="In the coded part"></h2></template>');
+    await go(page, '/app/main#nothere');
+    expect(await focus(page)).toBe('MAIN');
+    await go(page, '/app/own#nothere');
+    expect([await focus(page), await page.evaluate(() => document.querySelector('h1')!.tabIndex)]).toEqual(['H1', 0]);
+    await page.evaluate(() => document.querySelector('route-view')!.removeAttribute('scroll'));
+    await go(page, '/app/coded#%C3%BCber');
+    expect([await focus(page), await page.evaluate(() => document.querySelector('h1')!.hasAttribute('tabindex'))]).toEqual(['BODY', false]);
+    await page.keyboard.press('Tab');
+    expect(await focus(page)).toBe('In the coded part');
   });
 
   test('at once, also where the CSS asks for smooth scrolling', async ({ page }) => {
@@ -628,15 +758,67 @@ test.describe('the place on the page', () => {
     await scroll(page, 900);
     await go(page, '/app/b?2');
     await step(page, -1);
-    await expect.poll(() => place(page)).toBe(900);
+    await poll(() => place(page)).toBe(900);
     await step(page, -1);
     await step(page, -1);
     await shows(page, 'a');
-    await expect.poll(() => place(page)).toBe(300);
+    await poll(() => place(page)).toBe(300);
     await step(page, 1);
     await step(page, 1);
     await shows(page, 'a');
-    await expect.poll(() => place(page)).toBe(900);
+    await poll(() => place(page)).toBe(900);
+  });
+
+  /** A browser that gives its history entries no key. */
+  const keyless = () => { for (const name of ['NavigationHistoryEntry', 'NavigationDestination']) Object.defineProperty((window as any)[name].prototype, 'key', { get: () => '' }); };
+
+  test('it goes by the address where the browser gives an entry no key', async ({ page }) => {
+    await open(page, '/app/a', { alone: true, first: keyless });
+    await scroll(page, 300);
+    await go(page, '/app/b');
+    await scroll(page, 700);
+    await step(page, -1);
+    await shows(page, 'a');
+    await poll(() => place(page)).toBe(300);
+    await step(page, 1);
+    await shows(page, 'b');
+    await poll(() => place(page)).toBe(700);
+  });
+
+  test('it is dropped with the history entry', async ({ page }) => {
+    await open(page, '/app/a', { alone: true, first: keyless });
+    await go(page, '/app/asked');
+    await shows(page, 'asked');
+    await scroll(page, 600);
+    await step(page, -1);
+    await shows(page, 'a');
+    await go(page, '/app/b'); // the entry of /app/asked is gone
+    await set(page, 'answer', '() => t.wait()');
+    await start(page, '/app/asked');
+    await waiting(page, 1);
+    await run(page, 'reload', false); // it looks for a place
+    await waiting(page, 2);
+    await answer(page, 1, true);
+    await shows(page, 'asked');
+    await settled(page);
+    expect(await place(page)).toBe(0);
+  });
+
+  test('the example keeps nothing under the key of an entry that is gone', async ({ page }) => {
+    await open(page, '/app/a', { first: () => {
+      const maps: Map<unknown, unknown>[] = [];
+      window.Map = class extends Map { constructor(...given: any[]) { super(...(given as [])); maps.push(this); } } as any;
+      (window as any).kept = (key: string) => maps.some((map) => map.has(key));
+    } });
+    await go(page, '/app/b');
+    const key = await page.evaluate(() => (window as any).navigation.currentEntry.key);
+    await scroll(page, 500);
+    await step(page, -1);
+    await shows(page, 'a');
+    const kept = () => page.evaluate((of) => (window as any).kept(of), key);
+    expect(await kept()).toBe(true);
+    await go(page, '/app/part');
+    await poll(kept).toBe(false);
   });
 
   test('it is found while the page takes a moment to load', async ({ page }) => {
@@ -647,15 +829,14 @@ test.describe('the place on the page', () => {
     await set(page, 'load', '() => t.wait()');
     await startStep(page, -1);
     await waiting(page, 1);
-    await page.waitForTimeout(100);
+    await settled(page);
     await answer(page, 0, 'late');
     await shows(page, 'loaded');
-    await expect.poll(() => place(page)).toBe(800);
+    await poll(() => place(page)).toBe(800);
   });
 
   test('the old place comes after route-change, when what the page draws then is there, and before route-error', async ({ page }) => {
-    await page.addInitScript(() => { (window as any).prepare = (t: any) => { t.load = () => { throw new Error('no'); }; }; });
-    await open(page, '/app/loaded');
+    await open(page, '/app/loaded', { first: () => { (window as any).prepare = (t: any) => { t.load = () => { throw new Error('no'); }; }; } });
     await page.evaluate(() => document.addEventListener('route-change', () => {
       const long = document.createElement('div');
       long.className = 'tall';
@@ -666,7 +847,7 @@ test.describe('the place on the page', () => {
     await scroll(page, 1000);
     await go(page, '/login');
     await step(page, -1);
-    await expect.poll(() => place(page)).toBe(1000);
+    await poll(() => place(page)).toBe(1000);
     expect((await read(page, 'events')).at(-1)).toEqual(['route-error', 'loaded', 1000]);
   });
 
@@ -679,11 +860,11 @@ test.describe('the place on the page', () => {
     await shows(page, 'b');
     await step(page, -1);
     await shows(page, 'a');
-    await expect.poll(() => place(page)).toBe(800);
+    await poll(() => place(page)).toBe(800);
     await scroll(page, 600); // from here on this is the place
     await go(page, '/login');
     await step(page, -1);
-    await expect.poll(() => place(page)).toBe(600);
+    await poll(() => place(page)).toBe(600);
   });
 
   test('a filter, and a reload of the page shown, leave the person in place', async ({ page }) => {
@@ -718,7 +899,7 @@ test.describe('the place on the page', () => {
     await waiting(page, 2);
     await answer(page, 1, true);
     await shows(page, 'asked');
-    await expect.poll(() => place(page)).toBe(0);
+    await poll(() => place(page)).toBe(0);
   });
 
   test('a reload during Back finds the place of the page it goes to', async ({ page }) => {
@@ -734,7 +915,7 @@ test.describe('the place on the page', () => {
     await waiting(page, 2);
     await answer(page, 1, true);
     await shows(page, 'asked');
-    await expect.poll(() => place(page)).toBe(600);
+    await poll(() => place(page)).toBe(600);
   });
 
   test('after a Back that fails, the old page keeps its place, then and later', async ({ page }) => {
@@ -750,7 +931,7 @@ test.describe('the place on the page', () => {
     expect(await place(page)).toBe(500);
     await scroll(page, 1200);
     await step(page, 2); // forward to the page that is still shown
-    await expect.poll(() => place(page)).toBe(1200);
+    await poll(() => place(page)).toBe(1200);
   });
 
   test('scroll="manual" and "none" do not move the page; an unknown word is reported', async ({ page }) => {
@@ -784,10 +965,10 @@ test.describe('two route views', () => {
     });
     await startStep(page, -1);
     await waiting(page, 1);
-    await page.waitForTimeout(50);
+    await settled(page);
     await answer(page, 0, 'late');
     await shows(page, 'loaded', 'loaded');
-    await expect.poll(() => place(page)).toBe(1500);
+    await poll(() => place(page)).toBe(1500);
   });
 
   test('both draw a page with a named part', async ({ page }) => {
@@ -807,9 +988,9 @@ test.describe('two route views', () => {
     await scroll(page, 700);
     await set(page, 'answer', '() => false');
     await go(page, '/app/asked');
-    await expect.poll(() => path(page)).toBe('/app/a');
+    await poll(() => path(page)).toBe('/app/a');
     await shows(page, 'a', 'a');
-    await expect.poll(() => place(page)).toBe(700);
+    await poll(() => place(page)).toBe(700);
   });
 });
 
@@ -832,7 +1013,7 @@ test.describe('fetched ahead', () => {
     await set(page, 'load', '() => t.wait()');
     await ahead(page, '/app/loaded');
     await start(page, '/app/loaded');
-    await page.waitForTimeout(50);
+    await settled(page);
     expect((await read(page, 'loads')).length).toBe(1);
     await page.evaluate(() => (window as any).t.open[0].reject(new Error('no')));
     await waiting(page, 2);
@@ -845,7 +1026,7 @@ test.describe('fetched ahead', () => {
     await waiting(page, 3);
     await go(page, '/app/b');
     await answer(page, 2, 'too late');
-    await page.waitForTimeout(50);
+    await settled(page);
     await shows(page, 'b');
   });
 
@@ -863,6 +1044,34 @@ test.describe('fetched ahead', () => {
       await go(page, '/app/loaded');
       expect((await read(page, 'loads')).length, String(way)).toBe(2 * (index + 1));
     }
+  });
+
+  test('a fetch still running is stopped when it is thrown away', async ({ page }) => {
+    await open(page);
+    await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return t.wait(); }');
+    const ways = [
+      () => clear(page),
+      () => run(page, 'reload', true),
+      () => page.evaluate(() => document.querySelector('route-view')!.remove()),
+    ];
+    for (const [index, way] of ways.entries()) {
+      await ahead(page, '/app/loaded');
+      const stopped = () => page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted));
+      expect(await stopped()).toEqual([...Array(index).fill(true), false]);
+      await way();
+      expect(await stopped(), String(way)).toEqual(Array(index + 1).fill(true));
+    }
+  });
+
+  test('a router outside the document fetches nothing ahead', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      const view = document.querySelector('route-view') as any;
+      view.remove();
+      view.prefetch('/app/loaded');
+      document.body.append(view);
+    });
+    expect(await read(page, 'loads')).toEqual([]);
   });
 
   test('it is thrown away when the router is taken out of the document', async ({ page }) => {
@@ -892,7 +1101,7 @@ test.describe('fetched ahead', () => {
     expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true, false]);
     expect((await read(page, 'asked')).length).toBe(2);
     await answer(page, 0, 'old');
-    await page.waitForTimeout(50);
+    await settled(page);
     await shows(page, 'a');
     await answer(page, 1, 'new');
     await shows(page, 'both');
@@ -900,7 +1109,7 @@ test.describe('fetched ahead', () => {
     await go(page, '/app/a');
     await start(page, '/app/both');
     for (let count = 1; count <= 21; count += 1) { await waiting(page, 2 + count); await clear(page); }
-    await expect.poll(() => path(page)).toBe('/app/a');
+    await poll(() => path(page)).toBe('/app/a');
     await shows(page, 'a');
     expect(errors.get(page)!.length).toBe(1);
   });
@@ -950,7 +1159,7 @@ test('each route-load-start gets one route-load-end, however the loader ends', a
   await waiting(page, 3);
   await answer(page, 2, 'data');
   await shows(page, 'loaded');
-  await expect.poll(() => read(page, 'sent')).toEqual([
+  await poll(() => read(page, 'sent')).toEqual([
     ['load-start', '?2', null], ['load-end', '?2', null], ['load-start', '?2', null], ['load-end', '?2', null], ['load-start', '?3', null], ['load-end', '?3', 'data'],
   ]);
   await answer(page, 1, 'too late');
@@ -994,16 +1203,29 @@ test.describe('a change of account', () => {
   /** A mark that a new document does not have. */
   const mark = (page: Page) => page.evaluate(() => { (window as any).old = true; });
   const old = (page: Page) => page.evaluate(() => 'old' in window);
-  const change = (page: Page) => page.evaluate(() => { (window as any).t.account.accountChanged('ben'); });
+  const change = (page: Page, account = 'ben', language = '') => page.evaluate((given) => { (window as any).t.account.accountChanged(...given); }, [account, language]);
+  const renewed = (page: Page) => page.waitForFunction(() => !('old' in window) && 't' in window);
 
   /** Signs the tab in, and notes what the site's tabs tell each other. */
   const listen = (page: Page, account: string) => page.evaluate((name) => {
     const { t } = window as any;
     t.account.page.account = name;
     t.told = [];
-    t.channel = new BroadcastChannel('account-change');
-    t.channel.onmessage = ({ data }: MessageEvent) => t.told.push(data);
+    t.last = false;
+    for (const channel of ['account-change', 'spec']) {
+      t[channel] = new BroadcastChannel(channel);
+      t[channel].onmessage = ({ data }: MessageEvent) => { if (channel === 'spec') t.last = true; else t.told.push(data); };
+    }
   }, account);
+  /** What a tab was told, once a last word from each of the others has come. */
+  const told = async (page: Page, ...others: Page[]) => {
+    for (const other of others) {
+      await page.evaluate(() => { (window as any).t.last = false; });
+      await other.evaluate(() => { new BroadcastChannel('spec').postMessage(''); });
+      await poll(() => read(page, 'last')).toBe(true);
+    }
+    return read(page, 'told');
+  };
 
   test('gives a new document in the place of the page, wherever its routers are', async ({ page }) => {
     await open(page);
@@ -1030,7 +1252,7 @@ test.describe('a change of account', () => {
       return [document.body.childNodes.length, t.asked.length, t.account.page.account, ...drafts];
     });
     expect(left).toEqual([0, 0, 'ben', 'ann: leave']); // one draft, for the account that wrote it
-    await page.waitForFunction(() => !('old' in window) && 't' in window);
+    await renewed(page);
     await shows(page, 'home');
     expect([await path(page), await focus(page)]).toEqual(['/', 'BODY']);
     await page.goBack();
@@ -1042,14 +1264,42 @@ test.describe('a change of account', () => {
     await open(page);
     await shows(page, 'a');
     await mark(page);
-    await page.route((url) => url.pathname === '/', (route) => route.fulfill({ status: 204 })); // the browser stays on the page
+    served.get(page)!.held = true;
     await change(page);
-    await page.evaluate(() => { dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false })); });
-    await page.waitForTimeout(50);
-    expect(await old(page)).toBe(true);
+    await page.evaluate(() => {
+      const { navigation, t } = window as any;
+      t.steps = 0;
+      navigation.addEventListener('navigate', () => { t.steps += 1; }); // a reload sends it at once
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }));
+    });
+    expect([await old(page), await read(page, 'steps')]).toEqual([true, 0]);
+    served.get(page)!.held = false;
     await page.evaluate(() => { dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
-    await page.waitForFunction(() => !('old' in window) && 't' in window);
+    await renewed(page);
     await shows(page, 'a');
+  });
+
+  test('a page is hidden when it is left, and loads anew when the browser brings it back, though it made no change itself', async ({ page }) => {
+    await open(page, '/app/loaded', { first: () => { sessionStorage.drafts ??= ''; } });
+    await shows(page, 'loaded');
+    await mark(page);
+    await page.evaluate(() => {
+      const { t } = window as any;
+      const { page: now, askAndWrite } = t.account;
+      now.account = 'ann';
+      now.saveDraft = () => { sessionStorage.drafts += `${now.account}: ${document.body.textContent!.includes('loaded') ? 'loaded' : 'empty'}`; };
+      t.written = [];
+      askAndWrite(t.wait, (data: string) => { t.written.push(data); });
+      dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    });
+    await answer(page, 0, 'late');
+    await settled(page);
+    expect([await page.locator('h1').isVisible(), await read(page, 'written')]).toEqual([false, []]);
+    await page.evaluate(() => { dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+    await renewed(page);
+    await shows(page, 'loaded');
+    expect(await page.locator('h1').isVisible()).toBe(true);
+    expect([await path(page), await page.evaluate(() => { const { drafts } = sessionStorage; delete sessionStorage.drafts; return drafts; })]).toEqual(['/app/loaded', '']); // nothing is saved
   });
 
   test('is made when the server says that nobody is signed in, and only if the page held an account', async ({ page }) => {
@@ -1057,22 +1307,21 @@ test.describe('a change of account', () => {
     await open(page);
     await mark(page);
     await set(page, 'load', nobody);
-    await go(page, '/app/loaded'); // nobody was signed in
-    await page.waitForTimeout(50);
+    await go(page, '/app/loaded'); // nobody was signed in; a change would empty the page at once
     await shows(page, 'loaded');
     await page.evaluate(() => { const { account } = (window as any).t; account.page.account = 'ann'; account.accountChanged('ann'); }); // the same person: no change
     await set(page, 'load', '() => { throw new Error("no"); }');
     await go(page, '/app/loaded?1'); // another error
-    await page.waitForTimeout(50);
+    await shows(page, 'loaded');
     expect([await old(page), await path(page)]).toEqual([true, '/app/loaded?1']);
     await set(page, 'load', nobody);
     await start(page, '/app/loaded?2');
-    await page.waitForFunction(() => !('old' in window) && 't' in window);
+    await renewed(page);
     await shows(page, 'login');
   });
 
-  test('is made too when the router stands in a shadow root, and what the server said is not told to other tabs', async ({ page, context }) => {
-    const other = await context.newPage();
+  test('is made too when the router stands in a shadow root, and what the server said is not told to other tabs', async ({ page }) => {
+    const other = await beside(page);
     await open(other);
     await mark(other);
     await listen(other, 'ann');
@@ -1087,14 +1336,268 @@ test.describe('a change of account', () => {
       document.body.append(host);
     });
     await start(page, '/app/shadow');
-    await page.waitForFunction(() => !('old' in window) && 't' in window);
+    await renewed(page);
     await shows(page, 'login');
-    await other.waitForTimeout(200);
-    expect([await old(other), await read(other, 'told')]).toEqual([true, []]);
+    expect([await told(other, page), await old(other)]).toEqual([[], true]);
+    await other.close();
   });
 
-  test('is made in the other tabs too, and they tell nobody', async ({ page, context }) => {
-    const [other, third] = [await context.newPage(), await context.newPage()];
+  for (const given of ['"401"', 'null', 't.account.page', '{}']) {
+    test(`is made for an error that was made with ${given}, also after a new sign-in`, async ({ page }) => {
+      await open(page);
+      await mark(page);
+      await page.evaluate(() => { const { account } = (window as any).t; account.page.account = 'ann'; account.accountChanged('ann'); });
+      await set(page, 'load', `() => { throw new t.account.NobodySignedIn(${given}); }`);
+      await start(page, '/app/loaded');
+      await renewed(page);
+      await shows(page, 'login');
+    });
+  }
+
+  test('is made when askAndWrite() learns that nobody is signed in, and the caller gets the error', async ({ page }) => {
+    await open(page);
+    served.get(page)!.held = true;
+    const ends = await page.evaluate(async () => {
+      const { account } = (window as any).t;
+      const { page: now, askAndWrite, NobodySignedIn, accountChanged } = account;
+      now.account = 'ann';
+      const { session } = now;
+      const written: string[] = [];
+      const ask = (error?: Error) => askAndWrite(async () => { if (error) throw error; return 'data'; }, (data: string) => { written.push(data); }).catch((caught: Error) => caught.message);
+      const all = [await ask(), await ask(new Error('offline')), now.account];
+      accountChanged('ann');
+      all.push(await ask(new NobodySignedIn(session)), now.account); // from before the new sign-in
+      all.push(await ask(new NobodySignedIn()), now.account, ...written);
+      return all;
+    });
+    expect(ends).toEqual([true, 'offline', 'ann', 'Nobody is signed in', 'ann', 'Nobody is signed in', '', 'data']);
+  });
+
+  test('askAndWrite() says whether the answer was written or dropped', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      const { t } = window as any;
+      const { page: now, askAndWrite } = t.account;
+      now.account = 'ann';
+      t.ends = [];
+      const slow = async (data: string, current: () => boolean) => { await t.wait(); return current(); };
+      const fails = async () => { throw new Error('full'); };
+      [() => {}, () => {}, slow, slow, fails, () => false].forEach((write, index) => { askAndWrite(t.wait, write).then((end: boolean) => { t.ends[index] = end; }, (error: Error) => { t.ends[index] = error.message; }); });
+    });
+    for (const index of [2, 3, 4, 5]) await answer(page, index, 'data');
+    await waiting(page, 8); // the two slow ones write now
+    await answer(page, 6, null);
+    await poll(async () => (await read(page, 'ends')).slice(2)).toEqual([true, undefined, 'full', true]); // what a write gives back does not count
+    await page.evaluate(() => { const { t } = window as any; t.account.accountChanged('ann'); t.late = new t.account.NobodySignedIn('401'); }); // signed in again
+    await answer(page, 0, 'late');
+    await page.evaluate(() => { const { t } = window as any; t.open[1].reject(t.late); });
+    await answer(page, 7, null);
+    await poll(() => read(page, 'ends')).toEqual([false, false, true, false, 'full', true]);
+    expect(await page.evaluate(() => (window as any).t.account.page.account)).toBe('ann');
+  });
+
+  test('with nobody signed in, a refused request leaves the others alone', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      const { t } = window as any;
+      const { askAndWrite, NobodySignedIn } = t.account;
+      t.ends = [];
+      askAndWrite(t.wait, (data: string) => { t.written = data; }).then((end: boolean) => { t.ends.push(end); });
+      t.load = () => { throw new NobodySignedIn(); };
+      askAndWrite(t.load, () => {}).catch((error: Error) => { t.ends.push(error.message); });
+    });
+    await go(page, '/app/loaded'); // a loader learns it too
+    await shows(page, 'loaded');
+    await answer(page, 0, 'news');
+    await poll(() => read(page, 'ends')).toEqual(['Nobody is signed in', true]);
+    expect(await read(page, 'written')).toBe('news');
+  });
+
+  test('an answer for another account is neither drawn nor stored', async ({ page }) => {
+    await open(page);
+    await mark(page);
+    await page.evaluate(() => {
+      const { t } = window as any;
+      const { page: now, NobodySignedIn } = t.account;
+      now.account = 'ann';
+      sessionStorage.stored = '';
+      t.load = async () => {
+        const { session } = now;
+        const { of, data } = await t.wait();
+        if (of !== now.account) throw new NobodySignedIn(session);
+        sessionStorage.stored = data;
+        return data;
+      };
+    });
+    await start(page, '/app/loaded');
+    await waiting(page, 1);
+    await answer(page, 0, { of: 'ben', data: 'mail of ben' });
+    await renewed(page);
+    await shows(page, 'login');
+    expect(await page.evaluate(() => sessionStorage.stored)).toBe('');
+  });
+
+  for (const where of ['this tab', 'another tab']) {
+    test(`is not made for an answer from before the same person signed in again in ${where}`, async ({ page }) => {
+      await open(page);
+      await mark(page);
+      await listen(page, 'ann');
+      const other = where === 'this tab' ? page : await beside(page);
+      if (other !== page) { await open(other); await listen(other, 'ann'); }
+      await set(page, 'load', '() => { const { session } = t.account.page; return t.wait().then(() => { throw new t.account.NobodySignedIn(session); }); }');
+      await start(page, '/app/loaded?1');
+      await waiting(page, 1);
+      await other.evaluate(() => { (window as any).t.account.accountChanged('ann'); });
+      if (other !== page) await poll(() => read(page, 'told')).toEqual([['ann', undefined]]);
+      await answer(page, 0, null);
+      await shows(page, 'loaded');
+      await settled(page);
+      expect([await old(page), await path(page)]).toEqual([true, '/app/loaded?1']);
+      // One that started after the sign-in counts.
+      await start(page, '/app/loaded?2');
+      await waiting(page, 2);
+      await page.evaluate(() => { (window as any).t.open[1].resolve(); });
+      await renewed(page);
+      await shows(page, 'login');
+      if (other !== page) await other.close();
+    });
+  }
+
+  for (const [what, here, told, ...message] of [
+    ['the same person signs in again in this tab', 'ann', false, 'ann'],
+    ['the same person signs in again in another tab', 'ann', true, 'ann'],
+    ['another tab tells of a sign-in and a language that this one has already', 'ann', true, 'ann', 'fr'],
+    ['another tab tells of a sign-out and nobody is signed in here', '', true, ''],
+  ] as const) {
+    test(`when ${what}, a running visit and a question ask anew, and what was fetched ahead before is not used`, async ({ page }) => {
+      const other = told ? await beside(page) : page;
+      if (told) { await open(other); await listen(other, 'ann'); }
+      await open(page);
+      await mark(page);
+      await listen(page, here);
+      await page.evaluate((language) => {
+        const { t } = window as any;
+        t.account.page.language = language;
+        t.account.page.askAgain = () => { for (const view of document.querySelectorAll('route-view')) (view as any).clearPrefetched(); };
+        t.written = [];
+        t.ask = async () => { if (!await t.account.askAndWrite(t.wait, (data: string) => { t.written.push(data); })) t.ask(); };
+      }, message[1] ?? '');
+      await set(page, 'load', 't.wait');
+      const data = () => page.evaluate(() => (document.querySelector('route-view') as any).route.data);
+      await ahead(page, '/app/loaded?ahead');
+      await answer(page, 0, 'ahead, before');
+      await start(page, '/app/loaded');
+      await waiting(page, 2);
+      await page.evaluate(() => { (window as any).t.ask(); });
+      await other.evaluate((given) => { (window as any).t.account.accountChanged(...given); }, message);
+      await waiting(page, 4); // the visit
+      await answer(page, 1, 'before');
+      await answer(page, 2, 'before');
+      await waiting(page, 5); // the question
+      await settled(page);
+      expect([await views(page), await read(page, 'written')]).toEqual([['a'], []]);
+      await answer(page, 3, 'after');
+      await answer(page, 4, 'after');
+      await shows(page, 'loaded');
+      await poll(() => read(page, 'written')).toEqual(['after']);
+      expect(await data()).toBe('after');
+      await start(page, '/app/loaded?ahead');
+      await waiting(page, 6);
+      await answer(page, 5, 'ahead, after');
+      await poll(data).toBe('ahead, after');
+      expect(await old(page)).toBe(true);
+      if (told) await other.close();
+    });
+  }
+
+  test('is made when somebody signs in where nobody was, here and in the other tabs', async ({ page }) => {
+    const other = await beside(page);
+    for (const tab of [page, other]) {
+      await open(tab, '/app/b');
+      await mark(tab);
+    }
+    await change(page, 'ann');
+    for (const tab of [page, other]) {
+      await renewed(tab);
+      await shows(tab, 'home');
+    }
+    await other.close();
+  });
+
+  for (const [what, account, language] of [['the account', 'ben', ''], ['the language', 'ann', 'fr']]) {
+    test(`from a change of ${what} on, nothing that was asked for before is written, and no visit goes on`, async ({ page }) => {
+      await open(page);
+      await listen(page, 'ann');
+      await page.evaluate(() => {
+        const { t } = window as any;
+        t.written = [];
+        t.ask = () => t.account.askAndWrite(t.wait, (data: string, current: () => boolean) => { t.written.push(data); t.current ??= current; });
+        t.ask();
+      });
+      await answer(page, 0, 'before');
+      await poll(() => read(page, 'written')).toEqual(['before']);
+      await page.evaluate(() => { (window as any).t.ask(); });
+      await set(page, 'answer', 't.wait');
+      await start(page, '/app/both');
+      await waiting(page, 3);
+      served.get(page)!.held = true; // the new document is a long time coming
+      await change(page, account, language);
+      await page.evaluate(() => { const { navigation, t } = window as any; t.steps = 0; navigation.addEventListener('navigate', ({ destination }: any) => { if (destination.url.endsWith('/app/b')) t.steps += 1; }); });
+      expect(await page.evaluate(() => { const { page: now } = (window as any).t.account; return [now.account, now.language]; })).toEqual([account, language]);
+      await answer(page, 1, 'late');
+      await answer(page, 2, '/app/b');
+      await settled(page);
+      expect([await read(page, 'written'), await read(page, 'steps'), await page.evaluate(() => document.body.childNodes.length)]).toEqual([['before'], 0, 0]);
+      await page.evaluate(() => { (window as any).t.ask(); });
+      await answer(page, 3, 'after');
+      await poll(() => read(page, 'written')).toEqual(['before', 'after']);
+      expect(await page.evaluate(() => (window as any).t.current())).toBe(false); // for a write that takes longer
+    });
+  }
+
+  test('a change of language alone loads the page shown anew, and one that follows a sign-out does not change where it leads', async ({ page }) => {
+    await open(page, '/app/b?x=1');
+    await mark(page);
+    await change(page, '', 'fr');
+    await renewed(page);
+    await shows(page, 'b');
+    expect(await path(page)).toBe('/app/b?x=1');
+    await mark(page);
+    await page.evaluate(() => {
+      const { account } = (window as any).t;
+      account.page.account = 'ann';
+      account.accountChanged('');
+      account.accountChanged('', 'fr');
+    });
+    await renewed(page);
+    await shows(page, 'login');
+  });
+
+  test('tells the other tabs only what has changed, and a tab that has it already keeps its page', async ({ page }) => {
+    const [french, german] = [await beside(page), await beside(page)];
+    for (const [tab, language] of [[page, 'en'], [french, 'fr'], [german, 'de']] as const) {
+      await open(tab, '/app/b');
+      await mark(tab);
+      await listen(tab, 'ann');
+      await tab.evaluate((own) => { (window as any).t.account.page.language = own; }, language);
+    }
+    await page.evaluate(() => { const { accountChanged } = (window as any).t.account; accountChanged('ann'); accountChanged('ann', 'en'); accountChanged('ann', null); }); // signed in again, three times; null is no language
+    expect([await told(french, page), await old(french), await old(page)]).toEqual([[['ann', undefined], ['ann', undefined], ['ann', null]], true, true]);
+    expect([(await told(german, page)).length, await old(german)]).toEqual([3, true]);
+    await change(page, 'ann', 'de');
+    await renewed(page);
+    await renewed(french);
+    expect([(await told(german, page)).at(-1), await old(german)]).toEqual([['ann', 'de'], true]);
+    await mark(page);
+    await change(german, '', 'de');
+    await renewed(german);
+    await shows(german, 'login');
+    await french.close();
+    await german.close();
+  });
+
+  test('is made in the other tabs too, and they tell nobody', async ({ page }) => {
+    const [other, third] = [await beside(page), await beside(page)];
     for (const [tab, account] of [[page, 'ann'], [other, 'ann'], [third, 'ben']] as const) {
       await open(tab);
       await mark(tab);
@@ -1102,26 +1605,384 @@ test.describe('a change of account', () => {
     }
     await change(page);
     for (const tab of [page, other]) {
-      await tab.waitForFunction(() => !('old' in window) && 't' in window);
+      await renewed(tab);
       await shows(tab, 'home');
     }
-    await third.waitForTimeout(200);
-    expect([await old(third), await read(third, 'told')]).toEqual([true, ['ben']]); // it had the account already
+    expect([await told(third, page, other), await old(third)]).toEqual([[['ben', undefined]], true]); // it had the account already
+    await other.close();
+    await third.close();
   });
 
   test('comes to rest when the page still names an account and the data says that nobody is signed in', async ({ page }) => {
-    let documents = 0;
-    page.on('request', (request) => { if (request.isNavigationRequest()) documents += 1; });
-    await page.addInitScript(() => {
+    await open(page, '/', { first: () => {
       (window as any).prepare = (t: any) => {
         t.account.page.account = 'ann'; // in every document
         t.load = () => { throw new t.account.NobodySignedIn(); };
         document.querySelector('template[route="/"]')!.setAttribute('route:loader', 'load');
       };
-    });
-    await open(page, '/');
+    } });
     await shows(page, 'login');
-    await page.waitForTimeout(300);
-    expect([documents, await path(page)]).toEqual([2, '/login']);
+    await settled(page);
+    expect([served.get(page)!.count, await path(page), await views(page)]).toEqual([2, '/login', ['login']]); // one more change would have emptied the page
+  });
+});
+
+test.describe('a change of account in place', () => {
+  /** A page with two routers on its list, the second one under another name and in a closed shadow root. */
+  const inPlace = async (page: Page, address = '/app/loaded') => {
+    await open(page, address);
+    await page.evaluate(async (file) => {
+      const { t } = window as any;
+      const place = (window as any).place = await import(file);
+      const View = place.listed(customElements.get('route-view'));
+      customElements.define('listed-view', View);
+      customElements.define('other-view', class extends View {});
+      const main = document.getElementById('main')!;
+      const templates = [...main.querySelectorAll('template')].map((template) => template.outerHTML).join('');
+      const make = (name: string) => { const view = document.createElement(name); view.innerHTML = templates; return view; };
+      const host = document.createElement('div');
+      t.routers = [make('listed-view'), make('other-view')];
+      main.replaceWith(t.routers[0], host);
+      host.attachShadow({ mode: 'closed' }).append(t.routers[1]);
+      place.app.outside = [document.getElementById('field')];
+      (window as any).old = true;
+    }, '/tests/interaction/fixtures/change-in-place.mjs');
+    await poll(() => screen(page)).toEqual(Array(2).fill(`${address.split('/').at(-1)}: data`));
+  };
+  /** What each router shows. */
+  const screen = (page: Page) => page.evaluate(() => (window as any).t.routers.map((view: any) => (view.checkVisibility() ? `${view.querySelector('h1')?.textContent}: ${view.route?.data}` : 'hidden')));
+  const change = (page: Page, account: string, language?: string) => page.evaluate((given) => { (window as any).place.changeInPlace(...given); }, language === undefined ? [account] : [account, language]);
+
+  test('1. the page does its own work, then hides the old content, in the title too, and the routers stay in the document', async ({ page }) => {
+    await inPlace(page);
+    await set(page, 'load', 't.wait');
+    await page.evaluate(() => {
+      const { t, place } = window as any;
+      place.app.saveDraft = () => { t.draft = [place.app.current.account, document.title, t.routers[0].checkVisibility()]; };
+    });
+    await change(page, 'ben');
+    expect(await read(page, 'draft')).toEqual(['ann', 'Router example', true]);
+    expect(await screen(page)).toEqual(['hidden', 'hidden']);
+    expect(await page.evaluate(() => [document.title, document.getElementById('field')!.checkVisibility(), ...(window as any).t.routers.map((view: Element) => view.isConnected)])).toEqual(['', false, true, true]);
+  });
+
+  test('2. the resource cache is a new one, and a late answer is written into neither', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => {
+      const { t, place } = window as any;
+      t.caches = [place.app.cache];
+      place.askAndKeep('mail', t.wait).then((kept: boolean) => { t.kept = [kept]; });
+    });
+    await change(page, 'ben');
+    await page.evaluate(() => {
+      const { t, place } = window as any;
+      t.caches.push(place.app.cache);
+      place.askAndKeep('news', t.wait).then((kept: boolean) => { t.kept.push(kept); });
+    });
+    await answer(page, 0, 'mail of ann');
+    await answer(page, 1, 'news of ben');
+    await poll(() => page.evaluate(() => (window as any).t.caches.map((cache: Map<string, string>) => [...cache.values()]))).toEqual([[], ['news of ben']]);
+    expect(await read(page, 'kept')).toEqual([false, true]);
+  });
+
+  test('3. every router on the page is told before the step, wherever it is, and one that was taken out is not', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => {
+      const { t, place, navigation } = window as any;
+      t.steps = [];
+      place.app.cache.set('mail', 'mail of ann');
+      t.routers.forEach((view: any, index: number) => {
+        view.clearPrefetched = () => {
+          t.steps.push([index, view.hidden, place.app.cache.size]);
+          Object.getPrototypeOf(view).clearPrefetched.call(view);
+        };
+      });
+      navigation.addEventListener('navigate', () => { t.steps.push('step'); });
+    });
+    await change(page, 'ben');
+    expect(await read(page, 'steps')).toEqual([[0, true, 0], [1, true, 0], 'step']);
+    await poll(() => screen(page)).toEqual(['loaded: data', 'loaded: data']);
+    await page.evaluate(() => { const { t } = window as any; t.steps = []; t.routers[1].remove(); });
+    await change(page, 'cat');
+    expect(await read(page, 'steps')).toEqual([[0, true, 0], 'step']);
+  });
+
+  test('4. the leave guard lets the step pass, and each router is shown once it has drawn a page for the new account', async ({ page }) => {
+    await inPlace(page, '/app/full');
+    await page.evaluate(() => { const { t, place } = window as any; t.leave = () => place.app.passing; });
+    await go(page, '/app/a');
+    expect(await path(page)).toBe('/app/full'); // it holds the person at any other step
+    await set(page, 'load', 't.wait');
+    await change(page, 'ben');
+    await waiting(page, 2);
+    expect(await screen(page)).toEqual(['hidden', 'hidden']);
+    await answer(page, 1, 'of ben');
+    await poll(() => screen(page)).toEqual(['hidden', 'full: of ben']);
+    await answer(page, 0, 'of ben');
+    await poll(() => screen(page)).toEqual(['full: of ben', 'full: of ben']);
+    await settled(page);
+    expect(await page.evaluate(() => 'old' in window)).toBe(true); // the same document
+    await go(page, '/app/a');
+    expect(await path(page)).toBe('/app/full'); // and holds the person again
+  });
+
+  for (const [what, name, code] of [
+    ['the navigation fails', 'answer', '() => { throw new Error("no"); }'], ['the navigation is refused', 'answer', '() => false'], ['a loader fails', 'load', '() => { throw new Error("no"); }'],
+  ]) {
+    test(`5. a whole new document is loaded when ${what}`, async ({ page }) => {
+      await inPlace(page, '/app/both');
+      await set(page, name, code);
+      await change(page, 'ben');
+      await page.waitForFunction(() => !('old' in window) && 't' in window);
+      await shows(page, 'home');
+    });
+  }
+
+  test('at a change of language alone the old content stays until the new is drawn, and a loader that fails loads no new document', async ({ page }) => {
+    await inPlace(page);
+    await set(page, 'load', 't.wait');
+    await change(page, 'ann', 'fr');
+    await waiting(page, 2);
+    expect(await screen(page)).toEqual(['loaded: data', 'loaded: data']);
+    await answer(page, 0, 'en français');
+    await page.evaluate(() => { (window as any).t.open[1].reject(new Error('no')); });
+    await poll(() => screen(page)).toEqual(['loaded: en français', 'loaded: undefined']);
+    await settled(page);
+    expect(await page.evaluate(() => 'old' in window)).toBe(true);
+  });
+});
+
+test.describe('a view that is taken out of the document', () => {
+  /** Opens a page that stays tall without the view, and starts a visit that waits in the guard or in the loader. */
+  const under = async (page: Page, waits: 'answer' | 'load', address: string) => {
+    await open(page, '/app/b');
+    await shows(page, 'b');
+    await page.evaluate(() => {
+      const tall = document.createElement('div');
+      tall.style.height = '9000px';
+      document.body.append(tall);
+      (window as any).view = document.querySelector('route-view');
+    });
+    await set(page, waits, 't.wait');
+    await start(page, address);
+    await waiting(page, 1);
+  };
+  const takeOut = async (page: Page, clear = false) => {
+    await page.evaluate((also) => { const { view } = window as any; view.remove(); if (also) view.clearPrefetched(); }, clear); // in the same step
+    await scroll(page, 700);
+  };
+  const left = (page: Page) => page.evaluate(() => [(window as any).view.querySelector('h1').textContent, location.pathname, Math.round(scrollY)]);
+
+  for (const value of [true, false, '/app/a']) {
+    test(`ends its visit: the guard's late answer ${value} changes nothing`, async ({ page }) => {
+      await under(page, 'answer', '/app/both');
+      await takeOut(page, true); // it starts nothing again
+      await page.evaluate(() => (window as any).view.clearPrefetched()); // starts nothing again either
+      await answer(page, 0, value);
+      await settled(page);
+      expect((await read(page, 'asked')).length).toBe(1);
+      expect(await left(page)).toEqual(['b', '/app/both', 700]);
+      expect(await read(page, 'loads')).toEqual([]);
+      expect(await page.evaluate(() => (window as any).navigation.transition)).toBe(null); // the navigation has ended
+    });
+  }
+
+  test('ends its visit: the loader is stopped, and its late data is not drawn', async ({ page }) => {
+    await under(page, 'load', '/app/loaded');
+    await page.evaluate(() => {
+      const { t, view } = window as any;
+      t.ends = 0;
+      view.addEventListener('route-load-end', () => { t.ends += 1; });
+    });
+    await takeOut(page);
+    expect(await read(page, 'ends')).toBe(1); // at once
+    await answer(page, 0, 'data');
+    await settled(page);
+    expect([await left(page), await read(page, 'ends')]).toEqual([['b', '/app/loaded', 700], 1]);
+  });
+
+  test('does not move the page when a step back was under way', async ({ page }) => {
+    await open(page, '/app/asked');
+    await scroll(page, 300);
+    await go(page, '/app/b');
+    await scroll(page, 400);
+    await page.evaluate(() => {
+      const tall = document.createElement('div');
+      tall.style.height = '9000px';
+      document.body.append(tall);
+      (window as any).view = document.querySelector('route-view');
+    });
+    await set(page, 'answer', 't.wait');
+    await startStep(page, -1);
+    await waiting(page, 1);
+    await page.evaluate(() => { // the end of the visit comes after this
+      (window as any).view.remove();
+      scrollTo({ top: 700, behavior: 'instant' });
+    });
+    await settled(page);
+    expect(await place(page)).toBe(700);
+  });
+
+  test('draws only the page that the person goes to when the leave guard moves it', async ({ page }) => {
+    await open(page);
+    await add(page, '<template route="/app/slow" route:guard="asked" route:guard-leave="leave"><h1>slow</h1></template>');
+    await go(page, '/app/slow');
+    await shows(page, 'slow');
+    await set(page, 'answer', 't.wait');
+    await set(page, 'leave', '() => { document.body.prepend(document.querySelector("route-view")); return true; }');
+    await go(page, '/app/b');
+    await shows(page, 'b');
+    await answer(page, 0, true);
+    await settled(page);
+    expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+  });
+
+  test('is no navigation when it is put back: the person stays in place, and an address without a route gives an empty view', async ({ page }) => {
+    await open(page, '/app/part#part');
+    await shows(page, 'part');
+    await scroll(page, 200);
+    const move = () => page.evaluate(() => { const { t } = window as any; t.events.length = 0; document.body.append(document.querySelector('route-view')!); });
+    await move();
+    await poll(async () => (await read(page, 'events')).length).toBe(1);
+    await settled(page);
+    expect(await place(page)).toBe(200);
+    await page.evaluate(() => history.replaceState(null, '', '/elsewhere'));
+    await move();
+    await settled(page);
+    expect([await views(page), await page.evaluate(() => (document.querySelector('route-view') as any).route)]).toEqual([[''], null]);
+    await page.evaluate(() => { // drawn before, cleared, and put back at another address
+      const view = document.querySelector('route-view')!;
+      view.remove();
+      history.replaceState(null, '', '/app/part#part');
+      document.body.append(view);
+    });
+    await shows(page, 'part');
+    await settled(page);
+    expect(await place(page)).toBeLessThan(300); // the part is further down
+  });
+
+  test('goes on to the top of the new page when it is moved during a visit', async ({ page }) => {
+    await open(page, '/app/b');
+    await scroll(page, 900);
+    await set(page, 'answer', 't.wait');
+    await start(page, '/app/asked');
+    await waiting(page, 1);
+    for (const count of [2, 3]) { // moved twice
+      await page.evaluate(() => { document.body.append(document.querySelector('route-view')!); });
+      await waiting(page, count);
+    }
+    expect([await views(page), await place(page)]).toEqual([['b'], 900]);
+    await answer(page, 2, true);
+    await shows(page, 'asked');
+    await settled(page);
+    expect(await place(page)).toBe(0);
+    await scroll(page, 600);
+    await page.evaluate(() => { document.body.append(document.querySelector('route-view')!); }); // this time none is under way
+    await waiting(page, 4);
+    await answer(page, 3, true);
+    await poll(async () => (await read(page, 'events')).length).toBe(3);
+    await settled(page);
+    expect(await place(page)).toBe(600);
+  });
+
+  test('goes on to the old place when it is moved during a step back', async ({ page }) => {
+    await open(page); // so that the entry before in this tab has another address
+    await open(page, '/app/asked');
+    await scroll(page, 600);
+    await go(page, '/app/b');
+    await set(page, 'answer', 't.wait');
+    await startStep(page, -1);
+    await waiting(page, 1);
+    await page.evaluate(() => { document.body.append(document.querySelector('route-view')!); });
+    await waiting(page, 2);
+    await answer(page, 1, true);
+    await shows(page, 'asked');
+    await poll(() => place(page)).toBe(600);
+  });
+
+  test('stays in place when it is taken out during a visit and put back at another address', async ({ page }) => {
+    await open(page, '/app/b');
+    await scroll(page, 900);
+    await set(page, 'answer', 't.wait');
+    await start(page, '/app/asked');
+    await waiting(page, 1);
+    await page.evaluate(() => {
+      const view = document.querySelector('route-view')!;
+      document.body.style.minHeight = '6000px'; // so the place is there without the view too
+      view.remove();
+      history.replaceState(null, '', '/app/a');
+      document.body.append(view);
+    });
+    await shows(page, 'a');
+    await settled(page);
+    expect(await place(page)).toBe(900);
+  });
+
+  test('stays in place when it is taken out during a visit and put back later', async ({ page }) => {
+    await open(page, '/app/b');
+    await set(page, 'answer', 't.wait');
+    await start(page, '/app/asked');
+    await waiting(page, 1);
+    await page.evaluate(() => {
+      const view = (window as any).view = document.querySelector('route-view')!;
+      document.body.style.minHeight = '6000px';
+      view.remove();
+    });
+    await scroll(page, 900);
+    await page.evaluate(() => { document.body.append((window as any).view); });
+    await waiting(page, 2);
+    await answer(page, 1, true);
+    await shows(page, 'asked');
+    await settled(page);
+    expect(await place(page)).toBe(900);
+  });
+
+  test('leaves the place to the browser on a first load without a part', async ({ page }) => {
+    await open(page, '/app/full', { first: () => { (window as any).prepare = (t: any) => { t.load = t.wait; document.body.style.minHeight = '6000px'; }; } });
+    await waiting(page, 1);
+    await scroll(page, 300);
+    await answer(page, 0, 'data');
+    await shows(page, 'full');
+    await settled(page);
+    expect(await place(page)).toBe(300);
+  });
+
+  test('goes on with its first load when it is moved before it has drawn: to the part that the address names', async ({ page }) => {
+    await open(page, '/app/full#part', { first: () => { (window as any).prepare = (t: any) => { t.load = t.wait; }; } });
+    await waiting(page, 1);
+    await page.waitForFunction(() => document.readyState === 'complete'); // until then the browser may go there by itself
+    await page.evaluate(() => { document.body.append(document.querySelector('route-view')!); });
+    await waiting(page, 2);
+    await answer(page, 1, 'data');
+    await shows(page, 'full');
+    await settled(page);
+    expect(await place(page)).toBeGreaterThan(300);
+    expect((await read(page, 'events')).length).toBe(1);
+  });
+
+  test('ends the navigation when the leave guard takes it out', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await set(page, 'leave', '() => { document.querySelector("route-view").remove(); return true; }');
+    expect(await go(page, '/app/asked')).toBe('done');
+    expect(await read(page, 'asked')).toEqual([]);
+  });
+
+  for (const order of [[0, 1], [1, 0]]) test(`starts anew when it is put back, and draws once: the old loader answers ${order[0] ? 'last' : 'first'}`, async ({ page }) => {
+    await under(page, 'load', '/app/loaded');
+    await page.evaluate(() => {
+      const { t, view } = window as any;
+      t.events.length = 0;
+      view.remove();
+      document.body.prepend(view);
+    });
+    await waiting(page, 2);
+    for (const index of order) {
+      await answer(page, index, ['old', 'new'][index]);
+      await settled(page);
+    }
+    await shows(page, 'loaded');
+    expect((await read(page, 'events')).map(([type]: string[]) => type)).toEqual(['route-change']);
+    expect(await page.evaluate(() => (window as any).view.route.data)).toBe('new');
   });
 });
