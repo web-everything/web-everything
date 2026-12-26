@@ -1851,6 +1851,173 @@ test.describe('a change of account in place', () => {
     });
   }
 
+  for (const [what, stop] of [
+    ['by a listener', () => { (window as any).navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true }); (window as any).place.changeInPlace('ben'); }],
+    ['by the browser', () => { (window as any).place.changeInPlace('ben'); window.stop(); }],
+  ] as const) {
+    test(`5. a whole new document is loaded when the reload is stopped ${what}`, async ({ page }) => {
+      await inPlace(page);
+      await set(page, 'load', 't.wait');
+      await page.evaluate(stop);
+      await page.waitForFunction(() => !('old' in window) && 't' in window);
+      await shows(page, 'home');
+    });
+  }
+
+  test('5. a newer step that overtakes the reload goes on in the same document, and its page is shown', async ({ page }) => {
+    await inPlace(page);
+    await set(page, 'load', 't.wait');
+    await change(page, 'ben');
+    await waiting(page, 2);
+    await start(page, '/app/b');
+    await poll(() => screen(page)).toEqual(['b: undefined', 'b: undefined']);
+    await settled(page);
+    expect([await page.evaluate(() => 'old' in window), await path(page)]).toEqual([true, '/app/b']);
+  });
+
+  /** Notes each draft: for which account, and what the routers hold that it is saved from. */
+  const drafts = (page: Page) => page.evaluate(() => {
+    const { t, place } = window as any;
+    t.drafts = [];
+    place.app.saveDraft = (account = place.app.current.account, routers: Set<any> = place.routers) => { t.drafts.push([account, ...[...routers].map((view) => view.route.data)]); };
+  });
+
+  test('1. a draft is saved once, for the account whose content is drawn, and again only when new content is drawn', async ({ page }) => {
+    await inPlace(page);
+    await drafts(page);
+    await set(page, 'load', 't.wait');
+    await change(page, 'cat');
+    await waiting(page, 2);
+    await change(page, 'ben'); // nothing of cat was drawn; each router starts its visit again, and then the reload comes
+    await waiting(page, 6);
+    expect(await read(page, 'drafts')).toEqual([['ann', 'data', 'data']]);
+    await answer(page, 4, 'of ben');
+    await poll(async () => (await screen(page)).filter((shown: string) => shown === 'loaded: of ben').length).toBe(1);
+    await change(page, 'dan'); // one router has drawn, the other one still holds what is ann's
+    await waiting(page, 9);
+    expect(await read(page, 'drafts')).toEqual([['ann', 'data', 'data'], ['ben', 'of ben']]);
+    expect(await screen(page)).toEqual(['hidden', 'hidden']);
+  });
+
+  test('1. after a change of language alone, a change of account saves the draft for the account whose content is still drawn', async ({ page }) => {
+    await inPlace(page);
+    await drafts(page);
+    await set(page, 'load', 't.wait');
+    await change(page, 'ann', 'fr');
+    await change(page, 'ben');
+    await change(page, 'ben', 'en');
+    expect(await read(page, 'drafts')).toEqual([['ann', 'data', 'data'], ['ann', 'data', 'data']]);
+  });
+
+  test('4. a page that was being drawn at the change does not count: its router stays hidden, and no draft is saved from it', async ({ page }) => {
+    await inPlace(page);
+    await drafts(page);
+    await set(page, 'load', 't.wait');
+    await start(page, '/app/loaded?1');
+    await waiting(page, 2);
+    await page.evaluate(() => { document.addEventListener('route-change', () => { (window as any).place.changeInPlace('ben'); }, { capture: true, once: true }); });
+    await answer(page, 0, 'of ann');
+    await waiting(page, 5); // the visit of the other router starts again, and then the reload comes
+    await settled(page);
+    expect(await screen(page)).toEqual(['hidden', 'hidden']);
+    await change(page, 'cat');
+    await waiting(page, 9);
+    expect((await read(page, 'drafts')).map(([account]: string[]) => account)).toEqual(['ann']);
+    await answer(page, 7, 'of cat');
+    await answer(page, 8, 'of cat');
+    await poll(() => screen(page)).toEqual(['loaded: of cat', 'loaded: of cat']);
+  });
+
+  test('4. a router that the page itself had hidden stays hidden', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => { const { t } = window as any; t.routers[1].hidden = true; t.states.length = 0; });
+    await change(page, 'ben');
+    await poll(async () => (await read(page, 'states')).length).toBe(2); // both have drawn
+    await settled(page);
+    expect(await screen(page)).toEqual(['loaded: data', 'hidden']);
+  });
+
+  test('5. a whole new document is loaded when a step to another document overtakes the reload and brings none', async ({ page }) => {
+    const none = '**/app/export';
+    await page.route(none, (route) => route.fulfill({ status: 204 }));
+    try {
+      await inPlace(page);
+      await set(page, 'load', 't.wait');
+      await page.evaluate(() => { (window as any).place.app.limit = 100; });
+      await change(page, 'ben');
+      await waiting(page, 2);
+      await start(page, '/app/export');
+      await page.waitForFunction(() => !('old' in window) && 't' in window);
+      await shows(page, 'home');
+    } finally {
+      await page.unroute(none);
+    }
+  });
+
+  test('5. a page that every router has drawn by then stays, though the step that overtook the reload brought no document', async ({ page }) => {
+    const none = '**/app/export';
+    await page.route(none, (route) => route.fulfill({ status: 204 }));
+    try {
+      await inPlace(page);
+      await set(page, 'load', 't.wait');
+      await page.evaluate(() => { // the test itself says when the time limit is over
+        const { t, place } = window as any;
+        const later = window.setTimeout.bind(window);
+        (window as any).setTimeout = (act: () => void, time?: number) => { if (time === place.app.limit) t.over = act; else later(act, time); };
+      });
+      await change(page, 'ben');
+      await waiting(page, 2);
+      await start(page, '/app/export');
+      await poll(() => page.evaluate(() => typeof (window as any).t.over)).toBe('function');
+      await page.evaluate(() => { for (const view of (window as any).t.routers) view.parentNode.append(view); }); // moved, they load by themselves
+      await waiting(page, 4);
+      await page.evaluate(() => { for (const { resolve } of (window as any).t.open) resolve('of ben'); });
+      await poll(() => screen(page)).toEqual(['loaded: of ben', 'loaded: of ben']);
+      await page.evaluate(() => { (window as any).t.over(); });
+      await settled(page);
+      expect(await page.evaluate(() => 'old' in window)).toBe(true);
+      expect(await screen(page)).toEqual(['loaded: of ben', 'loaded: of ben']);
+    } finally {
+      await page.unroute(none);
+    }
+  });
+
+  test('3. a router that is taken out, and put back in the same step after the change, is hidden until it has drawn anew', async ({ page }) => {
+    await inPlace(page);
+    await set(page, 'load', 't.wait');
+    await page.evaluate(() => {
+      const { t, place } = window as any;
+      const parent = t.routers[1].parentNode;
+      t.routers[1].remove();
+      place.changeInPlace('ben');
+      parent.append(t.routers[1]);
+    });
+    await waiting(page, 2);
+    await settled(page);
+    expect(await screen(page)).toEqual(['hidden', 'hidden']);
+    await page.evaluate(() => { for (const { resolve } of (window as any).t.open) resolve('of ben'); });
+    await poll(() => screen(page)).toEqual(['loaded: of ben', 'loaded: of ben']);
+  });
+
+  test('3. a router that is taken out during the change does not hold it up; put back later, it shows only what is new', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => {
+      const { t, place } = window as any;
+      t.parent = t.routers[1].parentNode;
+      t.routers[1].remove();
+      place.changeInPlace('ben');
+    });
+    await poll(async () => (await screen(page))[0]).toBe('loaded: data');
+    await settled(page);
+    expect(await page.evaluate(() => 'old' in window)).toBe(true);
+    await set(page, 'load', 't.wait');
+    await page.evaluate(() => { const { t } = window as any; t.parent.append(t.routers[1]); });
+    await waiting(page, 1);
+    expect(await screen(page)).toEqual(['loaded: data', 'undefined: undefined']);
+    await answer(page, 0, 'of ben');
+    await poll(() => screen(page)).toEqual(['loaded: data', 'loaded: of ben']);
+  });
+
   test('at a change of language alone the old content stays until the new is drawn, and a loader that fails loads no new document', async ({ page }) => {
     await inPlace(page);
     await set(page, 'load', 't.wait');
@@ -1884,7 +2051,7 @@ test.describe('a view that is taken out of the document', () => {
     await page.evaluate((also) => { const { view } = window as any; view.remove(); if (also) view.clearPrefetched(); }, clear); // in the same step
     await scroll(page, 700);
   };
-  const left = (page: Page) => page.evaluate(() => [(window as any).view.querySelector('h1').textContent, location.pathname, Math.round(scrollY)]);
+  const left = (page: Page) => page.evaluate(() => [(window as any).view.querySelector('h1')?.textContent ?? null, location.pathname, Math.round(scrollY)]);
 
   for (const value of [true, false, '/app/a']) {
     test(`ends its visit: the guard's late answer ${value} changes nothing`, async ({ page }) => {
@@ -1894,7 +2061,7 @@ test.describe('a view that is taken out of the document', () => {
       await answer(page, 0, value);
       await settled(page);
       expect((await read(page, 'asked')).length).toBe(1);
-      expect(await left(page)).toEqual(['b', '/app/both', 700]);
+      expect(await left(page)).toEqual([null, '/app/both', 700]);
       expect(await read(page, 'loads')).toEqual([]);
       expect(await page.evaluate(() => (window as any).navigation.transition)).toBe(null); // the navigation has ended
     });
@@ -1911,7 +2078,58 @@ test.describe('a view that is taken out of the document', () => {
     expect(await read(page, 'ends')).toBe(1); // at once
     await answer(page, 0, 'data');
     await settled(page);
-    expect([await left(page), await read(page, 'ends')]).toEqual([['b', '/app/loaded', 700], 1]);
+    expect([await left(page), await read(page, 'ends')]).toEqual([[null, '/app/loaded', 700], 1]);
+  });
+
+  test('gives up its content, and draws anew when it is put back: until then it is empty', async ({ page }) => {
+    await open(page, '/app/loaded');
+    await shows(page, 'loaded');
+    await set(page, 'load', 't.wait');
+    const holds = () => page.evaluate(() => { const { view } = window as any; return [view.querySelector('h1')?.textContent ?? null, view.route?.data ?? null]; });
+    await page.evaluate(() => { const view = (window as any).view = document.querySelector('route-view')!; view.remove(); });
+    await settled(page);
+    expect(await holds()).toEqual([null, null]);
+    await page.evaluate(() => { document.body.append((window as any).view); });
+    await waiting(page, 1);
+    await settled(page);
+    expect(await holds()).toEqual([null, null]);
+    await answer(page, 0, 'new');
+    await shows(page, 'loaded');
+    expect(await holds()).toEqual(['loaded', 'new']);
+  });
+
+  test('put back and still empty, it does not ask the leave guard of the page that is gone', async ({ page }) => {
+    await open(page);
+    await add(page, '<template route="/app/slow" route:guard="asked" route:guard-leave="leave"><h1>slow</h1></template>');
+    await go(page, '/app/slow');
+    await shows(page, 'slow');
+    await set(page, 'answer', 't.wait');
+    await set(page, 'leave', '() => { t.loads.push("leave"); return true; }');
+    await page.evaluate(() => { const view = (window as any).view = document.querySelector('route-view')!; view.remove(); });
+    await page.evaluate(() => { document.body.append((window as any).view); });
+    await waiting(page, 1);
+    await go(page, '/app/b');
+    await shows(page, 'b');
+    expect(await read(page, 'loads')).toEqual([]);
+  });
+
+  test('put back and still empty, it keeps the place of its page: a step back leads there', async ({ page }) => {
+    await open(page, '/app/asked');
+    await shows(page, 'asked');
+    await scroll(page, 600);
+    await go(page, '/app/b');
+    await step(page, -1);
+    await poll(() => place(page)).toBe(600);
+    await set(page, 'answer', 't.wait');
+    await page.evaluate(() => { const view = (window as any).view = document.querySelector('route-view')!; view.remove(); });
+    await page.evaluate(() => { document.body.append((window as any).view); });
+    await waiting(page, 1);
+    await poll(() => place(page)).toBe(0); // the page is short now
+    await set(page, 'answer', '() => true');
+    await go(page, '/app/b');
+    await step(page, -1);
+    await shows(page, 'asked');
+    await poll(() => place(page)).toBe(600);
   });
 
   test('does not move the page when a step back was under way', async ({ page }) => {
