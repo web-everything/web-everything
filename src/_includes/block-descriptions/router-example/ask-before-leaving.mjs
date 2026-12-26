@@ -3,23 +3,24 @@
 // that takes the place of another gets a new one:
 //   guards.confirmUnsaved = askBeforeLeaving(showDialog, document.querySelector('route-view'));
 // Needs the Navigation API. Without it, ask with confirm() instead.
-let again = null; // while a yes is followed: the guards that have agreed to this step, so that nobody is asked twice
 export function askBeforeLeaving(ask, view) {
   let drawn = 0; // pages this view has drawn
   let refused = 0; // times the person has said no here
   view.addEventListener('route-change', ({ target }) => { if (target === view) drawn += 1; }); // not a nested view's
   return function guard(to) {
-    const agreed = again ?? new Map(); // each guard with its two counts at the yes: if one has grown, it asks again
+    // The step that follows a yes carries, as its info, the guards that have agreed to it, so that nobody is asked twice.
+    const agreed = to.info instanceof Map ? to.info : new Map(); // each with its two counts at the yes: if one has grown, it asks again
     if (agreed.get(guard) === drawn + refused) return true;
     const asked = drawn; // a yes counts only if no page has been drawn since
+    const entry = navigation.currentEntry; // a reload and a replace act on the current entry: a yes to one counts for this one only
     ask().then((yes) => {
       if (!yes) refused += 1;
       if (yes && !view.isConnected) console.error('[router] this leave guard belongs to a router that is no longer in the document');
       if (!yes || drawn !== asked || !view.isConnected) return;
-      again = agreed.set(guard, drawn + refused); // the guards are asked inside the call below, so this is set only for that call
-      if (to.navigationType === 'reload') navigation.reload({ state: to.state });
-      else navigation.navigate(to.url.href, { state: to.state, history: to.navigationType === 'replace' ? 'replace' : 'auto' });
-      again = null;
+      if (/^(reload|replace)$/.test(to.navigationType) && navigation.currentEntry !== entry) return;
+      const info = agreed.set(guard, drawn + refused);
+      if (to.navigationType === 'reload') navigation.reload({ state: to.state, info });
+      else navigation.navigate(to.url.href, { state: to.state, info, history: to.navigationType === 'replace' ? 'replace' : 'auto' });
     });
     return false;
   };

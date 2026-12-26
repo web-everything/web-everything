@@ -697,6 +697,35 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
     expect(await path(page)).toBe('/app/leave');
   });
 
+  test('a late yes to a reload does nothing once another entry is current', async ({ page }) => {
+    await open(page, '/app/a');
+    await go(page, '/app/leave', { state: { cart: 1 } });
+    await dialog(page);
+    await set(page, 'load', 't.wait');
+    await page.evaluate(() => { const { committed, finished } = (window as any).navigation.reload(); for (const end of [committed, finished]) end.catch(() => {}); });
+    await waiting(page, 1);
+    await start(page, '/app/loaded', { state: { other: 1 } });
+    await waiting(page, 2);
+    await answer(page, 1, true);
+    await waiting(page, 3); // its loader: the page asked about is still shown
+    await answer(page, 0, true);
+    await settled(page);
+    expect(await path(page)).toBe('/app/loaded');
+    expect(await page.evaluate(() => (window as any).navigation.currentEntry.getState())).toEqual({ other: 1 });
+    expect((await read(page, 'open')).length).toBe(3);
+  });
+
+  test('a yes goes with its own step only: one that a listener starts meanwhile is asked about', async ({ page }) => {
+    await open(page, '/app/leave');
+    await dialog(page);
+    await go(page, '/app/a');
+    await page.evaluate(() => { const { navigation } = window as any; navigation.addEventListener('navigate', () => { navigation.navigate('/app/b').finished.catch(() => {}); }, { once: true }); });
+    await answer(page, 0, true);
+    await waiting(page, 2);
+    await settled(page);
+    expect(await path(page)).toBe('/app/leave');
+  });
+
   test('in a shadow root: a late yes counts only while that router has drawn no page since', async ({ page }) => {
     await open(page, '/app/leave');
     await shows(page, 'leave');
@@ -1188,6 +1217,20 @@ test.describe('fetched ahead', () => {
       expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data ?? null)).toBe(what.endsWith('without a loader') ? null : 'new');
     });
   }
+
+  test('a visit that waits for a fetch goes on with its own loader when that fetch is dropped', async ({ page }) => {
+    await open(page);
+    await set(page, 'load', '() => t.wait()'); // it does not heed its signal
+    await ahead(page, '/app/loaded');
+    await start(page, '/app/loaded');
+    await settled(page);
+    await page.evaluate(() => { const template = document.querySelector('template[route="/app/loaded"]')!; template.replaceWith(template.cloneNode(true)); });
+    await ahead(page, '/app/loaded'); // for the new template: the fetch before is dropped
+    await waiting(page, 3);
+    await answer(page, 2, 'own');
+    await shows(page, 'loaded');
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('own');
+  });
 
   test('only so many are kept: the oldest goes, and its fetch is stopped', async ({ page }) => {
     await open(page);
@@ -2184,6 +2227,35 @@ test.describe('a change of account in place', () => {
     const [asked] = await Promise.all([page.waitForRequest((request) => request.isNavigationRequest()), change(page, '')]);
     expect(new URL(asked.url()).pathname).toBe('/login');
     expect(await read(page, 'drafts')).toEqual([['ann', 'data', 'data']]);
+  });
+
+  test('2. a second change while the new document is on its way has an empty cache', async ({ page }) => {
+    await inPlace(page, '/app/both');
+    await set(page, 'load', '() => { throw new Error("no"); }');
+    served.get(page)!.held = true; // the browser stays on the emptied page
+    await change(page, 'ben');
+    await poll(() => served.get(page)!.count).toBe(2);
+    expect(await page.evaluate(() => {
+      const { place } = window as any;
+      place.app.cache.set('mail', 'mail of ben');
+      place.changeInPlace('cat');
+      return place.app.cache.size;
+    })).toBe(0);
+  });
+
+  test('5. a whole new document is loaded when another handler fails after the routers have drawn', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => {
+      const { t, navigation } = window as any;
+      t.states.length = 0;
+      navigation.addEventListener('navigate', (event: any) => event.intercept({ handler: () => t.wait() }), { once: true });
+    });
+    await change(page, 'ben');
+    await poll(async () => (await read(page, 'states')).length).toBe(2); // both have drawn
+    await settled(page);
+    await page.evaluate(() => { (window as any).t.open[0].reject(new Error('no')); });
+    await page.waitForFunction(() => !('old' in window) && 't' in window);
+    await shows(page, 'home');
   });
 
   test('4. a router with hidden="until-found" gets plain hidden, and its value back once it has drawn, also after a second change', async ({ page }) => {

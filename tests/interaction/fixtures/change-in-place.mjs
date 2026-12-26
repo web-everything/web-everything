@@ -58,7 +58,7 @@ function dropFocus(parts) {
 }
 
 export function changeInPlace(account, language = app.current.language) {
-  if (!document.body.hasChildNodes()) { app.current = { account, language }; anew(); return; } // a new document is on its way already
+  if (!document.body.hasChildNodes()) { app.current = { account, language }; app.cache = new Map(); anew(); return; } // a new document is on its way already
   const other = account !== app.current.account; // at a change of language alone, the old content stays until the new is drawn
   const parts = () => [...app.outside, ...routers]; // asked each time: a blur or the draft may have changed them
   // 1. The page's own work, for the account whose content is drawn, then the old content goes from the screen.
@@ -88,16 +88,17 @@ export function changeInPlace(account, language = app.current.language) {
 
 let watch = new AbortController(); // the wait after the last change of account
 
-/** Waits until every router has drawn. Each event leads to look(), one task later, when the browser has settled its state. */
+/** Waits until the step under way has ended and every router has drawn. Each event leads to look(), one task later, when the
+ * browser has settled its state. */
 function waitForRouters() {
   watch.abort(); // the newer change waits for all of them
   const { signal } = watch = new AbortController();
   const waiting = new Set(routers);
   let [step, timer] = [true, 0]; // step: one is under way, the reload or a newer one
   const look = () => {
-    if (![...waiting].some((router) => router.isConnected)) watch.abort(); // all have drawn
-    else if (navigation.transition) return; // the step goes on in this document; its end is told
-    else if (!step) anew(); // it has ended, and brought nothing
+    if (navigation.transition) return; // the step goes on in this document; its end is told
+    if (!step && [...waiting].some((router) => router.isConnected)) anew(); // it has ended, and brought nothing
+    else if (!step) watch.abort(); // it has ended, and all have drawn
     // Another document is on its way. If none comes, as at a download, nothing tells the page. One that is only slow is
     // overtaken here: the person then gets the start page, or the sign-in page.
     else timer = setTimeout(() => { step = false; look(); }, app.limit);
@@ -110,7 +111,10 @@ function waitForRouters() {
   }
   // A step that overtakes another one comes after the end of that one.
   navigation.addEventListener('navigate', (event) => { if (event.downloadRequest == null && !event.signal.aborted) { step = true; soon(); } }, { signal });
-  for (const end of ['navigateerror', 'navigatesuccess']) navigation.addEventListener(end, () => { step = false; soon(); }, { signal });
+  for (const end of ['navigateerror', 'navigatesuccess']) navigation.addEventListener(end, ({ error }) => {
+    if (error && error.name !== 'AbortError') anew(); // it has failed; one that was stopped or overtaken has not
+    else { step = false; soon(); }
+  }, { signal });
   soon();
 }
 
