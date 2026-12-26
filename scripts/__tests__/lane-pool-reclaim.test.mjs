@@ -10,11 +10,12 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { sharedRepos } from './fixtures/shared-git-fixture.mjs';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync, chmodSync, utimesSync, renameSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync, chmodSync, utimesSync, renameSync, symlinkSync, readdirSync } from 'node:fs';
 import { resolve, join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { sweepPoolLeftovers } from '../lib/pool-leftovers.mjs';
+import { laneStateSnapshot } from '../lib/lane-history.mjs';
 
 const POOL_SCRIPT = resolve(process.cwd(), 'scripts/lane-pool.mjs');
 
@@ -218,6 +219,13 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     git(['config', 'status.showUntrackedFiles', 'no'], lanePath(n));
     runPool([...args, ...poolArgs()]);
     expect(existsSync(file)).toBe(true);
+  });
+
+  it('the journal snapshot of a lane runs no filter program the lane names', () => {
+    const { dir, ran } = withOwnProgram('clean');
+    utimesSync(join(dir, 'file.txt'), new Date(2000, 0, 1), new Date(2000, 0, 1));
+    expect(laneStateSnapshot(dir, 'origin/main').dirty).toBeTypeOf('number');
+    expect(ran()).toBe(false);
   });
 
   it('keeps a lane where staged files became a nested repository', () => {
@@ -531,6 +539,53 @@ describe('every changed file is in the store or the save refuses', () => {
     put(dir, 'plain.txt', 'staged only\n'); git(['add', 'plain.txt'], dir); put(dir, 'plain.txt', 'v1');
     expect(reclaim()).toMatchObject({ reclaimed: true, salvaged: true });
     expectStaged(['plain.txt', 'staged only\n']);
+  });
+
+  it.each(refused.filter(([, why]) => why.source === 'hides'))('trim of a lane that reads clean keeps %s', (_name, _why, setUp) => {
+    const [path, text] = setUp(lanePath(3));
+    const r = runPool(['trim', '--max=2', ...poolArgs()]);
+    expect(r.code).toBe(0);
+    stillThere(path, text);
+  });
+
+  it.each([['--assume-unchanged'], ['--skip-worktree']])('acquire writes over no edit that status does not list (%s)', (flag) => {
+    const [path, text] = flagged(flag)(lanePath(2));
+    const r = runPool(['acquire', '--lane=2', '--session=s', ...poolArgs()]);
+    expect(r.code).not.toBe(0);
+    stillThere(path, text);
+  });
+
+  it('trim keeps and names a lane whose files cannot be compared, and goes on with the others', () => {
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase "$(pwd):$*" in\n  *lane-3:*'diff-index --cached --raw'*) exit 1 ;;\nesac\nexec '${real}' "$@"\n`);
+    chmodSync(join(binDir, 'git'), 0o755);
+    const r = runPool(['trim', '--max=1', ...poolArgs()]);
+    expect(r.code).toBe(0);
+    expect(r.out + r.err).toMatch(/lane-3\b.*cannot be compared with the index/);
+    expect(existsSync(lanePath(3))).toBe(true);
+    expect(existsSync(lanePath(2))).toBe(false);
+  });
+
+  it('a comparison that fails in every lane: acquire says so, parks no lane and makes no new clone', () => {
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase "$(pwd):$*" in\n  *lane-[0-9]*:*'diff-index --cached --raw'*) exit 1 ;;\nesac\nexec '${real}' "$@"\n`);
+    chmodSync(join(binDir, 'git'), 0o755);
+    const pool = dirname(lanePath(1));
+    const r = runPool(['acquire', '--session=s', '--wait-ms=0', ...poolArgs()]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/was not reset: its files cannot be compared with the index/);
+    expect(readdirSync(pool).filter((name) => name.startsWith('.acquire-refused-'))).toEqual([]);
+    expect(readdirSync(pool).filter((name) => /^lane-\d+$/.test(name)).sort()).toEqual(['lane-1', 'lane-2', 'lane-3']);
+  });
+
+  it('a file found in one lane moves acquire on to the next, and parks that lane', () => {
+    const [path, text] = flagged('--assume-unchanged')(lanePath(1));
+    const r = runPool(['acquire', '--session=s', '--wait-ms=0', ...poolArgs()]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain(lanePath(2));
+    expect(readdirSync(dirname(lanePath(1))).filter((name) => name.startsWith('.acquire-refused-')))
+      .toEqual(['.acquire-refused-lane-1.json']);
+    stillThere(path, text);
   });
 
   it.each([['--assume-unchanged'], ['--skip-worktree']])('a flag with no edit behind it (%s) changes nothing', (flag) => {

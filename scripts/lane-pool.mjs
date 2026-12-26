@@ -2771,6 +2771,13 @@ function provisionClaimedLane(repo, chosen, targetWasReserved, { beforeDestructi
       // right before the reset: a held lane that is then NOT reset must never print "reclaiming … safe to drop"
       // (live 2026-11-01: that line was all the rebuild smoke saw of a hold refusal on lane-33).
       reclaimAhead = ahead > 0;
+      // The checkout below writes over files, also over ones that status does not list.
+      const unseen = unseenContent(dir);
+      // Only a file really found is this lane's own fault. A comparison that fails parks nothing and grows nothing.
+      if (unseen) {
+        const refusal = unseen.found ? `lane-${chosen} is no longer provably safe to reset` : `lane-${chosen} was not reset`;
+        throw Object.assign(new Error(`${refusal}: ${unseen.reason}`), { safetyRefusal: true, laneLocalRefusal: unseen.found });
+      }
     }
     const baseRef = flags.base ? resolveBaseRef(dir, flags.base, chosen) : `origin/${repo.branch}`;
     // #2419 — `checkout -B <branch> <baseRef>`, NOT `reset --hard <baseRef>`. A bare reset moves whatever
@@ -5599,6 +5606,8 @@ function laneRemovalEligibility(repo, n, { remoteShasBox, nowMs, ttlMs, deadReas
   const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas);
   if (dirty) return { eligible: false, kind: 'work', reason: 'uncommitted changes beyond the scratch allowlist' };
   if (ahead > 0) return { eligible: false, kind: 'work', reason: `${ahead} commit(s) ahead of origin/${repo.branch}, not provably pushed` };
+  const unseen = unseenContent(dir);
+  if (unseen) return { eligible: false, kind: 'work', reason: unseen.reason };
   return {
     eligible: true,
     kind: 'ok',
@@ -5619,13 +5628,25 @@ const sameStaleLease = (moved, judged, ttlMs) => sameLeaseVersion(moved, judged)
 
 const TRIM_REACQUIRED = { kind: 'leased', reason: `re-leased after ${cmd} evaluated it — a live hold now owns it, kept` };
 
+/** Why a lane whose status reads clean may not be reset or removed; null when nothing speaks against it. `found` is
+ *  true when a file with content of its own was found, false when the comparison itself could not be made. */
+function unseenContent(dir) {
+  try {
+    const [path] = contentNotOnDisk(dir);
+    return path === undefined ? null : { found: true, reason: `${JSON.stringify(path)} holds content that git status does not show` };
+  } catch (e) {
+    return { found: false, reason: `its files cannot be compared with the index (${String(e?.message ?? e).split('\n')[0]})` };
+  }
+}
+
 /** Work that appeared in a lane since it was judged, or null. */
 function newWorkIn(repo, n, remoteShasBox) {
   const { dirty, ahead } = effectiveDirtyOrAhead(laneDir(repo, n), repo.branch, () => {
     if (remoteShasBox.value === null) remoteShasBox.value = liveRemoteShas(repo);
     return remoteShasBox.value;
   });
-  return dirty || ahead > 0 ? { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } : null;
+  return dirty || ahead > 0 || unseenContent(laneDir(repo, n))
+    ? { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } : null;
 }
 
 /** Move lane `dir`'s lease marker aside atomically (only one renamer wins) and keep it gone ONLY if `isMine`

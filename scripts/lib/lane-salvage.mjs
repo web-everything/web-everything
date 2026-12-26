@@ -366,13 +366,13 @@ const SEARCH_MAX_FOLDERS = 200_000;
 /** Every folder under `root` (itself left out) that holds a repository: a `.git` entry, or the shape of a bare one.
  *  `.git` and `node_modules` folders are not entered, and links are not followed. A folder that cannot be read, or
  *  more folders than the limit, throws. */
-function findRepositories(root) {
+export function findRepositories(root, maxFolders = SEARCH_MAX_FOLDERS) {
   const found = [];
   const stack = [root];
   let read = 0;
   while (stack.length) {
     const folder = stack.pop();
-    if (++read > SEARCH_MAX_FOLDERS) throw kept(root, `more than ${SEARCH_MAX_FOLDERS} folders, so it cannot be searched for repositories,`);
+    if (++read > maxFolders) throw kept(root, `more than ${maxFolders} folders, so it cannot be searched for repositories,`);
     let entries;
     try { entries = readdirSync(folder, { withFileTypes: true }); } catch (e) {
       if (e.code === 'ENOENT') continue;
@@ -730,6 +730,10 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
   refuseHiddenEdits(dir);
   const headSha = git(dir, ['rev-parse', 'HEAD']).trim();
   const entries = statusEntries(dir);
+  // The save holds one version of each file, so the versions of an unresolved merge would be left out.
+  if (entries.some((e) => /^(DD|AU|UD|UA|DU|AA|UU)$/.test(e.code))) {
+    throw kept(dir, 'content that is only in the index cannot be put into the save (unmerged entries), in the work tree');
+  }
   const paths = entries.map((e) => e.path);
   refuseEditsBehindLinks(dir, entries);
   const indexOnly = indexOnlyPaths(dir).length > 0;

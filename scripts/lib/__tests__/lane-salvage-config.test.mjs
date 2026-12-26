@@ -11,7 +11,7 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { salvageLane, laneLivenessGate, nestedGitMeta, appendSalvageIndex } from '../lane-salvage.mjs';
+import { salvageLane, laneLivenessGate, nestedGitMeta, appendSalvageIndex, findRepositories } from '../lane-salvage.mjs';
 import { updateSalvageIndex, isSalvageLanded } from '../salvage-index.mjs';
 import { sweepPoolLeftovers } from '../pool-leftovers.mjs';
 
@@ -410,6 +410,23 @@ describe('content that was only in the index', () => {
     expect(() => git(lane, 'merge', 'side')).toThrow();
     stage(); rmSync(join(lane, 'n.txt'));
     expect(save).toThrow(/only in the index/);
+  });
+
+  it('with unresolved merge entries and nothing else: the same refusal, and the clone keeps them', () => {
+    git(lane, 'checkout', '-qb', 'side'); writeFileSync(join(lane, 'a.txt'), 'side\n'); git(lane, 'commit', '-qam', 'side');
+    git(lane, 'checkout', '-q', 'main'); writeFileSync(join(lane, 'a.txt'), 'main\n'); git(lane, 'commit', '-qam', 'main');
+    expect(() => git(lane, 'merge', 'side')).toThrow();
+    expect(save).toThrow(/only in the index cannot be put into the save \(unmerged entries\)/);
+    expect(git(lane, 'ls-files', '-u')).not.toBe('');
+  });
+});
+
+describe('the search for repositories', () => {
+  it('refuses a tree with more folders than its limit, and reads one within it', () => {
+    const tree = join(root, 'tree');
+    mkdirSync(join(tree, 'a', 'b'), { recursive: true });
+    expect(() => findRepositories(tree, 2)).toThrow(/more than 2 folders/);
+    expect(findRepositories(tree, 3)).toEqual([]);
   });
 });
 

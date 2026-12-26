@@ -14,8 +14,10 @@ The lane save still misses work in three rare layouts: a sparse checkout, a fold
 ## Acceptance
 
 - [A1] **Executable** — `npx vitest run lane-salvage-lost-work` (we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs) has a case "carries or refuses the three rare layouts": for each of them the work is in the save, or the save refuses and names the folder. It fails before this item lands.
-- [A2] The clean-up by we:scripts/lane-pool.mjs never counts such a lane as saved when its work isn't in the save.
-- [A3] A lane without these layouts is saved as before, with no new refusal.
+- [A2] The clean-up by we:scripts/lane-pool.mjs never counts such a lane as saved when its work isn't in the save. Test case "does not reset a lane with a rare layout whose work is not saved" (we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs).
+- [A3] A lane without these layouts is saved as before, with no new refusal. Test case "saves an ordinary lane with no new refusal" (same file).
+
+Lane trim and the leftovers sweep should account for every repository inside a clone before they delete the clone.
 
 ## Non-goals
 

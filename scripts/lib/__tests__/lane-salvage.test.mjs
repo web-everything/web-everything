@@ -262,13 +262,9 @@ describe('salvageLane (real git)', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it('bundles an unpushed commit + tracked edit + untracked file + conflicted file + litter worktree, without touching the tree', () => {
+  it('bundles an unpushed commit + tracked edit + untracked file + staged edit + litter worktree, without touching the tree', () => {
     writeFileSync(join(lane, 'a.txt'), 'ahead\n'); git(lane, 'commit', '-qam', 'unpushed work');
-    // A conflicted index (the lane-22 case: "needs merge" made `git stash` fail).
-    git(lane, 'checkout', '-qb', 'side', 'origin/main'); writeFileSync(join(lane, 'c.txt'), 'side\n'); git(lane, 'commit', '-qam', 'side');
-    git(lane, 'checkout', '-q', 'main'); writeFileSync(join(lane, 'c.txt'), 'main-c\n'); git(lane, 'commit', '-qam', 'main-c');
-    try { git(lane, 'merge', 'side'); } catch { /* conflict expected */ }
-    expect(git(lane, 'status', '--porcelain')).toMatch(/^UU c\.txt/m);
+    writeFileSync(join(lane, 'c.txt'), 'staged-c\n'); git(lane, 'add', 'c.txt');
     writeFileSync(join(lane, 'new.txt'), 'untracked\n');
     mkdirSync(join(lane, '.claude', 'worktrees'), { recursive: true });
     git(lane, 'worktree', 'add', '-q', '-b', 'worktree-fix-2777', join(lane, '.claude', 'worktrees', 'fix-2777'), 'origin/main');
@@ -292,7 +288,7 @@ describe('salvageLane (real git)', () => {
     const wip = 'refs/salvage/lane-5-20260927-020000-wip';
     expect(git(restore, 'show', `${wip}:a.txt`)).toBe('ahead');
     expect(git(restore, 'show', `${wip}:new.txt`)).toBe('untracked');
-    expect(git(restore, 'show', `${wip}:c.txt`)).toMatch(/<<<<<<<[\s\S]*main-c[\s\S]*side/);
+    expect(git(restore, 'show', `${wip}:c.txt`)).toBe('staged-c');
     expect(git(restore, 'show', 'refs/salvage/lane-5-20260927-020000-wt-fix-2777-wip:wt.txt')).toBe('wt work');
     expect(git(restore, 'ls-tree', '-r', '--name-only', wip)).not.toMatch(/\.claude\/worktrees/);
     expect(readFileSync(join(salvageRoot, 'p', '20260927-020000', 'lane-5.unpushed.txt'), 'utf8')).toMatch(/unpushed work/);
