@@ -2,7 +2,7 @@
 kind: story
 size: 3
 status: open
-scope: ["we:scripts/lib/lane-salvage.mjs", "we:scripts/lane-pool.mjs", "we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs"]
+scope: ["we:scripts/lib/lane-salvage.mjs", "we:scripts/lane-pool.mjs", "we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs", "we:scripts/lib/pool-leftovers.mjs", "we:scripts/__tests__/lane-pool-trim.test.mjs", "we:scripts/lib/__tests__/pool-leftovers.test.mjs"]
 dateOpened: "2026-12-26"
 tags: []
 ---
@@ -16,8 +16,8 @@ The lane save still misses work in three rare layouts: a sparse checkout, a fold
 - [A1] **Executable** — `npx vitest run lane-salvage-lost-work` (we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs) has a case "carries or refuses the three rare layouts": for each of them the work is in the save, or the save refuses and names the folder. It fails before this item lands.
 - [A2] The clean-up by we:scripts/lane-pool.mjs never counts such a lane as saved when its work isn't in the save. Test case "does not reset a lane with a rare layout whose work is not saved" (we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs).
 - [A3] A lane without these layouts is saved as before, with no new refusal. Test case "saves an ordinary lane with no new refusal" (same file).
-
-Lane trim and the leftovers sweep should account for every repository inside a clone before they delete the clone.
+- [A4] **Executable** — `npx vitest run lane-pool-trim` (we:scripts/__tests__/lane-pool-trim.test.mjs): lane trim accounts for every repository inside a clone before it deletes the clone, and keeps a lane whose settings point git at another folder. Test cases "keeps a lane that holds a repository of its own, also in an ignored folder" and "keeps a lane whose settings point git at another folder". Both fail before this item lands.
+- [A5] **Executable** — `npx vitest run pool-leftovers` (we:scripts/lib/__tests__/pool-leftovers.test.mjs): the leftovers sweep does the same for a clone it would delete. Test case "keeps a clone when a repository inside it is not accounted for".
 
 ## Non-goals
 
