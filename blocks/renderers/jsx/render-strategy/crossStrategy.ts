@@ -273,8 +273,9 @@ function jsPath(text: string): string | null {
   return NAME.test(name) && (!RESERVED.has(name) || VALUES.has(name) || WITH_STEP.test(text)) ? name + jsSteps(steps, '.') : null;
 }
 
-/** The same for a place that shows or tests a value, where a plain number, as `lower` writes it, stands for itself. */
-const jsValue = (text: string): string | null => (/^\d/.test(text) && !Number.isNaN(Number(text)) ? text : jsPath(text));
+/** A numeric value stands for itself, including a unary sign before decimal or radix notation. */
+const jsValue = (text: string): string | null =>
+  (/^[+-]?(?:\d|\.\d)/.test(text) && !Number.isNaN(Number(text.replace(/^[+-]/, ''))) ? text : jsPath(text));
 
 /**
  * The names that a text reads from the page: the first step of a path, else every variable that JavaScript sees in it.

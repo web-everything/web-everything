@@ -95,6 +95,26 @@ describe('lower — vdom JSX → declarative-static', () => {
 });
 
 describe('lift — declarative-static → vdom JSX', () => {
+  it.each(['-1', '-1.5', '-0', '-0.5', '-.5', '-1e-3', '-1E+3', '-0x1f', '-0b10', '-0o7',
+    '+1', '+1.5', '+0', '+.5', '+1e-3', '+0x1f', '+0b10', '+0o7', '1', '1.5', '.5', '1e-3'].flatMap((value) => [
+    [`<b>{{${value}}}</b>`, `<b>{${value}}</b>`, false],
+    [`<template is="if" condition="${value}"><b>x</b></template>`, `{${value} && <b>x</b>}`, false],
+    [`<template is="resource" from="${value}" />`, `<Suspense>{use(${value})}</Suspense>`, false],
+    [`<b bind-text="${value}"></b>`, `<b>{${value}}</b>`, true],
+  ] as const))('lifts direct signed numeric literals in %s', (source, code, bindText) => {
+    const out = lift(source);
+    expect(out.code).toBe(code);
+    expect(out.lossy).toBe(bindText);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(bindText ? ['bind-text-collapses-to-eager'] : []);
+    expect(() => parseJsx(out.code)).not.toThrow();
+  });
+
+  it('restores earlier kept template text nested inside later kept bind-text', () => {
+    const out = lift(`<b a<3 bind-text="{x:'<template type='for-each'></template>'}"></b>`);
+    expect(out.code).toBe(`<b a<3>{{x:'<template type='for-each'></template>'}}</b>`);
+    expect(out.code).not.toMatch(/[\uE000-\uF8FF]/);
+  });
+
   it('lifts the type= spelling with an "as" alias, the same as the older is= one', () => {
     const out = lift(
       `<template type="for-each" items="@users as user" key="id"><div>{{@user.name}}</div></template>`
@@ -622,13 +642,13 @@ describe('the lifted JSX shows what the templates say', () => {
 
   /** Compiles JSX, runs it with the values of the page, and writes down what it shows. */
   const show = (jsx: string): string => {
-    const { code } = transformSync(`return <>${jsx}</>;`, { loader: 'jsx', jsxFactory: 'h', jsxFragment: '""' });
+    const { code } = transformSync(`return <>${jsx}</>;`, { loader: 'jsx', jsxFactory: 'h', jsxFragment: 'Fragment' });
     const text = (child: unknown): string => (Array.isArray(child) ? child.map(text).join('') : typeof child === 'string' || typeof child === 'number' ? String(child) : '');
     const h = (tag: string, props: Scope | null, ...children: unknown[]) => {
       const { key } = props ?? {};
       return tag ? `<${tag}${key === undefined ? '' : ` ${key}`}>${text(children)}</${tag}>` : text(children);
     };
-    const values: Scope = { h, Suspense: 'wait', use: (value: unknown) => value, both: (a: string, b: string) => `${a}+${b}`, ...page };
+    const values: Scope = { h, Fragment: '', Suspense: 'wait', use: (value: unknown) => value, both: (a: string, b: string) => `${a}+${b}`, ...page };
     return new Function(...Object.keys(values), code)(...Object.values(values));
   };
 
