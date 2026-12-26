@@ -1086,6 +1086,35 @@ describe('a tag is read as a whole', () => {
     }
   });
 
+  const inBranches = (second: string) => (template: string) => `<div>
+  {ready ? (
+    <div>
+      {ok ? (
+        <div>
+          {/* this <div> is needed */}
+          a
+        </div>
+      ) : (
+        ${second}
+        <span>b</span>
+      )}
+    </div>
+  ) : (
+    ${template}
+  )}
+</div>`;
+  it.each([
+    ['a comment to the end of its line', inBranches('// no <div> here')],
+    ['another comment', inBranches('/* no <div> here */')],
+    ['an end tag in a comment', inBranches('// no </div> here')],
+    ['an address', (template: string) => `<p>{f(<div>{/* this <div> is needed */} See http://x.y</div>, {\n a: 1,\n }, ${template})}</p>`],
+  ])('leaves a directive in braces of JavaScript, after a comment with a tag and %s', (_, page) => {
+    for (const directive of ['is="if" condition="ready"', 'type="for-each" items="rows"', 'type="for-each" items="rows as r"']) {
+      const source = page(`<template ${directive}><i>x</i></template>`);
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+    }
+  });
+
   it('converts a resource without an end tag beside a comment with a tag', () => {
     const page = (one: string) => `<div>{/* <i> */}${one}</div>`;
     const resource = '<template is="resource" from="r"/>';
@@ -1242,6 +1271,8 @@ describe('random sources', () => {
   const TITLES = ['', '', ' title="a > b"', ' title="<template>"', ' title="</template>"', " title='</p>'", ' data-n={1 < 2}', ' title="it\'s"', ' data-a={"}"}', ' style={{ a: 1 }}'];
   const ALIASES = ['r', 'r', 'row', 'item', 'user', 'name', 'Row', 'menu', '$r', 'use'];
 
+  /** Every template that `makePart` made, with its body and its end tag. */
+  const templates: string[] = [];
   /** An `if` is written as `{COND && BODY}`, so a condition that is `0` shows. */
   const makePart = (random: Random, names: string[], depth: number): Part => {
     const path = () => {
@@ -1275,7 +1306,7 @@ describe('random sources', () => {
       const quoted = random.one([`"${own}"`, own.includes("'") ? `"${own}"` : `'${own}'`, /^[\w@.-]+$/.test(own) ? own : `"${own}"`]);
       return { html: `<b bind-text${random.one(['=', '=', ' = '])}${quoted}></b>`, shows: (rows) => `<b>${shown(read(own, rows))}</b>` };
     }])();
-    return random.one([
+    const made = random.one([
       () => element(inside()),
       () => {
         const [own, body] = [`${random.one(['', '!'])}${path()}`, inside()];
@@ -1299,6 +1330,8 @@ describe('random sources', () => {
         };
       }),
     ])();
+    if (made.html.startsWith('<template')) templates.push(made.html);
+    return made;
   };
 
   const show = (jsx: string): string => {
@@ -1315,11 +1348,16 @@ describe('random sources', () => {
   it('lift: right, or left as it is with a word on it', () => {
     let right = 0;
     for (let seed = 1; seed <= ROUNDS; seed++) {
+      templates.length = 0;
       const part = makePart(randomFrom(seed), [], 1 + (seed % 4));
       const { code, lossy, diagnostics } = lift(part.html);
       const stays = diagnostics.filter(({ rule }) => rule !== 'bind-text-collapses-to-eager');
       expect(lossy).toBe(diagnostics.length > 0);
-      for (const { fragment } of stays) if (!code.includes(fragment)) expect.fail(`seed ${seed}: ${part.html}\n${code}\nlost ${fragment}`);
+      for (const { fragment } of stays) {
+        // A template stays with all that is in it.
+        const kept = fragment.startsWith('<template') ? templates.filter((html) => html.startsWith(fragment)) : [fragment];
+        if (!kept.some((text) => code.includes(text))) expect.fail(`seed ${seed}: ${part.html}\n${code}\nlost or changed ${fragment}`);
+      }
       if (stays.length) continue;
       if (!isJsx(code)) expect.fail(`seed ${seed}: ${part.html}\nis no JSX: ${code}`);
       if (show(code) !== part.shows({})) expect.fail(`seed ${seed}: ${part.html}\n${code}\nshows ${show(code)}\nand not ${part.shows({})}`);

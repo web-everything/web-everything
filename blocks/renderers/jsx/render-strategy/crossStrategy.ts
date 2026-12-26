@@ -738,8 +738,17 @@ class Lift {
   constructor(private readonly src: string) {
     this.ends = endsIn(src);
     this.pieces = piecesOf(src, this.ends);
-    const first = this.places();
-    this.stands = this.pairAgain() ? this.places() : first;
+    let stands = this.places();
+    // A comment may be seen only once the tags before it are paired rightly.
+    for (let seen = '', round = 0; round < 8; round++) {
+      const now = [...this.comments].join(' ');
+      if (now === seen) break;
+      seen = now;
+      this.pairAgain();
+      this.comments.clear();
+      stands = this.places();
+    }
+    this.stands = stands;
   }
 
   all(): string {
@@ -896,7 +905,7 @@ class Lift {
           else if (open.at(-1) !== '{') continue;
           else if (sign === '}') open.pop();
           else if (src.startsWith('/*', now)) now = Math.max(now, (until = this.ends.after('*/', now + 2)) - 1);
-          else if (src.startsWith('//', now)) {
+          else if (src.startsWith('//', now) && src[now - 1] !== ':') {
             while (now + 1 < src.length && !/[\r\n\u2028\u2029]/.test(src[now + 1])) now++;
             until = now + 1;
           }
@@ -915,8 +924,7 @@ class Lift {
   }
 
   /** Pairs the tags anew, each comment on its own, if a tag stands in a comment. */
-  private pairAgain(): boolean {
-    if (!this.comments.size) return false;
+  private pairAgain(): void {
     const open = new Map<string, number[]>();
     this.pieces.forEach((piece, index) => {
       if (piece.kind !== 'open' && piece.kind !== 'close' || piece.partner === index) return;
@@ -930,7 +938,6 @@ class Lift {
         if (opened !== undefined) this.pieces[opened].partner = index;
       }
     });
-    return true;
   }
 
   /** What stands for a template, and the piece after it; `null` if it is no directive. */
