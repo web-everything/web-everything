@@ -108,11 +108,11 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
       expect(byId.get(id)!.expectedHtml, id).not.toContain('PAGE');
   });
 
-  it('leaves the `is` lists as they were: 33 vectors and 32 refusals', () => {
+  it('holds 35 `is` vectors and 32 refusals', () => {
     // Cases that have a twin; one named in `NOT_IN_TYPE_FORM` is not counted.
     const twinned = (list: ReadonlyArray<{ readonly id: string }>) =>
       list.filter((c) => !Object.prototype.hasOwnProperty.call(NOT_IN_TYPE_FORM, c.id)).length;
-    expect([twinned(webdirectivesSsrSuite.vectors), twinned(webdirectivesSsrSuite.refusals!)]).toEqual([33, 32]);
+    expect([twinned(webdirectivesSsrSuite.vectors), twinned(webdirectivesSsrSuite.refusals!)]).toEqual([35, 32]);
   });
 
   it('carries the key hash of the named-item case', () => {
@@ -416,8 +416,9 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
 
   it('writes no refused address, and writes a kept one as it is, escaped once', () => {
     const golden = (id: string) => webdirectivesSsrSuite.vectors.find((x) => x.id === `webdirectives-ssr/if/${id}`)!;
-    for (const id of ['address-scheme-refused', 'address-other-attributes'])
-      expect(golden(id).expectedHtml, id).not.toMatch(/(?:href|action|src|poster)=/);
+    for (const id of ['address-scheme-refused', 'address-other-attributes', 'address-route-link-refused'])
+      expect(golden(id).expectedHtml, id).not.toMatch(/(?:href|action|src|poster|route:link)=/);
+    expect(golden('address-route-link-kept').expectedHtml).toContain('route:link="/users/1"');
     const kept = golden('address-kept');
     const written = [...kept.expectedHtml.matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
     const { show: _show, ...values } = kept.data;

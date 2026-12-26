@@ -77,7 +77,7 @@
     {
       "name": "route:link",
       "type": "string",
-      "description": "On <a> (RouteLinkBehavior): target path to navigate to; intercepts clicks to use the Navigation API and manages the .active class."
+      "description": "On <a> (RouteLinkBehavior): target path to navigate to, or no value, and then the link's own href is the address; intercepts clicks to use the Navigation API and manages the .active class."
     },
     {
       "name": "route:prefetch",

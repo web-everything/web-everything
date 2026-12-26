@@ -176,6 +176,9 @@ data value with spaces.
 
 Where escaping is not enough, the vectors `webdirectives-ssr/if/address-*` pin which addresses are kept, and
 `refusals` pins which templates are refused. They are examples of the rules on the Web Directives page, not all of them.
+A refused address is not an error: nothing is thrown and the page goes on. It is left out, and a warning names the
+element and the attribute, without printing the address. An empty address is left out in silence, with no warning,
+since its data may just not be there yet. No case grades the warning.
 Expression-like data is literal: neither the server nor the hydrating client may parse server-emitted values
 or keys as expressions. For an explicit upgrade, the limits are in "Values stay literal" on the Web Expressions page.
 `webdirectives-ssr/for-each/expression-like-data`
@@ -242,3 +245,7 @@ non-ASCII key.
   output is standardized; how a renderer produces it is a conforming black box.
 - This contract does not cover client hydration — only the server-emitted wire-format bytes. Hydration
   handshake vectors are a separate concern (#2063 lineage).
+- No case grades the rules for the browser ("In the Browser" on the Web Directives page). A case would need a
+  harness that runs a client in a document: it gives a template and data, reads which attributes and text each
+  element has and which errors and warnings were reported, then changes a value and reads them again. A good address that
+  turns into a refused one leaves no attribute, with a warning and no error.
