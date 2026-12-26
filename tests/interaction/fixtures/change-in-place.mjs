@@ -10,7 +10,6 @@ export const listed = (View) => class extends View {
     queueMicrotask(() => { // one that is put back in the same step stays on the list
       if (this.isConnected) return;
       routers.delete(this);
-      app.drawn?.routers.delete(this);
       show(this); // it is empty now
     });
   }
@@ -18,23 +17,24 @@ export const listed = (View) => class extends View {
 function noteDrawn({ target, currentTarget }) {
   if (target !== currentTarget || isOld(target)) return; // not for a router inside this one
   show(target);
-  app.drawn ??= { account: app.current.account, routers: new Set() };
-  app.drawn.routers.add(target);
+  app.drawn ??= app.current.account;
 }
 /** Is this still the page from before the change? It may have been under way then, and is told after it. */
 const isOld = ({ route }) => app.before.has(route);
-/** Only what the change itself has hidden is shown again. */
-const show = (router) => { if (app.hidden.delete(router)) router.hidden = false; };
+/** Plain `hidden`, also in place of "until-found". */
+const hide = (part) => { if (!app.hidden.has(part)) app.hidden.set(part, part.hidden); part.hidden = true; };
+/** Gives a part that a change has hidden its earlier value back. For its parts outside the routers the page calls
+ * this, once they hold nothing of the old account. */
+export const show = (part) => { if (app.hidden.has(part)) { part.hidden = app.hidden.get(part); app.hidden.delete(part); } };
 
 export const app = {
   current: { account: 'ann', language: '' }, // a new object at every change and every sign-in
   cache: new Map(), // the resource cache
   outside: [], // the content of the account outside the routers
   passing: false, // the page's leave guard lets the step of a change pass
-  // Whose content is drawn, and the routers that show it. null: the account has changed, and nothing new is drawn yet.
-  drawn: { account: 'ann', routers: new Set() },
+  drawn: 'ann', // whose content is drawn. null: the account has changed, and nothing new is drawn yet
   before: new WeakSet(), // at the last change of account: the pages that the routers held
-  hidden: new Set(), // what a change has hidden and nothing has shown again
+  hidden: new Map(), // what a change has hidden and nothing has shown again, with the value of `hidden` that it had
   limit: 10_000, // milliseconds that another document may take to come, once it has overtaken a change
   saveDraft(account, routers) {}, // for that account, and only what is in these routers or in the page's own parts for it
 };
@@ -48,16 +48,30 @@ export async function askAndKeep(key, ask) {
   return true;
 }
 
+/** Takes the focus out of the parts. A field's blur and change events then come now, while its account is still the current one. */
+function dropFocus(parts) {
+  for (const part of parts.filter((each) => each.matches(':focus-within'))) {
+    let at = part.getRootNode().activeElement;
+    while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+    at?.blur();
+  }
+}
+
 export function changeInPlace(account, language = app.current.language) {
+  if (!document.body.hasChildNodes()) { app.current = { account, language }; anew(); return; } // a new document is on its way already
   const other = account !== app.current.account; // at a change of language alone, the old content stays until the new is drawn
+  const parts = () => [...app.outside, ...routers]; // asked each time: a blur or the draft may have changed them
   // 1. The page's own work, for the account whose content is drawn, then the old content goes from the screen.
-  const { drawn } = app;
-  try { if (drawn) app.saveDraft(drawn.account, drawn.routers); } catch (error) { reportError(error); }
+  if (other) dropFocus(parts());
+  const drawn = [...routers].filter((router) => router.route && !isOld(router));
+  try { if (app.drawn !== null) app.saveDraft(app.drawn, drawn); } catch (error) { reportError(error); }
   if (other) {
     app.drawn = null;
     app.before = new WeakSet([...routers].flatMap(({ route }) => route ?? []));
+    parts().forEach(hide);
+    dropFocus(parts()); // once more, if the page has set it back: a hidden part does not take it again
+    parts().forEach(hide); // and what that has put there
     document.title = '';
-    for (const part of [...app.outside, ...routers]) if (!part.hidden) { part.hidden = true; app.hidden.add(part); }
   }
   // 2. A new cache.
   app.current = { account, language };
@@ -65,40 +79,44 @@ export function changeInPlace(account, language = app.current.language) {
   // 3. Every router throws away what it has.
   for (const router of routers) router.clearPrefetched();
   // 4. Each router is shown once it has drawn (noteDrawn). 5. If that fails or is stopped, a whole new document.
-  const waiting = new Set(other ? routers : []);
-  const watch = new AbortController();
-  const { signal } = watch;
-  const anew = () => {
-    watch.abort();
-    document.body.replaceChildren();
-    document.title = ''; // last: a component may set it as it is taken out
-    location.replace(app.current.account ? '/' : '/login'); // the server names the account in it, whatever it overtakes
-  };
-  for (const router of waiting) {
-    router.addEventListener('route-change', ({ target }) => { if (target === router && !isOld(router)) waiting.delete(router); }, { signal });
-    router.addEventListener('route-error', anew, { signal });
-  }
-  const steps = []; // the reload, and every step after it
-  navigation.addEventListener('navigate', (event) => { if (event.downloadRequest == null) steps.push(event); }, { signal });
-  const allDrawn = () => ![...waiting].some((router) => router.isConnected);
-  let timer;
-  const failed = (error) => {
-    if (!other || signal.aborted) return;
-    if (error?.name !== 'AbortError') { anew(); return; }
-    clearTimeout(timer); // each step that ends asks anew
-    timer = setTimeout(() => {
-      if (signal.aborted || navigation.transition) return; // a newer step goes on in this document; its events tell how it ends
-      if (allDrawn()) { watch.abort(); return; }
-      if (steps.every((step) => step.signal.aborted)) { anew(); return; } // stopped
-      // Another document is on its way. If none comes, as at a download, nothing tells the page. One that is only slow is
-      // overtaken here: the person then gets the start page, or the sign-in page.
-      timer = setTimeout(() => { if (signal.aborted) return; if (allDrawn()) watch.abort(); else anew(); }, app.limit);
-    });
-  };
-  navigation.addEventListener('navigateerror', ({ error }) => failed(error), { signal });
-  navigation.addEventListener('navigatesuccess', () => { if (allDrawn()) watch.abort(); else anew(); }, { signal }); // refused: not drawn. One put back meanwhile that has not drawn yet: a new document too
+  if (other) waitForRouters();
   app.passing = true;
   const { committed, finished } = navigation.reload();
   app.passing = false;
-  for (const end of [committed, finished]) end.catch(failed);
+  for (const end of [committed, finished]) end.catch(() => {}); // the events tell the same
+}
+
+let watch = new AbortController(); // the wait after the last change of account
+
+/** Waits until every router has drawn. Each event leads to look(), one task later, when the browser has settled its state. */
+function waitForRouters() {
+  watch.abort(); // the newer change waits for all of them
+  const { signal } = watch = new AbortController();
+  const waiting = new Set(routers);
+  let [step, timer] = [true, 0]; // step: one is under way, the reload or a newer one
+  const look = () => {
+    if (![...waiting].some((router) => router.isConnected)) watch.abort(); // all have drawn
+    else if (navigation.transition) return; // the step goes on in this document; its end is told
+    else if (!step) anew(); // it has ended, and brought nothing
+    // Another document is on its way. If none comes, as at a download, nothing tells the page. One that is only slow is
+    // overtaken here: the person then gets the start page, or the sign-in page.
+    else timer = setTimeout(() => { step = false; look(); }, app.limit);
+  };
+  const soon = () => { clearTimeout(timer); timer = setTimeout(look); };
+  signal.addEventListener('abort', () => clearTimeout(timer));
+  for (const router of waiting) {
+    router.addEventListener('route-change', ({ target }) => { if (target === router && !isOld(router) && waiting.delete(router)) soon(); }, { signal });
+    router.addEventListener('route-error', anew, { signal });
+  }
+  // A step that overtakes another one comes after the end of that one.
+  navigation.addEventListener('navigate', (event) => { if (event.downloadRequest == null && !event.signal.aborted) { step = true; soon(); } }, { signal });
+  for (const end of ['navigateerror', 'navigatesuccess']) navigation.addEventListener(end, () => { step = false; soon(); }, { signal });
+  soon();
+}
+
+function anew() {
+  watch.abort();
+  document.body.replaceChildren();
+  document.title = ''; // last: a component may set it as it is taken out
+  location.replace(app.current.account ? '/' : '/login'); // the server names the account in it, whatever it overtakes
 }
