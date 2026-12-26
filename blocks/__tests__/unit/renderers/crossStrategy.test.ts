@@ -1039,6 +1039,21 @@ describe('a tag is read as a whole', () => {
     expect(lift('<template type="for-each" items="users"><menu.item class="item">each item {{@item.name}}, {{f({ a: 1 })}}</menu.item></template>')).toEqual({ code: '{users.map(item => <menu.item class="item">each item {item.name}, {f({ a: 1 })}</menu.item>)}', lossy: false, diagnostics: [] });
   });
 
+  it.each(['<b>x</b> ', ' <b>x</b>', '{{@item.name}}, ', ' {{@item.name}}', 'x\t', ' ', '<b>x</b>\u00a0', '\n <b>x</b> ', '\n\u00a0<b>x</b>\n', ' <template is="if" condition="ok"><b>x</b></template>', '{/* a */} '])('leaves a loop without a name whose body has a space at its edge: %j', (body) => {
+    for (const key of ['', ' key="id"']) {
+      const loop = `<template type="for-each" items="rows"${key}>${body}</template>`;
+      const diagnostics = [{ rule: 'loop-loses-space', fragment: `<template type="for-each" items="rows"${key}>` }];
+      expect(lift(`<p>${loop}</p>`)).toMatchObject({ code: `<p>${loop}</p>`, lossy: true, diagnostics });
+      expect(lift(`<template is="if" condition="ok">${loop}</template>`)).toMatchObject({ code: `{ok && ${loop}}`, diagnostics });
+      expect(lift(`<template type="for-each" items="lists as list"><p>${loop}</p></template>`)).toMatchObject({ code: `{lists.map(list => <p>${loop}</p>)}`, diagnostics });
+    }
+  });
+
+  it.each(['\n  <b>x</b>\n', '\r\n\t<b>x</b> \n ', '<b> x </b>', '<b>x</b> <i>y</i>', '<b>x</b>'])('converts a loop without a name whose body has no space at its edge that JSX would show: %j', (body) => {
+    const inside = body.trim();
+    expect(lift(`<template type="for-each" items="rows">${body}</template>`)).toEqual({ code: `{rows.map(item => ${inside.includes('<i>') ? `<>${inside}</>` : inside})}`, lossy: false, diagnostics: [] });
+  });
+
   it('converts a loop without a name whose body reads "@item" without quotes', () => {
     expect(lift('<template type="for-each" items="users"><b bind-text=@item.name></b></template>').code).toBe('{users.map(item => <b>{item.name}</b>)}');
   });

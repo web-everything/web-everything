@@ -724,6 +724,10 @@ const PATTERN = /\/(?![*/])(?:[^\\/[\r\n]|\\.|\[(?:[^\\\]\r\n]|\\.){0,200}\]){1,
 const BEFORE_PATTERN = new RegExp(String.raw`(?:[({[,=:;&|?*%~<]|=>|\S[^\S\r\n]+>|(?:^|[^+])\+|(?:^|[^-])-|(?:^|[^\w$)\]!])!|`
   + String.raw`(?:^|[^\w$.])(?:typeof|return|void|in|of|case|delete|new|instanceof|else|do|await|yield|throw))\s{0,40}$`);
 
+/** If a body begins or ends with a space that JSX would show. Blanks with a line break among them are none there. */
+const hasEdgeSpace = (body: string): boolean =>
+  [body.slice(0, body.length - body.trimStart().length), body.slice(body.trimEnd().length)].some((edge) => edge !== '' && !/^[ \t]*[\r\n][ \t\r\n]*$/.test(edge));
+
 /** The directives that this converter knows. */
 const DIRECTIVE = /^(?:for-each|if|resource)$/;
 
@@ -1019,6 +1023,9 @@ class Lift {
     // The source doesn't say that name here, so whoever wrote it anywhere in JSX may well mean the page's.
     if (typed && asAlias === undefined && this.says(index + 1, partner!, alias)) {
       return { rule: 'loop-name-hides-page-value', message: `the body has braces and says "${alias}", and the loop gives that name without saying so; name the row with "as"` };
+    }
+    if (typed && asAlias === undefined && itemAlias === undefined && hasEdgeSpace(this.src.slice(end, this.pieces[partner!].at))) {
+      return { rule: 'loop-loses-space', message: 'a space at the edge of its body would be lost' };
     }
     const root = this.onlyElement(index);
     if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted().trim())})}`;
