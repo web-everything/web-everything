@@ -1219,7 +1219,7 @@ docInjector.set('customContexts:resourceAction', {
   <tr><td><code>route-change</code></td><td><code>RouteChangeEvent</code></td><td><code>customEvents:route-change</code></td><td><code>&lt;route-view&gt;</code></td><td><code>{ from, to, matched }</code></td><td>No</td></tr>
   <tr><td><code>route-load-start</code></td><td><code>RouteLoadStartEvent</code></td><td><code>customEvents:route-load-start</code></td><td><code>&lt;route-view&gt;</code></td><td><code>{ route }</code></td><td>No</td></tr>
   <tr><td><code>route-load-end</code></td><td><code>RouteLoadEndEvent</code></td><td><code>customEvents:route-load-end</code></td><td><code>&lt;route-view&gt;</code></td><td><code>{ route, data }</code></td><td>No</td></tr>
-  <tr><td><code>route-error</code></td><td><code>RouteErrorEvent</code></td><td><code>customEvents:route-error</code></td><td><code>&lt;route-view&gt;</code></td><td><code>{ route, error }</code></td><td>No</td></tr>
+  <tr><td><code>route-error</code></td><td><code>RouteErrorEvent</code></td><td><code>customEvents:route-error</code></td><td><code>&lt;route-view&gt;</code>; the document as well, if the router is out of it by then</td><td><code>{ route, error }</code></td><td>No</td></tr>
   <tr><td><code>beforetoggle</code></td><td colspan="2"><em>Inherited from <a href="/blocks/view/#toggle-events">ViewEngine</a></em></td><td><code>&lt;route-view&gt;</code> / <code>&lt;route-outlet&gt;</code></td><td>ViewEngine shape</td><td>Yes</td></tr>
   <tr><td><code>toggle</code></td><td colspan="2"><em>Inherited from <a href="/blocks/view/#toggle-events">ViewEngine</a></em></td><td><code>&lt;route-view&gt;</code> / <code>&lt;route-outlet&gt;</code></td><td>ViewEngine shape</td><td>No</td></tr>
 </table>
@@ -1229,7 +1229,7 @@ docInjector.set('customContexts:resourceAction', {
 
 <p>The events of a router MUST reach the document from a router in a shadow root too (<code>composed</code>).</p>
 
-<p id="route-error-order">The router MUST send <code>route-error</code> after the failed page is drawn and after <code>route-change</code>, once its own work for the visit is done. A listener may navigate at once.</p>
+<p id="route-error-order">The router MUST send <code>route-error</code> after the failed page is drawn and after <code>route-change</code>, once its own work for the visit is done. This also holds if a component navigates, or moves or takes out the router, while the failed page is drawn; there is then no <code>route-change</code> before it if that page is no longer in the document. If the router is out of the document by then, it sends <code>route-error</code> at the document as well. A listener may navigate at once.</p>
 
 <h3>Programmatic Navigation</h3>
 <we-code-view><pre><code class="language-javascript">// Get the &lt;route-view&gt; element (renders in-place)

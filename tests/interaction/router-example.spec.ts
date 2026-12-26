@@ -1199,6 +1199,62 @@ test('a load that fails is drawn first, then route-change, then route-error', as
   expect((await read(page, 'events')).slice(-2)).toEqual([['route-change', 'loaded', 0], ['route-error', 'loaded', 0]]);
 });
 
+/** A page /app/failed with a loader, and with a component that acts as it is drawn. The errors that the document hears are noted. */
+const failing = async (page: Page, act: string, load: string) => {
+  await open(page);
+  await shows(page, 'a');
+  await page.evaluate((code) => {
+    const { t } = window as any;
+    t.failed = [];
+    document.addEventListener('route-error', ({ detail }: any) => { t.failed.push(detail.error.message); });
+    customElements.define('page-part', class extends HTMLElement { connectedCallback() { (0, eval)(code); } });
+  }, act);
+  await add(page, '<template route="/app/failed" route:loader="load"><h1>failed</h1><page-part></page-part></template>');
+  await set(page, 'load', load);
+};
+const leaves = [['navigates', 'navigation.navigate("/app/b")'], ['takes the view out', 'document.querySelector("route-view").remove()']];
+
+test.describe("a loader's error", () => {
+  for (const [what, act] of leaves) {
+    test(`is told once when a component ${what} while the page is drawn`, async ({ page }) => {
+      await failing(page, act, '() => { throw new Error("no"); }');
+      await start(page, '/app/failed');
+      await poll(() => read(page, 'failed')).toEqual(['no']);
+      await settled(page);
+      expect(await read(page, 'failed')).toEqual(['no']);
+    });
+  }
+
+  test('is told once for each load that failed when a component moves the view while the page is drawn', async ({ page }) => {
+    await failing(page, 'if (!t.moved) { t.moved = true; document.body.append(document.querySelector("route-view")); }', '() => { throw new Error("no " + t.loads.length); }');
+    await start(page, '/app/failed');
+    await poll(() => read(page, 'failed')).toEqual(['no 1', 'no 2']);
+    await settled(page);
+    expect([await read(page, 'failed'), (await read(page, 'loads')).length, await views(page)]).toEqual([['no 1', 'no 2'], 2, ['failed']]);
+    expect((await read(page, 'events')).filter(([type, title]: string[]) => type === 'route-change' && title === 'failed').length).toBe(1);
+  });
+
+  test('is told once at the view, the document and the window when a listener to route-change takes the view out', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await page.evaluate(() => {
+      const { t } = window as any;
+      const view = document.querySelector('route-view')!;
+      t.failed = [];
+      for (const [name, target] of [['view', view], ['document', document], ['window', window]] as const) {
+        target.addEventListener('route-error', ({ detail }: any) => { t.failed.push([name, detail.error.message, detail.route.url.pathname]); });
+      }
+      view.addEventListener('route-change', () => view.remove());
+    });
+    await set(page, 'load', '() => { throw new Error("no"); }');
+    await start(page, '/app/loaded');
+    const once = ['view', 'document', 'window'].map((name) => [name, 'no', '/app/loaded']);
+    await poll(() => read(page, 'failed')).toEqual(once);
+    await settled(page);
+    expect(await read(page, 'failed')).toEqual(once);
+  });
+});
+
 test.describe('a change of account', () => {
   /** A mark that a new document does not have. */
   const mark = (page: Page) => page.evaluate(() => { (window as any).old = true; });
@@ -1350,6 +1406,17 @@ test.describe('a change of account', () => {
     await renewed(page);
     await shows(page, 'login');
   });
+
+  for (const [what, act] of leaves) {
+    test(`is made when the server says that nobody is signed in and a component ${what} while the page is drawn`, async ({ page }) => {
+      await failing(page, act, '() => { throw new t.account.NobodySignedIn(t.account.page.session); }');
+      await mark(page);
+      await page.evaluate(() => { (window as any).t.account.page.account = 'ann'; });
+      await start(page, '/app/failed');
+      await renewed(page);
+      await shows(page, 'login');
+    });
+  }
 
   test('is made too when the router stands in a shadow root, and what the server said is not told to other tabs', async ({ page }) => {
     const other = await beside(page);

@@ -269,16 +269,23 @@ export class RouteViewElement extends HTMLElement {
     if (over()) { loaded(); return; }
     this.#ahead.delete(target.path + target.url.search); // it counts for one visit
 
+    // Once the page is drawn, its error is told. If the view was taken out by then, the document is told as well.
+    const failed = () => {
+      if (!result || !('error' in result)) return;
+      const [out, detail] = [!this.isConnected, { route: matched, error: result.error }];
+      this.#send('route-error', detail);
+      if (out) document.dispatchEvent(new CustomEvent('route-error', { bubbles: true, detail }));
+    };
     const [from, moves] = [this.#shown?.target ?? null, this.#moves];
     const place = moves ? where.place : null;
     const stands = this.#draw(to, result, place);
     if (stands() && !place && !where.stays && (where.goes || target.hash)) this.#toStart(event, target.url, moves);
-    if (!stands()) return;
+    if (!stands()) { failed(); return; } // the page is gone again, but its error still counts
     this.#send('route-change', { from, to: target, matched });
     // An old place comes after route-change: what the page draws then is there. Not if a listener has navigated on.
     if (place && !signal.aborted) { scrollTo({ left: place[0], top: place[1], behavior: 'instant' }); this.#moved = false; }
     loaded(result?.data);
-    if (result && 'error' in result) this.#send('route-error', { route: matched, error: result.error }); // last: a listener may navigate
+    failed(); // last: a listener may navigate
   }
 
   #send(type, detail) { this.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true, detail })); }
