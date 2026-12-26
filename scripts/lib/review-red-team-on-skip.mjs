@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
 import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult, readRedTeamProbes } from './red-team-gate.mjs';
-import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, redTeamMayHaveBrokenPr, redTeamNoWayIn } from './review-red-team-policy.mjs';
+import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, redTeamNoWayIn } from './review-red-team-policy.mjs';
+import { redTeamMayHaveBrokenPr } from './review-red-team-history.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 import { isRealHead, safeErrorText, settleRedTeamSkip, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';

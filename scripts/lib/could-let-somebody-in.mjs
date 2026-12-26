@@ -20,7 +20,8 @@ const EVERYWHERE = {
   'sign-in and access': ['**sign-in**', '**signed-out**', '**login**', '**oauth**', '**session-role**'],
   // the files a test config loads run like the config itself, guard tests included
   'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**vite*.config.*', '**vitest.setup.*', '**vitest.shared.*', '**vitest.globalSetup.*'],
-  'keys and secrets': ['**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**scrub**', '**redact**',
+  // .gitignore is what keeps the .env files out of the repository
+  'keys and secrets': ['**.gitignore', '**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**scrub**', '**redact**',
     // installed packages run beside the keys
     '**package.json', '**package-lock.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
   'who may approve or merge': ['.github/', '**release-please*'],
@@ -37,14 +38,17 @@ export const WAY_IN_PATHS = Object.freeze({
   'web-everything/web-everything': repository({
     'sign-in and access': ['guard/', 'identity/', 'permissions/'],
     // Everything the deploy job's build loads or runs just before the step that holds its token.
+    // Templates under src/ answer no: they hold text, and none starts with `---js` front matter, which would run in that
+    // build. could-let-somebody-in.test.mjs fails for one that does until its path is listed here.
     'reachable from outside': ['.eleventy.js', 'eleventy/', 'blocks/renderers/jsx/', 'src/_data/**.*js', 'src/**.11tydata.*', 'src/**.11ty.*',
       '**tsconfig*.json', '**.nvmrc'],
     'keys and secrets': ['PUBLIC-CONTENT.md'],
     // The scripts review, merge, publish and hold the keys. NOT_A_WAY_IN names the few that do none of it.
-    'who may approve or merge': ['scripts/', 'skills-src/'],
+    // A workflow with a write token runs the last two (update-visual-baselines.yml).
+    'who may approve or merge': ['scripts/', 'skills-src/', '**playwright*.config.*', 'tests/visual/'],
     // The guard list, and what decides who gets a red team: the setting, its reader and the rule.
     'guards on these': [...GUARD_FLOOR, 'scripts/golden-corpus/hook-guard-bash/', 'config/', 'webeverything.config.json', 'scripts/settings/red-team.json', 'scripts/lib/red-team-gate.mjs',
-      'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/settings-safe-direction.mjs'],
+      'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/review-red-team-history.mjs','scripts/lib/settings-safe-direction.mjs'],
   }),
   'plateauapp/plateau-app': repository({
     'sign-in and access': ['tools/org-database/', 'src/plateau/standards/', 'src/return-to*', 'src/wip/', 'mocks/api/me*', 'mocks/api/me/',
@@ -88,6 +92,14 @@ export const NOT_A_WAY_IN = {
   'plateauapp/plateau-app': ['scripts/gen-'],
 };
 
+/**
+ * The plain names of an access check, in every repository: a file or folder name that holds one as a whole word
+ * (`auth.ts`, `session/`, `api-token.mjs`; not `tokens.css`, `design-tokens` or `author.njk`).
+ */
+export const ACCESS_WORDS = Object.freeze(['auth', 'session', 'token', 'middleware']);
+// A design token is a colour or a size, not a key.
+const ACCESS_WORD = new RegExp(`(^|[/._-])(?<!design[_-])(${ACCESS_WORDS.join('|')})([/._-]|$)`, 'i');
+
 const yes = reason => ({ answer: true, reason });
 
 /**
@@ -104,6 +116,7 @@ export function couldLetSomebodyIn({ repo, paths, complete } = {}) {
     if (matchesSome(path, [])) return yes('unreadable path');
     const way = WAYS_IN.find(w => matchesSome(path, listed[w]) && !(w === 'who may approve or merge' && out.some(start => path.startsWith(start))));
     if (way) return yes(`${way}: ${path}`);
+    if (ACCESS_WORD.test(path)) return yes(`sign-in and access: ${path}`);
   }
   return { answer: false, reason: 'no path is behind one of the five ways in' };
 }

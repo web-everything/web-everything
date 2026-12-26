@@ -1,5 +1,6 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
-import { redTeamCardOnly, redTeamEnabled, redTeamMayHaveBrokenPr, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
 import { isCardOnlyDiff } from '../ci-card-only.mjs';

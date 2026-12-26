@@ -709,6 +709,13 @@ describe('isReviewCodePath (#4387)', () => {
       'scripts/backlog/frontmatter.mjs', 'scripts/lib/card-number-allocator.mjs',
     ].every(isReviewCodePath)).toBe(true);
   });
+  it('names the red-team history reader', () => {
+    expect(isReviewCodePath('scripts/lib/review-red-team-history.mjs', { closure: { complete: true, files: new Set(), jsonNames: new Set() } })).toBe(true);
+  });
+  // Imported one level down (review-red-team-policy.mjs): a clone behind only in the way-in list must not dispatch.
+  it('names the way-in list, which decides whether a red team is owed', () => {
+    expect(isReviewCodePath('scripts/lib/could-let-somebody-in.mjs', { closure: { complete: true, files: new Set(), jsonNames: new Set() } })).toBe(true);
+  });
   it('rejects unrelated code, backlog cards, nested dirs, and non-strings', () => {
     expect([
       'scripts/backlog/capacity.mjs', 'scripts/lane-pool.mjs', 'backlog/4387-review.md',

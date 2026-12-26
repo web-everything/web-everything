@@ -31,7 +31,7 @@ describe('could a fault here let somebody in', () => {
 
   it('a change to the list, the function, its setting or the rule that reads them is always strict', () => {
     const own = ['scripts/lib/could-let-somebody-in.mjs', 'scripts/lib/__tests__/could-let-somebody-in.test.mjs', 'scripts/settings/red-team.json',
-      'scripts/lib/red-team-gate.mjs', 'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/settings-safe-direction.mjs'];
+      'scripts/lib/red-team-gate.mjs', 'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/review-red-team-history.mjs', 'scripts/lib/settings-safe-direction.mjs'];
     for (const path of own) {
       expect(ask(WE, 'blocks/a.ts', path)).toMatchObject({ answer: true });
       // Named in their own group too, so no exception inside scripts/ can ever let them out.
@@ -78,6 +78,9 @@ describe('could a fault here let somebody in', () => {
     ['plateauapp/plateau-app', 'src/backlog-view/backlog-view.ts'], ['plateauapp/plateau-app', 'src/plateau/view-docs/document.ts'],
     ['plateauapp/plateau-app', 'tools/explorer/authRecipe.ts'], ['plateauapp/plateau-app', 'src/delivery/delivery-validate.ts'],
     ['plateauapp/plateau-app', 'packages/saas/src/profiles/gate-enforcement.ts'],
+    [WE, 'playwright.config.ts'], [WE, 'playwright.layout.config.ts'], [WE, 'tests/visual/home.spec.ts'],
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['.gitignore', 'tools/.gitignore', 'src/auth.ts', 'src/auth/check.ts', 'src/session.ts', 'src/token.ts',
+      'src/api-token.mjs', 'src/middleware.ts'].map(path => [repo, path])),
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['CLAUDE.md', 'AGENTS.md', 'docs/agent/platform-decisions.md', 'agent-memory-src/note.md'].map(path => [repo, path])),
   ])('a known way in answers yes: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });
@@ -168,6 +171,35 @@ describe('could a fault here let somebody in', () => {
     expect(loaded.filter(path => NOT_A_WAY_IN[WE].some(out => path.startsWith(out)))).toEqual([]);
   });
 
+  // The drain loads the policy; with the store it loaded the daemon-rebuild modules too.
+  it('importing the red-team policy does not load the scorecard store', () => {
+    const store = 'scripts/conveyor/run-scorecard-store.mjs';
+    // Static imports only: they are what loading the module loads.
+    const imported = start => {
+      const seen = new Set([start]);
+      for (const file of seen) {
+        const code = readFileSync(join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+        for (const [, spec] of code.matchAll(/^(?:import|export)\s+(?:[^'";]*?\sfrom\s+)?['"](\.[^'"]+\.[cm]?js)['"]/gm)) seen.add(posix.join(posix.dirname(file), spec));
+      }
+      return [...seen];
+    };
+    expect(imported('scripts/lib/review-red-team-history.mjs')).toContain(store);
+    expect(imported('scripts/lib/review-red-team-policy.mjs')).not.toContain(store);
+  });
+
+  it.each(['src/tokens.css', 'src/design-tokens/colors.ts', 'src/design-token-theming.njk', 'src/author.njk', 'src/authors.ts','blocks/tokenizer.ts'])(
+    'a word that only looks like an access name answers no: %s', path => {
+      for (const repo of Object.keys(WAY_IN_PATHS)) expect(ask(repo, path), repo).toMatchObject({ answer: false });
+    });
+
+  it('a template that runs code when the site is built answers yes', () => {
+    const runsCode = /^\uFEFF?---[ \t]*(js|javascript)\b/i;
+    expect(runsCode.test('---js\n{}\n---\n')).toBe(true);
+    const templates = walk('src').filter(path => /\.(njk|md|html|liquid)$/.test(path));
+    expect(templates.length).toBeGreaterThan(0);
+    expect(templates.filter(path => runsCode.test(readFileSync(join(root, path), 'utf8')) && !ask(WE, path).answer)).toEqual([]);
+  });
+
   it('one listed path among plain ones answers yes and names it', () => {
     expect(ask(WE, 'blocks/a.ts', 'worker.js')).toEqual({ answer: true, reason: 'reachable from outside: worker.js' });
   });
@@ -256,7 +288,9 @@ describe('may the red team be skipped', () => {
   it('a history row that cannot be read may be an earlier break', () => {
     const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1 };
     for (const bad of [null, undefined, 'row', 7, [], { ...row, pr: null }, { ...row, pr: 'x' }, { ...row, repo: 5 }, { ...row, repo: ' ' },
-      { ...row, seat: undefined }, { ...row, dispatchKind: undefined }, {}])
+      { ...row, seat: undefined }, { ...row, dispatchKind: undefined }, {},
+      // unfinished or failed, with no outcome fields: nothing says it found no break
+      { ...row, status: 'error', confirmedMissCount: undefined }, { ...row, status: undefined, confirmedMissCount: undefined }])
       expect(redTeamBrokePr([bad], 7, WE), JSON.stringify(bad)).toBe(true);
     expect(redTeamBrokePr([{ ...row, pr: 8 }, { ...row, repo: 'frontier-ui/frontierui' }, { dispatchKind: 'other' }], 7, WE)).toBe(false);
   });

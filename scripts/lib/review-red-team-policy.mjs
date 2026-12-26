@@ -6,7 +6,6 @@ import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
 import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
 import { completedRedTeamSeat, isSecurityFinding } from './red-team-run-result.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
-import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
@@ -15,16 +14,7 @@ export function redTeamBrokePr(records, pr, repo) {
   return !Array.isArray(records) || records.some(r => !r || typeof r !== 'object' || Array.isArray(r)
     || !r.dispatchKind || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!r.seat || r.seat === 'red-team')
       && (!(Number(r.pr) > 0) || Number(r.pr) === Number(pr)) && (typeof r.repo !== 'string' || !r.repo.trim() || r.repo === repo)
-      && (r.confirmedMissCount > 0 || r.foldedVerdict === 'changes'
-        || (completedRedTeamSeat(r) && !(r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')))));
-}
-
-/**
- * The same question of the store itself, asked by the producer and by every acceptance publication. The read is strict:
- * a damaged store throws (the ordinary read hands it over as empty), and an unreadable one may hold a break.
- */
-export function redTeamMayHaveBrokenPr({ pr, repo, env = process.env, readRecords = () => readStore({ path: resolveScorecardStorePath(env), strict: true }).records }) {
-  try { return !(Number(pr) > 0) || redTeamBrokePr(readRecords(), pr, repo); } catch { return true; }
+      && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
 }
 
 /** Kill switch: `0` (or `off`/`false`) turns every added seat off. Unset = on. */

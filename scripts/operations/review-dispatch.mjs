@@ -492,6 +492,8 @@ const REVIEW_CODE_PATH_FILES = new Set([
   'scripts/lib/red-team-skip-outcome.mjs', 'scripts/lib/red-team-run-result.mjs',
   // which changes owe a red team at all (the path list; read by review-red-team-policy.mjs)
   'scripts/lib/could-let-somebody-in.mjs',
+  // the earlier-break half of that decision
+  'scripts/lib/review-red-team-history.mjs',
   'scripts/lib/pid-alive.mjs', 'scripts/operations/needs-you-feed.mjs',
   'scripts/lib/review-ci-gate-io.mjs', 'scripts/operations/completion-cli.mjs', 'scripts/operations/completion-store.mjs',
   'scripts/conveyor/run-rating.mjs', 'scripts/operations/telemetry-store.mjs', 'scripts/conveyor/reconcile-core.mjs',

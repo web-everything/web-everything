@@ -13,7 +13,8 @@ import { redTeamEnqueueHold } from '../../lib/drain-queue-safety.mjs';
 import { classifyRedTeamSkip, settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { redTeamSkipNeedsSettlement } from '../../lib/review-red-team-on-skip.mjs';
 import { resolveRedTeamProbes } from '../../lib/red-team-gate.mjs';
-import { redTeamBrokePr, redTeamMayHaveBrokenPr } from '../../lib/review-red-team-policy.mjs';
+import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
+import { redTeamMayHaveBrokenPr } from '../../lib/review-red-team-history.mjs';
 import { createRedTeamIo, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
 import { summarizeRedTeam } from '../review-job.mjs';
 
