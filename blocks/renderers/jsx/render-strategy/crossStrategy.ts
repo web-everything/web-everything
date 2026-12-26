@@ -806,26 +806,24 @@ class Lift {
   }
 
   /**
-   * If a word stands anywhere from one piece up to another, but in `{{ }}` of a text, in names of tags and in the values of attributes. A backslash
-   * can hide it. A value without quotes counts too, unless it begins with `@`: in braces, `{ ...f(a = item) }` looks like one.
+   * If code of the page may say a word from one piece up to another. Such code stands in single braces only. Without one beside the
+   * `{{ }}` of texts there is none. With one, nothing here says what is code: a value in quotes may be the end of one string and
+   * the beginning of the next. Then the word counts wherever it stands, but not as `@item` in `{{ }}`, which no JavaScript reads.
    */
   private says(from: number, to: number, word: string): boolean {
-    let rest = '';
-    for (let index = from; index < to; index++) {
-      const { kind, at, end, name: tag } = this.pieces[index];
-      if (kind === 'text') rest += this.written(index).split('{{').map((part, count) => (count ? part.slice(part.indexOf('}}') + 1) : part)).join(' ');
-      else if (kind === 'comment') rest += this.written(index);
-      else if (kind === 'open') {
-        let done = at + 1 + tag.length;
-        for (const { name, value, at: begins, end: ends } of this.attributes(index)) {
-          if (value === undefined || !/["']/.test(this.src[ends - 1]) && !value.startsWith('@')) continue;
-          rest += `${this.src.slice(done, begins)} ${name} `;
-          done = ends;
-        }
-        rest += this.src.slice(done, end);
-      }
-    }
-    return (rest.match(/[\w$]+|\\u/g) ?? []).some((name) => name === word || name === '\\u');
+    const outside = this.pieces.slice(from, to).map(({ kind, at, end }) => {
+      const written = this.src.slice(at, end);
+      if (kind !== 'text') return written;
+      return written.split('{{').map((part, count) => {
+        if (!count) return part;
+        // What is no expression may be an object at the beginning of single braces: `{{ a: { b: 1 } }[item.kind]}`. A name is none.
+        const inside = part.slice(0, Math.max(0, part.lastIndexOf('}}')));
+        return part.includes('}}') && (/^[\s\w$.@-]*$/.test(inside) || asJavaScript(inside)) ? part.slice(part.indexOf('}}') + 1) : `{${part}`;
+      }).join(' ');
+    }).join(' ');
+    // A backslash can hide it.
+    const has = (text: string) => (text.match(/@?[\w$]+|\\u/g) ?? []).some((name) => name === word || name === '\\u');
+    return outside.includes('{') && (has(outside.replaceAll('@', ' ')) || has(this.src.slice(this.pieces[from].at, this.pieces[to].at)));
   }
 
   /** The one element that a template holds, if it holds one and nothing beside it. */
@@ -911,7 +909,7 @@ class Lift {
     if (hidden) return { rule: 'loop-name-hides-page-value', message: hidden };
     // The source doesn't say that name here, so whoever wrote it anywhere in JSX may well mean the page's.
     if (typed && asAlias === undefined && this.says(index + 1, partner!, alias)) {
-      return { rule: 'loop-name-hides-page-value', message: `the body says "${alias}" outside of "{{ }}", and the loop gives that name without saying so; name the row with "as"` };
+      return { rule: 'loop-name-hides-page-value', message: `the body has braces and says "${alias}", and the loop gives that name without saying so; name the row with "as"` };
     }
     const root = this.onlyElement(index);
     if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted().trim())})}`;
