@@ -9,9 +9,13 @@ export const loaders = {};
 
 const limit = 20; // redirects and restarts in one visit, also when the view is moved, or taken out and put back
 const freshWindow = 30_000; // milliseconds
+const aheadLimit = 20; // results and running fetches that are kept for visits to come
 // Where the person was, by the key of the history entry. The address stands in where the browser gives no key.
 const places = new Map();
 const forget = ({ target }) => { places.delete(target.key); places.delete(target.url); }; // the browser has dropped the entry
+/** Was it fetched ahead for this route as it is now, and by this loader? */
+const isFor = (ahead, { template, pattern }, loader) => ahead.loader === loader
+  && ahead.definition.template === template && ahead.definition.pattern.pathname === pattern.pathname;
 const entryOf = (url) => (navigation.currentEntry.url === url.href ? navigation.currentEntry : null);
 
 /** One visit: its redirects and restarts, and the page to go back to after a refusal. The router's own navigations carry it. */
@@ -50,7 +54,7 @@ export class RouteViewElement extends HTMLElement {
   #drawn = false; // it has drawn a page before
   #run = null; // the signal of the current run: the last one that was started
   #stop = null; // ends the visit of that run, as long as it runs
-  #where = null; // the last visit and where it leads to, until something is drawn or cleared
+  #where = null; // the last visit and where it leads to, until its page is drawn and told, or cleared
 
   connectedCallback() {
     const { signal } = this.#off = new AbortController();
@@ -75,7 +79,11 @@ export class RouteViewElement extends HTMLElement {
       if (again) visit.count += 1;
       if (!to) this.#clear();
       else if (visit.count <= limit) this.#visit(event, to, visit, where).catch(reportError);
-      else { report('refused, started again too often:', to.target.path); this.#refuse(to, visit); }
+      else {
+        report('refused, started again too often:', to.target.path);
+        if (this.#where.drawn && this.#nodes.length) this.#where = null; // the page drawn last stays, and is not drawn again
+        else this.#refuse(to, visit);
+      }
     };
     // Moved while it draws a page, that page goes at once, and is drawn anew.
     if (this.#where?.drawing) this.#nodes.splice(0).forEach((node) => node.remove());
@@ -208,7 +216,7 @@ export class RouteViewElement extends HTMLElement {
     return new Promise((resolve, reject) => {
       const ends = AbortSignal.any([event.signal, this.#off.signal]); // a newer visit, or the view is taken out
       if (ends.aborted) { resolve(); return; }
-      this.#where = { ...where, visit, href: to.target.url.href, drawing: false };
+      this.#where = { ...where, visit, href: to.target.url.href, drawing: false, drawn: false };
       ends.addEventListener('abort', resolve);
       const former = this.#stop;
       this.#stop = () => { run.abort(); resolve(); };
@@ -266,14 +274,19 @@ export class RouteViewElement extends HTMLElement {
       this.#send('route-load-start', { route: matched });
       now.starting = false;
     }
-    const ahead = this.#ahead.get(target.path + target.url.search);
+    const key = target.path + target.url.search;
+    if (this.#ahead.has(key) && !isFor(this.#ahead.get(key), definition, loader)) this.#drop(key);
+    const ahead = this.#ahead.get(key);
+    if (ahead) ahead.waits = signal;
     let result = ahead && Date.now() < ahead.until ? await ahead.result : null;
     if (over()) { loaded(); return; }
     if (loader && !result) {
       try { result = { data: await loader({ params: target.params, query: target.query, signal }) }; } catch (error) { result = { error }; }
     }
     if (over()) { loaded(); return; }
-    this.#ahead.delete(target.path + target.url.search); // it counts for one visit
+    if (ahead) ahead.used = true; // it counts for one visit
+    this.#drop(key); // also one that was fetched while this page was loading
+    if (over()) { loaded(); return; }
 
     // Once the page is drawn, its error is told. If the view was taken out by then, the document is told as well.
     const failed = () => {
@@ -284,14 +297,19 @@ export class RouteViewElement extends HTMLElement {
     };
     const [from, moves] = [this.#shown?.target ?? null, this.#moves];
     const place = moves ? where.place : null;
+    const [off, now] = [this.#off.signal, this.#where];
     const stands = this.#draw(to, result, place);
     if (stands() && !place && !where.stays && (where.goes || target.hash)) this.#toStart(event, target.url, moves);
     if (!stands()) { failed(); return; } // the page is gone again, but its error still counts
+    now.starting = now.drawn = true; // if a listener moves the view, that is a restart of this visit
     this.#send('route-change', { from, to: target, matched });
     // An old place comes after route-change: what the page draws then is there. Not if a listener has navigated on.
-    if (place && !signal.aborted) { scrollTo({ left: place[0], top: place[1], behavior: 'instant' }); this.#moved = false; }
+    if (place && this.isConnected && !event.signal.aborted) { scrollTo({ left: place[0], top: place[1], behavior: 'instant' }); this.#moved = false; }
     loaded(result?.data);
     failed(); // last: a listener may navigate
+    now.starting = false;
+    // The visit has ended, unless a listener has moved the view or gone on.
+    if (this.#where === now && (!off.aborted || !this.isConnected)) this.#where = null;
   }
 
   #send(type, detail) { this.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true, detail })); }
@@ -317,7 +335,6 @@ export class RouteViewElement extends HTMLElement {
     old.forEach((node) => node.remove());
     if (stands()) this.append(content);
     if (!off.aborted) where.drawing = false; // otherwise it is still to be drawn, if the view was moved
-    if (stands() && this.#where === where) this.#where = null; // otherwise a newer visit counts on
     return stands;
   }
 
@@ -387,16 +404,41 @@ export class RouteViewElement extends HTMLElement {
     const loader = to && to.definition.guard === undefined && this.#named(loaders, to.definition.loader, 'route:loader');
     if (!loader) return;
     const { params, query, path } = to.target;
-    if (Date.now() < this.#ahead.get(path + url.search)?.until) return;
-    const ahead = { run: new AbortController(), until: Infinity };
-    this.#ahead.set(path + url.search, ahead); // before the loader runs: it may throw everything away
+    const { definition } = to;
+    const key = path + url.search;
+    const known = this.#ahead.get(key);
+    if (known && Date.now() < known.until && isFor(known, definition, loader)) return;
+    this.#drop(key);
+    const ahead = { definition, loader, run: new AbortController(), until: Infinity };
+    this.#ahead.set(key, ahead); // before the loader runs: it may throw everything away
+    if (this.#ahead.size > aheadLimit) { // the oldest that no visit waits for goes
+      const [oldest] = [...this.#ahead].find(([, { waits }]) => !waits || waits.aborted);
+      this.#drop(oldest);
+    }
     ahead.result = (async () => loader({ params, query, signal: ahead.run.signal }))().then(
-      (data) => { ahead.until = Date.now() + freshWindow; return { data }; },
-      () => { ahead.until = 0; return null; },
+      (data) => {
+        ahead.until = Date.now() + freshWindow;
+        if (this.#ahead.get(key) === ahead) ahead.timer = setTimeout(() => this.#drop(key), freshWindow);
+        return { data };
+      },
+      () => { if (this.#ahead.get(key) === ahead) this.#drop(key); return null; },
     );
   }
 
-  #throwAway() { this.#ahead.forEach((ahead) => ahead.run.abort()); this.#ahead.clear(); }
+  /** Takes one off the list. Its fetch is stopped, unless a visit has used it. */
+  #drop(key) {
+    const ahead = this.#ahead.get(key);
+    if (!ahead) return;
+    this.#ahead.delete(key);
+    clearTimeout(ahead.timer);
+    if (!ahead.used) ahead.run.abort();
+  }
 
-  clearPrefetched() { this.#throwAway(); this.#restart?.(); }
+  #throwAway() { [...this.#ahead.keys()].forEach((key) => this.#drop(key)); }
+
+  clearPrefetched() {
+    this.#throwAway();
+    if (this.#where) this.#where.drawn = false; // a page drawn before this does not stay after too many moves
+    this.#restart?.();
+  }
 }
