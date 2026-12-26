@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { listRunIds, tryReadRun, runPath, isRunRecordTerminal, sharedRunsDir } from '../operations/run-store.mjs';
 import { isRunAbandoned, markRunAbandoned, runRecordVersion as version } from './run-abandoned.mjs';
-import { reviewJobsDir, readJobRecord } from '../operations/review-job-store.mjs';
+import { classifyReviewJobFile, reviewJobsDir, reviewJobSideDir } from '../operations/review-job-store.mjs';
 import { parseJobHandle } from '../operations/job-record.mjs';
 import { pidIdentity } from './pid-alive.mjs';
 import { resolveCascade, readPlatformPreferences, formatCascadeSourcesLine } from './policy-cascade.mjs';
@@ -34,19 +34,33 @@ function settings({ env, log, tool, thresholdMs }) {
   return { thresholdMs: ms, thresholdSource: source };
 }
 
+// A red team's admission names a live process and its PR: it holds that PR's runs while the process lives.
+// One listed and then gone before its read holds every run: who it named is unknown.
+const admissionRow = ({ pid, queued }) => ({ pid, pr: queued.pr, repo: queued.repo });
+function sideAdmissions(side) {
+  let names;
+  try { names = readdirSync(side); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  return names.filter(n => n.endsWith('.admission.json')).flatMap(n => {
+    const entry = classifyReviewJobFile(n, { dir: side });
+    if (!entry.admission) throw Error('unreadable review admission file');
+    return [admissionRow(entry.record)];
+  });
+}
+
 // Do not use listReviewJobAgents: it suppresses read errors AND deletes dead jobs.
 function readReviewJobs(env) {
   const dir = reviewJobsDir(env);
-  return readdirSync(dir).filter(n => n.endsWith('.json')).flatMap(n => {
-    const r = readJobRecord(n.slice(0, -5), dir);
-    if (!r || typeof r !== 'object' || Array.isArray(r)) throw Error('unreadable review-job record');
-    // Only a RECOGNIZED sidecar (review-<pr>.<kind>.json, e.g. *.spec-red-team.read.json) may lack a pid; any other
-    // pid-less record could be a damaged job record and must hold everything (identity check below). Corrupt files threw above.
-    if (!Object.hasOwn(r, 'pid') && /^review-\d+\.[A-Za-z0-9._-]+\.json$/.test(n)) return [];
+  const rows = readdirSync(dir).filter(n => n.endsWith('.json')).flatMap(n => {
+    const entry = classifyReviewJobFile(n, { dir });
+    if (entry.kind === 'helper') return entry.admission ? [admissionRow(entry.record)] : [];
+    if (entry.kind === 'gone' && entry.helperName && !n.endsWith('.admission.json')) return [];
+    // Damaged, or a job record or admission removed under this sweep: in doubt, hold all.
+    if (entry.kind !== 'job') throw Error('unreadable review-job record');
     // A job whose pr/repo cannot be read might be the one bound to a candidate: unreadable identity = hold all.
-    if (!identityOf({ pr: r.pr, repo: r.repo })) throw Error('review-job record with unreadable pr/repo identity');
-    return [r];
+    if (!identityOf(entry.record)) throw Error('review-job record with unreadable pr/repo identity');
+    return [entry.record];
   });
+  return [...rows, ...sideAdmissions(reviewJobSideDir(dir))];
 }
 
 const nonEmpty = value => Array.isArray(value) || typeof value === 'string' ? value.length > 0

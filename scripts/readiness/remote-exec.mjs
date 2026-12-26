@@ -1488,6 +1488,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   let warningCount=0;
   // The credential-warn log is what a later re-tightening reads: never drop a warning silently. With no callback,
   // or when the callback throws, append it to remote-fallbacks.jsonl; a failed write is logged, never fatal.
+  // A callback may keep less: heavy-admission's row names the file only, not the rule.
   const sink=warningSink??((reason,detail)=>import('./heavy-admission.mjs').then(({admissionLockRoot})=>{
     const root=admissionLockRoot(cwd,env),bound=v=>String(v).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,'?').slice(0,4096);
     mkdirSync(root,{recursive:true});
@@ -1722,12 +1723,14 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         // planBundle reports its own code only; keep which git call failed and how, for the refusal's detail.
         let gitFailure;
         const bundleExec=async call=>{
+          if(call.args.includes('-d'))return exec(call); // removing the temporary ref is never the step that failed
           const name=`git ${call.args.find(arg=>!arg.startsWith('-'))}`;
           try{
             const result=await exec(call);
             // A missing runner base makes `cat-file -e` and `fetch` fail as a normal step.
             if(result.code!==0&&!call.args.includes('-e')&&!call.args.includes('fetch'))
               gitFailure={step:name,exitCode:result.code,stderr:result.stderr};
+            else if(result.code===0)gitFailure=undefined;
             return result;
           }catch(error){gitFailure={step:name,message:error?.message};throw error;}
         };

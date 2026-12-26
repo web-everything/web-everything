@@ -14,11 +14,13 @@ import { acquireLiveOwnerWatchLock } from './pr-live-owner-lock.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MAX_BYTES = 2 * 1024 * 1024;
+function boundedRead(path) {
+  if (statSync(path).size > MAX_BYTES) throw Error('oversized evidence; operator must inspect full input');
+  return readFileSync(path, 'utf8');
+}
 function optional(path, fallback) {
-  try {
-    if (statSync(path).size > MAX_BYTES) throw Error('oversized evidence; operator must inspect full input');
-    return readFileSync(path, 'utf8');
-  } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; }
+  try { return boundedRead(path); }
+  catch (e) { if (e.code === 'ENOENT') return fallback; throw e; }
 }
 /** Recent merged PRs read per tick; a PR created before this window but merged inside it is not seen (disclosed residual). */
 const MERGED_LIST_LIMIT = 100;
@@ -118,10 +120,11 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
     try { names = readdirSync(dir).filter(n => n.endsWith('.json')); }
     catch (e) { if (e.code !== 'ENOENT') throw e; names = []; }
     if (names.length > 512) throw Error('review job inventory oversized; operator must inspect full inventory');
-    const rows = names.map(name => {
-      const rec = JSON.parse(optional(join(dir, name), 'null'));
-      if (!rec || !Number.isSafeInteger(rec.pid) || !rec.slug) throw Error('review job record incomplete');
-      return jobs.jobRecordToAgentRow(rec);
+    const rows = names.flatMap(name => {
+      const entry = jobs.classifyReviewJobFile(name, { dir, readText: boundedRead });
+      if (entry.kind === 'helper' || entry.kind === 'gone') return [];
+      if (entry.kind !== 'job') throw Error('review job record incomplete');
+      return [jobs.jobRecordToAgentRow(entry.record)];
     });
     const wrapped = listWrappedWorkerAgents();
     if (wrapped.incomplete?.length) throw Error('wrapped worker inventory incomplete');

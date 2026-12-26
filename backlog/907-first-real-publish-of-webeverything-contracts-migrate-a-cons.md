@@ -2,7 +2,7 @@
 kind: epic
 parent: "872"
 status: open
-humanGate: { kind: setup, short: "Run the one-time npm publish of @webeverything/contracts (npm login, then push a contracts-v* tag to fire the CI pipeline).", what: "A human runs the one-time npm publish ceremony for `@webeverything/contracts`: `npm version <x>` in `contracts/`, then push the `contracts-v*` tag so the #877 CI pipeline (we:.github/workflows/publish-contracts.yml) runs `npm publish --provenance` with `secrets.NPM_TOKEN`. Not agent-executable — `npm whoami` → E401 (no creds), `npm view @webeverything/contracts` → E404 (org unpublished), and an agent never pushes tags. Once the version is on the registry, the remaining half is agent-doable: swap FUI's vite-alias + tsconfig path-map (frontierui/vite.config.mts:222, fui:frontierui/tsconfig.json:51) for a pinned `@webeverything/contracts` dependencies entry." }
+humanGate: { kind: setup, short: "DO NOT PUBLISH 0.1.0 (broken package, see the card). Run the one-time npm publish of @webeverything/contracts (npm login, then push a contracts-v* tag to fire the CI pipeline).", what: "A human runs the one-time npm publish ceremony for `@webeverything/contracts`: `npm version <x>` in `contracts/`, then push the `contracts-v*` tag so the #877 CI pipeline (we:.github/workflows/publish-contracts.yml) runs `npm publish --provenance` with `secrets.NPM_TOKEN`. Not agent-executable — `npm whoami` → E401 (no creds), `npm view @webeverything/contracts` → E404 (org unpublished), and an agent never pushes tags. Once the version is on the registry, the remaining half is agent-doable: swap FUI's vite-alias + tsconfig path-map (frontierui/vite.config.mts:222, fui:frontierui/tsconfig.json:51) for a pinned `@webeverything/contracts` dependencies entry." }
 dateOpened: "2026-06-18"
 dateStarted: "2026-06-18"
 tags: []
@@ -19,6 +19,8 @@ scope:
 ---
 
 # First real publish of @webeverything/contracts + migrate a consumer from dev path-mapping to the pinned published dep
+
+**Do not publish 0.1.0 (2026-12-25).** The tagged 0.1.0 of `@webeverything/contracts` must not be published: packed locally, 34 of its 35 code entries point to files outside the package, so nobody could use them, and npm keeps a version for good. First comes the plan row WE-CONTRACTS-PACKAGE, then the operator's yes or no once a release is planned.
 
 The #872 endgame step that #877's CI pipeline enables but does not perform: actually bump @webeverything/contracts off the placeholder 0.0.0, publish it (via the #877 contracts-v* tag workflow), and migrate a consumer (FUI and/or plateau-app) from the #878 dev-time path-mapping (../webeverything/contracts source) to a PINNED @webeverything/contracts dependency in we:package.json. Until this lands, no consumer pins a version and the contract can't skew — which is why the #876 version-skew drift gate has nothing to check (verified batch-2026-06-17: neither FUI nor plateau-app declares a @webeverything/contracts dep; version is 0.0.0). This creates the version-skew surface #876 guards. Separately-prioritized (#804 2b, the [constellation-placement](docs/agent/platform-decisions.md#constellation-placement) rule, 'no hurry').
 

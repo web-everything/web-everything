@@ -2,7 +2,7 @@
 kind: story
 size: 3
 parent: "777"
-status: open
+status: resolved
 blockedBy: ["2377", "2376", "2378", "2375", "3122"]
 scope:
   - we:tests/a11y/sitemap-routes.ts
@@ -11,10 +11,18 @@ scope:
   - fui:tests/a11y/sitemap-routes.ts
   - we:docs/agent/platform-decisions.md
 dateOpened: "2026-07-09"
+dateResolved: "2026-12-25"
 tags: [dogfood, a11y, ratchet]
 ---
 
 # Fork-2 endgame: flip the a11y gate to enforce-by-default at the drained milestone
+
+> **Resolved 2026-12-25.** In `npm run test:a11y`, a violation on any derived page fails the run unless `WARN_ROUTES`
+> names the page; that list is empty. CI does not run these tests today, so nothing blocks a merge yet. Three things
+> differ from the plan below. The error for a site that does not answer comes from `fetchSitemapPaths`, which used to fall
+> back to the enforced list, and not from `gatedRoutes`. `ALWAYS_LISTED` names the 25 index pages that the sitemap must
+> have; without one of them the run fails. The comment in `fui:tests/a11y/sitemap-routes.ts` has not been changed; that is
+> still owed there.
 
 Per [#867](/backlog/867-per-page-rollout-ratchet-for-the-we-docs-fui-dogfood/) Fork 2 (b), codified at
 [we:docs/agent/platform-decisions.md#gate-rollout-ratchet](../docs/agent/platform-decisions.md#gate-rollout-ratchet):
@@ -229,10 +237,3 @@ it exists only for documentation accuracy in that file).
 confirms the derived set is fully drained (Task 1) — this item flips a gate from fail-open to
 fail-closed, and flipping it over even one red route ships a build-blocking false failure to every
 future WE-docs PR until someone notices and reverts.
-
-## Ready to start (2026-12-25)
-
-- Gets: every new documentation page is checked and blocking without anyone adding it to a list.
-- Files: we:tests/a11y/sitemap-routes.ts, we:tests/a11y/rendered-site-a11y.spec.ts, we:tests/a11y/__tests__/sitemap-routes.test.ts, we:tests/smoke/rendered-site-smoke.spec.ts (check only), fui:tests/a11y/sitemap-routes.ts (comment only). The card's line numbers are old: the list is now also used by the mode-tab test and by routeAnswerProblem.
-- Test: unit test that an empty page list throws; full accessibility and smoke runs green.
-- Waits for: 3122 (same change is fine).

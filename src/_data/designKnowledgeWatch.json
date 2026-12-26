@@ -24,8 +24,8 @@
       "trackingItem": "1589"
     },
     {
-      "id": "w3c-apg",
-      "source": "W3C WAI-ARIA Authoring Practices Guide (APG)",
+      "id": "w3c-wcag22",
+      "source": "W3C Web Content Accessibility Guidelines (WCAG) 2.2 — https://www.w3.org/TR/WCAG22/",
       "kind": "standard",
       "credibilityWeight": 0.9,
       "distilledInto": [

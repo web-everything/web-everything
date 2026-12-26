@@ -1,0 +1,58 @@
+/**
+ * @file scripts/lib/trim-log.mjs
+ * @description Keeps a line log bounded. A file over `maxBytes` is cut to its newest whole lines, at most half that
+ *   size, through a temporary file and a rename. Only the end of the file is read. A last line with no line break is
+ *   left out, so the next append starts on a line of its own. The temporary file never has a permission bit the old
+ *   log lacks, and holds the old log's nine permission bits before the rename; its owner and group are those of a new
+ *   file. A link or anything but a regular file is left alone. Never throws: on any error, and on a failed rename,
+ *   the old file stays as it was and the temporary file is removed.
+ *   There is no lock. Right before the rename the log is looked at again, and the trim is given up when its size or
+ *   the file under its name has changed. A line added between that look and the rename is lost, and so is one that a writer
+ *   which opened the log before the rename adds after it.
+ *   Only verify-lane's writer of the run log uses this; heavy-admission trims its own writes of that log in place.
+ */
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+
+/** The last `length` bytes of an open file of `size` bytes; throws when the file ends before they have all arrived. */
+function readEnd(fd, size, length) {
+  const buffer = Buffer.alloc(length);
+  let filled = 0;
+  while (filled < length) {
+    const count = readSync(fd, buffer, filled, length - filled, size - length + filled);
+    if (count === 0) throw new Error('short file');
+    filled += count;
+  }
+  return buffer;
+}
+
+export function trimLog(file, maxBytes, { rename = renameSync } = {}) {
+  let source;
+  let target;
+  let temporary;
+  try {
+    const named = lstatSync(file);
+    if (!named.isFile() || named.size <= maxBytes) return;
+    // No link is followed, and a pipe put under the name since the look above does not block the open.
+    source = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const old = fstatSync(source);
+    if (!old.isFile() || old.size <= maxBytes) return;
+    const tail = readEnd(source, old.size, Math.floor(maxBytes / 2));
+    const firstBreak = tail.indexOf(10); // the slice may start inside a line
+    const kept = firstBreak < 0 ? tail.subarray(0, 0) : tail.subarray(firstBreak + 1, tail.lastIndexOf(10) + 1);
+    const rights = old.mode & 0o777;
+    const path = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+    target = openSync(path, 'wx', rights & 0o600);
+    temporary = path;
+    writeFileSync(target, kept);
+    fchmodSync(target, rights);
+    const now = lstatSync(file);
+    if (now.dev !== old.dev || now.ino !== old.ino || now.size !== old.size) return;
+    rename(temporary, file);
+  } catch { /* the old log stays */ } finally {
+    for (const fd of [source, target]) {
+      try { if (fd !== undefined) closeSync(fd); } catch { /* nothing more to do */ }
+    }
+    try { if (temporary) rmSync(temporary, { force: true }); } catch { /* nothing more to do */ }
+  }
+}

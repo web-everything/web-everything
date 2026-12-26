@@ -38,6 +38,12 @@ describe('remote-fallback-report', () => {
     ].join('\n') });
   });
 
+  it('counts a row with an ending only when the run went local', () => {
+    const endings = ['local-fallback', 'killed', 'refused-local', 'refused-whole-suite', 'error', undefined];
+    expect(summarize(endings.map(ending => ({ reason: ending ?? 'old-row', ending }))))
+      .toMatchObject({ total: 2, real: 2, byReason: { 'local-fallback': 1, 'old-row': 1 } });
+  });
+
   it('prints the summary and log integrity fields with --json', () => {
     const { file } = fixture(rows.map(row => JSON.stringify(row)).join('\n'));
     const result = run(file, ['--json']);

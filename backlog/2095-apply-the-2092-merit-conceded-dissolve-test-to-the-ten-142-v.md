@@ -82,7 +82,7 @@ resolved* (graduated to #1663), and #1650's prereq #095 is *already resolved* (g
 + `npm run autofix`) — so their ordering edges are real `blockedBy` DAG edges, largely already satisfiable, which
 *strengthens* DISSOLVE. #1648 is correctly and uniquely KEEP (its moat evaporates without a state-model facet that
 may never exist). **Framing (Pass B):** confirmed a validation-gate *disposition*, not a `## Fork N` — the
-dissolve/keep criteria are #2092 (resolved, codified at [we:docs/agent/backlog-workflow.md:380,398](/rules/backlog-workflow/)),
+dissolve/keep criteria are #2092 (resolved, codified at [backlog workflow, "Principle-conformance pre-flight"](/rules/backlog-workflow/#principle-conformance-pre-flight--readiness-is-conformance-not-just-mechanics-608)),
 executed here, not invented; the single human action stays a batch-confirm nod + the #1648 keep-ratify, never an
 auto-resolve. Scope count verified exact (8 resolved out-of-scope, 11 open in-scope).
 

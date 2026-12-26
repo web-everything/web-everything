@@ -94,18 +94,22 @@ function buildRawRow(entry, resolveRepo, { readCommand, isAncestorCached, readLe
 /** Read the bounded diagnostic log; missing/torn/malformed records carry no count. */
 function readRemoteFallbacks(lockRoot, nowMs) {
   const byReason = Object.create(null);
-  let total = 0;
+  let total = 0, oldest = Infinity;
   try {
     for (const line of readTailBytes(join(lockRoot, 'remote-fallbacks.jsonl'), 1024 * 1024).split('\n')) {
       try {
         const row = JSON.parse(line), ts = Date.parse(row.ts);
+        if (ts < oldest) oldest = ts;
         if (!Number.isFinite(ts) || ts < nowMs - 86400000 || ts > nowMs || typeof row.reason !== 'string' || !row.reason) continue;
+        if (row.ending && row.ending !== 'local-fallback') continue; // killed, refused and errored runs did not go local
         byReason[row.reason] = (byReason[row.reason] ?? 0) + 1;
         total++;
       } catch { /* skip malformed line */ }
     }
   } catch { /* no readable history yet */ }
-  return {total, byReason};
+  if (!(oldest > nowMs - 86400000 && oldest <= nowMs)) return {total, byReason};
+  // The log is trimmed by size, so it may start later than the window does.
+  return {total, byReason, note: `the log starts at ${new Date(oldest).toISOString()}, so these counts may cover less than 24 hours`};
 }
 
 /**

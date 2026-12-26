@@ -64,6 +64,25 @@ const one = (
   };
 };
 
+/**
+ * The judgement of one case from what a driver observed. A key passes only when it is as expected: `not settled` is
+ * never a pass. `takenOut`: the web-only keys that a driver on another platform reports and does not grade.
+ */
+export function judgePicturePair(
+  vector: ConformanceVectorSuite['vectors'][number],
+  observed: Readonly<Record<string, unknown>>,
+  takenOut: readonly ('pinch' | 'modal')[] = [],
+) {
+  for (const key of takenOut) {
+    if (key !== 'pinch' && key !== 'modal') throw new Error(`${String(key)} is not a web-only key`);
+  }
+  const expected = vector.expect as Readonly<Record<string, unknown>>;
+  const keys = vector.observeVia.filter((key) => !(takenOut as readonly string[]).includes(key));
+  const notSettled = keys.filter((key) => observed[key] === 'not settled');
+  const wrong = keys.filter((key) => JSON.stringify(observed[key]) !== JSON.stringify(expected[key]));
+  return { id: vector.id, passed: wrong.length === 0, wrong, notSettled };
+}
+
 export const picturePairSuite: ConformanceVectorSuite = {
   standard: 'picture-pair',
   contract,

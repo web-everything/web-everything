@@ -2,9 +2,11 @@
 bornAs: xmgo2gn
 kind: story
 size: 2
-status: open
+status: resolved
 scope: ["we:conformance-vectors/__tests__/picture-pair.write-probe.ts", "we:tests/interaction/picture-pair-held-write.spec.ts"]
 dateOpened: "2026-12-25"
+dateResolved: "2026-12-25"
+graduatedTo: tests/interaction/picture-pair-held-write.spec.ts
 tags: ["testing"]
 ---
 
@@ -30,3 +32,13 @@ we:conformance-vectors/__tests__/picture-pair.write-probe.ts, browser test we:te
 5. **Identity scoping**: n/a: none.
 6. **State over time**: the subject of this card.
 7. **Who wrote it**: n/a: none.
+
+## Delivered (2026-12-25)
+
+The probe reports both orders of steps (web-everything#8061). It now undoes the change records from the last to the first and reads every addition as it was at that moment. The tests carry other names than the two in [A1].
+
+- [A1] Done, order (a), a standing image put back and its address cleared at once. Browser test in we:tests/interaction/picture-pair-held-write.spec.ts: "a held address on a picture that stood there, its view put back and its address cleared, all at once, is found, though none is left". Unit tests in we:conformance-vectors/__tests__/picture-pair.write-probe.test.ts: "finds a standing image reinserted before its address becomes %j" and "finds a standing image reinserted and cleared after its removal was delivered".
+- [A1] Done, order (b), a view put back and its nested paragraph emptied at once. Browser test in the same file: "a held address on a picture in a paragraph of a view that is put back and the paragraph emptied, all at once, is found, though none is left".
+- Both browser tests fail with the probe as it was at 25bab6fd96, where it reports nothing.
+- [A2] Not needed: neither order is a limit.
+- Edge case 4: records that cannot be read make the probe throw `not settled`, never answer. Test: "answers `not settled`, and repeats nothing of the failure, when records could not be read". What the browser does not record at all is named in we:conformance-vectors/picture-pair-harness-contract.md.

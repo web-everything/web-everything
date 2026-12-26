@@ -5,6 +5,7 @@
       "name": "scroll",
       "type": "string",
       "default": "auto",
+      "fieldName": "scrollMode",
       "description": "On <we-route-view>: scroll restoration mode ('auto' | 'manual' | 'none')."
     },
     {
@@ -76,7 +77,7 @@
     {
       "name": "route:link",
       "type": "string",
-      "description": "On <a> (RouteLinkBehavior): target path to navigate to; intercepts clicks to use the Navigation API and manages the .active class."
+      "description": "On <a> (RouteLinkBehavior): target path to navigate to, or no value, and then the link's own href is the address; intercepts clicks to use the Navigation API and manages the .active class."
     },
     {
       "name": "route:prefetch",
@@ -86,24 +87,28 @@
   ],
   "properties": [
     {
-      "name": "scroll",
-      "type": "string",
-      "description": "Gets or sets the scroll-restoration mode on <we-route-view> ('auto' | 'manual' | 'none')."
+      "name": "scrollMode",
+      "type": "string | null",
+      "attribute": "scroll",
+      "description": "Gets the value of the scroll attribute on <we-route-view> ('auto' | 'manual' | 'none'), or null when it has none, which counts as auto. Read-only."
     },
     {
       "name": "base",
       "type": "string",
-      "description": "Gets or sets the base path prepended to all route patterns on <we-route-view>."
+      "attribute": "base",
+      "description": "Gets the value of the base attribute on <we-route-view>, the base path prepended to all route patterns, or an empty text. Read-only."
     },
     {
       "name": "transition",
       "type": "boolean",
-      "description": "Gets or sets whether the View Transitions API is used for route changes on <we-route-view>."
+      "attribute": "transition",
+      "description": "Gets whether <we-route-view> has the transition attribute, so that route changes use the View Transitions API. Read-only."
     },
     {
       "name": "keepAlive",
       "type": "boolean",
-      "description": "Gets or sets whether deactivated route content is cached instead of destroyed on <we-route-view>."
+      "attribute": "keep-alive",
+      "description": "Gets whether <we-route-view> has the keep-alive attribute, so that deactivated route content is cached instead of destroyed. Read-only."
     },
     {
       "name": "routes",
@@ -410,7 +415,7 @@
         "provider": "customEvents:route-load-end"
       },
       "route-error": {
-        "description": "Fired when a route loader fails",
+        "description": "Fired when a route loader has failed, after the failed page is drawn and after route-change, once the router's own work for the visit is done",
         "taxonomy": "notification",
         "detail": {
           "route": "MatchedRoute",

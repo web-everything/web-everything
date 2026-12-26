@@ -226,7 +226,8 @@ docInjector.set('customContexts:resourceAction', {
 </we-data-table>
 <p>
     The first four events carry details and are for the component that holds the action. They MUST NOT be composed: they stay inside a shadow root,
-    and without one they bubble up to the document.
+    and without one they bubble up to the document. To cancel an action inside a shadow root, listen for <code>resource-action-start</code> inside that root.
+    The action's own handler can refuse too, by failing; the action has then started, and it ends with <code>resource-action-error</code>.
 </p>
 <p id="action-events">
     <code>resource-action-running</code> and <code>resource-action-settled</code> tell the rest of the page, such as a <a href="/blocks/router/#prefetch-rules">router</a>,

@@ -51,6 +51,10 @@ export const FAULTS = [
   'lists one path for each context',
   'leaves out the paths of the arguments',
   'leaves magic names out of the queries',
+  'lists only the filter for a pipe',
+  'skips a pipe that follows a pipe',
+  'reports and subscribes to the first anyway',
+  'refuses a filter used twice in a chain',
 ] as const;
 
 export type Fault = (typeof FAULTS)[number];
@@ -93,8 +97,9 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
       let taken: string;
       if (pipe && previous) {
         const name = pipe[1];
-        next = () => env.filters[name](previous());
-        next.paths = [...(previous.paths ?? []), `filters ${name}`];
+        if (fault === 'refuses a filter used twice in a chain' && previous.paths?.includes(`filters ${name}`)) break;
+        next = piped && fault === 'skips a pipe that follows a pipe' ? () => previous() : () => env.filters[name](previous());
+        next.paths = [...(fault === 'lists only the filter for a pipe' ? [] : previous.paths ?? []), `filters ${name}`];
         combines = !(piped && fault === 'lets only the first pipe of a chain take the place');
         piped = true;
         taken = pipe[0];
@@ -178,6 +183,7 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
     if (place === 'event' && fault === 'runs the first action') return list.slice(0, 1);
     if (place === 'event' && fault === 'runs every action') return list;
     refuse(text);
+    if (place === 'subscribe' && fault === 'reports and subscribes to the first anyway') return list.slice(0, 1);
     return fault === 'reports and writes the last anyway' ? list.slice(-1) : [];
   }
 
@@ -197,7 +203,7 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
   }
 
   let event: Expression[] = [];
-  let watched: { key: string; expression: Expression } | undefined;
+  let watched: Expression | undefined;
 
   for (const step of vector.steps) {
     const text = step.text as string;
@@ -206,7 +212,7 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
         Object.assign(env.state, step.value);
         break;
       case 'provideFilter':
-        env.filters[step.name as string] = (v) => String(v).toUpperCase();
+        env.filters[step.name as string] = step.transform === 'appendX' ? (v) => `${v}x` : (v) => String(v).toUpperCase();
         break;
       case 'provideHandler':
         handlers.add(step.name as string);
@@ -231,13 +237,14 @@ export function run(vector: ConformanceVector, fault?: Fault): Record<string, un
       case 'subscribe': {
         const taken = one(text, 'subscribe');
         out.received = [];
-        // The cases change the last name that the text reads.
-        if (taken.length) watched = { key: text.trim().split(/\s+/).at(-1)!, expression: taken[0] };
+        if (taken.length) watched = taken[0];
         break;
       }
       case 'setState':
         env.state[step.key as string] = step.value;
-        if (watched?.key === step.key) (out.received as unknown[]).push(watched!.expression());
+        // A subscriber hears a change of what its expression reads, as the parse gave it.
+        if (watched?.paths?.some((p) => p === `state ${step.key}` || p.startsWith(`state ${step.key}.`)))
+          (out.received as unknown[]).push(watched!());
         break;
       case 'bindEvent':
         event = one(text, 'event');
