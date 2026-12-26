@@ -1,4 +1,5 @@
 ---
+bornAs: x211r6g
 kind: story
 size: 3
 status: open
