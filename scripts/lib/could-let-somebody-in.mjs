@@ -94,12 +94,13 @@ export const NOT_A_WAY_IN = {
 
 /**
  * The plain names of an access check, in every repository: a file or folder name that holds one as a whole word
- * (`auth.ts`, `session/`, `api-token.mjs`, `authGuard.ts`; not `tokens.css`, `design-tokens` or `author.njk`). No plurals:
- * `tokens` are colours and sizes here, `sessions` are work sessions on a page.
+ * (`auth.ts`, `session/`, `api-token.mjs`, `authGuard.ts`), including plurals. Only explicitly named design tokens
+ * and `tokens.css` are colour/size exceptions; a generic `tokens.ts` or `sessions/` retains the pass.
  */
 export const ACCESS_WORDS = Object.freeze(['auth', 'session', 'token', 'middleware']);
 // A design token is a colour or a size, not a key.
-const ACCESS_WORD = new RegExp(`(^|[/._-])(?<!design[_-])(${ACCESS_WORDS.join('|')})([/._-]|$)`, 'i');
+const ACCESS_WORD = new RegExp(`(^|[/._-])(${ACCESS_WORDS.map(word => word === 'token'
+  ? '(?<!design[_-])(?!tokens\\.css$)tokens?' : `${word}s?`).join('|')})([/._-]|$)`, 'i');
 // `accessToken.ts` reads as `access-token.ts`, `useSignIn.ts` as `use-sign-in.ts`.
 const splitWords = path => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
 

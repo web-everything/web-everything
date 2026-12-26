@@ -81,7 +81,9 @@ describe('could a fault here let somebody in', () => {
     [WE, 'playwright.config.ts'], [WE, 'playwright.layout.config.ts'], [WE, 'tests/visual/home.spec.ts'],
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['.gitignore', 'tools/.gitignore', 'src/auth.ts', 'src/auth/check.ts', 'src/session.ts', 'src/token.ts',
       'src/api-token.mjs', 'src/middleware.ts', 'src/authGuard.ts', 'src/useAuth.ts', 'src/accessToken.ts', 'src/APIToken.ts', 'src/sessionStore.ts',
-      'src/signIn.ts', 'src/apiKey.ts'].map(path => [repo, path])),
+      'src/signIn.ts', 'src/apiKey.ts', 'src/apiToken.ts', 'src/sessions.ts', 'src/sessions/store.ts', 'src/sessionStores.ts',
+      'src/accessTokens.ts', 'src/apiTokens.ts', 'src/tokens.ts', 'src/auths.ts', 'src/middlewares.ts',
+      'src/plateau/types/sessions/views.ts', 'src/designAuth.ts', 'src/designSessions.ts', 'src/designMiddlewares.ts'].map(path => [repo, path])),
     // Rows written out, so that dropping one from the list fails here.
     ...['live-hosted.js', 'wip-relay.js', 'src/return-to.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/build-runner/run.ts', 'tools/wip-publisher/send.mjs']
       .map(path => ['plateauapp/plateau-app', path]),
@@ -192,7 +194,7 @@ describe('could a fault here let somebody in', () => {
   });
 
   it.each(['src/tokens.css', 'src/design-tokens/colors.ts', 'src/design-token-theming.njk', 'src/author.njk', 'src/authors.ts', 'blocks/tokenizer.ts', 'src/designTokens.ts',
-    'src/designToken.ts', 'src/authorCard.ts', 'src/plateau/types/sessions/views.ts'])(
+    'src/designToken.ts', 'src/authorCard.ts'])(
     'a word that only looks like an access name answers no: %s', path => {
       for (const repo of Object.keys(WAY_IN_PATHS)) expect(ask(repo, path), repo).toMatchObject({ answer: false });
     });
@@ -288,6 +290,12 @@ describe('may the red team be skipped', () => {
     ['a set-aside finding without a category', { deferredAdvisory: [{ category: '' }] }],
   ])('never after a review with %s', (_name, change) => {
     expect(skip(read(), verdict(change))).toBe(false);
+  });
+
+  it.each(['dispatchKind', 'seat'].flatMap(field => [undefined, null, '', ' ', '\t\n', false, true, 0, 7, {}, [], ['red-team']]
+    .map(value => [field, value])))('malformed history discriminator %s=%j retains the pass', (field, value) => {
+    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1, [field]: value };
+    expect(redTeamBrokePr([row], 7, WE)).toBe(true);
   });
 
   it('a history row that cannot be read may be an earlier break', () => {

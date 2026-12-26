@@ -7,14 +7,18 @@ dateOpened: "2026-12-26"
 tags: []
 ---
 
-# Follow the imports of Frontier UI's build tools in the deploy test
+# Follow Frontier UI build imports and Plateau access-check callers
 
 The web-everything deploy job builds two Frontier UI tools before it uses the deploy token. The list that says which changes get a red team names Frontier UI's files by hand. If one of those tools later imports a file from a folder that isn't on the list, a change to that file gets no red team. The trace of our own files exists; Frontier UI's half is missing. It goes with the split of build and deploy into two jobs.
+
+PR #8106's 2026-12-26 review also found the same coverage gap in Plateau's callers: `src/main.ts` controls login, logout and signed-out redirects, while `src/plateau/source.ts` calls `clearFromLive`. Both are now listed. Follow the reverse imports of the listed sign-out and gate modules as well, so a new caller cannot silently lose the pass.
 
 ## Acceptance
 
 - [A1] **Executable** — the test "everything the deploy build loads from Frontier UI answers yes" starts at the `build:tools` entries of the checked out Frontier UI, follows their imports and fails when a loaded file answers no.
 - [A2] **Executable** — the test "says so when Frontier UI is not checked out" shows that a missing checkout is reported and never counts as passed.
+- [A3] **Executable** — the test "every Plateau sign-out or gate importer answers yes or has a reason" follows direct and transitive importers of the listed sign-out and gate modules, including `src/return-to.ts`, `src/plateau/data/live.ts` and stored-key helpers. Every caller answers yes or has an explicit, checked exception with a reason. Pin `src/main.ts` and `src/plateau/source.ts` as known callers independently of the classifier list.
+- [A4] **Executable** — a missing Plateau checkout, unreadable module or unresolved local import is reported as incomplete coverage, never a passing trace. Fixture cases exercise a newly added caller and a stale exception.
 
 ## Non-goals
 
@@ -28,6 +32,14 @@ One line per class: either the handling, or `n/a: <why>`.
 2. **Truncated reads** — an import that can't be resolved fails the test and is named.
 3. **Shared state files** — n/a: the test writes nothing.
 4. **Fail closed** — an unreadable entry file or an empty list of entries fails the test.
-5. **Identity scoping** — the trace stays inside the Frontier UI checkout; a path that leaves it fails the test.
+5. **Identity scoping** — each trace stays inside its own Frontier UI or Plateau checkout; a path that leaves it fails the test.
 6. **State over time** — the entries are read from Frontier UI's own build command, so a new tool is followed without a change here.
 7. **Who wrote it** — n/a: no author is judged.
+
+## Prevention coverage recorded for PR #8106
+
+The remaining prevention requests from the same review are regression coverage delivered in this PR, not additional open implementation work:
+
+- Missing, blank and non-string `dispatchKind` and `seat` values are parameterized in `scripts/lib/__tests__/could-let-somebody-in.test.mjs` ("malformed history discriminator … retains the pass") and in `scripts/operations/__tests__/review-no-way-in.test.mjs` ("… keeps the producer pass"). These pin the existing fail-closed repair through the producer.
+- CamelCase and plural access paths for every repository are literal cases in "a known way in answers yes". Generic token/session plurals retain the pass; explicit design tokens remain excluded.
+- High-value literal paths in that table pin all four repositories independently of the lists, including Plateau's `live-hosted.js`, `wip-relay.js`, `src/return-to.ts`, `src/main.ts` and `src/plateau/source.ts`.

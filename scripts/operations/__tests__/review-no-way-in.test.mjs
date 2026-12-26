@@ -103,6 +103,12 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     expect(await produce(review(), { records })).toEqual(REACHED);
   });
 
+  it.each(['dispatchKind', 'seat'].flatMap(field => [undefined, null, '', ' ', '\t\n', false, true, 0, 7, {}, [], ['red-team']]
+    .map(value => [field, value])))('malformed history discriminator %s=%j keeps the producer pass', async (field, value) => {
+    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, status: 'ok', confirmedMissCount: 1, [field]: value }];
+    expect(await produce(review(), { records })).toEqual(REACHED);
+  });
+
   it('a damaged record store keeps the pass, a missing one is an empty history', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'no-way-in-store-')), storePath = join(dir, 'run-scorecards.json');
     try {
