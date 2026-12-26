@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { transformSync } from 'esbuild';
 import {
@@ -38,7 +41,7 @@ describe('generateWrapper — React', () => {
   const src = generateWrapper(fixture, 'react');
 
   it('references the custom-element tag', () => {
-    expect(src).toContain("React.createElement('fui-combo-box'");
+    expect(src).toContain('React.createElement("fui-combo-box"');
   });
 
   it('forwards attributes as element bindings and typed props', () => {
@@ -59,8 +62,8 @@ describe('generateWrapper — React', () => {
   it('wires events to React-style handler props (kebab → onPascal)', () => {
     expect(src).toContain('onChange?:');
     expect(src).toContain('onValueInput?:');
-    expect(src).toContain("el.addEventListener('change', h)");
-    expect(src).toContain("el.addEventListener('value-input', h)");
+    expect(src).toContain('$el.addEventListener("change", h)');
+    expect(src).toContain('$el.addEventListener("value-input", h)');
   });
 
   it('passes children through to the default slot', () => {
@@ -73,7 +76,7 @@ describe('generateWrapper — Vue', () => {
   const src = generateWrapper(fixture, 'vue');
 
   it('renders the custom-element tag via h()', () => {
-    expect(src).toContain("h(\n        'fui-combo-box'");
+    expect(src).toContain('h(\n        "fui-combo-box"');
   });
 
   it('declares typed props for attributes and properties', () => {
@@ -82,14 +85,14 @@ describe('generateWrapper — Vue', () => {
   });
 
   it('binds properties via the .prop syntax', () => {
-    expect(src).toContain("'.open': props.open");
-    expect(src).toContain("'.value': props.value");
+    expect(src).toContain('".open": props.open');
+    expect(src).toContain('".value": props.value');
   });
 
   it('declares and re-emits events', () => {
-    expect(src).toContain("emits: ['change', 'value-input']");
-    expect(src).toContain("emit('change', event)");
-    expect(src).toContain("emit('value-input', event)");
+    expect(src).toContain('emits: ["change", "value-input"]');
+    expect(src).toContain('emit("change", event)');
+    expect(src).toContain('emit("value-input", event)');
   });
 
   it('forwards the default slot', () => {
@@ -376,29 +379,28 @@ describe('attributes and properties of different names', () => {
     ],
   };
 
-  // This looks at the code only: neither React nor Vue is installed here. That the attributes are there in `connectedCallback`,
-  // and in what a server writes, is tested with both in Frontier UI, whose generator writes them in the same way.
+  // Neither React nor Vue is installed here, so nothing here shows what either of them does with a wrapper (#8773).
   it('writes attributes by their own name, in a way that sets no property', () => {
-    expect(generateWrapper(view, 'react')).toContain("{ ref, 'SCROLL': scrollMode, 'KEEP-ALIVE': keepAlive }");
+    expect(generateWrapper(view, 'react')).toContain('{ ref: $ref, "sCROLL": scrollMode, "kEEP-ALIVE": keepAlive }');
     const vue = generateWrapper(view, 'vue');
-    expect(vue).toContain("'^scroll': props.scrollMode,");
-    expect(vue).toContain("'^keep-alive': props.keepAlive === true ? '' : props.keepAlive === false ? null : props.keepAlive,");
+    expect(vue).toContain('"^scroll": props.scrollMode,');
+    expect(vue).toContain('"^keep-alive": props.keepAlive === true ? \'\' : props.keepAlive === false ? null : props.keepAlive,');
   });
 
   it.each([
-    ['café', 'CAFé'],
-    ['straße', 'STRAßE'],
-    ['ﬃ-value', 'ﬃ-VALUE'],
-    ['cafe\u0301', 'CAFE\u0301'],
-    ['CAFÉ', 'CAFÉ'],
-    ['ONÉ', 'onÉ'],
-    ['onİ', 'onİ'],
-    ['onK', 'onK'],
+    ['café', 'cAFé'],
+    ['straße', 'sTRAßE'],
+    ['ﬃ-value', 'ﬃ-vALUE'],
+    ['cafe\u0301', 'cAFE\u0301'],
+    ['CAFÉ', 'cAFÉ'],
+    ['ONÉ', 'oNÉ'],
+    ['onİ', 'oNİ'],
+    ['onK', 'oNK'],
   ])('preserves non-ASCII attribute names in React: %s', (name, key) => {
     const source = generateWrapper({
       ...view, attributes: [{ name, fieldName: 'label', type: { text: 'string' } }], members: [],
     }, 'react');
-    expect(source).toContain(`'${key}': label`);
+    expect(source).toContain(`"${key}": label`);
     const { code } = transformSync(source.replace(/^import .*$/m, ''), { loader: 'tsx', format: 'cjs' });
     const module = { exports: {} };
     // Capture the actual generated binding without requiring React in this tooling package.
@@ -412,7 +414,7 @@ describe('attributes and properties of different names', () => {
     const source = generateWrapper({
       ...view, attributes: [{ name: 'café', fieldName: 'label', type: { text: 'string' } }], members: [],
     }, 'react');
-    expect(source).toContain("'CAFé': label");
+    expect(source).toContain('"cAFé": label');
     const { code } = transformSync(source.replace(/^import .*$/m, ''), { loader: 'tsx', format: 'cjs' });
     const module = { exports: {} };
     const element = document.createElement('view-sample');
@@ -435,8 +437,8 @@ describe('attributes and properties of different names', () => {
   const entries = (text, settable, target) => generateWrapper({
     ...view, attributes: [{ name: 'entries', type: { text } }], members: settable ? [{ kind: 'field', name: 'entries', type: { text } }] : [],
   }, target);
-  const PROPERTY = /\["entries", entries\],|'\.entries': props\.entries,/;
-  const ATTRIBUTE = /'ENTRIES': entries|'\^entries': props\.entries/;
+  const PROPERTY = /\["entries", entries\],|"\.entries": props\.entries,/;
+  const ATTRIBUTE = /"eNTRIES": entries|"\^entries": props\.entries/;
 
   it.each(['string[]', 'number[]', 'boolean[]', 'Array<number>', 'readonly number[]', 'ReadonlyArray<string>', '[number, number]', '(string | number)[]', '({ a: string } | null)[]',
     '{ min: number }', 'Record<string, number>', 'object', 'Row & { min: number }', "('a' | 'b')[] | null", '{ a: string[] } | undefined',
@@ -526,22 +528,211 @@ describe('attributes and properties of different names', () => {
     for (const target of TARGETS) expect(() => written(name, target)).not.toThrow();
   });
 
+  it.each(['() => void', 'Function', 'string | (() => void)', 'string[]'])('refuses a handler attribute also where its type is %s', (type) => {
+    for (const name of ['onclick', 'onxyz']) for (const target of TARGETS) for (const members of [[], [{ kind: 'field', name: 'action', type: { text: type } }]]) {
+      const declaration = { ...view, attributes: [{ name, fieldName: 'action', type: { text: type } }], members };
+      expect(() => generateWrapper(declaration, target)).toThrow(`"${name}" of <view-sample> may be an event handler`);
+    }
+  });
+
+  it.each(['', 'a b', 'it\'s', 'a"b', 'a\\b', 'a/b', 'a=b', 'a>b', 'a\nb', 'a\u0000b', 'a\uffffb', "x': alert(1), 'y", '@url', '1a', '-a', '.a', 'a@b', '\u00b5', 'a\u{20000}'])('refuses the name %j, which not every browser can set', (name) => {
+    for (const target of TARGETS) expect(() => written(name, target, 'string', 'label')).toThrow(`<view-sample> has an attribute name that not every browser can set: ${JSON.stringify(name)}`);
+  });
+
+  it.each(['_a', ':a', 'a.b', 'a:b', 'a-1', '\u00e9t\u00e9'])('accepts the name %j', (name) => {
+    for (const target of TARGETS) expect(() => written(name, target, 'string', 'label')).not.toThrow();
+  });
+
+  const strings = (names, members = []) => ({ ...view, attributes: names.map((name, at) => ({ name, fieldName: `label${at}`, type: { text: 'string' } })), members });
+
+  it.each([
+    ['url', 'uRL'], ['scroll', 'sCROLL'], ['keep-alive', 'kEEP-ALIVE'], ['online', 'oNLINE'], ['URL', 'uRL'],
+    ['x', 'X'], ['x-1', 'X-1'], ['_x', '_X'], ['a_', 'A_'], ['dx', 'dX'], ['_', '_'],
+  ])('passes %s to React as %s', (name, key) => {
+    expect(generateWrapper(strings([name]), 'react')).toContain(`{ ref: $ref, "${key}": label0 }`);
+  });
+
+  it.each([['url', 'URL'], ['a', 'a']])('refuses in HTML attributes that are one: %s and %s', (first, second) => {
+    for (const target of TARGETS) {
+      expect(() => generateWrapper(strings([first, second]), target)).toThrow(`<view-sample> has two attributes that are one in HTML: "${first}" and "${second}"`);
+    }
+  });
+
+  it.each([['url', 'uRL', 'field'], ['dx', 'dX', 'method'], ['x', 'X', 'field']])('refuses for React the attribute %s beside a declared member %s', (name, member, kind) => {
+    for (const more of [{}, { readonly: true }, { privacy: 'private' }]) {
+      const declaration = strings([name], [{ kind, name: member, ...more }]);
+      expect(() => generateWrapper(declaration, 'react')).toThrow(`<view-sample> has a property "${member}", the spelling under which React would write the attribute "${name}"`);
+      expect(() => generateWrapper(declaration, 'vue')).not.toThrow();
+    }
+    expect(() => generateWrapper(strings([name], [{ kind, name: member, static: true }]), 'react')).not.toThrow();
+  });
+
+  it.each(['a b', 'x }: any) { alert(1); ({', '1a', '$ref'])('refuses the field name %j', (fieldName) => {
+    for (const target of TARGETS) {
+      expect(() => generateWrapper({ ...view, attributes: [{ name: 'a', fieldName }], members: [] }, target)).toThrow(`has a field name that the wrapper cannot use: ${JSON.stringify(fieldName)}`);
+    }
+  });
+
+  // Parses the wrapper and runs it with stand-ins, so that the names are read as JavaScript reads them.
+  it('writes every name of the manifest as the text that it is', () => {
+    const odd = 'a\'"\\b';
+    const tagName = `view-${odd}*/`;
+    const declaration = {
+      kind: 'class', name: 'ViewSample', customElement: true, tagName,
+      attributes: [], members: [{ kind: 'field', name: odd, type: { text: 'string' } }], events: [{ name: odd }],
+    };
+    const load = (target, names, values) => {
+      const source = generateWrapper(declaration, target);
+      const { code } = transformSync(source.replace(/^import .*$/gm, ''), { loader: wrapperExtension(target), format: 'cjs' });
+      const module = { exports: {} };
+      new Function('module', ...names, code)(module, ...values);
+      return module.exports.default;
+    };
+
+    const listened = [];
+    let drawn;
+    let effect;
+    const element = { addEventListener: (name) => listened.push(name), removeEventListener: () => {} };
+    load('react', ['React', 'useRef', 'useEffect'], [
+      { createElement: (tag, { ref }) => { drawn = tag; ref.current = element; } },
+      (value) => ({ current: value }),
+      (run) => { effect = run; },
+    ])({ ab: 'given', onAb: () => {} });
+    effect();
+    expect([drawn, listened, element[odd]]).toEqual([tagName, [odd], 'given']);
+
+    const emitted = [];
+    const component = load('vue', ['defineComponent', 'h'], [(options) => options, (tag, props) => [tag, props]]);
+    const [tag, props] = component.setup({ ab: 'given' }, { slots: {}, emit: (name) => emitted.push(name) })();
+    props.onAb({});
+    expect([tag, component.emits, emitted, props[`.${odd}`]]).toEqual([tagName, [odd], [odd], 'given']);
+  });
+
+  // The words that the wrapper had for its own variables.
+  it('draws properties that are named like the wrapper\'s own variables', () => {
+    const names = ['el', 'cleanups', 'first', 'back', 'none', 'given', 'ever', 'look', 'ref'];
+    const source = generateWrapper({
+      kind: 'class', name: 'ViewSample', customElement: true, tagName: 'view-sample',
+      attributes: [], members: names.map((name) => ({ kind: 'field', name, type: { text: 'string' } })), events: [{ name: 'change' }],
+    }, 'react');
+    const { code } = transformSync(source.replace(/^import .*$/m, ''), { loader: 'tsx', format: 'cjs' });
+    const module = { exports: {} };
+    let effect;
+    const element = { addEventListener: () => {}, removeEventListener: () => {} };
+    new Function('module', 'React', 'useRef', 'useEffect', code)(module,
+      { createElement: (_tag, { ref }) => { ref.current = element; } }, (value) => ({ current: value }), (run) => { effect = run; });
+    module.exports.default({ ...Object.fromEntries(names.map((name) => [name, `is ${name}`])), onChange: () => {} });
+    effect();
+    expect(names.map((name) => element[name])).toEqual(names.map((name) => `is ${name}`));
+  });
+
+  it('does not take a value for the first one that setting another property made readable', () => {
+    let kept;
+    const element = {
+      get entries() { if (kept === undefined) throw new Error('no content yet'); return kept; },
+      set entries(value) { kept = value; },
+      set route(value) { kept ??= 'made by route'; },
+    };
+    const source = generateWrapper({
+      kind: 'class', name: 'ViewSample', customElement: true, tagName: 'view-sample',
+      attributes: [], members: ['entries', 'route'].map((name) => ({ kind: 'field', name, type: { text: 'string' } })),
+    }, 'react');
+    const { code } = transformSync(source.replace(/^import .*$/m, ''), { loader: 'tsx', format: 'cjs' });
+    const module = { exports: {} };
+    const refs = [];
+    let next = 0;
+    let effect;
+    new Function('module', 'React', 'useRef', 'useEffect', 'reportError', code)(module,
+      { createElement: (_tag, { ref }) => { ref.current = element; } }, (value) => (refs[next++] ??= { current: value }), (run) => { effect = run; }, () => {});
+    for (const props of [{ route: 'a' }, { route: 'a', entries: 'b' }, { route: 'a' }]) { next = 0; module.exports.default(props); effect(); }
+    expect(kept).toBe('b'); // the first value could not be read, so the last one stays
+  });
+
+  const parses = (source, target) => transformSync(source, { loader: wrapperExtension(target), format: 'cjs' }).code;
+  const fields = (...names) => names.map((name) => ({ kind: 'field', name, type: { text: 'string' } }));
+  const of = (attributes, members = [], events = []) => ({ ...view, attributes: attributes.map((name) => ({ name, type: { text: 'string' } })), members, events: events.map((name) => ({ name })) });
+
+  it.each(['class', 'for', 'default', 'new', 'arguments', 'undefined', 'string', 'object', 'react', 'react-dom'])('writes a file that parses for the name %s', (name) => {
+    for (const declaration of [of([name]), of([], fields(name))]) for (const target of TARGETS) parses(generateWrapper(declaration, target), target);
+  });
+
+  it('reads a prop that is a word of JavaScript, or that the React wrapper calls, under another name', () => {
+    const names = ['class', 'for', 'undefined', 'reportError', 'useRef', 'React', 'Object', 'Map', 'Set', 'String'];
+    const declaration = { ...view, attributes: names.slice(0, 2).map((name) => ({ name, type: { text: 'string' } })), members: names.slice(2).map((name) => ({ kind: 'field', name, type: { text: 'string' } })), events: [] };
+    declaration.attributes.push({ name: 'aria-busy', fieldName: 'useEffect', type: { text: 'boolean' } });
+    // Members' prop names begin small; the capitals are given as field names.
+    declaration.members = fields('undefined', 'reportError', 'useRef');
+    declaration.attributes.push(...names.slice(5).map((name, at) => ({ name: `data-${at}`, fieldName: name, type: { text: 'string' } })));
+    const code = parses(generateWrapper(declaration, 'react').replace(/^import .*$/m, ''), 'react');
+    const module = { exports: {} };
+    let effect;
+    let attributes;
+    const element = {};
+    new Function('module', 'React', 'useRef', 'useEffect', code)(module,
+      { createElement: (_tag, { ref, ...rest }) => { ref.current = element; attributes = rest; } }, (value) => ({ current: value }), (run) => { effect = run; });
+    const given = ['class', 'for', 'undefined', 'reportError', 'useRef', 'useEffect', 'React', 'Object', 'Map', 'Set', 'String'];
+    module.exports.default(Object.fromEntries(given.map((name) => [name, name])));
+    effect();
+    expect(Object.values(attributes)).toEqual(['class', 'for', 'useEffect', 'React', 'Object', 'Map', 'Set', 'String']);
+    expect({ ...element }).toEqual({ undefined: 'undefined', reportError: 'reportError', useRef: 'useRef' });
+  });
+
+  it.each([
+    ['two attributes', of(['a-b', 'aB']), 'aB', 'a-b', 'aB', TARGETS],
+    ['two properties', of([], fields('a-b', 'aB')), 'aB', 'a-b', 'aB', TARGETS],
+    ['an attribute and a property', of(['a-b'], fields('a-b')), 'aB', 'a-b', 'a-b', TARGETS],
+    ['two events', of([], [], ['a-b', 'aB']), 'onAB', 'a-b', 'aB', TARGETS],
+    ['the content and a property', of([], fields('children')), 'children', 'children', 'children', ['react']],
+    ['a property and an event', of([], fields('onDone'), ['done']), 'onDone', 'onDone', 'done', ['react']],
+  ])('refuses %s that become one, and names them', (_, declaration, made, first, second, targets) => {
+    for (const target of targets) expect(() => generateWrapper(declaration, target)).toThrow(`<view-sample> has two names that become one, "${made}": "${first}" and "${second}"`);
+  });
+
+  it.each(['_', '-1', '1'])('refuses the property %j, of which no prop name can be made', (name) => {
+    for (const target of TARGETS) expect(() => generateWrapper(of([], fields(name)), target)).toThrow(`<view-sample> has a name that no prop name can be made of: "${name}"`);
+  });
+
+  it.each(['function', 'function | null', 'string | function'])('writes a file that parses for the type %s of a contract', (type) => {
+    const declaration = of([], [{ kind: 'field', name: 'load', type: { text: type } }]);
+    for (const target of TARGETS) parses(generateWrapper(declaration, target), target);
+    expect(generateWrapper(declaration, 'react')).toContain(`load?: ${type.replace('function', 'Function')};`);
+  });
+
+  // Every block contract of this repository, as a custom element whether or not it is one yet.
+  it('writes a file that parses for every block contract', () => {
+    const folder = join(dirname(fileURLToPath(import.meta.url)), '../../../src/_data/blocks');
+    const entries = (value) => (Array.isArray(value) ? value.map((e) => (typeof e === 'string' ? { name: e } : e)) : Object.entries(value || {}).map(([name, e]) => ({ name, ...(typeof e === 'object' ? e : {}) })));
+    const typed = (e) => ({ name: e.name, ...(e.type ? { type: { text: e.type } } : {}), ...(e.fieldName ? { fieldName: e.fieldName } : {}) });
+    const files = readdirSync(folder).filter((file) => file.endsWith('.json'));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const block = JSON.parse(readFileSync(join(folder, file), 'utf8'));
+      const declaration = {
+        kind: 'class', name: block.exports?.[0] || block.name, customElement: true, tagName: `we-${block.id}`,
+        attributes: entries(block.attributes).map(typed),
+        members: entries(block.properties).map((p) => ({ kind: 'field', ...typed(p) })),
+        events: entries(block.events).map((e) => ({ name: e.name, type: { text: e.class || 'CustomEvent' } })),
+      };
+      for (const target of TARGETS) expect(() => parses(generateWrapper(declaration, target), target), file).not.toThrow();
+    }
+  });
+
   it('says in the Vue wrapper which Vue a server needs', () => {
     expect(generateWrapper(view, 'vue')).toContain('Server rendering with this wrapper needs Vue 3.5.27 or later.');
   });
 
-  it('writes other names that start with on, in small letters for React', () => {
+  it('writes other names that start with on, with a capital second letter for React', () => {
     for (const name of ['online', 'once', 'on-time', 'onTop']) {
-      expect(written(name, 'react')).toContain(`'${name.toLowerCase()}': `);
-      expect(written(name, 'vue')).toContain(`'^${name}': `);
+      expect(written(name, 'react')).toContain(`"${name[0].toLowerCase()}${name.slice(1).toUpperCase()}": `);
+      expect(written(name, 'vue')).toContain(`"^${name}": `);
     }
-    expect(written('scroll', 'react')).toContain("'SCROLL': scroll");
+    expect(written('scroll', 'react')).toContain('"sCROLL": scroll');
   });
 
   it('writes true and false as words where HTML reads them so', () => {
     for (const name of ['contenteditable', 'draggable', 'spellcheck', 'writingsuggestions', 'aria-expanded', 'ARIA-Busy']) {
-      expect(written(name, 'react', 'boolean', 'field')).toContain(`'${name.toUpperCase()}': field == null ? undefined : String(field)`);
-      expect(written(name, 'vue', 'boolean', 'field')).toContain(`'^${name}': props.field == null ? null : String(props.field),`);
+      expect(written(name, 'react', 'boolean', 'field')).toContain(`"${name[0].toLowerCase()}${name.slice(1).toUpperCase()}": field == null ? undefined : String(field)`);
+      expect(written(name, 'vue', 'boolean', 'field')).toContain(`"^${name}": props.field == null ? null : String(props.field),`);
       expect(written(name, 'vue', 'boolean', 'field')).toContain('field: { type: Boolean, required: false, default: undefined },');
     }
     expect(written('keep-alive', 'vue', 'boolean')).toContain('keepAlive: { type: Boolean, required: false },');
