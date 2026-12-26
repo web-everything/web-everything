@@ -335,6 +335,47 @@ describe('lift — declarative-static → vdom JSX', () => {
     }
   });
 
+  it.each(["`'${item}'`", "'a' + `'${item}'`", "`it's ${item}, isn't it`", "`${`'${item}'`}`", "`${`${'x' + item}`}'`", "`\\`'${item}'`", "`${f('}', item, '`')}`", "`${'`'}'${item}'`", '`${{ a: item }.a}`',
+    "/'/.test(item) || /'/.test(n)", "/'/.test(item) || 'x'", "n /* ' */ + item + 'x'"]
+    .flatMap((text) => [[text, ''], [text.replaceAll('item', 'row'), ' as row']]))('leaves a loop whose name hides a page value within a literal: %s, items="users%s"', (text, as) => {
+    for (const body of [`<b bind-text="${text}"></b>`, `<b>{{${text}}}</b>`, `<b>{{${text.replaceAll("'", '"')}}}</b>`]) {
+      const loop = `<template type="for-each" items="users${as}">${body}</template>`;
+      const out = lift(loop);
+      expect(out.code).toBe(loop);
+      expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['loop-name-hides-page-value']);
+    }
+  });
+
+  it.each([
+    `<a title='{{'><template is="if" condition="item"><i>{{x}}</i></template></a>`, `<a title='{{'><template is="resource" from="item"><i>{{x}}</i></template></a>`,
+    `<a title='{{'><i on:click="item.go($event)">{{x}}</i></a>`, `<a title='{{' id=''>{{item}}<i title=''></i></a>`, `<a title='{{'>{{x}}</a><b bind-text="item"></b>`,
+    ...['from=', 'items=', 'condition='].flatMap((word) => ['bind-text="item"', 'on:click="item.go($event)"'].flatMap((attribute) =>
+      [`<p>{{ "Valid ${word}" + d }}</p>`, `<p>{{ 'Valid ${word}"' + d }}</p>`, `<p title='{{ "Valid ${word}" + d }}'></p>`, `<p>Valid ${word}"x</p>`].map((before) => `${before}<b ${attribute}></b>`))),
+    `<b bind-text="'a\\\n' + item + 'b'"></b>`, `<b>{{ "a\\\n" + item + "b" }}</b>`, `<b>{{ f({ a: { b: 1 }}) + item }}</b>`, `<b>{{ '}}' + item }}</b>`,
+    `<b>{{ '{{' + item + '' }}</b>`, `<b>{{ item + '{{' }}</b>`, `<b>{{ '}}{{' + item + '' }}</b>`, `<b>{{ "}}{{" + item + "" }}</b>`, `<b>{{{ a: item }.a}}</b>`,
+  ])('leaves a loop whose name hides a page value beside loose braces: %s', (body) => {
+    const loop = `<template type="for-each" items="users">${body}</template>`;
+    const out = lift(loop);
+    expect(out.code).toBe(loop);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['loop-name-hides-page-value']);
+  });
+
+  it('takes the text between two expressions for no expression', () => {
+    expect(lift('<template type="for-each" items="users"><b>{{x}} item {{f({ a: 1 })}} item</b></template>').code).toContain('users.map(item =>');
+    for (const quote of [`'`, '"']) expect(lift(`<template type="for-each" items="users"><b>{{f(${quote}a\\\nitem${quote})}}</b></template>`).code).toContain('users.map(item =>');
+  });
+
+  it('reads many loose braces in no time', () => {
+    const loop = (body: string) => `<template type="for-each" items="users"><b>${body}</b></template>`;
+    const start = performance.now();
+    for (const body of ['{{'.repeat(40_000), '{{ x '.repeat(20_000), '{{}}'.repeat(20_000), '}}'.repeat(40_000)]) lift(loop(body));
+    expect(performance.now() - start).toBeLessThan(300);
+  });
+
+  it.each(["`'${n}'`", "`${`'${n}'`}`", "f('`item`')", "f('item/x')", '`${@item.x}`'])('lifts a loop whose literals read no page value of its name: %s', (text) => {
+    expect(lift(`<template type="for-each" items="users"><b bind-text="${text}"></b></template>`).code).toContain('users.map(item =>');
+  });
+
   it.each(['user-item', '10-item', '-item', 'a.b-item', 'user.item', 'fn(a.item)', "fn('item')", "'a\\'item'", 'fn(@item.x)', '@item.item', 'fn("item")', 'fn("a\\"item")'])('lifts a loop that reads no page value of its name: %s', (text) => {
     expect(lift(`<template type="for-each" items="users"><b>{{${text}}}</b></template>`).code).toContain('users.map(item =>');
   });

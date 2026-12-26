@@ -238,17 +238,30 @@ const jsValue = (text: string): string | null => (/^\d/.test(text) && !Number.is
 function pageNames(text: string): string[] {
   const path = trimmed(text);
   if (OLDER_PATH.test(path)) return path.startsWith('@') ? [] : [path.split('.')[0]];
-  // Not what stands in quotes, and after a dot only what `...` spreads.
-  return text.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, ' ').match(/(?<![\w$@])(?<!(?<!\.\.)\.)[A-Za-z_$][\w$]*/g) ?? [];
+  // Not what stands in quotes. Where a template literal, a regular expression or a comment may begin outside of them, or a
+  // quote is left over, a quote need not begin a text; every word counts then.
+  const unquoted = text.replace(/'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"/g, ' ');
+  // After a dot only what `...` spreads.
+  return (/[`/'"]/.test(unquoted) ? text : unquoted).match(/(?<![\w$@])(?<!(?<!\.\.)\.)[A-Za-z_$][\w$]*/g) ?? [];
 }
+
+/**
+ * What stands in `{{ }}`. It may hold a `}}` or a `{{` of its own, so each text goes from a `{{` to the last `}}` before
+ * the next one, or up to that one. A quote that is cut in two by this is left over, and `pageNames` sees it.
+ */
+const interpolations = (body: string): string[] =>
+  body.split('{{').slice(1).map((part) => (part.includes('}}') ? part.slice(0, part.lastIndexOf('}}')) : part));
 
 /**
  * Whether the body reads a value of the page (without `@`) that the loop's own name would hide in JavaScript. The name
  * that an inner loop gives does not count.
  */
-const readsPageValue = (body: string, alias: string): boolean =>
-  [...body.matchAll(/\{\{([^{}]+)\}\}|\scondition="[\t\n\f\r ]*!?([^"]+)"|\s(?:bind-text|items|from|on:[\w-]+)="([^"]+)"/g)]
-    .some(([, text, condition, attribute]) => pageNames(text ?? condition ?? attribute.replace(/\sas\s+[\w-]+\s*$/, '')).includes(alias));
+const readsPageValue = (body: string, alias: string): boolean => {
+  // Looked ahead only, so that a text such as `Valid from="` can't take the next attribute along.
+  const attributes = [...body.matchAll(/\s(?=condition="[\t\n\f\r ]*!?([^"]+)"|(?:bind-text|items|from|on:[\w-]+)="([^"]+)")/g)]
+    .map(([, condition, value]) => condition ?? value.replace(/\sas\s+[\w-]+\s*$/, ''));
+  return [...interpolations(body), ...attributes].some((text) => pageNames(text).includes(alias));
+};
 
 /**
  * `<template type="for-each" items="E as A" [key="K"]>BODY</template>` → `{E.map(A => BODY)}`; without `as A` the
