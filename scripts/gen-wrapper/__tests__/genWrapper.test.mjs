@@ -717,6 +717,38 @@ describe('attributes and properties of different names', () => {
     }
   });
 
+  it.each([{ readonly: true }, { privacy: 'private' }])('writes an attribute without a type as it is where its field is a list that cannot be set: %j', (how) => {
+    const members = [{ kind: 'field', name: 'entries', type: { text: 'string[]' }, ...how }];
+    for (const target of TARGETS) {
+      const source = generateWrapper({ ...view, attributes: [{ name: 'entries' }], members }, target);
+      expect(source).toMatch(ATTRIBUTE);
+      expect(source).not.toMatch(PROPERTY);
+      const typed = { ...view, attributes: [{ name: 'entries', type: { text: 'string[]' } }], members };
+      expect(() => generateWrapper(typed, target)).toThrow('no property of that name can be set');
+    }
+  });
+
+  it('gives an attribute without a type the boolean of its field, so that false leaves it out', () => {
+    const declaration = { ...view, attributes: [{ name: 'entries' }], members: [{ kind: 'field', name: 'entries', type: { text: 'boolean' } }] };
+    const vue = generateWrapper(declaration, 'vue');
+    expect(vue).toContain('entries: { type: Boolean, required: false },');
+    expect(vue).toContain('"^entries": props.entries === true ? \'\' : props.entries === false ? null : props.entries,');
+    const react = generateWrapper(declaration, 'react');
+    expect(react).toContain('/** attribute */ entries?: boolean;');
+    expect(react).toContain('"eNTRIES": entries');
+  });
+
+  it.each(['string[]', '{ min: number }', '() => void'])('sets an attribute without a type by the property of its field, which is %s', (type) => {
+    const members = [{ kind: 'field', name: 'entries', type: { text: type } }];
+    for (const target of TARGETS) {
+      const source = generateWrapper({ ...view, attributes: [{ name: 'entries' }], members }, target);
+      expect(source).toMatch(PROPERTY);
+      expect(source).not.toMatch(ATTRIBUTE);
+      const handler = { ...view, attributes: [{ name: 'onentries', fieldName: 'entries' }], members };
+      expect(() => generateWrapper(handler, target)).toThrow('"onentries" of <view-sample> may be an event handler');
+    }
+  });
+
   it('says in the Vue wrapper which Vue a server needs', () => {
     expect(generateWrapper(view, 'vue')).toContain('Server rendering with this wrapper needs Vue 3.5.27 or later.');
   });

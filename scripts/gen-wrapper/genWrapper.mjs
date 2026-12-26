@@ -223,7 +223,13 @@ const isVariable = (name) => /^(?!\$)[\p{ID_Start}_][\p{ID_Continue}$\u200c\u200
 const isWord = (name) => /^(?:contenteditable|draggable|spellcheck|writingsuggestions|aria-.+)$/i.test(name);
 
 /** An attribute holds text, so one that may be a list, an object or a function is left to the property that it stands for. */
-const attributesOf = (decl) => (decl.attributes || []).filter((a, at, all) => {
+/** The type of the attribute's field. One that can't be set gives a list, an object or a function to nobody, so it isn't taken. */
+const fieldType = (decl, a) => {
+  const field = (decl.members || []).find((m) => m.kind === 'field' && m.static !== true && m.name === attrFieldName(a));
+  const { lists, objects, functions } = readType(field?.type);
+  return (lists || objects || functions) && !propertyMembers(decl).includes(field) ? undefined : field?.type;
+};
+const attributesOf = (decl) => (decl.attributes || []).map((a) => (a.type?.text ? a : { ...a, type: fieldType(decl, a) })).filter((a, at, all) => {
   if (!isAttributeName(a.name)) throw new Error(`genWrapper: <${decl.tagName}> has an attribute name that not every browser can set: ${JSON.stringify(a.name)}`);
   const same = all.slice(0, at).find((other) => folded(other.name) === folded(a.name));
   if (same) throw new Error(`genWrapper: <${decl.tagName}> has two attributes that are one in HTML: ${JSON.stringify(same.name)} and ${JSON.stringify(a.name)}`);
