@@ -1649,6 +1649,16 @@ test.describe('a change of account', () => {
     });
   }
 
+  test('a page that is fetched ahead at the reload too leads to the sign-in page, and does not load for ever', async ({ page }) => {
+    const always = { deliveryType: 'navigational-prefetch' };
+    await open(page, '/app/a', { first: (0, eval)(beginsWith(always, always)) });
+    await page.waitForFunction(() => location.pathname === '/login' && (performance.getEntriesByType('navigation')[0] as any).type === 'reload' && 't' in window);
+    await shows(page, 'login');
+    await settled(page);
+    expect([await page.locator('h1').isVisible(), served.get(page)!.count]).toEqual([true, 4]); // each address twice
+    await page.evaluate(() => { delete sessionStorage.shown; });
+  });
+
   test('a page fetched ahead loads anew also when the script runs in the head, before there is a body', async ({ page }) => {
     await open(page);
     const body = await page.evaluate(async () => {

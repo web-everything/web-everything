@@ -60,8 +60,12 @@ addEventListener('pageshow', (event) => { if (event.persisted) loadAnew(); });
 if (document.prerendering) { hide(); document.addEventListener('prerenderingchange', loadAnew, { once: true }); }
 else {
   // It was shown before this ran, or only its document was fetched ahead, perhaps for the account before.
-  const [{ activationStart, deliveryType } = {}] = performance.getEntriesByType('navigation');
-  if (activationStart > 0 || deliveryType === 'navigational-prefetch') { hide(); loadAnew(); }
+  const [{ activationStart, deliveryType, type } = {}] = performance.getEntriesByType('navigation');
+  const ahead = deliveryType === 'navigational-prefetch';
+  if (activationStart > 0 || (ahead && type !== 'reload')) { hide(); loadAnew(); }
+  // Even the reload gave a page fetched ahead: no second one. It leads to the page that has nothing of an account, and
+  // that one is shown as it comes.
+  else if (ahead && location.pathname !== '/login') { hide(); renew(); clear(); location.replace('/login'); }
 }
 
 // For whatever asks for data and writes the answer to the page or a store. An old answer, or an old error, is dropped.
