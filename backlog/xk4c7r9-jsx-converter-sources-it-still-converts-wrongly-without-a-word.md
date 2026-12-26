@@ -25,7 +25,7 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | a loop around `{{@item.name}}, ` | the space after the comma is lost |
 | an `if` whose condition is `0` or `NaN` | `{COND && BODY}` shows that number, where the page shows nothing |
 | `<template type="for-each" items="rows as user"><p title={user.name}>x</p></template>` | the braces are kept, and their `user` is now the row, without a diagnostic; a template gives such braces no value. A loop without `as` whose body has a single brace beside the `{{ }}` of texts stays as it is, with a diagnostic, when it says `item` there or reads it without `@`; otherwise it is converted. A `{{ }}` that holds neither an expression nor a name counts as such a brace. A loop with `item="item"` and `title={item.x}` in its body was converted before that PR; now it stays, with the diagnostic |
-| `<p>{'<template type="for-each" items="rows">' + item + '</template>'}</p>`, `<p>{'<template is="if" condition="ok">x</template>'}</p>` | template text that stands inside a JavaScript string is converted too, without a diagnostic. With `as`, `if` and `{{ }}` it was so before that PR; for a loop without `as` it is new |
+| `<p>{'{{x}}'}</p>` | a `{{ }}` that stands inside a JavaScript string is converted too, without a diagnostic. It was so before that PR |
 | `<p a={<i c={x > 1} style={{ b: 1 }}/>}/>`, `<p a={<i c="a>b" style={{ b: 1 }}/>}/>`, `<p a={() => 1} style = {{ b: 1 }}/>`, `<p a={<i style={{ b: 1 }}>x</i>}/>` | right, but with a diagnostic that isn't needed. New with that PR |
 
 ## `lower`

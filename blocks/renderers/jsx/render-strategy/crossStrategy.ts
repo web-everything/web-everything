@@ -434,7 +434,7 @@ function readsAs(cond: string): Expression | null {
 function lowerConditionals(src: string, diags: Diagnostic[]): string {
   /** Leaves all of it. Without braces in it, `lowerInterpolation` says so. */
   const leave = (whole: string): string => {
-    if (/[{}]/.test(whole.slice(1, -1)) && /<[A-Za-z/>]/.test(whole)) diags.push({ rule: 'expression-with-markup', message: 'no template says what this expression with an element in it does; its braces are left as they are.', fragment: whole });
+    if (/[{}]/.test(whole.slice(1, -1)) && /<[A-Za-z/>]/.test(whole)) diags.push({ rule: 'expression-with-markup', message: 'no template says what this expression with an element in it does; its own braces are left as they are, and what stands in it may be converted.', fragment: whole });
     return whole;
   };
   // logical-and form
@@ -711,6 +711,10 @@ const hasTextAfterEquals = (inside: string): boolean => {
   return false;
 };
 
+/** A regular expression, and what stands before one: after a name, a number or a bracket that closes, `/` divides. */
+const PATTERN = /\/(?![*/])(?:[^\\/[\r\n]|\\.|\[(?:[^\\\]\r\n]|\\.)*\])+\//y;
+const BEFORE_PATTERN = /(?:[({[,=:;&|?]|=>|(?:^|[^+])\+|(?:^|[^\w$)\]!])!)\s*$/;
+
 /** The directives that this converter knows. */
 const DIRECTIVE = /^(?:for-each|if|resource)$/;
 
@@ -722,10 +726,12 @@ class Lift {
   readonly diagnostics: Diagnostic[] = [];
   private readonly ends: ReturnType<typeof endsIn>;
   private readonly pieces: Piece[];
+  private readonly stands: ('child' | 'code' | 'text')[];
 
   constructor(private readonly src: string) {
     this.ends = endsIn(src);
     this.pieces = piecesOf(src, this.ends);
+    this.stands = this.places();
   }
 
   all(): string {
@@ -840,6 +846,49 @@ class Lift {
     return this.onlyElement(template) !== undefined && !lifted.startsWith('{') ? lifted : `<>${lifted}</>`;
   }
 
+  /**
+   * For each piece: if it stands right in the braces of JavaScript ('code') or in a string there ('text'). Between the tags of an
+   * element in such braces it is a child again, as anywhere else.
+   */
+  private places(): ('child' | 'code' | 'text')[] {
+    const { src, pieces } = this;
+    /** What is open: braces, or an element. */
+    const open: ('{' | '<')[] = [];
+    /** For the closing tag of each open element: how much was open before it. */
+    const outside = new Map<number, number>();
+    let quote = '';
+    return pieces.map(({ kind, at, end, partner }, index) => {
+      const place = quote ? 'text' : open.at(-1) === '{' ? 'code' : 'child';
+      if (quote && kind !== 'text') {
+        if (src.slice(at, end).split(quote).length % 2 === 0) quote = '';
+      } else if (kind === 'open' && partner !== undefined && partner > index) {
+        outside.set(partner, open.length);
+        open.push('<');
+      } else if (kind === 'close') open.length = Math.min(open.length, outside.get(index) ?? open.length);
+      else if (kind === 'text') {
+        for (let now = at; now < end; now++) {
+          const sign = src[now];
+          if (quote) {
+            if (sign === '\\') now++;
+            else if (sign === quote) quote = '';
+          } else if (sign === '{') open.push('{');
+          else if (open.at(-1) !== '{') continue;
+          else if (sign === '}') open.pop();
+          else if (src.startsWith('/*', now)) now = Math.max(now, this.ends.after('*/', now + 2) - 1);
+          else if (sign === '/' && BEFORE_PATTERN.test(src.slice(Math.max(0, now - 20), now))) {
+            const past = now + (matchAt(PATTERN, src, now)?.length ?? 0);
+            if (past > now && past <= end) now = past - 1;
+          } else if (/["'`]/.test(sign)) {
+            // One without a partner on its line begins no string: it may stand in what is not read here.
+            const close = this.ends.after(sign, now + 1);
+            if (close > 0 && (sign === '`' || !src.slice(now, close).includes('\n'))) quote = sign;
+          }
+        }
+      }
+      return place;
+    });
+  }
+
   /** What stands for a template, and the piece after it; `null` if it is no directive. */
   private template(index: number): [string, number] | null {
     const { at, depth, partner } = this.pieces[index];
@@ -854,6 +903,11 @@ class Lift {
     };
     if (depth >= DEEPEST && kinds.length) return leave('nested-too-deep', `it stands in ${depth} other templates; it is left as it is.`);
     if (kind === undefined) return null;
+    // There, `{ok && {rows.map(…)}}` would be no JavaScript, and in a string it would be another text. A resource gives an element.
+    const stands = this.stands[index];
+    if (partner !== undefined && (stands === 'text' || stands === 'code' && kind !== 'resource')) {
+      return leave('directive-in-code', `it stands in the braces of JavaScript${stands === 'text' ? ', in a string' : ''}; the ${kind} is left as it is.`);
+    }
     const lifted = () => this.between(index + 1, partner!);
     if (kind === 'for-each') {
       const parts = /^<template\s+(type|is)="for-each"\s+items="([^"]*)"(?:\s+item="([^"]*)")?(?:\s+key="([^"]*)")?\s*>$/.exec(open);

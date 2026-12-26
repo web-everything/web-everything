@@ -98,7 +98,7 @@ describe('lift — declarative-static → vdom JSX', () => {
     const source = `<b a<3 bind-text="{x:'<template type='for-each'></template>'}"></b>`;
     const out = lift(source);
     expect(out.code).toBe(source);
-    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['loop-not-read']);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['directive-in-code']);
   });
 
   it('lifts the type= spelling with an "as" alias, the same as the older is= one', () => {
@@ -1048,6 +1048,29 @@ describe('a tag is read as a whole', () => {
     expect(lift(`<template type="for-each" items="users">${body}items {{@item.name}}</b></template>`)).toEqual({ code: `{users.map(item => ${body}items {item.name}</b>)}`, lossy: false, diagnostics: [] });
   });
 
+  it.each([
+    '{ok && <template type="for-each" items="rows"><b>x</b></template>}', '{ok && <template type="for-each" items="rows as r"><b>{{@r.id}}</b></template>}', '{ok ? <template is="if" condition="a"><b>x</b></template> : null}',
+    `{'<template type="for-each" items="rows">' + item + '</template>'}`, `{'<template is="if" condition="ok">x</template>'}`, `{'<b><template type="for-each" items="rows">x</template></b>'}`, `{f(<b>don't</b>, <template type="for-each" items="rows"><b>x</b></template>)}`,
+  ])('leaves a directive that stands in braces of JavaScript: %s', (code) => {
+    const source = `<p>${code}</p>`;
+    expect(lift(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'directive-in-code' }] });
+  });
+
+  it('converts a resource in braces of JavaScript, for it gives an element', () => {
+    expect(lift('<p>{ok && <template is="resource" from="r"><b>x</b></template>}</p>')).toMatchObject({ code: expect.stringContaining('{ok && <Suspense>'), lossy: false });
+  });
+
+  it.each([
+    ['{x}', ''], ["{'{'}", ''], ["{'}'} {x}", ''], ["{/* don't */ x}", ''], ["{'it\\'s {'}", ''], ['{{ f({ a: 1 }) }}', ''], ['<b title="{">y</b>', ''], ["<b a={'{'}/>", ''], ['{ok && <b>', '</b>}'], ["{ok && <b>{x} don't ", '</b>}'],
+    ['{/* { */ x}', ''], ['{/["]/.test(x)} "', ''], ['{!/[{"]/.test(x)} "', ''], ['{a.map((x) => /\\/"{/.test(x))} "', ''], ['{a / b} {c / d}', ''], ['{(a) / 2 + "{" + b / 2}', ''], ['{a / b} / x', ''], ['{/[/"]/.test(x)} "', ''], ["{'a' + /[\"]/.source}", ''], ['{x > /["]/.lastIndex}\n', ''], ['{a++ / b} / x', ''],
+  ])('converts a directive between %s and %s', (before, after) => {
+    for (const directive of ['type="for-each" items="rows"', 'type="for-each" items="rows as r"', 'is="if" condition="ok"']) {
+      const { code, lossy } = lift(`<p>${before}<template ${directive}><b>x</b></template>${after}</p>`);
+      expect(lossy).toBe(false);
+      expect(code).not.toContain('<template');
+    }
+  });
+
   it('reads a text in braces as one, after a lone quote in the braces of another tag', () => {
     const source = '<p a={/["]/}>x</p><p a={"{{q}}"}>x</p>';
     expect(lift(source)).toEqual({ code: source, lossy: false, diagnostics: [] });
@@ -1285,6 +1308,7 @@ describe('random sources', () => {
   it('lift a loop without a name: `item` anywhere in its body is the row only where the source says `@item`', () => {
     const FORMS = ['{{@item.name}}', '{{x}}', '<b on:click="@item.load($event)"/>', '<i class="item" data-a={x}/>', '<b title={x}>', '</b>', '<b { ...item }/>', '<b a = {item}/>', '{ok ? <b/> : item.name}', '{ok ? <b/> : ', '}', '{', 'item', ' ...item', '(item)', '{[<i/>, item]}', ' text ', '<i a={() => item.save()}/>', '<i a={{ b: item }}/>',
       `{'<a href="' + item.url + '">x</a>'}`, '{`<a href="${item.url}">x</a>`}', '{`<a href="${item.url}">x</a>`}', '{i<item && j>2}', '{f("{{", item, "}}")}', '{/* <a b=" */ item /* "> */}', '<item-list/>', '<menu.item/>', '{[1, 2].length}', `{'<a href="' + x + '">x</a>'}`, '{i<x && j>2}', '{{ok: {a: 1}}[item.kind].a}', '{{ok: {a: 1}}.ok.a}', '{{a: {b: 1}} + item}',
+      '{ok && <template type="for-each" items="rows"><b/></template>}', '{ok ? <template is="if" condition="a"><b/></template> : null}', '{ok && <p><template is="if" condition="a"><b/></template></p>}',
     ];
     const TEMPLATES = ['is="if" condition="@item.ok"', 'type="for-each" items="@item.rows"', 'type="for-each" items="rows as r"'];
     const body = (random: Random, depth: number): string => Array.from({ length: 1 + random.below(4) }, () => (depth && random.chance(0.3) ? `<template ${random.one(TEMPLATES)}>${body(random, depth - 1)}</template>` : random.one(FORMS))).join('');
