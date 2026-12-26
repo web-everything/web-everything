@@ -2,7 +2,8 @@
  * @file scripts/lib/trim-log.mjs
  * @description Keeps a line log bounded. A file over `maxBytes` is cut to its newest whole lines, at most half that
  *   size, through a temporary file and a rename. Never throws, and a failed rename leaves the old file as it was.
- *   There is no lock: a line another process adds during a trim can still be lost.
+ *   There is no lock: a line another process adds during a trim can still be lost. Only verify-lane's writer of the
+ *   run log uses this; heavy-admission trims its own writes of that log in place.
  */
 import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';

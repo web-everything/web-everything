@@ -1488,6 +1488,7 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   let warningCount=0;
   // The credential-warn log is what a later re-tightening reads: never drop a warning silently. With no callback,
   // or when the callback throws, append it to remote-fallbacks.jsonl; a failed write is logged, never fatal.
+  // A callback may keep less: heavy-admission's row names the file only, not the rule.
   const sink=warningSink??((reason,detail)=>import('./heavy-admission.mjs').then(({admissionLockRoot})=>{
     const root=admissionLockRoot(cwd,env),bound=v=>String(v).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,'?').slice(0,4096);
     mkdirSync(root,{recursive:true});
