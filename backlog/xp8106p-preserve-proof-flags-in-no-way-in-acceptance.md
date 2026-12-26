@@ -9,7 +9,7 @@ tags: []
 
 # Preserve proof flags in no-way-in acceptance publication
 
-Filed from PR #8106's 2026-12-26 codex-correctness advisory at `scripts/operations/review-pr.mjs:2403`: acceptance publication discards the proof flags that prevent a no-way-in exemption. The review explicitly assigned this later-round advisory to a card rather than a source repair in that PR.
+Filed from PR #8106's 2026-12-26 codex-correctness advisory at `we:scripts/operations/review-pr.mjs:2403`: acceptance publication discards the proof flags that prevent a no-way-in exemption. The review explicitly assigned this later-round advisory to a card rather than a source repair in that PR.
 
 ## Acceptance
 
