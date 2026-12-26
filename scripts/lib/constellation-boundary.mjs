@@ -334,21 +334,22 @@ function* pathsIn(text, from) {
     if (runsText(node)) runs.push(node);
   }
   const own = runs.length ? ownTimers(source) : null;
-  const words = own?.size ? [...text.matchAll(/\b(?:import|require)\b/g)] : [];
-  let next = 0;
+  // One word at a time: a list of all of them would hold an object for each word of a large file.
+  const words = own?.size ? text.matchAll(/\b(?:import|require)\b/g) : [].values();
+  let word = words.next().value;
   for (const node of runs.sort((a, b) => a.pos - b.pos)) {
     const here = where(node.getStart(source));
-    while (words[next]?.index < here.place) next += 1;
+    while (word?.index < here.place) word = words.next().value;
     // A timer of the file's own, such as the one of node:timers/promises, runs no text; but one that is to load a file is no name.
-    if (!own.has(calledFunction(node).text) || words[next]?.index < node.end || loadsFile(node, from)) yield { path: null, ...here, code: true };
+    if (!own.has(calledFunction(node).text) || word?.index < node.end || loadsFile(node, from)) yield { path: null, ...here, code: true };
   }
 }
 
-// The reader by text patterns, from here to the end of pathsByPattern. It read the imports before the parser did, and is kept word for
-// word for one question: does other code import a test file (testCodeInUse)? There its answer is added to the parser's. So an import
-// that made test code count as used before the parser still does, in whatever way it is written. It also takes what only looks like an
-// import; that can only take an exemption away. Nothing else uses it: it gives no import between homes and no computed one. Do not
-// extend it. What should be seen as an import belongs in pathsIn.
+// The reader by text patterns, from here to the end of pathsByPattern. It read the imports before the parser did, and is kept with
+// the same answers for one question: does other code import a test file (testCodeInUse)? There its answer is added to the parser's. So
+// an import that made test code count as used before the parser still does, in whatever way it is written. It also takes what only
+// looks like an import; that can only take an exemption away. Nothing else uses it: it gives no import between homes and no computed
+// one. Do not extend it. What should be seen as an import belongs in pathsIn.
 
 // The words before an import. After a word with a bracket the path is an argument.
 const WORD = /\b(?:from|(importActual|importMock|import|require|mock|doMock|unmock|doUnmock))/g;
@@ -378,13 +379,17 @@ function gapSkipper(text) {
   const places = (mark) => {
     let list;
     return (from) => {
-      list ??= [...text.matchAll(mark)].map((match) => match.index);
+      if (!list) {
+        // Only the places: an object for each match in a large file can take more memory than there is.
+        list = [];
+        for (let place = text.indexOf(mark); place >= 0; place = text.indexOf(mark, place + mark.length)) list.push(place);
+      }
       let [low, high] = [0, list.length];
       while (low < high) { const middle = (low + high) >> 1; if (list[middle] < from) low = middle + 1; else high = middle; }
       return list[low] ?? -Infinity;
     };
   };
-  const [close, newline] = [places(/\*\//g), places(/\n/g)];
+  const [close, newline] = [places('*/'), places('\n')];
   const known = new Map();
   return (start) => {
     const passed = [];

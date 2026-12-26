@@ -680,6 +680,22 @@ describe('collectEdges', () => {
     expect(edge.line).toBe(40_002);
   });
 
+  it.each([
+    ['line breaks after an open line comment', `import//${'\n'.repeat(1000)}x;\n`, 1],
+    ['ends of comments', `import${'/**/'.repeat(1000)} x;\n`, 1],
+    ['words after a timer of the own file', `const setTimeout = later;\nsetTimeout('retry');\n${"import('b');\n".repeat(1000)}`, 1000],
+  ])('makes no list of match objects for %s', (_name, text, words) => {
+    // In a file of 8 MiB such a list can take more memory than there is. Here a small file is enough: every match that matchAll hands
+    // out is counted. The text patterns take each word before a path once, one at a time; a list of all places would add 1000 more.
+    const matchAll = RegExp.prototype[Symbol.matchAll];
+    let matches = 0;
+    RegExp.prototype[Symbol.matchAll] = function* counted(string) {
+      for (const match of matchAll.call(this, string)) { matches += 1; yield match; }
+    };
+    try { collect({ 'contracts/x.ts': text }); } finally { RegExp.prototype[Symbol.matchAll] = matchAll; }
+    expect(matches).toBeLessThan(words + 10);
+  });
+
   it('finds a path after several comments, also when one of them holds the start of an import', () => {
     const [edge] = collect({ 'contracts/x.ts': "await import/* import( */(/**/ // require(\n  /* two */'../scripts/a.mjs');\n", 'scripts/a.mjs': '' });
     expect(edge.line).toBe(2);
