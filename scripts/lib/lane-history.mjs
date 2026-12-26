@@ -35,7 +35,7 @@ import { join, basename, dirname, resolve } from 'node:path';
 import { hostname } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { planLitterCleanup } from './lane-litter.mjs';
-import { laneGitHardeningEnv } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters } from './lane-git-hardening.mjs';
 
 /** The ledger's filename, inside `<lane>/.git/`. */
 export const LANE_HISTORY_FILENAME = 'lane-history.jsonl';
@@ -303,7 +303,8 @@ export function destructiveActionVerdict({ unpushed, ownerGone = null, override 
 // `core.fsmonitor` (PR #5775), so it carries the lane hardening pins (scripts/lib/lane-git-hardening.mjs).
 const snapshotGit = (dir, args) => {
   try {
-    return execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' }) }).trimEnd();
+    const env = laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' });
+    return execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: args[0] === 'status' ? laneEnvWithoutOwnFilters(dir, env) : env }).trimEnd();
   } catch { return null; }
 };
 
@@ -357,7 +358,7 @@ export function laneHead(dir) {
  */
 export function laneStateSnapshot(dir, branchRef = 'origin/main') {
   const head = laneHead(dir);
-  const porcelain = snapshotGit(dir, ['status', '--porcelain']);
+  const porcelain = snapshotGit(dir, ['status', '--porcelain', '--untracked-files=normal']);
   const dirty = porcelain === null ? null : porcelain.split('\n').filter(Boolean).length;
   const workDirty = porcelain === null ? null : planLitterCleanup(porcelain).leaveDirty.length;
   // `origin/x` is spelled out as `refs/remotes/origin/x`: a stray LOCAL branch/tag named `origin/x` would

@@ -121,6 +121,105 @@ describe('reclaim --salvage and the lane’s own settings', () => {
     expect(spawnSync('git', ['config', '--local', '--get', key], { cwd: dir }).status).toBe(1);
   });
 
+  /** Lane 2 names a program of its own for `file.txt`; `n.crlf` is committed with line-end conversion. */
+  const withOwnProgram = (kind) => {
+    const dir = lanePath(2);
+    const marker = join(base, 'ran');
+    const program = join(base, 'program.sh');
+    writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\ncat\n`); chmodSync(program, 0o755);
+    writeFileSync(join(dir, '.gitattributes'), '*.crlf text eol=crlf\n');
+    writeFileSync(join(dir, 'n.crlf'), 'one\r\n');
+    git(['add', '.'], dir);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'more'], dir);
+    git(['push', '--quiet', 'origin', 'HEAD:main'], dir); git(['fetch', '--quiet', 'origin'], dir);
+    if (kind === 'post-index-change') {
+      git(['config', 'hook.made.command', program], dir);
+      git(['config', 'hook.made.event', kind], dir);
+    } else {
+      git(['config', `filter.made.${kind}`, program], dir);
+      writeFileSync(join(dir, '.git', 'info', 'attributes'), 'file.txt filter=made\n');
+    }
+    return { dir, ran: () => existsSync(marker) };
+  };
+
+  it.each(['clean', 'process'])('the look at flagged files runs no %s program the lane names, and still converts line ends', (kind) => {
+    const { dir, ran } = withOwnProgram(kind);
+    git(['-c', 'filter.made.clean=', '-c', 'filter.made.process=', 'update-index', '--assume-unchanged', 'file.txt', 'n.crlf'], dir);
+    const r = runPool(['reclaim', '--lane=2', '--dry-run', '--json', ...poolArgs()]);
+    expect(ran()).toBe(false);
+    expect(JSON.parse(r.out)).toMatchObject({ wouldReclaim: true, unpreservedFiles: [] });
+  });
+
+  const LOOKS = [
+    ['reclaim', ['reclaim', '--lane=2', '--dry-run']],
+    ['reclaim --salvage', ['reclaim', '--lane=2', '--salvage']],
+    ['trim', ['trim', '--max=2', '--dry-run']],
+  ];
+  const KINDS = ['clean', 'process', 'post-index-change'];
+  it.each(LOOKS.flatMap(([name, args]) => KINDS.map((kind) => [name, kind, args])))(
+    'the status reads of %s run no %s program the lane names', (name, kind, args) => {
+      const { dir, ran } = withOwnProgram(kind);
+      // Work of its own sends `--salvage` down the save path.
+      if (name === 'reclaim --salvage') writeFileSync(join(dir, 'orphan.txt'), 'never pushed\n');
+      utimesSync(join(dir, 'file.txt'), new Date(2000, 0, 1), new Date(2000, 0, 1));
+      const r = runPoolWithEnv([...args, '--json', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') });
+      expect(r.code).toBe(0);
+      expect(ran()).toBe(false);
+    });
+
+  /** A `git` on PATH that does `instead` for the calls matching `words`, and is git for all others. */
+  const gitThat = (words, instead) => {
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase "$*" in\n  *'${words}'*) ${instead} ;;\nesac\nexec '${real}' "$@"\n`);
+    chmodSync(join(binDir, 'git'), 0o755);
+  };
+  const look = (more = {}) => {
+    const r = runPoolWithEnv(['reclaim', '--lane=2', '--dry-run', '--json', ...poolArgs()], { ...env, ...more });
+    expect(r.code).toBe(0);
+    return JSON.parse(r.out);
+  };
+  const STATUS_UNREAD = '(the status of the lane cannot be read)';
+
+  it('keeps a lane whose list of changes is longer than the read limit', () => {
+    for (let i = 0; i < 6000; i++) writeFileSync(join(lanePath(2), `${'n'.repeat(190)}${i}`), 'new\n');
+    expect(look()).toMatchObject({ preserved: false, unpreservedFiles: [STATUS_UNREAD] });
+  });
+
+  it('keeps a lane whose status ends in an error', () => {
+    const file = join(lanePath(2), 'orphan.txt');
+    writeFileSync(file, 'never pushed\n');
+    gitThat('status --porcelain=v1', 'exit 1');
+    const r = runPool(['reclaim', '--lane=2', '--json', ...poolArgs()]);
+    expect(JSON.parse(r.out)).toMatchObject({ reclaimed: false, unpreservedFiles: [STATUS_UNREAD] });
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it('keeps a lane whose status runs over its time limit', () => {
+    writeFileSync(join(lanePath(2), 'orphan.txt'), 'never pushed\n');
+    gitThat('status --porcelain=v1', 'exec sleep 20');
+    expect(look({ WE_LANE_WHOIS_GIT_TIMEOUT_MS: '3000' })).toMatchObject({ preserved: false, unpreservedFiles: [STATUS_UNREAD] });
+  });
+
+  it('keeps a lane whose own commits cannot be listed', () => {
+    const dir = lanePath(2);
+    writeFileSync(join(dir, 'file.txt'), 'v2\n');
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-am', 'only here'], dir);
+    gitThat('log --reverse', 'exit 1');
+    expect(look()).toMatchObject({ preserved: false, unpreservedFiles: ['(the commits of the lane cannot be read)'] });
+  });
+
+  it.each([
+    ['reclaim', 2, ['reclaim', '--lane=2']],
+    ['trim', 3, ['trim', '--max=2']],
+    ['acquire', 2, ['acquire', '--lane=2', '--session=s']],
+  ])('%s sees a new file when the lane settings leave new files out of status', (_name, n, args) => {
+    const file = join(lanePath(n), 'orphan.txt');
+    writeFileSync(file, 'never pushed\n');
+    git(['config', 'status.showUntrackedFiles', 'no'], lanePath(n));
+    runPool([...args, ...poolArgs()]);
+    expect(existsSync(file)).toBe(true);
+  });
+
   it('keeps a lane where staged files became a nested repository', () => {
     const dir = lanePath(2);
     const sub = join(dir, 'sub');

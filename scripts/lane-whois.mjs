@@ -48,7 +48,7 @@ import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { guardedPoolRoot } from './lib/lane-pool-paths.mjs';
-import { laneGitHardeningEnv } from './lib/lane-git-hardening.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters } from './lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, isLeaseStale, describeLease, laneHolderSlug, DEFAULT_LEASE_TTL_MINUTES } from './lib/lane-lease.mjs';
 import { readLaneHistory, lastLaneHistoryEntry, readLaneJournal } from './lib/lane-history.mjs';
 import { claudeProjectsRoot, summarizeLaneTouches } from './lib/lane-transcript-attribution.mjs';
@@ -110,9 +110,10 @@ const PR_CACHE_TTL_MS = Number(process.env.WE_LANE_WHOIS_PR_CACHE_TTL_MS) || 60_
  *  in this file. The lane hardening pins keep a lane-set `core.fsmonitor` from running on `status` (PR #5775). */
 function tryGit(dir, args, opts = {}) {
   try {
+    const env = laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' });
     return execFileSync('git', args, {
       cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', env: laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' }), ...opts,
+      timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', env: args[0] === 'status' ? laneEnvWithoutOwnFilters(dir, env) : env, ...opts,
     }).replace(/\n+$/, '');
   } catch {
     return null;
@@ -144,7 +145,8 @@ function readKeepMarker(dir) {
 
 /** `git status --porcelain=v1` -> `{ trackedModifiedPaths, untrackedPaths }`, both lane-relative. */
 export function gitStatusSummary(dir) {
-  const out = tryGit(dir, ['status', '--porcelain=v1']);
+  // New files are asked for by name of the mode, so a setting cannot leave them out.
+  const out = tryGit(dir, ['status', '--porcelain=v1', '--untracked-files=normal']);
   const trackedModifiedPaths = [];
   const untrackedPaths = [];
   if (out) {
@@ -156,7 +158,8 @@ export function gitStatusSummary(dir) {
       else trackedModifiedPaths.push(path);
     }
   }
-  return { trackedModifiedPaths, untrackedPaths };
+  // A read that failed is not a clean tree: callers that reset or remove a lane must see which it was.
+  return { trackedModifiedPaths, untrackedPaths, ...(out === null ? { unread: true } : {}) };
 }
 
 /** Field separator for the batched sha+subject read below — a byte that can never appear in a commit subject
@@ -171,7 +174,7 @@ const LOG_FIELD_SEP = '\x1f';
  */
 export function aheadCommits(dir, branchRef) {
   const out = tryGit(dir, ['log', '--reverse', `--format=%H${LOG_FIELD_SEP}%s`, `${branchRef}..HEAD`]);
-  if (!out) return [];
+  if (!out) return out === null ? Object.assign([], { unread: true }) : [];
   return out.split('\n').filter(Boolean).map((line) => {
     const i = line.indexOf(LOG_FIELD_SEP);
     return i === -1 ? { sha: line, subject: '' } : { sha: line.slice(0, i), subject: line.slice(i + 1) };

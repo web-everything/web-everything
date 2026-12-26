@@ -57,7 +57,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, sep, dirname, relative } from 'node:path';
 import { LEASE_FILENAME } from './lane-lease.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs, laneFilterDrivers, riskyLaneConfig, scrubGitLocationEnv } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, laneEnvWithoutOwnFilters, laneFilterDrivers,riskyLaneConfig, scrubGitLocationEnv } from './lane-git-hardening.mjs';
 import { journalLaneEvent, readLaneJournalTail, laneOfDir, LANE_JOURNAL_MAX_BYTES } from './lane-history.mjs';
 
 /** Env override for where salvage lands; default `~/.claude/lane-salvage` (the operator's manual location). */
@@ -204,6 +204,12 @@ const readIn = (dir, extra = {}) => ({
   env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), ...extra,
 });
 
+/** `readIn` for a call that reads work tree files and can run before the lane's settings are cleaned. */
+const readWithoutOwnFilters = (dir, extra) => {
+  const read = readIn(dir, extra);
+  return { ...read, env: laneEnvWithoutOwnFilters(dir, read.env) };
+};
+
 /** Throw when the listed entries (`<mode> … \t<path>`) hold a gitlink with something in its folder. A path in
  *  `carried` is a nested repository the save copies whole. */
 function refuseGitlinks(dir, listing, carried = []) {
@@ -263,7 +269,7 @@ function notAsIndexed(dir, entries, { throughLinks = false } = {}) {
   }
   if (asked.length) {
     const found = execFileSync('git', ['hash-object', '--stdin-paths'],
-      { ...readIn(dir, { input: asked.map((e) => `${e.path}\n`).join('') }), maxBuffer: READ_MAX }).split('\n');
+      { ...readWithoutOwnFilters(dir, { input: asked.map((e) => `${e.path}\n`).join('') }), maxBuffer: READ_MAX }).split('\n');
     asked.forEach(({ path, sha }, i) => { if (found[i] !== sha) differs.add(path); });
   }
   return [...differs];
@@ -499,7 +505,7 @@ export function readLiveCwds({ exec = execFileSync } = {}) {
 
 /** Porcelain entries (NUL-safe), `-uall`: tracked-changed and untracked, worktree litter excluded. */
 function statusEntries(dir) {
-  const raw = git(dir, ['status', '--porcelain=v1', '-z', '-uall']);
+  const raw = execFileSync('git', ['status', '--porcelain=v1', '-z', '-uall'], { ...readWithoutOwnFilters(dir), maxBuffer: 256 * 1024 * 1024 });
   const entries = raw.split('\0').filter(Boolean);
   const out = [];
   for (let i = 0; i < entries.length; i++) {
