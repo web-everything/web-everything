@@ -153,6 +153,7 @@
     "RouteContext",
     "RouteNavigationTarget",
     "RouteGuardFn",
+    "RouteLeaveGuardFn",
     "RouteGuardResult",
     "RouteLoaderFn",
     "RouteLoaderParams",
@@ -302,7 +303,7 @@
       "routeGuard": {
         "injectorKey": "customContexts:routeGuard",
         "providedTo": "<route-view> ancestor (user-provided)",
-        "shape": "Record<string, RouteGuardFn>"
+        "shape": "Record<string, RouteGuardFn | RouteLeaveGuardFn>"
       },
       "routeLoader": {
         "injectorKey": "customContexts:routeLoader",
@@ -323,13 +324,13 @@
         "canActivate",
         "canDeactivate"
       ],
-      "description": "Plain functions (RouteGuardFn), not class instances. Provided via customContexts:routeGuard, resolved by name from route:guard and route:guard-leave attribute values.",
+      "description": "Plain functions, not class instances: RouteGuardFn for route:guard, which may answer later, and RouteLeaveGuardFn for route:guard-leave, which answers at once. Provided via customContexts:routeGuard, resolved by name from route:guard and route:guard-leave attribute values.",
       "noAbstractClass": "The Navigation API's navigate event already provides the guard mechanism — event.intercept() to proceed, event.preventDefault() to cancel, event.signal to abort. An abstract RouteGuard class would duplicate platform-level control. Guard functions are stateless decision points; the injector/context system handles DI via closures.",
       "navigationApiMapping": {
         "event.preventDefault()": "Guard returns false (canDeactivate, before intercept)",
         "event.intercept({ handler })": "Guard returns true, proceed with navigation pipeline",
-        "navigation.navigate(redirect)": "Guard returns a string (redirect URL)",
-        "event.signal": "Passed to loaders for automatic abort on navigation supersede"
+        "navigation.navigate(redirect)": "Guard returns a string (redirect URL); an empty or invalid one, or the same path and query, counts as false and is reported",
+        "event.signal": "Part of the signal that loaders get, which aborts when a new navigation supersedes the visit, or when clearPrefetched() starts it again"
       },
       "rationale": "Functional guards follow Angular v15+ direction (away from class-based CanActivate). Simpler, composable, testable. Navigation API is the single integration point — Router wraps it, not duplicates it."
     },
@@ -376,7 +377,7 @@
     },
     "events": {
       "route-change": {
-        "description": "Fired when the active route changes",
+        "description": "Fired when the active route has changed, after the page is drawn",
         "taxonomy": "notification",
         "detail": {
           "from": "RouteNavigationTarget|null",
@@ -385,7 +386,7 @@
         },
         "target": "<route-view>",
         "bubbles": true,
-        "cancelable": true,
+        "cancelable": false,
         "class": "RouteChangeEvent",
         "provider": "customEvents:route-change"
       },
@@ -402,7 +403,7 @@
         "provider": "customEvents:route-load-start"
       },
       "route-load-end": {
-        "description": "Fired when a route loader finishes fetching data",
+        "description": "Fired once for each route-load-start, however the loader ends: with data, with an error, or stopped by a newer visit or a restart",
         "taxonomy": "notification",
         "detail": {
           "route": "MatchedRoute",

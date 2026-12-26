@@ -42,6 +42,12 @@
       "override": true
     },
     {
+      "glob": "src/_includes/block-descriptions/router-example/**",
+      "destination": "plateau",
+      "note": "Runnable example that the Router page shows; the rules themselves stay in the page.",
+      "override": true
+    },
+    {
       "glob": "src/_includes/*-descriptions/**",
       "destination": "standard-def",
       "note": "Normative standard descriptions; research is excepted above.",

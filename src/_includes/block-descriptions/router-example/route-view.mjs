@@ -1,0 +1,396 @@
+// An example that shows the router's contract. It is not a product: it leaves out what the page only
+// describes, such as links (route:link), speculation rules, the element's other methods and properties, named outlets, error
+// boundaries, nested views, routes that name a component, base, keep-alive, view transitions, Resource Actions, the loading state,
+// a jump to a part where the CSS asks for smooth scrolling, and browsers without the Navigation API.
+
+// In a project both come from the contexts @routeGuard and @routeLoader.
+export const guards = {};
+export const loaders = {};
+
+const limit = 20; // redirects and restarts in one visit, also when the view is moved, or taken out and put back
+const freshWindow = 30_000; // milliseconds
+// Where the person was, by the key of the history entry. The address stands in where the browser gives no key.
+const places = new Map();
+const forget = ({ target }) => { places.delete(target.key); places.delete(target.url); }; // the browser has dropped the entry
+const entryOf = (url) => (navigation.currentEntry.url === url.href ? navigation.currentEntry : null);
+
+/** One visit: its redirects and restarts, and the page to go back to after a refusal. The router's own navigations carry it. */
+class Visit { count = 0; back = null; }
+
+const report = (...words) => console.error('[router]', ...words);
+const isEmpty = ({ content }) => !content.firstElementChild && !content.textContent.trim(); // a template with nothing to show
+const samePage = (a, b) => a.origin === b.origin && a.pathname === b.pathname && a.search === b.search;
+
+/** The address rules: no scheme or one of these four, and the browser can read it. The warning does not show the address. */
+function allowed(address) {
+  const scheme = /^([^/?#:]*):/.exec(address.replace(/[\p{Cc} ]/gu, ''))?.[1];
+  const fine = (scheme === undefined || /^(https?|mailto|tel)$/i.test(scheme)) && URL.canParse(address, document.baseURI);
+  if (!fine) console.warn('[router] an address was refused, and is not followed');
+  return fine;
+}
+
+/** The address that a guard answers with, or null. A relative one is read as the browser reads it on the page `here`. */
+function addressFrom(answer, here) {
+  if (typeof answer === 'string' && !allowed(answer)) return null;
+  const base = document.querySelector('base[href]') ? document.baseURI : here.href;
+  const url = typeof answer === 'string' && answer ? new URL(answer, base) : null;
+  if (url && /^https?:$/.test(url.protocol) && !samePage(url, here)) return url.href;
+  if (answer !== false) report('refused, the guard did not answer true, false or another web address, but a value of the type', typeof answer);
+  return null;
+}
+
+export class RouteViewElement extends HTMLElement {
+  #shown = null; // the page on the screen: its definition, target, history entry, state and place
+  #nodes = []; // its content
+  #latest = null; // the last navigation, or the last move to another part of the page shown
+  #moved = false; // back or forward may have moved the page, and nothing is drawn since
+  #restart = null; // starts the visit again that has not drawn yet
+  #ahead = new Map(); // what was fetched ahead, by path and query
+  #off = new AbortController();
+  #drawn = false; // it has drawn a page before
+  #run = null; // the signal of the current run: the last one that was started
+  #stop = null; // ends the visit of that run, as long as it runs
+  #where = null; // the last visit and where it leads to, until something is drawn or cleared
+
+  connectedCallback() {
+    const { signal } = this.#off = new AbortController();
+    navigation.addEventListener('navigate', (event) => this.#onNavigate(event), { signal });
+    // The page writes its state with updateCurrentEntry(). It belongs to the page that is shown, or to none.
+    navigation.addEventListener('currententrychange', () => {
+      if (this.#latest.part) this.#hold(this.#latest.part);
+      if (navigation.currentEntry === this.#shown?.entry) this.#shown.state = navigation.currentEntry.getState();
+    }, { signal });
+    // A first load gives no navigate event. It runs the same steps, once the page's own scripts have run.
+    const first = new AbortController();
+    const event = { destination: entryOf(location) ?? { url: location.href }, navigationType: 'push', signal: AbortSignal.any([signal, first.signal]), first };
+    this.#latest = event;
+    const start = () => {
+      if (this.#latest !== event) return;
+      const to = this.#match(event);
+      // Put back, the person stays in place. If it was moved while a visit was under way, that visit goes on to its place.
+      // Either way it is a restart of that visit, as long as nothing was drawn.
+      const again = this.#where?.href === location.href;
+      const visit = again ? this.#where.visit : new Visit();
+      const where = again && (this.#restart || this.#where.drawing) ? this.#where : { stays: this.#drawn };
+      if (again) visit.count += 1;
+      if (!to) this.#clear();
+      else if (visit.count <= limit) this.#visit(event, to, visit, where).catch(reportError);
+      else { report('refused, started again too often:', to.target.path); this.#refuse(to, visit); }
+    };
+    // Moved while it draws a page, that page goes at once, and is drawn anew.
+    if (this.#where?.drawing) this.#nodes.splice(0).forEach((node) => node.remove());
+    if (!performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart) document.addEventListener('DOMContentLoaded', start, { once: true, signal });
+    // A restart from within a run gets a step of its own: the browser allows only so many calls inside each other.
+    else if (this.#where?.drawing || this.#where?.starting) queueMicrotask(start);
+    else start(); // added later
+  }
+
+  /** The visit under way ends too. It goes on only if the view is put back in the same step. */
+  disconnectedCallback() {
+    this.#latest = {};
+    this.#off.abort();
+    this.#throwAway();
+    queueMicrotask(() => {
+      if (this.isConnected) return;
+      this.#restart = null;
+      if (this.#where) this.#where.drawing = false;
+    });
+  }
+
+  #match(event) {
+    const url = new URL(event.destination.url);
+    for (const definition of this.#definitions()) {
+      const found = definition.pattern.exec({ pathname: url.pathname });
+      if (!found) continue;
+      return { definition, target: {
+        url, path: url.pathname, params: found.pathname.groups, query: url.searchParams, hash: url.hash.slice(1),
+        navigationType: event.navigationType, state: event.destination.getState?.(),
+      } };
+    }
+    return null;
+  }
+
+  /** The routes as the page writes them. One that cannot be read, or has neither content nor a guard, is reported and left out. */
+  #definitions() {
+    return [...this.querySelectorAll(':scope > template[route]')].flatMap((template) => {
+      const value = (name) => template.getAttribute(name) ?? undefined;
+      const [path, guard] = [value('route'), value('route:guard')];
+      let pattern;
+      try { pattern = path && new URLPattern({ pathname: path }); } catch { /* reported below */ }
+      if (pattern && (guard !== undefined || !isEmpty(template))) return { pattern, template, guard, guardLeave: value('route:guard-leave'), loader: value('route:loader'), isErrorBoundary: false };
+      report(`the route "${path}" ${pattern ? 'has nothing to show' : 'cannot be read'}`, guard === undefined ? '' : `and its guard "${guard}" protects nothing`);
+      return [];
+    });
+  }
+
+  /** The function that a route names, or undefined when it names none. A name without a function gives the fallback. */
+  #named(functions, name, attribute, fallback) {
+    if (name === undefined) return undefined;
+    if (name && Object.hasOwn(functions, name) && typeof functions[name] === 'function') return functions[name];
+    report(`no function is registered for ${attribute}="${name}"`);
+    return fallback;
+  }
+
+  #onNavigate(event) {
+    // A form sent with POST and a download go their normal way.
+    if (!event.canIntercept || event.defaultPrevented || event.formData || event.downloadRequest != null) return;
+    const { first } = this.#latest;
+    this.#latest = event;
+    first?.abort(); // it overtakes the first load
+    if (event.signal.aborted || !this.isConnected) return; // a listener to route-load-end has navigated on, or taken the view out
+    const to = this.#match(event);
+    if (!to) return;
+    const { url, navigationType: type } = to.target;
+    const own = event.info instanceof Visit;
+    const visit = own ? event.info : new Visit();
+    const [shown, left] = [this.#shown, this.#shown?.target.url];
+
+    // The place is kept with the page, and with its history entry as long as that holds this page.
+    if (shown && !this.#moved) {
+      shown.place = [scrollX, scrollY];
+      if (!shown.entry || navigation.entries().includes(shown.entry)) places.set(shown.entry?.key, shown.place).set(left.href, shown.place);
+    }
+
+    // A move that changes only the '#' part of the page shown is no navigation of the router: no guard, no loader, no
+    // drawing. The browser scrolls and sets the focus. (It is a visit while another one is still under way, or while the page is not on the screen.)
+    const inside = type === 'traverse' ? event.hashChange : event.destination.sameDocument;
+    if (inside && shown && this.#nodes.length && !this.#restart && samePage(url, left)) { this.#latest = { part: to.target }; return; }
+
+    // The leave guard is asked before the address changes, about the first destination only, and only if it can hold the person.
+    const leave = own || !event.cancelable ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
+    if (leave) {
+      const answer = leave(to.target, shown.target);
+      if (event.signal.aborted) return; // the guard has navigated on by itself
+      if (typeof answer?.then === 'function') report('a leave guard answers at once; a promise cannot hold the person');
+      if (answer === false || typeof answer === 'string') {
+        event.preventDefault();
+        if (!this.isConnected) return; // the guard has taken the view out: nobody is sent on, and the page does not move
+        this.#stay();
+        const address = addressFrom(answer, left);
+        if (address) { visit.count += 1; navigation.navigate(address, { info: visit }); }
+        return;
+      }
+      this.#latest.first?.abort(); // the guard has moved the view in the page
+    }
+
+    // On a reload, on a filter (only the query changes) and on the way back the person stays in place.
+    const stays = !!visit.back || (type === 'reload' && url.href === left?.href)
+      || (type === 'replace' && url.pathname === left?.pathname && url.hash === left.hash && url.search !== left.search);
+    const key = (type === 'reload' ? entryOf(url)?.key : event.destination.key) || url.href;
+    const place = visit.back ? visit.back.place : !stays && (type === 'reload' || type === 'traverse') ? places.get(key) : null;
+
+    event.intercept({
+      scroll: 'manual', // the router moves the page itself, once it is drawn
+      focusReset: stays || (url.hash && type !== 'traverse') ? 'manual' : 'after-transition', // at a '#' see #toStart
+      handler: async () => {
+        if (type === 'traverse') this.#moved = true;
+        if (type === 'reload') this.#throwAway();
+        await this.#visit(event, to, visit, { stays, place, goes: true }).finally(() => { if (this.#latest === event) this.#stay(); });
+      },
+    });
+  }
+
+  /** Nothing was drawn and nothing newer runs: the old page stays, at its place. */
+  #stay() {
+    if (!this.#moved || !this.#shown) return;
+    this.#moved = false;
+    if (this.#moves) scrollTo({ left: this.#shown.place[0], top: this.#shown.place[1], behavior: 'instant' });
+  }
+
+  /** Runs the steps. clearPrefetched() starts them again; what an earlier start still brings no longer counts. */
+  #visit(event, to, visit, where) {
+    return new Promise((resolve, reject) => {
+      const ends = AbortSignal.any([event.signal, this.#off.signal]); // a newer visit, or the view is taken out
+      if (ends.aborted) { resolve(); return; }
+      this.#where = { ...where, visit, href: to.target.url.href, drawing: false };
+      ends.addEventListener('abort', resolve);
+      const former = this.#stop;
+      this.#stop = () => { run.abort(); resolve(); };
+      let run;
+      const start = () => {
+        run = new AbortController();
+        const signal = this.#run = AbortSignal.any([ends, run.signal]);
+        former?.(); // only now, so that whoever hears of it finds the new run
+        if (signal.aborted) return; // and has ended it, or started it again
+        const end = (settle) => (value) => { if (signal.aborted) return; if (this.#run === signal) this.#restart = this.#stop = null; settle(value); };
+        this.#steps(event, to, visit, where, signal).then(end(resolve), end(reject));
+      };
+      this.#restart = () => {
+        const { count } = visit;
+        if (!ends.aborted) run.abort();
+        if (ends.aborted || visit.count !== count) return; // a listener to route-load-end has taken the view out, or started it again
+        visit.count += 1;
+        if (visit.count <= limit) { start(); return; }
+        report('refused, started again too often:', to.target.path);
+        this.#refuse(to, visit);
+        resolve();
+      };
+      start();
+    });
+  }
+
+  async #steps(event, to, visit, where, signal) {
+    // Only the current run of the view goes on: it alone draws, moves the page, sends route-change, refuses or redirects.
+    const over = () => signal.aborted || this.#run !== signal;
+    const { definition, target } = to;
+    const empty = isEmpty(definition.template);
+    if (empty) report(`the route "${definition.pattern.pathname}" has nothing to show`);
+    const enter = this.#named(guards, definition.guard, 'route:guard', () => false);
+    const answer = enter ? await enter(target, (this.#shown ?? visit.back)?.target ?? null) : true; // if it throws, the navigation fails
+    if (over()) return;
+    if (answer !== true) { // only true lets a person in
+      const address = addressFrom(answer, target.url);
+      if (address && visit.count < limit) { visit.count += 1; navigation.navigate(address, { info: visit }); return; }
+      if (address) report('refused, too many redirects in a row:', target.path, new URL(address).pathname);
+      this.#refuse(to, visit);
+      return;
+    }
+    if (empty) { this.#clear(); return; }
+
+    // A fresh result that was fetched ahead takes the loader's place. A fetch that failed counts as nothing.
+    const loader = this.#named(loaders, definition.loader, 'route:loader');
+    const matched = { definition, params: target.params, url: target.url };
+    // Each route-load-start gets one route-load-end, at once when a newer visit or a restart stops the loader.
+    let loading = !!loader;
+    const loaded = (data) => { if (loading) { loading = false; this.#send('route-load-end', { route: matched, data }); } };
+    signal.addEventListener('abort', () => loaded());
+    if (loader) {
+      const now = this.#where;
+      now.starting = true;
+      this.#send('route-load-start', { route: matched });
+      now.starting = false;
+    }
+    const ahead = this.#ahead.get(target.path + target.url.search);
+    let result = ahead && Date.now() < ahead.until ? await ahead.result : null;
+    if (over()) { loaded(); return; }
+    if (loader && !result) {
+      try { result = { data: await loader({ params: target.params, query: target.query, signal }) }; } catch (error) { result = { error }; }
+    }
+    if (over()) { loaded(); return; }
+    this.#ahead.delete(target.path + target.url.search); // it counts for one visit
+
+    // Once the page is drawn, its error is told. If the view was taken out by then, the document is told as well.
+    const failed = () => {
+      if (!result || !('error' in result)) return;
+      const [out, detail] = [!this.isConnected, { route: matched, error: result.error }];
+      this.#send('route-error', detail);
+      if (out) document.dispatchEvent(new CustomEvent('route-error', { bubbles: true, detail }));
+    };
+    const [from, moves] = [this.#shown?.target ?? null, this.#moves];
+    const place = moves ? where.place : null;
+    const stands = this.#draw(to, result, place);
+    if (stands() && !place && !where.stays && (where.goes || target.hash)) this.#toStart(event, target.url, moves);
+    if (!stands()) { failed(); return; } // the page is gone again, but its error still counts
+    this.#send('route-change', { from, to: target, matched });
+    // An old place comes after route-change: what the page draws then is there. Not if a listener has navigated on.
+    if (place && !signal.aborted) { scrollTo({ left: place[0], top: place[1], behavior: 'instant' }); this.#moved = false; }
+    loaded(result?.data);
+    failed(); // last: a listener may navigate
+  }
+
+  #send(type, detail) { this.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true, detail })); }
+
+  /**
+   * The old content goes and the new comes in one step. In a project it finds the result in @route. A component may
+   * navigate, or take the view out, as it goes or comes. So the view first notes what it shows, and nothing after that
+   * undoes what the component has started. Gives a function: does this page still stand in the view?
+   */
+  #draw({ definition, target }, result, place) {
+    const content = definition.template.content.cloneNode(true);
+    const [old, nodes, off, where] = [this.#nodes, [...content.childNodes], this.#off.signal, this.#where];
+    const stands = () => this.#nodes === nodes && !off.aborted;
+    this.#nodes = nodes;
+    const { params, path, query, state } = target;
+    this.route = { params, data: result?.data, error: result?.error ?? null, path, query, state }; // hash: see #hold
+    this.#shown = { definition, state, place: place ?? [scrollX, scrollY] };
+    this.#hold(target);
+    this.#drawn = true;
+    this.#moved = !!place; // until the page is in that place
+    this.#restart = null;
+    where.drawing = true;
+    old.forEach((node) => node.remove());
+    if (stands()) this.append(content);
+    if (!off.aborted) where.drawing = false; // otherwise it is still to be drawn, if the view was moved
+    if (stands() && this.#where === where) this.#where = null; // otherwise a newer visit counts on
+    return stands;
+  }
+
+  /** The address of the page shown, and its history entry. A move to another part changes the route's hash too. */
+  #hold(target) {
+    const entry = entryOf(target.url);
+    entry?.addEventListener('dispose', forget);
+    Object.assign(this.#shown, { target, entry });
+    this.route = { ...this.route, hash: target.hash };
+  }
+
+  /** Back to the page shown before, once: no page is current until one is shown, so a second refusal finds none. */
+  #refuse(to, visit) {
+    const shown = this.#shown;
+    if (!shown || samePage(shown.target.url, to.target.url)) { this.#clear(); return; }
+    this.#shown = this.#restart = this.route = null;
+    visit.back = shown;
+    navigation.navigate(shown.target.url.href, { info: visit, state: shown.state });
+  }
+
+  /** Nothing is shown, and no page is current. */
+  #clear() {
+    this.#shown = this.#restart = this.#where = this.route = null;
+    this.#nodes.splice(0).forEach((node) => node.remove());
+  }
+
+  /** The router moves the page, unless the page says that it does so itself. */
+  get #moves() {
+    const word = this.getAttribute('scroll') ?? 'auto';
+    if (!['auto', 'manual', 'none'].includes(word)) report('unknown scroll word, taken as auto:', word);
+    return word !== 'manual' && word !== 'none';
+  }
+
+  /** The top of a new page, or the part that the address names. */
+  #toStart(event, url, moves) {
+    if (event.navigationType !== 'traverse') {
+      let name = url.hash.slice(1);
+      try { name = decodeURIComponent(name); } catch { /* taken as it is written */ }
+      const part = moves && name && document.getElementById(name);
+      if (part) part.scrollIntoView({ behavior: 'instant' });
+      else if (moves) scrollTo({ top: 0, left: 0, behavior: 'instant' });
+      if (url.hash && !part) { // no part to go on from: the focus goes to the page's heading or main part
+        const start = this.querySelector('h1, h2, h3') ?? this.querySelector('main') ?? this;
+        if (!start.hasAttribute('tabindex')) start.tabIndex = -1;
+        start.focus({ preventScroll: true });
+      }
+    }
+    // The browser's part: the focus at '#', :target, a closed details, and a place that only the browser knows.
+    if (moves && event.scroll && (event.navigationType === 'traverse' || url.hash)) {
+      try { event.scroll(); } catch (error) { if (error.name !== 'InvalidStateError') throw error; } // another view did it
+    }
+  }
+
+  /** For the page's own code. A refused or empty address rejects both promises, as the browser does for javascript:. */
+  navigate(address, { replace, state } = {}) {
+    if (address.trim() && allowed(address)) return navigation.navigate(address, { state, history: replace ? 'replace' : 'auto' });
+    const refused = Promise.reject(new DOMException('The address was refused', 'NotSupportedError'));
+    refused.catch(() => {}); // no unhandled error for a caller that does not look
+    return { committed: refused, finished: refused };
+  }
+
+  /** What a link with route:prefetch does. The loader of a guarded route is not run ahead. */
+  prefetch(address) {
+    if (!this.isConnected || !address.trim() || !allowed(address)) return;
+    const url = new URL(address, document.baseURI);
+    const to = url.origin === location.origin && this.#match({ destination: { url: url.href } }); // not for another site
+    const loader = to && to.definition.guard === undefined && this.#named(loaders, to.definition.loader, 'route:loader');
+    if (!loader) return;
+    const { params, query, path } = to.target;
+    if (Date.now() < this.#ahead.get(path + url.search)?.until) return;
+    const ahead = { run: new AbortController(), until: Infinity };
+    this.#ahead.set(path + url.search, ahead); // before the loader runs: it may throw everything away
+    ahead.result = (async () => loader({ params, query, signal: ahead.run.signal }))().then(
+      (data) => { ahead.until = Date.now() + freshWindow; return { data }; },
+      () => { ahead.until = 0; return null; },
+    );
+  }
+
+  #throwAway() { this.#ahead.forEach((ahead) => ahead.run.abort()); this.#ahead.clear(); }
+
+  clearPrefetched() { this.#throwAway(); this.#restart?.(); }
+}

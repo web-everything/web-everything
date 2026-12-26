@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Router example</title>
+  <!-- The spec serves this page at every address under /app/, and at /. -->
+  <style>
+    .tall { height: 4000px; }
+    #part { margin-top: 1500px; }
+  </style>
+</head>
+<body>
+  <input id="field" aria-label="A field outside the router">
+  <route-view id="main">
+    <template route="/"><h1>home</h1></template>
+    <template route="/login"><h1>login</h1></template>
+    <template route="/app/a"><h1>a</h1><div class="tall"></div></template>
+    <template route="/app/b"><h1>b</h1><div class="tall"></div></template>
+    <template route="/app/part"><h1>part</h1><div class="tall"><h2 id="part"><input aria-label="In the part"></h2></div></template>
+    <template route="/app/full" route:guard="asked" route:guard-leave="leave" route:loader="load"><h1>full</h1><a href="#part">to the part</a><div class="tall"><h2 id="part"><input aria-label="In the part"></h2></div></template>
+    <template route="/app/asked" route:guard="asked"><h1>asked</h1><div class="tall"></div></template>
+    <template route="/app/missing" route:guard="nobody"><h1>missing</h1></template>
+    <template route="/app/leave" route:guard-leave="leave"><h1>leave</h1><div class="tall"></div></template>
+    <template route="/app/loaded" route:loader="load"><h1>loaded</h1><div class="tall"></div></template>
+    <template route="/app/both" route:guard="asked" route:loader="load"><h1>both</h1></template>
+  </route-view>
+
+  <script type="module">
+    import { RouteViewElement, guards, loaders } from '/src/_includes/block-descriptions/router-example/route-view.mjs';
+    import { askBeforeLeaving } from '/src/_includes/block-descriptions/router-example/ask-before-leaving.mjs';
+    import * as account from '/src/_includes/block-descriptions/router-example/account-change.mjs';
+
+    // What a spec sets and reads. ask() waits until the spec answers.
+    const t = window.t = {
+      account, asked: [], loads: [], events: [], states: [], open: [],
+      answer: () => true, // what the guard "asked" answers
+      leave: () => true, // what the guard "leave" answers
+      load: () => 'data', // what the loader gives
+      wait: () => new Promise((resolve, reject) => { t.open.push({ resolve, reject }); }),
+      askBeforeLeaving,
+      views: () => [...document.querySelectorAll('route-view')].map((view) => view.querySelector('h1')?.textContent ?? ''),
+    };
+    guards.asked = (to, from) => { t.asked.push([to.path + to.url.search, from?.path ?? null]); return t.answer(to, from); };
+    guards.leave = (to, from) => t.leave(to, from);
+    loaders.load = async (given) => { t.loads.push(given.query.toString()); return t.load(given); };
+    for (const type of ['route-change', 'route-error']) {
+      document.addEventListener(type, () => t.events.push([type, t.views()[0], Math.round(scrollY)]));
+    }
+    document.addEventListener('route-change', ({ detail }) => t.states.push(detail.to.state));
+    // A second view, when the spec asks for it.
+    if (window.two) document.body.append(document.getElementById('main').cloneNode(true));
+    window.prepare?.(t);
+    customElements.define('route-view', RouteViewElement);
+  </script>
+</body>
+</html>

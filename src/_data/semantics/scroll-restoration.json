@@ -1,5 +1,5 @@
 {
   "term": "scroll restoration",
   "definition": "Browser or custom control over scroll position after navigation. Navigation API provides native support.",
-  "usage": "Configure via <code>route:config scroll=\"auto|manual|none\"</code>. With 'auto' the router puts the person in place; with 'manual' (older spelling: 'none') it does not move the page."
+  "usage": "Set the <code>scroll</code> attribute on the route view: <code>&lt;route-view scroll=\"auto|manual|none\"&gt;</code>. With 'auto' the router puts the person in place; with 'manual' (older spelling: 'none') it does not move the page."
 }
