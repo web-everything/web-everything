@@ -1,10 +1,14 @@
 import { expect, test as base, type Page } from '@playwright/test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import * as adapter from './fixtures/router-adapter.mjs';
 
 // The rules of the Router page, tried on the example that the page shows
 // (src/_includes/block-descriptions/router-example/). The fixture stands at every address of the test site.
+// The tests reach the router's files, its registries and its messages through fixtures/router-adapter.mjs.
 const FIXTURE = 'tests/interaction/fixtures/router-example.html';
+/** Where the page finds the adapter that is imported above. */
+const ADAPTER = '/tests/interaction/fixtures/router-adapter.mjs';
 const EXAMPLE = 'src/_includes/block-descriptions/router-example';
 
 const errors = new WeakMap<Page, string[]>();
@@ -13,7 +17,7 @@ const served = new WeakMap<Page, { body: string; count: number; held: boolean }>
 
 /** Prepares a tab, once. */
 async function prepare(page: Page) {
-  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && /^\[router\]/i.test(message.text())) errors.get(page)!.push(message.text()); });
+  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && adapter.isReport(message.text())) errors.get(page)!.push(message.text()); });
   await page.route((url) => url.pathname.startsWith('/app/') || ['/', '/login'].includes(url.pathname), (route) => {
     const now = served.get(page)!;
     now.count += 1;
@@ -48,7 +52,9 @@ async function open(page: Page, address = '/app/a', { two = false, alone = false
       };
     });
   }
-  const head = `${css}</style><script>${scripts.map((script) => `(${script})();`).join('\n')}</script>`;
+  const { routeView, askBeforeLeaving, accountChange } = adapter.modules;
+  const imports = { 'router-adapter': ADAPTER, 'route-view': routeView, 'ask-before-leaving': askBeforeLeaving, 'account-change': accountChange };
+  const head = `${css}</style><script type="importmap">${JSON.stringify({ imports })}</script><script>${scripts.map((script) => `(${script})();`).join('\n')}</script>`;
   served.set(page, { body: readFileSync(FIXTURE, 'utf8').replace('</style>', () => head), count: 0, held: false });
   errors.set(page, []);
   if (address.includes('#')) await page.goto('about:blank'); // at the same address, a '#' alone gives no new document
@@ -123,7 +129,7 @@ test('routes that cannot be read are reported and left out, with the guard they 
   await go(page, '/app/last');
   await shows(page, 'last');
   expect(errors.get(page)!.length).toBe(2);
-  expect(errors.get(page)![1]).toContain('its guard "asked" protects nothing');
+  expect(adapter.reports.protectsNothing(errors.get(page)![1], 'asked'), errors.get(page)![1]).toBe(true);
 });
 
 test('the first load waits for the scripts of the page; a view added later starts, one taken away stops', async ({ page }) => {
@@ -375,9 +381,7 @@ test.describe('enter guards', () => {
   });
 
   /** Puts a value that is no function under a name. */
-  const register = (page: Page, kind: 'guards' | 'loaders', name: string, value: unknown) => page.evaluate(async ([list, key, what, file]) => {
-    (await import(file as string))[list as string][key as string] = what;
-  }, [kind, name, value, `/${EXAMPLE}/route-view.mjs`] as const);
+  const register = (page: Page, kind: 'guard' | 'loader', name: string, value: unknown) => page.evaluate((given) => { (window as any).t.register(...given); }, [kind, name, value] as const);
 
   const noFunctions = [undefined, null, false, 'text'];
 
@@ -386,10 +390,10 @@ test.describe('enter guards', () => {
     await shows(page, 'a');
     await add(page, '<template route="/app/odd" route:guard="odd"><h1>odd</h1></template>');
     for (const [index, value] of noFunctions.entries()) {
-      await register(page, 'guards', 'odd', value);
+      await register(page, 'guard', 'odd', value);
       await start(page, '/app/odd');
       await poll(() => errors.get(page)!.length, String(value)).toBe(index + 1);
-      expect(errors.get(page)![index]).toContain('route:guard="odd"');
+      expect(adapter.reports.notRegistered(errors.get(page)![index], 'route:guard', 'odd'), errors.get(page)![index]).toBe(true);
       await poll(() => path(page)).toBe('/app/a');
       await poll(async () => (await read(page, 'events')).map(([, shown]: string[]) => shown), String(value)).toEqual(Array(index + 2).fill('a')); // never 'odd'
     }
@@ -399,25 +403,24 @@ test.describe('enter guards', () => {
     await open(page);
     for (const [index, value] of noFunctions.entries()) {
       await go(page, '/app/leave');
-      await register(page, 'guards', 'leave', value);
-      await register(page, 'loaders', 'load', value);
+      await register(page, 'guard', 'leave', value);
+      await register(page, 'loader', 'load', value);
       await go(page, '/app/loaded');
       await shows(page, 'loaded');
       expect(errors.get(page)!.length, String(value)).toBe(2 * index + 2);
-      expect(errors.get(page)![2 * index]).toContain('route:guard-leave="leave"');
-      expect(errors.get(page)![2 * index + 1]).toContain('route:loader="load"');
+      expect(adapter.reports.notRegistered(errors.get(page)![2 * index], 'route:guard-leave', 'leave'), errors.get(page)![2 * index]).toBe(true);
+      expect(adapter.reports.notRegistered(errors.get(page)![2 * index + 1], 'route:loader', 'load'), errors.get(page)![2 * index + 1]).toBe(true);
     }
   });
 
   test('an empty name counts as missing for a guard, a leave guard and a loader, whatever is registered under it', async ({ page }) => {
     await open(page);
     await shows(page, 'a');
-    await page.evaluate(async (file) => {
+    await page.evaluate(() => {
       const { t } = window as any;
-      const { guards, loaders } = await import(file);
-      guards[''] = () => { t.loads.push('guard'); return true; };
-      loaders[''] = () => { t.loads.push('loader'); };
-    }, `/${EXAMPLE}/route-view.mjs`);
+      t.register('guard', '', () => { t.loads.push('guard'); return true; });
+      t.register('loader', '', () => { t.loads.push('loader'); });
+    });
     await add(page, '<template route="/app/blank" route:guard="" route:loader="load"><h1>blank</h1></template><template route="/app/names" route:guard-leave="" route:loader=""><h1>names</h1></template>');
     await ahead(page, '/app/blank');
     await ahead(page, '/app/names');
@@ -440,7 +443,7 @@ test.describe('enter guards', () => {
       <template route="/app/held" route:guard="asked" route:guard-leave="leave" route:loader="load"> <!-- nothing --> </template><template route="/app/held"><h1>later</h1></template>`);
     await go(page, '/app/none');
     await shows(page, 'later');
-    expect(errors.get(page)![0]).toContain('"/app/none"');
+    expect(adapter.reports.nothingToShow(errors.get(page)![0], '/app/none'), errors.get(page)![0]).toBe(true);
     await go(page, '/app/a');
     await shows(page, 'a');
     const events = (await read(page, 'events')).length;
@@ -451,7 +454,7 @@ test.describe('enter guards', () => {
     await poll(() => path(page)).toBe('/app/a');
     await shows(page, 'a');
     await poll(async () => (await read(page, 'events')).length).toBe(events + 1); // the way back
-    expect(errors.get(page)!.slice(before).filter((text) => text.includes('"/app/held"')).length).toBe(1);
+    expect(errors.get(page)!.slice(before).filter((text) => text.includes('/app/held')).map((text) => adapter.reports.nothingToShow(text, '/app/held'))).toEqual([true]);
 
     await go(page, '/app/leave'); // a page with a leave guard
     await shows(page, 'leave');
@@ -460,7 +463,7 @@ test.describe('enter guards', () => {
     expect(await go(page, '/app/held')).toBe('done');
     expect([await views(page), await path(page)]).toEqual([[''], '/app/held']);
     expect(await page.evaluate(() => (document.querySelector('route-view') as any).route)).toBe(null);
-    expect(errors.get(page)!.slice(before).filter((text) => text.includes('"/app/held"')).length).toBe(1);
+    expect(errors.get(page)!.slice(before).filter((text) => text.includes('/app/held')).map((text) => adapter.reports.nothingToShow(text, '/app/held'))).toEqual([true]);
     expect([(await read(page, 'asked')).length, await read(page, 'loads'), (await read(page, 'events')).length]).toEqual([2, [], events + 2]);
     await set(page, 'leave', '() => { t.loads.push("leave"); return true; }');
     await go(page, '/app/a');
@@ -558,7 +561,7 @@ test.describe('redirects', () => {
       await shows(page, 'a');
       expect(await page.evaluate(() => (window as any).t.asked.length)).toBe(21 * times);
     }
-    expect(errors.get(page)![0]).toContain('/app/asked /app/asked');
+    expect(adapter.reports.tooManyRedirects(errors.get(page)![0], '/app/asked', '/app/asked'), errors.get(page)![0]).toBe(true);
   });
 });
 
@@ -571,7 +574,7 @@ test.describe('leave guards', () => {
     await start(page, '/app/a');
     await poll(() => errors.get(page)!.length).toBe(1);
     expect((await read(page, 'asked')).length).toBe(20);
-    expect(errors.get(page)![0]).toContain('/app/asked /app/asked');
+    expect(adapter.reports.tooManyRedirects(errors.get(page)![0], '/app/asked', '/app/asked'), errors.get(page)![0]).toBe(true);
   });
 
   test('false holds the person, true lets them go, a promise does not hold', async ({ page }) => {
@@ -767,14 +770,13 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
   });
 
   /** A second router after the first one, with these templates and a leave guard "other" of its own. */
-  const second = (page: Page, templates: string) => page.evaluate(async ([html, file]) => {
+  const second = (page: Page, templates: string) => page.evaluate((html) => {
     const { t } = window as any;
-    const { guards } = await import(file);
     const view = document.createElement('route-view');
     view.innerHTML = html;
-    guards.other = t.askBeforeLeaving(t.wait, view);
+    t.register('guard', 'other', t.askBeforeLeaving(t.wait, view));
     document.body.append(view);
-  }, [templates, '/src/_includes/block-descriptions/router-example/route-view.mjs']);
+  }, templates);
 
   test('of two routers: a page that its own has drawn counts, also while the other one still loads', async ({ page }) => {
     await open(page, '/app/b');
@@ -1242,7 +1244,7 @@ test.describe('fetched ahead', () => {
   });
 
   for (const [what, change] of [
-    ['its loader', async () => { const { loaders } = await import('/src/_includes/block-descriptions/router-example/route-view.mjs' as string); loaders.load = async () => 'new'; }],
+    ['its loader', () => { (window as any).t.register('loader', 'load', async () => 'new'); }],
     ['its template', () => { document.querySelector('template[route="/app/loaded"]')!.outerHTML = '<template route="/app/loaded" route:loader="load"><h1>new</h1></template>'; (window as any).t.load = () => 'new'; }],
     ['the address of its template', () => { document.querySelector('template[route="/app/loaded"]')!.setAttribute('route', '/app/load:rest'); (window as any).t.load = () => 'new'; }],
     ['its template for one without a loader', () => { document.querySelector('template[route="/app/loaded"]')!.outerHTML = '<template route="/app/loaded"><h1>new</h1></template>'; }],
@@ -1661,10 +1663,10 @@ test.describe('a change of account', () => {
 
   test('a page fetched ahead loads anew also when the script runs in the head, before there is a body', async ({ page }) => {
     await open(page);
-    const body = await page.evaluate(async () => {
-      const text = await (await fetch('/src/_includes/block-descriptions/router-example/account-change.mjs')).text();
+    const body = await page.evaluate(async (file) => {
+      const text = await (await fetch(file)).text();
       return text.replace(/^export /gm, '');
-    });
+    }, adapter.modules.accountChange);
     served.get(page)!.body = `<!doctype html><script>if (!sessionStorage.shown) {
       sessionStorage.shown = 'yes';
       const [entry] = performance.getEntriesByType('navigation');

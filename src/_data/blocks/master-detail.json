@@ -17,7 +17,7 @@
   ],
   "implementedBy": "@frontierui/blocks/master-detail/MasterDetailBehavior.ts",
   "tagName": [
-    { "tag": "we-detail-panel", "class": "DetailPanelElement" }
+    { "tag": "we-detail-panel", "class": "DetailPanelElement", "implementedBy": "@frontierui/blocks/detail-panel/index.ts" }
   ],
   "attributes": [
     { "name": "for", "type": "string", "description": "On we-detail-panel. The id of the list, in the same tree." },
