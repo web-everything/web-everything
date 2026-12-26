@@ -4,39 +4,55 @@
 // It prints file names and counts only, never text from inside a file.
 //
 // Manifest fields checked: exports, imports, main, module, types, typings, typesVersions, bin, man, browser,
-// directories.bin and directories.man. `exports` and `imports` must be in a form Node takes. An `imports` key starting
-// `#/` is refused: Node 22 does not load it, Node 26 does, and the package must work on both. So is one that ends in `/`
-// or holds two `*`, and a target that is a URL, a built-in module name or empty. A target of a key with `*` must fit a
-// packed file.
+// directories.bin and directories.man. `exports` and `imports` must be in a form Node takes. In both, a key that ends in
+// `/` or holds two `*` is refused, as is an empty list, and a target that ends in `/` or in a space, or holds `%`, `?`,
+// `#`, a backslash, a control character or a part `.`, `..` or `node_modules`. Every `exports` target with `*` is refused,
+// under any key. An `imports` key starting `#/` is refused: Node 22 does not load it, Node 26 does, and the package must
+// work on both. A package name as an `imports` target is held to the same rules for its end, characters and parts, and is
+// refused when it is a scope alone, as is a URL, a built-in module name or nothing. A target of an `imports` key with `*`
+// must fit a packed file whose own name holds no `*`.
 // Imports checked, read with TypeScript's parser from every .js .jsx .ts .tsx file and their m and c forms: import,
 // export from, import(), require(), require.resolve(), import.meta.resolve(), new URL(…, import.meta.url),
 // `declare module` of a path, and `/// <reference>` of a path; by a path or by the package's own name. An import that
 // runs needs a file that can run; one for types only needs source or a declaration. A computed name, a file the parser
 // cannot read, and a source ending written in capitals are refused.
 //
-// Not checked: names of other packages and `#` names; `files`, the other `directories` and `scripts`; a
-// `typesVersions` target with `*`; a JSDoc comment; a call written another way (`(require)(…)`, `require['resolve']`,
+// What is promised: in a package that passes, each path the check looks up is there, by the rules above and below. What
+// is not: the check is no copy of Node's resolver, and that Node really loads an entry is shown only by loading it. The
+// two lists below hold the forms known on 2026-12-26; they are not every form there is.
+//
+// Not checked: names of other packages and `#` names, also whether a package that `imports` names is there; `files`,
+// the other `directories` and `scripts`; a `typesVersions` target with `*`; a JSDoc comment; a call written another way (`(require)(…)`, `require['resolve']`,
 // `module['require']`, `import.meta['url']`, `new globalThis.URL`, a `require` under another name as from
 // `createRequire`), `Worker`, `fetch` and files read by a built path; `@import` in a style sheet; that a .json file
 // is JSON; types written in a script; a script that imports a .ts file (Node does not load that from an installed
 // package) or a style sheet (bundlers take it, Node does not); a declaration as the file to run in `exports` or
-// `imports` (right for a package of types only); which names a `*` of `imports` is asked with (one packed file has to fit); which condition of `exports` a caller takes; a bundled `node_modules`; a declaration beside a runtime entry; that a path without an
-// ending resolves in every Node mode; other capitals in a name where the file system ignores them; source that imports
-// source, which Node does not load from an installed package; errors that are not of syntax, as a name declared twice;
-// links and `publishConfig` (the publishing job holds those); a .json file imported without its attribute; `require`
-// in a module; `import` in a .cjs file; a
-// type import by the own name whose types are only under `require` or a word of its own; a `null` in `imports`, which
-// shuts a name.
+// `imports` (right for a package of types only); any other file Node does not run, as `.css`, or `.ts` in an installed
+// package, which the contracts package is made of, so it is never refused; an `.mjs` file behind `require`, which Node
+// 22.1 does not load; conditions that shut each other out, as `{"import": {"require": …}}`, which nobody loads; which
+// names a `*` of `imports` is asked with (one packed file has to fit); which condition of `exports` or `imports` a caller
+// takes, so an entry only for `import`, `require`, `types` or `browser` passes; a `null` in `exports` or `imports`, which
+// shuts a name; a bundled `node_modules`; a declaration beside a runtime entry; that a path without an ending resolves in
+// every Node mode; other capitals in a name where the file system ignores them; source that imports source, which Node
+// does not load from an installed package; errors that are not of syntax, as a name declared twice; links and
+// `publishConfig` (the publishing job holds those); a .json file imported without its attribute; `require` in a module;
+// `import` in a .cjs file; a type import by the own name whose types are only under `require` or a word of its own.
 //
-// Refused although it may be right: an `exports` target with `*`; `exports` or a subpath with only conditions of its own
-// (`module-sync` and `node-addons` count as such); a `main`
-// without an ending; in source, `import { type A }` where only a declaration is there; a `require` that is a
+// Refused although it may be right: an `exports` target with `*`, which Node fills in from a key with `*` and takes as
+// written under any other key; `exports` or a subpath with only conditions of its own
+// (`module-sync` and `node-addons` count as such); in `exports` or `imports`, a key that starts with `.` among
+// conditions, a `%`, `?` or `#` in a target or a space at its end, a backslash or a control character in a target that
+// starts with `./`, which Node reads past, an empty list, one Node skips in a list before a good one,
+// a key that ends in `/` or holds two `*` beside good ones, which Node only passes over, and an `exports` key such as
+// `./a/*/`, which Node does serve for a name with a `/` behind it; in `imports`, a built-in name
+// under a condition Node does not use, a built-in name such as `fs` or `punycode` as a target, which `import` takes and
+// `require` does not, and behind a package name a backslash, a control character or a part `.`, `..` or `node_modules`;
+// a `main` without an ending;
+// in source, `import { type A }` where only a declaration is there; a `require` that is a
 // function's own parameter, with a computed name; a `require` inside `try`; a path with `?` or `%20`; `require` of a
 // .json file without its ending or of a folder with its own `main`; a script that imports by a path only TypeScript or a
 // bundler completes; a declaration that names `a.ts` where only `a.d.ts` is there; an old octal number; a very deeply
-// bracketed expression; an `imports` target with `?`, `#` or a space at the end, a `%` in a target, one Node skips in a list before a
-// good one, or a built-in name under a condition Node does not use; a built-in name such as `fs` or `punycode` as a
-// target, which `import` takes and `require` does not.
+// bracketed expression.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -91,14 +107,18 @@ const toRun = (from, typed) => [
 const KNOWN = ['default', 'import', 'require', 'node', 'types', 'browser'];
 // Node takes no condition named like a place in a list: a number that reads back as written, from 0 to 2^32 - 2.
 const listPlace = key => String(Number(key)) === key && Number(key) >= 0 && Number(key) < 2 ** 32 - 1;
-// Node ignores capitals in `node_modules`. A `%` is read as part of an address, so a `*` behind one can lead outside.
-const leaves = target => target.slice(2).split(/[/\\]/).some(part => ['.', '..', 'node_modules'].includes(part.toLowerCase()))
-  || target.includes('%');
-const goodTarget = target => target.startsWith('./') && !leaves(target);
+// A part that steps away from where the path says. Node ignores capitals in `node_modules`.
+const steps = path => path.split(/[/\\]/).some(part => ['.', '..', 'node_modules'].includes(part.toLowerCase()));
+// A target is read as an address: `%`, `?`, `#`, a backslash, a control character or a space at the end can name
+// another file than the one that is packed.
+const odd = /[%?#\\\x00-\x1f]| $/;
+const goodTarget = target => target.startsWith('./') && !steps(target.slice(2)) && !odd.test(target);
 const goodValue = (value, other) => {
   if (value === null || value === undefined) return true;
-  if (typeof value === 'string') return goodTarget(value) || other(value);
-  if (Array.isArray(value)) return value.every(entry => goodValue(entry, other));
+  // Node loads no file or package named with a `/` behind it.
+  if (typeof value === 'string') return !value.endsWith('/') && (goodTarget(value) || other(value));
+  // Node takes an empty list as `null`.
+  if (Array.isArray(value)) return value.length > 0 && value.every(entry => goodValue(entry, other));
   return typeof value === 'object'
     && Object.entries(value).every(([key, entry]) => !key.startsWith('.') && !listPlace(key) && goodValue(entry, other));
 };
@@ -112,16 +132,18 @@ const none = () => false;
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keys = isObject(manifest.exports) ? Object.keys(manifest.exports) : [];
 const bySubpath = keys.some(key => key.startsWith('.'));
-const goodExports = bySubpath
-  ? Object.entries(manifest.exports).every(([key, value]) => (key === '.' || key.startsWith('./'))
-    && goodValue(value, none) && knownAt(value))
-  : goodValue(manifest.exports, none) && knownAt(manifest.exports);
-// A key that ends in `/` or holds two `*` is never found.
-const goodKey = key => key.startsWith('#') && key !== '#' && !key.startsWith('#/') && !key.endsWith('/') && key.split('*').length <= 2;
-// A target of `imports` may also be another package: not a URL, a built-in module or nothing.
-const packageName = target => target !== '' && !/^[./]/.test(target) && !URL.canParse(target) && !isBuiltin(target);
-const goodImports = Object.entries(manifest.imports ?? {})
-  .every(([key, value]) => goodKey(key) && goodValue(value, packageName) && knownAt(value));
+/** The entries of `exports` by subpath, or of `imports`. Node finds no usual name by a key ending `/` or with two `*`. */
+const goodMap = (map, named, other) => Object.entries(map).every(([key, value]) => named(key)
+  && !key.endsWith('/') && key.split('*').length <= 2 && goodValue(value, other) && knownAt(value));
+const starred = value => (typeof value === 'string' ? value.includes('*') : Object.values(value ?? {}).some(starred));
+const goodExports = !starred(manifest.exports) && (bySubpath
+  ? goodMap(manifest.exports, key => key === '.' || key.startsWith('./'), none)
+  : goodValue(manifest.exports, none) && knownAt(manifest.exports));
+// A target of `imports` may also be another package: not a URL, a built-in module, nothing or a scope alone, and, like
+// a path, without a part that steps away or a character of an address.
+const packageName = target => target !== '' && !/^[./]|^@[^/]*$/.test(target) && !odd.test(target) && !steps(target)
+  && !URL.canParse(target) && !isBuiltin(target);
+const goodImports = goodMap(manifest.imports ?? {}, key => key.startsWith('#') && key !== '#' && !key.startsWith('#/'), packageName);
 
 // Each entry is one target, how it must be there and, from `imports`, its key. `types` is a condition in `exports` and `imports` only.
 const named = [];
@@ -157,11 +179,10 @@ const packed = readdirSync(root, { recursive: true })
 const fits = (target, kind) => {
   const [start, ...rest] = relative(root, resolve(root, target)).split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'));
   const shape = new RegExp(`^${start}(.+)${rest.join('(?:\\1)')}$`);
-  return packed.some(name => shape.test(name.split(sep).join('/')) && there([name, kind]));
+  // A file that is itself called `*` is not what a name asks for.
+  return packed.some(name => !name.includes('*') && shape.test(name.split(sep).join('/')) && there([name, kind]));
 };
 const there = ([target, kind, key]) => {
-  // Node loads no file named with a `/` behind it, though the path is read the same without.
-  if (key !== undefined && target.endsWith('/')) return false;
   if (key?.includes('*') && target.includes('*')) return fits(target, kind);
   const path = resolve(root, target);
   if (kind === 'folder') return isFolder(path) && readdirSync(path).length > 0;

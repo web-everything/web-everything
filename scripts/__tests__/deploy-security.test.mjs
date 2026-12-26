@@ -2791,6 +2791,71 @@ exit "$STUB_CURL_EXIT"
     }
   });
 
+  it('refuses an `exports` key that ends in `/`', () => {
+    for (const key of ['./', './a/', './a//']) {
+      expect(checkPacked(manifested({ exports: { '.': './x.js', [key]: './x.js' } }, A)), key).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('refuses an `exports` key with two `*`', () => {
+    for (const key of ['./a/**', './*/*']) {
+      expect(checkPacked(manifested({ exports: { '.': './x.js', [key]: './x.js' } }, A)), key).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('refuses an `exports` target with a `/` behind it, in every place', () => {
+    for (const exports of ['./x.js/', { './a': './x.js/' }, { './a': './x.js//' }, ['./x.js/', './x.js'],
+      { node: { import: './x.js/' }, default: './x.js' }]) {
+      expect(checkPacked(manifested({ exports }, A)), JSON.stringify(exports)).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('refuses an `imports` target that is an odd package name', () => {
+    for (const target of ['@made-up', '@made-up/', 'de%70', '@made-up/de%70', 'dep\\y.js', 'dep/', 'dep/y.js/']) {
+      expect(checkPacked(imported('#a', target)), target).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('refuses an empty list under a condition, which Node takes as `null`', () => {
+    const value = { node: [], default: './x.js' };
+    for (const exports of [value, { './a': value }]) {
+      expect(checkPacked(manifested({ exports }, A)), JSON.stringify(exports)).toMatchObject(NOT_A_FORM);
+    }
+    expect(checkPacked(imported('#a', value))).toMatchObject(NOT_A_FORM);
+  });
+
+  it('refuses a target that reads as another file than the one packed', () => {
+    for (const name of ['p#q.js', 'p?q.js', 'p\\q.js', 'p\tq.js', 'p\nq.js', 'p.js ']) {
+      const files = { ...A, [name]: '' };
+      const target = `./${name}`;
+      expect(checkPacked(manifested({ exports: { './a': target } }, files)), target).toMatchObject(NOT_A_FORM);
+      expect(checkPacked(imported('#a', target, files)), target).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('refuses every `exports` target with `*`, also when a file is called `*.js`', () => {
+    for (const exports of [{ './a/*': './*.js' }, { './a': './*.js' }, './*.js', { './a': ['./*.js', './x.js'] }]) {
+      expect(checkPacked(manifested({ exports }, { ...A, '*.js': '' })), JSON.stringify(exports)).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('does not count a file called `*` as fitting a `*` of `imports`', () => {
+    expect(checkPacked(imported('#a/*', './*.mjs', { '*.mjs': '' }))).toMatchObject({ exit: 1 });
+    expect(checkPacked(imported('#a/*', './*.mjs', { '*.mjs': '', 'y.mjs': '' }))).toMatchObject({ exit: 0 });
+  });
+
+  it('refuses a package target of `imports` with a part that steps away', () => {
+    for (const target of ['dep/../../out.js', 'dep/./y.js', 'dep/..', 'dep/node_modules/y.js', 'dep/Node_Modules/y.js']) {
+      expect(checkPacked(imported('#a', target)), target).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('refuses a package target of `imports` with a character of an address', () => {
+    for (const target of ['dep/y.js?q', 'dep/p#q.js', 'dep/p\\q.js', 'dep/p\tq.js', 'dep/y.js ', 'dep ']) {
+      expect(checkPacked(imported('#a', target)), JSON.stringify(target)).toMatchObject(NOT_A_FORM);
+    }
+  });
+
   it('refuses `imports` with only an unknown word', () => {
     expect(checkPacked(manifested({ imports: { '#a': { made: './x.js' } } }, A)).exit).toBe(1);
   });
