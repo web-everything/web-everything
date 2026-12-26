@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
 import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
-import { redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
+import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, redTeamNoWayIn } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 import { isRealHead, safeErrorText, settleRedTeamSkip, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
@@ -617,7 +617,8 @@ export function normalizeRedTeamResult(result) {
 export function redTeamSkipNeedsSettlement(status) {
   const read = status?.loopPayload?.findings?.read;
   const result = status?.result;
-  if (result && typeof result === 'object' && result.policy !== 'card-only') return false;
+  const noWayIn = result && typeof result === 'object' && result.policy === NO_WAY_IN;
+  if (result && typeof result === 'object' && result.policy !== 'card-only' && !noWayIn) return false;
   // Legacy plain-string records carry no policy. With the writer's skipCardOnly=true,
   // a non-empty card-only read and matching pinned head, the producer's card-only
   // branch runs before every other applicable skip reason, so this combination
@@ -625,7 +626,8 @@ export function redTeamSkipNeedsSettlement(status) {
   return typeof read?.diffText === 'string' && read.diffText.trim().length > 0
     && isRealHead(status?.head) && read.netBasis?.rev === status.head
     && status?.status === 'finished' && normalizeRedTeamResult(status.result).priorResult === 'skipped'
-    && status.skipCardOnly === true && redTeamCardOnly(status.loopPayload?.findings?.read);
+    && (noWayIn ? redTeamNoWayIn({ repo: status.repo, read, loopPayload: status.loopPayload })
+      : status.skipCardOnly === true && redTeamCardOnly(status.loopPayload?.findings?.read));
 }
 
 /** A finished policy skip with no seat can be re-settled after a proven card-only move. PURE. */

@@ -1238,7 +1238,7 @@ export function summarizeRedTeam(r) {
     ...(r.deferredByCap ? { deferredByCap: true } : {}),
     ...(r.deferredByGuard ? { deferredByGuard: true } : {}),
     ...(r.reason ? { reason: r.reason } : {}),
-    ...(r.status === 'skipped' && classifyRedTeamSkip(r).kind === 'policy' ? { policy: 'card-only' } : {}),
+    ...(classifyRedTeamSkip(r).policy ? { policy: r.policy } : {}),
     ...(r.status === 'ran' ? {
       provider: r.provider, model: r.model, seatStatus: r.seat?.status ?? null, foldedVerdict: r.foldedVerdict ?? null,
       recheckStatus: r.recheckStatus ?? null, confirmedMissCount: r.confirmedMissCount ?? 0,
@@ -1473,7 +1473,7 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
       const result = ruledOutcome ?? (admissionDeferred && prior ? prior.result
         : seatsBox.priorRedTeamResult != null && !['ran', 'resumed', 'failed'].includes(out.redTeam?.status)
           ? seatsBox.priorRedTeamResult : out.redTeam?.status === 'skipped'
-            ? { status: 'skipped', ...(out.redTeam.policy === 'card-only' ? { policy: 'card-only' } : {}) }
+            ? { status: 'skipped', ...(out.redTeam.policy ? { policy: out.redTeam.policy } : {}) }
             : out.redTeam?.status ?? null);
       // A cap or guard deferral (including a disabled switch) precedes the model call. Return this
       // admission's retry spend so the failed seat stays eligible once the cap, switch or transient read

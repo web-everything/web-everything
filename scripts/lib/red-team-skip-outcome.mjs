@@ -8,7 +8,7 @@ import { readRecoveryWitness, redTeamStatusDir } from './drain-red-team-evidence
 import { VERDICTS } from './jury-core.mjs';
 import { ADVISORY_OUTCOMES } from './advisory-labels.mjs';
 import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
-import { redTeamOwedFor } from './review-red-team-policy.mjs';
+import { NO_WAY_IN, redTeamOwedFor } from './review-red-team-policy.mjs';
 import { redTeamForHead, redTeamMarker } from './red-team-gate.mjs';
 import { resumeRedTeamCarry } from './red-team-carry-machine.mjs';
 
@@ -54,6 +54,12 @@ function itemKey(item) {
   return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
+/** The closed list of policy reason codes that may settle a head without a red team, with the text of the clear. */
+export const RED_TEAM_SKIP_POLICIES = Object.freeze({
+  'card-only': 'card-only diff (policy redTeam.skipCardOnly)',
+  [NO_WAY_IN]: 'no-way-in (policy redTeam.skipNoWayIn; operator ruling review.fastUntilRelease20261226)',
+});
+
 /** PURE. A reason string is never evidence of a policy exemption. */
 export function classifyRedTeamSkip(redTeam) {
   const valid = redTeam != null && typeof redTeam === 'object' && !Array.isArray(redTeam);
@@ -63,9 +69,9 @@ export function classifyRedTeamSkip(redTeam) {
     ? 'red team reported not-owed on an accepted head'
     : valid && typeof redTeam.reason === 'string' && redTeam.reason.trim()
       ? redTeam.reason : 'unknown red-team outcome';
-  return { kind: valid && redTeam.status === 'skipped' && redTeam.policy === 'card-only'
-    && !deferred
-    ? 'policy' : 'non-policy', reason };
+  const policy = valid && redTeam.status === 'skipped' && !deferred && typeof redTeam.policy === 'string'
+    && Object.hasOwn(RED_TEAM_SKIP_POLICIES, redTeam.policy) ? redTeam.policy : null;
+  return { kind: policy ? 'policy' : 'non-policy', reason, ...(policy ? { policy } : {}) };
 }
 
 const STORED_NOT_OWED_RULE = 'stored-review-not-owed';
@@ -206,7 +212,7 @@ export function settleRedTeamSkip(input = {}) {
         const thread = comments ?? io.readComments({ repo, pr });
         if (!Array.isArray(thread)) throw Error('PR comments unreadable');
         if (redTeamForHead(thread, pr, head)) return { outcome: 'already' };
-        io.postComment({ repo, pr, body: `${redTeamMarker(pr, head)}\n\nRed team not required on this head: ${rule ? `not owed (stored review; rule ${rule})` : storedClear ? 'not owed (stored review)' : 'card-only diff (policy redTeam.skipCardOnly)'}` });
+        io.postComment({ repo, pr, body: `${redTeamMarker(pr, head)}\n\nRed team not required on this head: ${rule ? `not owed (stored review; rule ${rule})` : storedClear ? 'not owed (stored review)' : RED_TEAM_SKIP_POLICIES[classified.policy]}` });
         return { outcome: 'policy-clear', ...(rule ? { rule } : {}) };
       } catch (error) {
         reason = `policy-clear comment failed: ${safeErrorText(error)}`;

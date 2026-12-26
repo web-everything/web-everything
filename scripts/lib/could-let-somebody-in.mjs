@@ -1,0 +1,94 @@
+/**
+ * Could a fault here let somebody in, and can you name how? Ways in: sign-in or access checks, what can be reached from
+ * outside, keys and secrets or what keeps them inside, who may approve or merge, a guard that protects one of these.
+ *
+ * Operator ruling 2026-12-26 (review.fastUntilRelease20261226): only a change where the answer is yes owes a red
+ * team. PURE, and it fails closed: an unknown repository, a missing, empty or cut-off file list and an unreadable
+ * path all answer yes.
+ *
+ * The one list of the paths behind those five ways in, per repository; other texts copy it from here.
+ * Matching is `matchesSome` (audit-path.mjs): letter case is ignored, `**` spans folders, a trailing `/` is a whole
+ * folder, a listed folder name also counts below another folder, and a path it cannot parse matches everything.
+ */
+import { matchesSome } from './audit-path.mjs';
+import { GUARD_FLOOR } from './protected-path-floor.mjs';
+
+export const WAYS_IN = Object.freeze(['sign-in and access', 'reachable from outside', 'keys and secrets', 'who may approve or merge', 'guards on these']);
+
+/** The same in every repository. */
+const EVERYWHERE = {
+  'sign-in and access': ['**sign-in**', '**signed-out**', '**login**', '**oauth**', '**session-role**'],
+  'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**vite*.config.*'],
+  'keys and secrets': ['**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**scrub**', '**redact**',
+    // installed packages run beside the keys
+    '**package.json', '**package-lock.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
+  'who may approve or merge': ['.github/', '**release-please*'],
+  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**could-let-somebody-in**'],
+};
+const repository = own => Object.freeze(Object.fromEntries(WAYS_IN.map(way => [way, Object.freeze([...EVERYWHERE[way], ...(own[way] ?? [])])])));
+
+export const WAY_IN_PATHS = Object.freeze({
+  'web-everything/web-everything': repository({
+    'sign-in and access': ['guard/', 'identity/', 'permissions/'],
+    // The deploy job runs these just before the step that holds its token.
+    'reachable from outside': ['.eleventy.js', 'eleventy/', 'src/_data/**.js'],
+    'keys and secrets': ['PUBLIC-CONTENT.md'],
+    // The scripts review, merge, publish and hold the keys. NOT_A_WAY_IN names the few that do none of it.
+    'who may approve or merge': ['scripts/', 'skills-src/'],
+    // The guard list, and what decides who gets a red team: the setting, its reader and the rule.
+    'guards on these': [...GUARD_FLOOR, 'scripts/golden-corpus/hook-guard-bash/', 'config/', 'webeverything.config.json', 'scripts/settings/red-team.json', 'scripts/lib/red-team-gate.mjs',
+      'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/settings-safe-direction.mjs'],
+  }),
+  'plateauapp/plateau-app': repository({
+    'sign-in and access': ['tools/org-database/', 'src/plateau/standards/', 'src/return-to*', 'src/wip/', 'mocks/api/me*', 'mocks/api/me/',
+      // they take live data out of the browser when the sign-in ends
+      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts'],
+    'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
+      'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/**write**', 'src/backlog-view/**action**',
+      'src/backlog-view/**-read*', 'src/backlog-view/loader*', 'src/telemetry/', 'src/graduation/'],
+    'keys and secrets': ['tools/live-adapters/', 'tools/wip-publisher/', 'src/diagnostics/'],
+    'who may approve or merge': ['tools/drain-daemon/', 'scripts/'],
+  }),
+  'frontier-ui/frontierui': repository({
+    'sign-in and access': ['plugs/webidentity/', 'webpolicy/'],
+    'reachable from outside': ['embed/', 'tools/maas/', '.eleventy.js', 'tools/component-render/'],
+    'who may approve or merge': ['scripts/', 'web-everything.commit', 'packages/auto-update-orchestrator/'],
+    'guards on these': ['blocks/content-security/', 'blocks/guard/', 'plugs/webguards/'],
+  }),
+  'longshoreai/longshore': repository({
+    'reachable from outside': ['packages/runner-**', 'packages/executor-**', 'packages/builder/', 'packages/starter/', 'packages/rehearse/', 'packages/workspaces/'],
+    'keys and secrets': ['packages/forge-**', 'packages/model-**', 'packages/core/', 'packages/ports/', 'ports/'],
+    'who may approve or merge': ['scripts/', 'packages/drain/', 'packages/deliver**', 'packages/review-**', 'packages/after-review/',
+      'packages/fix-command/', 'packages/ci-heal/', 'packages/flow**', 'packages/recover/', 'packages/run-loop/'],
+    'guards on these': ['conformity.policy.json', 'packages/conformity/', 'packages/confine/', 'packages/security-**', 'packages/repo-test/'],
+  }),
+});
+
+/**
+ * Tools run by hand and test data inside `scripts/`: left out of 'who may approve or merge' only, so any other group still wins.
+ * A script that check-standards (it runs in the job that packs the npm package), an operation or a service loads never belongs here.
+ */
+const NOT_A_WAY_IN = {
+  'web-everything/web-everything': ['scripts/gen-wrapper/', 'scripts/golden-corpus/', 'scripts/ci-minutes/', 'scripts/ingest-adapter/'],
+  'plateauapp/plateau-app': ['scripts/gen-'],
+};
+
+const yes = reason => ({ answer: true, reason });
+
+/**
+ * @param {{repo: string, paths: string[], complete: boolean}} change - `paths` holds every changed file AND the old
+ *   name of every renamed or copied one; `complete` is true only when the caller knows the list was not cut off.
+ * @returns {{answer: boolean, reason: string}}
+ */
+export function couldLetSomebodyIn({ repo, paths, complete } = {}) {
+  if (typeof repo !== 'string' || !Object.hasOwn(WAY_IN_PATHS, repo)) return yes('unknown repository');
+  if (complete !== true || !Array.isArray(paths) || !paths.length) return yes('file list missing or cut off');
+  const listed = WAY_IN_PATHS[repo], out = NOT_A_WAY_IN[repo] ?? [];
+  for (const path of paths) {
+    // With no pattern at all, only a path that cannot be parsed matches.
+    if (matchesSome(path, [])) return yes('unreadable path');
+    const way = WAYS_IN.find(w => matchesSome(path, listed[w]) && !(w === 'who may approve or merge' && out.some(start => path.startsWith(start))));
+    if (way) return yes(`${way}: ${path}`);
+  }
+  return { answer: false, reason: 'no path is behind one of the five ways in' };
+}
