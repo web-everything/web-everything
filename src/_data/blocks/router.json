@@ -416,13 +416,13 @@
         "provider": "customEvents:route-load-end"
       },
       "route-error": {
-        "description": "Fired when a route loader has failed, after the failed page is drawn and after route-change, once the router's own work for the visit is done",
+        "description": "Fired once for each load that has failed, after the failed page is drawn and after its route-change, once the router's own work for the visit is done. If that page no longer stands in the router by then, there is no route-change before it. If the router is out of the document by then, it is sent at the document as well",
         "taxonomy": "notification",
         "detail": {
           "route": "MatchedRoute",
           "error": "Error"
         },
-        "target": "<route-view>",
+        "target": "<route-view>; the document as well, if the router is out of it by then",
         "bubbles": true,
         "cancelable": false,
         "class": "RouteErrorEvent",
