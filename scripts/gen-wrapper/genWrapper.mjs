@@ -23,6 +23,8 @@
  *
  * "Flag, don't fake": a declaration that is not a custom element (no `tagName`) has no tag
  * to wrap — the generator throws rather than fabricate one.
+ *
+ * Server rendering with a Vue wrapper needs Vue 3.5.27 or later.
  */
 
 export const TARGETS = ['react', 'vue'];
@@ -203,29 +205,18 @@ const readType = (type) => {
     others: [...kinds].filter((kind) => !['nothing', 'list', 'object', 'function'].includes(kind)),
   };
 };
-/** What HTML and the browsers run as code when it stands in an attribute, each after `on`. */
-export const HANDLERS = new Set(`abort activate afterprint afterscriptexecute animationcancel animationend animationiteration animationstart appinstalled auxclick
-  beforecopy beforecut beforeinput beforeinstallprompt beforeload beforematch beforepaste beforeprint beforescriptexecute beforetoggle beforeunload
-  beforexrselect begin blur bounce cancel canplay canplaythrough change click close command contentvisibilityautostatechange contextlost contextmenu
-  contextrestored copy cuechange cut dblclick devicemotion deviceorientation deviceorientationabsolute drag dragend dragenter dragexit dragleave dragover
-  dragstart drop durationchange emptied encrypted end ended enterpictureinpicture error finish focus focusin focusout formdata freeze fullscreenchange
-  fullscreenerror gamepadconnected gamepaddisconnected gesturechange gestureend gesturestart gotpointercapture hashchange input interest invalid keydown
-  keypress keyup languagechange leavepictureinpicture load loadeddata loadedmetadata loadend loadstart location loseinterest lostpointercapture message
-  messageerror mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup mousewheel mozfullscreenchange mozfullscreenerror offline online
-  orientationchange overscroll pagehide pagereveal pageshow pageswap paste pause play playing pointercancel pointerdown pointerenter pointerleave
-  pointerlockchange pointerlockerror pointermove pointerout pointerover pointerrawupdate pointerup popstate prerenderingchange progress promptaction
-  promptdismiss ratechange readystatechange rejectionhandled repeat reset resize resume scroll scrollend scrollsnapchange scrollsnapchanging search
-  securitypolicyviolation seeked seeking select selectionchange selectstart show slotchange stalled start storage submit suspend timeupdate toggle
-  touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart unhandledrejection unload validationstatuschange
-  visibilitychange volumechange waiting waitingforkey wheel zoom`.split(/\s+/));
-const isHandler = (name) => /^on(?:webkit|ms)/i.test(name) || /^on/i.test(name) && HANDLERS.has(name.slice(2).toLowerCase());
+/**
+ * HTML runs what stands in an event handler attribute as code. A name of `on` and letters only, in any case, may be one.
+ * The few words below are none.
+ */
+const isHandler = (name) => /^on[a-z]+$/i.test(name) && !/^(?:once|online|only|ontop)$/i.test(name);
 
 /** Attributes in which `true` and `false` are words, where others are there or not. */
 const isWord = (name) => /^(?:contenteditable|draggable|spellcheck|writingsuggestions|aria-.+)$/i.test(name);
 
 /** An attribute holds text, so one that may be a list, an object or a function is left to the property that it stands for. */
 const attributesOf = (decl) => (decl.attributes || []).filter((a) => {
-  if (isHandler(a.name)) throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> is an event handler of HTML, which no wrapper writes; declare an event`);
+  if (isHandler(a.name)) throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> may be an event handler of HTML, which no wrapper writes; choose another name or one with a hyphen, or declare an event`);
   const type = readType(a.type);
   if (!type.lists && !type.objects && !type.functions) return true;
   if (propertyMembers(decl).some((m) => m.name === attrFieldName(a))) return false;
@@ -425,6 +416,7 @@ function vueWrapper(decl) {
 /**
  * Consume-mode Vue wrapper for <${tag}> — GENERATED from its CEM by #821 (do not edit).
  * Renders the existing custom element and forwards props/events; it does not reimplement it.
+ * Server rendering with this wrapper needs Vue 3.5.27 or later.
  */
 export default defineComponent({
   name: '${comp}',

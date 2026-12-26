@@ -4,7 +4,6 @@ import {
   generateWrapper,
   customElementDeclarations,
   wrapperExtension,
-  HANDLERS,
   TARGETS,
 } from '../genWrapper.mjs';
 
@@ -518,9 +517,17 @@ describe('attributes and properties of different names', () => {
     for (const target of TARGETS) for (const fieldName of [undefined, 'onClick', 'action']) expect(() => written(name, target, 'string', fieldName)).toThrow(`"${name}" of <view-sample>`);
   });
 
-  it('refuses every handler of the list, and none is lost from it', () => {
-    expect(HANDLERS.size).toBe(173);
-    for (const name of HANDLERS) for (const target of TARGETS) expect(() => written(`on${name}`, target), name).toThrow('is an event handler of HTML');
+  // Old names, made-up ones and ones in capitals: `on` and letters only.
+  it.each(['onerror', 'onload', 'ontouchforcechange', 'onsomethingnew', 'onxyz', 'ONXYZ', 'OnXyz', 'onXYZ', 'ononce', 'onlyy'])('refuses %s, and says what to do', (name) => {
+    for (const target of TARGETS) expect(() => written(name, target)).toThrow(`"${name}" of <view-sample> may be an event handler of HTML, which no wrapper writes; choose another name or one with a hyphen`);
+  });
+
+  it.each(['once', 'online', 'only', 'ontop', 'onTop', 'ONCE', 'on-time', 'one-way', 'on', 'on2'])('writes %s', (name) => {
+    for (const target of TARGETS) expect(() => written(name, target)).not.toThrow();
+  });
+
+  it('says in the Vue wrapper which Vue a server needs', () => {
+    expect(generateWrapper(view, 'vue')).toContain('Server rendering with this wrapper needs Vue 3.5.27 or later.');
   });
 
   it('writes other names that start with on, in small letters for React', () => {
