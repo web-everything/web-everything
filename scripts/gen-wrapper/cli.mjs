@@ -20,7 +20,7 @@
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   TARGETS,
   generateWrapper,
@@ -47,7 +47,7 @@ if (decls.length === 0) {
 const planned = [];
 for (const { declaration } of decls) {
   for (const target of TARGETS) {
-    const file = join(OUT, target, `${declaration.name}.${wrapperExtension(target)}`);
+    const file = join(OUT, target, `${basename(declaration.name)}.${wrapperExtension(target)}`);
     planned.push({ file, source: generateWrapper(declaration, target) });
   }
 }

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { transformSync } from 'esbuild';
 import {
   generateWrapper,
@@ -354,6 +354,80 @@ describe('a property that is left out again (React)', () => {
     expect(errors).toHaveLength(1);
   });
 
+  it('reports an error that comes only when a first value is written once more', () => {
+    const errors = [];
+    let entries = 'own';
+    let writes = 0;
+    const element = {
+      get entries() { return entries; },
+      set entries(value) { if (++writes === 3) throw new Error('locked by now'); entries = value; },
+      get route() { return this.at ?? 'home'; },
+      set route(value) { this.at = value; entries = 'changed'; },
+    };
+    const draw = component(element, ['route', 'entries'], errors);
+    draw({ route: 'a', entries: ['a'] });
+    draw({});
+    expect(writes).toBe(3);
+    expect(errors).toEqual(['locked by now']);
+  });
+
+  /** A range as browsers have it: the value stays between the limits. */
+  const limited = () => {
+    const at = { min: 0, value: 50 };
+    return {
+      get min() { return at.min; }, set min(next) { at.min = next; at.value = Math.max(at.value, next); },
+      get value() { return at.value; }, set value(next) { at.value = Math.max(at.min, next); },
+    };
+  };
+
+  it.each([[['min', 'value']], [['value', 'min']]])('brings back a first value once the property that held it back is left out too: %s', (names) => {
+    const element = limited();
+    const draw = component(element, names);
+    draw({ min: 60, value: 70 });
+    draw({ min: 60 });
+    expect(element).toMatchObject({ min: 60, value: 60 });
+    draw({ min: 55 });
+    draw({});
+    expect(element).toMatchObject({ min: 0, value: 50 });
+  });
+
+  it('tries again only when another one is left out, and not once the first value is back', () => {
+    const element = limited();
+    const draw = component(element, ['min', 'value', 'route']);
+    draw({ min: 60, value: 70, route: 'a' });
+    draw({ min: 60, route: 'a' });
+    const writes = vi.spyOn(element, 'value', 'set');
+    draw({ min: 60, route: 'b' });
+    expect(writes).not.toHaveBeenCalled();
+    draw({ route: 'b' });
+    expect(element.value).toBe(50);
+    element.value = 60;
+    draw({});
+    expect(element.value).toBe(60);
+  });
+
+  it.each([[['min', 'value']], [['value', 'min']]])('leaves a value that has changed while the first one was held back: %s', (names) => {
+    const element = limited();
+    const draw = component(element, names);
+    draw({ min: 60, value: 70 });
+    draw({ min: 60 });
+    element.value = 65;
+    draw({});
+    expect(element).toMatchObject({ min: 0, value: 65 });
+  });
+
+  it.each([[['min', 'value']], [['value', 'min']]])('forgets what was held back when it is given again: %s', (names) => {
+    const element = limited();
+    const draw = component(element, names);
+    draw({ min: 60, value: 70 });
+    draw({ min: 60 });
+    draw({ min: 60, value: 60 });
+    const writes = vi.spyOn(element, 'value', 'set');
+    draw({ value: 60 });
+    expect(writes.mock.calls).toEqual([[60]]);
+    expect(element).toMatchObject({ min: 0, value: 60 });
+  });
+
   it('clears one that the element has taken over by then', () => {
     const element = {};
     const draw = component(element);
@@ -430,6 +504,12 @@ describe('attributes and properties of different names', () => {
     expect(element.getAttribute('café')).toBe('supplied value');
   });
 
+  it('keeps an attribute name with letters outside ASCII in Vue', () => {
+    const declaration = { ...view, attributes: [{ name: 'café', fieldName: 'label', type: { text: 'string' } }], members: [] };
+    expect(generateWrapper(declaration, 'vue')).toContain('"^café": props.label,');
+    expect(given(declaration, 'vue', 'café', { label: 'supplied value' }).value).toBe('supplied value');
+  });
+
   it.each(TARGETS)('leaves out read-only properties (%s)', (target) => {
     expect(generateWrapper(view, target)).not.toContain('shownRoute');
   });
@@ -457,8 +537,8 @@ describe('attributes and properties of different names', () => {
 
   // Blanks, new lines, comments and the order say nothing about a type.
   it.each([
-    ['string[]', ['string\n  []', '(string)[]', '| string[]', '| null\n  | string[]', 'readonly (string)[] | undefined', 'string[/* any */]', 'string[] // the names']],
-    ['Array<string> & Iterable<string>', ['Array<string>\n& Iterable<string>', 'Array<string>&Iterable<string>', 'Iterable<string>\t&\r\n  Array<string>', '& Iterable<string>\n& Array\n<string>', '(Iterable<string> & (Array<string>))']],
+    ['string[]', ['(\n  string\n)[]', '(string)[]', '| string[]', '| null\n  | string[]', 'readonly (string)[] | undefined', 'string[/* any */]', 'string[] // the names']],
+    ['Array<string> & Iterable<string>', ['Array<string>\n& Iterable<string>', 'Array<string>&Iterable<string>', 'Iterable<string>\t&\r\n  Array<string>', '& Iterable<string>\n& Array<string>', '(Iterable<string> & (Array<string>))']],
     ['Record<string, number> & Row', ['Row\n  & Record<\n    string,\n    number\n  >', '{ [key: string]: number } & Row', 'Row & (Map<string, () => void> | null)', '(Row | null) & { a: 1 }']],
     // Names that every object in JavaScript has, or that end a type elsewhere.
     ['Array<{ toString(): string }>', ['toString', 'valueOf', 'constructor', 'hasOwnProperty', '__proto__', 'length', 'size'].flatMap((name) => [`{ ${name}(): string }[]`, `{ ${name}: () => void }`, `Array<${name}>`])],
@@ -473,10 +553,10 @@ describe('attributes and properties of different names', () => {
   it.each(['{ (value: string): number }', '{ label: string; (value: string): number }', '{ (value: string): number, label: string }', '{ label: string, (value: string): number }', '{ new (value: string): Row }', '{ label: string; new <T>(): T[] }', '{ <T>(value: T): T }',
     '{\n  label: string\n  (value: string): number\n}', '{\n  label: { a: 1 }[]\n  new (): Row\n}', '{ a(): void\n (): void }', '{ (): void } | null',
     '{ label: string } & ((value: string) => number)', '((value: string) => number) & { label: string }', '{ label: string }\n& (<T>(value: T) => string | T[])', 'Row & (new () => Row)', 'Row & Function',
-    'null | ((value: string) => number)', '(\n  value: string,\n) => number', 'function(string): number', 'abstract new () => Row'])('sets the function %s by its property, or writes its name where there is none', (text) => {
+    'null | ((value: string) => number)', '(\n  value: string,\n) => number', 'function(string): number', 'abstract new () => Row'])('sets the function %s by its property, and refuses it where there is none', (text) => {
     for (const target of TARGETS) {
       expect(entries(text, true, target)).toMatch(PROPERTY);
-      expect(entries(text, false, target)).toMatch(ATTRIBUTE);
+      expect(() => entries(text, false, target)).toThrow('which no attribute can hold');
     }
     expect(entries(text, true, 'vue')).toMatch(/entries: \{ type: (?:Function|null),/);
   });
@@ -489,11 +569,14 @@ describe('attributes and properties of different names', () => {
     }
   });
 
-  it.each(['string[', 'string)', '(string[]', 'Array<string', '[}', 'string[] string', '=> string[]', '(', '#', "'", '('.repeat(100_000)])('writes a text that is no type as an attribute: %.20s', (text) => {
-    for (const target of TARGETS) for (const settable of [true, false]) expect(entries(text, settable, target)).toMatch(ATTRIBUTE);
+  it.each(['string[', 'string)', '(string[]', 'Array<string', '[}', 'string[] string', '=> string[]', '(', '#', "'", '('.repeat(100_000)])('writes no text that is no type: %.20s', (text) => {
+    for (const settable of [true, false]) {
+      expect(entries(text, settable, 'vue')).toMatch(ATTRIBUTE);
+      expect(() => entries(text, settable, 'react')).toThrow('the attribute "entries" of <view-sample> has a type that is not one TypeScript type');
+    }
   });
 
-  it.each(["'record' | 'play'", "'object' | 'text'", "'array' | 'grid'", "'a[]' | '{'", 'RecordId', 'ObjectName', 'Row & RecordId', 'MapRecord & Row', 'MapStyle', 'set', 'string & Record<string, number>', "Record<string, 'a'>['b']", 'Row & Other', 'string | null', "Row['name']", 'number', 'Row', 'list', '',
+  it.each(["'record' | 'play'", "'object' | 'text'", "'array' | 'grid'", "'a[]' | '{'", 'string & Record<string, number>', "Record<string, 'a'>['b']", 'string | null', "Row['name']", 'number', 'String', 'Boolean', 'Number', 'true', 'false', 'true | null', 'any', 'unknown', '*', 'string | Row',
     'typeof SIZES[number]', 'Row[keyof Row]', 'Row[number]["name"]', 'string & {}', "string & { brand: 'x' }", '`a-${string[]}`', 'Row extends string[] ? A : B', 'keyof string[]', 'string[] extends Row ? A : B', '{}'])(
     'writes %s as an attribute, with a property or without',
     (text) => {
@@ -503,12 +586,12 @@ describe('attributes and properties of different names', () => {
     }
   );
 
-  it.each(['string | string[]', 'keyof Row | string[]', 'number | [number, number]', '(string | string[]) | null', 'string | { a: string }', '(entries: string[]) => void', '() => string[]', 'Function | null', '((a: { b: string }) => { c: string }) | undefined'])(
+  it.each(['string | string[]', 'keyof Row | string[]', 'number | [number, number]', '(string | string[]) | null', 'string | { a: string }'])(
     'sets %s by its property, or writes the text that it also takes',
     (text) => {
       for (const target of TARGETS) {
         expect(entries(text, true, target)).toMatch(PROPERTY);
-        expect(entries(text, false, target)).toMatch(ATTRIBUTE);
+        expect(entries(text, false, target)).toMatch(/\$text\("entries", (?:props\.)?entries\)/);
       }
     }
   );
@@ -717,12 +800,140 @@ describe('attributes and properties of different names', () => {
     }
   });
 
-  it.each([{ readonly: true }, { privacy: 'private' }])('writes an attribute without a type as it is where its field is a list that cannot be set: %j', (how) => {
+  it.each(['RecordId', 'ObjectName', 'Row & RecordId', 'MapRecord & Row', 'MapStyle', 'set', 'Row & Other', 'Row', 'list', 'Row | null', 'MyBoolean', 'BigNumber | undefined', 'Lib.Row'])('refuses the name %s as the type of an attribute, with a property or without', (text) => {
+    for (const target of TARGETS) for (const settable of [true, false]) {
+      expect(() => entries(text, settable, target)).toThrow(`attribute "entries" of <view-sample> has the type "${text}", a name that can't be looked up here`);
+    }
+  });
+
+  /** What a wrapper passes to `createElement` or `h` for the attribute `name`, and what it reports. */
+  const given = (declaration, target, name, props) => {
+    const { code } = transformSync(generateWrapper(declaration, target).replace(/^import .*$/gm, ''), { loader: wrapperExtension(target), format: 'cjs' });
+    const module = { exports: {} };
+    const errors = [];
+    const draw = (_tag, attributes) => attributes;
+    new Function('module', 'console', 'React', 'useRef', 'useEffect', 'h', 'defineComponent', code)(
+      module, { error: (...parts) => errors.push(parts.join(' ')) }, { createElement: draw }, (current) => ({ current }), () => {}, draw, (options) => options);
+    const wrapper = module.exports.default;
+    const attributes = target === 'vue' ? wrapper.setup(props, { slots: {}, emit: () => {} })() : wrapper(props);
+    const [key] = Object.keys(attributes).filter((k) => k.replace('^', '').toLowerCase() === name);
+    return { value: attributes[key], errors };
+  };
+  const untyped = (field, name = 'entries') => ({ ...view, attributes: [{ name, fieldName: 'entries' }], members: field ? [{ kind: 'field', name: 'entries', ...field }] : [] });
+  const LOOSE = [
+    undefined, {}, { type: { text: 'string[]' }, readonly: true }, { type: { text: '{ a: string }' }, privacy: 'private' }, { type: { text: '() => void' }, readonly: true }, { type: { text: 'string' }, static: true },
+    { type: { text: 'Row' } }, { type: { text: "Size | 'auto'" } }, { type: { text: '*' } }, { type: { text: 'string1' } }, { type: { text: "'a\\'' | Row | 'b'" } }, { type: { text: 'string // a note' } },
+  ];
+
+  it.each(LOOSE)('writes text, numbers and booleans to an attribute whose type is not known, and refuses the rest: %j', (field) => {
+    for (const target of TARGETS) {
+      const get = (value) => given(untyped(field), target, 'entries', { entries: value });
+      for (const [value, attribute] of [['a', 'a'], ['', ''], [0, '0'], [true, ''], [false, undefined], [null, undefined], [undefined, undefined]]) {
+        expect(get(value), `${target} ${value}`).toEqual({ value: attribute, errors: [] });
+      }
+      for (const value of [['a'], { a: 'b' }, () => {}]) {
+        expect(get(value)).toEqual({ value: undefined, errors: ["<view-sample>: a list, an object or a function can't be written as the attribute entries"] });
+      }
+    }
+    expect(generateWrapper(untyped(field), 'react')).toContain('/** attribute */ entries?: string | number | boolean | null;');
+    expect(generateWrapper(untyped(field), 'vue')).toContain('entries: { type: null, required: false },');
+  });
+
+  it.each(['string | string[]', 'string | (() => void) | null', '{ a: string } | number'])('takes only what an attribute can hold of %s, where no property can be set', (text) => {
+    const declaration = { ...view, attributes: [{ name: 'entries', type: { text } }], members: [{ kind: 'field', name: 'entries', readonly: true, type: { text } }] };
+    expect(generateWrapper(declaration, 'react')).toContain('/** attribute */ entries?: string | number | boolean | null;');
+    for (const target of TARGETS) {
+      expect(given(declaration, target, 'entries', { entries: 'a' })).toEqual({ value: 'a', errors: [] });
+      for (const value of [['a'], { a: 'b' }, () => {}]) expect(given(declaration, target, 'entries', { entries: value })).toEqual({ value: undefined, errors: [expect.stringContaining('entries')] });
+    }
+  });
+
+  it.each(['() => void', 'Function', '(() => void) | string[] | null', '(entries: string[]) => void', '() => string[]', 'Function | null', '((a: { b: string }) => { c: string }) | undefined'])('refuses an attribute of the type %s, where no property can be set', (text) => {
+    for (const target of TARGETS) {
+      expect(() => generateWrapper({ ...view, attributes: [{ name: 'entries', type: { text } }], members: [] }, target)).toThrow(`has the type "${text}", which no attribute can hold`);
+    }
+  });
+
+  it('is there or not in Vue for a boolean beside other types', () => {
+    const declaration = { ...view, attributes: [{ name: 'entries', type: { text: 'boolean | string' } }], members: [] };
+    const get = (value) => given(declaration, 'vue', 'entries', { entries: value }).value;
+    expect([get(true), get(false), get('a'), get('')]).toEqual(['', null, 'a', '']);
+  });
+
+  // Four times as many names may take about four times as long, not sixteen times. The best of three tries counts, as the machine does other things too.
+  it('reads a large manifest in steady time', () => {
+    const time = (length) => {
+      const attributes = Array.from({ length }, (_, at) => ({ name: `entry-${at}` }));
+      const members = attributes.map((_, at) => ({ kind: 'field', name: `entry${at}`, type: { text: 'string' } }));
+      const start = performance.now();
+      for (const target of TARGETS) generateWrapper({ ...view, attributes, members }, target);
+      return performance.now() - start;
+    };
+    const best = (length) => Math.min(...[1, 2, 3].map(() => time(length)));
+    expect(best(8_000) / best(2_000)).toBeLessThan(8);
+  }, 60_000);
+
+  it('writes true and false as words also where the type is not known', () => {
+    for (const target of TARGETS) {
+      const get = (value) => given(untyped(undefined, 'aria-busy'), target, 'aria-busy', { entries: value }).value;
+      expect([get(true), get(false), get('mixed'), get(null), get(['a'])]).toEqual(['true', 'false', 'mixed', undefined, undefined]);
+    }
+  });
+
+  it.each(['string', "'a' | 'b'", 'string | null', '(1 | 2)', '"a b"', "'a'\n    | 'b'", "'it\\'s' | 'a'"])('names the type of the field, %s, where it means the same in every file', (text) => {
+    expect(generateWrapper(untyped({ type: { text } }), 'react')).toContain(`/** attribute */ entries?: ${text};`);
+    expect(generateWrapper(untyped({ type: { text } }), 'vue')).not.toContain('$text');
+  });
+
+  it.each(['string[', 'string)', '#', "'"])('refuses the type of a field that cannot be read, where the attribute has none: %s', (text) => {
+    for (const target of TARGETS) {
+      expect(() => generateWrapper(untyped({ type: { text } }), target)).toThrow(`<view-sample> has a field "entries" whose type can't be read: ${JSON.stringify(text)}`);
+    }
+  });
+
+  // Texts that go on after the type, with a statement that does nothing.
+  it.each([
+    'string }\nexport const added = 1;\ninterface Rest { b?: string', 'string; } added(1); interface Rest { a: string', "[`${'`'}`]; } added(1); interface Rest { a: '] // '", 'string\nadded(1)', 'string, b = added(1)',
+    'Event) => void; }\nadded(1);\ninterface Rest { b?: (event: Event', 'Event); added(1); (event as Event', 'string; added(1)', '/* */ string } added(1) /*', 'string // \r} added(1)', 'string // \u2028} added(1)',
+  ])('writes nothing that stands beside a type: %j', (text) => {
+    const type = { text };
+    const refused = (declaration, message) => expect(() => generateWrapper({ ...view, attributes: [], members: [], events: [], ...declaration }, 'react')).toThrow(message);
+    // Where the attribute has no type and its field can't be set, the text is not needed at all.
+    for (const how of [{}, { privacy: 'private' }, { readonly: true }]) {
+      let source = '';
+      try { source = generateWrapper({ ...view, attributes: [{ name: 'entries' }], members: [{ kind: 'field', name: 'entries', type, ...how }], events: [] }, 'react'); } catch (error) { expect(error.message).toContain('"entries"'); }
+      expect(source).not.toContain('added');
+    }
+    refused({ attributes: [{ name: 'entries', type }] }, /attribute "entries"/);
+    refused({ members: [{ kind: 'field', name: 'entries', type }] }, 'the property "entries" of <view-sample> has a type that is not one TypeScript type');
+    refused({ events: [{ name: 'done', type }] }, 'the event "done" of <view-sample> has a type that is not one TypeScript type');
+  });
+
+  it('writes a type without the notes around it, and a name as it is', () => {
+    const source = generateWrapper({
+      ...view, attributes: [], events: [{ name: 'done', type: { text: 'CustomEvent<Row> // a note' } }],
+      members: [{ kind: 'field', name: 'entries', type: { text: ' string[] // the names' } }, { kind: 'field', name: 'row', type: { text: '/* one */ Row' } }],
+    }, 'react');
+    expect(source).toContain('/** property */ entries?: string[];\n  /** property */ row?: Row;\n  onDone?: (event: CustomEvent<Row>) => void;');
+    expect(source).toContain('onDone!(event as CustomEvent<Row>);');
+  });
+
+  it('writes a text beside a read-only list of the same name as an attribute, and never sets the list', () => {
+    const declaration = {
+      ...view, attributes: [{ name: 'options', type: { text: 'string' } }], members: [{ kind: 'field', name: 'options', readonly: true, type: { text: 'Option[]' } }],
+    };
+    expect(generateWrapper(declaration, 'react')).toContain('/** attribute */ options?: string;');
+    expect(generateWrapper(declaration, 'vue')).toContain('options: { type: String, required: false },');
+    for (const target of TARGETS) {
+      expect(given(declaration, target, 'options', { options: '@countries' })).toEqual({ value: '@countries', errors: [] });
+      expect(generateWrapper(declaration, target)).not.toMatch(/"\.options"|\["options"|\/\*\* property/);
+    }
+  });
+
+  it.each([{ readonly: true }, { privacy: 'private' }])('refuses a list as the type of an attribute whose field cannot be set: %j', (how) => {
     const members = [{ kind: 'field', name: 'entries', type: { text: 'string[]' }, ...how }];
     for (const target of TARGETS) {
-      const source = generateWrapper({ ...view, attributes: [{ name: 'entries' }], members }, target);
-      expect(source).toMatch(ATTRIBUTE);
-      expect(source).not.toMatch(PROPERTY);
+      expect(generateWrapper({ ...view, attributes: [{ name: 'entries' }], members }, target)).not.toMatch(PROPERTY);
       const typed = { ...view, attributes: [{ name: 'entries', type: { text: 'string[]' } }], members };
       expect(() => generateWrapper(typed, target)).toThrow('no property of that name can be set');
     }
@@ -773,7 +984,7 @@ describe('attributes and properties of different names', () => {
   it('tells Vue what a property takes', () => {
     const TAKES = { 'number[]': 'Array', '[number, number]': 'Array', '{ min: number }': 'Object', 'number | number[]': '[Array, Number]', 'string[] | object': '[Array, Object]', "'record' | 'number'": 'String', 'number | null': 'Number', '() => number': 'Function', '(() => void) | { handleEvent: () => void } | null': '[Function, Object]', 'new () => Row': 'Function', "'a' | (() => void)": '[Function, String]',
       'string | string[]': '[Array, String]', 'string | number': '[String, Number]', '1 | 2 | -3': 'Number', 'bigint | number[]': 'null', 'symbol | string[]': 'null', '10n | string[]': 'null', bigint: 'null',
-      'boolean | string[]': 'null', 'boolean | (() => void)': 'null', 'Row | number[]': 'null', 'keyof Row | string[]': 'null', '{ toString(): string }[]': 'Array', '{ constructor: Function }': 'Object', boolean: 'Boolean' };
-    for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}, required: false }`);
+      'boolean | string': '[String, Boolean]', "false | 'auto' | 0": '[String, Number, Boolean]', 'boolean | Row': 'null', 'true | false': 'Boolean', 'boolean | null': 'Boolean', 'boolean | string[]': 'null', 'boolean | (() => void)': 'null', 'Row | number[]': 'null', 'keyof Row | string[]': 'null', '{ toString(): string }[]': 'Array', '{ constructor: Function }': 'Object', boolean: 'Boolean' };
+    for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}, required: false${takes.endsWith(", Boolean]") ? ', default: undefined' : ''} }`);
   });
 });

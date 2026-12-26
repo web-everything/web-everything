@@ -28,6 +28,8 @@
  * No test here renders with React or Vue (#8773).
  */
 
+import ts from 'typescript';
+
 export const TARGETS = ['react', 'vue'];
 
 // ── name helpers ───────────────────────────────────────────────────────────────────────
@@ -71,10 +73,11 @@ const typeTokens = (text) => {
 const CLOSING = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 const CLOSINGS = new Set(CLOSING.values());
 /** What a value of a type can be, the strongest first: of `string & { brand: 'x' }` the text counts, of a function with fields the function. */
-const KINDS = ['nothing', 'part', 'text', 'boolean', 'number', 'bigint or symbol', 'function', 'list', 'object', 'name of a boolean', 'name of a number', 'name'];
+const KINDS = ['nothing', 'part', 'text', 'boolean', 'number', 'bigint or symbol', 'function', 'list', 'object', 'name of a boolean', 'name of a number', 'name', 'anything'];
 const KIND_OF_NAME = [
-  [/^(?:null|undefined)$/, 'nothing'], [/^string$/, 'text'], [/^(?:bigint|symbol|\d\w*n)$/, 'bigint or symbol'], [/^boolean$/, 'boolean'], [/^(?:number|\d.*)$/, 'number'],
+  [/^(?:null|undefined)$/, 'nothing'], [/^string$/, 'text'], [/^(?:bigint|symbol|\d\w*n)$/, 'bigint or symbol'], [/^(?:boolean|true|false)$/, 'boolean'], [/^(?:number|\d.*)$/, 'number'],
   [/^function$/i, 'function'], [/^(?:readonly)?array$/i, 'list'], [/^(?:object|record)$/i, 'object'], [/^(?:Readonly|Weak)?(?:Map|Set)$/, 'object'],
+  [/^(?:any|unknown)$/, 'anything'], [/^String$/, 'text'], [/^Boolean$/, 'boolean'], [/^Number$/, 'number'],
   [/boolean/i, 'name of a boolean'], [/number/i, 'name of a number'], [/^/, 'name'],
 ];
 
@@ -163,12 +166,12 @@ const kindsOf = (text) => {
       const empty = ends.get(at) === at + 1;
       const called = canBeCalled(at + 1, ends.get(at));
       skip();
-      return new Set([called ? 'function' : empty ? 'name' : 'object']); // `{}` is anything but null
+      return new Set([called ? 'function' : empty ? 'anything' : 'object']); // `{}` is anything but null
     }
     at++;
     if (start === '-') return single(); // a number
     if (/^['"`]/.test(start ?? '')) return new Set(['text']);
-    if (start === '*') return new Set(['name']);
+    if (start === '*') return new Set(['anything']);
     if (!/^[\w$\u0080-\uffff]/.test(start ?? '')) throw new SyntaxError(`"${start}" starts no type`);
     return named(start);
   };
@@ -200,8 +203,10 @@ const kindsOf = (text) => {
  */
 const readType = (type) => {
   let kinds;
-  try { kinds = kindsOf(String(type?.text ?? '')); } catch { kinds = new Set(['part']); }
+  let readable = true;
+  try { kinds = kindsOf(String(type?.text ?? '')); } catch { kinds = new Set(['part']); readable = false; }
   return {
+    readable,
     lists: kinds.has('list'), objects: kinds.has('object'), functions: kinds.has('function'),
     others: [...kinds].filter((kind) => !['nothing', 'list', 'object', 'function'].includes(kind)),
   };
@@ -222,25 +227,47 @@ const isVariable = (name) => /^(?!\$)[\p{ID_Start}_][\p{ID_Continue}$\u200c\u200
 /** Attributes in which `true` and `false` are words, where others are there or not. */
 const isWord = (name) => /^(?:contenteditable|draggable|spellcheck|writingsuggestions|aria-.+)$/i.test(name);
 
-/** An attribute holds text, so one that may be a list, an object or a function is left to the property that it stands for. */
-/** The type of the attribute's field. One that can't be set gives a list, an object or a function to nobody, so it isn't taken. */
-const fieldType = (decl, a) => {
-  const field = (decl.members || []).find((m) => m.kind === 'field' && m.static !== true && m.name === attrFieldName(a));
-  const { lists, objects, functions } = readType(field?.type);
-  return (lists || objects || functions) && !propertyMembers(decl).includes(field) ? undefined : field?.type;
+/** A type that means the same in every file: words of TypeScript, texts and numbers, with `|` and brackets. */
+const isPlain = (text) => /^(?:[\s|()[\]]|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w$'"])(?:string|number|boolean|bigint|symbol|null|undefined|true|false|\d+))+$/.test(text);
+/**
+ * An attribute without a type of its own has the type of its field. Where that says nothing here, the attribute is `loose`:
+ * it takes text, numbers and booleans, and the wrapper refuses lists, objects and functions when they are given. It is so
+ * without a field or a type, with a list, an object or a function that can't be set, and with a name from another file.
+ */
+const withFieldType = (decl, a, fields, settable) => {
+  if (a.type?.text) return a;
+  const field = fields.get(attrFieldName(a));
+  const { readable, lists, objects, functions } = readType(field?.type);
+  if (!readable) throw new Error(`genWrapper: <${decl.tagName}> has a field ${JSON.stringify(field.name)} whose type can't be read: ${JSON.stringify(field.type.text)}`);
+  if (lists || objects || functions) return settable.has(field.name) ? { ...a, type: field.type } : { ...a, type: undefined, loose: true };
+  return field?.type?.text && isPlain(field.type.text) ? { ...a, type: field.type } : { ...a, type: undefined, loose: true };
 };
-const attributesOf = (decl) => (decl.attributes || []).map((a) => (a.type?.text ? a : { ...a, type: fieldType(decl, a) })).filter((a, at, all) => {
-  if (!isAttributeName(a.name)) throw new Error(`genWrapper: <${decl.tagName}> has an attribute name that not every browser can set: ${JSON.stringify(a.name)}`);
-  const same = all.slice(0, at).find((other) => folded(other.name) === folded(a.name));
-  if (same) throw new Error(`genWrapper: <${decl.tagName}> has two attributes that are one in HTML: ${JSON.stringify(same.name)} and ${JSON.stringify(a.name)}`);
-  if (a.fieldName && !isVariable(a.fieldName)) throw new Error(`genWrapper: <${decl.tagName}> has a field name that the wrapper cannot use: ${JSON.stringify(a.fieldName)}`);
-  if (isHandler(a.name)) throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> may be an event handler of HTML, which no wrapper writes; choose another name or one with a hyphen, or declare an event`);
-  const type = readType(a.type);
-  if (!type.lists && !type.objects && !type.functions) return true;
-  if (propertyMembers(decl).some((m) => m.name === attrFieldName(a))) return false;
-  if (type.others.length || type.functions) return true; // a text can still be given, such as a function's name
-  throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> has the type "${a.type.text}", which no attribute can hold, and no property of that name can be set`);
-});
+const attributesOf = (decl) => {
+  const fields = new Map((decl.members || []).filter((m) => m.kind === 'field' && m.static !== true).map((m) => [m.name, m]));
+  const settable = new Set(propertyMembers(decl).map((m) => m.name));
+  const seen = new Map();
+  return (decl.attributes || []).flatMap((given) => {
+    if (!isAttributeName(given.name)) throw new Error(`genWrapper: <${decl.tagName}> has an attribute name that not every browser can set: ${JSON.stringify(given.name)}`);
+    const same = seen.get(folded(given.name));
+    if (same !== undefined) throw new Error(`genWrapper: <${decl.tagName}> has two attributes that are one in HTML: ${JSON.stringify(same)} and ${JSON.stringify(given.name)}`);
+    seen.set(folded(given.name), given.name);
+    if (given.fieldName && !isVariable(given.fieldName)) throw new Error(`genWrapper: <${decl.tagName}> has a field name that the wrapper cannot use: ${JSON.stringify(given.fieldName)}`);
+    if (isHandler(given.name)) throw new Error(`genWrapper: attribute "${given.name}" of <${decl.tagName}> may be an event handler of HTML, which no wrapper writes; choose another name or one with a hyphen, or declare an event`);
+    const a = withFieldType(decl, given, fields, settable);
+    const type = readType(a.type);
+    if (!type.lists && !type.objects && !type.functions) {
+      if (type.others.length && type.others.every((kind) => kind.startsWith('name'))) {
+        throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> has the type "${a.type.text}", a name that can't be looked up here; write out what it stands for`);
+      }
+      return [a];
+    }
+    // An attribute holds text, so one that may be a list, an object or a function is left to the property that it stands for.
+    if (settable.has(attrFieldName(a))) return [];
+    // Without one, only what is left of the type can be given.
+    if (type.others.length) return [{ ...a, type: undefined, loose: true }];
+    throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> has the type "${a.type.text}", which no attribute can hold, and no property of that name can be set`);
+  });
+};
 /** No two of them may be one, or one of the two is lost, or the file does not parse. Each is `[name in the manifest, name made of it]`. */
 const assertNames = (decl, names) => {
   const seen = new Map();
@@ -271,8 +298,22 @@ function assertCustomElement(decl) {
   }
 }
 
-/** CEM type ({ text }) → a TS type annotation string. */
-const tsType = (type) => (type && type.text ? type.text.replace(/(^\s*|\|\s*)function(?=\s*(?:\||$))/g, '$1Function') : 'unknown');
+/** The one TypeScript type that a text holds, without what stands around it; `undefined` where it holds anything else. */
+const typeIn = (text) => {
+  try {
+    const file = ts.createSourceFile('type.ts', `type X = ${text}`, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const [first, ...more] = file.statements;
+    if (!more.length && !file.parseDiagnostics.length) return first.type.getText(file);
+  } catch { /* nested too deep to be read */ }
+  return undefined;
+};
+/** The type of an attribute, a property or an event, as it is written into a wrapper. Every type text of a manifest comes through here. */
+const tsType = (decl, kind, { name, type }, missing = 'unknown') => {
+  if (!type?.text) return missing;
+  const text = typeIn(String(type.text).replace(/(^\s*|\|\s*)function(?=\s*(?:\||$))/g, '$1Function'));
+  if (text === undefined) throw new Error(`genWrapper: the ${kind} ${JSON.stringify(name)} of <${decl.tagName}> has a type that is not one TypeScript type: ${JSON.stringify(type.text)}`);
+  return text;
+};
 
 /** What Vue is told where the type is clear. A boolean is not in it: beside others it would turn what is not given into `false`. */
 const VUE_CTORS = [['functions', 'Function'], ['lists', 'Array'], ['objects', 'Object'], ['text', 'String'], ['number', 'Number']];
@@ -280,6 +321,9 @@ const VUE_CTORS = [['functions', 'Function'], ['lists', 'Array'], ['objects', 'O
 const vuePropCtor = (type) => {
   const { others, ...read } = readType(type);
   const ctors = VUE_CTORS.filter(([kind]) => read[kind] || others.includes(kind)).map(([, ctor]) => ctor);
+  if (others.includes('boolean') && others.length > 1 && !read.functions && !read.lists && !read.objects) {
+    return others.every((kind) => /^(?:text|number|boolean)$/.test(kind)) ? `[${ctors.join(', ')}, Boolean]` : 'null'; // Boolean last, or '' becomes true
+  }
   if (ctors.length && others.every((kind) => kind === 'text' || kind === 'number')) return ctors.length > 1 ? `[${ctors.join(', ')}]` : ctors[0];
   if (read.functions || read.lists || read.objects || others.includes('bigint or symbol')) return 'null';
   if (others.some((kind) => /boolean/.test(kind))) return 'Boolean';
@@ -303,16 +347,32 @@ const reactKey = (name) => {
   });
 };
 /** The key, where no declared property of the element has that very spelling. */
-const reactAttribute = (decl, name) => {
+const reactAttribute = (decl, name, members) => {
   const key = reactKey(name);
-  if ((decl.members || []).some((m) => m.static !== true && m.name === key)) {
+  if (members.has(key)) {
     throw new Error(`genWrapper: <${decl.tagName}> has a property ${JSON.stringify(key)}, the spelling under which React would write the attribute ${JSON.stringify(name)}`);
   }
   return JSON.stringify(key);
 };
+/** What a wrapper with loose attributes brings along to write them. */
+const looseText = (decl, attrs) => (attrs.some((a) => a.loose) ? `
+/** What an attribute without a known type gets. A list, an object or a function is reported and not written. */
+const $text = (name: string, value: unknown, word = false) => {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'object' || typeof value === 'function') {
+    console.error(${JSON.stringify(`<${decl.tagName}>: a list, an object or a function can't be written as the attribute`)}, name);
+    return undefined;
+  }
+  if (word || typeof value !== 'boolean') return String(value);
+  return value ? '' : undefined;
+};
+` : '');
+const written = (a, value) => `$text(${JSON.stringify(a.name)}, ${value}${isWord(a.name) ? ', true' : ''})`;
+
 /** What React writes there; nothing for null and undefined. */
 const reactValue = (a) => {
   const value = local(attrFieldName(a));
+  if (a.loose) return written(a, value);
   return isWord(a.name) ? `${value} == null ? undefined : String(${value})` : value;
 };
 
@@ -329,9 +389,9 @@ function reactWrapper(decl) {
   assertNames(decl, [['children', 'children'], ...propNames(attrs, props), ...handlers]);
 
   const propTypeLines = [
-    ...attrs.map((a) => `  /** attribute */ ${attrFieldName(a)}?: ${tsType(a.type)};`),
-    ...props.map((p) => `  /** property */ ${camel(p.name)}?: ${tsType(p.type)};`),
-    ...evs.map((e) => `  ${eventHandlerName(e.name)}?: (event: ${e.type?.text || 'Event'}) => void;`),
+    ...attrs.map((a) => `  /** attribute */ ${attrFieldName(a)}?: ${a.loose ? 'string | number | boolean | null' : tsType(decl, 'attribute', a)};`),
+    ...props.map((p) => `  /** property */ ${camel(p.name)}?: ${tsType(decl, 'property', p)};`),
+    ...evs.map((e) => `  ${eventHandlerName(e.name)}?: (event: ${tsType(decl, 'event', e, 'Event')}) => void;`),
     '  children?: React.ReactNode;',
   ];
 
@@ -355,7 +415,7 @@ function reactWrapper(decl) {
   const eventEffects = evs
     .map(
       (e) => `    if (${eventHandlerName(e.name)}) {
-      const h = (event: Event) => ${eventHandlerName(e.name)}!(event as ${e.type?.text || 'Event'});
+      const h = (event: Event) => ${eventHandlerName(e.name)}!(event as ${tsType(decl, 'event', e, 'Event')});
       $el.addEventListener(${JSON.stringify(e.name)}, h);
       $cleanups.push(() => $el.removeEventListener(${JSON.stringify(e.name)}, h));
     }`,
@@ -363,14 +423,15 @@ function reactWrapper(decl) {
     .join('\n');
 
   // Attributes are passed with the element itself, not set in an effect.
-  const attrProps = attrs.map((a) => `${reactAttribute(decl, a.name)}: ${reactValue(a)}`).join(', ');
+  const members = new Set((decl.members || []).filter((m) => m.static !== true).map((m) => m.name));
+  const attrProps = attrs.map((a) => `${reactAttribute(decl, a.name, members)}: ${reactValue(a)}`).join(', ');
 
   return `import React, { useEffect, useRef } from 'react';
 
 export interface ${comp}Props {
 ${propTypeLines.join('\n')}
 }
-
+${looseText(decl, attrs)}
 /**
  * Consume-mode React wrapper for <${tag.replaceAll('*/', '* /')}> — GENERATED from its CEM by #821 (do not edit).
  * Renders the existing custom element and forwards props/events; it does not reimplement it.
@@ -378,7 +439,7 @@ ${propTypeLines.join('\n')}
  */
 export function ${comp}({ ${destructure} }: ${comp}Props) {
   const $ref = useRef<HTMLElement>(null);${props.length ? `
-  const $own = useRef({ first: new Map<string, unknown>(), none: new Set<string>(), given: new Set<string>(), ever: new Set<string>() });` : ''}
+  const $own = useRef({ first: new Map<string, unknown>(), none: new Set<string>(), given: new Set<string>(), ever: new Set<string>(), owed: new Map<string, unknown>() });` : ''}
 
   useEffect(() => {
     const $el = $ref.current;
@@ -388,7 +449,7 @@ ${props.length ? `    const $element = $el as unknown as Record<string, unknown>
     const $props: Array<[string, unknown]> = [
 ${propEffects}
     ];
-    const { first: $first, none: $none, given: $had, ever: $ever } = $own.current;
+    const { first: $first, none: $none, given: $had, ever: $ever, owed: $owed } = $own.current;
     const $given = new Map($props.filter(([, value]) => value !== undefined));
     const $look = (name: string) => {
       try {
@@ -401,6 +462,9 @@ ${propEffects}
     // What is left out goes back before anything is set, so that it can't replace what is given: the last one first, and
     // once more what another one has changed or held back meanwhile. (Not what was read late: something was set by then.)
     const $back = [...$had].filter((name) => !$given.has(name)).reverse();
+    // With them goes what another property held back before, unless it has changed since: that is somebody else's value.
+    if ($back.length) for (const [name, value] of $owed) if (!$given.has(name)) try { if (Object.is($element[name], value)) $back.push(name); } catch { /* it can't be read now */ }
+    const $failed = new Set<string>();
     for (const again of [false, true]) for (const name of $back) {
       $had.delete(name);
       try {
@@ -410,7 +474,10 @@ ${propEffects}
           if (Object.prototype.hasOwnProperty.call($element, name)) delete $element[name];
           else $element[name] = undefined;
         }
-      } catch (error) { if (!again) reportError(error); } // the page stays
+      } catch (error) { // the page stays
+        if (!$failed.has(name)) reportError(error);
+        $failed.add(name);
+      }
     }
     // The element may have been defined since: what it did not have at first, it can have now.
     for (const name of $given.keys()) if ($none.has(name) && !$had.has(name)) $look(name);
@@ -418,6 +485,10 @@ ${propEffects}
       $had.add(name);
       $ever.add(name);
       $element[name] = value;
+    }
+    for (const name of $back) {
+      $owed.delete(name);
+      try { if ($first.has(name) && !Object.is($element[name], $first.get(name))) $owed.set(name, $element[name]); } catch { /* it can't be read now */ }
     }
 ` : ''}${eventEffects ? eventEffects + '\n' : ''}    return () => $cleanups.forEach((c) => c());
   });
@@ -429,11 +500,14 @@ export default ${comp};
 `;
 }
 
+/** How Vue is told of a prop. Without a default, it takes a boolean that is not given for `false`: right for one alone, not beside others. */
+const vueProp = (name, ctor, word = false) => `    ${name}: { type: ${ctor}, required: false${word || ctor.endsWith(', Boolean]') ? ', default: undefined' : ''} },`;
 /** What Vue binds to an attribute: for `true` an empty one, for `false` none, except where these are words. */
 const vueAttribute = (a) => {
   const value = `props.${attrFieldName(a)}`;
+  if (a.loose) return written(a, value);
   if (isWord(a.name)) return `${value} == null ? null : String(${value})`;
-  return vuePropCtor(a.type) === 'Boolean' ? `${value} === true ? '' : ${value} === false ? null : ${value}` : value;
+  return readType(a.type).others.some((kind) => /boolean/.test(kind)) ? `${value} === true ? '' : ${value} === false ? null : ${value}` : value;
 };
 
 // ── Vue emitter ──────────────────────────────────────────────────────────────────────────
@@ -448,9 +522,8 @@ function vueWrapper(decl) {
   assertNames(decl, evs.map((e) => [e.name, eventHandlerName(e.name)]));
 
   const propDefs = [
-    // Without a default, Vue takes a boolean that is not given for `false`.
-    ...attrs.map((a) => `    ${attrFieldName(a)}: { type: ${vuePropCtor(a.type)}, required: false${isWord(a.name) ? ', default: undefined' : ''} },`),
-    ...props.map((p) => `    ${camel(p.name)}: { type: ${vuePropCtor(p.type)}, required: false },`),
+    ...attrs.map((a) => vueProp(attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), isWord(a.name))),
+    ...props.map((p) => vueProp(camel(p.name), vuePropCtor(p.type))),
   ].join('\n');
 
   const emits = evs.map((e) => JSON.stringify(e.name)).join(', ');
@@ -465,7 +538,7 @@ function vueWrapper(decl) {
   ].join('\n');
 
   return `import { defineComponent, h } from 'vue';
-
+${looseText(decl, attrs)}
 /**
  * Consume-mode Vue wrapper for <${tag.replaceAll('*/', '* /')}> — GENERATED from its CEM by #821 (do not edit).
  * Renders the existing custom element and forwards props/events; it does not reimplement it.
