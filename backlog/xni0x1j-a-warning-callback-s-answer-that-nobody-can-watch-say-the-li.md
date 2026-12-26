@@ -2,7 +2,7 @@
 kind: story
 size: 1
 status: open
-scope: ["we:scripts/readiness/remote-exec.mjs", "we:scripts/readiness/__tests__/heavy-admission-outside-words.test.mjs"]
+scope: ["we:scripts/readiness/remote-exec.mjs", "we:scripts/readiness/heavy-admission.mjs", "we:scripts/readiness/__tests__/heavy-admission-outside-words.test.mjs"]
 dateOpened: "2026-12-26"
 tags: []
 ---
@@ -16,6 +16,8 @@ Remote exec watches the answer of a warning callback and of the warning sink, so
 - [A1] **Executable** — `npx vitest run heavy-admission-outside-words` (we:scripts/readiness/__tests__/heavy-admission-outside-words.test.mjs) has a case "a warning is saved when nobody can watch the callback's answer": the callback returns such a promise, and the warning is still handed to the sink once.
 - [A2] The comment at the place in we:scripts/readiness/remote-exec.mjs that watches the answer names this one form as not watched, and why: awaiting it, wrapping it in a new promise and resolving with it all leave it unwatched.
 - [A3] Every form that is watched today stays watched, and the tests of it stay as they are.
+- [A4] **Executable** — the same file has a case "a refused sibling with a cause keeps no name that is not a path": in a detail of the form `<name> cause=<label>` a name that has the form of a key is withheld, and the label is kept. Without the name's check in we:scripts/readiness/heavy-admission.mjs (`keptFileDetail`) the case is red.
+- [A5] **Executable** — its table of withheld forms has a name with a line break at its end. The code withholds it today; the case holds that.
 
 ## Non-goals
 
