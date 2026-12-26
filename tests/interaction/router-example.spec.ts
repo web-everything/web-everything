@@ -1573,6 +1573,35 @@ test.describe('a change of account', () => {
     expect([await path(page), await page.evaluate(() => { const { drafts } = sessionStorage; delete sessionStorage.drafts; return drafts; })]).toEqual(['/app/loaded', '']); // nothing is saved
   });
 
+  // The browser's own preparing is not started here: the page is told what the browser would tell it.
+  const prepared = () => { Object.defineProperty(document, 'prerendering', { configurable: true, value: !sessionStorage.shown }); };
+
+  test('a page that the browser prepares ahead is hidden, and loads anew when it is shown', async ({ page }) => {
+    await open(page, '/app/loaded', { first: prepared });
+    await mark(page);
+    await settled(page);
+    expect([await page.locator('html').isVisible(), served.get(page)!.count]).toEqual([false, 1]);
+    await page.evaluate(() => { sessionStorage.shown = 'yes'; document.dispatchEvent(new Event('prerenderingchange')); });
+    await renewed(page);
+    await shows(page, 'loaded');
+    expect([await page.locator('h1').isVisible(), await path(page), served.get(page)!.count]).toEqual([true, '/app/loaded', 2]);
+    await page.evaluate(() => { delete sessionStorage.shown; });
+  });
+
+  test('a prepared page that was shown before its scripts ran loads anew too, once', async ({ page }) => {
+    await open(page, '/app/a', { first: () => {
+      const entry = performance.getEntriesByType('navigation')[0];
+      Object.defineProperty(entry, 'activationStart', { value: sessionStorage.shown ? 0 : 5 });
+      performance.getEntriesByType = () => [entry];
+      sessionStorage.shown = 'yes';
+    } });
+    await poll(() => served.get(page)!.count).toBe(2);
+    await shows(page, 'a');
+    await settled(page);
+    expect([await page.locator('h1').isVisible(), served.get(page)!.count]).toEqual([true, 2]);
+    await page.evaluate(() => { delete sessionStorage.shown; });
+  });
+
   test('the title is emptied too, at a change and when the browser brings the page back', async ({ page }) => {
     await open(page);
     served.get(page)!.held = true; // the new document is a long time coming
