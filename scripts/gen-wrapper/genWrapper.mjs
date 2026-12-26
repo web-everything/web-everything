@@ -499,9 +499,13 @@ ${propEffects}
       else if ($again) $back.push(name);
     } catch { /* it can't be read now */ }
     const $failed = new Set<string>();
+    const $kept = new Set<string>();
     for (const again of [false, true]) for (const name of $back) {
       $had.delete(name);
       try {
+        // One that waits has moved since the others went back, and not to a first value: that is somebody else's change too.
+        if (!again && $owed.has(name) && !Object.is($element[name], $owed.get(name)) && !$back.some((other) => Object.is($element[name], $first.get(other)))) $kept.add(name);
+        if ($kept.has(name)) continue;
         if ($first.has(name)) {
           if (!again || !$none.has(name) && !Object.is($element[name], $first.get(name))) $element[name] = $first.get(name);
         } else if ($none.has(name) && !again) {
@@ -518,13 +522,17 @@ ${propEffects}
     for (const [name, value] of $given) {
       $had.add(name);
       $ever.add(name);
+      $owed.delete(name); // before it is written, as that can fail
       $element[name] = value;
     }
-    // What waits is read again after this draw's own changes, so that only somebody else's count as a change.
+    // What waits is read again after this draw's own changes: one that has moved to a value given here, such as a new limit, waits on.
+    // Any other change is somebody else's, made while this draw was writing, and stays.
     for (const name of new Set([...$owed.keys(), ...$back])) {
-      if ($given.has(name)) $owed.delete(name);
+      if ($kept.has(name)) $owed.delete(name);
       else try {
-        if ($first.has(name) && !Object.is($element[name], $first.get(name))) $owed.set(name, $element[name]);
+        const now = $element[name];
+        const mine = $back.includes(name) || Object.is(now, $owed.get(name)) || [...$given.values()].some((value) => Object.is(value, now));
+        if (mine && $first.has(name) && !Object.is(now, $first.get(name))) $owed.set(name, now);
         else $owed.delete(name);
       } catch { /* it can't be read now, and waits on */ }
     }

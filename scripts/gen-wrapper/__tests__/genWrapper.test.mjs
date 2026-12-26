@@ -478,6 +478,21 @@ describe('a property that is left out again (React)', () => {
     expect(element).toMatchObject({ min: 0, value: 85 });
   });
 
+  it.each([['min', 'value'], ['value', 'min']].flatMap((names) => [[{ min: 80 }, {}], [{ min: 80 }, { min: 70 }, {}], [{}]].flatMap((steps) => [[], [{ min: 70 }]].map((before) => [names, before, steps]))))(
+    'leaves a value that a listener sets while another property is written: %j, after %j, in %j', (names, before, steps) => {
+      const at = { min: 0, value: 50 };
+      let listener = () => {};
+      const element = {
+        get min() { return at.min; }, set min(next) { at.min = next; at.value = Math.max(at.value, next); listener(); },
+        get value() { return at.value; }, set value(next) { at.value = Math.max(at.min, next); },
+      };
+      const draw = component(element, names);
+      for (const props of [{ min: 60, value: 70 }, { min: 60 }, ...before]) draw(props);
+      listener = () => { listener = () => {}; element.value = 85; };
+      for (const props of steps) draw(props);
+      expect(at).toEqual({ min: 0, value: 85 });
+    });
+
   it('writes a first value back once when it was given again in between', () => {
     const element = limited();
     const draw = component(element, ['min', 'value']);
