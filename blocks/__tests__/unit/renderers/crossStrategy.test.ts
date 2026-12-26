@@ -6,6 +6,8 @@
  * bind-text) — pinned so the compiler flags it instead of silently corrupting.
  */
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { transformSync } from 'esbuild';
 import ts from 'typescript';
 import { lower, lift } from '../../../renderers/jsx/render-strategy/crossStrategy';
@@ -30,6 +32,29 @@ const expectSteady = (source: (length: number) => string, length: number) => {
   }
   if (most >= 50) expect(most / least, `${most} ms, and ${least} ms for a quarter of it`).toBeLessThan(8);
 };
+
+it('backlog acceptance mappings cover every source row and boundary', () => {
+  const readCard = (name: string) => readFileSync(new URL(`../../../../backlog/${name}.md`, import.meta.url), 'utf8');
+  const sources = readCard('xk4c7r9-jsx-converter-sources-it-still-converts-wrongly-without-a-word');
+  const gate = readCard('xj8s4q2-gate-jsx-converter-changes-with-scoped-mutation-checks');
+  const ids = (prefix: string, count: number) => Array.from({ length: count }, (_, at) => `${prefix}${String(at + 1).padStart(2, '0')}`);
+  const countRows = (section: string) => section.split('\n').filter((line) => line.startsWith('| ') && !line.startsWith('| Input')).length;
+  const liftRows = countRows(sources.split('## `lift`')[1].split('## `lower`')[0]);
+  const lowerRows = countRows(sources.split('## `lower`')[1].split('## Done when')[0]);
+  const files: Record<string, string> = {
+    'converter-tests': 'we:blocks/__tests__/unit/renderers/crossStrategy.test.ts',
+    'gate-tests': 'we:scripts/operations/__tests__/converter-mutation-gate.test.mjs',
+  };
+  for (const [card, expected] of [[sources, [...ids('L', liftRows), ...ids('D', lowerRows), ...ids('G', 5), ...ids('R', 14)]], [gate, ids('M', 10)]] as const) {
+    const rows = card.split('\n').filter((line) => /^\| [LDGRM]\d+ \|/.test(line)).map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()));
+    expect(rows.map(([id]) => id)).toEqual(expected);
+    for (const [id, file, name, assertion] of rows) {
+      expect(files[file], id).toMatch(/^we:.+\.test\.(?:ts|mjs)$/);
+      expect(name.length, id).toBeGreaterThan(0);
+      expect(assertion.length, id).toBeGreaterThan(0);
+    }
+  }
+});
 
 describe('lower — vdom JSX → declarative-static', () => {
   it('lowers .map() to a for-each template, preserving the alias', () => {
@@ -83,7 +108,7 @@ describe('lift — declarative-static → vdom JSX', () => {
   it.each(['-1', '-1.5', '-0', '-0.5', '-.5', '-1e-3', '-1E+3', '-0x1f', '-0b10', '-0o7',
     '+1', '+1.5', '+0', '+.5', '+1e-3', '+0x1f', '+0b10', '+0o7', '1', '1.5', '.5', '1e-3'].flatMap((value) => [
     [`<b>{{${value}}}</b>`, `<b>{${value}}</b>`, false],
-    [`<template is="if" condition="${value}"><b>x</b></template>`, `{${value} && <b>x</b>}`, false],
+    [`<template is="if" condition="${value}"><b>x</b></template>`, `{${value} ? <b>x</b> : null}`, false],
     [`<template is="resource" from="${value}" />`, `<Suspense>{use(${value})}</Suspense>`, false],
     [`<b bind-text="${value}"></b>`, `<b>{${value}}</b>`, true],
   ] as const))('lifts direct signed numeric literals in %s', (source, code, bindText) => {
@@ -197,14 +222,14 @@ describe('lift — declarative-static → vdom JSX', () => {
 
   it('keeps a loop that stays inside a condition, whether that one lifts or stays', () => {
     const loop = '<template type="for-each" items="a..b as u"><b>{{@u.x}}</b></template>';
-    expect(lift(`<template is="if" condition="ok">${loop}</template>`).code).toBe(`{ok && ${loop}}`);
+    expect(lift(`<template is="if" condition="ok">${loop}</template>`).code).toBe(`{ok ? ${loop} : null}`);
     const outer = `<template is="if" condition="@a..b">${loop}</template>`;
     expect(lift(outer).code).toBe(outer);
   });
 
   it('puts a fragment around a body that is no element', () => {
     expect(lift('<template is="if" condition="ok"><template type="for-each" items="users as user">{{@user.name}}, </template></template>').code)
-      .toBe('{ok && <>{users.map(user => <>{user.name},</>)}</>}');
+      .toBe('{ok ? <>{users.map(user => <>{user.name},{" "}</>)}</> : null}');
   });
 
   it.each([
@@ -254,7 +279,7 @@ describe('lift — declarative-static → vdom JSX', () => {
       const page = `<p>${first}${loops[0]}${second}${loops[1]}${first}${loops[2]}${second}</p>`;
       expect(lift(page).code).toBe(page);
       expect(lift(`<template is="if" condition="ok"><p>${first}${loops[0]}${second}${loops[1]}</p></template>`).code)
-        .toBe(`{ok && ${asOne(`<p>${first}${loops[0]}${second}${loops[1]}</p>`)}}`);
+        .toBe(`{ok ? ${asOne(`<p>${first}${loops[0]}${second}${loops[1]}</p>`)} : null}`);
     }
   });
 
@@ -286,11 +311,11 @@ describe('lift — declarative-static → vdom JSX', () => {
   it.each(['import.meta.env.MODE', 'import.meta', 'super.title', 'super.title.length', 'new.target', 'new.target.name'])('lifts %s, which JavaScript reads as one value', (value) => {
     expect(lift(`<b>{{${value}}}</b>`)).toMatchObject({ code: `<b>{${value}}</b>`, diagnostics: [] });
     expect(lift(`<b bind-text="${value}"></b>`).code).toBe(`<b>{${value}}</b>`);
-    expect(lift(`<template is="if" condition="!${value}"><b></b></template>`).code).toBe(`{!${value} && <b></b>}`);
+    expect(lift(`<template is="if" condition="!${value}"><b></b></template>`).code).toBe(`{!${value} ? <b></b> : null}`);
     expect(lift(`<template is="for-each" items="${value}" item="row"><b></b></template>`).code).toBe(`{${value}.map(row => <b></b>)}`);
   });
 
-  it.each(['{import.meta.env.DEV && <b>x</b>}', '<p>{import.meta.env.MODE}</p>', '{import.meta.rows.map(row => <b>x</b>)}'])('gives %s back after lower and lift', (jsx) => {
+  it.each(['{import.meta.env.DEV ? <b>x</b> : null}', '<p>{import.meta.env.MODE}</p>', '{import.meta.rows.map(row => <b>x</b>)}'])('gives %s back after lower and lift', (jsx) => {
     expect(lift(lower(jsx).code).code).toBe(jsx);
   });
 
@@ -320,7 +345,7 @@ describe('lift — declarative-static → vdom JSX', () => {
 
   it('lifts a loop inside a loop, and what follows it', () => {
     expect(lift('<template type="for-each" items="users as user" key="id"><p><template type="for-each" items="@user.posts as post"><i>{{@post.first-line}} {{@user.name}}</i></template><template is="if" condition="@user.ok"><b>{{@user.name}}</b></template></p></template>')).toEqual({
-      code: '{users.map(user => <p key={user.id}>{user.posts.map(post => <i>{post["first-line"]} {user.name}</i>)}{user.ok && <b>{user.name}</b>}</p>)}',
+      code: '{users.map(user => <p key={user.id}>{user.posts.map(post => <i>{post["first-line"]} {user.name}</i>)}{user.ok ? <b>{user.name}</b> : null}</p>)}',
       lossy: false, diagnostics: [],
     });
   });
@@ -343,7 +368,7 @@ describe('lift — declarative-static → vdom JSX', () => {
     expect(lift('<p>{{@state.title}}</p><template type="for-each" items="@state.users as user"><b>{{@state.title}} {{ title }} {{@user.name}}</b></template>').code)
       .toBe('<p>{state.title}</p>{state.users.map(user => <b>{state.title} {title} {user.name}</b>)}');
     expect(lift('<template is="if" condition="! @state.open"><b bind-text="@state.title"></b></template>').code)
-      .toBe('{!state.open && <b>{state.title}</b>}');
+      .toBe('{!state.open ? <b>{state.title}</b> : null}');
   });
 
   it('writes a step that is no JavaScript name in brackets', () => {
@@ -424,7 +449,7 @@ describe('lift — declarative-static → vdom JSX', () => {
 
   it('keeps a loop that only reads a page value with a similar name', () => {
     expect(lift('<template type="for-each" items="users"><b><template is="if" condition=" ! a.b-item"><i></i></template></b></template>').code)
-      .toBe('{users.map(item => <b>{!a["b-item"] && <i></i>}</b>)}');
+      .toBe('{users.map(item => <b>{!a["b-item"] ? <i></i> : null}</b>)}');
     expect(lift('<template type="for-each" items="users as user"><b>{{username}} {{users.length}}</b></template>').code)
       .toContain('users.map(user =>');
   });
@@ -471,8 +496,8 @@ describe('lift — declarative-static → vdom JSX', () => {
   it.each(['\uE000', '\uE0000\uE000', '\uE000\uE001', '\uE0000\uE001'])('leaves a character for private use where it stands: %j', (sign) => {
     const loop = '<template type="for-each" items="users.slice(0)"><i></i></template>';
     expect(lift(`<p>${sign}</p>${loop}`).code).toBe(`<p>${sign}</p>${loop}`);
-    expect(lift(`<template is="if" condition="ok">${sign}</template>`).code).toBe(`{ok && <>${sign}</>}`);
-    expect(lift(`<template is="if" condition="ok">${loop}</template>${sign}`).code).toBe(`{ok && ${loop}}${sign}`);
+    expect(lift(`<template is="if" condition="ok">${sign}</template>`).code).toBe(`{ok ? <>${sign}</> : null}`);
+    expect(lift(`<template is="if" condition="ok">${loop}</template>${sign}`).code).toBe(`{ok ? ${loop} : null}${sign}`);
   });
 
   it('keeps eleven distinct loops in place with a digit after every loop', () => {
@@ -537,9 +562,9 @@ describe('lift — declarative-static → vdom JSX', () => {
     );
   });
 
-  it('lifts an if template back to logical-and', () => {
+  it('lifts an if template to a choice with a null false branch', () => {
     const out = lift(`<template is="if" condition="loggedIn"><span>Hi</span></template>`);
-    expect(norm(out.code)).toBe(`{loggedIn && <span>Hi</span>}`);
+    expect(norm(out.code)).toBe(`{loggedIn ? <span>Hi</span> : null}`);
   });
 
   it('lifts a string behavior back to a named handler', () => {
@@ -711,8 +736,46 @@ describe('the lifted JSX shows what the templates say', () => {
 
   it('renders every row of a loop whose body is only an if', () => {
     const out = lift('<template type="for-each" items="rows as r"><template is="if" condition="@r.ok"><i>x</i></template></template>');
-    expect(out).toEqual({ code: '{rows.map(r => <>{r.ok && <i>x</i>}</>)}', lossy: false, diagnostics: [] });
+    expect(out).toEqual({ code: '{rows.map(r => <>{r.ok ? <i>x</i> : null}</>)}', lossy: false, diagnostics: [] });
     expect(show(out.code)).toBe('<i>x</i>');
+  });
+
+  it.each(['', ' as item'])('preserves separators in default-named loop bodies: %s', (alias) => {
+    for (const [body, expected] of [
+      ['{{@item.name}} ', 'row 1 row 2 '],
+      [' {{@item.name}}', ' row 1 row 2'],
+      ['\t{{@item.name}}\r\n', '\trow 1\r\n\trow 2\r\n'],
+      ['\u00a0{{@item.name}}\u2028\u2029', '\u00a0row 1\u2028\u2029\u00a0row 2\u2028\u2029'],
+      [' \t\n', ' \t\n \t\n'],
+      ['<b>{{@item.name}}</b> ', '<b>row 1</b> <b>row 2</b> '],
+    ]) {
+      const out = lift(`<template type="for-each" items="rows${alias}">${body}</template>`);
+      expect(out.diagnostics).toEqual([]);
+      expect(show(out.code), out.code).toBe(expected);
+    }
+  });
+
+  it('preserves boundary whitespace in older loops and if bodies', () => {
+    const loop = lift('<template is="for-each" items="rows" item="r"> {{r.name}} </template>');
+    expect(loop.diagnostics).toEqual([]);
+    expect(show(loop.code)).toBe(' row 1  row 2 ');
+    const conditional = lift('<template is="if" condition="ok"> <b>x</b>\n</template>');
+    expect(conditional.diagnostics).toEqual([]);
+    expect(show(conditional.code)).toBe(' <b>x</b>\n');
+    const resource = lift('<template is="resource" from="load">\t<b>x</b>\r\n</template>');
+    expect(resource.diagnostics).toEqual([]);
+    expect(show(resource.code)).toBe('<wait>load 0\t<b>x</b>\r\n</wait>');
+  });
+
+  it.each(['type="for-each" items="rows"', 'type="for-each" items="rows as r"', 'is="for-each" items="rows" item="r"'])('leaves keyed bodies with boundary whitespace and a diagnostic: %s', (directive) => {
+    const source = `<template ${directive} key="id"> <b>x</b> </template>`;
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'key-without-element' }] });
+  });
+
+  it.each(['0', '-0', 'NaN', '0 / 0', 'two - 2'])('false numeric template conditions render no text: %s', (condition) => {
+    const out = lift(`<template is="if" condition="${condition}"><b>x</b></template>`);
+    expect(out.diagnostics).toEqual([]);
+    expect(show(out.code)).toBe('');
   });
 
   it.each([
@@ -726,7 +789,7 @@ describe('the lifted JSX shows what the templates say', () => {
   });
 
   it.each(['rows?.length', 'two === 2', 'two !== 1', 'two <= 2', '(ok || no)', 'both(no || ok, 1)', 'rows[no ? 1 : 0].ok', '`a || b`', "name === 'a, b'"])('puts no brackets around the condition %s', (condition) => {
-    expect(lift(`<template is="if" condition="${condition}"><b>x</b></template>`).code).toBe(`{${condition} && <b>x</b>}`);
+    expect(lift(`<template is="if" condition="${condition}"><b>x</b></template>`).code).toBe(`{${condition} ? <b>x</b> : null}`);
   });
 
   it.each(['no || ok && <b>x</b>', 'ok || ok && <b>x</b>'])('{%s} comes back as it was', (expression) => {
@@ -743,19 +806,19 @@ describe('the lifted JSX shows what the templates say', () => {
 
   it('lifts what is in a template that is no directive, and leaves an if without an end', () => {
     expect(lift('<template is="resource" from="load"><template slot="error"><template is="if" condition="ok"><b>x</b></template></template></template>').code)
-      .toBe('<Suspense>{use(load)}<template slot="error">{ok && <b>x</b>}</template></Suspense>');
+      .toBe('<Suspense>{use(load)}<template slot="error">{ok ? <b>x</b> : null}</template></Suspense>');
     expect(lift('<template is="if" condition="ok"><p>{{name}}</p><template is="if" condition="no"><b>x</b></template>').code)
-      .toBe('<template is="if" condition="ok"><p>{name}</p>{no && <b>x</b>}');
+      .toBe('<template is="if" condition="ok"><p>{name}</p>{no ? <b>x</b> : null}');
   });
 
   it.each(['<p>a</p><p>b</p>', '<p>a</p>b', '<p/><i/>', '<p><p></p></p><p></p>', '<br><br>', '<a.b></a.b><a.b></a.b>', '<p title="</p>"></p>x'])('puts %s in a fragment, and a key nowhere', (body) => {
-    expect(lift(`<template is="if" condition="ok">${body}</template>`).code).toBe(`{ok && <>${body}</>}`);
+    expect(lift(`<template is="if" condition="ok">${body}</template>`).code).toBe(`{ok ? <>${body}</> : null}`);
     const keyed = `<template type="for-each" items="rows as r" key="id">${body}</template>`;
     expect(lift(keyed)).toMatchObject({ code: keyed, diagnostics: [{ rule: 'key-without-element' }] });
   });
 
-  it.each(['<p><p>a</p></p>', '<p/>', '<br>', '<x-row a="1>2"><b></b></x-row>', '<p title="a/>b">x</p>', '<a.b><a.b/></a.b>', "<p title='</p>'></p>"])('puts no fragment around %s', (body) => {
-    expect(lift(`<template is="if" condition="ok"> ${body}\n</template>`).code).toBe(`{ok && ${body}}`);
+  it.each(['<p><p>a</p></p>', '<p/>', '<br>', '<x-row a="1>2"><b></b></x-row>', '<p title="a/>b">x</p>', '<a.b><a.b/></a.b>', "<p title='</p>'></p>"])('wraps %s and its boundary whitespace in a fragment', (body) => {
+    expect(lift(`<template is="if" condition="ok"> ${body}\n</template>`).code).toBe(`{ok ? <>{" "}${body}{"\\n"}</> : null}`);
   });
 
   it.each(['format(\\u0069tem)', 'format(\\u{69}tem)', 'ite\\u006D + 1', "'a' + \\u0069tem", '`${\\u0069tem}`'])('leaves a loop whose body reads a name with a backslash in it: %s', (text) => {
@@ -774,15 +837,15 @@ describe('the lifted JSX shows what the templates say', () => {
   const IN_ATTRIBUTES = ['<template>', '</template>', '<template is="if">'.replaceAll('"', ''), '</p>', '<p>', '<p', 'a > b', "it's"];
   it.each(IN_ATTRIBUTES)('counts %s in an attribute for text', (text) => {
     const body = `<p title="${text}">x</p>`;
-    expect(lift(`<template is="if" condition="ok">${body}</template><i></i>`)).toEqual({ code: `{ok && ${body}}<i></i>`, lossy: false, diagnostics: [] });
+    expect(lift(`<template is="if" condition="ok">${body}</template><i></i>`)).toEqual({ code: `{ok ? ${body} : null}<i></i>`, lossy: false, diagnostics: [] });
     expect(lift(`<template is="resource" from="load"><input title="${text}"/>${body}</template>`)).toEqual({ code: `<Suspense>{use(load)}<input title="${text}"/>${body}</Suspense>`, lossy: false, diagnostics: [] });
     expect(lift(`<template type="for-each" items="rows as r" key="id"><p><x-row title="${text}">{{@r.name}}</x-row></p></template>`))
       .toEqual({ code: `{rows.map(r => <p key={r.id}><x-row title="${text}">{r.name}</x-row></p>)}`, lossy: false, diagnostics: [] });
-    expect(lift(`<x-row title="${text}"><template is="if" condition="ok">${body}${body}</template></x-row>`).code).toBe(`<x-row title="${text}">{ok && <>${body}${body}</>}</x-row>`);
+    expect(lift(`<x-row title="${text}"><template is="if" condition="ok">${body}${body}</template></x-row>`).code).toBe(`<x-row title="${text}">{ok ? <>${body}${body}</> : null}</x-row>`);
   });
 
   it.each(['<p <', 'a <b ', '<p title=', '<3 '])('lifts what comes after a tag that has no end: %s', (before) => {
-    expect(lift(`${before}<template is="if" condition="ok"><b>x</b></template>`).code).toBe(`${before}{ok && <b>x</b>}`);
+    expect(lift(`${before}<template is="if" condition="ok"><b>x</b></template>`).code).toBe(`${before}{ok ? <b>x</b> : null}`);
   });
 
   it('names a loop with a "<" outside of quotes, and leaves it', () => {
@@ -833,7 +896,7 @@ describe('round trip: lower, then lift, gives JSX with the same value', () => {
   const CONDITIONS = ['ok', '!ok', 'no', 'users.length', 'users.length-1', '!users.length-1', 'n-3', 'n - 3', 'n-m > 2', '1', '0', '1e-3', '!1e-3', 'n-1e-3', "up('x-y')", 'users[n-2]', '!no', '-n'];
   it.each(CONDITIONS.flatMap((condition) => [`{${condition} && <b>x</b>}`, `{${condition} ? <b>x</b> : null}`]))('%s', (source) => {
     const { code } = lift(lower(source).code);
-    const [, back] = /^\{([\s\S]*) && <b>x<\/b>\}$/.exec(code) ?? [code, 'undefined'];
+    const [, back] = /^\{([\s\S]*) \? <b>x<\/b> : null\}$/.exec(code) ?? [code, 'undefined'];
     const [, condition] = /^\{([\s\S]*?) (?:&&|\?) /.exec(source)!;
     expect(value(back)).toEqual(value(condition));
   });
@@ -874,6 +937,23 @@ describe('a value is read as JavaScript reads it', () => {
   it.each(['a b', 'name | upper', 'a & b', 'a = 1', 'a += 1', 'a++', 'a--b', 'a ** b', 'a ?? b || c', 'a, b', 'f(', "it's", '`${a`', "'\\x1'", 'x => { y }', '({a, a}) => a', 'a /* b */', 'a // b', '/a/.test(b)', 'class', 'new a', 'a?.', 'f`x`', '@a | b', 'f(@a..b)', 'f(@class)', 'f(@1st)', '@a.b-c + @d', '@rows.length-1 > 0', '@r.two-(1)', 'xs.map(x => @x.y)', 'xs.map(({x}) => ys.map(y => @x))', '10.a', '3in b', '...a', ''])(
     'leaves {{%s}}, which it does not read, and says why', (text) => stays(`<b>{{${text}}}</b>`, ['no-javascript-name']));
 
+  it.each(['__proto__', "'__proto__'", String.raw`'\u005f_proto__'`, String.raw`'\x5f_proto__'`, String.raw`'\u{5f}_proto__'`])('leaves prototype-setting object keys with a diagnostic: %s', (key) => {
+    const value = `f({ ${key}: a })`;
+    stays(`<b>{{${value}}}</b>`, ['no-javascript-name']);
+    stays(`<b bind-text="${value}"></b>`, ['no-javascript-name']);
+    stays(`<template is="if" condition="${value}"><b>x</b></template>`, ['no-javascript-name']);
+  });
+
+  it('leaves double-quoted and duplicate escaped prototype keys with a diagnostic', () => {
+    for (const value of [String.raw`f({ "__proto__": a })`, String.raw`f({ "\u005f_proto__": a, '\x5f_proto__': b })`]) {
+      stays(`<b>{{${value}}}</b>`, ['no-javascript-name']);
+    }
+  });
+
+  it.each(['\n', '\r', '\r\n', '\u2028', '\u2029'])('leaves a line break before an arrow with a diagnostic: %j', (newline) => {
+    stays(`<b>{{xs.map(x${newline}=> x)}}</b>`, ['no-javascript-name']);
+  });
+
   it.each([['format(@user.name)', 'format(user.name)'], ['@a.b + @d', 'a.b + d'], ['typeof@a', 'typeof a'], ['a in@b', 'a in b'], ['void@a.b', 'void a.b'], ['xs.map(x => @a.x + x)', 'xs.map(x => a.x + x)'], ['f(xs.map(x => x), @x)', 'f(xs.map(x => x), x)'], ['@a.b-c', 'a["b-c"]'], ['`${@item.x}`', '`${item.x}`'], ['xs.map((x, {y}) => x + y)', undefined], ['new Date(@at).getTime()', 'new Date(at).getTime()'],
     ['a?.[0]?.(b)', undefined], ['typeof a === "b"', undefined], ['[...a, 1]', undefined], ['café + 1', undefined], ['import.meta.env ?? a', undefined], ["'a | b'", undefined]])('lifts {{%s}}', (text, js = text) => {
     expect(lift(`<b>{{ ${text} }}</b>`)).toEqual({ code: `<b>{${js}}</b>`, lossy: false, diagnostics: [] });
@@ -885,8 +965,8 @@ describe('a value is read as JavaScript reads it', () => {
   });
 
   it('puts brackets around a condition with a "||" after a text with a quote in it', () => {
-    expect(lift(`<template is="if" condition="a === '\\'' || b"><b>x</b></template>`).code).toBe(`{(a === '\\'' || b) && <b>x</b>}`);
-    expect(lift(`<template is="if" condition="(a || b) && c"><b>x</b></template>`).code).toBe('{(a || b) && c && <b>x</b>}');
+    expect(lift(`<template is="if" condition="a === '\\'' || b"><b>x</b></template>`).code).toBe(`{(a === '\\'' || b) ? <b>x</b> : null}`);
+    expect(lift(`<template is="if" condition="(a || b) && c"><b>x</b></template>`).code).toBe('{(a || b) && c ? <b>x</b> : null}');
   });
 
   it('lowers a number with a sign as it is, and puts spaces around a minus between two values', () => {
@@ -942,7 +1022,7 @@ describe('a tag is read as a whole', () => {
   it.each(['data-n={1 < 2}', 'data-n={two > 1}', 'onClick={() => two < 3}', 'title={`<template>`}', "title={'}'}", 'style={{ a: { b: 1 } }}', "title={f({ a: '{' })}", "title={'\\'}'}", "title='<template>'"])('steps over %s', (attribute) => {
     for (const written of [`${attribute} title="<template>"`, `title="</template>" ${attribute}`, `title="</p>" ${attribute}`]) {
       const body = `<p ${written}>x</p>`;
-      expect(lift(`<template is="if" condition="ok">${body}</template>{{a}}`)).toEqual({ code: `{ok && ${body}}{a}`, lossy: false, diagnostics: [] });
+      expect(lift(`<template is="if" condition="ok">${body}</template>{{a}}`)).toEqual({ code: `{ok ? ${body} : null}{a}`, lossy: false, diagnostics: [] });
       expect(lift(`<template type="for-each" items="rows" key="id">${body}</template>`).code).toBe(`{rows.map(item => <p key={item.id} ${written}>x</p>)}`);
     }
   });
@@ -956,7 +1036,7 @@ describe('a tag is read as a whole', () => {
   it.each([['/["]/', 'x'], ["/[']/", 'x'], ['<i>5" x</i>', 'x'], ["/* don't */ 1", 'x']])('converts what comes after a lone quote in the braces %s', (value) => {
     const page = (condition: string, handler: string, text: string) => `<p a={${value}}>x</p>${condition}<b ${handler}>${text}</b>`;
     expect(lift(page('<template is="if" condition="ok"><b>x</b></template>', 'on:click="f($event)"', '{{q}}'))).toEqual({
-      code: page('{ok && <b>x</b>}', 'onclick={f}', '{q}'), lossy: false, diagnostics: [],
+      code: page('{ok ? <b>x</b> : null}', 'onclick={f}', '{q}'), lossy: false, diagnostics: [],
     });
   });
 
@@ -1233,6 +1313,10 @@ describe('a tag is read as a whole', () => {
     ['escaped quotes with an end', (n) => `${'<p a={\\"'.repeat(n)}"`, 16_000],
     ['escaped quotes in templates with an end', (n) => `${'<template a={\\"'.repeat(n)}"`, 16_000],
     ['many escaped quotes in one text', (n) => `<p a={"${'\\"'.repeat(n)}}>`, 40_000],
+    ['escaped quotes in {{ }} in a loop', (n) => `<template type="for-each" items="rows"><b>{{ '${"\\'".repeat(n)} }}</b></template>`, 40_000],
+    ['escaped quotes in bind-text in a loop', (n) => `<template type="for-each" items="rows"><b bind-text="'${"\\'".repeat(n)}"></b></template>`, 40_000],
+    ['interior whitespace before text in a loop', (n) => `<template type="for-each" items="rows"><b/>${' '.repeat(n)}x</template>`, 70_000],
+    ['interior whitespace before text in a resource', (n) => `<template is="resource" from="load"><b/>${' '.repeat(n)}x</template>`, 70_000],
     ['a condition with many blanks', (n) => `<template is="if" condition="a${' '.repeat(n)}b"></template>`, 70_000],
     ['a list with many blanks', (n) => `<template type="for-each" items="a${' '.repeat(n)}b"></template>`, 70_000],
     ['an odd number of double quotes', (n) => '<p a="'.repeat(n + 1), 20_000],
@@ -1311,7 +1395,7 @@ describe('random sources', () => {
 
   /** Every template that `makePart` made, with its body and its end tag. */
   const templates: string[] = [];
-  /** An `if` is written as `{COND && BODY}`, so a condition that is `0` shows. */
+  /** Template truthiness: every false condition renders nothing, including 0 and NaN. */
   const makePart = (random: Random, names: string[], depth: number): Part => {
     const path = () => {
       const alias = names.length && random.chance(0.6) ? `@${random.one(names)}.` : random.one(['', '', '@', 'item.', '@user.']);
@@ -1348,11 +1432,11 @@ describe('random sources', () => {
       () => element(inside()),
       () => {
         const [own, body] = [`${random.one(['', '!'])}${path()}`, inside()];
-        return { html: `<template is="if" condition="${own}">${body.html}</template>`, shows: (rows) => (read(own, rows) ? body.shows(rows) : shown(read(own, rows))) };
+        return { html: `<template is="if" condition="${own}">${body.html}</template>`, shows: (rows) => (read(own, rows) ? body.shows(rows) : '') };
       },
       () => {
         const [own, body] = [value(2), inside()];
-        return { html: `<template is="if" condition="${own}">${body.html}</template>`, shows: (rows) => (read(own, rows) ? body.shows(rows) : shown(read(own, rows))) };
+        return { html: `<template is="if" condition="${own}">${body.html}</template>`, shows: (rows) => (read(own, rows) ? body.shows(rows) : '') };
       },
       () => {
         const body = inside();
@@ -1360,7 +1444,9 @@ describe('random sources', () => {
       },
       ...Array.from({ length: 3 }, () => () => {
         const [alias, from, key] = [random.one(ALIASES), names.length && random.chance(0.7) ? `@${random.one(names)}.` : random.one(['', '@', 'item.']), random.chance(0.4)];
-        const body = key ? element(inside([...names, alias])) : inside([...names, alias]);
+        const inner = key ? element(inside([...names, alias])) : inside([...names, alias]);
+        const [before, after] = key ? ['', ''] : [random.one(['', '', ' ', '\t', '\n']), random.one(['', '', ' ', '\r\n'])];
+        const body: Part = { html: before + inner.html + after, shows: (rows) => before + inner.shows(rows) + after };
         const list = (rows: Record<string, unknown>) => read(`${from}rows`, rows) as { id: number }[];
         return {
           html: `<template type="for-each" items="${from}rows as ${alias}"${key ? ' key="id"' : ''}>${body.html}</template>`,
@@ -1420,7 +1506,7 @@ describe('random sources', () => {
 
   it('lift beside lone quotes in braces: each part comes out as it does alone, or there is a word on it', () => {
     const VALUES = ["/'/", '/["]/', "/* don't */ 1", '<i>5" x</i>', "<i>don't</i>", "'}'", '"}"', '`"`', "'a'", 'x', '1 > 0', '() => 1', '<i/>'];
-    const TEXTS = [['x={{q}}', 'x={q}'], ['{{q}}', '{q}'], ['={{q}}=', '={q}='], ['x', 'x'], ['}', '}'], ['{', '{'], ["don't", "don't"], ['5"', '5"'], ['<b on:click="f($event)">x</b>', '<b onclick={f}>x</b>'], ['<template is="if" condition="ok"><b>x</b></template>', '{ok && <b>x</b>}'],
+    const TEXTS = [['x={{q}}', 'x={q}'], ['{{q}}', '{q}'], ['={{q}}=', '={q}='], ['x', 'x'], ['}', '}'], ['{', '{'], ["don't", "don't"], ['5"', '5"'], ['<b on:click="f($event)">x</b>', '<b onclick={f}>x</b>'], ['<template is="if" condition="ok"><b>x</b></template>', '{ok ? <b>x</b> : null}'],
       ['<template type="for-each" items="rows"><b>{{@item.id}}</b></template>', '{rows.map(item => <b>{item.id}</b>)}'],
       // Converted without a word, the page's `item` would be the row.
       ...['<b a={() => item.save()}/>', '<b {...item}>{{q}}</b>'].map((body) => Array(2).fill(`<template type="for-each" items="rows">${body}</template>`) as string[])];
@@ -1494,7 +1580,7 @@ describe('random sources', () => {
   }, 600_000);
 
   it('a text that is lifted is one expression in JavaScript', () => {
-    const PARTS = ['a', 'b', 'x.y', 'this', 'null', 'typeof ', 'new ', 'import', '.meta', ' in ', 'async ', 'await ', 'class', 'let', '1', '0', '3', '.5', '1.', 'e', 'n', '_', "'s'", "'", '\\', '`', '${', '{', '}', '(', ')', '[', ']', ',', ':', '?', '?.', '.', '...', '=>', '=', '==',
+    const PARTS = ['a', 'b', 'x.y', '__proto__: ', 'this', 'null', 'typeof ', 'new ', 'import', '.meta', ' in ', 'async ', 'await ', 'class', 'let', '1', '0', '3', '.5', '1.', 'e', 'n', '_', "'s'", "'", '\\', '`', '${', '{', '}', '(', ')', '[', ']', ',', ':', '?', '?.', '.', '...', '=>', '=', '==',
       '!', '~', '+', '-', '--', '++', '*', '/', '//', '/*', '*/', '%', '<', '>', '&&', '||', '??', '&', '|', ' ', ' ', '\n', '@a', '@a.b-c', ';'];
     let lifted = 0;
     for (let seed = 1; seed <= ROUNDS * 6; seed++) {
@@ -1523,7 +1609,7 @@ describe('random sources', () => {
       if (/[{}]/.test(text)) continue;
       let expected: unknown;
       try { expected = valueOf(text, {}); } catch { continue; }
-      for (const [source, read] of [[`<p>{${text}}</p>`, /^<p>\{([\s\S]*)\}<\/p>$/], [`{${text} && <b>x</b>}`, /^\{([\s\S]*) && <b>x<\/b>\}$/], [`{${text} && <b class={c}>x</b>}`, /^\{([\s\S]*) && <b class=\{c\}>x<\/b>\}$/], [`{(${text}) ? <b>x</b> : null}`, /^\{([\s\S]*) && <b>x<\/b>\}$/]] as const) {
+      for (const [source, read] of [[`<p>{${text}}</p>`, /^<p>\{([\s\S]*)\}<\/p>$/], [`{${text} && <b>x</b>}`, /^\{([\s\S]*) \? <b>x<\/b> : null\}$/], [`{${text} && <b class={c}>x</b>}`, /^\{([\s\S]*) \? <b class=\{c\}>x<\/b> : null\}$/], [`{(${text}) ? <b>x</b> : null}`, /^\{([\s\S]*) \? <b>x<\/b> : null\}$/]] as const) {
         // `lower` finds no condition with a `?` in it; that is for card xk4c7r9.
         if (source.includes('class=') && text.includes('?')) continue;
         const lowered = lower(source);

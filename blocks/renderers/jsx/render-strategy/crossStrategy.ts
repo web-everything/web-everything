@@ -29,7 +29,7 @@
  *  - `lower` is pattern-based, like `jsxToHtml`, and targets the canonical shapes above. `lift` reads the source once, tag by
  *    tag, and every value with a small reader of JavaScript (`readExpression`). What that reader doesn't know stays as it is,
  *    with a diagnostic. A real parser would come along into every page that uses the renderer.
- *  - `{COND && BODY}` shows a COND that is `0` or `NaN`, which the directive doesn't. Both spellings are the correspondence above.
+ *  - `lift` writes `{COND ? BODY : null}` so false numeric conditions render nothing, as the directive requires.
  *  - `.map` / `&&` bodies are single elements (possibly nested); comma/await/complex expressions
  *    in the iterable or condition are out of scope.
  *  - Interpolation is converted in TEXT position (`>{x}<`); attribute expressions (`class={x}`)
@@ -241,7 +241,8 @@ function readExpression(text: string): Expression | null {
     const name = literal === undefined ? word() : undefined;
     if (literal === undefined && name === undefined) fail();
     // `__proto__: x` may stand only once, and sets something else.
-    if (name === '__proto__' || literal?.includes('__proto__')) fail();
+    // Escaped string keys may spell the same name; leave them rather than decoding JavaScript here.
+    if (name === '__proto__' || literal?.includes('__proto__') || literal?.includes('\\')) fail();
     if (takes(':')) return value();
     if (!isName(name) || VALUES.has(name)) fail();
   };
@@ -671,7 +672,20 @@ function pageNames(text: string): { names: string[]; escaped: boolean } {
   if (OLDER_PATH.test(path)) return { names: path.startsWith('@') ? [] : [path.split('.')[0]], escaped: false };
   // Not what stands in quotes. Where a template literal, a regular expression or a comment may begin outside of them, or a
   // quote is left over, a quote need not begin a text; every word counts then.
-  const unquoted = text.replace(/'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"/g, ' ');
+  const parts: string[] = [];
+  let copied = 0;
+  let closed = true;
+  for (let at = 0; at < text.length; at++) {
+    const quote = text[at];
+    if (quote !== "'" && quote !== '"') continue;
+    const start = at++;
+    while (at < text.length && text[at] !== quote) at += text[at] === '\\' ? 2 : 1;
+    // Count every word if a quote is unclosed; never retry at each escaped quote inside it.
+    if (at >= text.length) { closed = false; break; }
+    parts.push(text.slice(copied, start), ' ');
+    copied = at + 1;
+  }
+  const unquoted = closed ? parts.join('') + text.slice(copied) : text;
   const read = /[`/'"]/.test(unquoted) ? text : unquoted;
   // After a dot only what `...` spreads. JavaScript also reads `\u0061` in a name, as `a`.
   return { names: read.match(/(?<![\w$@])(?<!(?<!\.\.)\.)[A-Za-z_$][\w$]*/g) ?? [], escaped: read.includes('\\u') };
@@ -702,6 +716,16 @@ const hidesPageValue = (body: string, read: Attribute[], alias: string): string 
 
 /** A template in this many others stays as it is: each level takes room on the stack. */
 const DEEPEST = 500;
+
+/** JSX folds or drops literal line breaks; explicit strings retain the exact boundary text. */
+const boundaryWhitespace = (body: string): string => {
+  let [from, to] = [0, body.length];
+  while (from < to && /\s/.test(body[from])) from++;
+  while (to > from && /\s/.test(body[to - 1])) to--;
+  const before = from ? `{${JSON.stringify(body.slice(0, from))}}` : '';
+  const after = to < body.length ? `{${JSON.stringify(body.slice(to))}}` : '';
+  return before + body.slice(from, to) + after;
+};
 
 /** The resource spelling that emits the page's `use` and `Suspense` names. */
 const RESOURCE = /^<template\s+is="resource"\s+from="([^"]+)"\s*\/?>$/;
@@ -855,16 +879,13 @@ class Lift {
 
   /** The one element that a template holds, if it holds one and nothing beside it. */
   private onlyElement(template: number): number | undefined {
-    const blank = (index: number) => this.pieces[index].kind === 'text' && !this.written(index).trim();
-    let [first, last] = [template + 1, this.pieces[template].partner! - 1];
-    if (first <= last && blank(first)) first++;
-    if (first <= last && blank(last)) last--;
+    const [first, last] = [template + 1, this.pieces[template].partner! - 1];
     return first <= last && this.pieces[first].kind === 'open' && this.pieces[first].partner === last ? first : undefined;
   }
 
   /** What is in a template, as one value in JavaScript: one element is that, and anything else needs a fragment around it. */
   private asValue(template: number, lifted: string): string {
-    return this.onlyElement(template) !== undefined && !lifted.startsWith('{') ? lifted : `<>${lifted}</>`;
+    return this.onlyElement(template) !== undefined && !lifted.startsWith('{') ? lifted : `<>${boundaryWhitespace(lifted)}</>`;
   }
 
   /**
@@ -982,9 +1003,9 @@ class Lift {
     if (value === undefined) return leave('directive-not-read', `its attributes are not written as this converter reads them; the ${kind} is left as it is.`);
     const read = condition === undefined ? asJavaScript(trimmed(value)) : asCondition(value);
     if (!read) return leave('no-javascript-name', `"${trimmed(value)}" is nothing that JavaScript reads; the ${kind} is left as it is.`);
-    if (condition === undefined) return [liftResource(read.js, lifted()), partner + 1];
-    // `<template is="if" condition="C">BODY</template>` → `{C && BODY}`
-    return [`{${read.loose ? `(${read.js})` : read.js} && ${this.asValue(index, lifted().trim())}}`, partner + 1];
+    if (condition === undefined) return [liftResource(read.js, boundaryWhitespace(lifted())), partner + 1];
+    // A false template condition has no text, including when its value is 0 or NaN.
+    return [`{${read.loose ? `(${read.js})` : read.js} ? ${this.asValue(index, lifted())} : null}`, partner + 1];
   }
 
   /**
@@ -1021,7 +1042,7 @@ class Lift {
       return { rule: 'loop-name-hides-page-value', message: `the body has braces and says "${alias}", and the loop gives that name without saying so; name the row with "as"` };
     }
     const root = this.onlyElement(index);
-    if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted().trim())})}`;
+    if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted())})}`;
     if (root === undefined || this.pieces[root].name === 'template') {
       return { rule: 'key-without-element', message: 'the key has no element to stand on, because the body is not one element' };
     }
@@ -1030,7 +1051,7 @@ class Lift {
     const steps = key.replace(/^@/, '');
     const relative = steps.startsWith(`${alias}.`) ? steps.slice(alias.length + 1) : steps;
     // An element is written as it was up to the end of its name, and the key stands right after that.
-    const [body, name] = [lifted().trim(), `<${this.pieces[root].name}`];
+    const [body, name] = [lifted(), `<${this.pieces[root].name}`];
     return `{${rows}.map(${alias} => ${name} key={${alias + jsSteps(relative.split('.'), '?.')}}${body.slice(name.length)})}`;
   }
 
