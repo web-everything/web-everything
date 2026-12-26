@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi } from 'vitest';
@@ -414,6 +415,22 @@ describe('a property that is left out again (React)', () => {
     element.value = 65;
     draw({});
     expect(element).toMatchObject({ min: 0, value: 65 });
+  });
+
+  it.each([
+    [['min', 'value', 'route'], { route: 'a' }], [['value', 'min', 'route'], { route: 'a' }],
+    [['min', 'value', 'route'], { min: 60, route: 'a' }], [['value', 'min', 'route'], { min: 60, route: 'a' }],
+  ])('leaves a value that has changed and is the same again later: %s, seen with %j', (names, seen) => {
+    const element = limited();
+    const draw = component(element, names);
+    draw({ min: 60, value: 70, route: 'a' });
+    draw({ min: 60, route: 'a' });
+    element.value = 65;
+    draw(seen);
+    expect(element.value).toBe(65);
+    element.value = 60;
+    draw({});
+    expect(element).toMatchObject({ min: 0, value: 60 });
   });
 
   it.each([[['min', 'value']], [['value', 'min']]])('forgets what was held back when it is given again: %s', (names) => {
@@ -986,5 +1003,38 @@ describe('attributes and properties of different names', () => {
       'string | string[]': '[Array, String]', 'string | number': '[String, Number]', '1 | 2 | -3': 'Number', 'bigint | number[]': 'null', 'symbol | string[]': 'null', '10n | string[]': 'null', bigint: 'null',
       'boolean | string': '[String, Boolean]', "false | 'auto' | 0": '[String, Number, Boolean]', 'boolean | Row': 'null', 'true | false': 'Boolean', 'boolean | null': 'Boolean', 'boolean | string[]': 'null', 'boolean | (() => void)': 'null', 'Row | number[]': 'null', 'keyof Row | string[]': 'null', '{ toString(): string }[]': 'Array', '{ constructor: Function }': 'Object', boolean: 'Boolean' };
     for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}, required: false${takes.endsWith(", Boolean]") ? ', default: undefined' : ''} }`);
+  });
+});
+
+describe('the command that writes the wrappers', () => {
+  const here = join(dirname(fileURLToPath(import.meta.url)), '..');
+  /** Runs a copy of it beside a manifest with these names. It stands in `node_modules`, where git doesn't look and `typescript` is found. */
+  const run = (names, look) => {
+    const root = mkdtempSync(join(here, '../../node_modules/.gen-wrapper-'));
+    try {
+      const folder = join(root, 'scripts/gen-wrapper');
+      const written = join(root, 'generated/wrappers/react');
+      for (const path of [folder, written]) mkdirSync(path, { recursive: true });
+      for (const file of ['cli.mjs', 'genWrapper.mjs']) copyFileSync(join(here, file), join(folder, file));
+      writeFileSync(join(written, 'Before.tsx'), '');
+      const declarations = names.map((name, at) => ({ kind: 'class', name, customElement: true, tagName: `view-${at}` }));
+      writeFileSync(join(root, 'custom-elements.json'), JSON.stringify({ modules: [{ path: 'a.js', declarations }] }));
+      const { status, stderr } = spawnSync(process.execPath, [join(folder, 'cli.mjs')], { encoding: 'utf8' });
+      look({ status, stderr, files: readdirSync(written).sort() });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it.each([['left/Shared', 'right/Shared'], ['Shared', 'Shared'], ['Shared', 'shared']])('stops before it writes or removes anything where %s and %s would be one file', (first, second) => {
+    run([first, second], ({ status, stderr, files }) => {
+      expect(status).toBe(1);
+      expect(stderr).toContain(`two declarations would be written to one file: "${first}" and "${second}"`);
+      expect(files).toEqual(['Before.tsx']);
+    });
+  });
+
+  it('writes a file for each name, in its own folder', () => {
+    run(['First', '../../Second'], ({ status, files }) => expect([status, files]).toEqual([0, ['First.tsx', 'Second.tsx']]));
   });
 });

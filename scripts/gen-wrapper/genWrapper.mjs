@@ -463,7 +463,12 @@ ${propEffects}
     // once more what another one has changed or held back meanwhile. (Not what was read late: something was set by then.)
     const $back = [...$had].filter((name) => !$given.has(name)).reverse();
     // With them goes what another property held back before, unless it has changed since: that is somebody else's value.
-    if ($back.length) for (const [name, value] of $owed) if (!$given.has(name)) try { if (Object.is($element[name], value)) $back.push(name); } catch { /* it can't be read now */ }
+    // Looked at on every draw: a change that was seen once counts, also when the value is the same again later.
+    const $again = $back.length > 0;
+    for (const [name, value] of $owed) if (!$given.has(name)) try {
+      if (!Object.is($element[name], value)) $owed.delete(name);
+      else if ($again) $back.push(name);
+    } catch { /* it can't be read now */ }
     const $failed = new Set<string>();
     for (const again of [false, true]) for (const name of $back) {
       $had.delete(name);

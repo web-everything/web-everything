@@ -45,9 +45,14 @@ if (decls.length === 0) {
 }
 
 const planned = [];
+const names = new Map(); // by file name; some disks read small and capital letters as one
 for (const { declaration } of decls) {
+  const name = basename(declaration.name);
+  const same = names.get(name.toLowerCase());
+  if (same !== undefined) throw new Error(`gen:wrapper: two declarations would be written to one file: ${JSON.stringify(same)} and ${JSON.stringify(declaration.name)}`);
+  names.set(name.toLowerCase(), declaration.name);
   for (const target of TARGETS) {
-    const file = join(OUT, target, `${basename(declaration.name)}.${wrapperExtension(target)}`);
+    const file = join(OUT, target, `${name}.${wrapperExtension(target)}`);
     planned.push({ file, source: generateWrapper(declaration, target) });
   }
 }
