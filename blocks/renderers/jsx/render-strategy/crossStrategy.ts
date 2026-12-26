@@ -862,8 +862,11 @@ class Lift {
     /** For the closing tag of each open element: how much was open before it. */
     const outside = new Map<number, number>();
     let quote = '';
+    /** Where a comment ends that reaches over tags. */
+    let until = 0;
     return pieces.map(({ kind, at, end, partner }, index) => {
       const place = quote ? 'text' : open.at(-1) === '{' ? 'code' : 'child';
+      if (end <= until) return place;
       if (quote && kind !== 'text') {
         if (src.slice(at, end).split(quote).length % 2 === 0) quote = '';
       } else if (kind === 'open' && partner !== undefined && partner > index) {
@@ -871,7 +874,7 @@ class Lift {
         open.push('<');
       } else if (kind === 'close') open.length = Math.min(open.length, outside.get(index) ?? open.length);
       else if (kind === 'text') {
-        for (let now = at; now < end; now++) {
+        for (let now = Math.max(at, until); now < end; now++) {
           const sign = src[now];
           if (quote) {
             if (sign === '\\') now++;
@@ -886,9 +889,10 @@ class Lift {
           } else if (sign === '{') open.push('{');
           else if (open.at(-1) !== '{') continue;
           else if (sign === '}') open.pop();
-          else if (src.startsWith('/*', now)) now = Math.max(now, this.ends.after('*/', now + 2) - 1);
+          else if (src.startsWith('/*', now)) now = Math.max(now, (until = this.ends.after('*/', now + 2)) - 1);
           else if (src.startsWith('//', now)) {
-            while (now + 1 < end && !/[\r\n\u2028\u2029]/.test(src[now + 1])) now++;
+            while (now + 1 < src.length && !/[\r\n\u2028\u2029]/.test(src[now + 1])) now++;
+            until = now + 1;
           }
           else if (sign === '/' && BEFORE_PATTERN.test(src.slice(Math.max(0, now - 60), now))) {
             const past = now + (matchAt(PATTERN, src, now)?.length ?? 0);
