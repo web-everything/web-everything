@@ -148,7 +148,7 @@ describe('a file name is kept only from the built-in client\'s own refusal', () 
   };
 
   it.each([
-    ['excluded-source-file', 'docs/a note.md: some-rule-name', 'docs/a note.md'],
+    ['excluded-source-file', 'docs/a_note.md: some-rule-name', 'docs/a_note.md'],
     ['bundle-credential-hit', 'src/b.mjs: some-finding', 'src/b.mjs'],
     ['unshipped-scan-file', 'scripts/missing.mjs', 'scripts/missing.mjs'],
     ['dirty', 'scripts/changed.mjs', 'scripts/changed.mjs'],
@@ -179,7 +179,7 @@ describe('a file name is kept only from the built-in client\'s own refusal', () 
   ];
   const fields = [
     ['capital letters', 'SAMPLEFIELD'], ['underscores', 'sample_field'], ['camel case', 'sampleFieldName'],
-    ['dots', 'my.sample.name'], ['blanks and a colon', 'Sample Field: door 42'], ['lines', 'sample\nfield'],
+    ['dots', 'my.sample.name'], ['blanks', 'Sample Field door 42'], ['lines', 'sample\nfield'],
   ];
 
   describe.each(senders)('%s: the name only, never the rule', (_sender, send) => {
@@ -197,8 +197,8 @@ describe('a file name is kept only from the built-in client\'s own refusal', () 
     });
   });
 
-  it.each(['dirty', 'untracked', 'oversize'])('%s: a name that holds a colon and a blank stays whole', async reason => {
-    expect(await saved(reason, 'docs/plan: draft')).toBe('docs/plan: draft');
+  it.each(['dirty', 'untracked', 'oversize'])('%s: a name that holds a colon and a blank is withheld', async reason => {
+    expect(await saved(reason, 'docs/plan: draft')).toBe('withheld');
   });
 
   it.each([
@@ -280,49 +280,86 @@ describe('a file name in the form of a key is not kept', () => {
     expect(f.everything(outcome)).not.toContain(name);
   });
 
-  it('a name with a long part of fewer than 32 letters and digits stays', async () => {
-    const name = `src/${'a1'.repeat(15)}.txt`;
+  it('a name with a long part of fewer than 32 letters stays', async () => {
+    const name = `src/${'a'.repeat(31)}.txt`;
     expect((await ended({ reason: 'dirty', detail: name })).detail).toBe(name);
   });
 });
 
-describe('a warning that passes its file name by itself', () => {
-  const warned = async (detail, name, extra) => {
-    const f = fixture(options => {
-      options.onWarning('credential-warn', detail, name);
-      return { mode: 'not-started', terminated: true, reason: 'forge-busy' };
-    }, extra);
+describe('a file name is kept only in the form of a path or a name our code gives', () => {
+  // All values are made at run time. Each piece of `mixed` alternates letters and digits.
+  const mixed = n => Array.from(randomBytes(n), (b, i) => i % 2 ? String(b % 10) : 'abcdefghijklmnopqrstuvwxyz'[b % 26]).join('');
+  const upper = n => Array.from(randomBytes(n), (b, i) => i % 3 === 2 ? String(b % 10) : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[b % 26]).join('');
+  const hex = n => randomBytes(n).toString('hex');
+  const row = async (reason, detail) => {
+    const f = fixture(() => ({ mode: 'not-started', terminated: true, reason, detail }));
     const outcome = await runWithRemoteDecision(f);
-    return { f, outcome, detail: f.fallbacks().find(row => row.reason === 'credential-warn').detail };
+    return { f, outcome, detail: f.ending()[0].detail };
   };
-  const NAME = 'docs/plan: draft.md';
 
-  it.each([['a listed rule', 'some-rule-name'], ['a rule that holds a colon and a blank', 'some-rule-Sample Field: door 42']])(
-    'the whole name is saved and %s is not', async (_form, rule) => {
-      const sent = await warned(`${NAME}: ${rule}`, NAME);
-      expect(sent.detail).toBe(NAME);
-      expect(sent.f.everything(sent.outcome)).not.toContain('some-rule');
-    });
-
-  it('the name is checked like any other', async () => {
-    const name = `docs/plan: ${randomBytes(20).toString('hex')}.md`, sent = await warned(`${name}: some-rule`, name);
-    expect(sent.detail).toBe('withheld');
-    expect(sent.f.everything(sent.outcome)).not.toContain(name);
+  it.each([['the root', () => '.'], ['a fixed sentence', () => 'HEAD links unreadable'],
+    ['a source file', () => 'scripts/readiness/__tests__/remote-exec.test.mjs'],
+    ['a scoped package file', () => 'node_modules/@types/node/index.d.ts'],
+    ['a dated design note', () => 'designs/context-spec/WE-PLAN-2-deep-prep-2026-12-26.md'],
+    ['a raised-by record', () => `backlog/raised-by/5360/5890-${hex(12)}.md`],
+    ['a diagnosis card', () => `backlog/4635-diagnose-unknown-prepare-result-failure-${hex(8)}.md`],
+    ['a design reference', () => `design-refs/items/${hex(8)}/meta.json`]])('kept: %s', async (_form, make) => {
+    const name = make();
+    expect((await row('dirty', name)).detail).toBe(name);
   });
 
-  it('a name that the detail does not start with is not used', async () => {
-    const mark = made(), sent = await warned('docs/notes.md: some-rule', mark);
+  it.each([['path and cause', 'src/my-lib cause=check:msg-dirty-sibling-worktree'], ['cause alone', 'cause=prefix:msg-inventory-framing']])(
+    'a sibling refusal keeps its %s', async (_form, detail) => {
+      expect((await row('sibling-inventory-failed', detail)).detail).toBe(detail);
+    });
+
+  it.each([['pieces joined by underscores', () => `${mixed(8)}_${mixed(8)}_${mixed(8)}_${mixed(8)}.txt`],
+    ['pieces joined by dashes', () => `src/${mixed(6)}-${mixed(6)}-${mixed(6)}-${mixed(6)}-${mixed(6)}`],
+    ['pieces in separate directories', () => `${mixed(8)}/${mixed(8)}/${mixed(8)}/a.txt`],
+    ['one short upper case run', () => `src/${upper(20)}.md`],
+    ['form e', () => `Sample: Word ${mixed(8)}_${mixed(8)}`],
+    ['form f', () => `item=${mixed(10)}`], ['a blank', () => `my notes ${mixed(4)}.md`],
+    ['a colon', () => `plan:${mixed(4)}.md`], ['another alphabet', () => `src/é${mixed(4)}.md`]])(
+    'withheld: form %#', async (_form, make) => {
+      const name = make(), sent = await row('untracked', name);
+      expect(sent.detail).toBe('withheld');
+      expect(sent.f.everything(sent.outcome)).not.toContain(name);
+    });
+
+  it('a long run of letters is withheld', async () => {
+    const letters = Array.from(randomBytes(40), b => 'abcdefghijklmnopqrstuvwxyz'[b % 26]).join('');
+    expect((await row('untracked', `src/${letters}.txt`)).detail).toBe('withheld');
+  });
+
+  it('a cause label outside the form is withheld', async () => {
+    const detail = `cause=check:code-${mixed(8)}-${mixed(8)}-${mixed(8)}`;
+    expect((await row('sibling-inventory-failed', detail)).detail).toBe('withheld');
+  });
+
+  const warned = async detail => {
+    const f = fixture(options => {
+      options.onWarning('credential-warn', detail);
+      return { mode: 'not-started', terminated: true, reason: 'forge-busy' };
+    });
+    const outcome = await runWithRemoteDecision(f);
+    return { f, outcome, detail: f.fallbacks().find(line => line.reason === 'credential-warn').detail };
+  };
+
+  it('a warning keeps the name and not the rule', async () => {
+    const mark = made(), sent = await warned(`docs/notes.md: ${mark}`);
     expect(sent.detail).toBe('docs/notes.md');
     expect(sent.f.everything(sent.outcome)).not.toContain(mark);
   });
 
-  it('another client\'s name is withheld', async () => {
-    expect((await warned(`${NAME}: some-rule`, NAME, { remoteClientOverride: '/x/remote-exec.mjs' })).detail).toBe('withheld');
+  it('a warning detail of another form is withheld', async () => {
+    const mark = made(), sent = await warned(`docs/plan: ${mark}.md: some-rule`);
+    expect(sent.detail).toBe('withheld');
+    expect(sent.f.everything(sent.outcome)).not.toContain(mark);
   });
 });
 
 describe('the rows a finished remote run leaves hold ids and numbers only', () => {
-  const finished = async (answer) => {
+  const finished = async (answer, expected = { usage: true }) => {
     const root = temp(), pool = join(root, 'pool');
     mkdirSync(pool);
     mkdirSync(join(root, '.claude'));
@@ -341,7 +378,7 @@ describe('the rows a finished remote run leaves hold ids and numbers only', () =
       expect(exit).toHaveBeenCalledWith(0);
       const read = file => readFileSync(file, 'utf8');
       return { report: read(join(root, 'report.jsonl')), rows: readRemoteReport(join(root, 'report.jsonl')),
-        usage: answer.resources && read(join(pool, '.admission', 'heavy', 'remote-usage.jsonl')) };
+        usage: expected.usage && answer.resources && read(join(pool, '.admission', 'heavy', 'remote-usage.jsonl')) };
     } finally { vi.unstubAllEnvs(); }
   };
 
@@ -366,6 +403,32 @@ describe('the rows a finished remote run leaves hold ids and numbers only', () =
     const { report, rows } = await finished({ mode: 'remote', code: 0 });
     expect(JSON.parse(report)).toStrictEqual({ location: 'remote', exitCode: 0 });
     expect(rows).toEqual([{ location: 'remote', exitCode: 0 }]);
+  });
+
+  it('a resource field that throws leaves the exit code and the report as they are', async () => {
+    const resources = { slotCpus: 2, get cpuUsec() { throw new Error(made()); } };
+    const { report } = await finished({ mode: 'remote', code: 0, run: RUN, resources }, { usage: false });
+    expect(JSON.parse(report)).toStrictEqual({ location: 'remote', receiptId: RUN, exitCode: 0 });
+  });
+
+  it('an answer that fails on a later read keeps its exit code and report', async () => {
+    let reads = 0;
+    const answer = { mode: 'remote', code: 0, run: RUN, get resources() { reads += 1; if (reads === 1) return undefined; throw new Error(made()); } };
+    const { report } = await finished(answer, { usage: false });
+    expect(reads).toBe(2);
+    expect(JSON.parse(report)).toStrictEqual({ location: 'remote', receiptId: RUN, exitCode: 0 });
+  });
+
+  it('only the known resource fields are read', async () => {
+    const read = new Set();
+    let listed = 0;
+    const resources = new Proxy({ slotCpus: 2 }, {
+      get: (target, key) => { read.add(key); return target[key]; },
+      ownKeys: target => { listed += 1; return Reflect.ownKeys(target); },
+    });
+    await finished({ mode: 'remote', code: 0, run: RUN, resources });
+    expect(listed).toBe(0);
+    expect([...read].sort()).toEqual(['cpuUsec', 'memoryPeakBytes', 'nrThrottled', 'oomKills', 'slotCpus', 'throttledUsec']);
   });
 
   it('a run id and numbers are kept', async () => {

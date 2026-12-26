@@ -1004,21 +1004,43 @@ const FILE_REASONS = new Set(['excluded-source-file', 'bundle-credential-hit', '
 const RULE_REASONS = new Set(['excluded-source-file', 'bundle-credential-hit', 'credential-warn']);
 /** A run of letters and digits this long has the form of a key. remote-exec.mjs applies the same check. */
 export const TOKENISH = /[A-Za-z0-9]{32,}/;
-const relativeName = (name) => name.length > 0 && name.length <= 200 && !name.startsWith('/') && !TOKENISH.test(name)
-  && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(name) && !name.split('/').includes('..');
-/** `builtIn`: the answer is a refusal or warning of this checkout's own client, the only source a name is kept from.
- * `named`: the file name, when the sender passed it by itself. */
-function detailWord(detail, reason, builtIn, named) {
+// A name is kept only in the form of a file path or a name our own code gives: these signs, parts and lengths.
+const PATH_FORM = /^[A-Za-z0-9._@+-]{1,120}(?:\/[A-Za-z0-9._@+-]{1,120}){0,11}\/?$/;
+const FIXED_NAMES = new Set(['HEAD links unreadable']);
+// Generated names of the repository that hold a hexadecimal id.
+const ID_NAMES = [/^backlog\/raised-by\/\d{1,6}\/\d{1,6}-[0-9a-f]{24}\.md$/,
+  /^backlog\/\d{1,6}-[a-z]+(?:-[a-z]+)*-[0-9a-f]{16}\.md$/, /^design-refs\/items\/[0-9a-f]{16}\/(?:meta\.json|screenshot\.webp)$/];
+// A run of letters and digits that reads as a number or a word. Any other run is limited, alone and in total.
+const WORD_RUN = /^(?:\d{1,14}|[A-Z]?[a-z]+\d{0,4}|[A-Z]{1,12}\d{0,4}|[a-z]*(?:[A-Z][a-z]+){1,8}[A-Z]{0,4}\d{0,4}|[A-Z]{1,6}(?:[A-Z][a-z]+){1,8}\d{0,4})$/;
+const otherRunsFit = (text) => {
+  const other = text.split(/[^A-Za-z0-9]+/).filter(run => run && !WORD_RUN.test(run));
+  return other.every(run => run.length <= 12) && other.join('').length <= 20;
+};
+/** True when a file name may be written to a row or a line. remote-exec.mjs applies the same rule. */
+export function keptName(name) {
+  if (typeof name !== 'string' || name.length > 200) return false;
+  if (FIXED_NAMES.has(name)) return true;
+  return PATH_FORM.test(name) && !name.split('/').includes('..') && !TOKENISH.test(name)
+    && (ID_NAMES.some(form => form.test(name)) || otherRunsFit(name));
+}
+// The sibling refusal's cause label, alone or after the name.
+const SIBLING_DETAIL = /^(?:([^ ]+) )?cause=((?:config|lstat|check|ls-files|prefix|snapshot|recheck|unknown)(?::[A-Za-z0-9-]+)*)$/;
+function keptFileDetail(detail, reason) {
+  const sibling = reason === 'sibling-inventory-failed' && detail.length <= 200 ? SIBLING_DETAIL.exec(detail) : null;
+  if (!sibling) return keptName(detail);
+  const [, name, label] = sibling;
+  return (name === undefined || keptName(name)) && !TOKENISH.test(label) && otherRunsFit(label);
+}
+/** `builtIn`: the answer is a refusal or warning of this checkout's own client, the only source a name is kept from. */
+function detailWord(detail, reason, builtIn) {
   if (detail == null || detail === 'unavailable' || isCauseDetail(detail)) return detail;
   if (builtIn && typeof detail === 'string') {
     // A refused command is named by its program, one word.
     if (reason === 'command-not-allowed' && /^[a-z][a-z0-9.-]{0,30}$/.test(detail)) return detail;
     if (FILE_REASONS.has(reason)) {
-      // The name only, never the rule after it. A rule can hold any text, so the cut is at the first colon and blank,
-      // unless the sender passed the name by itself.
-      const name = !RULE_REASONS.has(reason) ? detail
-        : typeof named === 'string' && detail.startsWith(`${named}: `) ? named : detail.split(': ', 1)[0];
-      if (relativeName(name)) return name;
+      // The name only, never the rule after it. A detail of another form is not kept.
+      const parts = RULE_REASONS.has(reason) ? detail.split(': ') : [detail];
+      if (parts.length <= 2 && keptFileDetail(parts[0], reason)) return parts[0];
     }
   }
   return 'withheld';
@@ -1883,7 +1905,7 @@ export async function decideAndRunRemote({
       Object.assign(ending.state, {receiptId: null, result: null, timings: null});
       const answered = result => { ending.state.result = result; return result; };
       return Promise.resolve(remoteExec({ argv, cwd, env, host, root, onTimings: read => { ending.state.timings = read; }, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
-      onWarning: (reason, detail, name) => recordRemoteFallback({lockRoot, reason: reasonWord(reason), detail: detailWord(detail, reason, !externalClient, name), cwd, argv, env, clock}),
+      onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason: reasonWord(reason), detail: detailWord(detail, reason, !externalClient), cwd, argv, env, clock}),
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
         if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = ending.state.receiptId = run;
       } })).then(answered);
@@ -3825,10 +3847,11 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
       if (result.handled) {
         // Both rows take numbers and a run id of the known form from the answer, nothing else.
         const ran = result.remoteResult?.mode === 'remote' ? result.remoteResult : null;
-        if (ran) recordRemoteUsage({ lockRoot, argv: remoteArgv,
-          resources: Object.fromEntries(Object.entries(ran.resources ?? {}).filter(([, value]) => Number.isFinite(value))),
-          runMs: Number.isFinite(ran.runMs) ? ran.runMs : null, code: result.exitCode,
-          kind: classifyAdmissionCommandKind(command, process.env) });
+        // Measurement only: nothing read from the answer for it can change the run's result.
+        try {
+          if (ran) recordRemoteUsage({ lockRoot, argv: remoteArgv, resources: ran.resources, runMs: ran.runMs,
+            code: result.exitCode, kind: classifyAdmissionCommandKind(command, process.env) });
+        } catch { /* observability must never block a run */ }
         const given = ran?.receiptId ?? ran?.run;
         if (ran) appendVerifyRemoteReport(process.env, {
           // No id sent: left out. An id of another form: null, never its text, so the reader still refuses the report.

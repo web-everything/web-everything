@@ -178,14 +178,17 @@ export function recordRemoteUsage({ lockRoot, resources, argv = [], runMs = null
   try {
     if (!resources) return;
     // Invalid evidence is never recorded as a guessed grant; memory grant is not in the receipt, so it stays unknown (null).
-    if (!Number.isSafeInteger(resources.slotCpus) || resources.slotCpus < 1) return;
+    const slotCpus = resources.slotCpus;
+    if (!Number.isSafeInteger(slotCpus) || slotCpus < 1) return;
+    // Only these fields of the answer are read, each once, and only a finite number is kept.
+    const number = value => (Number.isFinite(value) ? value : null);
     const key = argv.filter(arg => !/[\\/]/.test(arg) && !/\.(?:[cm]?[jt]sx?|json|html|css)$|\.(?:test|spec)(?:\.|$)/i.test(arg)).join(' ').replace(/\s+/g, ' ').trim();
     mkdirSync(lockRoot, { recursive: true });
     appendFileSync(join(lockRoot, 'remote-usage.jsonl'), JSON.stringify({
-      ts: at ?? new Date().toISOString(), kind, key, threadsGranted: resources.slotCpus, memGranted: null,
-      cpuUsec: resources.cpuUsec ?? null, runMs, memoryPeakBytes: resources.memoryPeakBytes ?? null,
-      throttledUsec: resources.throttledUsec ?? null, nrThrottled: resources.nrThrottled ?? null,
-      oomKills: resources.oomKills ?? null, code, backend: 'systemd-scope',
+      ts: at ?? new Date().toISOString(), kind, key, threadsGranted: slotCpus, memGranted: null,
+      cpuUsec: number(resources.cpuUsec), runMs: number(runMs), memoryPeakBytes: number(resources.memoryPeakBytes),
+      throttledUsec: number(resources.throttledUsec), nrThrottled: number(resources.nrThrottled),
+      oomKills: number(resources.oomKills), code, backend: 'systemd-scope',
     }) + '\n', 'utf8');
   } catch { /* observability must never block a run */ }
 }

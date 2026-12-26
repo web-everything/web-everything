@@ -94,7 +94,7 @@ describe('trimLog keeps the rights of the old log', () => {
   `;
 
   for (const mode of [0o600, 0o640, 0o400]) {
-    for (const mask of [0o000, 0o077]) {
+    for (const mask of [0o000, 0o077, 0o700]) {
       it(`a ${mode.toString(8)} log under umask ${mask.toString(8)}`, () => {
         const { file } = log();
         chmodSync(file, mode);
@@ -107,6 +107,39 @@ describe('trimLog keeps the rights of the old log', () => {
       });
     }
   }
+
+  it('makes the new file in a folder that only the owner can open, also as left by a process that ends meanwhile', () => {
+    const { root, file } = log();
+    chmodSync(file, 0o640);
+    // The child takes the group right off the log and ends right after the new file has its last rights.
+    const ending = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const [module, file] = process.argv.slice(1);
+      const change = fs.fchmodSync;
+      fs.fchmodSync = (fd, mode) => {
+        if (mode & 0o077) fs.chmodSync(file, 0o600);
+        change(fd, mode);
+        if (mode & 0o077) process.exit(0);
+      };
+      syncBuiltinESMExports();
+      const { trimLog } = await import(module);
+      trimLog(file, 4096);
+      process.exit(1);
+    `;
+    execFileSync(process.execPath, ['--input-type=module', '-e', ending, module, file]);
+    // Files another user could read, going only into folders another user could enter.
+    const open = (folder) => readdirSync(folder).flatMap((name) => {
+      const path = join(folder, name);
+      const found = lstatSync(path);
+      if (found.isDirectory()) return found.mode & 0o011 ? open(path) : [];
+      return found.mode & 0o044 ? [name] : [];
+    });
+    expect(open(root)).toEqual([]);
+    const left = readdirSync(root).filter((name) => name !== 'log.jsonl');
+    expect(left).toHaveLength(1);
+    expect(rights(join(root, left[0]))).toBe(0o700);
+  });
 
   // The first look is at the old log, the second at the new file.
   it.each([['group', { gid: 1 }], ['owner', { uid: 1 }]])('a new file of another %s keeps only the owner bits', async (_name, other) => {

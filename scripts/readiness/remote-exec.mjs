@@ -13,7 +13,7 @@ import {trackedTree, validateTrackedFile, logManifestVerdict, FORGE_MANIFEST_FIL
 export {FORGE_MANIFEST_SIZE_EXCEPTIONS, FORGE_MANIFEST_BINARY_EXTENSIONS} from './forge-manifest-tracked.mjs';
 
 import {validRemoteHosts} from './remote-target.mjs';
-import {CAUSE_WORDS,CAUSE_STEPS,CAUSE_CODES,errorCode,TOKENISH} from './heavy-admission.mjs';
+import {CAUSE_WORDS,CAUSE_STEPS,CAUSE_CODES,errorCode,TOKENISH,keptName} from './heavy-admission.mjs';
 import {BASE_RETENTION} from './forge-exec-bases.mjs';
 import {resolveTransport,runnerSupportsBundle,planBundle,mainFreshness,bundleEvidence,makeBundleDirectory,removeBundleDirectory} from './remote-git-bundle.mjs';
 import {routeNeedsGit,selectionUnproven} from './needs-git-route.mjs';
@@ -1420,7 +1420,7 @@ export async function runRemote(options={}) {
 }
 
 
-const DETAIL_MAX=200, DETAIL_PATH=/^[A-Za-z0-9._@+\-\/]+$/, DETAIL_FINDING=/^[A-Za-z0-9_-]+$/;
+const DETAIL_MAX=200, DETAIL_FINDING=/^[A-Za-z0-9_-]+$/;
 const SIBLING_STAGE=/^(config|lstat|check|ls-files|prefix|snapshot|recheck|unknown)(?![\s\S])/;
 const validSiblingCause=value=>typeof value==='string'&&value.length<=150&&/^(config|lstat|check|ls-files|prefix|snapshot|recheck|unknown)(:[A-Za-z0-9-]+)*(?![\s\S])/.test(value)&&!TOKENISH.test(value);
 const SIBLING_MESSAGES=new Map([
@@ -1453,16 +1453,21 @@ export function siblingCause(stage,error){
 }
 const DETAIL_BINARIES=new Set(['npm','npx','node','git','vitest','tsc','sh','bash','rsync','ssh','curl','python','python3']);
 function safePathDetail(path){
-  if(typeof path!=='string'||!path||path.length>DETAIL_MAX||!DETAIL_PATH.test(path)||path.startsWith('/')||path.split('/').some(seg=>seg===''||seg==='..')||TOKENISH.test(path))return undefined;
-  return path;
+  return keptName(path)?path:undefined;
 }
+// A warning is `name: rule`; both are judged by the shared rule.
+function keptWarning(detail){
+  const [name,rule,...more]=String(detail).split(': ');
+  return !more.length&&keptName(name)&&(rule===undefined||keptName(rule));
+}
+const keptRule=rule=>DETAIL_FINDING.test(rule)&&rule.length<=60&&keptName(rule);
 /** Safe fallback detail: repo-relative path (+ finding name) or a fixed binary name only; never content or a matched value. */
 export function safeFallbackDetail(kind,raw,cause){
   let out;
   if(kind==='bundle-credential-hit'){
     const at=typeof raw==='string'?raw.lastIndexOf(': '):-1;
     const path=at>0?safePathDetail(raw.slice(0,at)):undefined, finding=at>0?raw.slice(at+2):'';
-    if(path&&DETAIL_FINDING.test(finding)&&finding.length<=60&&!TOKENISH.test(finding))out=`${path}: ${finding}`;
+    if(path&&keptRule(finding))out=`${path}: ${finding}`;
   }else if(kind==='sibling-inventory-failed'){
     out=safePathDetail(raw);
     if(validSiblingCause(cause))return out&&out.length+7+cause.length<=DETAIL_MAX?`${out} cause=${cause}`:`cause=${cause}`;
@@ -1470,7 +1475,7 @@ export function safeFallbackDetail(kind,raw,cause){
   else if(kind==='excluded-source-file'){
     const at=typeof raw==='string'?raw.lastIndexOf(': '):-1;
     const path=at>0?safePathDetail(raw.slice(0,at)):undefined, rule=at>0?raw.slice(at+2):'';
-    if(path&&DETAIL_FINDING.test(rule)&&rule.length<=60&&!TOKENISH.test(rule))out=`${path}: ${rule}`;
+    if(path&&keptRule(rule))out=`${path}: ${rule}`;
   }
   else if(kind==='command-not-allowed'){
     const first=Array.isArray(raw)&&typeof raw[0]==='string'?raw[0]:'';
@@ -1492,14 +1497,28 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   const sink=warningSink??((reason,detail)=>import('./heavy-admission.mjs').then(({admissionLockRoot})=>{
     const root=admissionLockRoot(cwd,env),bound=v=>String(v).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,'?').slice(0,4096);
     mkdirSync(root,{recursive:true});
-    appendFileSync(join(root,'remote-fallbacks.jsonl'),JSON.stringify({ts:new Date().toISOString(),reason:bound(reason),detail:TOKENISH.test(detail)?'unavailable':bound(detail),lane:basename(cwd),kind:'credential-warn'})+'\n','utf8');
+    appendFileSync(join(root,'remote-fallbacks.jsonl'),JSON.stringify({ts:new Date().toISOString(),reason:bound(reason),detail:keptWarning(detail)?bound(detail):'unavailable',lane:basename(cwd),kind:'credential-warn'})+'\n','utf8');
   }));
-  const reportWarning=(reason,detail,...name)=>{
+  const reportWarning=(reason,detail)=>{
     if(warningCount++>=20)return;
-    try {if(onWarning){onWarning(reason,detail,...name);return;}}
-    catch(error) {try{log(`remote-exec: onWarning callback failed (${errorCode(error)}); recording the warning in remote-fallbacks.jsonl\n`);}catch{ /* logging only */ }}
-    try {Promise.resolve(sink(reason,detail)).catch(error=>{try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }});}
-    catch(error) {try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }}
+    const record=()=>{
+      try {Promise.resolve(sink(reason,detail)).catch(error=>{try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }});}
+      catch(error) {try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }}
+    };
+    // The callback may be synchronous or asynchronous; its failure is handled once.
+    let handled=false;
+    const failed=error=>{
+      if(handled)return;
+      handled=true;
+      try{log(`remote-exec: onWarning callback failed (${errorCode(error)}); recording the warning in remote-fallbacks.jsonl\n`);}catch{ /* logging only */ }
+      record();
+    };
+    if(!onWarning){record();return;}
+    try {
+      const done=onWarning(reason,detail);
+      // What `then` returns is the callback's own too, so it is watched as well as the handler.
+      if(typeof done?.then==='function')Promise.resolve(done.then(undefined,failed)).catch(failed);
+    } catch(error) {failed(error);}
   };
   const fallback = (reason, detail) => ({ mode: 'not-started', terminated: true, reason, detail });
   if (!validRemoteHosts([{alias:host,root}]))

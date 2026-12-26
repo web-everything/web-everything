@@ -3,7 +3,8 @@ import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { logManifestVerdict } from '../forge-manifest-tracked.mjs';
 import { buildManifest, runRemote, main, defaultExec, FORGE_MANIFEST_SIZE_EXCEPTIONS } from '../remote-exec.mjs';
 import { resolveAdmissionPolicy, formatAdmissionPolicy, decideRemote, runWithRemoteDecision, createRemoteExec } from '../heavy-admission.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
@@ -358,14 +359,14 @@ it('log-write failure cannot alter a tracked refusal', async () => {
   await write('scratch.txt', 'private');
   await expect(build({ env: { ...env, FORGE_MANIFEST_REFUSALS_LOG: cwd } })).rejects.toMatchObject({ code: 'untracked' });
 });
-it('logs non-UTF-8 refusal paths losslessly as base64', async () => {
+it('logs a fixed word for a refusal path that is not UTF-8', async () => {
   const path = Buffer.from([0x78, 0xff]);
   // Some filesystem sandboxes refuse non-UTF-8 filenames. Supply the same raw Git
   // inventory record so the tracked refusal and log encoding still run unchanged.
   const exec = call => call.file === 'git' && call.args.includes('ls-files') && call.args.includes('-o')
     ? Promise.resolve({ code: 0, stdout: Buffer.concat([path, Buffer.from([0])]) }) : defaultExec(call);
   await expect(build({ exec })).rejects.toMatchObject({ code: 'untracked', manifestPath: path });
-  expect((await lines())[0].path).toEqual({ base64: path.toString('base64') });
+  expect((await lines())[0].path).toBe('withheld');
 });
 it('accepts SHA-256 repositories and hashes Git blobs with their object format', async () => {
   await fs.rm(join(cwd, '.git'), { recursive: true }); git(['init', '-q', '--object-format=sha256']); commit();
@@ -531,4 +532,13 @@ it.each(['rsync', 'git-bundle'].flatMap(transport => ['static import', 'escaped 
   expect(result).toMatchObject({ mode: 'remote', code: 0 });
   expect(calls.some(call => call.file === 'rsync')).toBe(true);
   await expect(fs.access(log)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('logs a refusal path only in a known form', async () => {
+  // Made at run time: each piece alternates letters and digits.
+  const mixed = n => Array.from(randomBytes(n), (b, i) => i % 2 ? String(b % 10) : 'abcdefghijklmnopqrstuvwxyz'[b % 26]).join('');
+  for (const detail of [`Sample: Word ${mixed(8)}`, `${mixed(8)}_${mixed(8)}_${mixed(8)}.md`, 'notes/plain-file.md']) {
+    await logManifestVerdict({ env, mode: 'tracked', error: { code: 'untracked', detail } });
+  }
+  expect((await lines()).map(line => line.path)).toEqual(['withheld', 'withheld', 'notes/plain-file.md']);
 });

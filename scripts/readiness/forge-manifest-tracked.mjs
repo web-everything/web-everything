@@ -3,6 +3,7 @@ import { extname, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import * as filesystem from 'node:fs/promises';
 import { pathParts, splitPaths } from './forge-exec-run.mjs';
+import { keptName } from './heavy-admission.mjs';
 
 export const FORGE_MANIFEST_FILE_CAP = 1048576;
 // HEAD measured 146,012,107 blob bytes when S1 landed; 512 MiB leaves room for growth.
@@ -73,8 +74,9 @@ export async function logManifestVerdict({ env, mode, error, head }) {
   try {
     const file = env.FORGE_MANIFEST_REFUSALS_LOG ?? process.env.FORGE_MANIFEST_REFUSALS_LOG ?? join(homedir(), '.plateau', 'forge-manifest-refusals.jsonl');
     const bytes = error?.manifestPath ?? Buffer.from(error?.detail ?? '.');
-    let path;
-    try { path = utf8(bytes); } catch { path = { base64: bytes.toString('base64') }; }
+    // The path is written only in a known form, by the rule the other rows use.
+    let path = 'withheld';
+    try { const name = utf8(bytes); if (keptName(name)) path = name; } catch { /* not text */ }
     await filesystem.mkdir(dirname(file), { recursive: true });
     await filesystem.appendFile(file, JSON.stringify({ ts: new Date().toISOString(), mode, shadow: mode === 'legacy',
       reason: error ? error.code ?? 'mode' : null, path: error ? path : null, head: head ?? null }) + '\n');
