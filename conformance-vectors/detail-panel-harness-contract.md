@@ -63,7 +63,20 @@ The driver's author declares these before the run, and reports them with the res
   chosen, or while another record was shown. The abort cases choose rows that are
   not next to each other, so that a part that reads ahead the records beside the one shown is run on them.
   Three abort cases do go to the row beside. `api/load-lifecycle/abort-after-a-row-beside` goes one row at a time from
-  row `1` to row `12`; rows `1` to `8` end up more than three rows behind.
+  row `1` to row `20`.
+  The standard sets no limit on how many records a part reads ahead. So `abort-on-another-row`,
+  `abort-every-older-read` and `abort-after-a-row-beside` ask `abortedReads` only of the records farther back than the
+  part reads: the listed ids that are more than `readsBehind` rows before the row chosen last are asked for.
+  `readsBehind` is the part's own, declared as `ownWidths` is: the most rows before the row shown that the part begins
+  to read while that row is shown, after whatever the reader did before, and no more than `19`. A part that reads only
+  rows after the one shown, or none, declares `0`. With a number above `0` the driver also declares steps with which it
+  shows it: a read that began while the row chosen last was shown, of a record that those steps do not choose. It hands
+  `judgeDetailPanel` that row and that record as `behindSeen`. A number above the distance between the two, or one that
+  is not a whole number from `0`, fails these three cases: `readsBehind` is then among the wrong keys. A part that had
+  read every row when the page opened, or whose `readsBehind` leaves no listed id farther back, is not graded on these
+  three cases. "Not graded" is said only when every other key and `failed` are as they should be: a wrong one fails
+  the case. A limit of this: a part that reads the records beside the one shown and one record far back shows a large
+  number, and reads that it stops late within that many rows are not seen.
   `api/load-lifecycle/abort-back-and-forth` goes back and forth between rows `5` and `6`. It has also not been run when the part read record `8`
   while record `9` was shown, or record `4` while record `5` was shown: a part that reads the row before the one
   shown may rightly keep the row left.
@@ -71,10 +84,11 @@ The driver's author declares these before the run, and reports them with the res
   read record `10` while record `9` was shown, or record `7` while record `6` was shown: a part that reads the row
   after the one shown may rightly keep the row left.
   Neither of these two cases can grade a part that reads every row when the page opens. A part that has read records
-  `1` to `24` before the first row is chosen is not graded on them, whatever it then does. A run with a case that is
-  not graded for this reason is not green until a person has looked and written down the decision, and it names the
-  case. `judgeDetailPanel` of `detail-panel.vectors.ts` holds this: the driver tells it what it saw read before the
-  first choice.
+  `1` to `24` before the first row is chosen is not graded on their `abortedReads`, whatever it then does with them.
+  A run with a case that is not graded, for this reason or for `readsBehind`, is not green until a person has looked and written down the
+  decision, and it names the case. Where a case is both not graded and not run, it is reported as not graded.
+  `judgeDetailPanel` of `detail-panel.vectors.ts` holds the grading: the driver tells it what it saw read before the
+  first choice, the declared `readsBehind` and `behindSeen`. For a case that has not been run it passes `not-run`.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before the next step and before it reads a key. With a part that doesn't stop,
@@ -92,7 +106,11 @@ The driver's author declares these before the run, and reports them with the res
   up, it reads `asked` and `asking`, keeps editing, and then reads the other keys. The cases
   `unsaved/restore-before-confirmation/back` and `back-after-a-link` have then not been run.
 
-**A driver written for an earlier form of this suite** adds what it lacks. One that knows no `ownWidths` declares them;
+**A driver written for an earlier form of this suite** adds what it lacks. One that declares no `readsBehind` declares
+it (`0` for a part that reads nothing ahead), judges each case with `judgeDetailPanel`, and compares nothing by its
+`JSON.stringify` text, also not in the checks of its faulty samples, so that a missing id is unlike `null`. It adds a
+faulty sample for "closing is told with no id", and its sample for "the first read of the record shown last is never
+given up" acts on record `20`. One that knows no `ownWidths` declares them;
 handles `render` with `own`; returns `panelOverList`; reads `saysFailed` in
 `small/keyboard-table-and-reduced-motion/narrow-after-a-failure` too; and reports as failed a case whose second `close`
 finds no panel or no Close control. One that returns no `reached` sets `sizes` also in a `render` with `own`; sets the
@@ -704,6 +722,7 @@ As above.
 | no event is sent | `api/change-event/closed` | `changes` |
 | only the first record is told | `api/change-event/another-row`, `api/change-event/back` | `changes` |
 | closing is not told | `api/change-event/closed` | `changes` |
+| closing is told with no id | `api/change-event/closed` | `changes` |
 | the event does not bubble | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
 | the event is sent again when nothing changes | `api/change-event/same-row-again`, `api/change-event/change-of-size` | `changes` |
 | a record opened by its address is not told | `api/change-event/shared-address` | `changes` |
