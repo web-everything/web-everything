@@ -1,19 +1,31 @@
 import { expect, test as base, type Page } from '@playwright/test';
 import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
-import * as adapter from './fixtures/router-adapter.mjs';
+import { join, resolve } from 'node:path';
+import * as sample from './fixtures/router-adapter.mjs';
 
 // The rules of the Router page, tried on the example that the page shows
 // (src/_includes/block-descriptions/router-example/). The fixture stands at every address of the test site.
-// The tests reach the router's files, its registries and its messages through fixtures/router-adapter.mjs.
+// The tests reach the router's files, its registries, its messages and its numbers through an adapter:
+// fixtures/router-adapter.mjs for the example, or the file that ROUTER_ADAPTER names, for another router.
+const CHOSEN = process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined;
+const adapter: typeof sample = CHOSEN ? require(CHOSEN) : sample;
+const { freshFor, kept, inARow } = adapter.limits;
+/** Skips a test only if the adapter says that it cannot be made on its router, with the adapter's reason. */
+const checkable = (name: 'keysDropped' | 'expiresByItself') => {
+  const why = (adapter.unchecked as Record<string, string>)[name];
+  test.skip(!!why, `not checked, says the adapter: ${why}`);
+};
 const FIXTURE = 'tests/interaction/fixtures/router-example.html';
-/** Where the page finds the adapter that is imported above. */
+/** Where the page finds the adapter. Another router's file may stand anywhere: the tab gets it at this address. */
 const ADAPTER = '/tests/interaction/fixtures/router-adapter.mjs';
 const EXAMPLE = 'src/_includes/block-descriptions/router-example';
 
 const errors = new WeakMap<Page, string[]>();
-/** What a tab's addresses give now, and how often a document was asked for. With `held` the browser stays on the page it has. */
-const served = new WeakMap<Page, { body: string; count: number; held: boolean }>();
+/**
+ * What a tab's addresses give now, and how often a document was asked for. With `held`, or after `most` documents, the
+ * browser stays on the page it has.
+ */
+const served = new WeakMap<Page, { body: string; count: number; held: boolean; most: number }>();
 
 /** Prepares a tab, once. */
 async function prepare(page: Page) {
@@ -21,8 +33,9 @@ async function prepare(page: Page) {
   await page.route((url) => url.pathname.startsWith('/app/') || ['/', '/login'].includes(url.pathname), (route) => {
     const now = served.get(page)!;
     now.count += 1;
-    return route.fulfill(now.held ? { status: 204 } : { contentType: 'text/html', body: now.body });
+    return route.fulfill(now.held || now.count > now.most ? { status: 204 } : { contentType: 'text/html', body: now.body });
   });
+  if (CHOSEN) await page.route((url) => url.pathname === ADAPTER, (route) => route.fulfill({ contentType: 'text/javascript', body: readFileSync(CHOSEN, 'utf8') }));
   return page;
 }
 
@@ -39,8 +52,11 @@ const test = base.extend({
 /** Another tab beside it, for one test, which closes it. */
 const beside = async (page: Page) => prepare(await page.context().newPage());
 
-/** `first` runs in each document of this test, before the page's own scripts. */
-async function open(page: Page, address = '/app/a', { two = false, alone = false, css = '', first = () => {} } = {}) {
+/**
+ * `first` runs in each document of this test, before the page's own scripts. With `most` it gives back the tab as soon as
+ * the first document is there: while the next one is awaited, the browser does not say that the page has loaded.
+ */
+async function open(page: Page, address = '/app/a', { two = false, alone = false, css = '', first = () => {}, most = Infinity } = {}) {
   const scripts = [first];
   if (two) scripts.push(() => { (window as any).two = true; });
   if (alone) { // the browser does not bring the place back by itself, so that only the router's part is seen
@@ -55,11 +71,11 @@ async function open(page: Page, address = '/app/a', { two = false, alone = false
   const { routeView, askBeforeLeaving, accountChange } = adapter.modules;
   const imports = { 'router-adapter': ADAPTER, 'route-view': routeView, 'ask-before-leaving': askBeforeLeaving, 'account-change': accountChange };
   const head = `${css}</style><script type="importmap">${JSON.stringify({ imports })}</script><script>${scripts.map((script) => `(${script})();`).join('\n')}</script>`;
-  served.set(page, { body: readFileSync(FIXTURE, 'utf8').replace('</style>', () => head), count: 0, held: false });
+  served.set(page, { body: readFileSync(FIXTURE, 'utf8').replace('</style>', () => head), count: 0, held: false, most });
   errors.set(page, []);
   if (address.includes('#')) await page.goto('about:blank'); // at the same address, a '#' alone gives no new document
-  await page.goto(address);
-  await page.waitForFunction(() => 't' in window && !!customElements.get('route-view'));
+  await page.goto(address, { waitUntil: most === Infinity ? 'load' : 'commit' });
+  if (most === Infinity) await page.waitForFunction(() => 't' in window && !!customElements.get('route-view'));
 }
 
 /** Asks again soon: most answers are there within a few milliseconds. */
@@ -146,6 +162,27 @@ test('the first load waits for the scripts of the page; a view added later start
   const before = (await read(page, 'asked')).length;
   await go(page, '/app/asked?again');
   expect((await read(page, 'asked')).length).toBe(before + 1);
+});
+
+test('with `entry`, a start address outside `base` leads to the entry', async ({ page }) => {
+  test.skip(!adapter.features.entry, 'the router has no `entry` attribute; the example leaves out `entry` and `base`');
+  await open(page, '/', { first: () => { (window as any).prepare = () => {
+    const view = document.getElementById('main')!;
+    view.setAttribute('base', '/app');
+    view.setAttribute('entry', '/b');
+    view.innerHTML = '<template route="/a"><h1>a</h1></template><template route="/b"><h1>b</h1></template>';
+  }; } });
+  await shows(page, 'b');
+  expect(await path(page)).toBe('/app/b');
+});
+
+test('the numbers and the reasons of the adapter are ones that the page allows', () => {
+  expect(Number.isInteger(inARow) && inARow > 0 && inARow <= 20, 'at most 20 redirects and restarts in a row').toBe(true);
+  expect(freshFor > 0 && Number.isInteger(kept) && kept > 0, 'a fresh time, and a limited number of results').toBe(true);
+  for (const [name, why] of Object.entries(adapter.unchecked)) {
+    expect(['keysDropped', 'expiresByItself']).toContain(name);
+    expect(String(why).trim(), `the reason for ${name}`).not.toBe('');
+  }
 });
 
 test('a form sent with POST and a download go their normal way', async ({ page }) => {
@@ -304,7 +341,7 @@ test('no message shows a query or a login', async ({ page }) => {
   for (const query of ['plain&secret', 'same&secret']) await go(page, `/app/asked?${query}`);
   await start(page, '/app/asked?secret');
   // For an address with a login Chromium loads a new document; in WebKit the router goes on, up to the limit.
-  await page.waitForFunction(() => { const { t } = window as any; return document.readyState === 'complete' && (t?.asked[0]?.[1] === null || t?.count > 20); });
+  await page.waitForFunction((limit) => { const { t } = window as any; return document.readyState === 'complete' && (t?.asked[0]?.[1] === null || t?.count > limit); }, inARow);
   expect(errors.get(page)!.length).toBeGreaterThan(1);
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
@@ -542,15 +579,17 @@ test.describe('redirects', () => {
   test('before and after a refusal count together', async ({ page }) => {
     await open(page, '/app/asked?n=100');
     await shows(page, 'asked');
-    await set(page, 'answer', '(to) => { const n = Number(to.query.get("n")); return n === 12 ? false : "/app/asked?n=" + (n + 1); }');
+    const some = Math.ceil(inARow * 0.6); // redirects before the no: fewer than the limit, but not twice
+    await set(page, 'answer', `(to) => { const n = Number(to.query.get("n")); return n === ${some} ? false : "/app/asked?n=" + (n + 1); }`);
     await start(page, '/app/asked?n=0');
     await shows(page, '');
-    await poll(async () => (await read(page, 'asked')).length).toBe(1 + 13 + 9);
+    const asks = 1 + (some + 1) + (inARow - some + 1); // the first load; the redirects and the no; the rest on the way back
+    await poll(async () => (await read(page, 'asked')).length).toBe(asks);
     await settled(page);
-    expect((await read(page, 'asked')).length).toBe(1 + 13 + 9);
+    expect((await read(page, 'asked')).length).toBe(asks);
   });
 
-  test('stop at 20 in a row and refuse; a new visit counts anew', async ({ page }) => {
+  test(`stop at ${inARow} in a row and refuse; a new visit counts anew`, async ({ page }) => {
     await open(page);
     await shows(page, 'a');
     await set(page, 'answer', '(to) => "/app/asked?n=" + (Number(to.query.get("n")) + 1)');
@@ -559,7 +598,7 @@ test.describe('redirects', () => {
       await poll(() => errors.get(page)!.length).toBe(times);
       await poll(() => path(page)).toBe('/app/a');
       await shows(page, 'a');
-      expect(await page.evaluate(() => (window as any).t.asked.length)).toBe(21 * times);
+      expect(await page.evaluate(() => (window as any).t.asked.length)).toBe((inARow + 1) * times);
     }
     expect(adapter.reports.tooManyRedirects(errors.get(page)![0], '/app/asked', '/app/asked'), errors.get(page)![0]).toBe(true);
   });
@@ -573,7 +612,7 @@ test.describe('leave guards', () => {
     await page.evaluate(() => { const { t } = window as any; let n = 0; t.answer = () => { n += 1; return `/app/asked?n=${n}`; }; });
     await start(page, '/app/a');
     await poll(() => errors.get(page)!.length).toBe(1);
-    expect((await read(page, 'asked')).length).toBe(20);
+    expect((await read(page, 'asked')).length).toBe(inARow);
     expect(adapter.reports.tooManyRedirects(errors.get(page)![0], '/app/asked', '/app/asked'), errors.get(page)![0]).toBe(true);
   });
 
@@ -700,23 +739,29 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
     expect(await path(page)).toBe('/app/leave');
   });
 
-  test('a late yes to a reload does nothing once another entry is current', async ({ page }) => {
-    await open(page, '/app/a');
-    await go(page, '/app/leave', { state: { cart: 1 } });
-    await dialog(page);
-    await set(page, 'load', 't.wait');
-    await page.evaluate(() => { const { committed, finished } = (window as any).navigation.reload(); for (const end of [committed, finished]) end.catch(() => {}); });
-    await waiting(page, 1);
-    await start(page, '/app/loaded', { state: { other: 1 } });
-    await waiting(page, 2);
-    await answer(page, 1, true);
-    await waiting(page, 3); // its loader: the page asked about is still shown
-    await answer(page, 0, true);
-    await settled(page);
-    expect(await path(page)).toBe('/app/loaded');
-    expect(await page.evaluate(() => (window as any).navigation.currentEntry.getState())).toEqual({ other: 1 });
-    expect((await read(page, 'open')).length).toBe(3);
-  });
+  for (const type of ['reload', 'replace'] as const) { // both act on the entry that is current
+    test(`a late yes to a ${type} does nothing once another entry is current`, async ({ page }) => {
+      await open(page, '/app/a');
+      await go(page, '/app/leave', { state: { cart: 1 } });
+      await dialog(page);
+      await set(page, 'load', 't.wait');
+      await page.evaluate((kind) => {
+        const { navigation } = window as any;
+        const { committed, finished } = kind === 'reload' ? navigation.reload() : navigation.navigate('/app/b', { history: 'replace' });
+        for (const end of [committed, finished]) end.catch(() => {});
+      }, type);
+      await waiting(page, 1);
+      await start(page, '/app/loaded', { state: { other: 1 } });
+      await waiting(page, 2);
+      await answer(page, 1, true);
+      await waiting(page, 3); // its loader: the page asked about is still shown
+      await answer(page, 0, true);
+      await settled(page);
+      expect(await path(page)).toBe('/app/loaded');
+      expect(await page.evaluate(() => (window as any).navigation.currentEntry.getState())).toEqual({ other: 1 });
+      expect((await read(page, 'open')).length).toBe(3);
+    });
+  }
 
   test('a yes goes with its own step only: one that a listener starts meanwhile is asked about', async ({ page }) => {
     await open(page, '/app/leave');
@@ -964,6 +1009,7 @@ test.describe('the place on the page', () => {
   });
 
   test('the example keeps nothing under the key of an entry that is gone', async ({ page }) => {
+    checkable('keysDropped');
     await open(page, '/app/a', { first: () => {
       const maps: Map<unknown, unknown>[] = [];
       window.Map = class extends Map { constructor(...given: any[]) { super(...(given as [])); maps.push(this); } } as any;
@@ -1037,6 +1083,17 @@ test.describe('the place on the page', () => {
     expect(await place(page)).toBe(500);
     await go(page, '/app/a?q=2');
     expect(await place(page)).toBe(0);
+  });
+
+  test('a filter stays in place too when the part after # is kept or dropped', async ({ page }) => {
+    await open(page, '/app/part#part');
+    await shows(page, 'part');
+    await scroll(page, 700);
+    await page.locator('#field').evaluate((field: HTMLElement) => field.focus({ preventScroll: true }));
+    for (const address of ['/app/part?q=1#part', '/app/part?q=2']) {
+      await go(page, address, { history: 'replace' });
+      expect([await path(page), await place(page), await focus(page)]).toEqual([address, 700, 'A field outside the router']);
+    }
   });
 
   test('a replace goes to the top, or to the part when that changes too', async ({ page }) => {
@@ -1162,6 +1219,29 @@ test.describe('two route views', () => {
     expect(await focus(page)).toBe('In the part');
   });
 
+  test('one under another element name that has the part keeps the focus too', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await page.evaluate(() => {
+      customElements.define('other-view', class extends customElements.get('route-view')! {});
+      const second = document.createElement('other-view');
+      second.setAttribute('scroll', 'manual');
+      second.innerHTML = '<template route="/app/a"><h1>other a</h1></template><template route="/app/part" route:guard="asked"><h1>side</h1></template>';
+      document.body.append(second);
+    });
+    const other = () => page.evaluate(() => document.querySelector('other-view h1')?.textContent);
+    await poll(other).toBe('other a');
+    await set(page, 'answer', '() => t.wait()');
+    await start(page, '/app/part#part');
+    await waiting(page, 1);
+    await shows(page, 'part');
+    await answer(page, 0, true);
+    await poll(other).toBe('side');
+    await settled(page);
+    await page.keyboard.press('Tab');
+    expect(await focus(page)).toBe('In the part');
+  });
+
   test('a refusal leaves both on the page shown before', async ({ page }) => {
     await open(page, '/app/a', { two: true });
     await shows(page, 'a', 'a');
@@ -1215,7 +1295,7 @@ test.describe('fetched ahead', () => {
     const ways = [
       () => clear(page),
       () => run(page, 'reload', true),
-      () => page.evaluate(() => { const { now } = Date; Date.now = () => now() + 31_000; }),
+      () => page.evaluate((later) => { const { now } = Date; Date.now = () => now() + later; }, freshFor + 1000),
     ];
     for (const [index, way] of ways.entries()) {
       await go(page, `/app/a?${index}`);
@@ -1277,10 +1357,10 @@ test.describe('fetched ahead', () => {
     await open(page);
     await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return t.wait(); }');
     const stopped = () => page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted));
-    for (let count = 1; count <= 20; count += 1) await ahead(page, `/app/loaded?${count}`);
-    expect(await stopped()).toEqual(Array(20).fill(false));
-    await ahead(page, '/app/loaded?21');
-    expect(await stopped()).toEqual([true, ...Array(20).fill(false)]);
+    for (let count = 1; count <= kept; count += 1) await ahead(page, `/app/loaded?${count}`);
+    expect(await stopped()).toEqual(Array(kept).fill(false));
+    await ahead(page, `/app/loaded?${kept + 1}`);
+    expect(await stopped()).toEqual([true, ...Array(kept).fill(false)]);
   });
 
   test('the one that a visit waits for is not the oldest to go', async ({ page }) => {
@@ -1288,8 +1368,8 @@ test.describe('fetched ahead', () => {
     await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return t.wait(); }');
     await ahead(page, '/app/loaded?0');
     await start(page, '/app/loaded?0');
-    for (let count = 1; count <= 20; count += 1) await ahead(page, `/app/loaded?${count}`);
-    expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([false, true, ...Array(19).fill(false)]);
+    for (let count = 1; count <= kept; count += 1) await ahead(page, `/app/loaded?${count}`);
+    expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([false, true, ...Array(kept - 1).fill(false)]);
   });
 
   test('a fetch for the page that is loading is stopped when that page is drawn', async ({ page }) => {
@@ -1305,11 +1385,12 @@ test.describe('fetched ahead', () => {
   });
 
   test('a result is dropped when its time is over, without another step', async ({ page }) => {
+    checkable('expiresByItself');
     await open(page);
-    await page.evaluate(() => { // the time that a result is fresh is over at once; the clock stays
+    await page.evaluate((fresh) => { // the time that a result is fresh is over at once; the clock stays
       const later = window.setTimeout.bind(window);
-      (window as any).setTimeout = (act: () => void, time?: number) => later(act, time === 30_000 ? 0 : time);
-    });
+      (window as any).setTimeout = (act: () => void, time?: number) => later(act, time === fresh ? 0 : time);
+    }, freshFor);
     await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return "data"; }');
     await ahead(page, '/app/loaded');
     await poll(() => page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true]);
@@ -1364,7 +1445,7 @@ test.describe('fetched ahead', () => {
 
     await go(page, '/app/a');
     await start(page, '/app/both');
-    for (let count = 1; count <= 21; count += 1) { await waiting(page, 2 + count); await clear(page); }
+    for (let count = 1; count <= inARow + 1; count += 1) { await waiting(page, 2 + count); await clear(page); }
     await poll(() => path(page)).toBe('/app/a');
     await shows(page, 'a');
     expect(errors.get(page)!.length).toBe(1);
@@ -1678,6 +1759,34 @@ test.describe('a change of account', () => {
     await page.waitForFunction(() => (window as any).anew && document.readyState === 'complete');
     expect([await page.locator('h1').isVisible(), served.get(page)!.count]).toEqual([true, 2]);
     await page.evaluate(() => { delete sessionStorage.shown; });
+  });
+
+  for (const [step, most] of [['its reload', 1], ['the step to /login', 2]] as const) {
+    test(`a page fetched ahead stays hidden while ${step} is pending`, async ({ page }) => {
+      const always = { deliveryType: 'navigational-prefetch' };
+      await open(page, '/app/a', { first: (0, eval)(beginsWith(always, always)), most }); // the next document does not come
+      await poll(() => served.get(page)!.count).toBe(most + 1);
+      await page.waitForFunction((second) => (window as any).anew === second, most === 2);
+      await poll(() => page.locator('html').isVisible()).toBe(false);
+      await settled(page);
+      expect([await page.locator('html').isVisible(), await path(page), served.get(page)!.count]).toEqual([false, '/app/a', most + 1]);
+      await page.evaluate(() => { delete sessionStorage.shown; });
+    });
+  }
+
+  test('a page that loads anew starts a new session: an answer asked for before is not written', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    served.get(page)!.held = true; // the new document is a long time coming
+    await page.evaluate(() => {
+      const { t } = window as any;
+      t.written = [];
+      t.account.askAndWrite(t.wait, (data: string) => { t.written.push(data); }).then((end: boolean) => { t.end = end; });
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); // no pagehide before it, so only the loading anew counts
+    });
+    await answer(page, 0, 'late');
+    await poll(() => read(page, 'end')).toBe(false);
+    expect(await read(page, 'written')).toEqual([]);
   });
 
   test('the title is emptied too, at a change and when the browser brings the page back', async ({ page }) => {
@@ -2857,18 +2966,20 @@ test.describe('a view that is taken out of the document', () => {
     expect([await path(page), await read(page, 'steps')]).toEqual(['/app/leave', 1]);
   });
 
+  const far = 3 * inARow; // far above the limit a test ends by itself
+
   for (const [how, answers] of [['', 'true'], [', with redirects in between', '(t.asked.length % 2 ? true : "/app/asked?n=" + t.asked.length)']]) {
     test(`keeps the count of its visit when the guard moves it each time${how}: it stops at the limit, and the page before is shown`, async ({ page }) => {
       await open(page);
       await shows(page, 'a');
       // It moves at every ask, or at every other one. Far above the limit it ends by itself.
-      await set(page, 'answer', `() => { const answer = ${answers}; if (answer === true && t.asked.length < 60) document.body.append(document.querySelector("route-view")); return answer; }`);
+      await set(page, 'answer', `() => { const answer = ${answers}; if (answer === true && t.asked.length < ${far}) document.body.append(document.querySelector("route-view")); return answer; }`);
       await start(page, '/app/asked');
       await poll(() => errors.get(page)!.length).toBe(1);
       await poll(() => path(page)).toBe('/app/a');
       await shows(page, 'a');
       await settled(page);
-      expect((await read(page, 'asked')).length).toBe(21);
+      expect((await read(page, 'asked')).length).toBe(inARow + 1);
       expect(errors.get(page)!.join()).toContain('/app/asked');
     });
   }
@@ -2886,25 +2997,25 @@ test.describe('a view that is taken out of the document', () => {
   test('keeps the count of its visit when the guard takes it out and puts it back each time: it stops at the limit, and the page before is shown', async ({ page }) => {
     await open(page);
     await shows(page, 'a');
-    await set(page, 'answer', putBack(100));
+    await set(page, 'answer', putBack(5 * inARow));
     await start(page, '/app/asked');
     await poll(() => errors.get(page)!.length).toBe(1);
     await poll(() => path(page)).toBe('/app/a');
     await shows(page, 'a');
     await settled(page);
-    expect((await read(page, 'asked')).length).toBe(21);
+    expect((await read(page, 'asked')).length).toBe(inARow + 1);
     expect(errors.get(page)!.join()).toContain('/app/asked');
   });
 
   test('draws its page when it is put back as often as the limit allows, and counts anew after that', async ({ page }) => {
     await open(page);
     await shows(page, 'a');
-    await set(page, 'answer', putBack(20));
+    await set(page, 'answer', putBack(inARow));
     await start(page, '/app/asked');
     await shows(page, 'asked');
     await page.evaluate(() => { const { t } = window as any; t.asked.length = 0; t.events.length = 0; document.body.append(document.querySelector('route-view')!); });
     await poll(async () => (await read(page, 'events')).length).toBe(1);
-    expect([await views(page), (await read(page, 'asked')).length, errors.get(page)]).toEqual([['asked'], 21, []]);
+    expect([await views(page), (await read(page, 'asked')).length, errors.get(page)]).toEqual([['asked'], inARow + 1, []]);
   });
 
   for (const order of [[0, 1], [1, 0]]) test(`starts anew when it is put back, and draws once: the old loader answers ${order[0] ? 'last' : 'first'}`, async ({ page }) => {
@@ -3000,7 +3111,7 @@ test.describe('a component may navigate, or take the view out, while its page is
   }
 
   test('one that moves the view each time: it stops at the limit, and no page is current', async ({ page }) => {
-    await acts(page, 'comes', '() => { document.body.append(t.view); }', 100); // far above the limit it ends by itself
+    await acts(page, 'comes', '() => { document.body.append(t.view); }', 5 * inARow); // far above the limit it ends by itself
     await poll(() => errors.get(page)!.length).toBe(1);
     await settled(page);
     expect(await all(page)).toEqual([[], null, '/app/x']);
@@ -3022,18 +3133,18 @@ test.describe('a component may navigate, or take the view out, while its page is
   test('a listener to route-load-start that moves the view each time: it stops at the limit, and the page before is shown', async ({ page }) => {
     await open(page);
     await shows(page, 'a');
-    await page.evaluate(() => {
+    await page.evaluate((most) => {
       const { t } = window as any;
       const view = document.querySelector('route-view')!;
       t.starts = 0;
-      view.addEventListener('route-load-start', () => { t.starts += 1; if (t.starts < 60) document.body.append(view); }); // far above the limit it ends by itself
-    });
+      view.addEventListener('route-load-start', () => { t.starts += 1; if (t.starts < most) document.body.append(view); }); // far above the limit it ends by itself
+    }, 3 * inARow);
     await start(page, '/app/loaded');
     await poll(() => errors.get(page)!.length).toBe(1);
     await poll(() => path(page)).toBe('/app/a');
     await shows(page, 'a');
     await settled(page);
-    expect([await read(page, 'starts'), (await read(page, 'loads')).length]).toEqual([21, 0]);
+    expect([await read(page, 'starts'), (await read(page, 'loads')).length]).toEqual([inARow + 1, 0]);
     expect(errors.get(page)!.join()).toContain('/app/loaded');
   });
 
@@ -3044,17 +3155,17 @@ test.describe('a component may navigate, or take the view out, while its page is
     test(`a listener to route-change that moves the view each time${what}: it stops at the limit, and ${more ? 'no page is current' : 'the page drawn last stays'}`, async ({ page }) => {
       await open(page);
       await shows(page, 'a');
-      await page.evaluate((code) => {
+      await page.evaluate(([code, most]) => {
         const { t } = window as any;
         const act = (0, eval)(`(() => { ${code} document.body.append(t.view); })`);
         t.view = document.querySelector('route-view');
         t.told = 0;
-        t.view.addEventListener('route-change', () => { t.told += 1; if (t.told < 60) act(); }); // far above the limit it ends by itself
-      }, more);
+        t.view.addEventListener('route-change', () => { t.told += 1; if (t.told < (most as number)) act(); }); // far above the limit it ends by itself
+      }, [more, 3 * inARow] as const);
       await start(page, '/app/b');
       await poll(() => errors.get(page)!.length).toBe(1);
       await settled(page);
-      expect([await read(page, 'told'), await all(page)]).toEqual([21, left]);
+      expect([await read(page, 'told'), await all(page)]).toEqual([inARow + 1, left]);
       expect(errors.get(page)!.join()).toContain('/app/b');
     });
   }
@@ -3069,12 +3180,12 @@ test.describe('a component may navigate, or take the view out, while its page is
       t.view.addEventListener('route-change', () => { t.told += 1; t.view.remove(); });
     });
     await start(page, '/app/b');
-    for (let count = 1; count <= 23; count += 1) { // more than the limit
+    for (let count = 1; count <= inARow + 3; count += 1) { // more than the limit
       await poll(() => read(page, 'told')).toBe(count);
       await settled(page);
       await page.evaluate(() => { document.body.append((window as any).t.view); });
     }
-    await poll(() => read(page, 'told')).toBe(24);
+    await poll(() => read(page, 'told')).toBe(inARow + 4);
     expect(errors.get(page)).toEqual([]);
   });
 
@@ -3106,7 +3217,7 @@ test.describe('a component may navigate, or take the view out, while its page is
       t.told = 0;
       view.addEventListener('route-change', ({ detail }: any) => { t.told += 1; if (detail.to.url.href !== last) { last = detail.to.url.href; document.body.append(view); } });
     });
-    for (let count = 1; count <= 25; count += 1) { // more pages than the limit
+    for (let count = 1; count <= inARow + 5; count += 1) { // more pages than the limit
       await start(page, `/app/b?${count}`);
       await poll(() => read(page, 'told')).toBe(2 * count);
     }
