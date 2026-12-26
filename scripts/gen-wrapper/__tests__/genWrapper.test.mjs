@@ -236,6 +236,37 @@ describe('a property that is left out again (React)', () => {
     expect(element.value).toBe('abc');
   });
 
+  /** Keeps its value between its limits, as a range input does. */
+  const range = () => ({
+    limits: [0, 100], kept: 50,
+    set(at, limit) { this.limits[at] = limit; this.value = this.kept; },
+    get min() { return this.limits[0]; }, set min(value) { this.set(0, value); }, get max() { return this.limits[1]; }, set max(value) { this.set(1, value); },
+    get value() { return this.kept; }, set value(value) { this.kept = Math.max(this.limits[0], Math.min(this.limits[1], value)); },
+  });
+  it.each([[['value', 'min', 'max']], [['min', 'max', 'value']], [['max', 'value', 'min']]])('goes back between the first limits: %s', (names) => {
+    for (const steps of [[{ value: 70 }, { value: 70, min: 60 }], [{ min: 60 }, { value: 70, min: 60 }], [{ value: 70, min: 60, max: 80 }], [{ value: 25, min: 20, max: 30 }], [{ value: 25 }, { value: 25, max: 30 }, { value: 25, min: 20, max: 30 }]]) {
+      const element = range();
+      const draw = component(element, names);
+      for (const props of [...steps, {}]) draw(props);
+      expect([element.min, element.value, element.max], JSON.stringify(steps)).toEqual([0, 50, 100]);
+    }
+  });
+
+  // The element takes over what was set before it was defined.
+  it.each([[['open', 'closed']], [['closed', 'open']]])('goes back when the element is defined after the first value: %s', (names) => {
+    for (const later of [[{ closed: true }], [{ open: true }, { closed: true }], [{ open: true }], [{ open: true }, { open: true, closed: false }]]) {
+      const element = {};
+      const draw = component(element, names);
+      draw({ open: true });
+      const { open } = element;
+      delete element.open;
+      Object.setPrototypeOf(element, { get open() { return !!this.is; }, set open(value) { this.is = value; }, get closed() { return !this.is; }, set closed(value) { this.is = !value; } });
+      element.open = open;
+      for (const props of [...later, {}]) draw(props);
+      expect(element.open, JSON.stringify(later)).toBe(false);
+    }
+  });
+
   it('reads nothing as long as nothing is given', () => {
     const draw = component({ get entries() { throw new Error('read'); }, get route() { this.reads = (this.reads ?? 0) + 1; return 1; } });
     draw({});

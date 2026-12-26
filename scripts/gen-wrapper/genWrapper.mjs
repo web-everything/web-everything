@@ -298,7 +298,8 @@ function reactWrapper(decl) {
   ].join(', ');
 
   // Reactive properties: assigned on the element instance, never serialized to attributes. One that is left out again
-  // gets the value that the element had before the wrapper assigned any; one that it did not have is taken off.
+  // gets the value that the element had before the wrapper assigned any, whatever the element has made of it by itself
+  // since; one that it did not have is taken off.
   const propEffects = props
     .map(
       (p) =>
@@ -344,30 +345,30 @@ ${propEffects}
     ];
     const { first, none, given, ever } = $own.current;
     const $given = new Map($props.filter(([, value]) => value !== undefined));
-    // What the element has before anything is set, all at once, because one property can change another.
-    if ($given.size) for (const [name] of $props) {
-      if (first.has(name) || given.has(name) || (ever.has(name) && !none.has(name))) continue;
-      none.delete(name);
+    const look = (name: string) => {
       try {
         if (name in $element) first.set(name, $element[name]);
         else none.add(name);
-      } catch { /* It can't be read, so what is set will stay. */ }
-    }
-    // What is left out goes back before anything is set, so that it can't replace what is given.
-    for (const name of given) {
-      if ($given.has(name)) continue;
+      } catch { none.delete(name); } // it can't be read, so what is set will stay
+    };
+    // What the element has before anything is set, all at once, because one property can change another.
+    if ($given.size) for (const [name] of $props) if (!first.has(name) && !ever.has(name)) look(name);
+    // What is left out goes back before anything is set, so that it can't replace what is given: the last one first, and
+    // once more what another one has changed or held back meanwhile. (Not what was read late: something was set by then.)
+    const back = [...given].filter((name) => !$given.has(name)).reverse();
+    for (const again of [false, true]) for (const name of back) {
       given.delete(name);
       try {
         if (first.has(name)) {
-          // Another one may have put it back already. One that can only be set always reads as undefined.
-          const value = first.get(name);
-          if (value === undefined || !Object.is($element[name], value)) $element[name] = value;
-        } else if (none.has(name)) {
+          if (!again || !none.has(name) && !Object.is($element[name], first.get(name))) $element[name] = first.get(name);
+        } else if (none.has(name) && !again) {
           if (Object.prototype.hasOwnProperty.call($element, name)) delete $element[name];
           else $element[name] = undefined;
         }
-      } catch (error) { reportError(error); } // the page stays
+      } catch (error) { if (!again) reportError(error); } // the page stays
     }
+    // The element may have been defined since: what it did not have at first, it can have now.
+    for (const name of $given.keys()) if (none.has(name) && !given.has(name)) look(name);
     for (const [name, value] of $given) {
       given.add(name);
       ever.add(name);
