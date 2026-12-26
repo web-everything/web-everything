@@ -51,8 +51,14 @@ function clear() { document.body.replaceChildren(); document.title = ''; }
 // After Back the browser may show a page as it was left. So each page is hidden when it is left, and loads anew
 // when it is brought back: the server names the account in the new document. It saves nothing then: what it holds may be
 // older than what is stored.
-addEventListener('pagehide', () => { renew(); document.documentElement.style.display = 'none'; });
-addEventListener('pageshow', (event) => { if (event.persisted) { clear(); location.reload(); } });
+const hide = () => { document.documentElement.style.display = 'none'; };
+const loadAnew = () => { renew(); clear(); location.reload(); };
+addEventListener('pagehide', () => { renew(); hide(); });
+addEventListener('pageshow', (event) => { if (event.persisted) loadAnew(); });
+// A page that the browser has prepared ahead was never left, and the account may have changed since. So it is hidden
+// from its start on, and loads anew when it is shown. In a project a script in the head does this, before any content.
+if (document.prerendering) { hide(); document.addEventListener('prerenderingchange', loadAnew, { once: true }); }
+else if (performance.getEntriesByType('navigation')[0]?.activationStart > 0) { hide(); loadAnew(); } // shown before this ran
 
 // For whatever asks for data and writes the answer to the page or a store. An old answer, or an old error, is dropped.
 // The promise gives false if the session is no longer the one it was asked in. A question can be asked again then; after
