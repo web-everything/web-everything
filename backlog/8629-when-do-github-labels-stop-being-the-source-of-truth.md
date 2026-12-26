@@ -2,8 +2,11 @@
 bornAs: xctsi6q
 kind: decision
 parent: "5488"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#verdict-ledger-pr-state-store"
 tags: [decision-filing, plateau-app]
 relatedTo: ["5488", "5785"]
 preparedDate: "2026-11-20"
@@ -15,7 +18,7 @@ Ask: Move label authority with each job's switch. Keep labels as display and acc
 
 ## Digest
 
-Prepared, not ratified. Two forced invariants replace the original single fork. #5488 owns migration order; this card defines authority and command ingestion. Grounding: end-state §1.1/1.7, norms research and Prow/Tide.
+Prepared on 2026-11-20, ratified since (see "Ruled" below). Two forced invariants replace the original single fork. #5488 owns migration order; this card defines authority and command ingestion. Grounding: end-state §1.1/1.7, norms research and Prow/Tide.
 
 ## Fork 1 — When authority moves off labels
 
@@ -87,6 +90,6 @@ longshore-end-state-2026-11-20.md
 rulings-active.md
 ```
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D3. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D3): each PR decision kind has one authority at a time and moves from labels to the engine job by job; a clear never comes from a label. The rule is rule 10 of the anchor in `codifiedIn`; where the preparation above differs, the rule counts. The must-hold rules above stay in force, also where the rule does not repeat them. D3 replaced one: events are matched as a set and paired by time, then id, not ordered by event id alone. It made one more exact: a human-only clear still needs the decision of someone who may give it, and its record names the reviewed head and is written by an approved clearing app; only a separate cryptographic signature is not required. D3 does not change who may clear: the protected list in `independent-judge-clears-review-human-outside-protected-list` always stays human.

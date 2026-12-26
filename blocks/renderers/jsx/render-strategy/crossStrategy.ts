@@ -179,15 +179,30 @@ export function lower(vdom: string): ConversionResult {
 // lift: declarative-static → vdom JSX
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** `<template is="for-each" items="E" item="A" [key="K"]>BODY</template>` → `{E.map(A => BODY)}`. */
+/**
+ * `<template type="for-each" items="E as A" [key="K"]>BODY</template>` → `{E.map(A => BODY)}`.
+ * The older `is="for-each" items="E" item="A"` spelling, which `lower` still writes, lifts too.
+ */
 function liftForEach(src: string): string {
   const re =
-    /<template\s+is="for-each"\s+items="([^"]+)"\s+item="([\w$]+)"(?:\s+key="([\w$]+)")?\s*>([\s\S]*?)<\/template>/g;
-  return src.replace(re, (_w, items: string, alias: string, key: string | undefined, body: string) => {
+    /<template\s+(?:type|is)="for-each"\s+items="([^"]+?)(?:\s+as\s+([\w$]+))?"(?:\s+item="([\w$]+)")?(?:\s+key="(@?[\w$]+(?:\.[\w$]+)*)")?\s*>([\s\S]*?)<\/template>/g;
+  return src.replace(re, (whole, source: string, asAlias: string | undefined, itemAlias: string | undefined, key: string | undefined, body: string) => {
+    const alias = asAlias ?? itemAlias;
+    if (!alias) return whole;
+    const items = source.replace(/^@/, '');
+    // `{{@A.path}}` reads the alias through the context chain; in JS it is the plain variable.
+    body = body.replace(/(\{\{\s*)@([\w$]+)/g, (whole, opening: string, name: string) =>
+      name === alias ? `${opening}${name}` : whole
+    );
     let inner = liftForEach(body).trim();
     if (key) {
-      // re-attach key on the body's root element as key={alias.K}
-      inner = inner.replace(/^(\s*<[\w-]+)/, `$1 key={${alias}.${key}}`);
+      // Keys are item-relative paths, optionally prefixed by the alias (with or without @).
+      const path = key.replace(/^@/, '');
+      const relativePath = path.startsWith(`${alias}.`) ? path.slice(alias.length + 1) : path;
+      const expression = relativePath.split('.').reduce((expr, step) =>
+        /^[a-zA-Z_$][\w$]*$/.test(step) ? `${expr}.${step}` : `${expr}[${JSON.stringify(step)}]`, alias
+      );
+      inner = inner.replace(/^(\s*<[\w-]+)/, (root) => `${root} key={${expression}}`);
     }
     return `{${items}.map(${alias} => ${inner})}`;
   });

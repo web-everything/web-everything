@@ -4,6 +4,9 @@
   "status": "concept",
   "type": "Global",
   "replacedBy": "CustomTemplateType",
+  "retired": true,
+  "retiredDate": "2026-06-30",
+  "retiredReason": "The is= authoring form is retired (#1983): Safari does not support customized built-ins. CustomTemplateType replaces it.",
   "summary": "Deprecated and retired base class extending HTMLTemplateElement with options and lifecycle callbacks for template directives. Use CustomTemplateType for new directives. On connection, reflects the constructor name as a kebab-case is attribute and appends children supplied in options to the template content.",
   "projects": [
     "webdirectives"

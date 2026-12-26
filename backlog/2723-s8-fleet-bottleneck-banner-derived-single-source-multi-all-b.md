@@ -5,7 +5,7 @@ size: 3
 parent: "2705"
 status: open
 blockedBy: ["2721"]
-scope: ["plateau-app:src/feature-tracker/banner.ts", "plateau-app:src/feature-tracker/banner.css", "plateau-app:src/feature-tracker/mount.ts"]
+scope: ["plateau-app:src/feature-tracker/banner.ts", "plateau-app:src/feature-tracker/banner.css", "plateau-app:src/feature-tracker/mount.ts", "plateau-app:src/feature-tracker/banner.test.ts", "plateau-app:src/feature-tracker/dag.ts", "plateau-app:src/feature-tracker/dag.css", "plateau-app:src/feature-tracker/dag.test.ts"]
 relatedTo: ["2705", "2718", "2719", "2721", "2729", "3136"]
 dateOpened: "2026-07-27"
 tags: []
@@ -125,13 +125,13 @@ own card should adopt this shape when it is next prepared).** Extends the two na
 cite (`computeBottleneck`/`computeBottlenecks`, `bottleneckId`) rather than inventing new ones:
 
 ```ts
-/** One gating hub: the feature id, its human name, how many downstream features it directly gates, and the
+/** One gating hub: the feature id, its human name, how many different open items wait behind it, through the whole chain, and the
  *  remaining points gated. Mirrors the v3 artifact's `{id,downstream,count,pts}` shape (BY_ID-joined here so
  *  a consumer never needs its own feature lookup). */
 export interface BottleneckHub {
   readonly id: string;
   readonly name: string;
-  readonly count: number;  // directly-gated downstream feature count
+  readonly count: number;  // different open items waiting behind it
   readonly pts: number;    // remaining points gated
 }
 
@@ -359,3 +359,7 @@ These are things to test. They add no merge gate of their own: the view files ar
 - After the merge, designer compares the running page with the redrawn feature screen of 2026-12-25 (kept with the design notes, not in this repository) across the states it renders, in both themes and both screen sizes; no automatic check compares this screen yet (item 2811 covers the console board only).
 - Choosing an item in the ranking selects the target; the banner jump opens what the blocker holds (from 2730).
 - A change to the approved look is still an explicit commit a person approved, never silent.
+
+## How waiting is counted (2026-12-25)
+
+The count is the different open items reachable through the chain of blockers, each counted once. A circle of blockers is named and not ranked. The 25% banner uses the same count, as a share of all different open items that are blocked. This replaces every older "directly gates" count on this card, so each place shows one number.

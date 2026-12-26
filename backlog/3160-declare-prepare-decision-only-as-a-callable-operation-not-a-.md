@@ -40,3 +40,5 @@ operation the same way `review-pr`/`claim`/`dispatch-lane` already wrap theirs.
    genuinely independent skeptic/screen passes (via `judgeSpawn`, not the `Agent` tool) and lands a PR,
    without the caller having to write out the skill's steps by hand; a test drives it against a fixture
    decision item and asserts `preparedDate` is set only after both independent passes return.
+
+What speaks for closing (2026-12-25): the declared `dispatch-lane --kind=prepare-decision` with `we:skills-src/conveyor/prepare-decision-agent-brief.md` replaces the hand-written prompt; the judge-step version this card's "Done when" also asks for is still in the open #3146 and #3152.

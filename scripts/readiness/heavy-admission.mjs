@@ -967,8 +967,62 @@ function isCauseDetail(detail) {
   return (code === 'error' || CAUSE_CODES.has(code) || ERROR_CODES.has(code))
     && (step === undefined || CAUSE_STEPS.has(step)) && CAUSE_WORD_NAMES.has(word);
 }
-// A copy or bundle cause goes on only when it passes that check.
-const causeDetail = (reason, detail) => (['copy-failed', 'git-bundle-failed'].includes(reason) && detail != null && !isCauseDetail(detail) ? 'withheld' : detail);
+// What a remote client answers is printed and saved only through the three functions below: a word from a fixed list,
+// or a checked file name. Every decision reads the client's own value.
+const CLIENT_REASONS = new Set([...LEGACY_REMOTE_PRE_EXECUTION_REASONS,
+  'invalid-target', 'invalid-slot-units', 'invalid-scan-files', 'unbound-worktree', 'snapshot-staging-failed',
+  'forge-busy', 'forge-busy-after-wait', 'forge-runner-too-old', 'forge-rejected:snapshot-rejected',
+  'bundle-local', 'bundle-main-stale', 'bundle-credential-hit', 'bundle-credential-scan-too-large', 'git-bundle-failed',
+  'git-head-unavailable', 'coverage-local', 'sibling-inventory-failed', 'excluded-source-file', 'unshipped-test-file',
+  'unshipped-scan-file', 'unshipped-symlink', 'head-symlink-changed', 'manifest-worktree-mismatch', 'manifest-walk-limit',
+  'untracked', 'dirty', 'oversize', 'total-oversize', 'binary-type', 'mode', 'gitlink-unsupported', 'credential-warn',
+  'incomplete-standards-inputs', 'guard-report-unavailable', 'client-signal', 'ambiguous-result', 'remote-timeout']);
+const OVERRIDE_PREFIX = 'remote client override: ';
+const OVERRIDE_REFUSALS = new Set(['clientPath must be absolute', 'basename must be remote-exec.mjs', 'clientPath is inside a lane pool',
+  'target basename must be remote-exec.mjs', 'clientPath must be a regular file', 'per-run override must be an absolute path',
+  'per-run override must be a regular file', 'per-run override is not a lane-pool lane remote-exec.mjs or the host clientPath',
+  'tracked manifest requires built-in client']);
+function reasonWord(reason) {
+  if (reason == null) return 'unconfirmed remote result';
+  if (typeof reason !== 'string') return 'unknown';
+  if (CLIENT_REASONS.has(reason) || ERROR_CODES.has(reason)) return reason;
+  if (!reason.startsWith(OVERRIDE_PREFIX)) return 'unknown';
+  const rest = reason.slice(OVERRIDE_PREFIX.length);
+  if (OVERRIDE_REFUSALS.has(rest)) return reason;
+  const unreadable = /^(clientPath|per-run override) unreadable: (.+)$/s.exec(rest);
+  return unreadable ? `${OVERRIDE_PREFIX}${unreadable[1]} unreadable: ${errorCode({ code: unreadable[2] })}` : 'unknown';
+}
+const ANSWER_MODES = ['remote', 'not-started', 'cancelled', 'unconfirmed', 'fallback'];
+const modeWord = (mode) => (mode == null ? 'no answer' : ANSWER_MODES.includes(mode) ? mode : 'unknown');
+
+// The refusals and the warning whose detail names a file.
+const FILE_REASONS = new Set(['excluded-source-file', 'bundle-credential-hit', 'sibling-inventory-failed', 'credential-warn',
+  'ignored-test-file', 'unshipped-test-file', 'unshipped-scan-file', 'unshipped-symlink', 'head-symlink-changed',
+  'manifest-worktree-mismatch', 'manifest-walk-limit', 'untracked', 'dirty', 'oversize', 'total-oversize', 'binary-type',
+  'mode', 'gitlink-unsupported', 'coverage-local', 'bundle-local', 'unbound-worktree']);
+// Of these, the ones whose detail is `name: rule`; the others give a bare name.
+const RULE_REASONS = new Set(['excluded-source-file', 'bundle-credential-hit', 'credential-warn']);
+/** A run of letters and digits this long has the form of a key. remote-exec.mjs applies the same check. */
+export const TOKENISH = /[A-Za-z0-9]{32,}/;
+const relativeName = (name) => name.length > 0 && name.length <= 200 && !name.startsWith('/') && !TOKENISH.test(name)
+  && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(name) && !name.split('/').includes('..');
+/** `builtIn`: the answer is a refusal or warning of this checkout's own client, the only source a name is kept from.
+ * `named`: the file name, when the sender passed it by itself. */
+function detailWord(detail, reason, builtIn, named) {
+  if (detail == null || detail === 'unavailable' || isCauseDetail(detail)) return detail;
+  if (builtIn && typeof detail === 'string') {
+    // A refused command is named by its program, one word.
+    if (reason === 'command-not-allowed' && /^[a-z][a-z0-9.-]{0,30}$/.test(detail)) return detail;
+    if (FILE_REASONS.has(reason)) {
+      // The name only, never the rule after it. A rule can hold any text, so the cut is at the first colon and blank,
+      // unless the sender passed the name by itself.
+      const name = !RULE_REASONS.has(reason) ? detail
+        : typeof named === 'string' && detail.startsWith(`${named}: `) ? named : detail.split(': ', 1)[0];
+      if (relativeName(name)) return name;
+    }
+  }
+  return 'withheld';
+}
 
 // A health detail can quote an error message; only the backoff's remaining time is fixed text.
 const healthDetail = (detail) => (detail == null || /^\d+ms left$/.test(detail) ? detail : 'withheld');
@@ -1005,7 +1059,7 @@ export function resolveRemoteClient({ clientPath, laneRoots = [], fs = realClien
     if (basename(real) !== 'remote-exec.mjs') return { reason: 'target basename must be remote-exec.mjs' };
     if (!fs.statSync(real).isFile()) return { reason: 'clientPath must be a regular file' };
     return { clientPath: real };
-  } catch (error) { return { reason: `clientPath unreadable: ${oneLine(error?.code ?? error?.message ?? error)}` }; }
+  } catch (error) { return { reason: `clientPath unreadable: ${errorCode(error)}` }; }
 }
 
 /** Per-run client override (`run --remote-client=` / WE_REMOTE_CLIENT_OVERRIDE): only a lane-pool lane's own
@@ -1027,7 +1081,7 @@ export function resolveRunClientOverride({ overridePath, hostClientPath = null, 
       if (/^(?:[^/\\]+[/\\])?lane-\d+$/.test(lane)) return { clientPath: real };
     }
     return { reason: 'per-run override is not a lane-pool lane remote-exec.mjs or the host clientPath' };
-  } catch (error) { return { reason: `per-run override unreadable: ${oneLine(error?.code ?? error?.message ?? error)}` }; }
+  } catch (error) { return { reason: `per-run override unreadable: ${errorCode(error)}` }; }
 }
 
 const remoteClientNotice = { logged: false };
@@ -1310,8 +1364,9 @@ function recordRemoteFallback({lockRoot, reason, detail = null, cwd, argv, env, 
       pid:process.pid, ppid:process.ppid, sandbox:Object.keys(sandbox).length ? sandbox : null,
       kind:classifyAdmissionCommandKind(argv.map(shellQuoteWord).join(' '), env), ...extra};
     mkdirSync(lockRoot, {recursive:true});
+    // A full log is cut to its newest whole lines at half the limit, in place, so it keeps its file mode.
+    if (existsSync(file) && statSync(file).size > 512 * 1024) writeFileSync(file, readTailBytes(file, 256 * 1024), 'utf8');
     const tail = existsSync(file) ? readTailBytes(file, 512 * 1024) : '';
-    if (existsSync(file) && statSync(file).size > 512 * 1024) writeFileSync(file, tail, 'utf8');
     appendFileSync(file, (tail && !tail.endsWith('\n') ? '\n' : '') + JSON.stringify(row) + '\n', 'utf8');
   } catch { /* Observability must never prevent local admission. */ }
 }
@@ -1828,7 +1883,7 @@ export async function decideAndRunRemote({
       Object.assign(ending.state, {receiptId: null, result: null, timings: null});
       const answered = result => { ending.state.result = result; return result; };
       return Promise.resolve(remoteExec({ argv, cwd, env, host, root, onTimings: read => { ending.state.timings = read; }, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
-      onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason, detail, cwd, argv, env, clock}),
+      onWarning: (reason, detail, name) => recordRemoteFallback({lockRoot, reason: reasonWord(reason), detail: detailWord(detail, reason, !externalClient, name), cwd, argv, env, clock}),
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
         if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = ending.state.receiptId = run;
       } })).then(answered);
@@ -1878,10 +1933,11 @@ export async function decideAndRunRemote({
       await record(terminated ? termination : { mode: 'unconfirmed' });
       log(terminated
         ? `heavy-admission: ${signalName} received; remote run cancelled and slot-${slot.slot} released\n`
-        : `heavy-admission: ${signalName} received; remote termination unconfirmed (${oneLine(termination?.reason === undefined ? termination?.mode ?? 'no answer' : unconfirmedReason(termination.reason))}) - slot-${slot.slot} marker left for the reaper\n`);
+        : `heavy-admission: ${signalName} received; remote termination unconfirmed (${termination?.reason === undefined ? modeWord(termination?.mode) : unconfirmedReason(termination.reason)}) - slot-${slot.slot} marker left for the reaper\n`);
       return { handled: true, exitCode: 128 + CLIENT_SIGNAL_NUMBERS[signalName], signal: signalName };
     };
-    if (typeof result?.clientSignal === 'string') return await cancelOnClientSignal(result.clientSignal);
+    // Only our own handler names a signal; an executor's answer is read as an answer.
+    if (signalled && typeof result?.clientSignal === 'string') return await cancelOnClientSignal(signalled);
     if (result === timedOut) {
       const waitMs = resolveTimeoutCancelWaitMs(env);
       log(`heavy-admission: remote timeout; waiting up to ${waitMs}ms for confirmed cancellation (${env?.WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS'})\n`);
@@ -1933,8 +1989,9 @@ export async function decideAndRunRemote({
       // malformed replies alone may come from an executor whose remote child is still alive.
       if (!terminated) return killedExit() ?? refuseLocal(unconfirmedReason(result?.reason));
       clientWord = result?.reason;
-      reason = confirmedByTelemetry ? unconfirmedReason(result?.reason) : result?.reason ?? 'unconfirmed remote result';
-      detail = confirmedByTelemetry && result?.detail != null && !isCauseDetail(result.detail) ? 'withheld' : causeDetail(reason, result?.detail);
+      reason = confirmedByTelemetry ? unconfirmedReason(result?.reason) : reasonWord(result?.reason);
+      // An answer settled by telemetry is not the client's own refusal, so it names no file.
+      detail = detailWord(result?.detail, result?.reason, !externalClient && !confirmedByTelemetry);
     }
   } catch (error) {
     ending.state.thrown = error;
@@ -1968,6 +2025,7 @@ export async function decideAndRunRemote({
   const refused = wholeSuite &&['sibling-inventory-failed', 'bundle-credential-hit', 'bundle-credential-scan-too-large', 'git-head-unavailable'].includes(decided);
   ending.note(refused ? decided : reason, detail ?? null); // a matched word is one of these four, so it may be written
   if (refused) {
+    ending.state.thrown = null; // the refusal's own word goes in the row, also when the client threw it
     log(`heavy-admission: refusing local fallback (${oneLine(decided)})\n`);
     return { handled: true, exitCode: 125 };
   }
@@ -3765,10 +3823,16 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
         timeoutMs: runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command, process.env) === 'files' ? resolveFastRunTimeoutMs(process.env) : ceilingMs,
       });
       if (result.handled) {
-        if (result.remoteResult?.mode === 'remote') recordRemoteUsage({ lockRoot, argv: remoteArgv,
-          ...result.remoteResult, kind: classifyAdmissionCommandKind(command, process.env) });
-        if (result.remoteResult?.mode === 'remote') appendVerifyRemoteReport(process.env, {
-          location: 'remote', receiptId: result.remoteResult.receiptId ?? result.remoteResult.run, exitCode: result.exitCode,
+        // Both rows take numbers and a run id of the known form from the answer, nothing else.
+        const ran = result.remoteResult?.mode === 'remote' ? result.remoteResult : null;
+        if (ran) recordRemoteUsage({ lockRoot, argv: remoteArgv,
+          resources: Object.fromEntries(Object.entries(ran.resources ?? {}).filter(([, value]) => Number.isFinite(value))),
+          runMs: Number.isFinite(ran.runMs) ? ran.runMs : null, code: result.exitCode,
+          kind: classifyAdmissionCommandKind(command, process.env) });
+        const given = ran?.receiptId ?? ran?.run;
+        if (ran) appendVerifyRemoteReport(process.env, {
+          // No id sent: left out. An id of another form: null, never its text, so the reader still refuses the report.
+          location: 'remote', receiptId: given === undefined ? undefined : rowRunId(given), exitCode: result.exitCode,
         });
         // An unref'd drain timer permits natural exit if no IO remains; preserve the remote code there too.
         process.exitCode = result.exitCode;

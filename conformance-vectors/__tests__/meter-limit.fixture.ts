@@ -5,6 +5,9 @@
  */
 import type { ConformanceVector } from '../schema.js';
 
+/** A browser's measures are not exact, so a length is rounded before it meets a limit. */
+const toHundredth = (pixels: number) => Math.round(pixels * 100) / 100;
+
 /** The faulty samples, by the words of their line in the harness contract. */
 export const samples = [
   'draws a second meter for the limit', 'reports the limit as the value', 'writes the sentence over the value text',
@@ -33,6 +36,7 @@ export const samples = [
   'hides the note under said-beside', 'says nothing about an unreadable limit where there is no bar',
   'drops the line although the sentence is there', 'calls a limit below 0 unreadable',
   'takes an element with another id',
+  'names a group around the meter with the sentence',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -224,6 +228,8 @@ function build(
     description,
     ...(hidden && is('keeps the reading in words hidden from sight') ? [a.valuetext ?? String(given)] : []),
     ...(hasBar && is('keeps a second copy of the reading in hidden words') ? [a.valuetext ?? String(given)] : []),
+    // The model has no groups: it only adds the words once more. That a group's name is read shows in a browser.
+    ...(hasBar && is('names a group around the meter with the sentence') ? [written] : []),
   ];
 
   return {
@@ -251,6 +257,16 @@ function build(
 const inOrder = (wanted: string[], there: string[]) => {
   const stop = wanted.findIndex((name, i) => !there.includes(name) || (i > 0 && there.indexOf(name) < there.indexOf(wanted[i - 1])));
   return stop < 0 ? wanted : wanted.slice(0, stop);
+};
+
+/** Every limit that the contract sets on a measure of the line, as the model grades it. */
+export const limits = {
+  /** `limitAt`: a place is returned as the expected one within 1 CSS pixel of it, on the drawn bar. */
+  lineAsDue: (place: number, due: number) => toHundredth(Math.abs(place - due)) <= 1,
+  /** `limitPast`: its quarter pixel under 2 is already the room for the measurement, so nothing is rounded. */
+  lineReaches: (past: number) => past >= 1.75,
+  /** `limitContrast`: a ratio of 3 to 1 or more. It is worked out from colours, not measured, so it is not rounded. */
+  contrastEnough: (ratio: number) => ratio >= 3,
 };
 
 /** What a driver returns for each key of the case, read on the last part built. */
@@ -283,19 +299,19 @@ export function observe(vector: ConformanceVector, drawing: Drawing, fault?: Sam
   const place = () => {
     if (!line || line.colour === null) return null;
     const want = expected.limitAt as number | null;
-    const near = want !== null && Math.abs(line.place - want * 300) <= 1;
+    const near = want !== null && limits.lineAsDue(line.place, want * 300);
     return near ? want : Math.round((line.place / 300) * 1000) / 1000;
   };
   // The line or its edge must stand out against each colour that it can be next to.
   const seen = () => Boolean(line && line.colour !== null) && [d.fill, d.track, d.page]
-    .every((next) => [line!.colour, line!.edge].some((c) => c !== null && contrast(c, next) >= 3));
+    .every((next) => [line!.colour, line!.edge].some((c) => c !== null && limits.contrastEnough(contrast(c, next))));
 
   return {
     meters: part.meters,
     valueNow: part.valueNow,
     valueText: part.valueText,
     limitAt: place(),
-    limitPast: Boolean(line && Math.min(line.above, line.below) >= 1.75),
+    limitPast: Boolean(line && limits.lineReaches(Math.min(line.above, line.below))),
     limitLines: part.lines,
     name: part.name,
     wordsHeard: named !== undefined && named.attributes['aria-hidden'] !== 'true' && fault !== 'hides the words it was pointed at',

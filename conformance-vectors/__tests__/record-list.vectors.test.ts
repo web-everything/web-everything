@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordListSuite } from '../record-list.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { rightKinds, runVector, samples, type Sample } from './record-list.fixture.js';
+import { limits, rightKinds, runVector, samples, type Sample } from './record-list.fixture.js';
 
 const short = (id: string) => id.replace('record-list/row/', '');
 const cases = recordListSuite.vectors;
@@ -85,6 +85,13 @@ describe('note lines and the action of a record list row on the model', () => {
       expect(got.actionShown).toBe(false);
       expect(got.pressAction).toBeNull();
     });
+  });
+
+  // The limit of the contract: just below it, at it and just above it, so a narrower and a wider one both fail here.
+  it('a press area is big enough from 24 by 24 CSS pixels', () => {
+    for (const [width, height, enough] of [
+      [24, 24, true], [23.996, 24, true], [24, 23.996, true], [24, 24.01, true],[23.994, 24, false], [24, 23.994, false], [23.98, 24, false],
+    ] as const) expect(limits.pressAreaBigEnough(width, height), `${width} by ${height}`).toBe(enough);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

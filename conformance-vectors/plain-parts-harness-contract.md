@@ -99,7 +99,7 @@ value is not readable, the driver returns them too.
 | `limitLines` | how many pieces `limit` the part draws |
 | `wordsHeard` | whether the element of the `page` step is still seen and still reaches assistive technology |
 | `metersHeard` | how many of the elements that `meters` counts reach assistive technology |
-| `limitAt` | where the middle of the line (piece `limit`) stands across the bar, from 0 at the end where the fill starts to 1; `null`: no line is seen. A place within 1 CSS pixel of the expected one, on the drawn bar, is returned as that one; so is a line at 0 or 1 that is moved inwards by half its width |
+| `limitAt` | where the middle of the line (piece `limit`) stands across the bar, from 0 at the end where the fill starts to 1; `null`: no line is seen. A place within 1 CSS pixel of the expected one, on the drawn bar, is returned as that one; so is a line at 0 or 1 that is moved inwards by half its width. The distance is rounded to a hundredth of a pixel before it is compared, as a browser's measures are not exact |
 | `limitPast` | whether the line reaches past what is drawn of the bar, above and below, by 1.75 CSS pixels or more. MT-9 asks 2; the quarter pixel is for rounding of the measurement |
 | `limitContrast` | whether, left and right of the line at the middle of the bar, and past the bar, the line or its edge has a contrast of 3:1 or more against the colour next to it. Read drawn pixels, not the edge pixels that smoothing mixes |
 | `limitSilent` | whether the line has no role, name or text of its own |
@@ -152,6 +152,7 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | writes the sentence over the value text | `floor-is-drawn-and-said` | `valueText` `valueTextLacks` |
 | puts the sentence in the name | `floor-is-drawn-and-said` | `nameLacks` |
 | says the sentence twice | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
+| names a group around the meter with the sentence | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
 | keeps a second copy of the reading in hidden words | `floor-is-drawn-and-said` | `saidOnce` |
 | says another thing before the sentence | `floor-is-drawn-and-said` | `nextAfterMeter` |
 | gives the line a name of its own | `floor-is-drawn-and-said` | `limitSilent` |

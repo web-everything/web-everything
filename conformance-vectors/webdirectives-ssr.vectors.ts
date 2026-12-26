@@ -52,8 +52,8 @@ export interface SsrWireVector {
   /** Human-facing note on what the vector proves. */
   readonly description: string;
   /**
-   * The input directive tree, as authored (the `<template is>` / comment-directive source the server
-   * expands). Source markup — NOT the emitted output.
+   * The input directive tree, as authored (the `<template type>`, older `<template is>`, or comment-directive
+   * source the server expands). Source markup — NOT the emitted output.
    */
   readonly input: string;
   /** The resolved data the server evaluates the directives against (the render context). */
@@ -89,13 +89,21 @@ export interface SsrWireVectorSuite {
   readonly vectors: ReadonlyArray<SsrWireVector>;
   /** The templates that a renderer refuses. */
   readonly refusals?: ReadonlyArray<SsrRefusalVector>;
+  /**
+   * The same cases with the directive written `<template type>`, the spelling a renderer MUST read. A list of its
+   * own, so that a harness that reads only `vectors` keeps working until its renderer reads `type`.
+   */
+  readonly typeVectors?: ReadonlyArray<SsrWireVector>;
+  /** The refusals with the directive written `<template type>`. */
+  readonly typeRefusals?: ReadonlyArray<SsrRefusalVector>;
 }
 
 // ── The normative marker grammar, spelled once as bytes (space-padding is normative) ──────────────
 // open:  `<!-- <namespace>:<name><options> -->`   close: `<!-- /<namespace>:<name> -->`
 // Exactly one ASCII space after `<!--` and exactly one before `-->` in every marker.
 
-export const webdirectivesSsrSuite: SsrWireVectorSuite = {
+/** The cases written with the retired `is` spelling, which a renderer MAY still read. */
+const isSpellingSuite = {
   standard: 'webdirectives',
   contract: '@webeverything/contracts/webdirectives',
   vectors: [
@@ -422,6 +430,20 @@ export const webdirectivesSsrSuite: SsrWireVectorSuite = {
         'href="mailto:a@b.example">go</a><a href="tel:+1">go</a><a href="/path">go</a><a ' +
         'href="?q=a:b">go</a><a href="#a:b">go</a><a href="a/b:c">go</a>' +
         '\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/if/address-route-link-kept',
+      description: '`route:link` holds an address, because a router writes it into `href`. A kept one is written as it is.',
+      input: '<template is="if" condition="show"><a route:link="{{a}}">go</a></template>',
+      data: { show: true, a: '/users/1' },
+      expectedHtml: '<!-- control:if condition="show" -->\n<a route:link="/users/1">go</a>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/if/address-route-link-refused',
+      description: 'A `route:link` with a scheme that is not on the list loses that attribute; the rest stays.',
+      input: '<template is="if" condition="show"><a class="k" route:link="{{a}}">go</a></template>',
+      data: { show: true, a: 'javascript:alert(1)' },
+      expectedHtml: '<!-- control:if condition="show" -->\n<a class="k">go</a>\n<!-- /control:if -->',
     },
     {
       id: 'webdirectives-ssr/if/address-built-from-parts',
@@ -841,6 +863,509 @@ export const webdirectivesSsrSuite: SsrWireVectorSuite = {
       expectedError: 'UnsafeTemplateExpression',
     },
   ],
+} satisfies SsrWireVectorSuite;
+
+/**
+ * The `is` cases rewritten to the spelling a renderer MUST read: `type` on the directive's own `<template>` and,
+ * where the client writes a directive differently, the client's form. The data and the expected bytes or error stay.
+ * - `for-each`: a row reads its item as `{{@item.name}}` (`{{@user.name}}` with `items="users as user"`).
+ * - `switch`: `match`, not `value`, and `<template case>`, not `<case when>`.
+ * - `defer`: `<template slot="placeholder|content">`, not `<placeholder>` and `<content>`.
+ * - `resource:loader`: the directive is `type="resource-loader"`, because the `CustomTemplateType` registry rejects a
+ *   colon in a `type` value (proposed, not built). Its markers keep `resource:loader`.
+ * - An inner `<template is="unknown">` of a refusal is written with `type`.
+ */
+const CLIENT_FORM: Readonly<Record<string, (input: string) => string>> = {
+  'for-each': (s) => s.replace(/\{\{(\w+)\}\}/g, '{{@item.$1}}'),
+  if: (s) => s,
+  switch: (s) => s.replace(' value="', ' match="').replace(/<case when=/g, '<template case=').replace(/<\/case>/g, '</template>'),
+  defer: (s) => s.replace(/<(placeholder|content)>/g, '<template slot="$1">').replace(/<\/(placeholder|content)>/g, '</template>'),
+  'resource:loader': (s) => s,
+};
+
+/**
+ * The `is` cases that have no `type` form, by id, each with the reason: a comment directive, or a directive that has no
+ * entry above. Such a case has no twin in `typeVectors` or `typeRefusals`. None today.
+ */
+export const NOT_IN_TYPE_FORM: Readonly<Record<string, string>> = {};
+
+/**
+ * The `type` twins of the `is` cases. A case that cannot be rewritten gets no twin; unless `listed` names it, it is
+ * returned in `unlisted`, which the tests keep empty. Nothing here throws, so a harness can always load the suite.
+ */
+export function typeForms<T extends { readonly id: string; readonly input: string }>(
+  cases: readonly T[],
+  listed: Readonly<Record<string, string>> = NOT_IN_TYPE_FORM,
+): { typed: T[]; unlisted: string[] } {
+  const typed: T[] = [];
+  const unlisted: string[] = [];
+  for (const c of cases) {
+    if (Object.prototype.hasOwnProperty.call(listed, c.id)) continue;
+    const name = /^<template is="([^"]+)"/.exec(c.input)?.[1];
+    if (name === undefined || !Object.prototype.hasOwnProperty.call(CLIENT_FORM, name)) {
+      unlisted.push(c.id);
+      continue;
+    }
+    typed.push({
+      ...c,
+      id: c.id.replace('webdirectives-ssr/', 'webdirectives-ssr/type/'),
+      input: CLIENT_FORM[name](c.input)
+        .replace(`<template is="${name}"`, `<template type="${name.replace(':', '-')}"`)
+        .replace(/<template is="unknown">/g, '<template type="unknown">'),
+    });
+  }
+  return { typed, unlisted };
+}
+
+export const webdirectivesSsrSuite: SsrWireVectorSuite = {
+  ...isSpellingSuite,
+  typeVectors: [
+    ...typeForms<SsrWireVector>(isSpellingSuite.vectors).typed,
+    {
+      id: 'webdirectives-ssr/type/for-each/named-item',
+      description:
+        '`items="users as user"` names the item of a row, and the marker carries the attribute as the author wrote ' +
+        'it. A name without `@` is read from the data of the page, not from the row.',
+      input: '<template type="for-each" items="users as user" key="id"><p>{{@user.name}}: {{title}}</p></template>',
+      // The page's value looks like an expression: it is written, never read a second time.
+      data: { title: '{{@user.secret}}', users: [{ id: 1, name: 'Alice', title: 'Lead', secret: 'NO' }] },
+      // key-hash: DJB2 (xor form, as the vectors above) of "1" = 0002b594
+      expectedHtml:
+        '<!-- control:for-each items="users as user" key="id" count="1" key-hash="0002b594" -->\n' +
+        '<p data-key="1">Alice: {{@user.secret}}</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    // `@name.path` reads `name` from the data the renderer is given; a row's name is read only from the row.
+    {
+      id: 'webdirectives-ssr/type/for-each/context-path',
+      description:
+        '`items="@users as u"` with `key="@u.id"`; `{{@site.title}}` in a row reads the data of the page. The row\'s ' +
+        'name covers the page\'s `u`: what the row does not have is not looked up there.',
+      input:
+        '<template type="for-each" items="@users as u" key="@u.id"><p>{{@u.name}}|{{@u.nick}}|{{@site.title}}</p>' +
+        '</template>',
+      data: {
+        users: [{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }],
+        site: { title: 'Team' },
+        u: { name: 'PAGE', nick: 'PAGE' },
+      },
+      expectedHtml:
+        '<!-- control:for-each items="@users as u" key="@u.id" count="2" key-hash="0b866f0a" -->\n' +
+        '<p data-key="1">Alice||Team</p>\n' +
+        '<p data-key="2">Bob||Team</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/for-each/row-name-covers-page',
+      description: 'The same for the default name `item`; `key="item.id"` without `@` is the `id` of the row.',
+      input: '<template type="for-each" items="users" key="item.id"><p>{{@item.name}}|{{@item.nick}}</p></template>',
+      data: { users: [{ id: 1, name: 'Alice' }], item: { id: 9, name: 'PAGE', nick: 'PAGE' } },
+      expectedHtml:
+        '<!-- control:for-each items="users" key="item.id" count="1" key-hash="0002b594" -->\n' +
+        '<p data-key="1">Alice|</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    // A step of a path reads an entry that the data itself holds
+    {
+      id: 'webdirectives-ssr/type/if/own-entries-only',
+      description: 'What a language adds to a value is not in the data: it is written as nothing.',
+      input:
+        '<template type="if" condition="show"><p>{{constructor}}|{{toString}}|{{@state.constructor}}|' +
+        '{{@state.__proto__}}|{{@state.toString}}|{{@state.__class__}}|{{@users.map}}</p></template>',
+      data: { show: true, state: {}, users: ['a'] },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p>||||||</p>\n<!-- /control:if -->',
+    },
+    ...['constructor', 'toString', '@state.constructor', '@state.__proto__', '@state.__class__', '@users.map'].map(
+      (path): SsrWireVector => ({
+        id: `webdirectives-ssr/type/if/not-an-entry-${path.replace(/^@/, '').replace(/\./g, '-')}`,
+        description: `\`condition="${path}"\` is false: the data holds no such entry.`,
+        input: `<template type="if" condition="${path}"><p>in</p></template>`,
+        data: { state: {}, users: ['a'] },
+        expectedHtml: `<!-- control:if condition="${path}" -->\n<!-- /control:if -->`,
+      }),
+    ),
+    {
+      id: 'webdirectives-ssr/type/if/own-entry-with-such-a-name',
+      description: 'An entry of the data that is itself called `constructor`, `length` or `toString` is read.',
+      input:
+        '<template type="if" condition="@state.constructor"><p>{{@state.constructor}}|{{@state.length}}|' +
+        '{{@state.toString}}</p></template>',
+      data: { state: { constructor: 'mine', length: 'long', toString: 'text' } },
+      expectedHtml:
+        '<!-- control:if condition="@state.constructor" -->\n<p>mine|long|text</p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/for-each/own-entries-in-a-row',
+      description: 'In a row too: only an entry that the row holds is written.',
+      input: '<template type="for-each" items="xs" key="id"><p>{{@item.constructor}}</p></template>',
+      data: { xs: [{ id: 1 }, { id: 2, constructor: 'mine' }] },
+      expectedHtml:
+        '<!-- control:for-each items="xs" key="id" count="2" key-hash="0b866f0a" -->\n' +
+        '<p data-key="1"></p>\n' +
+        '<p data-key="2">mine</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    // A list has `length` and positions; a text has neither
+    {
+      id: 'webdirectives-ssr/type/if/list-length-and-positions',
+      description: 'On a list, `length` and a position written as a plain whole number from 0 are steps.',
+      input:
+        '<template type="if" condition="show"><p>{{@users.length}}|{{@users.0.name}}|{{@users.1.name}}|' +
+        '{{@users.2.name}}|{{@users.01.name}}|{{@users.-1.name}}|{{@users.1.0}}</p></template>',
+      data: { show: true, users: [{ name: 'Ann' }, { name: 'Bo' }] },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p>2|Ann|Bo||||</p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/text-has-no-length-or-positions',
+      description: 'On a text, `length` and a position are `undefined`, because languages count characters differently.',
+      input: '<template type="if" condition="show"><p>{{@word.length}}|{{@word.0}}</p></template>',
+      data: { show: true, word: 'abc' },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p>|</p>\n<!-- /control:if -->',
+    },
+    ...(
+      [
+        ['list-length', '@users.length', true],
+        ['empty-list-length', '@none.length', false],
+        ['list-position', '@users.0', true],
+        ['list-position-past-the-end', '@users.1', false],
+        ['list-position-with-a-leading-zero', '@users.00', false],
+        ['list-position-negative', '@users.-1', false],
+        ['text-length', '@word.length', false],
+        ['text-position', '@word.0', false],
+      ] as const
+    ).map(([name, path, holds]): SsrWireVector => ({
+      id: `webdirectives-ssr/type/if/condition-${name}`,
+      description: `\`condition="${path}"\` is ${holds}.`,
+      input: `<template type="if" condition="${path}"><p>in</p></template>`,
+      data: { users: ['a'], none: [], word: 'abc' },
+      expectedHtml: `<!-- control:if condition="${path}" -->\n${holds ? '<p>in</p>\n' : ''}<!-- /control:if -->`,
+    })),
+    {
+      id: 'webdirectives-ssr/type/if/inherited-name-after-at',
+      description: 'The first step after `@` reads an entry that the data itself holds, like every other step.',
+      input: '<template type="if" condition="show"><p>{{@constructor}}|{{@toString}}|{{@__proto__}}</p></template>',
+      data: { show: true },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p>||</p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/inherited-context-in-condition',
+      description: '`condition="@toString"` is false: the data holds no such entry.',
+      input: '<template type="if" condition="@toString"><p>in</p></template>',
+      data: {},
+      expectedHtml: '<!-- control:if condition="@toString" -->\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/object-has-no-length',
+      description: 'An object has no `length` unless it holds an entry of that name; its entries are not counted.',
+      input: '<template type="if" condition="show"><p>{{@state.length}}</p></template>',
+      data: { show: true, state: { a: 1, b: 2 } },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p></p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/null-is-nothing',
+      description: '`null` is written as nothing, in text and in an attribute.',
+      input: '<template type="if" condition="show"><p title="{{@state.x}}">{{@state.x}}</p></template>',
+      data: { show: true, state: { x: null } },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p title=""></p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/number-and-truth-as-text',
+      description: 'A whole number is written in plain digits, and true and false as `true` and `false`.',
+      input: '<template type="if" condition="show"><p>{{@n.three}}|{{@n.zero}}|{{@n.on}}|{{@n.off}}</p></template>',
+      data: { show: true, n: { three: 3, zero: 0, on: true, off: false } },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p>3|0|true|false</p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/text-zero-is-true',
+      description: 'Any text that is not empty is true in a condition, the text `0` too.',
+      input: '<template type="if" condition="@state.flag"><p>{{@state.flag}}</p></template>',
+      data: { state: { flag: '0' } },
+      expectedHtml: '<!-- control:if condition="@state.flag" -->\n<p>0</p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/for-each/object-or-list-key',
+      description: 'An object or a list as the key of a row gives `data-key=""`, and the row is counted.',
+      input: '<template type="for-each" items="users as u" key="id"><p>{{@u.name}}</p></template>',
+      data: { users: [{ id: { passwordHash: 'made-up-hash' }, name: 'Alice' }, { id: ['made-up-code'], name: 'Bob' }] },
+      expectedHtml:
+        '<!-- control:for-each items="users as u" key="id" count="2" key-hash="0002b589" -->\n' +
+        '<p data-key="">Alice</p>\n' +
+        '<p data-key="">Bob</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/for-each/row-without-key',
+      description: 'A row whose key is missing or `null` gives `data-key=""`, and the row is counted.',
+      input: '<template type="for-each" items="users as u" key="id"><p>{{@u.name}}</p></template>',
+      data: { users: [{ name: 'Alice' }, { id: null, name: 'Bob' }] },
+      expectedHtml:
+        '<!-- control:for-each items="users as u" key="id" count="2" key-hash="0002b589" -->\n' +
+        '<p data-key="">Alice</p>\n' +
+        '<p data-key="">Bob</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/switch/object-value-is-empty-text',
+      description: 'An object as the value of `switch` counts as empty text, so `case=""` takes it.',
+      input:
+        '<template type="switch" match="status"><template case=""><p>Empty</p></template>' +
+        '<template default><p>Other</p></template></template>',
+      data: { status: { passwordHash: 'made-up-hash' } },
+      expectedHtml: '<!-- control:switch value="status" -->\n<p>Empty</p>\n<!-- /control:switch -->',
+    },
+    // an object or a list writes nothing, so a slip in a template shows no field of a record
+    {
+      id: 'webdirectives-ssr/type/if/object-writes-nothing',
+      description: 'An object writes nothing, in text and in an attribute: none of its entries appear.',
+      input: '<template type="if" condition="show"><p title="{{@user}}">{{@user}}</p></template>',
+      data: { show: true, user: { name: 'Alice', passwordHash: 'made-up-hash' } },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p title=""></p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/list-of-texts-writes-nothing',
+      description: 'A list writes nothing, in text and in an attribute, also when its entries are texts.',
+      input: '<template type="if" condition="show"><p title="{{@codes}}">{{@codes}}</p></template>',
+      data: { show: true, codes: ['made-up-code-1', 'made-up-code-2'] },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p title=""></p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/list-of-objects-writes-nothing',
+      description: 'A list of objects writes nothing: no entry of an object inside it appears.',
+      input: '<template type="if" condition="show"><p title="{{@users}}">{{@users}}</p></template>',
+      data: { show: true, users: [{ name: 'Alice', passwordHash: 'made-up-hash' }] },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p title=""></p>\n<!-- /control:if -->',
+    },
+    // `match` compares the value as text with `case`, as the client does
+    ...(
+      [
+        ['number-value', 2, '2'],
+        ['zero-value', 0, '0'],
+        ['true-value', true, 'true'],
+        ['false-value', false, 'false'],
+      ] as const
+    ).map(([name, value, text]): SsrWireVector => ({
+      id: `webdirectives-ssr/type/switch/${name}`,
+      description: `The value ${text} takes \`case="${text}"\`: it is a value, not a missing one.`,
+      input:
+        `<template type="switch" match="status"><template case="${text}"><p>hit</p></template>` +
+        '<template default><p>Other</p></template></template>',
+      data: { status: value },
+      expectedHtml: '<!-- control:switch value="status" -->\n<p>hit</p>\n<!-- /control:switch -->',
+    })),
+    {
+      id: 'webdirectives-ssr/type/for-each/items-not-a-list',
+      description: 'A value that is not a list has no rows, a text too: its characters are not rows.',
+      input: '<template type="for-each" items="@word" key="id"><p>{{@item.id}}</p></template>',
+      data: { word: 'abc' },
+      expectedHtml: '<!-- control:for-each items="@word" key="id" count="0" -->\n<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/for-each/item-is-not-the-row',
+      description: 'In a row named `u`, `item` is no name of the row: without an `item` in the data it is `undefined`.',
+      input: '<template type="for-each" items="users as u" key="id"><p>{{@u.name}}|{{@item.name}}</p></template>',
+      data: { users: [{ id: 1, name: 'Alice' }] },
+      expectedHtml:
+        '<!-- control:for-each items="users as u" key="id" count="1" key-hash="0002b594" -->\n' +
+        '<p data-key="1">Alice|</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/for-each/item-from-the-data',
+      description: 'In a row named `u`, `@item` reads the `item` of the data.',
+      input: '<template type="for-each" items="users as u" key="id"><p>{{@u.name}}|{{@item.name}}</p></template>',
+      data: { users: [{ id: 1, name: 'Alice' }], item: { name: 'PAGE' } },
+      expectedHtml:
+        '<!-- control:for-each items="users as u" key="id" count="1" key-hash="0002b594" -->\n' +
+        '<p data-key="1">Alice|PAGE</p>\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/negated-true',
+      description: 'A leading `!` turns a true value into false.',
+      input: '<template type="if" condition="!@state.busy"><p>idle</p></template>',
+      data: { state: { busy: true } },
+      expectedHtml: '<!-- control:if condition="!@state.busy" -->\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/for-each/missing-list',
+      description: 'A list name that is not in the data gives no rows.',
+      input: '<template type="for-each" items="@nobody as u" key="@u.id"><p>{{@u.name}}</p></template>',
+      data: {},
+      expectedHtml:
+        '<!-- control:for-each items="@nobody as u" key="@u.id" count="0" -->\n' +
+        '<!-- /control:for-each -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/context-path',
+      description: '`condition="@state.loggedIn"` reads `state.loggedIn` of the data.',
+      input: '<template type="if" condition="@state.loggedIn"><p>{{@state.name}}</p></template>',
+      data: { state: { loggedIn: true, name: 'Alice' } },
+      expectedHtml: '<!-- control:if condition="@state.loggedIn" -->\n<p>Alice</p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/missing-condition',
+      description: 'A condition that is not in the data is false.',
+      input: '<template type="if" condition="@state.loggedIn"><p>in</p></template>',
+      data: {},
+      expectedHtml: '<!-- control:if condition="@state.loggedIn" -->\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/missing-name-negated',
+      description:
+        'A leading `!` turns a missing condition into true; a missing value is written as nothing, never as its ' +
+        'expression.',
+      input: '<template type="if" condition="!@state.hasItems"><p title="{{@state.label}}">{{@nobody}}</p></template>',
+      data: {},
+      expectedHtml: '<!-- control:if condition="!@state.hasItems" -->\n<p title=""></p>\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/switch/context-path',
+      description: '`match="@state.status"` reads `state.status` of the data.',
+      input:
+        '<template type="switch" match="@state.status"><template case="idle"><p>Idle</p></template>' +
+        '<template case="active"><p>Active</p></template></template>',
+      data: { state: { status: 'active' } },
+      expectedHtml: '<!-- control:switch value="@state.status" -->\n<p>Active</p>\n<!-- /control:switch -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/both-forms-of-a-name',
+      description:
+        '`@state.title` reads the `state` entry of the data and `title` the top level; data for a template that uses ' +
+        'both forms gives both.',
+      input: '<template type="if" condition="show"><p>{{title}} {{@state.title}}</p></template>',
+      data: { show: true, title: 'top', state: { title: 'entry' } },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p>top entry</p>\n<!-- /control:if -->',
+    },
+    // `<template default>`
+    {
+      id: 'webdirectives-ssr/type/switch/default-taken',
+      description: 'No case matches, so the default is written, wherever it stands.',
+      input:
+        '<template type="switch" match="status"><template default><p>Other</p></template>' +
+        '<template case="a"><p>A</p></template></template>',
+      data: { status: 'zzz' },
+      expectedHtml: '<!-- control:switch value="status" -->\n<p>Other</p>\n<!-- /control:switch -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/switch/case-over-default',
+      description: 'A matching case wins over a default that stands before it.',
+      input:
+        '<template type="switch" match="status"><template default><p>Other</p></template>' +
+        '<template case="a"><p>A</p></template></template>',
+      data: { status: 'a' },
+      expectedHtml: '<!-- control:switch value="status" -->\n<p>A</p>\n<!-- /control:switch -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/switch/missing-value-default',
+      description: 'A value that is not in the data takes the default, not `case=""`.',
+      input:
+        '<template type="switch" match="@state.status"><template case=""><p>Empty</p></template>' +
+        '<template case="a"><p>A</p></template><template default><p>Other</p></template></template>',
+      data: {},
+      expectedHtml: '<!-- control:switch value="@state.status" -->\n<p>Other</p>\n<!-- /control:switch -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/switch/null-value-default',
+      description: '`null` counts as missing.',
+      input:
+        '<template type="switch" match="status"><template case=""><p>Empty</p></template>' +
+        '<template default><p>Other</p></template></template>',
+      data: { status: null },
+      expectedHtml: '<!-- control:switch value="status" -->\n<p>Other</p>\n<!-- /control:switch -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/switch/empty-text-case',
+      description: 'An empty text is a value: `case=""` takes it.',
+      input:
+        '<template type="switch" match="status"><template default><p>Other</p></template>' +
+        '<template case=""><p>Empty</p></template></template>',
+      data: { status: '' },
+      expectedHtml: '<!-- control:switch value="status" -->\n<p>Empty</p>\n<!-- /control:switch -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/switch/no-match-no-default',
+      description: 'No case and no default: the markers stay empty.',
+      input: '<template type="switch" match="status"><template case="a"><p>A</p></template></template>',
+      data: { status: 'zzz' },
+      expectedHtml: '<!-- control:switch value="status" -->\n<!-- /control:switch -->',
+    },
+    // What stays unread, inner templates written the `type` way
+    {
+      id: 'webdirectives-ssr/type/if/typed-inner-template-unread',
+      description:
+        'An inner template with an unknown `type` is passed through unread, also with `shadowrootmode` and also ' +
+        'when `is` names a directive; a `case` outside a `switch` makes no branch.',
+      input:
+        '<template type="if" condition="show"><p>{{a}}</p><template type="unknown" shadowrootmode="open">{{a}}' +
+        '</template><template type="unknown" is="if" condition="show">{{a}}</template><template case="x">{{a}}' +
+        '</template></template>',
+      data: { show: true, a: '{{@secrets.token}}' },
+      expectedHtml:
+        '<!-- control:if condition="show" -->\n' +
+        '<p>{{@secrets.token}}</p><template type="unknown" shadowrootmode="open">{{a}}</template><template ' +
+        'type="unknown" is="if" condition="show">{{a}}</template><template case="x">{{a}}</template>' +
+        '\n<!-- /control:if -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/switch/inner-template-in-case-unread',
+      description: 'A plain inner template of the taken case is passed through unread.',
+      input:
+        '<template type="switch" match="k"><template case="a"><template>{{a}}</template></template></template>',
+      data: { k: 'a', a: '{{@secrets.token}}' },
+      expectedHtml: '<!-- control:switch value="k" -->\n<template>{{a}}</template>\n<!-- /control:switch -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/defer/inner-template-in-placeholder-unread',
+      description: 'A plain inner template of the placeholder is passed through unread.',
+      input:
+        '<template type="defer" on="visible"><template slot="placeholder"><template>{{a}}</template></template>' +
+        '<template slot="content"><i></i></template></template>',
+      data: { a: '{{@secrets.token}}' },
+      expectedHtml: '<!-- defer on="visible" -->\n<template>{{a}}</template>\n<!-- /defer -->',
+    },
+    {
+      id: 'webdirectives-ssr/type/if/type-leads-over-is',
+      description:
+        'With both attributes on one template, `type` names the directive and `is` is ignored; neither is ' +
+        'written into the marker.',
+      input: '<template type="if" is="for-each" condition="show"><p>{{a}}</p></template>',
+      data: { show: true, a: 'ok' },
+      expectedHtml: '<!-- control:if condition="show" -->\n<p>ok</p>\n<!-- /control:if -->',
+    },
+  ],
+  typeRefusals: [
+    ...typeForms<SsrRefusalVector>(isSpellingSuite.refusals as readonly SsrRefusalVector[]).typed,
+    {
+      id: 'webdirectives-ssr/type/refused/default-not-taken',
+      description: 'Refused although a case is taken and the default is not.',
+      input:
+        '<template type="switch" match="kind"><template case="a">one</template><template default>' +
+        '<b onclick="{{x}}">two</b></template></template>',
+      data: { kind: 'a', x: 'a' },
+      expectedError: 'UnsafeTemplateExpression',
+    },
+    {
+      id: 'webdirectives-ssr/type/refused/two-expressions',
+      description: 'Refused: two expressions stand where one value is written.',
+      input: '<template type="if" condition="show"><p>{{count name}}</p></template>',
+      data: { show: true, count: 3, name: 'Ada' },
+      expectedError: 'UnsafeTemplateExpression',
+    },
+    {
+      id: 'webdirectives-ssr/type/refused/text-left-over',
+      description: 'Refused: one expression is read and text is left over, so the whole text was not read.',
+      input: '<template type="if" condition="show"><p>{{count, name}}</p></template>',
+      data: { show: true, count: 3, name: 'Ada' },
+      expectedError: 'UnsafeTemplateExpression',
+    },
+    {
+      id: 'webdirectives-ssr/type/refused/two-paths-in-condition',
+      description: 'Refused: `condition` takes one path.',
+      input: '<template type="if" condition="show other"><p>{{name}}</p></template>',
+      data: { show: true, other: true, name: 'Ada' },
+      expectedError: 'UnsafeTemplateExpression',
+    },
+  ],
 };
 
 /** An SSR wire-format golden-vector suite failed the structural schema (a malformed corpus a renderer would mis-run). */
@@ -899,15 +1424,16 @@ const unescapeValue = (text: string): string =>
  *   - `expectedHtml` opens with a space-padded `<!-- ns:name … -->` marker and closes with a matching
  *     space-padded `<!-- /ns:name -->` marker (the open/close grammar, byte-exact padding);
  *   - no HTML-comment carries a `--` breakout sequence in its body (raw-data-in-comment guard);
- *   - the source `input` is NOT itself already-expanded output (must contain a `<template is=` authoring form),
- *     so a vector can't accidentally pin output-as-input;
+ *   - the source `input` is NOT itself already-expanded output (its outer template is a `<template is=` authoring form,
+ *     and in `typeVectors` a `<template type=` one; a comment directive only when `NOT_IN_TYPE_FORM` names it), so a
+ *     vector can't accidentally pin output-as-input;
  *   - **state-token layout (#2065):** a `control:for-each` open marker MUST carry a `count="N"` token (item
  *     count), and when the list is non-empty MUST carry a `key-hash="<hex8>"` token (DJB2 of the
  *     comma-joined `data-key` values extracted from the golden's `expectedHtml`, read back to the keys
  *     before escaping, #3534); every `data-key` is escaped with exactly the six replacements.
  *     Keys cannot contain NUL or isolated UTF-16 surrogates, which HTML cannot preserve;
- *   - each refusal has its own `id`, a `<template is=` source with an expression, a `data` object, the error
- *     name, and no `expectedHtml`. Whether its expression stands in a refused place is not judged here.
+ *   - each refusal has its own `id`, a `<template is=` source (`type=` in `typeRefusals`) with an expression, a
+ *     `data` object, the error name, and no `expectedHtml`. Whether its expression stands in a refused place is not judged here.
  *
  * Validates *shape + grammar*, never renders — grading a renderer's emitted bytes against `expectedHtml` is
  * the renderer/oracle's job (#2064).
@@ -926,15 +1452,36 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
   const openMarker = /^<!-- ([a-z]+(?::[a-z-]+)?)(?: [^\n]*?)? -->/;
   const closeMarker = /<!-- \/([a-z]+(?::[a-z-]+)?) -->$/;
 
+  for (const [name, list] of [['typeVectors', suite.typeVectors], ['typeRefusals', suite.typeRefusals]] as const) {
+    if (list !== undefined && (!Array.isArray(list) || list.length === 0))
+      throw new SsrWireSchemaError(label, `\`${name}\` must be a non-empty array`);
+  }
+  const typed = new Set<unknown>(suite.typeVectors);
+  // The OUTER template says which spelling a case grades and which directive it is; a template inside it does not. It
+  // must name a known directive (unless `NOT_IN_TYPE_FORM` names the case), every template must be closed, and an `is`
+  // source has no `type` on the same tag, because `type` would decide.
+  const directives = Object.keys(CLIENT_FORM);
+  const names = { is: directives, type: directives.map((name) => name.replace(':', '-')) };
+  const authored = (id: string, input: string, spelling: 'is' | 'type'): boolean => {
+    const listed = spelling === 'is' && Object.prototype.hasOwnProperty.call(NOT_IN_TYPE_FORM, id);
+    if (listed && /^\s*<!--/.test(input)) return true;
+    const outer = /^\s*<template\s+(is|type)="([^"]*)"((?:"[^"]*"|'[^']*'|[^<>"'])*)>/.exec(input);
+    if (!outer || outer[1] !== spelling) return false;
+    if (spelling === 'is' && /\stype\s*=/i.test(outer[3].replace(/"[^"]*"|'[^']*'/g, '""'))) return false;
+    if (!listed && !names[spelling].includes(outer[2])) return false;
+    return (input.match(/<template(?=[\s/>])/g) ?? []).length === (input.match(/<\/template\s*>/g) ?? []).length;
+  };
+
   const seen = new Set<string>();
-  for (const v of suite.vectors) {
+  for (const v of [...suite.vectors, ...(suite.typeVectors ?? [])]) {
+    const spelling = typed.has(v) ? 'type' : 'is';
     if (!v.id) throw new SsrWireSchemaError(label, 'a vector is missing `id`');
     if (seen.has(v.id)) throw new SsrWireSchemaError(label, `duplicate vector id "${v.id}"`);
     seen.add(v.id);
     if (!v.input || typeof v.input !== 'string')
       throw new SsrWireSchemaError(label, `vector "${v.id}" needs a non-empty \`input\``);
-    if (!/<template\s+is=/.test(v.input))
-      throw new SsrWireSchemaError(label, `vector "${v.id}" \`input\` must be authoring source (a \`<template is=…>\`), not expanded output`);
+    if (!authored(v.id, v.input, spelling))
+      throw new SsrWireSchemaError(label, `vector "${v.id}" \`input\` must be authoring source (a \`<template ${spelling}=…>\`), not expanded output`);
     if (!v.data || typeof v.data !== 'object' || Array.isArray(v.data))
       throw new SsrWireSchemaError(label, `vector "${v.id}" needs a \`data\` object`);
     if (typeof v.expectedHtml !== 'string' || v.expectedHtml.length === 0)
@@ -986,12 +1533,14 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
 
   if (suite.refusals !== undefined && (!Array.isArray(suite.refusals) || suite.refusals.length === 0))
     throw new SsrWireSchemaError(label, '`refusals` must be a non-empty array');
-  for (const r of suite.refusals ?? []) {
+  const typedRefusals = new Set<unknown>(suite.typeRefusals);
+  for (const r of [...(suite.refusals ?? []), ...(suite.typeRefusals ?? [])]) {
+    const spelling = typedRefusals.has(r) ? 'type' : 'is';
     if (!r || !r.id) throw new SsrWireSchemaError(label, 'a refusal is missing `id`');
     if (seen.has(r.id)) throw new SsrWireSchemaError(label, `duplicate vector id "${r.id}"`);
     seen.add(r.id);
-    if (typeof r.input !== 'string' || !/<template\s+is=/.test(r.input) || !/\{\{[^}]+\}\}/.test(r.input))
-      throw new SsrWireSchemaError(label, `refusal "${r.id}" \`input\` must be a \`<template is=…>\` with an expression`);
+    if (typeof r.input !== 'string' || !authored(r.id, r.input, spelling) || !/\{\{[^}]+\}\}/.test(r.input))
+      throw new SsrWireSchemaError(label, `refusal "${r.id}" \`input\` must be a \`<template ${spelling}=…>\` with an expression`);
     if (!r.data || typeof r.data !== 'object' || Array.isArray(r.data))
       throw new SsrWireSchemaError(label, `refusal "${r.id}" needs a \`data\` object`);
     if (!r.description) throw new SsrWireSchemaError(label, `refusal "${r.id}" needs a \`description\``);

@@ -213,7 +213,8 @@
         "content/header-and-list-stay-put/pane", "content/header-and-list-stay-put/drawer", "content/header-and-list-stay-put/sheet"] },
       { "text": "While loading, the title is the row's words when they are known.", "cases": [
         "loading/title-and-status/while-loading", "loading/title-and-status/read", "loading/late-answer-cannot-replace-current/older-comes-first",
-        "accessibility/roles-names-current-row/name-while-loading"] },
+        "accessibility/roles-names-current-row/name-while-loading",
+        "accessibility/roles-names-current-row/name-while-loading-in-a-pane"] },
       { "text": "A record that does not exist is said to be not there, with a way to the list.", "notGraded": "DP-9", "cases": [
         "words/no-such-record", "words/list-usable-after-no-such-record", "api/load-lifecycle/none", "api/load-lifecycle/none-later",
         "loading/title-and-status/not-there"] },
@@ -238,11 +239,11 @@
     ] },
     { "block": "dp-10", "promises": [
       { "text": "DP-10 Names. A pane is a region named by the record's title.", "notGraded": "DP-10", "cases": [
-        "accessibility/roles-names-current-row/pane", "accessibility/roles-names-current-row/name-after-a-link",
-        "accessibility/roles-names-current-row/name-while-loading"] },
+        "accessibility/roles-names-current-row/pane", "accessibility/roles-names-current-row/name-after-a-link-in-a-pane",
+        "accessibility/roles-names-current-row/name-while-loading-in-a-pane"] },
       { "text": "A drawer and a sheet are modal dialogs named by it (APG Dialog).", "cases": [
         "accessibility/roles-names-current-row/drawer", "accessibility/roles-names-current-row/sheet",
-        "accessibility/roles-names-current-row/name-after-a-link"] },
+        "accessibility/roles-names-current-row/name-after-a-link", "accessibility/roles-names-current-row/name-while-loading"] },
       { "text": "The row of the shown record has aria-current=\"true\".", "cases": [
         "accessibility/roles-names-current-row/current-row-after-another-row", "accessibility/roles-names-current-row/current-row-after-a-link",
         "accessibility/roles-names-current-row/current-row-after-back", "accessibility/roles-names-current-row/current-row-on-a-shared-address",
@@ -287,9 +288,13 @@
     ] },
     { "block": "parts-2", "promises": [
       { "text": "What the page gives. load is a property of the element: a function (id, signal) that reads one record and answers at once or later (a promise).", "cases": [
-        "api/load-lifecycle/load-given-late", "api/load-lifecycle/answer-at-once", "api/load-lifecycle/answer-later"] },
+        "api/load-lifecycle/load-given-late", "api/load-lifecycle/answer-at-once", "api/load-lifecycle/answer-later",
+        "api/load-lifecycle/chosen-again-is-read-again"] },
       { "text": "signal is an AbortSignal, aborted when the answer is no longer wanted.", "cases": [
-        "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read", "api/load-lifecycle/abort-on-close"] },
+        "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read", "api/load-lifecycle/abort-on-close",
+        "api/load-lifecycle/abort-after-a-row-beside",
+        "api/load-lifecycle/abort-back-and-forth",
+        "api/load-lifecycle/abort-on-the-row-before"] },
       { "text": "Until there is a load, the panel says that it is loading.", "cases": ["api/load-lifecycle/no-load-yet"] },
       { "text": "The answer has title (a text)", "cases": ["loading/title-and-status/read"] },
       { "text": "and content (a text, or a node that the page built),", "cases": ["text/written-as-text", "api/load-lifecycle/answer-later"] },
@@ -401,8 +406,11 @@
     { "rule": "RV-7", "notGraded": "links", "cases": [
       "links/foreign-address-shown/trail-and-page", "links/foreign-address-shown/other-port"] },
     { "rule": "RV-8", "notGraded": "links", "cases": [
-      "links/refused-scheme", "links/other-schemes-and-disguised-spellings/data", "links/other-schemes-and-disguised-spellings/empty-and-absent",
-      "links/address-with-password/password", "shared/plain-parts-and-record-rules/words-heard-refused-link"] },
+      "links/refused-scheme", "links/other-schemes-and-disguised-spellings/data", "links/other-schemes-and-disguised-spellings/vbscript",
+      "links/other-schemes-and-disguised-spellings/mail", "links/other-schemes-and-disguised-spellings/mixed-case",
+      "links/other-schemes-and-disguised-spellings/tab-split", "links/other-schemes-and-disguised-spellings/empty-and-absent",
+      "links/address-with-password/password", "links/address-with-password/name-only",
+      "shared/plain-parts-and-record-rules/words-heard-refused-link"] },
     { "rule": "RV-10", "cases": ["text/written-as-text", "words/reader-message-shown-as-text"] },
     { "rule": "RV-11", "notGraded": "shared rules", "cases": ["shared/plain-parts-and-record-rules/text-written-as-given"] },
     { "rule": "words", "notGraded": "words", "needs": "reader", "notTested": "8759 group 9, words/meaning: a reader answers the questions under \"Words: for a reader\"; no result recorded" }

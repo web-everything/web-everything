@@ -125,7 +125,7 @@
     <td><code>@routeGuard</code></td>
     <td><code>customContexts:routeGuard</code></td>
     <td><code>&lt;route-view&gt;</code> ancestor (user-provided)</td>
-    <td><code>Record&lt;string, RouteGuardFn&gt;</code></td>
+    <td><code>Record&lt;string, RouteGuardFn | RouteLeaveGuardFn&gt;</code></td>
   </tr>
   <tr>
     <td><code>@routeLoader</code></td>
@@ -192,50 +192,93 @@ viewInjector.set('customContexts:route', {
 <p>When <code>navigation.addEventListener('navigate', ...)</code> fires, <code>&lt;route-view&gt;</code> executes this sequence:</p>
 <ol>
   <li><strong>Match route</strong> &mdash; URLPattern match against all route definitions, in order. The first match wins. This holds for the primary view and for each named outlet by itself.</li>
-  <li><strong>canDeactivate</strong> &mdash; Run current route's <code>route:guard-leave</code> function (looked up from <code>@routeGuard</code> context). If it returns <code>false</code>, call <code>event.preventDefault()</code>. If it returns a string, redirect.</li>
+  <li><strong>canDeactivate</strong> &mdash; Run current route's <code>route:guard-leave</code> function (looked up from <code>@routeGuard</code> context). If it returns <code>false</code>, call <code>event.preventDefault()</code>. If it returns a string, redirect. Where <code>event.cancelable</code> is <code>false</code>, do not ask.</li>
   <li><strong>event.intercept()</strong> &mdash; Commit to the navigation. URL updates. Inside the async handler:</li>
   <li><strong>canActivate</strong> &mdash; Run target route's <code>route:guard</code> function. Only <code>true</code> shows the route (<a href="#guard-rules">guard rules</a>).</li>
   <li><strong>Loader</strong> &mdash; Run <code>route:loader</code> function with <code>{ params, query, signal: event.signal }</code>. The <code>signal</code> aborts automatically if a new navigation supersedes this one. A fresh result that was fetched ahead takes the loader's place (<a href="#prefetch-rules">prefetch rules</a>).</li>
-  <li><strong>Stamp</strong> &mdash; Clone template, set <code>customContexts:route</code> on <code>&lt;route-view&gt;</code>'s injector, append content in-place. For named outlets (<code>route:outlet="name"</code>), stamp into the <code>&lt;route-outlet&gt;</code> instead. Use ViewEngine for transitions and keep-alive.</li>
+  <li><strong>Stamp</strong> &mdash; Clone template, set <code>customContexts:route</code> on <code>&lt;route-view&gt;</code>'s injector, append content in-place. For named outlets (<code>route:outlet="name"</code>), stamp into the <code>&lt;route-outlet&gt;</code> instead. Use ViewEngine for transitions and keep-alive. Then the page is put in its place (<a href="#scroll-rules">scroll rules</a>).</li>
 </ol>
 
 <we-code-view><pre><code class="language-typescript">// Simplified internal flow (inside RouteViewElement.connectedCallback)
 // A first load gives no navigate event: the router runs the same steps once itself, after the
 // page's own scripts (DOMContentLoaded). A navigation overtakes it, so it has its own signal.
+// Once drawn, it goes to the part named after '#', if the address has one.
 const firstLoad = new AbortController();
 this.#afterPageScripts(() => this.#enter(location.href, firstLoad.signal));
 
 // Redirects in a row with nothing shown in between. The router marks its own navigations,
 // to tell them from the person's.
 const byRouter = Symbol('by the router');
+const backAfterRefusal = Symbol('back after a refusal'); // the router's too
 const redirectLimit = 20; // at most 20
 let redirects = 0;
+let shownState = navigation.currentEntry?.getState(); // the state of the page that is shown
+navigation.addEventListener('currententrychange', (e) => { // null: the page wrote it with updateCurrentEntry()
+  if (e.navigationType === null) shownState = navigation.currentEntry.getState();
+});
+// The place on each page that was left. By address, which is enough here; a router that shows one
+// address twice in the history keeps it per entry.
+const places = new Map();
+let moved = false; // back or forward may have moved the page, and nothing is drawn since
+// The router moves the page at once: smooth scrolling in the CSS is off for two frames.
+const holdStill = () => {
+  const root = document.documentElement.style;
+  const held = (document.heldStill ??= { count: 0 }); // one for all route views
+  // What stood there is remembered once, also when a second navigation comes within the two frames.
+  if (held.count++ === 0) held.was = [root.getPropertyValue('scroll-behavior'), root.getPropertyPriority('scroll-behavior')];
+  root.setProperty('scroll-behavior', 'auto', 'important');
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (--held.count === 0) root.setProperty('scroll-behavior', ...held.was);
+  }));
+};
 
 navigation.addEventListener('navigate', (event) => {
   if (!event.canIntercept) return;
   firstLoad.abort();
-  const own = event.info === byRouter;
+  const own = event.info === byRouter || event.info === backAfterRefusal;
   if (!own) redirects = 0;
 
   // The page's own route only. Not shown here: outlet routes, and an address that
   // only they match (there too the leave guard is asked). See the guard rules below.
   const matched = this.#matchRoute(event.destination.url);
   if (!matched) return;
+  const target = this.#targetOf(matched, event.navigationType); // a RouteNavigationTarget, for guards
 
   // canDeactivate runs before intercept (URL hasn't changed yet).
   // An unregistered leave guard is reported, and gives no guard: the person may leave.
-  // The router's own redirect does not ask again.
-  const leaveGuard = own ? undefined : this.#resolveGuard(this.#currentRoute, 'leave');
+  // The router's own redirect does not ask again. Some back and forward steps cannot be
+  // cancelled (event.cancelable is false): nothing could hold the person, so nobody is asked.
+  const leaveGuard = own || !event.cancelable ? undefined : this.#resolveGuard(this.#currentRoute, 'leave');
   if (leaveGuard) {
-    const result = leaveGuard(matched.target, this.#currentTarget);
+    const result = leaveGuard(target, this.#currentTarget);
     if (typeof result?.then === 'function') console.error('[router] a leave guard answers at once; a promise cannot hold the person');
     if (result === false) { event.preventDefault(); return; }
     if (typeof result === 'string') { event.preventDefault(); navigation.navigate(result, { info: byRouter }); return; }
   }
 
+  // The person stays in their place on a filter (only the query changes), on a reload inside
+  // the page, and on the way back after a refusal (with two route views the place is not brought back then).
+  const to = new URL(event.destination.url);
+  const left = this.#currentTarget?.url; // the page shown now, which may not be the last address
+  const stays = event.navigationType === 'reload'
+    || event.info === backAfterRefusal // the old page was never taken away
+    || (event.navigationType === 'replace' && to.pathname === left?.pathname
+      && to.hash === left.hash && to.search !== left.search);
+
+  // WebKit loses the old place on back and forward, so the router keeps it. It is not written down
+  // again while the page may have been moved: a refused or overtaken navigation leaves it as it was.
+  if (this.#currentTarget && !moved) places.set(this.#currentTarget.url.href, [scrollX, scrollY]);
+  const old = event.navigationType === 'traverse' || event.info === backAfterRefusal ? places.get(event.destination.url) : undefined;
+  if (event.navigationType === 'traverse') moved = true;
+
+  // On back and forward WebKit starts its own jump to '#' before the handler runs.
+  if (event.navigationType === 'traverse' && this.#scroll !== 'manual' && this.#scroll !== 'none') holdStill();
+
   event.intercept({
-    // Only 'auto' and 'none' are translated; intercept() itself rejects an unknown value.
-    scroll: { auto: 'after-transition', none: 'manual' }[this.#scroll] ?? this.#scroll ?? 'after-transition',
+    // The router moves the page itself, after drawing: browsers do not all do it the same way.
+    scroll: 'manual',
+    // Somebody typing in a filter outside the router keeps their field.
+    focusReset: stays ? 'manual' : 'after-transition',
     handler: async () => {
       // A route with nothing to show is reported at each visit, whatever its guard answers.
       const empty = !this.#hasContent(matched);
@@ -247,19 +290,26 @@ navigation.addEventListener('navigate', (event) => {
       const enterGuard = this.#resolveGuard(matched, 'enter');
       if (enterGuard) {
         // A guard that throws rejects here: nothing new is shown, the navigation fails.
-        const result = await enterGuard(matched.target, this.#currentTarget);
+        const result = await enterGuard(target, this.#currentTarget);
         if (event.signal.aborted) return; // the person has already moved on
         if (result !== true) { // only true lets a person in
-          const address = typeof result === 'string' && result !== matched.target.path ? result : '';
+          // A relative answer is read as the browser reads it. The same path and query, however written,
+          // is the address being guarded. An answer that is no web address refuses.
+          const here = event.destination.url;
+          const base = document.querySelector('base[href]') ? document.baseURI : here;
+          const there = typeof result === 'string' && result && URL.canParse(result, base) ? new URL(result, base) : null;
+          const web = !there || there.protocol === 'http:' || there.protocol === 'https:';
+          const address = there && web && there.href.split('#')[0] !== here.split('#')[0] ? there.href : '';
           if (address && redirects < redirectLimit) { redirects += 1; navigation.navigate(address, { info: byRouter }); return; }
-          if (address) console.error('[router] refused, too many redirects in a row:', matched.target.path, address);
+          if (address) console.error('[router] refused, too many redirects in a row:', matched.url.pathname, address);
           else if (result !== false) console.error('[router] refused, the guard did not answer true, false or an address:', result);
           // Refused. Go back once: forget the current route first, so a second
           // refusal finds none and stops. With no route to go back to (first load),
           // or when the refused route is the current one, nothing is shown.
           const current = this.#currentRoute;
           this.#currentRoute = null;
-          if (current && current.path !== matched.target.path) navigation.navigate(current.path, { info: byRouter });
+          // Back to the full address, query and '#' included, with the same state.
+          if (current && current.url.pathname !== matched.url.pathname) navigation.navigate(this.#currentTarget.url.href, { info: backAfterRefusal, state: shownState });
           else this.#clearContent(); // the view and the outlets
           return;
         }
@@ -272,14 +322,43 @@ navigation.addEventListener('navigate', (event) => {
       const loader = this.#resolveLoader(matched);
       let data, error;
       if (loader) {
-        try { data = await loader({ params: matched.params, query: matched.query, signal: event.signal }); }
+        try { data = await loader({ params: matched.params, query: target.query, signal: event.signal }); }
         catch (e) { error = e; }
       }
       if (event.signal.aborted) return;
 
-      // Stamp route content in-place (or into named outlet), once every guard has answered
-      this.#stampRoute(matched, data, error);
+      // Stamp route content in-place (or into named outlet), once every guard has answered.
+      // A placeholder shown while loading means remembering the place first: not shown here.
+      this.#stampRoute(matched, data, error); // the old content goes and the new comes in one step
       redirects = 0; // something is shown
+      moved = false;
+      shownState = event.destination.getState(); // WebKit does not keep it on the current entry
+
+      // Where the page is (scroll rules below), set before route-change is sent.
+      const scroll = this.#scroll ?? 'auto';
+      if (!['auto', 'manual', 'none'].includes(scroll)) console.error('[router] unknown scroll word, taken as auto:', scroll);
+      if (scroll !== 'manual' && scroll !== 'none' && stays && old) scrollTo({ left: old[0], top: old[1], behavior: 'instant' }); // after a refused back
+      if (scroll !== 'manual' && scroll !== 'none' && !stays) {
+        holdStill(); // event.scroll() acts at the next frame and goes by the CSS as it is then
+        if (event.navigationType !== 'traverse') {
+          // A new page: the router jumps itself. At once, whatever the CSS says; Chromium 145 does not go to the top by itself.
+          let name = to.hash.slice(1);
+          try { name = decodeURIComponent(name); } catch { /* it cannot be decoded: taken as it is written */ }
+          const part = name && document.getElementById(name);
+          if (part) part.scrollIntoView({ behavior: 'instant' });
+          else scrollTo({ top: 0, left: 0, behavior: 'instant' });
+        }
+        // Then the browser does its part: the old place after back and forward; after a jump to '#' it takes
+        // the focus there, opens a closed <details> and matches :target. The order matters.
+        // It allows this once for each navigation.
+        if (event.navigationType === 'traverse' || to.hash) {
+          try {
+            event.scroll();
+            if (old) scrollTo({ left: old[0], top: old[1], behavior: 'instant' }); // WebKit needs it
+          } catch (e) { if (e.name !== 'InvalidStateError') throw e; } // another route view did it
+        }
+      }
+      // Last: route-change is sent, then route-error for each load that failed.
     }
   });
 });</code></pre></we-code-view>
@@ -346,13 +425,11 @@ type RouteGuardResult = boolean | string;
 
 /**
  * Guard function signature. Provided via customContexts:routeGuard.
- * Used for both canActivate (route:guard) and canDeactivate (route:guard-leave).
+ * Used for canActivate (route:guard).
  *
  * @param to - The route being navigated to
  * @param from - The route being navigated from (null on initial load)
- * @returns Decision to allow, cancel, or redirect. May be async for route:guard
- *   only. A leave guard answers at once: a promise cannot hold the person, who
- *   leaves, and the error says why.
+ * @returns Decision to allow, cancel, or redirect. May be async.
  *
  * @example
  * ```typescript
@@ -365,7 +442,17 @@ type RouteGuardResult = boolean | string;
 type RouteGuardFn = (
   to: RouteNavigationTarget,
   from: RouteNavigationTarget | null
-) => RouteGuardResult | Promise&lt;RouteGuardResult&gt;;</code></pre></we-code-view>
+) => RouteGuardResult | Promise&lt;RouteGuardResult&gt;;
+
+/**
+ * Leave guard (route:guard-leave). It answers at once, so it gives no promise.
+ * false keeps the person on the page, an address sends them there. It is not asked
+ * about a step that cannot be cancelled.
+ */
+type RouteLeaveGuardFn = (
+  to: RouteNavigationTarget,
+  from: RouteNavigationTarget | null
+) => RouteGuardResult;</code></pre></we-code-view>
 
 <h4>Loader Types</h4>
 
@@ -475,14 +562,17 @@ class RouteViewElement extends HTMLElement {
   /** Observed attributes for configuration */
   static observedAttributes: ['scroll', 'base', 'transition', 'keep-alive', 'entry'];
 
-  /** Scroll restoration: 'auto' | 'manual' | 'none'. Default: 'auto'. */
-  scroll: string;
-  /** Base path prepended to all route patterns */
-  base: string;
-  /** Enable View Transitions API for route changes */
-  transition: boolean;
-  /** Cache deactivated route content instead of destroying. Uses ViewEngine hidden modes. */
-  keepAlive: boolean;
+  /**
+   * The scroll attribute: 'auto' | 'manual' | 'none', or null when there is none, which counts as 'auto'.
+   * Not named scroll: every element has a method scroll().
+   */
+  readonly scrollMode: string | null;
+  /** The base attribute: base path prepended to all route patterns, or an empty string */
+  readonly base: string;
+  /** Whether route changes use the View Transitions API (the transition attribute) */
+  readonly transition: boolean;
+  /** Whether deactivated route content is cached instead of destroyed (the keep-alive attribute). Uses ViewEngine hidden modes. */
+  readonly keepAlive: boolean;
 
   /**
    * The routes, in the order they are tried: those of the child &lt;template&gt;
@@ -522,7 +612,7 @@ class RouteViewElement extends HTMLElement {
   /** Navigate forward. Delegates to navigation.forward(). */
   forward(): void;
 
-  /** Throw away everything that was fetched ahead, also what is still being fetched, and the pages that keep-alive holds and that are not shown now. */
+  /** Throw away everything that was fetched ahead, also what is still being fetched, and every page that keep-alive holds. A visit that has not drawn yet starts again. The page on the screen stays, but is not kept once it is hidden. */
   clearPrefetched(): void;
 
   /** @internal Parses child templates, sets up navigate listener */
@@ -582,7 +672,7 @@ class RouteOutletElement extends HTMLElement {
  *
  * Default registration name: route:link
  * Registered on: CustomAttributeRegistry
- * Value: target path (e.g., "/users/123")
+ * Value: target path (e.g., "/users/123"), or none: the link's own href is the address
  *
  * @example
  * ```html
@@ -656,6 +746,8 @@ interface NavigationResult {
   [route\:link].active { font-weight: bold; }
 &lt;/style&gt;</code></pre></we-code-view>
 
+<p>A router writes the value of <code>route:link</code> into the link's <code>href</code>. It MUST NOT write an address that the <a href="/projects/webdirectives/#ssr-wire-format">address rules</a> refuse, nor go to it on a click, whoever wrote the attribute. A refused address is not an error: nothing is thrown and the page goes on. It is left out, and a warning names the element and the attribute, without printing the address. An empty address is left out in silence, with no warning, since its data may just not be there yet. Without a value (<code>&lt;a href="/about" route:link&gt;</code>), the link's own <code>href</code> is the address: the router writes nothing there, the same address rules hold for following it, and it MUST cancel a click on a refused one. When <code>route:link</code> is taken away, set to empty or turns into a refused address, the router MUST remove the <code>href</code> that it wrote; if the link had its own <code>href</code> before, that one comes back. <code>route:prefetch</code> MUST skip a refused address.</p>
+
 <h4>Pattern 3: Route Parameters</h4>
 <we-code-view><pre><code class="language-html">&lt;!-- URLPattern syntax for params --&gt;
 &lt;template route="/users/:userId/posts/:postId"&gt;
@@ -684,20 +776,33 @@ interface NavigationResult {
 
 <p id="guard-rules">What a guard does for your page:</p>
 <ul>
-  <li><strong>Only <code>true</code> lets a person in.</strong> <code>false</code> refuses. An address sends the person there; only the page's own guard can do that, and after too many redirects in a row the next one refuses. Any other answer, or none, refuses and is reported; so does an empty address, or the address being guarded. If the page's guard throws an error, nothing new is shown and the navigation fails.</li>
-  <li><strong>A refused person</strong> goes back to the page shown before, once; no other route is tried in place of the refused one. If that page refuses them too, or there is none (a first load), nothing is shown.</li>
+  <li><strong>Only <code>true</code> lets a person in.</strong> <code>false</code> refuses. An address sends the person there; only the page's own guard can do that, and after too many redirects in a row the next one refuses. Any other answer, or none, refuses and is reported; so does an empty address, or the address being guarded, however it is written: a relative address is read as the browser reads it, from the page's base address (<code>&lt;base&gt;</code> included), and addresses with the same path and query are the same (the part after <code>#</code> does not count). If the page's guard throws an error, nothing new is shown and the navigation fails.</li>
+  <li><strong>A refused person</strong> goes back to the page shown before, once, with its query, its <code>#</code> part and its state; no other route is tried in place of the refused one. If that page refuses them too, or there is none (a first load), nothing is shown.</li>
   <li><strong>A missing guard refuses.</strong> A <code>route:guard</code> name that is empty, or that no function is registered under, lets nobody in, and the error says which. A name is looked up at each navigation. The first load waits until the page's own scripts have run (<code>DOMContentLoaded</code>): register your guards by then, not after an <code>await</code> and not in an <code>async</code> script. For one registered later, navigate again; a router MAY also try again by itself.</li>
-  <li><strong>Leaving:</strong> A <code>route:guard-leave</code> function MUST answer at once: <code>false</code> keeps the person on the page, an address sends them there, anything else lets them go. If it returns a promise, or nothing is registered under its name, the person leaves and the error says why. It is not asked again when the router redirects.</li>
+  <li><strong>Leaving:</strong> A <code>route:guard-leave</code> function MUST answer at once: <code>false</code> keeps the person on the page, an address sends them there, anything else lets them go. If it returns a promise, or nothing is registered under its name, the person leaves and the error says why. It is asked about the first destination only, not again when the router redirects. To ask with your own dialog, answer <code>false</code>, show the dialog, and navigate again once the person agrees, if no page has been drawn since the question (<code>route-change</code>); the guard then answers <code>true</code>. After Back, a yes counts as a new visit. A browser may refuse to let a page cancel a back or forward step (<code>event.cancelable</code> is <code>false</code>), for example when the router runs inside a frame, or when the person uses the browser's Back button and has done nothing on the page. Then the leave guard cannot hold the person: the router MUST NOT ask it, and goes on to the destination. The destination's own <code>route:guard</code> is asked as always, and nothing of that page is shown unless it answers <code>true</code>. A page with work to lose saves a draft as the person types.</li>
   <li><strong>The server protects the data.</strong> A guard in the browser only decides what the page shows. The server that hands out the data decides who may read it.</li>
 </ul>
+<we-code-view><pre><code class="language-typescript">// Needs the Navigation API. Without it, ask with confirm() instead.
+let agreed = false; // so that the person is not asked twice
+let drawn = 0; // pages this view has drawn
+document.addEventListener('route-change', (event) => { // not a nested view's
+  if (event.target === document.querySelector('route-view')) drawn += 1;
+});
+const askFirst: RouteLeaveGuardFn = (to) => {
+  if (agreed) return true;
+  const asked = drawn; // a yes counts only if no page has been drawn since
+  // The guard is asked inside navigate(), so the flag is set only for that call.
+  myDialog.ask().then((yes) => { if (yes && drawn === asked) { agreed = true; navigation.navigate(to.url.href); agreed = false; } });
+  return false;
+};</code></pre></we-code-view>
 <p>What a router has to do:</p>
 <ul>
   <li><strong>Order:</strong> The page's guard is asked first; if it refuses, the outlets' guards are not asked and nothing of the page is shown. The page draws only when all guards have answered. An answer that a newer navigation has overtaken changes nothing, on the first load too, where the Navigation API gives no signal.</li>
-  <li><strong>Redirects:</strong> The router MUST count redirects in a row, with nothing shown in between, and stop at a limit of at most 20: it reports an error with the last two addresses and treats the answer as a refusal. The count starts again when something is shown or the person navigates.</li>
+  <li><strong>Redirects:</strong> The router MUST count redirects in a row, with nothing shown in between, and stop at a limit of at most 20: it reports an error with the last two addresses and treats the answer as a refusal. Restarts of the visit by <a href="#clear-prefetched"><code>clearPrefetched()</code></a> are counted with them. The count belongs to one visit, with its redirects, its restarts and the way back after a refusal; the refusal does not start it again. A new navigation, whoever starts it, is a new visit with its own count. An answer that is not an <code>http:</code> or <code>https:</code> address (<code>javascript:</code>, <code>data:</code>) is no redirect: it refuses and is reported.</li>
   <li><strong>Going back:</strong> The router MUST forget the current route before it goes back, so one refusal leads back at most once. A refusal of the route shown now clears the view and the outlets. Either way no route is current until one is shown.</li>
   <li><strong>Outlets:</strong> The page's own route is matched apart from outlet routes, so an unguarded outlet route never stands in for it. Each outlet asks its own guard and stays empty on anything but <code>true</code>; an address or a thrown error counts as refused, with an error. An address that only outlet routes match is still the router's: the view is empty, no route is current, the leave guard of the page being left is still asked, and nobody is sent back.</li>
   <li><strong>Nothing to show:</strong> A route with <code>route:guard</code> but neither a template nor a component (or a component without a tag, where the project needs one) MUST stay in the list. Its guard is asked as usual, no loader runs, no later route is tried, and the error is reported at each visit. If the guard allows, the view and the outlets are cleared and no route is current; otherwise it is an ordinary refusal or redirect. With neither a guard nor content, a route is left out, with an error.</li>
-  <li><strong>Error boundaries:</strong> One with a guard shows only on <code>true</code>; an address or a thrown error counts as refused, with an error. If it refuses, the next boundary with the same <code>route</code> pattern is tried; with none left, the page's own content shows with its error, as on a page without a boundary. <code>route-error</code> is sent once for each failed load, whatever the boundaries answer.</li>
+  <li><strong>Error boundaries:</strong> Boundaries are for the page's own loader; an outlet shows its own error (<a href="#outlet-loaders">outlets</a>). One with a guard shows only on <code>true</code>; an address or a thrown error counts as refused, with an error. If it refuses, the next boundary with the same <code>route</code> pattern is tried; with none left, the page's own content shows with its error, as on a page without a boundary. <code>route-error</code> is sent once for each failed load, whatever the boundaries answer.</li>
   <li><strong>Prefetch</strong> MUST NOT run the loader of a guarded route. It MAY fetch code, a component's included, and templates.</li>
   <li><strong>Unreadable pattern:</strong> A guarded route whose pattern cannot be read protects nothing, since nobody knows its address: the error says so and names the guard.</li>
 </ul>
@@ -761,6 +866,16 @@ interface NavigationResult {
 &lt;!-- Keep-alive: cache deactivated routes --&gt;
 &lt;route-view keep-alive&gt;...&lt;/route-view&gt;</code></pre></we-code-view>
 
+<p>To change <code>scroll</code>, <code>base</code>, <code>transition</code> or <code>keep-alive</code>, set or remove the attribute; the properties <code>scrollMode</code>, <code>base</code>, <code>transition</code> and <code>keepAlive</code> only read it, and assigning to one of them throws a <code>TypeError</code> in module code. A new <code>base</code> counts at once; a new <code>scroll</code>, <code>transition</code> or <code>keep-alive</code> counts from the next navigation.</p>
+
+<p id="scroll-rules">Where the person is on the page after a navigation (<code>scroll="auto"</code>, the start value):</p>
+<ul>
+  <li><strong>A new page starts at the top.</strong> After a push or a replace the person is at the top, or at the part that the address names after <code>#</code>. This happens once the page is drawn and before <code>route-change</code>, at once, also where the CSS asks for smooth scrolling; after a jump to a part, the keyboard goes on from that part. A first load with <code>#</code> goes to that part once the page is drawn.</li>
+  <li><strong>Going back finds the old place.</strong> After back, forward or a reload inside the page the person is where they were on that page; a refused person is on the page and at the place where they were, on the whole page. Loading the whole page again, or coming back from another site, is the browser's; a router MAY help there by remembering the place.</li>
+  <li><strong>A filter does not jump.</strong> A replace that changes only the query leaves the person where they are, and the focus on a field that is not redrawn (the same after a refusal); a push goes to the top, and a changed part after <code>#</code> goes to that part. The router MUST switch off the browser's own scrolling, and the place MUST NOT be lost while a page loads. Where the old page stays until the new one is ready, components included, that comes by itself for a filter, a reload and a refusal; where the project shows a placeholder instead (<code>replacement</code>), the router remembers the place and puts the person back there for these too. For back and forward the router MUST remember the place itself: WebKit 26 loses it as soon as loading takes a moment.</li>
+  <li><strong><code>scroll="manual"</code></strong> (older spelling: <code>none</code>): the router does not move the page. Any word other than <code>auto</code>, <code>manual</code> or <code>none</code> is reported as an error and counts as <code>auto</code>.</li>
+</ul>
+
 <h3>Prefetching</h3>
 <we-code-view><pre><code class="language-html">&lt;!-- Prefetch modes (on links) --&gt;
 &lt;a route:link="/about" route:prefetch="none"&gt;No prefetch&lt;/a&gt;
@@ -777,15 +892,97 @@ interface NavigationResult {
   <li><strong>Still running:</strong> Unless <code>freshWindow</code> is 0, a visit waits for a fetch that is still running, with the usual loading state, and MUST NOT start a second one. A second link to the same address starts none either while a fetch is running or its result is fresh.</li>
   <li><strong>Failed:</strong> A fetch that failed counts as nothing: it is not tried again, sends no <code>route-error</code> and shows the person nothing. The visit runs the loader itself, also when it was waiting for that fetch.</li>
   <li><strong>One visit:</strong> A result counts for one visit; after it, the page's own rules on refreshing apply. A visit that is overtaken before it shows the result has not used it.</li>
-  <li><strong>Thrown away:</strong> From the start of a <a href="/blocks/resource-action/#action-events">Resource Action</a> to its end, no visit uses a result or waits for one: the loader runs (a start that the page cancels does not count). When the action ends, also when it fails, and at a reload, the router MUST throw away every result and every fetch still running; a visit that waits for one runs the loader itself.</li>
+  <li><strong>Thrown away:</strong> When a <a href="/blocks/resource-action/#action-events">Resource Action</a> starts (<code>resource-action-running</code>), a visit that waits for a fetch, or has its result but has not drawn yet, MUST go on at once: it runs the loader itself, as if nothing had been fetched, and the late result is thrown away. While an action runs anywhere in the document, no visit uses a result or waits for one, whatever the rules above say; a view that is added meanwhile reads this from the <a href="/blocks/resource-action/#running-actions">list of running actions</a>. When an action ends (<code>resource-action-settled</code>), and at a reload, the router MUST throw away every result and every fetch still running; a visit that waits for one runs the loader itself. A start that the page cancels changes nothing.</li>
 </ul>
 <p>Prefetching starts after <code>DOMContentLoaded</code>, as the first load does; a router MAY skip it while a Resource Action runs. Where the page's own route at an address is guarded, no loader is run ahead for that address, those of outlets included (<a href="#guard-rules">guard rules</a>).</p>
-<p>What the page does: a loader may run for a visit that never comes, so it only reads; it changes nothing and sends nobody to another page. The page MUST call <code>clearPrefetched()</code> on every <code>&lt;route-view&gt;</code> once the person has signed in, signed out or changed account or language, before the next visit, and after a change to data that no Resource Action made. The call also drops the pages that <code>keep-alive</code> holds and that are not shown now. It does not empty a resource cache; the page does that itself. A change made in another tab is not seen unless the page passes it on.</p>
+<p>What the page does: a loader may run for a visit that never comes, so it only reads; it changes nothing and sends nobody to another page. The page MUST call <code>clearPrefetched()</code> on every <code>&lt;route-view&gt;</code> when the person signs in, signs out or changes account or language (<a href="#account-change">in this order</a>), and after a change to data that no Resource Action made. If that data is in a resource cache, the page first marks it stale there with the provider's <code>invalidate()</code>, which keeps it readable until it is loaded again. A change made in another tab is not seen unless the page passes it on.</p>
+<p id="clear-prefetched">What <code>clearPrefetched()</code> does, in named outlets and nested views too:</p>
+<ul>
+  <li><strong>Ahead and kept:</strong> What was fetched ahead and the pages that <code>keep-alive</code> holds are thrown away.</li>
+  <li><strong>Not drawn yet:</strong> Every visit that has not drawn yet MUST start again, <code>route:guard</code> first, then the loader, also when its result is already there. The <code>signal</code> of the earlier start aborts, and answers to it no longer count. The leave guard is not asked again. The router MUST count these restarts together with the redirects in a row and stop at the same limit (<a href="#guard-rules">guard rules</a>): it reports an error and treats the visit as refused, and no earlier answer is drawn. Do not make the call in a guard or a loader.</li>
+  <li><strong>On the screen:</strong> The call does not change what is on the screen; to replace it, the page navigates or reloads (<code>navigation.reload()</code>). The router MUST NOT keep that page when a later visit hides it: Back loads it anew. Pages drawn after the call are kept as usual.</li>
+  <li><strong>Speculation rules:</strong> The router MUST take out the speculation rules that it wrote. It MAY write them again, but not in the same task: the browser would see no change.</li>
+</ul>
+<p id="account-change">Once the person has signed in, signed out or changed account, the page MUST do this in order, before the next visit. The same steps are due at a change of language, if the data depends on it.</p>
+<ol>
+  <li>Change the resource cache (<a href="/intents/query/">Query Intent</a>), if there is one, to a new, empty provider or to keys that hold the account (at a change of language: keys that hold the language too).</li>
+  <li>Call <code>clearPrefetched()</code> on every <code>&lt;route-view&gt;</code>.</li>
+  <li>Navigate or reload, to replace what is on the screen. The page's own <code>route:guard-leave</code> lets this step pass.</li>
+</ol>
+<p>A page with unsaved work asks the person before it signs them out or changes the language, not at step 3. If the server has ended the session, nobody can be asked first: the page saves a draft before step 3, for the account that wrote it.</p>
+<we-code-view><pre><code class="language-typescript">// The page's resource cache, and the browser's own navigation, for a TypeScript that does not know it yet.
+declare const cache: { write(key: readonly string[], data: unknown): void };
+declare const navigation: { navigate(url: string): unknown };
+
+// Before the first loader runs, set both to what the server says, not to a stored value. account '' = nobody.
+// Every call of change makes a new object. The cache's keys begin with both values.
+let current = { account: '', language: 'en' };
+
+// Call it after the server has signed the person in or out, or has said that nobody is signed in,
+// and at a change of language.
+function change(to: { account?: string; language?: string }) {
+  const next = { ...current, ...to };
+  const same = next.account === current.account &amp;&amp; next.language === current.language;
+  current = next; // 1; also when the same person signs in again, so that an answer from before is old
+  if (same) return; // no change, no steps
+  document.querySelectorAll&lt;Element &amp; { clearPrefetched(): void }&gt;('route-view').forEach((view) =&gt; view.clearPrefetched()); // 2
+  navigation.navigate('/'); // 3, with unsaved work in a draft by now
+}
+
+class NobodySignedIn extends Error {
+  started: typeof current; // what was current when the loader started
+  constructor(started: typeof current) {
+    super('Nobody is signed in');
+    this.started = started;
+  }
+}
+
+const loadMail: RouteLoaderFn = async ({ signal }) =&gt; {
+  const started = current;
+  const answer = await fetch('/api/mail', { signal });
+  if (answer.status === 401) throw new NobodySignedIn(started); // the page does the steps, not the loader
+  if (!answer.ok) throw new Error('Mail not loaded');
+  const mail = await answer.json();
+  if (started === current) cache.write([started.account, started.language, 'mail'], mail);
+  return mail;
+};
+
+document.addEventListener('route-error', (event) =&gt; {
+  const { error } = (event as CustomEvent&lt;{ error: Error }&gt;).detail;
+  if (error instanceof NobodySignedIn &amp;&amp; error.started === current) change({ account: '' }); // nothing if nobody was signed in
+});
+
+// A guard, an action or a refresh of the cache tells the page with this. The page does the steps
+// in a task of its own, after the caller has answered, and not if change was called since.
+function tellNobodySignedIn(started: typeof current) {
+  setTimeout(() =&gt; { if (started === current) change({ account: '' }); });
+}
+
+const signedInOnly: RouteGuardFn = async () =&gt; {
+  const started = current;
+  const answer = await fetch('/api/me');
+  if (answer.status !== 401) return answer.ok;
+  tellNobodySignedIn(started);
+  return '/login';
+};</code></pre></we-code-view>
+<p>The page MUST do the steps only when the account or the language really changes: a request that is refused when nobody is signed in is no change. If the page still holds an account and the server says that nobody is signed in, that is a change. At page load the server says whose account it is. The page knows this before the first loader runs, for example because it is in the page that the server sends. What the page itself stores, such as drafts, and answers that a service worker keeps are held per account.</p>
+<p>For whoever writes a loader, a guard, an action or a provider:</p>
+<ul>
+  <li><strong>Still loading at a change:</strong> What a loader, an action or a refresh of the resource cache started with is old after a change of account or language. It MUST NOT write anything then, neither into the new provider or keys nor under the old ones. So it keeps the object that was current when it started, and before each write it checks that this is still the current one. Nothing is refreshed under the old keys either.</li>
+  <li><strong>Nobody is signed in:</strong> A loader MUST NOT do the steps itself. When the server says that nobody is signed in, it fails with an error that the page can recognise. The page does the steps at <a href="#route-error-order"><code>route-error</code></a>, and only if it still held an account. If the account or the language has changed since the loader started, or somebody has signed in since, also the same person, the answer is old and the page does nothing.</li>
+  <li><strong>Learned elsewhere:</strong> A guard, an action or a refresh of the resource cache can learn it too. It MUST NOT do the steps itself either: it tells the page, and the page does the steps once the guard, the action or the refresh has ended, under the same conditions.</li>
+</ul>
+<p>What the browser itself keeps:</p>
+<ul>
+  <li><strong>A page brought back whole:</strong> After Back, the browser may show a page as it was left (<a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/pageshow_event"><code>pageshow</code></a> with <code>event.persisted</code>). This can happen also when it was sent with <code>no-store</code>. The page keeps its content hidden, from <code>pagehide</code> on, until it has checked the account; if the account differs, it does the three steps. The same check is due when a page that the browser prepared is shown (<a href="https://developer.mozilla.org/en-US/docs/Web/API/Document/prerenderingchange_event"><code>prerenderingchange</code></a>).</li>
+  <li><strong>Answers:</strong> The server sends data that depends on the person with <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control"><code>Cache-Control: no-store</code></a>, or from an address that holds the account.</li>
+  <li><strong>Pages prepared by speculation rules:</strong> The server clears them with <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Clear-Site-Data"><code>Clear-Site-Data: "prefetchCache", "prerenderCache"</code></a> in its answer to the sign-in, the sign-out or the change, where the browser supports it.</li>
+</ul>
 
 <h3>ViewEngine Integration</h3>
 <p><code>&lt;route-view&gt;</code> delegates show/hide mechanics to <a href="/blocks/view/">ViewEngine</a>. It handles its own structural stamping but uses the engine for:</p>
 <ul>
-  <li><strong>Keep-alive</strong>: Cached routes are hidden via ViewEngine hidden modes inside <code>&lt;route-view&gt;</code> (or named outlet) instead of destroyed</li>
+  <li><strong>Keep-alive</strong>: Cached routes are hidden via ViewEngine hidden modes inside <code>&lt;route-view&gt;</code> (or named outlet) instead of destroyed; <a href="#clear-prefetched"><code>clearPrefetched()</code></a> ends that for the pages loaded before it</li>
   <li><strong>Transitions</strong>: Route changes wrapped in <code>document.startViewTransition()</code></li>
   <li><strong>Events</strong>: <code>beforetoggle</code>/<code>toggle</code> fired on <code>&lt;route-view&gt;</code> (or named outlet) during route changes</li>
 </ul>
@@ -1223,6 +1420,8 @@ docInjector.set('customContexts:resourceAction', {
 </table>
 </we-data-table>
 
+<p id="route-error-order">The router MUST send <code>route-error</code> after the failed page is drawn and after <code>route-change</code>, once its own work for the visit is done. A listener may navigate at once.</p>
+
 <h3>Programmatic Navigation</h3>
 <we-code-view><pre><code class="language-javascript">// Get the &lt;route-view&gt; element (renders in-place)
 const router = document.querySelector('route-view');
@@ -1264,6 +1463,7 @@ const { params, path, query, hash } = router.currentRoute;</code></pre></we-code
   <tr><td><code>RouteContext</code></td><td>Interface</td><td>Shape of <code>@route</code> context.</td></tr>
   <tr><td><code>RouteNavigationTarget</code></td><td>Interface</td><td>Navigation endpoint passed to guards.</td></tr>
   <tr><td><code>RouteGuardFn</code></td><td>Type</td><td>Guard function signature.</td></tr>
+  <tr><td><code>RouteLeaveGuardFn</code></td><td>Type</td><td>Leave guard signature: answers at once.</td></tr>
   <tr><td><code>RouteGuardResult</code></td><td>Type</td><td>Guard return type: <code>boolean | string</code>.</td></tr>
   <tr><td><code>RouteLoaderFn</code></td><td>Type</td><td>Loader function signature.</td></tr>
   <tr><td><code>RouteLoaderParams</code></td><td>Interface</td><td>Parameters passed to loaders.</td></tr>

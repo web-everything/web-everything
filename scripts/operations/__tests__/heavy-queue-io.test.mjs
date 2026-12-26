@@ -140,6 +140,21 @@ describe('remote fallback summary', () => {
       expect(assessHeavyQueue(collect()).remoteFallbacks).toEqual({total:0,byReason:{}});
     } finally {rmSync(root,{recursive:true,force:true});}
   });
+  it('counts a row with an ending only when the run went local', () => {
+    const root = mkdtempSync(join(process.env.TMPDIR,'fallback-endings-'));
+    try {
+      const env = {WE_UNDER_TEST:'1',LANE_POOL_ROOT:root};
+      const lockRoot = admissionLockRoot(root,env), nowMs = Date.now();
+      mkdirSync(lockRoot,{recursive:true});
+      const rows = ['local-fallback','killed','refused-local','refused-whole-suite','error',undefined]
+        .map(ending => JSON.stringify({ts:new Date(nowMs-1).toISOString(),reason:ending ?? 'old-row',ending}));
+      writeFileSync(join(lockRoot,'remote-fallbacks.jsonl'), rows.join('\n')+'\n');
+      const read = collectHeavyQueue({repo:root,env,now:()=>nowMs,readBaseline:null,
+        readAdmission:()=>({cap:1,heldCount:0,freeCount:1,held:[],waiting:[]})});
+      expect(assessHeavyQueue(read).remoteFallbacks).toEqual({total:2,byReason:{'local-fallback':1,'old-row':1},
+        note:`the log starts at ${new Date(nowMs-1).toISOString()}, so these counts may cover less than 24 hours`});
+    } finally {rmSync(root,{recursive:true,force:true});}
+  });
 });
 
 describe('forgeShare in the JSON verdict (R497)', () => {

@@ -6,7 +6,7 @@
   intents that touch <em>slices</em> (<a href="/intents/typography/">typography</a>,
   <a href="/intents/density/">density</a>, <a href="/intents/surface/">surface</a>,
   <a href="/intents/motion/">motion</a>), and <a href="/backlog/010-gap-3-theme-color-intent/">#010</a>
-  shipped a theme-color <em>intent</em> (<code>scheme</code>/<code>contrast</code>/<code>accent</code>)
+  shipped a theme-color <em>intent</em> (<code>supported</code>, <code>scheme</code> and <code>choice</code>; <code>contrast</code> and <code>accent</code> are still to be written)
   on the native stack. But #010 explicitly <strong>deferred a full design-token <em>project</em></strong>
   — <em>"token elaboration is the technical half, not an intent dimension"</em>. This survey grounds
   <a href="/backlog/364-unified-design-token-theming-system/">#364</a>, the deferred technical half:
@@ -62,7 +62,7 @@
 <p>
   WE is not a from-scratch design system — it <strong>already owns the semantic tier as Intents</strong>.
   <code>surface</code> names elevation (a <code>0-5</code> semantic scale) + texture; <code>density</code>,
-  <code>typography</code>, <code>motion</code>, and the deferred theme-color intent name the rest. These
+  <code>typography</code>, <code>motion</code>, and the theme-color intent name the rest. These
   intents <em>are</em> WE's "system/alias" tier in MD3 terms. So the relationship-to-#010 answers itself
   structurally: <strong>the token project owns the primitive + component tiers and leaves the semantic
   tier to the intents</strong> — not a second parallel vocabulary. Intents stay UX-only; tokens supply the

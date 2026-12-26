@@ -127,6 +127,39 @@ describe('Codex usage ledger', () => {
     expect(appendCodexUsage({ model: 1n }, { env })).toBeNull();
     expect(appendCodexUsage({}, { env, mkdir: () => {}, append: () => { throw Error('full'); } })).toBeNull();
   }));
+  describe('names the starter of a run', () => {
+    const session = '01234567-89ab-cdef-0123-456789abcdef', thread = '89abcdef-0123-4567-89ab-cdef01234567';
+    const row = (env, record = {}) => appendCodexUsage(record, { env: { WE_CODEX_USAGE_LEDGER: 'unused', ...env }, mkdir: () => {}, append: () => {} });
+    it('records the thread, the step and the session that started it', () => {
+      const out = `${JSON.stringify({ type: 'thread.started', thread_id: thread })}\n${stdout}`;
+      expect(row({ CLAUDE_CODE_SESSION_ID: session, XPC_SERVICE_NAME: 'com.we.sample', BAGGAGE: 'other=1, step=SOME-STEP.S1.2;note=x' }, { stdout: out }))
+        .toMatchObject({ helperSessionId: thread, step: 'SOME-STEP.S1.2', startedBy: { parentSessionId: session } });
+    });
+    it('records the job of a daemon start, and says none and null when nothing is known', () => {
+      expect(row({ XPC_SERVICE_NAME: 'com.we.sample-job' })).toMatchObject({ step: 'none', startedBy: { job: 'com.we.sample-job' } });
+      for (const XPC_SERVICE_NAME of [undefined, '0', 'application.com.sample.Terminal.1']) {
+        expect(row({ XPC_SERVICE_NAME })).toMatchObject({ helperSessionId: null, step: 'none', startedBy: null });
+      }
+    });
+    it.each(['my_password="made up value"', 'line one\nline two', 'made up value', '"made up'])('never copies a value that is not an id: %s', bad => {
+      const written = row({ CLAUDE_CODE_SESSION_ID: bad, XPC_SERVICE_NAME: bad, BAGGAGE: `step=${bad}` },
+        { stdout: JSON.stringify({ type: 'thread.started', thread_id: bad }) });
+      expect(written).toMatchObject({ helperSessionId: null, step: 'none', startedBy: null });
+      expect(JSON.stringify(written)).not.toMatch(/made up|line one|password/);
+    });
+    it.each([['a list with one id', [thread]], ['an object that cannot become text', { toString: 1, valueOf: 1 }], ['a number', 12345678], ['null', null]])('a thread id that is %s is dropped, and the row is still written', (_name, bad) => {
+      const out = `${JSON.stringify({ type: 'thread.started', thread_id: bad })}\n${stdout}`;
+      const written = row({ XPC_SERVICE_NAME: 'com.we.sample' }, { stdout: out });
+      expect(written).toMatchObject({ helperSessionId: null, startedBy: { job: 'com.we.sample' } });
+      expect(written.tokens).toEqual(row({}, { stdout }).tokens);
+    });
+    it('takes the launch environment, not the one of the process', async () => {
+      let text;
+      await withCodexUsage({}, async () => ({ stdout, code: 0 }), { env: { WE_CODEX_USAGE_LEDGER: 'unused', XPC_SERVICE_NAME: 'com.we.launch' }, quota: () => null,
+        append: (record, { env }) => appendCodexUsage(record, { env, mkdir: () => {}, append: (_p, t) => { text = t; } }) });
+      expect(JSON.parse(text).startedBy).toEqual({ job: 'com.we.launch' });
+    });
+  });
   it('preserves unknown values and excludes resets from deltas', () => {
     let text;
     const io = { env: { WE_CODEX_USAGE_LEDGER: 'unused' }, mkdir: () => {}, append: (_p, t) => { text = t; } };

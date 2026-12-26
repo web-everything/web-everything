@@ -70,6 +70,7 @@ export function computeForgeShare({ now, windowMs, target, expectedLocalReasons 
   for (const row of [...fallbacks].sort((a, b) => Date.parse(a?.ts) - Date.parse(b?.ts))) {
     const t = Date.parse(row?.ts);
     if (!Number.isFinite(t) || t > now) continue;
+    if (row.ending && row.ending !== 'local-fallback') continue; // killed, refused and errored runs did not go local
     const reason = normalizeFallbackReason(row.reason);
     const isExpected = expected.has(reason);
     if (!isExpected) { if (t > from) byReason[reason] = (byReason[reason] ?? 0) + 1; continue; }

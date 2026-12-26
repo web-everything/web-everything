@@ -47,6 +47,9 @@ title: Web Everything — Plugs
      stripped by `.project-card:has(> we-card)` in style.css so the card is the sole frame.
      Status vocab: active→success, concept→warning, experimental→warning, else→neutral. #}
   {% set statusTone = 'success' if plug.status == 'active' else ('warning' if (plug.status == 'concept' or plug.status == 'experimental') else 'neutral') %}
+  {# A retired plug says so, whatever its last lifecycle status was. #}
+  {% set statusShown = 'retired' if plug.retired else plug.status %}
+  {% if plug.retired %}{% set statusTone = 'neutral' %}{% endif %}
   {# #2169: overlay-link, not a wrapping <a>. A summary may carry authored inline links, and an <a> may not
      contain another <a> — a wrapping anchor makes the browser clone empty ghost tiles (see adapters.njk /
      component-render-build-hook.cjs renderProjectGrid). `.project-card:has(> we-card)` still strips the frame. #}
@@ -56,7 +59,7 @@ title: Web Everything — Plugs
     <we-card>
       <div class="project-header" style="margin-bottom: 0.75rem; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
         <h3 class="project-title" style="margin: 0;">{{ plug.name }}</h3>
-        <we-badge tone="{{ statusTone }}">{{ plug.status | title }}</we-badge>
+        <we-badge tone="{{ statusTone }}">{{ statusShown | title }}</we-badge>
       </div>
       <p style="margin: 0 0 0.75rem 0; color: var(--color-text-muted); font-size: 0.9em;">{{ plug.summary | safe }}</p>
       {% if plug.type %}

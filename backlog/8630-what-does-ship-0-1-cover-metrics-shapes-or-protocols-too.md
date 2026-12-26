@@ -2,8 +2,11 @@
 bornAs: xcwzfo3
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#ship-first-candidate-change-evidence"
 tags: [decision-filing, everstandards]
 relatedTo: ["5407"]
 preparedDate: "2026-11-20"
@@ -62,6 +65,6 @@ everstandards-format-2026-11-20.md
 longshore-end-state-2026-11-20.md
 ```
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D13. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D13): `ship/change-evidence` is the one module aimed at Candidate in 0.1, not the readout as proposed above; the readout follows in 0.2. The rule is in `codifiedIn`.

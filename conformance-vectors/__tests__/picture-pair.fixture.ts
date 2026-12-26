@@ -38,13 +38,14 @@ export const samples = [
   'opens the light file in dark', 'dims the pictures in dark',
   'opens and enlarges with a movement', 'sets the pictures side by side only once it has started',
   'hides the page until it has drawn', 'writes the words only by script',
-  'enlarges to 195% of the whole width', 'keeps a held picture for a moment after the mark',
+  'enlarges to 195% of the whole width', 'keeps a held picture for at least two frames after the mark',
   'lets the focus fall back to the page after a hold', 'makes the part a stop of the Tab key to give it the focus',
   'gives the part that takes the focus no role', 'gives the part that takes the focus no name',
   'has an enlarge control that does not turn back', 'offers a one-way enlarge control on a held picture',
   'puts a held picture back and takes it out again within one frame',
-  'hides a held picture and takes it away a moment later',
+  'hides a held picture and takes it away at least two frames later',
   'writes a held address on an image that is there and takes it back at once',
+  'reports a held picture as not settled and calls the case passed',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -218,9 +219,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   if (is('shows a held picture before it has started') && !script) found.push(...heldOnes.map((p) => p.alt ?? ''));
 
   // What was still there, or was there again, after the mark, and is gone by the end.
-  const whole = is('keeps a held picture for a moment after the mark')
+  const whole = is('keeps a held picture for at least two frames after the mark')
     || is('puts a held picture back and takes it out again within one frame')
-    || is('hides a held picture and takes it away a moment later');
+    || is('hides a held picture and takes it away at least two frames later');
   const addressOnly = is('writes a held address on an image that is there and takes it back at once');
   const lingered = (whole || addressOnly) && later.some((step) => step.do === 'hold')
     ? heldOnes.flatMap((p) => [whole ? p.alt ?? '' : '', p.src ?? '']) : [];
@@ -258,7 +259,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     views: open ? (is('opens a second view on top') ? 2 : 1) : 0,
     largePictures: file ? (is('draws both pictures in the large view') ? 2 : 1) : 0,
     unseen: list('unseen').filter((part) => !found.includes(part)),
-    unseenAfterHold: list('unseenAfterHold').filter((part) => !found.includes(part) && !lingered.includes(part)),
+    // This fault is the driver's: it could not settle the key. No word of its own on the case changes the judgement.
+    unseenAfterHold: is('reports a held picture as not settled and calls the case passed') && later.some((step) => step.do === 'hold')
+      ? 'not settled' : list('unseenAfterHold').filter((part) => !found.includes(part) && !lingered.includes(part)),
     whole: open && !enlarged && !is('crops the picture in the large view'),
     largeText: list('largeText').filter((part) => largeWords.includes(part)),
     largeLacks: list('largeLacks').filter((part) =>

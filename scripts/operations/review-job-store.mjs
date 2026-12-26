@@ -10,10 +10,12 @@
  * The pid IS the liveness signal: a live pid is a running job, a dead one is pruned on read.
  */
 
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { reviewSessionSlug } from '../conveyor/review-session-slug.mjs';
+import { parseSessionSlug } from '../conveyor/session-slug.mjs';
 import { pidAlive } from '../lib/pid-alive.mjs';
 
 import { defaultListAgents } from './dispatch-lane-io.mjs';
@@ -39,6 +41,65 @@ export function reviewJobsDir(env = process.env, root = REPO_ROOT) {
 }
 
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** Where a running review keeps its helper files (`review-job.mjs`): below the job folder, so no listing of job
+ *  records meets them. */
+export function reviewJobSideDir(dir = reviewJobsDir()) { return join(dir, 'side-files'); }
+
+// Helper files that lie in the job folder itself were written there before the side folder existed: by a review that
+// is still running, or left behind by one that crashed. Each is known by its exact name AND its content.
+const isObject = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isText = v => typeof v === 'string' && v.trim().length > 0;
+const unowned = r => !Object.hasOwn(r, 'slug') && !Object.hasOwn(r, 'pid');
+const isRead = r => unowned(r) && isText(r.runId);
+const isPass = r => unowned(r) && isText(r.status);
+const isLoop = r => unowned(r) && (isText(r.runId) || isObject(r.findings));
+/** The red team's admission carries the pid of the job that queued it, and which PR it was queued for. */
+const isAdmission = r => !Object.hasOwn(r, 'slug') && r.schema === 1 && Object.hasOwn(r, 'prior')
+  && Number.isInteger(r.pid) && r.pid > 0 && r.queued?.status === 'queued' && r.queued.pid === r.pid
+  && isText(r.queued.repo) && Number.isInteger(Number(r.queued.pr)) && Number(r.queued.pr) > 0;
+// A longer ending stands before a shorter one it ends with.
+const HELPER_SHAPES = [
+  ['.red-team.loop.json.admission.json', isAdmission],
+  ['.red-team.loop.json', isLoop], ['.seats.loop.json', isLoop], ['.loop.json', isLoop],
+  ['.spec-red-team.read.json', isRead], ['.spec-seats.read.json', isRead],
+  ['.spec-red-team.pass.json', isPass], ['.spec-seats.pass.json', isPass],
+];
+/** Is this a slug the slug maker mints for a review (`review-<n>`, `review-<tag>-<n>`)? */
+function isReviewSlug(slug) {
+  const parsed = parseSessionSlug(slug);
+  if (parsed?.kind !== 'review') return false;
+  try { return reviewSessionSlug(parsed.id, parsed.repo) === slug; } catch { return false; }
+}
+const helperShape = name => HELPER_SHAPES.find(([end]) => name.endsWith(end) && isReviewSlug(name.slice(0, -end.length)))?.[1];
+function isGone(path) {
+  try { lstatSync(path); return false; } catch (error) { return error?.code === 'ENOENT'; }
+}
+
+/**
+ * THE ONE RULE for what a `.json` file in the job folder is. Every reader of the folder asks here.
+ *  - `job`: a job record, under its own slug, with a pid.
+ *  - `helper`: a helper file of a review. It is not a job. `admission` marks the one that names a process and a PR.
+ *  - `gone`: listed, and removed before it was read. Not damage. `helperName` says whether it had a helper's name.
+ *  - `damaged`: anything else, including an unreadable file and a helper's name over some other content.
+ * @returns {{kind:'job'|'helper'|'gone'|'damaged', record?:object, admission?:boolean, helperName?:boolean}}
+ */
+export function classifyReviewJobFile(name, { dir = reviewJobsDir(), readText = path => readFileSync(path, 'utf8') } = {}) {
+  const slug = name.slice(0, -'.json'.length);
+  if (!SLUG_RE.test(slug)) return { kind: 'damaged' };
+  const shape = helperShape(name);
+  const path = join(dir, name);
+  let record;
+  try { record = JSON.parse(readText(path)); }
+  catch (error) {
+    return error?.code === 'ENOENT' && isGone(path) ? { kind: 'gone', helperName: Boolean(shape) } : { kind: 'damaged' };
+  }
+  if (!isObject(record)) return { kind: 'damaged' };
+  if (record.slug === slug && Number.isInteger(record.pid) && record.pid > 0) return { kind: 'job', record };
+  if (shape?.(record)) return { kind: 'helper', record, admission: shape === isAdmission };
+  return { kind: 'damaged' };
+}
+
 function assertSlug(slug) {
   if (!SLUG_RE.test(String(slug ?? ''))) throw new TypeError(`review-job: invalid job slug ${JSON.stringify(slug)}`);
 }
@@ -114,9 +175,10 @@ export function listReviewJobAgents({ dir = reviewJobsDir(), isAlive = pidAlive,
   const rows = [];
   const incomplete = [];
   for (const name of names) {
-    const slug = name.slice(0, -'.json'.length);
-    const rec = SLUG_RE.test(slug) ? readJobRecord(slug, dir) : null;
-    if (!rec || rec.slug !== slug || !Number.isInteger(rec.pid) || rec.pid <= 0) { incomplete.push('review-job-unreadable'); continue; }
+    const entry = classifyReviewJobFile(name, { dir });
+    if (entry.kind === 'helper' || entry.kind === 'gone') continue;
+    if (entry.kind !== 'job') { incomplete.push('review-job-unreadable'); continue; }
+    const rec = entry.record;
     let alive;
     try { alive = isAlive(rec.pid); } catch { /* Unknown liveness is incomplete evidence. */ }
     if (typeof alive !== 'boolean') { incomplete.push('review-job-liveness-unknown'); continue; }

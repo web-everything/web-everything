@@ -276,6 +276,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/lib/permission-change.mjs', 'scripts/lib/__tests__/permission-change.test.mjs'],
   },
   {
+    test: 'scripts/__tests__/element-member-name-conformance.test.mjs',
+    scope: 'full',
+    why: 'no property or method of a block contract takes the name of a built-in element member with another type; reads the contracts from disk, so a contract change must re-run it',
+    matches: (f) => /^src\/_data\/blocks\/[^/]+\.json$/.test(f),
+    inputs: ['scripts/__tests__/element-member-name-conformance.test.mjs'],
+  },
+  {
     test: 'scripts/operations/__tests__/worker-result.test.mjs',
     scope: 'full',
     why: 'asserts the legacy outcome mapping is total over every `--outcome=` word in skills-src/**/*-brief*.md (item 117 S1); reads the briefs, so a brief change must re-run it',
@@ -289,6 +296,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     matches: (f) => f === '.github/workflows/ci.yml' || (f.endsWith('.spec.ts') && inTree(f, ['tests', 'blocks'])),
     inputs: ['scripts/__tests__/browser-test-folders.test.mjs'],
   },
+  {
+    test: 'scripts/__tests__/plug-summary-markup.test.mjs',
+    scope: 'full',
+    why: 'reads every plug record and its description page (markup allow-list, retirement wording), importing none of them',
+    matches: (f) => inTree(f, ['src/_data/plugs', 'src/_includes/plug-descriptions']),
+    inputs: ['scripts/__tests__/plug-summary-markup.test.mjs'],
+  },
 ]);
 
 /**
@@ -301,7 +315,8 @@ export const REPO_SCAN_TESTS = Object.freeze([
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
   'scripts/lib/__tests__/lane-salvage-config.test.mjs': 'false positive: its readdirSync walk lists only the save store it made under mkdtemp, to check folder and file modes, never the live repo; imports lane-salvage.mjs, so vitest related selects it when the save changes',
-  'scripts/lib/__tests__/disk-floor.test.mjs': 'fixed-source contract test: imports the three checked sources through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects disk-floor for every fixed-source contract dependency"',
+  'scripts/ci/__tests__/shard-assign.test.mjs': 'repo scan: a tracked file with test cases can be anywhere, so no path scope is narrower than the source tree; the CI unit shards run it, as "the unit suite finds the inventory check that is deferred to its shards" in repo-scan-tests.test.mjs holds',
+  'scripts/lib/__tests__/disk-floor.test.mjs':'fixed-source contract test: imports the three checked sources through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects disk-floor for every fixed-source contract dependency"',
   'scripts/readiness/__tests__/bundle-scan-tracked-sources-clean.test.mjs': 'fixed-source contract test: imports every checked source through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects bundle-scan-tracked-sources-clean for every source and scanner dependency"',
   'scripts/readiness/__tests__/heavy-admission-sandbox-preflight.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only mkdtemp sandbox-preflight fixtures to assert tombstone cleanup and preservation; imports heavy-admission.mjs, so vitest related selects it when admission changes',
   'scripts/readiness/__tests__/heavy-admission.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only temporary admission lock fixtures to assert reclaim stays inside the granted pool; imports heavy-admission.mjs and file-locks.mjs, so vitest related selects it when either implementation changes',
@@ -324,6 +339,7 @@ export const DEFERRED_SCAN_TESTS = Object.freeze({
   'scripts/__tests__/stdout-flush.test.mjs': 'its one-home drain-loop guard lives in a test the default vitest config excludes (runs under vitest.integration.config.ts with real child processes), so `vitest run <file>` cannot select it; CI runs it',
   'scripts/__tests__/check-standards.test.mjs': 'asserts over the real tracked tree via check-standards itself; the verify gate already runs `check:standards --local --files=<changed>`',
   'bun-trial/scripts/lib/__tests__/standards-sections.test.mjs': 'native bun:test copy of the entry below, run only by the bun trial (we:bun-trial/), never by vitest; vitest stays the gate',
+  'scripts/lib/__tests__/constellation-boundary.test.mjs': 'one case counts the imports of the whole tree through the same function as check:standards, which runs it on every change; the other cases read only throwaway repositories',
   'scripts/lib/__tests__/standards-sections.test.mjs': 'runs check-standards itself and imports the section registry it pins (standards-sections.mjs), so `vitest related` already selects it when the registry changes; not a rule scan',
   'scripts/__tests__/check-standards-rules-backlog-integrity.test.mjs': 'walks backlog/ cards; a backlog/ change already runs check:standards UNSCOPED in the same gate',
   'scripts/__tests__/check-standards-rules-conformance-gates.test.mjs': 'classifies every tracked src/** path; the same rule runs in check:standards',

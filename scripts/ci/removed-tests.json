@@ -1,1 +1,26 @@
-{}
+{
+  "blocks/__tests__/integration/resource-loader.test.ts": {
+    "reason": "blocks/resource-loader left this repository (card 1245); Frontier UI has that code and runs this test under the same path",
+    "replacedBy": null
+  },
+  "blocks/__tests__/unit/resource-loader/ResourceLoader.test.ts": {
+    "reason": "blocks/resource-loader/ResourceLoader.ts left this repository (card 1245); Frontier UI has that code and runs this test under the same path",
+    "replacedBy": null
+  },
+  "blocks/__tests__/unit/resource-loader/withIndeterminate.test.ts": {
+    "reason": "blocks/resource-loader/traits/withIndeterminate.ts left this repository (card 1245); Frontier UI has that code and runs this test under the same path",
+    "replacedBy": null
+  },
+  "blocks/__tests__/unit/resource-loader/withReplacement.test.ts": {
+    "reason": "blocks/resource-loader/traits/withReplacement.ts left this repository (card 1245); Frontier UI has that code and runs this test under the same path",
+    "replacedBy": null
+  },
+  "blocks/__tests__/unit/resource-loader/withSoftBlocking.test.ts": {
+    "reason": "blocks/resource-loader/traits/withSoftBlocking.ts left this repository (card 1245); Frontier UI has that code and runs this test under the same path",
+    "replacedBy": null
+  },
+  "blocks/__tests__/unit/stepper/stepper-behavior.test.ts": {
+    "reason": "blocks/stepper/StepperBehavior.ts left this repository (card 1245); Frontier UI has that code and runs this test under the same path",
+    "replacedBy": null
+  }
+}

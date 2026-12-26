@@ -13,7 +13,7 @@
 // warn→enforce ratchet, mirroring the a11y lane) so third-party/advisory noise doesn't block the build.
 
 import { test, expect } from '@playwright/test';
-import { gatedRoutes, routeAnswerProblem } from '../a11y/sitemap-routes';
+import { gatedRoutes, navigateGatedRoute, failedRequestLine } from '../a11y/sitemap-routes';
 
 // Same origin pin as the a11y/content specs — :8080 is the real docs home (Vite :3000 serves the demo shell).
 // #2167: env-ize the port off WE_ELEVENTY_PORT (as vite.config.mts reads, #1997) so a lane hits its OWN
@@ -38,14 +38,12 @@ for (const path of gatedRoutes()) {
     page.on('requestfailed', (r) => {
       const type = r.resourceType();
       if (type === 'document' || type === 'script' || type === 'stylesheet') {
-        failedRequests.push(`[${type}] ${r.url()} — ${(r.failure()?.errorText) ?? 'failed'}`);
+        failedRequests.push(failedRequestLine(type, r.url(), r.failure()?.errorText));
       }
     });
 
-    const resp = await page.goto(path, { waitUntil: 'networkidle' });
-
     // 1. The route itself resolved (there is an answer, and no 4xx/5xx).
-    const problem = routeAnswerProblem(path, resp?.status());
+    const problem = await navigateGatedRoute(page, path);
     expect(problem, problem ?? '').toBeNull();
 
     // 2. No uncaught JS exceptions — these silently break interactive surfaces (the "nothing shows" class).

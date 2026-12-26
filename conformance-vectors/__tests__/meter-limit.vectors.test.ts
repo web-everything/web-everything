@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { meterSuite } from '../meter.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { drawings, observe, samples, type Sample } from './meter-limit.fixture.js';
+import { drawings, limits, observe, samples, type Sample } from './meter-limit.fixture.js';
 
 const short = (id: string) => id.replace('meter/limit/', '');
 const cases = meterSuite.vectors.filter((v) => v.id.startsWith('meter/limit/'));
@@ -38,6 +38,20 @@ describe('the limit of a meter on the model', () => {
       expect(broken(v, observe(v, drawing))).toEqual([]);
     });
   }
+
+  // Each limit of the contract: just below it, at it and just above it, so a narrower and a wider one both fail here.
+  it('the line is where it is expected within 1 CSS pixel', () => {
+    const near = (px: number) => limits.lineAsDue(99.9 + px, 99.9);
+    expect([0.99, 1, -1, 1.004, 1.006, -1.02].map(near)).toEqual([true, true, true, true, false, false]);
+  });
+
+  it('the line reaches past the bar from 1.75 CSS pixels', () => {
+    expect([1.74, 1.749, 1.75, 1.76].map(limits.lineReaches)).toEqual([false, false, true, true]);
+  });
+
+  it('the line stands out from a contrast of 3 to 1', () => {
+    expect([2.999, 3, 3.001].map(limits.contrastEnough)).toEqual([false, true, true]);
+  });
 
   it('a part that returns nothing passes no case', () => {
     expect(cases.filter((v) => broken(v, {}).length === 0).map((v) => v.id)).toEqual([]);

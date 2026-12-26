@@ -14,13 +14,14 @@
  *   (`local-remote-disabled`, `local-below-threshold`, `local-load-unreadable`) with the original text as
  *   `detail` when no detail was given; every other reason is logged unchanged.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir as osHomedir, userInfo as osUserInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refineKind, holderLabel } from '../readiness/heavy-queue-projection.mjs';
 import { canonicalPath } from '../readiness/heavy-admission.mjs';
 import { isUnderTest } from './under-test.mjs';
+import { trimLog } from './trim-log.mjs';
 import { workspaceFor } from './lane-pool-paths.mjs';
 
 const MAX_BYTES = 512 * 1024;
@@ -70,6 +71,7 @@ export function summarize(rows) {
   let advisory = 0;
   for (const row of rows) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    if (row.ending && row.ending !== 'local-fallback') continue; // killed, refused and errored runs did not go local
     const reason = typeof row.reason === 'string' && row.reason ? row.reason : 'unknown';
     const isAdvisory = ADVISORY_REASONS.has(reason) || isLocalByDesignReason(reason);
     const counts = isAdvisory ? advisoryCounts : realCounts;
@@ -137,12 +139,8 @@ export function recordLocalSlotFallback({ lockRoot, reason, detail, repo, kind: 
     const file = join(lockRoot, 'remote-fallbacks.jsonl');
     const row = { ts: new Date(now()).toISOString(), reason: bounded(normalizedReason ?? 'unknown'), detail: detail == null ? null : bounded(detail), lane: basename(String(repo)), kind: kind == null ? null : bounded(kind) };
     mkdirSync(lockRoot, { recursive: true });
-    // Append (atomic for one small write); trim only when oversized, so concurrent writers never rewrite each other.
-    if (existsSync(file) && statSync(file).size > MAX_BYTES) {
-      // Keep whole rows only: drop the partial line the slice may start in.
-      const tail = readFileSync(file, 'utf8').slice(-MAX_BYTES / 2);
-      writeFileSync(file, tail.includes('\n') ? tail.slice(tail.indexOf('\n') + 1) : '', 'utf8');
-    }
+    // Append (atomic for one small write); trim only when oversized, so concurrent writers rarely meet one.
+    trimLog(file, MAX_BYTES);
     appendFileSync(file, JSON.stringify(row) + '\n', 'utf8');
     return row;
   } catch { return null; }

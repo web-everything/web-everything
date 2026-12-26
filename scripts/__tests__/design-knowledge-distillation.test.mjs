@@ -3,7 +3,7 @@
  * @description Pins the #1589 distillation state of the design-knowledge ledger (#1586).
  *
  * The single-source rubric axes (1/2/4/5) are distilled into `docs/agent/vision-tiers.md` v3; their three
- * sources (`w3c-apg`, `apple-hig`, `nielsen-heuristics`) flip `distilledInto`, while `uicrit-uist24` stays
+ * sources (`w3c-wcag22`, `apple-hig`, `nielsen-heuristics`) flip `distilledInto`, while `uicrit-uist24` stays
  * pending under the multi-source follow-on #3116. Also the first real-ledger exercise of
  * `computeCredibilityWeight` (#1591): every committed weight must recompute from its row's `kind`.
  */
@@ -21,7 +21,7 @@ const { computeCredibilityWeight } = require('../../src/_data/credibilityWeighti
 const rubricDoc = readFileSync(join(ROOT, 'docs/agent/vision-tiers.md'), 'utf8');
 
 const row = (id) => watch.entries.find((e) => e.id === id);
-const DISTILLED = ['w3c-apg', 'apple-hig', 'nielsen-heuristics'];
+const DISTILLED = ['w3c-wcag22', 'apple-hig', 'nielsen-heuristics'];
 
 describe('design-knowledge distillation (#1589)', () => {
   it.each(DISTILLED)('%s has a non-empty distilledInto array', (id) => {
@@ -46,6 +46,24 @@ describe('design-knowledge distillation (#1589)', () => {
       pending: 1,
       pendingList: ['uicrit-uist24 (#3116)'],
     });
+  });
+
+  it('axis 1 cites WCAG 2.2 for its contrast criteria, not the APG', () => {
+    const axis = rubricDoc.split('\n').find((line) => line.startsWith('| 1 | Contrast & legibility |'));
+    expect(axis).toContain('`w3c-wcag22`');
+    expect(axis).not.toContain('`w3c-apg`');
+  });
+
+  it.each([
+    ['7', 'Simplicity, "Establish hierarchy"'],
+    ['8', 'Craft'],
+  ])('axis %s names Apple\'s present principle %s, and every id it cites has a row', (n, principle) => {
+    const axis = rubricDoc.split('\n').find((line) => line.startsWith(`| ${n} | `));
+    expect(axis).toContain(`: ${principle}`);
+    expect(axis).not.toMatch(/clarity/i);
+    const cited = [...axis.split('|')[5].matchAll(/`([a-z0-9-]+)`/g)].map((m) => m[1]);
+    expect(cited).toContain('apple-hig');
+    for (const id of cited) expect(row(id), id).toBeDefined();
   });
 
   // A distilledInto ref must point at guidance that actually exists — otherwise the flip is the

@@ -13,7 +13,7 @@ import {trackedTree, validateTrackedFile, logManifestVerdict, FORGE_MANIFEST_FIL
 export {FORGE_MANIFEST_SIZE_EXCEPTIONS, FORGE_MANIFEST_BINARY_EXTENSIONS} from './forge-manifest-tracked.mjs';
 
 import {validRemoteHosts} from './remote-target.mjs';
-import {CAUSE_WORDS,CAUSE_STEPS,CAUSE_CODES,errorCode} from './heavy-admission.mjs';
+import {CAUSE_WORDS,CAUSE_STEPS,CAUSE_CODES,errorCode,TOKENISH} from './heavy-admission.mjs';
 import {BASE_RETENTION} from './forge-exec-bases.mjs';
 import {resolveTransport,runnerSupportsBundle,planBundle,mainFreshness,bundleEvidence,makeBundleDirectory,removeBundleDirectory} from './remote-git-bundle.mjs';
 import {routeNeedsGit,selectionUnproven} from './needs-git-route.mjs';
@@ -1420,7 +1420,7 @@ export async function runRemote(options={}) {
 }
 
 
-const DETAIL_MAX=200, DETAIL_PATH=/^[A-Za-z0-9._@+\-\/]+$/, DETAIL_FINDING=/^[A-Za-z0-9_-]+$/, TOKENISH=/[A-Za-z0-9]{32,}/;
+const DETAIL_MAX=200, DETAIL_PATH=/^[A-Za-z0-9._@+\-\/]+$/, DETAIL_FINDING=/^[A-Za-z0-9_-]+$/;
 const SIBLING_STAGE=/^(config|lstat|check|ls-files|prefix|snapshot|recheck|unknown)(?![\s\S])/;
 const validSiblingCause=value=>typeof value==='string'&&value.length<=150&&/^(config|lstat|check|ls-files|prefix|snapshot|recheck|unknown)(:[A-Za-z0-9-]+)*(?![\s\S])/.test(value)&&!TOKENISH.test(value);
 const SIBLING_MESSAGES=new Map([
@@ -1488,17 +1488,18 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
   let warningCount=0;
   // The credential-warn log is what a later re-tightening reads: never drop a warning silently. With no callback,
   // or when the callback throws, append it to remote-fallbacks.jsonl; a failed write is logged, never fatal.
+  // A callback may keep less: heavy-admission's row names the file only, not the rule.
   const sink=warningSink??((reason,detail)=>import('./heavy-admission.mjs').then(({admissionLockRoot})=>{
     const root=admissionLockRoot(cwd,env),bound=v=>String(v).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,'?').slice(0,4096);
     mkdirSync(root,{recursive:true});
-    appendFileSync(join(root,'remote-fallbacks.jsonl'),JSON.stringify({ts:new Date().toISOString(),reason:bound(reason),detail:bound(detail),lane:basename(cwd),kind:'credential-warn'})+'\n','utf8');
+    appendFileSync(join(root,'remote-fallbacks.jsonl'),JSON.stringify({ts:new Date().toISOString(),reason:bound(reason),detail:TOKENISH.test(detail)?'unavailable':bound(detail),lane:basename(cwd),kind:'credential-warn'})+'\n','utf8');
   }));
-  const reportWarning=(reason,detail)=>{
+  const reportWarning=(reason,detail,...name)=>{
     if(warningCount++>=20)return;
-    try {if(onWarning){onWarning(reason,detail);return;}}
-    catch(error) {try{log(`remote-exec: onWarning callback failed (${String(error?.message??error).slice(0,200)}); recording the warning in remote-fallbacks.jsonl\n`);}catch{ /* logging only */ }}
-    try {Promise.resolve(sink(reason,detail)).catch(error=>{try{log(`remote-exec: could not record ${reason}: ${String(error?.message??error).slice(0,200)}\n`);}catch{ /* logging only */ }});}
-    catch(error) {try{log(`remote-exec: could not record ${reason}: ${String(error?.message??error).slice(0,200)}\n`);}catch{ /* logging only */ }}
+    try {if(onWarning){onWarning(reason,detail,...name);return;}}
+    catch(error) {try{log(`remote-exec: onWarning callback failed (${errorCode(error)}); recording the warning in remote-fallbacks.jsonl\n`);}catch{ /* logging only */ }}
+    try {Promise.resolve(sink(reason,detail)).catch(error=>{try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }});}
+    catch(error) {try{log(`remote-exec: could not record ${reason}: ${errorCode(error)}\n`);}catch{ /* logging only */ }}
   };
   const fallback = (reason, detail) => ({ mode: 'not-started', terminated: true, reason, detail });
   if (!validRemoteHosts([{alias:host,root}]))
@@ -1722,12 +1723,14 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
         // planBundle reports its own code only; keep which git call failed and how, for the refusal's detail.
         let gitFailure;
         const bundleExec=async call=>{
+          if(call.args.includes('-d'))return exec(call); // removing the temporary ref is never the step that failed
           const name=`git ${call.args.find(arg=>!arg.startsWith('-'))}`;
           try{
             const result=await exec(call);
             // A missing runner base makes `cat-file -e` and `fetch` fail as a normal step.
             if(result.code!==0&&!call.args.includes('-e')&&!call.args.includes('fetch'))
               gitFailure={step:name,exitCode:result.code,stderr:result.stderr};
+            else if(result.code===0)gitFailure=undefined;
             return result;
           }catch(error){gitFailure={step:name,message:error?.message};throw error;}
         };
@@ -1739,8 +1742,9 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
           bundleRefusal=['bundle-credential-hit','bundle-credential-scan-too-large'].includes(error.code)?error.code:'git-bundle-failed';
           bundleDetail=bundleRefusal==='bundle-credential-hit'?safeFallbackDetail(bundleRefusal,error.detail)
             :bundleRefusal==='git-bundle-failed'?safeErrorDetail(gitFailure?{...gitFailure,code:error.code}:error):undefined;
-          // Never planBundle's own detail: it can carry raw stderr.
-          log(`bundle: refused (${bundleRefusal}${bundleDetail?': '+bundleDetail:''}); falling back\n`);
+          // Never planBundle's own detail: it can carry raw stderr. A credential hit prints the file only.
+          const printed=bundleRefusal==='bundle-credential-hit'?bundleDetail.split(': ',1)[0]:bundleDetail;
+          log(`bundle: refused (${bundleRefusal}${printed?': '+printed:''}); falling back\n`);
         }
         planDone({shipMode:bundlePlan?.mode??'refused'});
       }

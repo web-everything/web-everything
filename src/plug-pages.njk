@@ -29,7 +29,7 @@ eleventyComputed:
                 {{ plug.name }}<sup class="plug-type-sup {% if plug.type == 'Global' %}plug-type-global{% else %}plug-type-patch{% endif %}">{{ plug.type }}</sup>
             </h1>
             <div class="plug-status">
-                {{ projectStatus(plug.status) }}
+                {{ projectStatus("retired" if plug.retired else plug.status) }}
             </div>
         </div>
     </div>

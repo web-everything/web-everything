@@ -4,6 +4,10 @@
  */
 import type { ConformanceVector } from '../schema.js';
 
+/** A browser's measures and the arithmetic on them are not exact, so they are rounded before they meet a limit. */
+const toHundredth = (pixels: number) => Math.round(pixels * 100) / 100;
+const toMillionth = (share: number) => Math.round(share * 1e6) / 1e6;
+
 /** The faulty samples, by the words of their line in the harness contract. */
 export const samples = [
   'draws a key for each record', 'lists the parts in another order', 'heads the text in another order',
@@ -86,8 +90,31 @@ const bare = (text: string) => {
   return words;
 };
 
-/** Another drawing of the same part: the plot's height, and a hole before each later mark, in CSS pixels. */
-export interface Drawing { plot?: number; hole?: number }
+/**
+ * Another drawing of the same part, in CSS pixels: the plot's height, a hole before each later mark, and how much shorter
+ * the longest stack of the case as built comes out than that of the second build (below zero: longer).
+ */
+export interface Drawing { plot?: number; hole?: number; shorter?: number }
+
+/** Every limit that the contract sets on a measure of the split chart, as the model grades it. */
+export const limits = {
+  /** `scaleKept`: two stacks are as long when they differ by one CSS pixel or less. */
+  asLong: (one: number, other: number) => toHundredth(Math.abs(one - other)) <= 1,
+  /** `lengths`: a share of the longest stack is returned as the expected one. */
+  lengthAsDue: (share: number, due: number, plot: number) => toMillionth(Math.abs(share - due)) <= 0.015
+    || toHundredth(Math.abs(share - due) * plot) < 1,
+  /** `partLengths`: the same, for the share of one mark. */
+  partAsDue: (share: number, due: number, plot: number) => toHundredth((Math.abs(share - due) - 0.005) * plot) <= 1,
+  /** `partLengths`: what each of two marks gets of the gap between them. */
+  halfGap: (between: number) => Math.min(between, 2) / 2,
+  /** `marksSeen`: a mark is at least 2 CSS pixels long. */
+  markSeen: (length: number) => toHundredth(length) >= smallest,
+  /** `longerSaid`: whether saying, or not saying, that a record is drawn longer is right. */
+  longerRight: (stack: number, due: number, said: boolean) => {
+    const over = toHundredth(stack - due);
+    return said ? over > 0 : over <= 1;
+  },
+};
 
 export function runVector(
   vector: ConformanceVector, fault?: Sample, kind?: RightKind, drawing: Drawing = {},
@@ -203,6 +230,10 @@ export function runVector(
   const longest = Math.max(...records.map((r, i) => (is('takes the longest record from the raw lists') || leaksWhole(i)
     ? rawSum(r.entry) : r.total ?? 0)));
   const isTiny = (value: number | null) => value !== null && value > 0 && (value / longest) * plot < signRoom;
+  // One mark as long as it is drawn, for `partLengths` and `marksSeen`: a right part draws none shorter than the least one,
+  // the faulty one draws each to scale, and a hole comes out of a later mark.
+  const markLength = (toScale: number, n: number) => (is('draws marks to scale however small') ? toScale
+    : Math.max(toScale, smallest)) - (n > 0 ? drawing.hole ?? 0 : 0);
   const tooShort = records.filter((r) => r.total !== null
     && (r.total / longest) * plot < r.cells.filter((c) => c.value !== null && c.value > 0).length * smallest);
   const marks = records.map((r) => {
@@ -228,7 +259,7 @@ export function runVector(
   const measured = (share: number, due: number | undefined) => {
     // On a plot of 113 px a mark ends on a whole pixel.
     const drawn = kind === 'marks on whole pixels' ? Math.round(share * 113) / 113 : share;
-    const near = due !== undefined && (Math.abs(drawn - due) <= 0.015 || Math.abs(drawn - due) * plot < 1);
+    const near = due !== undefined && limits.lengthAsDue(drawn, due, plot);
     return near ? due : Math.round(drawn * 100) / 100;
   };
   // As a driver measures it, against the longest drawn stack: a scale that is wrong for all stacks alike does not show.
@@ -257,15 +288,13 @@ export function runVector(
     const room = stack - gap * Math.max(0, drawn.length - 1);
     return drawn.map((c, n) => {
       const value = is('draws the parts of a record all the same length') ? (r.total as number) / drawn.length : c.value as number;
-      const hole = n > 0 ? drawing.hole ?? 0 : 0;
-      const mark = (value / (r.total as number)) * room - hole;
+      const mark = markLength((value / (r.total as number)) * room, n);
       // The driver counts a gap of up to 2 px half with the mark on each side of it, and no more of a wider one.
-      const half = (between: number) => Math.min(between, 2) / 2;
-      const before = n > 0 ? half(gap + (drawing.hole ?? 0)) : 0;
-      const after = n < drawn.length - 1 ? half(gap + (drawing.hole ?? 0)) : 0;
+      const before = n > 0 ? limits.halfGap(gap + (drawing.hole ?? 0)) : 0;
+      const after = n < drawn.length - 1 ? limits.halfGap(gap + (drawing.hole ?? 0)) : 0;
       const share = (mark + before + after) / plot;
       const due = (expected.partLengths as number[][] | undefined)?.[i]?.[n];
-      return due !== undefined && Math.abs(share - due) <= 0.005 + 1 / plot ? due : Math.round(share * 100) / 100;
+      return due !== undefined && limits.partAsDue(share, due, plot) ? due : Math.round(share * 100) / 100;
     });
   });
 
@@ -328,7 +357,7 @@ export function runVector(
   const scaleKept = () => {
     if (!plot) return null;
     if (scaleWithout > 0 && (longestDrawn === 0 || longestWithout === 0)) return false;
-    return Math.abs(longestDrawn - longestWithout) <= 1;
+    return limits.asLong(longestDrawn - (drawing.shorter ?? 0), longestWithout);
   };
   // The host's own partial count of a record, when it is shown.
   const hostCounts = records.map((r, i) => {
@@ -443,7 +472,7 @@ export function runVector(
       const stack = tooShort.includes(r) ? r.cells.filter((c) => c.value !== null && c.value > 0).length * smallest
         : kind === 'marks on whole pixels' ? Math.round(due) : due;
       const said = !is('does not say that a record is drawn longer') && tooShort.includes(r);
-      return said ? stack > due : stack - due <= 1;
+      return limits.longerRight(stack, due, said);
     }),
     patternsClear: !is('draws patterns that differ only in the width of stripes'),
     signsMatch: !(is('tells the parts apart by colour alone')
@@ -454,7 +483,8 @@ export function runVector(
     coloursMatch: !is('swaps two colours in the key'),
     images: is('makes each mark an image') ? marks.flat().length : 0,
     whyNot: records.flatMap((r) => r.cells.flatMap((c) => (c.why ? [c.why] : []))),
-    marksSeen: !is('draws marks to scale however small'),
+    marksSeen: records.every((r) => r.cells.filter((c) => c.value !== null && c.value > 0)
+      .every((c, n) => limits.markSeen(markLength(((c.value as number) / longest) * plot, n)))),
     summaryOwnPartial: statements,
     toneSaid,
     nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),

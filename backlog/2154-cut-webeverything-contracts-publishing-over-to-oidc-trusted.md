@@ -9,6 +9,8 @@ tags: [npm, publishing, oidc, security, ci]
 
 # Cut @webeverything/contracts publishing over to OIDC trusted publishing (drop the long-lived NPM_TOKEN)
 
+**Do not publish 0.1.0 (2026-12-25).** The tagged 0.1.0 of `@webeverything/contracts` must not be published: packed locally, 34 of its 35 code entries point to files outside the package, so nobody could use them, and npm keeps a version for good. First comes the plan row WE-CONTRACTS-PACKAGE, then the operator's yes or no once a release is planned.
+
 The first publish (#907) is bootstrapped with a long-lived npm **automation token** stored as the
 `NPM_TOKEN` GitHub Actions secret. That's the right way to get the package onto the registry the first
 time, but it leaves a durable credential sitting in GitHub — something to leak, rotate, and scope. Once
@@ -26,15 +28,17 @@ goes out on the automation token first.
 The cutover's key step is a dashboard action only the npm org owner can do:
 
 - On npmjs.com → `@webeverything/contracts` → **Settings → Trusted Publisher**, register the publisher as
-  repo `chalbert/web-everything` + workflow file `we:.github/workflows/publish-contracts.yml`.
+  repo `web-everything/web-everything` + workflow file `we:.github/workflows/publish-contracts.yml`.
 
 ## Agent-doable follow-up (once the trusted publisher is registered)
 
 - Confirm `permissions: id-token: write` is set on the publish job (already required by `--provenance`;
   verify it's present, not just implied).
 - Remove the `NODE_AUTH_TOKEN` / `secrets.NPM_TOKEN` wiring from `we:.github/workflows/publish-contracts.yml`.
-- Delete the `NPM_TOKEN` GitHub Actions secret (`gh secret delete NPM_TOKEN --repo chalbert/web-everything`)
+- Delete the `NPM_TOKEN` GitHub Actions secret (`gh secret delete NPM_TOKEN --repo web-everything/web-everything`)
   and revoke the automation token on npm.
 - Verify the next `contracts-v*` tag publishes cleanly with no token in scope.
 
 Gate clears when a `contracts-v*` tag publishes via OIDC with `NPM_TOKEN` fully removed from the repo and revoked on npm.
+
+Update 2026-12-25: npm's date for tokens is now 2027-02-28.

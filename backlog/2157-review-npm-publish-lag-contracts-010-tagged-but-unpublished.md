@@ -3,12 +3,14 @@ kind: task
 status: open
 scope: ["we:.github/workflows/publish-contracts.yml"]
 relatedTo: ["907", "2156", "2138", "2152"]
-humanGate: { kind: credential, what: "Publishing the tagged 0.1.0 requires a credentialed npm publish (workflow_dispatch of we:.github/workflows/publish-contracts.yml with NPM_TOKEN) AND main reliably green via the operating PR-lane merge flow — neither agent-executable. The auto-lock-on-merge reassessment can follow once the publish itself is unblocked." }
+humanGate: { kind: credential, what: "DO NOT PUBLISH 0.1.0 (broken package, see the card). Publishing the tagged 0.1.0 requires a credentialed npm publish (workflow_dispatch of we:.github/workflows/publish-contracts.yml with NPM_TOKEN) AND main reliably green via the operating PR-lane merge flow — neither agent-executable. The auto-lock-on-merge reassessment can follow once the publish itself is unblocked." }
 dateOpened: "2026-07-02"
 tags: [npm, publishing, ci, release-please, pr-flow]
 ---
 
 # Review the npm-publish lag: @webeverything/contracts 0.1.0 tagged but not published
+
+**Do not publish 0.1.0 (2026-12-25).** The tagged 0.1.0 of `@webeverything/contracts` must not be published: packed locally, 34 of its 35 code entries point to files outside the package, so nobody could use them, and npm keeps a version for good. First comes the plan row WE-CONTRACTS-PACKAGE, then the operator's yes or no once a release is planned.
 
 The first release ran but only half-completed and is now **lagging** — a GitHub Release + tag exist, but npm
 does not have the package. Review and clear this once the blocker lifts.

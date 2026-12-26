@@ -207,14 +207,41 @@ docInjector.set('customContexts:resourceAction', {
             <td><code>{ operation, previousState }</code></td>
             <td>No</td>
         </tr>
+        <tr>
+            <td><code>resource-action-running</code></td>
+            <td><code>ResourceActionRunningEvent</code></td>
+            <td><code>customEvents:resource-action-running</code></td>
+            <td><code>{ id }</code></td>
+            <td>No</td>
+        </tr>
+        <tr>
+            <td><code>resource-action-settled</code></td>
+            <td><code>ResourceActionSettledEvent</code></td>
+            <td><code>customEvents:resource-action-settled</code></td>
+            <td><code>{ id }</code></td>
+            <td>No</td>
+        </tr>
     </tbody>
 </table>
 </we-data-table>
-<p id="action-events">
-    <code>resource-action-start</code>, <code>resource-action-end</code> and <code>resource-action-error</code> MUST bubble up to the document and be composed,
-    so that a <a href="/blocks/router/#prefetch-rules">router</a> can listen there; a project's own actions send them in the same way.
-    Each start that is not cancelled MUST be followed by one end or one error. If the element has left the page by then, the event is sent on the document.
+<p>
+    The first four events carry details and are for the component that holds the action. They MUST NOT be composed: they stay inside a shadow root,
+    and without one they bubble up to the document. To cancel an action inside a shadow root, listen for <code>resource-action-start</code> inside that root.
+    The action's own handler can refuse too, by failing; the action has then started, and it ends with <code>resource-action-error</code>.
 </p>
+<p id="action-events">
+    <code>resource-action-running</code> and <code>resource-action-settled</code> tell the rest of the page, such as a <a href="/blocks/router/#prefetch-rules">router</a>,
+    that an action has started and that it is over. They MUST be sent on the document itself, not on the trigger, and they carry only <code>id</code>:
+    a random value, new for each run and the same in both events. It pairs them and is used for nothing else, such as a request or a log.
+    The events MUST NOT say what the action is, what it was given, what started it, or how it ended.
+    Any script on the page can see when an action runs and for how long.
+</p>
+<ul>
+    <li><strong>Start:</strong> <code>resource-action-running</code> follows <code>resource-action-start</code> at once, before the request is sent. If the page cancels the start, neither event is sent.</li>
+    <li><strong>End:</strong> Each <code>resource-action-running</code> MUST be followed by exactly one <code>resource-action-settled</code>, after success, failure or cancellation, also when the element has left the page by then. It comes after <code>resource-action-end</code> or <code>resource-action-error</code>.</li>
+    <li id="running-actions"><strong>Running now:</strong> The document has one list of the actions that run, so that a part of the page that is added later can read it: a <code>Set</code> of their <code>id</code>s in <code>document[Symbol.for('resource-actions-running')]</code>. The first action makes it. An action MUST add its <code>id</code> just before <code>resource-action-running</code> and take it out just before <code>resource-action-settled</code>. No list, or an empty one, means that no action runs.</li>
+    <li><strong>Your own actions:</strong> A project that changes data without Resource Action can send the same two events, by the same rules, the list included.</li>
+</ul>
 
 <h3>Interface</h3>
 <we-code-view><pre><code class="language-typescript">/**
@@ -235,7 +262,15 @@ interface OptimisticPrediction&lt;T&gt; {
     predict: (params: Record&lt;string, unknown&gt;) => T;
     apply: (prediction: T) => void;
     revert: (previous: T) => void;
-}</code></pre></we-code-view>
+}
+
+/** All that resource-action-running and resource-action-settled carry */
+interface ResourceActionRunDetail {
+    readonly id: string; // random, new for each run, the same in both events
+}
+
+/** document[Symbol.for('resource-actions-running')]: the ids of the actions that run now */
+type RunningResourceActions = Set&lt;string&gt;;</code></pre></we-code-view>
 
 <h3>Exports</h3>
 <we-data-table>
@@ -244,7 +279,7 @@ interface OptimisticPrediction&lt;T&gt; {
         <tr><th>Export</th><th>Kind</th><th>Description</th></tr>
     </thead>
     <tbody>
-        <tr><td><code>ResourceActionDirective</code></td><td>Class</td><td>Main directive (CustomTemplateDirective)</td></tr>
+        <tr><td><code>ResourceActionDirective</code></td><td>Class</td><td>Main directive (proposed; not built. The base to use is CustomTemplateType)</td></tr>
         <tr><td><code>withBusyTrigger</code></td><td>Trait</td><td>Busy state on trigger element (width lock, aria-disabled)</td></tr>
         <tr><td><code>withOptimisticMutation</code></td><td>Trait</td><td>Immediate predicted result, auto-revert on error</td></tr>
         <tr><td><code>withFeedbackOnComplete</code></td><td>Trait</td><td>Toast/notification on success or error</td></tr>
@@ -252,6 +287,8 @@ interface OptimisticPrediction&lt;T&gt; {
         <tr><td><code>ResourceActionEndEvent</code></td><td>Event Class</td><td>Typed event for action success</td></tr>
         <tr><td><code>ResourceActionErrorEvent</code></td><td>Event Class</td><td>Typed event for action error</td></tr>
         <tr><td><code>ResourceActionRevertEvent</code></td><td>Event Class</td><td>Typed event for optimistic revert</td></tr>
+        <tr><td><code>ResourceActionRunningEvent</code></td><td>Event Class</td><td>Tells the page that an action has started, without details</td></tr>
+        <tr><td><code>ResourceActionSettledEvent</code></td><td>Event Class</td><td>Tells the page that an action is over, without details</td></tr>
     </tbody>
 </table>
 </we-data-table>

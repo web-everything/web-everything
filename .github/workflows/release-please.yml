@@ -33,14 +33,14 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: write # release-please pushes the Release PR branch, the tag, and the GitHub Release
-  pull-requests: write # release-please opens/updates the Release PR
-  id-token: write # npm provenance (Sigstore OIDC)
+permissions: {} # each job names what it needs
 
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # release-please pushes the Release PR branch, the tag, and the GitHub Release
+      pull-requests: write # it opens and updates the Release PR, and labels and comments on it
     outputs:
       releases_created: ${{ steps.release.outputs.releases_created }}
     steps:
@@ -59,6 +59,10 @@ jobs:
     # package lands, gate on the per-path output `contracts--release_created` instead.
     if: always() && needs.release-please.outputs.releases_created == 'true'
     runs-on: ubuntu-latest
+    # The same rights as publish-contracts.yml, which publishes in the same way.
+    permissions:
+      contents: read # checkout and the history fetch
+      id-token: write # npm provenance (Sigstore OIDC)
     steps:
       # Not `fetch-depth: 0`: every branch with its old files takes about 20 minutes (as in ci.yml's standards job).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

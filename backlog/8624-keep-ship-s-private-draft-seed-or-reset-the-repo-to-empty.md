@@ -2,8 +2,11 @@
 bornAs: x419g86
 kind: decision
 parent: "5407"
-status: open
+status: resolved
 dateOpened: "2026-11-20"
+dateResolved: "2026-12-25"
+graduatedTo: none
+codifiedIn: "docs/agent/platform-decisions.md#ship-starts-from-format-not-seed"
 tags: [decision-filing, everstandards]
 relatedTo: ["5402"]
 preparedDate: "2026-11-20"
@@ -14,6 +17,8 @@ preparedDate: "2026-11-20"
 Ask: Did “not ready to seed anything” mean undo the already-pushed draft or stop adding? Keep it private and frozen by default; only the operator can clarify that intent.
 
 ## Digest
+
+Prepared on 2026-11-20, ratified since as undo with a tag, option (b) (see "Ruled" below). What follows is the preparation as it stood before the ruling.
 
 **No real fork: keep as-is is the no-op default.** The 20:34 creation approval precedes the 20:47 push; the 20:55 freeze follows it. Prep cannot prove that all approval conditions were met before the push, so it preserves the intent question rather than claiming a violation or clearance.
 
@@ -56,6 +61,6 @@ repo-separation-brief-2026-11-20.md
 rulings-active.md
 ```
 
-## Ruled, not yet written down (recorded 2026-12-25)
+## Ruled (recorded 2026-12-25)
 
-The operator ruled this on 2026-11-21: standards decision D14. The card never got the ruling. Nothing is left to decide; it closes when the ruling is written into the platform decisions and linked here.
+Ruled by the operator on 2026-11-21 (standards decision D14): undo with a tag, so option (b) and not the default above. The first draft stays under a tag, main is reset to empty, the first pull request is closed unmerged, the repository stays private, and the first real commit is the Ship spec in the new format. The rule is in `codifiedIn`.

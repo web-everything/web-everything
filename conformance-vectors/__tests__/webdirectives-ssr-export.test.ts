@@ -11,7 +11,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { assertSsrWireSuite, webdirectivesSsrSuite } from '../index.js';
-import { serialize } from '../../scripts/gen-webdirectives-ssr-vectors.mjs';
+import { requireTypeForms, serialize } from '../../scripts/gen-webdirectives-ssr-vectors.mjs';
+import { typeForms } from '../webdirectives-ssr.vectors.js';
 
 describe('webdirectives-ssr.vectors.json (language-neutral export, #2354)', () => {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -21,6 +22,13 @@ describe('webdirectives-ssr.vectors.json (language-neutral export, #2354)', () =
     const committed = readFileSync(jsonPath, 'utf8');
     const fresh = serialize(assertSsrWireSuite(webdirectivesSsrSuite));
     expect(committed).toBe(fresh);
+  });
+
+  it('writes nothing while a case has no `type` twin and is not named, and says which directive', () => {
+    expect(() => requireTypeForms({ webdirectivesSsrSuite, typeForms })).not.toThrow();
+    const odd = { ...webdirectivesSsrSuite.vectors[0], id: 'webdirectives-ssr/x/odd', input: '<template is="nope">{{a}}</template>' };
+    const suite = { ...webdirectivesSsrSuite, vectors: [odd] };
+    expect(() => requireTypeForms({ webdirectivesSsrSuite: suite, typeForms })).toThrow('webdirectives-ssr/x/odd (<template is="nope")');
   });
 
   it('is valid JSON whose shape matches the TS suite (standard, contract, vectors)', () => {

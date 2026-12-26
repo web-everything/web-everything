@@ -949,13 +949,13 @@ describe('runWithRemoteDecision', () => {
     const f = fixture({ result: { mode, terminated: true, reason } });
     expect(await runWithRemoteDecision(f)).toEqual({ handled: false });
     expect(f.remoteExec).toHaveBeenCalledTimes(1);
-    expectFallback(f.log, reason);
+    expectFallback(f.log, 'unknown');
   });
 
   it.each([
     ['fixtures/link','fixtures/link'],
-    ['fixtures/unsafe\n\x1b\tlink','fixtures/unsafe???link'],
-    ['x'.repeat(100),'x'.repeat(80)],
+    ['fixtures/unsafe\n\x1b\tlink','withheld'],
+    ['abcdefghi-'.repeat(10),'abcdefghi-'.repeat(8)],
   ])('logs the sanitized and bounded refusal detail %j before local admission', async (detail,display) => {
     const f=fixture({result:{mode:'not-started',terminated:true,reason:'unshipped-symlink',detail}});
     expect(await runWithRemoteDecision(f)).toEqual({handled:false});
@@ -963,11 +963,11 @@ describe('runWithRemoteDecision', () => {
     expect(f.log).toHaveBeenLastCalledWith(`heavy-admission: remote failed (fallback: unshipped-symlink (${display})) - falling back to local admission\n`);
   });
 
-  it.each(['ignored-test-file', 'future-client-prelaunch-refusal'])('runs locally for confirmed non-start with arbitrary reason %s', async reason => {
+  it.each([['ignored-test-file', 'ignored-test-file'], ['future-client-prelaunch-refusal', 'unknown']])('runs locally for confirmed non-start with arbitrary reason %s', async (reason, printed) => {
     const f = fixture({result:{mode:'not-started', terminated:true, reason}});
     expect(await runWithRemoteDecision(f)).toEqual({handled:false});
     expect(f.remoteExec).toHaveBeenCalledTimes(1);
-    expectFallback(f.log, reason);
+    expectFallback(f.log, printed);
     expect(f.log.mock.calls.some(([line]) => line.includes('exit 124'))).toBe(false);
   });
 
@@ -1672,7 +1672,7 @@ it.each([false,true])('R857 credential warnings reach the fallbacks log without 
   expect(f.remoteExec).toHaveBeenCalledTimes(1);
   if(!unwritable) {
     const rows=readFileSync(file,'utf8').trim().split('\n').map(JSON.parse);
-    expect(rows).toEqual([expect.objectContaining({reason:'credential-warn',detail:'notes.md: high-entropy-key'})]);
+    expect(rows).toEqual([expect.objectContaining({reason:'credential-warn',detail:'notes.md'})]);
   }
 });
 
