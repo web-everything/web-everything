@@ -45,10 +45,11 @@ export function changeInPlace(account, language = app.current.language) {
   const anew = () => {
     watch.abort();
     document.body.replaceChildren();
+    document.title = ''; // last: a component may set it as it is taken out
     location.replace(account ? '/' : '/login');
   };
   for (const router of waiting) {
-    router.addEventListener('route-change', () => { router.hidden = false; waiting.delete(router); }, { signal });
+    router.addEventListener('route-change', ({ target }) => { if (target === router) { router.hidden = false; waiting.delete(router); } }, { signal });
     router.addEventListener('route-error', anew, { signal });
   }
   navigation.addEventListener('navigateerror', ({ error }) => { if (other && error.name !== 'AbortError') anew(); }, { signal }); // aborted: a newer step goes on

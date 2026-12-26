@@ -2092,3 +2092,196 @@ test.describe('a view that is taken out of the document', () => {
     expect(await page.evaluate(() => (window as any).view.route.data)).toBe('new');
   });
 });
+
+test.describe('a component may navigate, or take the view out, while its page is drawn', () => {
+  /**
+   * A page /app/x with a component that acts as it comes or as it goes, so many times. Then the step that makes it act:
+   * to /app/x, or from there to /app/part.
+   */
+  const acts = async (page: Page, when: 'comes' | 'goes', act: string, times = 1) => {
+    await open(page);
+    await shows(page, 'a');
+    await page.evaluate(([at, code, most]) => {
+      const { t } = window as any;
+      const run = (0, eval)(`(${code})`);
+      let left = most as number;
+      const now = (what: string) => { if (what === at && left > 0) { left -= 1; run(); } };
+      customElements.define('page-part', class extends HTMLElement {
+        connectedCallback() { if (this.isConnected) now('comes'); } // it may be gone again by the time this runs
+        disconnectedCallback() { now('goes'); }
+      });
+      t.view = document.querySelector('route-view');
+      t.view.insertAdjacentHTML('beforeend', '<template route="/app/x"><h1>x</h1><page-part></page-part></template>');
+      t.view.addEventListener('route-change', ({ detail }: CustomEvent) => { t.changes.push([detail.from?.path, detail.to.path]); });
+      t.changes = [];
+      document.body.style.minHeight = '6000px'; // so the place is there without the view too
+    }, [when, act, times] as const);
+    if (when === 'goes') {
+      await go(page, '/app/x');
+      await shows(page, 'x');
+    }
+    await scroll(page, 900);
+    await set(page, 'changes', '[]');
+    await start(page, when === 'comes' ? '/app/x' : '/app/part');
+  };
+  /** What is on the screen, what the router holds, and the address. */
+  const all = (page: Page) => page.evaluate(() => {
+    const { view } = (window as any).t;
+    return [[...view.querySelectorAll('h1')].map((title) => title.textContent), view.route?.path ?? null, location.pathname];
+  });
+
+  for (const when of ['comes', 'goes'] as const) {
+    const own = when === 'comes' ? '/app/x' : '/app/part';
+
+    test(`one that navigates as it ${when}: one page is on the screen, and the router holds the same`, async ({ page }) => {
+      await acts(page, when, '() => { navigation.navigate("/app/b"); }');
+      await shows(page, 'b');
+      await settled(page);
+      expect(await all(page)).toEqual([['b'], '/app/b', '/app/b']);
+      expect(await read(page, 'changes')).toEqual([[own, '/app/b']]);
+    });
+
+    test(`one that navigates as it ${when}, to a page whose guard waits: clearPrefetched() starts that visit again`, async ({ page }) => {
+      await acts(page, when, '() => { t.answer = t.wait; navigation.navigate("/app/asked"); }');
+      await waiting(page, 1);
+      await settled(page);
+      await clear(page);
+      await waiting(page, 2);
+      await answer(page, 1, true);
+      await shows(page, 'asked');
+      await settled(page);
+      expect(await all(page)).toEqual([['asked'], '/app/asked', '/app/asked']);
+      expect((await read(page, 'asked')).length).toBe(2);
+    });
+
+    test(`one that takes the view out as it ${when}: no route-change, and the page does not move; put back later, the view draws`, async ({ page }) => {
+      await acts(page, when, '() => { t.view.remove(); }');
+      await poll(() => page.evaluate(() => (window as any).t.view.isConnected)).toBe(false);
+      await settled(page);
+      expect([await path(page), await place(page), await read(page, 'changes')]).toEqual([own, 900, []]);
+      await page.evaluate(() => { document.body.append((window as any).t.view); });
+      await poll(async () => (await read(page, 'changes')).length).toBe(1);
+      await settled(page);
+      expect([await all(page), await place(page)]).toEqual([[[own.slice(5)], own, own], 900]);
+    });
+  }
+
+  test('one that moves the view each time: it stops at the limit, and no page is current', async ({ page }) => {
+    await acts(page, 'comes', '() => { document.body.append(t.view); }', 100); // far above the limit it ends by itself
+    await poll(() => errors.get(page)!.length).toBe(1);
+    await settled(page);
+    expect(await all(page)).toEqual([[], null, '/app/x']);
+    expect(errors.get(page)!.join()).toContain('/app/x');
+  });
+
+  test('a listener to route-load-end takes the view out at clearPrefetched(): the guard is not asked again', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await set(page, 'load', 't.wait');
+    await start(page, '/app/both');
+    await waiting(page, 1);
+    await page.evaluate(() => {
+      const view = document.querySelector('route-view') as any;
+      view.addEventListener('route-load-end', () => view.remove());
+      view.clearPrefetched();
+    });
+    await settled(page);
+    expect([(await read(page, 'asked')).length, await path(page), errors.get(page)]).toEqual([1, '/app/both', []]);
+  });
+
+  test('a listener to route-load-end calls clearPrefetched() once more: the visit runs once from there, and draws once', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await set(page, 'load', 't.wait');
+    await set(page, 'events', '[]');
+    await start(page, '/app/loaded');
+    await waiting(page, 1);
+    await page.evaluate(() => {
+      const view = document.querySelector('route-view') as any;
+      view.addEventListener('route-load-end', () => view.clearPrefetched(), { once: true });
+      view.clearPrefetched();
+    });
+    await settled(page);
+    expect((await read(page, 'loads')).length).toBe(2);
+    await answer(page, 1, 'data');
+    await shows(page, 'loaded');
+    await settled(page);
+    expect((await read(page, 'events')).map(([type]: string[]) => type)).toEqual(['route-change']);
+    await go(page, '/app/b');
+    await shows(page, 'b');
+    expect(await page.evaluate(() => document.querySelectorAll('route-view h1').length)).toBe(1);
+  });
+
+  /** A first load that waits in its loader. When a navigation overtakes it, a listener to route-load-end acts, once. */
+  const overtaken = async (page: Page, act: string, address: string) => {
+    await open(page, '/app/loaded', { first: () => { (window as any).prepare = (t: any) => { t.load = t.wait; }; } });
+    await waiting(page, 1);
+    await page.evaluate((code) => {
+      const run = (0, eval)(`(${code})`);
+      (window as any).old = true;
+      document.querySelector('route-view')!.addEventListener('route-load-end', () => run(), { once: true });
+    }, act);
+    await start(page, address);
+  };
+
+  test('a listener to route-load-end moves the view when the first load is overtaken: only the page that the person goes to is drawn', async ({ page }) => {
+    await overtaken(page, '() => { document.body.append(document.querySelector("route-view")); }', '/app/b');
+    await shows(page, 'b');
+    await waiting(page, 2);
+    await answer(page, 1, 'data');
+    await settled(page);
+    expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+  });
+
+  test('a listener to route-load-end takes the view out when the first load is overtaken: the browser takes that step itself', async ({ page }) => {
+    await overtaken(page, '() => { document.querySelector("route-view").remove(); }', '/app/b');
+    await page.waitForFunction(() => !('old' in window) && 't' in window); // a new document
+    await shows(page, 'b');
+  });
+
+  test('a listener to currententrychange moves the view: the loader of the first visit is stopped, and only the last one draws', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await set(page, 'signals', '[]');
+    await set(page, 'load', '({ signal }) => { t.signals.push(signal); return t.wait(); }');
+    await set(page, 'events', '[]');
+    await page.evaluate(() => { (window as any).navigation.addEventListener('currententrychange', () => { document.body.append(document.querySelector('route-view')!); }, { once: true }); });
+    await start(page, '/app/loaded');
+    await waiting(page, 2);
+    expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true, false]);
+    await answer(page, 0, 'first');
+    await settled(page);
+    expect([await views(page), await read(page, 'events')]).toEqual([['a'], []]);
+    await clear(page); // the last one can still be started again
+    await waiting(page, 3);
+    await answer(page, 2, 'last');
+    await shows(page, 'loaded');
+    await settled(page);
+    expect((await read(page, 'events')).map(([type]: string[]) => type)).toEqual(['route-change']);
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('last');
+    await go(page, '/app/b');
+    await shows(page, 'b');
+    expect(await page.evaluate(() => document.querySelectorAll('route-view h1').length)).toBe(1);
+  });
+
+  test('a leave guard that navigates by itself: that step counts, not its answer', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await set(page, 'leave', '() => { if (t.sent) return true; t.sent = true; navigation.navigate("/app/b"); return "/app/a"; }');
+    await start(page, '/app/part');
+    await shows(page, 'b');
+    await settled(page);
+    expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+  });
+
+  test('a loader that calls clearPrefetched() while it fetches ahead: its result is not kept', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await set(page, 'load', '() => { if (t.loads.length === 1) document.querySelector("route-view").clearPrefetched(); return "data"; }');
+    await ahead(page, '/app/loaded');
+    await settled(page);
+    await go(page, '/app/loaded');
+    await shows(page, 'loaded');
+    expect((await read(page, 'loads')).length).toBe(2);
+  });
+});

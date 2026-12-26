@@ -48,6 +48,8 @@ export class RouteViewElement extends HTMLElement {
   #ahead = new Map(); // what was fetched ahead, by path and query
   #off = new AbortController();
   #drawn = false; // it has drawn a page before
+  #run = null; // the signal of the current run: the last one that was started
+  #stop = null; // ends the visit of that run, as long as it runs
   #where = null; // the last visit and where it leads to, until something is drawn or cleared
 
   connectedCallback() {
@@ -69,7 +71,7 @@ export class RouteViewElement extends HTMLElement {
       // Either way it is a restart of that visit, as long as nothing was drawn.
       const again = this.#where?.href === location.href;
       const visit = again ? this.#where.visit : new Visit();
-      const where = again && this.#restart ? this.#where : { stays: this.#drawn };
+      const where = again && (this.#restart || this.#where.drawing) ? this.#where : { stays: this.#drawn };
       if (again) visit.count += 1;
       if (!to) this.#clear();
       else if (visit.count <= limit) this.#visit(event, to, visit, where).catch(reportError);
@@ -119,8 +121,10 @@ export class RouteViewElement extends HTMLElement {
   #onNavigate(event) {
     // A form sent with POST and a download go their normal way.
     if (!event.canIntercept || event.defaultPrevented || event.formData || event.downloadRequest != null) return;
-    this.#latest.first?.abort(); // it overtakes the first load
+    const { first } = this.#latest;
     this.#latest = event;
+    first?.abort(); // it overtakes the first load
+    if (event.signal.aborted || !this.isConnected) return; // a listener to route-load-end has navigated on, or taken the view out
     const to = this.#match(event);
     if (!to) return;
     const { url, navigationType: type } = to.target;
@@ -143,6 +147,7 @@ export class RouteViewElement extends HTMLElement {
     const leave = own || !event.cancelable ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
     if (leave) {
       const answer = leave(to.target, shown.target);
+      if (event.signal.aborted) return; // the guard has navigated on by itself
       if (typeof answer?.then === 'function') report('a leave guard answers at once; a promise cannot hold the person');
       if (answer === false || typeof answer === 'string') {
         event.preventDefault();
@@ -181,24 +186,28 @@ export class RouteViewElement extends HTMLElement {
 
   /** Runs the steps. clearPrefetched() starts them again; what an earlier start still brings no longer counts. */
   #visit(event, to, visit, where) {
-    this.#where = { ...where, visit, href: to.target.url.href };
     return new Promise((resolve, reject) => {
       const ends = AbortSignal.any([event.signal, this.#off.signal]); // a newer visit, or the view is taken out
       if (ends.aborted) { resolve(); return; }
+      this.#where = { ...where, visit, href: to.target.url.href, drawing: false };
       ends.addEventListener('abort', resolve);
+      const former = this.#stop;
+      this.#stop = () => { run.abort(); resolve(); };
       let run;
       const start = () => {
-        run?.abort();
         run = new AbortController();
-        const signal = AbortSignal.any([ends, run.signal]);
-        const end = (settle) => (value) => { if (!signal.aborted) { this.#restart = null; settle(value); } };
+        const signal = this.#run = AbortSignal.any([ends, run.signal]);
+        former?.(); // only now, so that whoever hears of it finds the new run
+        if (signal.aborted) return; // and has ended it, or started it again
+        const end = (settle) => (value) => { if (signal.aborted) return; if (this.#run === signal) this.#restart = this.#stop = null; settle(value); };
         this.#steps(event, to, visit, where, signal).then(end(resolve), end(reject));
       };
       this.#restart = () => {
-        if (ends.aborted) return;
+        const { count } = visit;
+        if (!ends.aborted) run.abort();
+        if (ends.aborted || visit.count !== count) return; // a listener to route-load-end has taken the view out, or started it again
         visit.count += 1;
         if (visit.count <= limit) { start(); return; }
-        run.abort();
         report('refused, started again too often:', to.target.path);
         this.#refuse(to, visit);
         resolve();
@@ -208,12 +217,14 @@ export class RouteViewElement extends HTMLElement {
   }
 
   async #steps(event, to, visit, where, signal) {
+    // Only the current run of the view goes on: it alone draws, moves the page, sends route-change, refuses or redirects.
+    const over = () => signal.aborted || this.#run !== signal;
     const { definition, target } = to;
     const empty = isEmpty(definition.template);
     if (empty) report(`the route "${definition.pattern.pathname}" has nothing to show`);
     const enter = this.#named(guards, definition.guard, 'route:guard', () => false);
     const answer = enter ? await enter(target, (this.#shown ?? visit.back)?.target ?? null) : true; // if it throws, the navigation fails
-    if (signal.aborted) return; // overtaken
+    if (over()) return;
     if (answer !== true) { // only true lets a person in
       const address = addressFrom(answer, target.url);
       if (address && visit.count < limit) { visit.count += 1; navigation.navigate(address, { info: visit }); return; }
@@ -233,17 +244,18 @@ export class RouteViewElement extends HTMLElement {
     if (loader) this.#send('route-load-start', { route: matched });
     const ahead = this.#ahead.get(target.path + target.url.search);
     let result = ahead && Date.now() < ahead.until ? await ahead.result : null;
-    if (signal.aborted) return;
+    if (over()) { loaded(); return; }
     if (loader && !result) {
       try { result = { data: await loader({ params: target.params, query: target.query, signal }) }; } catch (error) { result = { error }; }
-      if (signal.aborted) return;
     }
+    if (over()) { loaded(); return; }
     this.#ahead.delete(target.path + target.url.search); // it counts for one visit
 
     const [from, moves] = [this.#shown?.target ?? null, this.#moves];
     const place = moves ? where.place : null;
-    this.#draw(to, result, place);
-    if (!place && !where.stays && (where.goes || target.hash)) this.#toStart(event, target.url, moves);
+    const stands = this.#draw(to, result, place);
+    if (stands() && !place && !where.stays && (where.goes || target.hash)) this.#toStart(event, target.url, moves);
+    if (!stands()) return;
     this.#send('route-change', { from, to: target, matched });
     // An old place comes after route-change: what the page draws then is there. Not if a listener has navigated on.
     if (place && !signal.aborted) { scrollTo({ left: place[0], top: place[1], behavior: 'instant' }); this.#moved = false; }
@@ -253,19 +265,29 @@ export class RouteViewElement extends HTMLElement {
 
   #send(type, detail) { this.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true, detail })); }
 
-  /** The old content goes and the new comes in one step. In a project it finds the result in @route. */
+  /**
+   * The old content goes and the new comes in one step. In a project it finds the result in @route. A component may
+   * navigate, or take the view out, as it goes or comes. So the view first notes what it shows, and nothing after that
+   * undoes what the component has started. Gives a function: does this page still stand in the view?
+   */
   #draw({ definition, target }, result, place) {
     const content = definition.template.content.cloneNode(true);
-    this.#nodes.forEach((node) => node.remove());
-    this.#nodes = [...content.childNodes];
-    this.append(content);
+    const [old, nodes, off, where] = [this.#nodes, [...content.childNodes], this.#off.signal, this.#where];
+    const stands = () => this.#nodes === nodes && !off.aborted;
+    this.#nodes = nodes;
     const { params, path, query, state } = target;
     this.route = { params, data: result?.data, error: result?.error ?? null, path, query, state }; // hash: see #hold
     this.#shown = { definition, state, place: place ?? [scrollX, scrollY] };
     this.#hold(target);
     this.#drawn = true;
     this.#moved = !!place; // until the page is in that place
-    this.#restart = this.#where = null;
+    this.#restart = null;
+    where.drawing = true;
+    old.forEach((node) => node.remove());
+    if (stands()) this.append(content);
+    where.drawing = false;
+    if (stands() && this.#where === where) this.#where = null; // otherwise a newer visit counts on
+    return stands;
   }
 
   /** The address of the page shown, and its history entry. A move to another part changes the route's hash too. */
@@ -336,11 +358,11 @@ export class RouteViewElement extends HTMLElement {
     const { params, query, path } = to.target;
     if (Date.now() < this.#ahead.get(path + url.search)?.until) return;
     const ahead = { run: new AbortController(), until: Infinity };
+    this.#ahead.set(path + url.search, ahead); // before the loader runs: it may throw everything away
     ahead.result = (async () => loader({ params, query, signal: ahead.run.signal }))().then(
       (data) => { ahead.until = Date.now() + freshWindow; return { data }; },
       () => { ahead.until = 0; return null; },
     );
-    this.#ahead.set(path + url.search, ahead);
   }
 
   #throwAway() { this.#ahead.forEach((ahead) => ahead.run.abort()); this.#ahead.clear(); }
