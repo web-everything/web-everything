@@ -1,10 +1,15 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync,constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
+import micromatch from 'micromatch';
+import ts from 'typescript';
+import yaml from 'js-yaml';
 import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT } from '../shard-assign.mjs';
+import { validateNoDuplicateManifestKeys } from '../../check-standards-rules.mjs';
+import { listAllSoakFiles } from '../../conveyor/soak/shard-files.mjs';
 
 beforeEach(() => {
   vi.stubEnv('GITHUB_ACTIONS', 'true');
@@ -92,24 +97,21 @@ describe('shard-assign — timings from vitest json reports', () => {
 const unfoundTimed = (timings, suiteFiles, removed) =>
   Object.keys(timings).filter((file) => !suiteFiles.has(file) && !Object.hasOwn(removed, file));
 
-// Folder by folder without regard to case, so that macOS and Linux answer the same.
-function existsInAnyCase(root, file) {
-  let found = [root];
-  for (const part of file.split('/')) {
-    found = found.flatMap((dir) => {
-      try {
-        return readdirSync(dir).filter((name) => name.toLowerCase() === part.toLowerCase()).map((name) => join(dir, name));
-      } catch (error) {
-        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
-        throw error; // unreadable is not the same as absent
-      }
-    });
-  }
-  return found.length > 0;
+const trackedFiles = (root) => execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  .split('\0').filter(Boolean);
+const onDisk = (root, name) => lstatSync(join(root, name), { throwIfNoEntry: false });
+
+/** Is a tracked file, or a folder of tracked files, at `path`? Case is ignored, so that every OS answers the same. */
+function isStillThere(root, path, tracked) {
+  const wanted = path.toLowerCase();
+  return tracked.some((name) => {
+    const lower = name.toLowerCase();
+    return (lower === wanted || lower.startsWith(`${wanted}/`)) && onDisk(root, name) !== undefined;
+  });
 }
 
 /** Why a line of removed-tests.json is refused. */
-function removedTestProblems(removed, timings, suiteFiles, root = REPO_ROOT) {
+function removedTestProblems(removed, timings, suiteFiles, tracked, root = REPO_ROOT) {
   return Object.entries(removed).flatMap(([file, line]) => {
     try { assertTimingKeys({ unit: { [file]: 0 } }); } catch { return [`${file}: not a path inside the repository`]; }
     const { reason, replacedBy } = line ?? {};
@@ -120,34 +122,737 @@ function removedTestProblems(removed, timings, suiteFiles, root = REPO_ROOT) {
     if (Object.hasOwn(timings, file) && replacedBy !== null && !suiteFiles.has(replacedBy)) {
       return [`${file}: no blocking suite finds its replacement ${replacedBy}`];
     }
-    return existsInAnyCase(root, file) ? [`${file}: the file is still there; remove its line`] : [];
+    return isStillThere(root, file, tracked) ? [`${file}: the file is still there; remove its line`] : [];
   });
 }
 
-const removedTests = () => JSON.parse(readFileSync(new URL('../removed-tests.json', import.meta.url), 'utf8'));
+const LIST_NAME = 'scripts/ci/removed-tests.json';
+const LIST_LIMIT = 256 * 1024;
+
+/** The list is read as a plain file of a bounded size, and a refusal to read it never quotes its content. */
+function readRemovedTests(path, read = readSync) {
+  let raw;
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (stat.isFile() && stat.size <= LIST_LIMIT) {
+      // Read into a buffer of the size just checked, so a file that grows cannot make the read larger.
+      const buffer = Buffer.alloc(stat.size);
+      let length = 0;
+      let got;
+      while (length < buffer.length && (got = read(fd, buffer, length, buffer.length - length, null)) > 0) length += got;
+      raw = buffer.toString('utf8', 0, length);
+    }
+  } catch { /* answered below */ } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  if (raw === undefined) throw new Error(`${LIST_NAME}: must be a readable regular file, not a link, of at most ${LIST_LIMIT} bytes`);
+  let list;
+  try { list = JSON.parse(raw); } catch { throw new Error(`${LIST_NAME}: is not valid JSON`); }
+  if (validateNoDuplicateManifestKeys(raw, LIST_NAME).length) throw new Error(`${LIST_NAME}: has a duplicate key; keep one`);
+  if (!list || typeof list !== 'object' || Array.isArray(list)) throw new Error(`${LIST_NAME}: must be one object, path to line`);
+  return list;
+}
+
+/** The freshness check of one repository: its own list is read, strictly, then judged with its tracked files. */
+const freshnessProblemsAt = (root, timings, suiteFiles, tracked = trackedFiles(root)) =>
+  timingFreshnessProblems(timings, suiteFiles, readRemovedTests(join(root, LIST_NAME)), root, tracked);
 
 // Keep the exception checks in the same call as the freshness check, including for committed data.
-function timingFreshnessProblems(timings, suiteFiles, removed, root = REPO_ROOT) {
+function timingFreshnessProblems(timings, suiteFiles, removed, root = REPO_ROOT, tracked) {
   return [
     ...unfoundTimed(timings, suiteFiles, removed).map(file => `${file}: no blocking suite finds this timed test and no removal entry accounts for it`),
-    ...removedTestProblems(removed, timings, suiteFiles, root),
+    ...removedTestProblems(removed, timings, suiteFiles, tracked, root),
   ];
 }
 
+// A test file is one with a test name, or one with a line that declares a test case.
+const TEST_NAME = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+// A title that is not written out: a name, a member or call of it, or an expression that starts with one.
+const NAMED_TITLE = /[A-Za-z_$][\w$]*(?:\??\.[\w$]+|\[[^\]\n]*\]|\([^()\n]*\))*(?:\s*(?:[+?]|[!=]==)[^\n]*?)?/.source;
+// What makes it a case and not some other call of a function with this name: a callback follows.
+const CALLBACK = /(?:\{[^{}\n]*\}\s*,\s*)?(?:async\b|function\b|\([^()\n]*\)\s*=>|[\w$]+\s*=>|[\w$.]+\s*\)\s*(?:;|$))/.source;
+// Only the `vitest.` prefix is taken: with any prefix, a call such as `pattern.test('x')` would count.
+const CASE_LINE = new RegExp(String.raw`^[ \t]*(?:vitest\s*\.\s*)?(?:describe|it|test)(?:\s*\.\s*\w+)*`
+  + String.raw`(?:\s*\(\s*(?:['"\x60]|${NAMED_TITLE}\s*,\s*${CALLBACK})|(?<=\.(?:each|skipIf|runIf))\s*[(\x60])`, 'm');
+const MAY_DECLARE_CASES = /\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/|\.(?:test|spec|tests)\./;
+
+function testFiles(tracked, root = REPO_ROOT) {
+  return tracked.filter((file) => {
+    const stat = onDisk(root, file);
+    // A link with a test name is a test; a link is not read for its content.
+    if (TEST_NAME.test(file)) return Boolean(stat?.isFile() || stat?.isSymbolicLink());
+    // Markdown outside __tests__/ is text about tests, and a change of it alone does not run the unit job.
+    const prose = /\.md$/i.test(file) && !/(?:^|\/)__tests__\//.test(file);
+    return !prose && MAY_DECLARE_CASES.test(file) && Boolean(stat?.isFile())
+      && CASE_LINE.test(readFileSync(join(root, file), 'utf8'));
+  });
+}
+
+const TRIAL = 'copy from a Bun trial; no job or package script runs it';
+const trial = (folder, names) => names.split(' ')
+  .map((name) => ({ file: `bun-trial/scripts/${folder}__tests__/${name}.test.mjs`, reason: TRIAL }));
+
+// Test files that no suite of CI runs, one file per entry. Each says why; an entry that is no longer true is
+// refused. `via` names the file CI does run, which imports the entry's file.
+const NOT_RUN = [
+  ...trial('', 'capability-search daemon-overlay lane-drain-numbering operator-queue pr-land-delegation progress-board'),
+  ...trial('conveyor/','await-verify-pass branch-drift ci-heal-mark duplicate-pr-watch health-watch-heavy-run health-watch '
+    + 'lease-reaper open-pr-fetch-rest-live open-pr-fetch parked-pr-progress-watch queue-prune queue '
+    + 'reconcile-pass-required-checks run-quality-record'),
+  ...trial('lib/','daemon-rebuild-fallback daemon-rebuild-ready daemon-version-state gh-app-shim git-hook-surface '
+    + 'github-app-auth-env judge-spawn lane-salvage nnn-collision-heal.wiring principle-surface red-cause-total red-cause '
+    + 'related-test-selection required-status-checks standards-sections'),
+  ...trial('operations/','action-cli card-batch-io dispatch-abort dispatch-path-isolation-and-executor docket-refresh '
+    + 'judge-provider-selection minimal-context-provider operator-queue-health operator-queue-ruling-needed '
+    + 'operator-queue-unsupported probation-build-run review-dispatch route-pr-outcome'),
+  ...trial('readiness/','conveyor-state'),
+  { file: 'bun-trial/scripts/conveyor/__tests__/pr-file-test-helpers.mjs', reason: 'helper of the Bun trial copies' },
+  { file: 'blocks/__tests__/e2e/on-event.spec.ts', reason: 'browser spec run by hand; no CI job' },
+  { file: 'blocks/__tests__/e2e/router-demo.spec.ts', reason: 'browser spec run by hand; no CI job' },
+  { file: 'blocks/__tests__/e2e/router-empty-clone.spec.ts', reason: 'browser spec run by hand; no CI job' },
+  { file: 'blocks/__tests__/e2e/source-toggle.spec.ts', reason: 'browser spec run by hand; no CI job' },
+  { file: 'blocks/__tests__/e2e/text-interpolation.spec.ts', reason: 'browser spec run by hand; no CI job' },
+  { file: 'tests/a11y/rendered-site-a11y.spec.ts', reason: 'browser spec run by hand; no CI job' },
+  { file: 'tests/smoke/catalog-tile-integrity.spec.ts', reason: 'browser spec run by hand; no CI job' },
+  { file: 'tests/smoke/rendered-site-smoke.spec.ts', reason: 'browser spec run by hand; no CI job' },
+  { file: 'tests/visual/fui-card-cross-origin-render.spec.ts', reason: 'browser spec of the visual job, which is switched off' },
+  { file: 'tests/visual/rendered-site-visual.spec.ts', reason: 'browser spec of the visual job, which is switched off' },
+  { file: 'scripts/__tests__/merge-ai-prs-listing-dedupe.real.test.mjs', reason: 'excluded by vitest.config.ts for a scheduled tier that no workflow runs' },
+  { file: 'scripts/__tests__/merge-ai-prs-prestage.real.test.mjs', reason: 'excluded by vitest.config.ts for a scheduled tier that no workflow runs' },
+  { file: 'scripts/lib/capacity-planner.test.mjs', via: 'scripts/lib/__tests__/capacity-planner.test.mjs', reason: 'run by the test that imports it' },
+  { file: 'scripts/__tests__/lane-pool-git-diet.test.mjs', via: 'scripts/conveyor/soak/breaks/lane-pool-git-diet.soak.test.mjs', reason: 'run by the soak test that imports it' },
+  { file: 'scripts/__tests__/lane-pool-release-unpushed-guard.test.mjs', via: 'scripts/conveyor/soak/breaks/lane-pool-release-unpushed-guard.soak.test.mjs', reason: 'run by the soak test that imports it' },
+  { file: 'tests/build/site-asset-size.test.mjs', reason: 'run with node --test by .github/workflows/ci.yml, step "Guard full-build asset sizes"' },
+  { file: 'scripts/conveyor/__tests__/pr-file-test-helpers.mjs', reason: 'helper of listed tests' },
+  { file: 'scripts/conveyor/soak/define-break-test.mjs', reason: 'helper of the soak tests' },
+  { file: 'scripts/lib/__tests__/verdict-ledger-store-conformance.mjs', reason: 'helper of listed tests' },
+];
+
+/** Require a side-effect import: runners may erase unused value bindings as well as types. */
+function imports(root, from, file) {
+  if (!onDisk(root, from)?.isFile()) return false;
+  const source = ts.createSourceFile(from, readFileSync(join(root, from), 'utf8'), ts.ScriptTarget.Latest);
+  // The parser recovers nodes from invalid input; those are not evidence of an executable module.
+  if (source.parseDiagnostics.length) return false;
+  return source.statements.some((node) => {
+    if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) return false;
+    if (node.importClause) return false;
+    const path = node.moduleSpecifier.text;
+    return path.startsWith('.') && join(root, dirname(from), path) === join(root, file);
+  });
+}
+
+/** What is wrong: a test file that no suite runs and no entry names, or an entry that no longer holds. */
+function notRunProblems(files, run, entries, root = REPO_ROOT) {
+  const left = files.filter((file) => !run.has(file));
+  const problems = [];
+  for (const { file, via, reason } of entries) {
+    if (!reason?.trim()) problems.push(`${file}: its NOT_RUN entry needs a reason`);
+    if (!left.includes(file)) problems.push(`${file}: gone, or a suite runs it now; remove its entry`);
+    if (via !== undefined && !(run.has(via) && imports(root, via, file))) {
+      problems.push(`${file}: its NOT_RUN entry says ${via} runs it, but no suite runs that file or it does not import this one`);
+    }
+  }
+  const named = new Set(entries.map((entry) => entry.file));
+  return [...problems, ...left.filter((file) => !named.has(file))
+    .map((file) => `${file}: has tests but no suite of CI runs it; rename it, add it to a suite, or add an entry with a reason to NOT_RUN`)];
+}
+
+/** A Playwright config's own testDir, testMatch and testIgnore; like Playwright, a glob may match at any depth. */
+async function browserTestFiles(files, configFile, root = REPO_ROOT) {
+  const { default: config } = await import(/* @vite-ignore */ join(root, configFile));
+  const dir = relative(root, resolve(root, dirname(configFile), config.testDir));
+  const prefix = dir ? `${dir}/` : '';
+  const anyDepth = (globs) => [globs ?? []].flat().map((glob) => (glob.startsWith('**/') ? glob : `**/${glob}`));
+  const [match, ignore] = [anyDepth(config.testMatch), anyDepth(config.testIgnore)];
+  return files.filter((file) => file.startsWith(prefix)
+    && micromatch.isMatch(file.slice(prefix.length), match) && !micromatch.isMatch(file.slice(prefix.length), ignore));
+}
+
+/** The browser specs CI runs: the content config, and of the main config only the interaction project. */
+async function ciBrowserTestFiles(files) {
+  return [
+    ...(await browserTestFiles(files, 'playwright.config.ts')).filter((file) => file.startsWith('tests/interaction/')),
+    ...await browserTestFiles(files, 'tests/content/playwright.config.ts'),
+  ];
+}
+
+// Keep the inventory's discoveries linked to CI execution, including both unit groups.
+// These are command contracts, not an interpreter for arbitrary shell or Actions expressions.
+const CI_SUITE_STEPS = [
+  { workflow: 'ci.yml', job: 'test-shard', step: 'covered', script: 'test:coverage:shard', array: true,
+    command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --coverage --coverage.reporter=json --coverage.thresholds.lines=0 --coverage.thresholds.functions=0 --coverage.thresholds.branches=0 --coverage.thresholds.statements=0' },
+  { workflow: 'ci.yml', job: 'test-shard', step: 'nocov', script: 'test:unit', array: true,
+    command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run' },
+  { workflow: 'ci.yml', job: 'integration-part', step: 'suite', script: 'test:integration:vitest', array: true,
+    command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --config vitest.integration.config.ts' },
+  { workflow: 'ci.yml', job: 'soak-shard', step: 'suite', script: 'test:soak:shard', array: true,
+    command: 'node scripts/readiness/heavy-admission.mjs run -- node scripts/conveyor/soak/run-shard.mjs' },
+  { workflow: 'ci.yml', job: 'smoke', step: 'Interaction lane', script: 'test:interaction',
+    command: 'node scripts/readiness/heavy-admission.mjs run -- playwright test --project=interaction' },
+  { workflow: 'ci.yml', job: 'smoke', step: 'Rendered content and accessibility',
+    command: 'node scripts/readiness/heavy-admission.mjs run -- node node_modules/@playwright/test/cli.js test --config=tests/content/playwright.config.ts' },
+  { workflow: 'live-tests.yml', job: 'live', step: 'live', script: 'test:live',
+    command: 'node scripts/readiness/heavy-admission.mjs run -- vitest run --config vitest.live.config.ts',
+    run: 'npm run test:live -- --reporter=default 2>&1 | tee live-tests.log; exit ${PIPESTATUS[0]}' },
+];
+
+function ciWorkflows(root = REPO_ROOT) {
+  return Object.fromEntries(['ci.yml', 'live-tests.yml'].map((file) =>
+    [file, yaml.safeLoad(readFileSync(join(root, '.github/workflows', file), 'utf8'))]));
+}
+
+function ciWorkflowProblems(workflows = ciWorkflows(), scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts) {
+  const disabled = (condition) => condition === false || /^(?:false|\$\{\{\s*false\s*\}\})$/i.test(String(condition).trim());
+  return CI_SUITE_STEPS.flatMap((suite) => {
+    const job = workflows[suite.workflow]?.jobs?.[suite.job];
+    const step = job?.steps?.find((step) => (step.id ?? step.name) === suite.step);
+    const run = step?.run?.trim() ?? '';
+    const hasCommand = suite.array
+      ? run.split('\n').some((line) => line.trim().startsWith(`test_args=(npm run ${suite.script} -- `))
+        && /^\s*"\$\{test_args\[@\]\}"(?:\s|$)/m.test(run)
+      : run === (suite.run ?? (suite.script ? `npm run ${suite.script}` : suite.command));
+    return job && step && !disabled(job.if) && !disabled(step.if) && hasCommand
+      && (!suite.script || scripts?.[suite.script] === suite.command) ? []
+      : [`${suite.workflow}:${suite.job}:${suite.step}: inventory suite needs its enabled CI command; restore the step and package script or update suite accounting`];
+  });
+}
+
 describe('shard-assign — persisted unit timing freshness', () => {
+  // Discovery is made once and shared by the two checks of the committed tree.
+  let blocking;
+  const blockingSuites = () => (blocking ??= Promise.all([listUnitTestFiles(), listTestFiles(REPO_ROOT, 'vitest.integration.config.ts')]));
+
   it('committed unit timing keys match tests discovered in a blocking suite', async () => {
     // A test may move to integration before the bot refresh drops its old unit timing.
     // Require actual suite discovery: deleted files and files excluded from both still fail,
     // unless the pull request that deleted the test says so in a valid line of removed-tests.json.
-    const files = new Set([
-      ...await listUnitTestFiles(),
-      ...await listTestFiles(REPO_ROOT, 'vitest.integration.config.ts'),
-    ]);
-    const removed = removedTests();
-    expect(timingFreshnessProblems(loadTimings().unit, files, removed), 'If this pull request deletes or renames a timed test, '
+    const files = new Set((await blockingSuites()).flat());
+    expect(freshnessProblemsAt(REPO_ROOT, loadTimings().unit, files), 'If this pull request deletes or renames a timed test, '
       + 'add to scripts/ci/removed-tests.json: "<old path>": {"reason": "<one line>", '
       + '"replacedBy": "<test that now covers it>"}, with null instead if the tested code is gone.').toEqual([]);
   }, 30_000);
+
+  it('every test file is run by a suite of CI or has an entry in NOT_RUN', async () => {
+    expect(ciWorkflowProblems()).toEqual([]);
+    const files = testFiles(trackedFiles(REPO_ROOT));
+    const run = new Set([
+      ...(await blockingSuites()).flat(),
+      ...await listTestFiles(REPO_ROOT, 'vitest.live.config.ts'),
+      ...listAllSoakFiles(), // what CI's soak shards run, not the wider include of vitest.soak.config.ts
+      ...await ciBrowserTestFiles(files),
+    ]);
+    expect(files.length).toBeGreaterThan(0);
+    expect(notRunProblems(files, run, NOT_RUN)).toEqual([]);
+  }, 60_000);
+
+  it('takes a file for a test by its name or by its test cases', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-kinds-'));
+    try {
+      const cases = "describe('x', () => {\n  it('y', () => {});\n});\n";
+      // Files whose only cases come from `.each`, in the shapes the suites use.
+      const each = {
+        '__tests__/h.mjs': "it.each([false, true])('a %s', () => {});\n",
+        '__tests__/i.mjs': "describe.each(['x', 'y'])('%s', () => {});\n",
+        '__tests__/j.mjs': "  it.each([\n    ['a', 1],\n  ])('%s', () => {});\n",
+        '__tests__/k.mjs': 'test.skip.each`\n  a\n`(\'$a\', () => {});\n',
+      };
+      // Cases declared only under a condition, under a name that is not a test name.
+      const conditional = {
+        '__tests__/s.mjs': "it.skipIf(process.env.OFF)('a', () => {});\n",
+        '__tests__/r.mjs': "describe.runIf(process.env.ON)('a', () => {});\n",
+      };
+      // A test name is enough: here no line declares a case that the check can read.
+      const computed = { 'computed.test.mjs': 'defineBreakTest(scenario);\n', 'empty.spec.ts': '', 'view.test.tsx': '', 'view.spec.jsx': '' };
+      // A case is found wherever it stands, also far down a file.
+      const far = { '__tests__/far.mjs': `${'const a = 1;\n'.repeat(5000)}${cases}` };
+      const content = { ...each, ...conditional, ...computed, ...far };
+      // Outside __tests__/ the path alone can make a file one that is read; `.md` inside a name ends nothing.
+      const byPath = ['off/g.test.mjs.off', 'off/h.tests.off', 'off/x.md.test.off', 'off/i.spec.mjs.off', 'off/t.ts', 'off/u.jsx', 'off/v.tsx', '__tests__/far.mjs'];
+      const tests = ['a.spec.mjs', '__tests__/b.mjs', '__tests__/c.tests.mjs', '__tests__/d.test.mjs.off', '__tests__/e.txt', 'off/f.mjs', ...byPath, ...Object.keys(content)];
+      // Cases in a file that is not read, or that is prose; and a name that only starts like a test name.
+      const unread = ['notes.md', 'off/notes.test.MD', 'off/archive.txt', 'my__tests__/x.test.md'];
+      const others = ['helper.mjs', '__tests__/g.json', 'a.test.js.snap', ...unread];
+      for (const dir of ['__tests__', 'off', 'my__tests__']) mkdirSync(join(root, dir));
+      for (const file of [...tests, ...unread]) writeFileSync(join(root, file), content[file] ?? cases);
+      writeFileSync(join(root, 'helper.mjs'), 'export const it = 1; // it(\'not a case\')\n');
+      writeFileSync(join(root, '__tests__/g.json'), '{}');
+      writeFileSync(join(root, 'a.test.js.snap'), '');
+      expect(testFiles([...tests, ...others, 'gone.test.mjs'], root)).toEqual(tests);
+      // A line in removed-tests.json does not make such a file run.
+      expect(notRunProblems(tests, new Set(), [])).toEqual(tests.map((file) => expect.stringContaining(`${file}: has tests but no suite`)));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sees a case whose title is not written out, and one under a condition', () => {
+    for (const line of [
+      'it(title, () => {});', "  test(c.name, async ({ page }) => {});", 'describe(cases[0].title, function () {});',
+      "it(label('a'), body);", "it(mode === 'warn' ? 'warns, then continues' : 'fails', () => {});",
+      "it(prefix + ' y', { timeout: 1 }, async () => {});", 'it.skip(\n  TITLE,\n  () => {},\n);',
+      "it.skipIf(!shell)('y', () => {});", 'describe.runIf(ready)(title, () => {});',
+      // Spacing that the language allows, and the runner reached through its name.
+      "it ('a', () => {});", "test\t('a', () => {});", 'describe (title, () => {});', "it\n('a', () => {});",
+      "test\n  .skip('a', () => {});", "it . only('a', () => {});", "it.each ([1])('%s', () => {});",
+      "vitest.it('a', () => {});", "  vitest.test ('a', () => {});", "vitest.describe.skip('a', () => {});",
+      // One line for each way a title or a callback may be written.
+      'it("a", () => {});', 'it(c?.name, () => {});', "it(ready ? 'a' : 'b', () => {});",
+      'it(title, { retry: 1 }, async () => {});', 'it(title, done => {});', 'it(title, run)',
+      'it(_title, () => {});', 'it($title, () => {});', "vitest . it('a', () => {});",
+    ]) expect(CASE_LINE.test(line), line).toBe(true);
+    for (const line of [
+      'test(fixture);', 'test({ root, git });', 'test(input, options) {', 'describe(node, { depth }) {',
+      "test.use({ baseURL: 'x' });", 'test.beforeEach(async ({ page }) => {});', 'it.skipIfPresent(a);',
+      "pattern.test('x');", "items ('x');", "vitest.fn('x');",
+      'test(input, asyncRetries, 2);', 'test(input, functionName, 2);',
+    ]) expect(CASE_LINE.test(line), line).toBe(false);
+  });
+
+  it('counts a link with a test name, and Markdown only inside __tests__', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-linked-'));
+    try {
+      mkdirSync(join(root, '__tests__'));
+      for (const file of ['docs.test.md', '__tests__/a.md']) writeFileSync(join(root, file), "it('y', () => {});\n");
+      symlinkSync('nowhere', join(root, 'a.test.mjs'));
+      symlinkSync('nowhere', join(root, '__tests__/plain.mjs'));
+      // A link to a file full of cases is not read; with a test name it counts by the name.
+      writeFileSync(join(root, 'cases.txt'), "it('y', () => {});\n");
+      symlinkSync('../cases.txt', join(root, '__tests__/alias.mjs'));
+      symlinkSync('cases.txt', join(root, 'b.spec.mjs'));
+      const tracked = ['docs.test.md', '__tests__/a.md', 'a.test.mjs', '__tests__/plain.mjs', '__tests__/alias.mjs', 'b.spec.mjs'];
+      expect(testFiles(tracked, root)).toEqual(['__tests__/a.md', 'a.test.mjs', 'b.spec.mjs']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a new file no suite runs and a stale entry, and passes a plain deletion', () => {
+    const run = new Set(['tests/a.test.mjs']);
+    const entries = [{ file: 'tests/off.test.mjs', reason: 'r' }];
+    const files = ['tests/a.test.mjs', 'tests/off.test.mjs'];
+    const check =(names, suites = run) => notRunProblems(names, suites, entries);
+    expect(check(files)).toEqual([]);
+    expect(check(files.slice(1))).toEqual([]);
+    expect(check([...files, 'tests/new.test.mjs'])).toEqual([expect.stringContaining('tests/new.test.mjs: has tests')]);
+    const stale = ['tests/off.test.mjs: gone, or a suite runs it now; remove its entry'];
+    expect(check(files.filter((file) => file !== 'tests/off.test.mjs'))).toEqual(stale);
+    expect(check(files, new Set([...run, 'tests/off.test.mjs']))).toEqual(stale);
+    expect(notRunProblems(['tests/off.test.mjs'], run, [{ file: 'tests/off.test.mjs', reason: ' ' }]))
+      .toEqual(['tests/off.test.mjs: its NOT_RUN entry needs a reason']);
+    expect(notRunProblems(['tests/off.test.mjs'], run, [{ file: 'tests/off.test.mjs' }]))
+      .toEqual(['tests/off.test.mjs: its NOT_RUN entry needs a reason']);
+    // Every entry is judged, not only the first.
+    expect(notRunProblems(files, run, [...entries, { file: 'tests/gone.test.mjs', reason: 'r' }]))
+      .toEqual(['tests/gone.test.mjs: gone, or a suite runs it now; remove its entry']);
+  });
+
+  it('matches NOT_RUN paths case-sensitively', () => {
+    const file = 'tests/Off.test.mjs';
+    const entry = { file: 'tests/off.test.mjs', reason: 'not run' };
+    expect(notRunProblems([file], new Set(), [entry])).toEqual([
+      'tests/off.test.mjs: gone, or a suite runs it now; remove its entry',
+      'tests/Off.test.mjs: has tests but no suite of CI runs it; rename it, add it to a suite, or add an entry with a reason to NOT_RUN',
+    ]);
+    expect(notRunProblems([file], new Set(), [{ ...entry, file }])).toEqual([]);
+    // Suite selection also has to name the exact file.
+    expect(notRunProblems([file], new Set([entry.file]), [])).toEqual([
+      'tests/Off.test.mjs: has tests but no suite of CI runs it; rename it, add it to a suite, or add an entry with a reason to NOT_RUN',
+    ]);
+    expect(notRunProblems([file], new Set([file]), [])).toEqual([]);
+  });
+
+  it('names every file it leaves out, one by one', () => {
+    for (const entry of NOT_RUN) expect(Object.keys(entry).filter((key) => key !== 'via').sort()).toEqual(['file', 'reason']);
+    const named = NOT_RUN.filter((entry) => entry.via === undefined);
+    for (const added of ['blocks/__tests__/unit/added.spec.ts', 'bun-trial/scripts/__tests__/added.test.mjs']) {
+      expect(notRunProblems([...named.map((entry) => entry.file), added], new Set(), named))
+        .toEqual([expect.stringContaining(`${added}: has tests but no suite`)]);
+    }
+  });
+
+  it('asks that a via file is run and imports the entry’s file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-via-'));
+    try {
+      mkdirSync(join(root, 'tests'));
+      const entries = [{ file: 'lib.test.mjs', via: 'tests/lib.test.mjs', reason: 'r' }];
+      const check = (run) => notRunProblems(['lib.test.mjs'], new Set(run), entries, root);
+      const refused = [expect.stringContaining('lib.test.mjs: its NOT_RUN entry says tests/lib.test.mjs runs it')];
+      writeFileSync(join(root, 'tests/lib.test.mjs'), "// The cases live next to the module.\nimport '../lib.test.mjs';\n");
+      expect(check(['tests/lib.test.mjs'])).toEqual([]);
+      expect(check([])).toEqual(refused);
+      // A link is not read, even when it leads to a file that imports the entry's file.
+      writeFileSync(join(root, 'tests/real.mjs'), "import '../lib.test.mjs';\n");
+      rmSync(join(root, 'tests/lib.test.mjs'));
+      symlinkSync('real.mjs', join(root, 'tests/lib.test.mjs'));
+      expect(check(['tests/lib.test.mjs'])).toEqual(refused);
+      rmSync(join(root, 'tests/lib.test.mjs'));
+      // A comment sign inside a string or a line comment opens no block comment.
+      writeFileSync(join(root, 'tests/lib.test.mjs'), "// all of src/**/*.mjs\nconst glob = 'a/**';\nimport '../lib.test.mjs';\n/* end */\n");
+      expect(check(['tests/lib.test.mjs'])).toEqual([]);
+      // Nor does one in any other kind of string, or in a comment that ends before the import.
+      for (const content of [
+        "const glob = \"a/**\";\nimport '../lib.test.mjs';\n/* end */\n", "const glob = `a/**`;\nimport '../lib.test.mjs';\n/* end */\n",
+        "// see tests/* for more\nimport '../lib.test.mjs';\n/* end */\n", "/* a */\nimport '../lib.test.mjs';\n/* b */\n",
+        "  import '../lib.test.mjs';\n",
+        // An escaped quote does not end the string.
+        "const a = 'it\\'s /*';\nimport '../lib.test.mjs';\n/* end */\n", "const a = \"say \\\" /*\";\nimport '../lib.test.mjs';\n/* end */\n",
+        "const a = `tick \\` /*`;\nimport '../lib.test.mjs';\n/* end */\n",
+      ]) {
+        writeFileSync(join(root, 'tests/lib.test.mjs'), content);
+        expect(check(['tests/lib.test.mjs']), content).toEqual([]);
+      }
+      for (const content of ["// import '../lib.test.mjs';\n", "/*\nimport '../lib.test.mjs';\n*/\n", "import '../other.test.mjs';\n",
+        // Not an import line, not the word `import`, and not a relative path.
+        "const text = \"import '../lib.test.mjs'\";\n", "importer('../lib.test.mjs');\n", "import 'x/../../lib.test.mjs';\n",
+        // The same file name in another folder is another file.
+        "import './lib.test.mjs';\n"]) {
+        writeFileSync(join(root, 'tests/lib.test.mjs'), content);
+        expect(check(['tests/lib.test.mjs'])).toEqual(refused);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  describe('via import syntax', () => {
+    const entry = { file: 'lib.test.mjs', via: 'tests/wrapper.test.ts', reason: 'run by wrapper' };
+    const check = (content) => {
+      const root = mkdtempSync(join(tmpdir(), 'shard-via-syntax-'));
+      try {
+        mkdirSync(join(root, 'tests'));
+        writeFileSync(join(root, entry.via), content);
+        return notRunProblems([entry.file], new Set([entry.via]), [entry], root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+
+    it('via imports survive the runner transformation', () => {
+      const root = mkdtempSync(join(tmpdir(), 'shard-via-runner-'));
+      try {
+        symlinkSync(join(REPO_ROOT, 'node_modules'), join(root, 'node_modules'), 'dir');
+        writeFileSync(join(root, 'package.json'), '{"type":"module"}');
+        writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ extends: join(REPO_ROOT, 'tsconfig.json') }));
+        writeFileSync(join(root, 'vitest.config.mts'), `import config from ${JSON.stringify(join(REPO_ROOT, 'vitest.config.ts'))};
+export default { ...config, test: { ...config.test, root: ${JSON.stringify(root)}, include: ['*.test.ts'],
+  setupFiles: [], globalSetup: [], environment: 'node', reporters: ['json'], pool: 'forks',
+  poolOptions: { forks: { singleFork: true } } } };`);
+        const forms = [
+          ['side-effect', "import './cases-SUFFIX.ts';"],
+          ['default', "import value from './cases-SUFFIX.ts';"],
+          ['named', "import { value } from './cases-SUFFIX.ts';"],
+          ['namespace', "import * as cases from './cases-SUFFIX.ts';"],
+          ['mixed-type', "import { type Case, value } from './cases-SUFFIX.ts';"],
+        ];
+        for (const [name, template] of forms) {
+          writeFileSync(join(root, `cases-${name}.ts`), `import { it } from 'vitest';
+export default 1; export const value = 1; export type Case = string;
+it('registered through ${name}', () => {});`);
+          writeFileSync(join(root, `${name}.test.ts`), `${template.replace('SUFFIX', name)}
+import { it } from 'vitest'; it('wrapper loaded', () => {});`);
+        }
+        const child = spawnSync(process.execPath, [join(REPO_ROOT, 'node_modules/vitest/vitest.mjs'), 'run',
+          '--config', join(root, 'vitest.config.mts')], { cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 });
+        expect(child.status, child.stdout + child.stderr).toBe(0);
+        const report = JSON.parse(child.stdout);
+        for (const [name] of forms) {
+          const registered = report.testResults.find((file) => file.name === join(root, `${name}.test.ts`))
+            .assertionResults.some((test) => test.title === `registered through ${name}`);
+          expect(registered, name).toBe(name === 'side-effect');
+          const problems = notRunProblems([`cases-${name}.ts`], new Set([`${name}.test.ts`]),
+            [{ file: `cases-${name}.ts`, via: `${name}.test.ts`, reason: 'wrapper' }], root);
+          expect(problems.length === 0, `${name}: via credit must imply test registration`).toBe(registered);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 45_000);
+
+    it.each([
+      ['multiline template', "const text = `\nimport '../lib.test.mjs';\n`;"],
+      ['tagged template', "const text = String.raw`\nimport '../lib.test.mjs';\n`;"],
+      ['escaped backtick', "const text = `escaped \\`\nimport '../lib.test.mjs';\n`;"],
+      ['nested template', "const text = `outer ${`inner\nimport '../lib.test.mjs';\n`} tail`;"],
+      ['template tail after interpolation', "const text = `head ${1}\nimport '../lib.test.mjs';\n`;"],
+      ['CR and Unicode separators', "const text = `\rimport '../lib.test.mjs';\u2028import '../lib.test.mjs';\u2029`;"],
+      ['continued quoted string', 'const text = "continued\\\nimport \'../lib.test.mjs\';\\\n";'],
+      ['uncalled dynamic import', "function later() {\nimport('../lib.test.mjs');\n}"],
+      ['type-only declaration', "import type { Case } from '../lib.test.mjs';"],
+      ['type-only specifier', "import { type Case } from '../lib.test.mjs';"],
+      ['unused named value', "import {\n  value\n} from '../lib.test.mjs';"],
+      ['unused default value', "import value from '../lib.test.mjs';"],
+      ['unused namespace', "import * as cases from '../lib.test.mjs';"],
+      ['mixed type and value', "import { type Case, value } from '../lib.test.mjs';"],
+      ['empty binding', "import {} from '../lib.test.mjs';"],
+      ['malformed source', "import '../lib.test.mjs';\nconst broken = `unterminated"],
+    ])('rejects apparent imports in %s', (_, content) => {
+      expect(check(content)).toEqual([
+        'lib.test.mjs: its NOT_RUN entry says tests/wrapper.test.ts runs it, but no suite runs that file or it does not import this one',
+      ]);
+    });
+
+    it.each([
+      "const text = `\nimport '../other.test.mjs';\n`;\nimport '../lib.test.mjs';",
+      "import '../lib\\u002etest.mjs';",
+    ])('accepts a real static import: %s', (content) => {
+      expect(check(content)).toEqual([]);
+    });
+  });
+
+  it('counts only the browser specs that CI runs', async () => {
+    const specs = ['tests/content/a.spec.ts', 'tests/interaction/a.spec.ts'];
+    const others = ['blocks/x/__tests__/a.spec.ts', 'tests/a11y/a.spec.ts', 'tests/smoke/a.spec.ts', 'tests/visual/a.spec.ts'];
+    expect((await ciBrowserTestFiles([...specs, ...others])).sort()).toEqual(specs);
+  });
+
+  describe('inventory suites have enabled workflow commands', () => {
+    const scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts;
+    it('links every counted suite to ci.yml or live-tests.yml and its package command', () => {
+      expect(ciWorkflowProblems(ciWorkflows(), scripts)).toEqual([]);
+    });
+
+    it.each(CI_SUITE_STEPS)('refuses missing, disabled or replaced execution for $workflow:$job:$step', (suite) => {
+      const original = ciWorkflows();
+      const mutations = [
+        ['missing workflow', (workflows) => { delete workflows[suite.workflow]; }],
+        ['missing job', (workflows) => { delete workflows[suite.workflow].jobs[suite.job]; }],
+        ['missing step', (_workflows, job, step) => { job.steps.splice(job.steps.indexOf(step), 1); }],
+        ['renamed step', (_workflows, _job, step) => { step.name = 'renamed'; step.id = 'renamed'; }],
+        ['replaced command', (_workflows, _job, step) => { step.run = 'true'; }],
+        ['commented command', (_workflows, _job, step) => { step.run = step.run.split('\n').map((line) => `# ${line}`).join('\n'); }],
+        ...[false, 'false', '${{ false }}', '${{\n false\n}}'].flatMap((condition) => [
+          [`disabled job ${JSON.stringify(condition)}`, (_workflows, job) => { job.if = condition; }],
+          [`disabled step ${JSON.stringify(condition)}`, (_workflows, _job, step) => { step.if = condition; }],
+        ]),
+      ];
+      if (suite.array) mutations.push(['unexecuted argument array', (_workflows, _job, step) => {
+        step.run = step.run.replace(/^\s*"\$\{test_args\[@\]\}".*$/m, 'true');
+      }]);
+      for (const [variant, mutate] of mutations) {
+        const workflows = structuredClone(original);
+        const job = workflows[suite.workflow].jobs[suite.job];
+        const step = job.steps.find((step) => (step.id ?? step.name) === suite.step);
+        mutate(workflows, job, step);
+        expect(ciWorkflowProblems(workflows, scripts), variant)
+          .toEqual(expect.arrayContaining([expect.stringContaining(`${suite.workflow}:${suite.job}:${suite.step}:`)]));
+      }
+      if (suite.script) {
+        expect(ciWorkflowProblems(original, { ...scripts, [suite.script]: 'true' }))
+          .toEqual(expect.arrayContaining([expect.stringContaining(`${suite.workflow}:${suite.job}:${suite.step}:`)]));
+      }
+    });
+
+    it('refuses unreadable or malformed workflow evidence', () => {
+      const root = mkdtempSync(join(tmpdir(), 'shard-workflows-'));
+      try {
+        expect(() => ciWorkflows(root)).toThrow(/ENOENT/);
+        mkdirSync(join(root, '.github/workflows'), { recursive: true });
+        writeFileSync(join(root, '.github/workflows/ci.yml'), 'jobs: [');
+        expect(() => ciWorkflows(root)).toThrow();
+        writeFileSync(join(root, '.github/workflows/ci.yml'), 'jobs: {}');
+        expect(() => ciWorkflows(root)).toThrow(/ENOENT/); // live-tests.yml is required too.
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it('keeps of one folder only the files its config matches and does not ignore', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-browser-'));
+    try {
+      writeFileSync(join(root, 'playwright.config.mjs'),
+        'export default { testDir: "specs", testMatch: "*.spec.ts", testIgnore: ["skipped.spec.ts", "**/_site/**"] };\n');
+      const kept = ['specs/run.spec.ts', 'specs/deep/run.spec.ts'];
+      const left = ['specs/other.test.ts', 'specs/skipped.spec.ts', 'specs/deep/skipped.spec.ts', 'specs/_site/run.spec.ts', 'elsewhere/run.spec.ts', 'specs-old/run.spec.ts'];
+      expect(await browserTestFiles([...kept, ...left], 'playwright.config.mjs', root)).toEqual(kept);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not take a path it cannot look up for an absent file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-loop-'));
+    try {
+      symlinkSync('round', join(root, 'round'));
+      const file = 'round/a.test.mjs';
+      expect(() => isStillThere(root, file, [file])).toThrow(/ELOOP/);
+      expect(() => testFiles([file], root)).toThrow(/ELOOP/);
+      // Any other failed look-up stops the check too, and a link is there even when it leads nowhere.
+      const long = `${'a'.repeat(300)}.test.mjs`;
+      expect(() => isStillThere(root, long, [long])).toThrow(/ENAMETOOLONG/);
+      expect(() => testFiles([long], root)).toThrow(/ENAMETOOLONG/);
+      symlinkSync('nowhere', join(root, 'dangling'));
+      expect(isStillThere(root, 'dangling', ['dangling'])).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the list of a repository through the strict reader', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-committed-'));
+    try {
+      mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+      const list = join(root, 'scripts/ci/removed-tests.json');
+      const check = () => freshnessProblemsAt(root, { 'tests/gone.test.mjs': 3 }, new Set(), []);
+      const line = '"tests/gone.test.mjs": {"reason": "gone", "replacedBy": null}';
+      writeFileSync(list, '{}');
+      expect(check()).toEqual(['tests/gone.test.mjs: no blocking suite finds this timed test and no removal entry accounts for it']);
+      writeFileSync(list, `{${line}}`);
+      expect(check()).toEqual([]);
+      // The tracked files it is given are judged in the folder it is given.
+      writeFileSync(join(root, 'only-here.test.mjs'), '');
+      writeFileSync(list, '{"only-here.test.mjs": {"reason": "gone", "replacedBy": null}}');
+      expect(freshnessProblemsAt(root, {}, new Set(), ['only-here.test.mjs']))
+        .toEqual(['only-here.test.mjs: the file is still there; remove its line']);
+      // Left to itself it asks git for the tracked files, which this folder cannot answer.
+      expect(() => freshnessProblemsAt(root, {}, new Set())).toThrow(/ls-files/);
+      writeFileSync(list, `{${line}, ${line}}`);
+      expect(check).toThrow(/duplicate key/);
+      writeFileSync(join(root, 'elsewhere.json'), `{${line}}`);
+      rmSync(list);
+      symlinkSync(join(root, 'elsewhere.json'), list);
+      expect(check).toThrow(/not a link/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports every unfound timing and every bad line, not only the first', () => {
+    const bad = { reason: '', replacedBy: null };
+    const lines = { 'tests/c.test.mjs': bad, 'tests/d.test.mjs': bad };
+    expect(timingFreshnessProblems({ 'tests/a.test.mjs': 1, 'tests/b.test.mjs': 2 }, new Set(), lines, REPO_ROOT, [])).toEqual([
+      expect.stringMatching(/^tests\/a\.test\.mjs: no blocking suite/),
+      expect.stringMatching(/^tests\/b\.test\.mjs: no blocking suite/),
+      expect.stringMatching(/^tests\/c\.test\.mjs: the line needs/),
+      expect.stringMatching(/^tests\/d\.test\.mjs: the line needs/),
+    ]);
+  });
+
+  it('timing discovery requires exact path case', () => {
+    const file = 'tests/Timed.test.mjs';
+    const timings = { [file]: 1 };
+    const missing = [`${file}: no blocking suite finds this timed test and no removal entry accounts for it`];
+    const check = (run, removed = {}) => timingFreshnessProblems(timings, new Set(run), removed, REPO_ROOT, []);
+    expect(check(['tests/timed.test.mjs'])).toEqual(missing);
+    expect(check([file])).toEqual([]);
+    const line = { reason: 'tested code is gone', replacedBy: null };
+    expect(check([], { 'tests/timed.test.mjs': line })).toEqual(missing);
+    expect(check([], { [file]: line })).toEqual([]);
+    const replacement = { [file]: { reason: 'moved', replacedBy: 'tests/New.test.mjs' } };
+    expect(check(['tests/new.test.mjs'], replacement)).toEqual([
+      `${file}: no blocking suite finds its replacement tests/New.test.mjs`,
+    ]);
+    expect(check(['tests/New.test.mjs'], replacement)).toEqual([]);
+  });
+
+  it('judges against this repository when no folder is given', () => {
+    const line = { 'package.json': { reason: 'gone', replacedBy: null } };
+    const there = ['package.json: the file is still there; remove its line'];
+    expect(removedTestProblems(line, {}, new Set(), ['package.json'])).toEqual(there);
+    expect(timingFreshnessProblems({}, new Set(), line, undefined, ['package.json'])).toEqual(there);
+  });
+
+  it('lists every tracked file, also when the names are over a megabyte', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-tracked-'));
+    // Inside a git hook these point at the repository; this test writes an index, so they must be gone.
+    const inherited = Object.entries(process.env).filter(([key]) => key.startsWith('GIT_'));
+    for (const [key] of inherited) delete process.env[key];
+    try {
+      const git = (args, input) => execFileSync('git', args, { cwd: root, input, encoding: 'utf8' }).trim();
+      git(['init', '-q']);
+      const blob = git(['hash-object', '-w', '--stdin'], '');
+      // The last name is one that git would quote in a plain listing.
+      const names = [...Array.from({ length: 6000 }, (_, i) => `${'n'.repeat(200)}${String(i).padStart(4, '0')}`), 'é.test.mjs'];
+      git(['update-index', '--index-info'], names.map((name) => `100644 ${blob}\t${name}\n`).join(''));
+      expect(trackedFiles(root)).toEqual(names);
+    } finally {
+      Object.assign(process.env, Object.fromEntries(inherited));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('reads a list that shrinks to its new end, and closes it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-shrinks-'));
+    try {
+      const path = join(root, 'list.json');
+      writeFileSync(path, `{}${' '.repeat(100)}`);
+      let opened;
+      let reads = 0;
+      const read = (fd, ...args) => {
+        opened = fd;
+        if (++reads > 5) throw new Error('read past the end');
+        if (reads === 1) truncateSync(path, 2);
+        return readSync(fd, ...args);
+      };
+      expect(readRemovedTests(path, read)).toEqual({});
+      expect(() => fstatSync(opened)).toThrow(/EBADF/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reads no content of an oversized list, and never more than the limit', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-size-'));
+    try {
+      const path = join(root, 'list.json');
+      const asked = [];
+      const read = (...args) => { asked.push(args[3]); return readSync(...args); };
+      expect(LIST_LIMIT).toBe(262_144);
+      writeFileSync(path, `{}${' '.repeat(LIST_LIMIT - 1)}`);
+      expect(() => readRemovedTests(path, read)).toThrow(new Error(`scripts/ci/removed-tests.json: must be a readable regular file, not a link, of at most ${LIST_LIMIT} bytes`));
+      expect(asked).toEqual([]);
+      // A file of exactly the limit, which grows while it is read in pieces.
+      writeFileSync(path, `{${' '.repeat(LIST_LIMIT - 2)}}`);
+      let total = 0;
+      const pieces = (fd, buffer, offset, length, position) => {
+        const got = readSync(fd, buffer, offset, Math.min(length, 100_000), position);
+        if (!total) appendFileSync(path, 'more');
+        total += got;
+        return got;
+      };
+      expect(readRemovedTests(path, pieces)).toEqual({});
+      expect(total).toBe(LIST_LIMIT);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the list only as a plain bounded file, with a plain refusal', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-list-'));
+    try {
+      const at = (name, content) => { const path = join(root, name); writeFileSync(path, content); return path; };
+      expect(readRemovedTests(at('good.json', '{}'))).toEqual({});
+      symlinkSync(at('other.txt', 'words-of-another-file'), join(root, 'link.json'));
+      mkdirSync(join(root, 'folder.json'));
+      execFileSync('mkfifo', [join(root, 'pipe.json')]); // opening it must not wait for a writer
+      for (const path of [join(root, 'link.json'), join(root, 'folder.json'), join(root, 'pipe.json'),join(root, 'absent.json'), at('big.json', ' '.repeat(LIST_LIMIT + 1))]) {
+        expect(() => readRemovedTests(path)).toThrow(new Error(`scripts/ci/removed-tests.json: must be a readable regular file, not a link, of at most ${LIST_LIMIT} bytes`));
+      }
+      expect(() => readRemovedTests(at('bad.json', 'words-of-another-file'))).toThrow(/^scripts\/ci\/removed-tests\.json: is not valid JSON$/);
+      for (const content of ['["words-of-another-file"]', 'null', '"words-of-another-file"']) {
+        expect(() => readRemovedTests(at('shape.json', content)))
+          .toThrow(new Error('scripts/ci/removed-tests.json: must be one object, path to line'));
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a list with a key that stands twice', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-twice-'));
+    try {
+      const path = join(root, 'list.json');
+      for (const content of ['{"words-of-another-file.test.mjs": 1, "words-of-another-file.test.mjs": 2}', '{"a.test.mjs": 1, "a\\u002etest.mjs": 2}', '{"a.test.mjs": {"replacedBy": "words-of-another-file", "replacedBy": null}}']) {
+        writeFileSync(path, content);
+        expect(() => readRemovedTests(path)).toThrow(new Error('scripts/ci/removed-tests.json: has a duplicate key; keep one'));
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     ['moved out of the suites', 'off/timed.test.mjs'],
@@ -183,34 +888,43 @@ describe('shard-assign — persisted unit timing freshness', () => {
     expect(timingFreshnessProblems(timings, files, {})).toEqual([
       'tests/gone.test.mjs: no blocking suite finds this timed test and no removal entry accounts for it',
     ]);
-    expect(timingFreshnessProblems(timings, files, line)).toEqual([]);
+    expect(timingFreshnessProblems(timings, files, line, REPO_ROOT, [])).toEqual([]);
   });
 
   // The bot retires a timing only after the deletion is on main, so null must pass while the test is still timed.
   it('passes a deleted timed test whose line says the tested code is gone', () => {
     const line = { 'tests/gone.test.mjs': { reason: 'the code it tested is gone', replacedBy: null } };
-    expect(timingFreshnessProblems({ 'tests/gone.test.mjs': 3 }, new Set(), line)).toEqual([]);
+    expect(timingFreshnessProblems({ 'tests/gone.test.mjs': 3 }, new Set(), line, REPO_ROOT, [])).toEqual([]);
     // The line stays harmless after the bot has dropped the timing.
-    expect(timingFreshnessProblems({}, new Set(), line)).toEqual([]);
+    expect(timingFreshnessProblems({}, new Set(), line, REPO_ROOT, [])).toEqual([]);
   });
 
   it('asks a blocking suite for a named replacement, only while the removed test is still timed', () => {
     const line = { 'tests/gone.test.mjs': { reason: 'merged', replacedBy: 'tests/new.test.mjs' } };
     const timed = { 'tests/gone.test.mjs': 3 };
-    expect(timingFreshnessProblems(timed, new Set(['tests/new.test.mjs']), line)).toEqual([]);
-    expect(timingFreshnessProblems(timed, new Set(), line)).toEqual(['tests/gone.test.mjs: no blocking suite finds its replacement tests/new.test.mjs']);
-    expect(timingFreshnessProblems({}, new Set(), line)).toEqual([]);
+    expect(timingFreshnessProblems(timed, new Set(['tests/new.test.mjs']), line, REPO_ROOT, [])).toEqual([]);
+    expect(timingFreshnessProblems(timed, new Set(), line, REPO_ROOT, [])).toEqual(['tests/gone.test.mjs: no blocking suite finds its replacement tests/new.test.mjs']);
+    expect(timingFreshnessProblems({}, new Set(), line, REPO_ROOT, [])).toEqual([]);
   });
 
-  it('does not take an unreadable folder for an absent file', () => {
-    const root = mkdtempSync(join(tmpdir(), 'shard-loop-'));
+  it('asks the list of tracked files, and follows no link to answer', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-tracked-'));
     try {
-      symlinkSync('loop', join(root, 'loop'));
-      expect(() => existsInAnyCase(root, 'loop/a.test.mjs')).toThrow(/ELOOP/);
-      expect(existsInAnyCase(root, 'absent/a.test.mjs')).toBe(false);
-      expect(() => timingFreshnessProblems({}, new Set(), {
-        'loop/a.test.mjs': { reason: 'gone', replacedBy: null },
-      }, root)).toThrow(/ELOOP/);
+      symlinkSync('.', join(root, 'round'));
+      writeFileSync(join(root, 'here.test.mjs'), '');
+      expect(isStillThere(root, 'HERE.test.mjs', ['here.test.mjs'])).toBe(true);
+      // On disk through the link, but not a tracked path.
+      expect(isStillThere(root, 'round/round/here.test.mjs', ['here.test.mjs', 'round'])).toBe(false);
+      expect(isStillThere(root, 'Round', ['round'])).toBe(true);
+      expect(isStillThere(root, 'absent.test.mjs', ['absent.test.mjs'])).toBe(false);
+      // A folder of tracked files is there; a path that only starts a folder's name is not.
+      mkdirSync(join(root, 'tests'));
+      writeFileSync(join(root, 'tests/here.test.mjs'), '');
+      expect(isStillThere(root, 'Tests', ['tests/here.test.mjs'])).toBe(true);
+      expect(isStillThere(root, 'test', ['tests/here.test.mjs'])).toBe(false);
+      // Case is ignored on the tracked name too.
+      writeFileSync(join(root, 'Upper.test.mjs'), '');
+      expect(isStillThere(root, 'upper.test.mjs', ['Upper.test.mjs'])).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -221,7 +935,7 @@ describe('shard-assign — persisted unit timing freshness', () => {
     try {
       mkdirSync(join(root, 'tests'));
       writeFileSync(join(root, 'tests/here.test.mjs'), '');
-      const problems = (file, line) => timingFreshnessProblems({}, new Set(), { [file]: line }, root);
+      const problems = (file, line) => timingFreshnessProblems({}, new Set(), { [file]: line }, root, ['tests/here.test.mjs']);
       const gone = { reason: 'gone', replacedBy: null };
       for (const file of ['tests/here.test.mjs', 'Tests/Here.test.mjs']) {
         expect(problems(file, gone)).toEqual([`${file}: the file is still there; remove its line`]);
