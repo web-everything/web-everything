@@ -8,20 +8,25 @@ dateOpened: "2026-12-25"
 tags: []
 ---
 
-# The wrapper generator keeps every attribute name as the manifest has it
+# The wrapper generator: what odd attribute names and types still leave open
 
-we:scripts/gen-wrapper/genWrapper.mjs writes an attribute's name in capitals for React. A name with a letter such as é reaches the element changed, because HTML lowers only ASCII letters. The generator keeps such names, or refuses them with a clear message, for React and Vue. No element of ours has such a name today.
+web-everything#8073 made we:scripts/gen-wrapper/genWrapper.mjs keep attribute names with letters outside ASCII, refuse names that can't be written, and read an attribute without a type as the type of its field. This item adds the one test that is missing (A1) and settles the odd types that are left (A4 to A6, A8). None of our contracts has such a type. A7 is a question about our own contract of `dropdown`.
 
 ## Acceptance
 
 - [A1] **Executable** — `npx vitest run scripts/gen-wrapper` has a case "keeps an attribute name with letters outside ASCII": for an attribute `café` the React wrapper writes a key that HTML stores as `café`, and the Vue wrapper names `café`. It fails before this item lands.
 - [A2] **Executable** — the same command has a case for names with a character that an attribute name or a quoted key can't hold: the generator refuses them with a message that names the element, for both targets.
-- [A3] The React wrapper of a name in plain ASCII letters is the same as before.
+- [A3] A React key in plain ASCII letters keeps the spelling that web-everything#8073 chose: first letter small, the rest capitals; a name of one letter becomes that capital.
+- [A4] A type that is only a name, such as `Row`, is either looked up or refused with a message that names the attribute; today it is written as text.
+- [A5] A list or an object for an attribute without a type of its own, whose field is private, read-only, static or not declared, is refused with a message; today it is written as text.
+- [A6] In Vue, `false` for an attribute that has neither a type nor a field removes the attribute; today the text "false" is written.
+- [A7] The contract of `dropdown` says `string` for `options` beside a field that is a list. Decide which of the two is meant, and let the contract say it.
+- [A8] For an attribute without a type of its own, the React wrapper names the type of its field. A field type that can't be read is refused with a message that names the element, and a type that is only a name is imported or written as `unknown`; today the first gives a wrapper that doesn't parse and the second names a type that isn't imported.
 
 ## Non-goals
 
 - [N1] The name of the wrapper's own prop, which is made from the attribute's name.
-- [N2] How values are written: this item is about names only.
+- [N2] Other questions of how values are written than those in A4 to A8.
 
 ## Edge cases this change must handle
 
