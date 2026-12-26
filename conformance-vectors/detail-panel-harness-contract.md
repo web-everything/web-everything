@@ -74,7 +74,9 @@ The driver's author declares these before the run, and reports them with the res
   A pointer on a row chooses nothing: `read-ahead-under-the-pointer` puts it on a row without a click.
   Limits of this: a part that reads farther only after some other way through the list is not seen; no case sorts or
   filters the list, and none tries the focus on a row; and a read left running within five rows of the row shown is,
-  by choice, not looked for in `readsBegun`, since the rule allows it. The judge takes `shown`, `running` and the
+  by choice, not looked for in `readsBegun`, since the rule allows it. So, also by choice, a part that reads its
+  neighbours ahead and is late to stop the read of a row two to five rows away is not caught. A list in `readsBegun`
+  with a read of a record that has no row in the list, any id but `1` to `24`, fails it. The judge takes `shown`, `running` and the
   completeness of the list from the driver, and checks only the order of the rows shown: the faulty samples for reading
   too far and for reading after closing have to be run. A part that has read all the rows is waited for: the driver chooses the first
   row only when the reads made while the list was first drawn have ended.

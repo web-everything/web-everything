@@ -265,6 +265,12 @@ describe('detail panel cases on the model', () => {
     }
     const drawn = Array.from({ length: 24 }, (_, i) => read(String(i + 1), null));
     expect(judgedBy([...drawn, ...own])).toEqual([]);
+    // A record that has no row in the list, however near its number is: `0` beside row 1, `25` beside row 24, and
+    // `25` in a reading of all the rows.
+    for (const unlisted of [[own[0], read('0', '1'), ...own.slice(1)], [...own.slice(0, 3), read('25', '24'), own[3]],
+      [...drawn, read('25', null), ...own]]) {
+      expect(judgedBy(unlisted), JSON.stringify(unlisted)).toEqual(['readsBegun']);
+    }
     const closing = lifecycle('abort-on-close');
     const left = { abortedReads: ['1'], readsBegun: [read('1', '1'), { id: '2', shown: '1', running: true }] };
     expect(broken(closing, left)).toEqual(['readsBegun']);

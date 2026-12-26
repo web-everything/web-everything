@@ -48,8 +48,10 @@ const READ_AHEAD_RULE = 'A part reads ahead at most five rows on each side of th
  */
 function keepsTheLimit(reads: unknown, steps: ReadonlyArray<{ do: string; row?: string; record?: string }>): boolean {
   type Read = { id: string; shown: string | null; running: boolean };
+  // A read counts only for a record that has a row in the list.
+  const listed = rowsFrom(1, 24);
   if (!Array.isArray(reads) || reads.length === 0 || !reads.every((read: Partial<Read> | null) => typeof read?.id === 'string'
-    && (read.shown === null || typeof read.shown === 'string') && typeof read.running === 'boolean')) return false;
+    && listed.includes(read.id) && (read.shown === null || typeof read.shown === 'string') && typeof read.running === 'boolean')) return false;
   const all = reads as Read[];
   const chosen = steps.flatMap((step) => (step.do === 'choose' ? [step.row!] : []));
   /** The row shown at the end. */
