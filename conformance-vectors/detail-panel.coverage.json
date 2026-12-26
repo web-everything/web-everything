@@ -292,9 +292,33 @@
         "api/load-lifecycle/chosen-again-is-read-again"] },
       { "text": "signal is an AbortSignal, aborted when the answer is no longer wanted.", "cases": [
         "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read", "api/load-lifecycle/abort-on-close",
-        "api/load-lifecycle/abort-after-a-row-beside",
+        "api/load-lifecycle/abort-after-a-row-beside", "api/load-lifecycle/abort-after-a-row-beside-upward",
         "api/load-lifecycle/abort-back-and-forth",
         "api/load-lifecycle/abort-on-the-row-before"] },
+      { "text": "A part may read a record before the reader chooses it.", "notAPromise": "what a part is free to do" },
+      { "text": "It reads ahead at most five rows on each side of the row shown, or it has read all the rows of the list when the list is first drawn, before a row is chosen; nothing between.", "cases": [
+        "api/load-lifecycle/read-ahead-walking-down", "api/load-lifecycle/read-ahead-walking-up",
+        "api/load-lifecycle/read-ahead-after-a-jump", "api/load-lifecycle/abort-on-another-row",
+        "api/load-lifecycle/abort-every-older-read", "api/load-lifecycle/abort-back-and-forth",
+        "api/load-lifecycle/chosen-again-is-read-again"] },
+      { "text": "How many rows it reads ahead, up to five, is the part's own choice.", "notAPromise": "what a part is free to choose" },
+      { "text": "A pointer or the focus on a row is no choice: a read made for it is reading ahead.", "cases": [
+        "api/load-lifecycle/read-ahead-under-the-pointer"] },
+      { "text": "While no row is shown, it reads nothing ahead, except for that reading of all the rows: nobody has shown interest in a record yet.", "cases": [
+        "api/load-lifecycle/read-ahead-walking-down", "api/load-lifecycle/read-ahead-walking-up",
+        "api/load-lifecycle/read-ahead-under-the-pointer", "api/load-lifecycle/abort-on-close"] },
+      { "text": "While the row shown is filtered out, nothing is read ahead until a row of the list is shown again.", "notTested": "no case filters out the row shown" },
+      { "text": "In a list that loads page by page, all the rows are those of its first drawing; rows that come later count within the five.", "notTested": "no case has a list that loads page by page" },
+      { "text": "When load is given after a row is shown, only the five are read.", "notTested": "no case asks for the reads after a late load" },
+      { "text": "When open(id) shows a record that is not in the list, nothing is read ahead.", "notTested": "no case opens a record that is not in the list" },
+      { "text": "On a page opened on a record's address, that row counts as shown from the start.", "notTested": "no case asks for the reads of such a page" },
+      { "text": "The rows are counted in the order that the list shows at that moment: after sorting or filtering, the count starts anew from the row shown.", "notTested": "no case sorts or filters the list while a read runs" },
+      { "text": "Every record read ahead costs the reader's data and the server's work, mostly for nothing; five rows cover quick steps, and a list that has everything needs no reading ahead.", "notAPromise": "why the limit is there" },
+      { "text": "A read of a record more than five rows from the row shown is no longer wanted, unless it is one of the reads of all the rows made when the list was first drawn.", "cases": [
+        "api/load-lifecycle/abort-on-another-row", "api/load-lifecycle/abort-every-older-read",
+        "api/load-lifecycle/abort-after-a-row-beside", "api/load-lifecycle/abort-after-a-row-beside-upward"] },
+      { "text": "After closing, the part reads nothing ahead, and the reads still running are no longer wanted, with the same exception.", "cases": [
+        "api/load-lifecycle/abort-on-close"] },
       { "text": "Until there is a load, the panel says that it is loading.", "cases": ["api/load-lifecycle/no-load-yet"] },
       { "text": "The answer has title (a text)", "cases": ["loading/title-and-status/read"] },
       { "text": "and content (a text, or a node that the page built),", "cases": ["text/written-as-text", "api/load-lifecycle/answer-later"] },

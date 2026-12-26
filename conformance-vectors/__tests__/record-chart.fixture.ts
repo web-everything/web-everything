@@ -230,10 +230,19 @@ export function runVector(
   const longest = Math.max(...records.map((r, i) => (is('takes the longest record from the raw lists') || leaksWhole(i)
     ? rawSum(r.entry) : r.total ?? 0)));
   const isTiny = (value: number | null) => value !== null && value > 0 && (value / longest) * plot < signRoom;
-  // One mark as long as it is drawn, for `partLengths` and `marksSeen`: a right part draws none shorter than the least one,
-  // the faulty one draws each to scale, and a hole comes out of a later mark.
-  const markLength = (toScale: number, n: number) => (is('draws marks to scale however small') ? toScale
-    : Math.max(toScale, smallest)) - (n > 0 ? drawing.hole ?? 0 : 0);
+  // The marks of one record as long as they are drawn in `room` pixels, for `partLengths` and `marksSeen`. A right part
+  // draws none shorter than the least one, and the longer marks give up that room, so the stack stays as long as its
+  // total where it has room for them all. The faulty one draws each to scale. A hole comes out of a later mark.
+  const markLengths = (values: number[], total: number, room: number) => {
+    const raised = new Set<number>();
+    let lengths = values.map((value) => (value / total) * room);
+    while (!is('draws marks to scale however small') && lengths.some((length, n) => length < smallest && !raised.has(n))) {
+      lengths.forEach((length, n) => { if (length < smallest) raised.add(n); });
+      const rest = values.reduce((sum, value, n) => (raised.has(n) ? sum : sum + value), 0);
+      lengths = values.map((value, n) => (raised.has(n) ? smallest : (value / rest) * (room - raised.size * smallest)));
+    }
+    return lengths.map((length, n) => length - (n > 0 ? drawing.hole ?? 0 : 0));
+  };
   const tooShort = records.filter((r) => r.total !== null
     && (r.total / longest) * plot < r.cells.filter((c) => c.value !== null && c.value > 0).length * smallest);
   const marks = records.map((r) => {
@@ -286,9 +295,9 @@ export function runVector(
     const gap = kind === 'a gap between marks' ? 2 : 0;
     const stack = ((r.total ?? 0) / longest) * plot;
     const room = stack - gap * Math.max(0, drawn.length - 1);
-    return drawn.map((c, n) => {
-      const value = is('draws the parts of a record all the same length') ? (r.total as number) / drawn.length : c.value as number;
-      const mark = markLength((value / (r.total as number)) * room, n);
+    const values = drawn.map((c) => (is('draws the parts of a record all the same length')
+      ? (r.total as number) / drawn.length : c.value as number));
+    return markLengths(values, r.total as number, room).map((mark, n) => {
       // The driver counts a gap of up to 2 px half with the mark on each side of it, and no more of a wider one.
       const before = n > 0 ? limits.halfGap(gap + (drawing.hole ?? 0)) : 0;
       const after = n < drawn.length - 1 ? limits.halfGap(gap + (drawing.hole ?? 0)) : 0;
@@ -483,8 +492,10 @@ export function runVector(
     coloursMatch: !is('swaps two colours in the key'),
     images: is('makes each mark an image') ? marks.flat().length : 0,
     whyNot: records.flatMap((r) => r.cells.flatMap((c) => (c.why ? [c.why] : []))),
-    marksSeen: records.every((r) => r.cells.filter((c) => c.value !== null && c.value > 0)
-      .every((c, n) => limits.markSeen(markLength(((c.value as number) / longest) * plot, n)))),
+    marksSeen: records.every((r) => markLengths(
+      r.cells.filter((c) => c.value !== null && c.value > 0).map((c) => c.value as number),
+      r.total as number, ((r.total ?? 0) / longest) * plot,
+    ).every((length) => limits.markSeen(length))),
     summaryOwnPartial: statements,
     toneSaid,
     nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),

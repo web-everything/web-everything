@@ -62,21 +62,23 @@ The driver's author declares these before the run, and reports them with the res
   the second time it is chosen, from a read of it that no choice of record `2` made: one made before record `2` was first
   chosen, or while another record was shown. The abort cases choose rows that are
   not next to each other, so that a part that reads ahead the records beside the one shown is run on them.
-  Three abort cases do go to the row beside. `api/load-lifecycle/abort-after-a-row-beside` goes one row at a time from
-  row `1` to row `20`.
-  The standard sets no limit on how many records a part reads ahead. So `abort-on-another-row`,
-  `abort-every-older-read` and `abort-after-a-row-beside` ask `abortedReads` only of the records farther back than the
-  part reads: the listed ids that are more than `readsBehind` rows before the row chosen last are asked for.
-  `readsBehind` is the part's own, declared as `ownWidths` is: the most rows before the row shown that the part begins
-  to read while that row is shown, after whatever the reader did before, and no more than `19`. A part that reads only
-  rows after the one shown, or none, declares `0`. With a number above `0` the driver also declares steps with which it
-  shows it: a read that began while the row chosen last was shown, of a record that those steps do not choose. It hands
-  `judgeDetailPanel` that row and that record as `behindSeen`. A number above the distance between the two, or one that
-  is not a whole number from `0`, fails these three cases: `readsBehind` is then among the wrong keys. A part that had
-  read every row when the page opened, or whose `readsBehind` leaves no listed id farther back, is not graded on these
-  three cases. "Not graded" is said only when every other key and `failed` are as they should be: a wrong one fails
-  the case. A limit of this: a part that reads the records beside the one shown and one record far back shows a large
-  number, and reads that it stops late within that many rows are not seen.
+  A part reads ahead at most five rows on each side of the row shown, or it has read all the rows of the list when the
+  list is first drawn, before a row is chosen. While no row is shown, it reads nothing else ahead. So
+  the driver needs no word from the part on how far it reads: `abort-on-another-row` and `abort-every-older-read` go
+  between rows `1` and `24`, and `abort-after-a-row-beside` and `abort-after-a-row-beside-upward` go one row at a time
+  down and up all `24` rows. Their lists name only rows more than five from the row chosen last.
+  `read-ahead-walking-down` and `read-ahead-walking-up` go the same ways with reads answered, and
+  `read-ahead-after-a-jump` goes into the middle of the list from above and from below. They ask for every read that
+  the page was asked to make (`readsBegun`), and the judge counts. `abort-on-another-row`, `abort-every-older-read`,
+  `abort-back-and-forth`, `abort-on-close`, `chosen-again-is-read-again` and the two walks with held reads ask it too.
+  A pointer on a row chooses nothing: `read-ahead-under-the-pointer` puts it on a row without a click.
+  Limits of this: a part that reads farther only after some other way through the list is not seen; no case sorts or
+  filters the list, and none tries the focus on a row; and a read left running within five rows of the row shown is,
+  by choice, not looked for in `readsBegun`, since the rule allows it. The judge takes `shown`, `running` and the
+  completeness of the list from the driver, and checks only the order of the rows shown: the faulty samples for reading
+  too far and for reading after closing have to be run. A part that has read all the rows is waited for: the driver chooses the first
+  row only when the reads made while the list was first drawn have ended.
+  Four abort cases do go to the row beside: the two walks above and the two below.
   `api/load-lifecycle/abort-back-and-forth` goes back and forth between rows `5` and `6`. It has also not been run when the part read record `8`
   while record `9` was shown, or record `4` while record `5` was shown: a part that reads the row before the one
   shown may rightly keep the row left.
@@ -85,10 +87,13 @@ The driver's author declares these before the run, and reports them with the res
   after the one shown may rightly keep the row left.
   Neither of these two cases can grade a part that reads every row when the page opens. A part that has read records
   `1` to `24` before the first row is chosen is not graded on their `abortedReads`, whatever it then does with them.
-  A run with a case that is not graded, for this reason or for `readsBehind`, is not green until a person has looked and written down the
-  decision, and it names the case. Where a case is both not graded and not run, it is reported as not graded.
+  A run with a case that is not graded for this reason is not green until a person has looked and written down the
+  decision, and it names the case. "Not graded" is said only when every other key and `failed` are as they should be,
+  and `abortedReads` holds no id that the case does not list. Where a case is both not graded and not run, it is
+  reported as not graded.
   `judgeDetailPanel` of `detail-panel.vectors.ts` holds the grading: the driver tells it what it saw read before the
-  first choice, the declared `readsBehind` and `behindSeen`. For a case that has not been run it passes `not-run`.
+  first choice. For a case that has not been run it passes `not-run`. Where a wrong key is one that a part reading too
+  far ahead gets wrong, the `message` of the judgement names the rule.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before the next step and before it reads a key. With a part that doesn't stop,
@@ -106,11 +111,13 @@ The driver's author declares these before the run, and reports them with the res
   up, it reads `asked` and `asking`, keeps editing, and then reads the other keys. The cases
   `unsaved/restore-before-confirmation/back` and `back-after-a-link` have then not been run.
 
-**A driver written for an earlier form of this suite** adds what it lacks. One that declares no `readsBehind` declares
-it (`0` for a part that reads nothing ahead), judges each case with `judgeDetailPanel`, and compares nothing by its
-`JSON.stringify` text, also not in the checks of its faulty samples, so that a missing id is unlike `null`. It adds a
-faulty sample for "closing is told with no id", and its sample for "the first read of the record shown last is never
-given up" acts on record `20`. One that knows no `ownWidths` declares them;
+**A driver written for an earlier form of this suite** adds what it lacks. One that returns no `readsBegun`
+returns it, returns `readAnew`, and leaves the reads that have their answer out of `abortedReads` and `liveReads`.
+Every driver judges each case with `judgeDetailPanel` and compares nothing by its `JSON.stringify` text,
+also not in the checks of its faulty samples, so that a missing id is unlike `null`. It adds faulty samples for
+"closing is told with no id" and for the lines on reading too far, under the pointer and after closing, and its
+sample for "the first read of the
+record shown last is never given up" acts on record `24`. One that knows no `ownWidths` declares them;
 handles `render` with `own`; returns `panelOverList`; reads `saysFailed` in
 `small/keyboard-table-and-reduced-motion/narrow-after-a-failure` too; and reports as failed a case whose second `close`
 finds no panel or no Close control. One that returns no `reached` sets `sizes` also in a `render` with `own`; sets the
@@ -165,7 +172,8 @@ a line.
   has the focus), press `Enter`, whatever their `tabindex`. The keyboard reaches them when they take the focus and their
   `tabindex` is not negative; where it does not, `openedEveryWay` is `false`, whatever `Enter` led to. Come back to the
   panel if the page moved, also between the click and `Enter`, and see for each of the two what it led to.
-- `hover`: put the pointer on those words and leave it for `shownWithin`.
+- `hover`: put the pointer on those words, or with `row` on that row's link without pressing it, and leave it for
+  `shownWithin`.
 - `follow` with `Enter`, and `panel-back` with `Enter`: move the focus to the control and press `Enter`.
 - `dismiss`: on the declared device, send the platform's own Back (`by`: `platform-back`), or make the screen reader's
   gesture to dismiss (`screen-reader`).
@@ -178,7 +186,8 @@ a line.
   record again (`reload`; `reload()`), to show the record `id` (`open`; `open(id)`), to close (`close`; `close()`), or
   says that its list is drawn anew (`markRow`; `markRow()`).
 - `reading`: from now on, reads of records are answered at once (`with`: `normal`), held until an `answer-read` step
-  (`held`), or fail at once with an ordinary failure (`failing`).
+  (`held`), or fail at once with an ordinary failure (`failing`). A read already held stays held until an `answer-read`
+  step, whatever is set after it.
 - `answer-read`: answer every read of record `row` that is held, also one the part has given up on, and any later read
   of it, the same way: `with` the record, a `failure`, or `nobody` (there is no such record).
 - `retry`: press the control that tries again. With no such control, do nothing and go on.
@@ -373,6 +382,7 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `originShown` | the list: an entry holds when the panel's visible text contains that origin |
 | `dataForm` | the value of the attribute `data-form` on the panel, read from the page |
 | `formProperty`, `openId` | what the element's properties `form` and `openId` give when the page's script reads them |
+| `readsBegun` | every read that the page was asked to make, from the first drawing of the list, in the order begun, none left out: for each, `id` (the record), `shown` (the row chosen last, counted as chosen from the moment the driver begins to choose it; `null` before the first choice and after a closing) and `running` (when the keys are read, it has neither its answer nor an aborted signal). The driver judges nothing and cuts nothing: `judgeDetailPanel` counts. A list without a read of each chosen row fails |
 | `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
 | `abortedReads`, `liveReads` | the page keeps the signal given with each read, and whether it has given that read its answer. A read that has its answer is under way no more and is left out: there is nothing left to stop. The list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it that is still under way; an entry of `liveReads` when a read of it is under way, `aborted` is false on the signal of the last such read and true on that of every earlier one |
 | `readAnew` | the list: an entry holds when the page was asked to read that record after the start of the last step that asks for it (the last `choose` of its row, or, for the record then shown, a later `call` with `reload`). For a `choose` it holds also when a read of the record that was under way at that start, its signal not aborted, still is under way and not aborted: the part shares that read, whichever step began it. After `reload` only a read begun after the call counts: one begun before it may bring what was there before. A read that had its answer before the step does not count |
@@ -701,8 +711,12 @@ As above.
 | the event is stopped before it comes up to the document | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
 | the first read of the record shown last is never given up, and the record is read again beside it | `api/load-lifecycle/abort-every-older-read` | `liveReads` |
 | a record opened a second time is not read again | `api/load-lifecycle/abort-every-older-read`, `api/load-lifecycle/chosen-again-is-read-again` | `readAnew` |
-| no signal is ever aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-on-close` | `abortedReads` |
-| every signal is aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-after-a-row-beside`, `api/load-lifecycle/abort-back-and-forth` | `liveReads` |
+| no signal is ever aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-on-close`, `api/load-lifecycle/abort-after-a-row-beside`, `api/load-lifecycle/abort-after-a-row-beside-upward` | `abortedReads`, `readsBegun` |
+| every signal is aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-after-a-row-beside`, `api/load-lifecycle/abort-after-a-row-beside-upward`, `api/load-lifecycle/abort-back-and-forth` | `liveReads` |
+| the part reads eight rows ahead on each side | `api/load-lifecycle/read-ahead-walking-down`, `api/load-lifecycle/read-ahead-walking-up`, `api/load-lifecycle/read-ahead-after-a-jump` | `readsBegun` |
+| the part reads the first eight rows when the list is first drawn | `api/load-lifecycle/read-ahead-walking-down`, `api/load-lifecycle/read-ahead-walking-up`, `api/load-lifecycle/read-ahead-after-a-jump`, `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-every-older-read`, `api/load-lifecycle/abort-back-and-forth`, `api/load-lifecycle/abort-on-close`, `api/load-lifecycle/chosen-again-is-read-again` | `readsBegun` |
+| the part reads the row under the pointer | `api/load-lifecycle/read-ahead-under-the-pointer` | `readsBegun` |
+| the part reads a record after closing | `api/load-lifecycle/abort-on-close` | `readsBegun` |
 | a part that reads the next record ahead shows that read and returns before it stops the read of the row left | `api/load-lifecycle/abort-after-a-row-beside` | `abortedReads` |
 | a part that reads the next record ahead stops every read and then shows the one it has just stopped | `api/load-lifecycle/abort-after-a-row-beside` | `liveReads` |
 | a part that reads the next record ahead reads the chosen record again beside that read, and both run | `api/load-lifecycle/abort-after-a-row-beside` | `liveReads` |

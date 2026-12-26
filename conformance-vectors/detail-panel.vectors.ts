@@ -36,56 +36,85 @@ const filtered = type('ab', 'filter');
 const NOT_GRADED_AFTER_EVERY_ROW = ['detail-panel/api/load-lifecycle/abort-back-and-forth',
   'detail-panel/api/load-lifecycle/abort-on-the-row-before'];
 
-/** The cases whose `abortedReads` names records that a part reading far enough back still wants. */
-const FAR_ABORTS = ['detail-panel/api/load-lifecycle/abort-on-another-row',
-  'detail-panel/api/load-lifecycle/abort-every-older-read', 'detail-panel/api/load-lifecycle/abort-after-a-row-beside'];
+/** How far a part may read ahead. The cases move so far that this settles every row they ask about. */
+const READ_AHEAD_RULE = 'A part reads ahead at most five rows on each side of the row shown and stops the reads '
+  + 'of rows farther away, or it has read all the rows when the list is first drawn, before a row is chosen. '
+  + 'While no row is shown, it reads nothing else ahead.';
+
+/**
+ * Whether the reads of a case keep the limit. `reads` is every read as it began, in order: its record, the row shown
+ * at that moment or `null`, and whether it was still running when the keys were read. A list without a read of each
+ * chosen row is not the list of all reads, and the rows named as shown must come in the order of the case's steps.
+ */
+function keepsTheLimit(reads: unknown, steps: ReadonlyArray<{ do: string; row?: string; record?: string }>): boolean {
+  type Read = { id: string; shown: string | null; running: boolean };
+  if (!Array.isArray(reads) || reads.length === 0 || !reads.every((read: Partial<Read> | null) => typeof read?.id === 'string'
+    && (read.shown === null || typeof read.shown === 'string') && typeof read.running === 'boolean')) return false;
+  const all = reads as Read[];
+  const chosen = steps.flatMap((step) => (step.do === 'choose' ? [step.row!] : []));
+  /** The row shown at the end. */
+  const last = steps.reduce<string | null>((row, step) => (step.do === 'choose' ? step.row! : step.do === 'close' ? null : row), null);
+  const near = (id: string, row: string | null) => row !== null && Math.abs(Number(id) - Number(row)) <= 5;
+  const first = all.findIndex((read) => read.shown !== null);
+  const drawn = all.slice(0, first < 0 ? all.length : first);
+  const later = all.slice(drawn.length);
+  /** The row shown after each step that changes it. */
+  const states = steps.reduce<Array<string | null>>((list, step) => (step.do === 'choose' ? [...list, step.row!]
+    : step.do === 'close' ? [...list, null] : step.do === 'render' && step.record ? [...list, step.record] : list), [null]);
+  let at = 0;
+  if (!all.every((read) => (at = states.indexOf(read.shown, at)) >= 0)) return false;
+  // Before a row is shown: nothing, or all the rows.
+  return (drawn.length === 0 || rowsFrom(1, 24).every((id) => drawn.some((read) => read.id === id)))
+    && chosen.every((id) => all.some((read) => read.id === id))
+    && later.every((read) => near(read.id, read.shown) && (!read.running || near(read.id, last)));
+}
+/** The cases whose wrong keys below are what a part that reads farther ahead gets wrong. */
+const READ_AHEAD_CASES = /\/(abort-on-another-row|abort-every-older-read|abort-after-a-row-beside(-upward)?)$/;
 
 /** Equality that tells a missing value from `null`, which `JSON.stringify` does not inside a list. */
 function same(a: unknown, b: unknown): boolean {
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
   const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
   const keys = Object.keys(left);
-  return Array.isArray(a) === Array.isArray(b) && keys.length === Object.keys(right).length
-    && keys.every((key) => key in right && same(left[key], right[key]));
+  if (Array.isArray(a) !== Array.isArray(b) || (Array.isArray(a) && a.length !== (b as unknown[]).length)) return false;
+  return keys.length === Object.keys(right).length && keys.every((key) => key in right && same(left[key], right[key]));
 }
 
 /**
  * The judgement of one case from what a driver observed, or `'not-run'` for a case that has not been run. A case that
  * is not graded has not passed, so the run is not green; a wrong `failed` or other key is reported before that.
- * `seen` is what the driver knows of the part (the contract says how): `readEveryRowAtOpen`, whether it had read
- * records `1` to `24` before the first row was chosen; `readsBehind`, the declared number; `behindSeen`, the row that
- * was shown and the record before it that the part then began to read, or `null`.
+ * `readEveryRowAtOpen`: the part had read records `1` to `24` before the first row was chosen. `message` names the
+ * rule on reading ahead where a wrong key is one that a part reading too far gets wrong.
  */
 export function judgeDetailPanel(
   vector: ConformanceVectorSuite['vectors'][number],
   observed: Readonly<Record<string, unknown>> | 'not-run',
-  seen: {
-    readonly readEveryRowAtOpen: boolean;
-    readonly readsBehind: number;
-    readonly behindSeen: { readonly shown: string; readonly read: string } | null;
-  },
+  seen: { readonly readEveryRowAtOpen: boolean },
 ) {
   const expected = vector.expect as Readonly<Record<string, unknown>>;
-  const far = FAR_ABORTS.includes(vector.id);
-  const rows = (vector.steps as Array<{ do: string; row?: string }>).filter((step) => step.do === 'choose');
-  const last = Number(rows.at(-1)?.row);
-  /** The records farther back from the last row chosen than the part reads. */
-  const beyond = (list: unknown) => (Array.isArray(list) ? list.filter((id) => last - Number(id) > seen.readsBehind) : list);
-  const everyRow = seen.readEveryRowAtOpen && (far || NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id));
-  const shownBehind = seen.behindSeen ? Number(seen.behindSeen.shown) - Number(seen.behindSeen.read) : 0;
-  // A number that was not seen is the driver's fault or the part's, and never a reason to ask less.
-  const unproven = far && !everyRow
-    && !(Number.isInteger(seen.readsBehind) && seen.readsBehind >= 0 && seen.readsBehind <= Math.max(0, shownBehind));
   /** Whether `abortedReads` cannot be asked of this part. */
-  const unasked = everyRow || (far && !unproven && same(beyond(expected.abortedReads), []));
-  const wrong = observed === 'not-run' ? [] : vector.observeVia.filter((key) => !(key === 'abortedReads'
-    ? unasked || same(far ? beyond(observed[key]) : observed[key], far ? beyond(expected[key]) : expected[key])
-    : same(observed[key], expected[key])));
+  const unasked = seen.readEveryRowAtOpen && NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id);
+  // An id that the case does not list is wrong also where nothing can be asked.
+  const listedOnly = (got: unknown) => Array.isArray(got) && got.every((id) => (expected.abortedReads as unknown[]).includes(id));
+  const wrong = observed === 'not-run' ? [] : vector.observeVia.filter((key) => {
+    if (key === 'readsBegun') return !keepsTheLimit(observed[key], vector.steps as Array<{ do: string; row?: string; record?: string }>);
+    return !(key === 'abortedReads' && unasked ? listedOnly(observed[key]) : same(observed[key], expected[key]));
+  });
   if (observed !== 'not-run' && observed.failed === true) wrong.unshift('failed');
-  if (observed !== 'not-run' && unproven) wrong.unshift('readsBehind');
   const notGraded = unasked && wrong.length === 0;
-  return { id: vector.id, passed: observed !== 'not-run' && !unasked && wrong.length === 0, wrong, notGraded };
+  const tooFar = wrong.includes('readsBegun') || (wrong.includes('abortedReads') && READ_AHEAD_CASES.test(vector.id));
+  return {
+    id: vector.id, passed: observed !== 'not-run' && !unasked && wrong.length === 0, wrong, notGraded,
+    ...(tooFar ? { message: READ_AHEAD_RULE } : {}),
+  };
 }
+
+/** The ids of the rows from one to the other, in that order. */
+function rowsFrom(from: number, to: number): string[] {
+  return Array.from({ length: Math.abs(to - from) + 1 }, (_, i) => String(from + (to > from ? i : -i)));
+}
+
+const chooseEach = (rows: string[]) => rows.map((row) => choose(row));
 
 /** A case given by its steps and what must be seen; `observeVia` is the keys of `expect`, lists compared as lists. */
 function graded(id: string, description: string, steps: Array<Record<string, unknown> & { do: string }>, expect: Record<string, unknown>) {
@@ -490,29 +519,45 @@ const element = [
     api(`load-lifecycle/a-${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysFailed: true, stillLoading: false })),
   ...(['none', 'none-later'] as const).map((how) =>
     api(`load-lifecycle/${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysNotThere: true, stillLoading: false })),
-  // The rows are far apart. A part may read any number of records ahead: `judgeDetailPanel` asks only for the reads
-  // of records farther back than the part reads.
+  // A part reads ahead at most five rows on each side, so a row farther than that from the row shown has no read left.
   api('load-lifecycle/abort-on-another-row', 'load signal of a read not yet answered',
-    [page(1400), reading('held'), choose('1'), choose('20')], { abortedReads: ['1'], liveReads: ['20'] }),
+    [page(1400), reading('held'), choose('1'), choose('24')],
+    { abortedReads: ['1'], liveReads: ['24'], readsBegun: 'within-the-limit' }),
   api('load-lifecycle/abort-every-older-read', 'load signal of a read not yet answered',
-    [page(1400), reading('held'), choose('1'), choose('20'), choose('1'), choose('20')],
-    { readAnew: ['1', '20'], abortedReads: ['1'], liveReads: ['20'] }),
-  // One row at a time: each step goes to the row beside, and every row before the last one is left.
+    [page(1400), reading('held'), choose('1'), choose('24'), choose('1'), choose('24')],
+    { readAnew: ['1', '24'], abortedReads: ['1'], liveReads: ['24'], readsBegun: 'within-the-limit' }),
+  // One row at a time, down the list and up it: at the end, every row more than five from the row shown has been left.
   api('load-lifecycle/abort-after-a-row-beside', 'load signal of a read not yet answered',
-    [page(1400), reading('held'), ...Array.from({ length: 20 }, (_, i) => choose(String(i + 1)))],
-    { abortedReads: Array.from({ length: 19 }, (_, i) => String(i + 1)), liveReads: ['20'] }),
+    [page(1400), reading('held'), ...chooseEach(rowsFrom(1, 24))],
+    { abortedReads: rowsFrom(1, 18), liveReads: ['24'], readsBegun: 'within-the-limit' }),
+  api('load-lifecycle/abort-after-a-row-beside-upward', 'load signal of a read not yet answered',
+    [page(1400), reading('held'), ...chooseEach(rowsFrom(24, 1))],
+    { abortedReads: rowsFrom(24, 7), liveReads: ['1'], readsBegun: 'within-the-limit' }),
+  // What the page is asked to read while the reader goes through the list, down and up.
+  api('load-lifecycle/read-ahead-walking-down', 'load: how far a part reads ahead',
+    [page(1400), ...chooseEach(rowsFrom(1, 24))], { readsBegun: 'within-the-limit' }),
+  api('load-lifecycle/read-ahead-walking-up', 'load: how far a part reads ahead',
+    [page(1400), ...chooseEach(rowsFrom(24, 1))], { readsBegun: 'within-the-limit' }),
+  // Into the middle of the list, from above and from below.
+  api('load-lifecycle/read-ahead-after-a-jump', 'load: how far a part reads ahead',
+    [page(1400), ...chooseEach(['1', '13', '24', '12'])], { readsBegun: 'within-the-limit' }),
+  // The pointer on a row chooses nothing: before any row is shown, and then just past the limit and far from the row shown.
+  api('load-lifecycle/read-ahead-under-the-pointer', 'load: how far a part reads ahead',
+    [page(1400), { do: 'hover', row: '13' }, choose('1'), { do: 'hover', row: '7' }, { do: 'hover', row: '24' }], { readsBegun: 'within-the-limit' }),
   // Back and forth between two rows, far from the row first shown, whose record has come.
   api('load-lifecycle/abort-back-and-forth', 'load signal of a read not yet answered',
     [page(1400), choose('9'), reading('held'), choose('5'), choose('6'), choose('5'), choose('6')],
-    { abortedReads: ['5'], liveReads: ['6'] }),
+    { abortedReads: ['5'], liveReads: ['6'], readsBegun: 'within-the-limit' }),
   // One step back, from the same start.
   api('load-lifecycle/abort-on-the-row-before', 'load signal of a read not yet answered',
     [page(1400), choose('9'), reading('held'), choose('6'), choose('5')],
     { abortedReads: ['6'], liveReads: ['5'] }),
   api('load-lifecycle/abort-on-close', 'load signal of a read not yet answered',
-    [page(390), reading('held'), choose('1'), close('Close')], { abortedReads: ['1'] }),
+    // Reads are answered from the closing on, so that a read begun after it is judged by the row shown, not as running.
+    [page(390), reading('held'), choose('1'), reading('normal'), close('Close')],
+    { abortedReads: ['1'], readsBegun: 'within-the-limit' }),
   api('load-lifecycle/chosen-again-is-read-again', 'load: a record that was read is read again when chosen again',
-    [page(1400), choose('2'), choose('5'), choose('2')], { readAnew: ['2'] }),
+    [page(1400), choose('2'), choose('5'), choose('2')], { readAnew: ['2'], readsBegun: 'within-the-limit' }),
 
   api('methods-and-row-refresh/open', 'open()', [page(1400), call('open', { id: '5' })], open('5')),
   api('methods-and-row-refresh/open-another', 'open()', [page(1400), choose('2'), call('open', { id: '5' })], open('5')),

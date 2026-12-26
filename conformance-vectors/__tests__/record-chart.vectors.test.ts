@@ -219,8 +219,9 @@ describe('split bars and columns of record chart on the model', () => {
     const v = cases.find((one) => short(one.id) === 'a-very-small-part-is-seen-and-signed-or-named')!;
     const properties = { labels: ['one'], partLabels: ['large', 'small'], values: [[999, 1]] };
     const pair = { ...v, steps: [{ ...v.steps[0], properties }], expect: {} } as typeof v;
-    // On a plot of 100 px the small mark is 2 px long, not the 0.1 px of its value.
-    expect(runVector(pair, undefined, undefined, { plot: 100 }).partLengths).toEqual([[1, 0.02]]);
+    // On a plot of 100 px the small mark is 2 px long, not the 0.1 px of its value, and the large one gives up that room:
+    // the marks together are as long as the stack.
+    expect(runVector(pair, undefined, undefined, { plot: 100 }).partLengths).toEqual([[0.98, 0.02]]);
     expect(runVector(pair, 'draws marks to scale however small', undefined, { plot: 100 }).partLengths).toEqual([[1, 0]]);
   });
 
