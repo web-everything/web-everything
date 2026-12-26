@@ -25,14 +25,14 @@
     { "name": "data-form", "type": "string", "description": "On we-detail-panel. The part writes it on itself: pane, drawer, sheet or closed." }
   ],
   "properties": [
-    { "name": "load", "type": "function", "description": "On we-detail-panel. Given by the page: (id, signal) reads one record and answers at once or later (a promise). signal is an AbortSignal, aborted when the answer is no longer wanted." },
-    { "name": "openId", "type": "string | null", "description": "On we-detail-panel. Says which record is shown; null for none." },
-    { "name": "form", "type": "string", "description": "On we-detail-panel. Says what form is shown." },
-    { "name": "open", "type": "function", "description": "On we-detail-panel. Method open(id): shows the record with that id." },
-    { "name": "close", "type": "function", "description": "On we-detail-panel. Method close(): closes the panel (DP-5)." },
-    { "name": "reload", "type": "function", "description": "On we-detail-panel. Method reload(): reads the record again; does nothing while text is unsaved (DP-7)." },
-    { "name": "saved", "type": "function", "description": "On we-detail-panel. Method saved(): the page says that the text is saved (DP-7)." },
-    { "name": "markRow", "type": "function", "description": "On we-detail-panel. Method markRow(): called after the page has drawn its list again." }
+    { "name": "load", "type": "(id: string, signal: AbortSignal) => unknown", "description": "On we-detail-panel. Given by the page: (id, signal) reads one record and answers at once or later (a promise). signal is an AbortSignal, aborted when the answer is no longer wanted." },
+    { "name": "openId", "type": "string | null", "readonly": true, "description": "On we-detail-panel. Says which record is shown; null for none. Read-only." },
+    { "name": "form", "type": "string", "readonly": true, "description": "On we-detail-panel. Says what form is shown. Read-only." },
+    { "name": "open", "type": "(id: string) => void", "kind": "method", "description": "On we-detail-panel. Method open(id): shows the record with that id." },
+    { "name": "close", "type": "() => void", "kind": "method", "description": "On we-detail-panel. Method close(): closes the panel (DP-5)." },
+    { "name": "reload", "type": "() => void", "kind": "method", "description": "On we-detail-panel. Method reload(): reads the record again; does nothing while text is unsaved (DP-7)." },
+    { "name": "saved", "type": "() => void", "kind": "method", "description": "On we-detail-panel. Method saved(): the page says that the text is saved (DP-7)." },
+    { "name": "markRow", "type": "() => void", "kind": "method", "description": "On we-detail-panel. Method markRow(): called after the page has drawn its list again." }
   ],
   "events": {
     "detail-panel-change": {

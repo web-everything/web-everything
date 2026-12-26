@@ -21,12 +21,12 @@
     { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only; the unit stays visible." }
   ],
   "properties": [
-    { "name": "rows", "type": "array", "description": "The row name of each record." },
-    { "name": "columns", "type": "array", "description": "The column name of each record, at the same places." },
-    { "name": "values", "type": "array", "description": "The number of each record, zero or more." },
-    { "name": "texts", "type": "array", "description": "The host's own wording of a value. It states the same number." },
-    { "name": "absences", "type": "array", "description": "Why a value is missing." },
-    { "name": "keys", "type": "array", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." }
+    { "name": "rows", "type": "readonly (string | null)[]", "description": "The row name of each record." },
+    { "name": "columns", "type": "readonly (string | null)[]", "description": "The column name of each record, at the same places." },
+    { "name": "values", "type": "readonly (number | null)[]", "description": "The number of each record, zero or more." },
+    { "name": "texts", "type": "readonly (string | null)[]", "description": "The host's own wording of a value. It states the same number." },
+    { "name": "absences", "type": "readonly unknown[]", "description": "Why a value is missing." },
+    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." }
   ],
   "webStandards": {
     "apgTable": {

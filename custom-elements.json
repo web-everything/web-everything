@@ -979,7 +979,13 @@
           "kind": "class",
           "name": "SectionCardElement",
           "customElement": true,
-          "tagName": "we-section-card"
+          "tagName": "we-section-card",
+          "slots": [
+            {
+              "name": "",
+              "description": "The body."
+            }
+          ]
         }
       ],
       "exports": [
@@ -3297,7 +3303,7 @@
               "name": "load",
               "privacy": "public",
               "type": {
-                "text": "function"
+                "text": "(id: string, signal: AbortSignal) => unknown"
               },
               "description": "On we-detail-panel. Given by the page: (id, signal) reads one record and answers at once or later (a promise). signal is an AbortSignal, aborted when the answer is no longer wanted."
             },
@@ -3308,7 +3314,8 @@
               "type": {
                 "text": "string | null"
               },
-              "description": "On we-detail-panel. Says which record is shown; null for none."
+              "description": "On we-detail-panel. Says which record is shown; null for none. Read-only.",
+              "readonly": true
             },
             {
               "kind": "field",
@@ -3317,51 +3324,37 @@
               "type": {
                 "text": "string"
               },
-              "description": "On we-detail-panel. Says what form is shown."
+              "description": "On we-detail-panel. Says what form is shown. Read-only.",
+              "readonly": true
             },
             {
-              "kind": "field",
+              "kind": "method",
               "name": "open",
               "privacy": "public",
-              "type": {
-                "text": "function"
-              },
               "description": "On we-detail-panel. Method open(id): shows the record with that id."
             },
             {
-              "kind": "field",
+              "kind": "method",
               "name": "close",
               "privacy": "public",
-              "type": {
-                "text": "function"
-              },
               "description": "On we-detail-panel. Method close(): closes the panel (DP-5)."
             },
             {
-              "kind": "field",
+              "kind": "method",
               "name": "reload",
               "privacy": "public",
-              "type": {
-                "text": "function"
-              },
               "description": "On we-detail-panel. Method reload(): reads the record again; does nothing while text is unsaved (DP-7)."
             },
             {
-              "kind": "field",
+              "kind": "method",
               "name": "saved",
               "privacy": "public",
-              "type": {
-                "text": "function"
-              },
               "description": "On we-detail-panel. Method saved(): the page says that the text is saved (DP-7)."
             },
             {
-              "kind": "field",
+              "kind": "method",
               "name": "markRow",
               "privacy": "public",
-              "type": {
-                "text": "function"
-              },
               "description": "On we-detail-panel. Method markRow(): called after the page has drawn its list again."
             }
           ],
@@ -4703,7 +4696,7 @@
               "name": "labels",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "One name per record, in the order shown."
             },
@@ -4712,7 +4705,7 @@
               "name": "values",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (number | null | readonly (number | null)[])[]"
               },
               "description": "One number per record, at the same places. With partLabels, a list of one number per part, or null."
             },
@@ -4721,7 +4714,7 @@
               "name": "partLabels",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly string[]"
               },
               "description": "Bars and columns: the names of the parts that each record is split into, in order."
             },
@@ -4730,7 +4723,7 @@
               "name": "partTones",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "One tone per part."
             },
@@ -4739,7 +4732,7 @@
               "name": "tones",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "neutral, info, success, warning or error."
             },
@@ -4748,7 +4741,7 @@
               "name": "texts",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "The host's own wording of a value. It states the same number."
             },
@@ -4757,7 +4750,7 @@
               "name": "notes",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "A short note per record."
             },
@@ -4766,7 +4759,7 @@
               "name": "coverage",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "The used, of and missing counts of a figure."
             },
@@ -4775,7 +4768,7 @@
               "name": "absences",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "Why a value is missing."
             },
@@ -4784,7 +4777,7 @@
               "name": "labelAbsences",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "Why a label is missing."
             },
@@ -4793,7 +4786,7 @@
               "name": "keys",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
             }
@@ -4897,7 +4890,7 @@
               "name": "rows",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "The row name of each record."
             },
@@ -4906,7 +4899,7 @@
               "name": "columns",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "The column name of each record, at the same places."
             },
@@ -4915,7 +4908,7 @@
               "name": "values",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (number | null)[]"
               },
               "description": "The number of each record, zero or more."
             },
@@ -4924,7 +4917,7 @@
               "name": "texts",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "The host's own wording of a value. It states the same number."
             },
@@ -4933,7 +4926,7 @@
               "name": "absences",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "Why a value is missing."
             },
@@ -4942,7 +4935,7 @@
               "name": "keys",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
             }
@@ -5067,7 +5060,7 @@
               "name": "lanes",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "The lane of each record."
             },
@@ -5076,7 +5069,7 @@
               "name": "starts",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly string[]"
               },
               "description": "The start of each record."
             },
@@ -5085,7 +5078,7 @@
               "name": "ends",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "The end of each record, when it has one."
             },
@@ -5094,7 +5087,7 @@
               "name": "opens",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (boolean | null)[]"
               },
               "description": "true when a record is still running."
             },
@@ -5103,7 +5096,7 @@
               "name": "clips",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly ('none' | 'start' | 'end' | 'both' | null)[]"
               },
               "description": "none, start, end or both: the window edges a span crosses."
             },
@@ -5112,7 +5105,7 @@
               "name": "labels",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "The name of each record."
             },
@@ -5121,7 +5114,7 @@
               "name": "absences",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "Why the label of a record is missing."
             },
@@ -5130,7 +5123,7 @@
               "name": "keys",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
             },
@@ -5139,7 +5132,7 @@
               "name": "texts",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "A second text per record."
             },
@@ -5148,7 +5141,7 @@
               "name": "tones",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "neutral, info, success, warning or error."
             },
@@ -5157,7 +5150,7 @@
               "name": "links",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "The link of each record, as on a table column."
             },
@@ -5166,7 +5159,7 @@
               "name": "laneKeys",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly string[]"
               },
               "description": "The lanes, in order, also those with no record."
             },
@@ -5175,7 +5168,7 @@
               "name": "laneLabels",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "The name of each lane in laneKeys."
             },
@@ -5184,7 +5177,7 @@
               "name": "laneNotes",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "A note for each lane in laneKeys."
             },
@@ -5193,7 +5186,7 @@
               "name": "laneLinks",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "A link for each lane in laneKeys."
             }
@@ -5261,7 +5254,39 @@
                 "text": "string"
               },
               "description": "On list, group, tiles and items: what to say when there is nothing."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Rows in a list or group; tiles in a tile set."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "namesAndDescriptions": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "Lists and groups take a name where it helps; list items are not named",
+                "usage": "A list is named by label, a group by its heading; rows and tiles are read from their text",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/practices/names-and-descriptions/"
+              },
+              "wcag22": {
+                "status": "W3C Recommendation",
+                "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 2.1.1 Keyboard",
+                "usage": "Native lists, headings and a button for show more",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
             },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        },
+        {
+          "kind": "class",
+          "name": "RecordRowElement",
+          "customElement": true,
+          "tagName": "we-record-row",
+          "attributes": [
             {
               "name": "title",
               "type": {
@@ -5331,6 +5356,59 @@
                 "text": "string"
               },
               "description": "On we-record-row. What the action acts on, for its name. Without it, the title."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "link",
+              "privacy": "public",
+              "type": {
+                "text": "object | string | false | null"
+              },
+              "description": "On we-record-row. A view link object, an address, null or false."
+            },
+            {
+              "kind": "field",
+              "name": "actionLink",
+              "privacy": "public",
+              "type": {
+                "text": "object | string | false | null"
+              },
+              "description": "On we-record-row. The same for the action."
+            },
+            {
+              "kind": "field",
+              "name": "notes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "On we-record-row. More note lines."
+            },
+            {
+              "kind": "field",
+              "name": "absence",
+              "privacy": "public",
+              "type": {
+                "text": "object"
+              },
+              "description": "On row, tile and group. Why the title, value or heading is missing."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordGroupElement",
+          "customElement": true,
+          "tagName": "we-record-group",
+          "attributes": [
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, group, tiles and items: what to say when there is nothing."
             },
             {
               "name": "heading",
@@ -5359,6 +5437,80 @@
                 "text": "number"
               },
               "description": "On we-record-group. Records shown when a limit cut the group."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "absence",
+              "privacy": "public",
+              "type": {
+                "text": "object"
+              },
+              "description": "On row, tile and group. Why the title, value or heading is missing."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Rows in a list or group; tiles in a tile set."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordTilesElement",
+          "customElement": true,
+          "tagName": "we-record-tiles",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, group, tiles and items: what to say when there is nothing."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Rows in a list or group; tiles in a tile set."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordTileElement",
+          "customElement": true,
+          "tagName": "we-record-tile",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count."
+            },
+            {
+              "name": "note",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile. A second line."
+            },
+            {
+              "name": "tone",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: neutral, info, success, warning or error."
             },
             {
               "name": "value",
@@ -5366,50 +5518,9 @@
                 "text": "string"
               },
               "description": "On we-record-tile. The count, as written by the host."
-            },
-            {
-              "name": "of",
-              "type": {
-                "text": "string"
-              },
-              "description": "On we-record-more. Which list or group the control belongs to."
-            },
-            {
-              "name": "more",
-              "type": {
-                "text": "number"
-              },
-              "description": "On we-record-items. How many texts are not listed."
             }
           ],
           "members": [
-            {
-              "kind": "field",
-              "name": "link",
-              "privacy": "public",
-              "type": {
-                "text": "object"
-              },
-              "description": "On we-record-row. A view link object, an address, null or false."
-            },
-            {
-              "kind": "field",
-              "name": "actionLink",
-              "privacy": "public",
-              "type": {
-                "text": "object"
-              },
-              "description": "On we-record-row. The same for the action."
-            },
-            {
-              "kind": "field",
-              "name": "notes",
-              "privacy": "public",
-              "type": {
-                "text": "array"
-              },
-              "description": "On we-record-row. More note lines."
-            },
             {
               "kind": "field",
               "name": "absence",
@@ -5427,21 +5538,28 @@
                 "text": "object"
               },
               "description": "On we-record-tile. The used, of and missing counts of a figure."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordMoreElement",
+          "customElement": true,
+          "tagName": "we-record-more",
+          "attributes": [
+            {
+              "name": "count",
+              "type": {
+                "text": "number"
+              },
+              "description": "On group: records in the group. On more: records the limit cut."
             },
             {
-              "kind": "field",
-              "name": "items",
-              "privacy": "public",
+              "name": "of",
               "type": {
-                "text": "array"
+                "text": "string"
               },
-              "description": "On we-record-items. The texts."
-            }
-          ],
-          "slots": [
-            {
-              "name": "",
-              "description": "Rows in a list or group; tiles in a tile set."
+              "description": "On we-record-more. Which list or group the control belongs to."
             }
           ],
           "events": [
@@ -5452,61 +5570,47 @@
               },
               "description": "A reader asked for the records a limit cut. Sent by we-record-more; it bubbles, crosses shadow roots and has no detail."
             }
-          ],
-          "x-webeverything": {
-            "webStandards": {
-              "namesAndDescriptions": {
-                "status": "W3C WAI-ARIA APG",
-                "pattern": "Lists and groups take a name where it helps; list items are not named",
-                "usage": "A list is named by label, a group by its heading; rows and tiles are read from their text",
-                "reference": "https://www.w3.org/WAI/ARIA/apg/practices/names-and-descriptions/"
-              },
-              "wcag22": {
-                "status": "W3C Recommendation",
-                "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 2.1.1 Keyboard",
-                "usage": "Native lists, headings and a button for show more",
-                "reference": "https://www.w3.org/TR/WCAG22/"
-              }
-            },
-            "blockType": "Component",
-            "status": "draft"
-          }
-        },
-        {
-          "kind": "class",
-          "name": "RecordRowElement",
-          "customElement": true,
-          "tagName": "we-record-row"
-        },
-        {
-          "kind": "class",
-          "name": "RecordGroupElement",
-          "customElement": true,
-          "tagName": "we-record-group"
-        },
-        {
-          "kind": "class",
-          "name": "RecordTilesElement",
-          "customElement": true,
-          "tagName": "we-record-tiles"
-        },
-        {
-          "kind": "class",
-          "name": "RecordTileElement",
-          "customElement": true,
-          "tagName": "we-record-tile"
-        },
-        {
-          "kind": "class",
-          "name": "RecordMoreElement",
-          "customElement": true,
-          "tagName": "we-record-more"
+          ]
         },
         {
           "kind": "class",
           "name": "RecordItemsElement",
           "customElement": true,
-          "tagName": "we-record-items"
+          "tagName": "we-record-items",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, group, tiles and items: what to say when there is nothing."
+            },
+            {
+              "name": "more",
+              "type": {
+                "text": "number"
+              },
+              "description": "On we-record-items. How many texts are not listed."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "items",
+              "privacy": "public",
+              "type": {
+                "text": "readonly string[]"
+              },
+              "description": "On we-record-items. The texts."
+            }
+          ]
         }
       ],
       "exports": [
@@ -5678,7 +5782,7 @@
               "name": "times",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly string[]"
               },
               "description": "One date and time per reading."
             },
@@ -5687,7 +5791,7 @@
               "name": "values",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (number | null)[]"
               },
               "description": "One number or null per reading, at the same places."
             },
@@ -5696,7 +5800,7 @@
               "name": "texts",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "The host's own wording of a value. It states the same number."
             },
@@ -5705,7 +5809,7 @@
               "name": "absences",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "Why a value is missing, at the same places."
             },
@@ -5714,7 +5818,7 @@
               "name": "series",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "A name per reading. The small form draws one series only."
             }
@@ -5797,7 +5901,50 @@
                 "text": "string"
               },
               "description": "On we-record-table. The time zone in which times are written, an IANA name."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "On we-record-table. Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The we-record-column elements, one per column, in column order."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "apgTable": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "A static table: table, row, column header, row header and cell; no keyboard interaction of its own",
+                "usage": "A native table named by its caption; column headers and a row header in the first column",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+              },
+              "wcag22": {
+                "status": "W3C Recommendation",
+                "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 1.4.10 Reflow, 2.1.1 Keyboard, 3.1.2 Language of Parts",
+                "usage": "The record value rules and the table rules below",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
             },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        },
+        {
+          "kind": "class",
+          "name": "RecordColumnElement",
+          "customElement": true,
+          "tagName": "we-record-column",
+          "attributes": [
             {
               "name": "key",
               "type": {
@@ -5844,19 +5991,10 @@
           "members": [
             {
               "kind": "field",
-              "name": "keys",
-              "privacy": "public",
-              "type": {
-                "text": "array"
-              },
-              "description": "On we-record-table. Optional. The host's key of each record, to find it again after a redraw. Never shown."
-            },
-            {
-              "kind": "field",
               "name": "values",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "On we-record-column. One value per record, in the order shown."
             },
@@ -5865,7 +6003,7 @@
               "name": "absences",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "On we-record-column. Why a value is missing, at the same places as values."
             },
@@ -5874,7 +6012,7 @@
               "name": "tones",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | null)[]"
               },
               "description": "On we-record-column. neutral, info, success, warning or error, at the same places."
             },
@@ -5883,7 +6021,7 @@
               "name": "links",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "On we-record-column. A view link object, an address, null (no link) or false (refused), at the same places."
             },
@@ -5892,7 +6030,7 @@
               "name": "notes",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (string | number | null)[]"
               },
               "description": "On we-record-column. A second line of text, at the same places."
             },
@@ -5901,7 +6039,7 @@
               "name": "trends",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly (readonly number[] | null)[]"
               },
               "description": "On we-record-column. A list of readings, or null, at the same places."
             },
@@ -5910,41 +6048,11 @@
               "name": "coverage",
               "privacy": "public",
               "type": {
-                "text": "array"
+                "text": "readonly unknown[]"
               },
               "description": "On we-record-column. The used, of and missing counts of a figure, at the same places."
             }
-          ],
-          "slots": [
-            {
-              "name": "",
-              "description": "The we-record-column elements, one per column, in column order."
-            }
-          ],
-          "x-webeverything": {
-            "webStandards": {
-              "apgTable": {
-                "status": "W3C WAI-ARIA APG",
-                "pattern": "A static table: table, row, column header, row header and cell; no keyboard interaction of its own",
-                "usage": "A native table named by its caption; column headers and a row header in the first column",
-                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
-              },
-              "wcag22": {
-                "status": "W3C Recommendation",
-                "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 1.4.10 Reflow, 2.1.1 Keyboard, 3.1.2 Language of Parts",
-                "usage": "The record value rules and the table rules below",
-                "reference": "https://www.w3.org/TR/WCAG22/"
-              }
-            },
-            "blockType": "Component",
-            "status": "draft"
-          }
-        },
-        {
-          "kind": "class",
-          "name": "RecordColumnElement",
-          "customElement": true,
-          "tagName": "we-record-column"
+          ]
         }
       ],
       "exports": [
@@ -6730,83 +6838,6 @@
                 "text": "string"
               },
               "description": "On <we-route-view>: path in the route space (under base) to show when the address at load matches no route, for example when the app is served from /demos/x/index.html. An address that does match wins, also when only a catch-all route matches it. A trailing index.html is removed before matching; when the rest matches a route, the address is replaced by it, whether or not entry is set. Without entry, an address that matches no route is left as it is. With entry, such an address is replaced, also one outside base (so only one router on a page may have an entry), by the entry path under base, with its query and fragment kept and no new history entry; an entry that names no route still replaces the address, and nothing is shown. Read once, when the element first connects; a later change has no effect."
-            },
-            {
-              "name": "name",
-              "type": {
-                "text": "string"
-              },
-              "description": "On <we-route-outlet>: the named outlet identifier (empty string for the primary outlet)."
-            },
-            {
-              "name": "route",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: URLPattern path to match (e.g. /users/:id)."
-            },
-            {
-              "name": "route:guard",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: canActivate guard name, resolved from the @routeGuard context."
-            },
-            {
-              "name": "route:guard-leave",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: canDeactivate guard name, resolved from the @routeGuard context. Renamed from the double-colon route:guard:leave per #1991 (family-only colon: the route family carries the colon, the member name is a bare hyphen); the old spelling stays accepted as a back-compat alias."
-            },
-            {
-              "name": "route:loader",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: loader function name, resolved from the @routeLoader context."
-            },
-            {
-              "name": "route:error",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "On a child <template>: marks the template as the error boundary for its route."
-            },
-            {
-              "name": "route:outlet",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: target named outlet (omit for the primary outlet)."
-            },
-            {
-              "name": "route:title",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: the document title for this route (the Document Title intent's `route` source). May reference route params (e.g. \"User :id\"). Registered as a `base`-layer contribution in CustomTitleRegistry and resolved on route-change; the site template, notification count, and transient overrides compose on top."
-            },
-            {
-              "name": "lazy",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "On a child <template>: lazy-load the route content on first navigation."
-            },
-            {
-              "name": "route:link",
-              "type": {
-                "text": "string"
-              },
-              "description": "On <a> (RouteLinkBehavior): target path to navigate to, or no value, and then the link's own href is the address; intercepts clicks to use the Navigation API and manages the .active class."
-            },
-            {
-              "name": "route:prefetch",
-              "type": {
-                "text": "string"
-              },
-              "description": "On <a> (RoutePrefetchBehavior): prefetch eagerness ('none' | 'hover' | 'visible' | 'eager'); paired with route:link."
             }
           ],
           "members": [
@@ -6882,26 +6913,6 @@
               },
               "description": "Gets the currently matched and active route on <we-route-view> (null before the first navigation). Read-only.",
               "readonly": true
-            },
-            {
-              "kind": "field",
-              "name": "activeContent",
-              "privacy": "public",
-              "type": {
-                "text": "Element | null"
-              },
-              "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty). Read-only.",
-              "readonly": true
-            },
-            {
-              "kind": "field",
-              "name": "isActive",
-              "privacy": "public",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>). Read-only.",
-              "readonly": true
             }
           ],
           "x-webeverything": {
@@ -6946,7 +6957,28 @@
           "kind": "class",
           "name": "RouteOutletElement",
           "customElement": true,
-          "tagName": "we-route-outlet"
+          "tagName": "we-route-outlet",
+          "attributes": [
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "On <we-route-outlet>: the named outlet identifier (empty string for the primary outlet)."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "activeContent",
+              "privacy": "public",
+              "type": {
+                "text": "Element | null"
+              },
+              "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty). Read-only.",
+              "readonly": true
+            }
+          ]
         }
       ],
       "exports": [

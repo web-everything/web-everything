@@ -3,6 +3,7 @@
   "attributes": [
     {
       "name": "scroll",
+      "on": ["we-route-view"],
       "type": "string",
       "default": "auto",
       "fieldName": "scrollMode",
@@ -10,77 +11,92 @@
     },
     {
       "name": "base",
+      "on": ["we-route-view"],
       "type": "string",
       "description": "On <we-route-view>: base path prepended to all route patterns."
     },
     {
       "name": "transition",
+      "on": ["we-route-view"],
       "type": "boolean",
       "description": "On <we-route-view>: enable the View Transitions API for route changes."
     },
     {
       "name": "keep-alive",
+      "on": ["we-route-view"],
       "type": "boolean",
       "fieldName": "keepAlive",
       "description": "On <we-route-view>: cache deactivated route content (ViewEngine hidden modes) instead of destroying it."
     },
     {
       "name": "entry",
+      "on": ["we-route-view"],
       "type": "string",
       "description": "On <we-route-view>: path in the route space (under base) to show when the address at load matches no route, for example when the app is served from /demos/x/index.html. An address that does match wins, also when only a catch-all route matches it. A trailing index.html is removed before matching; when the rest matches a route, the address is replaced by it, whether or not entry is set. Without entry, an address that matches no route is left as it is. With entry, such an address is replaced, also one outside base (so only one router on a page may have an entry), by the entry path under base, with its query and fragment kept and no new history entry; an entry that names no route still replaces the address, and nothing is shown. Read once, when the element first connects; a later change has no effect."
     },
     {
       "name": "name",
+      "on": ["we-route-outlet"],
       "type": "string",
       "description": "On <we-route-outlet>: the named outlet identifier (empty string for the primary outlet)."
     },
     {
       "name": "route",
+      "on": ["template"],
       "type": "string",
       "description": "On a child <template>: URLPattern path to match (e.g. /users/:id)."
     },
     {
       "name": "route:guard",
+      "on": ["template"],
       "type": "string",
       "description": "On a child <template>: canActivate guard name, resolved from the @routeGuard context."
     },
     {
       "name": "route:guard-leave",
+      "on": ["template"],
       "type": "string",
       "description": "On a child <template>: canDeactivate guard name, resolved from the @routeGuard context. Renamed from the double-colon route:guard:leave per #1991 (family-only colon: the route family carries the colon, the member name is a bare hyphen); the old spelling stays accepted as a back-compat alias."
     },
     {
       "name": "route:loader",
+      "on": ["template"],
       "type": "string",
       "description": "On a child <template>: loader function name, resolved from the @routeLoader context."
     },
     {
       "name": "route:error",
+      "on": ["template"],
       "type": "boolean",
       "description": "On a child <template>: marks the template as the error boundary for its route."
     },
     {
       "name": "route:outlet",
+      "on": ["template"],
       "type": "string",
       "description": "On a child <template>: target named outlet (omit for the primary outlet)."
     },
     {
       "name": "route:title",
+      "on": ["template"],
       "type": "string",
       "description": "On a child <template>: the document title for this route (the Document Title intent's `route` source). May reference route params (e.g. \"User :id\"). Registered as a `base`-layer contribution in CustomTitleRegistry and resolved on route-change; the site template, notification count, and transient overrides compose on top."
     },
     {
       "name": "lazy",
+      "on": ["template"],
       "type": "boolean",
       "description": "On a child <template>: lazy-load the route content on first navigation."
     },
     {
       "name": "route:link",
+      "on": ["a"],
       "type": "string",
       "description": "On <a> (RouteLinkBehavior): target path to navigate to, or no value, and then the link's own href is the address; intercepts clicks to use the Navigation API and manages the .active class."
     },
     {
       "name": "route:prefetch",
+      "on": ["a"],
       "type": "string",
       "description": "On <a> (RoutePrefetchBehavior): prefetch eagerness ('none' | 'hover' | 'visible' | 'eager'); paired with route:link."
     }
@@ -88,6 +104,7 @@
   "properties": [
     {
       "name": "scrollMode",
+      "on": ["we-route-view"],
       "type": "string | null",
       "attribute": "scroll",
       "readonly": true,
@@ -95,6 +112,7 @@
     },
     {
       "name": "base",
+      "on": ["we-route-view"],
       "type": "string",
       "attribute": "base",
       "readonly": true,
@@ -102,6 +120,7 @@
     },
     {
       "name": "transition",
+      "on": ["we-route-view"],
       "type": "boolean",
       "attribute": "transition",
       "readonly": true,
@@ -109,6 +128,7 @@
     },
     {
       "name": "keepAlive",
+      "on": ["we-route-view"],
       "type": "boolean",
       "attribute": "keep-alive",
       "readonly": true,
@@ -116,29 +136,34 @@
     },
     {
       "name": "routes",
+      "on": ["we-route-view"],
       "type": "ReadonlyArray<RouteDefinition>",
       "description": "Gets the list of routes as RouteDefinition entries, in the order they are tried: the page's own routes (<we-route-view>'s child <template> elements) first, then those given in code, unless the project's configuration says otherwise. Setting it gives the property's own routes, as runtime route objects (RuntimeRouteObject)."
     },
     {
       "name": "entry",
+      "on": ["we-route-view"],
       "type": "string",
       "readonly": true,
       "description": "Gets the value of the entry attribute on <we-route-view>, or an empty text. Read-only."
     },
     {
       "name": "currentRoute",
+      "on": ["we-route-view"],
       "type": "MatchedRoute | null",
       "readonly": true,
       "description": "Gets the currently matched and active route on <we-route-view> (null before the first navigation). Read-only."
     },
     {
       "name": "activeContent",
+      "on": ["we-route-outlet"],
       "type": "Element | null",
       "readonly": true,
       "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty). Read-only."
     },
     {
       "name": "isActive",
+      "on": ["a"],
       "type": "boolean",
       "readonly": true,
       "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>). Read-only."
