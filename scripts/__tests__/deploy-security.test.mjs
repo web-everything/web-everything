@@ -327,12 +327,19 @@ function unlistedPins(files, load = read, has = exists, actions = ACTIONS, comme
   return [...bad, ...unused.map(key => `${key}: listed, not used`)];
 }
 
+// The rights GitHub names in a `permissions` block. Any other key is text of the file.
+const RIGHT_NAMES = [
+  'actions', 'artifact-metadata', 'attestations', 'checks', 'contents', 'deployments', 'discussions', 'id-token',
+  'issues', 'models', 'packages', 'pages', 'pull-requests', 'repository-projects', 'security-events', 'statuses',
+  'vulnerability-alerts',
+];
+
 /** The rights of a `permissions` value. A word that is no right comes out as `?`, so no other text of a file does. */
 function rightsIn(value, file, where) {
   const known = (text, words) => (words.includes(text) ? text : '?');
   if (typeof value === 'string') return known(value, ['read-all', 'write-all']);
   return Object.fromEntries([...mapOf(value, file, `\`permissions\` of ${where}`)]
-    .map(([key, right]) => [/^[a-z-]+$/.test(key) ? key : '?', known(right, ['read', 'write', 'none'])]));
+    .map(([key, right]) => [known(key, RIGHT_NAMES), known(right, ['read', 'write', 'none'])]));
 }
 
 /** Every key and value of a part, as the text it is. JSON would turn a line break into the letters `\n`. */
@@ -357,6 +364,15 @@ const secretsIn = value => [...new Set(textsIn(value)
     ...(RUN_TOKEN.test(expression.replace(/'[^']*'/g, '')) ? ['github.token'] : []),
   ]))].sort();
 
+// The events GitHub can start a workflow on. Any other word is text of the file.
+const EVENT_NAMES = [
+  'branch_protection_rule', 'check_run', 'check_suite', 'create', 'delete', 'deployment', 'deployment_status',
+  'discussion', 'discussion_comment', 'fork', 'gollum', 'image_version', 'issue_comment', 'issues', 'label',
+  'merge_group', 'milestone', 'page_build', 'public', 'pull_request', 'pull_request_review',
+  'pull_request_review_comment', 'pull_request_target', 'push', 'registry_package', 'release', 'repository_dispatch',
+  'schedule', 'status', 'watch', 'workflow_call', 'workflow_dispatch', 'workflow_run',
+];
+
 // The keys of a trigger that say when it starts.
 const FILTERS = ['branches', 'branches-ignore', 'tags', 'tags-ignore', 'paths', 'paths-ignore', 'types', 'workflows', 'cron'];
 // What a trigger declares for its caller. These do not change when it starts.
@@ -376,10 +392,10 @@ function filtersIn(value) {
     .map(([key, filter]) => [filterName(key), filter]));
 }
 
-/** Each event that starts a workflow, with its filters. */
+/** Each event that starts a workflow, with its filters. A word that is no event comes out as `?`. */
 function triggersIn(on) {
   const entries = typeof on === 'string' ? [[on]] : Array.isArray(on) ? on.map(name => [name]) : Object.entries(on ?? {});
-  return Object.fromEntries(entries.map(([name, value]) => [/^[a-z_]+$/.test(name) ? String(name) : '?', filtersIn(value)])
+  return Object.fromEntries(entries.map(([name, value]) => [EVENT_NAMES.includes(name) ? name : '?', filtersIn(value)])
     .sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
@@ -463,8 +479,9 @@ function rightsOf(text, file, label = describedAs) {
     triggers: triggersIn(root.get('on')),
     // `on` only declares which secrets a caller may pass; every other key outside `jobs` reaches every job.
     workflow: holds(root, [...root].filter(([key]) => key !== 'jobs' && key !== 'on'), 'the workflow'),
+    // A key that is no job id is told by its number: it may be any text of the file.
     jobs: Object.fromEntries([...mapOf(root.get('jobs'), file, '`jobs`')]
-      .map(([id, value], j) => [id, holdsJob(value, `job ${j + 1}`)])),
+      .map(([id, value], j) => [/^[a-z_][a-z0-9_-]*$/.test(id) ? id : `job ${j + 1}`, holdsJob(value, `job ${j + 1}`)])),
   };
 }
 
@@ -644,8 +661,15 @@ const RIGHTS = {
 
 const RIGHTS_HELP = 'If this is meant, change the file\'s entry in RIGHTS in scripts/__tests__/deploy-security.test.mjs '
   + 'in the same pull request and ask its reviewer to look at that line; a new write right or a new secret needs a '
-  + 'security review. `?` is a mention of secrets without a name. In a trigger, `?` is a filter this test does not know, '
-  + 'or a value to copy from the workflow.';
+  + 'security review. `?` is a mention of secrets without a name, or with a name this test does not write yet. In a '
+  + 'trigger, `?` is a filter this test does not know, or a value to copy from the workflow. Elsewhere it is a right or '
+  + 'an event this test does not know. `job 2` is a job by its place: its id is not in lower case, so give it one that is.';
+
+// A word in a list is told only where this test already writes it: a secret's "name" may be any text of the file.
+const WRITTEN = new Set([...EVENT_NAMES, ...textsIn(RIGHTS)]);
+const asTold = value => JSON.stringify(value, function mask(_key, entry) {
+  return Array.isArray(this) && !WRITTEN.has(entry) ? '?' : entry;
+});
 
 /** An entry with the values of its filters left out, as they are text of the file. */
 const unvalued = entry => ({
@@ -660,7 +684,7 @@ function listDiff(files, load = read) {
   return [
     ...found.filter(file => !Object.hasOwn(RIGHTS, file))
       // Steps are told by number: a description is text of the file.
-      .map(file => `${file} is not in RIGHTS; add ${JSON.stringify(unvalued(rightsOf(load(file), file, numbered)))}`),
+      .map(file => `${file} is not in RIGHTS; add ${asTold(unvalued(rightsOf(load(file), file, numbered)))}`),
     ...Object.keys(RIGHTS).filter(file => !found.includes(file)).map(file => `${file} is in RIGHTS and is no file`),
   ];
 }
@@ -684,7 +708,7 @@ function rightsDiff(text, file) {
   ]);
   const has = parts(found);
   const listed = parts(RIGHTS[file]);
-  const shown = entry => (entry ? JSON.stringify(entry) : 'nothing');
+  const shown = entry => (entry ? asTold(entry) : 'nothing');
   const jobs = [...new Set([...listed.keys(), ...has.keys()])]
     .filter(id => !isDeepStrictEqual(has.get(id), listed.get(id)))
     .map(id => `${file} ${id}: has ${shown(has.get(id))}, RIGHTS says ${shown(listed.get(id))}`);
@@ -704,6 +728,61 @@ function rightsBlock(doc, id) {
   need(found !== null && typeof found === 'object', `job ${id}`,
     'no rights block; a sample of this test adds to it, so give the job its own block');
   return found;
+}
+
+/**
+ * Makes a sample's change of a parsed file. Where the file has another shape than the sample expects, JavaScript's own
+ * message quotes the value it stopped at, so it is not passed on.
+ */
+function alter(change) {
+  try {
+    change();
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    throw new Error('a sample of this test does not fit the shape of the workflow it changes');
+  }
+}
+
+/** A shell condition for a stand-in: the arguments it got are `args`, as many and each one by itself. */
+const asked = args => [`[ "$#" -eq ${args.length} ]`, ...args.map((arg, n) => `[ "$\{${n + 1}}" = "${arg}" ]`)]
+  .join(' && ');
+
+/** The shell line with which a stand-in writes down what it was asked, before it answers. */
+const noted = program => `printf '%s\\0' ${program} "$#" "$@" >> "$HOME/calls"`;
+
+/**
+ * The calls the stand-ins wrote: for each, the program, how many arguments, and each one, every one ended by NUL. Text
+ * that is not whole records comes out as one more call, so it is not passed over.
+ */
+function callsIn(text) {
+  const fields = text.split('\0');
+  let whole = fields.pop() === '';
+  const calls = [];
+  for (let at = 0; at < fields.length;) {
+    const end = at + 2 + Number(fields[at + 1]);
+    if (!(end >= at + 2 && end <= fields.length)) {
+      whole = false;
+      break;
+    }
+    calls.push([fields[at], ...fields.slice(at + 2, end)]);
+    at = end;
+  }
+  return whole ? calls : [...calls, ['not a whole call']];
+}
+
+/**
+ * A line for each call of `made` that is none of `listed`, by numbers only: an argument may hold anything the script
+ * had. A script whose call a stand-in refuses may still stop, so a run that is to stop is checked for this too.
+ */
+function strays(made, listed) {
+  return made.flatMap((call, c) => {
+    if (listed.some(one => isDeepStrictEqual(call, one))) return [];
+    const near = listed.filter(one => one[0] === call[0] && one.length === call.length)
+      .map(one => call.flatMap((arg, n) => (arg === one[n] ? []
+        : [`call ${c + 1}: argument ${n}${arg === '' ? ' is empty' : ''}`])))
+      .sort((x, y) => x.length - y.length)[0];
+    return near ?? [`call ${c + 1} is not a listed call${call.includes('') ? ', and has an empty argument' : ''}`];
+  });
 }
 
 const fixture = uses => `jobs:\n  deploy:\n    steps:\n      - uses: ${uses}\n`;
@@ -1056,7 +1135,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
   ])('sees %s', (_label, name, change) => {
     const file = `${W}${name}`;
     const doc = parse(read(file), file);
-    change(doc);
+    alter(() => change(doc));
     expect(rightsDiff(yaml.dump(doc), file)).not.toEqual([]);
   });
 
@@ -1088,7 +1167,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
   ])('tells %s', (_label, name, change, said) => {
     const file = `${W}${name}`;
     const doc = parse(read(file), file);
-    change(doc);
+    alter(() => change(doc));
     expect(rightsDiff(yaml.dump(doc), file)).toEqual([`${file} ${said}`]);
   });
 
@@ -1107,14 +1186,14 @@ describe('workflows and local actions: outside actions are pinned', () => {
   ])('tells %s', (_label, name, change, said) => {
     const file = `${W}${name}`;
     const doc = parse(read(file), file);
-    change(doc);
+    alter(() => change(doc));
     expect(rightsDiff(yaml.dump(doc), file)).toEqual(said.map(line => `${file} ${line}`));
   });
 
   it('takes one branch written as a string for a list of that one', () => {
     const file = `${W}release-please.yml`;
     const doc = parse(read(file), file);
-    doc.on.push.branches = 'main';
+    alter(() => { doc.on.push.branches = 'main'; });
     expect(rightsDiff(yaml.dump(doc), file)).toEqual([]);
   });
 
@@ -1127,7 +1206,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
   it('tells `branches-ignore` in place of `branches`', () => {
     const file = `${W}release-please.yml`;
     const doc = parse(read(file), file);
-    doc.on.push = { 'branches-ignore': doc.on.push.branches };
+    alter(() => { doc.on.push = { 'branches-ignore': doc.on.push.branches }; });
     expect(rightsDiff(yaml.dump(doc), file)).toEqual([
       `${file} push \`branches\`: taken out; RIGHTS says ["main"]`,
       `${file} push \`branches-ignore\`: added; RIGHTS has no such filter`,
@@ -1141,7 +1220,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
   ])('does not print %j from a filter', value => {
     const file = `${W}release-please.yml`;
     const doc = parse(read(file), file);
-    doc.on.push = { branches: [value], types: value, [value]: value };
+    alter(() => { doc.on.push = { branches: [value], types: value, [value]: value }; });
     const said = rightsDiff(yaml.dump(doc), file).join('\n');
     expect(said).toContain('push `branches`: changed (1 new, gone ["main"])');
     expect(said).not.toMatch(/made.up/);
@@ -1181,7 +1260,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
   ])('sees %s', (_label, name, change) => {
     const file = `${W}${name}`;
     const doc = parse(read(file), file);
-    change(doc);
+    alter(() => change(doc));
     expect(rightsDiff(yaml.dump(doc), file)).toHaveLength(1);
   });
 
@@ -1209,13 +1288,50 @@ describe('workflows and local actions: outside actions are pinned', () => {
   it('tells a step that is not listed by its number, with no text of the file', () => {
     const file = `${W}review-gate.yml`;
     const doc = parse(read(file), file);
-    push(doc, 'review-gate', { name: 'made up value', env: NPM });
+    alter(() => push(doc, 'review-gate', { name: 'made up value', env: NPM }));
     const said = rightsDiff(yaml.dump(doc), file).join('\n');
     expect(said).toContain(`"step ${doc.jobs['review-gate'].steps.length}":["NPM_TOKEN"]`);
     expect(said).not.toContain('made up value');
     const added = listDiff([...FILES, `${W}added.yml`],
       name => (name === `${W}added.yml` ? yaml.dump(doc) : read(name))).join('\n');
     expect(added).not.toContain('made up value');
+  });
+
+  it('passes on no value where a sample does not fit the file', () => {
+    const doc = { env: 'made up value' };
+    expect(() => alter(() => { doc.env.T = 'x'; }))
+      .toThrow(new Error('a sample of this test does not fit the shape of the workflow it changes'));
+  });
+
+  it.each([
+    '${{ secrets.made_up_value }}', '${{ secrets.123-made-up-value }}', '${{ format(\'secrets.made_up_value\') }}',
+    '${{ format("secrets.made_up_value") }}', '${{ github.event. secrets.made_up_value }}',
+    '${{ /tmp/secrets.made_up_value }}',
+  ])('sees %s, and tells no word this test does not write', text => {
+    const file = `${W}review-gate.yml`;
+    const doc = parse(read(file), file);
+    alter(() => push(doc, 'review-gate', { run: './x', env: { T: text } }));
+    const added = `${W}added.yml`;
+    const said = [
+      ...rightsDiff(yaml.dump(doc), file),
+      ...listDiff([...FILES, added], name => (name === added ? yaml.dump(doc) : read(name))),
+    ];
+    expect(said).toHaveLength(2);
+    expect(said.join('\n')).toContain('["?"]');
+    expect(said.join('\n')).not.toMatch(/made[_-]up/);
+  });
+
+  it('tells a key that is no job id by its number', () => {
+    const file = `${W}review-gate.yml`;
+    const doc = parse(read(file), file);
+    alter(() => { doc.jobs['made up value'] = {}; });
+    const added = `${W}added.yml`;
+    const said = [
+      ...rightsDiff(yaml.dump(doc), file),
+      ...listDiff([...FILES, added], name => (name === added ? yaml.dump(doc) : read(name))),
+    ].join('\n');
+    expect(said).toContain(`job ${Object.keys(doc.jobs).length}`);
+    expect(said).not.toContain('made up value');
   });
 
   it.each(SAMPLED.flatMap(file => [
@@ -1240,20 +1356,20 @@ describe('workflows and local actions: outside actions are pinned', () => {
     ['secrets handed on', file, doc => { Object.values(doc.jobs).at(-1).secrets = 'inherit'; }],
   ]))('sees %s in %s', (_label, file, change) => {
     const doc = parse(read(file), file);
-    change(doc);
+    alter(() => change(doc));
     expect(rightsDiff(yaml.dump(doc), file)).not.toEqual([]);
   });
 
   it.each(SAMPLED)('takes the word secrets outside an expression in %s', file => {
     const doc = parse(read(file), file);
-    Object.values(doc.jobs).at(-1).steps.push({ name: 'Scan for secrets', run: '# no secrets.X here\n./scan' });
+    alter(() => Object.values(doc.jobs).at(-1).steps.push({ name: 'Scan for secrets', run: '# no secrets.X here\n./scan' }));
     expect(rightsDiff(yaml.dump(doc), file)).toEqual([]);
   });
 
   it('says only which job differs', () => {
     const file = '.github/workflows/ci.yml';
     const doc = parse(read(file), file);
-    doc.jobs.added = { 'runs-on': 'ubuntu-latest' };
+    alter(() => { doc.jobs.added = { 'runs-on': 'ubuntu-latest' }; });
     expect(rightsDiff(yaml.dump(doc), file))
       .toEqual([`${file} added: has {"permissions":"no block","secrets":[]}, RIGHTS says nothing`]);
   });
@@ -1264,13 +1380,15 @@ describe('workflows and local actions: outside actions are pinned', () => {
   ])('sees %s', (_label, change) => {
     const file = '.github/workflows/ci.yml';
     const doc = parse(read(file), file);
-    change(doc);
+    alter(() => change(doc));
     expect(rightsOf(yaml.dump(doc), file)).not.toEqual(RIGHTS[file]);
   });
 
   it.each([
     ['a quoted value with blanks', 'permissions: "made up value"\n'],
     ['a lowercase name', 'permissions:\n  made_up_password: hunter-made-up\n'],
+    ['a key written like a right', 'permissions:\n  made-up-password: read\n'],
+    ['a word written like an event', 'on: made_up_value\n'],
     ['a value over several lines', 'permissions: |\n  made up line one\n  made up line two\n'],
     ['a value cut short', 'permissions: [made-up-tok\n  ]\n'],
   ])('puts nothing from the file in what it says about rights: %s', (_label, block) => {
@@ -1291,7 +1409,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
   // The samples change the parsed file, so they hold after the workflow is changed on purpose.
   const changed = (change, text = source) => {
     const doc = parse(text, WORKFLOW);
-    change(doc, doc.jobs.deploy);
+    alter(() => change(doc, doc.jobs.deploy));
     return changedParts(yaml.dump(doc));
   };
   const naming = text => (_doc, deploy) => { deploy.env = { ...deploy.env, MADE_UP: text }; };
@@ -1504,7 +1622,8 @@ describe('workflows and local actions: outside actions are pinned', () => {
 });
 
 // The step that checks the commit before it is deployed. Its script is run here as the workflow has it, with a
-// stand-in for `gh` and an environment of its own. Nothing here reaches GitHub.
+// stand-in for `gh` and an environment of its own. Nothing here reaches GitHub. The script runs with this test's own
+// rights: it is not walled off, as any test runs the code of its branch.
 describe('deploy: the commit is checked before it is used', () => {
   const job = parse(source, WORKFLOW).jobs.deploy;
   /** The steps as maps with keys in lower case, those under `parallel` too. Read inside a test, so it says what failed. */
@@ -1571,14 +1690,15 @@ describe('deploy: the commit is checked before it is used', () => {
     + 'request. If you did not mean to change the step, undo the change in the workflow.';
   const SHA = 'c'.repeat(40);
   const REPO = 'made-up/made-up';
+  // The two questions, each as a list of arguments. The stand-in compares how many it got and then each one by itself.
+  const STATUS_ASKED = ['api', `repos/${REPO}/compare/main...${SHA}`, '--jq', '.status'];
+  const CHECKS_ASKED = ['api', '--paginate', `repos/${REPO}/commits/${SHA}/check-runs?filter=latest&per_page=100`];
   // It answers the two questions the step asks and no other. An empty answer prints nothing at all, not even a line.
   const GH = `#!/bin/sh
 say() { if [ -n "$1" ]; then printf '%s\\n' "$1"; fi; }
-case "$*" in
-  "api repos/${REPO}/compare/main...${SHA} --jq .status") say "$STUB_STATUS"; exit "$STUB_STATUS_EXIT" ;;
-  "api --paginate repos/${REPO}/commits/${SHA}/check-runs?filter=latest&per_page=100")
-    say "$STUB_CHECKS"; exit "$STUB_CHECKS_EXIT" ;;
-esac
+${noted('gh')}
+if ${asked(STATUS_ASKED)}; then say "$STUB_STATUS"; exit "$STUB_STATUS_EXIT"; fi
+if ${asked(CHECKS_ASKED)}; then say "$STUB_CHECKS"; exit "$STUB_CHECKS_EXIT"; fi
 exit 64
 `;
   const row = (name, conclusion) => ({ name, conclusion, started_at: '2026-01-01T00:00:00Z', check_suite: { id: 1 } });
@@ -1598,9 +1718,17 @@ exit 64
     return resolve(found.stdout.trim());
   }
 
-  /** Runs the step's script. Gives its exit status, and what it left for later steps. */
-  function runGate({ status = 'behind', statusExit = 0, checks = GREEN, checksExit = 0, breakGlass = 'false' }) {
-    const script = String(steps()[0].get('run')).replaceAll('${{ github.repository }}', REPO);
+  // The files a step writes to hand something to a later step.
+  const HANDED_ON = ['GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_OUTPUT'];
+  const NOTHING_LEFT = Object.fromEntries(HANDED_ON.map(name => [name, 'empty']));
+
+  /**
+   * Runs the step's script, or `run` in its place. Gives its exit status, for each file handed to later steps whether
+   * it is empty, and the calls of `gh` that are not listed. What a file holds is not given: a failed check would print
+   * it.
+   */
+  function runGate({ status = 'behind', statusExit = 0, checks = GREEN, checksExit = 0, breakGlass = 'false', run }) {
+    const script = String(run ?? steps()[0].get('run')).replaceAll('${{ github.repository }}', REPO);
     need(!script.includes('${{'), WORKFLOW, 'the first step has an expression this test does not fill in');
     const jq = findJq(process.env.PATH ?? '');
     const dir = mkdtempSync(join(tmpdir(), 'deploy-check-'));
@@ -1609,7 +1737,7 @@ exit 64
       chmodSync(join(dir, 'gh'), 0o755);
       symlinkSync(jq, join(dir, 'jq'));
       writeFileSync(join(dir, 'step.sh'), script);
-      const handedOn = ['GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_OUTPUT'].map(name => [name, join(dir, name)]);
+      const handedOn = HANDED_ON.map(name => [name, join(dir, name)]);
       for (const [, path] of handedOn) writeFileSync(path, '');
       // GitHub runs a step with no `shell` as `bash -e`. PATH holds the stand-in and jq only.
       const done = spawnSync('/bin/bash', ['--noprofile', '--norc', '-e', join(dir, 'step.sh')], {
@@ -1622,7 +1750,11 @@ exit 64
           STUB_STATUS: status, STUB_STATUS_EXIT: String(statusExit), STUB_CHECKS: checks, STUB_CHECKS_EXIT: String(checksExit),
         },
       });
-      return { exit: done.status, left: handedOn.map(([, path]) => readFileSync(path, 'utf8')).join('') };
+      // By what can be read, not by the size the file system gives: some files that read as text have none there.
+      const state = ([name, path]) => [name, readFileSync(path).length === 0 ? 'empty' : 'not empty'];
+      const calls = existsSync(join(dir, 'calls')) ? callsIn(readFileSync(join(dir, 'calls'), 'utf8')) : [];
+      const stray = strays(calls, [['gh', ...STATUS_ASKED], ['gh', ...CHECKS_ASKED]]);
+      return { exit: done.status, left: Object.fromEntries(handedOn.map(state)), stray };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1659,7 +1791,7 @@ exit 64
       step => { step.env = { NODE_OPTIONS: '--require ./made-up.js' }; }, 'step 8: a key not listed'],
   ])('sees %s', (_label, name, change, said) => {
     const doc = parse(source, WORKFLOW);
-    change(stepNamed(doc, 'deploy', name));
+    alter(() => change(stepNamed(doc, 'deploy', name)));
     // Only its own line is looked for: after a change of the deploy, the case above is the one that says what to do.
     expect(stepsDiff(doc.jobs.deploy.steps), STEPS_HELP).toContain(said);
   });
@@ -1696,7 +1828,42 @@ exit 64
     ['a name like a light run with no number', { checks: passedBeside('spec-tests (made-up)') }],
   ])('goes on for %s', (_label, answers) => {
     const runs = asEachRun(answers);
-    expect(runs).toEqual(runs.map(() => ({ exit: 0, left: '' })));
+    expect(runs).toEqual(runs.map(() => ({ exit: 0, left: NOTHING_LEFT, stray: [] })));
+  });
+
+  it.each(HANDED_ON)('says that %s is not empty, with no text of it', name => {
+    const run = `echo made-up-value >> "$${name}"`;
+    expect(runGate({ run })).toEqual({ exit: 0, left: { ...NOTHING_LEFT, [name]: 'not empty' }, stray: [] });
+  });
+
+  it('tells a call of gh that is not listed, also where the script stops after it', () => {
+    const run = `gh api "repos/${REPO}/compare/main...${SHA}" "--jq .status" || true\ngh '' made-up\nexit 1`;
+    // Joined, the first call is as long as the listed question about the checks, so it is told by its arguments.
+    expect(runGate({ run }).stray).toEqual([
+      'call 1: argument 2', 'call 1: argument 3', 'call 2 is not a listed call, and has an empty argument',
+    ]);
+  });
+
+  it('has a stand-in for gh that answers only when each argument comes on its own', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'deploy-stand-in-'));
+    try {
+      writeFileSync(join(dir, 'gh'), GH);
+      const env = { PATH: dir, HOME: dir, STUB_STATUS: '', STUB_STATUS_EXIT: '0', STUB_CHECKS: '', STUB_CHECKS_EXIT: '0' };
+      const exits = list => list.map(args => spawnSync('/bin/sh', [join(dir, 'gh'), ...args], { env }).status);
+      expect(exits([STATUS_ASKED, CHECKS_ASKED])).toEqual([0, 0]);
+      const [api, path, jq, field] = STATUS_ASKED;
+      const other = [
+        [api, path, `${jq} ${field}`], [api, path, `${jq} ${field}`, ''], [`${api}><${path}`, jq, field],
+        [path, api, jq, field],
+        // Joined into one, or one argument more.
+        ...[STATUS_ASKED, CHECKS_ASKED].flatMap(list => [[list.join(' ')], [...list, '']]),
+        // As many as asked, with one of them wrong.
+        ...[STATUS_ASKED, CHECKS_ASKED].flatMap(list => list.map((_, n) => list.with(n, 'made-up'))),
+      ];
+      expect(exits(other)).toEqual(other.map(() => 64));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -1752,8 +1919,8 @@ exit 64
       checks: page(row('test', 'success'), row('smoke', 'success'), row('spec-tests (12)', 'success')),
     }],
   ])('stops for %s', (_label, answers) => {
-    const exits = asEachRun(answers).map(run => run.exit);
-    expect(exits).toEqual(exits.map(() => 1));
+    const runs = asEachRun(answers);
+    expect(runs).toEqual(runs.map(() => ({ exit: 1, left: NOTHING_LEFT, stray: [] })));
   });
 
   it('says that jq is needed where there is none, and does not pass', () => {
@@ -1942,13 +2109,18 @@ describe('publishing: only a release, and one way at a time', () => {
   const PUBLISHING = /\b(npm|pnpm|yarn)(@[\w.^~-]+)?\b[^;&|\n]*?\s(stage\s+)?publish(\s|$)/;
   const publishes = run => String(run ?? '').split('\n')
     .some(line => !/^\s*(#|echo\b)/.test(line) && PUBLISHING.test(line));
-  /** Every step of every workflow that runs a publish, as `file job step`. */
-  const publishers = load => readdirSync(join(ROOT, W)).map(name => `${W}${name}`).flatMap(file => Object
-    .entries(load(file).jobs ?? {}).flatMap(([id, job]) => (job.steps ?? [])
-      .filter(step => publishes(step.run))
-      .map(step => `${file.slice(W.length)} ${id} ${step.name}`)));
   const PUBLISHERS = ['publish-contracts.yml', 'release-please.yml']
     .flatMap(file => [`${file} publish Publish with trusted publishing`, `${file} publish Publish`]);
+  /**
+   * Every step of every workflow that runs a publish, as `file job step`. One that is not listed is told by numbers: a
+   * job id and a step name are text of the file.
+   */
+  const publishers = load => readdirSync(join(ROOT, W)).map(name => `${W}${name}`).flatMap(file => Object
+    .entries(load(file).jobs ?? {}).flatMap(([id, job], j) => (job.steps ?? []).flatMap((step, s) => {
+      if (!publishes(step.run)) return [];
+      const told = `${file.slice(W.length)} ${id} ${step.name}`;
+      return [PUBLISHERS.includes(told) ? told : `${file.slice(W.length)} job ${j + 1} step ${s + 1}`];
+    })));
   const loaded = file => parse(read(file), file);
 
   it.each(Object.keys(SHAPE))('publishes %s as written here', file => {
@@ -1963,12 +2135,12 @@ describe('publishing: only a release, and one way at a time', () => {
     'cd contracts && npm publish', 'npm stage publish', 'pnpm publish', 'pnpm -r publish', 'yarn npm publish',
     'npx npm@11 publish', 'npm --prefix contracts publish',
   ])('sees a step that publishes somewhere else, with %s', command => {
-    const load = file => {
-      const doc = loaded(file);
-      if (file === RELEASE) doc.jobs.pack.steps.push({ name: 'made up', run: command });
-      return doc;
-    };
-    expect(publishers(load)).toContain('release-please.yml pack made up');
+    const doc = loaded(RELEASE);
+    alter(() => doc.jobs.pack.steps.push({ name: 'made up', run: command }));
+    const load = file => (file === RELEASE ? doc : loaded(file));
+    const at = `job ${Object.keys(doc.jobs).indexOf('pack') + 1} step ${doc.jobs.pack.steps.length}`;
+    expect(publishers(load)).toContain(`release-please.yml ${at}`);
+    expect(publishers(load).join('\n')).not.toContain('made up');
   });
 
   const named = (doc, name) => stepNamed(doc, 'publish', name);
@@ -2009,7 +2181,7 @@ describe('publishing: only a release, and one way at a time', () => {
   ])('sees %s', (_label, change) => {
     for (const file of Object.keys(SHAPE)) {
       const doc = loaded(file);
-      change(doc);
+      alter(() => change(doc));
       expect(publishingDiff(doc, file), file).not.toEqual([]);
     }
   });
@@ -2023,7 +2195,7 @@ describe('publishing: only a release, and one way at a time', () => {
     ['one more branch that starts it', doc => { doc.on.push.branches.push('made-up/**'); }],
   ])('sees %s', (_label, change) => {
     const doc = loaded(RELEASE);
-    change(doc);
+    alter(() => change(doc));
     expect(publishingDiff(doc, RELEASE)).not.toEqual([]);
   });
 
@@ -2044,21 +2216,59 @@ describe('publishing: only a release, and one way at a time', () => {
     ['another version compared before the publish', doc => { named(doc, EXPECTED).env.VERSION = '1.2.3'; }],
   ])('sees %s', (_label, change) => {
     const doc = loaded(BY_HAND);
-    change(doc);
+    alter(() => change(doc));
     expect(publishingDiff(doc, BY_HAND)).not.toEqual([]);
   });
 
   /** Where a tool is on `path`, as a shell finds it. */
-  function findTool(name) {
+  function findTool(name, file) {
     const found = spawnSync('/bin/sh', ['-c', `command -v ${name}`], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
-    need(found.status === 0 && found.stdout.trim() !== '', RELEASE, `${name} is needed to run a step here; install it`);
+    need(found.status === 0 && found.stdout.trim() !== '', file, `${name} is needed to run a step here; install it`);
     return resolve(found.stdout.trim());
   }
 
-  /** Runs a step's script with `stubs` as the only tools beside `tools`. GitHub runs it as `bash -e`. */
-  function runScript(script, { env = {}, stubs = {}, tools = [], folders = [] } = {}) {
-    need(!script.includes('${{'), RELEASE, 'a step run here has an expression this test does not fill in');
-    const found = tools.map(name => [name, findTool(name)]);
+  // A failed check prints what it compared. So the text a script printed or wrote is turned into a word written here.
+  const leftAs = text => {
+    if (text === '') return 'empty';
+    return ['released=true\n', 'released=false\n', 'version=1.2.3\n'].includes(text) ? text.trimEnd() : 'other text';
+  };
+  const saidAs = (text, line) => {
+    if (text === line) return 'that line only';
+    if (text === '') return 'nothing';
+    return text.includes(line) ? 'that line and more' : 'other text';
+  };
+
+  /**
+   * Where the calls a script made, each a program and its arguments, are not the calls of `listed`: numbers only, as an
+   * argument may hold anything the script had.
+   */
+  function callsDiff(made, listed) {
+    const found = [];
+    for (let c = 0; c < Math.max(made.length, listed.length); c += 1) {
+      if (!made[c]) found.push(`call ${c + 1} is not made`);
+      else if (!listed[c]) found.push(`call ${c + 1} is one more than listed`);
+      else if (made[c][0] !== listed[c][0]) found.push(`call ${c + 1} is of another program`);
+      else if (made[c].length !== listed[c].length) {
+        const empty = made[c].includes('') ? ', one of them empty' : '';
+        found.push(`call ${c + 1} has another number of arguments${empty}`);
+      }
+      else {
+        found.push(...made[c].flatMap((arg, n) => {
+          if (arg === listed[c][n]) return [];
+          return [`call ${c + 1}: argument ${n}${arg === '' ? ' is empty' : ''}`];
+        }));
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Runs a step's script with `stubs` as the only tools beside `tools`. GitHub runs it as `bash -e`. What it printed
+   * and what it asked are given by a function, so that a failed check of the whole result does not print them.
+   */
+  function runScript(script, { env = {}, stubs = {}, tools = [], folders = [], file = RELEASE } = {}) {
+    need(!script.includes('${{'), file, 'a step run here has an expression this test does not fill in');
+    const found = tools.map(name => [name, findTool(name, file)]);
     const dir = mkdtempSync(join(tmpdir(), 'publish-step-'));
     try {
       for (const [name, path] of found) symlinkSync(path, join(dir, name));
@@ -2073,24 +2283,26 @@ describe('publishing: only a release, and one way at a time', () => {
         cwd: dir, timeout: 20000, encoding: 'utf8',
         env: { PATH: dir, HOME: dir, GITHUB_OUTPUT: join(dir, 'output'), ...env },
       });
-      // What a stand-in was asked, one call a line.
-      const calls = readdirSync(dir).includes('calls') ? readFileSync(join(dir, 'calls'), 'utf8') : '';
-      const left = readFileSync(join(dir, 'output'), 'utf8');
-      return { exit: done.status, out: done.stdout + done.stderr, left, calls: calls.split('\n').filter(Boolean) };
+      // What a stand-in was asked.
+      const calls = readdirSync(dir).includes('calls') ? callsIn(readFileSync(join(dir, 'calls'), 'utf8')) : [];
+      const left = leftAs(readFileSync(join(dir, 'output'), 'utf8'));
+      return { exit: done.status, left, printed: () => done.stdout + done.stderr, calls: () => calls };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
 
   const say = (file, value) => runScript(String(named(loaded(file), SAY).run),
-    { env: value === undefined ? {} : { TRUSTED_PUBLISHING: value } });
+    { env: value === undefined ? {} : { TRUSTED_PUBLISHING: value }, file });
 
   describe.each(Object.keys(SHAPE))('how %s says it publishes', file => {
     it.each([[undefined, 'stored token'], ['', 'stored token'], ['false', 'stored token'], ['true', 'trusted publishing']])(
       'goes on when the variable is %j', (value, way) => {
         const run = say(file, value);
         expect(run.exit).toBe(0);
-        expect(run.out).toContain(way);
+        const text = run.printed();
+        const said = text.includes(way) ? way : text === '' ? 'nothing' : 'other text';
+        expect(said, 'how the step says it publishes').toBe(way);
       });
 
     // Made-up values. None of them may come back in what the step prints.
@@ -2100,15 +2312,27 @@ describe('publishing: only a release, and one way at a time', () => {
     ])('stops for %j, and does not print it', value => {
       const run = say(file, value);
       expect(run.exit).toBe(1);
-      expect(run.out).toBe('::error::The variable NPM_TRUSTED_PUBLISHING must be true, false or unset.\n');
+      const line = '::error::The variable NPM_TRUSTED_PUBLISHING must be true, false or unset.\n';
+      expect(saidAs(run.printed(), line)).toBe('that line only');
     });
   });
 
   const SHA = 'd'.repeat(40);
   const REPO = 'made-up/made-up';
+  // The calls the step makes, each a list of arguments.
+  const MANIFEST_ASKED = [
+    'api', '-H', 'Accept: application/vnd.github.raw+json',
+    `repos/${REPO}/contents/.release-please-manifest.json?ref=${SHA}`,
+  ];
+  const DRAFT_ASKED = ['api', `repos/${REPO}/releases/tags/contracts-v1.2.3`, '--jq', '.draft'];
+  const COMMIT_ASKED = ['api', `repos/${REPO}/commits/tags/contracts-v1.2.3`, '--jq', '.sha'];
+  const NPM_ASKED = [
+    '-sS', '--retry', '3', '-o', '/dev/null', '-w', '%{http_code}',
+    'https://registry.npmjs.org/@webeverything%2Fcontracts/1.2.3',
+  ];
   // It answers the three questions the step asks and no other. 404, 422 and 500 are answers GitHub gives with a status.
   const GH = `#!/bin/sh
-printf 'gh %s\\n' "$*" >> "$HOME/calls"
+${noted('gh')}
 answer() {
   case "$1" in
     404) echo '{"message":"Not Found"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
@@ -2118,23 +2342,22 @@ answer() {
   if [ -n "$1" ]; then printf '%s\\n' "$1"; fi
   exit 0
 }
-case "$*" in
-  "api -H Accept: application/vnd.github.raw+json repos/${REPO}/contents/.release-please-manifest.json?ref=${SHA}")
-    answer "$STUB_MANIFEST" ;;
-  "api repos/${REPO}/releases/tags/contracts-v1.2.3 --jq .draft") answer "$STUB_DRAFT" ;;
-  "api repos/${REPO}/commits/tags/contracts-v1.2.3 --jq .sha") answer "$STUB_COMMIT" ;;
-esac
+if ${asked(MANIFEST_ASKED)}; then answer "$STUB_MANIFEST"; fi
+if ${asked(DRAFT_ASKED)}; then answer "$STUB_DRAFT"; fi
+if ${asked(COMMIT_ASKED)}; then answer "$STUB_COMMIT"; fi
 exit 64
 `;
   const CURL = `#!/bin/sh
-printf 'curl %s\\n' "$*" >> "$HOME/calls"
-for last; do :; done
-[ "$last" = 'https://registry.npmjs.org/@webeverything%2Fcontracts/1.2.3' ] || exit 64
+${noted('curl')}
+if ${asked(NPM_ASKED)}; then :; else exit 64; fi
 printf '%s' "$STUB_CODE"
 exit "$STUB_CURL_EXIT"
 `;
-  const look = ({ manifest = '{"contracts":"1.2.3"}', draft = 'false', commit = SHA, code = '404', curlExit = 0 }) =>
-    runScript(String(stepNamed(loaded(RELEASE), 'release-please', CHECK).run), {
+  const LOOK_ASKS = [
+    ['gh', ...MANIFEST_ASKED], ['gh', ...DRAFT_ASKED], ['gh', ...COMMIT_ASKED], ['curl', ...NPM_ASKED],
+  ];
+  const look = ({ manifest = '{"contracts":"1.2.3"}', draft = 'false', commit = SHA, code = '404', curlExit = 0 }) => {
+    const run = runScript(String(stepNamed(loaded(RELEASE), 'release-please', CHECK).run), {
       env: {
         GITHUB_REPOSITORY: REPO, GITHUB_SHA: SHA, STUB_MANIFEST: manifest, STUB_DRAFT: draft, STUB_COMMIT: commit,
         STUB_CODE: code, STUB_CURL_EXIT: String(curlExit),
@@ -2142,19 +2365,48 @@ exit "$STUB_CURL_EXIT"
       stubs: { gh: GH, curl: CURL },
       tools: ['jq', 'grep', 'cat'],
     });
+    return { exit: run.exit, left: run.left, stray: strays(run.calls(), LOOK_ASKS), calls: run.calls };
+  };
 
   it('reports a release of this commit that is not on npm yet', () => {
-    expect(look({})).toMatchObject({ exit: 0, left: 'released=true\n' });
+    expect(look({})).toMatchObject({ exit: 0, left: 'released=true', stray: [] });
   });
 
   // The step holds a token that may write. Every call it makes is written here, so one more is seen.
   it('asks these four things and no other', () => {
-    expect(look({}).calls).toEqual([
-      `gh api -H Accept: application/vnd.github.raw+json repos/${REPO}/contents/.release-please-manifest.json?ref=${SHA}`,
-      `gh api repos/${REPO}/releases/tags/contracts-v1.2.3 --jq .draft`,
-      `gh api repos/${REPO}/commits/tags/contracts-v1.2.3 --jq .sha`,
-      'curl -sS --retry 3 -o /dev/null -w %{http_code} https://registry.npmjs.org/@webeverything%2Fcontracts/1.2.3',
+    expect(callsDiff(look({}).calls(), LOOK_ASKS)).toEqual([]);
+  });
+
+  it('has stand-ins that answer only when each argument comes on its own', () => {
+    const lists = [MANIFEST_ASKED, DRAFT_ASKED, COMMIT_ASKED, NPM_ASKED];
+    const stubs = [GH, GH, GH, CURL];
+    const env = { STUB_MANIFEST: 'x', STUB_DRAFT: 'x', STUB_COMMIT: 'x', STUB_CODE: 'x', STUB_CURL_EXIT: '0' };
+    lists.forEach((list, c) => {
+      const exit = args => runScript(`./stand-in ${args.map(arg => `'${arg}'`).join(' ')}`,
+        { env, stubs: { 'stand-in': stubs[c] } }).exit;
+      expect(exit(list), `call ${c + 1}`).toBe(0);
+      const other = [
+        [list.join(' ')], [...list, ''], [`${list[0]} ${list[1]}`, ...list.slice(2), ''],
+        ...list.map((_, n) => list.with(n, 'made-up')),
+      ];
+      expect(other.map(exit), `call ${c + 1}`).toEqual(other.map(() => 64));
+    });
+  });
+
+  it('tells a call that is not as listed by numbers, with no text of it', () => {
+    const listed = [['gh', 'a', 'b'], ['curl', 'c']];
+    expect(callsDiff([['gh', 'a b'], ['curl', 'made-up'], ['made-up']], listed)).toEqual([
+      'call 1 has another number of arguments', 'call 2: argument 1', 'call 3 is one more than listed',
     ]);
+    expect(callsDiff([['made-up', 'a', 'b']], listed)).toEqual(['call 1 is of another program', 'call 2 is not made']);
+    expect(callsDiff([['gh', 'a', ''], ['curl', 'c']], listed)).toEqual(['call 1: argument 2 is empty']);
+  });
+
+  it.each([
+    ['text with no end', 'made-up'], ['text with no end after a call', 'gh\x000\x00made-up'],
+    ['a call with arguments missing', 'gh\x002\x00a\x00'], ['a count that is no number', 'gh\x00made-up\x00'],
+  ])('does not pass over %s where the calls are written', (_label, text) => {
+    expect(callsIn(text).at(-1)).toEqual(['not a whole call']);
   });
 
   it.each(Object.keys(SHAPE))('%s passes on the packed file that was made, and no other', file => {
@@ -2164,7 +2416,7 @@ exit "$STUB_CURL_EXIT"
       try {
         mkdirSync(join(temp, 'pack'));
         writeFileSync(join(temp, 'pack', 'package.tgz'), 'made up\n');
-        return runScript(script, { env: { RUNNER_TEMP: temp, EXPECTED: expected }, tools: ['sha256sum'] }).exit;
+        return runScript(script, { env: { RUNNER_TEMP: temp, EXPECTED: expected }, tools: ['sha256sum'], file }).exit;
       } finally {
         rmSync(temp, { recursive: true, force: true });
       }
@@ -2198,7 +2450,10 @@ exit "$STUB_CURL_EXIT"
     return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
   }
 
-  /** Runs the step of `file` on a packed file with these entries. */
+  /**
+   * Runs the step of `file` on a packed file with these entries. Gives names the test wrote, `?` for another, and for
+   * the printed text and the package.json a word of the test.
+   */
   function onPacked(file, entries, version = '1.2.3') {
     const temp = mkdtempSync(join(tmpdir(), 'expected-package-'));
     const packed = join(temp, 'pack', 'package.tgz');
@@ -2208,17 +2463,23 @@ exit "$STUB_CURL_EXIT"
       writeFileSync(packed, packedOf(entries));
       // `gzip` is what `tar` starts to read or write the file, where it does not do that itself.
       const run = runScript(String(named(loaded(file), EXPECTED).run),
-        { env: { RUNNER_TEMP: temp, VERSION: version }, tools: ['tar', 'gzip', 'grep', 'mkdir', 'jq'] });
+        { env: { RUNNER_TEMP: temp, VERSION: version }, tools: ['tar', 'gzip', 'grep', 'mkdir', 'jq'], file });
       // What the file holds afterwards, folders left out, and the package.json in it.
-      const holds = tar(['-tzf', packed]).split('\n').filter(name => name && !name.endsWith('/')).sort();
-      return { exit: run.exit, out: run.out, holds, manifest: tar(['-xzOf', packed, MANIFEST]) };
+      const written = entries.map(([name]) => name);
+      const holds = tar(['-tzf', packed]).split('\n').filter(name => name && !name.endsWith('/'))
+        .map(name => (written.includes(name) ? name : '?')).sort();
+      const made = entries.find(([name]) => name === MANIFEST)?.[1];
+      const got = tar(['-xzOf', packed, MANIFEST]);
+      const manifest = got === '' ? 'empty' : got === made ? 'as made' : 'other text';
+      return { exit: run.exit, said: saidAs(run.printed(), REFUSED), holds, manifest };
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
   }
 
+  const REFUSED = '::error::The packed package does not have the name, version and publish settings that are expected.\n';
+
   describe.each(Object.keys(SHAPE))('the packed package %s expects', file => {
-    const refused = '::error::The packed package does not have the name, version and publish settings that are expected.\n';
     const good = [MANIFEST, manifestOf({})];
 
     it.each([
@@ -2228,12 +2489,13 @@ exit "$STUB_CURL_EXIT"
       ['a pre-release, also when that is the release', { version: '1.2.3-rc.0' }, '1.2.3-rc.0'],
       ['an empty version and no release version', { version: '' }, ''],
     ])('is not one with %s', (_label, change, version) => {
-      expect(onPacked(file, [[MANIFEST, manifestOf(change)]], version)).toMatchObject({ exit: 1, out: refused });
+      expect(onPacked(file, [[MANIFEST, manifestOf(change)]], version))
+        .toMatchObject({ exit: 1, said: 'that line only' });
     });
 
     it('is passed on', () => {
       expect(onPacked(file, [good, ['package/a.ts']]))
-        .toMatchObject({ exit: 0, holds: ['package/a.ts', MANIFEST], manifest: manifestOf({}) });
+        .toMatchObject({ exit: 0, holds: ['package/a.ts', MANIFEST], manifest: 'as made' });
     });
 
     it('is made again with each entry once', () => {
@@ -2248,7 +2510,7 @@ exit "$STUB_CURL_EXIT"
       ['no publish settings', { publishConfig: undefined }],
       ['another name', { name: 'made_up_name=made-up-first-line\nmade-up-second-line' }],
     ])('is not one with %s', (_label, change) => {
-      expect(onPacked(file, [[MANIFEST, manifestOf(change)]])).toMatchObject({ exit: 1, out: refused });
+      expect(onPacked(file, [[MANIFEST, manifestOf(change)]])).toMatchObject({ exit: 1, said: 'that line only' });
     });
 
     it.each([
@@ -2256,7 +2518,7 @@ exit "$STUB_CURL_EXIT"
       ['a package.json that is not JSON', BLANKS],
       ['a package.json that is cut short', '{"name":"made-up-value-cut-sho'],
     ])('is not one with %s', (_label, manifest) => {
-      expect(onPacked(file, [[MANIFEST, manifest]])).toMatchObject({ exit: 1, out: refused });
+      expect(onPacked(file, [[MANIFEST, manifest]])).toMatchObject({ exit: 1, said: 'that line only' });
     });
 
     it.each([
@@ -2272,7 +2534,8 @@ exit "$STUB_CURL_EXIT"
       ['no package.json', [['package/a.ts']]],
     ])('is not one with %s', (_label, entries) => {
       const run = onPacked(file, entries);
-      expect(run).toMatchObject({ exit: 1, out: expect.stringContaining(refused) });
+      expect(run.exit).toBe(1);
+      expect(run.said).toMatch(/^that line/);
     });
   });
 
@@ -2284,7 +2547,7 @@ exit "$STUB_CURL_EXIT"
       return runScript(String(packStep(loaded(file), PACK).run), {
         env: { RUNNER_TEMP: temp, VERSION: version, STUB_PACKED: join(temp, 'made.tgz'), GITHUB_OUTPUT: join(temp, 'out') },
         stubs: { npm: '#!/bin/sh\ncp "$STUB_PACKED" "$3/made-up.tgz"\n', node: '#!/bin/sh\nexit 0\n' },
-        tools: ['cp', 'mv', 'mkdir', 'tar', 'gzip', 'jq', 'sha256sum'], folders: ['contracts'],
+        tools: ['cp', 'mv', 'mkdir', 'tar', 'gzip', 'jq', 'sha256sum'], folders: ['contracts'], file,
       });
     } finally {
       rmSync(temp, { recursive: true, force: true });
@@ -2304,28 +2567,35 @@ exit "$STUB_CURL_EXIT"
       ['a pre-release, also when that is the release', { version: '1.2.3-rc.0' }, '1.2.3-rc.0'],
       ['no release version', { version: '' }, ''],
     ])('stops at %s', (_label, change, version) => {
-      expect(packWith(file, change, version))
-        .toMatchObject({ exit: 1, out: '::error::The packed package does not have the name and version of the release.\n' });
+      const run = packWith(file, change, version);
+      expect(run.exit).toBe(1);
+      const line = '::error::The packed package does not have the name and version of the release.\n';
+      expect(saidAs(run.printed(), line)).toBe('that line only');
     });
   });
+
+  // The calls of the step that says the version. The second one only where a tag has to be on this commit.
+  const MANIFEST_CALL = ['gh', ...MANIFEST_ASKED];
+  const TAG_CALL = ['gh', ...COMMIT_ASKED];
 
   /** Runs the step that says the version, in `file`. Every call it makes to GitHub is kept. */
   function which(file, { manifest = '{"contracts":"1.2.3"}', commit = SHA, event = 'push', ref = 'contracts-v1.2.3', dry = 'false' } = {}) {
     const job = file === RELEASE ? 'release-please' : 'expected';
-    return runScript(String(stepNamed(loaded(file), job, WHICH).run), {
+    const run = runScript(String(stepNamed(loaded(file), job, WHICH).run), {
       env: {
         GITHUB_REPOSITORY: REPO, GITHUB_SHA: SHA, GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: ref, DRY_RUN: dry,
         STUB_MANIFEST: manifest, STUB_COMMIT: commit,
       },
-      stubs: { gh: GH }, tools: ['jq', 'cat'],
+      stubs: { gh: GH }, tools: ['jq', 'cat'], file,
     });
+    return { ...run, stray: strays(run.calls(), [MANIFEST_CALL, TAG_CALL]) };
   }
-  const MANIFEST_CALL = `gh api -H Accept: application/vnd.github.raw+json repos/${REPO}/contents/.release-please-manifest.json?ref=${SHA}`;
-  const TAG_CALL = `gh api repos/${REPO}/commits/tags/contracts-v1.2.3 --jq .sha`;
 
   describe.each(Object.keys(SHAPE))('the version %s releases', file => {
     it('is the one of the manifest at this commit, with its tag on this commit', () => {
-      expect(which(file)).toMatchObject({ exit: 0, left: 'version=1.2.3\n', calls: [MANIFEST_CALL, TAG_CALL] });
+      const run = which(file);
+      expect(run).toMatchObject({ exit: 0, left: 'version=1.2.3' });
+      expect(callsDiff(run.calls(), [MANIFEST_CALL, TAG_CALL])).toEqual([]);
     });
 
     it.each([
@@ -2340,22 +2610,30 @@ exit "$STUB_CURL_EXIT"
       ['GitHub fails', { commit: '500' }],
     ])('is not said when %s', (_label, answers) => {
       const run = which(file, answers);
-      expect(run.exit).toBe(1);
-      expect(run.left).toBe('');
-      expect(run.out).not.toContain('made-up-value');
+      expect(run).toMatchObject({ exit: 1, left: 'empty', stray: [] });
+      expect(run.printed().includes('made-up-value'), 'text of the answer is printed').toBe(false);
     });
   });
 
   it.each(Object.keys(SHAPE))('%s says what to do about a pre-release and about a tag on another commit', file => {
-    expect(which(file, { manifest: '{"contracts":"1.2.3-rc.0"}' }).out).toContain('pre-releases are not published');
-    expect(which(file, { commit: 'e'.repeat(40) }).out).toContain('Run the tagged commit\'s run again.');
+    const preRelease = which(file, { manifest: '{"contracts":"1.2.3-rc.0"}' });
+    expect(preRelease).toMatchObject({ exit: 1, stray: [] });
+    expect(saidAs(preRelease.printed(), 'pre-releases are not published')).toBe('that line and more');
+    const otherCommit = which(file, { commit: 'e'.repeat(40) });
+    expect(otherCommit).toMatchObject({ exit: 1, stray: [] });
+    expect(saidAs(otherCommit.printed(), 'Run the tagged commit\'s run again.')).toBe('that line and more');
   });
 
-  /** A registry that answers one address: it writes the answer where `-o` says and prints the status. */
+  // The one call of the step that looks at the latest version. The shell of the stand-in fills in the folder.
+  const NEWEST_ASKED = [
+    '-sS', '--retry', '3', '-o', '$RUNNER_TEMP/registry.json', '-w', '%{http_code}',
+    'https://registry.npmjs.org/@webeverything%2Fcontracts',
+  ];
+  /** A registry that answers this call and no other: it writes the answer into the file and prints the status. */
   const REGISTRY = `#!/bin/sh
-while [ $# -gt 1 ]; do if [ "$1" = -o ]; then out=$2; shift; fi; shift; done
-[ "$1" = 'https://registry.npmjs.org/@webeverything%2Fcontracts' ] || exit 64
-printf '%s' "$STUB_ANSWER" > "$out"
+${noted('curl')}
+if ${asked(NEWEST_ASKED)}; then :; else exit 64; fi
+printf '%s' "$STUB_ANSWER" > "$RUNNER_TEMP/registry.json"
 printf '%s' "$STUB_CODE"
 exit "$STUB_CURL_EXIT"
 `;
@@ -2363,10 +2641,12 @@ exit "$STUB_CURL_EXIT"
   function newest(file, { answer = latest('1.2.2'), code = '200', curlExit = 0, version = '1.2.3' } = {}) {
     const temp = mkdtempSync(join(tmpdir(), 'registry-'));
     try {
-      return runScript(String(named(loaded(file), NEWEST).run), {
+      const run = runScript(String(named(loaded(file), NEWEST).run), {
         env: { RUNNER_TEMP: temp, VERSION: version, STUB_ANSWER: answer, STUB_CODE: code, STUB_CURL_EXIT: String(curlExit) },
-        stubs: { curl: REGISTRY }, tools: ['jq'],
+        stubs: { curl: REGISTRY }, tools: ['jq'], file,
       });
+      const listed = [['curl', ...NEWEST_ASKED.map(arg => arg.replace('$RUNNER_TEMP', () => temp))]];
+      return { ...run, wrongCalls: callsDiff(run.calls(), listed) };
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -2380,7 +2660,7 @@ exit "$STUB_CURL_EXIT"
       ['the numbers are compared as numbers', { answer: latest('1.9.0'), version: '1.10.0' }],
       ['nothing is published yet', { code: '404', answer: '{"error":"Not found"}' }],
     ])('goes on when %s', (_label, answers) => {
-      expect(newest(file, answers)).toMatchObject({ exit: 0 });
+      expect(newest(file, answers)).toMatchObject({ exit: 0, wrongCalls: [] });
     });
 
     it.each([
@@ -2388,7 +2668,9 @@ exit "$STUB_CURL_EXIT"
       ['the latest is a newer major', { answer: latest('2.0.0') }],
       ['the latest is a test version of a newer one', { answer: latest('1.2.4-rc.0') }],
     ])('stops, and says that an older line is not published here, when %s', (_label, answers) => {
-      expect(newest(file, answers)).toMatchObject({ exit: 1, out: expect.stringContaining('A fix of an older line is not published') });
+      const run = newest(file, answers);
+      expect(run).toMatchObject({ exit: 1, wrongCalls: [] });
+      expect(saidAs(run.printed(), 'A fix of an older line is not published')).toBe('that line and more');
     });
 
     it.each([
@@ -2405,8 +2687,9 @@ exit "$STUB_CURL_EXIT"
       ['not found has another body', { code: '404', answer: '{}' }],
     ])('stops, and says that it cannot be read, when %s', (_label, answers) => {
       const run = newest(file, answers);
-      expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('cannot be read. Run this job again.') });
-      expect(run.out).not.toContain('made-up-value');
+      expect(run).toMatchObject({ exit: 1, wrongCalls: [] });
+      expect(saidAs(run.printed(), 'cannot be read. Run this job again.')).toBe('that line and more');
+      expect(run.printed().includes('made-up-value'), 'text of the answer is printed').toBe(false);
     });
 
     it.each([
@@ -2414,19 +2697,24 @@ exit "$STUB_CURL_EXIT"
       ['the registry is not reached', { code: '000', curlExit: 7 }],
       ['the request fails after a status', { code: '200', curlExit: 18 }],
     ])('stops, and says that the registry did not answer, when %s', (_label, answers) => {
-      expect(newest(file, answers)).toMatchObject({ exit: 1, out: expect.stringContaining('did not say what it has') });
+      const run = newest(file, answers);
+      expect(run).toMatchObject({ exit: 1, wrongCalls: [] });
+      expect(saidAs(run.printed(), 'did not say what it has')).toBe('that line and more');
     });
   });
 
   it('refuses a pushed tag of another version than the manifest has', () => {
-    expect(which(BY_HAND, { ref: 'contracts-v1.2.4' })).toMatchObject({ exit: 1, left: '' });
+    expect(which(BY_HAND, { ref: 'contracts-v1.2.4' })).toMatchObject({ exit: 1, left: 'empty', stray: [] });
   });
 
   it('asks no tag of a dry run by hand, and asks it of a publish by hand', () => {
     const byHand = { event: 'workflow_dispatch', ref: 'main', commit: 'e'.repeat(40) };
-    expect(which(BY_HAND, { ...byHand, dry: 'true' }))
-      .toMatchObject({ exit: 0, left: 'version=1.2.3\n', calls: [MANIFEST_CALL] });
-    expect(which(BY_HAND, byHand)).toMatchObject({ exit: 1, left: '' });
+    const dryRun = which(BY_HAND, { ...byHand, dry: 'true' });
+    expect(dryRun).toMatchObject({ exit: 0, left: 'version=1.2.3' });
+    expect(callsDiff(dryRun.calls(), [MANIFEST_CALL])).toEqual([]);
+    const publish = which(BY_HAND, byHand);
+    expect(publish).toMatchObject({ exit: 1, left: 'empty' });
+    expect(callsDiff(publish.calls(), [MANIFEST_CALL, TAG_CALL])).toEqual([]);
   });
 
   const CHECKER = 'scripts/ci/check-packed-package.mjs';
@@ -2437,7 +2725,13 @@ exit "$STUB_CURL_EXIT"
     'dist/c.d.ts': 'export type C = string;\n',
   };
 
-  /** Writes a made-up package and runs the check on it. */
+  // What the check says when it refuses, as far as a sample here looks for it.
+  const REASONS = [
+    'is not in a form Node takes', 'imports by a computed name: "b.js"',
+    'cannot be read as source: "b.JS"', 'cannot be read as source: "b.ts"',
+  ];
+
+  /** Writes a made-up package and runs the check on it. `why`: those of REASONS that it printed. */
   function checkPacked(files) {
     const dir = mkdtempSync(join(tmpdir(), 'packed-package-'));
     try {
@@ -2449,7 +2743,8 @@ exit "$STUB_CURL_EXIT"
         if (!name.endsWith('/')) writeFileSync(join(root, name), text);
       }
       const done = spawnSync(process.execPath, [join(ROOT, CHECKER), root], { encoding: 'utf8', timeout: 20000 });
-      return { exit: done.status, out: done.stdout + done.stderr };
+      const text = done.stdout + done.stderr;
+      return { exit: done.status, why: REASONS.filter(line => text.includes(line)), printed: () => text };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2567,7 +2862,7 @@ exit "$STUB_CURL_EXIT"
     ['new URL', 'const a = new URL(name, import.meta.url);'],
   ])('refuses a computed name in %s', (_label, text) => {
     const run = checkPacked(plus('b.js', text, A));
-    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('imports by a computed name: "b.js"') });
+    expect(run).toMatchObject({ exit: 1, why: expect.arrayContaining(['imports by a computed name: "b.js"']) });
   });
 
   const manifested = (change, others = {}) => ({ ...withManifest(change), ...others });
@@ -2582,7 +2877,7 @@ exit "$STUB_CURL_EXIT"
     ['a subpath under a condition', { './a': { import: { './b': './x.js' } } }],
   ])('refuses `exports` with %s', (_label, exports) => {
     const run = checkPacked(manifested({ exports }, A));
-    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+    expect(run).toMatchObject({ exit: 1, why: expect.arrayContaining(['is not in a form Node takes']) });
   });
 
   it('refuses `imports` with a target that steps back', () => {
@@ -2615,7 +2910,7 @@ exit "$STUB_CURL_EXIT"
 
   it('refuses a source ending written in capitals', () => {
     const run = checkPacked(plus('b.JS', ''));
-    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('cannot be read as source: "b.JS"') });
+    expect(run).toMatchObject({ exit: 1, why: expect.arrayContaining(['cannot be read as source: "b.JS"']) });
   });
 
   it.each([
@@ -2666,7 +2961,7 @@ exit "$STUB_CURL_EXIT"
     ['a list without subpaths that loads for nobody', [{ made: './x.js' }]],
   ])('refuses `exports` with %s', (_label, exports) => {
     const run = checkPacked(manifested({ exports }, A));
-    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+    expect(run).toMatchObject({ exit: 1, why: expect.arrayContaining(['is not in a form Node takes']) });
   });
 
   it.each([
@@ -2717,13 +3012,13 @@ exit "$STUB_CURL_EXIT"
     const made = key => manifested({ exports: './x.js', imports: { [key]: './x.js' } }, A);
     for (const key of ['#', '#/', '#/a', '#/*']) {
       expect(checkPacked(made(key)), key)
-        .toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+        .toMatchObject({ exit: 1, why: expect.arrayContaining(['is not in a form Node takes']) });
     }
     for (const key of ['#a', '#a/b', '#*']) expect(checkPacked(made(key)), key).toMatchObject({ exit: 0 });
   });
 
   const imported = (key, target, more = {}) => manifested({ exports: './x.js', imports: { [key]: target } }, { ...A, ...more });
-  const NOT_A_FORM = { exit: 1, out: expect.stringContaining('is not in a form Node takes') };
+  const NOT_A_FORM = { exit: 1, why: expect.arrayContaining(['is not in a form Node takes']) };
 
   it('refuses an `imports` key that ends in `/`', () => {
     for (const key of ['#a/', '#a//', '#a/*/']) expect(checkPacked(imported(key, './x.js')), key).toMatchObject(NOT_A_FORM);
@@ -2871,7 +3166,7 @@ exit "$STUB_CURL_EXIT"
     for (const key of ['0', '42', '1.5', '4294967294']) {
       const exports = { './a': { [key]: './x.js', default: './x.js' } };
       expect(checkPacked(manifested({ exports }, A)), key)
-        .toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+        .toMatchObject({ exit: 1, why: expect.arrayContaining(['is not in a form Node takes']) });
     }
     for (const key of ['01', '-1', '1.0', '4294967295', 'node20']) {
       const exports = { './a': { [key]: './x.js', default: './x.js' } };
@@ -2881,13 +3176,13 @@ exit "$STUB_CURL_EXIT"
 
   it('refuses a number as a condition key in `imports`, as Node does', () => {
     const made = key => manifested({ exports: './x.js', imports: { '#a': { default: { [key]: './x.js', default: './x.js' } } } }, A);
-    expect(checkPacked(made('0'))).toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+    expect(checkPacked(made('0'))).toMatchObject({ exit: 1, why: expect.arrayContaining(['is not in a form Node takes']) });
     expect(checkPacked(made('01'))).toMatchObject({ exit: 0 });
   });
 
   it('refuses a file the parser cannot read', () => {
     const run = checkPacked(plus('b.ts', 'const = ;'));
-    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('cannot be read as source: "b.ts"') });
+    expect(run).toMatchObject({ exit: 1, why: expect.arrayContaining(['cannot be read as source: "b.ts"']) });
   });
 
   it.each([
@@ -2928,7 +3223,7 @@ exit "$STUB_CURL_EXIT"
     ]) {
       const run = checkPacked(files);
       expect(run.exit).toBe(1);
-      expect(run.out).not.toMatch(/made[ _-]up/);
+      expect(/made[ _-]up/.test(run.printed()), 'text from inside a file is printed').toBe(false);
     }
   });
 
@@ -2939,7 +3234,7 @@ exit "$STUB_CURL_EXIT"
     ['the tag is answered with not found', { commit: '404' }],
     ['the version is on npm already, as in a second run', { code: '200' }],
   ])('reports nothing when %s', (_label, answers) => {
-    expect(look(answers)).toMatchObject({ exit: 0, left: 'released=false\n' });
+    expect(look(answers)).toMatchObject({ exit: 0, left: 'released=false', stray: [] });
   });
 
   it.each([
@@ -2955,6 +3250,7 @@ exit "$STUB_CURL_EXIT"
   ])('stops, and reports nothing, when %s', (_label, answers) => {
     const run = look(answers);
     expect(run.exit).not.toBe(0);
-    expect(run.left).toBe('');
+    expect(run.left).toBe('empty');
+    expect(run.stray).toEqual([]);
   });
 });
