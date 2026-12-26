@@ -1516,8 +1516,8 @@ async function executeRemote({ warningSink, argv, cwd = process.cwd(), env = pro
     if(!onWarning){record();return;}
     try {
       const done=onWarning(reason,detail);
-      // What `then` returns is the callback's own too, so it is watched as well as the handler.
-      if(typeof done?.then==='function')Promise.resolve(done.then(undefined,failed)).catch(failed);
+      // Supply both handlers for thenables, and watch the promise returned by `then`.
+      if(typeof done?.then==='function')Promise.resolve(done.then(()=>{},failed)).catch(failed);
     } catch(error) {failed(error);}
   };
   const fallback = (reason, detail) => ({ mode: 'not-started', terminated: true, reason, detail });

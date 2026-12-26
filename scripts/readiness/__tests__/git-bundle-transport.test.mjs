@@ -962,6 +962,22 @@ describe('what the client prints and saves about a refusal or a warning', () => 
     expect(sent.logged.join('')).not.toContain(mark);
   });
 
+  it.each(['synchronous', 'microtask'])('a warning callback may return a %s resolving thenable', async timing => {
+    const resolved = vi.fn(), warningSink = vi.fn(), transport = vi.fn(answering);
+    const onWarning = vi.fn(() => ({ then(resolve) {
+      const finish = () => { resolve(); resolved(); };
+      if (timing === 'microtask') queueMicrotask(finish);
+      else finish();
+    } }));
+    const sent = await warned('note.md', { warningSink, onWarning, exec: transport });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(onWarning).toHaveBeenCalledWith('credential-warn', 'note.md: high-entropy-key');
+    expect(resolved).toHaveBeenCalledTimes(onWarning.mock.calls.length);
+    expect(warningSink).not.toHaveBeenCalled();
+    expect(sent.logged.join('')).not.toContain('onWarning callback failed');
+    expect(transport.mock.calls.some(([call]) => call.file === 'ssh' && call.args.at(-1).split(' ').at(-1) === 'run')).toBe(true);
+  });
+
   it('a warning callback may return a value that is no promise', async () => {
     const warningSink = vi.fn(), onWarning = vi.fn(() => ({ then: 1 }));
     await warned('note.md', { warningSink, onWarning });
