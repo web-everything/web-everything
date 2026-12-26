@@ -26,11 +26,14 @@
  * failing-by-design test in renderStrategy.crossStrategy.test.ts.
  *
  * ## POC scope (documented limitations)
- *  - Pattern-based (no full JS/JSX parser), like `jsxToHtml`. Targets the canonical shapes above.
+ *  - `lower` is pattern-based, like `jsxToHtml`, and targets the canonical shapes above. `lift` reads the source once, tag by
+ *    tag, and every value with a small reader of JavaScript (`readExpression`). What that reader doesn't know stays as it is,
+ *    with a diagnostic. A real parser would come along into every page that uses the renderer.
+ *  - `{COND && BODY}` shows a COND that is `0` or `NaN`, which the directive doesn't. Both spellings are the correspondence above.
  *  - `.map` / `&&` bodies are single elements (possibly nested); comma/await/complex expressions
  *    in the iterable or condition are out of scope.
  *  - Interpolation is converted in TEXT position (`>{x}<`); attribute expressions (`class={x}`)
- *    are out of scope (kept verbatim).
+ *    are out of scope (kept verbatim; `title="{{x}}"` is kept with a diagnostic).
  *  - The explicit `item="A"` alias on the declarative side is this compiler's reversible canonical;
  *    reconciling it with the For-Each block's item-relative `data-bind` form is a follow-up (#078 notes).
  */
@@ -58,6 +61,308 @@ function unwrapParens(s: string): string {
   const t = s.trim();
   if (t.startsWith('(') && t.endsWith(')')) return t.slice(1, -1).trim();
   return t;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// JavaScript: one reader for both directions
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** One step of a path, and a path: the Web Expressions protocol, "One Place, One Value". */
+const STEP = /^[A-Za-z0-9_-]+$/;
+const ONE_PATH = /^@?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
+/** The older spelling also takes `$`, as `lower` writes it. */
+const OLDER_PATH = /^@?[\w$-]+(?:\.[\w$-]+)*$/;
+/** A name that JavaScript takes for a variable, or after a dot. */
+const NAME = /^[A-Za-z_$][\w$]*$/;
+/** Names that JavaScript keeps for itself, so no row can have one of them. */
+const RESERVED = new Set(('arguments await break case catch class const continue debugger default delete do else enum eval export extends false '
+  + 'finally for function if implements import in instanceof interface let new null package private protected public return static super '
+  + 'switch this throw true try typeof var void while with yield').split(' '));
+/** Those of them that are a value all the same. */
+const VALUES = new Set(['arguments', 'eval', 'false', 'null', 'this', 'true']);
+/** And those that are one together with the step after them. */
+const WITH_STEP = /^(?:import\.meta|new\.target|super\.[^.]+)(?:\.|$)/;
+
+/** Only the white space of HTML may stand around a path. */
+const trimmed = (text: string): string => {
+  let [from, to] = [0, text.length];
+  while (from < to && '\t\n\f\r '.includes(text[from])) from++;
+  while (from < to && '\t\n\f\r '.includes(text[to - 1])) to--;
+  return text.slice(from, to);
+};
+
+/** The steps after the first, as JavaScript reads them; `later` is the dot from the second step on. */
+const jsSteps = (steps: string[], later: '.' | '?.'): string =>
+  steps.map((step, at) => {
+    const dot = at ? later : '.';
+    return NAME.test(step) ? `${dot}${step}` : `${dot === '.' ? '' : dot}[${JSON.stringify(step)}]`;
+  }).join('');
+
+/**
+ * A path as JavaScript reads it: `@state.title` → `state.title`, `user.first-name` → `user["first-name"]`.
+ * `null` means that JavaScript can't read it: it is no path, or starts with no JavaScript name or with a word that JavaScript
+ * keeps for itself.
+ */
+function jsPath(text: string): string | null {
+  if (!OLDER_PATH.test(text)) return null;
+  const [name, ...steps] = text.replace(/^@/, '').split('.');
+  return NAME.test(name) && (!RESERVED.has(name) || VALUES.has(name) || WITH_STEP.test(text)) ? name + jsSteps(steps, '.') : null;
+}
+
+/** A number as JavaScript writes it, without a sign. One with a leading zero, such as `010`, is none: strict code refuses it. */
+const NUMBER = /0[xX][\da-fA-F](?:_?[\da-fA-F])*n?|0[bB][01](?:_?[01])*n?|0[oO][0-7](?:_?[0-7])*n?|(?:0|[1-9](?:_?\d)*)(?:n|(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)|\.\d(?:_?\d)*(?:[eE][+-]?\d(?:_?\d)*)?/y;
+const WORD = /[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*/uy;
+/** What may not follow a number at once, and what says that a word goes on. */
+const WORD_GOES_ON = /[\p{ID_Continue}$\\]/uy;
+const ESCAPE = String.raw`\\(?:u[\da-fA-F]{4}|u\{0*(?:10|[\da-fA-F])?[\da-fA-F]{1,4}\}|x[\da-fA-F]{2}|0(?!\d)|\r\n|[^ux\d])`;
+const STRING = new RegExp(String.raw`'(?:[^'\\\r\n]|${ESCAPE})*'|"(?:[^"\\\r\n]|${ESCAPE})*"`, 'y');
+const TEMPLATE_TEXT = new RegExp(String.raw`(?:[^\\$` + '`' + String.raw`]|\$(?!\{)|${ESCAPE})*`, 'y');
+const SPACE = /\s*/y;
+/** The operators between two values. `|` is not one of them, in a template it begins a filter; nor is `&`, which begins a character of HTML. */
+const BETWEEN = /&&|\|\||\?\?|[=!]==?|<<|>>>?|<=|>=|[<>%^*/+-]/y;
+const WORDS_BETWEEN = new Set(['in', 'instanceof']);
+/** A path after an `@`, inside of an expression. */
+const CONTEXT = /@[\w$-]+(?:\.[\w$-]+)*/y;
+
+const matchAt = (pattern: RegExp, text: string, at: number): string | undefined => {
+  pattern.lastIndex = at;
+  return pattern.exec(text)?.[0];
+};
+
+/** The number that stands here, if one does and nothing goes on after it. */
+const numberAt = (text: string, at: number): string | undefined => {
+  const number = matchAt(NUMBER, text, at);
+  return number && matchAt(WORD_GOES_ON, text, at + number.length) === undefined ? number : undefined;
+};
+
+/** Whether the whole text is one number, with a sign or without. */
+const isNumber = (text: string): boolean => {
+  const at = /^[+-]/.test(text) ? 1 : 0;
+  return at + (numberAt(text, at)?.length ?? NaN) === text.length;
+};
+
+/** An expression as JavaScript. `loose` says that an operator in it binds less than `&&` does. */
+interface Expression { js: string; loose: boolean }
+
+/** Brackets in more brackets than these are not read: each level takes room on the stack. */
+const DEEPEST_BRACKETS = 100;
+
+/**
+ * Reads a text that is one expression. It gives `null` for all that it doesn't know: assignments,
+ * `++` and `--`, `**`, `|`, `&`, functions with a body in braces, regular expressions, comments, tagged templates. So what it gives is always
+ * JavaScript, and what it doesn't give may be. A path such as `@user.name` in it is written as JavaScript reads it.
+ */
+function readExpression(text: string): Expression | null {
+  let at = 0;
+  let depth = 0;
+  let js = '';
+  let copied = 0;
+  const FAIL = new Error('not read');
+  const fail = (): never => { throw FAIL; };
+  const skip = () => { at += matchAt(SPACE, text, at)!.length; };
+  /** Takes this sign, if it comes next. */
+  const takes = (sign: string): boolean => {
+    skip();
+    if (!text.startsWith(sign, at)) return false;
+    at += sign.length;
+    return true;
+  };
+  const needs = (sign: string) => { if (!takes(sign)) fail(); };
+  const word = (): string | undefined => {
+    skip();
+    const found = matchAt(WORD, text, at);
+    if (found === undefined || text[at + found.length] === '\\') return undefined;
+    at += found.length;
+    return found;
+  };
+  /** All up to the sign that ends it, with a comma between each two; one may stand at the end too. */
+  const list = (end: string, one: () => void) => {
+    while (!takes(end)) {
+      one();
+      if (!takes(',')) return needs(end);
+    }
+  };
+  const spreadOrValue = () => { takes('...'); value(); };
+  const isName = (name: string | undefined): name is string => name !== undefined && (!RESERVED.has(name) || VALUES.has(name));
+
+  /** The names that the functions around this place give to what they get. */
+  const own: Set<string>[] = [];
+  /** The names that a function gives to what it gets; `null` where no function begins here. */
+  const parameters = (): Set<string> | null => {
+    const from = at;
+    const names = new Set<string>();
+    const isNew = (name: string | undefined): boolean => {
+      if (name === undefined || RESERVED.has(name) || names.has(name)) return false;
+      names.add(name);
+      return true;
+    };
+    const one = (): boolean => {
+      if (!takes('{')) return isNew(word());
+      while (!takes('}')) {
+        if (!isNew(word())) return false;
+        if (!takes(',')) return takes('}');
+      }
+      return true;
+    };
+    const all = (): boolean => {
+      if (!takes('(')) return isNew(word());
+      while (!takes(')')) {
+        if (!one()) return false;
+        if (!takes(',')) return takes(')');
+      }
+      return true;
+    };
+    if (all()) {
+      // No new line may stand before the arrow.
+      const arrow = matchAt(/[^\S\r\n\u2028\u2029]*=>/y, text, at);
+      if (arrow) { at += arrow.length; return names; }
+    }
+    at = from;
+    return null;
+  };
+
+  const template = () => {
+    for (;;) {
+      at += matchAt(TEMPLATE_TEXT, text, at)!.length;
+      if (text[at] === '`') { at++; return; }
+      if (!text.startsWith('${', at)) fail();
+      at += 2;
+      value();
+      needs('}');
+    }
+  };
+
+  const member = () => {
+    if (takes('...')) return value();
+    if (takes('[')) { value(); needs(']'); needs(':'); return value(); }
+    skip();
+    const literal = matchAt(STRING, text, at) ?? numberAt(text, at);
+    if (literal !== undefined) at += literal.length;
+    const name = literal === undefined ? word() : undefined;
+    if (literal === undefined && name === undefined) fail();
+    // `__proto__: x` may stand only once, and sets something else.
+    if (name === '__proto__' || literal?.includes('__proto__')) fail();
+    if (takes(':')) return value();
+    if (!isName(name) || VALUES.has(name)) fail();
+  };
+
+  /** One value without the operators around it. */
+  const operand = () => {
+    skip();
+    const literal = matchAt(STRING, text, at) ?? numberAt(text, at);
+    const context = literal === undefined ? matchAt(CONTEXT, text, at) : undefined;
+    if (literal !== undefined) at += literal.length;
+    else if (context !== undefined) {
+      const path = jsPath(context) ?? fail();
+      // `@a.b-1` could be a path or a difference here, and a function around it could have a value of that name.
+      if (context.includes('-') || own.some((names) => names.has(/^[\w$]+/.exec(path)![0]))) fail();
+      js += `${text.slice(copied, at)}${/[a-z]/.test(text[at - 1] ?? '') ? ' ' : ''}${path}`;
+      at += context.length;
+      copied = at;
+      if (matchAt(WORD_GOES_ON, text, at) !== undefined) fail();
+    } else if (takes('`')) template();
+    else if (takes('(')) { value(); needs(')'); }
+    else if (takes('[')) list(']', spreadOrValue);
+    else if (takes('{')) list('}', member);
+    else {
+      const name = word();
+      if (name === 'import') { needs('.'); if (word() !== 'meta') fail(); }
+      else if (name === 'new') {
+        do { const part = word(); if (!isName(part) || VALUES.has(part) && part !== 'this') fail(); } while (takes('.'));
+        needs('(');
+        list(')', spreadOrValue);
+      } else if (!isName(name)) fail();
+    }
+    for (;;) {
+      skip();
+      const optional = matchAt(/\?\.(?!\d)/y, text, at) !== undefined;
+      if (optional) at += 2;
+      if (takes('(')) list(')', spreadOrValue);
+      else if (takes('[')) { value(); needs(']'); }
+      else if (optional || text[at] === '.' && takes('.')) { if (word() === undefined) fail(); }
+      else return;
+    }
+  };
+
+  const withSigns = () => {
+    for (;;) {
+      skip();
+      const sign = matchAt(/(?:!|~|-(?!-)|\+(?!\+)|(?:typeof|void)(?![\p{ID_Continue}$\\]))/uy, text, at);
+      if (!sign) return operand();
+      at += sign.length;
+    }
+  };
+
+  /** One value with all its operators; gives whether one of them binds less than `&&`. */
+  const value = (): boolean => {
+    if (++depth > DEEPEST_BRACKETS) fail();
+    skip();
+    const names = parameters();
+    if (names) {
+      skip();
+      if (text[at] === '{') fail();
+      own.push(names);
+      value();
+      own.pop();
+      depth--;
+      return true;
+    }
+    withSigns();
+    const seen = new Set<string>();
+    for (;;) {
+      skip();
+      let sign = matchAt(BETWEEN, text, at);
+      if (sign === undefined) {
+        const next = matchAt(WORD, text, at);
+        if (next !== undefined && WORDS_BETWEEN.has(next)) sign = next;
+      }
+      if (sign === undefined) break;
+      at += sign.length;
+      // `a--b` and `a**b` are something else than they look like.
+      if (/^[-+*]$/.test(sign) && text[at] === sign) fail();
+      seen.add(sign);
+      withSigns();
+    }
+    if (seen.has('??') && (seen.has('||') || seen.has('&&'))) fail();
+    let loose = seen.has('??') || seen.has('||');
+    if (text[at] === '?') {
+      at++;
+      value();
+      needs(':');
+      value();
+      loose = true;
+    }
+    depth--;
+    return loose;
+  };
+
+  try {
+    const loose = value();
+    if (at < text.length) fail();
+    return { js: js + text.slice(copied), loose };
+  } catch (error) {
+    if (error !== FAIL) throw error;
+    return null;
+  }
+}
+
+/** A value of a template as JavaScript: a number, a path, or an expression that takes the whole text. */
+function asJavaScript(written: string): Expression | null {
+  const text = written.trim();
+  if (isNumber(text)) return { js: text, loose: false };
+  if (OLDER_PATH.test(text)) {
+    const js = jsPath(text);
+    return js === null ? null : { js, loose: false };
+  }
+  return readExpression(text);
+}
+
+/** The same for a condition, whose `!` may stand before a path. */
+function asCondition(written: string): Expression | null {
+  const [, not, text] = /^(!?)[\t\n\f\r ]*([\s\S]*)$/.exec(trimmed(written))!;
+  if (!not || !isNumber(text) && !OLDER_PATH.test(text)) return asJavaScript(trimmed(written));
+  const read = asJavaScript(text);
+  return read && { js: `!${read.js}`, loose: false };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -105,34 +410,56 @@ function lowerMaps(src: string): string {
 
 /**
  * In JavaScript a `-` is never part of a name, in a path it is: `n-1` becomes `n - 1`, so that nobody reads it as a path.
- * The `-` of a number such as `1e-3` stays, and so does a text with `--`, which `lift` then refuses.
+ * The parts are those that JavaScript sees, so the `-` in `-.5e-3` stays. A text with `--` stays too, which `lift` then refuses.
  */
-const lowerExpression = (expr: string): string =>
-  /^!?\s*[\w$-]+(?:\.[\w$-]+)*$/.test(expr.trim()) && !expr.includes('--')
-    ? expr.replace(/(?<![\w$.])\d[\d.]*e-\d+|-/gi, (part) => (part === '-' ? ' - ' : part)).trim()
-    : expr.trim();
+function lowerExpression(expr: string): string {
+  const [, not, text] = /^(!?)\s*([\s\S]*)$/.exec(expr.trim())!;
+  if (!text.includes('-') || !OLDER_PATH.test(text) || isNumber(text)) return expr.trim();
+  let out = '';
+  for (let at = 0; at < text.length;) {
+    const part = numberAt(text, at) ?? matchAt(WORD, text, at) ?? text[at];
+    if (part === '-' && text[at + 1] === '-' || /^\d$/.test(part) && numberAt(text, at) === undefined) return expr.trim();
+    out += part === '-' ? ' - ' : part;
+    at += part.length;
+  }
+  return not + out.trim();
+}
+
+/** A condition that can stand in an attribute as it is, or `null`. */
+function readsAs(cond: string): Expression | null {
+  return cond.includes('"') ? null : readExpression(cond);
+}
 
 /** Lower `{COND && BODY}` and `{COND ? BODY : null}` to an if template. */
-function lowerConditionals(src: string): string {
+function lowerConditionals(src: string, diags: Diagnostic[]): string {
+  /** Leaves all of it. Without braces in it, `lowerInterpolation` says so. */
+  const leave = (whole: string): string => {
+    if (/[{}]/.test(whole.slice(1, -1)) && /<[A-Za-z/>]/.test(whole)) diags.push({ rule: 'expression-with-markup', message: 'no template says what this expression with an element in it does; its braces are left as they are.', fragment: whole });
+    return whole;
+  };
   // logical-and form
   src = src.replace(
     /\{\s*([^{}?]+?)\s*&&\s*(<[\s\S]*?>(?:[\s\S]*?<\/[\w-]+>)?|<[\w-][^<>]*\/>)\s*\}/g,
     // In `a || b && <x/>` the `&&` belongs to `b` alone, and no template says that.
     (whole, cond: string, body: string) =>
-      (bindsLess(cond) ? whole : `<template is="if" condition="${lowerExpression(cond)}">${body.trim()}</template>`)
+      (readsAs(cond)?.loose !== false ? leave(whole) : `<template is="if" condition="${lowerExpression(cond)}">${body.trim()}</template>`)
   );
   // ternary-with-null-else form
   src = src.replace(
     /\{\s*([^{}?]+?)\s*\?\s*([\s\S]*?)\s*:\s*null\s*\}/g,
-    (_w, cond: string, body: string) =>
-      `<template is="if" condition="${lowerExpression(cond)}">${unwrapParens(body)}</template>`
+    (whole, cond: string, body: string) =>
+      (readsAs(cond) === null || !unwrapParens(body).startsWith('<') ? leave(whole) : `<template is="if" condition="${lowerExpression(cond)}">${unwrapParens(body)}</template>`)
   );
   return src;
 }
 
 /** Eager text interpolation `>{expr}<` → reactive `{{ expr }}` (the lossy boundary). */
 function lowerInterpolation(src: string, diags: Diagnostic[]): string {
-  return src.replace(/(?<![={])\{\s*([^{}]+?)\s*\}(?!\})/g, (_w, expr: string) => {
+  return src.replace(/(?<![={])\{\s*([^{}]+?)\s*\}(?!\})/g, (whole, expr: string) => {
+    if (/<[A-Za-z/>]/.test(expr)) {
+      diags.push({ rule: 'expression-with-markup', message: 'no template says what this expression with an element in it does; it is left as it is.', fragment: whole });
+      return whole;
+    }
     diags.push({
       rule: 'eager-vs-reactive-interpolation',
       message: `eager {${expr.trim()}} lowered to reactive {{ ${expr.trim()} }}; evaluation semantics change — round-trip not guaranteed.`,
@@ -178,7 +505,7 @@ export function lower(vdom: string): ConversionResult {
   let s = vdom.trim();
   s = lowerEvents(s, diagnostics);
   s = lowerMaps(s);
-  s = lowerConditionals(s);
+  s = lowerConditionals(s, diagnostics);
   // before lowerInterpolation, so the `{use(E)}` read is consumed here and not seen as a bare {expr}.
   s = lowerResource(s, diagnostics);
   s = lowerInterpolation(s, diagnostics);
@@ -189,93 +516,147 @@ export function lower(vdom: string): ConversionResult {
 // lift: declarative-static → vdom JSX
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** One step of a path, and a path: the Web Expressions protocol, "One Place, One Value". */
-const STEP = /^[A-Za-z0-9_-]+$/;
-const ONE_PATH = /^@?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
-/** The older spelling also takes `$`, as `lower` writes it. */
-const OLDER_PATH = /^@?[\w$-]+(?:\.[\w$-]+)*$/;
-/** A name that JavaScript takes for a variable, or after a dot. */
-const NAME = /^[A-Za-z_$][\w$]*$/;
-/** Names that JavaScript keeps for itself, so no row can have one of them. */
-const RESERVED = new Set(('arguments await break case catch class const continue debugger default delete do else enum eval export extends false '
-  + 'finally for function if implements import in instanceof interface let new null package private protected public return static super '
-  + 'switch this throw true try typeof var void while with yield').split(' '));
-/** Those of them that are a value all the same. */
-const VALUES = new Set(['arguments', 'eval', 'false', 'null', 'this', 'true']);
-/** And those that are one together with the step after them. */
-const WITH_STEP = /^(?:import\.meta|new\.target|super\.[^.]+)(?:\.|$)/;
-
-/** Only the white space of HTML may stand around a path. */
-const trimmed = (text: string): string => text.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
-
-/** Puts a text aside that stays as it is, and gives what stands for it meanwhile: a number after `mark`, with a mark of its own at the end. */
-type Keep = ((text: string) => string) & { readonly mark: string };
-
-/**
- * Finds the tags with this name, opening and closing, as group 1. It also steps over every other opening tag as a whole,
- * without a group, so that a tag in the text of an attribute counts for nothing.
- * @internal Exported for direct tests of the regex construction boundary.
- */
-export const tagsNamed = (name: string): RegExp => {
-  const written = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Only a template may have a `<` outside of quotes, so that a broken one is seen and named.
-  const other = name === 'template' ? `[^>"']` : `[^<>"']`;
-  return new RegExp(`(<${written}(?=[\\s/>])(?:"[^"]*"|'[^']*'|${other})*>|</${written}\\s*>)|<[A-Za-z](?:"[^"]*"|'[^']*'|[^<>"'])*>`, 'g');
-};
-
+/** The name of an element, as everything here reads it: `p`, `x-row`, `svg:path`, `menu.item`. */
+const ELEMENT = /[A-Za-z][\w.:-]*/y;
 /** An element that never has an end tag. */
 const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 
-/** Whether a body is one element, with nothing beside it. What it can't tell counts as more. */
-function isOneElement(body: string): boolean {
-  const name = /^<([A-Za-z][\w.:-]*)/.exec(body)?.[1];
-  if (!name) return false;
-  const tags = tagsNamed(name);
-  let open = 0;
-  for (let tag = tags.exec(body); tag; tag = tags.exec(body)) {
-    if (!tag[1]) continue;
-    if (tag[0].startsWith('</')) open--;
-    else if (!tag[0].endsWith('/>') && !VOID.test(name)) open++;
-    if (open <= 0) return tags.lastIndex === body.length;
+/** A piece of the source: a tag, a comment, or the text between two of them. */
+interface Piece {
+  kind: 'open' | 'close' | 'comment' | 'text';
+  at: number;
+  end: number;
+  /** The name of a tag. */
+  name: string;
+  /** Of an opening tag: the number of the piece that closes it, its own where it needs none. Missing if there is none. */
+  partner?: number;
+  /** How many templates it stands in. */
+  depth: number;
+  /** Of an opening tag: its attributes, once they have been read. */
+  attributes?: Attribute[];
+  /** The braces and quotes in it that hold what this converter converts elsewhere. */
+  unread?: string[];
+}
+
+/** Finds where something ends in a source; -1 says nowhere. What has no end is noted, so that nothing is looked at twice. */
+function endsIn(src: string) {
+  const [noTag, noTemplate] = [0, 1].map(() => new Uint8Array(src.length + 1));
+  /** From where on a sign is nowhere any more. */
+  const missing = new Map<string, number>();
+  /** The place after the next `sign`. */
+  const after = (sign: string, from: number): number => {
+    const at = from >= (missing.get(sign) ?? Infinity) ? -1 : src.indexOf(sign, from);
+    if (at < 0) missing.set(sign, Math.min(from, missing.get(sign) ?? Infinity));
+    return at < 0 ? -1 : at + sign.length;
+  };
+  /** The last text that was read in each kind of quotes. A quote of that kind in it is escaped, so a text from there ends in the same place. */
+  const last: Record<string, { from: number; to: number; ends: boolean }> = {};
+  /** The place after the quote that ends the text that begins here; without one on the line, after the next quote. */
+  const afterText = (from: number): number => {
+    const quote = src[from];
+    if (quote === '`') return after(quote, from + 1);
+    if (!(last[quote]?.from <= from && from < last[quote].to)) {
+      const to = from + 1 + matchAt(quote === '"' ? /(?:[^"\\\r\n]|\\(?:\r\n|[^]))*/y : /(?:[^'\\\r\n]|\\(?:\r\n|[^]))*/y, src, from + 1)!.length;
+      last[quote] = { from, to, ends: src[to] === quote };
+    }
+    return last[quote].ends ? last[quote].to + 1 : after(quote, from + 1);
+  };
+  /** For each place that was looked at: the place after the brace that closes around it, or -1. */
+  const around = new Int32Array(src.length + 1);
+  /** The place after the brace that closes the one that stands here. */
+  const afterBraces = (from: number): number => {
+    if (around[from + 1]) return around[from + 1];
+    /** The places seen in each brace that is still open. */
+    const open: number[][] = [[]];
+    for (let at = from + 1; ;) {
+      const end = at < 0 || at >= src.length ? -1 : around[at] || (src[at] === '}' ? at + 1 : 0);
+      if (end < 0) {
+        for (const place of open.flat()) around[place] = -1;
+        return -1;
+      }
+      open[open.length - 1].push(at);
+      if (end) {
+        for (const place of open.pop()!) around[place] = end;
+        if (!open.length) return end;
+        at = end;
+        continue;
+      }
+      const sign = src[at];
+      if (sign === '{') open.push([]);
+      at = /["'`]/.test(sign) ? afterText(at) : at + 1;
+    }
+  };
+  /**
+   * The place after the first `>` outside of quotes and of braces. Another `<` before it says that this is no tag; only a template
+   * may have one, so that a broken one is seen and named.
+   */
+  const afterTag = (from: number, template: boolean): number => {
+    const noEnd = template ? noTemplate : noTag;
+    const seen: number[] = [];
+    for (let at = from; at >= 0 && at < src.length && !noEnd[at];) {
+      const sign = src[at];
+      if (sign === '>') return at + 1;
+      if (sign === '<' && !template) break;
+      seen.push(at);
+      at = sign === '"' || sign === "'" ? after(sign, at + 1) : sign === '{' && src[at - 1] === '=' ? afterBraces(at) : at + 1;
+    }
+    for (const at of seen) noEnd[at] = 1;
+    return -1;
+  };
+  return { after, afterBraces, afterTag };
+}
+
+/** Cuts the source into its tags and the text between them, in one walk. What begins like a tag and has no end is text. */
+function piecesOf(src: string, { after, afterTag }: ReturnType<typeof endsIn>): Piece[] {
+  const pieces: Piece[] = [];
+  /** The opening tags of each name that are still open. */
+  const open = new Map<string, number[]>();
+  let depth = 0;
+  let done = 0;
+  const add = (kind: Piece['kind'], at: number, end: number, name = ''): number => {
+    if (at > done) pieces.push({ kind: 'text', at: done, end: at, name: '', depth });
+    done = end;
+    return end > at ? pieces.push({ kind, at, end, name, depth }) - 1 : -1;
+  };
+  for (let at = src.indexOf('<'); at >= 0; at = src.indexOf('<', Math.max(at + 1, done))) {
+    if (src.startsWith('<!--', at)) {
+      const end = after('-->', at + 4);
+      if (end > 0) add('comment', at, end);
+      continue;
+    }
+    const closes = src[at + 1] === '/';
+    const name = matchAt(ELEMENT, src, at + (closes ? 2 : 1));
+    if (name === undefined) continue;
+    const from = at + (closes ? 2 : 1) + name.length;
+    const template = name === 'template';
+    if (closes) {
+      const rest = matchAt(/\s*>/y, src, from);
+      if (rest === undefined) continue;
+      const opened = open.get(name)?.pop();
+      const closing = add('close', at, from + rest.length, name);
+      if (opened === undefined) continue;
+      pieces[opened].partner = closing;
+      if (template) depth--;
+      continue;
+    }
+    const end = /[\s/>]/.test(src[from] ?? '') ? afterTag(from, template) : -1;
+    if (end < 0) continue;
+    const opened = add('open', at, end, name);
+    if (src[end - 2] === '/' || VOID.test(name)) pieces[opened].partner = opened;
+    else {
+      if (!open.has(name)) open.set(name, []);
+      open.get(name)!.push(opened);
+      if (template) depth++;
+    }
   }
-  return false;
+  add('text', src.length, src.length);
+  return pieces;
 }
 
-/** A body that has been lifted, as one value in JavaScript: one element is that, and anything else needs a fragment around it. */
-const asValue = (body: string, lifted: string): string =>
-  (isOneElement(body.trim()) && !lifted.trim().startsWith('{') ? lifted.trim() : `<>${lifted.trim()}</>`);
+/** An attribute of an opening tag, with one space before it. A value is what stands in its quotes, or without them. */
+interface Attribute { name: string; value?: string; at: number; end: number }
 
-/** Whether a text needs brackets before `&&`: it has an operator that binds less, outside of quotes and brackets. */
-function bindsLess(text: string): boolean {
-  let rest = text.replace(/'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|`(?:[^`\\]|\\[\s\S])*`/g, ' ');
-  for (let round = 0, before = ''; round < 20 && rest !== before; round++) {
-    before = rest;
-    rest = rest.replace(/\([^()[\]{}]*\)|\[[^()[\]{}]*\]|\{[^()[\]{}]*\}/g, ' ');
-  }
-  return /\|\||\?(?!\.\D)|,|(?<![=!<>])=(?!=)/.test(rest);
-}
-
-/** The steps after the first, as JavaScript reads them; `later` is the dot from the second step on. */
-const jsSteps = (steps: string[], later: '.' | '?.'): string =>
-  steps.map((step, at) => {
-    const dot = at ? later : '.';
-    return NAME.test(step) ? `${dot}${step}` : `${dot === '.' ? '' : dot}[${JSON.stringify(step)}]`;
-  }).join('');
-
-/**
- * A path as JavaScript reads it: `@state.title` → `state.title`, `user.first-name` → `user["first-name"]`.
- * Any other text comes back as it is. `null` means that JavaScript can't read it: a path that starts with no
- * JavaScript name or with a word that JavaScript keeps for itself, or an `@` before something that is no path.
- */
-function jsPath(text: string): string | null {
-  if (!OLDER_PATH.test(text)) return text.startsWith('@') ? null : text;
-  const [name, ...steps] = text.replace(/^@/, '').split('.');
-  return NAME.test(name) && (!RESERVED.has(name) || VALUES.has(name) || WITH_STEP.test(text)) ? name + jsSteps(steps, '.') : null;
-}
-
-/** A numeric value stands for itself, including a unary sign before decimal or radix notation. */
-const jsValue = (text: string): string | null =>
-  (/^[+-]?(?:\d|\.\d)/.test(text) && !Number.isNaN(Number(text.replace(/^[+-]/, ''))) ? text : jsPath(text));
+const ATTRIBUTE = /\s([^\s"'<>/={}]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|((?:(?!\/>)[^\s"'<>={}`])+)))?/y;
 
 /**
  * The names that a text reads from the page: the first step of a path, else every variable that JavaScript sees in it.
@@ -303,62 +684,17 @@ const interpolations = (body: string): string[] =>
  * Why the loop's own name could hide a value of the page (without `@`) that the body reads, if it could. The name that an
  * inner loop gives does not count.
  */
-const hidesPageValue = (body: string, alias: string): string | undefined => {
-  // Looked ahead only, so that a text such as `Valid from="` can't take the next attribute along.
-  const attributes = [...body.matchAll(/\s(?=condition="[\t\n\f\r ]*!?([^"]+)"|(?:bind-text|items|from|on:[\w-]+)="([^"]+)")/g)]
-    .map(([, condition, value]) => condition ?? value.replace(/\sas\s+[\w-]+\s*$/, ''));
+const hidesPageValue = (body: string, read: Attribute[], alias: string): string | undefined => {
+  const attributes = read.filter(({ name, value }) => value && /^(?:condition|bind-text|items|from|on:.*)$/.test(name))
+    .map(({ name, value = '' }) => (name === 'condition' ? trimmed(value).replace(/^!/, '') : name === 'items' ? value.replace(/\sas\s+[\w$-]+\s*$/, '') : value));
   const texts = [...interpolations(body), ...attributes].map(pageNames);
   if (texts.some(({ names }) => names.includes(alias))) return `the body reads the page's "${alias}", which the loop's own "${alias}" would hide`;
+  if ([...body.matchAll(/<([A-Za-z][\w-]*)([.:])?/g)].some(([, name, sign]) => name === alias && (sign === '.' || !sign && /^[A-Z]/.test(name)))) {
+    return `the body has an element of the page's "${alias}", which the loop's own "${alias}" would hide`;
+  }
   if (texts.some(({ escaped }) => escaped)) return `the body has a name with a backslash in it, which could be the loop's own "${alias}"`;
   return undefined;
 };
-
-/** A template in the source: its opening tag, where it stands, and where its body and all of it end. Without an end tag, `end` is missing. */
-interface Template { open: string; depth: number; at: number; from: number; end?: number; after: number }
-
-/** All templates in the source, in the order of their opening tags, each with the end tag that belongs to it. */
-function templatesIn(src: string): Template[] {
-  const tags = tagsNamed('template');
-  const all: Template[] = [];
-  const open: Template[] = [];
-  for (let tag = tags.exec(src); tag; tag = tags.exec(src)) {
-    if (!tag[1]) continue;
-    if (tag[0].startsWith('</')) {
-      const template = open.pop();
-      if (template) Object.assign(template, { end: tag.index, after: tags.lastIndex });
-      continue;
-    }
-    const template: Template = { open: tag[0], depth: open.length, at: tag.index, from: tags.lastIndex, after: src.length };
-    all.push(template);
-    // `lower` and `lift` both know `<template … />`
-    if (tag[0].endsWith('/>')) Object.assign(template, { end: template.from, after: template.from });
-    else open.push(template);
-  }
-  return all;
-}
-
-/**
- * Lifts the templates that are a directive (a loop, an if, a resource) with what is in them, however they are nested.
- * One that can't be lifted goes to `keep` as a whole. Of any other template only the inside is lifted.
- */
-function liftTemplates(src: string, diags: Diagnostic[], keep: Keep): string {
-  const templates = templatesIn(src);
-  let next = 0;
-  const between = (from: number, to: number): string => {
-    let out = '';
-    let done = from;
-    while (next < templates.length && templates[next].at < to) {
-      const template = templates[next++];
-      if (template.at < done) continue; // in one that stays as it is
-      const written = liftTemplate(template, src, () => between(template.from, template.end!), diags, keep);
-      if (written === null) continue;
-      out += src.slice(done, template.at) + written;
-      done = template.after;
-    }
-    return out + src.slice(done, to);
-  };
-  return between(0, src.length);
-}
 
 /** A template in this many others stays as it is: each level takes room on the stack. */
 const DEEPEST = 500;
@@ -366,81 +702,235 @@ const DEEPEST = 500;
 /** The resource spelling that emits the page's `use` and `Suspense` names. */
 const RESOURCE = /^<template\s+is="resource"\s+from="([^"]+)"\s*\/?>$/;
 
-/** What stands for one template; `null` if it is no directive that this converter knows. `lifted` gives its lifted body. */
-function liftTemplate({ open, depth, at, from, end, after }: Template, src: string, lifted: () => string, diags: Diagnostic[], keep: Keep): string | null {
-  const whole = src.slice(at, after);
-  if (depth >= DEEPEST && /\s(?:type|is)\s*=/.test(open)) {
-    diags.push({ rule: 'nested-too-deep', message: `it stands in ${depth} other templates; it is left as it is.`, fragment: open });
-    return keep(whole);
-  }
-  if (/\s(?:type|is)\s*=\s*(["']?)for-each\1(?=[\s/>])/.test(open)) {
-    const parts = /^<template\s+(type|is)="for-each"\s+items="([^"]*)"(?:\s+item="([^"]*)")?(?:\s+key="([^"]*)")?\s*>$/.exec(open);
-    if (end !== undefined && parts) return liftLoop(parts, src.slice(from, end), whole, lifted, diags, keep);
-    const message = end !== undefined ? 'its attributes are not written as this converter reads them' : 'it has no end tag';
-    diags.push({ rule: 'loop-not-read', message: `${message}; the for-each is left as it is.`, fragment: open });
-    return keep(whole);
-  }
-  if (end === undefined) return null;
-  const leave = (text: string, name: string) => {
-    diags.push({ rule: 'no-javascript-name', message: `"${text}" is nothing that JavaScript reads; the ${name} is left as it is.`, fragment: open });
-    return keep(whole);
-  };
-  const condition = /^<template\s+is="if"\s+condition="([^"]+)"\s*>$/.exec(open)?.[1];
-  if (condition !== undefined) return liftConditional(condition, src.slice(from, end), lifted, (text) => leave(text, 'if'));
-  const source = RESOURCE.exec(open)?.[1];
-  if (source !== undefined) return liftResource(source, lifted, (text) => leave(text, 'resource'));
-  return null;
-}
+/** The directives that this converter knows. */
+const DIRECTIVE = /^(?:for-each|if|resource)$/;
 
 /**
- * `<template type="for-each" items="E as A" [key="K"]>BODY</template>` → `{E.map(A => BODY)}`; without `as A` the
- * name is `item`. The older `is="for-each" items="E" item="A"` spelling, which `lower` still writes, lifts too.
- * A loop written `type` that the directive refuses, or that JavaScript would read in another way, goes to `keep`.
+ * Lifts a source in one walk over its pieces. Each piece is written once, and nothing that is written is read again, so what stays
+ * as it is needs no protection from a later step.
  */
-function liftLoop([open, form, items, itemAlias, keyText]: RegExpExecArray, body: string, whole: string, lifted: () => string, diags: Diagnostic[], keep: Keep): string {
-  const typed = form === 'type';
-  const [, source, asAlias] = /^([\s\S]*?)(?:[\t\n\f\r ]+as[\t\n\f\r ]+([\s\S]*))?$/.exec(trimmed(items))!;
-  const key = trimmed(keyText ?? '');
-  const alias = asAlias ?? itemAlias ?? (typed ? 'item' : undefined);
-  const leave = (rule: string, message: string) => {
-    diags.push({ rule, message: `${message}; the for-each is left as it is.`, fragment: open });
-    return keep(whole);
-  };
-  if (!alias) return leave('loop-without-name', 'the older spelling gives no name for the row');
-  // The directive refuses what is not one path, so JSX that works would hide the mistake.
-  const path = typed ? ONE_PATH : OLDER_PATH;
-  const list = jsPath(source);
-  const wrong = !path.test(source) || list === null ? source
-    : !NAME.test(alias) || RESERVED.has(alias) || typed && !STEP.test(alias) ? alias
-    : key && !path.test(key) ? key : undefined;
-  if (wrong !== undefined) return leave('loop-not-one-path', `"${wrong}" is not one path, or not a name that JavaScript takes`);
-  // Both loop spellings must leave the names that resource lifting itself reads in scope.
-  if ((alias === 'use' || alias === 'Suspense') && templatesIn(body).some(({ open, end }) => end !== undefined && RESOURCE.test(open))) {
-    return leave('loop-name-hides-page-value', `the resource reads the page's "${alias}", which the loop's own "${alias}" would hide`);
-  }
-  // With `type`, `{{A}}` is the page's value and `{{@A}}` the row's. JavaScript has one variable for both.
-  const hidden = typed ? hidesPageValue(body, alias) : undefined;
-  if (hidden) return leave('loop-name-hides-page-value', hidden);
-  if (key && !(/^\s*<(?!template[\s/>])[\w-]+/.test(body) && isOneElement(body.trim()))) {
-    return leave('key-without-element', 'the key has no element to stand on, because the body is not one element');
-  }
-  let inner = lifted().trim();
-  if (key) {
-    // Keys are item-relative paths, optionally prefixed by the alias (with or without @). A row may lack a part of one.
-    const path = key.replace(/^@/, '');
-    const relativePath = path.startsWith(`${alias}.`) ? path.slice(alias.length + 1) : path;
-    const expression = alias + jsSteps(relativePath.split('.'), '?.');
-    inner = inner.replace(/^(\s*<[\w-]+)/, (root) => `${root} key={${expression}}`);
-  }
-  return `{${list}.map(${alias} => ${asValue(body, inner)})}`;
-}
+class Lift {
+  readonly diagnostics: Diagnostic[] = [];
+  private readonly ends: ReturnType<typeof endsIn>;
+  private readonly pieces: Piece[];
 
-/** `<template is="if" condition="C">BODY</template>` → `{C && BODY}`. */
-function liftConditional(condition: string, body: string, lifted: () => string, leave: (text: string) => string): string {
-  const [, not, text] = /^(!?)[\t\n\f\r ]*([\s\S]*)$/.exec(trimmed(condition))!;
-  const js = jsValue(text);
-  if (!js) return leave(text);
-  return `{${bindsLess(js) ? `(${not}${js})` : `${not}${js}`} && ${asValue(body, lifted())}}`;
+  constructor(private readonly src: string) {
+    this.ends = endsIn(src);
+    this.pieces = piecesOf(src, this.ends);
+  }
+
+  all(): string {
+    return this.between(0, this.pieces.length);
+  }
+
+  private written(index: number): string {
+    return this.src.slice(this.pieces[index].at, this.pieces[index].end);
+  }
+
+  private note(rule: string, message: string, fragment: string): void {
+    this.diagnostics.push({ rule, message, fragment });
+  }
+
+  /** The pieces from one up to another, lifted. */
+  private between(from: number, to: number): string {
+    let out = '';
+    for (let index = from; index < to;) {
+      const { kind, name } = this.pieces[index];
+      const [code, next] = kind === 'text' ? [this.text(this.written(index)), index + 1]
+        : kind === 'comment' ? [this.comment(index), index + 1]
+        : kind === 'close' ? [this.written(index), index + 1]
+        : (name === 'template' ? this.template(index) : null) ?? this.tag(index);
+      out += code;
+      index = next;
+    }
+    return out;
+  }
+
+  private comment(index: number): string {
+    this.note('comment-not-jsx', 'JSX has no comments like this one; it is left as it is.', this.written(index));
+    return this.written(index);
+  }
+
+  private attributes(index: number): Attribute[] {
+    const piece = this.pieces[index];
+    if (piece.attributes) return piece.attributes;
+    const { at: start, end, name } = piece;
+    const all: Attribute[] = piece.attributes = [];
+    for (let at = start + name.length + 1; at > 0 && at < end;) {
+      ATTRIBUTE.lastIndex = at;
+      const read = ATTRIBUTE.exec(this.src);
+      if (read) {
+        const [whole, attribute, double, single, bare] = read;
+        all.push({ name: attribute, value: double ?? single ?? bare, at, end: at + whole.length });
+        at += whole.length;
+      } else if (/["']/.test(this.src[at]) || this.src[at] === '{' && this.src[at - 1] === '=') {
+        const from = at;
+        at = this.src[at] === '{' ? this.ends.afterBraces(at) : this.ends.after(this.src[at], at + 1);
+        // A quote in a regular expression, a comment or a text can pair with one in a later tag, and then all between them is in here.
+        const inside = this.src.slice(from, at < 0 ? end : at);
+        if (inside.includes('</') && /.\{\{|<\/?template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/s.test(inside)) (piece.unread ??= []).push(inside);
+      } else at++;
+    }
+    return all;
+  }
+
+  /** The one element that a template holds, if it holds one and nothing beside it. */
+  private onlyElement(template: number): number | undefined {
+    const blank = (index: number) => this.pieces[index].kind === 'text' && !this.written(index).trim();
+    let [first, last] = [template + 1, this.pieces[template].partner! - 1];
+    if (first <= last && blank(first)) first++;
+    if (first <= last && blank(last)) last--;
+    return first <= last && this.pieces[first].kind === 'open' && this.pieces[first].partner === last ? first : undefined;
+  }
+
+  /** What is in a template, as one value in JavaScript: one element is that, and anything else needs a fragment around it. */
+  private asValue(template: number, lifted: string): string {
+    return this.onlyElement(template) !== undefined && !lifted.startsWith('{') ? lifted : `<>${lifted}</>`;
+  }
+
+  /** What stands for a template, and the piece after it; `null` if it is no directive. */
+  private template(index: number): [string, number] | null {
+    const { at, depth, partner } = this.pieces[index];
+    const open = this.written(index);
+    const kinds = this.attributes(index).filter(({ name }) => name === 'type' || name === 'is').map(({ value }) => value ?? '');
+    const kind = kinds.find((value) => DIRECTIVE.test(value));
+    /** Leaves all of it, up to its end tag, as it is. */
+    const leave = (rule: string, message: string): [string, number] => {
+      this.note(rule, message, open);
+      const next = (partner ?? this.pieces.length - 1) + 1;
+      return [this.src.slice(at, this.pieces[next - 1].end), next];
+    };
+    if (depth >= DEEPEST && kinds.length) return leave('nested-too-deep', `it stands in ${depth} other templates; it is left as it is.`);
+    if (kind === undefined) return null;
+    const lifted = () => this.between(index + 1, partner!);
+    if (kind === 'for-each') {
+      const parts = /^<template\s+(type|is)="for-each"\s+items="([^"]*)"(?:\s+item="([^"]*)")?(?:\s+key="([^"]*)")?\s*>$/.exec(open);
+      if (partner === undefined || !parts) {
+        return leave('loop-not-read', `${partner === undefined ? 'it has no end tag' : 'its attributes are not written as this converter reads them'}; the for-each is left as it is.`);
+      }
+      const loop = this.loop(index, parts, lifted);
+      return typeof loop === 'string' ? [loop, partner + 1] : leave(loop.rule, `${loop.message}; the for-each is left as it is.`);
+    }
+    if (partner === undefined) {
+      this.note('directive-not-read', `it has no end tag; the ${kind} is left as it is.`, open);
+      return [open, index + 1];
+    }
+    const condition = /^<template\s+is="if"\s+condition="([^"]+)"\s*>$/.exec(open)?.[1];
+    const source = RESOURCE.exec(open)?.[1];
+    const value = condition ?? source;
+    if (value === undefined) return leave('directive-not-read', `its attributes are not written as this converter reads them; the ${kind} is left as it is.`);
+    const read = condition === undefined ? asJavaScript(trimmed(value)) : asCondition(value);
+    if (!read) return leave('no-javascript-name', `"${trimmed(value)}" is nothing that JavaScript reads; the ${kind} is left as it is.`);
+    if (condition === undefined) return [liftResource(read.js, lifted()), partner + 1];
+    // `<template is="if" condition="C">BODY</template>` → `{C && BODY}`
+    return [`{${read.loose ? `(${read.js})` : read.js} && ${this.asValue(index, lifted().trim())}}`, partner + 1];
+  }
+
+  /**
+   * `<template type="for-each" items="E as A" [key="K"]>BODY</template>` → `{E.map(A => BODY)}`; without `as A` the
+   * name is `item`. The older `is="for-each" items="E" item="A"` spelling, which `lower` still writes, lifts too.
+   * A loop written `type` that the directive refuses, or that JavaScript would read in another way, gives the reason why it stays.
+   */
+  private loop(index: number, [, form, items, itemAlias, keyText]: RegExpExecArray, lifted: () => string): string | { rule: string; message: string } {
+    const { end, partner } = this.pieces[index];
+    const inside = this.pieces.slice(index + 1, partner!);
+    const typed = form === 'type';
+    const list = trimmed(items);
+    const as = /[\t\n\f\r ]as[\t\n\f\r ]/.exec(list);
+    const [source, asAlias] = as ? [trimmed(list.slice(0, as.index)), trimmed(list.slice(as.index + 4))] : [list, undefined];
+    const key = trimmed(keyText ?? '');
+    const alias = asAlias ?? itemAlias ?? (typed ? 'item' : undefined);
+    if (!alias) return { rule: 'loop-without-name', message: 'the older spelling gives no name for the row' };
+    // The directive refuses what is not one path, so JSX that works would hide the mistake.
+    const path = typed ? ONE_PATH : OLDER_PATH;
+    const rows = jsPath(source);
+    const wrong = !path.test(source) || rows === null ? source
+      : !NAME.test(alias) || RESERVED.has(alias) || typed && !STEP.test(alias) ? alias
+      : key && !path.test(key) ? key : undefined;
+    if (wrong !== undefined) return { rule: 'loop-not-one-path', message: `"${wrong}" is not one path, or not a name that JavaScript takes` };
+    // Both loop spellings must leave the names that resource lifting itself reads in scope.
+    if ((alias === 'use' || alias === 'Suspense') && inside.some((piece) => piece.name === 'template' && piece.partner !== undefined && RESOURCE.test(this.src.slice(piece.at, piece.end)))) {
+      return { rule: 'loop-name-hides-page-value', message: `the resource reads the page's "${alias}", which the loop's own "${alias}" would hide` };
+    }
+    // With `type`, `{{A}}` is the page's value and `{{@A}}` the row's. JavaScript has one variable for both.
+    const hidden = typed ? hidesPageValue(this.src.slice(end, this.pieces[partner!].at), inside.flatMap(({ kind }, at) => (kind === 'open' ? this.attributes(index + 1 + at) : [])), alias) : undefined;
+    if (hidden) return { rule: 'loop-name-hides-page-value', message: hidden };
+    const root = this.onlyElement(index);
+    if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted().trim())})}`;
+    if (root === undefined || this.pieces[root].name === 'template') {
+      return { rule: 'key-without-element', message: 'the key has no element to stand on, because the body is not one element' };
+    }
+    if (this.attributes(root).some(({ name }) => name === 'key')) return { rule: 'key-already-there', message: 'the element in it has a key of its own' };
+    // Keys are item-relative paths, optionally prefixed by the alias (with or without @). A row may lack a part of one.
+    const steps = key.replace(/^@/, '');
+    const relative = steps.startsWith(`${alias}.`) ? steps.slice(alias.length + 1) : steps;
+    // An element is written as it was up to the end of its name, and the key stands right after that.
+    const [body, name] = [lifted().trim(), `<${this.pieces[root].name}`];
+    return `{${rows}.map(${alias} => ${name} key={${alias + jsSteps(relative.split('.'), '?.')}}${body.slice(name.length)})}`;
+  }
+
+  /**
+   * An opening tag with its attributes, and the piece after it. `on:EVENT="fn($event)"` → `onEVENT={fn}`, for named handlers.
+   *
+   * `bind-text="x"` (reactive, row 10) is a SECOND declarative spelling of a reactive value. Lifting it to vdom collapses it onto
+   * eager `{x}` — and lowering back yields `{{ x }}` text, never `bind-text`, so the round-trip is broken BY DESIGN. Flagged lossy.
+   */
+  private tag(index: number): [string, number] {
+    const { at, end, partner } = this.pieces[index];
+    let out = '';
+    let done = at;
+    let text: string | undefined;
+    for (const attribute of this.attributes(index)) {
+      const { name, value = '' } = attribute;
+      const written = this.src.slice(attribute.at, attribute.end).trim();
+      let code: string | undefined;
+      if (name.startsWith('on:')) {
+        const [, handler] = /^([\w$.]+)\(\$event\)$/.exec(value) ?? [];
+        const js = handler === undefined ? null : jsPath(handler);
+        if (js !== null && /^on:[a-zA-Z]+$/.test(name)) code = ` on${name.slice(3).toLowerCase()}={${js}}`;
+        else this.note('handler-not-read', 'it is no handler with a name that JSX can take; it is left as it is.', written);
+      } else if (name === 'bind-text' && text === undefined) {
+        const read = asJavaScript(value);
+        const empty = partner !== undefined && partner > index && this.src.slice(end, this.pieces[partner].at).trim() === '';
+        if (!read) this.note('no-javascript-name', `"${value}" is nothing that JavaScript reads; it is left as it is.`, written);
+        else if (!empty) this.note('bind-text-not-read', 'its element is not empty, or has no end tag; it is left as it is.', written);
+        else {
+          this.note('bind-text-collapses-to-eager', `bind-text="${value}" (reactive attribute) lifted to eager {${value}}; lowering back yields {{ ${value} }} text, not bind-text — round-trip broken by design.`, `bind-text="${value}"`);
+          text = `{${read.js}}`;
+          code = '';
+        }
+      } else if (value.includes('{{')) this.note('interpolation-in-attribute', 'only a text is converted; the attribute is left as it is.', written);
+      if (code === undefined) continue;
+      out += this.src.slice(done, attribute.at) + code;
+      done = attribute.end;
+    }
+    out += this.src.slice(done, end);
+    for (const braces of this.pieces[index].unread ?? []) this.note('directive-in-braces', 'what stands in the braces or quotes of a tag is left as it is.', braces);
+    return text === undefined ? [out, index + 1] : [`${out}${text}${this.written(partner!)}`, partner! + 1];
+  }
+
+  /** Reactive `{{ expr }}` text → eager `{expr}`. `{{@name}}` reads a context; in JS it is the plain variable. */
+  private text(text: string): string {
+    let out = '';
+    let done = 0;
+    for (let from = text.indexOf('{{'); from >= 0; from = text.indexOf('{{', done)) {
+      const end = text.indexOf('}}', from + 2);
+      // Another `{{` before the end begins anew.
+      const start = Math.max(from, text.lastIndexOf('{{', end - 2));
+      if (end < 0 || start > from + 1) {
+        this.note('interpolation-not-read', 'the braces have no end; they are left as they are.', text.slice(from, end < 0 ? from + 80 : start));
+        out += text.slice(done, end < 0 ? text.length : start);
+        done = end < 0 ? text.length : start;
+        continue;
+      }
+      const [whole, value] = [text.slice(from, end + 2), text.slice(from + 2, end)];
+      const read = asJavaScript(value);
+      if (!read) this.note('no-javascript-name', `"${value.trim()}" is nothing that JavaScript reads; it is left as it is.`, whole);
+      out += text.slice(done, from) + (read ? `{${read.js}}` : whole);
+      done = end + 2;
+    }
+    return out + text.slice(done);
+  }
 }
 
 /**
@@ -453,69 +943,15 @@ function liftConditional(condition: string, body: string, lifted: () => string, 
  * (cross-referenced, not duplicated) — this structural pass only restores the vdom shell and carries
  * BODY through, its slot templates included.
  */
-function liftResource(from: string, lifted: () => string, leave: (text: string) => string): string {
-  const js = jsValue(trimmed(from));
-  return js ? `<Suspense>{use(${js})}${lifted()}</Suspense>` : leave(trimmed(from));
-}
-
-/** `on:EVENT="fn($event)"` → `onEVENT={fn}` (named handlers). */
-function liftEvents(src: string): string {
-  return src.replace(
-    /\son:([a-zA-Z]+)="([\w$.]+)\(\$event\)"/g,
-    (_w, evt: string, fn: string) => ` on${evt.toLowerCase()}={${fn}}`
-  );
-}
-
-/** Reactive `{{ expr }}` text → eager `{expr}`. `{{@name}}` reads a context; in JS it is the plain variable. */
-function liftInterpolation(src: string, diags: Diagnostic[]): string {
-  return src.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (whole, expr: string) => {
-    const js = jsValue(expr.trim());
-    if (js !== null) return `{${js}}`;
-    diags.push({ rule: 'no-javascript-name', message: `"${expr}" is nothing that JavaScript reads; it is left as it is.`, fragment: whole });
-    return whole;
-  });
-}
-
-/**
- * The `bind-text="x"` attribute form (reactive, row 10) is a SECOND declarative spelling of a
- * reactive value. Lifting it to vdom collapses it onto eager `{x}` — and lowering back yields
- * `{{ x }}` text, never `bind-text`, so the round-trip is broken BY DESIGN. Flagged lossy.
- */
-function liftBindText(src: string, diags: Diagnostic[], keep: Keep): string {
-  return src.replace(
-    /<([\w-]+)([^>]*?)\sbind-text="([^"]+)"([^>]*?)>\s*<\/\1>/g,
-    (_w, tag: string, pre: string, expr: string, post: string) => {
-      diags.push({
-        rule: 'bind-text-collapses-to-eager',
-        message: `bind-text="${expr}" (reactive attribute) lifted to eager {${expr}}; lowering back yields {{ ${expr} }} text, not bind-text — round-trip broken by design.`,
-        fragment: `bind-text="${expr}"`,
-      });
-      // `liftInterpolation` writes it as JavaScript. It can't read braces, so a value with some is written here.
-      const js = /[{}]/.test(expr) ? jsValue(expr.trim()) : null;
-      return `<${tag}${pre}${post}>${js === null ? `{{${expr}}}` : keep(`{${js}}`)}</${tag}>`;
-    }
-  );
-}
+const liftResource = (js: string, lifted: string): string => `<Suspense>{use(${js})}${lifted}</Suspense>`;
 
 /**
  * Lift the declarative-static dialect back into vdom JSX.
  */
 export function lift(declarative: string): ConversionResult {
-  const diagnostics: Diagnostic[] = [];
-  let s = declarative.trim();
-  // What stays as it is waits here, so that no later step changes what is in it.
-  const kept: string[] = [];
-  let code = 0xe000; // for private use, so hardly ever there
-  while (s.includes(String.fromCharCode(code))) code++;
-  const [mark, end] = [String.fromCharCode(code), String.fromCharCode(code + 1)];
-  const keep: Keep = Object.assign((text: string) => `${mark}${kept.push(text) - 1}${end}`, { mark });
-  s = liftTemplates(s, diagnostics, keep);
-  s = liftBindText(s, diagnostics, keep);
-  s = liftEvents(s);
-  s = liftInterpolation(s, diagnostics);
-  // The last one first: it can hold an earlier one.
-  for (let at = kept.length - 1; at >= 0; at--) s = s.replace(`${mark}${at}${end}`, () => kept[at]);
-  return { code: s, lossy: diagnostics.length > 0, diagnostics };
+  const reading = new Lift(declarative.trim());
+  const code = reading.all();
+  return { code, lossy: reading.diagnostics.length > 0, diagnostics: reading.diagnostics };
 }
 
 export default { lower, lift };
