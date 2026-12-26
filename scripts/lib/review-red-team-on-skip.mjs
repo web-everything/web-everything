@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
 import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult, readRedTeamProbes } from './red-team-gate.mjs';
-import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, redTeamNoWayIn } from './review-red-team-policy.mjs';
+import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, redTeamMayHaveBrokenPr, redTeamNoWayIn } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 import { isRealHead, safeErrorText, settleRedTeamSkip, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
@@ -626,8 +626,9 @@ export function redTeamSkipNeedsSettlement(status, { env = process.env } = {}) {
   return typeof read?.diffText === 'string' && read.diffText.trim().length > 0
     && isRealHead(status?.head) && read.netBasis?.rev === status.head
     && status?.status === 'finished' && normalizeRedTeamResult(status.result).priorResult === 'skipped'
-    // A failed clear is retried only while the setting is still on.
+    // A failed clear is retried only while the setting is still on and no red team has broken this PR since.
     && (noWayIn ? readRedTeamProbes({ env }).value.skipNoWayIn === true && redTeamNoWayIn({ repo: status.repo, read, loopPayload: status.loopPayload })
+      && !redTeamMayHaveBrokenPr({ pr: status.pr, repo: status.repo, env })
       : status.skipCardOnly === true && redTeamCardOnly(status.loopPayload?.findings?.read));
 }
 

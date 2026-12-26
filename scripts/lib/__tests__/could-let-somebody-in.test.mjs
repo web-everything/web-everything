@@ -1,10 +1,13 @@
 // @vitest-environment node
+// @repo-scanning-test scope=full: follows imports from file to file (see scripts/lib/repo-scan-tests.mjs)
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { matchesSome } from '../audit-path.mjs';
 import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
 import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
-import { WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
+import { NOT_A_WAY_IN, WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
 import { redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
 
 const WE = 'web-everything/web-everything';
@@ -61,6 +64,10 @@ describe('could a fault here let somebody in', () => {
     ['longshoreai/longshore', 'packages/repo-test/already-tested.mjs'],
     ['longshoreai/longshore', 'packages/drain/src/index.mjs'], ['frontier-ui/frontierui', 'packages/vite-plugin/package.json'],
     [WE, 'vitest.setup.ts'], [WE, 'vitest.shared.ts'], [WE, 'vitest.globalSetup.mjs'],
+    [WE, 'blocks/renderers/jsx/htmlToJsx.ts'], [WE, 'blocks/renderers/jsx/dialect.ts'], [WE, 'src/_data/site.cjs'], [WE, 'src/_data/new.mjs'],
+    [WE, 'src/posts/posts.11tydata.js'], [WE, 'src/page.11ty.cjs'], [WE, 'tsconfig.json'], [WE, '.nvmrc'],
+    ['frontier-ui/frontierui', 'blocks/renderers/data-table/renderDataTable.ts'], ['frontier-ui/frontierui', 'tools/data-table-build/cli.ts'],
+    ['frontier-ui/frontierui', 'webtheme/tokens.ts'], ['frontier-ui/frontierui', 'plugs/webtheme/emitCss.ts'], ['frontier-ui/frontierui', 'tsconfig.tools.json'],
     ['frontier-ui/frontierui', 'blocks/badge/Badge.ts'], ['frontier-ui/frontierui', 'blocks/card/Card.ts'], ['frontier-ui/frontierui', 'blocks/tag/Tag.ts'],
     ['frontier-ui/frontierui', 'blocks/light-leaf/pieces.ts'], ['frontier-ui/frontierui', 'blocks/renderers/component-render/buildHarness.ts'],
     ['frontier-ui/frontierui', 'blocks/renderers/serializeMarkup.ts'], ['longshoreai/longshore', 'packages/trial/src/drive.mjs'],
@@ -75,6 +82,45 @@ describe('could a fault here let somebody in', () => {
       .filter(path => /^(vitest\.|scripts\/)/.test(path));
     expect(loaded).toEqual(expect.arrayContaining(['vitest.shared', 'vitest.setup.ts', 'vitest.globalSetup.mjs', 'scripts/test-cache/trace-setup.mjs']));
     for (const path of loaded) expect(ask(WE, /\.(ts|mjs)$/.test(path) ? path : `${path}.ts`), path).toMatchObject({ answer: true });
+  });
+
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const isFile = path => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
+  const walk = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => e.name !== 'node_modules' && e.name !== '__tests__')
+    .flatMap(e => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
+  /** Every file of this repository that `roots` load: relative imports, and quoted paths to code (bundled, read and run). */
+  const loadedBy = roots => {
+    const seen = new Set(), queue = [...roots];
+    while (queue.length) {
+      const file = queue.shift();
+      if (seen.has(file)) continue;
+      seen.add(file);
+      if (!/\.([cm]?js|tsx?)$/.test(file)) continue;
+      const code = readFileSync(join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      for (const [, imported, quoted] of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"`](\.[^'"`$\n]*)['"`]|['"`](\/?\.\.\/[\w./-]+)['"`]/g)) {
+        const at = posix.join(posix.dirname(file), imported ?? `./${quoted.replace(/^\//, '')}`);
+        const hit = [at, `${at}.ts`, `${at}.tsx`, `${at}.js`, `${at}.mjs`, `${at}.cjs`, `${at}/index.ts`, `${at}/index.js`, `${at}/index.mjs`].find(isFile);
+        if (hit) queue.push(hit);
+      }
+    }
+    return [...seen];
+  };
+
+  it('everything the deploy build loads answers yes', () => {
+    const roots = ['.eleventy.js', 'worker.js', 'scripts/lib/settings-registry.mjs', 'scripts/check-site-asset-size.mjs', ...walk('eleventy'), ...walk('src/_data'),
+      ...walk('src').filter(path => /\.11ty(data)?\./.test(path))].filter(path => /\.[cm]?js$/.test(path)); // Eleventy runs JavaScript only
+    const loaded = loadedBy(roots);
+    expect(loaded).toEqual(expect.arrayContaining(['blocks/renderers/jsx/htmlToJsx.ts', 'blocks/renderers/jsx/eventHandlerForm.ts',
+      'blocks/renderers/jsx/render-strategy/crossStrategy.ts', 'scripts/lib/component-tokens.mjs', 'scripts/validation-normalize/index.mjs']));
+    expect(loaded.filter(path => !ask(WE, path).answer)).toEqual([]);
+  });
+
+  it('nothing check-standards, an operation or a service loads lies in a folder left out of the list', () => {
+    const roots = ['scripts/check-standards.mjs', ...['scripts/operations', 'scripts/conveyor', 'scripts/readiness'].flatMap(walk)]
+      .filter(path => /\.[cm]?js$/.test(path) && !NOT_A_WAY_IN[WE].some(out => path.startsWith(out)));
+    const loaded = loadedBy(roots);
+    expect(loaded.length).toBeGreaterThan(roots.length);
+    expect(loaded.filter(path => NOT_A_WAY_IN[WE].some(out => path.startsWith(out)))).toEqual([]);
   });
 
   it('one listed path among plain ones answers yes and names it', () => {

@@ -13,6 +13,7 @@ import { redTeamEnqueueHold } from '../../lib/drain-queue-safety.mjs';
 import { classifyRedTeamSkip, settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { redTeamSkipNeedsSettlement } from '../../lib/review-red-team-on-skip.mjs';
 import { resolveRedTeamProbes } from '../../lib/red-team-gate.mjs';
+import { redTeamBrokePr, redTeamMayHaveBrokenPr } from '../../lib/review-red-team-policy.mjs';
 import { createRedTeamIo, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
 import { summarizeRedTeam } from '../review-job.mjs';
 
@@ -136,6 +137,25 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
   });
 
   const BROKE = JSON.stringify({ version: 1, records: [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 1 }] });
+  it.each([
+    ['no earlier pass', null, true],
+    ['an earlier confirmed break', BROKE, false],
+    ['an unreadable history', '{"version":1,"records":[{"seat":"red-team"', false],
+  ])('settlement retry retains the pass after an earlier break or unreadable history: %s', (_name, content, retried) => {
+    const root = mkdtempSync(join(tmpdir(), 'no-way-in-retry-'));
+    try {
+      mkdirSync(join(root, '.conveyor'));
+      if (content !== null) writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), content);
+      const stored = { repo, pr, head, status: 'finished', result: { status: 'skipped', policy: 'no-way-in' }, loopPayload: review() };
+      expect(redTeamSkipNeedsSettlement(stored, { env: { ...ON, CONVEYOR_STATE_ROOT: root } })).toBe(retried);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it.each([undefined, null, {}, '', 0])('history that is no array counts as a break: %j', records => {
+    expect(redTeamBrokePr(records, pr, repo)).toBe(true);
+    expect(redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => records })).toBe(true);
+  });
+
   it.each([
     ['no earlier pass', null, false],
     ['an earlier confirmed break', BROKE, true],

@@ -21,8 +21,8 @@ export function redTeamBrokePr(records, pr, repo) {
  * The same question of the store itself, asked by the producer and by every acceptance publication. The read is strict:
  * a damaged store throws (the ordinary read hands it over as empty), and an unreadable one may hold a break.
  */
-export function redTeamMayHaveBrokenPr({ pr, repo, readRecords = () => readStore({ path: resolveScorecardStorePath(process.env), strict: true }).records }) {
-  try { return redTeamBrokePr(readRecords(), pr, repo); } catch { return true; }
+export function redTeamMayHaveBrokenPr({ pr, repo, env = process.env, readRecords = () => readStore({ path: resolveScorecardStorePath(env), strict: true }).records }) {
+  try { return !(Number(pr) > 0) || redTeamBrokePr(readRecords(), pr, repo); } catch { return true; }
 }
 
 /** Kill switch: `0` (or `off`/`false`) turns every added seat off. Unset = on. */

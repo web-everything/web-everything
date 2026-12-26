@@ -32,8 +32,9 @@ const repository = own => Object.freeze(Object.fromEntries(WAYS_IN.map(way => [w
 export const WAY_IN_PATHS = Object.freeze({
   'web-everything/web-everything': repository({
     'sign-in and access': ['guard/', 'identity/', 'permissions/'],
-    // The deploy job runs these just before the step that holds its token.
-    'reachable from outside': ['.eleventy.js', 'eleventy/', 'src/_data/**.js'],
+    // Everything the deploy job's build loads or runs just before the step that holds its token.
+    'reachable from outside': ['.eleventy.js', 'eleventy/', 'blocks/renderers/jsx/', 'src/_data/**.*js', 'src/**.11tydata.*', 'src/**.11ty.*',
+      '**tsconfig*.json', '**.nvmrc'],
     'keys and secrets': ['PUBLIC-CONTENT.md'],
     // The scripts review, merge, publish and hold the keys. NOT_A_WAY_IN names the few that do none of it.
     'who may approve or merge': ['scripts/', 'skills-src/'],
@@ -54,9 +55,10 @@ export const WAY_IN_PATHS = Object.freeze({
   'frontier-ui/frontierui': repository({
     'sign-in and access': ['plugs/webidentity/', 'webpolicy/'],
     'reachable from outside': ['embed/', 'tools/maas/', '.eleventy.js', 'tools/component-render/',
-      // what tools/component-render/cli.ts loads: the web-everything deploy job runs that bundle before the token step
-      'blocks/badge/Badge.ts', 'blocks/card/Card.ts', 'blocks/tag/Tag.ts', 'blocks/light-leaf/pieces.ts',
-      'blocks/renderers/component-render/', 'blocks/renderers/serializeMarkup.ts'],
+      // what the web-everything deploy job builds or bundles from here before the token step: both build:tools
+      // entries and the two webtheme folders its token scripts transpile
+      'blocks/badge/', 'blocks/card/', 'blocks/tag/', 'blocks/light-leaf/', 'blocks/renderers/component-render/', 'blocks/renderers/data-table/',
+      'blocks/renderers/serializeMarkup.ts', 'tools/data-table-build/', 'webtheme/', 'plugs/webtheme/', '**tsconfig*.json', '**.nvmrc'],
     'who may approve or merge': ['scripts/', 'web-everything.commit', 'packages/auto-update-orchestrator/'],
     'guards on these': ['blocks/content-security/', 'blocks/guard/', 'plugs/webguards/'],
   }),
@@ -73,7 +75,7 @@ export const WAY_IN_PATHS = Object.freeze({
  * Tools run by hand and test data inside `scripts/`: left out of 'who may approve or merge' only, so any other group still wins.
  * A script that check-standards (it runs in the job that packs the npm package), an operation or a service loads never belongs here.
  */
-const NOT_A_WAY_IN = {
+export const NOT_A_WAY_IN = {
   'web-everything/web-everything': ['scripts/gen-wrapper/', 'scripts/golden-corpus/', 'scripts/ci-minutes/', 'scripts/ingest-adapter/'],
   'plateauapp/plateau-app': ['scripts/gen-'],
 };

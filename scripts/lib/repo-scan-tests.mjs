@@ -70,6 +70,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/__tests__/deploy-security.test.mjs'],
   },
   {
+    test: 'scripts/lib/__tests__/could-let-somebody-in.test.mjs', scope: 'full',
+    why: 'follows the imports of the deploy build, check-standards, the operations and the services from file to file, so a changed-file list would not show the whole chain',
+    matches: (f) => SOURCE_EXT.test(f) && !skipped(f) && (!f.includes('/') || inTree(f, ['scripts', 'eleventy', 'src', 'blocks'])),
+    inputs: ['scripts/lib/could-let-somebody-in.mjs', 'scripts/lib/__tests__/could-let-somebody-in.test.mjs'],
+  },
+  {
     test: 'scripts/conveyor/__tests__/planner-fact-cache-ttl.test.mjs', scope: 'files',
     why: 'pins review daemon cache construction using build-time source text in a temporary fixture',
     matches: (f) => f === 'skills-src/conveyor/review-daemon.mjs',
