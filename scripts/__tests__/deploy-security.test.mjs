@@ -2459,6 +2459,24 @@ exit "$STUB_CURL_EXIT"
     expect(checkPacked(files)).toMatchObject({ exit: 0 });
   });
 
+  it('refuses a number as a condition key in `exports`, as Node does', () => {
+    for (const key of ['0', '42', '1.5', '4294967294']) {
+      const exports = { './a': { [key]: './x.js', default: './x.js' } };
+      expect(checkPacked(manifested({ exports }, A)), key)
+        .toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+    }
+    for (const key of ['01', '-1', '1.0', '4294967295', 'node20']) {
+      const exports = { './a': { [key]: './x.js', default: './x.js' } };
+      expect(checkPacked(manifested({ exports }, A)), key).toMatchObject({ exit: 0 });
+    }
+  });
+
+  it('refuses a number as a condition key in `imports`, as Node does', () => {
+    const made = key => manifested({ exports: './x.js', imports: { '#a': { default: { [key]: './x.js' } } } }, A);
+    expect(checkPacked(made('0'))).toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+    expect(checkPacked(made('01'))).toMatchObject({ exit: 0 });
+  });
+
   it('refuses a file the parser cannot read', () => {
     const run = checkPacked(plus('b.ts', 'const = ;'));
     expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('cannot be read as source: "b.ts"') });

@@ -74,6 +74,8 @@ const toRun = (from, typed) => [
 
 // The form of `exports` and `imports`, as Node takes them.
 const KNOWN = ['default', 'import', 'require', 'node', 'types', 'browser'];
+// Node takes no condition named like a place in a list: a number that reads back as written, from 0 to 2^32 - 2.
+const listPlace = key => String(Number(key)) === key && Number(key) >= 0 && Number(key) < 2 ** 32 - 1;
 const leaves = target => target.slice(2).split(/[/\\]/).some(part => ['.', '..', 'node_modules'].includes(part))
   || /%(2e|2f|5c)/i.test(target);
 const goodTarget = target => target.startsWith('./') && !leaves(target);
@@ -82,7 +84,7 @@ const goodValue = (value, other) => {
   if (typeof value === 'string') return goodTarget(value) || other(value);
   if (Array.isArray(value)) return value.every(entry => goodValue(entry, other));
   return typeof value === 'object'
-    && Object.entries(value).every(([key, entry]) => !key.startsWith('.') && goodValue(entry, other));
+    && Object.entries(value).every(([key, entry]) => !key.startsWith('.') && !listPlace(key) && goodValue(entry, other));
 };
 const none = () => false;
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
