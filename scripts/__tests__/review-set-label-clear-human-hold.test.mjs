@@ -218,6 +218,27 @@ describe('clear-human CLI hold ceremony', () => {
       expect(provider.setLabels).not.toHaveBeenCalled();
       expect(provider.postComment).not.toHaveBeenCalled();
     });
+    // Runs a clearance that would pass, over the given two reads; answers what it wrote.
+    function refused(readComments, page) {
+      const provider = {
+        currentRepo: () => 'o/n', name: 'stub', readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+        readPrState: () => ({ state: 'OPEN', headRefOid: head, labels: ['review:human'], comments: page(), body: '' }),
+        readComments, readLabels: () => ['review:human'], setLabels: vi.fn(), postComment: vi.fn(),
+      };
+      vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      expect(() => runReviewLabelCli({ argv: ['7', '--repo=o/n', '--to=clear-human', '--actor=operator', '--reason=ruled', `--expect-head=${head}`], allowClearHuman: true, defaultActor: 'test', usage: 'test', provider, buildComment: buildVerdictComment, successResult: o => o, refusalResult: ({ decision }) => ({ error: decision.reason }), emit: () => {} })).toThrow('exit');
+      expect(provider.setLabels).not.toHaveBeenCalled();
+      expect(provider.postComment).not.toHaveBeenCalled();
+    }
+    it('refuses a full thread that is long enough but lacks a comment of the first page', () => {
+      const page = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({ ...bot, body: `note ${i}` }));
+      refused(() => [...page.slice(1), { ...bot, body: 'other' }], () => page);
+    });
+    it('refuses a later reading that lost a red-team record of the first one', () => {
+      let reads = 0;
+      refused(() => [], () => (reads++ ? [seen[1]] : seen));
+    });
     it('names the newest hold it saw, and does not lift a newer one', () => {
       const r = ceremony(labels, seen);
       expect(r.exitCode).toBe(0);

@@ -1494,7 +1494,10 @@ export function runReviewLabelCli({
     // A clearance judges the whole thread: one full reading, used for every question below.
     if (to === 'clear-human' && parsed.comments?.length >= PR_COMMENTS_PAGE_SIZE) {
       const whole = provider.readComments(repo, pr);
-      if (!Array.isArray(whole) || whole.length < parsed.comments.length) throw new Error('complete comment thread unreadable');
+      if (!Array.isArray(whole) || whole.length < parsed.comments.length
+        || !parsed.comments.every(c => whole.some(full => sameThreadComment(full, c)))) {
+        throw new Error('complete comment thread unreadable');
+      }
       parsed = { ...parsed, comments: whole };
     }
     if (['accepted', 'restamp', 'clear-human'].includes(to)) {
@@ -2221,12 +2224,33 @@ export function runReviewLabelCli({
     }
   }
 
+  // Returns the state it read, so the thread check below needs no second read.
   const assertClearHumanHead = () => {
-    if (pinnedClearHuman && provider.readPrState(repo, pr).headRefOid !== expectedHead) {
-      throw new Error('live head differs from --expect-head');
+    if (!pinnedClearHuman) return null;
+    const live = provider.readPrState(repo, pr);
+    if (live.headRefOid !== expectedHead) throw new Error('live head differs from --expect-head');
+    return live;
+  };
+  // A clearance covers only what its first reading held: asked before the ledger row, the swap and the comment.
+  const assertNothingNew = page => {
+    if (to !== 'clear-human') return;
+    const fresh = page?.length >= PR_COMMENTS_PAGE_SIZE ? provider.readComments(repo, pr) : page;
+    const rulings = { pr, headSha, ownBody: commentBody };
+    // A thread that lacks a comment just read, or a ruling read at first, proves nothing about what is new.
+    if (!Array.isArray(fresh) || fresh.length < page.length
+      || !page.every(c => fresh.some(full => sameThreadComment(full, c)))
+      || newRulingsSince({ ...rulings, first: fresh, fresh: prComments }).length) {
+      throw new Error('complete comment thread unreadable before the clearance write');
+    }
+    const added = newRulingsSince({ ...rulings, first: prComments, fresh });
+    if (added.length) {
+      const what = added.map(r => `${r.what}${r.id ? ` (comment ${r.id})` : ''}`).join(', ');
+      throw new Error(`clearance refused, new on this head since the first reading: ${what}; read it, then run the command again`);
     }
   };
-  try { assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+  let prWrite;
+  try { prWrite = assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+  try { assertNothingNew(prWrite?.comments); } catch (e) { fail(ghErr(e, 'clearance evidence unreadable'), 1); }
   // As for an accept: the test-gaming conditions are asked again on fresh state before the ledger row and at the swap.
   const assertTestGamingStillClears = (fresh) => {
     if (fresh.headRefOid !== headSha) throw new Error('head changed before the clearance; hold retained');
@@ -2235,20 +2259,6 @@ export function runReviewLabelCli({
   };
   if (byTestGaming) {
     try { assertTestGamingStillClears(provider.readPrState(repo, pr)); } catch (e) { fail(ghErr(e, 'clearance evidence unreadable'), 1); }
-  }
-  // A clearance covers only what its first reading held: asked before the ledger row, the swap and the comment.
-  const assertNothingNew = page => {
-    if (to !== 'clear-human') return;
-    const fresh = page?.length >= PR_COMMENTS_PAGE_SIZE ? provider.readComments(repo, pr) : page;
-    if (!Array.isArray(fresh) || fresh.length < page.length) throw new Error('comment thread unreadable before the clearance write');
-    const added = newRulingsSince({ first: prComments, fresh, pr, headSha, ownBody: commentBody });
-    if (added.length) {
-      const what = added.map(r => `${r.what}${r.id ? ` (comment ${r.id})` : ''}`).join(', ');
-      throw new Error(`clearance refused, new on this head since the first reading: ${what}; read it, then run the command again`);
-    }
-  };
-  if (to === 'clear-human') {
-    try { assertNothingNew(provider.readPrState(repo, pr).comments); } catch (e) { fail(ghErr(e, 'clearance evidence unreadable'), 1); }
   }
 
   const ledgerVerdict = verdictForLabelTarget(to);
@@ -2376,9 +2386,10 @@ export function runReviewLabelCli({
   // (and `reviewed-diff`) marker the #2409 staleness gate reads.
   let restampedAt;
   const postComment = () => {
-    try { assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
+    let live;
+    try { live = assertClearHumanHead(); } catch (e) { fail(ghErr(e, 'gh pr view failed'), 2); }
     if (to === 'clear-human') {
-      try { assertNothingNew(provider.readPrState(repo, pr).comments); } catch (e) {
+      try { assertNothingNew(live.comments); } catch (e) {
         // Refused after the swap: put back the holds it removed, so none is dropped without a record.
         const holds = swapped ? removals.filter(l => [REVIEW_LABELS.human, REVIEW_LABELS.heldMechanical,
           REVIEW_LABELS.changes, REVIEW_LABELS.awaitingAdvisory].includes(l)) : [];
