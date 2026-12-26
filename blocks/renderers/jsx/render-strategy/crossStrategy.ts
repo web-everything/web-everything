@@ -583,8 +583,8 @@ function endsIn(src: string) {
       }
       const sign = src[at];
       if (sign === '{') open.push([]);
-      // A quote or a brace in a comment is neither. Right after a colon, a slash or a backslash, two slashes begin no comment.
-      if (sign === '/' && (src[at + 1] === '*' || src[at + 1] === '/' && !/[:\\/]/.test(src[at - 1]))) {
+      // A quote or a brace in a comment is neither. A comment begins after a blank or one of `{(,;`; elsewhere it may be an address, a pattern or a text.
+      if (sign === '/' && /[*/]/.test(src[at + 1] ?? '') && /[\s{(,;]/.test(src[at - 1])) {
         const past = after(src[at + 1] === '*' ? '*/' : '\n', at + 2);
         at = past < 0 ? at + 1 : past;
       } else at = /["'`]/.test(sign) ? afterText(at) : at + 1;

@@ -1130,6 +1130,22 @@ describe('a tag is read as a whole', () => {
     }
   });
 
+  it.each([
+    ['a pattern with `/*`', "title={path.replace(/\\/*$/, '')}"],
+    ['a pattern with `//`', 'title={/^https?:\\/\\//.test(x)}'],
+    ['an address in a text', 'tip={<p>See http://x.y/a</p>}'],
+    ['a template literal with `//` in another', "href={`${host ? `//${host}` : ''}/a`}"],
+  ])('takes %s in the braces of an attribute for no comment', (_, attribute) => {
+    for (const directive of ['is="if" condition="ready"', 'type="for-each" items="rows"', 'type="for-each" items="rows as r"']) {
+      const template = `<template ${directive}><i>x</i></template>`;
+      const source = `<div>{ok ? <div ${attribute}>a</div> :\n ${template}}{/* the end */}</div>`;
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+      // Beside that element it is converted.
+      const page = (one: string) => `<div><div ${attribute}>a</div>\n${one}{/* the end */}</div>`;
+      expect(lift(page(template))).toMatchObject({ code: page(lift(template).code), lossy: false });
+    }
+  });
+
   it('leaves a directive in braces of JavaScript, after a comment that only a wrong pairing of the tags shows', () => {
     for (const directive of ['is="if" condition="ok"', 'type="for-each" items="rows"', 'type="for-each" items="rows as r"']) {
       const source = `{<b>{//<b>\n}</b>,/*</b>//*/<em>\n}</em>,<template ${directive}><i>x</i></template>}`;
