@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, lstatSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -131,7 +131,22 @@ describe('trimLog keeps the rights of the old log', () => {
     const { root, file } = log();
     chmodSync(file, 0o640);
     const before = readFileSync(file);
+    const seen = [];
     hooks.written = () => chmodSync(file, 0o600);
+    hooks.fchmod = (real, fd, mode) => { real(fd, mode); seen.push(fstatSync(fd).mode & 0o777); };
+    await trimLog(file, 4096);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const bits of seen) expect((bits & ~0o600).toString(8)).toBe('0'); // the new file never gets a bit back
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(rights(file)).toBe(0o600);
+    expect(readdirSync(root)).toHaveLength(1);
+  });
+
+  it('does not trim when the rights of the old log change with the last change of the new file', async () => {
+    const { root, file } = log();
+    chmodSync(file, 0o640);
+    const before = readFileSync(file);
+    hooks.fchmod = (real, fd, mode) => { if (mode & 0o077) chmodSync(file, 0o600); real(fd, mode); };
     await trimLog(file, 4096);
     expect(readFileSync(file).equals(before)).toBe(true);
     expect(rights(file)).toBe(0o600);
