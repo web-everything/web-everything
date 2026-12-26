@@ -87,6 +87,35 @@ describe('picture pair write probe', () => {
     p.stop();
   });
 
+  it.each([null, '', 'b.png'])('finds a standing image reinserted before its address becomes %j', (replacement) => {
+    const node = document.body.appendChild(image(held));
+    const p = probe();
+    node.remove();
+    queue.push(children(document.body, [], [node]));
+    document.body.appendChild(node);
+    queue.push(children(document.body, [node]));
+    if (replacement === null) node.removeAttribute('src');
+    else node.setAttribute('src', replacement);
+    queue.push(changed(node, held));
+    expect(p.found([held])).toEqual([held]);
+    p.stop();
+  });
+
+  it('finds a standing image reinserted and cleared after its removal was delivered', () => {
+    const node = document.body.appendChild(image(held));
+    const p = probe();
+    node.remove();
+    queue.push(children(document.body, [], [node]));
+    deliver();
+    expect(p.found([held])).toEqual([]);
+    document.body.appendChild(node);
+    node.removeAttribute('src');
+    queue.push(children(document.body, [node]), changed(node, held));
+    deliver();
+    expect(p.found([held])).toEqual([held]);
+    p.stop();
+  });
+
   it('keeps the other records of a delivery that has a change on the document itself', () => {
     const p = probe((_node, above) => above.some((element) => element.localName === 'figure'));
     const node = image('b.png');
