@@ -35,13 +35,13 @@ function settings({ env, log, tool, thresholdMs }) {
 }
 
 // A red team's admission names a live process and its PR: it holds that PR's runs while the process lives.
+// One listed and then gone before its read holds every run: who it named is unknown.
 const admissionRow = ({ pid, queued }) => ({ pid, pr: queued.pr, repo: queued.repo });
 function sideAdmissions(side) {
   let names;
   try { names = readdirSync(side); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
   return names.filter(n => n.endsWith('.admission.json')).flatMap(n => {
     const entry = classifyReviewJobFile(n, { dir: side });
-    if (entry.kind === 'gone') return [];
     if (!entry.admission) throw Error('unreadable review admission file');
     return [admissionRow(entry.record)];
   });
@@ -53,8 +53,8 @@ function readReviewJobs(env) {
   const rows = readdirSync(dir).filter(n => n.endsWith('.json')).flatMap(n => {
     const entry = classifyReviewJobFile(n, { dir });
     if (entry.kind === 'helper') return entry.admission ? [admissionRow(entry.record)] : [];
-    if (entry.kind === 'gone' && entry.helperName) return [];
-    // Damaged, or a job record removed under this sweep: in doubt, hold all.
+    if (entry.kind === 'gone' && entry.helperName && !n.endsWith('.admission.json')) return [];
+    // Damaged, or a job record or admission removed under this sweep: in doubt, hold all.
     if (entry.kind !== 'job') throw Error('unreadable review-job record');
     // A job whose pr/repo cannot be read might be the one bound to a candidate: unreadable identity = hold all.
     if (!identityOf(entry.record)) throw Error('review-job record with unreadable pr/repo identity');

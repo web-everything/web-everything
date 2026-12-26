@@ -141,6 +141,10 @@ describe('the helper files of a running review', () => {
       }
     }
     look('speculative');
+    // Both speculative logs lie directly in the job folder, not with the helper files.
+    expect([redTeam.logFile, seats.logFile]).toEqual(
+      [join(dir, 'review-7.spec-red-team.log'), join(dir, 'review-7.spec-seats.log')]);
+    for (const { logFile } of [redTeam, seats]) expect(existsSync(logFile)).toBe(true);
     io.finishSpeculativeRedTeam({ ...input, loopPayload: LOOP, handle: redTeam });
     io.finishSpeculativeSeats({ ...input, loopPayload: LOOP, handle: seats });
     io.cleanupSpeculativeRedTeam(redTeam);
@@ -228,6 +232,24 @@ describe('a file that vanished between listing and reading', () => {
   it('keeps every run when a job record vanished under the reaper', () => {
     vanishing.add(put(dir, 'review-9.json', job('review-9')));
     expect(sweep().kept).toEqual({ 'probe-unreadable': BOTH });
+  });
+
+  it.each([['old place', () => dir], ['side folder', () => side]])(
+    'keeps every run when an admission vanishes between listing and reading (%s)', (_n, folder) => {
+      vanishing.add(put(folder(), 'review-7.red-team.loop.json.admission.json', admission(LIVE)));
+      expect(sweep().kept).toEqual({ 'probe-unreadable': BOTH });
+    });
+});
+
+describe('what stays held or bounded', () => {
+  it('keeps every run when the side folder exists and cannot be listed', () => {
+    writeFileSync(side, 'not a folder');
+    expect(sweep().kept).toEqual({ 'probe-unreadable': BOTH });
+  });
+
+  it('the live-owner watch refuses a job record over 2 MiB', async () => {
+    put(dir, 'review-7.json', { ...job('review-7'), padding: 'x'.repeat(2 * 1024 * 1024) });
+    await expect(watchEvidence()).rejects.toThrow('review job record incomplete');
   });
 });
 
