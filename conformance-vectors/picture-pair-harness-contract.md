@@ -82,6 +82,10 @@ large view lay over it and nothing was blocked by it, without closing it.
 
 **Web only:** `pinch`, `modal`. A driver on another platform takes them out and reports them.
 
+**Closed shadow trees.** For `unseen`, look into a closed shadow tree only through a root that you kept from the start (on
+the web: wrap `attachShadow` before the part's script runs). Without that root, report that you cannot see into the tree;
+the case has not passed.
+
 ## A held picture
 
 For `unseenAfterHold`, a text or file name counts as found when any frame painted from the mark until you observe draws it, reads it out or has it in what the part added, and also when it is written as the first probe says, painted or not. Look with both probes.

@@ -261,16 +261,28 @@ async function after(page: Page, way: Way | RightWay) {
         drawn.setAttribute('src', held);
         drawn.setAttribute('src', 'b.png');
     }
-    const shown = Array.from(large.querySelectorAll('*'), (node) => node.getAttribute('src') ?? '').concat(
-      large.textContent ?? '', drawn.getAttribute('src') ?? '');
+    // The last look goes into shadow trees: open ones through `shadowRoot`, and a closed one only through a root kept from
+    // the start, as this test keeps `inside`. Afterwards `shadowRoot` gives no way into a closed tree.
+    const trees: (Element | ShadowRoot)[] = [large];
+    for (const tree of trees) {
+      for (const element of Array.from(tree.querySelectorAll('*'))) {
+        const root = element === host ? inside : element.shadowRoot;
+        if (root) trees.push(root);
+      }
+    }
+    const shown = trees.flatMap((tree) => Array.from(tree.querySelectorAll('*'), (node) => node.getAttribute('src') ?? '')
+      .concat(tree.textContent ?? '')).concat(drawn.getAttribute('src') ?? '');
     return { written: probe.found([held]), atTheEnd: shown.some((value) => value.includes(held)) };
   }, [way, HELD] as const);
 }
 
+/** The one way that leaves its picture there, inside the closed tree. */
+const stays: Way = 'in a closed shadow tree filled before the mark, on an element added after it';
+
 for (const way of ways) {
-  test(`a held address ${way}, is found, though none is left`, async ({ page }) => {
+  test(`a held address ${way}, is found, ${way === stays ? 'and is still there' : 'though none is left'}`, async ({ page }) => {
     await start(page);
-    expect(await after(page, way)).toEqual({ written: [HELD], atTheEnd: false });
+    expect(await after(page, way)).toEqual({ written: [HELD], atTheEnd: way === stays });
   });
 }
 

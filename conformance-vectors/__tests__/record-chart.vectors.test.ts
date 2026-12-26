@@ -198,6 +198,32 @@ describe('split bars and columns of record chart on the model', () => {
     expect(seen).toEqual([]);
   });
 
+  it.each([30, 100, 400])('a hole that takes a small mark below 2 CSS pixels is seen, on a plot of %i px', (plot) => {
+    const v = cases.find((one) => short(one.id) === 'a-very-small-part-is-seen-and-signed-or-named')!;
+    expect(runVector(v, undefined, undefined, { plot }).marksSeen).toBe(true);
+    expect(runVector(v, undefined, undefined, { plot, hole: 10 }).marksSeen).toBe(false);
+  });
+
+  it('a hole comes out of no first mark: a small mark that stands alone keeps its length', () => {
+    const v = cases.find((one) => short(one.id) === 'a-very-small-part-is-seen-and-signed-or-named')!;
+    const step = v.steps[0] as unknown as { attributes: object };
+    // Two records of one mark each, the second a very small one.
+    const properties = { labels: ['large', 'small'], partLabels: ['one', 'two'], values: [[1000, 0], [0, 1]] };
+    const alone = { ...v, steps: [{ ...v.steps[0], attributes: step.attributes, properties }], expect: {} } as typeof v;
+    const drawn = runVector(alone, undefined, undefined, { plot: 100, hole: 10 });
+    expect(drawn.marks).toEqual([[0], [1]]);
+    expect(drawn.marksSeen).toBe(true);
+  });
+
+  it('a very small later mark is as long in `partLengths` as `marksSeen` takes it to be', () => {
+    const v = cases.find((one) => short(one.id) === 'a-very-small-part-is-seen-and-signed-or-named')!;
+    const properties = { labels: ['one'], partLabels: ['large', 'small'], values: [[999, 1]] };
+    const pair = { ...v, steps: [{ ...v.steps[0], properties }], expect: {} } as typeof v;
+    // On a plot of 100 px the small mark is 2 px long, not the 0.1 px of its value.
+    expect(runVector(pair, undefined, undefined, { plot: 100 }).partLengths).toEqual([[1, 0.02]]);
+    expect(runVector(pair, 'draws marks to scale however small', undefined, { plot: 100 }).partLengths).toEqual([[1, 0]]);
+  });
+
   it('a length is as expected less than one CSS pixel from it', () => {
     // A plot so low that 0.015 is a third of a pixel.
     const near = (px: number) => limits.lengthAsDue(0.5 + px / 20, 0.5, 20);
