@@ -51,8 +51,8 @@ const onCount = (match, answer) => {
   fault.exec = (real, file, args, opts) => (
     file === 'git' && args.includes('rev-list') && args.includes('--count') && match(args) ? answer() : real(file, args, opts));
 };
-const aheadOfMain = (args) => args.some((a) => a.startsWith('origin/main..'));
-const notOnRemotes = (args) => args.includes('--remotes=origin');
+const aheadOfMain = (args) => args.some((a) => a.startsWith('refs/remotes/origin/main..'));
+const notOnRemotes = (args) => args.includes('--not') && args.includes('refs/remotes/origin/main');
 const timedOut = () => { throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }); };
 const failed = () => { throw Object.assign(new Error('injected fault: git rev-list'), { status: 128 }); };
 
@@ -145,7 +145,7 @@ describe('a count that cannot be read keeps the lane or clone', () => {
     const head = git(lane, 'rev-parse', 'HEAD');
     const registration = git(lane, 'worktree', 'list', '--porcelain');
     const injected = vi.fn(answer);
-    onCount((args) => args.includes(`origin/main..${sha}`), injected);
+    onCount((args) => args.includes(`refs/remotes/origin/main..${sha}`), injected);
     expect(save).toThrow();
     expect(injected).toHaveBeenCalledTimes(1);
     expect(git(lane, 'rev-parse', 'HEAD')).toBe(head);

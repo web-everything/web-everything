@@ -103,6 +103,22 @@ describe('lane-whois — AFTER', () => {
     expect(report.lanes[0].holderAlive).toBe(false);
   });
 
+  it('a lane with unresolved merge entries asks for a person, and the report says why', () => {
+    const lane = lanePath(1);
+    const commit = (text) => {
+      writeFileSync(join(lane, 'file.txt'), text);
+      git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '-qam', text.trim()], lane);
+    };
+    git(['checkout', '-qb', 'side'], lane); commit('side\n');
+    git(['checkout', '-q', 'main'], lane); commit('main\n');
+    expect(() => git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'merge', 'side'], lane)).toThrow();
+    const args = ['--lane=1', `--repo=${referenceDir}`, '--name=whoispool', `--pool-root=${poolRoot}`];
+    const row = JSON.parse(runWhois([...args, '--json']).out).lanes[0];
+    expect(row.verdict).toBe('finished-needs-review');
+    expect(row.reason).toMatch(/unresolved merge entries/);
+    expect(runWhois(args).out).toMatch(/lane-1\s+\[finished-needs-review\] — unresolved merge entries/);
+  });
+
   // #4344 — `headSha`/`branch`/`branchTipSha` are what lets a caller (`lane-pool-health-watch.mjs`) tell
   // "already at the pool branch tip" apart from "clean, but still behind it" with no git of its own.
   it('exposes headSha/branch/branchTipSha at the top level, and they agree for a lane genuinely at the tip', () => {

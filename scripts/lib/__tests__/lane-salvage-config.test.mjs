@@ -436,13 +436,14 @@ describe('content that was only in the index', () => {
     git(lane, 'checkout', '-q', 'main'); writeFileSync(join(lane, 'a.txt'), 'main\n'); git(lane, 'commit', '-qam', 'main');
     expect(() => git(lane, 'merge', 'side')).toThrow();
     stage(); rmSync(join(lane, 'n.txt'));
-    expect(save).toThrow(/only in the index/);
+    expect(save).toThrow(/stopped part way/);
   });
 
   it('with unresolved merge entries and nothing else: the same refusal, and the clone keeps them', () => {
     git(lane, 'checkout', '-qb', 'side'); writeFileSync(join(lane, 'a.txt'), 'side\n'); git(lane, 'commit', '-qam', 'side');
     git(lane, 'checkout', '-q', 'main'); writeFileSync(join(lane, 'a.txt'), 'main\n'); git(lane, 'commit', '-qam', 'main');
     expect(() => git(lane, 'merge', 'side')).toThrow();
+    git(lane, 'merge', '--quit'); // the merge is given up, the entries stay unmerged
     expect(save).toThrow(/only in the index cannot be put into the save \(unmerged entries\)/);
     expect(git(lane, 'ls-files', '-u')).not.toBe('');
   });
@@ -459,8 +460,8 @@ describe('the search for repositories', () => {
 
 describe('a worktree of the clone whose folder is gone', () => {
   const removed = (commit) => {
-    writeFileSync(join(lane, '.git', 'info', 'exclude'), 'ops\n');
-    const at = join(lane, 'ops', 'wt-1');
+    writeFileSync(join(lane, '.git', 'info', 'exclude'), 'spare\n');
+    const at = join(lane, 'spare', 'wt-1');
     git(lane, 'worktree', 'add', '-q', '--detach', at, 'origin/main');
     if (commit) { writeFileSync(join(at, 'new.txt'), 'x\n'); git(at, 'add', '.'); git(at, 'commit', '-qm', 'two'); }
     rmSync(at, { recursive: true, force: true });
