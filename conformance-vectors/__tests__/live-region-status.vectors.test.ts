@@ -29,7 +29,7 @@ const lines = contract
 describe('the announcer of a live region on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(liveRegionStatusSuite)).not.toThrow();
-    expect(cases).toHaveLength(27);
+    expect(cases).toHaveLength(33);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('the model passes %s', (_, v) => {
