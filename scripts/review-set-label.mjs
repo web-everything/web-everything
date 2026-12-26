@@ -390,11 +390,14 @@ export function newRulingsSince({ first, fresh, pr, headSha, ownBody = '' }) {
   const head = String(headSha).toLowerCase();
   const text = body => String(body).replace(/\r\n/g, '\n').trim();
   const isVerdict = body => {
-    if (!CHANGES_HEAD.test(body) && !/^(?:✅|🔁|📌) (?:human )?review — /.test(body)) {
-      if (!/^<!-- review-verdict-carried /m.test(body)) return false;
-      // A carried verdict is for the head its marker carries to; a marker that cannot be read counts.
+    // The destination binds a carried verdict even when it retains a review heading or the source's SHA marker.
+    // An unreadable carry cannot prove that the verdict belongs to another head.
+    if (/^<!-- review-verdict-carried /m.test(body)) {
       const carried = parseVerdictCarriedMarker(body);
-      if (carried) return carried.toSha === head;
+      return !carried || carried.toSha === head;
+    }
+    if (!CHANGES_HEAD.test(body) && !/^(?:✅|🔁|📌) (?:human )?review — /.test(body)) {
+      return false;
     }
     const named = [...body.matchAll(/<!--\s*reviewed-sha:\s*([0-9a-f]{7,40})/gi)];
     return !named.length || named.some(([, sha]) => head.startsWith(sha.toLowerCase()));

@@ -17,6 +17,31 @@ const head = 'a'.repeat(40);
 const labels = ['review:accepted', 'ready-to-merge'];
 const clearance = { author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(head)}\n${buildClearedHumanMarker('operator')}` };
 
+describe('verdict head binding during clearance', () => {
+  const other = 'b'.repeat(40);
+  const carried = toSha => buildVerdictCarriedMarker({ fromSha: toSha === head ? other : head, toSha, patchId: 'c'.repeat(40) });
+  const formats = [
+    ...REVIEW_LABEL_TARGETS.map(to => [to, sha => `${buildVerdictComment({ to, actor: 'operator', headSha: sha, reason: 'ruled', body: 'findings' })}\n${buildReviewedShaMarker(sha)}`]),
+    ...['review', 'human review'].flatMap(kind => [
+      [`${kind} changes without emoji`, sha => `${kind} — changes requested\n${buildReviewedShaMarker(sha)}`],
+      ...['✅', '🔁', '📌'].map(emoji => [`${emoji} ${kind}`, sha => `${emoji} ${kind} — verdict\n${buildReviewedShaMarker(sha)}`]),
+    ]),
+    ['carried marker', carried],
+    ['carried marker with source head', sha => `${carried(sha)}\n${buildReviewedShaMarker(sha === head ? other : head)}`],
+    ...['✅', '🔁', '📌'].map(emoji => [`carried under ${emoji} heading`, sha => `${emoji} review — verdict\n${carried(sha)}\n${buildReviewedShaMarker(sha === head ? other : head)}`]),
+    ...['✅', '🔁', '📌'].map(emoji => [`carried under ${emoji} heading without reviewed-sha`, sha => `${emoji} review — verdict\n${carried(sha)}`]),
+  ];
+  it.each(formats)('%s detects matching-head additions and ignores explicitly different-head additions', (_name, body) => {
+    const reports = sha => newRulingsSince({ first: [], fresh: [{ author: { login: 'web-everything' }, id: 'IC_verdict', body: body(sha) }], pr: 7, headSha: head });
+    expect(reports(head).map(r => r.id)).toEqual(['IC_verdict']);
+    expect(reports(other)).toEqual([]);
+  });
+  it.each(['', '✅ review — accepted\n'])('counts an unreadable carried marker conservatively with prefix %j', prefix => {
+    const body = `${prefix}<!-- review-verdict-carried from=unknown -->\n${buildReviewedShaMarker(other)}`;
+    expect(newRulingsSince({ first: [], fresh: [{ author: { login: 'web-everything' }, id: 'IC_verdict', body }], pr: 7, headSha: head })).toHaveLength(1);
+  });
+});
+
 describe('clear-human hold decision', () => {
   it('requires a label or proven hold', () => {
     expect(decideSetLabel({ to: 'clear-human', currentLabels: labels }).allowed).toBe(false);
@@ -217,6 +242,18 @@ describe('clear-human CLI hold ceremony', () => {
     it('writes no ledger row when a hold arrives before it', () => beforeLedger(late));
     it('writes no ledger row when a red-team result arrives before it', () => beforeLedger(newResult));
     it('writes no ledger row when a review verdict arrives before it', () => beforeLedger(newVerdict));
+    it('writes no ledger row when a headed verdict carried to this head arrives', () => {
+      beforeLedger({ ...newVerdict, body: `✅ review — accepted\n${buildVerdictCarriedMarker({ fromSha: 'b'.repeat(40), toSha: head, patchId: 'c'.repeat(40) })}\n${buildReviewedShaMarker('b'.repeat(40))}` });
+    });
+    it('ignores a headed carried verdict targeting another head arriving before the ledger', () => {
+      let reads = 0;
+      const extra = { ...newVerdict, body: `✅ review — accepted\n${buildVerdictCarriedMarker({ fromSha: head, toSha: 'b'.repeat(40), patchId: 'c'.repeat(40) })}\n${buildReviewedShaMarker(head)}` };
+      const r = ceremony(swapFirst, seen, () => reads++ > 0, extra);
+      expect(r.exitCode).toBe(0);
+      expect(r.ledger.appendLedgerVerdict).toHaveBeenCalledOnce();
+      expect(r.provider.postComment).toHaveBeenCalledOnce();
+      expect(r.live).not.toContain('review:human');
+    });
     it('does not swap when a red-team result arrives after the ledger row', () => beforeSwap(newResult));
     it('does not swap when a review verdict arrives after the ledger row', () => beforeSwap(newVerdict));
     it('posts nothing when a red-team result arrives after the swap', () => beforeComment(newResult));
