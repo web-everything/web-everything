@@ -117,8 +117,9 @@ function lowerConditionals(src: string): string {
   // logical-and form
   src = src.replace(
     /\{\s*([^{}?]+?)\s*&&\s*(<[\s\S]*?>(?:[\s\S]*?<\/[\w-]+>)?|<[\w-][^<>]*\/>)\s*\}/g,
-    (_w, cond: string, body: string) =>
-      `<template is="if" condition="${lowerExpression(cond)}">${body.trim()}</template>`
+    // In `a || b && <x/>` the `&&` belongs to `b` alone, and no template says that.
+    (whole, cond: string, body: string) =>
+      (bindsLess(cond) ? whole : `<template is="if" condition="${lowerExpression(cond)}">${body.trim()}</template>`)
   );
   // ternary-with-null-else form
   src = src.replace(
@@ -210,8 +211,36 @@ const trimmed = (text: string): string => text.replace(/^[\t\n\f\r ]+|[\t\n\f\r 
 /** Puts a text aside that stays as it is, and gives what stands for it meanwhile: a number after `mark`, with a mark of its own at the end. */
 type Keep = ((text: string) => string) & { readonly mark: string };
 
-/** What stands for one value in JavaScript: an element does, and anything else needs a fragment around it. */
-const asValue = (body: string, { mark }: Keep): string => (body.startsWith('<') || body.startsWith(mark) ? body : `<>${body}</>`);
+/** An element that never has an end tag. */
+const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
+
+/** Whether a body is one element, with nothing beside it. What it can't tell counts as more. */
+function isOneElement(body: string): boolean {
+  const name = /^<([A-Za-z][\w.:-]*)/.exec(body)?.[1];
+  if (!name) return false;
+  const tags = new RegExp(`<${name.replace(/\./g, '\\.')}(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>|</${name.replace(/\./g, '\\.')}\\s*>`, 'g');
+  let open = 0;
+  for (let tag = tags.exec(body); tag; tag = tags.exec(body)) {
+    if (tag[0].startsWith('</')) open--;
+    else if (!tag[0].endsWith('/>') && !VOID.test(name)) open++;
+    if (open <= 0) return tags.lastIndex === body.length;
+  }
+  return false;
+}
+
+/** A body that has been lifted, as one value in JavaScript: one element is that, and anything else needs a fragment around it. */
+const asValue = (body: string, lifted: string): string =>
+  (isOneElement(body.trim()) && !lifted.trim().startsWith('{') ? lifted.trim() : `<>${lifted.trim()}</>`);
+
+/** Whether a text needs brackets before `&&`: it has an operator that binds less, outside of quotes and brackets. */
+function bindsLess(text: string): boolean {
+  let rest = text.replace(/'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|`(?:[^`\\]|\\[\s\S])*`/g, ' ');
+  for (let round = 0, before = ''; round < 20 && rest !== before; round++) {
+    before = rest;
+    rest = rest.replace(/\([^()[\]{}]*\)|\[[^()[\]{}]*\]|\{[^()[\]{}]*\}/g, ' ');
+  }
+  return /\|\||\?(?!\.\D)|,|(?<![=!<>])=(?!=)/.test(rest);
+}
 
 /** The steps after the first, as JavaScript reads them; `later` is the dot from the second step on. */
 const jsSteps = (steps: string[], later: '.' | '?.'): string =>
@@ -234,15 +263,19 @@ function jsPath(text: string): string | null {
 /** The same for a place that shows or tests a value, where a plain number, as `lower` writes it, stands for itself. */
 const jsValue = (text: string): string | null => (/^\d/.test(text) && !Number.isNaN(Number(text)) ? text : jsPath(text));
 
-/** The names that a text reads from the page: the first step of a path, else every variable that JavaScript sees in it. */
-function pageNames(text: string): string[] {
+/**
+ * The names that a text reads from the page: the first step of a path, else every variable that JavaScript sees in it.
+ * `escaped` says that one may be written with a backslash, so that it doesn't show which.
+ */
+function pageNames(text: string): { names: string[]; escaped: boolean } {
   const path = trimmed(text);
-  if (OLDER_PATH.test(path)) return path.startsWith('@') ? [] : [path.split('.')[0]];
+  if (OLDER_PATH.test(path)) return { names: path.startsWith('@') ? [] : [path.split('.')[0]], escaped: false };
   // Not what stands in quotes. Where a template literal, a regular expression or a comment may begin outside of them, or a
   // quote is left over, a quote need not begin a text; every word counts then.
   const unquoted = text.replace(/'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"/g, ' ');
-  // After a dot only what `...` spreads.
-  return (/[`/'"]/.test(unquoted) ? text : unquoted).match(/(?<![\w$@])(?<!(?<!\.\.)\.)[A-Za-z_$][\w$]*/g) ?? [];
+  const read = /[`/'"]/.test(unquoted) ? text : unquoted;
+  // After a dot only what `...` spreads. JavaScript also reads `\u0061` in a name, as `a`.
+  return { names: read.match(/(?<![\w$@])(?<!(?<!\.\.)\.)[A-Za-z_$][\w$]*/g) ?? [], escaped: read.includes('\\u') };
 }
 
 /**
@@ -253,61 +286,93 @@ const interpolations = (body: string): string[] =>
   body.split('{{').slice(1).map((part) => (part.includes('}}') ? part.slice(0, part.lastIndexOf('}}')) : part));
 
 /**
- * Whether the body reads a value of the page (without `@`) that the loop's own name would hide in JavaScript. The name
- * that an inner loop gives does not count.
+ * Why the loop's own name could hide a value of the page (without `@`) that the body reads, if it could. The name that an
+ * inner loop gives does not count.
  */
-const readsPageValue = (body: string, alias: string): boolean => {
+const hidesPageValue = (body: string, alias: string): string | undefined => {
   // Looked ahead only, so that a text such as `Valid from="` can't take the next attribute along.
   const attributes = [...body.matchAll(/\s(?=condition="[\t\n\f\r ]*!?([^"]+)"|(?:bind-text|items|from|on:[\w-]+)="([^"]+)")/g)]
     .map(([, condition, value]) => condition ?? value.replace(/\sas\s+[\w-]+\s*$/, ''));
-  return [...interpolations(body), ...attributes].some((text) => pageNames(text).includes(alias));
+  const texts = [...interpolations(body), ...attributes].map(pageNames);
+  if (texts.some(({ names }) => names.includes(alias))) return `the body reads the page's "${alias}", which the loop's own "${alias}" would hide`;
+  if (texts.some(({ escaped }) => escaped)) return `the body has a name with a backslash in it, which could be the loop's own "${alias}"`;
+  return undefined;
 };
+
+/** A template in the source: its opening tag, where it stands, and where its body and all of it end. Without an end tag, `end` is missing. */
+interface Template { open: string; at: number; from: number; end?: number; after: number }
+
+/** All templates in the source, in the order of their opening tags, each with the end tag that belongs to it. */
+function templatesIn(src: string): Template[] {
+  const tags = /<template(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>|<\/template\s*>/g;
+  const all: Template[] = [];
+  const open: Template[] = [];
+  for (let tag = tags.exec(src); tag; tag = tags.exec(src)) {
+    if (tag[0].startsWith('</')) {
+      const template = open.pop();
+      if (template) Object.assign(template, { end: tag.index, after: tags.lastIndex });
+      continue;
+    }
+    const template: Template = { open: tag[0], at: tag.index, from: tags.lastIndex, after: src.length };
+    all.push(template);
+    // `lower` and `lift` both know `<template … />`
+    if (tag[0].endsWith('/>')) Object.assign(template, { end: template.from, after: template.from });
+    else open.push(template);
+  }
+  return all;
+}
+
+/**
+ * Lifts the templates that are a directive (a loop, an if, a resource) with what is in them, however they are nested.
+ * One that can't be lifted goes to `keep` as a whole. Of any other template only the inside is lifted.
+ */
+function liftTemplates(src: string, diags: Diagnostic[], keep: Keep): string {
+  const templates = templatesIn(src);
+  let next = 0;
+  const between = (from: number, to: number): string => {
+    let out = '';
+    let done = from;
+    while (next < templates.length && templates[next].at < to) {
+      const template = templates[next++];
+      if (template.at < done) continue; // in one that stays as it is
+      const written = liftTemplate(template, src, () => between(template.from, template.end!), diags, keep);
+      if (written === null) continue;
+      out += src.slice(done, template.at) + written;
+      done = template.after;
+    }
+    return out + src.slice(done, to);
+  };
+  return between(0, src.length);
+}
+
+/** What stands for one template; `null` if it is no directive that this converter knows. `lifted` gives its lifted body. */
+function liftTemplate({ open, at, from, end, after }: Template, src: string, lifted: () => string, diags: Diagnostic[], keep: Keep): string | null {
+  const whole = src.slice(at, after);
+  if (/\s(?:type|is)\s*=\s*(["']?)for-each\1(?=[\s/>])/.test(open)) {
+    const parts = /^<template\s+(type|is)="for-each"\s+items="([^"]*)"(?:\s+item="([^"]*)")?(?:\s+key="([^"]*)")?\s*>$/.exec(open);
+    if (end !== undefined && parts) return liftLoop(parts, src.slice(from, end), whole, lifted, diags, keep);
+    const message = end !== undefined ? 'its attributes are not written as this converter reads them' : 'it has no end tag';
+    diags.push({ rule: 'loop-not-read', message: `${message}; the for-each is left as it is.`, fragment: open });
+    return keep(whole);
+  }
+  if (end === undefined) return null;
+  const leave = (text: string, name: string) => {
+    diags.push({ rule: 'no-javascript-name', message: `"${text}" is nothing that JavaScript reads; the ${name} is left as it is.`, fragment: open });
+    return keep(whole);
+  };
+  const condition = /^<template\s+is="if"\s+condition="([^"]+)"\s*>$/.exec(open)?.[1];
+  if (condition !== undefined) return liftConditional(condition, src.slice(from, end), lifted, (text) => leave(text, 'if'));
+  const source = /^<template\s+is="resource"\s+from="([^"]+)"\s*\/?>$/.exec(open)?.[1];
+  if (source !== undefined) return liftResource(source, lifted, (text) => leave(text, 'resource'));
+  return null;
+}
 
 /**
  * `<template type="for-each" items="E as A" [key="K"]>BODY</template>` → `{E.map(A => BODY)}`; without `as A` the
  * name is `item`. The older `is="for-each" items="E" item="A"` spelling, which `lower` still writes, lifts too.
  * A loop written `type` that the directive refuses, or that JavaScript would read in another way, goes to `keep`.
  */
-function liftForEach(src: string, diags: Diagnostic[], keep: Keep): string {
-  const template = /<template(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/g;
-  const loop = /^<template\s+(type|is)="for-each"\s+items="([^"]*)"(?:\s+item="([^"]*)")?(?:\s+key="([^"]*)")?\s*>$/;
-  let out = '';
-  let done = 0;
-  for (let tag = template.exec(src); tag; tag = template.exec(src)) {
-    const [open] = tag;
-    if (!/\s(?:type|is)\s*=\s*(["']?)for-each\1(?=[\s/>])/.test(open)) continue;
-    const from = template.lastIndex;
-    const end = open.endsWith('/>') ? { start: from, after: from } : endOfTemplate(src, from);
-    const after = end?.after ?? src.length;
-    const whole = src.slice(tag.index, after);
-    const parts = loop.exec(open);
-    out += src.slice(done, tag.index);
-    if (end && parts) {
-      out += liftLoop(parts, src.slice(from, end.start), whole, diags, keep);
-    } else {
-      const message = end ? 'its attributes are not written as this converter reads them' : 'it has no end tag';
-      diags.push({ rule: 'loop-not-read', message: `${message}; the for-each is left as it is.`, fragment: open });
-      out += keep(whole);
-    }
-    done = template.lastIndex = after;
-  }
-  return out + src.slice(done);
-}
-
-/** Where the `</template>` is that belongs to an opening tag before `from`; templates inside it are counted. */
-function endOfTemplate(src: string, from: number): { start: number; after: number } | null {
-  const tags = /<template(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>|<\/template\s*>/g;
-  tags.lastIndex = from;
-  let open = 1;
-  for (let tag = tags.exec(src); tag; tag = tags.exec(src)) {
-    if (tag[0].startsWith('</')) open--;
-    else if (!tag[0].endsWith('/>')) open++; // `lower` and `lift` both know `<template … />`
-    if (!open) return { start: tag.index, after: tags.lastIndex };
-  }
-  return null;
-}
-
-function liftLoop([open, form, items, itemAlias, keyText]: RegExpExecArray, body: string, whole: string, diags: Diagnostic[], keep: Keep): string {
+function liftLoop([open, form, items, itemAlias, keyText]: RegExpExecArray, body: string, whole: string, lifted: () => string, diags: Diagnostic[], keep: Keep): string {
   const typed = form === 'type';
   const [, source, asAlias] = /^([\s\S]*?)(?:[\t\n\f\r ]+as[\t\n\f\r ]+([\s\S]*))?$/.exec(trimmed(items))!;
   const key = trimmed(keyText ?? '');
@@ -325,13 +390,12 @@ function liftLoop([open, form, items, itemAlias, keyText]: RegExpExecArray, body
     : key && !path.test(key) ? key : undefined;
   if (wrong !== undefined) return leave('loop-not-one-path', `"${wrong}" is not one path, or not a name that JavaScript takes`);
   // With `type`, `{{A}}` is the page's value and `{{@A}}` the row's. JavaScript has one variable for both.
-  if (typed && readsPageValue(body, alias)) {
-    return leave('loop-name-hides-page-value', `the body reads the page's "${alias}", which the loop's own "${alias}" would hide`);
+  const hidden = typed ? hidesPageValue(body, alias) : undefined;
+  if (hidden) return leave('loop-name-hides-page-value', hidden);
+  if (key && !(/^\s*<(?!template[\s/>])[\w-]+/.test(body) && isOneElement(body.trim()))) {
+    return leave('key-without-element', 'the key has no element to stand on, because the body is not one element');
   }
-  if (key && !/^\s*<(?!template[\s/>])[\w-]+/.test(body)) {
-    return leave('key-without-element', 'the key has no element to stand on, because the body does not begin with one');
-  }
-  let inner = liftForEach(body, diags, keep).trim();
+  let inner = lifted().trim();
   if (key) {
     // Keys are item-relative paths, optionally prefixed by the alias (with or without @). A row may lack a part of one.
     const path = key.replace(/^@/, '');
@@ -339,21 +403,15 @@ function liftLoop([open, form, items, itemAlias, keyText]: RegExpExecArray, body
     const expression = alias + jsSteps(relativePath.split('.'), '?.');
     inner = inner.replace(/^(\s*<[\w-]+)/, (root) => `${root} key={${expression}}`);
   }
-  return `{${list}.map(${alias} => ${asValue(inner, keep)})}`;
+  return `{${list}.map(${alias} => ${asValue(body, inner)})}`;
 }
 
 /** `<template is="if" condition="C">BODY</template>` → `{C && BODY}`. */
-function liftConditionals(src: string, diags: Diagnostic[], keep: Keep): string {
-  return src.replace(
-    /<template\s+is="if"\s+condition="([^"]+)"\s*>([\s\S]*?)<\/template>/g,
-    (whole, cond: string, body: string) => {
-      const [, not, text] = /^(!?)[\t\n\f\r ]*([\s\S]*)$/.exec(trimmed(cond))!;
-      const js = jsValue(text);
-      if (js !== null) return `{${not}${js} && ${asValue(body.trim(), keep)}}`;
-      diags.push({ rule: 'no-javascript-name', message: `"${text}" is nothing that JavaScript reads; the if is left as it is.`, fragment: whole.slice(0, whole.indexOf('>') + 1) });
-      return keep(whole);
-    }
-  );
+function liftConditional(condition: string, body: string, lifted: () => string, leave: (text: string) => string): string {
+  const [, not, text] = /^(!?)[\t\n\f\r ]*([\s\S]*)$/.exec(trimmed(condition))!;
+  const js = jsValue(text);
+  if (!js) return leave(text);
+  return `{${bindsLess(js) ? `(${not}${js})` : `${not}${js}`} && ${asValue(body, lifted())}}`;
 }
 
 /**
@@ -364,19 +422,11 @@ function liftConditionals(src: string, diags: Diagnostic[], keep: Keep): string 
  * directive's named `loading`/`error` slots inside BODY map to the Loader's `pending`/`error` fallback
  * surfaces and its default children to `success`; that resolution is the Resource Loader block's
  * (cross-referenced, not duplicated) — this structural pass only restores the vdom shell and carries
- * BODY through. POC nesting limit (shared with liftForEach): a BODY containing its own `<template>`
- * slot children is out of scope for this non-greedy structural match.
+ * BODY through, its slot templates included.
  */
-function liftResource(src: string): string {
-  // self-closing first, so the opening rule's body capture can't swallow the trailing "/".
-  src = src.replace(
-    /<template\s+is="resource"\s+from="([^"]+)"\s*\/>/g,
-    (_w, from: string) => `<Suspense>{use(${from})}</Suspense>`
-  );
-  return src.replace(
-    /<template\s+is="resource"\s+from="([^"]+)"\s*>([\s\S]*?)<\/template>/g,
-    (_w, from: string, body: string) => `<Suspense>{use(${from})}${body}</Suspense>`
-  );
+function liftResource(from: string, lifted: () => string, leave: (text: string) => string): string {
+  const js = jsValue(trimmed(from));
+  return js ? `<Suspense>{use(${js})}${lifted()}</Suspense>` : leave(trimmed(from));
 }
 
 /** `on:EVENT="fn($event)"` → `onEVENT={fn}` (named handlers). */
@@ -430,11 +480,7 @@ export function lift(declarative: string): ConversionResult {
   while (s.includes(String.fromCharCode(code))) code++;
   const [mark, end] = [String.fromCharCode(code), String.fromCharCode(code + 1)];
   const keep: Keep = Object.assign((text: string) => `${mark}${kept.push(text) - 1}${end}`, { mark });
-  s = liftForEach(s, diagnostics, keep);
-  s = liftConditionals(s, diagnostics, keep);
-  // after the inner for-each/if templates have lifted, so the resource shell's </template> is the
-  // one the non-greedy body match closes on.
-  s = liftResource(s);
+  s = liftTemplates(s, diagnostics, keep);
   s = liftBindText(s, diagnostics, keep);
   s = liftEvents(s);
   s = liftInterpolation(s, diagnostics);

@@ -211,11 +211,12 @@ describe('lift — declarative-static → vdom JSX', () => {
   it('puts every kept template back letter by letter, whatever stands between them', () => {
     const loops = ['a', 'b', 'c'].map((name) => `<template type="for-each" items="${name}..x as u"><b>${name}1</b></template>`);
     const between = ['', '0', '1', '2', '10', ' 1 ', '1</p><p>2', '\uE000', '\uE0011', '0\uE001', '\uE0021\uE003'];
+    const asOne = (body: string) => (body.includes('</p><p>') ? `<>${body}</>` : body);
     for (const first of between) for (const second of between) {
       const page = `<p>${first}${loops[0]}${second}${loops[1]}${first}${loops[2]}${second}</p>`;
       expect(lift(page).code).toBe(page);
       expect(lift(`<template is="if" condition="ok"><p>${first}${loops[0]}${second}${loops[1]}</p></template>`).code)
-        .toBe(`{ok && <p>${first}${loops[0]}${second}${loops[1]}</p>}`);
+        .toBe(`{ok && ${asOne(`<p>${first}${loops[0]}${second}${loops[1]}</p>`)}}`);
     }
   });
 
@@ -545,6 +546,146 @@ describe('the lossy boundary — pinned, never silent (report §4)', () => {
     expect(norm(round.code)).toBe(norm(declarative)); // text identity…
     expect(round.lossy).toBe(true); // …but the suspend-on-read semantics did not survive — flagged.
     expect(round.diagnostics[0].rule).toBe('resource-suspends-on-read');
+  });
+});
+
+describe('the lifted JSX shows what the templates say', () => {
+  type Scope = Record<string, unknown>;
+  const row = (id: number, ok: boolean, rows: Scope[] = []): Scope => ({ id, ok, name: `row ${id}`, load: `load ${id}`, rows });
+  const page = { ...row(0, true, [row(1, true, [row(11, true, [row(111, true), row(112, false)]), row(12, false, [row(121, true)])]), row(2, false, [row(21, true, [row(211, true)])])]), no: false, two: 2 };
+
+  /** Compiles JSX, runs it with the values of the page, and writes down what it shows. */
+  const show = (jsx: string): string => {
+    const { code } = transformSync(`return <>${jsx}</>;`, { loader: 'jsx', jsxFactory: 'h', jsxFragment: '""' });
+    const text = (child: unknown): string => (Array.isArray(child) ? child.map(text).join('') : typeof child === 'string' || typeof child === 'number' ? String(child) : '');
+    const h = (tag: string, props: Scope | null, ...children: unknown[]) => {
+      const { key } = props ?? {};
+      return tag ? `<${tag}${key === undefined ? '' : ` ${key}`}>${text(children)}</${tag}>` : text(children);
+    };
+    const values: Scope = { h, Suspense: 'wait', use: (value: unknown) => value, both: (a: string, b: string) => `${a}+${b}`, ...page };
+    return new Function(...Object.keys(values), code)(...Object.values(values));
+  };
+
+  /** A template and what it shows; `at` is how a value of the nearest row is written, or of the page. */
+  interface Piece { html: (at: string, depth: number) => string; shows: (scope: Scope, key?: unknown) => string }
+  const piece = (html: Piece['html'], shows: Piece['shows']): Piece => ({ html, shows });
+  const loop = (body: Piece, key: boolean, older = false): Piece => piece(
+    (at, depth) => `<template ${older ? `is="for-each" items="${at}rows" item="r${depth}"` : `type="for-each" items="${at}rows as r${depth}"`}${key ? ' key="id"' : ''}>${body.html(`@r${depth}.`, depth + 1)}</template>`,
+    (scope) => (scope.rows as Scope[]).map((item) => body.shows(item, key ? item.id : undefined)).join(''));
+  const DIRECTIVES: Record<string, (body: Piece) => Piece> = {
+    'loop': (body) => loop(body, false), 'loop in the older spelling': (body) => loop(body, false, true),
+    'loop with a key': (body) => loop(body, true), 'loop with a key in the older spelling': (body) => loop(body, true, true),
+    'if': (body) => piece((at, depth) => `<template is="if" condition="${at}ok">${body.html(at, depth)}</template>`, (scope) => (scope.ok ? body.shows(scope) : '')),
+    'if not': (body) => piece((at, depth) => `<template is="if" condition="!${at}ok">${body.html(at, depth)}</template>`, (scope) => (scope.ok ? '' : body.shows(scope))),
+    'resource': (body) => piece((at, depth) => `<template is="resource" from="${at}load">${body.html(at, depth)}</template>`, (scope) => `<wait>${scope.load}${body.shows(scope)}</wait>`),
+  };
+  const NAME = piece((at) => `{{${at}name}}`, ({ name }) => String(name));
+  /** What can stand in a directive; only the first is one element, on which a key can stand. */
+  const BODIES: Record<string, (inner: Piece) => Piece> = {
+    'in an element': (inner) => piece((at, depth) => `<p>${inner.html(at, depth)}</p>`, (scope, key) => `<p${key === undefined ? '' : ` ${key}`}>${inner.shows(scope)}</p>`),
+    'alone': (inner) => inner,
+    'before an element': (inner) => piece((at, depth) => `${inner.html(at, depth)}<i></i>`, (scope) => `${inner.shows(scope)}<i></i>`),
+    'after an element': (inner) => piece((at, depth) => `<i></i>${inner.html(at, depth)}`, (scope) => `<i></i>${inner.shows(scope)}`),
+    'between two like elements': (inner) => piece((at, depth) => `<i></i>${inner.html(at, depth)}<i></i>`, (scope) => `<i></i>${inner.shows(scope)}<i></i>`),
+    'after a text': (inner) => piece((at, depth) => `- ${inner.html(at, depth)}`, (scope) => `- ${inner.shows(scope)}`),
+  };
+  const directives = Object.keys(DIRECTIVES);
+  const bodies = Object.keys(BODIES);
+  const within = (names: string[], body: string, last: Piece): Piece => names.reduceRight((inner, name) => DIRECTIVES[name](BODIES[body](inner)), last);
+
+  it.each(directives.flatMap((outer) => directives.map((inner) => [inner, outer])))('a %s in a %s', (inner, outer) => {
+    for (const around of bodies) for (const body of bodies) {
+      const nested = DIRECTIVES[outer](BODIES[around](DIRECTIVES[inner](BODIES[body](NAME))));
+      const source = nested.html('', 1);
+      const { code, lossy, diagnostics } = lift(source);
+      // A key needs one element to stand on. Without it the loop stays, and says so.
+      const stays = outer.includes('key') && around !== 'in an element' ? 'outer' : inner.includes('key') && body !== 'in an element' ? 'inner' : '';
+      if (stays) {
+        expect(new Set(diagnostics.map(({ rule }) => rule)), source).toEqual(new Set(['key-without-element']));
+        if (stays === 'outer') expect(code).toBe(source);
+      } else {
+        expect(lossy, source).toBe(false);
+        expect(show(code), `${source}\n${code}`).toBe(nested.shows(page));
+      }
+    }
+  });
+
+  it('three directives in each other', () => {
+    for (const a of directives) for (const b of directives) for (const c of directives) for (const body of bodies) {
+      if (body !== 'in an element' && `${a}${b}${c}`.includes('key')) continue;
+      const nested = within([a, b, c], body, NAME);
+      expect(show(lift(nested.html('', 1)).code), nested.html('', 1)).toBe(nested.shows(page));
+    }
+  });
+
+  it('renders every row of a loop whose body is only an if', () => {
+    const out = lift('<template type="for-each" items="rows as r"><template is="if" condition="@r.ok"><i>x</i></template></template>');
+    expect(out).toEqual({ code: '{rows.map(r => <>{r.ok && <i>x</i>}</>)}', lossy: false, diagnostics: [] });
+    expect(show(out.code)).toBe('<i>x</i>');
+  });
+
+  it.each([
+    ['no || ok', 'x'], ['ok || no', 'x'], ['no || no', ''], ['!no || ok', 'x'], ['!ok || no', ''], ['! ok || ok', 'x'], ['no ? ok : ok', 'x'], ['ok ? no : ok', ''], ['no ?? ok', ''],
+    ['(ok || no)', 'x'], ['ok && no', ''], ["both('a', 'b') === 'a+b'", 'x'], ["name === 'a || b'", ''], ['rows?.length > 1', 'x'], ['ok ?.5:0', 'x'], ['two >= 2', 'x'], ["`it's` === ok || name !== `x's`", 'x'], ['[no, ok][1]', 'x'],
+  ])('an if whose condition is %s shows "%s"', (condition, shows) => {
+    const jsx = lift(`<template is="if" condition="${condition}">x</template>`);
+    expect(jsx.lossy).toBe(false);
+    expect(show(jsx.code)).toBe(shows);
+    expect(lift(lower(jsx.code.replace('<>x</>', '<b>x</b>')).code).code).toBe(jsx.code.replace('<>x</>', '<b>x</b>'));
+  });
+
+  it.each(['rows?.length', 'two === 2', 'two !== 1', 'two <= 2', '(ok || no)', 'both(no || ok, 1)', 'rows[no ? 1 : 0].ok', '`a || b`', "name === 'a, b'"])('puts no brackets around the condition %s', (condition) => {
+    expect(lift(`<template is="if" condition="${condition}"><b>x</b></template>`).code).toBe(`{${condition} && <b>x</b>}`);
+  });
+
+  it.each(['no || ok && <b>x</b>', 'ok || ok && <b>x</b>'])('{%s} comes back as it was', (expression) => {
+    expect(lift(lower(`{${expression}}`).code).code).toBe(`{${expression}}`);
+    expect(lower(`{${expression}}`).lossy).toBe(true);
+  });
+
+  it.each(['@a..b', '@class', '@', '@r | json'])('leaves a resource from "%s", which JavaScript could not read, and says why', (from) => {
+    const source = `<template is="resource" from="${from}"><b>{{x}}</b></template>`;
+    const out = lift(source);
+    expect(out.code).toBe(source);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['no-javascript-name']);
+  });
+
+  it('lifts what is in a template that is no directive, and leaves an if without an end', () => {
+    expect(lift('<template is="resource" from="load"><template slot="error"><template is="if" condition="ok"><b>x</b></template></template></template>').code)
+      .toBe('<Suspense>{use(load)}<template slot="error">{ok && <b>x</b>}</template></Suspense>');
+    expect(lift('<template is="if" condition="ok"><p>{{name}}</p><template is="if" condition="no"><b>x</b></template>').code)
+      .toBe('<template is="if" condition="ok"><p>{name}</p>{no && <b>x</b>}');
+  });
+
+  it.each(['<p>a</p><p>b</p>', '<p>a</p>b', '<p/><i/>', '<p><p></p></p><p></p>', '<br><br>', '<a.b></a.b><a.b></a.b>', '<p title="</p>"></p>x'])('puts %s in a fragment, and a key nowhere', (body) => {
+    expect(lift(`<template is="if" condition="ok">${body}</template>`).code).toBe(`{ok && <>${body}</>}`);
+    const keyed = `<template type="for-each" items="rows as r" key="id">${body}</template>`;
+    expect(lift(keyed)).toMatchObject({ code: keyed, diagnostics: [{ rule: 'key-without-element' }] });
+  });
+
+  it.each(['<p><p>a</p></p>', '<p/>', '<br>', '<x-row a="1>2"><b></b></x-row>', '<p title="a/>b">x</p>', '<a.b><a.b/></a.b>', "<p title='</p>'></p>"])('puts no fragment around %s', (body) => {
+    expect(lift(`<template is="if" condition="ok"> ${body}\n</template>`).code).toBe(`{ok && ${body}}`);
+  });
+
+  it.each(['format(\\u0069tem)', 'format(\\u{69}tem)', 'ite\\u006D + 1', "'a' + \\u0069tem", '`${\\u0069tem}`'])('leaves a loop whose body reads a name with a backslash in it: %s', (text) => {
+    for (const as of ['', ' as user']) for (const body of [`<b>{{${text}}}</b>`, `<b bind-text="${text}"></b>`, `<b><template is="if" condition="${text}">x</template></b>`]) {
+      const loop = `<template type="for-each" items="rows${as}">${body}</template>`;
+      const out = lift(loop);
+      expect(out.code).toBe(loop);
+      expect(out.diagnostics).toEqual([{ rule: 'loop-name-hides-page-value', message: expect.stringContaining('backslash'), fragment: `<template type="for-each" items="rows${as}">` }]);
+    }
+  });
+
+  it('lifts a loop where only a text in quotes has a backslash', () => {
+    expect(lift("<template type=\"for-each\" items=\"rows\"><b>{{format('\\u0069tem')}}</b></template>").code).toBe("{rows.map(item => <b>{format('\\u0069tem')}</b>)}");
+  });
+
+  it('reads many templates in no time', () => {
+    const start = performance.now();
+    const open = '<template is="if" condition="ok">';
+    for (const body of [open.repeat(5_000), '</template>'.repeat(20_000), `${open}</template>`.repeat(5_000), `${open.repeat(300)}x${'</template>'.repeat(300)}`, `${open}<p>${'<p></p>'.repeat(20_000)}</p></template>`,
+      `<template is="if" condition="${'('.repeat(10_000)}ok${')'.repeat(10_000)}">x</template>`]) lift(body);
+    expect(performance.now() - start).toBeLessThan(1_000);
   });
 });
 
