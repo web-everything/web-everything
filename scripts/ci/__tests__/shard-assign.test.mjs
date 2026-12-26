@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, chmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -10,6 +10,13 @@ import yaml from 'js-yaml';
 import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT, TIMINGS_FILE, readBounded, readCommitted } from '../shard-assign.mjs';
 import { validateNoDuplicateManifestKeys } from '../../check-standards-rules.mjs';
 import { listAllSoakFiles } from '../../conveyor/soak/shard-files.mjs';
+
+// Every call goes through to the real file system; only `closeSync` is also recorded.
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal();
+  const closeSync = vi.fn(fs.closeSync);
+  return { ...fs, closeSync, default: { ...fs, closeSync } };
+});
 
 beforeEach(() => {
   vi.stubEnv('GITHUB_ACTIONS', 'true');
@@ -874,16 +881,18 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
     try {
       const path = join(root, 'list.json');
       writeFileSync(path, `{}${' '.repeat(100)}`);
-      let opened;
       let reads = 0;
-      const read = (fd, ...args) => {
-        opened = fd;
+      const read = vi.fn((fd, ...args) => {
         if (++reads > 5) throw new Error('read past the end');
         if (reads === 1) truncateSync(path, 2);
         return readSync(fd, ...args);
-      };
+      });
+      vi.mocked(closeSync).mockClear();
       expect(readRemovedTests(path, read)).toEqual({});
-      expect(() => fstatSync(opened)).toThrow(/EBADF/);
+      // The close itself is watched: a file number that was freed can be handed out again at any moment.
+      expect(vi.mocked(closeSync).mock.calls).toEqual([[read.mock.calls[0][0]]]);
+      expect(vi.mocked(closeSync).mock.invocationCallOrder[0]).toBeGreaterThan(read.mock.invocationCallOrder.at(-1));
+      expect(new Set(read.mock.calls.map(([fd]) => fd)).size).toBe(1);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
