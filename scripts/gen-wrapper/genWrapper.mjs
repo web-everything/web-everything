@@ -468,7 +468,7 @@ ${looseText(decl, attrs)}
  */
 export function ${comp}({ ${destructure} }: ${comp}Props) {
   const $ref = useRef<HTMLElement>(null);${props.length ? `
-  const $own = useRef({ first: new Map<string, unknown>(), none: new Set<string>(), given: new Set<string>(), ever: new Set<string>(), owed: new Map<string, unknown>() });` : ''}
+  const $own = useRef({ first: new Map<string, unknown>(), none: new Set<string>(), given: new Set<string>(), ever: new Set<string>(), owed: new Map<string, unknown>(), moved: new Set<string>() });` : ''}
 
   useEffect(() => {
     const $el = $ref.current;
@@ -478,7 +478,7 @@ ${props.length ? `    const $element = $el as unknown as Record<string, unknown>
     const $props: Array<[string, unknown]> = [
 ${propEffects}
     ];
-    const { first: $first, none: $none, given: $had, ever: $ever, owed: $owed } = $own.current;
+    const { first: $first, none: $none, given: $had, ever: $ever, owed: $owed, moved: $moved } = $own.current;
     const $given = new Map($props.filter(([, value]) => value !== undefined));
     const $look = (name: string) => {
       try {
@@ -503,8 +503,9 @@ ${propEffects}
     for (const again of [false, true]) for (const name of $back) {
       $had.delete(name);
       try {
-        // One that waits has moved since the others went back, and not to a first value: that is somebody else's change too.
-        if (!again && $owed.has(name) && !Object.is($element[name], $owed.get(name)) && !$back.some((other) => Object.is($element[name], $first.get(other)))) $kept.add(name);
+        // One that a new limit has moved before has moved again since the others went back, and not to a first value: that is taken for
+        // somebody else's change. One that no new limit has moved is written in any case: the element may round it on its way back.
+        if (!again && $moved.has(name) && !Object.is($element[name], $owed.get(name)) && !$back.some((other) => Object.is($element[name], $first.get(other)))) $kept.add(name);
         if ($kept.has(name)) continue;
         if ($first.has(name)) {
           if (!again || !$none.has(name) && !Object.is($element[name], $first.get(name))) $element[name] = $first.get(name);
@@ -523,6 +524,7 @@ ${propEffects}
       $had.add(name);
       $ever.add(name);
       $owed.delete(name); // before it is written, as that can fail
+      $moved.delete(name);
       $element[name] = value;
     }
     // What waits is read again after this draw's own changes: one that has moved to a value given here, such as a new limit, waits on.
@@ -531,7 +533,9 @@ ${propEffects}
       if ($kept.has(name)) $owed.delete(name);
       else try {
         const now = $element[name];
-        const mine = $back.includes(name) || Object.is(now, $owed.get(name)) || [...$given.values()].some((value) => Object.is(value, now));
+        const stands = Object.is(now, $owed.get(name)) || $back.includes(name) && !$moved.has(name);
+        const mine = stands || [...$given.values()].some((value) => Object.is(value, now));
+        if (!stands && mine) $moved.add(name);
         if (mine && $first.has(name) && !Object.is(now, $first.get(name))) $owed.set(name, now);
         else $owed.delete(name);
       } catch { /* it can't be read now, and waits on */ }

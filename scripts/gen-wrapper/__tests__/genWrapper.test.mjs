@@ -478,20 +478,67 @@ describe('a property that is left out again (React)', () => {
     expect(element).toMatchObject({ min: 0, value: 85 });
   });
 
-  it.each([['min', 'value'], ['value', 'min']].flatMap((names) => [[{ min: 80 }, {}], [{ min: 80 }, { min: 70 }, {}], [{}]].flatMap((steps) => [[], [{ min: 70 }]].map((before) => [names, before, steps]))))(
-    'leaves a value that a listener sets while another property is written: %j, after %j, in %j', (names, before, steps) => {
-      const at = { min: 0, value: 50 };
-      let listener = () => {};
-      const element = {
-        get min() { return at.min; }, set min(next) { at.min = next; at.value = Math.max(at.value, next); listener(); },
-        get value() { return at.value; }, set value(next) { at.value = Math.max(at.min, next); },
-      };
-      const draw = component(element, names);
-      for (const props of [{ min: 60, value: 70 }, { min: 60 }, ...before]) draw(props);
-      listener = () => { listener = () => {}; element.value = 85; };
-      for (const props of steps) draw(props);
-      expect(at).toEqual({ min: 0, value: 85 });
-    });
+  /** Draws `before`, and then `steps`, in which a listener of the page sets the value to 85 as soon as `min` is written. */
+  const listened = (names, before, steps) => {
+    const at = { min: 0, value: 50 };
+    let listener = () => {};
+    const element = {
+      get min() { return at.min; }, set min(next) { at.min = next; at.value = Math.max(at.value, next); listener(); },
+      get value() { return at.value; }, set value(next) { at.value = Math.max(at.min, next); },
+    };
+    const draw = component(element, names);
+    for (const props of before) draw(props);
+    listener = () => { listener = () => {}; element.value = 85; };
+    for (const props of steps) draw(props);
+    return at;
+  };
+  const orders = [['min', 'value', 'route'], ['value', 'route', 'min']];
+  const held = [{ min: 60, value: 70, route: 'a' }, { min: 60, route: 'a' }];
+
+  it.each(orders.flatMap((names) => [
+    [names, held, [{ min: 80, route: 'a' }, {}]], [names, held, [{ min: 80, route: 'a' }, { min: 70 }, {}]],
+    ...[[{ min: 80, route: 'a' }, {}], [{ min: 80, route: 'a' }, { min: 70 }, {}], [{ min: 80 }, {}], [{}]].map((steps) => [names, [...held, { min: 70, route: 'a' }], steps]),
+    [names, [...held, { min: 70, route: 'a' }, { min: 70 }], [{}]], // another one is left out in between
+  ]))('leaves a value that a listener sets while another property is written: %j, after %j, in %j', (names, before, steps) => {
+    expect(listened(names, before, steps)).toEqual({ min: 0, value: 85 });
+  });
+
+  it.each(orders)('writes the first value over one that a listener sets as the limit goes, where the limit has never changed (open, #8773 A11): %s, %s, %s', (...names) => {
+    expect(listened(names, held, [{}])).toEqual({ min: 0, value: 50 });
+  });
+
+  /** A range with steps, which are counted from `min`, as HTML has it. */
+  const stepped = (step) => {
+    const at = { min: 0, max: 100, value: 50 };
+    const set = (next) => {
+      const steps = Math.round((Math.max(at.min, Math.min(at.max, next)) - at.min) / step);
+      at.value = at.min + step * Math.min(steps, Math.floor((at.max - at.min) / step));
+    };
+    return {
+      get min() { return at.min; }, set min(next) { at.min = next; set(at.value); }, get max() { return at.max; }, set max(next) { at.max = next; set(at.value); },
+      get value() { return at.value; }, set value(next) { set(next); },
+    };
+  };
+  it.each([['min', 'max', 'value'], ['value', 'max', 'min']].flatMap((names) => [
+    [names, 10, [{ min: 65, value: 85 }, { min: 65 }]], [names, 5, [{ min: 62, value: 82 }, { min: 62 }]], [names, 10, [{ min: 65, value: 85 }, { min: 65 }, { min: 65 }]],
+    [names, 10, [{ max: 45, value: 20 }, { max: 45 }]], [names, 10, [{ min: 5, max: 45, value: 25 }, { min: 5, max: 45 }]], [names, 10, [{ min: 60, value: 80 }, { min: 60 }, { min: 80 }]],
+  ]))('brings back the first value of a range that rounds to its steps: %j, steps of %d, after %j', (names, step, before) => {
+    const element = stepped(step);
+    const draw = component(element, names);
+    for (const props of [...before, {}]) draw(props);
+    expect(element).toMatchObject({ min: 0, max: 100, value: 50 });
+  });
+
+  it.each([[['limit', 'value']], [['value', 'limit']]])('brings back a first value where a limit sets the value beside itself: %s', (names) => {
+    const at = { limit: 0, value: 50 };
+    const element = {
+      get limit() { return at.limit; }, set limit(next) { at.limit = next; at.value = next + 10; },
+      get value() { return at.value; }, set value(next) { at.value = next; },
+    };
+    const draw = component(element, names);
+    for (const props of [{ limit: 60, value: 80 }, { limit: 60 }, {}]) draw(props);
+    expect(at).toEqual({ limit: 0, value: 50 });
+  });
 
   it('writes a first value back once when it was given again in between', () => {
     const element = limited();
@@ -610,6 +657,7 @@ describe('attributes and properties of different names', () => {
   it.each(['function(string): number', 'Array.<string>', '?string[]', 'string[]!', '...string[]', '{ a: string = 1 }[]', '{ [f()]: string }', '(a = 1) => void', '(a: *) => void', '{ [`${f()}`]: string }'])('reads the type %s for Vue, and refuses it for React', (text) => {
     expect(entries(text, true, 'vue')).toMatch(PROPERTY);
     expect(() => entries(text, true, 'react')).toThrow('the property "entries" of <view-sample> has a type that is not one TypeScript type');
+    for (const target of TARGETS) expect(() => entries(text, false, target)).toThrow('which no attribute can hold');
   });
 
   it.each(['typeof #x', '{ a: typeof b.#c }'])('refuses the type %s of a property for React', (text) => {
