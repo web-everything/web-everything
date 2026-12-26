@@ -17,7 +17,8 @@
     {
       "name": "excludedAttributes",
       "type": "string[]",
-      "description": "Gets the list of attribute names to exclude from transfer to the replacement element (defaults to an empty array)."
+      "readonly": true,
+      "description": "Gets the list of attribute names to exclude from transfer to the replacement element (defaults to an empty array). Read-only."
     }
   ],
   "slots": [

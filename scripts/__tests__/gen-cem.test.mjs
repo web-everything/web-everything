@@ -43,6 +43,24 @@ describe('gen:cem', () => {
     expect(events({ opened: { class: 'OpenedEvent' }, rationale: 'Why it is so.' })).toEqual(['opened']);
   });
 
+  it('says which properties can only be read, and only of those', () => {
+    const [{ declarations: [main] }] = cemModules({
+      ...coordinator, properties: [{ name: 'route', readonly: true }, { name: 'open' }],
+    });
+    expect(main.members.map((m) => [m.name, m.readonly])).toEqual([['route', true], ['open', undefined]]);
+  });
+
+  it('agrees with the text of every block about what can only be read', () => {
+    const marked = [];
+    for (const block of loadBlocks()) {
+      for (const p of Array.isArray(block.properties) ? block.properties : []) {
+        expect(p.readonly === true, `${block.id}.${p.name}`).toBe(/\bread-only\b/i.test(p.description || ''));
+        if (p.readonly) marked.push(`${block.id}.${p.name}`);
+      }
+    }
+    expect(marked).toEqual(expect.arrayContaining(['dropdown.options', 'router.currentRoute', 'autocomplete.selectedOption']));
+  });
+
   it('declares the first export of every block, and each tag once', () => {
     const tags = [];
     for (const block of loadBlocks()) {

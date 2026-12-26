@@ -90,24 +90,28 @@
       "name": "scrollMode",
       "type": "string | null",
       "attribute": "scroll",
+      "readonly": true,
       "description": "Gets the value of the scroll attribute on <we-route-view> ('auto' | 'manual' | 'none'), or null when it has none, which counts as auto. Read-only."
     },
     {
       "name": "base",
       "type": "string",
       "attribute": "base",
+      "readonly": true,
       "description": "Gets the value of the base attribute on <we-route-view>, the base path prepended to all route patterns, or an empty text. Read-only."
     },
     {
       "name": "transition",
       "type": "boolean",
       "attribute": "transition",
+      "readonly": true,
       "description": "Gets whether <we-route-view> has the transition attribute, so that route changes use the View Transitions API. Read-only."
     },
     {
       "name": "keepAlive",
       "type": "boolean",
       "attribute": "keep-alive",
+      "readonly": true,
       "description": "Gets whether <we-route-view> has the keep-alive attribute, so that deactivated route content is cached instead of destroyed. Read-only."
     },
     {
@@ -118,22 +122,26 @@
     {
       "name": "entry",
       "type": "string",
+      "readonly": true,
       "description": "Gets the value of the entry attribute on <we-route-view>, or an empty text. Read-only."
     },
     {
       "name": "currentRoute",
       "type": "MatchedRoute | null",
-      "description": "Gets the currently matched and active route on <we-route-view> (null before the first navigation)."
+      "readonly": true,
+      "description": "Gets the currently matched and active route on <we-route-view> (null before the first navigation). Read-only."
     },
     {
       "name": "activeContent",
       "type": "Element | null",
-      "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty)."
+      "readonly": true,
+      "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty). Read-only."
     },
     {
       "name": "isActive",
       "type": "boolean",
-      "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>)."
+      "readonly": true,
+      "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>). Read-only."
     }
   ],
   "tagName": [

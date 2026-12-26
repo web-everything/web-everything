@@ -98,6 +98,7 @@ const cemMembers = (b) =>
     ...(p.description ? { description: p.description } : {}),
     ...(p.default !== undefined ? { default: String(p.default) } : {}),
     ...(p.reflects ? { reflects: true } : {}),
+    ...(p.readonly ? { readonly: true } : {}),
     ...(p.attribute ? { attribute: p.attribute } : {}),
   }));
 
