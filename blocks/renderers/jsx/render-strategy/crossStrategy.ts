@@ -596,6 +596,27 @@ function endsIn(src: string) {
       } else at = /["'`]/.test(sign) ? afterText(at) : at + 1;
     }
   };
+  /** For each place in a regular expression, outside and inside of its `[ ]`: the place after its last `/`, or -1. */
+  const patterns = [0, 1].map(() => new Int32Array(src.length + 1));
+  /** The place after the regular expression that begins with the `/` here; -1 if it has no end on its line. */
+  const afterPattern = (from: number): number => {
+    if (/[*/]/.test(src[from + 1] ?? '')) return -1;
+    const seen: [number, number][] = [];
+    let set = 0;
+    let end = 0;
+    for (let at = from + 1; !end;) {
+      const sign = src[at];
+      end = sign === undefined || /[\r\n\u2028\u2029]/.test(sign) ? -1 : patterns[set][at] || (sign === '/' && !set ? at + 1 : 0);
+      if (end) break;
+      seen.push([set, at]);
+      if (sign === '[') set = 1;
+      else if (sign === ']') set = 0;
+      // What a backslash stands before is no sign of its own, but the end of the line is.
+      at += sign === '\\' && !/[\r\n\u2028\u2029]/.test(src[at + 1] ?? '\n') ? 2 : 1;
+    }
+    for (const [inSet, at] of seen) patterns[inSet][at] = end;
+    return end;
+  };
   /** If the braces that begin here are the value of an attribute; blanks may stand after its `=`. */
   const isValue = (at: number): boolean => {
     let before = at - 1;
@@ -619,7 +640,7 @@ function endsIn(src: string) {
     for (const at of seen) noEnd[at] = 1;
     return -1;
   };
-  return { after, afterBraces, afterTag, isValue };
+  return { after, afterBraces, afterPattern, afterTag, isValue };
 }
 
 /** Cuts the source into its tags and the text between them, in one walk. What begins like a tag and has no end is text. */
@@ -728,16 +749,11 @@ const hasTextAfterEquals = (inside: string): boolean => {
 };
 
 /**
- * A regular expression, and what stands before one: after a name, a number or a bracket that closes, `/` divides. A `>` without a space
- * before it, or as the first on its line, may end a tag. Both have a longest length, so that many slashes in one line take no longer
- * than their number.
+ * What stands before a regular expression: after a name, a number or a bracket that closes, `/` divides. A `>` without a space
+ * before it, or as the first on its line, may end a tag.
  */
-const PATTERN = /\/(?![*/])(?:[^\\/[\r\n]|\\.|\[(?:[^\\\]\r\n]|\\.){0,200}\]){1,200}\//y;
 const BEFORE_PATTERN = new RegExp(String.raw`(?:[({[,=:;&|?*%~<]|=>|\S[^\S\r\n]+>|(?:^|[^+])\+|(?:^|[^-])-|(?:^|[^\w$)\]!])!|`
   + String.raw`(?:^|[^\w$.])(?:typeof|return|void|in|of|case|delete|new|instanceof|else|do|await|yield|throw))\s{0,40}$`);
-
-/** A regular expression with more signs than these isn't read, for the same reason. */
-const LONGEST_PATTERN = 1000;
 
 /** If a body begins or ends with a space that JSX would show. Blanks with a line break among them are none there. */
 const hasEdgeSpace = (body: string): boolean =>
@@ -936,8 +952,8 @@ class Lift {
             until = now + 1;
           }
           else if (sign === '/' && BEFORE_PATTERN.test(src.slice(Math.max(0, now - 60), now))) {
-            const past = now + (matchAt(PATTERN, src.slice(now, now + LONGEST_PATTERN), 0)?.length ?? 0);
-            if (past > now && past <= end) now = past - 1;
+            const past = this.ends.afterPattern(now);
+            if (past > 0 && past <= end) now = past - 1;
           } else if (/["'`]/.test(sign)) {
             // One without a partner on its line begins no string: it may stand in what is not read here.
             const close = this.ends.after(sign, now + 1);
@@ -1041,6 +1057,9 @@ class Lift {
     // The source doesn't say that name here, so whoever wrote it anywhere in JSX may well mean the page's.
     if (typed && asAlias === undefined && this.says(index + 1, partner!, alias)) {
       return { rule: 'loop-name-hides-page-value', message: `the body has braces and says "${alias}", and the loop gives that name without saying so; name the row with "as"` };
+    }
+    if (typed && asAlias === undefined && itemAlias === undefined && this.hasEdgeSpace(index)) {
+      return { rule: 'loop-loses-space', message: `a space stands at the edge of its body${key ? '' : '; name the row with "as", and it is converted with that space'}` };
     }
     const root = this.onlyElement(index);
     if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted())})}`;

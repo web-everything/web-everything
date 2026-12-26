@@ -35,9 +35,9 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | `8780-L17` | `{x / /<>/ && <template is="if" condition="ok">x</template>}` | the same, for a `<>` in it begins a fragment. It was so before that PR for an `if` and for a loop with `as`; a loop without `as` stayed as it was |
 | `8780-L18` | `{x > /}/.lastIndex && <template is="if" condition="ok">x</template>}`, with a line break before the `>` | a `>` that is the first on its line may end a tag, so no regular expression is read after it, with the same result. It was so before that PR for an `if` and for a loop with `as`; a loop without `as` stayed as it was |
 | `8780-L19` | `{ok && <b a={/["]/.test(x)} > / {/["]/.test(x)}t</b> + "}" + ok ? <template is="if" condition="ok">x</template> : a / b} "`, with a space before the `>` that ends the tag | that `>` is read as "greater than", and the text after it as a regular expression that takes the `{`, with the same result. It was so before that PR for an `if` and for a loop with `as`; a loop without `as` stayed as it was |
-| `8780-L20` | a regular expression with more than 200 parts, more than 200 in one `[ ]` or more than 1,000 signs, and a `}` in it, before a directive in the same JavaScript | it isn't read, with the same result. It was so before that PR for an `if` and for a loop with `as`; a loop without `as` stayed as it was. |
-| `8780-L21` | `<p>{'{{x}}'}</p>` | a `{{ }}` that stands inside a JavaScript string is converted too, without a diagnostic. It was so before that PR |
-| `8780-L22` | `<p a={<i c={x > 1} style={{ b: 1 }}/>}/>`, `<p a={<i c="a>b" style={{ b: 1 }}/>}/>`, `<p a={() => 1} style = {{ b: 1 }}/>`, `<p a={<i style={{ b: 1 }}>x</i>}/>` | right, but with a diagnostic that isn't needed. New with that PR |
+| `8780-L20` | `<p>{'{{x}}'}</p>` | a `{{ }}` that stands inside a JavaScript string is converted too, without a diagnostic. It was so before that PR |
+| `8780-L21` | `<p a={<i c={x > 1} style={{ b: 1 }}/>}/>`, `<p a={<i c="a>b" style={{ b: 1 }}/>}/>`, `<p a={() => 1} style = {{ b: 1 }}/>`, `<p a={<i style={{ b: 1 }}>x</i>}/>` | right, but with a diagnostic that isn't needed. New with that PR |
+| `8780-L22` | `{/* a */ /}/.test(x) && <template is="if" condition="ok">x</template>}` | a regular expression right after a comment isn't read. A `}` in it ends the braces too early, and a directive after it in the JavaScript is converted without a diagnostic. It was so before this change |
 
 ## `lower`
 
@@ -63,9 +63,10 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | `8780-N1` | a loop over something that is no list, `null` among them | `{rows.map(…)}` throws there, with a name for the row or without one. It is how a loop is written in JSX, and the source doesn't say what `rows` will hold. A check around it would be in every loop, and `lower` would no longer read it |
 | `8780-N2` | an `if` whose condition is `0` or `NaN` | `{COND && BODY}` shows that number, where the page shows nothing. It is how an `if` is written in JSX, and `lower` reads that form |
 | `8780-N3` | a loop with a key and a space beside its element | the key stands on the element, so a fragment around both would need a name that the page may not have. The loop stays, with the diagnostic `loop-loses-space` |
+| `8780-N4` | a loop without a name and with a space at the edge of its body | it stays, with the diagnostic `loop-loses-space`, which says that a name makes it work |
 
 ## Done when
 
 1. Each row above "Stays as it is" has a test whose name begins with the row's id, such as "8780-L1:", in `we:blocks/__tests__/unit/renderers/crossStrategy.test.ts` that expects the right result, or the source unchanged with a diagnostic.
 2. The random sources in that file also make texts with braces, elements without an end tag, lone quotes in the braces of an attribute, an `if` in an `if`, and choices with two branches, in both directions, and find no wrong result without a diagnostic.
-3. The words after which a regular expression is read (`void`, `of`, `case`, `delete`, `new`, `instanceof`, `else`, `do`, `await`, `yield`, `throw`), `%`, and the longest number of its parts each have a test that fails without them.
+3. The words after which a regular expression is read (`void`, `of`, `case`, `delete`, `new`, `instanceof`, `else`, `do`, `await`, `yield`, `throw`), and `%` each have a test that fails without them.

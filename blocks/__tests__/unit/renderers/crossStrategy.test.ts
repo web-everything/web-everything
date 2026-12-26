@@ -1051,9 +1051,27 @@ describe('a tag is read as a whole', () => {
       ['type="for-each" items="rows as row"', `{rows.map(row => <>${lifted}</>)}`],
       ['is="for-each" items="rows" item="row"', `{rows.map(row => <>${lifted}</>)}`],
     ]) expect(lift(`<p><template ${open}>${body}</template></p>`)).toEqual({ code: `<p>${code}</p>`, lossy: false, diagnostics: [] });
-    // Without a name the row is `item`.
-    const [own, code] = [body, lifted].map((text) => text.replaceAll('row.', 'item.'));
-    expect(lift(`<template type="for-each" items="rows">${own}</template>`)).toEqual({ code: `{rows.map(item => <>${code}</>)}`, lossy: false, diagnostics: [] });
+  });
+
+  it.each([...EDGES.map(([body]) => body.replace('@row.', '@item.')), '{/* a */} ', ' {a}', '<br> ', 'a < b '])('leaves a loop without a name whose body has a space at its edge: %j', (body) => {
+    for (const key of ['', ' key="id"']) {
+      const loop = `<template type="for-each" items="rows"${key}>${body}</template>`;
+      const diagnostics = [{ rule: 'loop-loses-space', fragment: `<template type="for-each" items="rows"${key}>` }];
+      expect(lift(`<p>${loop}</p>`)).toMatchObject({ code: `<p>${loop}</p>`, lossy: true, diagnostics });
+      expect(lift(`<template is="if" condition="ok">${loop}</template>`)).toMatchObject({ code: `{ok && ${loop}}`, diagnostics });
+      expect(lift(`<template type="for-each" items="lists as list"><p>${loop}</p></template>`)).toMatchObject({ code: `{lists.map(list => <p>${loop}</p>)}`, diagnostics });
+    }
+  });
+
+  it.each([
+    ['of 1,160 signs', `/${'ab'.repeat(578)}}/`], ['with 1,000 parts and a set', `/${'a'.repeat(1000)}[}/]/`], ['with a set of 1,000 signs', `/[${'a'.repeat(1000)}/}]/`],
+    ['with a set after an escaped one', '/\\[}[/}]/'], ['with an escaped slash', '/\\/}/'],
+  ])('reads a pattern %s to its end', (_, pattern) => {
+    for (const directive of ['is="if" condition="ready"', 'type="for-each" items="rows"', 'type="for-each" items="rows as r"']) {
+      const template = `<template ${directive}><i>x</i></template>`;
+      const source = `<div>{${pattern}.test(x) && ${template}}</div>`;
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+    }
   });
 
   it.each(['<b>x</b> ', ' <b>x</b>', '\n <b>x</b> ', '<b>x</b>\u00a0'])('leaves a loop with a key whose body has a space at its edge, as the key stands on the element alone: %j', (body) => {
@@ -1233,7 +1251,7 @@ describe('a tag is read as a whole', () => {
   });
 
   it('takes steady time for slashes in braces of JavaScript', () => {
-    for (const part of ['=/[', '=/', '= / ', '//', '/*', '-/[a]']) expectSteady((length) => `{${part.repeat(length)}`, 60_000);
+    for (const part of ['=/[', `[${'=/'.repeat(90)}]`, '=/', '= / ', '//', '/*', '-/[a]']) expectSteady((length) => `{${part.repeat(length)}`, 60_000);
   }, 60_000);
 
   it('converts a resource in braces of JavaScript, for it gives an element', () => {
@@ -1464,7 +1482,7 @@ describe('random sources', () => {
       }
       if (stays.length) continue;
       if (!isJsx(code)) expect.fail(`seed ${seed}: ${part.html}\nis no JSX: ${code}`);
-      if (show(code).trim() !== part.shows({}).trim()) expect.fail(`seed ${seed}: ${part.html}\n${code}\nshows ${show(code)}\nand not ${part.shows({})}`);
+      if (show(code) !== part.shows({})) expect.fail(`seed ${seed}: ${part.html}\n${code}\nshows ${show(code)}\nand not ${part.shows({})}`);
       right++;
     }
     expect(right).toBeGreaterThan(ROUNDS / 2);
