@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { partitionFindings, partitionLocal } from '../../readiness/claimScope.mjs';
@@ -484,7 +484,22 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
     ['the index when the main file is not there', '../scripts/main-gone', 'scripts/main-gone/index.json'],
     ['the index when there is no main', '../scripts/main-none', 'scripts/main-none/index.js'],
     ['a name with a # in it', '../scripts/odd#name', 'scripts/odd#name.js'],
-  ])('resolves require as Node does: %s', (_name, path, to) => {
+    ['an absolute main inside the repository', '../scripts/m-inside', 'scripts/many.js', 'scripts/m-inside/index.js'],
+    ['an absolute main that is a folder inside the repository', '../scripts/m-inside-folder', 'scripts/folder/index.js', 'scripts/m-inside-folder/index.js'],
+    ['an absolute main outside the repository that is not there', '../scripts/m-outside', 'scripts/m-outside/index.js'],
+    ['an absolute main inside the repository that is not there', '../scripts/m-missing', 'scripts/m-missing/index.js'],
+    ['a main that leaves the repository and comes back', '../scripts/m-back', 'scripts/exact', 'scripts/m-back/index.js'],
+    ['a main that leaves the repository', '../scripts/m-away', 'scripts/m-away/index.js'],
+    ['an empty main, and a file beside the folder', '../scripts/m-empty/', 'scripts/m-empty/index.js'],
+    ['a main that is no text', '../scripts/m-number', 'scripts/m-number/index.js'],
+    ['a main that is a dot', '../scripts/m-dot', 'scripts/m-dot/index.js'],
+    ['a main that is a dot, and a file beside the folder', '../scripts/m-dot-file/', 'scripts/m-dot-file.js'],
+    ['a main that is a dot and a slash', '../scripts/m-dot-slash/', 'scripts/m-dot-slash.js'],
+    ['a main that is the parent folder', '../scripts/m-up', 'scripts/index.js'],
+    ['a main that is the folder of the repository', '../scripts/m-root', 'index.js'],
+    ['a main with a backslash', '../scripts/m-backslash', 'scripts/m-backslash/index.js'],
+    ['a main that is a folder with its own package.json', '../scripts/m-own', 'scripts/m-own/lib/index.js'],
+  ])('resolves require as Node does: %s', (_name, path, to, ...also) => {
     const files = Object.fromEntries(['build-grouping.json', 'native.node', 'many.mjs', 'many.json', 'many.js', 'exact', 'exact.js', 'folder/index.js', 'folder/index.json',
       'folder/index.mjs', 'data/index.json', 'data/index.node', 'addon/index.node', 'same.js', 'same/index.js', 'main/lib/start.js', 'main/index.js',
       'main-slash/lib.js', 'main-slash/lib/index.js', 'main-slash-folder/lib/index.js', 'main-folder/lib/index.json', 'main-gone/index.json', 'main-none/index.js', 'odd#name.js'].map((name) => [`scripts/${name}`, '{}']));
@@ -492,11 +507,51 @@ describe('scanConstellationBoundary in a throwaway repository', () => {
       'index.js': '', 'contracts/x.cjs': `require('${path}');\n`, 'scripts/main/package.json': '{"main":"lib/start"}', 'scripts/main-folder/package.json': '{"main":"./lib"}',
       'scripts/main-slash/package.json': '{"main":"lib/"}', 'scripts/main-slash-folder/package.json': '{"main":"lib/"}',
       'scripts/main-gone/package.json': '{"main":"gone.js"}', 'scripts/main-none/package.json': '{}',
+      'scripts/index.js': '', 'scripts/m-empty.js': '', 'scripts/m-dot-file.js': '', 'scripts/m-dot-slash.js': '', 'scripts/m-outside/planned/start.js': '',
+      'scripts/m-backslash/lib/start.js': '', 'scripts/m-own/lib/index.js': '', 'scripts/m-own/lib/other.js': '', 'scripts/m-own/lib/package.json': '{"main":"other.js"}',
     });
+    const mains = {
+      inside: join(root, 'scripts/many'), 'inside-folder': join(root, 'scripts/folder/'), outside: '/planned/start.js', missing: join(root, 'scripts/gone.js'),
+      back: `../../../${basename(root)}/scripts/exact`, away: '../../../planned/start.js', empty: '', number: 5, dot: '.', 'dot-file': '.', 'dot-slash': './', up: '..', root: '../..',
+      backslash: 'lib\\start.js', own: 'lib',
+    };
+    for (const [name, main] of Object.entries(mains)) Object.assign(files, { [`scripts/m-${name}/package.json`]: JSON.stringify({ main }), [`scripts/m-${name}/index.js`]: '' });
     for (const [file, text] of Object.entries(files)) write(file, text);
     // Node itself is asked first, so the table cannot be wrong.
     expect(relative(realpathSync(root), createRequire(join(root, 'contracts/x.cjs')).resolve(path))).toBe(to);
-    expect(collect(files).map((edge) => edge.to)).toEqual([to]);
+    expect(collectEdges({ tracked: Object.keys(files), readText: (file) => files[file], map: MAP, roots: [root] }).map((edge) => edge.to)).toEqual([to, ...also].sort());
+  });
+
+  it.each([
+    ['an absolute main', (at) => join(at, 'contracts/ok.js')],
+    ['a main that leaves the repository and comes back', (at) => `../../../${basename(at)}/contracts/ok.js`],
+  ])('counts the index file too for %s, whether the file that it names is there or not', (_name, main) => {
+    write('contracts/x.ts', "require('../scripts/main');\n");
+    write('scripts/main/index.js', '');
+    write('scripts/main/package.json', JSON.stringify({ main: main(root) }));
+    const messages = () => scan(base).errors.map((error) => error.message);
+    const wanted = [expect.stringContaining('contracts/x.ts:1 imports scripts/main/index.js')];
+    expect(messages()).toEqual(wanted);
+    write('contracts/ok.js', '');
+    expect(messages()).toEqual(wanted);
+  });
+
+  it('follows an absolute main, by the name of the repository that is given and by its real one', () => {
+    write('contracts/x.ts', "require('../scripts/main');\n");
+    const link = join(root, 'link');
+    symlinkSync(realpathSync(root), link);
+    for (const name of [link, realpathSync(root)]) {
+      write('scripts/main/package.json', JSON.stringify({ main: join(name, 'scripts/a.mjs') }));
+      expect(scanConstellationBoundary(link, { base }).errors.map((error) => error.message)).toEqual([expect.stringContaining('contracts/x.ts:1 imports scripts/a.mjs')]);
+    }
+  });
+
+  it('counts the index file for a main outside the repository, also when Node finds that file', () => {
+    const outside = fileURLToPath(import.meta.url);
+    const files = { 'contracts/x.cjs': "require('../scripts/main');\n", 'scripts/main/package.json': JSON.stringify({ main: outside }), 'scripts/main/index.js': '' };
+    for (const [file, text] of Object.entries(files)) write(file, text);
+    expect(createRequire(join(root, 'contracts/x.cjs')).resolve('../scripts/main')).toBe(realpathSync(outside));
+    expect(scan(base).errors.map((error) => error.message)).toEqual([expect.stringContaining('contracts/x.cjs:1 imports scripts/main/index.js')]);
   });
 
   it('counts the pairs that do not block, and names them in the output', () => {

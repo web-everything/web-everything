@@ -11,9 +11,11 @@
  * number of steps, counts as other code.
  *
  * Seen: relative imports with a complete, fixed text (static, re-export, `import('…')`, `require('…')`, and the `mock` family
- * of vitest) in JS and TS files. `require` finds what Node finds: also `.json`, `.node` and folders. A comment or text that
- * looks like an import counts too. In a call a fixed path counts whatever follows it, except what is named below. In a choice
- * (`||`, `??`, `&&`, `? :`) that starts with a fixed path, each next fixed path counts too, up to the first part that is none.
+ * of vitest) in JS and TS files. `require` finds what Node finds: also `.json`, `.node` and folders. If the `main` of a
+ * package.json is absolute or leaves the repository, what it names depends on where the repository stands. Then the index file of
+ * its folder always counts, and also the file that `main` names here, if it is in the repository. A comment or text that looks
+ * like an import counts too. In a call a fixed path counts whatever follows it, except what is named below. In a choice (`||`,
+ * `??`, `&&`, `? :`) that starts with a fixed path, each next fixed path counts too, up to the first part that is none.
  * Not seen:
  *   - package names, path aliases, and a route through a third home;
  *   - computed imports: a template with `${…}`, a text that is joined with `+`, and a text with a `.` after it, such as a call
@@ -21,6 +23,10 @@
  *     fixed text before the first computed part has a `?` or `#`, the path before that mark is complete, whatever follows; and a
  *     text before a `+` that has the ending of a JS or TS file counts as the path of that file;
  *   - in a choice, what follows a part that is no fixed path, such as `import(on ? '…' : '…')`;
+ *   - a path in the source that is absolute, or that leaves the repository and comes back by the name of its folder;
+ *   - a path with other capitals than the file has, which loads only on a disk that does not tell them apart;
+ *   - what Node reads if a package.json holds `main` twice or with an escape in the key: here `JSON.parse` decides, and Node has a
+ *     reader of its own;
  *   - a path written with escapes (`\x2e`, `%2e`);
  *   - `/// <reference path>`, `require.resolve('…')`, `import.meta.resolve('…')`, `import.meta.glob('…')` and
  *     `new URL('…', import.meta.url)`;
@@ -58,6 +64,8 @@ const TYPE = /(?:as|satisfies)\s+[\w$.]+(?:\[\])*(?:\s*[|&]\s*[\w$.]+(?:\[\])*)*
 // What stands between the parts of a choice.
 const CHOICE = /\|\||\?\?|&&|[?:]/y;
 const BLANKS = /\s*/y;
+// A path from the folder of the repository that leads out of it.
+const OUTSIDE = /^\.\.(?:\/|$)/;
 
 // The longest path that is followed. No file has a longer one, and joining it takes ever more time per character.
 const MAX_PATH = 4096;
@@ -107,10 +115,12 @@ function gapSkipper(text) {
 }
 
 /**
- * Gives a function: the file that `require(path)` in `from` gives in Node, which is the file, the file with an ending, or the
- * folder. The answer for a folder is kept, so its package.json is read once, however often and in whatever way it is named.
+ * Gives a function: the files that `require(path)` in `from` can give in Node: the file, the file with an ending, or the folder.
+ * It is one file, or none, or two if a `main` depends on where the repository stands.
+ * The answer for a folder is kept, so its package.json is read once, however often and in whatever way it is named.
+ * `roots`: the folder of the repository, in each way that an absolute `main` can name it.
  */
-function requireResolver(fileSet, readText) {
+function requireResolver(fileSet, readText, roots) {
   const find = (paths) => paths.find((file) => fileSet.has(file));
   const asFile = (file) => find([file, `${file}.js`, `${file}.json`, `${file}.node`]);
   const index = (folder) => find(['index.js', 'index.json', 'index.node'].map((name) => posix.join(folder, name)));
@@ -118,18 +128,22 @@ function requireResolver(fileSet, readText) {
   const asFolder = (folder) => {
     const manifest = posix.join(folder, 'package.json');
     if (folders.has(manifest)) return folders.get(manifest);
-    const target = fileSet.has(manifest) && at(manifest, () => {
-      const main = parseJson(readText(manifest))?.main;
-      // A slash at the end means nothing here: "lib/" finds lib.js before the folder.
-      return typeof main === 'string' && main && posix.join(folder, followed(main)).replace(/\/$/, '');
+    const main = fileSet.has(manifest) && at(manifest, () => {
+      const value = parseJson(readText(manifest))?.main;
+      return typeof value === 'string' && followed(value);
     });
-    folders.set(manifest, (target && (asFile(target) ?? index(target))) || index(folder));
+    // As Node does: an absolute path starts at the root of the disk, and "lib/" finds lib.js before the folder.
+    const target = main && roots.map((root) => posix.relative(root, posix.resolve(root, folder, main)) || '.').find((path) => !OUTSIDE.test(path));
+    const file = target && (asFile(target) ?? index(target));
+    const depends = main && (posix.isAbsolute(main) || OUTSIDE.test(posix.join(folder, main)));
+    folders.set(manifest, [file, (!file || depends) && index(folder)].filter(Boolean));
     return folders.get(manifest);
   };
   return (from, path) => {
     const base = posix.join(posix.dirname(from), path);
     // A path that ends in a slash, "." or ".." is always a folder.
-    return (/(?:^|\/)\.{0,2}$/.test(path) ? undefined : asFile(base)) ?? asFolder(base);
+    const file = !/(?:^|\/)\.{0,2}$/.test(path) && asFile(base);
+    return file ? [file] : asFolder(base);
   };
 }
 
@@ -185,13 +199,16 @@ function* pathsIn(text) {
 function importsOf(from, text, fileSet, resolveRequire) {
   const found = new Map();
   for (const { path, place, call } of pathsIn(text)) {
-    const shared = (spec) => resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet);
-    const required = (spec) => resolveRequire(from, spec) ?? shared(spec);
+    const look = (spec) => {
+      const files = call === 'require' ? resolveRequire(from, spec) : [];
+      return files.length ? files : [resolveSpecifier(from, spec.replace(/^\.{1,2}$/, '$&/'), fileSet)].filter(Boolean);
+    };
     // For `require` a "?" or "#" is first a part of the name; for every other form a query or fragment comes first.
     // An import drops tabs and line breaks.
     const file = followed(path).split(/[?#]/)[0].replace(/[\t\r\n]/g, '');
-    const to = call === 'require' ? required(path) ?? required(file) : shared(file) ?? shared(path);
-    if (to && to !== from && !found.has(to)) found.set(to, place);
+    const [one, other] = call === 'require' ? [path, file] : [file, path];
+    const files = look(one);
+    for (const to of files.length ? files : look(other)) if (to !== from && !found.has(to)) found.set(to, place);
   }
   return found;
 }
@@ -239,16 +256,17 @@ function testCodeInUse(imports, homes) {
 /**
  * Every import between two homes, sorted. An untracked file without a home is left out: it gets one when it is added. One
  * with two homes is a failure at that file, like a tracked one.
- * @param {{tracked: string[], untracked?: string[], readText: (path: string) => string|null, map: object}} input
+ * @param {{tracked: string[], untracked?: string[], readText: (path: string) => string|null, map: object, roots?: string[]}} input
  *   `readText` gives null for a listed file that is not there. `tracked` must hold only files that are there: a file that is
- *   deleted but still listed would count as imported
+ *   deleted but still listed would count as imported. `roots`: the absolute path of the repository, for a package.json whose
+ *   `main` is absolute; more than one if a link leads to it
  * @returns {{from: string, to: string, pair: string, test: boolean, way: string[], line: number}[]}
  *   `way`: for test code that other code imports, the files that lead to it
  */
-export function collectEdges({ tracked, untracked = [], readText, map }) {
+export function collectEdges({ tracked, untracked = [], readText, map, roots = ['/'] }) {
   const fileSet = new Set([...tracked, ...untracked]);
   const imports = [];
-  const resolveRequire = requireResolver(fileSet, readText);
+  const resolveRequire = requireResolver(fileSet, readText, roots);
   for (const from of fileSet) {
     if (!isGraphSourceFile(from)) continue;
     const text = at(from, () => readText(from));
@@ -379,6 +397,7 @@ function repositoryReader(root, options) {
   // The commit that this change shares with main.
   const base = 'base' in options ? options.base : pinnedMergeBase({ runGit: read });
   return {
+    roots: [root, realpathSync(root)],
     tracked: [...new Set(list())].filter((path) => at(path, () => lookAt(root, path))),
     untracked: list('--others', '--exclude-standard'),
     readText: (path) => readRegular(root, path),
@@ -397,9 +416,9 @@ function repositoryReader(root, options) {
  */
 export function scanConstellationBoundary(root, options = {}) {
   try {
-    const { tracked, untracked, readText, readMain } = repositoryReader(root, options);
+    const { roots, tracked, untracked, readText, readMain } = repositoryReader(root, options);
     const map = at(OWNERSHIP_PATH, () => parseJson(readConfig(root, OWNERSHIP_PATH)));
-    const edges = collectEdges({ tracked, untracked, readText, map });
+    const edges = collectEdges({ tracked, untracked, readText, map, roots });
     const pairs = at(ALLOWLIST_PATH, () => parseAllowlist(readConfig(root, ALLOWLIST_PATH)));
     const mainText = readMain(ALLOWLIST_PATH);
     const findings = checkEdges({ edges, pairs, mainPairs: mainText === null ? null : at(ALLOWLIST_PATH, () => parseAllowlist(mainText)) });
