@@ -135,6 +135,34 @@ export function codexRunTokens(stdout = '') {
   return totals;
 }
 
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Codex's own id of the run, from its first event. */
+function codexThreadId(stdout = '') {
+  for (const line of String(stdout).split('\n')) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e?.type === 'thread.started') return typeof e.thread_id === 'string' && SESSION_ID.test(e.thread_id) ? e.thread_id : null;
+  }
+  return null;
+}
+
+/** Who started this run: the Claude session, else the launchd job. A helper agent has its parent's session id. */
+function runStarter(env) {
+  if (SESSION_ID.test(env.CLAUDE_CODE_SESSION_ID ?? '')) return { parentSessionId: env.CLAUDE_CODE_SESSION_ID };
+  if (/^(?!application\.)[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+$/.test(env.XPC_SERVICE_NAME ?? '')) return { job: env.XPC_SERVICE_NAME.slice(0, 100) };
+  return null;
+}
+
+/** The plan step a caller put in the environment, as the `step` member of W3C Baggage. */
+function runStep(env) {
+  for (const member of String(env.BAGGAGE ?? '').split(',')) {
+    const match = /^\s*step\s*=\s*([A-Za-z0-9][A-Za-z0-9._-]{0,79})\s*(?:;.*)?$/.exec(member);
+    if (match) return match[1];
+  }
+  return 'none';
+}
+
 export function appendCodexUsage(record, { env = process.env, append = appendFileSync, mkdir = mkdirSync } = {}) {
   try {
     const path = codexUsageLedgerPath(env);
@@ -145,6 +173,8 @@ export function appendCodexUsage(record, { env = process.env, append = appendFil
       at: record.at ?? new Date().toISOString(), model: record.model ?? null, effort: record.effort ?? null,
       taskKind: record.taskKind ?? 'unknown', caller: record.caller ?? 'unknown', repo: usageRepoSlug(record.repo),
       ...(record.pr != null ? { pr: record.pr } : {}), ...(record.card ? { card: record.card } : {}),
+      // Names from the agent-activity standard (FLOW-ACT-048). Ids only: a value of another shape is dropped, never copied.
+      helperSessionId: codexThreadId(record.stdout), step: runStep(env), startedBy: runStarter(env),
       tokens: record.tokens ?? codexRunTokens(record.stdout),
       quota: { before_used_percent: before, after_used_percent: after,
         before_resets_at: record.quotaBefore?.resets_at ?? null, after_resets_at: record.quotaAfter?.resets_at ?? null,
