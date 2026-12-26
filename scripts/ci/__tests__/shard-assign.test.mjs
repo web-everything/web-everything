@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, closeSync,constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import micromatch from 'micromatch';
 import ts from 'typescript';
 import yaml from 'js-yaml';
-import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT } from '../shard-assign.mjs';
+import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT, TIMINGS_FILE, readBounded, readCommitted } from '../shard-assign.mjs';
 import { validateNoDuplicateManifestKeys } from '../../check-standards-rules.mjs';
 import { listAllSoakFiles } from '../../conveyor/soak/shard-files.mjs';
 
@@ -131,22 +131,7 @@ const LIST_LIMIT = 256 * 1024;
 
 /** The list is read as a plain file of a bounded size, and a refusal to read it never quotes its content. */
 function readRemovedTests(path, read = readSync) {
-  let raw;
-  let fd;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd);
-    if (stat.isFile() && stat.size <= LIST_LIMIT) {
-      // Read into a buffer of the size just checked, so a file that grows cannot make the read larger.
-      const buffer = Buffer.alloc(stat.size);
-      let length = 0;
-      let got;
-      while (length < buffer.length && (got = read(fd, buffer, length, buffer.length - length, null)) > 0) length += got;
-      raw = buffer.toString('utf8', 0, length);
-    }
-  } catch { /* answered below */ } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
+  const raw = readBounded(path, LIST_LIMIT, read);
   if (raw === undefined) throw new Error(`${LIST_NAME}: must be a readable regular file, not a link, of at most ${LIST_LIMIT} bytes`);
   let list;
   try { list = JSON.parse(raw); } catch { throw new Error(`${LIST_NAME}: is not valid JSON`); }
@@ -301,10 +286,12 @@ const CI_SUITE_STEPS = [
 
 function ciWorkflows(root = REPO_ROOT) {
   return Object.fromEntries(['ci.yml', 'live-tests.yml'].map((file) =>
-    [file, yaml.safeLoad(readFileSync(join(root, '.github/workflows', file), 'utf8'))]));
+    [file, readCommitted(root, `.github/workflows/${file}`, (text) => yaml.safeLoad(text))]));
 }
 
-function ciWorkflowProblems(workflows = ciWorkflows(), scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts) {
+const ciScripts = (root = REPO_ROOT) => readCommitted(root, 'package.json', JSON.parse).scripts;
+
+function ciWorkflowProblems(workflows = ciWorkflows(), scripts = ciScripts()) {
   const disabled = (condition) => condition === false || /^(?:false|\$\{\{\s*false\s*\}\})$/i.test(String(condition).trim());
   return CI_SUITE_STEPS.flatMap((suite) => {
     const job = workflows[suite.workflow]?.jobs?.[suite.job];
@@ -330,7 +317,7 @@ describe('shard-assign — persisted unit timing freshness', () => {
     // Require actual suite discovery: deleted files and files excluded from both still fail,
     // unless the pull request that deleted the test says so in a valid line of removed-tests.json.
     const files = new Set((await blockingSuites()).flat());
-    expect(freshnessProblemsAt(REPO_ROOT, loadTimings().unit, files), 'If this pull request deletes or renames a timed test, '
+    expect(freshnessProblemsAt(REPO_ROOT, loadTimings(TIMINGS_FILE, REPO_ROOT).unit, files),'If this pull request deletes or renames a timed test, '
       + 'add to scripts/ci/removed-tests.json: "<old path>": {"reason": "<one line>", '
       + '"replacedBy": "<test that now covers it>"}, with null instead if the tested code is gone.').toEqual([]);
   }, 30_000);
@@ -609,7 +596,7 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
   });
 
   describe('inventory suites have enabled workflow commands', () => {
-    const scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts;
+    const scripts = ciScripts();
     it('links every counted suite to ci.yml or live-tests.yml and its package command', () => {
       expect(ciWorkflowProblems(ciWorkflows(), scripts)).toEqual([]);
     });
@@ -658,6 +645,114 @@ import { it } from 'vitest'; it('wrapper loaded', () => {});`);
         rmSync(root, { recursive: true, force: true });
       }
     });
+
+    // A folder that holds both workflows and a package.json, all readable.
+    const committed = (check) => {
+      const root = mkdtempSync(join(tmpdir(), 'shard-committed-files-'));
+      try {
+        mkdirSync(join(root, '.github/workflows'), { recursive: true });
+        for (const file of ['ci.yml', 'live-tests.yml']) writeFileSync(join(root, '.github/workflows', file), 'jobs: {}\n');
+        writeFileSync(join(root, 'package.json'), '{"scripts":{"a":"b"}}');
+        expect(Object.keys(ciWorkflows(root))).toEqual(['ci.yml', 'live-tests.yml']);
+        expect(ciScripts(root)).toEqual({ a: 'b' });
+        // A link on the way to the checkout itself is not one inside it.
+        symlinkSync(root, join(root, 'alias'));
+        expect(ciScripts(join(root, 'alias'))).toEqual({ a: 'b' });
+        check(root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    const refusal = (name) => `${name}: must be a readable regular file of at most 1048576 bytes, not a link and not in a linked folder`;
+    const thrown = (read) => { try { read(); } catch (error) { return error; } throw new Error('nothing was thrown'); };
+
+    // The timing list is read the same way as the other committed files.
+    const TIMINGS = 'scripts/ci/test-timings.json';
+    const timed = (root) => loadTimings(join(root, TIMINGS), root);
+    const timingsAt = (root) => {
+      mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+      writeFileSync(join(root, TIMINGS), '{"unit":{"a.test.mjs":1}}');
+      expect(timed(root)).toEqual({ unit: { 'a.test.mjs': 1 }, soak: {}, integration: {} });
+    };
+
+    it.each(['scripts/ci/test-timings.json', 'scripts/ci', 'scripts'])('takes the timing list only at its own path (%s)', (link) => committed((root) => {
+      timingsAt(root);
+      renameSync(join(root, link), join(root, 'kept'));
+      symlinkSync(join(root, 'kept'), join(root, link));
+      expect(() => timed(root)).toThrow(new Error(refusal(TIMINGS)));
+      // Without a folder to hold it to, only the file itself is looked at.
+      if (link === TIMINGS) expect(() => loadTimings(join(root, TIMINGS))).toThrow(new Error(refusal('test-timings.json')));
+      else expect(loadTimings(join(root, TIMINGS)).unit).toEqual({ 'a.test.mjs': 1 });
+    }));
+
+    it('takes a missing timing list as empty, and reports a bad one by its name', () => committed((root) => {
+      const empty = { unit: {}, soak: {}, integration: {} };
+      expect(timed(root)).toEqual(empty); // no scripts folder at all
+      timingsAt(root);
+      rmSync(join(root, TIMINGS));
+      expect(timed(root)).toEqual(empty);
+      symlinkSync('nowhere', join(root, TIMINGS));
+      expect(() => timed(root)).toThrow(new Error(refusal(TIMINGS)));
+      rmSync(join(root, TIMINGS));
+      writeFileSync(join(root, TIMINGS), 'some-words');
+      expect(thrown(() => timed(root)).message).toBe(`${TIMINGS}: cannot be parsed`);
+    }));
+
+    it.each([
+      ['.github/workflows/ci.yml', '.github/workflows/ci.yml'],
+      ['.github/workflows/live-tests.yml', '.github/workflows/live-tests.yml'],
+      ['.github/workflows', '.github/workflows/ci.yml'],
+      ['.github', '.github/workflows/ci.yml'],
+      ['package.json', 'package.json'],
+    ])('takes a committed file only at its own path (%s)', (link, named) => committed((root) => {
+      renameSync(join(root, link), join(root, 'kept'));
+      symlinkSync(join(root, 'kept'), join(root, link));
+      expect(() => (named === 'package.json' ? ciScripts(root) : ciWorkflows(root))).toThrow(new Error(refusal(named)));
+    }));
+
+    it('takes a committed file only of its expected kind and size', () => committed((root) => {
+      const file = join(root, '.github/workflows/ci.yml');
+      const refused = new Error(refusal('.github/workflows/ci.yml'));
+      writeFileSync(file, `jobs: {}\n#${' '.repeat(1024 * 1024)}`);
+      expect(() => ciWorkflows(root)).toThrow(refused);
+      rmSync(file);
+      mkdirSync(file);
+      expect(() => ciWorkflows(root)).toThrow(refused);
+      rmSync(file, { recursive: true });
+      execFileSync('mkfifo', [file]); // opening it must not wait for a writer
+      expect(() => ciWorkflows(root)).toThrow(refused);
+      rmSync(file);
+      expect(() => ciWorkflows(root)).toThrow(new Error('.github/workflows/ci.yml: ENOENT, it is not there'));
+      writeFileSync(file, 'jobs: {}\n');
+      chmodSync(file, 0o000);
+      if (process.getuid() !== 0) expect(() => ciWorkflows(root)).toThrow(refused);
+    }));
+
+    it.each([
+      ['a file', (path) => writeFileSync(path, '')],
+      ['a link to itself', (path) => symlinkSync('.github', path)],
+      ['a link to nowhere', (path) => symlinkSync('nowhere', path)],
+    ])('names only the committed file when a folder to it is %s', (_, put) => committed((root) => {
+      rmSync(join(root, '.github'), { recursive: true });
+      put(join(root, '.github'));
+      expect(thrown(() => ciWorkflows(root)).message).toBe(refusal('.github/workflows/ci.yml'));
+    }));
+
+    it('reports a parse error by its place', () => committed((root) => {
+      // Two documents in one file: the parser gives no line.
+      writeFileSync(join(root, '.github/workflows/ci.yml'), 'some: words\n---\nmore: words\n');
+      expect(thrown(() => ciWorkflows(root)).message).toBe('.github/workflows/ci.yml: cannot be parsed');
+      for (const [content, line] of [['jobs: {}\nsome-words: [\n', 3], ['jobs: {}\nb: *somewords\n', 2]]) {
+        writeFileSync(join(root, '.github/workflows/ci.yml'), content);
+        const error = thrown(() => ciWorkflows(root));
+        expect(error.message).toBe(`.github/workflows/ci.yml: cannot be parsed at line ${line}`);
+        expect(error.cause).toBeUndefined();
+      }
+      writeFileSync(join(root, 'package.json'), 'some-words');
+      const error = thrown(() => ciScripts(root));
+      expect(error.message).toBe('package.json: cannot be parsed');
+      expect(error.cause).toBeUndefined();
+    }));
   });
 
   it('keeps of one folder only the files its config matches and does not ignore', async () => {

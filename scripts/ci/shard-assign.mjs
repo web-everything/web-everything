@@ -28,7 +28,7 @@
  *                                    (the CI shards upload theirs as `timing-<suite>-<shard>` artifacts)
  */
 
-import { readFileSync, writeFileSync, existsSync, realpathSync, mkdtempSync, symlinkSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, realpathSync, mkdtempSync, symlinkSync, rmSync, openSync, fstatSync, lstatSync, readSync, closeSync, constants } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -48,9 +48,63 @@ export function assertTimingKeys(timings) {
   }
 }
 
-export function loadTimings(file = TIMINGS_FILE) {
-  if (!existsSync(file)) return { unit: {}, soak: {}, integration: {} };
-  const parsed = JSON.parse(readFileSync(file, 'utf8'));
+/**
+ * The text of the regular file at `path` of at most `limit` bytes, or undefined for anything else. A link at `path` is
+ * not followed, and nothing is read unless `allowed` answers yes for the opened file.
+ */
+export function readBounded(path, limit, read = readSync, allowed = () => true) {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (stat.isFile() && stat.size <= limit && allowed()) {
+      // Read into a buffer of the size just checked, so a file that grows cannot make the read larger.
+      const buffer = Buffer.alloc(stat.size);
+      let length = 0;
+      let got;
+      while (length < buffer.length && (got = read(fd, buffer, length, buffer.length - length, null)) > 0) length += got;
+      return buffer.toString('utf8', 0, length);
+    }
+  } catch { /* the caller says what was not readable */ } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  return undefined;
+}
+
+export const COMMITTED_LIMIT = 1024 * 1024;
+
+/** True when a step of the way is simply not there; a link, also one that leads nowhere, is something there. */
+function isAbsent(root, name) {
+  let at = root;
+  for (const part of name.split('/')) {
+    at = join(at, part);
+    try { if (lstatSync(at).isSymbolicLink()) return false; } catch (error) { return error.code === 'ENOENT'; }
+  }
+  return false;
+}
+
+/** A committed file of the checkout, parsed; an error says which file, and which line if the parser gives one. */
+export function readCommitted(root, name, parse) {
+  const path = join(root, name);
+  // The file must stand at its own path in the checkout.
+  const inPlace = () => realpathSync(path) === join(realpathSync(root), name);
+  const text = readBounded(path, COMMITTED_LIMIT, readSync, inPlace);
+  if (text === undefined) {
+    throw new Error(`${name}: ${isAbsent(root, name)
+      ? 'ENOENT, it is not there'
+      : `must be a readable regular file of at most ${COMMITTED_LIMIT} bytes, not a link and not in a linked folder`}`);
+  }
+  try { return parse(text); } catch (error) {
+    const line = error.mark?.line; // only the YAML parser gives a place
+    throw new Error(`${name}: cannot be parsed${line === undefined ? '' : ` at line ${line + 1}`}`);
+  }
+}
+
+/** `root` is the folder within which no link is taken; by default only the file itself is looked at. */
+export function loadTimings(file = TIMINGS_FILE, root = dirname(file)) {
+  const name = relative(root, file);
+  if (isAbsent(root, name)) return { unit: {}, soak: {}, integration: {} };
+  const parsed = readCommitted(root, name, JSON.parse);
   assertTimingKeys(parsed);
   return { unit: parsed.unit ?? {}, soak: parsed.soak ?? {}, integration: parsed.integration ?? {} };
 }
