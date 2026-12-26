@@ -1,6 +1,6 @@
 ---
 kind: story
-size: 2
+size: 3
 status: open
 scope: ["we:scripts/lib/constellation-boundary.mjs", "we:scripts/lib/__tests__/constellation-boundary.test.mjs"]
 dateOpened: "2026-12-26"
@@ -16,6 +16,8 @@ Three forms in which a file with its own timer name takes the global one over la
 - [A1] **Executable** — `npx vitest run constellation-boundary` (we:scripts/lib/__tests__/constellation-boundary.test.mjs) has a case "counts a global timer that a file with its own timer name takes over later": code run from a text through such a timer is a finding, in each of the three forms that pass today. It fails before this item lands.
 - [A2] A file with its own timer that never touches the global one still has no finding.
 - [A3] For a file that is replaced by renaming right after it is opened, the check and the text at the head of we:scripts/lib/constellation-boundary.mjs say the same. Today the check refuses it, and the text says that it is read whole. The next run reads the new file either way.
+- [A4] A file's own timer name exempts only the calls that really use it, and code in a text is a finding in the blocked home however the text reaches what runs it, or the head of the module names the form as not seen. Each has a test, and no file of today gets a new finding.
+- [A5] If the fixed beginning of a joined path already names a whole file, that file counts as imported, besides the path being computed. Test code that other code imports that way counts as used, also from another home.
 
 ## Non-goals
 
