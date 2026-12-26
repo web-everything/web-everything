@@ -86,6 +86,18 @@ describe('a clone whose own settings name a filter program is not saved', () => 
     expectKept();
   });
 
+  it('reads the settings of a worktree outside .claude/worktrees too', () => {
+    const wt = join(lane, 'ops', 'wt');
+    writeFileSync(join(lane, '.git', 'info', 'exclude'), 'ops/\n');
+    git(lane, 'worktree', 'add', '-q', '--detach', wt, 'origin/main');
+    git(lane, 'config', 'extensions.worktreeConfig', 'true');
+    git(wt, 'config', '--worktree', 'filter.made.clean', program());
+    dirty(wt);
+    writeFileSync(join(lane, 'a.txt'), 'changed\n');
+    expect(save).toThrow(/name a filter program/);
+    expectKept();
+  });
+
   it('a filter with an empty name is a filter too', () => {
     git(lane, 'config', 'filter..clean', program());
     writeFileSync(join(lane, '.gitattributes'), '*.txt filter=\n');
@@ -174,6 +186,21 @@ describe('an ordinary lane is still saved', () => {
       const rec = save();
       expect(rec.patches).toHaveLength(2);
       expect(readFileSync(rec.patches[0], 'utf8')).toContain('+changed');
+    } finally {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = before;
+    }
+  });
+
+  it('saves a lane while a filter of the account is active', () => {
+    writeFileSync(join(lane, '.gitattributes'), '*.up filter=upper\n');
+    writeFileSync(join(lane, 'word.up'), 'lower\n');
+    const global = join(root, 'global.cfg');
+    execFileSync('git', ['config', '--file', global, 'filter.upper.clean', 'tr a-z A-Z']);
+    const before = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = global;
+    try {
+      expect(readFileSync(save().patches[0], 'utf8')).toContain('+LOWER');
+      expect(readFileSync(join(lane, 'word.up'), 'utf8')).toBe('lower\n');
     } finally {
       if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = before;
     }
@@ -474,6 +501,23 @@ describe('who can read a save', () => {
     walk(top);
     return open;
   };
+
+  it('a save that is used again is owner-only', () => {
+    writeFileSync(join(lane, 'a.txt'), 'ahead\n'); git(lane, 'commit', '-qam', 'unpushed work');
+    writeFileSync(join(lane, 'a.txt'), 'changed\n');
+    const first = save();
+    expect(first.bundle).toBeTruthy();
+    const widen = (path) => {
+      const folder = lstatSync(path).isDirectory();
+      chmodSync(path, folder ? 0o755 : 0o644);
+      if (folder) for (const name of readdirSync(path)) widen(join(path, name));
+    };
+    widen(salvageRoot);
+    expect(openModes(salvageRoot)).not.toEqual([]);
+    expect(save().stamp).toBe(first.stamp);
+    expect(folders()).toEqual([first.stamp]);
+    expect(openModes(salvageRoot)).toEqual([]);
+  });
 
   it('an index that others could read is narrowed by the next row added to it', () => {
     mkdirSync(salvageRoot, { recursive: true });

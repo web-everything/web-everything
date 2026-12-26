@@ -1053,6 +1053,14 @@ function isCompleteSave(row, { dir, lane, salvageRoot, pool, snapshots, bundled,
   return true;
 }
 
+/** An earlier save may have been written while the store was open to other accounts: narrow the store, the save's
+ *  folder and the files its row names, all of which `isCompleteSave` has just looked at. */
+function narrowSave(row, salvageRoot, pool) {
+  for (const folder of [salvageRoot, join(salvageRoot, pool), row.outDir]) privateDir(folder);
+  const files = row.patches.flatMap((patch) => [patch, patch.replace(/\.uncommitted\.patch$/, '.unpushed.txt')]);
+  for (const file of [salvageIndexPath(salvageRoot), row.bundle, ...files].filter(Boolean)) chmodSync(file, 0o600);
+}
+
 /** The newest index row of this pool and lane that already holds this content completely, or `null`. */
 function findCompleteSave({ salvageRoot, pool, lane, now, ...found }) {
   let lines;
@@ -1072,7 +1080,9 @@ function findCompleteSave({ salvageRoot, pool, lane, now, ...found }) {
       if (row.landed !== false || landed.has(row.stamp) || row.expired || row.head !== found.snapshots[0].headSha) continue;
       const age = now.getTime() - Date.parse(row.ts);
       if (!(age >= 0 && age < SALVAGE_REUSE_MAX_AGE_MS)) continue;
-      if (isCompleteSave(row, { ...found, salvageRoot, pool, lane })) return row;
+      if (!isCompleteSave(row, { ...found, salvageRoot, pool, lane })) continue;
+      narrowSave(row, salvageRoot, pool);
+      return row;
     } catch { /* any doubt: this row proves nothing */ }
   }
   return null;
