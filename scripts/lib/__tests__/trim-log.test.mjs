@@ -108,6 +108,51 @@ describe('trimLog keeps the rights of the old log', () => {
     }
   }
 
+  // The first look is at the old log, the second at the new file.
+  it.each([['group', { gid: 1 }], ['owner', { uid: 1 }]])('a new file of another %s keeps only the owner bits', async (_name, other) => {
+    for (const [mode, want] of [[0o640, 0o600], [0o666, 0o600], [0o440, 0o400]]) {
+      const { file } = log();
+      chmodSync(file, mode);
+      let looks = 0;
+      hooks.fstat = (real, ...args) => {
+        const found = real(...args);
+        if (++looks === 2) for (const key of Object.keys(other)) found[key] += other[key];
+        return found;
+      };
+      await trimLog(file, 4096);
+      hooks.fstat = null;
+      expect(looks).toBe(2);
+      expect(rights(file).toString(8)).toBe(want.toString(8));
+      expect(statSync(file).size).toBeLessThanOrEqual(2048);
+    }
+  });
+
+  it('does not trim when the rights of the old log change meanwhile', async () => {
+    const { root, file } = log();
+    chmodSync(file, 0o640);
+    const before = readFileSync(file);
+    hooks.written = () => chmodSync(file, 0o600);
+    await trimLog(file, 4096);
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(rights(file)).toBe(0o600);
+    expect(readdirSync(root)).toHaveLength(1);
+  });
+
+  // The first look is taken as one at another group or owner, so the last look at the name differs from it.
+  it.each(['gid', 'uid'])('does not trim when the %s of the old log changes meanwhile', async (key) => {
+    const { root, file } = log();
+    const before = readFileSync(file);
+    let looks = 0;
+    hooks.fstat = (real, ...args) => {
+      const found = real(...args);
+      if (++looks === 1) found[key] += 1;
+      return found;
+    };
+    await trimLog(file, 4096);
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(readdirSync(root)).toHaveLength(1);
+  });
+
   it.each(['fstat', 'fchmod'])('does not trim when %s fails', async (name) => {
     const { root, file } = log();
     hooks[name] = () => { throw new Error(`no ${name}`); };
