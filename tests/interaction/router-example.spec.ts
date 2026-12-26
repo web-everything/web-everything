@@ -10,6 +10,8 @@ import { ADAPTER, CHOSEN, adapter, errors, open, prepare, served } from './fixtu
 // fixtures/router-adapter.mjs for the example, or the file that ROUTER_ADAPTER names, for another router.
 // fixtures/router-tab.ts reads that choice and opens the pages with it.
 const { freshFor, kept, inARow } = adapter.limits;
+/** Zero is the page's explicit no-reuse setting. */
+const isFreshTime = (time: unknown) => typeof time === 'number' && Number.isFinite(time) && time >= 0;
 /** A reason is a text that says something. `true` is none. */
 const isReason = (why: unknown) => typeof why === 'string' && why.trim() !== '';
 /** Skips a test only if the adapter says that it cannot be made on its router, with the adapter's reason. */
@@ -145,12 +147,18 @@ test('with `entry`, a start address outside `base` leads to the entry', async ({
 
 test('the numbers and the reasons of the adapter are ones that the page allows', () => {
   expect(Number.isInteger(inARow) && inARow > 0 && inARow <= 20, 'at most 20 redirects and restarts in a row').toBe(true);
-  expect(freshFor > 0 && Number.isInteger(kept) && kept > 0, 'a fresh time, and a limited number of results').toBe(true);
+  expect(isFreshTime(freshFor), 'a finite, nonnegative freshness time; zero disables reuse').toBe(true);
+  expect(Number.isInteger(kept) && kept > 0, 'a limited number of results').toBe(true);
   for (const [name, why] of Object.entries(adapter.unchecked)) {
     expect(['keysDropped', 'expiresByItself']).toContain(name);
     expect(isReason(why), `the reason for ${name} is a text`).toBe(true);
   }
   expect([true, 1, {}, '', ' ', undefined].filter(isReason)).toEqual([]);
+});
+
+test('freshness accepts zero and positive times, but rejects invalid limits', () => {
+  expect([0, 0.5, 30_000].map(isFreshTime)).toEqual([true, true, true]);
+  expect([-1, NaN, Infinity, -Infinity, '0', null, undefined, false].filter(isFreshTime)).toEqual([]);
 });
 
 test('ROUTER_ADAPTER chooses the adapter, for the spec and for the page', async ({ page }, testInfo) => {
@@ -1256,24 +1264,43 @@ test.describe('two route views', () => {
 });
 
 test.describe('fetched ahead', () => {
-  test('a visit uses a fresh result once, and a second link starts no second fetch', async ({ page }) => {
+  test(freshFor === 0
+    ? 'with zero freshness, completed results are never reused by a link or a visit'
+    : 'a visit uses a fresh result once, and a second link starts no second fetch', async ({ page }) => {
     await open(page);
+    await set(page, 'load', '() => `load ${t.loads.length}`');
     await ahead(page, '/app/loaded?x=1');
+    if (freshFor === 0) await settled(page);
     await ahead(page, '/app/loaded?x=1#part');
-    expect(await read(page, 'loads')).toEqual(['x=1']);
+    if (freshFor === 0) await settled(page);
+    expect(await read(page, 'loads')).toEqual(Array(freshFor === 0 ? 2 : 1).fill('x=1'));
     await go(page, '/app/loaded?x=1');
     await shows(page, 'loaded');
-    expect(await read(page, 'loads')).toEqual(['x=1']);
+    expect(await read(page, 'loads')).toEqual(Array(freshFor === 0 ? 3 : 1).fill('x=1'));
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe(freshFor === 0 ? 'load 3' : 'load 1');
     await go(page, '/app/a');
     await go(page, '/app/loaded?x=1');
-    expect(await read(page, 'loads')).toEqual(['x=1', 'x=1']);
+    expect(await read(page, 'loads')).toEqual(Array(freshFor === 0 ? 4 : 2).fill('x=1'));
   });
 
-  test('a visit waits for a fetch still running; one that failed counts as nothing', async ({ page }) => {
+  test(freshFor === 0
+    ? 'with zero freshness, a visit runs its own loader without waiting for a pending fetch or using its late result'
+    : 'a visit waits for a fetch still running; one that failed counts as nothing', async ({ page }) => {
     await open(page);
     await set(page, 'load', '() => t.wait()');
     await ahead(page, '/app/loaded');
     await start(page, '/app/loaded');
+    if (freshFor === 0) {
+      await waiting(page, 2); // the visit starts its loader before the prefetch answers
+      await answer(page, 1, 'own');
+      await shows(page, 'loaded');
+      await answer(page, 0, 'too late'); // even a loader that ignores cancellation cannot replace it
+      await settled(page);
+      expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('own');
+      expect((await read(page, 'loads')).length).toBe(2);
+      expect((await read(page, 'events')).filter(([type]: string[]) => type === 'route-error')).toEqual([]);
+      return;
+    }
     await settled(page);
     expect((await read(page, 'loads')).length).toBe(1);
     await page.evaluate(() => (window as any).t.open[0].reject(new Error('no')));
@@ -1340,7 +1367,9 @@ test.describe('fetched ahead', () => {
     });
   }
 
-  test('a visit that waits for a fetch goes on with its own loader when that fetch is dropped', async ({ page }) => {
+  test(freshFor === 0
+    ? 'with zero freshness, dropping a pending fetch leaves the visit on its own loader'
+    : 'a visit that waits for a fetch goes on with its own loader when that fetch is dropped', async ({ page }) => {
     await open(page);
     await set(page, 'load', '() => t.wait()'); // it does not heed its signal
     await ahead(page, '/app/loaded');
@@ -1349,8 +1378,14 @@ test.describe('fetched ahead', () => {
     await page.evaluate(() => { const template = document.querySelector('template[route="/app/loaded"]')!; template.replaceWith(template.cloneNode(true)); });
     await ahead(page, '/app/loaded'); // for the new template: the fetch before is dropped
     await waiting(page, 3);
-    await answer(page, 2, 'own');
+    await answer(page, freshFor === 0 ? 1 : 2, 'own');
     await shows(page, 'loaded');
+    if (freshFor === 0) {
+      await answer(page, 0, 'old template');
+      await answer(page, 2, 'new prefetch');
+      await settled(page);
+      expect((await read(page, 'loads')).length).toBe(3);
+    }
     expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('own');
   });
 
@@ -1364,13 +1399,18 @@ test.describe('fetched ahead', () => {
     expect(await stopped()).toEqual([true, ...Array(kept).fill(false)]);
   });
 
-  test('the one that a visit waits for is not the oldest to go', async ({ page }) => {
+  test(freshFor === 0
+    ? 'with zero freshness, a visit does not protect a pending fetch from eviction'
+    : 'the one that a visit waits for is not the oldest to go', async ({ page }) => {
     await open(page);
     await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return t.wait(); }');
     await ahead(page, '/app/loaded?0');
     await start(page, '/app/loaded?0');
+    if (freshFor === 0) await waiting(page, 2);
     for (let count = 1; count <= kept; count += 1) await ahead(page, `/app/loaded?${count}`);
-    expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([false, true, ...Array(kept - 1).fill(false)]);
+    expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual(freshFor === 0
+      ? [true, false, ...Array(kept).fill(false)]
+      : [false, true, ...Array(kept - 1).fill(false)]);
   });
 
   test('a fetch for the page that is loading is stopped when that page is drawn', async ({ page }) => {

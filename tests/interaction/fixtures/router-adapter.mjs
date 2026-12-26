@@ -20,7 +20,7 @@ export function register(routeView, kind, name, value) {
 
 /** Numbers that a router may choose, within what the Router page allows. A test that counts takes them from here. */
 export const limits = {
-  freshFor: 30_000, // milliseconds that a result fetched ahead stays fresh
+  freshFor: 30_000, // milliseconds that a result fetched ahead stays fresh; 0 means visits never reuse or wait for it
   kept: 20, // results and running fetches that are kept for visits to come
   inARow: 20, // redirects and restarts in one visit; the page allows at most 20
 };
