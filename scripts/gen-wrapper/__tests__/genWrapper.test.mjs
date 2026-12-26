@@ -1061,15 +1061,29 @@ describe('attributes and properties of different names', () => {
     }
   });
 
-  it('takes the options of our own dropdown contract as text, and never sets the list', () => {
+  describe('our own dropdown contract', () => {
     const block = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../src/_data/blocks/dropdown.json'), 'utf8'));
-    const typed = ({ name, type, fieldName }) => ({ name, fieldName, type: { text: type } });
+    const typed = ({ name, type, fieldName, readonly }) => ({ name, fieldName, readonly, type: { text: type } });
     const declaration = { ...view, attributes: block.attributes.map(typed), members: block.properties.map((p) => ({ kind: 'field', ...typed(p) })) };
-    expect(block.attributes.find(({ name }) => name === 'options').type).toBe('string');
-    for (const target of TARGETS) {
-      expect(given(declaration, target, 'options', { options: '@countries' })).toEqual({ value: '@countries', errors: [] });
-      expect(generateWrapper(declaration, target)).not.toMatch(/"\.options"|\["options"/);
-    }
+
+    it('takes the options of our own dropdown contract as text, and never sets the list', () => {
+      expect(block.attributes.find(({ name }) => name === 'options').type).toBe('string');
+      for (const target of TARGETS) {
+        expect(given(declaration, target, 'options', { options: '@countries' })).toEqual({ value: '@countries', errors: [] });
+        expect(generateWrapper(declaration, target)).not.toMatch(/"\.options"|\["options"/);
+      }
+    });
+
+    it('refuses to set a list that the contract calls read-only', () => {
+      const list = block.properties.find(({ name }) => name === 'options');
+      expect(list).toMatchObject({ type: 'Option[]', readonly: true });
+      const asList = { ...declaration, attributes: declaration.attributes.map((a) => (a.name === 'options' ? { ...a, type: { text: list.type } } : a)) };
+      const settable = { ...asList, members: asList.members.map((m) => ({ ...m, readonly: undefined })) };
+      for (const target of TARGETS) {
+        expect(() => generateWrapper(asList, target)).toThrow('no property of that name can be set');
+        expect(generateWrapper(settable, target)).toMatch(/"\.options"|\["options"/);
+      }
+    });
   });
 
   it('writes no file that can\'t be read', () => {
