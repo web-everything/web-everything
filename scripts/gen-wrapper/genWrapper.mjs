@@ -58,11 +58,12 @@ const typeTokens = (text) => {
   }
   return tokens;
 };
-const CLOSING = { '(': ')', '[': ']', '{': '}', '<': '>' };
+const CLOSING = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
+const CLOSINGS = new Set(CLOSING.values());
 /** What a value of a type can be, the strongest first: of `string & { brand: 'x' }` the text counts, of a function with fields the function. */
-const KINDS = ['nothing', 'part', 'text', 'boolean', 'number', 'function', 'list', 'object', 'name of a boolean', 'name of a number', 'name'];
+const KINDS = ['nothing', 'part', 'text', 'boolean', 'number', 'bigint or symbol', 'function', 'list', 'object', 'name of a boolean', 'name of a number', 'name'];
 const KIND_OF_NAME = [
-  [/^(?:null|undefined)$/, 'nothing'], [/^(?:string|bigint|symbol|\d.*)$/, 'text'], [/^boolean$/, 'boolean'], [/^number$/, 'number'],
+  [/^(?:null|undefined)$/, 'nothing'], [/^string$/, 'text'], [/^(?:bigint|symbol|\d\w*n)$/, 'bigint or symbol'], [/^boolean$/, 'boolean'], [/^(?:number|\d.*)$/, 'number'],
   [/^function$/i, 'function'], [/^(?:readonly)?array$/i, 'list'], [/^(?:object|record)$/i, 'object'], [/^(?:Readonly|Weak)?(?:Map|Set)$/, 'object'],
   [/boolean/i, 'name of a boolean'], [/number/i, 'name of a number'], [/^/, 'name'],
 ];
@@ -74,10 +75,10 @@ const kindsOf = (text) => {
   const ends = new Map();
   const open = [];
   tokens.forEach((token, index) => {
-    if (CLOSING[token]) open.push(index);
-    else if (Object.values(CLOSING).includes(token)) {
+    if (CLOSING.has(token)) open.push(index);
+    else if (CLOSINGS.has(token)) {
       const start = open.pop();
-      if (CLOSING[tokens[start]] !== token) throw new SyntaxError(`"${token}" closes nothing`);
+      if (CLOSING.get(tokens[start]) !== token) throw new SyntaxError(`"${token}" closes nothing`);
       ends.set(start, index);
     }
   });
@@ -138,7 +139,7 @@ const kindsOf = (text) => {
       return new Set([empty ? 'name' : 'object']); // `{}` is anything but null
     }
     at++;
-    if (start === '-') { at++; return new Set(['text']); }
+    if (start === '-') return single(); // a number
     if (/^['"`]/.test(start ?? '')) return new Set(['text']);
     if (start === '*') return new Set(['name']);
     if (!/^[\w$\u0080-\uffff]/.test(start ?? '')) throw new SyntaxError(`"${start}" starts no type`);
@@ -225,14 +226,16 @@ function assertCustomElement(decl) {
 /** CEM type ({ text }) → a TS type annotation string. */
 const tsType = (type) => (type && type.text ? type.text : 'unknown');
 
-/** CEM type text → a Vue runtime prop constructor (best-effort; defaults to String). `null` lets every value in. */
+/** What Vue is told where the type is clear. A boolean is not in it: beside others it would turn what is not given into `false`. */
+const VUE_CTORS = [['functions', 'Function'], ['lists', 'Array'], ['objects', 'Object'], ['text', 'String'], ['number', 'Number']];
+/** CEM type text → a Vue runtime prop constructor, or a list of them (best-effort; defaults to String). `null` lets every value in. */
 const vuePropCtor = (type) => {
-  const { lists, objects, functions, others } = readType(type);
-  if (functions) return 'null';
-  if (lists || objects) return others.length || (lists && objects) ? 'null' : lists ? 'Array' : 'Object';
-  const rest = others.join(' ').toLowerCase();
-  if (/boolean/.test(rest)) return 'Boolean';
-  if (/number/.test(rest)) return 'Number';
+  const { others, ...read } = readType(type);
+  const ctors = VUE_CTORS.filter(([kind]) => read[kind] || others.includes(kind)).map(([, ctor]) => ctor);
+  if (ctors.length && others.every((kind) => kind === 'text' || kind === 'number')) return ctors.length > 1 ? `[${ctors.join(', ')}]` : ctors[0];
+  if (read.functions || read.lists || read.objects || others.includes('bigint or symbol')) return 'null';
+  if (others.some((kind) => /boolean/.test(kind))) return 'Boolean';
+  if (others.some((kind) => /number/.test(kind))) return 'Number';
   return 'String';
 };
 
@@ -275,7 +278,7 @@ function reactWrapper(decl) {
   const propEffects = props
     .map(
       (p) =>
-        `    $put('${p.name}', ${camel(p.name)});`,
+        `      [${JSON.stringify(p.name)}, ${camel(p.name)}],`,
     )
     .join('\n');
 
@@ -305,25 +308,41 @@ ${propTypeLines.join('\n')}
  */
 export function ${comp}({ ${destructure} }: ${comp}Props) {
   const ref = useRef<HTMLElement>(null);${props.length ? `
-  const $own = useRef(new Map<string, { value: unknown } | null>());` : ''}
+  const $own = useRef(new Map<string, () => void>());` : ''}
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const cleanups: Array<() => void> = [];
 ${props.length ? `    const $element = el as unknown as Record<string, unknown>;
-    const $put = (name: string, value: unknown) => {
-      if (value !== undefined) {
-        if (!$own.current.has(name)) $own.current.set(name, name in $element ? { value: $element[name] } : null);
-        $element[name] = value;
-      } else if ($own.current.has(name)) {
-        const before = $own.current.get(name);
-        if (!before && Object.prototype.hasOwnProperty.call($element, name)) delete $element[name]; // the element had none
-        else $element[name] = before?.value;
-        $own.current.delete(name);
-      }
-    };
-` : ''}${propEffects ? propEffects + '\n' : ''}${eventEffects ? eventEffects + '\n' : ''}    return () => cleanups.forEach((c) => c());
+    const $props: Array<[string, unknown]> = [
+${propEffects}
+    ];
+    const $given = new Set($props.filter(([, value]) => value !== undefined).map(([name]) => name));
+    // First what is left out, the last one first, so that it can't replace what is given.
+    for (const [name, putBack] of [...$own.current].reverse()) {
+      if ($given.has(name)) continue;
+      $own.current.delete(name);
+      try { putBack(); } catch (error) { reportError(error); } // the page stays
+    }
+    for (const name of $given) {
+      if ($own.current.has(name)) continue;
+      let putBack = () => {}; // for a property that can't be read: its value stays
+      try {
+        if (name in $element) {
+          const own = $element[name];
+          putBack = () => { $element[name] = own; };
+        } else {
+          putBack = () => {
+            if (Object.prototype.hasOwnProperty.call($element, name)) delete $element[name];
+            else $element[name] = undefined;
+          };
+        }
+      } catch { /* as said */ }
+      $own.current.set(name, putBack);
+    }
+    for (const [name, value] of $props) if (value !== undefined) $element[name] = value;
+` : ''}${eventEffects ? eventEffects + '\n' : ''}    return () => cleanups.forEach((c) => c());
   });
 
   return React.createElement('${tag}', { ref${attrProps ? ', ' + attrProps : ''} }, children);
