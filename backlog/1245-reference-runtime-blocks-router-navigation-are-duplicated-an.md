@@ -157,12 +157,23 @@ not a blanket blocker on this epic.
 
 ## Resource loader and stepper: deleted 2026-12-25
 
+This replaces the "Still residual" paragraph above.
+
 `we:blocks/resource-loader/` and `we:blocks/stepper/StepperBehavior.ts` are gone, with their tests. Nothing but those
 tests imported them. `we:blocks/stepper/contract.ts` stays: it is the contract that Frontier UI imports. Frontier UI's
-copies were the same or further along (`withReplacement` fills an author's template there), and it runs the same tests,
-including the two it didn't have yet (`withIndeterminate`, `withSoftBlocking`).
+copies were the same or further along (`withReplacement` fills an author's template there), and it runs the same tests.
 
 ## Still missing
 
 Several renderers (audit-timeline, auto-define, decision-trace, status-indicator) exist in both repositories. They are a
-slice of their own. The JSX renderer must stay, because Plateau imports it.
+slice of their own. The JSX renderer must stay, because Plateau imports it. Demos, the JSX factory in
+`we:vite.config.mts` and some tests still import `we:blocks/renderers/`.
+
+Step 3 of the plan above keeps conformance vectors in web-everything. `we:conformance-vectors/` has no file for the
+loader or the stepper, so web-everything now has only prose and types for them, plus two server cases for the loader in
+`we:conformance-vectors/webdirectives-ssr.vectors.ts`: `webdirectives-ssr/resource-loader/value-escaped` and
+`webdirectives-ssr/resource-loader/resolved-data-inline`.
+
+Still code under `we:blocks/`: `we:blocks/renderers/`, `we:blocks/router/` (route data and emitters), and, outside the 16
+named families and not examined here, `we:blocks/trusted-html/` (a behavior that works on the page) and
+`we:blocks/adapters/` (functions over data). The other folders there hold contracts and tests.
