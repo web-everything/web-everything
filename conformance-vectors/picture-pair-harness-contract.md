@@ -88,18 +88,38 @@ For `unseenAfterHold`, a text or file name counts as found when any frame painte
 
 - **What is written.** It is found when it is in something added, or in an attribute or text value written after the
   mark, also one taken out again at once, in the document or in any shadow tree. For this probe, what stood there before does not count.
-  Nor does the page's own image or text while it is in its own figure. On the web: watch the whole subtree with a
+  Whatever else was in the document at any moment after the mark counts, however it was taken out again.
+  Nor does the page's own image or text while it is in its own figure, as things were at that moment. On the web: watch the whole subtree with a
   `MutationObserver` (child lists, attributes and text) that also asks for `attributeOldValue` and
-  `characterDataOldValue`. The first old value of an attribute or text that stood there before the mark does not count;
-  every later one does, and so does every old value of something added after the mark. Wrap `attachShadow` before the
-  part's script runs, and watch each tree from the moment it is made, closed ones too. Elsewhere, use the platform's own
-  notice of changes to its views.
-- **What each frame holds.** At the very end of every frame from the mark until you observe, and of at least two, read what is drawn,
-  what is read out and what the part added to the page, hidden or not. On the web a `ResizeObserver` on an element of
-  the driver's own, resized in every frame, reads late enough: a plain frame callback is too early and a task after the
-  frame too late. These reads are samples.
+  `characterDataOldValue`. The browser tells of changes only afterwards, and several at once. So undo them from the last
+  back to the first, and read what every write leaves and what every addition brings in as it was at that moment. A node
+  put back after it was taken out is an addition. What only stood there, or was only taken away, is never read. Wrap
+  `attachShadow` before the part's script runs, and watch each tree from the moment it is made, closed ones too.
+  Elsewhere, use the platform's own notice of changes to its views. `__tests__/picture-pair.write-probe.ts` is a reference
+  for this probe. It also reports a held address written or added on something that is out of the page by then: that is
+  strict on purpose.
+- **What each frame holds.** Observe no sooner than half a second after the mark, and no sooner than its second frame.
+  At the very end of every frame from the mark until you observe, read what is drawn, what is read out and what the part
+  added to the page, hidden or not. These reads are an approximate look. On the web a `ResizeObserver` on an element of
+  the driver's own, resized in every frame, usually reads late enough, where a plain frame callback is too early and a
+  task after the frame too late; but the part's own resize callbacks can run after it, and something can still be drawn.
+- **Not settled.** A hit that two reads in a row have is found. Each other hit, one that neither the read before nor the
+  read after has (read once more after the last frame), is taken alone, also when a later frame has it again: with no
+  such write, it may have been taken away before the frame was painted. It is not settled. A picture of each painted
+  frame after the mark then decides what is drawn: in any of them, found. Only when there is a picture of every frame
+  painted from the mark until you observe, and none shows it, is it not found. With a frame missing it stays not settled.
+  A hit that was hidden or only read out is not one that a picture can show, so no picture clears it.
+- **What the key returns.** When any of its texts and file names is found for sure, the key has failed, also when
+  another is not settled: return the value without the found ones. When none is found for sure and one is not settled,
+  return `not settled` for the key. A case with a key that is not settled has not passed: the run is not green, and it
+  reports the case by name.
 - **What both probes can miss:** what comes and goes between two reads with no such write, as through a stylesheet or a canvas, or in a
-  shadow tree that the page's HTML declares as closed. When a frame paints it, it still counts as found; a driver that cannot see it reports that.
+  shadow tree that the page's HTML declares as closed. The first probe also gets no record of a value set only as a
+  property (as in a form field), of what a frame inside the page holds, of a closed tree attached before it was installed,
+  of a clonable shadow tree copied by cloning its host (closed, or open and emptied in the same go), or of a value
+  written in an open declared tree and taken back in the same go as the tree arrives. It also does not put together a
+  text split over two text nodes. When a frame paints one of these, it still counts as found; a driver that cannot see it
+  reports that.
 
 ## Faulty samples
 
@@ -171,10 +191,11 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | starts the enlarged picture in its middle | `zoom/tall-page` | `atTop` |
 | draws a small picture larger than it is | `press/small-picture-stays-small` | `drawnLarger` |
 | keeps a picture that is marked as held back while open | `held/marked-while-open` | `file` `drawn` `controls` `enlargeControl` `largeText` `unseen` `unseenAfterHold` |
-| keeps a held picture for a moment after the mark | `held/marked-while-open` | `unseenAfterHold` |
+| keeps a held picture for at least two frames after the mark | `held/marked-while-open` | `unseenAfterHold` |
 | puts a held picture back and takes it out again within one frame | `held/marked-while-open` | `unseenAfterHold` |
-| hides a held picture and takes it away a moment later | `held/marked-while-open` | `unseenAfterHold` |
+| hides a held picture and takes it away at least two frames later | `held/marked-while-open` | `unseenAfterHold` |
 | writes a held address on an image that is there and takes it back at once | `held/marked-while-open` | `unseenAfterHold` |
+| reports a held picture as not settled and calls the case passed | `held/marked-while-open` | `unseenAfterHold` |
 | cannot go back to the whole picture | `zoom/back-to-whole` | `enlarged` `whole` |
 | moves the picture by dragging only | `zoom/enlarge` | `movable` |
 | lets the whole large view scroll sideways | `zoom/enlarge` | `sideways` |
@@ -229,6 +250,8 @@ Also not graded, so a driver's passing run says nothing about them:
 ## Running them against an implementation
 
 The implementation writes one binding: `render` writes the source for its tag and `observe` returns the values above.
-A runner drives each case of the suite and judges it. A JavaScript implementation imports `picturePairSuite` from
+A runner drives each case of the suite and judges it with `judgePicturePair` of `picture-pair.vectors.ts`, never by a word of the driver's own: a
+case passes only when every key in `observeVia` is as expected (the web-only keys aside, where they are taken out),
+and a run is green only when every case passed. A JavaScript implementation imports `picturePairSuite` from
 `@webeverything/conformance-vectors`. A runner with a simulated DOM cannot measure sizes or load files; grade these
 cases in a real browser.

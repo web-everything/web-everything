@@ -58,9 +58,23 @@ The driver's author declares these before the run, and reports them with the res
 - `readsAhead`: whether the part reads a record before it is chosen. A case with a `reading` step has not been run when
   the part had read, before that step, a record that is chosen after it, and does not read it again after the step. The same holds for a case with a `load`
   step. `api/load-lifecycle/no-load-yet` is run also for a part that reads ahead: with no `load`, nothing can have been
-  read. `api/load-lifecycle/abort-every-older-read` has also not been run when such a part, after the step, shows a
-  record from a read it made ahead and so does not read it a second time; but where `abortedReads` or `liveReads` does
-  not hold, or another record of `readAgain` was not read a second time, it has failed.
+  read. `api/load-lifecycle/chosen-again-is-read-again` has also not been run when such a part shows record `2`,
+  the second time it is chosen, from a read of it that no choice of record `2` made: one made before record `2` was first
+  chosen, or while another record was shown. The abort cases choose rows that are
+  not next to each other, so that a part that reads ahead the records beside the one shown is run on them.
+  Three abort cases do go to the row beside. `api/load-lifecycle/abort-after-a-row-beside` goes one row at a time from
+  row `1` to row `12`; rows `1` to `8` end up more than three rows behind.
+  `api/load-lifecycle/abort-back-and-forth` goes back and forth between rows `5` and `6`. It has also not been run when the part read record `8`
+  while record `9` was shown, or record `4` while record `5` was shown: a part that reads the row before the one
+  shown may rightly keep the row left.
+  `api/load-lifecycle/abort-on-the-row-before` steps from row `6` back to row `5`. It has not been run when the part
+  read record `10` while record `9` was shown, or record `7` while record `6` was shown: a part that reads the row
+  after the one shown may rightly keep the row left.
+  Neither of these two cases can grade a part that reads every row when the page opens. A part that has read records
+  `1` to `24` before the first row is chosen is not graded on them, whatever it then does. A run with a case that is
+  not graded for this reason is not green until a person has looked and written down the decision, and it names the
+  case. `judgeDetailPanel` of `detail-panel.vectors.ts` holds this: the driver tells it what it saw read before the
+  first choice.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before the next step and before it reads a key. With a part that doesn't stop,
@@ -84,7 +98,8 @@ handles `render` with `own`; returns `panelOverList`; reads `saysFailed` in
 finds no panel or no Close control. One that returns no `reached` sets `sizes` also in a `render` with `own`; sets the
 room, not only the window, where a room is no whole number of pixels; returns `reached`, `openedEveryWay` and
 `movedWithSwipe`; and lists an event, counts a current row, reads an aborted read and measures a target as the table of
-keys now says. One that returns no `readAgain` returns it, reads `liveReads` over every read of the record, handles
+keys now says. One that returns no `readAnew` returns it (it takes the place of `readAgain`, which counted reads over
+the whole run), reads `abortedReads` and `liveReads` over the reads that the page has not answered, handles
 `Enter` as the `activate` step says, and listens for the event twice, one time on the window in the capture phase. Either
 is proven again with the faulty samples added to the tables, in the first table with every key of
 a line.
@@ -341,8 +356,8 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `dataForm` | the value of the attribute `data-form` on the panel, read from the page |
 | `formProperty`, `openId` | what the element's properties `form` and `openId` give when the page's script reads them |
 | `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
-| `abortedReads`, `liveReads` | the page keeps the signal given with each read; the list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it; an entry of `liveReads` when `aborted` is false on the signal of the last read of it and true on that of every earlier one |
-| `readAgain` | the list: an entry holds when the page was asked to read that record at least twice |
+| `abortedReads`, `liveReads` | the page keeps the signal given with each read, and whether it has given that read its answer. A read that has its answer is under way no more and is left out: there is nothing left to stop. The list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it that is still under way; an entry of `liveReads` when a read of it is under way, `aborted` is false on the signal of the last such read and true on that of every earlier one |
+| `readAnew` | the list: an entry holds when the page was asked to read that record after the start of the last step that asks for it (the last `choose` of its row, or, for the record then shown, a later `call` with `reload`). For a `choose` it holds also when a read of the record that was under way at that start, its signal not aborted, still is under way and not aborted: the part shares that read, whichever step began it. After `reload` only a read begun after the call counts: one begun before it may bring what was there before. A read that had its answer before the step does not count |
 | `changes` | the driver listens for `detail-panel-change` on the window in the capture phase, from before the panel is on the page, so that it also hears an event that does not bubble, and one sent on the document or the window itself; the whole list of the ids in `detail.id` of the events heard there, in order, `null` for none. An event that does not bubble, or whose target is not the panel (from a shadow tree: whose path does not hold the panel), is returned as `not from the panel` in its place. A second listener on the document, not in the capture phase, checks apart that each other event comes up to it: one that does not is returned as `did not reach the document` in its place. Unlike the other lists, this one is all that was heard |
 | `pieces` | the list: an entry holds when an element of the panel has that name in `data-piece` and is what the name says (see the pieces above) |
 | `takesColour` | whether the colour of the `colour` step is drawn: found in a picture of the panel and what it draws behind itself, or as a computed value on something that shows it (text with letters; a background with a size; a border or outline with a width and a style). A listed property for which the author can declare no state gives `false` |
@@ -666,10 +681,18 @@ As above.
 | each event is sent and then once more without bubbling | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
 | each event is sent from the panel and once more on the window | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
 | the event is stopped before it comes up to the document | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
-| the first read of the record shown last is never given up | `api/load-lifecycle/abort-every-older-read` | `liveReads` |
-| a record opened a second time is not read again | `api/load-lifecycle/abort-every-older-read` | `readAgain` |
+| the first read of the record shown last is never given up, and the record is read again beside it | `api/load-lifecycle/abort-every-older-read` | `liveReads` |
+| a record opened a second time is not read again | `api/load-lifecycle/abort-every-older-read`, `api/load-lifecycle/chosen-again-is-read-again` | `readAnew` |
 | no signal is ever aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-on-close` | `abortedReads` |
-| every signal is aborted | `api/load-lifecycle/abort-on-another-row` | `liveReads` |
+| every signal is aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-after-a-row-beside`, `api/load-lifecycle/abort-back-and-forth` | `liveReads` |
+| a part that reads the next record ahead shows that read and returns before it stops the read of the row left | `api/load-lifecycle/abort-after-a-row-beside` | `abortedReads` |
+| a part that reads the next record ahead stops every read and then shows the one it has just stopped | `api/load-lifecycle/abort-after-a-row-beside` | `liveReads` |
+| a part that reads the next record ahead reads the chosen record again beside that read, and both run | `api/load-lifecycle/abort-after-a-row-beside` | `liveReads` |
+| on a move to the row beside, the read of the row left keeps running | `api/load-lifecycle/abort-back-and-forth` | `abortedReads` |
+| on a move to the row before, the read of the row left keeps running | `api/load-lifecycle/abort-on-the-row-before` | `abortedReads` |
+| on a move to the row before, the read of the chosen record is stopped too | `api/load-lifecycle/abort-on-the-row-before` | `liveReads` |
+| a part that reads the next record only once the shown one has come shows a read still under way and returns before it stops the read of the row left | `api/load-lifecycle/abort-back-and-forth` | `abortedReads` |
+| a part that reads the next record only once the shown one has come reads the chosen record again beside a read still under way, and both run | `api/load-lifecycle/abort-back-and-forth` | `liveReads` |
 | `open()` does nothing | `api/methods-and-row-refresh/open`, `api/methods-and-row-refresh/open-another` | `shown`, `openId` |
 | `close()` does nothing | `api/methods-and-row-refresh/close` | `shown`, `openId` |
 | `close()` hides the panel and leaves the address | `api/methods-and-row-refresh/close` | `addressRecord` |
@@ -731,6 +754,8 @@ proven on the cases whose name ends in `the-own-width`.
 | the panel has a name of its own and not the title | `accessibility/roles-names-current-row/pane`, `accessibility/roles-names-current-row/drawer`, `accessibility/roles-names-current-row/sheet` | `namedByTitle` |
 | the name stays that of the record opened first | `accessibility/roles-names-current-row/name-after-a-link` | `namedByTitle` |
 | the panel has no name until the record is read | `accessibility/roles-names-current-row/name-while-loading` | `namedByTitle` |
+| a pane loses its name when another record takes its place | `accessibility/roles-names-current-row/name-after-a-link-in-a-pane` | `namedByTitle` |
+| a pane has no name until the record is read | `accessibility/roles-names-current-row/name-while-loading-in-a-pane` | `namedByTitle` |
 | no row is marked as current | `accessibility/roles-names-current-row/current-row-after-another-row`, `accessibility/roles-names-current-row/current-row-after-a-link`, `accessibility/roles-names-current-row/current-row-after-back`, `accessibility/roles-names-current-row/current-row-on-a-shared-address` | `currentRow`, `currentRows` |
 | the row left stays marked as current | `accessibility/roles-names-current-row/current-row-after-another-row`, `accessibility/roles-names-current-row/current-row-after-a-link`, `accessibility/roles-names-current-row/current-row-after-back` | `currentRows` |
 | a row stays marked after closing | `accessibility/roles-names-current-row/no-current-row-after-closing` | `currentRows` |
@@ -762,7 +787,7 @@ As above.
 | a close request with no key replaces the step with the record before | `closing/platform-back-versus-escape/to-the-record-before-adds-no-step`, `closing/screen-reader-dismissal/to-the-record-before-adds-no-step` | `shown`, `addressRecord` |
 | a call of the page takes the record away without asking | `api/methods-and-row-refresh/close-asks-first`, `api/methods-and-row-refresh/open-asks-first` | `asked`, `asking`, `shown`, `noteText` |
 | closing adds a step for the list | `closing/escape-focus-states/leaves-no-step`, `closing/close-control/pane-leaves-no-step` | `onPageBefore` |
-| `reload()` does nothing | `api/methods-and-row-refresh/reload` | `readAgain`, `saysFailed` |
+| `reload()` does nothing | `api/methods-and-row-refresh/reload` | `readAnew`, `saysFailed` |
 
 A browser may close a dialog by itself on `Esc`. Where the panel is such a dialog, the faulty sample "closing does not
 close the panel" has to open it again, as in `address/shared-record-opens/escape-shows-the-list`.

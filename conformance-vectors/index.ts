@@ -31,6 +31,7 @@ export { meterSuite } from './meter.vectors.js';
 export { disclosureSuite } from './disclosure.vectors.js';
 export { detailPanelSuite } from './detail-panel.vectors.js';
 export { queryRefreshSuite } from './query-refresh.vectors.js';
+export { judgePicturePair } from './picture-pair.vectors.js';
 export { recordSeriesSuite } from './record-series.vectors.js';
 export { recordChartSuite } from './record-chart.vectors.js';
 export { recordListSuite } from './record-list.vectors.js';
