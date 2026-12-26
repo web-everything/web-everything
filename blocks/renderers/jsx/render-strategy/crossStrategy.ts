@@ -702,6 +702,15 @@ const DEEPEST = 500;
 /** The resource spelling that emits the page's `use` and `Suspense` names. */
 const RESOURCE = /^<template\s+is="resource"\s+from="([^"]+)"\s*\/?>$/;
 
+/** If a `={{` stands beside a tag there, where it is a text and no object in JSX. The first tag is the one that the braces stand in. */
+const hasTextAfterEquals = (inside: string): boolean => {
+  let tag = true;
+  for (const [sign] of inside.matchAll(/<[A-Za-z]?|=?>|=\{\{/g)) {
+    if (sign === '={{') { if (!tag) return true; } else if (sign !== '=>') tag = sign.length === 2;
+  }
+  return false;
+};
+
 /** The directives that this converter knows. */
 const DIRECTIVE = /^(?:for-each|if|resource)$/;
 
@@ -756,6 +765,7 @@ class Lift {
     if (piece.attributes) return piece.attributes;
     const { at: start, end, name } = piece;
     const all: Attribute[] = piece.attributes = [];
+    let loose = false;
     for (let at = start + name.length + 1; at > 0 && at < end;) {
       ATTRIBUTE.lastIndex = at;
       const read = ATTRIBUTE.exec(this.src);
@@ -768,13 +778,38 @@ class Lift {
         at = this.src[at] === '{' ? this.ends.afterBraces(at) : this.ends.after(this.src[at], at + 1);
         // A quote in a regular expression, a comment or a text can pair with one in a later tag, and then all between them is in here.
         const inside = this.src.slice(from, at < 0 ? end : at);
-        // Without an end tag in it, only what comes from the first ">" on counts, and no "={{", which is an object in JSX.
+        // Without an end tag in it, only what comes from the first ">" on counts, and no "={{" in a tag, which is an object in JSX.
         const unread = inside.includes('</') ? /.\{\{|<\/?template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/s.test(inside)
-          : /[^=]\{\{|<template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/.test(inside.slice(inside.indexOf('>') >>> 0));
+          : /[^=]\{\{|<template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/.test(inside.slice(inside.indexOf('>') >>> 0)) || hasTextAfterEquals(inside);
         if (unread) (piece.unread ??= []).push(inside);
-      } else at++;
+      } else {
+        // Beside every value there are no braces like these in JSX, so a text may have ended up in this tag.
+        if (!loose && this.src.startsWith('{{', at)) {
+          loose = true;
+          const close = this.src.indexOf('}}', at);
+          (piece.unread ??= []).push(this.src.slice(at, close < 0 || close > end - 2 ? at + 2 : close + 2));
+        }
+        at++;
+      }
     }
     return all;
+  }
+
+  /** If a word stands in the single braces of a piece, or may: a text or a comment in them counts too, and a backslash can hide it. */
+  private bracesName(index: number, word: string): boolean {
+    const { kind, end } = this.pieces[index];
+    let rest = '';
+    if (kind === 'text') rest = this.written(index).split('{{').map((part, at) => (at ? part.slice(part.indexOf('}}') + 1) : part)).join(' ');
+    if (kind === 'open') {
+      let done = this.pieces[index].at;
+      for (const attribute of this.attributes(index)) {
+        rest += this.src.slice(done, attribute.at);
+        done = attribute.end;
+      }
+      rest += this.src.slice(done, end);
+    }
+    const from = rest.indexOf('{');
+    return from >= 0 && (rest.slice(from).match(/[\w$]+|\\u/g) ?? []).some((name) => name === word || name === '\\u');
   }
 
   /** The one element that a template holds, if it holds one and nothing beside it. */
@@ -858,6 +893,10 @@ class Lift {
     // With `type`, `{{A}}` is the page's value and `{{@A}}` the row's. JavaScript has one variable for both.
     const hidden = typed ? hidesPageValue(this.src.slice(end, this.pieces[partner!].at), inside.flatMap(({ kind }, at) => (kind === 'open' ? this.attributes(index + 1 + at) : [])), alias) : undefined;
     if (hidden) return { rule: 'loop-name-hides-page-value', message: hidden };
+    // The source doesn't say that name here, so whoever wrote it in the braces of JSX may well mean the page's.
+    if (typed && asAlias === undefined && inside.some((piece, at) => this.bracesName(index + 1 + at, alias))) {
+      return { rule: 'loop-name-hides-page-value', message: `braces in the body read "${alias}", which the loop gives without saying so; name the row with "as"` };
+    }
     const root = this.onlyElement(index);
     if (!key) return `{${rows}.map(${alias} => ${this.asValue(index, lifted().trim())})}`;
     if (root === undefined || this.pieces[root].name === 'template') {

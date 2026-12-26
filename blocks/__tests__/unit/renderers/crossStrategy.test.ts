@@ -979,8 +979,43 @@ describe('a tag is read as a whole', () => {
     expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['directive-in-braces']);
   });
 
-  it.each(['<p a={() => <i style={{ b: 1 }}/>}>x</p>', '<p a={x > 1} style={{ b: 1 }}>x</p>', '<p a={() => <i/>}>x</p>'])('says nothing of plain JSX in the braces of an attribute: %s', (source) => {
+  it.each(['<p a={() => <i style={{ b: 1 }}/>}>x</p>', '<p a={() => <i c={() => 1} style={{ b: 1 }}/>}>x</p>', '<p a={x > 1} style={{ b: 1 }}>x</p>', '<p a={() => <i/>}>x</p>'])('says nothing of plain JSX in the braces of an attribute: %s', (source) => {
     expect(lift(source)).toEqual({ code: source, lossy: false, diagnostics: [] });
+  });
+
+  it.each(["<p a={/'/}>x={{q}}<i a={/'/}/></p>", "<p a={/'/}>x => y={{q}}<i a={/'/}/></p>", "<p a={/'/}><b c={() => 1}/>x={{q}}<i a={/'/}/></p>", '<p a={/["]/}>x={{q}}</p><i a={/["]/}/>', "<p a={/'/}>x ={{q}}<i a={/'/}/></p>"])('says so when "={{" stands in a text between two quotes: %s', (source) => {
+    const out = lift(source);
+    expect(out).toMatchObject({ code: source, lossy: true });
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['directive-in-braces']);
+  });
+
+  it('says so when braces end up in a tag beside its values', () => {
+    const source = `<p a={/["]/}><i a={"}"}/><i c="d"/>5"{{q}}don't</p><p a={/'/}/>`;
+    const out = lift(source);
+    expect(out).toMatchObject({ code: source, lossy: true });
+    expect(out.diagnostics.at(-1)).toMatchObject({ rule: 'directive-in-braces', fragment: '{{q}}' });
+  });
+
+  it.each([
+    'onClick={() => item.save()}', 'title={item.name}', 'title={ item }', '{...item}', 'title={a[item]}', "title={'item'}", 'title={\\u0069tem.name}', 'a="b" title={`${item.name}`}', 'title={x} data-n={item}',
+  ])('leaves a loop without a name whose body has "item" in the braces %s', (attribute) => {
+    for (const body of [`<button ${attribute}/>`, `<p>{{@item.name}}<b ${attribute}>x</b></p>`, `<template is="if" condition="ok"><b ${attribute}>x</b></template>`]) {
+      const loop = (as: string) => `<template type="for-each" items="users${as}">${body}</template>`;
+      const out = lift(loop(''));
+      expect(out).toMatchObject({ code: loop(''), lossy: true });
+      expect(out.diagnostics).toEqual([{ rule: 'loop-name-hides-page-value', message: expect.stringContaining('"item"'), fragment: '<template type="for-each" items="users">' }]);
+      for (const name of ['item', 'user']) expect(lift(loop(` as ${name}`)).code).toContain(`users.map(${name} =>`);
+    }
+  });
+
+  it('leaves a loop without a name whose body has "item" in the braces of a text', () => {
+    const loop = '<template type="for-each" items="users"><p>{item.name}</p></template>';
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-name-hides-page-value' }] });
+  });
+
+  it.each(['title={items}', 'title={x.itemName}', 'title={$item}', 'title="item"', 'title="{item}"', 'class="item" title={x}'])('converts a loop without a name beside %s', (attribute) => {
+    const body = `<b ${attribute}>`;
+    expect(lift(`<template type="for-each" items="users">${body}item {{@item.name}}</b></template>`)).toEqual({ code: `{users.map(item => ${body}item {item.name}</b>)}`, lossy: false, diagnostics: [] });
   });
 
   it('reads a text in braces as one, after a lone quote in the braces of another tag', () => {
@@ -1189,6 +1224,34 @@ describe('random sources', () => {
     expect(right).toBeGreaterThan(ROUNDS / 2);
   }, 600_000);
 
+  it('lift beside lone quotes in braces: each part comes out as it does alone, or there is a word on it', () => {
+    const VALUES = ["/'/", '/["]/', "/* don't */ 1", '<i>5" x</i>', "<i>don't</i>", "'}'", '"}"', '`"`', "'a'", 'x', '1 > 0', '() => 1', '<i/>'];
+    const TEXTS = [['x={{q}}', 'x={q}'], ['{{q}}', '{q}'], ['={{q}}=', '={q}='], ['x', 'x'], ['}', '}'], ['{', '{'], ["don't", "don't"], ['5"', '5"'], ['<b on:click="f($event)">x</b>', '<b onclick={f}>x</b>'], ['<template is="if" condition="ok"><b>x</b></template>', '{ok && <b>x</b>}'],
+      ['<template type="for-each" items="rows"><b>{{@item.id}}</b></template>', '{rows.map(item => <b>{item.id}</b>)}'],
+      // Converted without a word, the page's `item` would be the row.
+      ...['<b a={() => item.save()}/>', '<b {...item}>{{q}}</b>'].map((body) => Array(2).fill(`<template type="for-each" items="rows">${body}</template>`) as string[])];
+    let right = 0;
+    for (let seed = 1; seed <= ROUNDS * 6; seed++) {
+      const random = randomFrom(seed);
+      const make = (depth: number): string[] => {
+        const parts = Array.from({ length: 1 + random.below(4) }, () => {
+          if (random.chance(0.5)) return random.one(TEXTS);
+          const open = `<${random.one(['p', 'i'])} ${random.one(['', 'c="d" '])}a={${random.one(VALUES)}}${random.one(['', '', ' style={{ b: 1 }}'])}`;
+          if (depth === 0 || random.chance(0.4)) return [`${open}/>`, `${open}/>`];
+          return make(depth - 1).map((body) => `${open}>${body}</${open[1]}>`);
+        });
+        return [0, 1].map((at) => parts.map((part) => part[at]).join(''));
+      };
+      const [source, expected] = make(2);
+      const { code, lossy, diagnostics } = lift(source);
+      expect(lossy).toBe(diagnostics.length > 0);
+      if (lossy) continue;
+      if (code !== expected) expect.fail(`seed ${seed}: ${source}\n${code}\nand not ${expected}`);
+      right++;
+    }
+    expect(right).toBeGreaterThan(ROUNDS);
+  }, 600_000);
+
   it('a text that is lifted is one expression in JavaScript', () => {
     const PARTS = ['a', 'b', 'x.y', 'this', 'null', 'typeof ', 'new ', 'import', '.meta', ' in ', 'async ', 'await ', 'class', 'let', '1', '0', '3', '.5', '1.', 'e', 'n', '_', "'s'", "'", '\\', '`', '${', '{', '}', '(', ')', '[', ']', ',', ':', '?', '?.', '.', '...', '=>', '=', '==',
       '!', '~', '+', '-', '--', '++', '*', '/', '//', '/*', '*/', '%', '<', '>', '&&', '||', '??', '&', '|', ' ', ' ', '\n', '@a', '@a.b-c', ';'];
@@ -1204,7 +1267,7 @@ describe('random sources', () => {
       if (code.includes('bind-text')) { expect(lossy).toBe(true); continue; }
       const js = code.slice('<b>{'.length, -'}</b>'.length);
       // `new Function` knows no `import.meta`; `this` can stand and can't stand in the same places.
-      const strict = () => { try { new Function(`"use strict"; return [(${js.replace(/(?<![\w$.])import\.meta(?![\w$])/g, 'this')}\n)];`); return true; } catch { return false; } };
+      const strict = () => { try { new Function(`"use strict"; return [(${js.replace(/(?<![\w$.])import\s*\.\s*meta(?![\w$])/g, 'this')}\n)];`); return true; } catch { return false; } };
       if (!isJsx(code) || !strict()) expect.fail(`seed ${seed}: ${text}\nis no JavaScript: ${js}`);
       lifted++;
     }
