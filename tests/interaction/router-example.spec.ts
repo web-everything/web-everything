@@ -341,6 +341,37 @@ test.describe('enter guards', () => {
     await expect.poll(() => path(page)).toBe('/app/a');
   });
 
+  /** Puts a value that is no function under a name. */
+  const register = (page: Page, kind: 'guards' | 'loaders', name: string, value: unknown) => page.evaluate(async ([list, key, what, file]) => {
+    (await import(file as string))[list as string][key as string] = what;
+  }, [kind, name, value, `/${EXAMPLE}/route-view.mjs`] as const);
+
+  for (const value of [undefined, null, false, 'text']) {
+    test(`a name with ${value} under it counts as a missing guard`, async ({ page }) => {
+      await open(page);
+      await shows(page, 'a');
+      await add(page, '<template route="/app/odd" route:guard="odd"><h1>odd</h1></template>');
+      await register(page, 'guards', 'odd', value);
+      await start(page, '/app/odd');
+      await expect.poll(() => errors.get(page)!.length).toBe(1);
+      expect(errors.get(page)![0]).toContain('route:guard="odd"');
+      await expect.poll(() => path(page)).toBe('/app/a');
+      await expect.poll(async () => (await read(page, 'events')).map(([, shown]: string[]) => shown)).toEqual(['a', 'a']); // never 'odd'
+    });
+
+    test(`a name with ${value} under it counts as a missing leave guard or loader`, async ({ page }) => {
+      await open(page);
+      await go(page, '/app/leave');
+      await register(page, 'guards', 'leave', value);
+      await register(page, 'loaders', 'load', value);
+      await go(page, '/app/loaded');
+      await shows(page, 'loaded');
+      expect(errors.get(page)!.length).toBe(2);
+      expect(errors.get(page)![0]).toContain('route:guard-leave="leave"');
+      expect(errors.get(page)![1]).toContain('route:loader="load"');
+    });
+  }
+
   test('a guard that throws leaves the old page and fails the navigation', async ({ page }) => {
     await open(page);
     await shows(page, 'a');

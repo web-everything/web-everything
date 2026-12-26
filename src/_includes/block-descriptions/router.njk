@@ -759,7 +759,7 @@ interface NavigationResult {
   <li><strong><code>location.replace()</code>, not <code>location.assign()</code>:</strong> The new document takes the place of this page in the history, so Back does not lead to this page. Earlier pages stay in the history; if the browser brings one back whole, the account is checked as below.</li>
 </ul>
 <h4 id="account-change-in-place">Changing in Place</h4>
-<p>A page that cannot load a new document, for example because a call is going on in it, MUST do this in order, before the next visit:</p>
+<p>A page that does not load a new document, for example because a call is going on in it, MUST do this in order, before the next visit:</p>
 <ol>
   <li>Do the page's own work, such as saving a draft. Then hide or remove the content of the old account, outside the routers and in the document's title too. The routers stay in the document, hidden.</li>
   <li>Change the resource cache (<a href="/intents/query/">Query Intent</a>), if there is one, to a new, empty provider or to keys that hold the account, and the language too where the data depends on it.</li>

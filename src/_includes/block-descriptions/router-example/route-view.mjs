@@ -99,7 +99,7 @@ export class RouteViewElement extends HTMLElement {
   /** The function that a route names, or undefined when it names none. A name without a function gives the fallback. */
   #named(functions, name, attribute, fallback) {
     if (name === undefined) return undefined;
-    if (Object.hasOwn(functions, name)) return functions[name];
+    if (Object.hasOwn(functions, name) && typeof functions[name] === 'function') return functions[name];
     report(`nothing is registered for ${attribute}="${name}"`);
     return fallback;
   }
