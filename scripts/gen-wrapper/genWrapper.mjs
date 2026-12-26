@@ -241,18 +241,18 @@ const PARTS_OF_A_TYPE = new Set(kindsNamed(`
   CallSignature ConstructSignature IndexSignature MethodSignature PropertySignature Parameter TypeParameter ComputedPropertyName
   Identifier QualifiedName PropertyAccessExpression StringLiteral NoSubstitutionTemplateLiteral TemplateHead TemplateMiddle TemplateTail
   NumericLiteral BigIntLiteral PrefixUnaryExpression TrueKeyword FalseKeyword
-  AbstractKeyword AsKeyword AssertsKeyword ExtendsKeyword InKeyword InferKeyword IsKeyword KeyOfKeyword NewKeyword ReadonlyKeyword ThisKeyword TypeOfKeyword UniqueKeyword
+  AbstractKeyword AsKeyword AssertsKeyword ConstKeyword ExtendsKeyword InKeyword InferKeyword IsKeyword KeyOfKeyword NewKeyword ReadonlyKeyword ThisKeyword TypeOfKeyword UniqueKeyword
   AmpersandToken BarToken CloseBraceToken CloseBracketToken CloseParenToken ColonToken CommaToken DotDotDotToken DotToken EqualsGreaterThanToken EqualsToken GreaterThanToken
   LessThanToken MinusToken OpenBraceToken OpenBracketToken OpenParenToken PlusToken QuestionToken SemicolonToken SyntaxList`));
 /** Where some of them may stand; elsewhere they are part of a value, or of no type. */
 const ONLY_IN = new Map(Object.entries({
-  DotToken: 'QualifiedName PropertyAccessExpression', EqualsToken: 'TypeParameter', MinusToken: 'PrefixUnaryExpression MappedType', PlusToken: 'MappedType',
+  ConstKeyword: 'TypeParameter', DotToken: 'QualifiedName PropertyAccessExpression', EqualsToken: 'TypeParameter', MinusToken: 'PrefixUnaryExpression MappedType', PlusToken: 'MappedType',
   PrefixUnaryExpression: 'LiteralType', PropertyAccessExpression: 'ComputedPropertyName PropertyAccessExpression', TypePredicate: 'FunctionType CallSignature MethodSignature',
 }).map(([name, places]) => [ts.SyntaxKind[name], kindsNamed(places)]));
-/** If a node is a type with nothing else in it. `getChildren` gives each sign of the text but notes, also one that the tree has no word for. */
+/** If a node is a type with nothing else in it. `getChildren` gives each sign of the text, also one that the tree has no word for. Of the notes it gives some; they may stand anywhere. */
 const isType = (node, file, parent) => PARTS_OF_A_TYPE.has(node.kind) && (ONLY_IN.get(node.kind)?.includes(parent) ?? true) &&
   (!ts.isIdentifier(node) || /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(node.getText(file))) &&
-  node.getChildren(file).every((child) => isType(child, file, node.kind === ts.SyntaxKind.SyntaxList ? parent : node.kind));
+  node.getChildren(file).every((child) => ts.isJSDoc(child) || isType(child, file, node.kind === ts.SyntaxKind.SyntaxList ? parent : node.kind));
 /** The one TypeScript type that a text holds, without what stands around it; `undefined` where it holds anything else. */
 const typeIn = (text) => {
   try {

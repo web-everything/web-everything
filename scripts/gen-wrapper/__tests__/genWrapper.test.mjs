@@ -665,13 +665,15 @@ describe('attributes and properties of different names', () => {
   });
 
   it.each(["import('x')", "typeof import('x')", "import('x', { with: { a: 'b' } })", '{ get a(): string { f() } }', '{ get a(): string }', '<T extends ~f()>() => void', 'Array .<string>', 'asserts a is string', 'a is string', '{ b: asserts a is string }',
-    '{ [-f()]: string }', '{ [`a${b}`]: string }', '{ [a?.b]: string }', '(public a: string) => void', '-a', '{ \\u0061: string }', '(a: string = b) => void'])('refuses the type %s of a property for React, as it is not on the list', (text) => {
+    '{ [-f()]: string }', '{ [`a${b}`]: string }', '{ [a?.b]: string }', '(public a: string) => void', '-a', '{ \\u0061: string }', '(a: string = b) => void',
+    '<out T>(a: T) => T', '{ const a: string }', '({ a }: Row) => void', '([a]: Row[]) => void', '{ set a(b: string) }', '{ [-1]: string }', '{\n  /** a note */\n  [f()]: string }', '<const T extends typeof f()>(a: T) => T'])('refuses the type %s of a property for React, as it is not on the list', (text) => {
     expect(() => generate({ ...view, attributes: [], members: [{ kind: 'field', name: 'entries', type: { text } }] }, 'react')).toThrow('<view-sample> has a type that is not one TypeScript type');
   });
 
   it.each(['any', 'bigint', 'never', 'null', 'object', 'symbol', 'undefined', 'unknown', 'void', 'true', '-1', '1n', '-1n', '`a`', '`a${string}b${number}c`', 'Row.Name<string>', 'typeof a.b<string>', 'keyof Row', 'readonly string[]', 'unique symbol',
     '[a: string, b?: number, ...c: string[]]', '[string?, ...number[]]', "Row['a']", '{ readonly [K in keyof Row as `x-${K}`]?: Row[K] }', '{ -readonly [K in Row]-?: string }', '{ +readonly [K in Row]+?: string }', '{ (a: string): void; new (): Row; b?(c: this): void; [key: string]: unknown }',
-    'A extends (infer B extends string)[] ? B : never', '<T extends Row = Row>(a: T, ...b: T[]) => a is T', '(a: unknown) => asserts a is Row', '(this: Row) => this is Row', 'abstract new () => Row', '{ /** a note */ a: string }'])('writes the type %s of a property', (text) => {
+    'A extends (infer B extends string)[] ? B : never', '<T extends Row = Row>(a: T, ...b: T[]) => a is T', '(a: unknown) => asserts a is Row', '(this: Row) => this is Row', 'abstract new () => Row', '{ /** a note */ a: string }',
+    '<const T>(a: T) => T', 'new <const T extends readonly Row[] = []>(a: T) => T', '{ b<const T, const U>(a: T, b: U): T }', '{\n  /** a note */\n  a: string;\n  /** @deprecated */\n  b(): void }', '(/** a note */ a: string) => void'])('writes the type %s of a property', (text) => {
     expect(generateWrapper({ ...view, attributes: [], members: [{ kind: 'field', name: 'entries', type: { text } }] }, 'react')).toContain(`/** property */ entries?: ${text};`);
   });
 

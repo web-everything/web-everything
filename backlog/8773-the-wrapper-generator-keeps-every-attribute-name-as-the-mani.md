@@ -12,7 +12,7 @@ tags: []
 
 web-everything#8073 made we:scripts/gen-wrapper/genWrapper.mjs keep attribute names with letters outside ASCII, refuse names that can't be written, and read an attribute without a type as the type of its field. This item adds the one test that is missing (A1) and settles the odd types that are left (A4 to A6, A8). None of our contracts has such a type. A7 is a question about our own contract of `dropdown`.
 
-A1 to A6 and A8 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Open is A7: the contract of `dropdown` has to say that the list is read-only, once the manifest generator reads that word. Open are also A11 to A15, which are rare.
+A1 to A6 and A8 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case for each. Open is A7: the contract of `dropdown` has to say that the list is read-only, once the manifest generator reads that word. Open are also A11 to A16, which are rare.
 
 ## Acceptance
 
@@ -30,7 +30,8 @@ A1 to A6 and A8 to A10 are done; `npx vitest run scripts/gen-wrapper` has a case
 - [A12] Notes inside a type are not written into the wrapper; today they are. Planned test case: "writes no note from inside a type into the wrapper" (same file).
 - [A13] A component named `Map`, `Set`, `Object` or `React` is refused, or gets a wrapper that works; today its name hides the one that the wrapper uses. Planned test case: "refuses a component whose name hides one that the wrapper uses, or gives it a wrapper that works" (same file).
 - [A14] A property that never takes its first value back reports that once; today it does at each draw. Planned test case: "reports a property that never takes its first value back only once" (same file).
-- [A15] A type with a name that TypeScript's parser lets pass but no file can hold, such as `default` or `[readonly?: string]`, is refused with the name of the element; today the wrapper is written and the build stops at it. Planned test case: "refuses a type name that the parser lets pass but no file can hold" (same file).
+- [A15] A type with a name that TypeScript's parser lets pass but no file can hold, such as `default` or `[readonly?: string]`, or with `in` before a type parameter (`<in T>(a: T) => void`), is refused with the name of the element; today the wrapper is written and the build stops at it. Planned test case: "refuses a type name that the parser lets pass but no file can hold" (same file).
+- [A16] These valid types are refused for a property or an event in React, and the message says that they are not one TypeScript type: an import type (`import('x').Row`, `typeof import('x')`), a parameter that is taken apart (`({ a }: Row) => void`), `get` and `set` in an object type, a negative number as a key (`{ [-1]: string }`) and a name written with an escape. Each is either written, or refused with a message that says that the generator does not write it. Planned test case: "says of a valid type that is not on the list that the generator does not write it" (same file).
 
 ## Non-goals
 
