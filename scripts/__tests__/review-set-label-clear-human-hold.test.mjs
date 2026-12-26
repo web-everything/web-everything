@@ -369,6 +369,10 @@ describe('clear-human CLI hold ceremony', () => {
       const marker = buildVerdictCarriedMarker({ fromSha: head, toSha: 'b'.repeat(40), patchId: 'c'.repeat(40) });
       expect(reports(`${marker}\nThe verdict of this head, carried on.`)).toEqual([]);
     });
+    it('counts a carried verdict whose marker cannot be read', () => {
+      const marker = buildVerdictCarriedMarker({ fromSha: head, toSha: 'b'.repeat(40), patchId: 'c'.repeat(40) });
+      expect(reports(`${marker.replace('b'.repeat(40), 'no-head')}\nThe verdict of some head.`)).toEqual(['IC_new']);
+    });
     it('leaves out a verdict that names another head, and counts a short name of this one', () => {
       expect(reports(`\u2705 review \u2014 accepted\n\n<!-- reviewed-sha: ${'b'.repeat(40)} -->`)).toEqual([]);
       expect(reports(`\u2705 review \u2014 accepted\n\n<!-- reviewed-sha: ${head.slice(0, 7)} -->`)).toEqual(['IC_new']);

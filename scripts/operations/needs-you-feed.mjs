@@ -252,7 +252,7 @@ async function readLivePr(item, { gh, cwd }, fields = 'labels,headRefOid') {
   const view = JSON.parse(String(await gh('gh', ['pr', 'view', String(item.pr), '--repo', item.repo, '--json', fields], opts)));
   const pages = JSON.parse(String(await gh('gh', ['api', '--paginate', '--slurp', `repos/${item.repo}/issues/${item.pr}/comments?per_page=100`], opts)));
   if (!Array.isArray(pages) || !pages.every(Array.isArray) || !view || typeof view.headRefOid !== 'string' || !view.headRefOid.trim()) throw new Error('unreadable live PR');
-  const comments = pages.flat().map((c) => ({ author: { login: c.user?.login ?? '' }, body: c.body ?? '', createdAt: c.created_at }));
+  const comments = pages.flat().map((c) => ({ id: c.id, node_id: c.node_id, author: { login: c.user?.login ?? '' }, body: c.body ?? '', createdAt: c.created_at }));
   return { ...view, number: item.pr, comments };
 }
 /**
