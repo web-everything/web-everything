@@ -1002,17 +1002,22 @@ const FILE_REASONS = new Set(['excluded-source-file', 'bundle-credential-hit', '
   'mode', 'gitlink-unsupported', 'coverage-local', 'bundle-local', 'unbound-worktree']);
 // Of these, the ones whose detail is `name: rule`; the others give a bare name.
 const RULE_REASONS = new Set(['excluded-source-file', 'bundle-credential-hit', 'credential-warn']);
-const relativeName = (name) => name.length > 0 && name.length <= 200 && !name.startsWith('/')
+/** A run of letters and digits this long has the form of a key. remote-exec.mjs applies the same check. */
+export const TOKENISH = /[A-Za-z0-9]{32,}/;
+const relativeName = (name) => name.length > 0 && name.length <= 200 && !name.startsWith('/') && !TOKENISH.test(name)
   && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(name) && !name.split('/').includes('..');
-/** `builtIn`: the answer is a refusal or warning of this checkout's own client, the only source a name is kept from. */
-function detailWord(detail, reason, builtIn) {
+/** `builtIn`: the answer is a refusal or warning of this checkout's own client, the only source a name is kept from.
+ * `named`: the file name, when the sender passed it by itself. */
+function detailWord(detail, reason, builtIn, named) {
   if (detail == null || detail === 'unavailable' || isCauseDetail(detail)) return detail;
   if (builtIn && typeof detail === 'string') {
     // A refused command is named by its program, one word.
     if (reason === 'command-not-allowed' && /^[a-z][a-z0-9.-]{0,30}$/.test(detail)) return detail;
     if (FILE_REASONS.has(reason)) {
-      // The name only, never the rule after it. A rule can hold any text, so the cut is at the first colon and blank.
-      const name = RULE_REASONS.has(reason) ? detail.split(': ', 1)[0] : detail;
+      // The name only, never the rule after it. A rule can hold any text, so the cut is at the first colon and blank,
+      // unless the sender passed the name by itself.
+      const name = !RULE_REASONS.has(reason) ? detail
+        : typeof named === 'string' && detail.startsWith(`${named}: `) ? named : detail.split(': ', 1)[0];
       if (relativeName(name)) return name;
     }
   }
@@ -1878,7 +1883,7 @@ export async function decideAndRunRemote({
       Object.assign(ending.state, {receiptId: null, result: null, timings: null});
       const answered = result => { ending.state.result = result; return result; };
       return Promise.resolve(remoteExec({ argv, cwd, env, host, root, onTimings: read => { ending.state.timings = read; }, signal: controller.signal, cancelSignal: cancelController.signal, transport: policy.settings.remote.manifest === 'tracked' ? 'rsync' : policy.settings.remote.transport, manifestMode: policy.settings.remote.manifest, bundleMainMaxAgeMs: policy.settings.remote.bundle.mainMaxAgeMin * 60_000,
-      onWarning: (reason, detail) => recordRemoteFallback({lockRoot, reason: reasonWord(reason), detail: detailWord(detail, reason, !externalClient), cwd, argv, env, clock}),
+      onWarning: (reason, detail, name) => recordRemoteFallback({lockRoot, reason: reasonWord(reason), detail: detailWord(detail, reason, !externalClient, name), cwd, argv, env, clock}),
       onCapabilities: capabilities => writeRunnerCapabilities({ root: remoteRoot, host, capabilities, clock }), onRun: (run, metadata) => {
         if (recordMarkerRun(executionMarker, {owner, run, nonce:metadata?.nonce, slot:metadata?.slot})) executionRun = ending.state.receiptId = run;
       } })).then(answered);
@@ -1931,7 +1936,8 @@ export async function decideAndRunRemote({
         : `heavy-admission: ${signalName} received; remote termination unconfirmed (${termination?.reason === undefined ? modeWord(termination?.mode) : unconfirmedReason(termination.reason)}) - slot-${slot.slot} marker left for the reaper\n`);
       return { handled: true, exitCode: 128 + CLIENT_SIGNAL_NUMBERS[signalName], signal: signalName };
     };
-    if (typeof result?.clientSignal === 'string') return await cancelOnClientSignal(result.clientSignal);
+    // Only our own handler names a signal; an executor's answer is read as an answer.
+    if (signalled && typeof result?.clientSignal === 'string') return await cancelOnClientSignal(signalled);
     if (result === timedOut) {
       const waitMs = resolveTimeoutCancelWaitMs(env);
       log(`heavy-admission: remote timeout; waiting up to ${waitMs}ms for confirmed cancellation (${env?.WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS === undefined ? 'default' : 'WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS'})\n`);
@@ -3817,10 +3823,15 @@ export async function main(argv, { remoteExec, readTelemetry, targetExec, hostAd
         timeoutMs: runCeilingMs > 0 ? runCeilingMs : classifyAdmissionCommandKind(command, process.env) === 'files' ? resolveFastRunTimeoutMs(process.env) : ceilingMs,
       });
       if (result.handled) {
-        if (result.remoteResult?.mode === 'remote') recordRemoteUsage({ lockRoot, argv: remoteArgv,
-          ...result.remoteResult, kind: classifyAdmissionCommandKind(command, process.env) });
-        if (result.remoteResult?.mode === 'remote') appendVerifyRemoteReport(process.env, {
-          location: 'remote', receiptId: result.remoteResult.receiptId ?? result.remoteResult.run, exitCode: result.exitCode,
+        // Both rows take numbers and a run id of the known form from the answer, nothing else.
+        const ran = result.remoteResult?.mode === 'remote' ? result.remoteResult : null;
+        if (ran) recordRemoteUsage({ lockRoot, argv: remoteArgv,
+          resources: Object.fromEntries(Object.entries(ran.resources ?? {}).filter(([, value]) => Number.isFinite(value))),
+          runMs: Number.isFinite(ran.runMs) ? ran.runMs : null, code: result.exitCode,
+          kind: classifyAdmissionCommandKind(command, process.env) });
+        if (ran) appendVerifyRemoteReport(process.env, {
+          // Left out, not null: the report's reader refuses a row whose receiptId is not text.
+          location: 'remote', receiptId: rowRunId(ran.receiptId ?? ran.run) ?? undefined, exitCode: result.exitCode,
         });
         // An unref'd drain timer permits natural exit if no IO remains; preserve the remote code there too.
         process.exitCode = result.exitCode;

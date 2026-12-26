@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { runWithRemoteDecision, resolveAdmissionPolicy, resolveRemoteClient, resolveRunClientOverride } from '../heavy-admission.mjs';
+import { main, runWithRemoteDecision, resolveAdmissionPolicy, resolveRemoteClient, resolveRunClientOverride } from '../heavy-admission.mjs';
 import { checkRemoteHealth, peekRemoteBreaker, remoteHealthFile } from '../forge-remote-health.mjs';
 import { easternTimestamp } from '../forge-exec-run.mjs';
 
@@ -222,6 +222,142 @@ describe('a file name is kept only from the built-in client\'s own refusal', () 
     }, override ? { remoteClientOverride: override } : {});
     await runWithRemoteDecision(f);
     expect(f.fallbacks().filter(row => !row.ending)).toEqual([expect.objectContaining({ reason: 'credential-warn', detail: kept })]);
+  });
+});
+
+describe('a cancellation is named by this process\'s own signal handler', () => {
+  const whole = outcome => outcome.exitCode === undefined || Number.isInteger(outcome.exitCode);
+
+  it.each([['a made-up name', made], ['a real signal name', () => 'SIGTERM']])(
+    'an answer with clientSignal set to %s and no signal received is an ordinary answer', async (_form, name) => {
+      const value = name();
+      const f = fixture(() => ({ clientSignal: value }));
+      const outcome = await runWithRemoteDecision(f);
+      expect(outcome).toEqual({ handled: false });
+      expect(f.ending().map(row => row.ending)).toEqual(['local-fallback']);
+      expect(f.printed()).not.toContain('received');
+      expect(f.everything(outcome)).not.toContain(value);
+    });
+
+  it('a signal this process received keeps its own name and a whole exit code', async () => {
+    const mark = made();
+    const { f, outcome } = await killed({ clientSignal: mark });
+    expect(outcome).toMatchObject({ exitCode: 143, signal: 'SIGTERM' });
+    expect(whole(outcome)).toBe(true);
+    expect(f.everything(outcome)).not.toContain(mark);
+  });
+});
+
+describe('a file name in the form of a key is not kept', () => {
+  const keyLike = () => `src/${randomBytes(20).toString('hex')}.txt`;
+  const ended = async answer => {
+    const f = fixture(() => ({ mode: 'not-started', terminated: true, ...answer }));
+    const outcome = await runWithRemoteDecision(f);
+    return { f, outcome, detail: f.ending()[0].detail };
+  };
+
+  it.each(['dirty', 'untracked', 'unshipped-scan-file'])('%s', async reason => {
+    const name = keyLike(), sent = await ended({ reason, detail: name });
+    expect(sent.detail).toBe('withheld');
+    expect(sent.f.everything(sent.outcome)).not.toContain(name);
+  });
+
+  it.each(['excluded-source-file', 'bundle-credential-hit'])('%s', async reason => {
+    const name = keyLike(), sent = await ended({ reason, detail: `${name}: some-rule` });
+    expect(sent.detail).toBe('withheld');
+    expect(sent.f.everything(sent.outcome)).not.toContain(name);
+  });
+
+  it('a warning row', async () => {
+    const name = keyLike();
+    const f = fixture(options => {
+      options.onWarning('credential-warn', `${name}: some-rule`);
+      return { mode: 'not-started', terminated: true, reason: 'forge-busy' };
+    });
+    const outcome = await runWithRemoteDecision(f);
+    expect(f.fallbacks().find(row => row.reason === 'credential-warn').detail).toBe('withheld');
+    expect(f.everything(outcome)).not.toContain(name);
+  });
+
+  it('a name with a long part of fewer than 32 letters and digits stays', async () => {
+    const name = `src/${'a1'.repeat(15)}.txt`;
+    expect((await ended({ reason: 'dirty', detail: name })).detail).toBe(name);
+  });
+});
+
+describe('a warning that passes its file name by itself', () => {
+  const warned = async (detail, name, extra) => {
+    const f = fixture(options => {
+      options.onWarning('credential-warn', detail, name);
+      return { mode: 'not-started', terminated: true, reason: 'forge-busy' };
+    }, extra);
+    const outcome = await runWithRemoteDecision(f);
+    return { f, outcome, detail: f.fallbacks().find(row => row.reason === 'credential-warn').detail };
+  };
+  const NAME = 'docs/plan: draft.md';
+
+  it.each([['a listed rule', 'some-rule-name'], ['a rule that holds a colon and a blank', 'some-rule-Sample Field: door 42']])(
+    'the whole name is saved and %s is not', async (_form, rule) => {
+      const sent = await warned(`${NAME}: ${rule}`, NAME);
+      expect(sent.detail).toBe(NAME);
+      expect(sent.f.everything(sent.outcome)).not.toContain('some-rule');
+    });
+
+  it('the name is checked like any other', async () => {
+    const name = `docs/plan: ${randomBytes(20).toString('hex')}.md`, sent = await warned(`${name}: some-rule`, name);
+    expect(sent.detail).toBe('withheld');
+    expect(sent.f.everything(sent.outcome)).not.toContain(name);
+  });
+
+  it('a name that the detail does not start with is not used', async () => {
+    const mark = made(), sent = await warned('docs/notes.md: some-rule', mark);
+    expect(sent.detail).toBe('docs/notes.md');
+    expect(sent.f.everything(sent.outcome)).not.toContain(mark);
+  });
+
+  it('another client\'s name is withheld', async () => {
+    expect((await warned(`${NAME}: some-rule`, NAME, { remoteClientOverride: '/x/remote-exec.mjs' })).detail).toBe('withheld');
+  });
+});
+
+describe('the rows a finished remote run leaves hold ids and numbers only', () => {
+  const finished = async (answer) => {
+    const root = temp(), pool = join(root, 'pool');
+    mkdirSync(pool);
+    mkdirSync(join(root, '.claude'));
+    const prefs = join(root, '.claude', 'platform-preferences.json');
+    writeFileSync(prefs, JSON.stringify({ heavyAdmission: { remote: { enabled: true, mode: 'always' } } }));
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('test exit'); });
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    for (const [key, value] of Object.entries({ LANE_POOL_ROOT: pool, WE_PLATFORM_PREFERENCES: prefs, CI: '',
+      WE_HEAVY_ADMISSION: 'on', WE_HEAVY_ADMISSION_HELD: '', WE_HEAVY_ADMISSION_CONTAINER: '',
+      WE_HEAVY_ADMISSION_CONTAINER_NODE_MODULES: '', WE_VERIFY_REMOTE_REPORT: join(root, 'report.jsonl') })) vi.stubEnv(key, value);
+    try {
+      await expect(main(['run', `--repo=${root}`, '--', 'vitest', 'run', 'a.test.mjs'], { home: root,
+        remoteExec: async () => answer, targetExec: async () => ({ code: 0 }),
+        readTelemetry: async () => ({ sampledAtET: easternTimestamp(Date.now()), cores: 8, loadPerCore: 0.1, memFreePct: 90,
+          activeRuns: 0, recent: [] }) })).rejects.toThrow('test exit');
+      expect(exit).toHaveBeenCalledWith(0);
+      const read = file => readFileSync(file, 'utf8');
+      return { report: read(join(root, 'report.jsonl')), usage: read(join(pool, '.admission', 'heavy', 'remote-usage.jsonl')) };
+    } finally { vi.unstubAllEnvs(); }
+  };
+
+  it('text in place of an id or a number is left out', async () => {
+    const mark = made();
+    const { report, usage } = await finished({ mode: 'remote', code: 0, receiptId: `${mark} id`, run: `${mark} run`, runMs: mark,
+      at: mark, resources: { slotCpus: 2, cpuUsec: mark, memoryPeakBytes: mark, throttledUsec: mark, nrThrottled: mark, oomKills: mark } });
+    expect(JSON.parse(report)).toStrictEqual({ location: 'remote', exitCode: 0 });
+    expect(JSON.parse(usage)).toMatchObject({ threadsGranted: 2, cpuUsec: null, runMs: null, code: 0 });
+    expect(report + usage).not.toContain(mark);
+  });
+
+  it('a run id and numbers are kept', async () => {
+    const { report, usage } = await finished({ mode: 'remote', code: 0, run: RUN, runMs: 7,
+      resources: { slotCpus: 2, cpuUsec: 3, memoryPeakBytes: 4, throttledUsec: 5, nrThrottled: 6, oomKills: 0 } });
+    expect(JSON.parse(report).receiptId).toBe(RUN);
+    expect(JSON.parse(usage)).toMatchObject({ threadsGranted: 2, cpuUsec: 3, memoryPeakBytes: 4, throttledUsec: 5,
+      nrThrottled: 6, oomKills: 0, runMs: 7, code: 0 });
   });
 });
 
