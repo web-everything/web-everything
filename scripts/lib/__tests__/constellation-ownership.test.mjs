@@ -66,6 +66,7 @@ describe('constellation ownership', () => {
       'src/index.njk': 'plateau',
       'src/_data/blocks/button.json': 'standard-def',
       'src/_includes/block-descriptions/button.njk': 'standard-def',
+      'src/_includes/block-descriptions/router-example/route-view.mjs': 'plateau',
       'contracts/backlog.ts': 'standard-def',
       'contracts/types.d.ts': 'standard-def',
       'backlog/example.md': 'data-by-topic',
