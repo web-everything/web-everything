@@ -1283,16 +1283,21 @@ function bundleHeader(bundle) {
   };
 }
 
-/** The heads of a bundle that restores from origin and itself alone; throws on any doubt. The check runs in a
- *  throwaway repository that borrows what the clone borrows, never the clone's own objects. */
-function headsThatRestore(dir, bundle, left, { branchRef, liveShas }) {
-  const { heads, prerequisites } = bundleHeader(bundle);
+/** Throws unless each commit that a bundle builds on is on origin: one that only the clone has goes away with it. */
+function refusePrerequisitesOffOrigin(dir, bundle, prerequisites, left, { branchRef, liveShas }) {
   // Only the integration branch and what origin lists now count; a tracking ref can outlive its branch.
   const origin = [originRef(branchRef), ...commitsPresent(dir, [...liveShas()], { timeout: left() })].map((rev) => `^${rev}\n`).join('');
   if (prerequisites.length && execFileSync('git', ['rev-list', '--max-count=1', '--stdin'],
     { ...readIn(dir, { timeout: left(), input: `${prerequisites.join('\n')}\n${origin}` }), maxBuffer: READ_MAX }).trim()) {
     throw new Error(`${bundle} needs a commit that is not on origin`);
   }
+}
+
+/** The heads of a bundle that restores from origin and itself alone; throws on any doubt. The check runs in a
+ *  throwaway repository that borrows what the clone borrows, never the clone's own objects. */
+function headsThatRestore(dir, bundle, left, { branchRef, liveShas }) {
+  const { heads, prerequisites } = bundleHeader(bundle);
+  refusePrerequisitesOffOrigin(dir, bundle, prerequisites, left, { branchRef, liveShas });
   const own = resolve(dir, execFileSync('git', ['rev-parse', '--git-path', 'objects'], { ...readIn(dir, { timeout: left() }), maxBuffer: READ_MAX }).trim());
   let borrowed = [];
   try { borrowed = readFileSync(join(own, 'info', 'alternates'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#')); }
@@ -1324,8 +1329,8 @@ function headsThatRestore(dir, bundle, left, { branchRef, liveShas }) {
 const restoringHeads = new Map();
 const BUNDLE_CHECK_LIMIT_MS = 60_000;
 
-/** `refs` without the refs of an earlier save of this clone that a bundle in the store still holds, unchanged. A row
- *  with no checksum counts only after its bundle restores. `onOverLimit` hears of a check the time limit cut off. */
+/** `refs` without the refs of an earlier save of this clone that a bundle in the store still holds, unchanged, and that
+ *  origin can still complete. A row with no checksum counts only after its bundle restores. `onOverLimit` hears of a check the time limit cut off. */
 export function notInStore(dir, refs, { salvageRoot, pool, lane, limitMs = BUNDLE_CHECK_LIMIT_MS, onOverLimit = () => {}, branchRef = 'origin/main', liveShas = () => [] }) {
   if (!refs.some((r) => r.ref.startsWith('refs/salvage/'))) return refs;
   const clone = `${realpathSync(dir)}${sep}`;
@@ -1333,26 +1338,32 @@ export function notInStore(dir, refs, { salvageRoot, pool, lane, limitMs = BUNDL
   const outside = (bundle) => !realpathSync(bundle).startsWith(clone);
   let lines = [];
   try { lines = readFileSync(salvageIndexPath(salvageRoot), 'utf8').split('\n'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  const stored = new Set();
-  const unsummed = [];
-  for (const line of lines) {
-    try {
-      const row = JSON.parse(line);
-      if (row.pool !== pool || String(row.lane) !== String(lane) || row.expired) continue;
-      if (!row.bundleSha256) { if (row.bundle) unsummed.push(row.bundle); continue; }
-      if (!outside(row.bundle) || fileSha256(row.bundle) !== row.bundleSha256) continue;
-      // A bundle's header, up to the first empty line, lists `<sha> <ref>`.
-      const bytes = readFileSync(row.bundle);
-      for (const head of bytes.subarray(0, bytes.indexOf('\n\n')).toString('utf8').split('\n')) stored.add(head);
-    } catch { /* a torn line or a bundle that is gone: its refs are carried again */ }
-  }
-  let rest = refs.filter((r) => !stored.has(`${r.sha} ${r.ref}`));
   const deadline = Date.now() + limitMs;
   const left = () => {
     const ms = deadline - Date.now();
     if (ms <= 0) throw Object.assign(new Error('the time limit for checking saves is over'), { code: 'ETIMEDOUT' });
     return ms;
   };
+  const wanted = new Set(refs.map((r) => `${r.sha} ${r.ref}`));
+  const stored = new Set();
+  const unsummed = [];
+  for (const line of lines) {
+    let bundle;
+    try {
+      const row = JSON.parse(line);
+      if (row.pool !== pool || String(row.lane) !== String(lane) || row.expired) continue;
+      if (!row.bundleSha256) { if (row.bundle) unsummed.push(row.bundle); continue; }
+      if (!outside(row.bundle) || fileSha256(row.bundle) !== row.bundleSha256) continue;
+      const { heads, prerequisites } = bundleHeader(row.bundle);
+      if (!heads.some((head) => wanted.has(head) && !stored.has(head))) continue;
+      bundle = row.bundle;
+      refusePrerequisitesOffOrigin(dir, bundle, prerequisites, left, { branchRef, liveShas });
+      for (const head of heads) stored.add(head);
+    } catch (e) { // a torn line, a bundle that is gone or that origin cannot complete: its refs are carried again
+      if (bundle && e.code === 'ETIMEDOUT') onOverLimit(bundle);
+    }
+  }
+  let rest = refs.filter((r) => !stored.has(`${r.sha} ${r.ref}`));
   // The newest rows first: they list the most.
   for (const bundle of unsummed.reverse()) {
     let heads, key;
@@ -1367,6 +1378,8 @@ export function notInStore(dir, refs, { salvageRoot, pool, lane, limitMs = BUNDL
         if (!rest.some((r) => listed.has(`${r.sha} ${r.ref}`))) continue;
         heads = headsThatRestore(dir, bundle, left, { branchRef, liveShas });
         restoringHeads.set(key, heads);
+      } else if (heads) { // the content was checked before; origin may have moved since
+        refusePrerequisitesOffOrigin(dir, bundle, bundleHeader(bundle).prerequisites, left, { branchRef, liveShas });
       }
     } catch (e) {
       if (key) restoringHeads.set(key, null);

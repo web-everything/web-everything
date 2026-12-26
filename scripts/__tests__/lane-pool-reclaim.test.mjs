@@ -858,7 +858,7 @@ describe('every changed file is in the store or the save refuses', () => {
   });
 });
 
-describe('trim and an earlier save recorded without a checksum', () => {
+describe('trim and an earlier save', () => {
   const REF = 'refs/salvage/lane-3-20260101-000000-wip';
   const store = () => join(base, 'salvage');
   const row = (bundle) => `${JSON.stringify({ pool: 'reclaimpool', lane: 3, bundle })}\n`;
@@ -906,6 +906,60 @@ describe('trim and an earlier save recorded without a checksum', () => {
     expect(r.code, r.err).toBe(0);
     expect(existsSync(lanePath(3))).toBe(true);
     expect(r.out + r.err).toMatch(/lane-3\b.*holds commits that are not on origin/);
+  });
+
+  const sum = (bundle) => writeFileSync(join(store(), 'index.jsonl'),
+    `${JSON.stringify({ pool: 'reclaimpool', lane: 3, bundle, bundleSha256: createHash('sha256').update(readFileSync(bundle)).digest('hex') })}\n`);
+  const keepsLane3 = () => {
+    const r = trim();
+    expect(r.code, r.err).toBe(0);
+    expect(existsSync(lanePath(3))).toBe(true);
+    expect(r.out + r.err).toMatch(/lane-3\b.*holds commits that are not on origin/);
+  };
+
+  const rewriteOrigin = (dir) => {
+    const root = git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit-tree', 'origin/main^{tree}', '-m', 'rewritten'], dir);
+    git(['push', '-q', '--force', 'origin', `${root}:refs/heads/main`], dir);
+    git(['fetch', '-q', 'origin'], dir);
+  };
+
+  it('a bundle with its checksum frees the lane while origin has what it builds on', () => {
+    sum(saved(whole).bundle);
+    const r = trim();
+    expect(r.code, r.err).toBe(0);
+    expect(existsSync(lanePath(3))).toBe(false);
+  });
+
+  it('a bundle with its checksum keeps the lane when it builds on a commit that only the lane has', () => {
+    sum(saved(({ dir, bundle, first }) => git(['bundle', 'create', bundle, REF, `^${first}`], dir)).bundle);
+    keepsLane3();
+  });
+
+  it('a bundle with its checksum keeps the lane once origin was rewritten and lost what it builds on', () => {
+    const { dir, bundle } = saved(whole);
+    sum(bundle);
+    rewriteOrigin(dir);
+    git(['reset', '-q', '--hard', 'origin/main'], dir);
+    keepsLane3();
+  });
+
+  it('a bundle that restored before counts no longer in the same run once origin lost what it builds on', () => {
+    const { dir } = saved(whole);
+    const refs = [{ ref: REF, sha: git(['rev-parse', REF], dir) }];
+    const rest = () => notInStore(dir, refs, { salvageRoot: store(), pool: 'reclaimpool', lane: 3 });
+    expect(rest()).toEqual([]);
+    expect(rest()).toEqual([]);
+    rewriteOrigin(dir);
+    expect(rest()).toEqual(refs);
+  });
+
+  it('keeps every ref, and says so, when the time limit is over before a bundle with its checksum is checked', () => {
+    const { dir, bundle } = saved(whole);
+    sum(bundle);
+    const refs = [{ ref: REF, sha: git(['rev-parse', REF], dir) }];
+    const cut = [];
+    expect(notInStore(dir, refs, { salvageRoot: store(), pool: 'reclaimpool', lane: 3, limitMs: 0, onOverLimit: (at) => cut.push(at) })).toEqual(refs);
+    expect(cut).toEqual([bundle]);
   });
 
   it('keeps every ref, and says so, when the time limit is over before the bundle is checked', () => {
