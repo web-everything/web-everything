@@ -84,7 +84,7 @@ describe('acquire reset-time re-verify fails closed when the status probe fails 
     expect(acquire.code).not.toBe(0);
     expect(existsSync(resetAttempted)).toBe(false);
     expect(acquire.err).toMatch(/no longer provably safe to reset/);
-    expect(acquire.err).toContain('probe failed: git status --porcelain: simulated status probe error');
+    expect(acquire.err).toContain('probe failed: git status --porcelain --untracked-files=normal: simulated status probe error');
     expect(acquire.err).toMatch(/0 uncommitted/); // the failed probe reported nothing — and was still refused
     expect(readFileSync(join(lane, 'file.txt'), 'utf8')).toBe('v1\n');
   });

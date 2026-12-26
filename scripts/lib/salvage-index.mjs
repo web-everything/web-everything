@@ -44,7 +44,7 @@ export function updateSalvageIndex(root, mutate) {
   return withFileLock(`${p}.lock`, () => {
     const next = mutate(readSalvageIndex(root));
     const tmp = `${p}.${process.pid}.tmp`;
-    writeFileSync(tmp, next.map((e) => JSON.stringify(e)).join('\n') + (next.length ? '\n' : ''));
+    writeFileSync(tmp, next.map((e) => JSON.stringify(e)).join('\n') + (next.length ? '\n' : ''), { mode: 0o600 });
     renameSync(tmp, p);
     return next;
   });
@@ -114,6 +114,8 @@ export function isSalvageLanded(entry, { repoDir, branchRef = 'origin/main' }) {
   if ((entry.changedFiles || []).some((f) => !covered.has(f))) return null;
   // Nested-repo copies are plain files no git tip carries, so landing can never be proven for them.
   if ((entry.nestedRepos || []).length) return null;
+  // Content that was only in the index is in no tip's own files.
+  if (entry.stagedContent) return null;
   return covered.size > 0 ? true : null;
 }
 

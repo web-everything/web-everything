@@ -248,7 +248,8 @@ export function laneHistoryProofEnv(env = process.env, options) {
  *  config executes nothing. */
 export const LANE_CONFIG_LIST_ARGS = Object.freeze(['config', '--show-scope', '--list', '--includes', '-z']);
 
-const FILTER_DRIVER_KEY_RE = /^filter\..+\.(clean|smudge|process)$/is;
+// The driver name may be empty.
+const FILTER_DRIVER_KEY_RE = /^filter\..*\.(clean|smudge|process)$/is;
 
 /**
  * Every way to read the key out of one `key\nvalue` entry of {@link LANE_CONFIG_LIST_ARGS} output: the text before the
@@ -295,6 +296,35 @@ export function laneFilterDrivers(listOutput) {
     if (key !== undefined) found.push(key);
   }
   return found;
+}
+
+/**
+ * `env` for a git call that reads a lane's work tree files before the lane's settings are cleaned: every filter
+ * program that the clone's own settings name is switched off, and no optional index write is made. Line-end
+ * conversion and the account's own filters stay, so an unedited file still reads as unedited (`--no-filters` would
+ * switch those off). `env` is an already hardened lane environment. A lane whose settings cannot be listed throws.
+ * @param {string} dir
+ * @param {Record<string,string|undefined>} env
+ * @returns {Record<string,string|undefined>}
+ */
+export function laneEnvWithoutOwnFilters(dir, env) {
+  // The words of LANE_CONFIG_LIST_ARGS, written out so that a source scan can read the command.
+  const listing = execFileSync('git', ['config', '--show-scope', '--list', '--includes', '-z'],
+    { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+  const drivers = laneFilterDrivers(listing);
+  // Settings that cannot be read in full are not trusted, so the read is refused.
+  if (drivers.some((key) => key.includes('\uFFFD'))) throw new Error('the filter settings of the lane cannot be read');
+  const out = { ...env, GIT_OPTIONAL_LOCKS: '0' };
+  let n = Number(out.GIT_CONFIG_COUNT ?? 0);
+  for (const driver of new Set(drivers.map((key) => key.slice(0, key.lastIndexOf('.'))))) {
+    for (const [word, value] of [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']]) {
+      out[`GIT_CONFIG_KEY_${n}`] = `${driver}.${word}`;
+      out[`GIT_CONFIG_VALUE_${n}`] = value;
+      n += 1;
+    }
+  }
+  out.GIT_CONFIG_COUNT = String(n);
+  return out;
 }
 
 /**

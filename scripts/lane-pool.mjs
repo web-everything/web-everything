@@ -196,7 +196,7 @@ import { gitStatusSummary, aheadCommits, aheadCommitsPreserved, filePreservedInM
 import { guessCardIds } from './lib/lane-whois-core.mjs';
 import { realSalvageIo, redactUrlCredentials, releasePushTarget, salvagePushLane, salvageRefName } from './lib/lane-pool-salvage-push.mjs';
 import {
-  salvageLane, removeLitterWorktrees, listLitterWorktrees, laneLivenessGate,
+  salvageLane, removeLitterWorktrees, listLitterWorktrees, laneLivenessGate, contentNotOnDisk,
 } from './lib/lane-salvage.mjs';
 // #x5n4zn3 — the SAME shared budget policy `we:scripts/lib/bounded-child.mjs`'s async `runBounded` rollout
 // uses elsewhere (dispatch-plan.mjs's collectors), reused here for its CONSTANTS only (`resolveChildTimeoutMs`
@@ -210,7 +210,7 @@ import { VERIFY_FILENAME, keepMarkerAfterReset, readVerifyMarker } from './lib/l
 import { checkLaneHold, laneHoldJournalFields, clearLaneAwaitRecords } from './lib/lane-hold-io.mjs';
 import { resolveLaneHoldSettings } from './lib/lane-lease.mjs';
 import { applyLaneDietConfig, laneDietConfigState } from './lib/lane-git-diet.mjs';
-import { pinDeveloperDir, dropGitLocationEnv, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv, scrubRiskyLaneConfig, LANE_CONFIG_LIST_ARGS } from './lib/lane-git-hardening.mjs';
+import { pinDeveloperDir, dropGitLocationEnv, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv, scrubRiskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneEnvWithoutOwnFilters } from './lib/lane-git-hardening.mjs';
 import { laneMaskingConfig, laneRedirectConfig, wellFormedConfigList, withHonestReportingPins } from './lib/health-watch-lane-scan.mjs';
 import { readGitIdentity, laneIdentityReport, ensureLaneHooksPath, resolveGitIdentityPlaceholders, GIT_IDENTITY_FIX_HINT } from './lib/git-identity.mjs';
 import { renewLeaseMarker, withLaneLeaseMutation } from './lib/lane-lease-io.mjs';
@@ -305,6 +305,8 @@ const BOUNDED_NETWORK_GIT = new Set(['fetch', 'clone', 'ls-remote']);
 const git = (args, cwd, opts = {}) => {
   const full = laneTransportArgs(args);
   const options = { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...defaultGitTimeoutOpt(), ...readOnlyGitEnv(args), ...scanTimeoutOpt(), ...opts };
+  // Reclaim and trim read a lane's files before its settings are cleaned.
+  if (args[0] === 'status' && (cmd === 'reclaim' || cmd === 'trim')) options.env = laneEnvWithoutOwnFilters(cwd, options.env);
   // Strip only the final record terminator: Unicode whitespace can be part of a Git ref or path.
   if (!BOUNDED_NETWORK_GIT.has(args[0])) return readGit(full, options).replace(/\r?\n$/, ''); // #74d: throws on failure/oversize
   const bounded = boundedGitCommand(full, options.timeout);
@@ -1357,7 +1359,8 @@ function laneDirtyOrAhead(dir, branch) {
     if (output === null) probeErrors.push({ probe: `git ${args.join(' ')}`, error });
     return output;
   };
-  const porcelain = probe(['status', '--porcelain']);
+  // The reads that decide on a reset or a removal ask for new files themselves, whatever the lane's settings say.
+  const porcelain = probe(['status', '--porcelain', '--untracked-files=normal']);
   const uncommitted = porcelain ? porcelain.split('\n').filter(Boolean).length : 0;
   const dirtyPaths = porcelain ? porcelainPaths(porcelain) : [];
   const aheadRaw = probe(['rev-list', '--count', `origin/${branch}..HEAD`]);
@@ -1563,7 +1566,7 @@ function batchPatchIds(dir, shas) {
  */
 function litterAdjustedDirty(dir, rawDirty) {
   if (!rawDirty) return false;
-  const porcelain = tryGit(['status', '--porcelain'], dir);
+  const porcelain = tryGit(['status', '--porcelain', '--untracked-files=normal'], dir);
   if (porcelain === null) return rawDirty;
   const { leaveDirty } = planLitterCleanup(porcelain);
   return leaveDirty.length > 0;
@@ -2768,6 +2771,13 @@ function provisionClaimedLane(repo, chosen, targetWasReserved, { beforeDestructi
       // right before the reset: a held lane that is then NOT reset must never print "reclaiming … safe to drop"
       // (live 2026-11-01: that line was all the rebuild smoke saw of a hold refusal on lane-33).
       reclaimAhead = ahead > 0;
+      // The checkout below writes over files, also over ones that status does not list.
+      const unseen = unseenContent(dir);
+      // Only a file really found is this lane's own fault. A comparison that fails parks nothing and grows nothing.
+      if (unseen) {
+        const refusal = unseen.found ? `lane-${chosen} is no longer provably safe to reset` : `lane-${chosen} was not reset`;
+        throw Object.assign(new Error(`${refusal}: ${unseen.reason}`), { safetyRefusal: true, laneLocalRefusal: unseen.found });
+      }
     }
     const baseRef = flags.base ? resolveBaseRef(dir, flags.base, chosen) : `origin/${repo.branch}`;
     // #2419 — `checkout -B <branch> <baseRef>`, NOT `reset --hard <baseRef>`. A bare reset moves whatever
@@ -4244,7 +4254,7 @@ async function cmdReleaseAllPools(repo) {
 }
 
 function deliveredLeaseForLane(dir, lease) {
-  const porcelain = tryGit(['status', '--porcelain'], dir);
+  const porcelain = tryGit(['status', '--porcelain', '--untracked-files=normal'], dir);
   if (porcelain === null) return false;
   const { leaveDirty } = planLitterCleanup(porcelain);
   if (leaveDirty.length) return false;
@@ -5596,6 +5606,8 @@ function laneRemovalEligibility(repo, n, { remoteShasBox, nowMs, ttlMs, deadReas
   const { dirty, ahead } = effectiveDirtyOrAhead(dir, repo.branch, getRemoteShas);
   if (dirty) return { eligible: false, kind: 'work', reason: 'uncommitted changes beyond the scratch allowlist' };
   if (ahead > 0) return { eligible: false, kind: 'work', reason: `${ahead} commit(s) ahead of origin/${repo.branch}, not provably pushed` };
+  const unseen = unseenContent(dir);
+  if (unseen) return { eligible: false, kind: 'work', reason: unseen.reason };
   return {
     eligible: true,
     kind: 'ok',
@@ -5616,13 +5628,25 @@ const sameStaleLease = (moved, judged, ttlMs) => sameLeaseVersion(moved, judged)
 
 const TRIM_REACQUIRED = { kind: 'leased', reason: `re-leased after ${cmd} evaluated it — a live hold now owns it, kept` };
 
+/** Why a lane whose status reads clean may not be reset or removed; null when nothing speaks against it. `found` is
+ *  true when a file with content of its own was found, false when the comparison itself could not be made. */
+function unseenContent(dir) {
+  try {
+    const [path] = contentNotOnDisk(dir);
+    return path === undefined ? null : { found: true, reason: `${JSON.stringify(path)} holds content that git status does not show` };
+  } catch (e) {
+    return { found: false, reason: `its files cannot be compared with the index (${String(e?.message ?? e).split('\n')[0]})` };
+  }
+}
+
 /** Work that appeared in a lane since it was judged, or null. */
 function newWorkIn(repo, n, remoteShasBox) {
   const { dirty, ahead } = effectiveDirtyOrAhead(laneDir(repo, n), repo.branch, () => {
     if (remoteShasBox.value === null) remoteShasBox.value = liveRemoteShas(repo);
     return remoteShasBox.value;
   });
-  return dirty || ahead > 0 ? { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } : null;
+  return dirty || ahead > 0 || unseenContent(laneDir(repo, n))
+    ? { kind: 'work', reason: 'work appeared after trim evaluated it (uncommitted or unpushed), kept' } : null;
 }
 
 /** Move lane `dir`'s lease marker aside atomically (only one renamer wins) and keep it gone ONLY if `isMine`
@@ -5916,7 +5940,7 @@ function cmdTrim(repo) {
  *  No fetch or ref mutation: unavailable remote objects and failed reads leave work unproven. */
 function laneReclaimPreservationProof(dir, branch, repo) {
   const branchRef = `origin/${branch}`;
-  const { trackedModifiedPaths, untrackedPaths } = gitStatusSummary(dir);
+  const { trackedModifiedPaths, untrackedPaths, unread } = gitStatusSummary(dir);
   const dirtyPaths = [...trackedModifiedPaths, ...untrackedPaths];
   const commits = aheadCommits(dir, branchRef);
   const remoteShas = dirtyPaths.length || commits.length ? liveRemoteShas(repo) : new Set();
@@ -5947,7 +5971,11 @@ function laneReclaimPreservationProof(dir, branch, repo) {
     const primary = liveBranch || refs.shift();
     return !!primary && filePreservedInMain(dir, path, primary, local, refs);
   };
-  const unpreservedFiles = dirtyPaths.filter((p) => !provenFile(p));
+  // The proof above reads files on disk only. What the index alone holds, or what its flags hide, is listed too.
+  const unpreservedFiles = [...new Set([...dirtyPaths.filter((p) => !provenFile(p)), ...contentNotOnDisk(dir)])];
+  // A read that failed counts as unsaved work, never as an empty answer.
+  if (unread) unpreservedFiles.push('(the status of the lane cannot be read)');
+  if (commits.unread) unpreservedFiles.push('(the commits of the lane cannot be read)');
   const unpreservedCommits = commits.filter((c) => !commitPreserved.get(c.sha));
   const preserved = unpreservedFiles.length === 0 && unpreservedCommits.length === 0;
   const reason = preserved

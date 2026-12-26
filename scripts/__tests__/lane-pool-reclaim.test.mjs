@@ -10,10 +10,12 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { sharedRepos } from './fixtures/shared-git-fixture.mjs';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, mkdirSync, chmodSync, utimesSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync, chmodSync, utimesSync, renameSync, symlinkSync, readdirSync } from 'node:fs';
+import { resolve, join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { sweepPoolLeftovers } from '../lib/pool-leftovers.mjs';
+import { laneStateSnapshot } from '../lib/lane-history.mjs';
 
 const POOL_SCRIPT = resolve(process.cwd(), 'scripts/lane-pool.mjs');
 
@@ -101,6 +103,496 @@ describe('lane-pool reclaim — BEFORE (the gap)', () => {
     // (documented, not the fix under test — `lane-pool.mjs` had no `reclaim` verb at all before this item; a
     // finished-but-dirty lane just sat there unusable until a human ran `git reset --hard` by hand.)
     expect(existsSync(join(lanePath(1), 'orphan.txt'))).toBe(true);
+  });
+});
+
+describe('reclaim --salvage and the lane’s own settings', () => {
+  const salvage = () => {
+    const r = runPoolWithEnv(['reclaim', '--lane=2', '--salvage', '--json', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') });
+    expect(r.code).toBe(0);
+    return JSON.parse(r.out);
+  };
+
+  it.each([['filter.lfs.clean', 'cat'], ['hook.made.command', 'true']])('cleans %s, then saves and resets the lane', (key, value) => {
+    const dir = lanePath(2);
+    git(['config', key, value], dir);
+    writeFileSync(join(dir, 'orphan.txt'), 'never pushed\n');
+    expect(salvage()).toMatchObject({ reclaimed: true, salvaged: true });
+    expect(existsSync(join(dir, 'orphan.txt'))).toBe(false);
+    expect(spawnSync('git', ['config', '--local', '--get', key], { cwd: dir }).status).toBe(1);
+  });
+
+  /** Lane 2 names a program of its own for `file.txt`; `n.crlf` is committed with line-end conversion. */
+  const withOwnProgram = (kind) => {
+    const dir = lanePath(2);
+    const marker = join(base, 'ran');
+    const program = join(base, 'program.sh');
+    writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\ncat\n`); chmodSync(program, 0o755);
+    writeFileSync(join(dir, '.gitattributes'), '*.crlf text eol=crlf\n');
+    writeFileSync(join(dir, 'n.crlf'), 'one\r\n');
+    git(['add', '.'], dir);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'more'], dir);
+    git(['push', '--quiet', 'origin', 'HEAD:main'], dir); git(['fetch', '--quiet', 'origin'], dir);
+    if (kind === 'post-index-change') {
+      git(['config', 'hook.made.command', program], dir);
+      git(['config', 'hook.made.event', kind], dir);
+    } else {
+      git(['config', `filter.made.${kind}`, program], dir);
+      writeFileSync(join(dir, '.git', 'info', 'attributes'), 'file.txt filter=made\n');
+    }
+    return { dir, ran: () => existsSync(marker) };
+  };
+
+  it.each(['clean', 'process'])('the look at flagged files runs no %s program the lane names, and still converts line ends', (kind) => {
+    const { dir, ran } = withOwnProgram(kind);
+    git(['-c', 'filter.made.clean=', '-c', 'filter.made.process=', 'update-index', '--assume-unchanged', 'file.txt', 'n.crlf'], dir);
+    const r = runPool(['reclaim', '--lane=2', '--dry-run', '--json', ...poolArgs()]);
+    expect(ran()).toBe(false);
+    expect(JSON.parse(r.out)).toMatchObject({ wouldReclaim: true, unpreservedFiles: [] });
+  });
+
+  const LOOKS = [
+    ['reclaim', ['reclaim', '--lane=2', '--dry-run']],
+    ['reclaim --salvage', ['reclaim', '--lane=2', '--salvage']],
+    ['trim', ['trim', '--max=2', '--dry-run']],
+  ];
+  const KINDS = ['clean', 'process', 'post-index-change'];
+  it.each(LOOKS.flatMap(([name, args]) => KINDS.map((kind) => [name, kind, args])))(
+    'the status reads of %s run no %s program the lane names', (name, kind, args) => {
+      const { dir, ran } = withOwnProgram(kind);
+      // Work of its own sends `--salvage` down the save path.
+      if (name === 'reclaim --salvage') writeFileSync(join(dir, 'orphan.txt'), 'never pushed\n');
+      utimesSync(join(dir, 'file.txt'), new Date(2000, 0, 1), new Date(2000, 0, 1));
+      const r = runPoolWithEnv([...args, '--json', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') });
+      expect(r.code).toBe(0);
+      expect(ran()).toBe(false);
+    });
+
+  /** A `git` on PATH that does `instead` for the calls matching `words`, and is git for all others. */
+  const gitThat = (words, instead) => {
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase "$*" in\n  *'${words}'*) ${instead} ;;\nesac\nexec '${real}' "$@"\n`);
+    chmodSync(join(binDir, 'git'), 0o755);
+  };
+  const look = (more = {}) => {
+    const r = runPoolWithEnv(['reclaim', '--lane=2', '--dry-run', '--json', ...poolArgs()], { ...env, ...more });
+    expect(r.code).toBe(0);
+    return JSON.parse(r.out);
+  };
+  const STATUS_UNREAD = '(the status of the lane cannot be read)';
+
+  it('keeps a lane whose list of changes is longer than the read limit', () => {
+    for (let i = 0; i < 6000; i++) writeFileSync(join(lanePath(2), `${'n'.repeat(190)}${i}`), 'new\n');
+    expect(look()).toMatchObject({ preserved: false, unpreservedFiles: [STATUS_UNREAD] });
+  });
+
+  it('keeps a lane whose status ends in an error', () => {
+    const file = join(lanePath(2), 'orphan.txt');
+    writeFileSync(file, 'never pushed\n');
+    gitThat('status --porcelain=v1', 'exit 1');
+    const r = runPool(['reclaim', '--lane=2', '--json', ...poolArgs()]);
+    expect(JSON.parse(r.out)).toMatchObject({ reclaimed: false, unpreservedFiles: [STATUS_UNREAD] });
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it('keeps a lane whose status runs over its time limit', () => {
+    writeFileSync(join(lanePath(2), 'orphan.txt'), 'never pushed\n');
+    gitThat('status --porcelain=v1', 'exec sleep 20');
+    expect(look({ WE_LANE_WHOIS_GIT_TIMEOUT_MS: '3000' })).toMatchObject({ preserved: false, unpreservedFiles: [STATUS_UNREAD] });
+  });
+
+  it('keeps a lane whose own commits cannot be listed', () => {
+    const dir = lanePath(2);
+    writeFileSync(join(dir, 'file.txt'), 'v2\n');
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-am', 'only here'], dir);
+    gitThat('log --reverse', 'exit 1');
+    expect(look()).toMatchObject({ preserved: false, unpreservedFiles: ['(the commits of the lane cannot be read)'] });
+  });
+
+  it.each([
+    ['reclaim', 2, ['reclaim', '--lane=2']],
+    ['trim', 3, ['trim', '--max=2']],
+    ['acquire', 2, ['acquire', '--lane=2', '--session=s']],
+  ])('%s sees a new file when the lane settings leave new files out of status', (_name, n, args) => {
+    const file = join(lanePath(n), 'orphan.txt');
+    writeFileSync(file, 'never pushed\n');
+    git(['config', 'status.showUntrackedFiles', 'no'], lanePath(n));
+    runPool([...args, ...poolArgs()]);
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it('the journal snapshot of a lane runs no filter program the lane names', () => {
+    const { dir, ran } = withOwnProgram('clean');
+    utimesSync(join(dir, 'file.txt'), new Date(2000, 0, 1), new Date(2000, 0, 1));
+    expect(laneStateSnapshot(dir, 'origin/main').dirty).toBeTypeOf('number');
+    expect(ran()).toBe(false);
+  });
+
+  it('keeps a lane where staged files became a nested repository', () => {
+    const dir = lanePath(2);
+    const sub = join(dir, 'sub');
+    mkdirSync(sub);
+    writeFileSync(join(sub, 'first.txt'), 'first\n');
+    git(['add', 'sub/first.txt'], dir);
+    git(['init', '--quiet', sub], dir);
+    git(['add', '.'], sub);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'one'], sub);
+    expect(salvage()).toMatchObject({ reclaimed: false, salvaged: false, keptReason: expect.stringContaining('gitlink') });
+    expect(readFileSync(join(sub, 'first.txt'), 'utf8')).toBe('first\n');
+  });
+
+  it('keeps a lane whose nested repository is held as a gitlink, and says so', () => {
+    const dir = lanePath(2);
+    const sub = join(dir, 'sub');
+    git(['init', '--quiet', sub], dir);
+    writeFileSync(join(sub, 'kept.txt'), 'one\n');
+    git(['add', '.'], sub);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'one'], sub);
+    git(['add', 'sub'], dir);
+    writeFileSync(join(sub, 'unsaved.txt'), 'not in any commit\n');
+    expect(salvage()).toMatchObject({ reclaimed: false, salvaged: false, keptReason: expect.stringContaining('gitlink') });
+    expect(existsSync(join(sub, 'unsaved.txt'))).toBe(true);
+    expect(existsSync(leaseMarker(2))).toBe(false);
+  });
+});
+
+// Each row puts one kind of content into a clone. The save then either holds it in the store, or refuses and the
+// clone keeps it. Both ways into the save are run: `reclaim --salvage` on a lane, and the pool-leftovers sweep.
+describe('every changed file is in the store or the save refuses', () => {
+  const commit = (dir, message) => git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', message], dir);
+  const put = (dir, rel, text) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), text); };
+  const ignore = (dir, name) => appendFileSync(join(dir, '.git', 'info', 'exclude'), `${name}\n`);
+  const repository = (at) => {
+    git(['init', '--quiet', at]);
+    put(at, 'kept.txt', 'only here\n');
+    git(['add', '.'], at);
+    commit(at, 'one');
+  };
+  /** A worktree of the clone itself, in an ignored folder. */
+  const worktree = (dir) => {
+    ignore(dir, 'ops');
+    const at = join(dir, 'ops', 'wt-1');
+    git(['worktree', 'add', '--quiet', '--detach', at, 'origin/main'], dir);
+    return at;
+  };
+  const flagged = (flag) => (dir) => {
+    git(['update-index', flag, 'file.txt'], dir);
+    put(dir, 'file.txt', 'hidden edit\n');
+    return [join(dir, 'file.txt'), 'hidden edit\n'];
+  };
+
+  /** Files committed and sent to origin, so that the clone reads clean afterwards. */
+  const onOrigin = (dir, files) => {
+    for (const [rel, text] of Object.entries(files)) put(dir, rel, text);
+    git(['add', '-A'], dir); commit(dir, 'seed more');
+    git(['push', '--quiet', 'origin', 'HEAD:main'], dir);
+    git(['fetch', '--quiet', 'origin'], dir);
+  };
+  const hiddenPair = (name, twin) => (dir) => {
+    onOrigin(dir, { [name]: 'same\n', [twin]: 'same\n' });
+    git(['update-index', '--assume-unchanged', '--', name], dir);
+    put(dir, name, 'hidden edit\n');
+    return [join(dir, name), 'hidden edit\n'];
+  };
+  const stagedThenRemoved = (flag) => (dir) => {
+    put(dir, 'file.txt', 'staged only\n'); git(['add', 'file.txt'], dir);
+    git(['update-index', flag, 'file.txt'], dir); rmSync(join(dir, 'file.txt'));
+    return ['file.txt', 'staged only\n'];
+  };
+  const stagedOutsideSparse = (rel) => (dir) => {
+    onOrigin(dir, { 'keep/y.txt': 'y\n', 'sub/x.txt': 'x\n' });
+    put(dir, rel, 'staged only\n'); git(['add', rel], dir);
+    git(['sparse-checkout', 'set', 'keep'], dir);
+    return [rel, 'staged only\n'];
+  };
+  const twoCommits = (at) => {
+    for (const name of ['one.txt', 'two.txt']) { put(at, name, `${name}\n`); git(['add', '.'], at); commit(at, name); }
+  };
+
+  const stoppedRebase = (at) => {
+    twoCommits(at);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', '-c', 'sequence.editor=f() { { echo break; cat "$1"; } > "$1.n" && mv "$1.n" "$1"; }; f',
+      'rebase', '--quiet', '-i', 'origin/main'], at);
+  };
+  /** A tracked folder moved into an ignored one and linked back. */
+  const linkBack = (dir) => {
+    ignore(dir, 'ign'); mkdirSync(join(dir, 'ign'));
+    renameSync(join(dir, 'sub'), join(dir, 'ign', 'sub'));
+    symlinkSync(join(dir, 'ign', 'sub'), join(dir, 'sub'));
+  };
+
+  const refused = [
+    ['an agent worktree with a rebase stopped part way', /repository the save does not carry/, (dir) => {
+      const at = join(dir, '.claude', 'worktrees', 'a');
+      git(['worktree', 'add', '--quiet', '--detach', at, 'origin/main'], dir);
+      stoppedRebase(at);
+      return [join(dir, '.git', 'worktrees', 'a', 'rebase-merge', 'git-rebase-todo'), null];
+    }],
+    ['a gone worktree folder with a rebase stopped part way', /repository the save does not carry/, (dir) => {
+      const at = worktree(dir); stoppedRebase(at); rmSync(at, { recursive: true });
+      return [join(dir, '.git', 'worktrees', 'wt-1', 'rebase-merge', 'git-rebase-todo'), null];
+    }],
+    ['a gone worktree folder with content only in its index', /repository the save does not carry/, (dir) => {
+      const at = worktree(dir); put(at, 'new.txt', 'staged\n'); git(['add', 'new.txt'], at); rmSync(at, { recursive: true });
+      return [join(dir, '.git', 'worktrees', 'wt-1', 'index'), null];
+    }],
+    ['an edit not staged, behind a folder that became a link', /linked folder/, (dir) => {
+      onOrigin(dir, { 'sub/x.txt': 'x\n' });
+      put(dir, 'sub/x.txt', 'edited\n'); linkBack(dir);
+      return [join(dir, 'ign', 'sub', 'x.txt'), 'edited\n'];
+    }],
+    ['a worktree with a rebase stopped part way', /repository the save does not carry/, (dir) => {
+      const at = worktree(dir); twoCommits(at);
+      git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', '-c', 'sequence.editor=f() { { echo break; cat "$1"; } > "$1.n" && mv "$1.n" "$1"; }; f',
+        'rebase', '--quiet', '-i', 'origin/main'], at);
+      return [join(dir, '.git', 'worktrees', 'wt-1', 'rebase-merge', 'git-rebase-todo'), null];
+    }],
+    ['a worktree whose commit only a second remote has', /repository the save does not carry/, (dir) => {
+      const at = worktree(dir); put(at, 'new.txt', 'committed\n'); git(['add', '.'], at); commit(at, 'two');
+      git(['init', '--quiet', '--bare', join(base, 'other.git')]);
+      git(['remote', 'add', 'other', join(base, 'other.git')], dir);
+      git(['push', '--quiet', 'other', 'HEAD:refs/heads/side'], at);
+      git(['fetch', '--quiet', 'other'], dir);
+      return [join(at, 'new.txt'), 'committed\n'];
+    }],
+    ['a bare repository that borrows its objects', /repository the save does not carry/, (dir) => {
+      git(['clone', '--quiet', '--bare', '--shared', originDir, join(dir, '.claude', 'worktrees', 'b.git')]);
+      return [join(dir, '.claude', 'worktrees', 'b.git', 'HEAD'), null];
+    }],
+    ['a bare repository whose object folder is a link', /repository the save does not carry/, (dir) => {
+      ignore(dir, 'ign'); git(['init', '--quiet', '--bare', join(dir, 'ign', 'store.git')]);
+      renameSync(join(dir, 'ign', 'store.git', 'objects'), join(base, 'objects-elsewhere'));
+      symlinkSync(join(base, 'objects-elsewhere'), join(dir, 'ign', 'store.git', 'objects'));
+      return [join(dir, 'ign', 'store.git', 'HEAD'), null];
+    }],
+    ['an edit hidden on a name in quote marks', /hides/, hiddenPair('"q.txt"', 'q.txt')],
+    ['an edit hidden on a name ending in a carriage return', /hides/, hiddenPair('a\r', 'a')],
+    ['a repository in an ignored folder', /repository the save does not carry/, (dir) => {
+      ignore(dir, 'ign'); repository(join(dir, 'ign'));
+      return [join(dir, 'ign', 'kept.txt'), 'only here\n'];
+    }],
+    ['a bare repository in an ignored folder', /repository the save does not carry/, (dir) => {
+      ignore(dir, 'ign'); git(['init', '--quiet', '--bare', join(dir, 'ign', 'store.git')]);
+      return [join(dir, 'ign', 'store.git', 'HEAD'), null];
+    }],
+    ['a worktree with a commit no remote has', /repository the save does not carry/, (dir) => {
+      const at = worktree(dir); put(at, 'new.txt', 'committed\n'); git(['add', '.'], at); commit(at, 'two');
+      return [join(at, 'new.txt'), 'committed\n'];
+    }],
+    ['a worktree with a new file', /repository the save does not carry/, (dir) => {
+      const at = worktree(dir); put(at, 'new.txt', 'new\n');
+      return [join(at, 'new.txt'), 'new\n'];
+    }],
+    ['a worktree with an ignored file', /repository the save does not carry/, (dir) => {
+      const at = worktree(dir); ignore(dir, 'local.cfg'); put(at, 'local.cfg', 'local\n');
+      return [join(at, 'local.cfg'), 'local\n'];
+    }],
+    ['a worktree with content only in its index', /repository the save does not carry/, (dir) => {
+      const at = worktree(dir); put(at, 'new.txt', 'staged\n'); git(['add', 'new.txt'], at); rmSync(join(at, 'new.txt'));
+      return [join(at, 'file.txt'), 'v1\n'];
+    }],
+    ['a folder that cannot be read', /cannot be searched/, (dir) => {
+      ignore(dir, 'locked'); put(dir, 'locked/x', 'x\n'); chmodSync(join(dir, 'locked'), 0o000);
+      return [join(dir, 'locked'), null];
+    }],
+    ['an edit under assume-unchanged', /hides/, flagged('--assume-unchanged')],
+    ['an edit under skip-worktree', /hides/, flagged('--skip-worktree')],
+  ];
+
+  /** Returns what a save must hold: [path in the staged commit, text], or null. */
+  /** A third entry of '' means the content is in the saved tree itself, not only in the index. */
+  const saved = [
+    ['a file staged, then moved behind a linked folder', (dir) => {
+      onOrigin(dir, { 'sub/x.txt': 'x\n' });
+      put(dir, 'sub/x.txt', 'staged only\n'); git(['add', 'sub/x.txt'], dir); linkBack(dir);
+      return ['sub/x.txt', 'staged only\n'];
+    }],
+    ['a changed file outside a sparse checkout', (dir) => {
+      onOrigin(dir, { 'keep/y.txt': 'y\n', 'sub/x.txt': 'x\n' });
+      git(['sparse-checkout', 'set', 'keep'], dir); put(dir, 'sub/x.txt', 'edited\n');
+      return ['sub/x.txt', 'edited\n', ''];
+    }],
+    ['a new file outside a sparse checkout', (dir) => {
+      onOrigin(dir, { 'keep/y.txt': 'y\n', 'sub/x.txt': 'x\n' });
+      git(['sparse-checkout', 'set', 'keep'], dir); put(dir, 'sub/new.txt', 'new\n');
+      return ['sub/new.txt', 'new\n', ''];
+    }],
+    ['a new file in a sparse checkout, with no file taken out', (dir) => {
+      onOrigin(dir, { 'keep/y.txt': 'y\n', 'sub/x.txt': 'x\n' });
+      git(['sparse-checkout', 'set', 'keep'], dir); put(dir, 'orphan.txt', 'new\n');
+      return ['orphan.txt', 'new\n', ''];
+    }],
+    ['a file added by hand below the agent worktrees folder, then removed', (dir) => {
+      put(dir, '.claude/worktrees/n.txt', 'staged only\n');
+      git(['add', '-f', '.claude/worktrees/n.txt'], dir); rmSync(join(dir, '.claude', 'worktrees', 'n.txt'));
+      return ['.claude/worktrees/n.txt', 'staged only\n'];
+    }],
+    ['a file staged, marked assume-unchanged and removed', stagedThenRemoved('--assume-unchanged')],
+    ['a file staged, marked skip-worktree and removed', stagedThenRemoved('--skip-worktree')],
+    ['a changed file staged, then left out by a sparse checkout', stagedOutsideSparse('sub/x.txt')],
+    ['a new file staged, then left out by a sparse checkout', stagedOutsideSparse('sub/new.txt')],
+    ['a file staged, renamed and added with intent only', (dir) => {
+      const lines = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join('');
+      onOrigin(dir, { 'long.txt': lines });
+      put(dir, 'long.txt', `${lines}staged\n`); git(['add', 'long.txt'], dir);
+      renameSync(join(dir, 'long.txt'), join(dir, 'c.txt'));
+      appendFileSync(join(dir, 'c.txt'), 'later\n'); git(['add', '-N', 'c.txt'], dir);
+      return ['long.txt', `${lines}staged\n`];
+    }],
+    ['a file staged and then removed', (dir) => {
+      put(dir, 'n.txt', 'staged only\n'); git(['add', 'n.txt'], dir); rmSync(join(dir, 'n.txt'));
+      return ['n.txt', 'staged only\n'];
+    }],
+    ['a file staged and then changed again', (dir) => {
+      put(dir, 'file.txt', 'staged text\n'); git(['add', 'file.txt'], dir); put(dir, 'file.txt', 'later text\n');
+      return ['file.txt', 'staged text\n'];
+    }],
+    ['a worktree with nothing but deleted files', (dir) => {
+      const at = worktree(dir); rmSync(join(at, 'file.txt'));
+      put(dir, 'orphan.txt', 'never pushed\n');
+      return null;
+    }],
+    ['a repository under node_modules', (dir) => {
+      ignore(dir, 'node_modules'); repository(join(dir, 'node_modules', 'dep'));
+      put(dir, 'orphan.txt', 'never pushed\n');
+      return null;
+    }],
+  ];
+
+  const salvageRoot = () => join(base, 'salvage');
+  const row = () => JSON.parse(readFileSync(join(salvageRoot(), 'index.jsonl'), 'utf8').trim().split('\n').pop());
+  const expectStaged = (held) => {
+    if (!held) return;
+    const record = row();
+    const reader = join(base, 'reader');
+    git(['clone', '--quiet', originDir, reader]);
+    git(['fetch', '--quiet', record.bundle, 'refs/salvage/*:refs/salvage/*'], reader);
+    const wip = record.refs.find((ref) => ref.endsWith('-wip'));
+    expect(git(['show', `${wip}${held[2] ?? '^2'}:${held[0]}`], reader)).toBe(held[1].trim());
+    if (held[2] === '') expect(git(['diff', '--diff-filter=D', '--name-only', 'origin/main', wip], reader)).toBe('');
+  };
+  const stillThere = (path, text) => {
+    expect(existsSync(path)).toBe(true);
+    if (text !== null) expect(readFileSync(path, 'utf8')).toBe(text);
+  };
+  const unlock = (dir) => { if (existsSync(join(dir, 'locked'))) chmodSync(join(dir, 'locked'), 0o700); };
+
+  const reclaim = () => {
+    const r = runPoolWithEnv(['reclaim', '--lane=2', '--salvage', '--json', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: salvageRoot() });
+    expect(r.code).toBe(0);
+    return JSON.parse(r.out);
+  };
+  const stray = () => {
+    const poolDir = join(base, 'strays');
+    const dir = join(poolDir, 'stray');
+    mkdirSync(poolDir);
+    git(['clone', '--quiet', originDir, dir]);
+    return { poolDir, dir };
+  };
+  const sweep = (poolDir) => sweepPoolLeftovers({ poolDir, pool: 'p', salvageRoot: salvageRoot(), nowMs: Date.now() + 8 * 86_400_000 })
+    .actions.find((a) => a.name === 'stray');
+
+  it.each(refused)('reclaim refuses: %s', (_name, why, setUp) => {
+    const dir = lanePath(2);
+    put(dir, 'orphan.txt', 'never pushed\n');
+    const [path, text] = setUp(dir);
+    try {
+      expect(reclaim()).toMatchObject({ reclaimed: false, salvaged: false, keptReason: expect.stringMatching(why) });
+      stillThere(path, text);
+      stillThere(join(dir, 'orphan.txt'), 'never pushed\n');
+    } finally { unlock(dir); }
+  });
+
+  it.each(refused)('the sweep refuses: %s', (_name, why, setUp) => {
+    const { poolDir, dir } = stray();
+    const [path, text] = setUp(dir);
+    try {
+      expect(sweep(poolDir).error).toMatch(why);
+      stillThere(path, text);
+    } finally { unlock(dir); }
+  });
+
+  it.each(saved)('reclaim saves: %s', (_name, setUp) => {
+    const held = setUp(lanePath(2));
+    expect(reclaim()).toMatchObject({ reclaimed: true, salvaged: true });
+    expectStaged(held);
+  });
+
+  it.each(saved)('the sweep saves: %s', (_name, setUp) => {
+    const { poolDir, dir } = stray();
+    const held = setUp(dir);
+    expect(sweep(poolDir)).toMatchObject({ done: true });
+    expectStaged(held);
+  });
+
+  // The hidden edit is left as it is there too.
+  it.each(refused.filter(([, why]) => why.source === 'hides'))('reclaim of a lane that reads clean keeps %s', (_name, _why, setUp) => {
+    const [path, text] = setUp(lanePath(2));
+    reclaim();
+    stillThere(path, text);
+  });
+
+  it('reclaim of a lane whose files are all on origin still saves what is only in the index', () => {
+    const dir = lanePath(2);
+    // No final line break: the file on disk then matches origin's to the letter.
+    onOrigin(dir, { 'plain.txt': 'v1' });
+    put(dir, 'plain.txt', 'staged only\n'); git(['add', 'plain.txt'], dir); put(dir, 'plain.txt', 'v1');
+    expect(reclaim()).toMatchObject({ reclaimed: true, salvaged: true });
+    expectStaged(['plain.txt', 'staged only\n']);
+  });
+
+  it.each(refused.filter(([, why]) => why.source === 'hides'))('trim of a lane that reads clean keeps %s', (_name, _why, setUp) => {
+    const [path, text] = setUp(lanePath(3));
+    const r = runPool(['trim', '--max=2', ...poolArgs()]);
+    expect(r.code).toBe(0);
+    stillThere(path, text);
+  });
+
+  it.each([['--assume-unchanged'], ['--skip-worktree']])('acquire writes over no edit that status does not list (%s)', (flag) => {
+    const [path, text] = flagged(flag)(lanePath(2));
+    const r = runPool(['acquire', '--lane=2', '--session=s', ...poolArgs()]);
+    expect(r.code).not.toBe(0);
+    stillThere(path, text);
+  });
+
+  it('trim keeps and names a lane whose files cannot be compared, and goes on with the others', () => {
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase "$(pwd):$*" in\n  *lane-3:*'diff-index --cached --raw'*) exit 1 ;;\nesac\nexec '${real}' "$@"\n`);
+    chmodSync(join(binDir, 'git'), 0o755);
+    const r = runPool(['trim', '--max=1', ...poolArgs()]);
+    expect(r.code).toBe(0);
+    expect(r.out + r.err).toMatch(/lane-3\b.*cannot be compared with the index/);
+    expect(existsSync(lanePath(3))).toBe(true);
+    expect(existsSync(lanePath(2))).toBe(false);
+  });
+
+  it('a comparison that fails in every lane: acquire says so, parks no lane and makes no new clone', () => {
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase "$(pwd):$*" in\n  *lane-[0-9]*:*'diff-index --cached --raw'*) exit 1 ;;\nesac\nexec '${real}' "$@"\n`);
+    chmodSync(join(binDir, 'git'), 0o755);
+    const pool = dirname(lanePath(1));
+    const r = runPool(['acquire', '--session=s', '--wait-ms=0', ...poolArgs()]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/was not reset: its files cannot be compared with the index/);
+    expect(readdirSync(pool).filter((name) => name.startsWith('.acquire-refused-'))).toEqual([]);
+    expect(readdirSync(pool).filter((name) => /^lane-\d+$/.test(name)).sort()).toEqual(['lane-1', 'lane-2', 'lane-3']);
+  });
+
+  it('a file found in one lane moves acquire on to the next, and parks that lane', () => {
+    const [path, text] = flagged('--assume-unchanged')(lanePath(1));
+    const r = runPool(['acquire', '--session=s', '--wait-ms=0', ...poolArgs()]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain(lanePath(2));
+    expect(readdirSync(dirname(lanePath(1))).filter((name) => name.startsWith('.acquire-refused-')))
+      .toEqual(['.acquire-refused-lane-1.json']);
+    stillThere(path, text);
+  });
+
+  it.each([['--assume-unchanged'], ['--skip-worktree']])('a flag with no edit behind it (%s) changes nothing', (flag) => {
+    const dir = lanePath(2);
+    git(['update-index', flag, 'file.txt'], dir);
+    put(dir, 'orphan.txt', 'never pushed\n');
+    expect(reclaim()).toMatchObject({ reclaimed: true, salvaged: true });
   });
 });
 

@@ -22,7 +22,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   copyFileSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
-  rmdirSync, rmSync, mkdtempSync, writeFileSync,
+  rmdirSync, rmSync, mkdtempSync, writeFileSync, chmodSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { laneGitHardeningEnv } from './lane-git-hardening.mjs';
@@ -114,8 +114,9 @@ export function salvageLaneCards({
       const src = join(dir, path);
       if (!lstatSync(src).isFile()) throw new Error(`${path} is not a regular file`);
       const dest = join(outDir, path);
-      mkdirSync(dirname(dest), { recursive: true });
+      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 }); // the store is for its owner only
       copyFileSync(src, dest, fsConstants.COPYFILE_EXCL);
+      chmodSync(dest, 0o600);
       if (!readFileSync(dest).equals(readFileSync(src))) throw new Error(`copy of ${path} does not match`);
       copies.push({ rel: path, dest });
     }
@@ -154,6 +155,12 @@ export function salvageLaneCards({
   return { status: 'salvaged', outDir, removed };
 }
 
+/** `<store>/<pool>/<folder>`, each made or narrowed to the owner only. */
+function privateStore(folder) {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  for (const path of [dirname(dirname(folder)), dirname(folder), folder]) chmodSync(path, 0o700);
+}
+
 /**
  * Take `rel` out of the lane only if its bytes equal `expected`; otherwise leave it exactly where it is. The file is
  * never unlinked: it is RENAMED into `trashDir` under the salvage root (outside the lane, so a later `trim`/`remove` of
@@ -163,9 +170,11 @@ export function salvageLaneCards({
 function retireIfUnchanged(dir, rel, expected, trashDir, isLeaseCurrent) {
   const src = join(dir, rel);
   if (!readFileSync(src).equals(expected)) return false;
-  mkdirSync(trashDir, { recursive: true });
+  privateStore(trashDir);
   if (!isLeaseCurrent()) throw new Error('lease changed during card retirement; not cleaning');
-  renameSync(src, join(trashDir, `${Date.now()}-${randomUUID()}-${basename(rel)}`));
+  const dest = join(trashDir, `${Date.now()}-${randomUUID()}-${basename(rel)}`);
+  renameSync(src, dest);
+  chmodSync(dest, 0o600);
   pruneEmptyParents(dir, rel);
   return true;
 }
@@ -193,7 +202,7 @@ function unstage(dir, cards, removed, gitRun, isLeaseCurrent, expected, scratchR
         + `deleted file mode 100644\nindex ${oid}..${'0'.repeat(oid.length)}\n`
         + 'GIT binary patch\nliteral 0\nHcmV?d00001\n\n';
     }).join('');
-    mkdirSync(scratchRoot, { recursive: true });
+    privateStore(scratchRoot);
     const scratch = mkdtempSync(join(scratchRoot, 'unstage-'));
     try {
       const patchFile = join(scratch, 'cards.patch');

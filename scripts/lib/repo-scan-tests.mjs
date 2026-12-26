@@ -314,6 +314,7 @@ export const REPO_SCAN_TESTS = Object.freeze([
  * @type {Readonly<Record<string, string>>}
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
+  'scripts/lib/__tests__/lane-salvage-config.test.mjs': 'false positive: its readdirSync walk lists only the save store it made under mkdtemp, to check folder and file modes, never the live repo; imports lane-salvage.mjs, so vitest related selects it when the save changes',
   'scripts/ci/__tests__/shard-assign.test.mjs': 'repo scan: a tracked file with test cases can be anywhere, so no path scope is narrower than the source tree; the CI unit shards run it, as "the unit suite finds the inventory check that is deferred to its shards" in repo-scan-tests.test.mjs holds',
   'scripts/lib/__tests__/disk-floor.test.mjs':'fixed-source contract test: imports the three checked sources through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects disk-floor for every fixed-source contract dependency"',
   'scripts/readiness/__tests__/bundle-scan-tracked-sources-clean.test.mjs': 'fixed-source contract test: imports every checked source through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects bundle-scan-tracked-sources-clean for every source and scanner dependency"',

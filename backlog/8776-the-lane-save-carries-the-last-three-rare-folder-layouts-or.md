@@ -1,0 +1,43 @@
+---
+bornAs: xf0xl9m
+kind: story
+size: 5
+status: open
+scope: ["we:scripts/lib/lane-salvage.mjs", "we:scripts/lane-pool.mjs", "we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs", "we:scripts/lib/pool-leftovers.mjs", "we:scripts/__tests__/lane-pool-trim.test.mjs", "we:scripts/lib/__tests__/pool-leftovers.test.mjs", "we:scripts/lib/lane-git-hardening.mjs", "we:scripts/lib/__tests__/lane-salvage-config.test.mjs", "we:scripts/__tests__/lane-pool-reclaim.test.mjs"]
+dateOpened: "2026-12-26"
+tags: []
+---
+
+# The lane save carries the last three rare folder layouts, or refuses them by name
+
+The lane save still misses work in three rare layouts: a sparse checkout, a folder that was moved and linked back, and a nested repository whose store is linked. Main misses them too.
+
+## Acceptance
+
+- [A1] **Executable** — `npx vitest run lane-salvage-lost-work` (we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs) has a case "carries or refuses the three rare layouts": for each of them the work is in the save, or the save refuses and names the folder. It fails before this item lands.
+- [A2] The clean-up by we:scripts/lane-pool.mjs never counts such a lane as saved when its work isn't in the save. Test case "does not reset a lane with a rare layout whose work is not saved" (we:scripts/lib/__tests__/lane-salvage-lost-work.test.mjs).
+- [A3] A lane without these layouts is saved as before, with no new refusal. Test case "saves an ordinary lane with no new refusal" (same file).
+- [A4] **Executable** — `npx vitest run lane-pool-trim` (we:scripts/__tests__/lane-pool-trim.test.mjs): lane trim accounts for every repository inside a clone before it deletes the clone, and keeps a lane whose settings point git at another folder. Test cases "keeps a lane that holds a repository of its own, also in an ignored folder" and "keeps a lane whose settings point git at another folder". Both fail before this item lands.
+- [A5] **Executable** — `npx vitest run pool-leftovers` (we:scripts/lib/__tests__/pool-leftovers.test.mjs): the leftovers sweep does the same for a clone it would delete. Test case "keeps a clone when a repository inside it is not accounted for".
+- [A6] The same reading rule for the remaining lane reads, also in a repository held inside a lane. Test case "every read of a lane follows the same rule, also in a repository held inside it" (we:scripts/__tests__/lane-pool-reclaim.test.mjs).
+- [A7] **Executable** — `npx vitest run lane-salvage-config lane-pool-trim`: tests hold what web-everything#8068 added. In we:scripts/lib/__tests__/lane-salvage-config.test.mjs "refuses a clone whose settings cannot be read" and "refuses a clone whose settings hold a name that is not valid UTF-8"; in we:scripts/__tests__/lane-pool-trim.test.mjs "the second look keeps a lane with content that status does not list". Each goes red when its line in we:scripts/lib/lane-git-hardening.mjs, we:scripts/lib/lane-salvage.mjs or we:scripts/lane-pool.mjs is taken out.
+
+## Non-goals
+
+- [N1] Lanes that nobody cleans up: nothing is lost there, the files stay on disk.
+
+## Edge cases this change must handle
+
+One line per class: either the handling, or `n/a: <why>`.
+
+1. **Untrusted text** — names of folders are data; nothing from a lane is run.
+2. **Truncated reads** — a listing that can't be read whole refuses the save.
+3. **Shared state files** — the save's own journal, as today.
+4. **Fail closed** — a layout that can't be carried is refused by name.
+5. **Identity scoping** — n/a: one user, saves are for the owner only.
+6. **State over time** — a folder that changes during the save is saved again, as today.
+7. **Who wrote it** — n/a: no authorship is read.
+
+## Duplicate admission
+
+web-everything#8068 makes the save refuse or carry what git's listing doesn't show; no card covers the three rare layouts that its last reading left, all of which main has as well.

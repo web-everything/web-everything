@@ -51,13 +51,13 @@ import { execFileSync } from 'node:child_process';
 import {
   mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, statSync, existsSync, realpathSync,
   readFileSync, readdirSync, lstatSync, copyFileSync, symlinkSync, readlinkSync, constants as fsConstants,
-  openSync, readSync, closeSync, fsyncSync, rmdirSync,
+  openSync, readSync, closeSync, fsyncSync, rmdirSync, chmodSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, sep, dirname, relative } from 'node:path';
 import { LEASE_FILENAME } from './lane-lease.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, laneEnvWithoutOwnFilters, laneFilterDrivers,riskyLaneConfig, scrubGitLocationEnv } from './lane-git-hardening.mjs';
 import { journalLaneEvent, readLaneJournalTail, laneOfDir, LANE_JOURNAL_MAX_BYTES } from './lane-history.mjs';
 
 /** Env override for where salvage lands; default `~/.claude/lane-salvage` (the operator's manual location). */
@@ -191,8 +191,306 @@ const GIT_TIMEOUT_MS = 120_000;
 // runs no `diff.external` / textconv (PR #5775).
 const git = (dir, args, extra = {}) => execFileSync('git', hardenLaneGitArgs(args), {
   cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, ...extra,
-  env: laneGitHardeningEnv(extra.env ?? process.env),
+  env: laneGitHardeningEnv(extra.env ?? scrubGitLocationEnv(process.env)),
 });
+
+const kept = (dir, why) => new Error(`lane salvage refused: ${why} of ${dir} — nothing saved, nothing reset, the work stays`);
+
+// Every argv below is written out, so that a source scan can read which git command it is, and every call names its
+// output limit, so that a source scan can see it.
+const READ_MAX = 16 * 1024 * 1024;
+const readIn = (dir, extra = {}) => ({
+  cwd: dir, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: GIT_TIMEOUT_MS,
+  env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), ...extra,
+});
+
+/** `readIn` for a call that reads work tree files and can run before the lane's settings are cleaned. */
+const readWithoutOwnFilters = (dir, extra) => {
+  const read = readIn(dir, extra);
+  return { ...read, env: laneEnvWithoutOwnFilters(dir, read.env) };
+};
+
+/** Throw when the listed entries (`<mode> … \t<path>`) hold a gitlink with something in its folder. A path in
+ *  `carried` is a nested repository the save copies whole. */
+function refuseGitlinks(dir, listing, carried = []) {
+  for (const entry of listing.split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const path = entry.slice(entry.indexOf('\t') + 1);
+    if (carried.includes(path)) continue;
+    let inside = [];
+    try { inside = readdirSync(join(dir, path)); } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; }
+    if (inside.length) throw kept(dir, 'a nested repository is held as a gitlink, which a save does not carry, in the work tree');
+  }
+}
+
+/** Throw when `dir` cannot be saved whole: its settings (local or worktree scope, includes followed) name a filter or
+ *  hook program, its work tree is another folder, or its index holds a gitlink. Messages carry no setting name or
+ *  value. A caller that cleans settings does so before it calls the save. */
+function refuseUnsavable(dir) {
+  const read = readIn(dir);
+  // The words of LANE_CONFIG_LIST_ARGS.
+  const listing = execFileSync('git', ['config', '--show-scope', '--list', '--includes', '-z'], { ...read, maxBuffer: READ_MAX });
+  if (laneFilterDrivers(listing).length) throw kept(dir, 'the git settings name a filter program in the clone');
+  if (riskyLaneConfig(listing).some((key) => /^hook\./i.test(key))) throw kept(dir, 'the git settings name a hook program in the clone');
+  const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { ...read, maxBuffer: READ_MAX }).replace(/\n$/, '');
+  if (realpathSync(top) !== realpathSync(dir)) throw kept(dir, 'the work tree is another folder than the clone');
+  refuseGitlinks(dir, execFileSync('git', ['ls-files', '--stage', '-z'], { ...read, maxBuffer: READ_MAX }));
+}
+
+/** A path as a message shows it: bounded, with control characters escaped. */
+const shown = (path) => JSON.stringify(String(path).slice(0, 200));
+
+/** What is at `path` under `dir`, or `null`. */
+function onDisk(dir, path) {
+  try { return lstatSync(join(dir, path)); } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; }
+  return null;
+}
+
+/** Is a folder on the way to `path` a link? Git does not look behind one. Ask only for a path that is on disk. */
+const behindLink = (dir, path) => realpathSync(dirname(join(dir, path))) !== join(realpathSync(dir), dirname(path));
+
+/** The paths among `entries` (`{path, mode, sha}`, from the index) whose file on disk is not what the index holds:
+ *  missing, behind a linked folder (unless `throughLinks`), of another kind, or with other content. Gitlinks are left
+ *  to `refuseGitlinks`. */
+function notAsIndexed(dir, entries, { throughLinks = false } = {}) {
+  const differs = new Set();
+  const asked = [];
+  for (const { path, mode, sha } of entries) {
+    if (mode === '160000') continue;
+    const st = onDisk(dir, path);
+    if (!st || (!throughLinks && behindLink(dir, path)) || (mode === '120000') !== st.isSymbolicLink()) differs.add(path);
+    else if (st.isSymbolicLink()) {
+      const found = execFileSync('git', ['hash-object', '--stdin'], { ...readIn(dir, { input: readlinkSync(join(dir, path)) }), maxBuffer: READ_MAX }).trim();
+      if (found !== sha) differs.add(path);
+    // Names are given to git one to a line. A name with a line break, or one that starts with a quote mark, is not
+    // asked about and counts as differing.
+    } else if (!st.isFile() || (mode === '100755') !== Boolean(st.mode & 0o100) || /[\r\n]|^"/.test(path)) differs.add(path);
+    else asked.push({ path, sha });
+  }
+  if (asked.length) {
+    const found = execFileSync('git', ['hash-object', '--stdin-paths'],
+      { ...readWithoutOwnFilters(dir, { input: asked.map((e) => `${e.path}\n`).join('') }), maxBuffer: READ_MAX }).split('\n');
+    asked.forEach(({ path, sha }, i) => { if (found[i] !== sha) differs.add(path); });
+  }
+  return [...differs];
+}
+
+/** The paths whose staged content is not on disk. Read from the index and HEAD, not from the status letters. */
+function indexOnlyPaths(dir) {
+  const fields = execFileSync('git', ['diff-index', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--ita-invisible-in-index', '--diff-filter=du', 'HEAD'],
+    { ...readIn(dir), maxBuffer: READ_MAX }).split('\0');
+  const staged = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, mode, , sha] = fields[i].split(' ');
+    staged.push({ path: fields[i + 1], mode, sha });
+  }
+  return notAsIndexed(dir, staged);
+}
+
+/** The index entries of `dir` by path. */
+function indexEntries(dir) {
+  return new Map(execFileSync('git', ['ls-files', '--stage', '-z'], { ...readIn(dir), maxBuffer: READ_MAX })
+    .split('\0').filter(Boolean).map((entry) => {
+      const [mode, sha] = entry.split(' ');
+      return [entry.slice(entry.indexOf('\t') + 1), { mode, sha }];
+    }));
+}
+
+/** A file that git lists as deleted and that is still reached through a linked folder is not in the saved tree: it may
+ *  only be there as the index holds it. */
+function refuseEditsBehindLinks(dir, entries) {
+  const reached = entries.filter((e) => e.code[1] === 'D' && onDisk(dir, e.path) && behindLink(dir, e.path));
+  if (!reached.length) return;
+  const held = indexEntries(dir);
+  const [path] = notAsIndexed(dir, reached.map((e) => ({ path: e.path, ...held.get(e.path) })), { throughLinks: true });
+  if (path !== undefined) throw kept(dir, `a file behind a linked folder differs from the index, ${shown(path)},`);
+}
+
+/** The files that `git status` does not report (index flag assume-unchanged or skip-worktree) and that differ from
+ *  the index. A flagged entry with no file on disk has no content of its own, as in a sparse checkout. */
+function hiddenEdits(dir) {
+  const flagged = execFileSync('git', ['ls-files', '-v', '-z'], { ...readIn(dir), maxBuffer: READ_MAX })
+    .split('\0').filter((entry) => /^([a-z]|S) /.test(entry)).map((entry) => entry.slice(2));
+  if (!flagged.length) return [];
+  const held = indexEntries(dir);
+  return notAsIndexed(dir, flagged.filter((path) => onDisk(dir, path))
+    .map((path) => ({ path, ...held.get(path) })));
+}
+
+function refuseHiddenEdits(dir) {
+  const [path] = hiddenEdits(dir);
+  if (path !== undefined) throw kept(dir, `a file that git status hides (assume-unchanged or skip-worktree) differs from the index, ${shown(path)},`);
+}
+
+/** The paths whose content the file on disk does not show: a hidden edit, or content that is only in the index. */
+export function contentNotOnDisk(dir) {
+  return [...hiddenEdits(dir), ...indexOnlyPaths(dir)];
+}
+
+/** What git keeps in a git folder while an operation is stopped part way. */
+const OPERATION_STATE = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'sequencer'];
+const operationIn = (gitDir) => OPERATION_STATE.find((name) => existsSync(join(gitDir, name)));
+
+/** Does the index of the worktree git folder `data` hold anything its HEAD does not? Asked when the worktree folder
+ *  is gone. Where HEAD cannot be read, each entry must be in the tree of `branchRef`. */
+function stagedInGitDir(dir, data, branchRef) {
+  const env = laneGitHardeningEnv({ ...scrubGitLocationEnv(process.env), GIT_DIR: data });
+  const read = readIn(dir, { env });
+  try {
+    return execFileSync('git', ['diff-index', '--cached', '--name-only', '-z', '--diff-filter=d', 'HEAD'], { ...read, maxBuffer: READ_MAX }) !== '';
+  } catch {
+    const held = execFileSync('git', ['rev-list', '--no-walk', '--objects', '--stdin'], { ...readIn(dir, { env, input: `${branchRef}\n` }), maxBuffer: READ_MAX });
+    const known = new Set(held.split('\n').map((line) => line.split(' ')[0]));
+    return execFileSync('git', ['ls-files', '--stage', '-z'], { ...read, maxBuffer: READ_MAX })
+      .split('\0').filter(Boolean).some((entry) => !known.has(entry.split(' ')[1]));
+  }
+}
+
+/** The git folder of each worktree the clone registers, with the `.git` file it names. */
+function worktreeGitDirs(dir) {
+  const common = realpathSync(resolve(dir, execFileSync('git', ['rev-parse', '--git-common-dir'], { ...readIn(dir), maxBuffer: READ_MAX }).trim()));
+  const root = join(common, 'worktrees');
+  let names = [];
+  try { names = readdirSync(root); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  return names.map((name) => {
+    const data = join(root, name);
+    let dotGit = null;
+    try { dotGit = resolve(data, readFileSync(join(data, 'gitdir'), 'utf8').trim()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    return { data, dotGit };
+  });
+}
+
+/** The most folders a search for repositories reads. A lane holds a few hundred outside `node_modules`. */
+const SEARCH_MAX_FOLDERS = 200_000;
+
+/** Every folder under `root` (itself left out) that holds a repository: a `.git` entry, or the shape of a bare one.
+ *  `.git` and `node_modules` folders are not entered, and links are not followed. A folder that cannot be read, or
+ *  more folders than the limit, throws. */
+export function findRepositories(root, maxFolders = SEARCH_MAX_FOLDERS) {
+  const found = [];
+  const stack = [root];
+  let read = 0;
+  while (stack.length) {
+    const folder = stack.pop();
+    if (++read > maxFolders) throw kept(root, `more than ${maxFolders} folders, so it cannot be searched for repositories,`);
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch (e) {
+      if (e.code === 'ENOENT') continue;
+      throw kept(root, `a folder cannot be read (${shown(relative(root, folder))}), so it cannot be searched for repositories,`);
+    }
+    const has = (name, ...kinds) => entries.some((e) => e.name === name && kinds.some((kind) => e[kind]()));
+    if (folder !== root) {
+      if (entries.some((e) => e.name === '.git')) found.push(folder);
+      else if (has('HEAD', 'isFile', 'isSymbolicLink') && has('objects', 'isDirectory', 'isSymbolicLink') && has('refs', 'isDirectory', 'isSymbolicLink')) {
+        found.push(folder);
+        continue;
+      }
+    }
+    for (const e of entries) if (e.isDirectory() && e.name !== '.git' && e.name !== 'node_modules') stack.push(join(folder, e.name));
+  }
+  return found;
+}
+
+const isIn = (path, base) => path === base || path.startsWith(base + sep);
+
+/** Does the copy of `folder`'s tree hold its git data too? `copied` are the folders copied whole. */
+function dataInCopies(folder, copied) {
+  const dotGit = join(folder, '.git');
+  const st = lstatSync(dotGit, { throwIfNoEntry: false });
+  let target = st ? dotGit : folder; // without `.git` it is a bare repository
+  if (st && !st.isDirectory()) {
+    try { target = nestedGitdir(folder).dir; } catch (e) {
+      return e.code === 'ENOENT'; // a pointer to a folder that is gone: there is nothing more to copy
+    }
+  }
+  const inCopy = (path) => copied.some((base) => isIn(path, base));
+  const objects = join(target, 'objects');
+  if (existsSync(join(objects, 'info', 'alternates'))) return false;
+  // A linked object folder is copied as a link: what it points at must be in a copy too.
+  if (lstatSync(objects, { throwIfNoEntry: false })?.isSymbolicLink() && !(existsSync(objects) && inCopy(realpathSync(objects)))) return false;
+  return inCopy(target);
+}
+
+/** Is `folder` a worktree of the clone whose commit `origin` holds, with no operation stopped part way and no content
+ *  of its own: its files are as committed, or deleted? An ignored `node_modules` is not content. */
+function savedElsewhere(dir, folder) {
+  const read = readIn(dir);
+  const common = realpathSync(resolve(dir, execFileSync('git', ['rev-parse', '--git-common-dir'], { ...read, maxBuffer: READ_MAX }).trim()));
+  let data;
+  try {
+    if (!lstatSync(join(folder, '.git')).isFile()) return false;
+    data = nestedGitdir(folder).dir;
+    if (!data.startsWith(join(common, 'worktrees') + sep)) return false;
+    if (realpathSync(resolve(data, readFileSync(join(data, 'gitdir'), 'utf8').trim())) !== realpathSync(join(folder, '.git'))) return false;
+  } catch { return false; }
+  if (operationIn(data)) return false;
+  refuseUnsavable(folder);
+  refuseHiddenEdits(folder);
+  const there = readIn(folder);
+  if (wholeCount(execFileSync('git', ['rev-list', '--count', 'HEAD', '--not', '--remotes=origin'], { ...there, maxBuffer: READ_MAX }))) return false;
+  return execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--no-renames'], { ...there, maxBuffer: READ_MAX })
+    .split('\0').filter(Boolean)
+    .every((entry) => /^( D|D ) /.test(entry) || (entry.startsWith('!! ') && entry.slice(3).replace(/\/$/, '').split('/').pop() === 'node_modules'));
+}
+
+/** Throw when the clone holds a repository (a worktree of its own included) that the save does not carry and that is
+ *  not proven saved elsewhere. `saved` are the folders the save snapshots, `nested` and `litter` what it copies. */
+function refuseUncarriedRepositories(dir, { saved, nested, litter, branchRef }) {
+  const root = realpathSync(dir);
+  // Paths built from the clone's own name and from its real name must compare equal.
+  const real = (path) => (isIn(path, resolve(dir)) ? root + path.slice(resolve(dir).length) : path);
+  const whole = new Set(nested.map(real));
+  const copied = [...whole, ...litter.map(real)];
+  const done = new Set(saved.map(real));
+  const registered = execFileSync('git', ['worktree', 'list', '--porcelain'], { ...readIn(dir), maxBuffer: READ_MAX }).split('\n\n').map((block) => ({
+    path: /^worktree (.+)$/m.exec(block)?.[1], head: /^HEAD ([0-9a-f]+)$/m.exec(block)?.[1],
+  })).filter((w) => w.path && w.path !== root && isIn(w.path, root) && !isIn(w.path, join(root, '.claude', 'worktrees')));
+  const refuse = (path) => kept(dir, `a repository the save does not carry, ${shown(relative(root, path))}, holds work that is not proven saved elsewhere,`);
+  // A worktree's git folder holds its index and the state of a stopped operation; neither is in the save.
+  for (const { data, dotGit } of worktreeGitDirs(dir)) {
+    const gone = !dotGit || !existsSync(dotGit);
+    const inside = Boolean(dotGit) && isIn(real(dotGit), root);
+    if (((gone || inside) && operationIn(data)) || (gone && stagedInGitDir(dir, data, branchRef))) throw refuse(dotGit ? dirname(dotGit) : data);
+  }
+  for (const w of registered) {
+    if (existsSync(w.path) || !w.head) continue;
+    // A registered worktree whose folder is gone: its commit must be on origin.
+    const alone = execFileSync('git', ['rev-list', '--count', '--stdin', '--not', '--remotes=origin'], { ...readIn(dir, { input: `${w.head}\n` }), maxBuffer: READ_MAX });
+    if (wholeCount(alone)) throw refuse(w.path);
+  }
+  const found = new Set([...findRepositories(root), ...registered.map((w) => w.path).filter((p) => existsSync(p))]);
+  for (const folder of found) {
+    if (done.has(folder) || whole.has(folder)) continue; // writeSave copies a nested repository with its git data, or throws
+    if (copied.some((base) => isIn(folder, base)) && dataInCopies(folder, copied)) continue;
+    if (!savedElsewhere(dir, folder)) throw refuse(folder);
+  }
+}
+
+/** SAVED is only said when every changed file's content is in the store. A commit names a nested repository's commit,
+ *  not its files. So each gitlink in the commits to be saved must lie in a repository copied whole (`nested`, the
+ *  folders) that holds that commit. */
+function refuseUncarriedHistory(dir, shas, nested) {
+  if (!shas.length) return;
+  const log = execFileSync('git', ['log', '--raw', '-z', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-m', '--format=', '--stdin', '--not', '--remotes=origin'],
+    { ...readIn(dir, { input: `${shas.join('\n')}\n` }), maxBuffer: READ_MAX });
+  // NUL-delimited, so a path is read as it is: a change line, then its path.
+  const fields = log.split('\0');
+  for (let i = 0; i < fields.length - 1; i++) {
+    const change = /:\d{6} 160000 [0-9a-f]+ ([0-9a-f]+) [A-Z]$/.exec(fields[i]);
+    if (!change) continue;
+    const [, sha] = change;
+    const path = fields[i + 1];
+    const held = nested.some((n) => n.path === path
+      && / commit \d+/.test(execFileSync('git', ['cat-file', '--batch-check'], { ...readIn(n.folder, { input: `${sha}\n` }), maxBuffer: READ_MAX })));
+    if (!held) throw kept(dir, 'unpushed commits name a nested repository commit that a save does not carry, in the history');
+  }
+}
+
+/** A folder of the save store: made or narrowed to the owner only. */
+function privateDir(path) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  chmodSync(path, 0o700);
+}
 
 /** Every live process's cwd, via one `lsof` call. `null` when lsof is unavailable (callers treat as unknown ⇒ not eligible). */
 export function readLiveCwds({ exec = execFileSync } = {}) {
@@ -205,20 +503,22 @@ export function readLiveCwds({ exec = execFileSync } = {}) {
   }
 }
 
-/** Porcelain paths (NUL-safe), `-uall`, split into tracked-changed and untracked, worktree litter excluded. */
-function dirtyPaths(dir) {
-  const raw = git(dir, ['status', '--porcelain=v1', '-z', '-uall']);
+/** Porcelain entries (NUL-safe), `-uall`: tracked-changed and untracked, worktree litter excluded. */
+function statusEntries(dir) {
+  const raw = execFileSync('git', ['status', '--porcelain=v1', '-z', '-uall'], { ...readWithoutOwnFilters(dir), maxBuffer: 256 * 1024 * 1024 });
   const entries = raw.split('\0').filter(Boolean);
-  const paths = [];
+  const out = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     const code = e.slice(0, 2);
-    const p = e.slice(3);
-    if (code[0] === 'R' || code[0] === 'C') i++; // rename/copy: next entry is the source path
-    if (!isWorktreeLitterPath(p)) paths.push(p);
+    const path = e.slice(3);
+    if (/[RC]/.test(code)) i++; // rename/copy, in either column: the next entry is the source path
+    if (!isWorktreeLitterPath(path)) out.push({ code, path });
   }
-  return paths;
+  return out;
 }
+
+const dirtyPaths = (dir) => statusEntries(dir).map((e) => e.path);
 
 /** Registered worktrees physically under `<dir>/.claude/worktrees/`. */
 export function listLitterWorktrees(dir) {
@@ -357,7 +657,9 @@ export function newestContentMtimeMs(dir) {
     bump(statMtime(join(gitDir, 'logs', 'HEAD')));
   };
   scan(dir);
-  for (const w of listLitterWorktrees(dir)) { try { scan(w.path); } catch { /* broken worktree — its salvage will say so */ } }
+  for (const w of listLitterWorktrees(dir)) {
+    try { scan(w.path); } catch { /* broken worktree — its salvage will say so */ }
+  }
   const litterNewest = newestLitterMtimeMs(listUnregisteredWorktreeLitter(dir));
   if (litterNewest !== null && (newest === null || litterNewest > newest)) newest = litterNewest;
   return newest;
@@ -401,7 +703,8 @@ export function laneLivenessGate({
   const liveOwner = liveAgentInLane(agents, dir, leaseSessionIds(lease));
   const livePids = pidsWithCwdIn(cwds, dir);
   let newestMtimeMs = null;
-  try { newestMtimeMs = newestContentMtimeMs(dir); } catch { newestMtimeMs = nowMs; }
+  try { newestMtimeMs = newestContentMtimeMs(dir); }
+  catch { newestMtimeMs = nowMs; }
   return salvageEligibility({ leased: false, liveOwner, livePids, newestMtimeMs, nowMs, quietMs });
 }
 
@@ -416,13 +719,25 @@ function wholeCount(output) {
 /**
  * Snapshot ONE working tree (lane or worktree) into refs WITHOUT touching its working tree or real index: a
  * throwaway index gets HEAD + every tracked change + every untracked (non-ignored) file, written as a `wip`
- * commit whose parent is HEAD. Untracked nested repositories are excluded and returned as `nestedRepos`
+ * commit whose parent is HEAD. Where the index holds content that the file on disk no longer has (staged, then
+ * changed or removed), the index is committed too and is the `wip` commit's second parent: `git show <wip>^2:<path>`
+ * reads it back. Untracked nested repositories are excluded and returned as `nestedRepos`
  * (relative paths) for the caller to copy verbatim, including their git metadata and ignored content.
  * Without `refs` nothing is written to the repository's refs (the caller names and writes them later).
  */
 export function snapshotWorkTree(dir, { refs, branchRef }) {
+  refuseUnsavable(dir);
+  refuseHiddenEdits(dir);
   const headSha = git(dir, ['rev-parse', 'HEAD']).trim();
-  const paths = dirtyPaths(dir);
+  const entries = statusEntries(dir);
+  // The save holds one version of each file, so the versions of an unresolved merge would be left out.
+  if (entries.some((e) => /^(DD|AU|UD|UA|DU|AA|UU)$/.test(e.code))) {
+    throw kept(dir, 'content that is only in the index cannot be put into the save (unmerged entries), in the work tree');
+  }
+  const paths = entries.map((e) => e.path);
+  refuseEditsBehindLinks(dir, entries);
+  const indexOnly = indexOnlyPaths(dir).length > 0;
+  let stagedSha = null;
   const nestedRepos = git(dir, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0')
     .filter((p) => p.endsWith('/') && !isWorktreeLitterPath(p))
     .map((p) => p.slice(0, -1))
@@ -430,23 +745,64 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
       try { lstatSync(join(dir, p, '.git')); return true; }
       catch (e) { if (e.code === 'ENOENT') return false; throw e; }
     });
+  refuseGitlinks(dir, execFileSync('git', ['ls-tree', '-r', '-z', 'HEAD'], { ...readIn(dir), maxBuffer: READ_MAX }), nestedRepos);
   let wipSha = null;
   let wipTree = null;
-  if (paths.length) {
+  if (paths.length || indexOnly) {
     const tmp = mkdtempSync(join(tmpdir(), 'lane-salvage-idx-'));
     try {
-      const env = { ...process.env, GIT_INDEX_FILE: join(tmp, 'index') };
+      const env = { ...scrubGitLocationEnv(process.env), GIT_INDEX_FILE: join(tmp, 'index') };
+      const temporary = readIn(dir, { env: laneGitHardeningEnv(env) });
+      const listed = () => execFileSync('git', ['ls-files', '--stage', '-z'], { ...temporary, maxBuffer: READ_MAX });
       git(dir, ['read-tree', 'HEAD'], { env });
+      refuseGitlinks(dir, listed(), nestedRepos);
+      // A changed file outside a sparse checkout is only added when named. Only files that are on disk are named:
+      // `--sparse` over the whole tree would take out every file the checkout leaves out.
+      const present = entries.filter((e) => e.code !== 'D ' && onDisk(dir, e.path)?.isDirectory() === false && !behindLink(dir, e.path));
+      if (present.length) {
+        execFileSync('git', ['add', '--sparse', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'],
+          { ...temporary, input: present.map((e) => `:(literal)${e.path}`).join('\0'), maxBuffer: READ_MAX });
+      }
       git(dir, ['add', '-A', '--', '.', `:(exclude)${WORKTREE_LITTER_PREFIX.slice(0, -1)}`,
         ...nestedRepos.map((p) => `:(exclude,literal)${p}`)], { env });
+      refuseGitlinks(dir, listed(), nestedRepos);
+      // A file added by hand although it is ignored is not picked up above.
+      const held = new Set(execFileSync('git', ['ls-files', '-z'], { ...temporary, maxBuffer: READ_MAX }).split('\0'));
+      const forced = execFileSync('git', ['diff-index', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', 'HEAD'], { ...readIn(dir), maxBuffer: READ_MAX })
+        .split('\0').filter((p) => p && !held.has(p) && !isWorktreeLitterPath(p) && lstatSync(join(dir, p), { throwIfNoEntry: false })?.isDirectory() === false);
+      if (forced.length) {
+        execFileSync('git', ['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'],
+          { ...temporary, input: forced.map((p) => `:(literal)${p}`).join('\0'), maxBuffer: READ_MAX });
+        // `add -f` can end well and still leave a path out, so look again.
+        const after = execFileSync('git', ['ls-files', '-z'], { ...temporary, maxBuffer: READ_MAX }).split('\0');
+        const names = new Set(after);
+        // On a disk that ignores case, git may list the very same file under its old spelling (`git mv readme README`).
+        const fileId = (p) => { const s = lstatSync(join(dir, p), { throwIfNoEntry: false }); return s ? `${s.dev}:${s.ino}` : null; };
+        const respelled = (p) => after.some((q) => q.toLowerCase() === p.toLowerCase() && fileId(q) === fileId(p));
+        if (forced.some((p) => !names.has(p) && !respelled(p))) throw kept(dir, 'a file added by hand cannot be put into the save, in the work tree');
+      }
+      // Any gitlink that differs from HEAD would be a "Subproject commit" line in the patch: never a success.
+      const changes = execFileSync('git', ['diff-index', '--cached', '--raw', '--no-renames', '--ignore-submodules=none', 'HEAD'], { ...temporary, maxBuffer: READ_MAX });
+      if (/^:(160000 \d{6}|\d{6} 160000) /m.test(changes)) throw kept(dir, 'the patch would name a nested repository commit instead of its files, in the work tree');
       wipTree = git(dir, ['write-tree'], { env }).trim();
-      wipSha = git(dir, ['-c', 'user.name=lane-salvage', '-c', 'user.email=lane-salvage@noreply.local',
-        'commit-tree', wipTree, '-p', headSha, '-m', `lane-salvage: uncommitted + untracked state of ${dir}`], { env }).trim();
+      const commit = (tree, parents, message) => git(dir, ['-c', 'user.name=lane-salvage', '-c', 'user.email=lane-salvage@noreply.local',
+        'commit-tree', tree, ...parents.flatMap((p) => ['-p', p]), '-m', `lane-salvage: ${message} of ${dir}`], { env }).trim();
+      if (indexOnly) {
+        // A copy of the real index: writing a tree from the index itself would rewrite it.
+        const copy = join(tmp, 'staged');
+        copyFileSync(resolve(dir, execFileSync('git', ['rev-parse', '--git-path', 'index'], { ...readIn(dir), maxBuffer: READ_MAX }).trim()), copy);
+        let tree;
+        const onCopy = readIn(dir, { env: laneGitHardeningEnv({ ...env, GIT_INDEX_FILE: copy }) });
+        try { tree = execFileSync('git', ['write-tree'], { ...onCopy, maxBuffer: READ_MAX }).trim(); }
+        catch { throw kept(dir, 'content that is only in the index cannot be put into the save (unmerged entries), in the work tree'); }
+        stagedSha = commit(tree, [headSha], 'staged state');
+      }
+      wipSha = commit(wipTree, stagedSha ? [headSha, stagedSha] : [headSha], 'uncommitted + untracked state');
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
   // No catch: an unknown count is never "nothing ahead" — that reported success with no bundle, then a reset.
   const aheadCount = wholeCount(git(dir, ['rev-list', '--count', `${branchRef}..${headSha}`]));
-  const snapshot = { dir, headSha, wipSha, wipTree, aheadCount, dirtyCount: paths.length, refs: null, nestedRepos };
+  const snapshot = { dir, headSha, wipSha, wipTree, stagedSha, aheadCount, dirtyCount: paths.length, refs: null, nestedRepos };
   if (refs) writeSnapshotRefs(dir, snapshot, refs);
   return snapshot;
 }
@@ -487,11 +843,12 @@ function copyLitterTreeSync(src, dest) {
   const st = lstatSync(src);
   if (st.isSymbolicLink()) { symlinkSync(readlinkSync(src), dest); return; }
   if (st.isDirectory()) {
-    mkdirSync(dest, { recursive: true });
+    privateDir(dest);
     for (const name of readdirSync(src)) copyLitterTreeSync(join(src, name), join(dest, name));
     return;
   }
   copyFileSync(src, dest, fsConstants.COPYFILE_EXCL);
+  chmodSync(dest, st.mode & 0o100 ? 0o700 : 0o600);
 }
 
 /**
@@ -540,7 +897,7 @@ function nestedGitdir(repoDir) {
  * `objects/info/alternates` (`git clone --shared|--reference`) keeps them in ANOTHER repo that is not copied, so
  * the salvage would be incomplete — THROW rather than report a salvage that cannot restore the work.
  */
-export function nestedGitMeta(repoDir) {
+export function nestedGitMeta(repoDir, { within = repoDir } = {}) {
   const g = nestedGitdir(repoDir);
   const guardAlternates = (d) => {
     if (existsSync(join(d, 'objects', 'info', 'alternates'))) throw new Error(`nested repo ${repoDir}: ${d} borrows objects via objects/info/alternates — not salvaging`);
@@ -550,9 +907,15 @@ export function nestedGitMeta(repoDir) {
   const cf = join(g.dir, 'commondir');
   if (existsSync(cf)) {
     commondir = realpathSync(resolve(g.dir, readFileSync(cf, 'utf8').trim()));
-    if (!statSync(commondir).isDirectory()) throw new Error(`nested repo ${repoDir}: commondir ${commondir} is not a directory — not salvaging`);
+    // Held to the shape of a gitdir, and inside the lane: it is copied whole.
+    const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+    if (!(existsSync(join(commondir, 'HEAD')) && isDir(join(commondir, 'objects')) && isDir(join(commondir, 'refs')))) {
+      throw new Error(`nested repo ${repoDir}: commondir does not look like a git directory — not salvaging`);
+    }
+    if (!commondir.startsWith(realpathSync(within) + sep)) throw new Error(`nested repo ${repoDir}: commondir is outside the lane — not salvaging`);
     guardAlternates(commondir);
   }
+  if (g.external && !g.dir.startsWith(realpathSync(within) + sep)) throw new Error(`nested repo ${repoDir}: gitdir is outside the lane — not salvaging`);
   return { gitdir: g.external ? g.dir : null, inTreeRel: g.external ? null : g.rel, commondir };
 }
 
@@ -584,7 +947,7 @@ function fileSha256(path) {
 
 /** git writes the patch straight into the new file: no size limit here, a non-zero exit throws, then flush. */
 function writePatch(dir, path, from, to) {
-  const fd = openSync(path, 'wx');
+  const fd = openSync(path, 'wx', 0o600);
   try {
     if (to) git(dir, ['diff', '--binary', from, to], { stdio: ['ignore', fd, 'pipe'] });
     fsyncSync(fd);
@@ -593,11 +956,12 @@ function writePatch(dir, path, from, to) {
 
 /** The run's own folder: `mkdir` must NOT find it there, so a second run in the same second takes the next stamp. */
 function claimOutDir(poolDir, now) {
-  mkdirSync(poolDir, { recursive: true });
+  privateDir(dirname(poolDir));
+  privateDir(poolDir);
   for (let i = 0; i < 600; i++) {
     const stamp = salvageStamp(new Date(now.getTime() + i * 1000));
     const outDir = join(poolDir, stamp);
-    try { mkdirSync(outDir); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+    try { mkdirSync(outDir, { mode: 0o700 }); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
     return { stamp, outDir };
   }
   throw new Error(`no free salvage folder under ${poolDir}`);
@@ -689,6 +1053,14 @@ function isCompleteSave(row, { dir, lane, salvageRoot, pool, snapshots, bundled,
   return true;
 }
 
+/** An earlier save may have been written while the store was open to other accounts: narrow the store, the save's
+ *  folder and the files its row names, all of which `isCompleteSave` has just looked at. */
+function narrowSave(row, salvageRoot, pool) {
+  for (const folder of [salvageRoot, join(salvageRoot, pool), row.outDir]) privateDir(folder);
+  const files = row.patches.flatMap((patch) => [patch, patch.replace(/\.uncommitted\.patch$/, '.unpushed.txt')]);
+  for (const file of [salvageIndexPath(salvageRoot), row.bundle, ...files].filter(Boolean)) chmodSync(file, 0o600);
+}
+
 /** The newest index row of this pool and lane that already holds this content completely, or `null`. */
 function findCompleteSave({ salvageRoot, pool, lane, now, ...found }) {
   let lines;
@@ -708,10 +1080,27 @@ function findCompleteSave({ salvageRoot, pool, lane, now, ...found }) {
       if (row.landed !== false || landed.has(row.stamp) || row.expired || row.head !== found.snapshots[0].headSha) continue;
       const age = now.getTime() - Date.parse(row.ts);
       if (!(age >= 0 && age < SALVAGE_REUSE_MAX_AGE_MS)) continue;
-      if (isCompleteSave(row, { ...found, salvageRoot, pool, lane })) return row;
+      if (!isCompleteSave(row, { ...found, salvageRoot, pool, lane })) continue;
+      narrowSave(row, salvageRoot, pool);
+      return row;
     } catch { /* any doubt: this row proves nothing */ }
   }
   return null;
+}
+
+/** Name, size and time of everything under `paths` (not `.git`): the content a save copies as it is, which no git
+ *  tree names. */
+function copiedContentStamp(paths) {
+  const hash = createHash('sha256');
+  const visit = (path) => {
+    let st; let names = [];
+    try { st = lstatSync(path); if (st.isDirectory()) names = readdirSync(path).sort(); }
+    catch { hash.update(`${path}\0unreadable\0`); return; }
+    hash.update(st.isDirectory() ? `${path}\0` : `${path}\0${st.size}\0${st.mtimeMs}\0`);
+    for (const name of names) if (name !== '.git') visit(join(path, name));
+  };
+  paths.forEach(visit);
+  return hash.digest('hex');
 }
 
 /** Journal a failed save ONCE per lane, failure and content (stamps, shas and temp names change every pass). */
@@ -741,16 +1130,18 @@ function tellSalvageFailure(dir, content, error) {
  * @returns {{stamp:string, outDir:string, bundle:(string|null), refs:string[], snapshots:object[], worktrees:object[], litter:object[]}}
  */
 export function salvageLane(options) {
-  const found = { content: null };
+  const found = { content: null, copied: [] };
   try { return saveLane(options, found); }
   catch (error) {
-    try { tellSalvageFailure(options.dir, found.content, error); } catch { /* the first error is the one thrown */ }
+    try { tellSalvageFailure(options.dir, [found.content, copiedContentStamp(found.copied)], error); } catch { /* the first error is the one thrown */ }
     throw error;
   }
 }
 
 function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot(), now = new Date(), reason = '', meta = {}, includeLocalBranches = false }, found) {
+  refuseUnsavable(dir);
   const worktrees = listLitterWorktrees(dir);
+  for (const w of worktrees) if (existsSync(w.path)) refuseUnsavable(w.path);
   const litter = listUnregisteredWorktreeLitter(dir);
   const snapshots = [snapshotWorkTree(dir, { branchRef })];
   for (const w of worktrees) {
@@ -783,20 +1174,30 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
     for (const line of git(dir, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/stash']).split('\n').filter(Boolean)) {
       const [sha, ref] = line.split(' ');
       // No catch: the clone is deleted after this save, so a failed query must never read as "nothing unique".
-      const unique = wholeCount(git(dir, ['rev-list', '--count', sha, '--not', '--remotes']));
+      const unique = wholeCount(git(dir, ['rev-list', '--count', sha, '--not', '--remotes=origin']));
       if (!unique || bundled.some((r) => r.sha === sha)) continue;
       const local = { suffix: `-ref-${salvageSlug(ref.replace(/^refs\//, ''))}`, sha };
       localRefs.push(local);
       bundled.push(local);
     }
   }
+  refuseUncarriedHistory(dir, [...bundled.map((b) => b.sha)],
+    snapshots.flatMap((s) => s.nestedRepos.map((path) => ({ path, folder: join(s.dir, path) }))));
+  refuseUncarriedRepositories(dir, {
+    saved: [dir, ...worktrees.map((w) => w.path)],
+    nested: snapshots.flatMap((s) => s.nestedRepos.map((path) => join(s.dir, path))),
+    litter: litter.map((i) => i.path),
+    branchRef,
+  });
   found.content = [snapshots.map((s) => [s.worktree ?? null, s.headSha, s.wipTree]), localRefs.map((r) => r.sha), litter.map((i) => i.rel)];
+  found.copied = [...litter.map((i) => i.path), ...snapshots.flatMap((s) => s.nestedRepos.map((p) => join(s.dir, p)))];
   for (const s of snapshots) s.unpushed = s.aheadCount ? git(dir, ['log', '--oneline', `${branchRef}..${s.headSha}`]) : '';
   let branch = null;
   try { branch = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(); } catch { branch = null; }
   const worktreeBranches = worktrees.filter((w) => existsSync(w.path)).map((w) => { try { return git(w.path, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(); } catch { return null; } }).filter(Boolean);
   const owned = { ...meta, worktreeBranches: [...(meta.worktreeBranches || []), ...worktreeBranches] };
-  if (!litter.length && snapshots.every((s) => !s.nestedRepos.length)) {
+  // An earlier save is compared by its trees, which do not show what was only in the index.
+  if (!litter.length && snapshots.every((s) => !s.nestedRepos.length && !s.stagedSha)) {
     const who = buildSalvageRecord({ now, branch, meta: owned, refs: [], snapshots: [] });
     const saved = findCompleteSave({ dir, salvageRoot, pool, lane, now, snapshots, bundled, branchRef, who });
     if (saved) return { ...saved, worktrees };
@@ -823,12 +1224,13 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
     // Keep the lane-relative layout for worktree content too, avoiding collisions with the main tree.
     const rel = s.worktree ? join(WORKTREE_LITTER_PREFIX, s.worktree, p) : p;
     const dest = join(`${prefix}.nested-repos`, rel);
-    mkdirSync(dirname(dest), { recursive: true });
+    privateDir(`${prefix}.nested-repos`);
+    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
     const src = join(s.dir, p);
     // A `.git` pointer file leads OUTSIDE the tree (e.g. <clone>/.git/nested-db): the verbatim copy alone would
     // keep only the pointer and lose every staged object once the stray clone is deleted. Resolve it BEFORE any
     // copy so an unresolvable pointer aborts the salvage with nothing half-written for this repo.
-    const { gitdir, inTreeRel, commondir } = nestedGitMeta(src);
+    const { gitdir, inTreeRel, commondir } = nestedGitMeta(src, { within: dir });
     copyLitterTreeSync(src, dest);
     const out = { rel, dest };
     if (gitdir) { out.gitdir = `${dest}.gitdir`; copyLitterTreeSync(gitdir, out.gitdir); }
@@ -838,7 +1240,9 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
       out.commondir = `${dest}.commondir`;
       copyLitterTreeSync(commondir, out.commondir);
       const gitdirCopy = out.gitdir || join(dest, inTreeRel);
-      writeFileSync(join(gitdirCopy, 'commondir'), `${out.commondir}\n`);
+      // The copied entry may be a link: remove it, then write a new file.
+      rmSync(join(gitdirCopy, 'commondir'), { force: true });
+      writeFileSync(join(gitdirCopy, 'commondir'), `${out.commondir}\n`, { flag: 'wx', mode: 0o600 });
     }
     return out;
   }));
@@ -854,7 +1258,8 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
   const litterDestRoot = `${prefix}.wt-litter`;
   const litterCopies = litter.map((item) => {
     const dest = join(litterDestRoot, item.rel);
-    mkdirSync(dirname(dest), { recursive: true });
+    privateDir(litterDestRoot);
+    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
     copyLitterTreeSync(item.path, dest);
     return { rel: item.rel, dest };
   });
@@ -862,6 +1267,7 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
   if (bundleRefs.length) {
     bundle = `${prefix}.bundle`;
     git(dir, ['bundle', 'create', bundle, ...bundleRefs.map((r) => r.ref), '--not', branchRef]);
+    chmodSync(bundle, 0o600);
     git(dir, ['bundle', 'verify', bundle]);
     const heads = git(dir, ['bundle', 'list-heads', bundle]);
     for (const r of bundleRefs) {
@@ -871,7 +1277,7 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
   const patches = snapshots.map((s) => {
     const p = s.worktree ? `${prefix}.wt-${salvageSlug(s.worktree)}` : prefix;
     writePatch(dir, `${p}.uncommitted.patch`, s.headSha, s.wipSha);
-    writeFileSync(`${p}.unpushed.txt`, s.unpushed);
+    writeFileSync(`${p}.unpushed.txt`, s.unpushed, { mode: 0o600 });
     return `${p}.uncommitted.patch`;
   });
   const changedFiles = new Set();
@@ -892,6 +1298,7 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
     litter: litterCopies,
   });
   record.nestedRepos = nestedCopies;
+  if (snapshots.some((s) => s.stagedSha)) record.stagedContent = true;
   record.patchSha256 = patches.map(fileSha256);
   record.bundleSha256 = bundle ? fileSha256(bundle) : null;
   record.unpushedSha256 = snapshots.map((s) => textSha256(s.unpushed));
@@ -961,10 +1368,11 @@ function endsMidLine(path) {
 /** Appends under the same lock as the rewrite (`salvage-index.mjs#updateSalvageIndex`), so a rewrite can never
  *  drop the new row. Throws when the lock cannot be taken: the caller keeps what it was about to remove. */
 export function appendSalvageIndex(salvageRoot, record) {
-  mkdirSync(salvageRoot, { recursive: true });
+  privateDir(salvageRoot);
   const path = salvageIndexPath(salvageRoot);
   withFileLock(`${path}.lock`, () => {
-    appendFileSync(path, `${endsMidLine(path) ? '\n' : ''}${JSON.stringify(record)}\n`);
+    appendFileSync(path, `${endsMidLine(path) ? '\n' : ''}${JSON.stringify(record)}\n`, { mode: 0o600 });
+    chmodSync(path, 0o600);
   }, { timeoutMs: SALVAGE_INDEX_LOCK_TIMEOUT_MS });
 }
 
