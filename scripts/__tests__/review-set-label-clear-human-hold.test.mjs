@@ -124,9 +124,9 @@ describe('clear-human CLI hold ceremony', () => {
   // at the round cap, on an accepted PR that carries no review:human. That command must work and must release it.
   describe('a red-team round-cap ruling on an accepted PR', () => {
     const bot = { author: { login: 'web-everything' } };
-    const result = { ...bot, createdAt: '2026-10-18T01:00:00Z', body: renderRedTeamComment({ pr: 7, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
+    const result = { ...bot, id: 'IC_first_result', createdAt: '2026-10-18T01:00:00Z', body: renderRedTeamComment({ pr: 7, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'two writers', category: 'edge-case', impactIfUnfixed: 'broken', file: 'a.mjs', line: 1, confirmedByRecheck: true }] }) };
-    const capped = { ...bot, createdAt: '2026-10-18T02:00:00Z', body: redTeamGateMarker(7, head, 'round-cap') };
+    const capped = { ...bot, id: 'IC_first_cap', createdAt: '2026-10-18T02:00:00Z', body: redTeamGateMarker(7, head, 'round-cap') };
     const pr = (comments, prLabels = labels) => ({ number: 7, headRefOid: head, labels: prLabels, comments });
     it('clears it through the advertised command, and the posted ruling releases the held break', () => {
       expect(redTeamRulingNeeded(pr([result, capped]))).not.toBeNull();
@@ -165,7 +165,7 @@ describe('clear-human CLI hold ceremony', () => {
 
     // `arrive(written, ledger)` answers whether the late record is in the thread, given what was written so far.
     // `state(written)` overrides a PR read (or throws); `post` runs before a comment is recorded.
-    function ceremony(prLabels, first, arrive = () => false, extra = late, { state = () => ({}), post = () => {}, swap = () => {}, actor = 'operator', reason = 'ruled', comments = null } = {}) {
+    function ceremony(prLabels, first, arrive = () => false, extra = late, { state = () => ({}), post = () => {}, swap = () => {}, swapped = () => {}, actor = 'operator', reason = 'ruled', comments = null } = {}) {
       const written = [];
       const posted = [];
       let live = [...prLabels];
@@ -177,7 +177,7 @@ describe('clear-human CLI hold ceremony', () => {
         readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
         readPrState: () => ({ state: 'OPEN', headRefOid: head, headRefName: 'lane/x', baseRefName: 'release', labels: [...live], comments: thread(), body: '', ...state(written) }),
         readComments: vi.fn(() => (comments ? comments() : thread())), readLabels: () => [...live],
-        setLabels: vi.fn((_r, _n, { add, remove = [] }) => { swap(); written.push('labels'); live = [...new Set([...live.filter(l => !remove.includes(l)), ...String(add).split(',')])]; }),
+        setLabels: vi.fn((_r, _n, { add, remove = [] }) => { swap(); written.push('labels'); live = [...new Set([...live.filter(l => !remove.includes(l)), ...String(add).split(',')])]; swapped(); }),
         postComment: vi.fn((_r, _n, body) => { post(); written.push(body); posted.push({ ...asRuling(body), id: `IC_posted_${posted.length}` }); }),
       };
       vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
@@ -328,6 +328,10 @@ describe('clear-human CLI hold ceremony', () => {
       bodies.push(['carried', `${buildVerdictCarriedMarker({ fromSha: 'b'.repeat(40), toSha: head, patchId: 'c'.repeat(40) })}\nThe verdict of the older head.`]);
       for (const [name, body] of bodies) expect([name, reports(body)]).toEqual([name, ['IC_new']]);
     });
+    it('leaves out a verdict carried to another head', () => {
+      const marker = buildVerdictCarriedMarker({ fromSha: head, toSha: 'b'.repeat(40), patchId: 'c'.repeat(40) });
+      expect(reports(`${marker}\nThe verdict of this head, carried on.`)).toEqual([]);
+    });
     it('leaves out a verdict that names another head, and counts a short name of this one', () => {
       expect(reports(`\u2705 review \u2014 accepted\n\n<!-- reviewed-sha: ${'b'.repeat(40)} -->`)).toEqual([]);
       expect(reports(`\u2705 review \u2014 accepted\n\n<!-- reviewed-sha: ${head.slice(0, 7)} -->`)).toEqual(['IC_new']);
@@ -393,10 +397,49 @@ describe('clear-human CLI hold ceremony', () => {
       expect(r.ledger.appendLedgerVerdict).not.toHaveBeenCalled();
       expect(r.ledger.appendApproval).not.toHaveBeenCalled();
     });
-    it('leaves the field out when the newest hold has no id', () => {
-      const r = ceremony(labels, [result(undefined, '2026-10-18T01:00:00Z'), cap(undefined, '2026-10-18T02:00:00Z')]);
-      expect(r.exitCode).toBe(0);
-      expect(r.provider.postComment.mock.calls[0][2]).not.toContain('cleared-seen');
+    function refusesUnnamed(id) {
+      const r = ceremony(swapFirst, [result('IC_result', '2026-10-18T01:00:00Z'), cap(id, '2026-10-18T02:00:00Z')]);
+      expect(r.exitCode).toBe(1);
+      expect(r.written).toEqual([]);
+      expect(r.ledger.appendLedgerVerdict).not.toHaveBeenCalled();
+      expect(r.ledger.appendApproval).not.toHaveBeenCalled();
+      expect(r.printed).toContain('no usable comment id');
+    }
+    it('refuses when the newest hold has no id', () => refusesUnnamed(undefined));
+    it('refuses when the newest hold has an id the field cannot hold', () => refusesUnnamed('IC cap'));
+
+    // The swap lands and then reports a failure.
+    function swapFails(restoreFails) {
+      let writes = 0;
+      const r = ceremony(swapFirst, seen, () => false, late, { swapped: () => { if (!writes++ || restoreFails) throw new Error('offline'); } });
+      expect(r.exitCode).toBe(1);
+      expect(r.provider.postComment).not.toHaveBeenCalled();
+      expect(r.printed).toContain('already recorded and still standing: the ledger verdict row, the approval row');
+      return r;
+    }
+    it('puts the hold back when the swap lands and reports a failure', () => {
+      const r = swapFails(false);
+      expect(r.live).toContain('review:human');
+      expect(r.printed).not.toContain('could NOT put back');
+    });
+    it('names the hold when that put-back reports a failure too', () => {
+      expect(swapFails(true).printed).toContain('could NOT put back review:human');
+    });
+    it('says the clearance comment may stand when posting it reports a failure', () => {
+      const r = ceremony(['review:human'], seen, () => false, late, { post: () => { throw new Error('offline'); } });
+      expect(r.printed).toContain('the clearance comment may have been posted all the same');
+      expect(r.printed).toContain('already recorded and still standing: the ledger verdict row, the approval row');
+    });
+    it('refuses when the first reading lacks a comment of the page, though later readings are whole', () => {
+      const page = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({ ...bot, id: `IC_note_${i}`, body: `note ${i}` }));
+      let reads = 0;
+      const r = ceremony(swapFirst, [], () => false, late, {
+        state: () => ({ comments: page }),
+        comments: () => (reads++ ? [...page, ...seen] : [...page.slice(1), { ...bot, id: 'IC_other', body: 'other' }, ...seen]),
+      });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.written).toEqual([]);
+      expect(r.provider.readComments).toHaveBeenCalledOnce();
     });
 
     function namesNew(extra) {

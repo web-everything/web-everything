@@ -103,6 +103,7 @@ import {
   REVIEW_HOLD_LABELS,
 } from './lib/review-escalation.mjs';
 import { CHANGES_HEAD } from './lib/review-head-index.mjs';
+import { parseVerdictCarriedMarker } from './lib/review-verdict-carried-marker.mjs';
 // #4140 — `decideRestampHumanClearance` names the carried clearance's actor from TRUSTED comments only, so a later
 // untrusted `cleared-human` marker cannot rename it (the other three parsers it reaches gate themselves).
 import { isTrustedMarkerAuthor, AUTOMATION_LOGINS } from './lib/marker-authorship.mjs';
@@ -389,8 +390,12 @@ export function newRulingsSince({ first, fresh, pr, headSha, ownBody = '' }) {
   const head = String(headSha).toLowerCase();
   const text = body => String(body).replace(/\r\n/g, '\n').trim();
   const isVerdict = body => {
-    if (!CHANGES_HEAD.test(body) && !/^(?:✅|🔁|📌) (?:human )?review — /.test(body)
-      && !/^<!-- review-verdict-carried /m.test(body)) return false;
+    if (!CHANGES_HEAD.test(body) && !/^(?:✅|🔁|📌) (?:human )?review — /.test(body)) {
+      if (!/^<!-- review-verdict-carried /m.test(body)) return false;
+      // A carried verdict is for the head its marker carries to; a marker that cannot be read counts.
+      const carried = parseVerdictCarriedMarker(body);
+      if (carried) return carried.toSha === head;
+    }
     const named = [...body.matchAll(/<!--\s*reviewed-sha:\s*([0-9a-f]{7,40})/gi)];
     return !named.length || named.some(([, sha]) => head.startsWith(sha.toLowerCase()));
   };
@@ -2068,9 +2073,13 @@ export function runReviewLabelCli({
     // accept that ends the chain, so post exactly that: a plain restamp, never a `cleared-human` record nobody proved.
     humanClearance = sourceId ? { ...humanClearance, sourceId } : null;
   }
-  // `none`: nothing was held when this was read, so it lifts no red-team hold. A record without an id: no field.
+  // `none`: nothing was held when this was read, so it lifts no red-team hold. A hold that cannot be named is not
+  // cleared: a record without the field would count for every hold.
   const newest = to === 'clear-human' ? redTeamHeadRecords(prComments, pr, headSha).filter(r => r.holds).at(-1) : null;
   const seenHold = to !== 'clear-human' ? null : newest ? newest.id : 'none';
+  if (to === 'clear-human' && !buildClearedSeenMarker(seenHold)) {
+    fail('clearance refused: the newest hold on this head has no usable comment id, so the record cannot name what it saw', 1);
+  }
   const commentBody = buildComment({
     to, actor, decision, headSha, reason: clearReason, reviewedDiff, clearerId, independence, humanClearance, seenHold,
   }) + renderReferralCarryRecord(referralCarry) + rearmBinding;
@@ -2346,6 +2355,15 @@ export function runReviewLabelCli({
   let preSwapLabels;
   let swapped = false;
   const stillStanding = () => (standing.length ? `; already recorded and still standing: ${standing.join(', ')}` : '');
+  // Adds back the holds a clearance's swap removes, whether or not that write reported success: adding a label that
+  // is still there is harmless. Answers what it could not do.
+  const putBackHolds = () => {
+    const holds = to === 'clear-human'
+      ? removals.filter(l => [...REVIEW_HOLD_LABELS, REVIEW_LABELS.awaitingAdvisory].includes(l)) : [];
+    if (!holds.length) return '';
+    try { provider.setLabels(repo, pr, { add: holds.join(','), remove: [] }); return ''; }
+    catch { return `; could NOT put back ${holds.join(', ')}, add it by hand`; }
+  };
   const applySwap = () => {
     try {
       if (['accepted', 'restamp', 'clear-human'].includes(to)) {
@@ -2386,7 +2404,8 @@ export function runReviewLabelCli({
       provider.setLabels(repo, pr, { add: decision.addLabel, remove: removals });
       swapped = true;
     } catch (e) {
-      fail(`${ghErr(e, 'gh pr edit failed')}${stillStanding()}`, 1);
+      // The write may have landed, in whole or in part, before it reported the failure.
+      fail(`${ghErr(e, 'gh pr edit failed')}${putBackHolds()}${stillStanding()}`, 1);
     }
   };
 
@@ -2396,16 +2415,7 @@ export function runReviewLabelCli({
   let restampedAt;
   const postComment = () => {
     // Refused or failed after the swap: put back the holds it removed, so none is dropped without a record.
-    const failKeepingHolds = (message, code) => {
-      const holds = to === 'clear-human' && swapped
-        ? removals.filter(l => [...REVIEW_HOLD_LABELS, REVIEW_LABELS.awaitingAdvisory].includes(l)) : [];
-      let restore = '';
-      if (holds.length) {
-        try { provider.setLabels(repo, pr, { add: holds.join(','), remove: [] }); }
-        catch { restore = `; could NOT put back ${holds.join(', ')}, add it by hand`; }
-      }
-      fail(`${message}${restore}`, code);
-    };
+    const failKeepingHolds = (message, code) => fail(`${message}${swapped ? putBackHolds() : ''}`, code);
     let live;
     try { live = assertClearHumanHead(); } catch (e) { failKeepingHolds(ghErr(e, 'gh pr view failed'), 2); }
     if (to === 'clear-human') {
@@ -2434,7 +2444,9 @@ export function runReviewLabelCli({
       } catch (e) { commentFailure = ghErr(e, 'gh pr comment failed'); }
       if (pinnedPlainRearm && attempt < 2) rearmRetrySleep(1000);
     }
-    if (!pinnedPlainRearm) failKeepingHolds(commentFailure, 1);
+    // A post that reports a failure may still have landed, so the refusal does not say that no record was made.
+    const maybePosted = to === 'clear-human' ? `; the clearance comment may have been posted all the same${stillStanding()}` : '';
+    if (!pinnedPlainRearm) failKeepingHolds(`${commentFailure}${maybePosted}`, 1);
     if (resumePinnedRearm) fail(`${commentFailure}; PR is review:pending without a marker — retry the same pinned re-arm`, 1);
     try {
       const { fresh, freshComments } = recheckRearmClearance({

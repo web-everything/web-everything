@@ -356,7 +356,8 @@ describe('readRedTeamDisposition: only a human operator releases a break held at
       expect(heldNamed(saying('<!-- cleared-seen: IC_cap -->', '<!-- cleared-seen: none -->'))).toBe(1);
     });
     it('never matches a comment that has no id', () => {
-      expect(readRedTeamDisposition({ comments: [{ ...result, id: 'IC_result' }, capped, naming('undefined')], pr: PR, head,
+      // The result has both ids, so only the cap, which has neither, could read as `undefined`.
+      expect(readRedTeamDisposition({ comments: [{ ...result, id: 'IC_result', node_id: 'IC_result' }, capped, naming('undefined')], pr: PR, head,
         env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' } }).held.length).toBe(1);
     });
     it('does not release a result posted again after the comment it names', () => {
